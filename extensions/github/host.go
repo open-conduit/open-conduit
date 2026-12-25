@@ -485,6 +485,13 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		if t != nil {
 			t.ObserveChecks(ctx, obs)
 		}
+	}, Going: func(ctx context.Context, checks []ChecksPayload) {
+		x.mu.Lock()
+		t := x.tools
+		x.mu.Unlock()
+		if t != nil {
+			t.showChecks(ctx, checks)
+		}
 	}, Memo: x.sharedMemo, Store: h.Store, Accounts: x.holds})
 	projector, err := NewProjector(ProjectorOptions{Store: h.Store, Client: client, Settings: settings, Now: x.now, Writers: x.clients, Scope: scope, Act: h.Act,
 		Wake: func() { x.wakeTask("projection") }})

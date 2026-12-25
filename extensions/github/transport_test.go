@@ -1,6 +1,7 @@
 package github
 
 import (
+	"runtime"
 	"strconv"
 	"testing"
 )
@@ -8,7 +9,9 @@ import (
 // The answers kept for conditional requests stay within both bounds, and
 // one kept again counts once.
 func TestConditionalCacheIsBounded(t *testing.T) {
-	tr := newTransport(nil, "api.github.com", nil, nil)
+	client := newTransport(nil, "api.github.com", nil, nil)
+	defer runtime.KeepAlive(client) // its room goes with it
+	tr := client.budgets.kept
 	keep := func(key string, size int) { tr.store(&cached{key: key, body: make([]byte, size)}) }
 	third := cacheBytes/3 - 1<<10
 	for _, key := range []string{"a", "b", "c", "a"} {

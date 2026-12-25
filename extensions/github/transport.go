@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +18,8 @@ import (
 
 // cacheSize bounds the GET answers kept for conditional requests, and
 // cacheBytes what their bodies take: a listing of a repository's files is
-// up to 7 MB, and there is one for each commit read.
+// up to 7 MB, and there is one for each commit read. Both are for each client
+// that shares them (answers).
 const (
 	cacheSize  = 4096
 	cacheBytes = 128 << 20
@@ -47,10 +49,15 @@ const maxUsedBudgets = 256
 // Budgets is what GitHub's rate limits are counted against, shared by every
 // client of one extension: an App's installation, whichever of its tokens made
 // the call, or a plain token on its own. Credentials are held by digest only.
+// What was read on a budget is kept here too, so that entries on the same one
+// pay for an answer once between them.
 type Budgets struct {
 	mu     sync.Mutex
 	tokens map[string]budgetToken
 	paused map[string]*RateLimitError
+
+	kept    *answers
+	commits commits
 }
 
 type budgetToken struct {
@@ -60,7 +67,8 @@ type budgetToken struct {
 
 // NewBudgets returns an empty set of budgets.
 func NewBudgets() *Budgets {
-	return &Budgets{tokens: map[string]budgetToken{}, paused: map[string]*RateLimitError{}}
+	return &Budgets{tokens: map[string]budgetToken{}, paused: map[string]*RateLimitError{},
+		kept: &answers{order: list.New(), cache: map[string]*list.Element{}}}
 }
 
 // installation records that token draws on installation id of the App API at
@@ -101,13 +109,25 @@ type transport struct {
 	now     func() time.Time
 	budgets *Budgets
 
-	mu    sync.Mutex
-	order *list.List
-	cache map[string]*list.Element
-	bytes int // of the bodies in cache
+	mu sync.Mutex
 	// used are the budgets this client has called on, for its doctor line.
 	used map[string]bool
 }
+
+// answers are the GET answers the clients of one Budgets keep, by budget and
+// URL, for the next client to ask with. Each client brings room for its own,
+// so that many entries polled each minute don't push each other's out.
+type answers struct {
+	mu      sync.Mutex
+	clients int
+	order   *list.List
+	cache   map[string]*list.Element
+	bytes   int // of the bodies in cache
+}
+
+func (a *answers) join() { a.mu.Lock(); a.clients++; a.mu.Unlock() }
+
+func (a *answers) leave() { a.mu.Lock(); a.clients--; a.mu.Unlock() }
 
 type cached struct {
 	key    string
@@ -128,7 +148,10 @@ func newTransport(base http.RoundTripper, apiHost string, now func() time.Time, 
 	if budgets == nil {
 		budgets = NewBudgets()
 	}
-	return &transport{base: base, apiHost: apiHost, now: now, budgets: budgets, order: list.New(), cache: map[string]*list.Element{}, used: map[string]bool{}}
+	t := &transport{base: base, apiHost: apiHost, now: now, budgets: budgets, used: map[string]bool{}}
+	budgets.kept.join()
+	runtime.AddCleanup(t, (*answers).leave, budgets.kept)
+	return t
 }
 
 // revalidationTag is the ETag GitHub gives body for this request's headers.
@@ -196,7 +219,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	conditional := req.Method == http.MethodGet && req.URL.Host == t.apiHost && req.Header.Get("If-None-Match") == ""
 	var hit *cached
 	if conditional {
-		if hit = t.lookup(key); hit != nil {
+		if hit = t.budgets.kept.lookup(key); hit != nil {
 			etag := hit.etagFor(req)
 			req = req.Clone(req.Context())
 			req.Header.Set("If-None-Match", etag)
@@ -229,7 +252,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	tag, weak := strings.CutPrefix(etag, "W/")
 	portable := tag == `"`+revalidationTag(req.Header, body)+`"`
-	t.store(&cached{key: key, etag: etag, status: res.StatusCode, header: res.Header.Clone(), body: body, portable: portable, weak: weak})
+	t.budgets.kept.store(&cached{key: key, etag: etag, status: res.StatusCode, header: res.Header.Clone(), body: body, portable: portable, weak: weak})
 	res.Body = io.NopCloser(bytes.NewReader(body))
 	return res, nil
 }
@@ -240,39 +263,39 @@ func (c *cached) response(req *http.Request) *http.Response {
 		Body: io.NopCloser(bytes.NewReader(c.body)), ContentLength: int64(len(c.body)), Request: req}
 }
 
-func (t *transport) lookup(key string) *cached {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	el, ok := t.cache[key]
+func (a *answers) lookup(key string) *cached {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	el, ok := a.cache[key]
 	if !ok {
 		return nil
 	}
-	t.order.MoveToFront(el)
+	a.order.MoveToFront(el)
 	return el.Value.(*cached)
 }
 
-func (t *transport) store(c *cached) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if el, ok := t.cache[c.key]; ok {
-		t.forget(el)
+func (a *answers) store(c *cached) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if el, ok := a.cache[c.key]; ok {
+		a.forget(el)
 	}
 	if len(c.body) > cacheBytes {
 		return
 	}
-	t.cache[c.key] = t.order.PushFront(c)
-	t.bytes += len(c.body)
-	for t.order.Len() > cacheSize || t.bytes > cacheBytes {
-		t.forget(t.order.Back())
+	a.cache[c.key] = a.order.PushFront(c)
+	a.bytes += len(c.body)
+	for a.order.Len() > a.clients*cacheSize || a.bytes > a.clients*cacheBytes {
+		a.forget(a.order.Back())
 	}
 }
 
-// forget drops one kept answer. t.mu is held.
-func (t *transport) forget(el *list.Element) {
+// forget drops one kept answer. a.mu is held.
+func (a *answers) forget(el *list.Element) {
 	c := el.Value.(*cached)
-	t.order.Remove(el)
-	delete(t.cache, c.key)
-	t.bytes -= len(c.body)
+	a.order.Remove(el)
+	delete(a.cache, c.key)
+	a.bytes -= len(c.body)
 }
 
 func (t *transport) pausedFor(budget string) *RateLimitError {

@@ -1519,6 +1519,16 @@ func (s *Server) jobJSON(sha string, c CheckRun) map[string]any {
 // covers reports whether a token's level on a permission allows reading.
 func covers(level string) bool { return level == "read" || level == "write" || level == "admin" }
 
+func (s *Server) checkRunJSON(c CheckRun) map[string]any {
+	var conclusion any
+	if c.Conclusion != "" {
+		conclusion = c.Conclusion
+	}
+	return map[string]any{"id": c.ID, "name": c.Name, "status": c.Status, "conclusion": conclusion, "html_url": s.URL + "/runs/" + strconv.FormatInt(c.ID, 10),
+		"details_url": c.Details, "started_at": ts(c.Started), "completed_at": tp(c.Completed),
+		"app": map[string]any{"id": 15368, "slug": "github-actions"}, "check_suite": map[string]any{"id": c.run()}}
+}
+
 func jobLogFile(id int64) string { return "job-" + strconv.FormatInt(id, 10) + ".log" }
 
 // RerunCheck re-runs a named check on sha, as GitHub does: a new run with
@@ -1867,6 +1877,36 @@ func (s *Server) CheckRunHook(sha string, prs ...int) []byte {
 	return mustJSON(map[string]any{"action": "completed", "repository": s.repository(), "check_run": map[string]any{"head_sha": sha, "status": "completed", "pull_requests": list}})
 }
 
+// FinishedCheckHook is the `check_run` delivery body of sha's newest check of
+// that name, which says which one it is as GitHub's does.
+func (s *Server) FinishedCheckHook(sha, name string, prs ...int) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := map[string]any{}
+	for _, c := range s.checks[sha] {
+		if c.Name == name {
+			run = s.checkRunJSON(c)
+		}
+	}
+	list := []map[string]any{}
+	for _, n := range prs {
+		list = append(list, map[string]any{"number": n, "head": map[string]any{"sha": sha}})
+	}
+	run["head_sha"], run["pull_requests"] = sha, list
+	return mustJSON(map[string]any{"action": "completed", "repository": s.repository(), "check_run": run})
+}
+
+// FinishedSuiteHook is the `check_suite` delivery body of a workflow run of
+// sha's (StartRun) that ended in conclusion.
+func (s *Server) FinishedSuiteHook(sha string, run int64, conclusion string, prs ...int) []byte {
+	list := []map[string]any{}
+	for _, n := range prs {
+		list = append(list, map[string]any{"number": n, "head": map[string]any{"sha": sha}})
+	}
+	return mustJSON(map[string]any{"action": "completed", "repository": s.repository(),
+		"check_suite": map[string]any{"id": run, "head_sha": sha, "status": "completed", "conclusion": conclusion, "pull_requests": list}})
+}
+
 // CommitOnBranch puts sha in branch's history, as the compare endpoint
 // reads it.
 func (s *Server) CommitOnBranch(branch, sha string) {
@@ -1886,8 +1926,8 @@ func (s *Server) CheckSuiteHook(branch, sha, conclusion string) []byte {
 }
 
 // StatusHook is a `status` delivery body.
-func (s *Server) StatusHook(sha, state string) []byte {
-	return mustJSON(map[string]any{"repository": s.repository(), "sha": sha, "state": state})
+func (s *Server) StatusHook(sha, context, state string) []byte {
+	return mustJSON(map[string]any{"repository": s.repository(), "sha": sha, "context": context, "state": state})
 }
 
 // PushHook is a `push` delivery body.
@@ -3069,13 +3109,7 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 	if x := reCheckRuns.FindStringSubmatch(rest); x != nil && get {
 		var runs []map[string]any
 		for _, c := range s.checks[x[1]] {
-			var conclusion any
-			if c.Conclusion != "" {
-				conclusion = c.Conclusion
-			}
-			runs = append(runs, map[string]any{"id": c.ID, "name": c.Name, "status": c.Status, "conclusion": conclusion, "html_url": s.URL + "/runs/" + strconv.FormatInt(c.ID, 10),
-				"details_url": c.Details, "started_at": ts(c.Started), "completed_at": tp(c.Completed),
-				"app": map[string]any{"id": 15368, "slug": "github-actions"}, "check_suite": map[string]any{"id": c.run()}})
+			runs = append(runs, s.checkRunJSON(c))
 		}
 		if runs == nil {
 			runs = []map[string]any{}

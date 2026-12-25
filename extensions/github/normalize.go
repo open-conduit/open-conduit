@@ -716,8 +716,8 @@ func (n *normalizer) pull(ctx context.Context, number int) (rawPull, error) {
 	return p, nil
 }
 
-// pullsAt is the numbers of the PRs commit sha belongs to, none for one the
-// repository doesn't have.
+// pullsAt is the numbers of the open PRs whose head commit sha is, none for
+// one the repository doesn't have.
 func (n *normalizer) pullsAt(ctx context.Context, sha string) ([]int, error) {
 	n.m.mu.Lock()
 	numbers, ok := n.m.pullsAt[sha]
@@ -730,8 +730,13 @@ func (n *normalizer) pullsAt(ctx context.Context, sha string) ([]int, error) {
 		return nil, err
 	}
 	for _, p := range pulls {
-		numbers = append(numbers, p.Number)
+		// GitHub also lists the PRs whose history has the commit, such as the
+		// merged one of each commit on the base branch.
+		if p.State == "open" && p.Head.SHA == sha {
+			numbers = append(numbers, p.Number)
+		}
 	}
+	slices.Sort(numbers)
 	n.m.mu.Lock()
 	n.m.pullsAt[sha] = numbers
 	n.m.mu.Unlock()
@@ -1250,21 +1255,12 @@ func (n *normalizer) pullComment(ctx context.Context, kind string, number int, c
 
 var badConclusions = map[string]bool{"failure": true, "timed_out": true, "cancelled": true, "action_required": true, "startup_failure": true}
 
-// checksObservation evaluates a PR head's runs and statuses.
-// It reports false when there is nothing to observe yet. from is how the runs
-// were read (checkState): only with check runs are the base branch's
-// required checks verified (08-01).
-func (n *normalizer) checksObservation(ctx context.Context, p rawPull, runs []rawCheckRun, statuses []rawStatus, from string) (extension.Observation, bool, error) {
-	if len(runs)+len(statuses) == 0 {
-		return extension.Observation{}, false, nil
-	}
-	key, _, err := n.pullKey(ctx, p)
-	if err != nil {
-		return extension.Observation{}, false, err
-	}
-	out := ChecksPayload{Repo: n.s.Repo, Number: p.Number, SHA: p.Head.SHA, Complete: true, Failed: []string{}, Runs: []CheckRun{}}
+// checksPayload is what the runs and statuses of a PR's head say, and when the
+// latest of them started or finished. It sorts them.
+func (n *normalizer) checksPayload(p rawPull, h headChecks) (out ChecksPayload, occurred time.Time) {
+	runs, statuses := h.runs, h.statuses
+	out = ChecksPayload{Repo: n.s.Repo, Number: p.Number, SHA: p.Head.SHA, Complete: true, Failed: []string{}, Runs: []CheckRun{}}
 	failed := map[string]bool{}
-	var occurred time.Time
 	later := func(ts ...*time.Time) {
 		for _, t := range ts {
 			if t != nil && t.After(occurred) {
@@ -1324,6 +1320,22 @@ func (n *normalizer) checksObservation(ctx context.Context, p rawPull, runs []ra
 		later(s.CreatedAt, s.UpdatedAt)
 		out.Runs = append(out.Runs, CheckRun{Kind: "status", ID: s.ID, Name: s.Context, State: state, URL: s.TargetURL})
 	}
+	return out, occurred
+}
+
+// checksObservation evaluates a PR head's runs and statuses.
+// It reports false when there is nothing to observe yet. How the runs were
+// read (checkState) matters: only with check runs are the base branch's
+// required checks verified (08-01).
+func (n *normalizer) checksObservation(ctx context.Context, p rawPull, h headChecks) (extension.Observation, bool, error) {
+	if len(h.runs)+len(h.statuses) == 0 {
+		return extension.Observation{}, false, nil
+	}
+	key, _, err := n.pullKey(ctx, p)
+	if err != nil {
+		return extension.Observation{}, false, err
+	}
+	out, occurred := n.checksPayload(p, h)
 	if occurred.IsZero() {
 		occurred = p.CreatedAt
 	}
@@ -1334,7 +1346,7 @@ func (n *normalizer) checksObservation(ctx context.Context, p rawPull, runs []ra
 	case out.Complete:
 		typ = TypeChecksPassed
 	}
-	if out.Complete && from == RunsFromCheckRuns {
+	if out.Complete && h.from == RunsFromCheckRuns {
 		// A required check that never started (a deploy skipped by
 		// "[skip …]", say) is not a pass: hold the head as pending until
 		// no_checks_minutes, then report which never reported.
@@ -1365,20 +1377,26 @@ func (n *normalizer) checksForPull(ctx context.Context, p rawPull) (extension.Ob
 	if p.State != "open" || p.Head.SHA == "" {
 		return extension.Observation{}, false, nil
 	}
-	runs, statuses, from, err := n.c.checkState(ctx, n.s.Repo, p.Head.SHA, n.refused)
-	if err != nil {
+	var h headChecks
+	var err error
+	if h.runs, h.statuses, h.from, err = n.c.checkState(ctx, n.s.Repo, p.Head.SHA, n.refused); err != nil {
 		return extension.Observation{}, false, err
 	}
-	if len(runs)+len(statuses) == 0 {
-		if from == RunsUnreadable {
+	return n.checksObserved(ctx, p, h)
+}
+
+// checksObserved evaluates what was read of an open PR's current head.
+func (n *normalizer) checksObserved(ctx context.Context, p rawPull, h headChecks) (extension.Observation, bool, error) {
+	if len(h.runs)+len(h.statuses) == 0 {
+		if h.from == RunsUnreadable {
 			// Neither check runs nor workflow runs are readable with this
 			// credential, so "no checks" cannot be told apart from checks
 			// it may not see: observe nothing rather than a false none.
 			return extension.Observation{}, false, nil
 		}
-		return n.noChecksObservation(ctx, p, from)
+		return n.noChecksObservation(ctx, p, h.from)
 	}
-	return n.checksObservation(ctx, p, runs, statuses, from)
+	return n.checksObservation(ctx, p, h)
 }
 
 // checksDue reports when a head still short of checks stops being waited

@@ -98,7 +98,7 @@ func (r workflowRun) job(name string, started *time.Time) ranRun {
 // checkRun is the whole workflow run as one check run, for a connection that
 // can't read check runs.
 func (r workflowRun) checkRun() rawCheckRun {
-	run := rawCheckRun{ID: r.ID, Name: r.Name, Status: r.Status, Conclusion: r.Conclusion, HTMLURL: r.HTMLURL, StartedAt: r.StartedAt}
+	run := rawCheckRun{ID: r.ID, Name: r.Name, Status: r.Status, Conclusion: r.Conclusion, HTMLURL: r.HTMLURL, StartedAt: r.StartedAt, until: r.SuiteID}
 	if r.Status == "completed" {
 		run.CompletedAt = r.UpdatedAt
 	}
@@ -148,7 +148,7 @@ func (c *Client) newestCheckRuns(ctx context.Context, repo, sha string, runs []r
 			continue
 		}
 		if next := newest[w.key("")]; next.ID != w.ID && next.Status != "completed" {
-			runs[i] = rawCheckRun{ID: r.ID, Name: r.Name, Status: next.Status, HTMLURL: next.HTMLURL, StartedAt: next.StartedAt, App: r.App, Suite: r.Suite}
+			runs[i] = rawCheckRun{ID: r.ID, Name: r.Name, Status: next.Status, HTMLURL: next.HTMLURL, StartedAt: next.StartedAt, App: r.App, Suite: r.Suite, until: next.SuiteID}
 		}
 	}
 	return runs, nil
