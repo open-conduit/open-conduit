@@ -314,12 +314,14 @@ func call(ctx context.Context, tb ToolbeltClient, op string, data any) (client.T
 
 func (h *HoldExecutorImpl) decide(ctx context.Context, tb ToolbeltClient, r extension.RunRequest) (extension.Result, error) {
 	var why string
-	if r.Trigger.Type == TypeDependencyMet {
+	if r.Trigger.Type == TypeDependencyMet && !unscheduledWake(r.Trigger) {
 		why = heldWake(r.Trigger, nil)
 	} else {
 		// The first attempt, or the time of the wait before came: the hold's
 		// own, which the owner may have moved since, or the one to ask GitHub
-		// again at. github.hold parks the issue, or says why nothing holds it.
+		// again at. Or the issue was seen without its scheduled label, which
+		// it may have now. github.hold parks the issue, or says why nothing
+		// holds it.
 		res, err := call(ctx, tb, OpHold, map[string]any{})
 		if err != nil {
 			return extension.Result{}, refusalOf(err)
@@ -360,6 +362,17 @@ func (h *HoldExecutorImpl) decide(ctx context.Context, tb ToolbeltClient, r exte
 // label off.
 const unscheduledWhy = "The scheduled label was taken off this issue, so it starts now."
 
+// unscheduledWake reports whether e woke a hold because its issue was seen
+// without the scheduled label. That alone doesn't end the hold: GitHub may
+// deliver a version of the issue late, from before the label was put on, and
+// nothing in it says how old it is (#1505).
+func unscheduledWake(e domain.Event) bool {
+	var p struct {
+		Label string `json:"label"`
+	}
+	return e.Type == TypeDependencyMet && json.Unmarshal(e.Data.Data, &p) == nil && p.Label == unscheduledLabel
+}
+
 // heldWake is the wording for a held issue whose condition happened. review is
 // the review that met it, nil for anything else.
 func heldWake(alias domain.Event, review *CommentPayload) string {
@@ -368,9 +381,6 @@ func heldWake(alias domain.Event, review *CommentPayload) string {
 		Label      string `json:"label"`
 	}
 	_ = json.Unmarshal(alias.Data.Data, &p)
-	if p.Label == unscheduledLabel {
-		return unscheduledWhy
-	}
 	if c, err := ParseCond(p.Label); err == nil {
 		return fmt.Sprintf("This issue was held, waiting for %s. That has happened: %s.", c.Describe(), happened(c, p.SourceType, review))
 	}
