@@ -83,6 +83,21 @@ func (p *Writer) Answer(line []byte) {
 	}
 }
 
+// Reply is Write for the answer to a request that holds something, such as a
+// slot, that limits how many answers can wait here. It calls free once: when
+// the answer's turn comes and none of it is written yet, so that whoever has
+// the answer always finds it free, or when the Writer closes before that. One
+// line has the turn at a time, so at most one unread answer holds nothing.
+func (p *Writer) Reply(line []byte, free func()) {
+	select {
+	case p.turn <- struct{}{}:
+		free()
+		_ = p.put(line)
+	case <-p.done:
+		free()
+	}
+}
+
 func (p *Writer) post(line []byte, after func()) {
 	select {
 	case p.turn <- struct{}{}:
