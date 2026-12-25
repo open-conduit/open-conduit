@@ -217,7 +217,7 @@ type Server struct {
 	pmu    sync.Mutex
 	pcache []navPage
 	pat    time.Time
-	// tmu guards the short-lived extension titles (sourceLabel).
+	// tmu guards the short-lived extension titles (sourceTitles).
 	tmu    sync.Mutex
 	tcache map[string]string
 	tat    time.Time

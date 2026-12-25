@@ -217,7 +217,7 @@ type configScope struct {
 	Open     int
 	Revision string
 	Offers   scopeOffers
-	// label is a source type's display name (Server.sourceLabel).
+	// label is a source type's display name (sourceNames.label).
 	label func(string) string
 }
 
@@ -330,7 +330,7 @@ func (s *Server) configPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	label := s.labeler(ctx)
+	label := s.sources(ctx).label
 	for _, sc := range cfg.Scopes {
 		var t *client.RouteTrace
 		if sc.ID == want {

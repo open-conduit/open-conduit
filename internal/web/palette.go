@@ -32,10 +32,10 @@ func (s *Server) palette(w http.ResponseWriter, r *http.Request) {
 	// current, and finding older closed Work is the Work list's search.
 	closed, _, _ := s.closedWork(ctx, url.Values{"sort": {"-updated"}}, paletteClosed)
 	var items []paletteItem
-	label, scope := s.labeler(ctx), scopeNamer(wd.Scopes)
+	sources, scope := s.sources(ctx), scopeNamer(wd.Scopes)
 	for _, v := range slices.Concat(wd.Works, closed) {
 		in := scope(v.ScopeID)
-		items = append(items, paletteItem{Label: v.Label(), Hint: joinDot(besides(in, label(v.Source)), in, strings.ToLower(v.Disp.Label)), Href: "/work?" + url.Values{"id": {v.ID}}.Encode(), Mark: string(markSVG(v.Disp.Kind, 12, "")), Find: v.Summary})
+		items = append(items, paletteItem{Label: v.Label(), Hint: joinDot(sources.beside(in, v), in, strings.ToLower(v.Disp.Label)), Href: "/work?" + url.Values{"id": {v.ID}}.Encode(), Mark: string(markSVG(v.Disp.Kind, 12, "")), Find: v.Summary})
 	}
 	for _, sc := range wd.Scopes {
 		items = append(items, paletteItem{Label: scope(sc.ID), Hint: "scope", Href: "/config?" + url.Values{"scope": {sc.ID}}.Encode()})

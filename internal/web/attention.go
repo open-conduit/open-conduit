@@ -103,7 +103,7 @@ func (s *Server) attentionPage(w http.ResponseWriter, r *http.Request) {
 		if p.Err == "" && len(errs) > 0 {
 			p.Err = errs[0]
 		}
-		d := runsView(wd, cl, nil, s.opts.Now(), s.labeler(ctx))
+		d := runsView(wd, cl, nil, s.opts.Now(), s.sources(ctx).label)
 		needs.Tabs = needsTab(d.tabs(), s.needsYou(ctx), true)
 		needs.Start = s.mayStart(ctx)
 	}

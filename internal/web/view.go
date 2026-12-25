@@ -191,7 +191,7 @@ type workRow struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
 	// Ref is the source's short name for the Work, else the source, when
-	// the scope's name doesn't say it already.
+	// there is one the scope's name doesn't say already.
 	Ref string `json:"ref"`
 	// Scope is the scope's ID, for links, and ScopeName what to call it.
 	Scope     string `json:"scope"`
@@ -216,7 +216,7 @@ type workRow struct {
 // rowMaker builds rows for one request: the sources' and scopes' names and
 // the scopes' bindings are read as the person it is for.
 type rowMaker struct {
-	label    func(string) string
+	sources  sourceNames
 	scope    func(id string) string
 	bindings func(scope string) []client.Binding
 	back     string
@@ -225,7 +225,7 @@ type rowMaker struct {
 
 func (s *Server) rows(ctx context.Context, r *http.Request, scopes []client.Scope) rowMaker {
 	known := map[string][]client.Binding{}
-	return rowMaker{label: s.labeler(ctx), scope: scopeNamer(scopes), back: pageURL(r), now: s.opts.Now(), bindings: func(scope string) []client.Binding {
+	return rowMaker{sources: s.sources(ctx), scope: scopeNamer(scopes), back: pageURL(r), now: s.opts.Now(), bindings: func(scope string) []client.Binding {
 		b, ok := known[scope]
 		if !ok {
 			b = s.scopeBindings(ctx, scope)
@@ -241,7 +241,7 @@ func (m rowMaker) row(w workView) workRow {
 		r.Asked = strconv.Itoa(w.Turns[n-1].Number) + "." + strconv.Itoa(len(w.Turns[n-1].Segments))
 	}
 	if r.Ref == "" {
-		r.Ref = besides(r.ScopeName, m.label(w.Source))
+		r.Ref = m.sources.beside(r.ScopeName, w)
 	}
 	if w.Display != nil {
 		r.Requester = w.Display.Requester
@@ -339,7 +339,7 @@ func (m rowMaker) woke(typ string) string {
 	if strings.ContainsAny(rest, "._-") {
 		return sentence(words(rest))
 	}
-	return sentence(m.label(family) + " " + rest)
+	return sentence(m.sources.label(family) + " " + rest)
 }
 
 // sentence is s with its first letter a capital.

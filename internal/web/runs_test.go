@@ -274,15 +274,17 @@ func TestBulkHoldAndRelease(t *testing.T) {
 }
 
 // testLabel labels sources as an extension titled "Slack" would.
-func testLabel(s string) string { return titleOf(map[string]string{"slack": "Slack"}, s) }
+func testLabel(s string) string { return testSources.label(s) }
+
+var testSources sourceNames = func() map[string]string { return map[string]string{"slack": "Slack"} }
 
 func TestSourceLabelFromTitles(t *testing.T) {
 	f := newFake()
 	f.titles = []client.ExtensionTitle{{Name: "acme", Title: "Acme Tickets"}}
 	s := &Server{src: f, opts: Options{Now: func() time.Time { return runsNow }}}
 	for in, want := range map[string]string{"acme": "Acme Tickets", "core": "Core", "other": "other"} {
-		if got := s.sourceLabel(context.Background(), in); got != want {
-			t.Errorf("sourceLabel(%q) = %q, want %q", in, got, want)
+		if got := s.sources(context.Background()).label(in); got != want {
+			t.Errorf("label(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

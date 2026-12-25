@@ -262,6 +262,8 @@ test("Work started by hand reads from its task to its report", async () => {
     "4 of the 37 flags are never read",
     "Nothing more. Finished 47h ago.",
   );
+  // Nothing but its scope says where it came from.
+  has(html.replaceAll("<!-- -->", ""), "Shop</a>, from priya");
   // It has ended, so nothing reads a message.
   assert.ok(!html.includes('action="/work/message"'));
 });
