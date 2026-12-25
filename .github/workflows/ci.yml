@@ -303,7 +303,16 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: make ts-deps
-      - run: make ts-check
+      # Node has crashed here, rarely and with nothing to say why (#1547). A
+      # crash leaves its core for the last step, which prints the stack.
+      - run: |
+          mkdir "$RUNNER_TEMP/cores"
+          sudo sysctl -w kernel.core_pattern="$RUNNER_TEMP/cores/core.%p"
+      - run: ulimit -c unlimited && make ts-check
+      - name: where Node crashed
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: scripts/node-stacks.sh "$RUNNER_TEMP/cores"
   # Every package, compiled for every platform a release ships. It compiles
   # as the release does (CGO_ENABLED=0 and -trimpath, both part of how Go
   # keys what it compiles), so it starts from the cache the release-snapshot
