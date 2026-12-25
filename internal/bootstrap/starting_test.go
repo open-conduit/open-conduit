@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,7 +71,10 @@ func operatorRun(state string, service *cli.ServiceHost, home string, args ...st
 // While a first start on a new format takes its bundle, the log, `work list`
 // and `service status` each say so, and the daemon then serves as ever.
 func TestASlowFirstStartSaysWhatItIsDoing(t *testing.T) {
-	state := filepath.Join(shortDir(t), "s")
+	// service status prints paths in both the state directory and the home.
+	// Each has a 503 in its name, as a random one can, which isn't the
+	// daemon's 503 answer.
+	state := filepath.Join(shortDir(t), "503")
 	if err := os.CopyFS(state, os.DirFS(olderState(t))); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +89,7 @@ func TestASlowFirstStartSaysWhatItIsDoing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(private, "operator.token"), []byte(`{"token_id":"t","token":"secret"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
+	home := filepath.Join(t.TempDir(), "503")
 	unit := filepath.Join(home, ".config", "systemd", "user", "open-conduit.service")
 	if err := errors.Join(os.MkdirAll(filepath.Dir(unit), 0o755), os.WriteFile(unit, nil, 0o644)); err != nil {
 		t.Fatal(err)
@@ -122,6 +126,8 @@ func TestASlowFirstStartSaysWhatItIsDoing(t *testing.T) {
 	case <-time.After(time.Minute):
 		t.Fatalf("the daemon never served\n%s", log.text())
 	}
+	// The daemon's answer as an error prints it, which neither command should.
+	raw := (&client.Error{Status: http.StatusServiceUnavailable, Code: client.CodeStarting}).Error()
 	for _, step := range []string{"taking", "verifying"} {
 		a := answers[step]
 		for from, said := range map[string]string{"work list": a.list, "service status": a.status} {
@@ -130,7 +136,7 @@ func TestASlowFirstStartSaysWhatItIsDoing(t *testing.T) {
 					t.Errorf("%s while %s lacks %q: %q", from, step, want, said)
 				}
 			}
-			if strings.Contains(said, "open-conduit serve") || strings.Contains(said, "503") {
+			if strings.Contains(said, "open-conduit serve") || strings.Contains(said, raw) {
 				t.Errorf("%s while %s: %q", from, step, said)
 			}
 		}
