@@ -102,13 +102,13 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 	}
 	checks = append(checks, storageCheck)
 
-	var expired, holds, retention, overBudget []string
+	var expired, holds, retention, overBudget, atLimit []string
 	parked := 0
 	// The rest only reads, so it runs as a View and never queues behind the
 	// daemon's writes. Its cost follows what is outstanding (live attempts,
 	// unconfirmed holds, unreleased retention), not the whole history.
 	err := storage.View(ctx, store, now, func(tx storage.Tx) error {
-		expired, holds, retention, overBudget, parked = nil, nil, nil, nil, 0
+		expired, holds, retention, overBudget, atLimit, parked = nil, nil, nil, nil, nil, 0
 		xs, err := heldCandidates(tx)
 		if err != nil {
 			return err
@@ -144,13 +144,20 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 			if err = json.Unmarshal(row.Value, &h); err != nil {
 				return err
 			}
-			if h.Kind != HoldKindBudget {
+			if h.Kind != HoldKindBudget && (h.Kind != HoldKindUsageLimit || h.Limit == nil) {
 				continue
 			}
-			if a, err := tx.Event(h.EventID); err == nil {
-				overBudget = append(overBudget, string(a.Event.WorkID)+": "+h.Reason)
-			} else if !errors.Is(err, storage.ErrNotFound) {
+			a, err := tx.Event(h.EventID)
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			} else if err != nil {
 				return err
+			}
+			item := string(a.Event.WorkID) + ": " + h.Reason
+			if h.Kind == HoldKindBudget {
+				overBudget = append(overBudget, item)
+			} else {
+				atLimit = append(atLimit, item+" Next tried "+h.Limit.Until.UTC().Format(time.RFC3339)+".")
 			}
 		}
 		return nil
@@ -178,6 +185,11 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 		checks = append(checks, Check{Name: "budgets", Status: CheckWarn, Code: "over_budget", Detail: fmt.Sprintf("%d Work held over budget; raise the limit or release the hold", len(overBudget)), Items: limit(overBudget)})
 	} else {
 		checks = append(checks, Check{Name: "budgets", Status: CheckOK, Code: "within", Detail: "no Work is held over budget"})
+	}
+	if len(atLimit) > 0 {
+		checks = append(checks, Check{Name: "usage_limits", Status: CheckWarn, Code: "held", Detail: fmt.Sprintf("%d Work held at a usage limit; each carries on by itself, or release its hold (open-conduit work release) to try it now", len(atLimit)), Items: limit(atLimit)})
+	} else {
+		checks = append(checks, Check{Name: "usage_limits", Status: CheckOK, Code: "clear", Detail: "no Work is held at a usage limit"})
 	}
 
 	if o.Ingress == nil {
