@@ -108,8 +108,8 @@ func endpoint(u *url.URL) string {
 	return strings.Join(parts, "/")
 }
 
-// note keeps what an answer said of the counter its endpoint is on.
-func (b *Budgets) note(budget, endpoint string, a allowance, now time.Time) {
+// note keeps what r's answer said of the counter r is on.
+func (b *Budgets) note(budget string, r asked, a allowance, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	of := b.allowances[budget]
@@ -120,7 +120,8 @@ func (b *Budgets) note(budget, endpoint string, a allowance, now time.Time) {
 		of = map[string]allowance{}
 		b.allowances[budget] = of
 	}
-	of[endpoint] = a
+	of[r.endpoint] = a
+	b.spend(budget, r, a, now)
 }
 
 // forgetAllowances drops the budgets whose counters have all started again,
@@ -133,10 +134,12 @@ func (b *Budgets) forgetAllowances(now time.Time) {
 		}
 		if !live {
 			delete(b.allowances, budget)
+			delete(b.spent, budget)
 		}
 	}
 	if len(b.allowances) >= maxAllowances {
 		clear(b.allowances)
+		clear(b.spent)
 	}
 }
 

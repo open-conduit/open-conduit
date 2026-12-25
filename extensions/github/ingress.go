@@ -199,6 +199,7 @@ func Target(d extension.Delivery) (event, repository string, err error) {
 // (generation history, PR details, check state) and no coordination writes.
 // The caller must have verified the signature (VerifyDelivery).
 func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.Delivery) (extension.PushResult, error) {
+	ctx = spendFor(ctx, forWebhooks)
 	var out extension.PushResult
 	if err := g.checkSource(src); err != nil {
 		return out, err
@@ -604,6 +605,7 @@ func (g *Ingress) horizon(start time.Time, checkpoint string) time.Time {
 // connection, or little of its allowance is left (allowance.spare), the page
 // is put off until there is more.
 func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension.Snapshot, error) {
+	ctx = spendFor(ctx, forScans)
 	if err := g.checkSource(scan.Source); err != nil {
 		return extension.Snapshot{}, err
 	}

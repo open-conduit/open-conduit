@@ -57,6 +57,10 @@ type Budgets struct {
 	// paused are the limits no counter's headers tell of (limited).
 	paused     map[string]*RateLimitError
 	allowances map[string]map[string]allowance // by budget and endpoint
+	// spent is what each budget's counters have counted (spending), and since
+	// when the first answer came.
+	spent map[string][]*spent
+	since time.Time
 
 	kept    *answers
 	commits commits
@@ -69,8 +73,16 @@ type budgetToken struct {
 
 // NewBudgets returns an empty set of budgets.
 func NewBudgets() *Budgets {
-	return &Budgets{tokens: map[string]budgetToken{}, paused: map[string]*RateLimitError{}, allowances: map[string]map[string]allowance{},
+	return &Budgets{tokens: map[string]budgetToken{}, paused: map[string]*RateLimitError{}, allowances: map[string]map[string]allowance{}, spent: map[string][]*spent{},
 		kept: &answers{order: list.New(), cache: map[string]*list.Element{}}}
+}
+
+// signedInAs is what kind of credential draws on budget, for doctor.
+func signedInAs(budget string) string {
+	if of, ok := strings.CutPrefix(budget, "installation "); ok {
+		return "App installation " + of[strings.LastIndexByte(of, ' ')+1:]
+	}
+	return "token"
 }
 
 // installation records that token draws on installation id of the App API at
@@ -111,6 +123,8 @@ type transport struct {
 	apiHost string
 	now     func() time.Time
 	budgets *Budgets
+	// connection is ClientOptions.Connection.
+	connection string
 
 	mu sync.Mutex
 	// used are the budgets this client has called on, for its doctor line.
@@ -192,13 +206,16 @@ func tokenDigest(token string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func credential(req *http.Request) string {
+// bearer is the token a request carries.
+func bearer(req *http.Request) string {
 	auth := req.Header.Get("Authorization")
 	if _, t, ok := strings.Cut(auth, " "); ok {
-		auth = t
+		return t
 	}
-	return tokenDigest(auth)
+	return auth
 }
+
+func credential(req *http.Request) string { return tokenDigest(bearer(req)) }
 
 // revoking is a token's own revocation, which spends nothing worth saving and
 // must still go out during a pause, or the token stays live until it expires.
@@ -233,10 +250,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if a, ok := allowanceIn(res.Header); ok && req.URL.Host == t.apiHost {
-		t.budgets.note(cred, to, a, t.now())
-	}
-	if limit := t.rateLimited(res); limit != nil {
+	if limit := t.answered(req, res, cred, to); limit != nil {
 		res.Body.Close()
 		if limit.Secondary || t.budgets.limited(cred, to, t.now()) == nil {
 			t.pause(cred, limit)
@@ -264,6 +278,32 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.budgets.kept.store(&cached{key: key, etag: etag, status: res.StatusCode, header: res.Header.Clone(), body: body, portable: portable, weak: weak})
 	res.Body = io.NopCloser(bytes.NewReader(body))
 	return res, nil
+}
+
+// answered notes where res says the counter of req's budget stands, and
+// returns the limit GitHub refused req for, nil for none. What it says to an
+// App signed in as itself isn't kept: each JWT is a budget of its own that is
+// soon gone, and many would push out the ones that last.
+func (t *transport) answered(req *http.Request, res *http.Response, budget, to string) *RateLimitError {
+	limit := t.rateLimited(res)
+	a, ok := allowanceIn(res.Header)
+	if token := bearer(req); ok && token != "" && !strings.HasPrefix(token, jwtHeader+".") && req.URL.Host == t.apiHost {
+		t.budgets.note(budget, asked{endpoint: to, connection: t.connection, purpose: purposeOf(req.Context()),
+			counted: limit == nil && res.StatusCode != http.StatusNotModified}, a, t.now())
+	}
+	return limit
+}
+
+// fetching carries a fetch (Client.openFetch), whose redirects leave GitHub:
+// it keeps and refuses nothing, and only notes what GitHub's API answers.
+type fetching struct{ t *transport }
+
+func (f fetching) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := f.t.base.RoundTrip(req)
+	if err == nil {
+		f.t.answered(req, res, f.t.budgets.of(credential(req)), endpoint(req.URL))
+	}
+	return res, err
 }
 
 func (c *cached) response(req *http.Request) *http.Response {

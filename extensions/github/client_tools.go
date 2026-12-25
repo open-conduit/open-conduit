@@ -571,7 +571,7 @@ func (c *Client) openFetch(ctx context.Context, repos []string, link FetchLink, 
 		req.Header.Set("Authorization", "token "+tok)
 	}
 	req.Header.Set("User-Agent", "open-conduit")
-	client := &http.Client{Transport: c.tr.base, Timeout: 2 * time.Minute, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+	client := &http.Client{Transport: fetching{c.tr}, Timeout: 2 * time.Minute, CheckRedirect: func(next *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("github: fetch: too many redirects")
 		}

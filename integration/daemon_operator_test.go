@@ -133,6 +133,7 @@ func TestDaemonFreshInstallGitHubIssue(t *testing.T) {
 	}
 
 	// 4. Start the daemon on that config.
+	fake.CountRequests(&githubtest.Counter{Limit: 100000, Used: 25000, Reset: time.Now().Add(time.Hour)})
 	d.config = config
 	d.start("")
 	ctx := context.Background()
@@ -155,6 +156,9 @@ func TestDaemonFreshInstallGitHubIssue(t *testing.T) {
 	}
 	if s := strings.Join(check(report, "github-auth").Items, " "); !strings.Contains(s, "push=true") || !strings.Contains(s, "main has no branch protection or ruleset") || strings.Contains(s, "tok\"") {
 		t.Fatalf("auth items: %s", s)
+	}
+	if c := check(report, "github-allowance"); c.Code != "ok" || len(c.Items) != 1 || !strings.HasPrefix(c.Items[0], "github (token): 25") || !strings.Contains(c.Items[0], "scans ") {
+		t.Fatalf("doctor github-allowance: %+v", c)
 	}
 	if blob, _ := json.Marshal(report); bytes.Contains(blob, []byte("file:github-token")) || bytes.Contains(blob, []byte(`tok"`)) {
 		t.Fatalf("doctor disclosed a reference or value: %s", blob)

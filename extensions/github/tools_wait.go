@@ -556,6 +556,7 @@ func (t *Tools) fromAgent(ctx context.Context, r *resolvedCond, item domain.Corr
 // github.hold (a held issue's first attempt).
 func (t *Tools) waitPlan(hold bool) func(context.Context, extension.Authority, domain.Payload) (extension.WaitPlan, error) {
 	return func(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {
+		ctx = spendFor(ctx, forAgents)
 		// A hold is its issue's; an agent's wait binds any Work, with or
 		// without a GitHub issue of its own (a Slack request reviewing a PR).
 		bind := t.bindWork

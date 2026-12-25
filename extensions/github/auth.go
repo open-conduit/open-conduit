@@ -156,6 +156,9 @@ func (a *appToken) privateKey(ctx context.Context) (*rsa.PrivateKey, error) {
 	return a.key, nil
 }
 
+// jwtHeader begins every token jwt signs.
+var jwtHeader = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
+
 // jwt signs a short-lived token that authenticates as the app itself.
 func (a *appToken) jwt(ctx context.Context) (string, error) {
 	key, err := a.privateKey(ctx)
@@ -164,9 +167,8 @@ func (a *appToken) jwt(ctx context.Context) (string, error) {
 	}
 	enc := base64.RawURLEncoding
 	now := a.c.now()
-	header := enc.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
 	claims, _ := json.Marshal(map[string]any{"iat": now.Add(-60 * time.Second).Unix(), "exp": now.Add(9 * time.Minute).Unix(), "iss": a.id})
-	unsigned := header + "." + enc.EncodeToString(claims)
+	unsigned := jwtHeader + "." + enc.EncodeToString(claims)
 	sum := sha256.Sum256([]byte(unsigned))
 	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
 	if err != nil {
