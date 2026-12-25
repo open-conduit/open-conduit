@@ -114,9 +114,39 @@ func (s *BoundSandbox) keep(res *Resource) {
 	s.mu.Unlock()
 }
 
-// The root stub records the sandbox root's pid in the plan's record
-// directory, then execs the provider's argv in its place.
-const sandboxRoot = `printf '%s\n' "$$" > "$1/root.tmp" && mv -f "$1/root.tmp" "$1/root" && shift && exec "$@"`
+// The root stub, given the plan's record directory, records the sandbox root's
+// pid there, puts a pipe in place of each of its outputs that is a file, then
+// execs the provider's argv in its place.
+//
+// The files are the host's records, which the sandbox denies. A process that
+// inherits one could still cut it short, and on macOS Seatbelt refuses fstat on
+// it, which Node calls on 0 to 2 as it starts and aborts on. What the process
+// writes is copied into the file by a cat outside the sandbox. The cat is in the
+// wrapper's process group but no child of the wrapper, since a provider's Adopt
+// refuses a wrapper that runs anything beside the root. It ignores a stop's TERM
+// and ends once nothing holds the pipe, so what a process says as it is stopped
+// is kept. Outputs that are one file share one pipe, to keep the order they were
+// written in.
+//
+// A shell can only give itself a pipe by name. Seatbelt goes by where it was
+// made even once it is unlinked, so that is the record directory, which the
+// sandbox may read. The stub sets no variable, since one the child's
+// environment has would reach the child changed, and finds its tools with
+// command -p, since the environment's PATH is the child's.
+const sandboxRoot = `relay() {
+  command -p rm -f "$1/output" && command -p mkfifo -m 600 "$1/output" || exit
+  (trap '' HUP INT TERM; command -p cat <"$1/output" >&$2 2>/dev/null &)
+  case $2 in 1) exec >"$1/output" ;; 2) exec 2>"$1/output" ;; esac
+  command -p rm -f "$1/output"
+}
+printf '%s\n' "$$" > "$1/root.tmp" && command -p mv -f "$1/root.tmp" "$1/root" || exit
+if [ -f /dev/fd/1 ] && [ /dev/fd/1 -ef /dev/fd/2 ]; then
+  relay "$1" 1; exec 2>&1
+else
+  [ ! -f /dev/fd/1 ] || relay "$1" 1
+  [ ! -f /dev/fd/2 ] || relay "$1" 2
+fi
+shift; exec "$@"`
 
 // sandboxRecord is a plan as kept in its record directory: everything the
 // digest covers, never the environment.
@@ -155,15 +185,19 @@ func (s *BoundSandbox) Plan(ctx context.Context, needs SandboxNeeds, l SandboxLa
 		return SandboxPlan{}, err
 	}
 	workspace, run := g.Workspace, g.Run
-	merged := needs.Merge(g.Resource)
-	merged.Read = append(merged.Read, g.Shared...)
-	merged.Deny = append(merged.Deny, g.Protected...)
-	merged = canonicalNeeds(merged)
 	sum := sha256.Sum256([]byte(run))
 	dir := filepath.Join(b.Records, hex.EncodeToString(sum[:8]))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return SandboxPlan{}, fmt.Errorf("%w: %v", ErrSandboxUnavailable, err)
 	}
+	merged := needs.Merge(g.Resource)
+	merged.Read = append(merged.Read, g.Shared...)
+	// The process's output pipes are made here (sandboxRoot).
+	if !Within(CanonicalPath(dir), g.Shared) {
+		merged.Read = append(merged.Read, dir)
+	}
+	merged.Deny = append(merged.Deny, g.Protected...)
+	merged = canonicalNeeds(merged)
 	paths := SandboxPaths{Workspace: workspace, Run: run, Toolbelt: b.Toolbelt, Records: dir}
 	l.Dir, l.RunDir = workspace, run
 	end := phase(b.Phase, "sandbox plan")
