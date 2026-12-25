@@ -391,7 +391,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 		if env, secrets, err = containerHome(cfg, r.Context.ContainerHome, env, r.Context.Secrets); err != nil {
 			return e.preset(ctx, rn, extension.ContainerReason(err), err.Error())
 		}
-		if r.Context.ToolbeltToken != "" && r.Context.ToolbeltEndpoint != "" && e.toolbeltDir(r) != "" {
+		if e.hasToolbelt(r, contained) {
 			// codex passes these on to its MCP server (env_vars); the
 			// provider moves the endpoint to its forward.
 			env = setEnv(env, "OS_ENDPOINT", r.Context.ToolbeltEndpoint)
@@ -511,8 +511,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 		// operator's codex home; the host grants the run directory, whose
 		// inbox only the host writes.
 		needs := extension.SandboxNeeds{Write: []string{workdir, ownHome}, ReadOnly: []string{filepath.Join(dir, inboxDir)}, Deny: deny, Hosts: []string{cfg.apiHost()}}
-		belt := r.Context.ToolbeltToken != "" && r.Context.ToolbeltEndpoint != "" && e.toolbeltDir(r) != ""
-		if belt {
+		if e.hasToolbelt(r, contained) {
 			needs.Read = append(needs.Read, e.toolbeltDir(r))
 		}
 		if r.Context.ToolbeltTokenFile != "" {
@@ -560,8 +559,7 @@ func (e *Executor) codexArgs(cfg Config, r extension.RunRequest, dir string, con
 	if cfg.Model != "" {
 		args = append(args, "--model", cfg.Model)
 	}
-	toolbelt := e.toolbeltDir(r)
-	if r.Context.ToolbeltToken != "" && r.Context.ToolbeltEndpoint != "" && toolbelt != "" {
+	if e.hasToolbelt(r, contained) {
 		token := tokenFile(r, dir)
 		if token != r.Context.ToolbeltTokenFile {
 			if err := writeFile(token, []byte(r.Context.ToolbeltToken+"\n")); err != nil {
@@ -582,7 +580,7 @@ func (e *Executor) codexArgs(cfg Config, r extension.RunRequest, dir string, con
 				"-c", prefix+`env_vars=["OS_ENDPOINT","OS_TOKEN_FILE"]`)
 		} else {
 			args = append(args,
-				"-c", prefix+"command="+tomlString(filepath.Join(toolbelt, "os")),
+				"-c", prefix+"command="+tomlString(filepath.Join(e.toolbeltDir(r), "os")),
 				"-c", prefix+`args=["mcp"]`,
 				"-c", prefix+"env={OS_ENDPOINT="+tomlString(r.Context.ToolbeltEndpoint)+",OS_TOKEN_FILE="+tomlString(token)+"}")
 		}
@@ -601,6 +599,13 @@ func (e *Executor) toolbeltDir(r extension.RunRequest) string {
 		return r.Context.ToolbeltDir
 	}
 	return e.o.ToolbeltDir
+}
+
+// hasToolbelt reports whether the segment gets the toolbelt: a credential, an
+// endpoint and an `os` to reach it through. A container has an `os` of its own,
+// so what the host has doesn't matter there.
+func (e *Executor) hasToolbelt(r extension.RunRequest, contained bool) bool {
+	return r.Context.ToolbeltToken != "" && r.Context.ToolbeltEndpoint != "" && (contained || e.toolbeltDir(r) != "")
 }
 
 // tokenFile is the toolbelt credential file the MCP server reads: the

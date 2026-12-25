@@ -1244,6 +1244,8 @@ func errorCode(err error) string {
 		return "not_eligible"
 	case errors.Is(err, runtime.ErrSecretUnavailable):
 		return "secret_unavailable"
+	case errors.Is(err, runtime.ErrNoToolbelt):
+		return noToolbeltCode
 	case errors.Is(err, runtime.ErrCausalRejected):
 		return "causal_rejected"
 	case errors.Is(err, runtime.ErrDependencyFilterUnavailable):

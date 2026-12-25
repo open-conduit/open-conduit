@@ -7,7 +7,6 @@
 package bootstrap
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -32,7 +31,6 @@ import (
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"golang.org/x/sys/unix"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -235,6 +233,9 @@ type daemon struct {
 	ingress       *runtime.Ingress
 	telemetry     telemetryFanout
 	telemetryFile *rotatingLog
+	// noOS is why this daemon has no `os` to give its runs, "" when it has
+	// one (toolbelt.go).
+	noOS          string
 	resources     resourceState
 	instances     instanceState
 	executorState executorStateSweep
@@ -310,76 +311,6 @@ type daemon struct {
 	// parked process keeps (quiescestop.go).
 	lastStop   atomic.Pointer[management.QuiescenceStopRecord]
 	stopProbes func()
-}
-
-// toolbeltBeside finds the directory holding the `os` toolbelt next to the
-// executable at self. A link to the executable (Homebrew links only
-// open-conduit onto PATH, and the install script does the same) is resolved
-// first, so the toolbelt is found in the real install directory, never an
-// unrelated `os` that happens to sit beside the link. It returns "" when
-// neither directory has one; the executors then run without a toolbelt.
-func toolbeltBeside(self string) string {
-	dirs := []string{}
-	if real, err := filepath.EvalSymlinks(self); err == nil {
-		dirs = append(dirs, filepath.Dir(real))
-	}
-	dirs = append(dirs, filepath.Dir(self))
-	for _, dir := range dirs {
-		if info, err := os.Stat(filepath.Join(dir, "os")); err == nil && info.Mode().IsRegular() {
-			return dir
-		}
-	}
-	return ""
-}
-
-// stableToolbelt copies the `os` in dir to <state>/toolbelt/os and returns
-// <state>/toolbelt, the toolbelt directory executions are given. A package
-// manager installs each version in a directory of its own and removes the
-// old one on upgrade (Homebrew's Caskroom/open-conduit/<version>), so a run
-// whose PATH, git transport or MCP server named that directory, or a link
-// into it, would lose its toolbelt mid-turn. The copy outlives the install;
-// each daemon start replaces it, atomically, with the `os` of the install it
-// runs from, so `os` is always the version of the daemon that last started.
-// `os` needs no file beside it. With no toolbelt (dir is "") it returns "".
-func stableToolbelt(stateDir, dir string) (string, error) {
-	if dir == "" {
-		return "", nil
-	}
-	content, err := os.ReadFile(filepath.Join(dir, "os"))
-	if err != nil {
-		return "", err
-	}
-	stable := filepath.Join(stateDir, "toolbelt")
-	if err := os.MkdirAll(stable, 0o755); err != nil {
-		return "", err
-	}
-	file := filepath.Join(stable, "os")
-	// Lstat: a daemon from before the copy left a link here.
-	if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o100 != 0 {
-		if got, err := os.ReadFile(file); err == nil && bytes.Equal(got, content) {
-			return stable, runnable(file)
-		}
-	}
-	tmp := file + ".new"
-	_ = os.Remove(tmp)
-	if err := os.WriteFile(tmp, content, 0o755); err != nil {
-		_ = os.Remove(tmp)
-		return "", err
-	}
-	if err := os.Rename(tmp, file); err != nil {
-		_ = os.Remove(tmp)
-		return "", err
-	}
-	return stable, runnable(file)
-}
-
-// runnable is an error when file can't be executed where it is, as on a
-// state directory mounted noexec.
-func runnable(file string) error {
-	if err := unix.Access(file, unix.X_OK); err != nil {
-		return fmt.Errorf("%s can't be executed: %w", file, err)
-	}
-	return nil
 }
 
 // ErrInstallRemoved reports that the daemon's own executable or its
@@ -577,9 +508,13 @@ func Serve(ctx context.Context, o Options) (err error) {
 	// Executions get a copy of the toolbelt, so one still running when an
 	// upgrade removes the old install keeps its `os`, and finds the new one
 	// once the daemon restarts on it.
-	if dir, err := stableToolbelt(o.StateDir, o.ToolbeltDir); err != nil {
+	dir, err := stableToolbelt(o.StateDir, o.ToolbeltDir)
+	switch d.noOS = missingOS(o.ToolbeltDir, err); {
+	case d.noOS != "":
+		// build says which bindings that stops, once there is a config.
+	case err != nil:
 		d.log.Warn("executions get the install's own toolbelt directory, which an upgrade removes", "error", err)
-	} else {
+	default:
 		d.o.ToolbeltDir, o.ToolbeltDir = dir, dir
 	}
 	// Each execution's toolbelt is served on a socket of its own in its run
@@ -1117,6 +1052,9 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		return nil, err
 	}
 	c.toolbelt = belt
+	if stopped := d.withoutOS(s); len(stopped) > 0 {
+		d.log.Warn("runs of these bindings won't start: they require a toolbelt and there is none to give them", "cause", d.noOS, "bindings", strings.Join(stopped, ","), "fix", osFix)
+	}
 	// One binary registers the same executor implementations for every
 	// generation, so earlier pinned attempts are reinstalled exactly.
 	history := map[string]map[string]extension.Executor{}
@@ -1135,7 +1073,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		GlobalLimit: set.Concurrency, ExecutorPools: pools, PoolLimits: map[string]int{jobPool: set.JobConcurrency},
 		ScopeLimits: scopeLimits(s), AdmissionLimits: admissionLimits(s), StartFirst: startFirst(s), FinishFirst: finishFirst(s), Pause: d.pace.pause, Retry: runtime.RetryPolicy{Delays: delays}, CausalLimits: limits,
 		Timeout:  time.Duration(set.TimeoutSeconds) * time.Second,
-		Toolbelt: belt, ToolbeltEndpoints: d.endpoints.Serve, ToolbeltDir: d.o.ToolbeltDir, PlaybookDir: d.pluginDir(), Secrets: d.configs.Secrets(d.resolver), Served: &d.served, Environment: d.runEnvironment,
+		Toolbelt: belt, ToolbeltEndpoints: d.endpoints.Serve, ToolbeltDir: d.o.ToolbeltDir, NoToolbelt: d.toolbeltGap(), PlaybookDir: d.pluginDir(), Secrets: d.configs.Secrets(d.resolver), Served: &d.served, Environment: d.runEnvironment,
 		Resources: d.bindResources, Sandbox: d.bindSandbox, Container: d.bindContainer, Isolation: d.configs.Isolation, Signalled: d.containerSignalled, KeptExecutions: set.KeptExecutions, KeptFinished: keptFinished(set.KeptFinishedDays), Artifacts: d.artifacts,
 		AuthorizeAlias: d.authorizeAlias, AliasFilter: belt.DependencyFilter,
 		WorkKinds: kinds, Budgets: budgets(set.Budgets),
@@ -1167,7 +1105,7 @@ func (d *daemon) checks() []func(context.Context) runtime.Check {
 		status, code, detail := d.pipeline.Health()
 		return runtime.Check{Name: "telemetry", Status: status, Code: code, Detail: detail}
 	}
-	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.diagnosticsCheck, d.loopCheck, d.transactionsCheck, d.memoryCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck)
+	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.diagnosticsCheck, d.loopCheck, d.transactionsCheck, d.memoryCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck, d.toolbeltCheck)
 	if d.policy != nil {
 		checks = append(checks, d.policyCheck)
 	}

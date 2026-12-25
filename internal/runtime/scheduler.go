@@ -65,6 +65,12 @@ var ErrExecutorCall = errors.New("executor operation failed")
 var ErrExecutorCapacity = errors.New("executor at capacity")
 var ErrSecretUnavailable = errors.New("execution secrets unavailable")
 
+// ErrNoToolbelt is a start refused because the attempt's binding requires a
+// toolbelt and the host has none to give it (Options.NoToolbelt). A run
+// without one can report nothing and declare no outcome, so nothing is
+// claimed or charged: the Work stays ready until a host that has one starts it.
+var ErrNoToolbelt = errors.New("no toolbelt for a binding that requires one")
+
 // ErrEnvironmentUnavailable is an extension's run environment layer that
 // could not be had (Options.Environment).
 var ErrEnvironmentUnavailable = errors.New("run environment unavailable")
@@ -135,6 +141,12 @@ type SchedulerOptions struct {
 	// ToolbeltDir is the directory holding the `os` binary, passed to
 	// every attempt with a toolbelt token (ExecutionContext.ToolbeltDir).
 	ToolbeltDir string
+	// NoToolbelt says why the host can't give an attempt the toolbelt its
+	// binding requires, or "" when it can or the binding requires none. A
+	// start it gives a reason for is refused (ErrNoToolbelt) before its Work
+	// is claimed; a recovery adopts what is already running whatever it says.
+	// Nil refuses nothing.
+	NoToolbelt func(AttemptState) string
 	// PlaybookDir is the host's playbook directory, passed to every attempt
 	// (ExecutionContext.PlaybookDir).
 	PlaybookDir string
@@ -1651,19 +1663,24 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 	if err != nil {
 		return attempt, err
 	}
-	if limits && limitPass == "" {
-		// Before a gate is asked: a person shouldn't be asked to let in Work
-		// that can't start.
+	// Before a gate is asked: a person shouldn't be asked to let in Work that
+	// can't start.
+	if atLimit := limits && limitPass == ""; atLimit || s.options.NoToolbelt != nil {
 		next := AttemptState{WorkID: id, ScopeID: ready.ScopeID, Generation: s.options.Generation, Executor: pinned.Executor, Binding: pinned, Grants: granted}
 		if parked != "" {
 			if next, err = s.InspectAttempt(ctx, parked); err != nil {
 				return attempt, err
 			}
 		}
-		if held, err := s.holdAtLimit(ctx, ready, next); err != nil {
-			return attempt, err
-		} else if held {
-			return attempt, ErrUsageLimitHeld
+		if why := s.noToolbelt(next); why != "" {
+			return attempt, fmt.Errorf("%w: %s", ErrNoToolbelt, why)
+		}
+		if atLimit {
+			if held, err := s.holdAtLimit(ctx, ready, next); err != nil {
+				return attempt, err
+			} else if held {
+				return attempt, ErrUsageLimitHeld
+			}
 		}
 	}
 	var gateHold *extension.StartHold
@@ -1871,6 +1888,16 @@ func validRecovery(p domain.Payload) bool {
 	}
 	return strings.Contains(p.Schema, ".") && json.Valid(p.Data) && len(p.Data) <= 8<<20
 }
+
+// noToolbelt is why the host can't give the attempt the toolbelt its binding
+// requires, "" when nothing is missing.
+func (s *Scheduler) noToolbelt(state AttemptState) string {
+	if s.options.NoToolbelt == nil {
+		return ""
+	}
+	return s.options.NoToolbelt(state)
+}
+
 func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptState, executor extension.Executor, resume, recovering bool) (Attempt, error) {
 	if err := s.transact(ctx, &attempt.Lease, func(tx storage.Tx) error { return nil }); err != nil {
 		return attempt, err
@@ -1907,6 +1934,13 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 	}
 	var handle extension.RunHandle
 	var err error
+	if !recovering {
+		// The claim refuses such a start, so this is a relaunch: the host
+		// that claimed it had a toolbelt and this one has none.
+		if why := s.noToolbelt(state); why != "" {
+			return attempt, unavailable(domain.FailureToolbelt, "no toolbelt: "+why, fmt.Errorf("%w: %s", ErrNoToolbelt, why))
+		}
+	}
 	if s.options.Toolbelt != nil && state.Capabilities.Toolbelt != "" && state.Capabilities.Toolbelt != extension.ToolbeltNone {
 		endToolbelt := trail.begin("toolbelt")
 		token, issueErr := s.options.Toolbelt.issueForAttempt(ctx, attempt.Lease, state)

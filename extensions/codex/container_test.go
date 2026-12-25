@@ -199,6 +199,32 @@ func workdir(t *testing.T, f *fixture, work string) string {
 	return ""
 }
 
+// TestCodexContainerToolbeltIsItsOwn: a host with no `os` still gives a
+// contained run its toolbelt, since the container has an `os` of its own. The
+// control: a run on that host gets none.
+func TestCodexContainerToolbeltIsItsOwn(t *testing.T) {
+	for _, contained := range []bool{true, false} {
+		f := newFixture(t)
+		r := request("work-t", "exec-t", f.config(nil, nil))
+		r.Context.ToolbeltEndpoint, r.Context.ToolbeltToken = "unix:///tmp/toolbelt.sock", "secret-token"
+		if contained {
+			r.Context.Container, r.Context.ContainerHome = &fakeBroker{}, filepath.Join(f.fake, "home")
+			if err := os.MkdirAll(r.Context.ContainerHome, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if res := run(t, f.executor(), r); res.Outcome.Kind == domain.OutcomeFailed {
+			t.Fatalf("contained %v: %+v", contained, res.Outcome)
+		}
+		if got := strings.Contains(f.read("call-1"), `mcp_servers.open-conduit.command="os"`); got != contained {
+			t.Errorf("contained %v: given the toolbelt %v:\n%s", contained, got, f.read("call-1"))
+		}
+		if got := strings.Contains(f.read("env-1"), "OS_ENDPOINT=unix:///tmp/toolbelt.sock\n"); got != contained {
+			t.Errorf("contained %v: given its endpoint %v", contained, got)
+		}
+	}
+}
+
 // TestCodexContainerFailsClosed: a launch the broker refuses, or one the
 // host gave no home, runs nothing and fails with the container's reason.
 func TestCodexContainerFailsClosed(t *testing.T) {
