@@ -16,6 +16,11 @@ import (
 type Error struct {
 	Code    string
 	Message string
+	// Own says the code is the sender's own (an extension.OperationError's),
+	// not the protocol's, even when it is spelled like one of the
+	// protocol's: "not_found" from an operation's handler is its refusal,
+	// never storage.ErrNotFound.
+	Own bool
 	// ResetAt is carried by CodeRetryAfter (extension.RetryHint) and
 	// CodeNoCapacity (extension.NoCapacityError.RetryAt).
 	ResetAt *time.Time
@@ -113,9 +118,9 @@ func Errorf(code, message string) error { return &Error{Code: code, Message: mes
 
 // Encode turns any Go error into the authored error that crosses the wire.
 // Public sentinels map to their codes; an extension.OperationError crosses
-// verbatim; a RetryHintProvider becomes CodeRetryAfter. Anything else is
-// unauthored and crosses as CodeInternal with no detail, which stays in the
-// sender's own log.
+// verbatim, marked as the sender's own; a RetryHintProvider becomes
+// CodeRetryAfter. Anything else is unauthored and crosses as CodeInternal with
+// no detail, which stays in the sender's own log.
 func Encode(err error) *Error {
 	var pe *Error
 	if errors.As(err, &pe) {
@@ -132,7 +137,7 @@ func Encode(err error) *Error {
 	}
 	var oe *extension.OperationError
 	if errors.As(err, &oe) {
-		return &Error{Code: oe.Code, Message: oe.Message}
+		return &Error{Code: oe.Code, Message: oe.Message, Own: true}
 	}
 	// Before the confinement refusals: it may wrap one, and its reason and
 	// time are what the host holds the Work on.
@@ -192,8 +197,14 @@ func DecodeWith(code, message string, resetAt *time.Time, diagnostics []ConfigDi
 
 // DecodeError is Decode for everything an error may carry. Each field is
 // kept only for the codes that carry it.
+//
+// A code that isn't marked Own is read by its name: a peer built before the
+// mark existed sends none, so its own code is taken for the protocol's when
+// the two are spelled alike.
 func DecodeError(e Error) error {
 	switch {
+	case e.Own:
+		return &extension.OperationError{Code: e.Code, Message: e.Message}
 	case e.Code == CodeInvalid && len(e.Diagnostics) > 0:
 		return &Error{Code: e.Code, Message: e.Message, Diagnostics: e.Diagnostics}
 	case e.Code == CodeRetryAfter:

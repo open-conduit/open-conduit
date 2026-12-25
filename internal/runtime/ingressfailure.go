@@ -76,6 +76,7 @@ func classifyProviderFailure(parent context.Context, timedOut bool, err error, t
 	e := protocol.Encode(err)
 	f := &IngressFailure{Class: IngressFailureProvider, Code: boundFailureText(e.Code, 64), Message: boundFailureText(e.Message, ingressFailureMessageLimit)}
 	switch {
+	case e.Own: // the provider's, however its code is spelled
 	case e.Code == protocol.CodeInternal:
 		f.Class, f.Message = IngressFailureUnauthored, "unauthored error; the extension's log has its detail"
 	case e.Code == protocol.CodeCancelled:

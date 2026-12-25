@@ -366,7 +366,18 @@ func fixture(fault func(string) (Fault, bool)) *sdk.Extension {
 		// answers with the connection and the names it resolved, never
 		// their values.
 		Operation("fixture.connection", sdk.Handler(fixtureConnection)).
+		// fixture.refuse refuses every call, with the code and message
+		// the input names.
+		Operation("fixture.refuse", sdk.Handler(func(_ context.Context, _ extension.Authority, req RefuseRequest) (domain.Payload, error) {
+			return domain.Payload{}, &extension.OperationError{Code: req.Code, Message: req.Message}
+		})).
 		DependencyFilter(func(filter domain.Payload, e domain.Event) bool { return string(filter.Data) == string(e.Data.Data) })
+}
+
+// RefuseRequest is fixture.refuse's input.
+type RefuseRequest struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 // ConnectionRequest is fixture.connection's input.

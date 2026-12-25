@@ -65,6 +65,9 @@ func schemaError(err error) error { return protocol.Errorf(protocol.CodeSchema, 
 // opposed to no answer: a dead transport, the deadline, or a process that
 // is overloaded, shutting down or refusing a reentrant call.
 func filterAnswered(err error) bool {
+	if errors.As(err, new(*extension.OperationError)) {
+		return true
+	}
 	var p *protocol.Error
 	if !errors.As(err, &p) {
 		return false
@@ -82,6 +85,9 @@ func filterAnswered(err error) bool {
 // answer (a timeout, a transport failure, an overloaded or restarting
 // process).
 func filterRefused(err error) bool {
+	if errors.As(err, new(*extension.OperationError)) {
+		return true
+	}
 	var p *protocol.Error
 	if !errors.As(err, &p) {
 		return false

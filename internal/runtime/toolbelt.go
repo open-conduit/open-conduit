@@ -116,6 +116,21 @@ func refusalReason(err error) string {
 	return ""
 }
 
+// extensionError is an error an extension answered a call with, from its
+// operation's handler or plan. It is about what was asked for, so not found
+// in it says nothing of the caller's authority.
+type extensionError struct{ err error }
+
+func (e extensionError) Error() string { return e.err.Error() }
+func (e extensionError) Unwrap() error { return e.err }
+
+// authorityGone reports whether err is one of the toolbelt's own reads
+// finding no record of what the caller's authority rests on, rather than an
+// extension (an operation's or a gate's) finding nothing.
+func authorityGone(err error) bool {
+	return errors.Is(err, storage.ErrNotFound) && !errors.As(err, new(extensionError)) && !errors.As(err, new(*extension.GateRefusal))
+}
+
 type ToolbeltOptions struct {
 	CausalLimits CausalLimits
 	// Grant selects the pinned allowlist from trusted config when the scheduler
@@ -980,8 +995,10 @@ func callCode(err error) string {
 		return "authority_released"
 	case errors.Is(err, extension.ErrAuthorityRecovering):
 		return "authority_recovering"
-	case errors.Is(err, extension.ErrUnauthorized), errors.Is(err, storage.ErrLeaseLost), errors.Is(err, storage.ErrNotFound):
+	case errors.Is(err, extension.ErrUnauthorized), errors.Is(err, storage.ErrLeaseLost), authorityGone(err):
 		return "unauthorized"
+	case errors.Is(err, storage.ErrNotFound):
+		return "not_found"
 	case errors.Is(err, extension.ErrUndeclared):
 		return "undeclared"
 	case errors.Is(err, ErrCausalRejected):
@@ -1089,7 +1106,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 	defer func() {
 		if errors.Is(err, storage.ErrLeaseLost) {
 			err = unauthorized(RefusalLeaseLost)
-		} else if errors.Is(err, storage.ErrNotFound) {
+		} else if authorityGone(err) {
 			err = extension.ErrUnauthorized
 		}
 	}()
@@ -1287,7 +1304,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		if op.Wait != nil {
 			plan, e := op.Wait(hctx, handlerAuthority, c.Input)
 			if e != nil {
-				return out, e
+				return out, extensionError{e}
 			}
 			if !plan.Answered {
 				if hasData(plan.Output) {
@@ -1301,7 +1318,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		} else {
 			ran = true
 			if output, e = op.Handler(hctx, handlerAuthority, c.Input); e != nil {
-				return out, e
+				return out, extensionError{e}
 			}
 		}
 		if e := t.serveSecrets(a, c.Operation, secret, output); e != nil {

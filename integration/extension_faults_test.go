@@ -632,3 +632,19 @@ func TestExternalEmissionWithoutCommit(t *testing.T) {
 		t.Fatalf("emission accepted %d events", n-before)
 	}
 }
+
+// A refusal an operation's handler wrote in its own process reaches the caller
+// with its code and message, also when the protocol has a code of the same
+// name: "not_found" is neither a lost authority nor the store's (#1445).
+func TestExternalOperationRefusalsKeepTheirCode(t *testing.T) {
+	r := fixtureRemote(t)
+	h := newExternalToolbeltHarness(t, "persistent", r.Registration(), append(allToolbeltOperations(), "fixture.refuse"))
+	for _, code := range []string{"already_merged", protocol.CodeNotFound, protocol.CodeUndeclared, protocol.CodeUnsupported, protocol.CodeSiteUnavailable, protocol.CodeUnauthorized, protocol.CodeInternal} {
+		in, _ := json.Marshal(notes.RefuseRequest{Code: code, Message: "GitHub has no such item"})
+		_, err := h.belt.Call(context.Background(), h.token, extension.ToolCall{Operation: "fixture.refuse", Input: domain.Payload{Schema: "fixture.input.v1", Data: in}})
+		var refused *extension.OperationError
+		if !errors.As(err, &refused) || *refused != (extension.OperationError{Code: code, Message: "GitHub has no such item"}) || errors.Is(err, extension.ErrUnauthorized) {
+			t.Errorf("%s reached the caller as %v", code, err)
+		}
+	}
+}

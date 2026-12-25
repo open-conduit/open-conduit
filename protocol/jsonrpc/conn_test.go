@@ -46,6 +46,13 @@ func TestNestedCallbacksAndErrors(t *testing.T) {
 			return out, nil
 		case "refuse":
 			return nil, &extension.OperationError{Code: "already_merged", Message: "carry on"}
+		case "own":
+			// Its own refusal, in a code the protocol also has.
+			var p struct{ Code string }
+			if err := jsonrpc.Params(raw, &p); err != nil {
+				return nil, err
+			}
+			return nil, &extension.OperationError{Code: p.Code, Message: "no such item"}
 		case "adopt":
 			return nil, extension.ErrNotAdoptable
 		case "leak":
@@ -56,7 +63,8 @@ func TestNestedCallbacksAndErrors(t *testing.T) {
 		return nil, protocol.Errorf(protocol.CodeMethodNotFound, method)
 	}
 	hostHandler := func(context.Context, string, json.RawMessage) (any, error) { return "value", nil }
-	host, ext2 = pair(t, hostHandler, ext, jsonrpc.Options{})
+	var unauthored []string
+	host, ext2 = pair(t, hostHandler, ext, jsonrpc.Options{OnUnauthored: func(method string, _ error) { unauthored = append(unauthored, method) }})
 	var out string
 	if err := host.Call(context.Background(), "echo", nil, &out); err != nil || out != "value" {
 		t.Fatalf("nested callback: %q %v", out, err)
@@ -64,6 +72,14 @@ func TestNestedCallbacksAndErrors(t *testing.T) {
 	var oe *extension.OperationError
 	if err := host.Call(context.Background(), "refuse", nil, nil); !errors.As(err, &oe) || oe.Code != "already_merged" {
 		t.Fatalf("operation error: %v", err)
+	}
+	for _, code := range []string{protocol.CodeNotFound, protocol.CodeUndeclared, protocol.CodeUnsupported, protocol.CodeMethodNotFound, protocol.CodeCancelled, protocol.CodeInternal} {
+		if err := host.Call(context.Background(), "own", map[string]string{"code": code}, nil); !errors.As(err, &oe) || oe.Code != code || oe.Message != "no such item" {
+			t.Fatalf("an extension's own %s: %v", code, err)
+		}
+	}
+	if len(unauthored) != 0 {
+		t.Fatalf("authored refusals logged as unauthored: %v", unauthored)
 	}
 	if err := host.Call(context.Background(), "adopt", nil, nil); !errors.Is(err, extension.ErrNotAdoptable) {
 		t.Fatalf("sentinel: %v", err)

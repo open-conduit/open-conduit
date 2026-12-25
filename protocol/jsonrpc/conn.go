@@ -66,7 +66,9 @@ type wireError struct {
 }
 
 type errData struct {
-	Code    string     `json:"code"`
+	Code string `json:"code"`
+	// Own marks a code of the sender's own (protocol.Error.Own).
+	Own     bool       `json:"own,omitempty"`
 	ResetAt *time.Time `json:"reset_at,omitempty"`
 	// InUse is a capacity refusal's (protocol.Error.InUse).
 	InUse bool `json:"in_use,omitempty"`
@@ -350,7 +352,7 @@ func (c *Conn) serve(ctx context.Context, cancel context.CancelFunc, m message, 
 	} else {
 		reply.Error = encodeError(err, cancelled)
 		var p *panicked // logged already
-		if reply.Error.Data != nil && reply.Error.Data.Code == protocol.CodeInternal && c.opts.OnUnauthored != nil && !errors.As(err, &p) {
+		if d := reply.Error.Data; d != nil && d.Code == protocol.CodeInternal && !d.Own && c.opts.OnUnauthored != nil && !errors.As(err, &p) {
 			c.opts.OnUnauthored(m.Method, err)
 		}
 	}
@@ -372,13 +374,14 @@ func encodeError(err error, cancelled bool) *wireError {
 	}
 	e := protocol.Encode(err)
 	code := codeApplication
-	switch e.Code {
-	case protocol.CodeMethodNotFound:
+	switch {
+	case e.Own:
+	case e.Code == protocol.CodeMethodNotFound:
 		code = codeMethodNotFound
-	case protocol.CodeInternal:
+	case e.Code == protocol.CodeInternal:
 		code = codeInternal
 	}
-	return &wireError{Code: code, Message: e.Message, Data: &errData{Code: e.Code, ResetAt: e.ResetAt, InUse: e.InUse, Diagnostics: e.Diagnostics}}
+	return &wireError{Code: code, Message: e.Message, Data: &errData{Code: e.Code, Own: e.Own, ResetAt: e.ResetAt, InUse: e.InUse, Diagnostics: e.Diagnostics}}
 }
 
 // Call sends a request and decodes its result into out (which may be nil).
@@ -465,7 +468,7 @@ func decodeError(e *wireError) error {
 	case e.Code == codeCancelled:
 		return context.Canceled
 	case e.Data != nil && e.Data.Code != "":
-		return protocol.DecodeError(protocol.Error{Code: e.Data.Code, Message: e.Message, ResetAt: e.Data.ResetAt, InUse: e.Data.InUse, Diagnostics: e.Data.Diagnostics})
+		return protocol.DecodeError(protocol.Error{Code: e.Data.Code, Message: e.Message, Own: e.Data.Own, ResetAt: e.Data.ResetAt, InUse: e.Data.InUse, Diagnostics: e.Data.Diagnostics})
 	case e.Code == codeMethodNotFound:
 		return protocol.Errorf(protocol.CodeMethodNotFound, e.Message)
 	case e.Code == codeInvalidParams || e.Code == codeInvalidRequest || e.Code == codeParse:

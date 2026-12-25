@@ -135,6 +135,19 @@ func TestErrorCodesRoundTrip(t *testing.T) {
 	if got := protocol.Decode(op.Code, op.Message, nil); !errors.As(got, &oe) || oe.Code != "already_merged" || oe.Message != "PR #12 is merged" {
 		t.Errorf("operation error crossed as %v", got)
 	}
+	// An extension's own code stays its own when it is spelled like one of
+	// the protocol's, and carries none of what the protocol's means.
+	for _, code := range []string{protocol.CodeNotFound, protocol.CodeUndeclared, protocol.CodeUnsupported, protocol.CodeSiteUnavailable, protocol.CodeUnauthorized, protocol.CodeInvalid, protocol.CodeNoCapacity, protocol.CodeRetryAfter, protocol.CodeInternal, protocol.CodeCancelled} {
+		own := protocol.Encode(&extension.OperationError{Code: code, Message: "mine"})
+		var oe *extension.OperationError
+		if got := protocol.DecodeError(*own); !errors.As(got, &oe) || *oe != (extension.OperationError{Code: code, Message: "mine"}) || protocol.ErrorCode(got) != "" {
+			t.Errorf("an extension's own %s crossed as %v", code, got)
+		}
+	}
+	// A peer built before the mark sends none: its code is read by name.
+	if got := protocol.DecodeError(protocol.Error{Code: protocol.CodeNotFound, Message: "mine"}); !errors.Is(got, storage.ErrNotFound) {
+		t.Errorf("an unmarked not_found decoded as %v", got)
+	}
 	hint := protocol.Encode(&protocol.Error{Code: protocol.CodeRetryAfter, ResetAt: &reset})
 	var p extension.RetryHintProvider
 	if got := protocol.Decode(hint.Code, hint.Message, hint.ResetAt); !errors.As(got, &p) || !p.RetryHint().ResetAt.Equal(reset) {

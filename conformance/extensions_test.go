@@ -307,6 +307,18 @@ func (b anyCancelBelt) Call(ctx context.Context, token string, c extension.ToolC
 	return out, err
 }
 
+// blamingBelt answers a call whose handler found nothing as unauthorized, as
+// a toolbelt that took it for one of its own records would.
+type blamingBelt struct{ extension.Toolbelt }
+
+func (b blamingBelt) Call(ctx context.Context, token string, c extension.ToolCall) (extension.ToolResult, error) {
+	out, err := b.Toolbelt.Call(ctx, token, c)
+	if errors.Is(err, storage.ErrNotFound) {
+		err = extension.ErrUnauthorized
+	}
+	return out, err
+}
+
 // anyFileBelt accepts a call naming a file its toolbelt refuses as
 // unauthorized, as a toolbelt that didn't check who sent the file would.
 type anyFileBelt struct{ extension.Toolbelt }
@@ -413,6 +425,13 @@ func TestWeakenedExtensionContractsAreRejected(t *testing.T) {
 		t.Fatalf("silent loss undetected: %v", err)
 	}
 	for _, c := range conformance.ToolbeltCases() {
+		if c.Name == "handler_refusals" {
+			f := toolbeltFixture()
+			f.Belt = blamingBelt{f.Belt}
+			if err := c.Check(f); err == nil || !strings.Contains(err.Error(), "found nothing reached the caller as") {
+				t.Fatalf("a handler's not found told as lost authority undetected: %v", err)
+			}
+		}
 		if c.Name == "operation_namespace" {
 			f := toolbeltFixture()
 			f.Registrar = squattableRegistrar{f.Registrar}

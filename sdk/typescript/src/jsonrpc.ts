@@ -84,6 +84,7 @@ const WireError = t.object(
       t.object(
         {
           code: t.string(),
+          own: t.optional(t.boolean()),
           reset_at: t.optional(t.string()),
           in_use: t.optional(t.boolean()),
           diagnostics: t.optional(
@@ -389,6 +390,12 @@ function encodeError(err: unknown, cancelled: boolean): WireError {
       data: { code: Code.Cancelled },
     };
   const e = encode(err);
+  if (e.own)
+    return {
+      code: codeApplication,
+      message: e.message,
+      data: { code: e.code, own: true },
+    };
   if (e.code === Code.Cancelled)
     return { code: codeCancelled, message: e.message, data: { code: e.code } };
   const code =
@@ -422,6 +429,7 @@ function decodeError(e: WireError): Error {
         message,
       })),
       e.data.in_use,
+      e.data.own,
     );
   if (e.code === codeMethodNotFound)
     return new ProtocolError(Code.MethodNotFound, e.message);
