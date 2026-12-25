@@ -31,7 +31,7 @@ Commands:
        [--key-source S --key-external-id X] [--occurred-at RFC3339]
   work create --kind K [--id ID] [--key-source S --key-external-id X]... [--schema S --data JSON]
   work cancel --id ID [--reason TEXT]       cancel child Work this Work asked for
-  wait --type T[,T...] [--key-source S --key-external-id X]... [--timeout SECONDS] [--after-sequence N] [--description TEXT]
+  wait [--type T[,T...]]... [--key-source S --key-external-id X]... [--timeout SECONDS] [--after-sequence N] [--description TEXT]
   outcome completed|failed|handoff [--summary TEXT] [--schema S --data JSON]
   call OPERATION [--schema S] [--data JSON | --data-file PATH|-] [--output data]
                                             --output data prints only the output's data, on one line, for
@@ -45,6 +45,7 @@ Commands:
   version
 
 Every command accepts --request-id ID to retry safely. Results print as JSON.
+Only a flag shown with ... after it can be given more than once.
 Runs inside an execution: OS_ENDPOINT selects the local endpoint and the
 credential is read from OS_TOKEN_FILE when present (it is replaced when a
 restarted daemon adopts this process), otherwise from OS_TOKEN.
@@ -55,6 +56,23 @@ type list []string
 
 func (l *list) String() string     { return strings.Join(*l, ",") }
 func (l *list) Set(v string) error { *l = append(*l, v); return nil }
+
+// single is a flag that takes one value. A second one is an error, never a
+// silent replacement of the first: the caller meant both.
+type single struct {
+	value        string
+	given, twice bool
+}
+
+func (s *single) String() string { return s.value }
+func (s *single) Set(v string) error {
+	if s.given {
+		s.twice = true
+		return errors.New("given more than once")
+	}
+	s.value, s.given = v, true
+	return nil
+}
 
 type toolbelt struct {
 	env         Env
@@ -113,31 +131,44 @@ func RunToolbelt(version, commit string, args []string, env Env, stdin io.Reader
 
 type toolFlags struct {
 	fs                *flag.FlagSet
-	s                 map[string]*string
+	s                 map[string]*single
 	sources, external list
 }
 
+// newToolFlags takes the names of the command's single-value flags.
 func newToolFlags(names ...string) *toolFlags {
-	f := &toolFlags{fs: flag.NewFlagSet("os", flag.ContinueOnError), s: map[string]*string{}}
+	f := &toolFlags{fs: flag.NewFlagSet("os", flag.ContinueOnError), s: map[string]*single{}}
 	f.fs.SetOutput(io.Discard)
 	for _, n := range append(names, "request-id") {
-		f.s[n] = f.fs.String(n, "", "")
+		f.s[n] = &single{}
+		f.fs.Var(f.s[n], n, "")
 	}
 	f.fs.Var(&f.sources, "key-source", "")
 	f.fs.Var(&f.external, "key-external-id", "")
 	return f
 }
-func (f *toolFlags) get(n string) string { return *f.s[n] }
+func (f *toolFlags) get(n string) string { return f.s[n].value }
 
-// parse permits flags before and after positional arguments.
-func (f *toolFlags) parse(args []string) ([]string, error) {
+// parse permits flags before and after positional arguments, of which the
+// command takes want. Its error is safe to print: it names a flag given twice
+// and is otherwise wrong, never the flag package's own, which quotes the
+// argument.
+func (f *toolFlags) parse(args []string, want int, wrong string) ([]string, error) {
 	var positional []string
 	for {
 		if err := f.fs.Parse(args); err != nil {
-			return nil, err
+			for n, v := range f.s {
+				if v.twice {
+					return nil, fmt.Errorf("--%s takes one value and was given more than once", n)
+				}
+			}
+			return nil, errors.New(wrong)
 		}
 		args = f.fs.Args()
 		if len(args) == 0 {
+			if len(positional) != want {
+				return nil, errors.New(wrong)
+			}
 			return positional, nil
 		}
 		positional = append(positional, args[0])
@@ -235,8 +266,8 @@ func (t *toolbelt) do(f *toolFlags, operation string, input any, pick func(clien
 
 func (t *toolbelt) context(args []string) int {
 	f := newToolFlags()
-	if pos, err := f.parse(args); err != nil || len(pos) != 0 {
-		return t.usage("context takes no arguments")
+	if _, err := f.parse(args, 0, "context takes no arguments"); err != nil {
+		return t.usage(err.Error())
 	}
 	return t.do(f, "read_context", nil, func(r client.ToolResult) any {
 		if r.Context == nil {
@@ -248,15 +279,18 @@ func (t *toolbelt) context(args []string) int {
 
 func (t *toolbelt) emit(args []string) int {
 	f := newToolFlags("type", "delivery-id", "schema", "data", "data-file", "occurred-at")
-	if pos, err := f.parse(args); err != nil || len(pos) != 0 {
-		return t.usage("invalid emit flags")
+	if _, err := f.parse(args, 0, "invalid emit flags"); err != nil {
+		return t.usage(err.Error())
 	}
 	if f.get("type") == "" || f.get("delivery-id") == "" {
 		return t.usage("emit requires --type and --delivery-id")
 	}
 	keys, err := f.keys()
-	if err != nil || len(keys) > 1 {
-		return t.usage("emit accepts at most one paired correlation key")
+	if err != nil {
+		return t.usage(err.Error())
+	}
+	if len(keys) > 1 {
+		return t.usage("emit takes one correlation key: give --key-source and --key-external-id once each")
 	}
 	if at := f.get("occurred-at"); at != "" {
 		if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
@@ -282,8 +316,8 @@ func (t *toolbelt) emit(args []string) int {
 
 func (t *toolbelt) createWork(args []string) int {
 	f := newToolFlags("kind", "id", "schema", "data", "data-file")
-	if pos, err := f.parse(args); err != nil || len(pos) != 0 {
-		return t.usage("invalid work create flags")
+	if _, err := f.parse(args, 0, "invalid work create flags"); err != nil {
+		return t.usage(err.Error())
 	}
 	if f.get("kind") == "" {
 		return t.usage("work create requires --kind")
@@ -308,8 +342,8 @@ func (t *toolbelt) createWork(args []string) int {
 
 func (t *toolbelt) cancelWork(args []string) int {
 	f := newToolFlags("id", "reason")
-	if pos, err := f.parse(args); err != nil || len(pos) != 0 {
-		return t.usage("invalid work cancel flags")
+	if _, err := f.parse(args, 0, "invalid work cancel flags"); err != nil {
+		return t.usage(err.Error())
 	}
 	if f.get("id") == "" {
 		return t.usage("work cancel requires --id")
@@ -322,16 +356,18 @@ func (t *toolbelt) cancelWork(args []string) int {
 }
 
 func (t *toolbelt) wait(args []string) int {
-	f := newToolFlags("type", "timeout", "after-sequence", "description")
-	if pos, err := f.parse(args); err != nil || len(pos) != 0 {
-		return t.usage("invalid wait flags")
+	f := newToolFlags("timeout", "after-sequence", "description")
+	var typeLists list
+	f.fs.Var(&typeLists, "type", "")
+	if _, err := f.parse(args, 0, "invalid wait flags"); err != nil {
+		return t.usage(err.Error())
 	}
 	keys, err := f.keys()
 	if err != nil {
 		return t.usage(err.Error())
 	}
 	types := []string{}
-	for _, ty := range strings.Split(f.get("type"), ",") {
+	for _, ty := range strings.Split(typeLists.String(), ",") {
 		if ty = strings.TrimSpace(ty); ty != "" {
 			types = append(types, ty)
 		}
@@ -362,9 +398,9 @@ func (t *toolbelt) wait(args []string) int {
 
 func (t *toolbelt) outcome(args []string) int {
 	f := newToolFlags("summary", "schema", "data", "data-file")
-	pos, err := f.parse(args)
-	if err != nil || len(pos) != 1 {
-		return t.usage("outcome requires one kind")
+	pos, err := f.parse(args, 1, "outcome requires one kind")
+	if err != nil {
+		return t.usage(err.Error())
 	}
 	switch pos[0] {
 	case "completed", "failed", "handoff":
@@ -398,8 +434,11 @@ var builtinCommands = map[string]string{
 
 func (t *toolbelt) call(args []string) int {
 	f := newToolFlags("schema", "data", "data-file", "output")
-	pos, err := f.parse(args)
-	if err != nil || len(pos) != 1 || pos[0] == "" {
+	pos, err := f.parse(args, 1, "call requires one operation")
+	if err != nil {
+		return t.usage(err.Error())
+	}
+	if pos[0] == "" {
 		return t.usage("call requires one operation")
 	}
 	if o := f.get("output"); o != "" && o != "data" {
