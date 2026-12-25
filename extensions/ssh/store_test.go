@@ -262,7 +262,9 @@ func TestNoStore(t *testing.T) {
 		}},
 		{"a file of another account's that the store's shell reads", ".profile, so a run could change", func(f *storeRemote, bin string) {
 			write(f.t, filepath.Join(f.keeper, ".profile"), "", 0o600)
-			write(f.t, filepath.Join(bin, "ls"), "#!/bin/sh\n/bin/ls \"$@\" | awk '/\\/\\.profile$/ { $3 = 1001 } { print }'\n", 0o700)
+			// The store's own files are the test's, whatever account runs it.
+			another := os.Getuid() + 1
+			write(f.t, filepath.Join(bin, "ls"), fmt.Sprintf("#!/bin/sh\n/bin/ls \"$@\" | awk '/\\/\\.profile$/ { $3 = %d } { print }'\n", another), 0o700)
 		}},
 		{"a link to a file of another account's", ".bashrc (a link), so a run could change", func(f *storeRemote, _ string) {
 			write(f.t, filepath.Join(f.home, ".bashrc"), "", 0o600)
