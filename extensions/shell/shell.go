@@ -41,14 +41,25 @@ const (
 	maxOutputs   = 64
 )
 
-// wrapper, given the segment's records, records its PID there, runs the
-// command with the group's termination signals trapped (so they reach the
-// command with default disposition), then signals any remaining group members
-// and atomically records the exit status.
+// wrapper, given the segment's records, traps the group's termination
+// signals, records its PID there, runs the command (which those signals reach
+// with default disposition), then signals any remaining group members and
+// atomically records the exit status.
+//
+// The trap would also absorb a stop that lands before the command exists, so
+// the command starts from a subshell that restores the default disposition
+// and only then looks for stop.json. A stop writes that file before it
+// signals, so a TERM from before the restore is seen in the file and one
+// from after it ends the subshell: either way the command doesn't run on
+// until SIGKILL, and the wrapper still records the exit as 143.
 const wrapper = `d=$1; shift
-printf '%s\n' "$$" > "$d/pid.tmp" && mv -f "$d/pid.tmp" "$d/pid"
 trap ':' HUP INT TERM
-"$@"
+printf '%s\n' "$$" > "$d/pid.tmp" && mv -f "$d/pid.tmp" "$d/pid"
+(
+trap - HUP INT TERM
+if [ -e "$d/stop.json" ]; then exit 143; fi
+exec "$@"
+)
 c=$?
 trap '' HUP INT TERM
 kill -TERM 0 2>/dev/null
