@@ -155,6 +155,15 @@ func TestToolbeltCheck(t *testing.T) {
 	if !slices.Equal(refused, c.Items) {
 		t.Fatalf("the scheduler refuses %v, doctor names %v", refused, c.Items)
 	}
+	// A binding the config no longer has isn't refused for want of an os: its
+	// launch fails on what is wrong, before any process (bindContainer).
+	gone := runtime.AttemptState{ScopeID: "work", Binding: domain.Binding{Name: "gone", Requires: domain.Capabilities{Toolbelt: extension.ToolbeltCLI}}}
+	if why := d.toolbeltGap()(gone); why != "" {
+		t.Fatalf("a binding that is gone is refused with %q", why)
+	}
+	if _, err := d.bindContainer(ctx, gone, nil, nil, nil); !errors.Is(err, config.ErrDenied) {
+		t.Fatalf("its launch: %v, want it to fail on the binding", err)
+	}
 
 	d = toolbeltDaemon(t, "sdk", "none", "unsaid", "contained")
 	d.noOS = missing

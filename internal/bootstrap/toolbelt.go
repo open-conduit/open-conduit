@@ -93,9 +93,7 @@ func (d *daemon) toolbeltGap() func(runtime.AttemptState) string {
 		return nil
 	}
 	return func(state runtime.AttemptState) string {
-		// As bindContainer reads it: from the current config.
-		container, err := d.configs.Container(state)
-		if !needsOS(state.Binding.Requires, err == nil && container != nil) {
+		if !needsOS(state.Binding.Requires, d.inContainer(state)) {
 			return ""
 		}
 		return d.noOS
