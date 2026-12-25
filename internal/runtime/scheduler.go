@@ -71,6 +71,21 @@ var ErrSecretUnavailable = errors.New("execution secrets unavailable")
 // claimed or charged: the Work stays ready until a host that has one starts it.
 var ErrNoToolbelt = errors.New("no toolbelt for a binding that requires one")
 
+// ErrExtensionNotRunning is a start refused because its launch takes something
+// from an extension that isn't running now (Options.NotRunning). That says
+// nothing about the Work, so nothing is claimed or charged: the Work stays
+// ready until the extension runs.
+var ErrExtensionNotRunning = errors.New("an extension the launch needs isn't running")
+
+// NotRunningError is ErrExtensionNotRunning with what the Work waits for, in
+// words safe to show an operator.
+type NotRunningError struct{ Waiting string }
+
+func (e *NotRunningError) Error() string {
+	return ErrExtensionNotRunning.Error() + ": " + e.Waiting
+}
+func (e *NotRunningError) Is(target error) bool { return target == ErrExtensionNotRunning }
+
 // ErrEnvironmentUnavailable is an extension's run environment layer that
 // could not be had (Options.Environment).
 var ErrEnvironmentUnavailable = errors.New("run environment unavailable")
@@ -147,6 +162,12 @@ type SchedulerOptions struct {
 	// is claimed; a recovery adopts what is already running whatever it says.
 	// Nil refuses nothing.
 	NoToolbelt func(AttemptState) string
+	// NotRunning says which extensions launching an attempt needs and the host
+	// isn't running now, or "" when it runs them all. A start it names any for
+	// is refused (ErrExtensionNotRunning) before its Work is claimed, and so is
+	// the relaunch of an attempt that had started nothing; a recovery that
+	// adopts a run is never asked about. Nil refuses nothing.
+	NotRunning func(context.Context, AttemptState) string
 	// PlaybookDir is the host's playbook directory, passed to every attempt
 	// (ExecutionContext.PlaybookDir).
 	PlaybookDir string
@@ -1665,7 +1686,7 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 	}
 	// Before a gate is asked: a person shouldn't be asked to let in Work that
 	// can't start.
-	if atLimit := limits && limitPass == ""; atLimit || s.options.NoToolbelt != nil {
+	if atLimit := limits && limitPass == ""; atLimit || s.options.NoToolbelt != nil || s.options.NotRunning != nil {
 		next := AttemptState{WorkID: id, ScopeID: ready.ScopeID, Generation: s.options.Generation, Executor: pinned.Executor, Binding: pinned, Grants: granted}
 		if parked != "" {
 			if next, err = s.InspectAttempt(ctx, parked); err != nil {
@@ -1674,6 +1695,9 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 		}
 		if why := s.noToolbelt(next); why != "" {
 			return attempt, fmt.Errorf("%w: %s", ErrNoToolbelt, why)
+		}
+		if err = s.notRunning(ctx, next); err != nil {
+			return attempt, err
 		}
 		if atLimit {
 			if held, err := s.holdAtLimit(ctx, ready, next); err != nil {
@@ -1896,6 +1920,18 @@ func (s *Scheduler) noToolbelt(state AttemptState) string {
 		return ""
 	}
 	return s.options.NoToolbelt(state)
+}
+
+// notRunning is a NotRunningError when launching the attempt needs an extension
+// the host isn't running.
+func (s *Scheduler) notRunning(ctx context.Context, state AttemptState) error {
+	if s.options.NotRunning == nil {
+		return nil
+	}
+	if waiting := s.options.NotRunning(ctx, state); waiting != "" {
+		return &NotRunningError{Waiting: waiting}
+	}
+	return nil
 }
 
 func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptState, executor extension.Executor, resume, recovering bool) (Attempt, error) {
@@ -2282,6 +2318,13 @@ func (s *Scheduler) claimRecovery(ctx context.Context, id domain.ID, mayRelaunch
 	state, err := s.InspectAttempt(ctx, id)
 	if err != nil {
 		return attempt, err
+	}
+	if mayRelaunch && relaunchable(state) {
+		// Nothing runs yet, so it waits as a start does, unclaimed: launched
+		// now it would fail, and spend a retry.
+		if err = s.notRunning(ctx, state); err != nil {
+			return attempt, err
+		}
 	}
 	executor, err := s.executorFor(state)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"testing"
 	"time"
 )
 
@@ -71,4 +72,28 @@ func reapUnder(root string, but ...string) error {
 		return err
 	}
 	return fmt.Errorf("processes survived SIGKILL under %s: %v", root, left)
+}
+
+// childrenRunning lists the direct children of parent whose command is bin.
+func childrenRunning(t *testing.T, parent int, bin string) []proc {
+	t.Helper()
+	cmd := exec.Command("ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "args=")
+	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []proc
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[1] != strconv.Itoa(parent) || f[3] != bin {
+			continue
+		}
+		pid, err1 := strconv.Atoi(f[0])
+		pgid, err2 := strconv.Atoi(f[2])
+		if err1 == nil && err2 == nil {
+			list = append(list, proc{pid: pid, pgid: pgid, args: strings.Join(f[3:], " ")})
+		}
+	}
+	return list
 }

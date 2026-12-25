@@ -495,6 +495,13 @@ func (d *daemon) reportedCode(kind, subject string) string {
 	return d.reported[kind+"\x00"+subject]
 }
 
+// reportedDetail is what the diagnostic says beyond its code (diagnosis).
+func (d *daemon) reportedDetail(kind, subject string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.diagnosed[kind+"\x00"+subject].detail
+}
+
 // daemonChecks are the doctor checks only a running daemon makes.
 var daemonChecks = []string{"storage", "executions", "lease_recovery", "resource_holds", "retention", "routing", "waits", "budgets", "usage_limits", "disabled_scopes", "reconcile_lag", "bindings", "connections", "secrets", "pinned_executors", "toolbelt", "telemetry", "backup_destinations", "recovery_point", "github", "linear", "jira", "bitbucket", "slack", "posthog", "webhooks", "schedule", "resources", "runtime_diagnostics", "introspection", "extensions"}
 

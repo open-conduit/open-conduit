@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -51,6 +52,10 @@ type installed struct {
 	mu      sync.Mutex
 	sources []protocol.SourceDecl
 	hooks   map[string]bool
+	// introduced is set once the package has had its first configure, or
+	// failed it. Until then it knows nothing of its entries, and would answer
+	// a launch as if it had none (down).
+	introduced atomic.Bool
 }
 
 var _ extension.ConfigCandidate = (*installed)(nil)
@@ -442,6 +447,7 @@ func (x *installed) Configure(ctx context.Context) {
 	cx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	err := x.r.Process().Reconfigure(cx)
 	cancel()
+	x.introduced.Store(true)
 	if err != nil {
 		x.d.report("extension_configure", domain.ID(x.m.Name), errorCode(err))
 		return

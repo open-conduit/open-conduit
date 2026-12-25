@@ -1355,10 +1355,17 @@ Provisional, like the rest of the protocol.
   A crash restarts the process with exponential backoff (100 ms to 30 s; the backoff resets after a minute of uptime), followed by `initialize` and `configure`.
   Open artifact writers are aborted.
   A call waits, bounded by its context, for a running process.
+  New Work that can't start without the package waits too, as below.
 - **A first start that fails** for any reason but a deterministic refusal is tried again with the same backoff for as long as something needs the package, with no apply or restart.
-  Until it starts, the Events that reach its routes are [kept](../routing-lifecycle/#route-failures), its webhooks are answered 503, its gates refuse and Work on its executors waits.
+  Until it starts, the Events that reach its routes are [kept](../routing-lifecycle/#route-failures), its webhooks are answered 503, its gates refuse and Work that can't start without it waits, as below.
   The same holds for a refused package, until an apply or a restart starts it.
   `open-conduit doctor` names the package and says why it isn't running.
+
+**Work that waits for a package.**
+Work isn't started while a package its launch asks for something isn't running: its executor, its binding's resource, sandbox or container provider, the provider of a secret it is given, or a package that gives runs in its scope an environment (`run_environment`).
+It stays ready, with no attempt made and no retry or budget spent, and starts once the package runs.
+The Work's page and `open-conduit doctor` name the package.
+A package that only adds operations to a binding holds nothing back: the run starts, and a call to one of them is refused until the package runs.
 
 **Running on demand.**
 The daemon runs a package's process only while something needs it.

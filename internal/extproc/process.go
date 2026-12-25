@@ -225,6 +225,15 @@ func (p *Process) Restarts() int {
 	return p.restart
 }
 
+// Running reports whether the extension has a process that takes calls now.
+// One that crashed has none until it is started again, and one refused
+// (NotRunning included) never does.
+func (p *Process) Running() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.conn != nil && p.fatal == nil && !p.closed
+}
+
 // Err returns the permanent failure, if any.
 func (p *Process) Err() error {
 	p.mu.Lock()
