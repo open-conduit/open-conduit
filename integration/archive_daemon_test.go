@@ -100,10 +100,8 @@ func TestDaemonArchivesAndCompacts(t *testing.T) {
 	}
 	d.extra = []string{"--webhook-addr", "127.0.0.1:0", "--retention-interval", "100ms"}
 	d.start("")
-	// addr is the webhook listener's address. Only a first start can also
-	// wait for a reconcile: a daemon killed mid-scan leaves the scan's lease
-	// behind, and the next start can't scan until that lease runs out.
-	addr := func(reconciled bool) string {
+	// addr is the webhook listener's address, once a scan has completed.
+	addr := func() string {
 		t.Helper()
 		var found, unmet string
 		if !eventually(30*time.Second, func() bool {
@@ -120,7 +118,7 @@ func TestDaemonArchivesAndCompacts(t *testing.T) {
 			}
 			found = m[1]
 			lag := check(r, "reconcile_lag")
-			if reconciled && !strings.Contains(strings.Join(lag.Items, " "), ": reconciled") {
+			if !strings.Contains(strings.Join(lag.Items, " "), ": reconciled") {
 				unmet = fmt.Sprintf("no completed reconcile: %s %v", lag.Code, lag.Items)
 				return false
 			}
@@ -148,7 +146,7 @@ func TestDaemonArchivesAndCompacts(t *testing.T) {
 			t.Fatalf("delivery %s: %d", guid, res.StatusCode)
 		}
 	}
-	listening := addr(true)
+	listening := addr()
 	for i := range archivedDeliveries {
 		post(listening, fmt.Sprintf("guid-%d", i))
 	}
@@ -229,7 +227,7 @@ func TestDaemonArchivesAndCompacts(t *testing.T) {
 	check("archived")
 
 	// A redelivery is still a duplicate, with its original gone from the live log.
-	listening = addr(false)
+	listening = addr()
 	for i := range archivedDeliveries {
 		post(listening, fmt.Sprintf("guid-%d", i))
 	}

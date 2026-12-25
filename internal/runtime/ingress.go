@@ -170,6 +170,10 @@ type Ingress struct {
 	options       IngressOptions
 	mu            sync.RWMutex
 	registrations map[string]ingressRegistration
+	// registered holds the namespace of every source registered here so far,
+	// still registered or not: only those can have a scan of this Ingress in
+	// flight.
+	registered map[string]bool
 	// missed counts, by source name, the deliveries lost since the store
 	// last took a scan for the source (Missed).
 	missed map[string]uint64
@@ -182,6 +186,9 @@ var patience = storage.RetryPolicy{Attempts: math.MaxInt, Backoff: func(n int) t
 	return step/2 + mathrand.N(step/2+1)
 }}
 
+// NewIngress is the one Ingress of a host that has the store to itself, as a
+// daemon does by its lock or its instance lease. So a scan its sources had in
+// flight before is one that no host will finish (Register).
 func NewIngress(store storage.Store, now func() time.Time, options IngressOptions) (*Ingress, error) {
 	if store == nil || now == nil {
 		return nil, storage.ErrInvalid
@@ -210,7 +217,7 @@ func NewIngress(store storage.Store, now func() time.Time, options IngressOption
 	if options.ScanLease <= 0 || options.PageTimeout <= 0 || options.PageTimeout >= options.ScanLease || options.MaxPageItems < 1 || options.MaxPageItems > 10000 || options.MaxScanItems < options.MaxPageItems || options.MaxScanItems > 1000000 || options.MaxScanPages < 1 || options.MaxScanPages > 10000 || options.MaxPageBytes < 1 || options.MaxPageBytes > 64<<20 || options.MaxScanBytes < options.MaxPageBytes || options.MaxScanBytes > 256<<20 {
 		return nil, storage.ErrInvalid
 	}
-	return &Ingress{store: store, patient: storage.Retry(store, patience), now: now, options: options, registrations: map[string]ingressRegistration{}, missed: map[string]uint64{}}, nil
+	return &Ingress{store: store, patient: storage.Retry(store, patience), now: now, options: options, registrations: map[string]ingressRegistration{}, registered: map[string]bool{}, missed: map[string]uint64{}}, nil
 }
 func sourceNamespace(source extension.Source) string {
 	return "core.ingress." + identity(source.Namespace)
@@ -346,6 +353,13 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 			return &IngressConflictError{Err: ErrIngressNamespaceOwned, Namespace: source.Namespace, Name: state.Name, ScopeID: state.Source.ScopeID}
 		}
 		changed := false
+		if state.LeaseToken != "" && !i.registered[source.Namespace] {
+			// The last host stopped, or was killed, with a scan of the source
+			// in flight. It can publish nothing any more, so the source isn't
+			// kept waiting for the lease to run out.
+			state.LeaseToken, state.LeaseUntil = "", time.Time{}
+			changed = true
+		}
 		if state.Name != name || state.Source != source {
 			// The same namespace under a new name is a renamed entry, and
 			// under another Scope one the active generation moved there: the
@@ -394,6 +408,7 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 		return err
 	}
 	i.registrations[name] = ingressRegistration{name: name, source: source, adapter: adapter, interval: interval, families: families, pushOnly: pushOnly}
+	i.registered[source.Namespace] = true
 	if move != nil && i.options.Moved != nil {
 		i.options.Moved(*move)
 	}
