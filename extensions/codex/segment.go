@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // SegmentCommand is the subcommand the executor's own binary runs a
@@ -157,8 +158,14 @@ func runTurn(dir, records string, spec segmentSpec, thread, message string) int 
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(message), events, errs
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() > 0 {
-			return exit.ExitCode()
+		if errors.As(err, &exit) {
+			if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				fmt.Fprintf(errs, "codex was killed: %v\n", ws.Signal())
+				return 128 + int(ws.Signal())
+			}
+			if exit.ExitCode() > 0 {
+				return exit.ExitCode()
+			}
 		}
 		fmt.Fprintf(errs, "segment: could not run codex: %v\n", err)
 		return 127

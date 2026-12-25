@@ -34,8 +34,9 @@ func TestMain(m *testing.M) {
 // fakeCodex plays `codex exec --json`: it records each launch's arguments,
 // stdin and environment as call-N, stdin-N and env-N, starts thread-1 on a
 // fresh launch, waits on a fresh launch for FAKE_BARRIER when it is set,
-// fails with FAKE_FAIL when set, fails a resumed launch before or after its
-// turn starts with FAKE_FAIL_RESUMED "early" or "started", and otherwise ends with FAKE_STATE (default
+// fails with FAKE_FAIL when set, fails a resumed launch before its turn starts,
+// once it has, or once its message is saved too with FAKE_FAIL_RESUMED "early",
+// "started" or "saved", and otherwise ends with FAKE_STATE (default
 // review) as the status its last message is, with the handoff "note N". The
 // tidy file, when there is one, is run before a structured turn's last
 // message, the run directory in $RUN and the turn in $n. A
@@ -45,7 +46,11 @@ func TestMain(m *testing.M) {
 // FAKE_LIMITS there as a token_count's rate_limits, when set, and every turn
 // writes FAKE_ROLLOUT there. Each turn uses FAKE_USAGE ("input
 // cached output", 10 4 3 by default) and reports the thread's running total,
-// as codex does, kept in total-THREAD.
+// as codex does, kept in total-THREAD. As codex does too, it says that a turn
+// started before it saves the turn's message in the thread's session file, and
+// refuses to resume a thread without one; FAKE_DIES "announced" or "started"
+// ends a fresh launch once it has said that of its thread or its turn. Without
+// a CODEX_HOME it does neither.
 const fakeCodex = `#!/bin/sh
 d="$FAKE_DIR"
 n=1; while [ -e "$d/call-$n" ]; do n=$((n+1)); done
@@ -61,14 +66,23 @@ for a in "$@"; do
 done
 thread=$penult
 [ $resume = 0 ] && thread=$(cat "$d/thread" 2>/dev/null || echo thread-1)
+session="$CODEX_HOME/sessions/2026/11/03/rollout-2026-11-03T00-00-00-$thread.jsonl"
+[ $resume = 1 ] && [ -n "$CODEX_HOME" ] && [ ! -e "$session" ] && { echo "Error: no rollout found for thread id $thread" >&2; exit 1; }
 [ $resume = 0 ] && echo '{"type":"thread.started","thread_id":"'"$thread"'"}'
+[ $resume = 0 ] && [ "$FAKE_DIES" = announced ] && exit 1
 if [ -e "$d/context" ] && [ -n "$CODEX_HOME" ]; then
   mkdir -p "$CODEX_HOME/sessions/2026/11/03"
   printf '{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1,"total_tokens":%s}}}}\n' "$(cat "$d/context")" >> "$CODEX_HOME/sessions/2026/11/03/rollout-2026-11-03T00-00-00-$thread.jsonl"
 fi
 [ $resume = 1 ] && [ "$FAKE_FAIL_RESUMED" = early ] && { echo "not signed in" >&2; exit 1; }
 echo '{"type":"turn.started"}'
+[ $resume = 0 ] && [ "$FAKE_DIES" = started ] && exit 1
 [ $resume = 1 ] && [ "$FAKE_FAIL_RESUMED" = started ] && { echo "stream closed" >&2; exit 1; }
+if [ -n "$CODEX_HOME" ]; then
+  mkdir -p "$(dirname "$session")"
+  printf '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"%s"}]}}\n' "$(sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' "$d/stdin-$n" | awk '{printf "%s\\n", $0}')" >> "$session"
+fi
+[ $resume = 1 ] && [ "$FAKE_FAIL_RESUMED" = saved ] && { echo "stream closed" >&2; exit 1; }
 : > "$d/started-$n"
 if [ $resume = 0 ] && [ -n "$FAKE_BARRIER" ]; then
   while [ ! -e "$FAKE_BARRIER" ]; do sleep 0.02; done

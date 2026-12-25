@@ -55,6 +55,13 @@ pwd -P > "$f/cwd"
 env | grep -E '^(ANTHROPIC_[A-Z_]+|OR|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|OS_[A-Z_]+|GIT_[A-Z_0-9]+|PATH|UNRELATED|CLAUDE_CODE_AUTO_COMPACT_WINDOW|HTTPS_PROXY)=' | sort > "$f/env"
 t="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"
 mkdir -p "$t"
+# As claude does: it resumes no session without a message, and starts none under
+# an ID that has a file.
+if [ "$resume" = 1 ]; then
+  grep -q '"type":"user"' "$t/$session.jsonl" 2>/dev/null || { echo "No conversation found with session ID: $session" >&2; exit 1; }
+elif [ -e "$t/$session.jsonl" ]; then
+  echo "Error: Session ID $session is already in use." >&2; exit 1
+fi
 echo '{"type":"system","subtype":"init"}'
 want=${FAKE_MESSAGES:-1}
 n=0
@@ -117,6 +124,9 @@ type memStore struct {
 	works  map[domain.ID]domain.Work
 	hidden map[domain.ID]bool
 	stuck  string
+	// during, when set, is called as each transaction begins, and what it
+	// returns as that transaction ends.
+	during func() func()
 }
 
 func newMemStore() *memStore {
@@ -139,6 +149,9 @@ func (s *memStore) Transact(ctx context.Context, _ storage.Guard, fn func(storag
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.during != nil {
+		defer s.during()()
+	}
 	tx := &memTx{kv: map[string][]byte{}, works: s.works, hidden: s.hidden, stuck: s.stuck}
 	for k, v := range s.kv {
 		tx.kv[k] = v

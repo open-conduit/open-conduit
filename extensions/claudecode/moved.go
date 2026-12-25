@@ -1,11 +1,6 @@
 package claudecode
 
-import (
-	"context"
-
-	"github.com/open-conduit/open-conduit/extension"
-	"github.com/open-conduit/open-conduit/storage"
-)
+import "github.com/open-conduit/open-conduit/extension"
 
 // claude files a session under a key made from its working directory, so a
 // contained Work whose workspace moved with the state directory finds its
@@ -21,14 +16,8 @@ import (
 // it started in (private) to the workspace, contained or not, and its session
 // goes with it. No other Work ever runs in private, so that it is still there
 // says nothing against the move.
-func (e *Executor) adoptMovedSession(ctx context.Context, r extension.RunRequest, configDir, workdir, private string, contained bool) {
-	var rec record
-	err := e.o.Store.Transact(ctx, e.guard(r.Execution.ID, r.Execution.Lease), func(tx storage.Tx) error {
-		var err error
-		rec, err = e.loadRecord(tx, r.Work)
-		return err
-	})
-	if err != nil || rec.Session == "" || rec.Attach == nil {
+func (e *Executor) adoptMovedSession(r extension.RunRequest, rec record, configDir, workdir, private string, contained bool) {
+	if rec.Session == "" || rec.Attach == nil {
 		return
 	}
 	own := rec.Attach.Dir != workdir && (rec.Attach.Dir == private || workdir == private)

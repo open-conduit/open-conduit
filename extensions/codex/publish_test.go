@@ -124,7 +124,7 @@ func TestNewThreadIsShownWhatAFailedTurnTookIn(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.fake, "context"), []byte("250000"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r, res := failedFollowUp(t, f, map[string]string{"CODEX_HOME": home, "FAKE_FAIL_RESUMED": "started"})
+	r, res := failedFollowUp(t, f, map[string]string{"CODEX_HOME": home, "FAKE_FAIL_RESUMED": "saved"})
 	if !slices.Equal(res.ConsumedInputs, []domain.ID{"first", "more"}) {
 		t.Fatalf("consumed %v, want both messages", res.ConsumedInputs)
 	}
@@ -150,11 +150,17 @@ func TestNewThreadIsShownWhatAFailedTurnTookIn(t *testing.T) {
 	}
 }
 
-// #1177: codex that fails before its turn starts (it is signed out, say)
-// has not taken the message in, so it stays core's to present. The turn before
-// it has taken in what it was started with.
-func TestUnstartedFollowUpConsumesNothing(t *testing.T) {
-	if _, res := failedFollowUp(t, newFixture(t), map[string]string{"FAKE_FAIL_RESUMED": "early"}); !slices.Equal(res.ConsumedInputs, []domain.ID{"first"}) {
-		t.Fatalf("consumed %v, want nothing by a turn that never started", res.ConsumedInputs)
+// #1177, #1572: codex that fails before its turn starts (it is signed out,
+// say), or before it has saved the message of one that did, has not taken the
+// message in, so it stays core's to present. The turn before it has taken in
+// what it was started with.
+func TestUnsavedFollowUpConsumesNothing(t *testing.T) {
+	for _, when := range []string{"early", "started"} {
+		t.Run(when, func(t *testing.T) {
+			f := newFixture(t)
+			if _, res := failedFollowUp(t, f, map[string]string{"CODEX_HOME": filepath.Join(f.fake, "home"), "FAKE_FAIL_RESUMED": when}); !slices.Equal(res.ConsumedInputs, []domain.ID{"first"}) {
+				t.Fatalf("consumed %v, want nothing by a turn that never had it", res.ConsumedInputs)
+			}
+		})
 	}
 }

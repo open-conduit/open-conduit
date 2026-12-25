@@ -111,7 +111,7 @@ The next turn resumes the session, except that:
   It is one whose last turn ended with more than `handoff_tokens` of context, because one cache write of a small context soon costs less than reading a large one on every call.
 - **A cold session** starts afresh from the note, or resumes with `cold_turns: resume`.
   It is one whose last turn ended more than `handoff_minutes` ago, so its prompt cache has expired.
-- **A session whose transcript is missing** starts afresh, from the note when there is one.
+- **A session whose transcript is missing, or has no message in it,** starts afresh, from the note when there is one.
 
 Without a note, a large or cold session is resumed.
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,6 +62,22 @@ func body(kind turnKind, args, note string, events string) (string, string) {
 		return args, "## Already waiting\n\n" + events
 	}
 	return strings.TrimSpace(args + " events"), "## Since your last turn\n\n" + events
+}
+
+// cutOffNote tells a turn that resumes its session that the turn before it
+// failed with taken in the session, which core presents to no later attempt;
+// "" when it didn't. The retry's own Event says nothing of them, and claude
+// closes a message left without an answer with a "No response requested." of
+// its own, so without this an agent may well take them for dealt with (#1572).
+// A turn that its time limit ended has a note of its own (renderTurnLimit).
+func cutOffNote(taken, inputs []domain.Event) string {
+	if len(taken) == 0 || slices.ContainsFunc(inputs, func(e domain.Event) bool { return e.Type == domain.TypeExecutionTimeout }) {
+		return ""
+	}
+	return "## Your last turn was cut off\n\n" +
+		"It failed before it was done, and nobody will send you its message again. " +
+		"Look back at that message in this session, whatever the reply after it says. " +
+		"Do what it still needs, and carry on from anything you had already done."
 }
 
 // prompt is the first user message: the playbook skill with its arguments,

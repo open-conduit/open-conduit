@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -14,19 +15,22 @@ import (
 
 // TestRetryIsShownWhatAFailedTurnWasGiven (#1409): however a turn fails, the
 // prompts that reach the retry's thread have its input: once from core when
-// codex never began the turn, once from the thread when it did, and once from
-// the Work's record when that thread is gone.
+// codex never saved it, once from the thread when it did, and once from the
+// Work's record when that thread is gone. A thread codex saved nothing in isn't
+// resumed (#1572): codex refuses one it has no file for.
 func TestRetryIsShownWhatAFailedTurnWasGiven(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		config map[string]any
 		env    map[string]string
-		// took says codex began the turn, and lost that its thread is gone
-		// before the retry.
+		// took says codex saved the turn's message, and lost that its thread
+		// is gone before the retry.
 		took, lost bool
 	}{
 		{name: "the workspace isn't there", config: map[string]any{"dir": "/no/such/dir"}},
 		{name: "codex isn't installed", config: map[string]any{"binary": "/no/such/codex"}},
+		{name: "codex dies once it has a thread", env: map[string]string{"FAKE_DIES": "announced"}},
+		{name: "codex dies as it begins the turn", env: map[string]string{"FAKE_DIES": "started"}},
 		{name: "codex began the turn and failed", env: map[string]string{"FAKE_FAIL": "stream closed"}, took: true},
 		{name: "codex began the turn and its thread is gone", env: map[string]string{"FAKE_FAIL": "stream closed"}, took: true, lost: true},
 	} {
@@ -63,8 +67,9 @@ func TestRetryIsShownWhatAFailedTurnWasGiven(t *testing.T) {
 					return f.executor()
 				},
 				Shown: func(domain.Event) (int, error) {
+					// Each thread has what was saved in it, not what codex was told.
 					all := prompts()
-					if c.lost {
+					if c.lost || c.env["FAKE_DIES"] != "" {
 						all = all[1:]
 					}
 					n := strings.Count(strings.Join(all, "\n"), "please fix")
@@ -73,13 +78,42 @@ func TestRetryIsShownWhatAFailedTurnWasGiven(t *testing.T) {
 					}
 					return n, nil
 				}})
-			last := "call-1"
-			if c.took {
-				last = "call-2"
-			}
+			calls, _ := filepath.Glob(filepath.Join(f.fake, "call-*"))
+			last := "call-" + strconv.Itoa(len(calls))
 			if resumed := strings.Contains(f.read(last), "\nresume\n"); resumed != (c.took && !c.lost) {
 				t.Errorf("the retry resumed: %t\n%s", resumed, f.read(last))
 			}
 		})
+	}
+}
+
+// TestResumedTurnThatDiesUnsavedIsToldAgain (#1572): a turn on the Work's own
+// thread that dies before codex has saved its message took nothing in, though
+// codex said that it started, and the thread is still the Work's to resume.
+func TestResumedTurnThatDiesUnsavedIsToldAgain(t *testing.T) {
+	f := newFixture(t)
+	env := map[string]string{"CODEX_HOME": filepath.Join(f.fake, "home")}
+	ok := f.config(nil, env)
+	env["FAKE_FAIL_RESUMED"] = "started"
+	dies := f.config(nil, env)
+	asked := domain.Event{ID: "asked", Type: "github.comment.human", Data: domain.Payload{Data: json.RawMessage(`{"author":"alice","body":"please \"fix\"\nthe header"}`)}}
+	e := f.executor()
+	run(t, e, request("work-r", "exec-r1", ok))
+	if res := run(t, e, request("work-r", "exec-r2", dies, asked)); res.Outcome.Kind != domain.OutcomeFailed || len(res.ConsumedInputs) != 0 {
+		t.Fatalf("a turn that never had its message: %+v, consumed %v", res.Outcome, res.ConsumedInputs)
+	}
+	env["FAKE_FAIL_RESUMED"] = "saved"
+	if res := run(t, e, request("work-r", "exec-r3", f.config(nil, env), asked)); res.Outcome.Kind != domain.OutcomeFailed || len(res.ConsumedInputs) != 1 {
+		t.Fatalf("a turn whose message codex saved: %+v, consumed %v", res.Outcome, res.ConsumedInputs)
+	}
+	run(t, e, request("work-r", "exec-r4", ok))
+	// Only the last is sent back to a message its thread has unanswered.
+	for n, cut := range map[string]bool{"2": false, "3": false, "4": true} {
+		if !strings.Contains(f.read("call-"+n), "\nresume\n") {
+			t.Fatalf("turn %s left the Work's thread:\n%s", n, f.read("call-"+n))
+		}
+		if in := f.read("stdin-" + n); strings.Contains(in, "## Your last turn was cut off") != cut {
+			t.Fatalf("turn %s was told that the one before it was cut off: %t\n%s", n, !cut, in)
+		}
 	}
 }

@@ -294,6 +294,12 @@ type resultFields struct {
 	// unanswered are the toolbelt calls the segment left without an answer,
 	// for the Work's next turn.
 	unanswered []toolCall
+	// thread is the thread the segment ran on, given whether it has the
+	// message the segment started with, and consumed the injected Events it
+	// has (run.had).
+	thread   string
+	given    bool
+	consumed []domain.Event
 	// Report is the status's write-up for the operator.
 	Report    string  `json:"report,omitempty"`
 	Kind      string  `json:"kind,omitempty"`
@@ -364,9 +370,14 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 	p := rn.parse(turn)
 	f.Turns, f.ToolCalls, f.Tokens, f.total = p.Turns, p.ToolCalls, p.Tokens, p.Total
 	f.Kind = turn.Kind
+	if f.thread = p.Thread; f.thread == "" {
+		// A resumed turn may not announce its thread again.
+		f.thread = turn.Thread
+	}
+	f.given, f.consumed = rn.had(turn, p, f.thread, f.ExitCode != nil && *f.ExitCode == 0)
 	f.unanswered = p.Unanswered
-	if p.Turns == 0 {
-		// Codex never started, so what the turn was to be told still is.
+	if !f.given {
+		// What the turn was to be told still is.
 		f.unanswered = turn.Unanswered
 	}
 	s := statusOf(p.Last)
@@ -451,6 +462,35 @@ func (rn *run) parse(turn turnRecord) parsed {
 	return p
 }
 
+// had is what thread has of what the segment's turns were given: whether it
+// has the message the segment started with, and which injected Events.
+//
+// A turn that ended well (ok) had its message, and so did one the model
+// answered. Any other may not have: codex says that a turn started seconds
+// before it saves the turn's message, and dying in between leaves a thread
+// that never had it. Codex's session file then says which it was. Without
+// proof the message counts as not had, because hearing it twice does less
+// harm than never hearing it.
+func (rn *run) had(turn turnRecord, p parsed, thread string, ok bool) (given bool, consumed []domain.Event) {
+	consumed = rn.consumed()
+	if ok || p.Answered {
+		return true, consumed
+	}
+	if p.FollowUp == nil {
+		// An older version launched a segment with no digest.
+		return turn.Message != "" && messageSaved(turn.CodexHome, thread, turn.Message), consumed
+	}
+	// The driver runs a follow-up only once the turn before it ended well.
+	told := map[string]bool{}
+	for _, digest := range p.FollowUp {
+		told[digest] = true
+	}
+	if !messageSaved(turn.CodexHome, thread, messageDigest(interjection(rn.delivered(told)))) {
+		consumed = slices.DeleteFunc(consumed, func(ev domain.Event) bool { return told[eventDigest(ev.ID)] })
+	}
+	return true, consumed
+}
+
 // lastLine is the last non-empty line of a file, for an error codex gave
 // only on stderr.
 func lastLine(path string) string {
@@ -527,16 +567,11 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 		if f.Status != "" && turn.StatusSchema != "" {
 			schema = turn.StatusSchema
 		}
-		id := threadOf(filepath.Join(rn.records, eventsFile))
-		if id == "" {
-			// A resumed turn may not announce its thread again.
-			id = turn.Thread
-		}
-		if id != "" && turn.Work != "" {
-			if f.Turns > 0 {
-				// Codex began the turn, so its thread has the prompt and the
-				// inputs in it. A segment an earlier version launched kept no
-				// record of them, and core presents them again.
+		if id := f.thread; id != "" && turn.Work != "" {
+			if f.given {
+				// The thread has the prompt and the inputs in it. A segment an
+				// earlier version launched kept no record of them, and core
+				// presents them again.
 				_ = readJSON(filepath.Join(rn.records, inputsFile), &given)
 			}
 			usage := threadUsage(turn.CodexHome, id)
@@ -548,8 +583,12 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			rn.mu.Lock()
 			by := writer{Attempt: turn.Attempt, Epoch: rn.epoch}
 			rn.mu.Unlock()
-			if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, Limited: f.Limited, Taken: slices.Concat(given, rn.consumed()), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
-				return extension.Result{}, err
+			// A new thread without its first message has nothing to resume, and
+			// codex may not have saved it at all: the next turn starts another.
+			if f.given || turn.Thread != "" {
+				if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, Limited: f.Limited, Taken: slices.Concat(given, f.consumed), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
+					return extension.Result{}, err
+				}
 			}
 		}
 		if f.Limited {
@@ -572,10 +611,9 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 		f.Workspace = &ws
 		result.Workspace = &extension.WorkspaceRecord{Kind: ws.Kind, Ref: ws.Ref, Dir: ws.Dir, Summary: ws.Summary, Data: domain.Payload{Schema: ws.Schema, Data: ws.Data}}
 	}
-	consumed := rn.consumed()
-	result.ConsumedInputs = eventIDs(slices.Concat(given, consumed))
+	result.ConsumedInputs = eventIDs(slices.Concat(given, f.consumed))
 	if entries, _ := inboxEntries(filepath.Join(rn.records, inboxDir)); len(entries) > 0 {
-		f.Injected = &injected{Accepted: len(entries), Consumed: len(consumed)}
+		f.Injected = &injected{Accepted: len(entries), Consumed: len(f.consumed)}
 	}
 	outcome.Data = resultData(schema, f)
 	result.Outcome = outcome

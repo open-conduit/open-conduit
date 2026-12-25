@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,21 @@ func body(kind turnKind, args, note, events string) (string, string) {
 		return strings.TrimSpace(args + " handoff"), "## Handoff from your last session\n\n" + strings.TrimSpace(note) + "\n\n## Since your last turn\n\n" + events
 	}
 	return strings.TrimSpace(args + " events"), "## Since your last turn\n\n" + events
+}
+
+// cutOffNote tells a turn that resumes its thread that the turn before it
+// failed with taken in the thread, which core presents to no later attempt; ""
+// when it didn't. The retry's own Event says nothing of them, so without this
+// an agent may well take them for dealt with (#1572). A turn that its time
+// limit ended has a note of its own (renderTurnLimit).
+func cutOffNote(taken, inputs []domain.Event) string {
+	if len(taken) == 0 || slices.ContainsFunc(inputs, func(e domain.Event) bool { return e.Type == domain.TypeExecutionTimeout }) {
+		return ""
+	}
+	return "## Your last turn was cut off\n\n" +
+		"It failed before it was done, and nobody will send you its message again. " +
+		"Look back at that message in this session, whatever the reply after it says. " +
+		"Do what it still needs, and carry on from anything you had already done."
 }
 
 // prompt is the turn's message. Codex has no plugin skills to start a

@@ -99,6 +99,7 @@ func TestDriversAgree(t *testing.T) {
 		had          int
 	}{
 		{"fails", thread + started + "exit 7\n", 7, 1, 0},
+		{"killed", thread + "kill -9 $$\n", 137, 0, 0},
 		{"no thread", started + done, 0, 1, 0},
 		{"follows up", thread + started + done, 0, 2, 2},
 		{"signed out", `[ "$2" = resume ] && exit 5` + "\n" + thread + started + done, 5, 1, 0},
