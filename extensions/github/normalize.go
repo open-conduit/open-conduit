@@ -1063,6 +1063,18 @@ func (n *normalizer) pullObservation(ctx context.Context, p rawPull) (extension.
 	return n.observation("pr/"+strconv.Itoa(p.Number), typ, key, occurred, SchemaPull, payload)
 }
 
+// conflictsKey is the key PR p's conflicts are observed under, and whether
+// they are: only a PR that belongs to an issue or that Work opened has an
+// agent to tell, unless the entry tracks every PR.
+func (n *normalizer) conflictsKey(ctx context.Context, p rawPull) (key domain.CorrelationKey, told bool, err error) {
+	key, ref, err := n.pullKey(ctx, p)
+	if err != nil || ref != nil || n.s.TrackPulls {
+		return key, err == nil, err
+	}
+	told, err = n.owned(ctx, p)
+	return key, told, err
+}
+
 // conflictsObservation reports an open PR GitHub says cannot merge
 // (mergeable false: its head conflicts with its base). p must come from a
 // single PR's read or a webhook body, which carry mergeable. A PR that is
@@ -1073,10 +1085,8 @@ func (n *normalizer) conflictsObservation(ctx context.Context, p rawPull) (exten
 	if p.State != "open" || p.Head.SHA == "" || p.Mergeable == nil || *p.Mergeable {
 		return extension.Observation{}, false, nil
 	}
-	key, ref, err := n.pullKey(ctx, p)
-	if err != nil || ref == nil && !n.s.TrackPulls {
-		// Only a PR that belongs to an issue has an agent to tell, unless
-		// the entry tracks every PR.
+	key, told, err := n.conflictsKey(ctx, p)
+	if err != nil || !told {
 		return extension.Observation{}, false, err
 	}
 	at, err := n.c.CommitTime(ctx, n.s.Repo, p.Head.SHA)

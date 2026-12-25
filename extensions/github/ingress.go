@@ -883,16 +883,16 @@ func (g *Ingress) pullsPage(ctx context.Context, n *normalizer, c cursor, horizo
 	return out, len(items), more, i, nil
 }
 
-// conflicts reads an open PR that belongs to an issue (any open PR when the
-// entry tracks pull requests) on its own, since only
-// that read carries mergeable, and observes it if it has conflicts. GitHub
+// conflicts reads an open PR whose conflicts someone is told of
+// (conflictsKey) on its own, since only that read carries mergeable, and
+// observes it if it has conflicts. GitHub
 // sends no webhook when a PR's mergeability changes (the base branch moving
 // under it), so each generation asks.
 func (g *Ingress) conflicts(ctx context.Context, n *normalizer, p rawPull) ([]extension.Observation, error) {
 	if p.State != "open" {
 		return nil, nil
 	}
-	if _, ref, err := n.pullKey(ctx, p); err != nil || ref == nil && !g.s.TrackPulls {
+	if _, told, err := n.conflictsKey(ctx, p); err != nil || !told {
 		return nil, err
 	}
 	full, err := g.c.Pull(ctx, g.s.Repo, p.Number)

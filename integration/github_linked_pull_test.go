@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -234,5 +235,36 @@ func TestGitHubLinkedPRIsItsOpenersToEdit(t *testing.T) {
 	e.sync()
 	if keys := e.pullKeys(pr); !equal(keys, gh.PullKey(pr)) {
 		t.Fatalf("the PR's news is keyed to %v", keys)
+	}
+}
+
+// The Work that opened a PR hears that it conflicts with its base, whether the
+// description names an issue or not, in an entry that tracks no PRs.
+func TestGitHubOpenerHearsItsPRConflicts(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		for _, by := range []string{"webhook", "scan"} {
+			t.Run(by+"/linked="+strconv.FormatBool(linked), func(t *testing.T) {
+				e := newToolsEnv(t)
+				n, issues := e.claim("Header wobbles", "It wobbles on scroll.", "bug")
+				e.park(issues.ID)
+				opener, pr := e.opensPull("thread-conflicts", "fix/header", "pr:%d:merged")
+				if linked {
+					e.link(pr, "Fixes #"+itoa(n))
+				}
+				no := false
+				e.fake.SetMergeable(pr, &no)
+				if by == "webhook" {
+					e.hook("pull_request", "conflicts", e.fake.PullHook("edited", pr))
+				} else {
+					e.sync()
+				}
+				if got := e.work(opener.ID); got.State != domain.WorkReady || !contains(e.queued(opener.ID), gh.TypePullConflicts) {
+					t.Fatalf("the opener wasn't told: %v %v", got.State, e.queued(opener.ID))
+				}
+				if got := e.work(issues.ID); got.State != domain.WorkWaiting {
+					t.Fatalf("the issue's Work was woken: %v", e.queued(issues.ID))
+				}
+			})
+		}
 	}
 }
