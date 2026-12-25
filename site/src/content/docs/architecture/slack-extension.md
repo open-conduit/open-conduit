@@ -383,7 +383,8 @@ With `failure_replies` enabled, the extension does.
   "reasons": {
     "secret_unavailable": "Connect a model first: https://example.com/connect",
     "auth": "Your model key was refused. Reconnect it: https://example.com/connect",
-    "no_credit": "Your model account is out of credit."
+    "no_credit": "Your model account is out of credit.",
+    "usage_limit": "I'm at my usage limit. I'll carry on {resets_at}."
   }
 }
 ```
@@ -392,6 +393,9 @@ With `failure_replies` enabled, the extension does.
   The text is `reasons`' for the failure's [reason code](../execution-scheduling/#outcomes-handoff-and-retry), else `text`, else a built-in sentence.
   The run's own error never is.
 - **Once for each message a person writes**, however many attempts fail for it.
+- **A message that waits on a [usage limit](../execution-scheduling/#usage-limits) is told too**, with the `usage_limit` text, whether its run met the limit or it arrived while the account was already at it.
+  `{resets_at}` in the text becomes the reset in each reader's own time zone, or "when the limit resets" when it isn't known.
+  The progress message shows the run as waiting, not failed.
 - **Not for a failure that is retried within a minute**, that no person's message led to, whose outcome declared its own reply, or that is over a day old.
 
 ## Feedback buttons
