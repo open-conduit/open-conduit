@@ -56,6 +56,26 @@ export function count(n: number, one: string): string {
   return `${n.toLocaleString("en-GB")} ${one}${n === 1 ? "" : "s"}`;
 }
 
+/** How much Work is open and how much has finished, leaving out a zero. */
+export function tally(open: number, finished: number): string {
+  const n = (x: number) => x.toLocaleString("en-GB");
+  const parts = [];
+  if (open) parts.push(`${n(open)} ${open === 1 ? "is" : "are"} open`);
+  if (finished)
+    parts.push(`${n(finished)} ${finished === 1 ? "has" : "have"} finished`);
+  return parts.length ? `${parts.join(" and ")}.` : "";
+}
+
+/** That none of n Work items is in a state, named as the list's tabs are. */
+export function missed(n: number, state: string): string {
+  const one = n === 1;
+  if (state === "needs you")
+    return one ? "it doesn't need you" : "none need you";
+  if (state === "finished")
+    return one ? "it hasn't finished" : "none have finished";
+  return one ? `it isn't ${state}` : `none are ${state}`;
+}
+
 /** That an agent is starting, and what is being done before it can. */
 export function startingOn(turn: { doing?: string }): string {
   return `starting${turn.doing ? `: ${turn.doing}` : ""}`;

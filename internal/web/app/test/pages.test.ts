@@ -4,8 +4,17 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { build } from "esbuild";
-import type { Panel, View } from "../src/types.ts";
-import { ago, clock, count, long, share, spell } from "../src/words.ts";
+import type { List, Panel, View } from "../src/types.ts";
+import {
+  ago,
+  clock,
+  count,
+  long,
+  missed,
+  share,
+  spell,
+  tally,
+} from "../src/words.ts";
 
 const bundle = await build({
   absWorkingDir: `${import.meta.dirname}/..`,
@@ -57,7 +66,43 @@ test("the list groups Work and says how much of it is running", async () => {
   );
   has(html, "<code>date</code>", 'href="/work?id=w-ask"');
   assert.ok(!text(html).includes("Show the VAT number"));
-  has(text(await page("nomatch", "/?q=nothing")), "Nothing matches");
+});
+
+test("an empty list says nothing matches only when somebody filtered it", async () => {
+  // Everything has finished, and nobody chose a filter.
+  let html = await page("allfinished");
+  has(text(html), "Nothing is open 3 have finished. Show finished");
+  has(html, '<a href="/?g=closed" class="btn">Show finished</a>');
+  assert.ok(!text(html).includes("Nothing matches"));
+
+  html = await page("nomatch", "/?q=nothing");
+  has(text(html), "Nothing matches", "The filters exclude everything.");
+  has(html, '<a href="/" class="btn">Clear filters</a>');
+  assert.ok(!text(html).includes("Show every state"));
+
+  const view = JSON.parse(
+    await readFile(new URL("data/nomatch.json", import.meta.url), "utf8"),
+  ) as View;
+  const drawn = (list: Partial<List>) =>
+    text(draw({ ...view, list: { ...view.list!, ...list } }));
+  has(
+    drawn({ faceted: 1, closed: 1 }),
+    "Nothing matches 1 Work item matches the filters, but it isn't open. Clear filters Show every state",
+  );
+  has(
+    drawn({ faceted: 3, closed: 3, state: "needs you" }),
+    "3 Work items match the filters, but none need you.",
+  );
+  // Another state with nothing in it, with no filter.
+  const none = { empty: "nostate", tokens: undefined };
+  has(
+    drawn({ ...none, state: "running", faceted: 4, closed: 1 }),
+    "Nothing is running 3 are open and 1 has finished. Show every state",
+  );
+  has(
+    drawn({ ...none, state: "finished", faceted: 1, closed: 0 }),
+    "Nothing has finished 1 is open. Show every state",
+  );
 });
 
 test("Needs you asks the question with a form the server takes", async () => {
@@ -381,5 +426,28 @@ test("times and counts", () => {
   assert.deepEqual(
     [count(1, "run"), count(1200, "run")],
     ["1 run", "1,200 runs"],
+  );
+  assert.deepEqual(
+    [tally(0, 1), tally(0, 1200), tally(1, 2), tally(3, 0)],
+    [
+      "1 has finished.",
+      "1,200 have finished.",
+      "1 is open and 2 have finished.",
+      "3 are open.",
+    ],
+  );
+  assert.deepEqual(
+    ["open", "needs you", "finished"].flatMap((s) => [
+      missed(1, s),
+      missed(2, s),
+    ]),
+    [
+      "it isn't open",
+      "none are open",
+      "it doesn't need you",
+      "none need you",
+      "it hasn't finished",
+      "none have finished",
+    ],
   );
 });

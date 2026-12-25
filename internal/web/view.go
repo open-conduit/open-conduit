@@ -369,7 +369,7 @@ type listView struct {
 	More   string `json:"more,omitempty"`
 	Shown  int    `json:"shown"`
 	Closed int    `json:"closed"`
-	// Empty says why nothing is listed: nowork, calm or nomatch.
+	// Empty says why nothing is listed: nowork, calm, nostate or nomatch.
 	Empty   string `json:"empty,omitempty"`
 	Faceted int    `json:"faceted"`
 	State   string `json:"state"`

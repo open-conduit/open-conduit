@@ -13,7 +13,7 @@ import {
   openFor,
 } from "./parts.tsx";
 import type { List, Row, Tab } from "./types.ts";
-import { count, long, share } from "./words.ts";
+import { count, long, missed, share, tally } from "./words.ts";
 
 export function WorkList({ list }: { list: List }) {
   const { view, busy } = usePage();
@@ -350,23 +350,48 @@ function Empty({ list }: { list: List }) {
         <h2>Nothing needs you</h2>
       </div>
     );
+  // A ?g= the list doesn't know has no name.
+  const state = list.state || "in this state";
+  if (list.empty === "nostate") {
+    const open = list.faceted - list.closed;
+    const finished = list.tabs.find((t) => t.label === "Finished");
+    return (
+      <div className="empty-box">
+        <h2>
+          {state === "finished"
+            ? "Nothing has finished"
+            : `Nothing is ${state}`}
+        </h2>
+        {list.faceted > 0 && <p>{tally(open, list.closed)}</p>}
+        {open === 0 && finished ? (
+          <Go href={finished.href} className="btn">
+            Show finished
+          </Go>
+        ) : (
+          <Go href={list.all} className="btn">
+            Show every state
+          </Go>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="empty-box">
       <h2>Nothing matches</h2>
       <p>
         {list.faceted === 0
           ? "The filters exclude everything."
-          : `${count(list.faceted, "Work item")} match the filters. None are ${list.state}.`}
+          : `${count(list.faceted, "Work item")} ${list.faceted === 1 ? "matches" : "match"} the filters, but ${missed(list.faceted, state)}.`}
       </p>
       <div className="row-gap">
-        {list.tokens && (
-          <Go href={list.clear} className="btn">
-            Clear filters
+        <Go href={list.clear} className="btn">
+          Clear filters
+        </Go>
+        {list.faceted > 0 && (
+          <Go href={list.all} className="btn">
+            Show every state
           </Go>
         )}
-        <Go href={list.all} className="btn">
-          Show every state
-        </Go>
       </div>
     </div>
   );

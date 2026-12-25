@@ -179,8 +179,9 @@ type runsData struct {
 	Rows           int
 	// Faceted is how many Work the facets leave, before the state filter.
 	Faceted int
-	// Empty says which empty state shows: "nowork", "calm" (nothing needs
-	// you) or "nomatch"; GroupLabel names the state filtered to.
+	// Empty says which empty state shows: "nowork", "nomatch" (the facets
+	// leave nothing here) or, with no facet set, "calm" (nothing needs you)
+	// or "nostate"; GroupLabel names the state filtered to.
 	Empty, GroupLabel string
 	AllHref           string
 	Fresh             bool
@@ -416,6 +417,9 @@ func runsView(wd world, cl closedSet, q url.Values, now time.Time, label func(st
 		d.GroupLabel = "open"
 	}
 	if rq.G == "waiting" {
+		if rq.W != "" {
+			d.GroupLabel += " for " + waitingLabel(rq.W, label)
+		}
 		d.SubAny = railCell{Label: "Anything", N: counts["waiting"], On: rq.W == "", Href: href(q, "w", "")}
 		for k, n := range waiting {
 			d.Sub = append(d.Sub, railCell{Label: waitingLabel(k, label), N: n, On: rq.W == k, Href: href(q, "w", k)})
@@ -494,10 +498,12 @@ func runsView(wd world, cl closedSet, q url.Values, now time.Time, label func(st
 		switch {
 		case d.Total == 0:
 			d.Empty = "nowork"
-		case rq.G == "attention" && len(d.Tokens) == 0:
+		case len(d.Tokens) > 0:
+			d.Empty = "nomatch"
+		case rq.G == "attention":
 			d.Empty = "calm"
 		default:
-			d.Empty = "nomatch"
+			d.Empty = "nostate"
 		}
 	}
 	return d
