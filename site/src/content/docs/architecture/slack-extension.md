@@ -89,8 +89,9 @@ A thread is keyed `channel/<C>/thread/<ts>`, and every top-level message is a th
 | `slack.message.removed` | A message that is gone. Announced only by push, so one missed is lost |
 | `slack.thread.opened` | A Work [posted](#posting-from-other-work) and owns the thread |
 | `slack.feedback` | A press of a [feedback button](#feedback-buttons) |
+| `slack.refused` | Slack refused a run's [progress message](#progress-messages), with its error |
 
-No executor can emit the last two, because one gives a thread to Work and the other says who pressed.
+No executor can emit the last three, because they give a thread to Work, say who pressed and say what Slack answered.
 A new reply never changes its parent's Event.
 File names are kept, but file contents are never read.
 
@@ -366,6 +367,8 @@ A run lasts from one person's message to the next.
   The button is on the progress message, so a run without one has none.
   Only people in `stop` may press it, and only for a conversation of this entry in that channel.
   The history records who stopped it.
+- **If Slack refuses the message or a change to it**, doctor warns `progress_refused` for a day with Slack's error, and the Work's history says so.
+  The reaction and the replies aren't affected.
 - **Turning it on leaves runs that are already over alone**, except for an `x` on the message of one that failed within the last day.
 
 ## Replies for failed runs

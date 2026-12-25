@@ -43,6 +43,21 @@ type APIError struct{ Method, Code, Detail string }
 
 func (e *APIError) Error() string { return "slack " + e.Method + ": " + e.Code }
 
+// saidOf is a refusal in one line: Slack's error name and, when it gave one,
+// its reason.
+func saidOf(code, detail string) string {
+	if detail == "" {
+		return code
+	}
+	return code + " (" + detail + ")"
+}
+
+// The Web API methods that post a message and change one in place.
+const (
+	methodPost   = "chat.postMessage"
+	methodUpdate = "chat.update"
+)
+
 // messageGone reports whether Slack refused a call because the message it
 // names, or its channel, was deleted: nothing is left to change, and asking
 // again changes nothing.
@@ -484,11 +499,11 @@ func (c *Client) PostMessageIn(ctx context.Context, p Post) (channel, ts string,
 		Channel string `json:"channel"`
 		TS      string `json:"ts"`
 	}
-	if err := c.call(ctx, "chat.postMessage", nil, p, &out); err != nil {
+	if err := c.call(ctx, methodPost, nil, p, &out); err != nil {
 		return "", "", err
 	}
 	if out.TS == "" {
-		return "", "", &APIError{Method: "chat.postMessage", Code: "no_ts"}
+		return "", "", &APIError{Method: methodPost, Code: "no_ts"}
 	}
 	if out.Channel == "" {
 		out.Channel = p.Channel
@@ -519,7 +534,7 @@ type Update struct {
 
 // UpdateMessage replaces a posted message's text and blocks.
 func (c *Client) UpdateMessage(ctx context.Context, u Update) error {
-	return c.call(ctx, "chat.update", nil, u, nil)
+	return c.call(ctx, methodUpdate, nil, u, nil)
 }
 
 type reaction struct {

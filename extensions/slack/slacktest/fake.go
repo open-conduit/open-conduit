@@ -43,7 +43,9 @@ type Server struct {
 	calls    map[string]int
 	limits   map[string][2]int // method -> {retry-after seconds, remaining 429s}
 	postMode string
-	events   int
+	// updateMode is the next chat.update's fault (FailNextUpdate).
+	updateMode string
+	events     int
 
 	noMeta    bool
 	scopes    []string          // nil: the manifest's BotScopes
@@ -279,6 +281,10 @@ func (s *Server) RateLimit(method string, retryAfter, n int) {
 // Slack's response_metadata messages do; "posted:<code>" creates the message
 // and answers ok:false all the same, as Slack says internal_error may.
 func (s *Server) FailNextPost(mode string) { s.mu.Lock(); s.postMode = mode; s.mu.Unlock() }
+
+// FailNextUpdate makes the next chat.update of the app's own message refuse
+// it, as FailNextPost's "refuse:" modes do.
+func (s *Server) FailNextUpdate(mode string) { s.mu.Lock(); s.updateMode = mode; s.mu.Unlock() }
 
 // WithholdMetadata makes listings omit message metadata, as for a token or
 // workspace that does not return it.
@@ -696,12 +702,7 @@ func (s *Server) post(r *http.Request) (apiAnswer, int) {
 	}
 	mode := s.postMode
 	s.postMode = ""
-	if code, ok := strings.CutPrefix(mode, "refuse:"); ok {
-		code, said, _ := strings.Cut(code, ":")
-		answer := apiAnswer{"ok": false, "error": code}
-		if said != "" {
-			answer["response_metadata"] = map[string]any{"messages": []string{said}}
-		}
+	if answer := refusal(mode); answer != nil {
 		return answer, http.StatusOK
 	}
 	ts := s.tick()
@@ -734,6 +735,21 @@ func (s *Server) post(r *http.Request) (apiAnswer, int) {
 	return apiAnswer{"ok": true, "channel": p.Channel, "ts": ts}, http.StatusOK
 }
 
+// refusal is the answer mode "refuse:<code>" or "refuse:<code>:<message>"
+// asks for, nil for any other mode.
+func refusal(mode string) apiAnswer {
+	code, ok := strings.CutPrefix(mode, "refuse:")
+	if !ok {
+		return nil
+	}
+	code, said, _ := strings.Cut(code, ":")
+	answer := apiAnswer{"ok": false, "error": code}
+	if said != "" {
+		answer["response_metadata"] = map[string]any{"messages": []string{said}}
+	}
+	return answer
+}
+
 func (s *Server) update(r *http.Request) apiAnswer {
 	var u struct {
 		Channel string           `json:"channel"`
@@ -750,6 +766,11 @@ func (s *Server) update(r *http.Request) apiAnswer {
 	}
 	if m.BotID != s.botID {
 		return apiAnswer{"ok": false, "error": "cant_update_message"}
+	}
+	mode := s.updateMode
+	s.updateMode = ""
+	if answer := refusal(mode); answer != nil {
+		return answer
 	}
 	// As Slack does: text and blocks are replaced, metadata kept.
 	m.Text, m.Blocks = u.Text, u.Blocks

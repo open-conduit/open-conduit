@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -102,6 +105,22 @@ type progressRecord struct {
 	// again. MessageGone: the person's message was, so it gets no reaction.
 	Gone        bool `json:"gone,omitempty"`
 	MessageGone bool `json:"message_gone,omitempty"`
+	// Refused is the last time Slack refused the progress message, or a
+	// change to it.
+	Refused *progressRefusal `json:"refused,omitempty"`
+}
+
+// progressRefusal is Slack refusing a run's progress message (issue #1401).
+// The pass that met it is over in seconds, so it is kept here for doctor
+// (refusals) and as a TypeRefused Event for the Work's history (refuse).
+type progressRefusal struct {
+	// Method is the call refused, and Code and Detail what Slack said.
+	Method string    `json:"method"`
+	Code   string    `json:"code"`
+	Detail string    `json:"detail,omitempty"`
+	At     time.Time `json:"at"`
+	// Digest is of the blocks refused, which are not sent again.
+	Digest string `json:"digest,omitempty"`
 }
 
 type progressStep struct {
@@ -692,7 +711,8 @@ func (p *Projector) message(ctx context.Context, v *runView) (changed int, settl
 		return 0, false, err
 	}
 	if st.State == IntentFailed {
-		return 0, true, nil // Slack refused the post: nothing to update
+		// Slack refused the post: nothing to update.
+		return 0, true, p.refusedPost(ctx, rec, st)
 	}
 	blocks, d := p.progressBlocks(v.work.ID, pl)
 	if st.State != IntentPosted {
@@ -709,21 +729,29 @@ func (p *Projector) message(ctx context.Context, v *runView) (changed int, settl
 		case state == IntentRecovered:
 			// Found by its marker: what it shows is not known, so it is
 			// updated below.
-		default:
-			return 0, state == IntentFailed || !due && state == IntentPending, nil
+		case state != IntentFailed:
+			return 0, !due && state == IntentPending, nil
 		}
 		if st, err = p.Lookup(ctx, id); err != nil {
 			return changed, false, err
 		}
+		if st.State == IntentFailed {
+			return 0, true, p.refusedPost(ctx, rec, st)
+		}
 	}
-	if st.State == IntentPosted && rec.Digest != d && !rec.Gone {
+	if st.State == IntentPosted && rec.Digest != d && !rec.Gone && (rec.Refused == nil || rec.Refused.Digest != d) {
 		err := p.o.Client.UpdateMessage(ctx, Update{Channel: rec.Channel, TS: st.TS, Text: pl.title, Blocks: raws(blocks)})
+		refused, isRefused := refusedBy(err)
 		switch {
 		case messageGone(err):
 			// Deleted in Slack: it is not posted again. The reaction still
 			// says how the run went.
 			rec.Gone = true
 			return changed, true, p.saveRun(ctx, *rec)
+		case isRefused:
+			// Asking again changes nothing: the message stays as it is
+			// until the plan next changes.
+			return changed, true, p.refuse(ctx, rec, progressRefusal{Method: methodUpdate, Code: refused.Code, Detail: refused.Detail, At: p.o.Now().UTC(), Digest: d})
 		case err != nil:
 			return changed, false, err
 		}
@@ -733,6 +761,98 @@ func (p *Projector) message(ctx context.Context, v *runView) (changed int, settl
 		return 0, true, nil
 	}
 	return changed, true, p.saveRun(ctx, *rec)
+}
+
+// refusedPost records that Slack refused to post rec's progress message, from
+// the post's own record st. It is recorded once, by the pass that posted it
+// or, if that one was cut short, by the next.
+func (p *Projector) refusedPost(ctx context.Context, rec *progressRecord, st IntentState) error {
+	if rec.Refused != nil {
+		return nil
+	}
+	return p.refuse(ctx, rec, progressRefusal{Method: methodPost, Code: st.Code, Detail: st.Detail, At: st.AttemptedAt})
+}
+
+// refuse records r on the run and, unless Slack last refused the run's
+// message for the same reason, accepts it on the run's Work as TypeRefused,
+// derived from the message the run began with. Both commit together. A chain
+// over its causal bounds is recorded by the host and leaves the run's record.
+func (p *Projector) refuse(ctx context.Context, rec *progressRecord, r progressRefusal) error {
+	was := rec.Refused
+	rec.Refused = &r
+	told := was != nil && was.Method == r.Method && was.Code == r.Code
+	if !told && p.o.Log != nil {
+		p.o.Log.Warn("slack refused a progress message", "namespace", p.o.Settings.Namespace, "work", rec.Work, "method", r.Method, "code", r.Code, "detail", r.Detail)
+	}
+	data, err := json.Marshal(Refused{Namespace: p.o.Settings.Namespace, Team: p.o.Settings.Team, Channel: rec.Channel, Thread: rec.Thread,
+		Message: RefusedProgress, Method: r.Method, Code: r.Code, Detail: r.Detail})
+	if err != nil {
+		return err
+	}
+	e := domain.Event{Type: TypeRefused, Source: p.o.Settings.Namespace,
+		DeliveryID: "refused/" + digest(p.o.Settings.Namespace, progressIntent(rec.Work, rec.Run), r.Method, r.Code, r.At.Format(time.RFC3339Nano))[:32],
+		WorkID:     rec.Work, OccurredAt: r.At, ReceivedAt: p.o.Now().UTC(), Data: domain.Payload{Schema: SchemaRefused, Data: data}}
+	err = p.transact(ctx, func(tx storage.Tx) error {
+		if err := p.put(tx, progressKey(rec.Work, rec.Run), *rec); err != nil || told || p.o.Accept == nil {
+			return err
+		}
+		err := p.o.Accept(tx, domain.ID(p.o.Settings.Scope), rec.Run, e)
+		if errors.Is(err, inproc.ErrCausalLimit) {
+			return nil
+		}
+		return err
+	})
+	if errors.Is(err, inproc.ErrCausalLimit) {
+		return nil // the host's answer at commit: the record is kept
+	}
+	return err
+}
+
+// refusalWindow is how long doctor reports a refused progress message.
+const refusalWindow = 24 * time.Hour
+
+// progressRefusals are the runs whose progress message, or a change to it,
+// Slack refused within refusalWindow.
+type progressRefusals struct {
+	runs int
+	// last is the latest refusal, and work the Work it was for.
+	last progressRefusal
+	work domain.ID
+}
+
+// note says what was refused in a doctor item.
+func (r progressRefusals) note() string {
+	runs := "1 run"
+	if r.runs != 1 {
+		runs = strconv.Itoa(r.runs) + " runs"
+	}
+	return fmt.Sprintf("Slack refused the progress message of %s in the last day, last at %s for Work %s: %s answered %s",
+		runs, r.last.At.UTC().Format(time.RFC3339), r.work, r.last.Method, saidOf(r.last.Code, r.last.Detail))
+}
+
+// refusals reads what doctor reports from the runs' records, so it stands
+// after the pass that met a refusal, the run's end and a restart.
+func (p *Projector) refusals(ctx context.Context) (progressRefusals, error) {
+	var out progressRefusals
+	err := storage.View(ctx, p.o.Store, p.o.Now(), func(tx storage.Tx) error {
+		out = progressRefusals{}
+		rows, err := tx.List(p.ns, "progress/")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			var rec progressRecord
+			if json.Unmarshal(row.Value, &rec) != nil || rec.Refused == nil || p.o.Now().Sub(rec.Refused.At) > refusalWindow {
+				continue
+			}
+			out.runs++
+			if out.runs == 1 || rec.Refused.At.After(out.last.At) {
+				out.last, out.work = *rec.Refused, rec.Work
+			}
+		}
+		return nil
+	})
+	return out, err
 }
 
 // react replaces the reaction last set on the person's message with name.

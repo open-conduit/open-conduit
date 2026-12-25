@@ -130,6 +130,9 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 	if e.Type == TypeFeedback {
 		return feedback(in)
 	}
+	if e.Type == TypeRefused {
+		return refused(in)
+	}
 	if !strings.HasPrefix(e.Type, "slack.message.") {
 		return extension.Skip("not a Slack message"), nil
 	}
@@ -378,6 +381,30 @@ func feedback(in extension.RouteInput) (extension.RouteDecision, error) {
 		return extension.Skip("feedback on a reply in a thread this Work does not hold"), nil
 	}
 	return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: p.Value + " feedback from slack:" + p.User + " on a reply"}, nil
+}
+
+// refused keeps a message Slack refused in the history of the Work it was
+// for, as feedback keeps a press: nothing wakes for it, since the agent
+// neither wrote the message nor can correct it.
+func refused(in extension.RouteInput) (extension.RouteDecision, error) {
+	e := in.Event.Event
+	if in.Work == nil {
+		return extension.Skip("a refused message is recorded only on the Work it was for"), nil
+	}
+	var p Refused
+	if e.Data.Schema != SchemaRefused || json.Unmarshal(e.Data.Data, &p) != nil {
+		return extension.Skip("not a refused message payload"), nil
+	}
+	if e.Source != p.Namespace {
+		return extension.Skip("a refused message comes only from its entry's own source"), nil
+	}
+	if _, ok := settingsFor(in.Scope, p.Namespace); !ok {
+		return extension.Skip("no slack entry in this scope reads " + p.Namespace), nil
+	}
+	if held, _ := holds(*in.Work, p.Namespace, p.Channel, p.Thread); !held {
+		return extension.Skip("a message refused in a thread this Work does not hold"), nil
+	}
+	return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "Slack refused the " + p.Message + " message: " + p.Code}, nil
 }
 
 // startReason says what let a message start a conversation.
