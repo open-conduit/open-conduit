@@ -13,9 +13,10 @@ import (
 	"github.com/open-conduit/open-conduit/client"
 )
 
-// askingClaude is daemonClaude with a mode more: ask, in which it asks for its
-// workspace through the toolbelt's MCP server unless it has one. Each run says
-// where it is and what a.txt holds there.
+// askingClaude is daemonClaude with two modes more: ask, in which it asks for its
+// workspace through the toolbelt's MCP server unless it has one, and ship, in
+// which it commits a change there and pushes it. Each run says where it is and
+// what a.txt holds there.
 func askingClaude(t *testing.T) string {
 	t.Helper()
 	const at = "case \"$mode\" in\n"
@@ -34,6 +35,9 @@ if [ "$mode" = ask ] && [ ! -e a.txt ] && [ ! -e "$f/asked-$(printf %s "$OS_EXEC
     '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call","arguments":{"operation":"resource.acquire"}}}' \
     '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"call","arguments":{"operation":"resource.refresh"}}}' \
     | env OS_ENDPOINT="$ep" OS_TOKEN_FILE="$tf" "$cmd" mcp >> "$f/mcp-out"
+fi
+if [ "$mode" = ship ]; then
+  { echo v2-changed > a.txt && git -c user.name=t -c user.email=t@t commit -qam 'change a' && git push -q -u origin HEAD; } > "$f/shipped" 2>&1 || echo failed >> "$f/shipped"
 fi
 `+at, 1)
 }
@@ -138,7 +142,8 @@ func (d *onDemandDrill) settled() string {
 // TestDaemonMakesAWorkspaceOnDemand: a turn that needs no files starts without
 // a workspace and leaves none behind. One that asks for it parks, and goes on
 // in the same session in a workspace at the version its Work has been reading,
-// though the repository has moved on since. Later turns start there.
+// though the repository has moved on since. Later turns start there, and can
+// commit and push from it.
 func TestDaemonMakesAWorkspaceOnDemand(t *testing.T) {
 	d := newOnDemandDrill(t, nil)
 	first := gitCmd(t, d.other, "rev-parse", "HEAD")
@@ -190,6 +195,17 @@ func TestDaemonMakesAWorkspaceOnDemand(t *testing.T) {
 	runs, told = d.turn()
 	if len(runs) != 1 || runs[0] != (ran{session, "1", workspace, "v2"}) || strings.Contains(told, ready) {
 		t.Fatalf("the next turn ran as %+v and was told:\n%s", runs, told)
+	}
+
+	d.mode("ship")
+	d.turn()
+	if out := readFile(t, filepath.Join(d.root, "shipped")); out != "" {
+		t.Fatalf("it couldn't commit and push from its workspace: %s", out)
+	}
+	branch := gitCmd(t, workspace, "rev-parse", "--abbrev-ref", "HEAD")
+	origin := filepath.Join(d.root, "origin.git")
+	if got := gitCmd(t, origin, "show", branch+":a.txt"); got != "v2-changed" || gitCmd(t, origin, "rev-parse", branch+"~1") != first {
+		t.Errorf("branch %s was pushed with %q in a.txt, on another commit than %s", branch, got, first)
 	}
 	if got := d.settled(); got != "made" {
 		t.Errorf("the asks were settled as %q", got)

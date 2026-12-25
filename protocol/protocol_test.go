@@ -203,6 +203,11 @@ var contractOnly = map[string]string{
 	// providers don't need it: docker's runs share the host's files and
 	// ssh's reach the socket over ssh's own forward.
 	"container_provider.deliver_forward": "extension.ContainerForwardDeliverer.DeliverForward",
+	// No bundled provider makes anything a run can use where it already is: a
+	// workspace isn't, and is what they make (#1298). The branches example is.
+	"provider.make":   "extension.InstanceProvider.MakeInstance",
+	"provider.reach":  "extension.InstanceProvider.ReachInstance",
+	"provider.remove": "extension.InstanceProvider.RemoveInstance",
 }
 
 func TestCatalogueMapsEveryMethodToAShippedUse(t *testing.T) {
@@ -396,6 +401,7 @@ func TestEveryMethodIsReachable(t *testing.T) {
 	m.Provides.SecretSchemes = []protocol.SecretSchemeDecl{{Scheme: "chat-vault", Writable: true}}
 	m.Provides.BackupDestinations = []protocol.BackupDestinationDecl{{Type: "chat-bucket", Prune: true}}
 	m.Provides.Resources[0].Sweep, m.Provides.Resources[0].Unsaved, m.Provides.Resources[0].Refresh, m.Provides.Resources[0].Read, m.Provides.Resources[0].Sites = true, true, true, true, true
+	m.Provides.Resources[0].Accesses = []extension.ResourceAccess{{Name: "connect", Kind: "branch"}}
 	m.Provides.Probes = []protocol.ProbeInfo{{Name: "accounts", Summary: "the signed-in accounts"}}
 	for _, p := range protocol.KnownPermissions {
 		m.Permissions = append(m.Permissions, p.Name)

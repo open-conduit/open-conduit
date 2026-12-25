@@ -3,8 +3,7 @@ package bootstrap
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -339,8 +338,8 @@ func (d *daemon) observeResource(ctx context.Context, rec observability.Record) 
 		return
 	}
 	rec.At = d.now()
-	id := sha256.Sum256([]byte(rec.Name + "\x00" + string(rec.Correlation.ExecutionID) + "\x00" + rec.At.UTC().Format(time.RFC3339Nano)))
-	rec.Attributes["record_id"] = hex.EncodeToString(id[:])
+	// Each is its own occurrence, and a run may ask twice in one tick of the clock.
+	rec.Attributes["record_id"] = rand.Text()
 	if err := storage.View(context.WithoutCancel(ctx), d.coord, rec.At, func(tx storage.Tx) error {
 		x, err := tx.Execution(rec.Correlation.ExecutionID)
 		rec.Correlation.TraceID, rec.Correlation.ExecutorBinding = x.TraceID, x.ExecutorBinding

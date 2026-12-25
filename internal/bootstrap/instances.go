@@ -38,8 +38,8 @@ const (
 	instanceTimeout = 5 * time.Minute
 	// reachTimeout bounds asking it how an instance is reached.
 	reachTimeout = 30 * time.Second
-	// instanceWait is how long a call waits for the instance it asks for. A
-	// toolbelt client gives up after a minute.
+	// instanceWait is how long a call waits for the instance it asks for
+	// (Options.instanceWait). A toolbelt client gives up after a minute.
 	instanceWait = 40 * time.Second
 	// instanceCalls bounds the instances made and removed at once.
 	instanceCalls = 16
@@ -69,9 +69,9 @@ type instanceRun struct {
 
 // acquireInput is extension.AcquireResource's input.
 type acquireInput struct {
-	Resource string `json:"resource,omitempty" jsonschema:"the resource you are granted, by its name; leave it out for your workspace"`
-	Access   string `json:"access,omitempty" jsonschema:"how you want to reach it, one of the ways you are granted; may be left out when there is only one"`
-	Name     string `json:"name,omitempty" jsonschema:"a name of your choice, for a second one where you may have several"`
+	Resource string `json:"resource,omitempty" doc:"the resource you are granted, by its name; leave it out for your workspace"`
+	Access   string `json:"access,omitempty" doc:"how you want to reach it, one of the ways you are granted; may be left out when there is only one"`
+	Name     string `json:"name,omitempty" doc:"a name of your choice, for a second one where you may have several"`
 }
 
 // instanceAnswer is extension.AcquireResource's answer for an instance.
@@ -180,7 +180,7 @@ func (d *daemon) acquireInstance(ctx context.Context, a extension.Authority, in 
 	asked(string(found))
 
 	var run *instanceRun
-	wait := time.NewTimer(instanceWait)
+	wait := time.NewTimer(d.o.instanceWait)
 	defer wait.Stop()
 	for waiting := i.State == runtime.InstanceMaking; waiting; {
 		if run = d.startInstance(i); run == nil {
