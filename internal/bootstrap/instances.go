@@ -139,6 +139,9 @@ func (d *daemon) acquireInstance(ctx context.Context, a extension.Authority, in 
 		return refuse("access_denied", "this run may reach "+grant.Name+" only by: "+strings.Join(names, ", "))
 	}
 	attrs["resource.access"] = access.Name
+	if d.o.DryRun {
+		return refuse("dry_run", "nothing is made in a dry run; carry on without it")
+	}
 	if in.Name != "" && !extension.InstanceName(in.Name) {
 		return refuse("invalid_name", "a name is up to 63 lower-case letters, digits, - and _, and starts with a letter")
 	}
@@ -443,8 +446,12 @@ func (d *daemon) releaseInstance(ctx context.Context, i runtime.Instance, failed
 
 // reconcileInstances goes on with every instance that is due: one a stopped
 // daemon left half made, one whose outcome isn't known, one whose owner has
-// ended. It runs in the background, once per interval and when a run ends.
+// ended. It runs in the background, once per interval and when a run ends, and
+// never in a dry run, whose state may be a copy of a daemon's that has them.
 func (d *daemon) reconcileInstances() {
+	if d.o.DryRun {
+		return
+	}
 	s := &d.instances
 	s.mu.Lock()
 	now := d.now()

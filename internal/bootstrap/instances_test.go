@@ -112,6 +112,14 @@ func TestInstancesUntilTheirProviderKnows(t *testing.T) {
 	}
 
 	ask("oc-one")
+	d.o.DryRun = true
+	if pass(); len(p.ids) != 0 {
+		t.Errorf("a dry run asked the provider about %q", p.ids)
+	}
+	if _, err = d.acquireInstance(ctx, extension.Authority{ScopeID: "s", WorkID: "w", ExecutionID: "x", Resources: []extension.ResourceGrant{{Name: "it", Provider: "things", Access: p.Accesses()}}}, acquireInput{Resource: "it"}); err == nil || !strings.Contains(err.Error(), "dry run") {
+		t.Errorf("asked in a dry run: %v", err)
+	}
+	d.o.DryRun = false
 	pass()
 	if pass(); len(p.ids) != 1 {
 		t.Fatalf("it was asked %d times at once, want it left alone for a while", len(p.ids))

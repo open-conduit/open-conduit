@@ -896,13 +896,6 @@ func (v *validator) registration(p string, b Binding) {
 	}
 }
 
-// sandboxed checks a binding that declares a sandbox: a registered provider
-// that accepts its config, an executor config (alone and with each grant)
-// the executor can run in a sandbox (not for a container, whose executor
-// keeps its config in the Work's own home), and a resource that wouldn't give the sandboxed
-// executor a workspace that writes through to the operator's own files (a
-// git worktree, whose commits go through the main checkout's .git) or runs
-// setup outside the sandbox.
 // asks reports whether a run of the binding may ask for a resource to be made.
 func (b Binding) asks() bool {
 	return slices.Contains(b.Operations, extension.AcquireResource) || slices.ContainsFunc(b.Grants, func(g Grant) bool { return slices.Contains(g.Operations, extension.AcquireResource) })
@@ -1039,6 +1032,13 @@ func (v *validator) secretStore(st SecretStoreSettings) {
 	}
 }
 
+// sandboxed checks a binding that declares a sandbox: a registered provider
+// that accepts its config, an executor config (alone and with each grant)
+// the executor can run in a sandbox (not for a container, whose executor
+// keeps its config in the Work's own home), and a resource that wouldn't give the sandboxed
+// executor a workspace that writes through to the operator's own files (a
+// git worktree, whose commits go through the main checkout's .git) or runs
+// setup outside the sandbox.
 func (v *validator) sandboxed(p string, b Binding) {
 	if b.Sandbox != nil {
 		check, ok := v.reg.Sandboxes[b.Sandbox.Provider]
