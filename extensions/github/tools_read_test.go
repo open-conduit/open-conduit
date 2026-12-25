@@ -282,9 +282,7 @@ func TestReadPagesStayAtTheirCommit(t *testing.T) {
 			in := maps.Clone(tc.in)
 			for {
 				out := l.read(t, tc.op, in)
-				if data, _ := json.Marshal(out); len(data) > 80<<10 {
-					t.Fatalf("page %d is %d bytes", pages, len(data))
-				}
+				shown(t, out)
 				if out[tc.at] != third {
 					t.Fatalf("page %d is at %v", pages, out[tc.at])
 				}

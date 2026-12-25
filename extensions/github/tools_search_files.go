@@ -37,8 +37,10 @@ const (
 	// maxMatchText is how much of a matching line is shown, around the
 	// match.
 	maxMatchText = 300
-	// maxUnsearched is how many of the files a search left out it names.
-	maxUnsearched = 20
+	// maxUnsearched is how many of the files a search left out it names, and
+	// unsearchedRoom what their names may take of a reply.
+	maxUnsearched  = 20
+	unsearchedRoom = maxReply / 8
 )
 
 type fileSearchInput struct {
@@ -114,7 +116,8 @@ func (t *Tools) fileSearch(ctx context.Context, b *bound, data json.RawMessage) 
 	if !in.Regexp && !in.IgnoreCase {
 		literal = []byte(in.Text)
 	}
-	files, room, full := []foundFile{}, maxDiffText, false
+	out := at.in(map[string]any{"repo": repo})
+	files, room, full := []foundFile{}, replyRoom(out, nil)-unsearchedRoom, false
 	searched, total, shown, matched := 0, 0, 0, 0
 	p, err := t.textFiles(ctx, src, at.sha, wanted, func(path string, content []byte) {
 		searched++
@@ -136,9 +139,9 @@ func (t *Tools) fileSearch(ctx context.Context, b *bound, data json.RawMessage) 
 				continue
 			}
 			l := fmt.Sprintf("%6d %s\n", n, excerpt(line, found[0], found[1]))
-			cost := len(l)
+			cost := textSize(l)
 			if text.Len() == 0 {
-				cost += len(path) + diffFileCost
+				cost += jsonSize(foundFile{Path: path}, 3)
 			}
 			if cost > room && shown > 0 {
 				full = true
@@ -159,7 +162,7 @@ func (t *Tools) fileSearch(ctx context.Context, b *bound, data json.RawMessage) 
 		return nil, err
 	}
 
-	out := at.in(map[string]any{"repo": repo, "files": files, "total_matches": total, "matched_files": matched, "searched_files": searched})
+	out["files"], out["total_matches"], out["matched_files"], out["searched_files"] = files, total, matched, searched
 	var notes []string
 	if searched == 0 && len(paths) > 0 {
 		notes = append(notes, "paths match no text file at this commit")
@@ -174,7 +177,7 @@ func (t *Tools) fileSearch(ctx context.Context, b *bound, data json.RawMessage) 
 		}
 	}
 	if unsearched > 0 {
-		out["unsearched"] = names
+		out["unsearched"] = fitPaths(names, unsearchedRoom)
 		notes = append(notes, fmt.Sprintf("%d files weren't searched, as they are over %d MiB or .gitattributes keeps them out of the repository's archives (export-ignore); unsearched names them, up to %d, and %s reads one", unsearched, maxFileView>>20, maxUnsearched, OpFileView))
 	}
 	if !p.whole {

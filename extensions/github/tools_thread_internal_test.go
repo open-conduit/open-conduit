@@ -32,7 +32,7 @@ func readPart(t *testing.T, th *thread, next string) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if limit := maxThreadReply + 100; len(shown) > limit {
+	if limit := maxReply + 100; len(shown) > limit {
 		t.Fatalf("a reply of %d bytes, over %d", len(shown), limit)
 	}
 	return out

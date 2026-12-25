@@ -2,30 +2,17 @@ package github
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // An issue's or a PR's thread: its body and every comment on it. One that
 // fits a reply is given whole. A longer one comes in parts, first the body
 // and the newest comments, then with next the comments before those, and so
 // on to the first.
-
-const (
-	// maxThreadReply bounds a reply, in bytes of the indented JSON an agent
-	// is shown (never fewer than its characters). Claude Code (2.1.358)
-	// moves a tool result past 50,000 characters into a file, which an agent
-	// without file tools can't read, and Codex (0.164.0) cuts the middle out
-	// of one past 10,000 tokens, about 40,000 bytes.
-	maxThreadReply = 36000
-	// threadNotes is what a part's next, note and counts take of it.
-	threadNotes = 1000
-)
 
 // thread is a thread to read. about is what its first reply says besides
 // the body and comments.
@@ -124,13 +111,13 @@ func (t *thread) reply(next string) (map[string]any, error) {
 		maps.Copy(out, t.about)
 		out["body"], out["comments"] = t.body, t.comments
 		size := jsonSize(out, 1)
-		if size <= maxThreadReply {
+		if size <= maxReply {
 			return out, nil
 		}
 		if changes, ok := out["changes"].(map[string]any); ok {
 			// The files listed give way to the thread, down to a quarter
 			// of the reply: github.pr.diff lists them all.
-			out["changes"] = fitFiles(changes, max(maxThreadReply/4, maxThreadReply-threadNotes-(size-jsonSize(changes, 2))))
+			out["changes"] = fitFiles(changes, max(maxReply/4, maxReply-replyNotes-(size-jsonSize(changes, 2))))
 		}
 		delete(out, "body")
 		delete(out, "comments")
@@ -160,7 +147,6 @@ func (t *thread) reply(next string) (map[string]any, error) {
 			bodyLeft = t.body[m.body:]
 		}
 	}
-	roomLeft := func() int { return maxThreadReply - threadNotes - jsonSize(out, 1) }
 
 	// The body has the room the comments don't need, and at least half.
 	if next == "" || bodyLeft != "" {
@@ -170,7 +156,7 @@ func (t *thread) reply(next string) (map[string]any, error) {
 		}
 		start, whole := m.body, len(t.body)
 		out["body"], out["body_part"] = "", partOf(whole, whole, whole)
-		room := roomLeft()
+		room := replyRoom(out, nil)
 		end := start + fitText(bodyLeft, room-min(room/2, commentsSize))
 		out["body"], out["body_part"], m.body = t.body[start:end], partOf(start, end, whole), end
 		if end == whole {
@@ -184,7 +170,7 @@ func (t *thread) reply(next string) (map[string]any, error) {
 	// The comments, newest first until one doesn't fit. The newest is given
 	// in part when it has to be, so a comment of any length can be read. One
 	// is given only with some of its text, or it would be passed over unread.
-	n, room := len(left), roomLeft()
+	n, room := len(left), replyRoom(out, nil)
 	for n > 0 {
 		c := left[n-1]
 		mark, size := markOf(c), jsonSize(c, 3)
@@ -253,30 +239,4 @@ func (c commentView) part(start, end int) commentView {
 
 func partOf(start, end, whole int) string {
 	return fmt.Sprintf("bytes %d-%d of %d", start+1, end, whole)
-}
-
-// jsonSize is what v takes of a reply, as the indented JSON an agent is
-// shown, nested depth deep.
-func jsonSize(v any, depth int) int {
-	prefix := strings.Repeat("  ", depth)
-	b, _ := json.MarshalIndent(v, prefix, "  ")
-	return len(prefix) + len(b) + len(",\n")
-}
-
-// fitText is how many bytes of s, in whole characters, take at most room as
-// JSON, which escapes some.
-func fitText(s string, room int) int {
-	for i, r := range s {
-		size := utf8.RuneLen(r)
-		switch {
-		case r == '\n', r == '\r', r == '\t', r == '"', r == '\\':
-			size = 2
-		case r < ' ', r == '<', r == '>', r == '&', r == '\u2028', r == '\u2029', r == utf8.RuneError:
-			size = 6
-		}
-		if room -= size; room < 0 {
-			return i
-		}
-	}
-	return len(s)
 }
