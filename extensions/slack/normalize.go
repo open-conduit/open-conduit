@@ -39,8 +39,8 @@ const (
 	// it input. The family is sealed, so no executor can emit one.
 	TypeFeedback = "slack.feedback"
 	// TypeRefused is Slack refusing a message the projector sent for a Work,
-	// with nobody else to tell (Refused). The projector accepts it on that
-	// Work; like TypeFeedback it is history, never input, and sealed.
+	// with no tool call waiting to be told (Refused). The projector accepts it
+	// on that Work; like TypeFeedback it is history, never input, and sealed.
 	TypeRefused = "slack.refused"
 )
 
@@ -90,17 +90,43 @@ type Feedback struct {
 // RefusedLoss is the declared loss limitation of TypeRefused.
 const RefusedLoss = "accepted by the projector as Slack answers its call; Slack keeps no record of a call it refused, so nothing upstream re-derives it"
 
-// RefusedProgress is the Refused.Message of a run's progress message.
-const RefusedProgress = "progress"
+// Refused.Message values: what the message was.
+const (
+	// RefusedProgress is a run's progress message.
+	RefusedProgress = "progress"
+	// RefusedReply is a reply an outcome declared, or a slack.reply that a
+	// pass finished after the call had been told it was pending.
+	RefusedReply = "reply"
+	// RefusedFailure is the reply for a failed run (failure_replies).
+	RefusedFailure = "failure_reply"
+	// RefusedPrompt is an approval or a question posted in a thread, and
+	// RefusedRequest one sent to a person (request_messages).
+	RefusedPrompt  = "prompt"
+	RefusedRequest = "request_message"
+	// RefusedPost and RefusedUpload are a slack.post and a slack.upload that
+	// a pass finished, as for RefusedReply.
+	RefusedPost   = "post"
+	RefusedUpload = "upload"
+)
 
-// Refused is the SchemaRefused payload: which message for which thread Slack
-// refused, and what it said.
+// refusedWords is a Refused.Message as it is said to a person.
+func refusedWords(message string) string {
+	if message == RefusedProgress {
+		return "progress message"
+	}
+	return strings.ReplaceAll(message, "_", " ")
+}
+
+// Refused is the SchemaRefused payload: which message Slack refused, where it
+// was for, and what Slack said.
 type Refused struct {
 	Namespace string `json:"namespace"`
 	Team      string `json:"team,omitempty"`
-	Channel   string `json:"channel"`
-	Thread    string `json:"thread"`
-	// Message is what the message was (RefusedProgress).
+	// Channel is the channel the message was for, or the person's user ID for
+	// a direct message; Thread is "" when it was for no thread.
+	Channel string `json:"channel"`
+	Thread  string `json:"thread"`
+	// Message is what the message was (RefusedReply and the rest).
 	Message string `json:"message"`
 	// Method is the Web API method Slack refused, Code its error and Detail
 	// what it said about it, sanitized (APIError).

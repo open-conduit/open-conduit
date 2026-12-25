@@ -54,7 +54,8 @@ type ProjectorOptions struct {
 	Client   *Client
 	Settings Settings
 	Now      func() time.Time
-	// Log is told of a progress message Slack refuses; nil logs nothing.
+	// Log is told of a message Slack refuses with no tool call waiting for
+	// the answer; nil logs nothing.
 	Log *slog.Logger
 	// SearchDelay is how long after an ambiguous post the marker search
 	// waits, so the thread listing reflects a reply that was created
@@ -74,12 +75,12 @@ type ProjectorOptions struct {
 	// Accept accepts an Event of the extension's sealed families: the
 	// TypeThreadOpened that gives a posting Work the thread of its new
 	// top-level message, in the transaction that records the post as made,
-	// a reply's TypeFeedback and a refused progress message's TypeRefused.
+	// a reply's TypeFeedback and a refused message's TypeRefused.
 	// It is derived from parent when there is one, else a root
 	// (inproc.Host.AcceptDerivedInTx and AcceptInTx). nil:
 	// top-level posts are refused, since their thread could not become the
-	// Work's, feedback presses are not taken, and a refused progress
-	// message is missing from the Work's history.
+	// Work's, feedback presses are not taken, and a refused message is
+	// missing from the Work's history.
 	Accept func(tx storage.Tx, scope, parent domain.ID, e domain.Event) error
 	// Cancel cancels a conversation's Work when a person the entry's
 	// progress stop lists presses a progress message's Stop button
@@ -187,6 +188,11 @@ type Intent struct {
 	// delivery whose caller is gone (tool calls); outcome intents are
 	// re-derived from durable outcomes instead.
 	Durable bool
+	// Caller: a tool call waits for the answer, so a message that can't be
+	// posted ends there and its agent, told why, decides what to do. Without
+	// one nobody is told: a refusal by Slack is kept for doctor and the
+	// Work's history, and a message the token lacks a scope for waits for it.
+	Caller bool
 	// Blocks lay the message out (a prompt's buttons); they are derived
 	// again on every pass, never stored, and replace the text's layout.
 	Blocks []map[string]any
@@ -195,7 +201,8 @@ type Intent struct {
 	// when Durable.
 	Content []json.RawMessage
 	// Cause is the Event a top-level post derives from (the posting
-	// attempt's trigger), so the thread's attachment joins its chain.
+	// attempt's trigger), so the thread's attachment joins its chain, or a
+	// progress message (the message its run began with).
 	Cause domain.ID
 	// Binding is the binding the writing attempt ran on (the Work's
 	// latest, for a prompt), read from its stored Execution, never from a
@@ -241,15 +248,17 @@ type intentRecord struct {
 	Code         string            `json:"code,omitempty"`
 	// Detail is what Slack said about a refusal (sanitized), so an agent
 	// can correct the blocks it sent.
-	Detail      string    `json:"detail,omitempty"`
-	Attempts    int       `json:"attempts"`
-	CreatedAt   time.Time `json:"created_at"`
-	AttemptedAt time.Time `json:"attempted_at,omitempty"`
-	TS          string    `json:"ts,omitempty"`
-	Text        string    `json:"text,omitempty"`
-	Cause       domain.ID `json:"cause,omitempty"`
-	Binding     string    `json:"binding,omitempty"`
-	Feedback    bool      `json:"feedback,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	// Refused is Slack's refusal when no tool call was told of it.
+	Refused     *slackRefusal `json:"refused,omitempty"`
+	Attempts    int           `json:"attempts"`
+	CreatedAt   time.Time     `json:"created_at"`
+	AttemptedAt time.Time     `json:"attempted_at,omitempty"`
+	TS          string        `json:"ts,omitempty"`
+	Text        string        `json:"text,omitempty"`
+	Cause       domain.ID     `json:"cause,omitempty"`
+	Binding     string        `json:"binding,omitempty"`
+	Feedback    bool          `json:"feedback,omitempty"`
 	// Asks and Shown are a prompt's (Intent.Asks, Intent.Shown); Closed
 	// marks a prompt changed to say how its request ended.
 	Asks   *promptAsks       `json:"asks,omitempty"`
@@ -418,13 +427,10 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 			return rec.State, err
 		}
 		if !self.Grants(CustomizeScope) {
-			if in.Durable {
-				// A tool call: the agent is told now and decides what to
-				// do, so the intent ends here.
+			if in.Caller {
 				return p.finish(ctx, key, IntentFailed, "", CodeIdentityScope, false)
 			}
-			// An outcome reply or a prompt nobody waits on: it stays
-			// pending and is posted once the scope is granted.
+			// It stays pending and is posted once the scope is granted.
 			return rec.State, ErrIdentityScope
 		}
 		post.Username, post.IconEmoji, post.IconURL = id.Username, id.IconEmoji, id.IconURL
@@ -463,7 +469,7 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 		return IntentPending, err
 	case isRefused:
 		// Slack refused the post; nothing was posted.
-		return p.finishWith(ctx, key, IntentFailed, "", refused.Code, refused.Detail, false)
+		return p.finishRefused(ctx, in, refused)
 	case err != nil:
 		// Ambiguous (a lost answer, or a fault of Slack's own): the marker
 		// search decides after SearchDelay.
@@ -531,18 +537,44 @@ func (p *Projector) own(ctx context.Context, m Message) bool {
 	return err == nil && self.BotID != "" && m.BotID == self.BotID
 }
 
-func (p *Projector) finish(ctx context.Context, key, state, ts, code string, recovered bool) (string, error) {
-	return p.finishWith(ctx, key, state, ts, code, "", recovered)
+// finishRefused ends in, whose post Slack refused, keeping what Slack said:
+// for the tool call waiting on it or, with none, for doctor and the Work's
+// history.
+func (p *Projector) finishRefused(ctx context.Context, in Intent, refused *APIError) (string, error) {
+	key, r := intentKey(in.ID), p.refusalOf(refusedAs(in.ID), refused)
+	end := func(tx storage.Tx) error {
+		var cur intentRecord
+		if _, err := p.get(tx, key, &cur); err != nil {
+			return err
+		}
+		cur.State, cur.TS, cur.Code, cur.Detail = IntentFailed, "", r.Code, r.Detail
+		if !in.Caller {
+			cur.Refused = &r
+			if err := p.tellRefused(tx, r, cur.ID, cur.Work, cur.Execution, cur.Cause, cur.Channel, cur.Thread); err != nil {
+				return err
+			}
+		}
+		return p.put(tx, key, cur)
+	}
+	var err error
+	if in.Caller {
+		err = p.transact(ctx, end)
+	} else {
+		err = p.recordRefusal(ctx, r, in.Work, end)
+	}
+	if err != nil {
+		return IntentAttempted, err
+	}
+	return IntentFailed, nil
 }
 
-// finishWith is finish that also records what Slack said about a refusal.
-func (p *Projector) finishWith(ctx context.Context, key, state, ts, code, detail string, recovered bool) (string, error) {
+func (p *Projector) finish(ctx context.Context, key, state, ts, code string, recovered bool) (string, error) {
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		var cur intentRecord
 		if _, err := p.get(tx, key, &cur); err != nil {
 			return err
 		}
-		cur.State, cur.TS, cur.Code, cur.Detail = state, ts, code, detail
+		cur.State, cur.TS, cur.Code, cur.Detail = state, ts, code, ""
 		if state == IntentPosted && cur.Thread == "" {
 			// A top-level post is made: its thread becomes the posting
 			// Work's in the same transaction, however it was confirmed.
@@ -586,10 +618,9 @@ func (p *Projector) opened(tx storage.Tx, rec intentRecord) error {
 
 // IntentState is an intent's durable record: its state, the thread it is
 // for, the posted message's ts, a refusal's code and what Slack said about
-// it, and when the post was last attempted.
+// it.
 type IntentState struct {
 	State, Channel, Thread, TS, Code, Detail string
-	AttemptedAt                              time.Time
 }
 
 // Lookup reads an intent's durable record (State is "" when unknown).
@@ -600,7 +631,7 @@ func (p *Projector) Lookup(ctx context.Context, id string) (IntentState, error) 
 		_, e := p.get(tx, intentKey(id), &rec)
 		return e
 	})
-	return IntentState{State: rec.State, Channel: rec.Channel, Thread: rec.Thread, TS: rec.TS, Code: rec.Code, Detail: rec.Detail, AttemptedAt: rec.AttemptedAt}, err
+	return IntentState{State: rec.State, Channel: rec.Channel, Thread: rec.Thread, TS: rec.TS, Code: rec.Code, Detail: rec.Detail}, err
 }
 
 func replyDeclaration(x domain.Execution) (ReplyDeclaration, bool) {
@@ -787,12 +818,7 @@ func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, 
 		case state == IntentPosted:
 			res.Posted++
 		case state == IntentFailed:
-			res.Failed++
-			code := "reply:refused"
-			if st, err := p.Lookup(ctx, in.ID); err == nil && st.Code == CodeIdentityScope {
-				code = "reply:" + CodeIdentityScope
-			}
-			res.Codes = append(res.Codes, code)
+			res.Failed++ // Slack refused it: finishRefused keeps why
 		}
 	}
 	runs, left, progressErr := p.progressRuns(ctx, read.works)

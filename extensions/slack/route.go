@@ -384,8 +384,9 @@ func feedback(in extension.RouteInput) (extension.RouteDecision, error) {
 }
 
 // refused keeps a message Slack refused in the history of the Work it was
-// for, as feedback keeps a press: nothing wakes for it, since the agent
-// neither wrote the message nor can correct it.
+// for, as feedback keeps a press: nothing wakes for it, since it is for the
+// operator. The Work may hold no thread it was for: a child's prompt is posted
+// in its conversation's, and a request message or a post in none.
 func refused(in extension.RouteInput) (extension.RouteDecision, error) {
 	e := in.Event.Event
 	if in.Work == nil {
@@ -401,10 +402,7 @@ func refused(in extension.RouteInput) (extension.RouteDecision, error) {
 	if _, ok := settingsFor(in.Scope, p.Namespace); !ok {
 		return extension.Skip("no slack entry in this scope reads " + p.Namespace), nil
 	}
-	if held, _ := holds(*in.Work, p.Namespace, p.Channel, p.Thread); !held {
-		return extension.Skip("a message refused in a thread this Work does not hold"), nil
-	}
-	return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "Slack refused the " + p.Message + " message: " + p.Code}, nil
+	return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "Slack refused the " + refusedWords(p.Message) + ": " + p.Code}, nil
 }
 
 // startReason says what let a message start a conversation.

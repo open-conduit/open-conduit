@@ -61,6 +61,7 @@ type requestMessage struct {
 	TS          string            `json:"ts,omitempty"`
 	State       string            `json:"state"`
 	Code        string            `json:"code,omitempty"`
+	Refused     *slackRefusal     `json:"refused,omitempty"`
 	Attempts    int               `json:"attempts"`
 	CreatedAt   time.Time         `json:"created_at"`
 	AttemptedAt time.Time         `json:"attempted_at,omitzero"`
@@ -364,7 +365,7 @@ func (p *Projector) sendRequestMessage(ctx context.Context, w wanted) (bool, err
 		// Refused before Slack published anything: not ambiguous.
 		return true, errors.Join(err, p.recordRequestMessage(ctx, key, rec, messagePending, "", "", ""))
 	case isRefused:
-		return true, errors.Join(err, p.recordRequestMessage(ctx, key, rec, messageFailed, "", "", refused.Code))
+		return true, p.refusedRequestMessage(ctx, key, rec, refused)
 	case err != nil:
 		// Ambiguous (a lost answer, or a fault of Slack's own): the marker
 		// search decides after SearchDelay.
@@ -448,6 +449,26 @@ func (p *Projector) recordRequestMessage(ctx context.Context, key string, rec re
 		cur.State, cur.Code = state, code
 		if channel != "" {
 			cur.Channel, cur.TS = channel, ts
+		}
+		return p.put(tx, key, cur)
+	})
+}
+
+// refusedRequestMessage ends the record of a message Slack refused to post,
+// keeping why for doctor and the Work's history.
+func (p *Projector) refusedRequestMessage(ctx context.Context, key string, rec requestMessage, refused *APIError) error {
+	r := p.refusalOf(RefusedRequest, refused)
+	return p.recordRefusal(ctx, r, rec.Work, func(tx storage.Tx) error {
+		var cur requestMessage
+		if _, err := p.get(tx, key, &cur); err != nil {
+			return err
+		}
+		if cur.State != rec.State || cur.Attempts != rec.Attempts {
+			return storage.ErrConflict
+		}
+		cur.State, cur.Code, cur.Refused = messageFailed, r.Code, &r
+		if err := p.tellRefused(tx, r, cur.ID, cur.Work, "", "", cur.User, ""); err != nil {
+			return err
 		}
 		return p.put(tx, key, cur)
 	})

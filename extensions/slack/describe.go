@@ -99,7 +99,7 @@ func DescribeEvent(work domain.Work, e domain.Event, name func(user string) stri
 		if e.Data.Schema != SchemaRefused || json.Unmarshal(e.Data.Data, &p) != nil {
 			return d, false
 		}
-		what := "the " + p.Message + " message"
+		what := "the " + refusedWords(p.Message)
 		if p.Method == methodUpdate {
 			what = "a change to " + what
 		}

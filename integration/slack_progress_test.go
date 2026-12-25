@@ -716,10 +716,19 @@ func (e *slEnv) doctor() (pass func(), check func() inproc.CheckResult) {
 	x := sl.New()
 	e.t.Cleanup(x.Stop)
 	accept := func(tx storage.Tx, scope, parent domain.ID, ev domain.Event) (domain.AcceptedEvent, bool, error) {
+		// As the host does: a parent is an accepted Event of the scope.
+		if a, err := tx.Event(parent); err != nil || a.ScopeID != scope {
+			return domain.AcceptedEvent{}, false, extension.ErrUnauthorized
+		}
 		ev.ID = domain.ID(protocol.EmittedEventID(ev.Source, ev.DeliveryID))
 		return runtime.AcceptDerivedInTx(tx, e.clock.Now(), runtime.CausalLimits{MaxDepth: 32, PerMinute: 128}, scope, parent, ev)
 	}
-	if err := x.Start(context.Background(), inproc.Host{Store: e.store, Now: e.clock.Now, AcceptDerivedInTx: accept,
+	root := func(tx storage.Tx, scope domain.ID, ev domain.Event) (domain.AcceptedEvent, bool, error) {
+		ev.ID = domain.ID(protocol.EmittedEventID(ev.Source, ev.DeliveryID))
+		return runtime.AcceptInTx(tx, scope, ev)
+	}
+	if err := x.Start(context.Background(), inproc.Host{Store: e.store, Now: e.clock.Now, AcceptDerivedInTx: accept, AcceptInTx: root,
+		Actions: e.actions, Requests: e.requests, Act: e.act, Retry: e.retry,
 		Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
 			return map[string]string{sl.SecretBotToken: "xoxb-test"}, nil
 		}}); err != nil {

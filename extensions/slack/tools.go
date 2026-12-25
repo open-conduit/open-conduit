@@ -426,7 +426,7 @@ func (t *Tools) reply(ctx context.Context, b *bound, data json.RawMessage) (any,
 	// attempt's own, read from its stored Execution, never the input.
 	binding := b.x.ExecutorBinding
 	intent := Intent{ID: intentID(ctx, b, OpReply, data), Work: b.work.ID, Execution: b.a.ExecutionID, Channel: b.channel, Thread: b.thread,
-		Text: in.Text, Content: in.Blocks, Broadcast: in.Broadcast, Durable: true, Binding: binding,
+		Text: in.Text, Content: in.Blocks, Broadcast: in.Broadcast, Durable: true, Caller: true, Binding: binding,
 		Feedback: b.src.Settings.AsksFeedback(binding) && (in.Feedback == nil || *in.Feedback)}
 	state, err := b.src.Projector.Deliver(ctx, intent)
 	if err != nil && state != IntentAttempted && state != IntentPending {
@@ -511,7 +511,7 @@ func (t *Tools) post(ctx context.Context, a extension.Authority, data json.RawMe
 	if cause == "" {
 		cause = x.TriggerID
 	}
-	intent := Intent{ID: id, Work: w.ID, Execution: a.ExecutionID, Channel: in.Channel, Text: in.Text, Content: in.Blocks, Durable: true, Cause: cause, Binding: x.ExecutorBinding}
+	intent := Intent{ID: id, Work: w.ID, Execution: a.ExecutionID, Channel: in.Channel, Text: in.Text, Content: in.Blocks, Durable: true, Caller: true, Cause: cause, Binding: x.ExecutorBinding}
 	state, err := src.Projector.Deliver(ctx, intent)
 	if err != nil && state != IntentAttempted && state != IntentPending {
 		return nil, err
