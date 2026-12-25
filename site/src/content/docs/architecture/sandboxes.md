@@ -176,6 +176,10 @@ Process sandboxes and [containers](#containers) share these checks and those of 
 It needs Node, and on Linux `bwrap`, `socat` and `rg` (ripgrep).
 The child's environment stays the process environment, so a secret never enters a command line or a file.
 
+CI runs the isolation tests against the real srt.
+On Linux they run on every pull request that changes code.
+On macOS they run on a push to `main` and before a release, not on a pull request, so a release can't go out on a commit they fail on.
+
 ### The policy
 
 ```json

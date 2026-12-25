@@ -14,7 +14,7 @@ Use Go 1.24.2 or later, Python 3.10+ and Make. [Toolchain](../CONTRIBUTING.md#to
 - `make packages` builds the first-party and example extension packages into `dist/packages`, and `make certify` runs the conformance runner over them.
 - `make protocol-prototype` reruns the transport comparison behind the extension protocol in its own module. It downloads its dependencies on first use, so it is not part of `make check`.
 
-Hosted CI runs the same checks on Linux and macOS.
+Hosted CI runs the same checks on Linux. On macOS it runs only the process sandbox's isolation tests, on pushes to `main` and before a release, not on pull requests.
 
 The user docs site lives in `site/` and is built with [Starlight](https://starlight.astro.build/). Run `npm ci` then `npm run dev` there to preview it; the `docs` workflow builds it on every pull request and publishes it to GitHub Pages from `main`. Its pages are checked by `make docs-check` like the README.
 

@@ -21,9 +21,10 @@ jobs:
   # checks the parts it changes, docs and code; a push to main and a release
   # check both. And a part that has passed on these very files is not
   # checked again: main after a merge is often the tree its pull request has
-  # just checked, and a release checks the commit main already did. Every
-  # job below is skipped when there is nothing for it to check, and check
-  # gates them all. The script's output goes straight to the file, so a
+  # just checked, and a release checks the commit main already did. The
+  # sandbox tests on macOS are kept apart, since no pull request runs them.
+  # Every job below is skipped when there is nothing for it to check, and
+  # check gates them all. The script's output goes straight to the file, so a
   # script that fails fails this job, and with it check.
   changes:
     runs-on: ubuntu-26.04
@@ -32,9 +33,11 @@ jobs:
       docs: ${{ steps.plan.outputs.docs }}
       workflows: ${{ steps.plan.outputs.workflows }}
       image: ${{ steps.plan.outputs.image }}
+      macos: ${{ steps.plan.outputs.macos }}
       code-marker: ${{ steps.plan.outputs.code-marker }}
       docs-marker: ${{ steps.plan.outputs.docs-marker }}
       image-marker: ${{ steps.plan.outputs.image-marker }}
+      macos-marker: ${{ steps.plan.outputs.macos-marker }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -232,9 +235,10 @@ jobs:
   # passed or was skipped because the run has nothing for it to check, and
   # fails when any failed or was cancelled (a failed changes job included,
   # so a broken plan fails closed), or was skipped when the changes job said
-  # to check the code. A job added to this workflow goes in its needs, not
-  # in the ruleset: a skipped job reports no result under a matrix name, so
-  # requiring jobs directly blocks PRs that skip them.
+  # to check the code, or the sandbox on macOS. A job added to this workflow
+  # goes in its needs, not in the ruleset: a skipped job reports no result
+  # under a matrix name, so requiring jobs directly blocks PRs that skip
+  # them.
   check:
     needs: [changes, static, unit, rerun, replication, postgres, integration, certify, ts, cross-build, sandbox, container, docs-check, release-snapshot, release-test, workflows]
     if: ${{ !cancelled() }}
@@ -243,13 +247,15 @@ jobs:
       - env:
           NEEDS: ${{ toJSON(needs) }}
           CODE: ${{ needs.changes.outputs.code }}
+          MACOS: ${{ needs.changes.outputs.macos }}
         run: |
           jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$NEEDS"
-          jq -e --arg code "$CODE" '
+          jq -e --arg code "$CODE" --arg macos "$MACOS" '
             all(to_entries[];
               .value.result == "success"
               or (.value.result == "skipped"
-                and ($code == "false" or .key == "docs-check" or .key == "workflows")))
+                and (.key == "docs-check" or .key == "workflows"
+                  or ($code == "false" and (.key != "sandbox" or $macos == "false")))))
           ' <<<"$NEEDS" >/dev/null || {
             echo "::error::A part of check failed, was cancelled, or was skipped when it had something to check; see its job."
             exit 1
@@ -257,8 +263,7 @@ jobs:
       # What tells a later run that this one passed on these files, so that
       # it needn't check them again (scripts/checked.py): an artifact named
       # for each part's key. There is nothing in it but this run's number.
-      - if: needs.changes.outputs.docs-marker != ''
-        run: echo "$GITHUB_RUN_ID" > "$RUNNER_TEMP/checked"
+      - run: echo "$GITHUB_RUN_ID" > "$RUNNER_TEMP/checked"
       - if: needs.changes.outputs.code-marker != ''
         uses: actions/upload-artifact@v7
         with:
@@ -270,6 +275,13 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ needs.changes.outputs.docs-marker }}
+          path: ${{ runner.temp }}/checked
+          retention-days: 30
+          overwrite: true
+      - if: needs.changes.outputs.macos-marker != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.changes.outputs.macos-marker }}
           path: ${{ runner.temp }}/checked
           retention-days: 30
           overwrite: true
@@ -331,16 +343,24 @@ jobs:
   # Real isolation tests for process sandboxes (B09): srt from npm and, on
   # Linux, bubblewrap, socat and ripgrep, with Ubuntu 24.04's AppArmor
   # restriction on unprivileged user namespaces relaxed for the job.
-  # macos-latest is off while GitHub is short of macOS runners; add it back
-  # to the matrix to restore the macOS run. OPEN_CONDUIT_SANDBOX_TESTS makes
-  # a missing srt fail the tests instead of skipping them.
+  # OPEN_CONDUIT_SANDBOX_TESTS makes a missing srt fail the tests instead of
+  # skipping them.
+  #
+  # Linux runs with the rest of the code's checks. macOS, the only job here
+  # that isn't on Linux, runs on a push to main and in a release but never on
+  # a pull request, which would wait for a macOS runner whenever GitHub is
+  # short of them. So a break on macOS shows on main after the merge, and a
+  # release waits for this and stops at it. A pull request that passed says
+  # nothing about macOS, so macOS runs even where the code is not checked
+  # again (scripts/checked.py), and then alone. To try a branch on macOS
+  # before it merges, run the release workflow on it with dry_run.
   sandbox:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.macos == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
+        os: ${{ fromJSON(needs.changes.outputs.macos != 'true' && '["ubuntu-24.04"]' || needs.changes.outputs.code != 'true' && '["macos-latest"]' || '["ubuntu-24.04", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     env:
       OPEN_CONDUIT_SANDBOX_TESTS: "1"
@@ -362,8 +382,11 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - run: go test -count=1 -v -run 'TestSandbox|TestSweepFindsSandboxedChildren|TestHealth' ./integration/ ./extensions/git/ ./extensions/srt/ ./extension/
+      # macOS saves none, and so builds from nothing: the repository's
+      # allowance is full of the caches pull requests wait for, and no pull
+      # request waits for macOS.
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && runner.os == 'Linux'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}

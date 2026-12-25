@@ -295,4 +295,4 @@ Every run's history records the exact policy it ran under: for a container, its 
 - **Process sandboxes deny, rather than allow.** Anything outside the common credentials and your `read.deny` is readable. On Linux, any unix socket the run can see is usable, other than those Open Conduit hides.
 - **pnpm's hard links are refused.** In a process sandbox, a package manager that hard-links files from a store outside the workspace is refused. Set pnpm's `package-import-method=copy`.
 
-For the full contract, see [process sandboxes and containers](../../architecture/sandboxes/). It covers what the host protects whatever the policy says, how a run's policy is pinned and checked on recovery, and the isolation tests that run in CI.
+For the full contract, see [process sandboxes and containers](../../architecture/sandboxes/). It covers what the host protects whatever the policy says, how a run's policy is pinned and checked on recovery, and where the isolation tests run.
