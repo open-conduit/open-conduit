@@ -34,10 +34,11 @@ type IngressOptions struct {
 	// MaxRepeats restarts a generation whose same page keeps being
 	// re-requested after a successful answer (the runtime rejected it).
 	MaxRepeats int
-	// Store is where the tracker's Work is read, so an issue moved to
-	// another team or project keeps the key its Work owns, and is followed
-	// while that Work is live even outside the entry. Without it an issue
-	// is identified by its current key alone.
+	// Store is where the tracker's Work is read, so an issue is followed
+	// while its Work is live even where the entry's listing leaves it out,
+	// and one moved to another team or project keeps the key its Work owns.
+	// Without it only listed issues are read, each identified by its
+	// current key alone.
 	Store storage.Store
 }
 
@@ -57,8 +58,9 @@ type Ingress struct {
 	answered map[string]int
 	memoID   string
 	history  map[string]history
-	// listed are the items the current scan's listing observed.
-	listed map[string]bool
+	// read are the issues the current scan has read, each by its current
+	// key and by the one its Work owns.
+	read map[string]bool
 	// followed has the issues that left the entry while a live Work owned
 	// them: by current key, the key the Work owns. It says where to look;
 	// whether that Work is still live is always read from the store.
@@ -85,7 +87,7 @@ func NewIngress(s Settings, svc Service, now func() time.Time, o IngressOptions)
 		o.MaxRepeats = 3
 	}
 	return &Ingress{s: s, svc: svc, now: now, o: o, answered: map[string]int{}, history: map[string]history{},
-		listed: map[string]bool{}, followed: map[string]string{}}
+		read: map[string]bool{}, followed: map[string]string{}}
 }
 
 // Settings returns the bound entry settings.
@@ -241,14 +243,20 @@ func (g *Ingress) mine(ctx context.Context, key string) (bool, error) {
 	return false, nil
 }
 
-// observes reports whether an observation about an issue is the entry's to
-// make. For an issue outside its teams or projects, that is only one for a
-// live Work: a later generation (the issue reopened there) is another
-// entry's to claim, or nobody's.
+// observes reports whether a delivered observation about an issue is the
+// entry's to make: any about one in its teams or projects, and only one for a
+// live Work about one outside them.
 func (g *Ingress) observes(ctx context.Context, key string, o extension.Observation) (bool, error) {
 	if g.svc.Owns(key) {
 		return true, nil
 	}
+	return g.forLiveWork(ctx, o)
+}
+
+// forLiveWork reports whether an observation is for a live Work. It is all
+// that is observed of an issue the entry doesn't select: a later generation
+// (the issue reopened there) is another entry's to claim, or nobody's.
+func (g *Ingress) forLiveWork(ctx context.Context, o extension.Observation) (bool, error) {
 	if g.o.Store == nil {
 		return false, nil
 	}
@@ -306,17 +314,28 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 		if err != nil {
 			return extension.PushResult{}, err
 		}
-		if i.Open && !i.Waiting {
-			if i.LeftOut, err = g.svc.LeftOut(ctx, i); err != nil {
-				return extension.PushResult{}, err
-			}
-		}
 		g.prime(n, i)
 		o, err := n.issueObservation(ctx, i)
 		if err != nil {
 			return extension.PushResult{}, err
 		}
 		g.remember(n, i)
+		if i.Open && !i.Waiting {
+			// What the entry selects decides what is claimed, so it isn't asked
+			// about an issue that is: a scan follows that one whatever the answer.
+			if live, err := g.forLiveWork(ctx, o); err != nil {
+				return extension.PushResult{}, err
+			} else if !live {
+				if i.LeftOut, err = g.svc.LeftOut(ctx, i); err != nil {
+					return extension.PushResult{}, err
+				}
+				if i.LeftOut != "" {
+					if o, err = n.issueObservation(ctx, i); err != nil {
+						return extension.PushResult{}, err
+					}
+				}
+			}
+		}
 		if ok, err := g.observes(ctx, i.Key, o); err != nil {
 			return extension.PushResult{}, err
 		} else if ok {
@@ -420,9 +439,9 @@ func scanStart(id string) (time.Time, bool) {
 // Reconcile returns one bounded page of a generation. A generation lists the
 // entry's issues in stable creation order (open ones and those closed or
 // updated within the horizon) and reads each listed issue's comments, then
-// those of the issues that left the entry's teams or projects while a live
-// Work owned them. Older closed issues age out as generic absence, which
-// carries no meaning.
+// the issues live Work owns that the listing left out, with theirs. Older
+// closed issues nobody works on age out as generic absence, which carries no
+// meaning.
 // Complete certifies that the listing was read to its end in this
 // generation; rate limits and failed reads return errors, so no absence is
 // inferred.
@@ -455,7 +474,7 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	answerKey := scanID + "|" + c.String()
 	repeats := g.answered[answerKey]
 	if g.memoID != scanID {
-		g.memoID, g.answered, g.listed = scanID, map[string]int{}, map[string]bool{}
+		g.memoID, g.answered, g.read = scanID, map[string]int{}, map[string]bool{}
 		repeats = 0
 	}
 	g.mu.Unlock()
@@ -495,8 +514,9 @@ func (p *pageRead) full() bool {
 	return p.units >= p.g.o.BatchUnits || (p.units > 0 && time.Now().After(p.deadline))
 }
 
-// observe adds an issue and its comments to the page.
-func (p *pageRead) observe(ctx context.Context, issue Issue) error {
+// observe adds an issue and its comments to the page, those of them that
+// takes accepts.
+func (p *pageRead) observe(ctx context.Context, issue Issue, takes func(context.Context, extension.Observation) (bool, error)) error {
 	p.g.prime(p.n, issue)
 	if _, cached := p.n.read[issue.Key]; !cached {
 		p.units++
@@ -507,9 +527,9 @@ func (p *pageRead) observe(ctx context.Context, issue Issue) error {
 	}
 	p.g.remember(p.n, issue)
 	p.g.mu.Lock()
-	p.g.listed[o.ID] = true
+	p.g.read[o.ID], p.g.read["issue/"+issue.Key] = true, true
 	p.g.mu.Unlock()
-	if ok, err := p.g.observes(ctx, issue.Key, o); err != nil {
+	if ok, err := takes(ctx, o); err != nil {
 		return err
 	} else if ok {
 		p.snap.Observations = append(p.snap.Observations, o)
@@ -528,7 +548,7 @@ func (p *pageRead) observe(ctx context.Context, issue Issue) error {
 		if err != nil {
 			return err
 		}
-		if ok, err := p.g.observes(ctx, issue.Key, o); err != nil {
+		if ok, err := takes(ctx, o); err != nil {
 			return err
 		} else if ok {
 			p.snap.Observations = append(p.snap.Observations, o)
@@ -537,12 +557,20 @@ func (p *pageRead) observe(ctx context.Context, issue Issue) error {
 	return nil
 }
 
+// wasRead reports whether the current scan has read the issue with a key.
+func (g *Ingress) wasRead(key string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.read["issue/"+key]
+}
+
 // list reads a page of the entry's issues.
 func (p *pageRead) list(ctx context.Context, start time.Time, c cursor) error {
 	page, err := p.g.svc.ListIssues(ctx, start.Add(-p.g.s.ClosedHorizon), c.page)
 	if err != nil {
 		return err
 	}
+	all := func(context.Context, extension.Observation) (bool, error) { return true, nil }
 	i := c.offset
 	for ; i < len(page.Issues); i++ {
 		if p.full() {
@@ -552,7 +580,7 @@ func (p *pageRead) list(ctx context.Context, start time.Time, c cursor) error {
 		if !ValidKey(issue.Key) || !p.g.svc.Owns(issue.Key) {
 			continue
 		}
-		if err := p.observe(ctx, issue); err != nil {
+		if err := p.observe(ctx, issue, all); err != nil {
 			return err
 		}
 	}
@@ -570,10 +598,11 @@ func (p *pageRead) list(ctx context.Context, start time.Time, c cursor) error {
 	return nil
 }
 
-// follow reads the issues live Work owns that the listing left out because
-// they were moved out of the entry's teams or projects. One still in them
-// is left out for a reason of its own (closed before the horizon, or the
-// entry's own filter) and stays so.
+// follow reads the issues live Work owns that the listing left out, whatever
+// the reason: the entry's own filter no longer selects one, it was moved out
+// of the entry's teams or projects, or it closed before the horizon. What the
+// entry selects decides what is claimed; an issue that was is read until its
+// Work finishes.
 func (p *pageRead) follow(ctx context.Context, after string) error {
 	if p.g.o.Store == nil {
 		p.snap.Complete = true
@@ -585,10 +614,7 @@ func (p *pageRead) follow(ctx context.Context, after string) error {
 	}
 	last := after
 	for _, key := range keys {
-		p.g.mu.Lock()
-		listed := p.g.listed["issue/"+key]
-		p.g.mu.Unlock()
-		if key <= after || listed {
+		if key <= after || p.g.wasRead(key) {
 			continue
 		}
 		if p.full() {
@@ -604,13 +630,15 @@ func (p *pageRead) follow(ctx context.Context, after string) error {
 		if err != nil {
 			return err
 		}
-		if !ValidKey(issue.Key) || p.g.svc.Owns(issue.Key) {
+		if !ValidKey(issue.Key) || p.g.wasRead(issue.Key) {
 			continue
 		}
-		p.g.mu.Lock()
-		p.g.followed[issue.Key] = key
-		p.g.mu.Unlock()
-		if err := p.observe(ctx, issue); err != nil {
+		if !p.g.svc.Owns(issue.Key) {
+			p.g.mu.Lock()
+			p.g.followed[issue.Key] = key
+			p.g.mu.Unlock()
+		}
+		if err := p.observe(ctx, issue, p.g.forLiveWork); err != nil {
 			return err
 		}
 	}

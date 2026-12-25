@@ -39,6 +39,7 @@ type Issue struct {
 	History   []Change
 	// Previous are the keys it had in other projects (MoveProject).
 	Previous []string
+	reads    int
 }
 
 // Change is a status change or, with Key, a move to another project.
@@ -179,6 +180,14 @@ func (f *Fake) MoveProject(key, to string) {
 			c.Issue = to
 		}
 	}
+}
+
+// Reads is how often an issue was read by a key of its own, and not in a
+// search or for its changelog.
+func (f *Fake) Reads(key string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.find(key).reads
 }
 
 // find is the issue with a key, or that had it before a move.
@@ -324,6 +333,7 @@ var (
 	reUpdated     = regexp.MustCompile(`updated >= -(\d+)m`)
 	reKey         = regexp.MustCompile(`^key = "([A-Z0-9_]+-\d+)"`)
 	reLabel       = regexp.MustCompile(`labels = ([a-z0-9-]+)`)
+	reStatus      = regexp.MustCompile(`status = "([^"]+)"`)
 )
 
 func (f *Fake) write(w http.ResponseWriter, status int, v any) {
@@ -338,8 +348,9 @@ func (f *Fake) write(w http.ResponseWriter, status int, v any) {
 func (i *Issue) id() string { return strconv.FormatInt(i.Created.UnixMilli()%1e9, 10) }
 
 // search answers the parts of JQL the extension writes (projects or one key,
-// and the open filter) and, of an operator's own, "labels = x". reconcile
-// are the issues to find even when the index is behind.
+// and the open filter) and, of an operator's own, "labels = x" and
+// `status = "X"`. reconcile are the issues to find even when the index is
+// behind.
 func (f *Fake) search(jql string, reconcile any) []*Issue {
 	fresh := map[string]bool{}
 	if ids, ok := reconcile.([]any); ok {
@@ -351,8 +362,12 @@ func (f *Fake) search(jql string, reconcile any) []*Issue {
 	if m := reLabel.FindStringSubmatch(jql); m != nil {
 		label = m[1]
 	}
+	status := ""
+	if m := reStatus.FindStringSubmatch(jql); m != nil {
+		status = f.status(m[1]).ID
+	}
 	takes := func(i *Issue) bool {
-		return (!i.Unindexed || fresh[i.id()]) && (label == "" || slices.Contains(i.Labels, label))
+		return (!i.Unindexed || fresh[i.id()]) && (label == "" || slices.Contains(i.Labels, label)) && (status == "" || i.Status == status)
 	}
 	if m := reKey.FindStringSubmatch(jql); m != nil {
 		if i := f.find(m[1]); i != nil && takes(i) {
@@ -616,7 +631,9 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := f.issueJSON(i)
-		if r.URL.Query().Get("expand") == "changelog" {
+		if r.URL.Query().Get("expand") != "changelog" {
+			i.reads++
+		} else {
 			held := i.History
 			if f.ChangelogLimit > 0 && len(held) > f.ChangelogLimit {
 				held = held[len(held)-f.ChangelogLimit:]

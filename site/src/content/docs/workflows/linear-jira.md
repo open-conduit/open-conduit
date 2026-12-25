@@ -40,6 +40,8 @@ An issue is claimed when all of these hold:
 - **It has a required label, if you set one.** With `labels.require`, only issues carrying one of those labels are picked up.
 - **No one else has claimed it.** An issue already labelled `agent-in-progress` belongs to another owner.
 
+A Jira entry's `jql` only chooses what is picked up. An issue already picked up is followed until its work finishes, so its agent still gets comments and the close after the issue stops matching, for example because `transitions` moved it to In Progress.
+
 To work other people's issues too, name their kinds in the entry's `admit`, for example `"admit": {"authors": ["atlassian", "customer"]}` for a Jira service desk:
 
 | Service | Your own team | Others you can add |

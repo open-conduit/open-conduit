@@ -57,8 +57,10 @@ type trackerFake struct {
 	issueBy   func(key, title, kind string)
 	commentBy func(key, user, body, kind string) string
 	appToken  func()
-	// label adds a label to an issue (Jira's only).
+	// label adds a label to an issue, and reads is how often one was read on
+	// its own (Jira's only).
 	label func(key, label string)
+	reads func(key string) int
 }
 
 // admitting is a tracker whose entry admits the kinds authors.
@@ -178,6 +180,7 @@ func jiraFakeOf(t *testing.T, clock *ghClock, noCategories bool, entry string) *
 		},
 		appToken: func() { f.MeType = "app" },
 		label:    f.Label,
+		reads:    f.Reads,
 		typ:      jira.Type, ns: "jira/acme/proj", scope: "proj", key1: "PROJ-1", key2: "PROJ-2", key3: "PROJ-3", other: "PROJ-4", entry: entry, settings: s.Settings,
 		open: "To Do", review: "In Review", done: "Done",
 		service: func(now func() time.Time) tracker.Service {
