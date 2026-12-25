@@ -2,6 +2,9 @@ package claudecode
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -24,9 +27,9 @@ const (
 
 // bringInstructions puts the project's instructions in dir, where a run that
 // has no workspace yet starts, so claude reads them there as it would in one.
-// They are as they are at the version the Work is at, and take the place of
-// what an earlier run was given. It returns the files, and whether some
-// couldn't be read. When none could, the earlier ones stay.
+// They are as they are at the version the Work is at, and take the place of all
+// an earlier run was given, imports included. It returns the files, and whether
+// some couldn't be read. When none could, the earlier ones stay.
 func bringInstructions(ctx context.Context, resources extension.ResourceBroker, dir string) (files map[string]string, unread bool, err error) {
 	files = map[string]string{}
 	asked, next := map[string]bool{}, instructionFiles
@@ -58,7 +61,27 @@ func bringInstructions(ctx context.Context, resources extension.ResourceBroker, 
 	if unread && len(files) == 0 {
 		return nil, true, nil
 	}
-	return files, unread, extension.WriteWorkspaceFiles(dir, instructionFiles, files)
+	return files, unread, replaceInstructions(dir, files)
+}
+
+// replaceInstructions has files take the place in dir of those it last put
+// there. Which those were is recorded beside dir, since what they imported can't
+// be told from files, and dir is the agent's to change. The record is only
+// replaced once they are gone, and names files before any is written, so a crash
+// between leaves nothing that the next run doesn't know to remove.
+func replaceInstructions(dir string, files map[string]string) error {
+	record := dir + ".instructions.json"
+	var given []string
+	if err := readJSON(record, &given); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := extension.WriteWorkspaceFiles(dir, slices.Concat(instructionFiles, given), nil); err != nil {
+		return err
+	}
+	if err := writeJSON(record, slices.Sorted(maps.Keys(files))); err != nil {
+		return err
+	}
+	return extension.WriteWorkspaceFiles(dir, nil, files)
 }
 
 var (

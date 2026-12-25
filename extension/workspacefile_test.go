@@ -106,10 +106,8 @@ func TestWriteWorkspaceFilesStaysBeneathTheRoot(t *testing.T) {
 }
 
 func TestResourceFiles(t *testing.T) {
-	names := []string{"RULES.md", "docs/a b.md", "rules/", "RULES.md"}
-	for _, bad := range []string{"", "/", ".", "./", "../x", "a/../b", "/etc/passwd", "a//b", "a\nb", `a\b`, "\xff"} {
-		names = append(names, bad)
-	}
+	names := []string{"RULES.md", "docs/a b.md", "rules/", "RULES.md",
+		"", "/", ".", "./", "../x", "a/../b", "/etc/passwd", "a//b", "a\nb", `a\b`, "\xff"}
 	if got := ResourceFileNames(names); !slices.Equal(got, []string{"RULES.md", "docs/a b.md", "rules/"}) {
 		t.Errorf("kept %q", got)
 	}

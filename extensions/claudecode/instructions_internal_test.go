@@ -103,7 +103,40 @@ func TestBringInstructions(t *testing.T) {
 	if files, unread, err = bringInstructions(context.Background(), project, dir); err != nil || !unread || files["CLAUDE.md"] != "new @more.md" {
 		t.Fatalf("with an import unread, it brought %q, %v, %v", files, unread, err)
 	}
-	if got := filesIn(t, dir); got["CLAUDE.md"] != "new @more.md" || got["AGENTS.md"] != "" || got[".claude/rules/go/style.md"] != "" {
+	if got := filesIn(t, dir); !maps.Equal(got, map[string]string{"CLAUDE.md": "new @more.md"}) {
 		t.Errorf("the run still has what the project dropped: %q", got)
+	}
+}
+
+// When a Work moves to another version, nothing imported at the last one is
+// left: neither a file the project has deleted but still imports, nor one it
+// only mentions now. What the agent wrote itself stays.
+func TestBringInstructionsLeavesNoImportOfAnotherVersion(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const claude = "@docs/style.md @docs/api.md"
+	for i, version := range []map[string]string{
+		{"CLAUDE.md": claude, "docs/style.md": "tabs, see @deep.md", "docs/deep.md": "one", "docs/api.md": "one"},
+		{"CLAUDE.md": claude, "docs/api.md": "two"},
+		{"CLAUDE.md": "Read docs/api.md first."},
+		{},
+	} {
+		if files, unread, err := bringInstructions(context.Background(), &aProject{files: version}, dir); err != nil || unread || !maps.Equal(files, version) {
+			t.Fatalf("version %d: brought %q, unread %v, %v", i+1, files, unread, err)
+		}
+		want := maps.Clone(version)
+		if i > 0 {
+			want["docs/notes.md"] = "the agent's"
+		}
+		if got := filesIn(t, dir); !maps.Equal(got, want) {
+			t.Errorf("version %d: the run starts among %q, want %q", i+1, got, want)
+		}
+		if i == 0 {
+			if err := os.WriteFile(filepath.Join(dir, "docs", "notes.md"), []byte("the agent's"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
