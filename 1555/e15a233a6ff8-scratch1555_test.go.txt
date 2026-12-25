@@ -1,0 +1,392 @@
+package integration_test
+
+// Scratch for issue 1555, never committed: the issue's five steps with real
+// Claude Code agents against the fake Slack, starting on an older release.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/extensions/slack/slacktest"
+)
+
+const scratchDesk = `# The office desk
+
+You help a small team in Slack. You answer questions, and you draft payment reminders.
+
+- A payment reminder names the customer, the amount and the due date. Never make one of those up.
+- You can't change code yourself. The coding agent does that: hand it the task, and tell the person how it went.
+`
+
+func TestScratch1555(t *testing.T) {
+	old := os.Getenv("SCRATCH_OLD_BIN")
+	claude := os.Getenv("SCRATCH_CLAUDE")
+	model := os.Getenv("SCRATCH_MODEL")
+	if old == "" || claude == "" {
+		t.Skip("scratch")
+	}
+	fake := slacktest.New("T0TEAM", "xoxb-test")
+	defer fake.Close()
+	fake.AddAppToken("xapp-test")
+	fake.SetClock(time.Now())
+	t.Setenv("OC_TEST_SLACK_BOT_TOKEN", "xoxb-test")
+	t.Setenv("OC_TEST_SLACK_APP_TOKEN", "xapp-test")
+	d := newDrill(t)
+	desk, repo := filepath.Join(d.root, "desk"), filepath.Join(d.root, "repo")
+	for path, text := range map[string]string{
+		filepath.Join(desk, "CLAUDE.md"): scratchDesk,
+		filepath.Join(repo, "report.sh"): "#!/bin/sh\necho 'building the report'\necho 'total: 42'\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	progress := map[string]any{"enabled": true, "after_seconds": 0}
+	defaults := os.Getenv("SCRATCH_MODE") == "defaults"
+	if defaults {
+		delete(progress, "after_seconds")
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(supportDaemonConfigWith(fake.URL, d.root, claude, map[string]any{"progress": progress}), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	const kind = "agent.task.coder"
+	scope := cfg["scopes"].([]any)[0].(map[string]any)
+	auth := scope["authorization"].(map[string]any)
+	auth["operations"] = append(auth["operations"].([]any), "create_work")
+	auth["work_kinds"] = []string{kind}
+	front := scope["bindings"].([]any)[0].(map[string]any)
+	front["operations"] = append(front["operations"].([]any), "create_work")
+	front["work_kinds"] = []string{kind}
+	fc := map[string]any{"binary": claude, "playbook": "slack-thread", "args": "{key}", "dir": desk, "strict_mcp": true, "builtin_tools": []string{"Read"}}
+	cc := map[string]any{"binary": claude, "playbook": "-", "dir": repo, "strict_mcp": true, "builtin_tools": []string{"Read", "Edit"}}
+	if model != "" {
+		fc["model"], cc["model"] = model, model
+	}
+	front["config"] = fc
+	scope["bindings"] = append(scope["bindings"].([]any), map[string]any{"name": "coder", "executor": "claude-code", "requires": map[string]any{"toolbelt": "mcp"},
+		"operations": []string{"read_context", "declare_outcome"}, "secret_names": []any{}, "config": cc})
+	scope["routes"] = append(scope["routes"].([]any), map[string]any{"name": "coder", "handler": "work", "binding": "coder", "active_policy": "queue",
+		"config": map[string]any{"kinds": []any{map[string]any{"kind": kind, "description": "The coding agent: changes the report script."}}}})
+	raw, _ := json.Marshal(cfg)
+	if err := os.WriteFile(d.config, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	begin := time.Now()
+	say := func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		line := fmt.Sprintf("%6.1fs  ", time.Since(begin).Seconds()) + fmt.Sprintf(format, args...)
+		t.Log(line)
+		f, err := os.OpenFile(os.Getenv("SCRATCH_OUT"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err == nil {
+			fmt.Fprintln(f, line)
+			f.Close()
+		}
+	}
+
+	type plan struct {
+		title string
+		tasks []string
+	}
+	plans := func(root string) []plan {
+		var out []plan
+		for _, m := range fake.Thread("C0SUPPORT", root) {
+			if len(m.Blocks) > 0 && m.Blocks[0]["type"] == "plan" {
+				title, tasks, _ := planOf(t, m)
+				p := plan{title: title}
+				for _, k := range tasks {
+					b, _ := json.Marshal(k)
+					p.tasks = append(p.tasks, string(b))
+				}
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	titles := func(root string) []string {
+		var out []string
+		for _, p := range plans(root) {
+			out = append(out, p.title)
+		}
+		return out
+	}
+
+	// Every change to a thread's progress messages and reactions is written down.
+	names, roots := &sync.Map{}, []string{}
+	last := map[string]string{}
+	watch := func() {
+		mu.Lock()
+		rs := slices.Clone(roots)
+		mu.Unlock()
+		for _, r := range rs {
+			var reacts []string
+			for _, m := range fake.Thread("C0SUPPORT", r) {
+				if m.User == "UALICE" {
+					reacts = append(reacts, strings.Join(fake.Reactions("C0SUPPORT", m.TS), "+"))
+				}
+			}
+			now := fmt.Sprintf("titles=%q reactions=%q", titles(r), reacts)
+			if last[r] != now {
+				last[r] = now
+				say("[%s] %s", nameOf(names, r), now)
+			}
+		}
+	}
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+				watch()
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+
+	send := func(ts string) {
+		if env := fake.SocketSend(fake.MessageEvent("C0SUPPORT", ts)); env == "" {
+			t.Fatal("no socket open")
+		}
+	}
+	ask := func(name, text string) string {
+		fake.SetClock(time.Now())
+		ts := fake.Post("C0SUPPORT", "UALICE", text)
+		mu.Lock()
+		names.Store(ts, name)
+		roots = append(roots, ts)
+		mu.Unlock()
+		say("[%s] person: %s", name, text)
+		send(ts)
+		return ts
+	}
+	reply := func(root, text string) {
+		fake.SetClock(time.Now())
+		say("[%s] person: %s", nameOf(names, root), text)
+		send(fake.Reply("C0SUPPORT", root, "UALICE", text))
+	}
+	over := func(root string, runs int) func() bool {
+		return func() bool {
+			ts := titles(root)
+			if len(ts) != runs || len(fake.AgentReplies("C0SUPPORT", root)) < runs {
+				return false
+			}
+			return slices.Contains([]string{"Done", "Waiting for your reply", "Failed", "Stopped"}, ts[runs-1])
+		}
+	}
+	report := func(root string) {
+		for _, m := range fake.Thread("C0SUPPORT", root) {
+			who := "person"
+			if m.User != "UALICE" {
+				who = "app"
+			}
+			if len(m.Blocks) > 0 && m.Blocks[0]["type"] == "plan" {
+				who = "progress"
+			}
+			say("[%s]   %s: %q", nameOf(names, root), who, m.Text)
+		}
+		for i, p := range plans(root) {
+			say("[%s]   progress %d ends %q tasks=%v", nameOf(names, root), i+1, p.title, p.tasks)
+		}
+	}
+	outcomes := func() {
+		page, err := d.c.Works(context.Background(), url.Values{"scope_id": {"support"}})
+		if err != nil {
+			say("works: %v", err)
+			return
+		}
+		for _, w := range page.Items {
+			title := ""
+			if w.Display != nil {
+				title = w.Display.Title
+			}
+			for _, x := range d.executions(w.ID) {
+				b, _ := json.Marshal(x.Outcome)
+				say("outcome %s %q work=%s run=%s %s", w.Kind, title, w.State, x.State, b)
+			}
+		}
+	}
+	version := func(want string) {
+		h, err := d.c.Health(context.Background())
+		b, _ := json.Marshal(h)
+		say("daemon up (%s): %s %v", want, b, err)
+		d.until("the socket is up", 60*time.Second, func() bool { return fake.SocketsOpen() == 1 })
+	}
+	const turn = 6 * time.Minute
+
+	if os.Getenv("SCRATCH_MODE") == "rate" {
+		d.start("")
+		version("new, rate")
+		plain := []string{
+			"How many days are there from 3 March to 1 June?",
+			"Is Postgres or MySQL the better choice for a small team starting a new web app?",
+			"What is the capital of Portugal?",
+			"What does HTTP 409 mean?",
+			"Can you give me a shorter word for 'utilise'?",
+			"What time is it in Tokyo when it's 9am in London in winter?",
+			"Which is heavier, a litre of water or a litre of olive oil?",
+			"Write a two-line thank you note to a supplier called Contoso.",
+			"Explain what a cron expression is in one sentence.",
+			"What's a good name for a channel about office plants?",
+		}
+		asks := []string{
+			"Can you draft a payment reminder for a customer for me?",
+			"Northwind still haven't paid us. Write them something polite?",
+			"Draft the usual reminder for the customer we spoke about.",
+			"Please write something to chase Fabrikam for the money they owe.",
+			"Draft a payment reminder for £300.",
+		}
+		if os.Getenv("SCRATCH_SET") == "2" {
+			plain = []string{
+				"Remind me what our reminders have to include?",
+				"Is 'fewer' or 'less' right in 'ten items or ...'?",
+				"Roughly how many working days are there in a year in the UK?",
+				"Write a friendly reminder to Tailspin Toys: £980, due 12 December.",
+				"What's the difference between net 30 and end of month terms?",
+				"Give me three subject lines for a late payment email.",
+				"Is it rude to chase an invoice on the day it's due?",
+				"Convert 1,250 USD to a sentence in words, for a cheque.",
+				"Thanks, that's all for the reminders this week!",
+				"What does 'pro forma' mean on an invoice?",
+			}
+			asks = []string{
+				"Chase Adventure Works for me, it's £2,400.",
+				"Write the reminder for the one that was due last Friday.",
+				"Make the reminder firmer this time.",
+				"Can you do two reminders, one for Contoso and one for Tailspin?",
+				"Reminder please: due 1 December, £75.",
+			}
+		}
+		var ps, as []string
+		for i, q := range plain {
+			ps = append(ps, ask(fmt.Sprintf("plain-%d", i), q))
+		}
+		for i, q := range asks {
+			as = append(as, ask(fmt.Sprintf("asks-%d", i), q))
+		}
+		d.until("turns over", 2*turn, func() bool {
+			for _, r := range append(slices.Clone(ps), as...) {
+				if !over(r, 1)() {
+					return false
+				}
+			}
+			return true
+		})
+		for _, r := range append(slices.Clone(ps), as...) {
+			report(r)
+		}
+		outcomes()
+		tally := func(what, want string, roots []string) {
+			right, wrong := 0, []string{}
+			for _, r := range roots {
+				if titles(r)[0] == want {
+					right++
+				} else {
+					wrong = append(wrong, nameOf(names, r)+"="+titles(r)[0])
+				}
+			}
+			say("TALLY %s want %q: %d of %d, wrong: %v", what, want, right, len(roots), wrong)
+		}
+		tally("plain", "Done", ps)
+		tally("asks", "Waiting for your reply", as)
+		return
+	}
+	if defaults {
+		d.start("")
+		version("new, progress at its defaults")
+		q := ask("plain", "What is the capital of Portugal?")
+		h := ask("handoff", "Ask the coding agent what the report script prints, and tell me what it says.")
+		a := ask("handoff-asks", "Ask the coding agent what the report script prints. Then ask me which of those lines I want changed.")
+		d.until("turns over", 2*turn, func() bool {
+			return len(fake.AgentReplies("C0SUPPORT", q)) > 0 && slices.Equal(fake.Reactions("C0SUPPORT", q), []string{"white_check_mark"}) && over(h, 1)() && over(a, 1)()
+		})
+		n := len(fake.AgentReplies("C0SUPPORT", a))
+		reply(a, "The first one. Don't change it yet, just say you've got it.")
+		d.until("answered", turn, func() bool {
+			return len(fake.AgentReplies("C0SUPPORT", a)) > n && titles(a)[0] == "Done"
+		})
+		time.Sleep(20 * time.Second)
+		for _, r := range []string{q, h, a} {
+			report(r)
+		}
+		outcomes()
+		return
+	}
+
+	// Step 5, first half: threads an earlier version leaves behind.
+	d.bin = old
+	d.start("")
+	version("old")
+	oldQ := ask("5-answered", "What is the capital of Portugal?")
+	oldA := ask("5-asked", "Can you draft a payment reminder for a customer for me?")
+	d.until("old turns over", turn, func() bool { return over(oldQ, 1)() && over(oldA, 1)() })
+	report(oldQ)
+	report(oldA)
+	outcomes()
+	_ = d.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-d.exited:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the old daemon didn't stop")
+	}
+	say("old daemon stopped")
+
+	// Step 5, second half: the upgrade.
+	d.bin = ""
+	d.start("")
+	version("new")
+	upgraded := time.Now()
+	d.until("the answered thread to change", 3*time.Minute, func() bool { return slices.Equal(titles(oldQ), []string{"Done"}) })
+	say("[5-answered] Done %.1fs after the new daemon was up", time.Since(upgraded).Seconds())
+	time.Sleep(20 * time.Second)
+	say("[5-asked] 20s later: %q", titles(oldA))
+
+	// Steps 1, 2 and 4, side by side.
+	q1 := ask("1-days", "How many days are there from 3 March to 1 June?")
+	q2 := ask("1-advice", "Is Postgres or MySQL the better choice for a small team starting a new web app?")
+	a1 := ask("2-reminder", "Can you draft a payment reminder for a customer for me?")
+	a2 := ask("2-invoice", "Northwind still haven't paid us. Write them something polite?")
+	h1 := ask("4-handoff", "Please add a --quiet flag to the report script, so it prints only the total. Tell me when it's done.")
+	all := []string{q1, q2, a1, a2, h1}
+	d.until("new turns over", 2*turn, func() bool {
+		for _, r := range all {
+			if !over(r, 1)() {
+				return false
+			}
+		}
+		return true
+	})
+
+	// Step 3: the answers, one of them in the thread from before the upgrade.
+	reply(a1, "Contoso Ltd, £450, it was due on 3 December.")
+	reply(oldA, "Fabrikam, £1,200, due 30 November.")
+	d.until("answered turns over", turn, func() bool { return over(a1, 2)() && over(oldA, 2)() })
+	time.Sleep(5 * time.Second)
+	for _, r := range append(all, oldQ, oldA) {
+		report(r)
+	}
+	outcomes()
+	b, _ := os.ReadFile(filepath.Join(repo, "report.sh"))
+	say("report.sh now:\n%s", b)
+}
+
+func nameOf(names *sync.Map, root string) string { v, _ := names.Load(root); s, _ := v.(string); return s }
