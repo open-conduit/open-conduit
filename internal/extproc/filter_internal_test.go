@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 )
 
@@ -25,6 +26,12 @@ func TestFilterRefusedRetriesNoAnswer(t *testing.T) {
 	} {
 		if filterRefused(err) {
 			t.Errorf("%v counted as the extension's answer; it must be asked again", err)
+		}
+	}
+	// So is a refusal in its own words, whatever its code is spelled like.
+	for _, code := range []string{"bad_filter", protocol.CodeInvalid, protocol.CodeOverloaded} {
+		if err := fmt.Errorf("call: %w", &extension.OperationError{Code: code}); !filterRefused(err) || !filterAnswered(err) {
+			t.Errorf("the extension's own %s was taken for no answer", code)
 		}
 	}
 	for _, code := range []string{protocol.CodeSchema, protocol.CodeInvalid, protocol.CodeUndeclared, protocol.CodeMethodNotFound} {

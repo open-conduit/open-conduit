@@ -1169,6 +1169,7 @@ func TestIngressProviderFailureKeepsItsCause(t *testing.T) {
 		{"cancelled", context.Canceled, 0, runtime.IngressFailure{Class: "cancelled", Code: "cancelled"}},
 		{"transport", fmt.Errorf("call: %w", protocol.ErrTransport), 0, runtime.IngressFailure{Class: "transport", Code: "transport_closed", Message: "the package's connection closed during the call"}},
 		{"protocol", protocol.Errorf(protocol.CodeOverloaded, "too many requests in flight"), 0, runtime.IngressFailure{Class: "protocol", Code: "overloaded", Message: "too many requests in flight"}},
+		{"provider's own, spelled as the protocol's", &extension.OperationError{Code: protocol.CodeNotFound, Message: "no such project"}, 0, runtime.IngressFailure{Class: "provider", Code: "not_found", Message: "no such project"}},
 		{"provider", &extension.OperationError{Code: "github_http_502", Message: "GitHub answered 502\nBad Gateway"}, 0, runtime.IngressFailure{Class: "provider", Code: "github_http_502", Message: "GitHub answered 502 Bad Gateway"}},
 		{"long", &extension.OperationError{Code: "upstream", Message: strings.Repeat("x", 1000)}, 0, runtime.IngressFailure{Class: "provider", Code: "upstream", Message: strings.Repeat("x", 256)}},
 		{"unauthored", errors.New("fixture scan unavailable: token=abc"), 0, runtime.IngressFailure{Class: "unauthored", Code: "internal", Message: "unauthored error; the extension's log has its detail"}},

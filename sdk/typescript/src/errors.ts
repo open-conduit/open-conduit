@@ -219,14 +219,20 @@ export class TransportError extends Error {
   }
 }
 
-/** Decode returns the error for an authored error received from the host. */
+/**
+ * Decode returns the error for an authored error received from the host.
+ * own says the code is the sender's own (an OperationError's), even when it
+ * is spelled like one of the protocol's (protocol.Error.Own).
+ */
 export function decode(
   code: string,
   message: string,
   resetAt?: string,
   diagnostics: ConfigDiagnostic[] = [],
   inUse = false,
+  own = false,
 ): Error {
+  if (own) return new OperationError(code, message);
   if (code === Code.NoCapacity)
     return new NoCapacityError(
       message,
@@ -246,6 +252,7 @@ export function decode(
 export function encode(err: unknown): {
   code: string;
   message: string;
+  own?: boolean;
   resetAt?: string;
   inUse?: boolean;
   diagnostics?: ConfigDiagnostic[];
@@ -266,7 +273,7 @@ export function encode(err: unknown): {
     };
   }
   if (err instanceof OperationError)
-    return { code: err.code, message: err.message };
+    return { code: err.code, message: err.message, own: true };
   if (
     err instanceof CancelledError ||
     (err instanceof Error && err.name === "AbortError")

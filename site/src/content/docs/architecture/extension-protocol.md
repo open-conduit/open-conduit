@@ -135,7 +135,8 @@ What would reverse the decision: a need for very high-throughput streaming, or a
   Transport errors use the JSON-RPC reserved codes: `-32700` parse, `-32601` method not found, `-32602` invalid params, `-32603` internal, `-32800` cancelled.
   Anything authored uses `-32000` with `data.code`, a stable `[a-z][a-z0-9_]*` code.
   The protocol's codes map one-to-one onto the public Go sentinel errors ([`errors.go`](https://github.com/open-conduit/open-conduit/blob/main/protocol/errors.go)).
-  An operation handler's own code and message cross verbatim.
+  An operation handler's own code and message cross verbatim, with `data.own: true`, which says the code is the extension's even when the protocol has one of the same name.
+  The SDKs set it for an `OperationError`; without it, a code in the table below has the meaning given there.
   Unauthored errors cross as `internal` with no detail; the detail stays in the side's own log.
 
 | Code | Meaning |

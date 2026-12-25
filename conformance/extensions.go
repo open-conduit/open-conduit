@@ -16,6 +16,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/observability"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // IngressFixture supplies a service-specific fixture with two versions of one
@@ -666,6 +667,38 @@ func ToolbeltCases() []ToolbeltCase {
 			}
 			if !reflect.DeepEqual(input, out.Output) {
 				return fmt.Errorf("extension operation lost payload")
+			}
+			return nil
+		}},
+		// What a handler answers is about what it was asked for: its own
+		// refusal reaches the caller as it wrote it, and finding nothing
+		// is never told as a loss of the caller's authority.
+		{"handler_refusals", func(f ToolbeltFixture) error {
+			ctx := context.Background()
+			own := &extension.OperationError{Code: "not_found", Message: "no such item"}
+			handler := func(err error) func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
+				return func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
+					return domain.Payload{}, err
+				}
+			}
+			if err := f.Registrar.Register(extension.Registration{Version: extension.ContractVersion, Name: "refusing", Operations: []extension.Operation{
+				{Name: "refusing.own", Handler: handler(own)},
+				{Name: "refusing.missing", Handler: handler(fmt.Errorf("item 7: %w", storage.ErrNotFound))},
+			}}); err != nil {
+				return err
+			}
+			a := f.Authority
+			a.Operations = []string{"refusing.own", "refusing.missing"}
+			token, err := f.Issuer.Issue(ctx, a)
+			if err != nil {
+				return err
+			}
+			var refused *extension.OperationError
+			if _, err := f.Belt.Call(ctx, token, extension.ToolCall{Operation: "refusing.own"}); !errors.As(err, &refused) || *refused != *own {
+				return fmt.Errorf("a handler's refusal reached the caller as %v", err)
+			}
+			if _, err := f.Belt.Call(ctx, token, extension.ToolCall{Operation: "refusing.missing"}); !errors.Is(err, storage.ErrNotFound) || errors.Is(err, extension.ErrUnauthorized) {
+				return fmt.Errorf("a handler that found nothing reached the caller as %v", err)
 			}
 			return nil
 		}},

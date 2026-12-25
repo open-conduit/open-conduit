@@ -24,7 +24,7 @@ import (
 func (t *Toolbelt) translatedEmit(ctx context.Context, digest, owner string, op extension.Operation, a extension.Authority, input domain.Payload, replayKey, hash string) (out extension.ToolResult, err error) {
 	plan, err := op.Emit(ctx, a, input)
 	if err != nil {
-		return out, err
+		return out, extensionError{err}
 	}
 	ev := plan.Event
 	t.mu.RLock()
@@ -154,7 +154,7 @@ func (t *Toolbelt) translatedEmit(ctx context.Context, digest, owner string, op 
 			em := extension.Emitted{Event: accepted, Added: added, Root: info.Root, Depth: info.Depth}
 			if asked == nil || !reflect.DeepEqual(*asked, em) {
 				if answer, er = plan.Commit(em); er != nil {
-					return er
+					return extensionError{er}
 				}
 				asked = &em
 			}

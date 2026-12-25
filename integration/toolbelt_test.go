@@ -996,6 +996,63 @@ func TestProductionToolbeltRecordsConfigDrift(t *testing.T) {
 	}
 }
 
+// TestProductionToolbeltTellsAnExtensionsNotFoundFromItsOwn: whichever part of
+// an extension's operation finds nothing, its caller hears that and not that
+// its authority was rejected, and the call is recorded so (#1445). The
+// toolbelt finding no record of its own is still a refusal of the authority.
+func TestProductionToolbeltTellsAnExtensionsNotFoundFromItsOwn(t *testing.T) {
+	h := newToolbeltHarness(t, "persistent")
+	ctx := context.Background()
+	h.refusal = func(runtime.AuthorityCheck) string { return runtime.RefusalConfigDrift }
+	missing := fmt.Errorf("item 7: %w", storage.ErrNotFound)
+	if err := h.belt.Register(extension.Registration{Version: extension.ContractVersion, Name: "tracker", EventTypes: []string{"tracker.changed.v1"}, Operations: []extension.Operation{
+		{Name: "tracker.view", Handler: func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
+			return domain.Payload{}, missing
+		}},
+		{Name: "tracker.wait", Wait: func(context.Context, extension.Authority, domain.Payload) (extension.WaitPlan, error) {
+			return extension.WaitPlan{}, missing
+		}},
+		{Name: "tracker.emit", Emit: func(context.Context, extension.Authority, domain.Payload) (extension.EmitPlan, error) {
+			return extension.EmitPlan{}, missing
+		}},
+		{Name: "tracker.commit", Emit: func(context.Context, extension.Authority, domain.Payload) (extension.EmitPlan, error) {
+			return extension.EmitPlan{Event: domain.Event{Type: "tracker.changed.v1", DeliveryID: "one"}, Commit: func(extension.Emitted) (extension.EmitCommit, error) { return extension.EmitCommit{}, missing }}, nil
+		}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	ops := []string{"tracker.view", "tracker.wait", "tracker.emit", "tracker.commit"}
+	a := h.authority()
+	a.Operations, a.EventTypes = append(ops, extension.CancelWork), []string{"tracker.changed.v1"}
+	token, err := h.belt.Issue(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range ops {
+		if _, err := h.belt.Call(ctx, token, extension.ToolCall{Operation: op}); !errors.Is(err, storage.ErrNotFound) || errors.Is(err, extension.ErrUnauthorized) {
+			t.Errorf("%s: %v, want the extension's not found", op, err)
+		}
+	}
+	// Negative controls: the toolbelt's own reads.
+	if _, err := h.belt.Call(ctx, token, extension.ToolCall{Operation: extension.CancelWork, Cancel: &extension.CancelRequest{Work: "nobody's"}}); !errors.Is(err, extension.ErrUnauthorized) {
+		t.Errorf("cancelling Work that isn't there: %v, want ErrUnauthorized", err)
+	}
+	if _, err := h.belt.Call(ctx, "no-such-token", extension.ToolCall{Operation: "tracker.view"}); !errors.Is(err, extension.ErrUnauthorized) {
+		t.Errorf("a token there is no record of: %v, want ErrUnauthorized", err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	got := map[string]string{}
+	for _, r := range *h.records {
+		got[r.Attributes["toolbelt.operation"]] = r.Attributes["toolbelt.result"] + " " + r.Attributes["toolbelt.refusal"]
+	}
+	for _, op := range ops {
+		if got[op] != "not_found " {
+			t.Errorf("%s is recorded as %q, want not_found with no refusal of authority", op, got[op])
+		}
+	}
+}
+
 // TestProductionToolbeltRecordsLapsedLease: a call refused because the
 // execution's lease lapsed under it (a host that slept or stalled past the
 // lease) records lease_lost, and one with the token recovery then revoked

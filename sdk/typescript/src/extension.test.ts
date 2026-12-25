@@ -268,6 +268,40 @@ test("a malformed input is refused with bad_request before the handler runs", as
   end();
 });
 
+test("an OperationError keeps a code the protocol also has", async () => {
+  const codes = [
+    Code.NotFound,
+    Code.Undeclared,
+    Code.Unsupported,
+    Code.MethodNotFound,
+    Code.Cancelled,
+    Code.NoCapacity,
+    Code.Internal,
+  ];
+  const ext = weather().operation("weather.refuse", {
+    input: t.object({ code: t.string() }),
+    handler: ({ code }) => {
+      throw new OperationError(code, "no such city");
+    },
+  });
+  const { host, end } = await ready(ext);
+  for (const code of codes) {
+    await assert.rejects(
+      host.call("operation.call", {
+        operation: "weather.refuse",
+        authority,
+        input: { data: { code } },
+      }),
+      (e: unknown) =>
+        e instanceof OperationError &&
+        e.code === code &&
+        e.message === "no such city",
+      code,
+    );
+  }
+  end();
+});
+
 test("an OperationError reaches the caller verbatim and anything else is internal", async () => {
   const ext = weather().operation("weather.broken", {
     input: t.object({}),
