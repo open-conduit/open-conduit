@@ -136,6 +136,11 @@ type Extension struct {
 	// other, and needs setting only when an address is secret.
 	Addresses     func(ctx context.Context, h *Host) ([]extension.DeliveryAddress, error)
 	RevealAddress func(ctx context.Context, h *Host, source, name string) (string, error)
+	// Choices lists what a field of an entry's config can name, as the
+	// outside service has it now (manifest extensions[].choices;
+	// extension.ChoiceProvider). Return an *extension.OperationError when
+	// the service refuses or can't be reached, never an empty list.
+	Choices func(ctx context.Context, h *Host, q extension.ChoiceQuery) (extension.ChoiceList, error)
 	// Providers are resource providers by declared type.
 	Providers map[string]extension.ResourceProvider
 	// Sandboxes are process sandbox providers by declared type (manifest

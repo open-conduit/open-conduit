@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/config"
+	"github.com/open-conduit/open-conduit/internal/extproc"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 	"github.com/open-conduit/open-conduit/protocol"
@@ -101,6 +103,40 @@ func TestConfigureParamsCarryDisabledEntries(t *testing.T) {
 	}
 	want(p.Entries, "on", "a")
 	want(p.Disabled, "off", "b")
+}
+
+// A package is asked what a field can name only for an entry of its own, in
+// effect in an enabled scope of the applied generation. The package here
+// declares no choices, so ErrUnsupported is its answer to being asked.
+func TestChoicesAreOfAnEntryInEffect(t *testing.T) {
+	acme := &installed{m: protocol.Manifest{Name: "acme", Provides: protocol.Provides{Extensions: []protocol.ExtensionDecl{{Type: "acme"}}}}, r: &extproc.Remote{}}
+	d := &daemon{external: externalState{packages: []*installed{acme}}}
+	ask := func(scope, typ, entry string) error {
+		_, err := d.choices(context.Background(), extension.ChoiceQuery{Scope: domain.ID(scope), Type: typ, Entry: entry, Field: "room"})
+		return err
+	}
+	if err := ask("on", "acme", "a"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("before any config is applied: %v", err)
+	}
+	d.publishGeneration(&config.Snapshot{Order: []domain.ID{"on", "off"}, Scopes: map[domain.ID]*config.EffectiveScope{
+		"on":  {ID: "on", Enabled: true, Extensions: []config.Extension{{Name: "a", Type: "acme"}, {Name: "g", Type: "gone"}}},
+		"off": {ID: "off", Extensions: []config.Extension{{Name: "b", Type: "acme"}}},
+	}}, 3)
+	for _, c := range []struct {
+		scope, typ, entry string
+		want              error
+	}{
+		{"on", "acme", "a", extension.ErrUnsupported},
+		{"off", "acme", "b", runtime.ErrScopeInactive},
+		{"on", "acme", "b", storage.ErrNotFound},
+		{"on", "gone", "a", storage.ErrNotFound},
+		{"on", "gone", "g", storage.ErrNotFound}, // no package has the type
+		{"other", "acme", "a", storage.ErrNotFound},
+	} {
+		if err := ask(c.scope, c.typ, c.entry); !errors.Is(err, c.want) {
+			t.Errorf("%s/%s/%s: %v, want %v", c.scope, c.typ, c.entry, err, c.want)
+		}
+	}
 }
 
 // Only a pool a setting bounds is known: agent turns ("") and jobs.

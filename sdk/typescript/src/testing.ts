@@ -151,6 +151,7 @@ import {
   WebhookHandleResult,
   AddressListResult,
   AddressRevealResult,
+  ChoiceListResult,
   type DeliveryAddress,
   type Work,
   type ActionTarget,
@@ -1023,6 +1024,40 @@ export class TestHost {
     );
     this.#checkServed(source, out.path);
     return out.path;
+  }
+
+  /**
+   * What a config field of a configured entry can name (choice.list). It
+   * throws for a field the manifest doesn't declare for the entry's type, as
+   * the host never asks for one, and for a list the host would refuse: over
+   * 1000 choices, or one with no value.
+   */
+  async choices(
+    entry: { scopeId: string; type: string; name: string },
+    field: string,
+  ): Promise<ChoiceListResult> {
+    const { extensions } = this.#ext.manifest.provides;
+    if (
+      !extensions?.some(
+        (d) => d.type === entry.type && d.choices?.includes(field),
+      )
+    )
+      throw invalid(`${entry.type} declares no choices for ${field}`);
+    const out = result(
+      ChoiceListResult,
+      "choice.list",
+      await this.#conn.call("choice.list", {
+        scope_id: entry.scopeId,
+        type: entry.type,
+        entry: entry.name,
+        field,
+      }),
+    );
+    const choices = out.choices ?? [];
+    if (choices.length > 1000) throw invalid("over 1000 choices");
+    if (choices.some((c) => c.value.trim() === ""))
+      throw invalid("a choice has no value");
+    return out;
   }
 
   #checkServed(source: string, path: string): void {

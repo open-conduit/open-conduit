@@ -76,6 +76,10 @@ type ConfigType struct {
 	// its secret_refs keys) for the operator's catalogue: manifest fields
 	// (protocol.FieldDecl).
 	Fields []protocol.FieldDecl
+	// Choices, for an entry type only, names the config fields whose
+	// values the extension can list (extension.ChoiceProvider, which it
+	// then implements).
+	Choices []string
 }
 
 // Entry is one thing an extension entry sets up, named and described.

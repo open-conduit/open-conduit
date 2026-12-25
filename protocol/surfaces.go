@@ -347,6 +347,52 @@ type AddressRevealResult struct {
 	Path string `json:"path"`
 }
 
+// ChoiceListParams ask what a field of one entry's config can name
+// (choice.list; extension.ChoiceQuery). The host asks only about an entry of
+// the applied config, and a field its type declares (ExtensionDecl.Choices).
+type ChoiceListParams struct {
+	ScopeID string `json:"scope_id"`
+	Type    string `json:"type"`
+	Entry   string `json:"entry"`
+	Field   string `json:"field"`
+}
+
+// Extension is p in the public contract.
+func (p ChoiceListParams) Extension() extension.ChoiceQuery {
+	return extension.ChoiceQuery{Scope: domain.ID(p.ScopeID), Type: p.Type, Entry: p.Entry, Field: p.Field}
+}
+
+// ChoiceListResult is what it can name now (extension.ChoiceList).
+type ChoiceListResult struct {
+	Choices   []Choice `json:"choices,omitempty"`
+	Truncated bool     `json:"truncated,omitempty"`
+}
+
+// Choice is extension.Choice.
+type Choice struct {
+	Value   string `json:"value"`
+	Name    string `json:"name,omitempty"`
+	Private bool   `json:"private,omitempty"`
+}
+
+// FromChoices carries l.
+func FromChoices(l extension.ChoiceList) ChoiceListResult {
+	out := ChoiceListResult{Truncated: l.Truncated}
+	for _, c := range l.Items {
+		out.Choices = append(out.Choices, Choice(c))
+	}
+	return out
+}
+
+// Extension is r in the public contract.
+func (r ChoiceListResult) Extension() extension.ChoiceList {
+	out := extension.ChoiceList{Truncated: r.Truncated}
+	for _, c := range r.Choices {
+		out.Items = append(out.Items, extension.Choice(c))
+	}
+	return out
+}
+
 // Resource providers.
 
 type ResourceOwner struct {

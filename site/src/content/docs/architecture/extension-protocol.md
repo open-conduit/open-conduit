@@ -40,6 +40,7 @@ The last column names fields of the manifest's `provides`.
 | Ingress | `ingress.push`, `ingress.reconcile` | `ingress.deliver` | `extensions[].ingress` |
 | Webhooks | `webhook.handle` | | `webhooks` |
 | Delivery addresses | `address.list`, `address.reveal` | | `addresses` |
+| Field choices | `choice.list` | | `extensions[].choices` |
 | Routing | `route.match` | | `routes` |
 | Route samples | `route.samples` | | `routes[].samples` |
 | Work kinds | `work_kind.trigger` | `work.cancel` | `work_kinds` |
@@ -285,6 +286,13 @@ In-transaction methods run under [their own deadline](#transactions-and-in-trans
   A path that is enough to send to, because it ends in a token, is marked `secret` and left out of the list.
   The host asks `address.reveal` for that one path when an admin does (`POST /v1/addresses/{source}/reveal`), and the package resolves only that entry's secret to answer.
   The host drops an address that names another source or a path the package doesn't serve, and shows a secret one only once its audit record is written.
+- **Field choices.**
+  Some fields of an entry's config name things by the outside service's own IDs, such as a chat channel's.
+  A package lists those fields in `extensions[].choices`, and answers `choice.list` with what one of them can name: each thing's `value` (what the field takes), its `name`, and whether it is `private`, shown only to some of the service's people.
+  It asks the service each time, with the entry's own credential, so any client of the management API can offer a person the names ([how](../../reference/http-api/#what-a-field-can-name)) without a credential of its own.
+  An answer holds at most 1,000, and one that leaves some out says `truncated`.
+  When the service refuses or can't be reached, the package answers with an error of its own that says which, never an empty list.
+  The host asks only about an entry in effect in an enabled scope, waits 20 seconds, and refuses a list with an invalid choice in it whole.
 - **Webhook bodies.**
   The host reads a webhook request's body before `webhook.handle`, up to the limit the manifest declares (`webhook_max_bytes`) or 1 MiB when it declares none.
   A larger request never reaches the package: the host answers 413 with the limit, logs a warning and records the telemetry event `webhooks.body_too_large` (extension, path, limit and, when the request said, its length).

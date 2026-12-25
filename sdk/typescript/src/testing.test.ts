@@ -9,6 +9,7 @@ import { extension, type Extension, type SourceAddress } from "./extension.ts";
 import { text } from "./host.ts";
 import { t } from "./schema.ts";
 import { TestClock, testHost, testStart } from "./testing.ts";
+import type { ChoiceListResult } from "./wire.ts";
 
 const sign = (secret: string, body: string) =>
   createHmac("sha256", secret).update(body).digest("hex");
@@ -315,6 +316,61 @@ test("addresses needs a webhook", () => {
       }),
     /addresses needs webhook/,
   );
+});
+
+test("an entry's field says what it can name, and a service that refuses is an error", async (run) => {
+  let listed: ChoiceListResult = {
+    choices: [
+      { value: "R1", name: "Atrium" },
+      { value: "R2", private: true },
+    ],
+    truncated: true,
+  };
+  const ext = extension("rooms", { version: "0.1.0" })
+    .entryType("rooms", {
+      config: t.object({ site: t.string() }),
+      choices: {
+        room: async (entry, { host }) => {
+          const { key } = await host.secrets(entry.scopeId, ["key"]);
+          if (key !== "good")
+            throw new OperationError("rooms_refused", "the service refused");
+          assert.equal(entry.config.site, "hq");
+          return listed;
+        },
+      },
+    })
+    .entryType("rooms-plain", { config: t.object({}) });
+  assert.deepEqual(ext.manifest.provides.extensions, [
+    { type: "rooms", choices: ["room"] },
+    { type: "rooms-plain" },
+  ]);
+  const host = await testHost(ext, {
+    secrets: { s1: { key: "good" }, s2: { key: "bad" } },
+  });
+  run.after(() => host.close());
+  await host.configure(
+    ["s1", "s2"].map((scope_id) => ({
+      scope_id,
+      type: "rooms",
+      name: "main",
+      config: { site: "hq" },
+    })),
+  );
+  const entry = { scopeId: "s1", type: "rooms", name: "main" };
+  assert.deepEqual(await host.choices(entry, "room"), listed);
+  await assert.rejects(
+    host.choices({ ...entry, scopeId: "s2" }, "room"),
+    (e: unknown) => e instanceof OperationError && e.code === "rooms_refused",
+  );
+  await assert.rejects(
+    host.choices({ ...entry, name: "other" }, "room"),
+    ProtocolError,
+  );
+  // The host never asks about a field that isn't declared, and refuses a list
+  // with a choice that has no value.
+  await assert.rejects(host.choices(entry, "site"));
+  listed = { choices: [{ value: "" }] };
+  await assert.rejects(host.choices(entry, "room"));
 });
 
 test("reconcileAll reads a source to its last page", async (t) => {

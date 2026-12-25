@@ -110,6 +110,19 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return protocol.AddressRevealResult{Path: path}, nil
+	case "choice.list":
+		var p protocol.ChoiceListParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		if s.ext.Choices == nil {
+			return nil, notFound(method)
+		}
+		l, err := s.ext.Choices(ctx, s.host, p.Extension())
+		if err != nil {
+			return nil, err
+		}
+		return protocol.FromChoices(l), nil
 	case "provider.acquire":
 		var p protocol.ProviderAcquireParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

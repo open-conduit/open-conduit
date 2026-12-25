@@ -109,6 +109,11 @@ type Options struct {
 	// what their entries take, by name, which their sources are prefixed
 	// by. GET /addresses asks them as Annotators. Optional.
 	Addresses func() map[string]AddressProvider
+	// Choices is what a field of a configured entry can name in the outside
+	// service (extension.ChoiceProvider). storage.ErrNotFound or
+	// extension.ErrUnsupported means there is no such entry, or its type
+	// declares no choices for the field. Optional.
+	Choices func(ctx context.Context, q extension.ChoiceQuery) (extension.ChoiceList, error)
 	// Actions returns the extension action providers of a scope by
 	// provider name (an extension entry or package). Optional.
 	Actions func(ctx context.Context, scope domain.ID) map[string]extension.ActionProvider
@@ -652,6 +657,7 @@ var routes = []route{
 	{"GET", []string{"addresses"}, targetList, false, false, respond((*Server).listAddresses)},
 	{"POST", []string{"addresses", "*", "reveal"}, targetDaemon, true, false, accept((*Server).revealAddress)},
 	{"GET", []string{"scopes", "*", "panels"}, targetScope, false, false, respond((*Server).listScopePanels)},
+	{"GET", []string{"scopes", "*", "extensions", "*", "*", "choices", "*"}, targetScope, false, false, respond((*Server).listChoices)},
 	{"GET", []string{"scopes", "*", "route", "samples"}, targetScope, false, false, respond((*Server).routeSamples)},
 	{"GET", []string{"events"}, targetList, false, false, respond((*Server).listEvents)},
 	{"GET", []string{"events", "*"}, targetEvent, false, false, respond((*Server).getEvent)},
@@ -787,6 +793,9 @@ func routePath(rt *route) string {
 		if p == "*" {
 			if j > 0 && rt.pattern[j-1] == "actions" {
 				names = []string{"{provider}", "{action}"}
+			}
+			if j > 0 && rt.pattern[j-1] == "extensions" {
+				names = []string{"{type}", "{name}", "{field}"}
 			}
 			p, names = names[0], append(names[1:], "{id}")
 		}

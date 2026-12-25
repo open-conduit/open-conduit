@@ -86,6 +86,9 @@ var Methods = []Method{
 	{Name: "address.reveal", Direction: HostToExtension, Provides: "addresses", Contract: []string{"extension.AddressRevealer.RevealAddress"}},
 	{Name: "ingress.deliver", Direction: ExtensionToHost, Provides: "extensions.ingress", Contract: []string{"host:push func (runtime Ingress.Push, acknowledged after durable acceptance)"}},
 
+	// What an entry's config can name in the outside service.
+	{Name: "choice.list", Direction: HostToExtension, Provides: "extensions.choices", Contract: []string{"extension.ChoiceProvider.Choices", "extension.ChoiceQuery", "extension.ChoiceList", "extension.Choice"}},
+
 	// Routing and work kinds.
 	{Name: "route.match", Direction: HostToExtension, Provides: "routes", Contract: []string{"extension.RouteHandler.Match"}},
 	{Name: "route.samples", Direction: HostToExtension, Provides: "routes.samples", Contract: []string{"extension.RouteSampler.Samples"}},
