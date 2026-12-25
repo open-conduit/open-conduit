@@ -37,8 +37,11 @@ type Server struct {
 	tokens  map[string]bool
 	refusal string
 	refused int
-	botUser string
-	botID   string
+	// unreadable is the error a channel's reads, or a thread's
+	// ("channel/ts"), are refused with (RefuseReads).
+	unreadable map[string]string
+	botUser    string
+	botID      string
 	// enterprise is the workspace's Enterprise Grid organisation, "" for
 	// none.
 	enterprise string
@@ -274,6 +277,21 @@ func (s *Server) RefuseTokensWith(code string) { s.mu.Lock(); s.refusal = code; 
 
 // RefusedTokens is how many calls were refused for their token.
 func (s *Server) RefusedTokens() int { s.mu.Lock(); defer s.mu.Unlock(); return s.refused }
+
+// RefuseReads makes Slack answer code when a channel's history or threads are
+// read or, given a thread, when that thread is: "not_in_channel" once the bot
+// was removed, say. An empty code lets them be read again.
+func (s *Server) RefuseReads(channel, thread, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unreadable == nil {
+		s.unreadable = map[string]string{}
+	}
+	if thread != "" {
+		channel += "/" + thread
+	}
+	s.unreadable[channel] = code
+}
 
 // AddToken accepts another token.
 func (s *Server) AddToken(t string) { s.mu.Lock(); s.tokens[t] = true; s.mu.Unlock() }
@@ -703,6 +721,9 @@ func page(all []slack.Message, cursor, limitText string) apiAnswer {
 
 func (s *Server) history(r *http.Request) apiAnswer {
 	channel := r.Form.Get("channel")
+	if code := s.unreadable[channel]; code != "" {
+		return apiAnswer{"ok": false, "error": code}
+	}
 	if _, ok := s.channels[channel]; !ok {
 		return apiAnswer{"ok": false, "error": "channel_not_found"}
 	}
@@ -723,6 +744,11 @@ func (s *Server) history(r *http.Request) apiAnswer {
 
 func (s *Server) repliesAnswer(r *http.Request) apiAnswer {
 	channel, thread := r.Form.Get("channel"), r.Form.Get("ts")
+	for _, what := range []string{channel, channel + "/" + thread} {
+		if code := s.unreadable[what]; code != "" {
+			return apiAnswer{"ok": false, "error": code}
+		}
+	}
 	if _, ok := s.channels[channel]; !ok {
 		return apiAnswer{"ok": false, "error": "channel_not_found"}
 	}

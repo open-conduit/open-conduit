@@ -200,7 +200,7 @@ func NewIngress(store storage.Store, now func() time.Time, options IngressOption
 		options.PageTimeout = 30 * time.Second
 	}
 	if options.MaxPageItems == 0 {
-		options.MaxPageItems = 1000
+		options.MaxPageItems = extension.MaxPageItems
 	}
 	if options.MaxScanItems == 0 {
 		options.MaxScanItems = 10000
@@ -209,7 +209,7 @@ func NewIngress(store storage.Store, now func() time.Time, options IngressOption
 		options.MaxScanPages = 1000
 	}
 	if options.MaxPageBytes == 0 {
-		options.MaxPageBytes = 8 << 20
+		options.MaxPageBytes = extension.MaxPageBytes
 	}
 	if options.MaxScanBytes == 0 {
 		options.MaxScanBytes = 32 << 20

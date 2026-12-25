@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strconv"
@@ -29,6 +30,9 @@ type IngressOptions struct {
 	// PageSize is the history and replies page size (default the entry's
 	// history_page_size).
 	PageSize int
+	// PageItems and PageBytes bound what a reconcile page holds: its
+	// observations and their JSON (default what the host accepts).
+	PageItems, PageBytes int
 	// DirectPages bounds one listing of the app's direct messages, in
 	// pages of 200 (default 50).
 	DirectPages int
@@ -89,13 +93,19 @@ type Ingress struct {
 	readsID string
 	reads   map[string]*threadRead
 	pacedID string
+	// holes are what this generation's pages named unread, and unread the
+	// last one's that ended.
+	holes, unread []extension.UnreadItem
 }
 
-// threadRead is one thread's replies read so far in a generation.
+// threadRead is one thread's replies read so far in a generation, or why
+// Slack wouldn't return it (unreadable). That is kept too, or a page deferred
+// after it would ask again, and spend the request the rest of it waits for.
 type threadRead struct {
 	messages []Message
 	next     string
 	done     bool
+	err      error
 }
 
 type threadMemo struct {
@@ -116,10 +126,13 @@ type directMemo struct {
 	channels []string
 }
 
+// pageMemo is the history page last read, or why Slack wouldn't return it
+// (unreadable).
 type pageMemo struct {
 	key      string
 	messages []Message
 	next     string
+	err      error
 }
 
 var _ extension.Ingress = (*Ingress)(nil)
@@ -146,6 +159,13 @@ func NewIngress(s Settings, c *Client, now func() time.Time, o IngressOptions) *
 	}
 	if o.PageSize <= 0 {
 		o.PageSize = 200
+	}
+	if o.PageItems <= 0 {
+		o.PageItems = extension.MaxPageItems
+	}
+	if o.PageBytes <= 0 {
+		// What is left is for the cursor and the unread items.
+		o.PageBytes = extension.MaxPageBytes - 1<<20
 	}
 	if o.DirectPages <= 0 {
 		o.DirectPages = 50
@@ -327,7 +347,10 @@ const (
 
 // cursor is "<channel>:h:<offset>:<slack cursor>" for a history page
 // (re-read deterministically from its Slack cursor, resumed at offset) or
-// "<channel>:a:<after ts>" for owned threads older than the window.
+// "<channel>:a:<thread>" for owned threads older than the window, resumed
+// after thread. A page that ended inside a thread adds the last message of it
+// that it gave: "<channel>:h:<offset>@<thread>@<message>:<slack cursor>" or
+// "<channel>:a:<thread>@<message>".
 // <channel> is the ID of a watched channel or a direct message: an apply may
 // change the channels while a generation runs, and the app's direct messages
 // are listed afresh, so neither can shift what a cursor names.
@@ -336,14 +359,23 @@ type cursor struct {
 	phase   string
 	offset  int
 	slack   string
-	after   string
+	thread  string
+	// message is the last one given of thread, when it has more to give.
+	message string
 }
 
 func (c cursor) String() string {
 	if c.phase == phaseActive {
-		return c.channel + ":a:" + c.after
+		if c.message == "" {
+			return c.channel + ":a:" + c.thread
+		}
+		return c.channel + ":a:" + c.thread + "@" + c.message
 	}
-	return c.channel + ":h:" + strconv.Itoa(c.offset) + ":" + c.slack
+	at := strconv.Itoa(c.offset)
+	if c.message != "" {
+		at += "@" + c.thread + "@" + c.message
+	}
+	return c.channel + ":h:" + at + ":" + c.slack
 }
 
 // parseCursor reads a cursor of an entry with settings set. Its channel may
@@ -366,19 +398,22 @@ func parseCursor(s string, set Settings) (cursor, bool) {
 	}
 	switch parts[1] {
 	case phaseActive:
-		if len(parts) != 3 || (parts[2] != "" && !tsPattern.MatchString(parts[2])) {
+		thread, message, within := strings.Cut(parts[2], "@")
+		if len(parts) != 3 || (thread != "" || within) && !tsPattern.MatchString(thread) || within && !tsPattern.MatchString(message) {
 			return cursor{}, false
 		}
-		return cursor{channel: channel, phase: phaseActive, after: parts[2]}, true
+		return cursor{channel: channel, phase: phaseActive, thread: thread, message: message}, true
 	case phaseHistory:
 		if len(parts) != 4 {
 			return cursor{}, false
 		}
-		off, err := strconv.Atoi(parts[2])
-		if err != nil || off < 0 || off > 1000 {
+		at, place, within := strings.Cut(parts[2], "@")
+		thread, message, _ := strings.Cut(place, "@")
+		off, err := strconv.Atoi(at)
+		if err != nil || off < 0 || off > 1000 || within && !(tsPattern.MatchString(thread) && tsPattern.MatchString(message)) {
 			return cursor{}, false
 		}
-		return cursor{channel: channel, phase: phaseHistory, offset: off, slack: parts[3]}, true
+		return cursor{channel: channel, phase: phaseHistory, offset: off, slack: parts[3], thread: thread, message: message}, true
 	}
 	return cursor{}, false
 }
@@ -432,14 +467,42 @@ func (g *Ingress) oldestFor(start time.Time, checkpoint string) time.Time {
 	return oldest
 }
 
+// budget is what a page may still cost, and what it holds so far.
 type budget struct {
 	started time.Time
 	limit   time.Duration
 	units   int
 	max     int
+
+	obs    []extension.Observation
+	size   int // of obs as JSON
+	items  int // the most of obs, and of unread
+	bytes  int // the most of size
+	unread []extension.UnreadItem
 }
 
-func (b *budget) spent() bool { return b.units >= b.max || time.Since(b.started) >= b.limit }
+// spent reports whether the page ends here. Threads taken from memory cost no
+// calls, so what the page holds ends it too.
+func (b *budget) spent() bool {
+	return b.units >= b.max || time.Since(b.started) >= b.limit || len(b.obs) >= b.items || len(b.unread) >= b.items
+}
+
+// take adds obs to the page until it is full, and returns how many it took. An
+// empty page takes at least one, so each page gets further than the last.
+func (b *budget) take(obs []extension.Observation) (int, error) {
+	for i, o := range obs {
+		data, err := json.Marshal(o)
+		if err != nil {
+			return i, err
+		}
+		if size := b.size + len(data) + 1; len(b.obs) == 0 || len(b.obs) < b.items && size <= b.bytes {
+			b.obs, b.size = append(b.obs, o), size
+			continue
+		}
+		return i, nil
+	}
+	return len(obs), nil
+}
 
 // Reconcile returns one bounded page of a generation. A generation reads a
 // fixed window [oldest, start] of every channel (oldestFor): each page of
@@ -447,10 +510,12 @@ func (b *budget) spent() bool { return b.units >= b.max || time.Since(b.started)
 // parent, the thread's replies up to start; then the threads live Work owns
 // whose parent is older than the window. Unchanged threads (same reply count
 // and latest reply) are taken from memory for refresh_minutes, so a quiet
-// channel costs one history read per page. Slack has no snapshot token:
-// Complete certifies that every listing was read to its end within this
-// generation's window. Rate limits and failed reads return errors, so no
-// absence is inferred.
+// channel costs one history read per page. A page ends before it holds more
+// than the host accepts, inside a thread if need be. Slack has no snapshot
+// token: Complete certifies that every listing was read to its end within this
+// generation's window. A channel or thread Slack won't return is named in the
+// page's Unread and the rest are read (unreadable); any other failed read is an
+// error. Either way no absence is inferred.
 func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension.Snapshot, error) {
 	if err := g.checkSource(scan.Source); err != nil {
 		return extension.Snapshot{}, err
@@ -484,7 +549,7 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	}
 	answerKey := scanID + "|" + scan.Cursor
 	if g.memoID != scanID {
-		g.memoID, g.answered, g.page = scanID, map[string]int{}, nil
+		g.memoID, g.answered, g.page, g.holes = scanID, map[string]int{}, nil, nil
 	}
 	repeats := g.answered[answerKey]
 	g.mu.Unlock()
@@ -496,10 +561,9 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 		// An exhausted partial page discards staging; the next scan starts afresh.
 		return extension.Snapshot{ScanID: scanID}, nil
 	}
-	b := &budget{started: time.Now(), limit: g.o.PageBudget, max: g.o.BatchUnits}
-	var snap extension.Snapshot
+	b := &budget{started: time.Now(), limit: g.o.PageBudget, max: g.o.BatchUnits, items: g.o.PageItems, bytes: g.o.PageBytes}
 	var err error
-	done := false
+	next, done := "", false
 	if !g.Settings().Reaches(c.channel) {
 		// The first page, or a channel no longer watched: the next one's.
 		if c, done, err = g.nextChannel(ctx, scanID, c.channel, b); err != nil {
@@ -508,25 +572,26 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	}
 	switch {
 	case done:
-		snap.Complete = true
 	case c.phase == phaseActive:
-		snap, err = g.activePage(ctx, scanID, oldest, start, c, b)
+		next, done, err = g.activePage(ctx, scanID, oldest, start, c, b)
 	default:
-		snap, err = g.historyPage(ctx, scanID, oldest, start, c, b)
+		next, done, err = g.historyPage(ctx, scanID, oldest, start, c, b)
 	}
 	if err != nil {
 		return g.deferred(scan, scanID, err)
 	}
-	snap.ScanID, snap.Checkpoint = scanID, scanID
-	snap.Observations = dedupe(snap.Observations)
+	snap := extension.Snapshot{ScanID: scanID, Checkpoint: scanID, Observations: dedupe(b.obs), NextCursor: next, Complete: done, Unread: b.unread}
 	// History holds everyone who wrote in the window; only those whose
 	// message may start Work now are worth a call.
 	g.learnNames(ctx, snap.Observations, g.Settings().Starts)
 	g.mu.Lock()
 	if g.memoID == scanID {
-		g.answered[answerKey]++
+		if g.answered[answerKey]++; repeats == 0 {
+			g.holes = append(g.holes, b.unread...)
+		}
 	}
 	if snap.Complete {
+		g.unread = g.holes
 		for key, m := range g.threads {
 			if m.seen != scanID {
 				delete(g.threads, key)
@@ -660,39 +725,32 @@ func (g *Ingress) directsFor(ctx context.Context, b *budget) ([]string, error) {
 	return out, nil
 }
 
-func (g *Ingress) historyPage(ctx context.Context, scanID string, oldest, latest time.Time, c cursor, b *budget) (extension.Snapshot, error) {
+// historyPage reads the page of a channel's history c names into b, and
+// returns the cursor of the next, or done when there is none.
+func (g *Ingress) historyPage(ctx context.Context, scanID string, oldest, latest time.Time, c cursor, b *budget) (next string, done bool, err error) {
 	channel := c.channel
-	key := scanID + "|" + c.channel + "|" + c.slack
-	g.mu.Lock()
-	memo := g.page
-	g.mu.Unlock()
-	var messages []Message
-	var next string
-	if memo != nil && memo.key == key {
-		messages, next = memo.messages, memo.next
-	} else {
-		var err error
-		messages, next, err = g.c.History(ctx, channel, TS(oldest), TS(latest), c.slack, g.o.PageSize)
-		b.units++
-		if err != nil {
-			return extension.Snapshot{}, err
-		}
-		g.mu.Lock()
-		g.page = &pageMemo{key: key, messages: messages, next: next}
-		g.mu.Unlock()
+	// left is c once nothing more is to be read of the channel.
+	left := cursor{channel: channel, phase: phaseActive}
+	messages, more, err := g.history(ctx, scanID, oldest, latest, c, b)
+	if hole, _, ok := unreadable(channel, "", err); ok {
+		b.unread = append(b.unread, hole)
+		return g.next(ctx, scanID, left, b)
+	}
+	if err != nil {
+		return "", false, err
 	}
 	if c.offset > len(messages) {
-		return extension.Snapshot{}, extension.ErrInvalid
+		return "", false, extension.ErrInvalid
 	}
-	var out []extension.Observation
 	var before []string
 	marked := map[string][]string{}
 	start, bounded := time.Time{}, false
 	if g.o.StartPoint != nil {
 		start, bounded = g.o.StartPoint(channel)
 	}
-	i := c.offset
-	for ; i < len(messages); i++ {
+	i, lost := c.offset, false
+	at := cursor{channel: channel, phase: phaseHistory, slack: c.slack}
+	for ; i < len(messages) && !lost; i++ {
 		if i > c.offset && b.spent() {
 			break
 		}
@@ -700,63 +758,104 @@ func (g *Ingress) historyPage(ctx context.Context, scanID string, oldest, latest
 		if m.ThreadTS != "" && m.ThreadTS != m.TS {
 			continue // a broadcast reply: observed with its thread
 		}
+		var found []extension.Observation
+		var holes []extension.UnreadItem
 		asks := false
 		if o, err := normalize(g.Settings(), channel, m, g.origin(ctx, m), g.now()); err == nil {
-			out = append(out, o)
+			found = append(found, o)
 			asks = g.asks(o)
 		} else if !errors.Is(err, errSkip) {
-			return extension.Snapshot{}, err
+			return "", false, err
 		}
 		if m.ReplyCount != 0 || m.LatestReply != "" {
-			obs, err := g.thread(ctx, scanID, channel, m.TS, m, latest, false, b)
-			if err != nil {
-				return extension.Snapshot{}, err
-			}
-			out = append(out, obs...)
-			g.mu.Lock()
-			if memo := g.threads[ThreadKey(channel, m.TS)]; memo != nil {
-				asks = asks || memo.asks
-				if len(memo.marked) > 0 {
-					marked[m.TS] = memo.marked
+			replies, err := g.thread(ctx, scanID, channel, m.TS, m, latest, false, b)
+			if hole, whole, ok := unreadable(channel, m.TS, err); ok {
+				holes, lost = append(holes, hole), whole
+			} else if err != nil {
+				return "", false, err
+			} else {
+				found = append(found, replies...)
+				g.mu.Lock()
+				if memo := g.threads[ThreadKey(channel, m.TS)]; memo != nil {
+					asks = asks || memo.asks
+					if len(memo.marked) > 0 {
+						marked[m.TS] = memo.marked
+					}
 				}
+				g.mu.Unlock()
 			}
-			g.mu.Unlock()
 		}
 		if began, ok := TSTime(m.TS); ok && asks && bounded && began.Before(start) {
 			before = append(before, m.TS)
 		}
+		if c.message != "" && c.thread == m.TS {
+			found = after(found, c.message)
+		}
+		took, err := b.take(found)
+		if err != nil {
+			return "", false, err
+		}
+		if took < len(found) {
+			// The rest of the thread, or all of it, is the next page's.
+			lost = false
+			if took > 0 {
+				at.thread, at.message = m.TS, messageTS(found[took-1])
+			}
+			break
+		}
+		b.unread = append(b.unread, holes...)
 	}
 	if err := g.unclaimedThreads(ctx, scanID, channel, before, marked); err != nil {
-		return extension.Snapshot{}, err
+		return "", false, err
 	}
-	snap := extension.Snapshot{Observations: out}
 	switch {
+	case lost:
+		return g.next(ctx, scanID, left, b)
 	case i < len(messages):
-		snap.NextCursor = cursor{channel: c.channel, phase: phaseHistory, offset: i, slack: c.slack}.String()
-	case next != "":
-		snap.NextCursor = cursor{channel: c.channel, phase: phaseHistory, slack: next}.String()
-	default:
-		var err error
-		if snap.NextCursor, snap.Complete, err = g.next(ctx, scanID, c, b); err != nil {
-			return extension.Snapshot{}, err
-		}
+		at.offset = i
+		return at.String(), false, nil
+	case more != "":
+		return cursor{channel: channel, phase: phaseHistory, slack: more}.String(), false, nil
 	}
-	return snap, nil
+	return g.next(ctx, scanID, c, b)
 }
 
-func (g *Ingress) activePage(ctx context.Context, scanID string, oldest, latest time.Time, c cursor, b *budget) (extension.Snapshot, error) {
+// history is the page of a channel's top-level messages c names, from memory
+// when it was the last one read, and Slack's cursor for the one after it.
+func (g *Ingress) history(ctx context.Context, scanID string, oldest, latest time.Time, c cursor, b *budget) ([]Message, string, error) {
+	key := scanID + "|" + c.channel + "|" + c.slack
+	g.mu.Lock()
+	memo := g.page
+	g.mu.Unlock()
+	if memo == nil || memo.key != key {
+		messages, next, err := g.c.History(ctx, c.channel, TS(oldest), TS(latest), c.slack, g.o.PageSize)
+		b.units++
+		if _, _, ok := unreadable(c.channel, "", err); err != nil && !ok {
+			return nil, "", err
+		}
+		memo = &pageMemo{key: key, messages: messages, next: next, err: err}
+		g.mu.Lock()
+		g.page = memo
+		g.mu.Unlock()
+	}
+	return memo.messages, memo.next, memo.err
+}
+
+// activePage reads the threads of c's channel that live Work owns and that are
+// older than the window, from c on, into b. It returns as historyPage does.
+func (g *Ingress) activePage(ctx context.Context, scanID string, oldest, latest time.Time, c cursor, b *budget) (next string, done bool, err error) {
 	channel := c.channel
 	var threads []string
 	if g.o.ActiveThreads != nil {
 		all, err := g.o.ActiveThreads(ctx)
 		if err != nil {
-			return extension.Snapshot{}, err
+			return "", false, err
 		}
-		after, _ := TSTime(c.after)
+		reached, _ := TSTime(c.thread)
 		for _, ts := range all[channel] {
 			t, ok := TSTime(ts)
 			// Threads whose parent is inside the window were read with history.
-			if !ok || !t.Before(oldest) || (c.after != "" && !t.After(after)) {
+			if !ok || !t.Before(oldest) || c.thread != "" && !t.After(reached) && !(c.message != "" && ts == c.thread) {
 				continue
 			}
 			threads = append(threads, ts)
@@ -767,28 +866,111 @@ func (g *Ingress) activePage(ctx context.Context, scanID string, oldest, latest 
 		b, _ := TSTime(threads[j])
 		return a.Before(b)
 	})
-	var out []extension.Observation
-	done := 0
-	for ; done < len(threads); done++ {
-		if done > 0 && b.spent() {
-			break
+	at := cursor{channel: channel, phase: phaseActive}
+	for i, ts := range threads {
+		if i > 0 && b.spent() {
+			return at.String(), false, nil
 		}
-		obs, err := g.thread(ctx, scanID, channel, threads[done], Message{}, latest, true, b)
+		found, err := g.thread(ctx, scanID, channel, ts, Message{}, latest, true, b)
+		if hole, whole, ok := unreadable(channel, ts, err); ok {
+			b.unread = append(b.unread, hole)
+			if whole {
+				break
+			}
+		} else if err != nil {
+			return "", false, err
+		}
+		if c.message != "" && ts == c.thread {
+			found = after(found, c.message)
+		}
+		took, err := b.take(found)
 		if err != nil {
-			return extension.Snapshot{}, err
+			return "", false, err
 		}
-		out = append(out, obs...)
-	}
-	snap := extension.Snapshot{Observations: out}
-	if done < len(threads) {
-		snap.NextCursor = cursor{channel: c.channel, phase: phaseActive, after: threads[done-1]}.String()
-	} else {
-		var err error
-		if snap.NextCursor, snap.Complete, err = g.next(ctx, scanID, c, b); err != nil {
-			return extension.Snapshot{}, err
+		if took < len(found) {
+			if took > 0 {
+				at.thread, at.message = ts, messageTS(found[took-1])
+			}
+			return at.String(), false, nil
 		}
+		at.thread = ts
 	}
-	return snap, nil
+	return g.next(ctx, scanID, c, b)
+}
+
+// messageTS is the ts of the message o observes (itemID).
+func messageTS(o extension.Observation) string { return o.ID[strings.LastIndex(o.ID, "/")+1:] }
+
+// after is what obs, a thread's messages, hold later than the message at ts.
+func after(obs []extension.Observation, ts string) []extension.Observation {
+	given, _ := TSTime(ts)
+	return slices.DeleteFunc(obs, func(o extension.Observation) bool {
+		t, _ := TSTime(messageTS(o))
+		return !t.After(given)
+	})
+}
+
+// channelRefusals are Slack's errors that are about the channel a read names,
+// whichever of its threads was asked for. The app's scopes go by the kind of
+// channel, so missing_scope is one too.
+var channelRefusals = map[string]bool{"not_in_channel": true, "channel_not_found": true, "missing_scope": true, "channel_is_limited_access": true, "method_not_supported_for_channel_type": true}
+
+// unreadable names what Slack wouldn't return when err is about the channel
+// read, or the thread of it ("" for its history), and not about the token, the
+// connection or Slack itself, which fail every other read too. whole says that
+// nothing else of the channel can be read either.
+func unreadable(channel, thread string, err error) (hole extension.UnreadItem, whole, ok bool) {
+	var refused *APIError
+	code := ""
+	switch {
+	case errors.Is(err, ErrThreadTooLong):
+		code = "thread_too_long"
+	case errors.As(err, &refused):
+		code = refused.Code
+	}
+	whole = thread == "" || channelRefusals[code]
+	hole = extension.UnreadItem{ID: "channel/" + channel, Code: code}
+	if !whole {
+		hole.ID = ThreadKey(channel, thread)
+	}
+	do := ", or take the channel off the entry"
+	if IsDirect(channel) {
+		do = "" // the entry doesn't name it
+	}
+	switch code {
+	case "thread_too_long":
+		hole.Message = fmt.Sprintf("thread %s in %s couldn't be read to its end in %d messages: go on in a new thread", thread, channel, maxThreadMessages)
+	case "thread_not_found":
+		hole.Message = "Slack has no thread " + thread + " in " + channel + ", so it was probably deleted: cancel any Work that still waits on it"
+	case "not_in_channel":
+		hole.Message = "the bot isn't in " + channel + ": invite it" + do
+	case "channel_not_found":
+		hole.Message = "Slack finds no channel " + channel + ", so it was deleted, or is private and the bot isn't in it: invite the bot" + do
+	case "missing_scope":
+		hole.Message = "the app lacks the scope to read " + channel + ": reinstall it from the manifest (open-conduit init slack prints its URL)" + do
+	case "access_denied", "channel_is_limited_access", "method_not_supported_for_channel_type":
+		what := channel
+		if !whole {
+			what = "thread " + thread + " in " + channel
+		}
+		hole.Message = "Slack won't let the bot read " + what + " (" + code + "): give it access" + do
+	default:
+		return extension.UnreadItem{}, false, false
+	}
+	return hole, whole, true
+}
+
+// Unread is what the last reconcile that ended couldn't read, of what the
+// entry still takes messages from.
+func (g *Ingress) Unread() []extension.UnreadItem {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(g.unread), func(u extension.UnreadItem) bool {
+		return !g.Settings().Observes(strings.Split(u.ID, "/")[1])
+	})
 }
 
 // thread returns a thread's observations up to latest. withParent includes
@@ -835,6 +1017,13 @@ func (g *Ingress) thread(ctx context.Context, scanID, channel, thread string, pa
 			marked = append(marked, a.Work)
 		}
 	}
+	// Oldest first, as Slack gives them: a page that ends inside the thread
+	// goes on from the last one it gave (after).
+	slices.SortStableFunc(out, func(a, b extension.Observation) int {
+		at, _ := TSTime(messageTS(a))
+		bt, _ := TSTime(messageTS(b))
+		return at.Compare(bt)
+	})
 	if !withParent {
 		g.mu.Lock()
 		g.threads[key] = &threadMemo{asks: asks, marked: marked, latest: parent.LatestReply, count: parent.ReplyCount, readAt: now, seen: scanID, obs: out}
@@ -844,7 +1033,8 @@ func (g *Ingress) thread(ctx context.Context, scanID, channel, thread string, pa
 }
 
 // readThread reads a thread up to latest, resuming from where this generation
-// last got to. An unfinished read is an error, never a short success.
+// last got to. An unfinished read is an error, never a short success, and one
+// Slack refused for the thread or its channel stays so for the generation.
 func (g *Ingress) readThread(ctx context.Context, scanID, channel, thread string, latest time.Time, b *budget) ([]Message, error) {
 	key := ThreadKey(channel, thread)
 	g.mu.Lock()
@@ -857,20 +1047,23 @@ func (g *Ingress) readThread(ctx context.Context, scanID, channel, thread string
 		g.reads[key] = r
 	}
 	g.mu.Unlock()
-	for !r.done {
+	for !r.done && r.err == nil {
 		page, next, err := g.c.Replies(ctx, channel, thread, "", TS(latest), r.next, g.o.PageSize)
 		b.units++
-		if err != nil {
-			return nil, err
-		}
-		r.messages = append(r.messages, page...)
 		// Slack can return fewer than asked, so the bound is on messages.
-		if next != "" && (len(page) == 0 || len(r.messages) >= maxThreadMessages) {
-			return nil, ErrThreadTooLong
+		if err == nil && next != "" && (len(page) == 0 || len(r.messages)+len(page) >= maxThreadMessages) {
+			err = ErrThreadTooLong
 		}
-		r.next, r.done = next, next == ""
+		if _, _, ok := unreadable(channel, thread, err); ok {
+			r.err, r.messages = err, nil
+		} else if err != nil {
+			return nil, err
+		} else {
+			r.messages = append(r.messages, page...)
+			r.next, r.done = next, next == ""
+		}
 	}
-	return r.messages, nil
+	return r.messages, r.err
 }
 
 // asks reports whether an observation is a person's message the start
