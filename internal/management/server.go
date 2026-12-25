@@ -235,6 +235,7 @@ func mapError(err error) *apiError {
 	var invalid *config.ValidationError
 	var refusal *extension.OperationError
 	var inUse *ScopeInUseError
+	var identity *runtime.IdentityError
 	switch {
 	case errors.As(err, &api):
 		return api
@@ -297,6 +298,8 @@ func mapError(err error) *apiError {
 		return fail(403, "forbidden_scope", "the config file has moved this include under a scope no grant of configure covers")
 	case errors.Is(err, ErrHashMismatch):
 		return fail(422, "candidate_hash_mismatch", "candidate hash does not match the submitted config")
+	case errors.As(err, &identity):
+		return fail(409, "identity_conflict", "what an event names must agree: "+identity.Reason)
 	case errors.Is(err, storage.ErrConflict), errors.Is(err, runtime.ErrNotEligible), errors.Is(err, storage.ErrClaimed):
 		return fail(409, "state_conflict", "target state does not allow this operation")
 	case errors.Is(err, runtime.ErrCausalRejected):

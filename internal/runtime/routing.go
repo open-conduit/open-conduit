@@ -170,58 +170,21 @@ func (r *Router) view(ctx context.Context, fn func(storage.Tx) error) error {
 	return storage.View(ctx, r.store, r.now(), fn)
 }
 
+// routeOwner is the Work e is input for: the one it names (namedWork). A key
+// alone names the Work its owner's successors lead to; an explicit Work or
+// Execution names that Work and no other.
 func routeOwner(tx storage.Tx, e domain.Event) (domain.Work, error) {
-	var result domain.Work
-	check := func(w domain.Work) error {
-		if result.ID != "" && result.ID != w.ID {
-			return storage.ErrInvalid
-		}
-		result = w
-		return nil
+	w, err := namedWork(tx, e)
+	if err != nil {
+		return domain.Work{}, err
 	}
-	if e.WorkID != "" {
-		w, err := tx.Work(e.WorkID)
-		if err != nil {
-			return result, err
-		}
-		if err = check(w); err != nil {
-			return result, err
-		}
+	if w.ID == "" {
+		return domain.Work{}, storage.ErrNotFound
 	}
-	if e.ExecutionID != "" {
-		x, err := tx.Execution(e.ExecutionID)
-		if err != nil {
-			return result, err
-		}
-		w, err := tx.Work(x.WorkID)
-		if err != nil {
-			return result, err
-		}
-		if err = check(w); err != nil {
-			return result, err
-		}
+	if e.WorkID == "" && e.ExecutionID == "" {
+		return latestSuccessor(tx, w)
 	}
-	if e.CorrelationKey != nil {
-		w, err := tx.WorkByCorrelation(*e.CorrelationKey)
-		if err == nil && result.ID == "" {
-			// A key alone names the Work its owner's successors lead to;
-			// an explicit Work or Execution names that Work and no other.
-			w, err = latestSuccessor(tx, w)
-		}
-		if errors.Is(err, storage.ErrNotFound) {
-			if result.ID != "" {
-				return result, storage.ErrInvalid
-			}
-		} else if err != nil {
-			return result, err
-		} else if err = check(w); err != nil {
-			return result, err
-		}
-	}
-	if result.ID == "" {
-		return result, storage.ErrNotFound
-	}
-	return result, nil
+	return w, nil
 }
 
 // successorNamespace maps a finished Work to the Work a route opened to
@@ -292,12 +255,22 @@ func latestSuccessor(tx storage.Tx, w domain.Work) (domain.Work, error) {
 	return w, storage.ErrInvalid
 }
 
+// scopeForEvent is the Scope accepted Event a belongs to: the one it was
+// accepted into, which never changes, else (for an Event from before Scopes
+// were recorded, or one storage accepted on its own) the one what it names
+// leads to. It doesn't judge what a names, which routing does (inputOwner):
+// an Event whose names disagree still belongs somewhere, so it can be read.
 func scopeForEvent(tx storage.Tx, a domain.AcceptedEvent) (domain.ID, error) {
 	scope, err := acceptedScope(tx, a)
-	if err != nil {
-		return "", err
+	if err != nil || scope != "" {
+		return scope, err
 	}
-	return resolveScope(tx, a.Event, scope)
+	scope, err = resolveScope(tx, a.Event, "")
+	var conflict *IdentityError
+	if errors.As(err, &conflict) && conflict.scope != "" {
+		return conflict.scope, nil
+	}
+	return scope, err
 }
 
 // acceptedScope is the Scope a was accepted into, "" when none was
@@ -330,13 +303,16 @@ type routeSnapshot struct {
 
 func snapshot(tx storage.Tx, id domain.ID) (s routeSnapshot, err error) {
 	s.event, err = tx.Event(id)
-	if err != nil || s.event.Routed {
+	if err != nil || s.event.Routed || SchedulerEvent(s.event.Event) {
 		return
+	}
+	w, e := inputOwner(tx, s.event)
+	if routeIdentityConflict(e) {
+		return s, e
 	}
 	if err = routeContext(tx, &s); err != nil {
 		return
 	}
-	w, e := routeOwner(tx, s.event.Event)
 	if e == nil {
 		s.work = &w
 	} else if !errors.Is(e, storage.ErrNotFound) {
@@ -773,7 +749,9 @@ func potentiallyTargets(tx storage.Tx, e domain.Event, w domain.Work) (bool, err
 // A route that fails returns a *RouteError. The failure is counted on the
 // Event it was deciding, and once that Event may not be retried it is routed
 // as failed (DeadLettered); an earlier input given up on this way no longer
-// holds this one, which is routed in the same call.
+// holds this one, which is routed in the same call. So is an Event whose
+// names disagree (IdentityError), the first time it is met: no route is asked
+// about it, and nothing can make it input.
 //
 // The scheduler's own Events (SchedulerEvent) are not input to route: Route
 // leaves one as it is, for Scheduler.Poll.
@@ -886,8 +864,8 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 					return e
 				}
 				for _, a := range earlier {
-					w, e := routeOwner(tx, a.Event)
-					if e != nil && !errors.Is(e, storage.ErrNotFound) {
+					w, e := inputOwner(tx, a)
+					if routeIdentityConflict(e) || e != nil && !errors.Is(e, storage.ErrNotFound) {
 						return e
 					}
 					if w.ID == s.work.ID {
@@ -1024,6 +1002,9 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 					// authority over input accepted into another Scope.
 					var addressed string
 					e := r.view(ctx, func(tx storage.Tx) error {
+						if _, e := inputOwner(tx, a); routeIdentityConflict(e) {
+							return e
+						}
 						scope, e := scopeForEvent(tx, a)
 						if e != nil {
 							return e
@@ -1113,9 +1094,9 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 					return e
 				}
 				for _, a := range earlier {
-					w, e := routeOwner(tx, a.Event)
+					w, e := inputOwner(tx, a)
 					// Unowned newly attached keys are validated after PutWork.
-					if e != nil && !errors.Is(e, storage.ErrNotFound) {
+					if routeIdentityConflict(e) || e != nil && !errors.Is(e, storage.ErrNotFound) {
 						return e
 					}
 					if (w.ID == projected.ID || eventTargets(a.Event, *projected)) && !included[a.Event.ID] {
@@ -1182,8 +1163,17 @@ func (r *Router) routeEarlier(ctx context.Context, w domain.Work, before uint64)
 		return err
 	}
 	for _, a := range inputs {
-		if err := r.route(ctx, a.Event.ID, false); err != nil && ctx.Err() != nil {
+		err := r.route(ctx, a.Event.ID, false)
+		if err != nil && ctx.Err() != nil {
 			return err
+		}
+		// One whose names disagree is input to no Work, so it can't be
+		// taken in as context: it is settled here.
+		var re *RouteError
+		if errors.As(err, &re) && re.Code == RouteIdentityConflict {
+			if err = r.fail(ctx, re); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -122,6 +122,45 @@ func (b refusesCompletion) Complete(ref domain.LeaseRef) error {
 	return b.RuntimeDriver.Complete(ref)
 }
 
+// takesAnything is a runtime that accepts an Event whatever it names.
+type takesAnything struct {
+	conformance.RuntimeDriver
+	store storage.Store
+	now   func() time.Time
+}
+
+func (d takesAnything) Accept(e domain.Event) error {
+	return d.store.Transact(context.Background(), storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+		_, _, err := tx.AcceptEvent(e)
+		return err
+	})
+}
+
+// refusesForever is a runtime that refuses to route an Event whose Work and
+// key disagree and leaves it unrouted, each time it is asked.
+type refusesForever struct {
+	conformance.RuntimeDriver
+	store storage.Store
+	now   func() time.Time
+}
+
+func (d refusesForever) Route(id domain.ID) error {
+	err := d.store.Transact(context.Background(), storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+		a, err := tx.Event(id)
+		if err != nil || a.Routed || a.Event.WorkID == "" || a.Event.CorrelationKey == nil {
+			return err
+		}
+		if w, err := tx.WorkByCorrelation(*a.Event.CorrelationKey); err != nil || w.ID != a.Event.WorkID {
+			return storage.ErrInvalid
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return d.RuntimeDriver.Route(id)
+}
+
 type unboundedChain struct{ conformance.RuntimeDriver }
 
 func (b unboundedChain) Derive(e domain.Event) error { return b.Accept(e) }
@@ -244,6 +283,12 @@ func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 			return judgesUnrouted{d, f.Store, f.Clock.Now}
 		}, nil},
 		{"unrouted_event_holds_wait", "woke by \"\", want \"early\"", func(d conformance.RuntimeDriver) conformance.RuntimeDriver { return &scansPast{RuntimeDriver: d} }, nil, nil},
+		{"unmatched_and_contradictory_target", "accepted an event whose work doesn't own its key", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
+			return takesAnything{d, f.Store, f.Clock.Now}
+		}, nil},
+		{"contradictory_event_holds_nothing", "a contradictory event was left routed false", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
+			return refusesForever{d, f.Store, f.Clock.Now}
+		}, nil},
 		{"attached_event_wakes_no_wait", "an attached event woke a wait", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return deliverAlways{h} })},
 	} {
 		t.Run(test.name, func(t *testing.T) {

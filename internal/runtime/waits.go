@@ -1104,16 +1104,20 @@ func waitMatchInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work doma
 				continue
 			}
 		}
+		owner, er := inputOwner(tx, a)
+		if routeIdentityConflict(er) {
+			// It carries a key the Wait matches and is input to no Work.
+			continue
+		}
+		if er != nil {
+			return domain.AcceptedEvent{}, er
+		}
 		scope, er := scopeForEvent(tx, a)
 		if er != nil {
 			return domain.AcceptedEvent{}, er
 		}
 		if scope != "" && scope != work.ScopeID {
 			return domain.AcceptedEvent{}, storage.ErrConflict
-		}
-		owner, er := routeOwner(tx, a.Event)
-		if er != nil {
-			return domain.AcceptedEvent{}, er
 		}
 		if owner.ID != work.ID {
 			return domain.AcceptedEvent{}, storage.ErrInvalid
@@ -1952,7 +1956,7 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 		if scope != "" && scope != work.ScopeID {
 			return false, storage.ErrConflict
 		}
-		owner, er := routeOwner(tx, prior.Event)
+		owner, er := inputOwner(tx, prior)
 		if er != nil {
 			return false, er
 		}

@@ -95,6 +95,7 @@ func RuntimeCases() []RuntimeCase {
 		{"causal_depth_rate_replay_and_clock", runtimeChains},
 		{"concurrent_chain_budget", runtimeChainRace},
 		{"unmatched_and_contradictory_target", runtimeUnmatched},
+		{"contradictory_event_holds_nothing", runtimeContradictory},
 		{"attach_without_input", runtimeAttachOnly},
 	}
 }
@@ -1586,11 +1587,87 @@ func runtimeUnmatched(factory RuntimeFactory) error {
 	key := domain.CorrelationKey{Source: runtimeKey.Source, ExternalID: "unowned"}
 	e := runtimeEvent(f, "contradictory", &key)
 	e.WorkID = runtimeWork
-	if err := f.Driver.Accept(e); err != nil {
-		return err
+	if err := f.Driver.Accept(e); !errors.Is(err, storage.ErrConflict) {
+		return fmt.Errorf("accepted an event whose work doesn't own its key: %v", err)
 	}
-	if err := f.Driver.Route(e.ID); !errors.Is(err, storage.ErrInvalid) {
-		return fmt.Errorf("explicit work bypassed correlation authority: %v", err)
+	return nil
+}
+
+// runtimeContradictory: an Event whose Work and key disagree is refused at
+// acceptance, but one can be in the store already (an older writer's). Routing
+// settles it as failed the first time it meets it, so it holds neither the
+// waiting Work's timeout nor its later input, and it wakes nothing itself.
+func runtimeContradictory(factory RuntimeFactory) error {
+	const other = domain.ID("work/other")
+	unowned := domain.CorrelationKey{Source: runtimeKey.Source, ExternalID: "unowned"}
+	theirs := domain.CorrelationKey{Source: runtimeKey.Source, ExternalID: "theirs"}
+	for _, c := range []struct {
+		name string
+		work domain.ID
+		key  domain.CorrelationKey
+	}{
+		{"a key no work owns", runtimeWork, unowned},
+		{"another work's key", runtimeWork, theirs},
+		{"another work, and the key waited on", other, runtimeKey},
+	} {
+		for _, wake := range []domain.ID{"timeout-event", "later"} {
+			f, ref, err := runtimeSeed(factory, RuntimeOptions{})
+			if err != nil {
+				return err
+			}
+			if err := runtimeWait(f, ref, false, 1, true); err != nil {
+				return err
+			}
+			e := runtimeEvent(f, "contradictory", &c.key)
+			e.WorkID = c.work
+			if err := RuntimeRead(f, func(tx storage.Tx) error {
+				w, err := tx.Work(runtimeWork)
+				if err != nil {
+					return err
+				}
+				if err = tx.PutWork(domain.Work{ID: other, Kind: "fixture.work", ScopeID: w.ScopeID, State: domain.WorkReady, CorrelationKeys: []domain.CorrelationKey{theirs}}, 0); err != nil {
+					return err
+				}
+				_, _, err = tx.AcceptEvent(e)
+				return err
+			}); err != nil {
+				return err
+			}
+			// A runtime may say why it gave up on the Event, as it does
+			// when a route fails for good; what counts is what it stored.
+			routeErr := f.Driver.Route(e.ID)
+			if err := RuntimeRead(f, func(tx storage.Tx) error {
+				a, err := tx.Event(e.ID)
+				if err == nil && (!a.Routed || a.Disposition != "failed" || a.RoutedWorkID != "") {
+					err = fmt.Errorf("%s: a contradictory event was left routed %v as %q to %q: %v", c.name, a.Routed, a.Disposition, a.RoutedWorkID, routeErr)
+				}
+				return err
+			}); err != nil {
+				return err
+			}
+			if wake == "timeout-event" {
+				f.Clock.Advance(time.Minute)
+			} else {
+				if err := f.Driver.Accept(runtimeEvent(f, "later", &runtimeKey)); err != nil {
+					return err
+				}
+				if err := f.Driver.Route("later"); err != nil {
+					return fmt.Errorf("%s: a contradictory event held later input: %w", c.name, err)
+				}
+			}
+			if err := f.Driver.Wake("wait"); err != nil {
+				return fmt.Errorf("%s: a contradictory event held a wake: %w", c.name, err)
+			}
+			if err := RuntimeRead(f, func(tx storage.Tx) error {
+				w, err := tx.Wait("wait")
+				if err == nil && (w.State != domain.WaitWoken || w.WakeEventID != wake) {
+					err = fmt.Errorf("%s: wait %s woke by %q, want %q", c.name, w.State, w.WakeEventID, wake)
+				}
+				return err
+			}); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

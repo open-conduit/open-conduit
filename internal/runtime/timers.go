@@ -654,10 +654,12 @@ func (t *Timers) Due(ctx context.Context, limit int) (results []TimerFire, err e
 		result, e := t.Fire(ctx, timer.ID, timer.Revision, nil)
 		last = timer.ID
 		if e != nil {
-			if errors.Is(e, storage.ErrNotFound) || errors.Is(e, storage.ErrConflict) {
+			var conflict *IdentityError
+			identity := errors.As(e, &conflict)
+			if !identity && (errors.Is(e, storage.ErrNotFound) || errors.Is(e, storage.ErrConflict)) {
 				continue
 			}
-			if errors.Is(e, storage.ErrInvalid) {
+			if identity || errors.Is(e, storage.ErrInvalid) {
 				result = TimerFire{TimerID: timer.ID, Revision: timer.Revision, Diagnostic: "invalid_timer"}
 			} else {
 				return results, e

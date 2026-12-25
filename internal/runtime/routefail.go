@@ -67,6 +67,9 @@ const (
 	// package runs or the configuration changes, whatever MaxRouteFailures
 	// and RouteFailureWindow say.
 	RouteHandlerNotRunning = "handler_not_running"
+	// RouteIdentityConflict is an IdentityError: what the Event names
+	// disagrees, so it is input to no Work and no route was asked about it.
+	RouteIdentityConflict = "identity_conflict"
 )
 
 // RouteError is a route's failure to decide an Event. Retryable failures
@@ -264,8 +267,13 @@ func (r *Router) fail(ctx context.Context, re *RouteError) error {
 		if a.Routed {
 			return nil
 		}
-		if w, e := routeOwner(tx, a.Event); e == nil {
+		w, e := inputOwner(tx, a)
+		if e == nil {
 			re.WorkID = w.ID
+		}
+		if re.Code == RouteIdentityConflict && !routeIdentityConflict(e) {
+			// A key attached since makes them agree: the next try routes it.
+			return nil
 		}
 		now := r.now()
 		key := routeFailureKey(re.EventID)
@@ -305,13 +313,20 @@ func (r *Router) fail(ctx context.Context, re *RouteError) error {
 }
 
 // deadLetterInTx routes a as failed, on the Work it targets when there is
-// one, so it shows in that Work's history and no longer holds its input.
+// one, so it shows in that Work's history and no longer holds its input. One
+// whose names disagree is routed on no Work, as it is input to none: it needn't
+// follow the earlier input of the Work it names, whose history has it anyway
+// (storage.Tx's WorkEvents).
 func (r *Router) deadLetterInTx(tx storage.Tx, a domain.AcceptedEvent, f RouteFailure) error {
-	var work domain.ID
-	if w, e := routeOwner(tx, a.Event); e == nil {
-		work = w.ID
+	var work, named domain.ID
+	w, e := inputOwner(tx, a)
+	var re *RouteError
+	if e == nil {
+		work, named = w.ID, w.ID
+	} else if errors.As(e, &re) {
+		named = re.WorkID
 	}
-	rec := RouteRecord{EventID: a.Event.ID, WorkID: work, Route: f.Route, Generation: r.options.Generation, Policy: DispositionFailed, Reason: f.Code, Error: f.Error, Attempts: f.Attempts}
+	rec := RouteRecord{EventID: a.Event.ID, WorkID: named, Route: f.Route, Generation: r.options.Generation, Policy: DispositionFailed, Reason: f.Code, Error: f.Error, Attempts: f.Attempts}
 	if e := putJSON(tx, routeNamespace, identity(string(a.Event.ID)), rec); e != nil {
 		return e
 	}

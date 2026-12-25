@@ -3,6 +3,8 @@ package integration_test
 import (
 	"context"
 	"errors"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -343,6 +345,62 @@ func TestManagementEventSkipAndReroute(t *testing.T) {
 	}
 	if _, _, code := h.cli("events", "reroute", rerouted.RoutedEventID, "--key", "r2"); code == 0 {
 		t.Fatal("an event routed as usual was rerouted")
+	}
+}
+
+// TestManagementEventWhoseNamesDisagree: POST /v1/events refuses an Event
+// whose Work doesn't own its correlation key and says which two disagree, and
+// one already in the store is settled as failed with the reason, in the Work's
+// history and in events get (#1354).
+func TestManagementEventWhoseNamesDisagree(t *testing.T) {
+	h := newManagementHarness(t)
+	ctx := context.Background()
+	c := h.operatorClient()
+	root, err := c.SubmitEvent(ctx, client.EventRequest{ScopeID: "ops", Type: "operator.requested", DeliveryID: "root", CorrelationKey: &client.Key{Source: "ops", ExternalID: "thread-1"}}, "root")
+	if err != nil || root.RoutedWorkID == "" {
+		t.Fatalf("root: %+v %v", root, err)
+	}
+	work := root.RoutedWorkID
+	emit := []string{"events", "emit", "--scope-id", "ops", "--type", "operator.reply", "--delivery-id", "both", "--work-id", work, "--key-source", "ops", "--key-external-id", "unowned", "--key", "both"}
+	_, errOut, code := h.cli(emit...)
+	if code == 0 {
+		t.Fatal("an event whose names disagree was accepted")
+	}
+	for _, want := range []string{"identity_conflict", "work_id and correlation_key disagree", work, "ops/unowned"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("the refusal doesn't say %q: %s", want, errOut)
+		}
+	}
+	_, err = c.SubmitEvent(ctx, client.EventRequest{ScopeID: "ops", Type: "operator.reply", DeliveryID: "both", WorkID: work, CorrelationKey: &client.Key{Source: "ops", ExternalID: "unowned"}}, "both-again")
+	if !isStatus(err, 409) {
+		t.Fatalf("refused with %v, want 409", err)
+	}
+	// Dropping one of the two is all it takes: the refusal kept nothing.
+	if e, err := c.SubmitEvent(ctx, client.EventRequest{ScopeID: "ops", Type: "operator.reply", DeliveryID: "both", WorkID: work}, "one"); err != nil || e.RoutedWorkID != work {
+		t.Fatalf("with only the Work: %+v %v", e, err)
+	}
+
+	now := h.clock.Now()
+	if err := h.store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+		_, _, e := tx.AcceptEvent(domain.Event{ID: "stored", Type: "operator.reply", Source: "fixture/source", DeliveryID: "stored", OccurredAt: now, ReceivedAt: now, WorkID: domain.ID(work), CorrelationKey: &domain.CorrelationKey{Source: "ops", ExternalID: "unowned"}})
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := c.SubmitEvent(ctx, client.EventRequest{ScopeID: "ops", Type: "operator.reply", DeliveryID: "later", WorkID: work}, "later"); err != nil || e.RoutedWorkID != work {
+		t.Fatalf("held by the stored event: %+v %v", e, err)
+	}
+	stored, err := c.EventWithRoute(ctx, "stored")
+	if err != nil || stored.Disposition != runtime.DispositionFailed || stored.Route == nil || stored.Route.Reason != runtime.RouteIdentityConflict || !strings.Contains(stored.Route.Error, "work_id and correlation_key disagree") {
+		t.Fatalf("events get: %+v route %+v, %v", stored, stored.Route, err)
+	}
+	history, err := c.Events(ctx, url.Values{"work_id": {work}})
+	if err != nil || !slices.ContainsFunc(history.Items, func(e client.Event) bool { return e.ID == "stored" }) {
+		t.Fatalf("not in the Work's history: %+v %v", history.Items, err)
+	}
+	// Sending it again as it is meets the same door.
+	if _, errOut, code := h.cli("events", "reroute", "stored", "--key", "again"); code == 0 || !strings.Contains(errOut, "identity_conflict") {
+		t.Fatalf("rerouted: %d %s", code, errOut)
 	}
 }
 

@@ -120,54 +120,19 @@ func acceptInTx(tx storage.Tx, scopeID domain.ID, event domain.Event) (domain.Ac
 	return accepted, added, nil
 }
 
-// resolveScope is the Scope an Event belongs to: that of the Work it names,
-// by ID, Execution or correlation key, which must all agree and match
-// requested when that is given. With no Work it is requested.
+// resolveScope is the Scope an Event belongs to: that of the Work it names
+// (namedWork), which must match requested when that is given. With no Work it
+// is requested.
 func resolveScope(tx storage.Tx, event domain.Event, requested domain.ID) (domain.ID, error) {
-	var owner domain.ID
-	check := func(w domain.Work) error {
-		if owner != "" && owner != w.ID {
-			return storage.ErrConflict
-		}
-		owner = w.ID
+	w, err := namedWork(tx, event)
+	if err != nil {
+		return "", err
+	}
+	if w.ID != "" {
 		if requested != "" && requested != w.ScopeID {
-			return storage.ErrConflict
+			return "", scopeConflict(event, w)
 		}
 		requested = w.ScopeID
-		return nil
-	}
-	if event.WorkID != "" {
-		w, err := tx.Work(event.WorkID)
-		if err != nil {
-			return "", err
-		}
-		if err = check(w); err != nil {
-			return "", err
-		}
-	}
-	if event.ExecutionID != "" {
-		x, err := tx.Execution(event.ExecutionID)
-		if err != nil {
-			return "", err
-		}
-		w, err := tx.Work(x.WorkID)
-		if err != nil {
-			return "", err
-		}
-		if err = check(w); err != nil {
-			return "", err
-		}
-	}
-	if event.CorrelationKey != nil {
-		w, err := tx.WorkByCorrelation(*event.CorrelationKey)
-		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			return "", err
-		}
-		if err == nil {
-			if err = check(w); err != nil {
-				return "", err
-			}
-		}
 	}
 	if requested != "" {
 		if _, err := tx.Scope(requested); err != nil {
@@ -183,6 +148,10 @@ func (i *Ingress) Accept(ctx context.Context, scope domain.ID, event domain.Even
 	}
 	return
 }
+
+// DiagnosticIdentityConflict is the Diagnostic of a pending Event whose names
+// disagree (IdentityError). Routing it settles it as failed.
+const DiagnosticIdentityConflict = RouteIdentityConflict
 
 type PendingEvent struct {
 	Event      domain.AcceptedEvent
@@ -226,7 +195,7 @@ func (i *Ingress) Pending(ctx context.Context, after uint64, limit int) (page Pe
 			pending := PendingEvent{Event: accepted, ScopeID: scope}
 			if resolveErr != nil {
 				if errors.Is(resolveErr, storage.ErrConflict) || errors.Is(resolveErr, storage.ErrInvalid) || errors.Is(resolveErr, storage.ErrNotFound) {
-					pending.Diagnostic = "identity_conflict"
+					pending.Diagnostic = DiagnosticIdentityConflict
 				} else {
 					return resolveErr
 				}
