@@ -174,6 +174,31 @@ export const BindingResource = t.object(
 );
 export type BindingResource = Infer<typeof BindingResource>;
 
+/** One way of reaching what a resource provider makes (extension.ResourceAccess). Accesses of one kind share an instance. */
+export const ResourceAccess = t.object(
+  {
+    name: t.string(),
+    kind: t.string(),
+    summary: t.optional(t.string()),
+  },
+  open,
+);
+export type ResourceAccess = Infer<typeof ResourceAccess>;
+
+/** A resource a binding grants its runs by name, made only when one asks (extension.ResourceGrant). */
+export const ResourceGrant = t.object(
+  {
+    name: t.string(),
+    provider: t.string(),
+    config: t.optional(t.any()),
+    access: t.nullable(t.array(ResourceAccess)),
+    belongs_to: t.string(),
+    limit: t.integer(),
+  },
+  open,
+);
+export type ResourceGrant = Infer<typeof ResourceGrant>;
+
 /** The authority an operation call runs under: its scope, Work and grant. */
 export const Authority = t.object(
   {
@@ -189,6 +214,8 @@ export const Authority = t.object(
     connection: t.optional(t.string()),
     // The workspace resource the execution's binding declares: its provider and that provider's config, passed on unread.
     resource: t.optional(BindingResource),
+    // What the binding grants it besides, made when the run asks.
+    resources: t.optional(t.array(ResourceGrant)),
     // The kinds of child Work the execution may ask for, each with what to ask it for.
     work_kinds: t.optional(
       t.array(
@@ -2708,6 +2735,44 @@ export const ProviderReadResult = t.object(
 );
 export type ProviderReadResult = Infer<typeof ProviderReadResult>;
 
+/** Names an instance a provider declared with accesses is to make (provider.make), say how to reach (provider.reach) or remove (provider.remove). */
+export const ProviderInstanceParams = t.object(
+  {
+    type: t.string(),
+    // The host's, the same each time one instance is asked about.
+    id: t.string(),
+    kind: t.string(),
+    ref: t.optional(t.string()),
+    owner: ResourceOwner,
+    config: Payload,
+    host_env: t.optional(t.record(t.string())),
+    // The way to reach it, for provider.reach.
+    access: t.optional(t.string()),
+  },
+  open,
+);
+export type ProviderInstanceParams = Infer<typeof ProviderInstanceParams>;
+
+/** provider.make's answer (extension.Instance). */
+export const ProviderMakeResult = t.object(
+  {
+    ref: t.optional(t.string()),
+  },
+  open,
+);
+export type ProviderMakeResult = Infer<typeof ProviderMakeResult>;
+
+/** provider.reach's answer (extension.InstanceReach). */
+export const ProviderReachResult = t.object(
+  {
+    handle: t.optional(t.record(t.string())),
+    secrets: t.optional(t.record(t.string())),
+    note: t.optional(t.string()),
+  },
+  open,
+);
+export type ProviderReachResult = Infer<typeof ProviderReachResult>;
+
 /** A command a resource provider runs at a site (site.run): at its acquisition's site under call, or at a site it names. */
 export const SiteRunParams = t.object(
   {
@@ -3090,6 +3155,8 @@ export const WaitPlan = t.object(
     wait: WaitRequest,
     dependencies: t.optional(t.array(Dependency)),
     output: Payload,
+    // There is nothing to wait for: output is the answer.
+    answered: t.optional(t.boolean()),
   },
   open,
 );
@@ -3325,6 +3392,8 @@ export const ResourceDecl = t.object(
   {
     type: t.string(),
     modes: t.array(t.string()),
+    // The ways of reaching what it makes while a run keeps going (provider.make, provider.reach and provider.remove).
+    accesses: t.optional(t.array(ResourceAccess)),
     // It names the mode a resource config sets as its default (validate resource_mode).
     mode_default: t.optional(t.boolean()),
     // It refuses a resource config a sandboxed executor can't use (validate resource_sandbox).

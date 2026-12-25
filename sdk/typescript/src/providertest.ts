@@ -16,19 +16,28 @@ import {
 import type { AddressInfo } from "node:net";
 import { Code, ProtocolError } from "./errors.ts";
 import type {
+  TestInstance,
   TestResourceProvider,
   TestSandboxPolicy,
   TestSandboxProvider,
   TestTunnelProvider,
 } from "./testing.ts";
 import { checkPublicURL } from "./tunnel.ts";
-import type { ResourceOwner, SandboxLaunch, SandboxNeeds } from "./wire.ts";
+import type {
+  ResourceAccess,
+  ResourceOwner,
+  SandboxLaunch,
+  SandboxNeeds,
+} from "./wire.ts";
 
 const fail = (message: string): never => {
   throw new Error(message);
 };
 
 const show = (v: unknown) => JSON.stringify(v);
+
+/** The protocol's own codes: an error with another is the provider's. */
+const codes = new Set<string>(Object.values(Code));
 
 const code = (err: unknown) =>
   err instanceof ProtocolError ? err.code : String(err);
@@ -276,6 +285,140 @@ export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
       if (!Number.isInteger(n) || n < 0)
         fail(`reconcile ${pass}: counts must be whole numbers: ${show(r)}`);
   }
+}
+
+/** A provider of instances to check, with a stand-in for the outside system it makes them in, which has nothing in it. */
+export interface ResourceInstanceFixture {
+  provider: TestResourceProvider;
+  /** What it declares (ResourceInstances.accesses). */
+  accesses: ResourceAccess[];
+  /** A grant's config that it makes instances under. */
+  config: unknown;
+  /** How many instances the outside system has. */
+  made: () => number | Promise<number>;
+  /** Has the next one made there, and the answer that says so never arrive, as when a connection drops or the host is killed. */
+  loseAnswer: () => void | Promise<void>;
+  /** Whether the outside system can be reached at all. */
+  reachable: (yes: boolean) => void | Promise<void>;
+  /** Whether it refuses to make any more. */
+  refusing: (yes: boolean) => void | Promise<void>;
+}
+
+/**
+ * Checks what the host relies on to make one instance or none, whatever goes
+ * wrong (extension.InstanceProvider): a provider asked again for an id never
+ * makes a second, says that nothing was made only when that is so, and removes
+ * whatever an id left behind. Each access it declares reaches the instance of
+ * its kind.
+ */
+export async function checkResourceInstances(
+  f: ResourceInstanceFixture,
+): Promise<void> {
+  const p = f.provider;
+  const first = f.accesses[0];
+  if (first === undefined) return fail("the fixture lists no accesses");
+  const instance = (id: string, kind = first.kind): TestInstance => ({
+    id: `oc-conformance-${id}`,
+    kind,
+    owner: {
+      scope_id: "conformance-scope",
+      work_id: "conformance-instance",
+      execution_id: "conformance-instance-1",
+    },
+    config: f.config,
+  });
+  const count = async (when: string, want: number) => {
+    const n = await f.made();
+    if (n !== want) fail(`${when}: the outside system has ${n}, want ${want}`);
+  };
+  // Only a code of the provider's own says that nothing was made.
+  const refusal = (err: unknown) =>
+    !(err instanceof ProtocolError) || !codes.has(err.code);
+  const unknown = async (when: string, i: TestInstance) => {
+    const err = await p.make(i).then(
+      () => undefined,
+      (e: unknown) => e ?? new Error("refused"),
+    );
+    if (err === undefined) fail(`${when}: it answered that one was made`);
+    if (refusal(err))
+      fail(
+        `${when}: it answered that nothing was made, which it can't know: ${String(err)}`,
+      );
+  };
+  const made = new Map<string, TestInstance>();
+  for (const access of f.accesses) {
+    let i = made.get(access.kind);
+    if (i === undefined) {
+      i = instance(access.kind, access.kind);
+      made.set(access.kind, i);
+      for (const when of ["asked for one", "asked again for it"]) {
+        const { ref } = await p
+          .make(i)
+          .catch((err) => fail(`making a ${access.kind}: ${String(err)}`));
+        if (i.ref !== undefined && i.ref !== (ref ?? ""))
+          fail(`${when}, it answered ${show(ref)}, and ${show(i.ref)} before`);
+        i.ref = ref ?? "";
+        await count(when, made.size);
+      }
+    }
+    await p
+      .reach(i, access.name)
+      .catch((err) =>
+        fail(`reaching a ${access.kind} by ${access.name}: ${String(err)}`),
+      );
+    await count("reaching one", made.size);
+  }
+
+  let have = made.size;
+  const lost = instance("lost");
+  await f.loseAnswer();
+  await unknown("the answer was lost", lost);
+  await count("the answer was lost", ++have);
+  await f.reachable(false);
+  await unknown("the outside system can't be reached", lost);
+  await refused(
+    "removing one while the outside system can't be reached",
+    p.remove(lost),
+  );
+  await f.reachable(true);
+  await p
+    .make(lost)
+    .catch((err) => fail(`asking again after a lost answer: ${String(err)}`));
+  await count("asked again after a lost answer", have);
+
+  await f.refusing(true);
+  const no = await p.make(instance("refused")).then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  if (no === undefined || !refusal(no))
+    fail(
+      `a refusal has to be an OperationError, so that the host knows that nothing was made: ${String(no)}`,
+    );
+  await p
+    .make(lost)
+    .catch((err) =>
+      fail(
+        `one that was made can't be had while the outside system refuses to make more: ${String(err)}`,
+      ),
+    );
+  await f.refusing(false);
+  await count("a refusal", have);
+
+  // The host may have heard nothing of what it has removed, its name included.
+  const unheard = instance("unheard");
+  await f.loseAnswer();
+  await unknown("the answer was lost", unheard);
+  for (const i of [unheard, unheard, lost, instance("never")])
+    await p.remove(i).catch((err) => fail(`removing ${i.id}: ${String(err)}`));
+  await count("two were removed, one of them twice", --have);
+  await refused(
+    "reaching one that is gone",
+    p.reach(lost, first.name),
+    Code.ResourceNotFound,
+  );
+  for (const i of made.values()) await p.remove({ ...i, ref: "" });
+  await count("all were removed", 0);
 }
 
 /** A sandbox provider to check, with a launch its policy allows and needs it must deny. */

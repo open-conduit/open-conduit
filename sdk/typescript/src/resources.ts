@@ -23,10 +23,12 @@ import {
   OwnerStatus,
   type Payload,
   ProviderAcquireParams,
+  ProviderInstanceParams,
   ProviderLookupParams,
   ProviderReconcileParams,
   ProviderReadParams,
   ProviderRefreshParams,
+  type ResourceAccess,
   type ResourceDecl,
   type ResourceOwner,
   type ResourceReport,
@@ -215,6 +217,82 @@ export interface ResourceRead<C> {
   site?: Site;
 }
 
+/** The trusted request to make, reach or remove an instance (extension.InstanceRequest). */
+export interface InstanceRequest<C> {
+  type: string;
+  /**
+   * The host's name for the instance, the same each time it asks about it: at
+   * most 32 lower-case letters, digits and dashes, so that it can be a name or
+   * tag in most outside systems.
+   */
+  id: string;
+  /** Which kind of instance, of those your accesses name. */
+  kind: string;
+  /** Your own name for it (InstanceMade.ref), "" until the host has heard it. */
+  ref: string;
+  /** The run whose ask had it made, whoever it belongs to now. */
+  owner: ResourceOwner;
+  /** The grant's config, as it was then, decoded by the provider's schema. */
+  config: C;
+  /** As an acquisition's. */
+  hostEnv: Record<string, string>;
+}
+
+/** An instance that was made (extension.Instance). */
+export interface InstanceMade {
+  /** Your own name for it, for a person to find it by in the outside system: at most 256 bytes on one line, never a secret. */
+  ref?: string;
+}
+
+/** How a run reaches an instance (extension.InstanceReach), at most 16 KiB in all. */
+export interface InstanceReach {
+  /** What the agent needs that isn't secret: a host, a database's name. */
+  handle?: Record<string, string>;
+  /** What it needs that is: the host scrubs these from what the run publishes, and stores neither. */
+  secrets?: Record<string, string>;
+  /** What the agent has to know to use them, in Markdown. */
+  note?: string;
+}
+
+/**
+ * What a provider makes while a run keeps going (extension.InstanceProvider):
+ * anything the run can reach where it already is, such as a branch of a
+ * database, where a workspace has to be there as the run starts.
+ *
+ * The host records an instance's id before it calls make, and that id is all a
+ * later call can count on: the host may be killed after the outside system
+ * made something and before you answered. So pass it on, as an idempotency
+ * key or as a name or tag you can look up. An outside system that can
+ * neither take a key nor be searched for one can't be offered this way.
+ */
+export interface ResourceInstances<C> {
+  /** The ways of reaching what it makes. Those that name one kind share an instance, and others never do. */
+  accesses: ResourceAccess[];
+  /**
+   * Makes the instance, or answers with the one made under its id before,
+   * never making a second. Throw an OperationError only when nothing exists
+   * under the id and nothing will: its message is what the agent is told, and
+   * an ask after it is a new instance. Anything else thrown says that you
+   * can't tell, so the host makes nothing else and asks again with the same id.
+   */
+  make: (
+    r: InstanceRequest<C>,
+    ctx: ResourceContext,
+  ) => InstanceMade | Promise<InstanceMade>;
+  /**
+   * How a run reaches one by an access. It is asked each time a run is told, so
+   * that nothing secret is kept. Refuse with Code.ResourceNotFound one that is
+   * no longer there.
+   */
+  reach: (
+    r: InstanceRequest<C>,
+    access: string,
+    ctx: ResourceContext,
+  ) => InstanceReach | Promise<InstanceReach>;
+  /** Removes it and all it holds. Return only once nothing is left under the id, whether or not it was ever made: the host repeats this until then. */
+  remove: (r: InstanceRequest<C>, ctx: ResourceContext) => void | Promise<void>;
+}
+
 /**
  * The resource exists but its setup failed (extension.ErrResourceSetup):
  * throw it from acquire with the resource, which the host keeps for
@@ -335,10 +413,16 @@ export interface ResourceContext extends Context {
  * sandboxWorkspace answer config check, sweep removes spare resources no
  * release covers, unsaved says which hold work a move would lose, refresh
  * finds out the newest version, and needsSite declares sites.
+ *
+ * instances declares what it makes while a run keeps going. A provider of
+ * those alone leaves out modes, acquire, lookup and reconcile, which are a
+ * workspace's.
  */
 export interface ResourceProviderSpec<S extends Type<unknown>> {
   /** The modes it serves; a request for another is refused as unsupported before acquire runs. */
-  modes: ResourceModeName[];
+  modes?: ResourceModeName[];
+  /** What it makes while a run keeps going (manifest accesses). */
+  instances?: ResourceInstances<Infer<S>>;
   /** The resource config's schema: validate (kind resource) refuses a config it doesn't match. */
   config?: S;
   /** The resource config's fields, for adapters and the config editor. */
@@ -363,16 +447,16 @@ export interface ResourceProviderSpec<S extends Type<unknown>> {
   sandboxWorkspace?: (config: Infer<S>, mode: string) => void;
   /** Whether a resource config can only be made at a site (manifest sites): the acquisition is then given its site. */
   needsSite?: (config: Infer<S>) => boolean;
-  acquire: (
+  acquire?: (
     a: ResourceAcquisition<Infer<S>>,
     ctx: ResourceContext,
   ) => ResourceOut | Promise<ResourceOut>;
-  lookup: (
+  lookup?: (
     owner: ResourceOwner,
     ref: string,
     ctx: ResourceContext,
   ) => ResourceOut | Promise<ResourceOut>;
-  reconcile: (
+  reconcile?: (
     status: ResourceStatusFn,
     ctx: ResourceContext,
   ) => ReconcileReport | Promise<ReconcileReport>;
@@ -435,18 +519,38 @@ export interface ResourceHandler {
 
 const modes = new Set<string>(Object.values(ResourceMode));
 
+/** What an access or a kind may be called (extension.CheckAccesses). */
+const accessName = /^[a-z][a-z0-9_-]{0,62}$/;
+
 /** @internal */
 export function resourceHandler<S extends Type<unknown>>(
   type: string,
   spec: ResourceProviderSpec<S>,
   params: <T extends Type<unknown>>(schema: T, raw: unknown) => Infer<T>,
 ): ResourceHandler {
-  if (spec.modes.length === 0)
-    throw new Error(`sdk: resource provider type ${type} must list its modes`);
-  for (const [i, m] of spec.modes.entries())
-    if (!modes.has(m) || spec.modes.indexOf(m) !== i)
+  const served = spec.modes ?? [];
+  const accesses = spec.instances?.accesses ?? [];
+  if (served.length === 0 && accesses.length === 0)
+    throw new Error(
+      `sdk: resource provider type ${type} must list its modes, or the accesses to what it makes`,
+    );
+  for (const [i, m] of served.entries())
+    if (!modes.has(m) || served.indexOf(m) !== i)
       throw new Error(
         `sdk: resource provider type ${type} mode ${m} must be a distinct shared, work or fresh`,
+      );
+  if (served.length > 0 && !(spec.acquire && spec.lookup && spec.reconcile))
+    throw new Error(
+      `sdk: resource provider type ${type} lists modes, so it needs acquire, lookup and reconcile`,
+    );
+  for (const [i, a] of accesses.entries())
+    if (
+      !accessName.test(a.name) ||
+      !accessName.test(a.kind) ||
+      accesses.findIndex((b) => b.name === a.name) !== i
+    )
+      throw new Error(
+        `sdk: resource provider type ${type} access ${a.name} needs a name of its own and a kind, each of lower-case letters, digits, - and _`,
       );
   const schema = spec.config;
   // A stored binding passed validate; one whose config no longer matches
@@ -470,7 +574,10 @@ export function resourceHandler<S extends Type<unknown>>(
   };
   return {
     decl: {
-      modes: [...spec.modes],
+      modes: [...served],
+      ...(accesses.length > 0
+        ? { accesses: accesses.map((a) => ({ ...a })) }
+        : {}),
       ...(spec.modeDefault ? { mode_default: true } : {}),
       ...(spec.sandboxWorkspace ? { sandbox: true } : {}),
       ...(spec.sweep ? { sweep: true } : {}),
@@ -537,7 +644,12 @@ export function resourceHandler<S extends Type<unknown>>(
         case "provider.acquire": {
           const p = params(ProviderAcquireParams, raw);
           const mode = p.mode ?? "";
-          if (mode !== "" && !spec.modes.includes(mode as ResourceModeName))
+          if (spec.acquire === undefined)
+            throw new ProtocolError(
+              Code.Unsupported,
+              `resource provider ${type} makes no workspace`,
+            );
+          if (mode !== "" && !served.includes(mode as ResourceModeName))
             throw new ProtocolError(
               Code.Unsupported,
               `resource provider ${type} doesn't serve mode ${mode}`,
@@ -591,6 +703,8 @@ export function resourceHandler<S extends Type<unknown>>(
         }
         case "provider.lookup": {
           const p = params(ProviderLookupParams, raw);
+          if (spec.lookup === undefined)
+            throw new ProtocolError(Code.ResourceNotFound);
           return {
             resource: resourceOut(await spec.lookup(p.owner, p.ref, ctx)),
           };
@@ -630,8 +744,43 @@ export function resourceHandler<S extends Type<unknown>>(
             r.site = site(ctx, type, p.site.id, p.site.call);
           return { files: await spec.read(r, ctx) };
         }
+        case "provider.make":
+        case "provider.reach":
+        case "provider.remove": {
+          if (spec.instances === undefined) break;
+          const p = params(ProviderInstanceParams, raw);
+          const r: InstanceRequest<Infer<S>> = {
+            type,
+            id: p.id,
+            kind: p.kind,
+            ref: p.ref ?? "",
+            owner: p.owner,
+            config: config(p.config.data),
+            hostEnv: { ...(p.host_env ?? {}) },
+          };
+          if (method === "provider.remove") {
+            await spec.instances.remove(r, ctx);
+            return {};
+          }
+          if (method === "provider.make") {
+            const { ref } = await spec.instances.make(r, ctx);
+            return ref ? { ref } : {};
+          }
+          const { handle, secrets, note } = await spec.instances.reach(
+            r,
+            p.access ?? "",
+            ctx,
+          );
+          return {
+            ...(handle ? { handle } : {}),
+            ...(secrets ? { secrets } : {}),
+            ...(note ? { note } : {}),
+          };
+        }
         case "provider.reconcile": {
           const p = params(ProviderReconcileParams, raw);
+          if (spec.reconcile === undefined)
+            return { active: 0, released: 0, removed: 0, retained: 0 };
           return reportOut(
             await spec.reconcile(ownerStatus(ctx, p.reconcile), ctx),
           );

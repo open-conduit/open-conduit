@@ -56,6 +56,7 @@ export type {
   TaskFn,
   VerifiedCredential,
   VerifierSpec,
+  WaitAnswer,
   WaitOut,
   WaitSpec,
   WebhookContext,
@@ -93,7 +94,11 @@ export type {
 } from "./probe.ts";
 export { ResourceMode, ResourceSetupError } from "./resources.ts";
 export type {
+  InstanceMade,
+  InstanceReach,
+  InstanceRequest,
   LeaseAttention,
+  ResourceInstances,
   ResourceLossReport,
   ReconcileReport,
   ResourceAcquisition,

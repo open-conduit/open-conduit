@@ -62,6 +62,10 @@ func (d *daemon) openMetrics(meter metric.MeterProvider) error {
 	if err != nil {
 		return err
 	}
+	instances, err := m.Int64ObservableGauge("open_conduit.resources.instances", metric.WithDescription("Resources made for runs that asked, by provider and state (making, unknown, ready, retained, removing)"), metric.WithUnit("{resource}"))
+	if err != nil {
+		return err
+	}
 	records, err := m.Int64ObservableCounter("open_conduit.telemetry.records", metric.WithDescription("Lifecycle records through the telemetry pipeline, by outcome (observed, exported, dropped, invalid)"), metric.WithUnit("{record}"))
 	if err != nil {
 		return err
@@ -128,12 +132,15 @@ func (d *daemon) openMetrics(meter metric.MeterProvider) error {
 		held := len(d.inflight)
 		d.mu.Unlock()
 		o.ObserveInt64(leases, int64(held))
+		for of, n := range d.instances.counts() {
+			o.ObserveInt64(instances, n, metric.WithAttributes(attribute.String("provider", of[0]), attribute.String("state", of[1])))
+		}
 		st := d.pipeline.Stats()
 		for outcome, n := range map[string]uint64{"observed": st.Observed, "exported": st.Exported, "dropped": st.Dropped, "invalid": st.Invalid} {
 			o.ObserveInt64(records, int64(n), metric.WithAttributes(attribute.String("outcome", outcome)))
 		}
 		o.ObserveInt64(failures, int64(st.ExportFailures))
 		return nil
-	}, lastPass, limit, inUse, waiting, unrouted, unroutedAge, lag, sources, leases, records, failures)
+	}, lastPass, limit, inUse, waiting, unrouted, unroutedAge, lag, sources, leases, instances, records, failures)
 	return err
 }

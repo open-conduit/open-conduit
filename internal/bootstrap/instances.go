@@ -180,6 +180,7 @@ func (d *daemon) acquireInstance(ctx context.Context, a extension.Authority, in 
 	asked(string(found))
 
 	var run *instanceRun
+	//duty:resource_wait
 	wait := time.NewTimer(d.o.instanceWait)
 	defer wait.Stop()
 	for waiting := i.State == runtime.InstanceMaking; waiting; {
@@ -279,6 +280,7 @@ func (d *daemon) startInstance(i runtime.Instance) *instanceRun {
 	if run := s.runs[i.Key]; run != nil {
 		return run
 	}
+	//duty:resource_instances
 	if i.State != runtime.InstanceMaking && i.State != runtime.InstanceRemoving || i.Due.After(d.now()) || d.ctx.Err() != nil {
 		return nil
 	}
@@ -376,10 +378,29 @@ func (d *daemon) settleInstance(key, id string) (problem string) {
 		attrs["duration_ms"] = strconv.FormatInt(d.now().Sub(since).Milliseconds(), 10)
 	}
 	if err != nil {
-		d.log.Warn("a call for an instance didn't succeed", "provider", i.Provider, "instance", i.ID, "work", i.By.WorkID, "state", string(i.State), "result", result, "tries", after.Tries, "error", err.Error())
+		attrs["resource.code"] = instanceCode(err)
+		d.log.Warn("a call for an instance didn't succeed", "provider", i.Provider, "instance", i.ID, "work", i.By.WorkID, "state", string(i.State), "result", result, "code", attrs["resource.code"], "tries", after.Tries, "error", err.Error())
 	}
 	d.observeResource(record, observability.Record{Name: name, Attributes: attrs, Correlation: observability.Correlation{ScopeID: i.By.ScopeID, WorkID: i.By.WorkID, ExecutionID: i.By.ExecutionID}})
 	return problem
+}
+
+// instanceCode is a fixed code for how a call to a provider failed: the
+// provider's own when it refused.
+func instanceCode(err error) string {
+	var refused *extension.OperationError
+	switch {
+	case errors.As(err, &refused):
+		return refused.Code
+	case errors.Is(err, errNoProvider):
+		return "provider_unavailable"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed_out"
+	}
+	if code := protocol.ErrorCode(err); code != "" {
+		return code
+	}
+	return "provider_failed"
 }
 
 // instanceProblem is what a provider said went wrong, in one line.
@@ -427,6 +448,7 @@ func (d *daemon) reconcileInstances() {
 	s := &d.instances
 	s.mu.Lock()
 	now := d.now()
+	//duty:resource_instances
 	if due := s.due.Swap(false); !due && now.Sub(s.last) < d.o.ResourceInterval || !s.busy.CompareAndSwap(false, true) {
 		if due {
 			s.due.Store(true)
@@ -472,6 +494,7 @@ func (d *daemon) reconcileInstances() {
 				// Its call is under way, and is settled first.
 			case ended[i.Key]:
 				d.releaseInstance(d.ctx, i, failed[i.Key], "ended")
+			//duty:resource_instances
 			case i.State == runtime.InstanceRetained && !i.Due.After(now):
 				d.releaseInstance(d.ctx, i, false, "expired")
 			default:
@@ -479,6 +502,22 @@ func (d *daemon) reconcileInstances() {
 			}
 		}
 	})
+}
+
+// counts is how many instances there were at the last pass, by provider and
+// state. One whose outcome isn't known counts as unknown, not as being made.
+func (s *instanceState) counts() map[[2]string]int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[[2]string]int64{}
+	for _, i := range s.seen {
+		state := string(i.State)
+		if i.State == runtime.InstanceMaking && i.Tries > 0 {
+			state = "unknown"
+		}
+		out[[2]string{i.Provider, state}]++
+	}
+	return out
 }
 
 // check adds to doctor's resource check the instances that need a person: one

@@ -70,6 +70,8 @@ var hostDuties = []hostDuty{
 	{Name: "instance_standby", Why: "a standby asking for the lease; a stopped one asks again when it starts"},
 	{Name: "start_report", Why: "logs a start still under way; a stopped daemon isn't starting"},
 	{Name: "resource_reconcile", Why: "re-derived from durable leases on the first pass after a start"},
+	{Name: "resource_instances", Why: "re-derived from durable records on the first pass after a start; one that is owed something keeps the daemon up, or has a time in the answer"},
+	{Name: "resource_wait", Why: "only while a run's call waits, and the run is itself a reason not to stop"},
 	{Name: "container_reconcile", Why: "re-derived from durable attempts on the first pass after a start"},
 	{Name: "package_drain", Why: "retiring packages exist only in a running process"},
 	{Name: "package_retry", Why: "retries starting a package in this process; a new start tries again"},

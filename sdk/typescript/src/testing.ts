@@ -86,6 +86,8 @@ import {
   OwnerStatusParams,
   type Payload,
   ProviderStepParams,
+  ProviderMakeResult,
+  ProviderReachResult,
   ProviderReadResult,
   ProviderUnsavedResult,
   type Resource,
@@ -767,6 +769,7 @@ export class TestHost {
         "operation.wait",
         await this.#conn.call("operation.wait", p),
       );
+      if (plan.answered) return { output: plan.output.data };
       return { output: plan.output.data, wait: plan };
     }
     if (decl.kind === "emit")
@@ -1515,6 +1518,16 @@ export class TestHost {
       this.#siteCalls.set(siteCall, { type, site: id });
       return siteCall;
     };
+    const instance = (r: TestInstance) => ({
+      id: r.id,
+      kind: r.kind,
+      ...(r.ref ? { ref: r.ref } : {}),
+      owner: r.owner,
+      config: { schema: "core.config.resource.v1", data: r.config ?? {} },
+      ...(r.hostEnv && Object.keys(r.hostEnv).length > 0
+        ? { host_env: r.hostEnv }
+        : {}),
+    });
     return {
       acquire: async (owner, config, r = {}) => {
         const siteCall = placed(r.site);
@@ -1585,6 +1598,12 @@ export class TestHost {
         } finally {
           if (siteCall) this.#siteCalls.delete(siteCall);
         }
+      },
+      make: (r) => call(ProviderMakeResult, "provider.make", instance(r)),
+      reach: (r, access) =>
+        call(ProviderReachResult, "provider.reach", { ...instance(r), access }),
+      remove: async (r) => {
+        await this.#conn.call("provider.remove", { type, ...instance(r) });
       },
       reconcile: (status) =>
         passes(status, (id) =>
@@ -3550,6 +3569,17 @@ export interface TestAcquired {
   setupFailed: boolean;
 }
 
+/** An instance as a test's host has it on record: id is the host's, given again each time it asks about the same one. */
+export interface TestInstance {
+  id: string;
+  kind: string;
+  /** What the provider answered it was called, once it has. */
+  ref?: string;
+  owner: ResourceOwner;
+  config: unknown;
+  hostEnv?: Record<string, string>;
+}
+
 /**
  * A resource provider type reached over the wire, as the host's adapter
  * reaches a package's: each call one request, a refusal thrown as the
@@ -3595,6 +3625,12 @@ export interface TestResourceProvider {
       site?: string;
     },
   ): Promise<Record<string, string>>;
+  /** Asks a provider with instances to make one, or to find the one made under its id. */
+  make(instance: TestInstance): Promise<ProviderMakeResult>;
+  /** Asks how a run reaches one, by an access. */
+  reach(instance: TestInstance, access: string): Promise<ProviderReachResult>;
+  /** Has one removed, whether or not it was ever made. */
+  remove(instance: TestInstance): Promise<void>;
   reconcile(status: TestStatusFn): Promise<ResourceReport>;
   sweep(status: TestStatusFn): Promise<ResourceSweepReport>;
   unsaved(): Promise<ResourceUnsaved[]>;
@@ -3794,8 +3830,10 @@ function hostLabelled(owner: ResourceOwner, s: ContainerState): boolean {
 
 export {
   type ResourceFixture,
+  type ResourceInstanceFixture,
   type SandboxFixture,
   type TunnelFixture,
+  checkResourceInstances,
   checkResourceProvider,
   checkSandboxProvider,
   checkTunnelProvider,

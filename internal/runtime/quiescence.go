@@ -120,6 +120,13 @@ func QuiescenceInTx(tx storage.Tx) (reasons []QuiescenceReason, nextTimer time.T
 	for _, i := range instances {
 		switch {
 		case i.State == InstanceReady:
+			// One whose owner has ended is about to be removed, and nothing
+			// else would wake a stopped daemon to do it.
+			if ended, _, e := InstanceEndedInTx(tx, i); e != nil {
+				return nil, time.Time{}, e
+			} else if ended {
+				counts[QuiescentUnsettledInstance]++
+			}
 		case i.State != InstanceRetained && i.Tries == 0:
 			counts[QuiescentUnsettledInstance]++
 		case instanceDue.IsZero() || i.Due.Before(instanceDue):

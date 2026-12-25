@@ -344,6 +344,21 @@ func TestInstancesKeepADaemonUp(t *testing.T) {
 	busy("not known", false, after.Due)
 	i.settle(at, runtime.InstanceOutcome{Made: true})
 	busy("ready", false, timer)
+	theirs, _, err := i.ask(extension.ResourceOwner{ScopeID: "routing-scope", WorkID: i.kids[0], ExecutionID: "execution/kid-1"}, extension.BelongsToWork, "branch", "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.settle(theirs, runtime.InstanceOutcome{Made: true})
+	busy("both ready", false, timer)
+	i.in(func(tx storage.Tx) error {
+		w, err := tx.Work(i.kids[0])
+		if err != nil {
+			return err
+		}
+		w.State = domain.WorkCompleted
+		return tx.PutWork(w, w.Revision)
+	})
+	busy("its Work ended, and it isn't removed yet", true, timer)
 }
 
 // A wait operation may answer instead: the run keeps its authority, and what the

@@ -187,6 +187,7 @@ func TestHostMetrics(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	d.instances.seen = []runtime.Instance{{ID: "oc-one", Provider: "things", State: runtime.InstanceReady}}
 	reader := sdkmetric.NewManualReader()
 	if err = d.openMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))); err != nil {
 		t.Fatal(err)
@@ -232,7 +233,10 @@ func TestHostMetrics(t *testing.T) {
 	if _, ok := got["open_conduit.telemetry.records"].(metricdata.Sum[int64]); !ok {
 		t.Fatalf("telemetry records: %+v", got["open_conduit.telemetry.records"])
 	}
-	allowed := map[string]bool{"pool": true, "state": true, "outcome": true}
+	if n := gauge("open_conduit.resources.instances"); n != 1 {
+		t.Fatalf("instances %v", n)
+	}
+	allowed := map[string]bool{"pool": true, "state": true, "outcome": true, "provider": true}
 	for name, a := range got {
 		var sets []attribute.Set
 		switch v := a.(type) {
