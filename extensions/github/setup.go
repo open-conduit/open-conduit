@@ -192,25 +192,48 @@ func (g GitHubScope) Result() (extension.SetupResult, error) {
 		Scope:       scope,
 		Summary: []string{"scope      " + g.Scope, "repository " + g.Repo,
 			g.credential(),
-			"workspace  " + workspace, fmt.Sprintf("holds      %t", g.Holds), "picks up   " + g.pickedUp(), "agent      " + g.executor()},
-		Next: []string{
-			"open-conduit serve --dry-run       preview which issues it picks up, with no GitHub writes and stub agents",
-			"open-conduit serve                 start the daemon (reconcile every 15 minutes; store settings.webhooks for webhooks)",
-			"open-conduit doctor --check-secrets  check the credential privately and GitHub access",
-			"open-conduit tui                   watch it work",
-			"",
-			"What gets picked up: " + g.pickedUp() + ". PRs and issues from anyone else, and PRs from forks, are never picked up",
-			"(the entry's admit.authors and admit.forks widen that). Label an issue backlog, human or milestone to keep it back."},
+			"workspace  " + workspace, fmt.Sprintf("holds      %t", g.Holds), "picks up   " + g.admitted(), "agent      " + g.executor()},
+		Next: g.next(),
 	}, nil
 }
 
-// pickedUp says which issues the scope starts Work for.
-func (g GitHubScope) pickedUp() string {
-	who := "every open issue opened by the repository's owner, members or collaborators"
-	if g.Require != "" {
-		return "open issues labelled " + g.Require + " opened by the repository's owner, members or collaborators"
+// next is the way from a saved scope to an agent working one issue the
+// owner chose: the same steps, in the same order, as the quick start and the
+// README's "Get going". What the daemon does on its own comes before the
+// step that starts it.
+func (g GitHubScope) next() []string {
+	lines := []string{"Once the daemon runs, it starts an agent on " + g.admitted() + "."}
+	pick := "An issue you label " + g.Require
+	if g.Require == "" {
+		lines = append(lines, "To start with only the issues you label, rerun with --require LABEL --force. To see what it would start, run open-conduit serve --dry-run.")
+		pick = "A new issue"
 	}
-	return who + " (on a repository with a backlog, rerun with --require LABEL to start with only the issues you label)"
+	lines = append(lines, "The agent runs as you, with no sandbox: it can read, change and run whatever you can.", "")
+	steps := [][2]string{
+		{"service install", "run the daemon in the background"},
+		{"doctor --check-secrets", "check the GitHub login, the checkout and the agent's CLI"},
+		{"claim " + g.Scope + "#N", "start an agent on issue N now, whatever its labels"},
+		{"tui", "watch it work"},
+	}
+	width := 0
+	for _, step := range steps {
+		width = max(width, len(step[0]))
+	}
+	for _, step := range steps {
+		lines = append(lines, fmt.Sprintf("open-conduit %-*s  %s", width, step[0], step[1]))
+	}
+	return append(lines, "",
+		pick+" is seen within 15 minutes, or at once after open-conduit scopes reconcile "+g.Scope+" (settings.webhooks makes that seconds).",
+		"Nobody else's issues are picked up, and no PRs (the entry's admit.authors widens whose). Label an issue backlog, human or milestone to keep it back.")
+}
+
+// admitted names the issues the scope starts Work for.
+func (g GitHubScope) admitted() string {
+	which := "every open issue"
+	if g.Require != "" {
+		which = "every open issue labelled " + g.Require
+	}
+	return which + " opened by the repository's owner, members or collaborators"
 }
 
 // Setup is the GitHub extension's `init github`.

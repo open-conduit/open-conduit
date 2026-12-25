@@ -7,7 +7,7 @@ Open Conduit claims open issues, works each one on its own branch and checkout w
 
 ## Set it up
 
-The quickest way is `open-conduit init --with claude`: Claude Code finds your checkouts, asks which repositories to watch, and writes and checks the GitHub scopes for you. See the [quick start](/open-conduit/start/quick-start/#set-it-up-with-claude).
+The [quick start](/open-conduit/start/quick-start/) goes from nothing to an agent working one issue you chose. To have Claude Code find your checkouts, ask which repositories to watch and write the scopes for you, run `open-conduit init --with claude` ([more](/open-conduit/start/quick-start/#set-it-up-with-claude)).
 
 To write a scope yourself:
 
