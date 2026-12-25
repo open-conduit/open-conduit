@@ -190,6 +190,9 @@ type ExtensionConfig struct {
 	// need the chat:write.customize scope). A binding without one posts as
 	// the app.
 	Identities []BindingIdentity `json:"identities,omitempty"`
+	// Admit is whose messages start conversations and are heard in them
+	// (default: the people of the workspace the entry is installed in).
+	Admit *Admit `json:"admit,omitempty"`
 	// DirectMessages, when set, makes a direct message with the app a
 	// place where Work starts: every person's top-level message there
 	// starts a conversation, whatever start says, if the limit admits its
@@ -308,7 +311,9 @@ type DirectMessages struct {
 	// Users lists the Slack user IDs (U… or W…) whose direct messages
 	// start Work.
 	Users []string `json:"users,omitempty"`
-	// Anyone admits every person who can message the app.
+	// Anyone admits every person of the workspace the entry is installed
+	// in. Someone of another workspace can message the app too, and is
+	// admitted by Users or by the entry's admit.
 	Anyone bool `json:"anyone,omitempty"`
 }
 
@@ -375,8 +380,10 @@ type Settings struct {
 	// DirectMessages turns on direct messages with the app. DMUsers (sorted)
 	// is who may start Work by one; DMAnyone admits everyone instead.
 	DirectMessages bool
-	DMUsers        []string
-	DMAnyone       bool
+	// AdmitExternal admits people of other workspaces (Admit).
+	AdmitExternal bool
+	DMUsers       []string
+	DMAnyone      bool
 	// Uploads turns slack.upload on, up to UploadMax bytes of the
 	// UploadTypes media types.
 	Uploads     bool
@@ -482,14 +489,17 @@ func (s Settings) Observes(channel string) bool {
 	return s.Watches(channel) || s.DirectMessages && IsDirect(channel)
 }
 
-// AdmitsDirect reports whether user may start Work by direct message.
+// AdmitsDirect reports whether direct_messages lets user start Work by direct
+// message, if they are one of the workspace's own people (Admits).
 func (s Settings) AdmitsDirect(user string) bool {
 	if !s.DirectMessages || user == "" {
 		return false
 	}
-	if s.DMAnyone {
-		return true
-	}
+	return s.DMAnyone || s.namesDirect(user)
+}
+
+// namesDirect reports whether direct_messages lists user by ID.
+func (s Settings) namesDirect(user string) bool {
 	i := sort.SearchStrings(s.DMUsers, user)
 	return i < len(s.DMUsers) && s.DMUsers[i] == user
 }
@@ -555,6 +565,10 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 	}
 	if !slackIDPattern.MatchString(c.Team) {
 		return s, errors.New("slack extension: team must be a Slack team ID (T…)")
+	}
+	var err error
+	if s.AdmitExternal, err = c.Admit.external(); err != nil {
+		return s, err
 	}
 	if dm := c.DirectMessages; dm != nil {
 		if dm.Anyone == (len(dm.Users) > 0) {

@@ -56,6 +56,8 @@ type Client struct {
 	refRe    *regexp.Regexp
 	pageSize int
 
+	account tracker.AccountMemo
+
 	mu         sync.Mutex
 	categories map[string]string // status id -> category key
 }
@@ -126,6 +128,15 @@ func (c *Client) Verify(ctx context.Context) (string, error) {
 	return "signed in as " + me.DisplayName, nil
 }
 
+// Account is the signed-in account, as authorID gives it.
+func (c *Client) Account(ctx context.Context) (string, error) {
+	return c.account.Get(c.now(), func() (string, error) {
+		var me rawUser
+		err := c.do(ctx, http.MethodGet, "rest/api/2/myself", nil, &me)
+		return me.id(), err
+	})
+}
+
 // Owns reports whether an issue key is in one of the entry's projects.
 func (c *Client) Owns(key string) bool {
 	for _, p := range c.s.Projects {
@@ -179,6 +190,43 @@ type rawUser struct {
 	AccountType  string `json:"accountType"`
 }
 
+// id is the account's ID on Cloud, and its key or name on Data Center.
+func (u rawUser) id() string {
+	for _, id := range []string{u.AccountID, u.Key, u.Name} {
+		if id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// Kinds of author, as a user's accountType has them.
+const (
+	KindAtlassian = "atlassian"
+	KindCustomer  = "customer"
+	KindApp       = "app"
+)
+
+// authorKinds are what admit.authors may name.
+func authorKinds() tracker.AuthorKinds {
+	return tracker.AuthorKinds{Own: KindAtlassian, Outside: []string{KindCustomer, KindApp}}
+}
+
+// author is who wrote something: their account and, when Jira says they are a
+// service desk's customer or an app, that. Data Center gives no account type,
+// and an account that agent_account names is the operator's own.
+func (c *Client) author(u *rawUser) (name, id, kind string, agents bool) {
+	if u == nil {
+		return "", "", "", false
+	}
+	a := c.conn.AgentAccount
+	agents = a != "" && (a == u.AccountID || a == u.Name || a == u.Key || strings.EqualFold(a, u.EmailAddress))
+	if !agents && (u.AccountType == KindCustomer || u.AccountType == KindApp) {
+		kind = u.AccountType
+	}
+	return u.DisplayName, u.id(), kind, agents
+}
+
 type rawStatus struct {
 	ID             string `json:"id"`
 	Name           string `json:"name"`
@@ -230,6 +278,7 @@ func (f *rawFields) UnmarshalJSON(data []byte) error {
 }
 
 type rawIssue struct {
+	ID        string    `json:"id"`
 	Key       string    `json:"key"`
 	Fields    rawFields `json:"fields"`
 	Changelog *struct {
@@ -299,7 +348,7 @@ func flatten(raw json.RawMessage) []string {
 
 func (c *Client) issue(r rawIssue) tracker.Issue {
 	f := r.Fields
-	i := tracker.Issue{Key: strings.ToUpper(r.Key), Title: f.Summary, Body: ToMarkdown(f.Description), URL: c.IssueURL(r.Key),
+	i := tracker.Issue{Key: strings.ToUpper(r.Key), ID: r.ID, Title: f.Summary, Body: ToMarkdown(f.Description), URL: c.IssueURL(r.Key),
 		Labels: f.Labels, Open: f.open(), Status: f.Status.Name,
 		CreatedAt: parseTime(f.Created), UpdatedAt: parseTime(f.Updated), Attrs: map[string][]string{}}
 	set := func(name string, vs ...string) {
@@ -309,9 +358,7 @@ func (c *Client) issue(r rawIssue) tracker.Issue {
 			}
 		}
 	}
-	if f.Reporter != nil {
-		i.Author = f.Reporter.DisplayName
-	}
+	i.Author, i.AuthorID, i.AuthorKind, _ = c.author(f.Reporter)
 	if f.Project != nil {
 		set("project", f.Project.Key, f.Project.Name)
 	}
@@ -417,6 +464,38 @@ func (c *Client) Issue(ctx context.Context, key string) (tracker.Issue, error) {
 		return tracker.Issue{}, tracker.ErrNotFound
 	}
 	return c.issue(r), nil
+}
+
+// LeftOut is "jql" when the entry's jql doesn't select an open issue. A
+// listing puts the jql to Jira (query), and only Jira can judge it, so a
+// pushed issue is put to the same search. Jira Cloud's search index runs a
+// little behind an issue just changed, unless it is told which to bring up to
+// date (reconcileIssues).
+func (c *Client) LeftOut(ctx context.Context, i tracker.Issue) (string, error) {
+	if c.s.JQL == "" {
+		return "", nil
+	}
+	body := map[string]any{"jql": fmt.Sprintf("key = %q AND (%s)", i.Key, c.s.JQL), "fields": []string{"summary"}, "maxResults": 1}
+	var page struct {
+		Issues []json.RawMessage `json:"issues"`
+	}
+	path := "rest/api/2/search/jql"
+	if id, err := strconv.ParseInt(i.ID, 10, 64); err == nil {
+		body["reconcileIssues"] = []int64{id}
+	}
+	err := c.do(ctx, http.MethodPost, path, body, &page)
+	if errors.Is(err, tracker.ErrNotFound) {
+		// No enhanced search (Data Center), as for ListIssues.
+		delete(body, "reconcileIssues")
+		err = c.do(ctx, http.MethodPost, "rest/api/2/search", body, &page)
+	}
+	if err != nil {
+		return "", err
+	}
+	if len(page.Issues) == 0 {
+		return "jql", nil
+	}
+	return "", nil
 }
 
 // statusCategories maps each status id to its category key, read once.
@@ -529,13 +608,11 @@ type rawComment struct {
 func (c *Client) comment(key string, r rawComment) tracker.Comment {
 	out := tracker.Comment{ID: r.ID, Body: ToMarkdown(r.Body), URL: c.IssueURL(key) + "?focusedCommentId=" + r.ID,
 		CreatedAt: parseTime(r.Created), UpdatedAt: parseTime(r.Updated)}
-	if r.Author != nil {
-		out.Author = r.Author.DisplayName
-		out.Bot = r.Author.AccountType == "app"
-		if a := c.conn.AgentAccount; a != "" && (a == r.Author.AccountID || a == r.Author.Name || a == r.Author.Key || strings.EqualFold(a, r.Author.EmailAddress)) {
-			out.Agent = &tracker.Agent{}
-		}
+	var agents bool
+	if out.Author, out.AuthorID, out.AuthorKind, agents = c.author(r.Author); agents {
+		out.Agent = &tracker.Agent{}
 	}
+	out.Bot = r.Author != nil && r.Author.AccountType == KindApp
 	for _, p := range r.Properties {
 		if p.Key != MarkProperty && p.Key != formerMarkProperty {
 			continue

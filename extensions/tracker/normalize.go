@@ -72,14 +72,22 @@ type IssuePayload struct {
 	Body    string `json:"body"`
 	State   string `json:"state"`
 	Waiting bool   `json:"waiting,omitempty"`
+	// LeftOut is the entry's own setting that doesn't select the issue
+	// (Jira's jql). A scan never lists such an issue; a delivery about one
+	// still says so, for Work that owns it and for the route trace.
+	LeftOut string `json:"left_out,omitempty"`
 	// Status is the workflow status, empty when it is one the entry's
 	// transitions name (a projection).
-	Status    string              `json:"status,omitempty"`
-	Labels    []string            `json:"labels"`
-	Attrs     map[string][]string `json:"attrs,omitempty"`
-	Author    string              `json:"author,omitempty"`
-	URL       string              `json:"url,omitempty"`
-	CreatedAt time.Time           `json:"created_at"`
+	Status string              `json:"status,omitempty"`
+	Labels []string            `json:"labels"`
+	Attrs  map[string][]string `json:"attrs,omitempty"`
+	Author string              `json:"author,omitempty"`
+	// AuthorKind is what an author outside the team is to it
+	// (Issue.AuthorKind). It is left out for everyone else, so an ordinary
+	// issue is the observation it was before entries had admit.
+	AuthorKind string    `json:"author_kind,omitempty"`
+	URL        string    `json:"url,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
 	// Generation is the reopen generation ("" before any reopening);
 	// Predecessor is the previous generation's external ID.
 	Generation  string `json:"generation,omitempty"`
@@ -88,16 +96,18 @@ type IssuePayload struct {
 
 // CommentPayload is one comment on an issue.
 type CommentPayload struct {
-	Issue     string    `json:"issue"`
-	ID        string    `json:"id"`
-	Author    string    `json:"author,omitempty"`
-	Bot       bool      `json:"bot,omitempty"`
-	Body      string    `json:"body"`
-	URL       string    `json:"url,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Edited    bool      `json:"edited,omitempty"`
-	Agent     *Agent    `json:"agent,omitempty"`
+	Issue  string `json:"issue"`
+	ID     string `json:"id"`
+	Author string `json:"author,omitempty"`
+	// AuthorKind is as on IssuePayload.
+	AuthorKind string    `json:"author_kind,omitempty"`
+	Bot        bool      `json:"bot,omitempty"`
+	Body       string    `json:"body"`
+	URL        string    `json:"url,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+	Edited     bool      `json:"edited,omitempty"`
+	Agent      *Agent    `json:"agent,omitempty"`
 }
 
 // DeliveryPayload is a raw webhook delivery (one-shot).
@@ -297,6 +307,10 @@ func (n *normalizer) issueObservation(ctx context.Context, i Issue) (extension.O
 		}
 		prev = IssueKey(was, prevGen)
 	}
+	kind, err := outsider(ctx, n.svc, i.AuthorID, i.AuthorKind)
+	if err != nil {
+		return extension.Observation{}, err
+	}
 	state, typ := "open", n.t.IssueOpen
 	if !i.Open {
 		state, typ = "closed", n.t.IssueClosed
@@ -305,8 +319,8 @@ func (n *normalizer) issueObservation(ctx context.Context, i Issue) (extension.O
 	if n.managedStatus(status) {
 		status = ""
 	}
-	p := IssuePayload{Key: i.Key, Title: i.Title, Body: i.Body, State: state, Waiting: i.Open && i.Waiting, Status: status,
-		Labels: n.labels(i.Labels), Attrs: attrs(i.Attrs), Author: i.Author, URL: i.URL, CreatedAt: i.CreatedAt.UTC(),
+	p := IssuePayload{Key: i.Key, Title: i.Title, Body: i.Body, State: state, Waiting: i.Open && i.Waiting, LeftOut: i.LeftOut, Status: status,
+		Labels: n.labels(i.Labels), Attrs: attrs(i.Attrs), Author: i.Author, AuthorKind: kind, URL: i.URL, CreatedAt: i.CreatedAt.UTC(),
 		Generation: gen, Predecessor: prev}
 	occurred := i.CreatedAt
 	if since.After(occurred) {
@@ -348,6 +362,11 @@ func (n *normalizer) commentObservation(ctx context.Context, issue string, c Com
 	if name != issue {
 		url = strings.Replace(url, "/"+issue, "/"+name, 1)
 	}
+	kind, err := outsider(ctx, n.svc, c.AuthorID, c.AuthorKind)
+	if err != nil {
+		return extension.Observation{}, err
+	}
+	c.Agent = c.marked(kind)
 	typ := n.t.CommentHuman
 	switch {
 	case c.Agent != nil:
@@ -355,7 +374,7 @@ func (n *normalizer) commentObservation(ctx context.Context, issue string, c Com
 	case c.Bot:
 		typ = n.t.CommentBot
 	}
-	p := CommentPayload{Issue: name, ID: c.ID, Author: c.Author, Bot: c.Bot, Body: c.Body, URL: url, CreatedAt: created,
+	p := CommentPayload{Issue: name, ID: c.ID, Author: c.Author, AuthorKind: kind, Bot: c.Bot, Body: c.Body, URL: url, CreatedAt: created,
 		UpdatedAt: updated, Edited: updated.Sub(created) > 2*time.Second, Agent: c.Agent}
 	key := domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(name, gen)}
 	return n.observation("issue/"+name+"/comment/"+c.ID, typ, key, updated, n.t.SchemaComment, p)

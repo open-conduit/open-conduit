@@ -90,7 +90,7 @@ func (l *liveEntry) ingress(t *testing.T) *slack.Ingress {
 func (l *liveEntry) watched(t *testing.T, channels ...string) string {
 	t.Helper()
 	in := l.ingress(t)
-	return strings.Join(slices.DeleteFunc(slices.Clone(channels), func(ch string) bool { return !in.For(team, ch) }), " ")
+	return strings.Join(slices.DeleteFunc(slices.Clone(channels), func(ch string) bool { return !in.For([]string{team}, ch) }), " ")
 }
 
 func (l *liveEntry) doctor() inproc.CheckResult {

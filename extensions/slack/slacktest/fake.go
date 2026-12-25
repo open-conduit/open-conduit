@@ -32,17 +32,20 @@ type Server struct {
 	Team string
 	srv  *httptest.Server
 
-	mu       sync.Mutex
-	now      time.Time
-	tokens   map[string]bool
-	refusal  string
-	refused  int
-	botUser  string
-	botID    string
-	channels map[string][]*slack.Message
-	calls    map[string]int
-	limits   map[string][2]int // method -> {retry-after seconds, remaining 429s}
-	postMode string
+	mu      sync.Mutex
+	now     time.Time
+	tokens  map[string]bool
+	refusal string
+	refused int
+	botUser string
+	botID   string
+	// enterprise is the workspace's Enterprise Grid organisation, "" for
+	// none.
+	enterprise string
+	channels   map[string][]*slack.Message
+	calls      map[string]int
+	limits     map[string][2]int // method -> {retry-after seconds, remaining 429s}
+	postMode   string
 	// updateMode is the next chat.update's fault (FailNextUpdate).
 	updateMode string
 	events     int
@@ -335,6 +338,43 @@ func (s *Server) Reply(channel, thread, user, text string) string {
 	return ts
 }
 
+// From says whose workspace a message was written from: fields sets its
+// user_team and team, as Slack sends them for somebody in a channel shared
+// through Slack Connect. Its callback is then also Slack's for such a person:
+// team_id is theirs, and context_team_id and authorizations the workspace's.
+func (s *Server) From(channel, ts, userTeam, team string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m := s.find(channel, ts); m != nil {
+		m.UserTeam, m.Team = userTeam, team
+	}
+}
+
+// SetBot makes the app another: its bot user and bot ID.
+func (s *Server) SetBot(user, id string) {
+	s.mu.Lock()
+	s.botUser, s.botID = user, id
+	s.mu.Unlock()
+}
+
+// SetEnterprise puts the workspace in an Enterprise Grid organisation.
+func (s *Server) SetEnterprise(id string) { s.mu.Lock(); s.enterprise = id; s.mu.Unlock() }
+
+// AppReply adds a message in a thread by the app with bot ID botID, carrying
+// metadata, such as an agent's marker. user is the app's bot user, "" for a
+// message it posted under a name of its own.
+func (s *Server) AppReply(channel, thread, user, botID, text string, meta *slack.Metadata) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ts := s.tick()
+	m := &slack.Message{Type: "message", User: user, BotID: botID, Text: text, TS: ts, ThreadTS: thread, Metadata: meta}
+	if user == "" {
+		m.Subtype, m.Username = "bot_message", "Somebody"
+	}
+	s.channels[channel] = append(s.channels[channel], m)
+	return ts
+}
+
 // BotReply adds another integration's bot message in a thread.
 func (s *Server) BotReply(channel, thread, botID, text string) string {
 	s.mu.Lock()
@@ -530,7 +570,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	switch method {
 	case "auth.test":
-		answer = apiAnswer{"ok": true, "team_id": s.Team, "team": "Fake", "user_id": s.botUser, "bot_id": s.botID}
+		answer = apiAnswer{"ok": true, "team_id": s.Team, "team": "Fake", "user_id": s.botUser, "bot_id": s.botID, "enterprise_id": s.enterprise}
 		scopes := s.scopes
 		if scopes == nil {
 			scopes = append(append([]string{}, slack.BotScopes...), slack.DirectScopes...)
@@ -893,11 +933,26 @@ func (s *Server) complete(r *http.Request) (apiAnswer, int) {
 
 // ---- Events API deliveries -------------------------------------------------
 
-func (s *Server) callback(event any) []byte {
+// callback is an event as Slack delivers it, sent by somebody of workspace
+// from, "" for the fake's own.
+func (s *Server) callback(event any, from string) []byte {
 	s.events++
-	body, _ := json.Marshal(map[string]any{"token": "unused", "team_id": s.Team, "api_app_id": "AAPP", "type": "event_callback",
-		"event_id": fmt.Sprintf("Ev%08d", s.events), "event_time": s.now.Unix(), "event": event})
+	cb := map[string]any{"token": "unused", "team_id": s.Team, "api_app_id": "AAPP", "type": "event_callback",
+		"event_id": fmt.Sprintf("Ev%08d", s.events), "event_time": s.now.Unix(), "event": event}
+	if from != "" && from != s.Team {
+		cb["team_id"], cb["context_team_id"], cb["is_ext_shared_channel"] = from, s.Team, true
+		cb["authorizations"] = []map[string]any{{"team_id": s.Team, "user_id": s.botUser, "is_bot": true}}
+	}
+	body, _ := json.Marshal(cb)
 	return body
+}
+
+// sender is the workspace a message's author wrote from.
+func sender(m slack.Message) string {
+	if m.UserTeam != "" {
+		return m.UserTeam
+	}
+	return m.Team
 }
 
 // MessageEvent is the Events API callback for a message's current state, as
@@ -913,7 +968,7 @@ func (s *Server) MessageEvent(channel, ts string) []byte {
 	raw, _ := json.Marshal(*m)
 	_ = json.Unmarshal(raw, &e)
 	e["type"], e["channel"], e["channel_type"] = "message", channel, channelType(channel)
-	return s.callback(e)
+	return s.callback(e, sender(*m))
 }
 
 func channelType(channel string) string {
@@ -931,14 +986,14 @@ func (s *Server) ChangedEvent(channel, ts string) []byte {
 	if m == nil {
 		return nil
 	}
-	return s.callback(map[string]any{"type": "message", "subtype": "message_changed", "channel": channel, "hidden": true, "ts": s.tick(), "message": *m})
+	return s.callback(map[string]any{"type": "message", "subtype": "message_changed", "channel": channel, "hidden": true, "ts": s.tick(), "message": *m}, sender(*m))
 }
 
 // DeletedEvent is the message_deleted callback for a message Delete removed.
 func (s *Server) DeletedEvent(channel string, previous slack.Message) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.callback(map[string]any{"type": "message", "subtype": "message_deleted", "channel": channel, "hidden": true, "ts": s.tick(), "deleted_ts": previous.TS, "previous_message": previous})
+	return s.callback(map[string]any{"type": "message", "subtype": "message_deleted", "channel": channel, "hidden": true, "ts": s.tick(), "deleted_ts": previous.TS, "previous_message": previous}, sender(previous))
 }
 
 // Headers signs an Events API body as Slack would at time at.

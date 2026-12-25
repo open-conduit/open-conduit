@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -68,10 +69,102 @@ func TestConfigValidation(t *testing.T) {
 		`{"namespace":"jira/x","scope":"proj","projects":["PROJ"],"labels":{"claimed":"in progress"}}`,
 		`{"namespace":"jira/x","scope":"proj","projects":["PROJ"],"fields":["no spaces allowed"]}`,
 		`{"namespace":"jira/x","scope":"proj","projects":["PROJ"],"jql":"a\nb"}`,
+		`{"namespace":"jira/x","scope":"proj","projects":["PROJ"],"admit":{"authors":["atlassian","guest"]}}`,
+		`{"namespace":"jira/x","scope":"proj","projects":["PROJ"],"admit":{"authors":["customer"]}}`,
 	} {
 		if jira.ValidateExtension(json.RawMessage(bad), nil) == nil {
 			t.Errorf("entry %s accepted", bad)
 		}
+	}
+}
+
+// A reporter or a comment's author is outside the team only when Jira says
+// they are a customer or an app. agent_account's user never is, and an
+// account whose type Jira leaves out, or doesn't know, is the team's own.
+func TestAuthorKinds(t *testing.T) {
+	f := jiratest.New("me@example.com", "tok")
+	defer f.Close()
+	c, _ := newClient(t, f, entry)
+	ctx := context.Background()
+	for n, tc := range []struct{ name, typ, want string }{
+		{"Ada", "atlassian", ""}, {"Ada", "", ""}, {"Ada", "unknown", ""}, {"Cus", "customer", "customer"}, {"Hook", "app", "app"}, {"robot", "customer", ""},
+	} {
+		i := f.AddIssue(fmt.Sprintf("PROJ-%d", n+1), "one", "To Do")
+		i.Reporter, i.ReporterType = tc.name, tc.typ
+		got, err := c.Issue(ctx, i.Key)
+		if err != nil || got.Author != tc.name || got.AuthorKind != tc.want {
+			t.Errorf("%s (%q): %+v %v, want kind %q", tc.name, tc.typ, got, err, tc.want)
+		}
+		said := f.AddComment(i.Key, tc.name, "hello")
+		if said.AuthorType = tc.typ; tc.typ == "" {
+			said.AuthorType = "-"
+		}
+		_, heard, err := c.ReadComment(ctx, tracker.CommentRef{Issue: i.Key, ID: said.ID})
+		if err != nil || heard.AuthorKind != tc.want || heard.Bot != (tc.typ == "app") {
+			t.Errorf("a comment by %s (%q): %+v %v, want kind %q", tc.name, tc.typ, heard, err, tc.want)
+		}
+	}
+}
+
+// LeftOut asks Jira whether the entry's jql selects an issue: on Cloud, one
+// its search index hasn't caught up with too, and on Data Center with the
+// search it has. An answer that couldn't be had is an error, not a no.
+func TestLeftOutAsksJira(t *testing.T) {
+	f := jiratest.New("me@example.com", "tok")
+	defer f.Close()
+	c, _ := newClient(t, f, `{"namespace":"jira/acme/proj","scope":"proj","projects":["PROJ"],"jql":"labels = agent"}`)
+	f.AddIssue("PROJ-1", "for an agent", "To Do", "agent").Unindexed = true
+	f.AddIssue("PROJ-2", "for a person", "To Do")
+	leftOut := func(key string) (string, error) {
+		t.Helper()
+		i, err := c.Issue(context.Background(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.LeftOut(context.Background(), i)
+	}
+	for _, classic := range []bool{false, true} {
+		f.NoEnhancedSearch = classic
+		f.Issues["PROJ-1"].Unindexed = !classic // Data Center indexes as it writes
+		for key, want := range map[string]string{"PROJ-1": "", "PROJ-2": "jql"} {
+			if got, err := leftOut(key); err != nil || got != want {
+				t.Errorf("classic search %v, %s: left out by %q %v, want %q", classic, key, got, err, want)
+			}
+		}
+	}
+	i, err := c.Issue(context.Background(), "PROJ-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.TooMany = 1
+	if got, err := c.LeftOut(context.Background(), i); err == nil || got != "" {
+		t.Errorf("a rate-limited search: %q %v", got, err)
+	}
+	all, _ := newClient(t, f, entry)
+	calls := f.Calls["search/jql"] + f.Calls["search"]
+	if got, err := all.LeftOut(context.Background(), i); err != nil || got != "" || f.Calls["search/jql"]+f.Calls["search"] != calls {
+		t.Errorf("an entry with no jql: %q %v", got, err)
+	}
+}
+
+// Account is the signed-in account, asked for once.
+func TestAccountIsReadOnce(t *testing.T) {
+	f := jiratest.New("me@example.com", "tok")
+	defer f.Close()
+	c, _ := newClient(t, f, entry)
+	f.TooMany = 1
+	if id, err := c.Account(context.Background()); err == nil || id != "" {
+		t.Fatalf("a rate-limited answer: %q %v", id, err)
+	}
+	f.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	c, _ = newClient(t, f, entry)
+	for range 3 {
+		if id, err := c.Account(context.Background()); err != nil || id == "" {
+			t.Fatalf("%q %v", id, err)
+		}
+	}
+	if n := f.Calls["myself"]; n != 1 {
+		t.Fatalf("asked %d times", n)
 	}
 }
 

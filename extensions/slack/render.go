@@ -30,6 +30,9 @@ func RenderEvent(e domain.Event) (string, bool) {
 		if p.Agent != nil {
 			who += " (an agent)"
 		}
+		if p.External {
+			who += ", who is outside your organisation"
+		}
 		at := ""
 		if t, ok := TSTime(p.TS); ok {
 			at = t.Format(time.RFC3339)
@@ -45,6 +48,9 @@ func RenderEvent(e domain.Event) (string, bool) {
 				names = append(names, f.Name)
 			}
 			text += "\n\n(Files: " + strings.Join(names, ", ") + ")"
+		}
+		if p.External {
+			text = quoted(text)
 		}
 		return fmt.Sprintf("### %s by %s (%s%s; reply with `%s`)\n%s", where, who, at, edited, replyCall(p.Thread), text), true
 	case TypeMessageRemoved:

@@ -27,10 +27,25 @@ type Issue struct {
 	Labels                             []string
 	CreatedAt, UpdatedAt               time.Time
 	Creator                            string
+	// By is who made it, when it isn't the user Creator names.
+	By Author
 	// History records state changes: from and to state ids.
 	History []Change
 	// Previous are the identifiers it had in other teams (MoveTeam).
 	Previous []string
+}
+
+// Author is who Linear credits with an issue or a comment. The zero value is
+// an ordinary member.
+type Author struct {
+	// Guest and App are the user's own flags.
+	Guest, App bool
+	// External is somebody with no account, and Bot an application or
+	// automation of type BotType (default integration). Either leaves the
+	// user out.
+	External, Bot, BotType string
+	// Unsaid leaves out every field that says who the author is.
+	Unsaid bool
 }
 
 // Change is one state change in an issue's history.
@@ -44,6 +59,8 @@ type Comment struct {
 	ID, Issue, Body, User string
 	Bot                   bool
 	CreatedAt, UpdatedAt  time.Time
+	// By is who wrote it, when it isn't the user User names.
+	By Author
 }
 
 // Fake is the fake workspace.
@@ -71,7 +88,9 @@ type Fake struct {
 	LoseWrite bool
 	// Unauthorized answers the next N calls with 401.
 	Unauthorized int
-	seq          int
+	// MeApp says the signed-in user (Agent) is an application's own.
+	MeApp bool
+	seq   int
 }
 
 // New starts a fake with the given teams' standard workflow states.
@@ -296,26 +315,56 @@ func (f *Fake) user(name string) any {
 	return map[string]any{"id": "u-" + strings.ToLower(name), "name": name, "displayName": name, "email": strings.ToLower(name) + "@example.com"}
 }
 
+// credit puts who made something on it: a user as userKey, an external user
+// as extKey, or a bot.
+func (f *Fake) credit(out map[string]any, name string, by Author, userKey, extKey string) {
+	out[userKey], out[extKey], out["botActor"] = nil, nil, nil
+	switch {
+	case by.Unsaid:
+		out[userKey] = f.user(name)
+		delete(out, extKey)
+		delete(out, "botActor")
+	case by.External != "":
+		out[extKey] = map[string]any{"id": "ext-" + strings.ToLower(by.External), "name": by.External, "displayName": by.External}
+		out["botActor"] = map[string]any{"id": "slack", "name": "Slack", "type": "integration"}
+	case by.Bot != "":
+		typ := by.BotType
+		if typ == "" {
+			typ = "integration"
+		}
+		out["botActor"] = map[string]any{"id": "bot-" + strings.ToLower(by.Bot), "name": by.Bot, "type": typ}
+	default:
+		if u, ok := f.user(name).(map[string]any); ok {
+			u["guest"], u["app"] = by.Guest, by.App
+			out[userKey] = u
+		}
+	}
+}
+
 func (f *Fake) issueJSON(i *Issue) map[string]any {
 	st := f.state(i.State)
 	var labels []any
 	for _, l := range i.Labels {
 		labels = append(labels, map[string]any{"id": f.ensureLabel(l), "name": l})
 	}
-	return map[string]any{"id": i.ID, "identifier": i.Identifier, "title": i.Title, "description": i.Description,
+	out := map[string]any{"id": i.ID, "identifier": i.Identifier, "title": i.Title, "description": i.Description,
 		"url": "https://linear.app/fake/issue/" + i.Identifier, "createdAt": i.CreatedAt, "updatedAt": i.UpdatedAt,
 		"priorityLabel": i.Priority, "estimate": nil, "state": map[string]any{"id": st.ID, "name": st.Name, "type": st.Type},
 		"team": map[string]any{"key": i.Team, "name": i.Team + " team"}, "project": nil, "cycle": nil, "assignee": nil,
-		"creator": f.user(i.Creator), "labels": map[string]any{"nodes": labels}, "parent": nil}
+		"labels": map[string]any{"nodes": labels}, "parent": nil}
+	f.credit(out, i.Creator, i.By, "creator", "externalUserCreator")
+	return out
 }
 
 func (f *Fake) commentJSON(c *Comment) map[string]any {
 	out := map[string]any{"id": c.ID, "body": c.Body, "url": "https://linear.app/fake/issue/" + c.Issue + "#comment-" + c.ID,
-		"createdAt": c.CreatedAt, "updatedAt": c.UpdatedAt, "user": f.user(c.User), "botActor": nil,
+		"createdAt": c.CreatedAt, "updatedAt": c.UpdatedAt,
 		"issue": map[string]any{"identifier": c.Issue}}
+	by := c.By
 	if c.Bot {
-		out["user"], out["botActor"] = nil, map[string]any{"name": c.User}
+		by.Bot = c.User
 	}
+	f.credit(out, c.User, by, "user", "externalUser")
 	return out
 }
 
@@ -349,7 +398,7 @@ func (f *Fake) dispatch(q string, v map[string]any) (any, string) {
 			return nil, "Entity not found"
 		}
 		now := f.Now().UTC()
-		c := &Comment{ID: f.next("comment"), Issue: i.Identifier, Body: str(input["body"]), User: "Agent", CreatedAt: now, UpdatedAt: now}
+		c := &Comment{ID: f.next("comment"), Issue: i.Identifier, Body: str(input["body"]), User: "Agent", By: Author{App: f.MeApp}, CreatedAt: now, UpdatedAt: now}
 		f.Comments = append(f.Comments, c)
 		if f.LoseCommentResponse > 0 {
 			f.LoseCommentResponse--
@@ -373,7 +422,7 @@ func (f *Fake) dispatch(q string, v map[string]any) (any, string) {
 		}
 		now := f.Now().UTC()
 		i := &Issue{ID: f.next("issue"), Identifier: fmt.Sprintf("%s-%d", team, 100+n), Title: str(input["title"]), Description: str(input["description"]),
-			Team: team, State: f.StateID(team, "Todo"), CreatedAt: now, UpdatedAt: now, Creator: "Agent"}
+			Team: team, State: f.StateID(team, "Todo"), CreatedAt: now, UpdatedAt: now, Creator: "Agent", By: Author{App: f.MeApp}}
 		for _, id := range strs(input["labelIds"]) {
 			i.Labels = append(i.Labels, f.Labels[id])
 		}
@@ -451,7 +500,7 @@ func (f *Fake) dispatch(q string, v map[string]any) (any, string) {
 		return map[string]any{"webhooks": map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}}}, ""
 	case root("viewer"):
 		f.Calls["viewer"]++
-		return map[string]any{"viewer": map[string]any{"name": "Fake Owner", "email": "owner@example.com"}}, ""
+		return map[string]any{"viewer": map[string]any{"id": "u-agent", "name": "Fake Owner", "email": "owner@example.com"}}, ""
 	case root("workflowStates("):
 		f.Calls["workflowStates"]++
 		var nodes []any

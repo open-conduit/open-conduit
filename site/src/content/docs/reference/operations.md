@@ -821,7 +821,7 @@ Takes no input.
 
 #### `jira.issue.view`
 
-Read an issue with its status, labels and every comment; this Work's issue unless another is named.
+Read an issue with its status, labels and every comment, saying which are by people outside the organisation; this Work's issue unless another is named.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -864,7 +864,7 @@ Takes no input.
 
 #### `linear.issue.view`
 
-Read an issue with its status, labels and every comment; this Work's issue unless another is named.
+Read an issue with its status, labels and every comment, saying which are by people outside the organisation; this Work's issue unless another is named.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -1011,7 +1011,7 @@ Post a reply in this Work's Slack thread; a retried call posts it once.
 
 #### `slack.thread`
 
-Read the messages of this Work's Slack thread, oldest first.
+Read the messages of this Work's Slack thread, oldest first, saying which are by people outside the organisation.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -1118,7 +1118,7 @@ Post a reply in this Work's Slack thread; a retried call posts it once.
 
 #### `slack.thread`
 
-Read the messages of this Work's Slack thread, oldest first.
+Read the messages of this Work's Slack thread, oldest first, saying which are by people outside the organisation.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |

@@ -30,18 +30,26 @@ import (
 
 // Issue is one tracker issue as the Service reads it.
 type Issue struct {
-	// Key is the tracker's issue key ("ENG-12", "PROJ-7").
-	Key    string
-	Title  string
-	Body   string
-	URL    string
-	Author string
-	Labels []string
-	Open   bool
+	// Key is the tracker's issue key ("ENG-12", "PROJ-7"), and ID the
+	// service's own, when it has one besides.
+	Key, ID string
+	Title   string
+	Body    string
+	URL     string
+	Author  string
+	// AuthorID is the author's account, and AuthorKind what they are to the
+	// team, in the service's own words (AuthorKinds.Outside): "" for the
+	// team's own people, and when the service doesn't say.
+	AuthorID, AuthorKind string
+	Labels               []string
+	Open                 bool
 	// Waiting marks an open issue outside the states the entry claims from
 	// (Linear's backlog/triage): observed, so closes and comments still reach
 	// an owner, but never claimed on its own.
 	Waiting bool
+	// LeftOut is the entry's setting that doesn't select the issue
+	// (Service.LeftOut), set on a pushed one.
+	LeftOut string
 	// Status is the workflow state's name ("In Progress").
 	Status    string
 	CreatedAt time.Time
@@ -65,7 +73,9 @@ type Comment struct {
 	Body   string
 	URL    string
 	Author string
-	Bot    bool
+	// AuthorID and AuthorKind are as on Issue.
+	AuthorID, AuthorKind string
+	Bot                  bool
 	// Agent is set when the comment carries an agent mark (or was written by
 	// the connection's configured agent account).
 	Agent     *Agent
@@ -133,6 +143,9 @@ type History struct {
 type Service interface {
 	// Verify proves the credential works and says who it is ("signed in as …").
 	Verify(ctx context.Context) (string, error)
+	// Account is the ID (Issue.AuthorID) of the account the connection signs
+	// in as, "" when the service won't say.
+	Account(ctx context.Context) (string, error)
 	// ListIssues returns one page of the entry's issues in a stable order
 	// (creation order): every open issue and every issue closed or updated
 	// since closedSince.
@@ -140,6 +153,10 @@ type Service interface {
 	// Issue reads one issue, by its key or one it had before it moved; the
 	// answer has its current key. ErrNotFound when it is gone.
 	Issue(ctx context.Context, key string) (Issue, error)
+	// LeftOut names the entry's own setting that keeps the open issue i out
+	// of ListIssues (Jira's jql), "" when it is listed. A pushed issue is read
+	// by its key alone, so this is what holds it to the same rule.
+	LeftOut(ctx context.Context, i Issue) (string, error)
 	// Comments lists every comment on an issue, oldest first.
 	Comments(ctx context.Context, key string) ([]Comment, error)
 	// ReadComment reads one comment and the key of the issue it is on.

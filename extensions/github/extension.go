@@ -473,7 +473,7 @@ func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inp
 			cancel()
 		}
 		if a.Public && len(s.Labels.Require) == 0 {
-			if open := unconfinedAgents(cfg, string(e.Scope)); len(open) > 0 {
+			if open := inproc.Unconfined(cfg, string(e.Scope), Type); len(open) > 0 {
 				warn("public_unconfined")
 				notes = append(notes, fmt.Sprintf("%s is public, no labels.require is set and %s run unsandboxed on this machine: an issue or comment is untrusted text an agent acts on with your access; set labels.require, or run the binding in a sandbox or container", s.TrackerRepo, strings.Join(open, ", ")))
 			}
@@ -819,28 +819,6 @@ func (x *Extension) permissionItems(ctx context.Context, cfg protocol.CheckConfi
 					continue
 				}
 				out = append(out, writerItem{inproc.CheckWarn, "git_permission_missing", fmt.Sprintf("%s: binding %s is granted %s, and its connection's git_permissions add %s to its git token, but %s has %s %s on %s, not %s, so the token goes without it and what it was added for fails; grant %s in the App's settings, or take it out of git_permissions", s.Namespace, b.Name, OpGitCredential, p, client.Writer(), permissionLabel(p.Name), held(h.perms[p.Name]), s.Repo, p.Level, p)})
-			}
-		}
-	}
-	return out
-}
-
-// unconfinedAgents names the bindings the scope's github routes start that
-// run on the host with no sandbox or container.
-func unconfinedAgents(cfg protocol.CheckConfig, scope string) []string {
-	var out []string
-	for _, sc := range cfg.Scopes {
-		if sc.ID != scope {
-			continue
-		}
-		bindings := map[string]protocol.CheckBinding{}
-		for _, b := range sc.Bindings {
-			bindings[b.Name] = b
-		}
-		for _, r := range sc.Routes {
-			b, ok := bindings[r.Binding]
-			if r.Handler == Type && ok && b.Isolation == "" && !slices.Contains(out, "binding "+b.Name) {
-				out = append(out, "binding "+b.Name)
 			}
 		}
 	}
