@@ -42,7 +42,8 @@ func (r rootedPlacer) StoreRun(ctx context.Context, placement string, cmd extens
 }
 
 // keepStore gives the machine a second account, keeper, whose home is closed
-// while a command of the run's account runs.
+// while a command of the run's account runs, but for one that runs beside a
+// command of keeper's and takes what it gives.
 func (m *siteMachine) keepStore(t *testing.T, tmp, name string) string {
 	t.Helper()
 	keeper, bin := filepath.Join(tmp, name, "keeper"), filepath.Join(tmp, name, "bin")
@@ -50,12 +51,17 @@ func (m *siteMachine) keepStore(t *testing.T, tmp, name string) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(keeper, 0o700) })
+	for _, d := range []string{tmp, filepath.Dir(keeper)} {
+		if err := os.Chmod(d, 0o700); err != nil { // whatever the umask
+			t.Fatal(err)
+		}
+	}
 	inner := filepath.Join(bin, "ssh-one-account")
 	if err := os.Rename(filepath.Join(bin, "ssh"), inner); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(bin, "ssh"), `#!/bin/sh
-case " $* " in *" -l keeper "*) ;; *)
+case " $* " in *" -l keeper "*) ;; */var/tmp/open-conduit-*) exec `+shQuote(inner)+` "$@";; *)
   chmod 000 `+shQuote(keeper)+`
   `+shQuote(inner)+` "$@"; code=$?
   chmod 700 `+shQuote(keeper)+`; exit $code;;

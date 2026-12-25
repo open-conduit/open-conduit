@@ -34,6 +34,7 @@ A placement names the one it reaches, and two that name the same one share it.
 - **Only its output leaves.**
   What it writes to its standard output is the input of an ordinary command at the site.
   Nothing goes the other way.
+  The two may run at once, as the ends of a pipe, so that many hand-overs together need no room of their own.
 - **It signs in as the run does.**
   It has the run's toolbelt and environment layer, so what it fetches is fetched as the run would.
   It is therefore only for an acquisition, and never for a site resolved later.
@@ -105,8 +106,9 @@ The first Work on a repository pays for the copy as well as its clone: 50 second
 Every run on a remote is one account there, so the store is a second account's, which the operator makes and the binding names (`store_user`).
 
 - A command in the store reaches the toolbelt at paths of that account's own.
-- What it writes reaches the run's account through a file on the remote that the run's account can read and not change.
-- A remote has no store when the two are one account, when runs there are root or can use `sudo` without a password, or when its bindings name two store accounts.
+- What it writes reaches the run's account through a named pipe on the remote, which that account can read and not write, so none of it is on the disk but in the clone.
+- A remote has no store when the two are one account, when runs there are root or could act as it (with `sudo` and no password, or through a group such as `docker`), or when its bindings name two store accounts.
+  Nor has it one when any account but the store's and root can write the store account's home, a file its shell reads there, or a directory above it: that is enough to put another store in this one's place.
   Doctor says why, and runs go ahead without one.
 - A key nothing has used for 14 days is removed.
 

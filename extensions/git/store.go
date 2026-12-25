@@ -173,15 +173,17 @@ rm -rf -- repo.git new.* old.*
 	// siteScriptTake <dir> <remote>, with storeScriptGive's output on its
 	// standard input: a repository at dir that has those packs, and the
 	// remote's branch at the commit they lead to. siteScriptCreate does the
-	// rest.
+	// rest. It reads all of its input, whatever tar leaves of the padding at
+	// the end, so that the store's command is never cut off.
 	siteScriptTake = `set -eu
 dir=$1 remote=$2
+read -r tip name
 rm -rf -- "$dir"
 mkdir -p -- "$dir"
-read -r tip name
 git init -q -- "$dir"
 cd -- "$dir/.git/objects/pack"
 tar -xof -
+cat >/dev/null
 cd -- "$dir"
 git update-ref "refs/remotes/$remote/$name" "$tip"
 `
@@ -255,8 +257,10 @@ func (u *storeUse) seed(ctx context.Context, dir string) bool {
 			logf(u.log, "the remote didn't show this run its base branch, so the copy kept for %s wasn't used: %s", u.site.ID(), said(res.From))
 			return false
 		default:
+			// When the site's command fails first, the store's fails for
+			// want of a reader, and has nothing to say.
 			failed := res.From
-			if failed.ExitCode == 0 && res.To != nil {
+			if res.To != nil && (failed.ExitCode == 0 || len(failed.Stderr) == 0) {
 				failed = *res.To
 			}
 			logf(u.log, "couldn't copy out the repository kept for %s, so cloning without it: %s", u.site.ID(), said(failed))

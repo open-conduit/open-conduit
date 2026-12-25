@@ -718,8 +718,9 @@ export interface SiteOutcome {
 /**
  * One use of a site's store (extension.StoreCommand). from runs in the
  * store, in the directory kept for key, and names no directory; to, when
- * set, then runs at the site with what from wrote to its standard output as
- * its standard input.
+ * set, runs at the site with what from writes to its standard output as its
+ * standard input. They are the ends of a pipe and may run at once, so what
+ * to made is good only when both exited with 0.
  */
 export interface StoreRun {
   /** 64 hex digits: the host makes it the scope's and the resource provider's own. */

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -38,8 +39,9 @@ type StoreFixture struct {
 //   - its output reaches the command at the site whole, whatever bytes it
 //     has, and isn't in its result; that command is an ordinary one, in its
 //     directory; and when the command in the store fails, the result says so;
-//   - no command at the site finds what is in the store, or can use its
-//     directory's path;
+//   - no command at the site finds what is in the store, can use its
+//     directory's path, or can write a directory above it, and so put
+//     another in its place;
 //   - a placement the provider can't name is ErrSiteUnavailable.
 func CheckContainerStore(f StoreFixture) error {
 	ctx := context.Background()
@@ -159,6 +161,29 @@ exit 0`, dir, f.Search, secret, bait))
 	if !baited {
 		return fmt.Errorf("a command at the site that searched %s didn't find a file in %s, so it can't show the store is out of reach", f.Search, f.Pwd)
 	}
+	// Nor can it write a directory above, which would let it move the store
+	// and put its own there. The store says whether it did: a site with a
+	// filesystem of its own can have a directory by the same name. One that
+	// all can add to and none can move another's from (/tmp) is no way in.
+	above := []string{"conformance-" + bait[:16]}
+	for d := path.Dir(dir); within(f.Search, d); d = path.Dir(d) {
+		above = append(above, d)
+		if d == path.Dir(d) {
+			break
+		}
+	}
+	const each = `n=$1; shift; for d; do d=${d%/}; `
+	if res, err := p.SiteRun(ctx, at.ID, sh(each+`[ -n "$(find "$d/" -prune -perm -1000 ! -user "$(id -u)" 2>/dev/null)" ] || mkdir "$d/$n" 2>/dev/null; done; exit 0`, above...)); err != nil || res.ExitCode != 0 {
+		return fmt.Errorf("trying to write above the store from the site: exit %d, %s (%v)", res.ExitCode, res.Stderr, err)
+	}
+	res, err = in(key, each+`[ ! -e "$d/$n" ] || echo "$d/"; done`, nil, above...)
+	_, _ = p.SiteRun(ctx, at.ID, sh(each+`rmdir "$d/$n" 2>/dev/null; done; exit 0`, above...))
+	if err != nil || res.From.ExitCode != 0 {
+		return fmt.Errorf("looking above the store: exit %d, %s (%v)", res.From.ExitCode, res.From.Stderr, err)
+	}
+	if out := strings.Fields(string(res.From.Stdout)); len(out) != 0 {
+		return fmt.Errorf("a command at the site can put another store in this one's place: it writes %s", strings.Join(out, ", "))
+	}
 	if res, err = in(key, `[ ! -e conformance-poison ] && [ "$(cat kept)" = "$1" ]`, nil, secret); err != nil || res.From.ExitCode != 0 {
 		return fmt.Errorf("a command at the site changed what is in the store (%v)", err)
 	}
@@ -166,4 +191,10 @@ exit 0`, dir, f.Search, secret, bait))
 		return fmt.Errorf("a store command at a placement the provider never gave: %v, want ErrSiteUnavailable", err)
 	}
 	return nil
+}
+
+// within reports whether d is dir or beneath it.
+func within(dir, d string) bool {
+	dir = strings.TrimSuffix(dir, "/")
+	return d == dir || strings.HasPrefix(d, dir+"/")
 }

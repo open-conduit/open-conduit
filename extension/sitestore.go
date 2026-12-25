@@ -28,9 +28,11 @@ import (
 // StoreCommand is one use of a site's store. From runs in the store: in the
 // directory kept for Key, which is empty the first time and otherwise as the
 // last command left it, or empty again when the provider has cleared it. To,
-// when set, then runs at the site with what From wrote to its standard output
-// as its standard input. That is the only way anything leaves the store, and
-// nothing gets into it from the site.
+// when set, runs at the site with what From writes to its standard output as
+// its standard input. That is the only way anything leaves the store, and
+// nothing gets into it from the site. The two are the ends of a pipe: they may
+// run at once, so what is given needn't be kept anywhere on the way, and a To
+// that stops reading can make From fail.
 type StoreCommand struct {
 	// Key names what is kept. The host makes it the resource provider's
 	// and the scope's own (PlacedSite.StoreRun), so neither another scope

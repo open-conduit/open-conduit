@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,11 +17,14 @@ import (
 )
 
 // storeRemote is a fake remote with a second account, keeper, whose home the
-// run's account can't enter: it is closed while a command of the run's runs,
-// as another account's would be to it.
+// run's account can't enter, or put another in the place of: it is closed, and
+// the directory it is in is held as it is, while a command of the run's runs,
+// as another account's would be to it. (But for one that runs beside a command
+// in the store, which must have it open.) refuse is a file with a word of the
+// script whose connections fail.
 type storeRemote struct {
 	*fakeRemote
-	keeper string
+	keeper, above, refuse string
 }
 
 func newStoreRemote(t *testing.T) *storeRemote {
@@ -29,11 +34,13 @@ func newStoreRemote(t *testing.T) *storeRemote {
 	}
 	f := &storeRemote{fakeRemote: newFakeRemote(t)}
 	bin := filepath.Dir(f.p.o.SSH)
-	f.keeper = filepath.Join(filepath.Dir(f.home), "keeper-home")
+	f.above = filepath.Dir(f.home)
+	f.keeper, f.refuse = filepath.Join(f.above, "keeper-home"), filepath.Join(f.above, "refuse")
 	if err := os.Mkdir(f.keeper, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(f.keeper, 0o700) })
+	f.chmod(f.above, 0o700)
+	t.Cleanup(func() { f.chmod(f.above, 0o700); f.chmod(f.keeper, 0o700) })
 	write(t, f.p.o.SSH, `#!/bin/sh
 printf '%s\n' "$*" >> `+quote(f.log)+`
 user=
@@ -47,12 +54,20 @@ while [ $# -gt 0 ]; do
 done
 shift
 home=`+quote(f.home)+`
-if [ "$user" = keeper ]; then home=`+quote(f.keeper)+`; else chmod 000 `+quote(f.keeper)+`; fi
+keeper=`+quote(f.keeper)+` above=`+quote(f.above)+`
+if [ -f `+quote(f.refuse)+` ]; then
+  case "$*" in *"$(cat `+quote(f.refuse)+`)"*) echo "connection refused" >&2; exit 255;; esac
+fi
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+closed=
+if [ "$user" = keeper ]; then home=$keeper; else
+  case "$*" in *`+pipeDir+`/open-conduit-*) ;; *) closed="$(mode "$keeper") $(mode "$above")"; chmod 000 "$keeper"; chmod 500 "$above";; esac
+fi
 cd "$home" || exit 255
 export HOME="$home" PATH=`+quote(bin+":/usr/bin:/bin:/usr/sbin:/sbin")+`
 /bin/sh -c "$*"
 code=$?
-chmod 700 `+quote(f.keeper)+`
+if [ -n "$closed" ]; then chmod "${closed#* }" "$above"; chmod "${closed% *}" "$keeper"; fi
 exit $code
 `, 0o700)
 	write(t, filepath.Join(bin, "id"), `#!/bin/sh
@@ -62,6 +77,14 @@ case $HOME in `+quote(f.keeper)+`) echo 1002;; *) echo 1001;; esac
 	f.settings.StoreUser = "keeper"
 	f.config = f.configFor(f.settings)
 	return f
+}
+
+// chmod is os.Chmod, which no umask takes from.
+func (f *storeRemote) chmod(path string, mode os.FileMode) {
+	f.t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *storeRemote) place() extension.Placement {
@@ -114,9 +137,72 @@ func TestStoreToolbelt(t *testing.T) {
 		t.Error("the toolbelt's socket wasn't forwarded to the store's account")
 	}
 	left, _ := filepath.Glob(filepath.Join(f.keeper, storeDir, "run", "*"))
-	spooled, _ := filepath.Glob(filepath.Join(f.root+spoolDir, "*"))
-	if len(left)+len(spooled) != 0 {
-		t.Errorf("the command left %v %v", left, spooled)
+	pipes, _ := filepath.Glob(filepath.Join(f.root+pipeDir, "*"))
+	if len(left)+len(pipes) != 0 {
+		t.Errorf("the command left %v %v", left, pipes)
+	}
+}
+
+// TestStoreGivesAsItGoes: what the store gives is read as it is written, and
+// isn't kept on the way: the store's command here writes its second line only
+// once the one at the site has read its first.
+func TestStoreGivesAsItGoes(t *testing.T) {
+	f := newStoreRemote(t)
+	at := f.place()
+	read := filepath.Join(t.TempDir(), "read")
+	if out, err := exec.Command("mkfifo", read).CombinedOutput(); err != nil {
+		t.Fatalf("mkfifo: %v %s", err, out)
+	}
+	sh := func(script string) extension.SiteCommand {
+		return extension.SiteCommand{Argv: []string{"/bin/sh", "-c", script, "sh", read}, Timeout: 20 * time.Second}
+	}
+	take := sh(`read -r one; echo "$one" > "$1"; cat`)
+	res, err := f.p.StoreRun(context.Background(), at.ID, extension.StoreCommand{Key: extension.StoreKey("s", "git", "k"), From: sh(`echo one; read -r said < "$1"; echo "$said, two"`), To: &take})
+	if err != nil || res.From.ExitCode != 0 || res.To == nil || string(res.To.Stdout) != "one, two\n" {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// TestStoreEndsTogether: when either end of the pipe never opens it, the other
+// is let go, and nothing is left waiting on the remote.
+func TestStoreEndsTogether(t *testing.T) {
+	for _, tc := range []struct {
+		name, refuse, says string
+		to                 extension.SiteCommand
+		from, code         int
+	}{
+		{"the store can't be reached", "exec > ", "connection refused", extension.SiteCommand{}, 0, 0},
+		{"the site can't be reached", "exec < ", "connection refused", extension.SiteCommand{}, 0, 0},
+		{"the site has no such directory", "", "nowhere", extension.SiteCommand{Dir: "/nowhere"}, 0, 0},
+		{"the store's command fails", "", "", extension.SiteCommand{}, 9, 0},
+		{"the site's command fails", "", "", extension.SiteCommand{Argv: []string{"/bin/sh", "-c", "cat >/dev/null; exit 9"}}, 0, 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStoreRemote(t)
+			at := f.place()
+			if tc.refuse != "" {
+				write(t, f.refuse, tc.refuse, 0o600)
+			}
+			if tc.to.Argv == nil {
+				tc.to.Argv = []string{"wc", "-c"}
+			}
+			from := extension.SiteCommand{Argv: []string{"/bin/sh", "-c", fmt.Sprintf("head -c 1000000 /dev/zero || exit; exit %d", tc.from)}}
+			start := time.Now()
+			res, err := f.p.StoreRun(context.Background(), at.ID, extension.StoreCommand{Key: extension.StoreKey("s", "git", "k"), From: from, To: &tc.to})
+			if took := time.Since(start); took > siteTimeout/2 {
+				t.Fatalf("it took %s: one end was left waiting", took)
+			}
+			if tc.says != "" {
+				if !errors.Is(err, extension.ErrSiteUnavailable) || !strings.Contains(strings.ToLower(err.Error()), tc.says) {
+					t.Fatalf("%+v %v, want the site unavailable: %s", res, err, tc.says)
+				}
+			} else if err != nil || res.From.ExitCode != tc.from || res.To == nil || res.To.ExitCode != tc.code {
+				t.Fatalf("%+v %v, want exits %d and %d", res, err, tc.from, tc.code)
+			}
+			if pipes, _ := filepath.Glob(filepath.Join(f.root+pipeDir, "*")); len(pipes) != 0 {
+				t.Errorf("it left %v", pipes)
+			}
+		})
 	}
 }
 
@@ -164,6 +250,17 @@ func TestNoStore(t *testing.T) {
 		{"runs can sudo", "act as root", func(f *storeRemote, bin string) {
 			write(f.t, filepath.Join(bin, "sudo"), "#!/bin/sh\nexit 0\n", 0o700)
 		}},
+		{"runs can use docker", "act as root (through the group docker)", func(f *storeRemote, bin string) {
+			write(f.t, filepath.Join(bin, "id"), "#!/bin/sh\ncase \"$1 $HOME\" in -Gn*) echo oc docker;; *keeper-home) echo 1002;; *) echo 1001;; esac\n", 0o700)
+		}},
+		{"a home its group can write", "keeper-home, so a run could change", func(f *storeRemote, _ string) { f.chmod(f.keeper, 0o770) }},
+		{"a home all can write", "keeper-home, so a run could change", func(f *storeRemote, _ string) { f.chmod(f.keeper, 0o1777) }},
+		{"a directory above the home that others can write", "so a run could change", func(f *storeRemote, _ string) { f.chmod(f.above, 0o777) }},
+		{"a file the store's shell reads", ".bashrc, so a run could change", func(f *storeRemote, _ string) {
+			write(f.t, filepath.Join(f.keeper, ".bashrc"), "", 0o600)
+			f.chmod(filepath.Join(f.keeper, ".bashrc"), 0o620)
+		}},
+		{"a store that was open", "", nil},
 		{"two accounts named", "", func(f *storeRemote, _ string) {
 			another := f.settings
 			another.StoreUser = "other"
@@ -172,6 +269,17 @@ func TestNoStore(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newStoreRemote(t)
+			if tc.spoil == nil {
+				// Its own directories are the store's to close.
+				if err := os.MkdirAll(filepath.Join(f.keeper, storeDir), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				f.chmod(filepath.Join(f.keeper, storeDir), 0o777)
+				if at := f.place(); at.Store == "" {
+					t.Error("a store that could be closed wasn't used")
+				}
+				return
+			}
 			tc.spoil(f, filepath.Dir(f.p.o.SSH))
 			at := f.place()
 			if at.Store != "" {

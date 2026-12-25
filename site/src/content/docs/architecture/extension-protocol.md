@@ -1080,7 +1080,8 @@ For a type not declared with it the host calls nothing.
   It runs a resource provider's commands at the placement through `container_provider.site_run`, whose command carries the execution's toolbelt socket and token file during an acquisition.
   A place refusal crosses as `sandbox_unavailable`, or `no_capacity` when the pool is full, a command that couldn't run as `site_unavailable`, and one at a machine that was destroyed as `site_gone`.
 - **`store`**, which needs `place`: the provider keeps storage no run can reach, and a placement names the one it reaches in `store` ([what it must hold](../site-stores/#the-store)).
-  The host calls `container_provider.store_run` with the `placement` and a `command`: a `key` of 64 hex digits, `from`, which runs in the directory kept for the key, and an optional `to`, which runs at the placement with what `from` wrote as its input.
+  The host calls `container_provider.store_run` with the `placement` and a `command`: a `key` of 64 hex digits, `from`, which runs in the directory kept for the key, and an optional `to`, which runs at the placement with what `from` writes as its input.
+  The two may run at once, so a `from` that fails may have given `to` part of its output.
   It answers with what each did, leaving out `to` when `from` failed first and `from`'s output when there is a `to`.
   Refusals are `site_run`'s.
 - **`collect`**: containers write somewhere other than the host, so a run whose wrapper died, with the daemon that ran it, would otherwise leave its work there.

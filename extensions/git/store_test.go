@@ -83,12 +83,16 @@ func (s storeSite) StoreRun(ctx context.Context, cmd extension.StoreCommand) (ex
 		return extension.StoreResult{}, errors.Join(extension.ErrSiteUnavailable, err)
 	}
 	from := extension.SiteResult{ExitCode: c.ProcessState.ExitCode(), Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
-	if cmd.To == nil || from.ExitCode != 0 {
+	if cmd.To == nil {
 		return extension.StoreResult{From: from}, nil
 	}
-	s.mu.Lock()
-	*s.gave++
-	s.mu.Unlock()
+	if from.ExitCode == 0 {
+		s.mu.Lock()
+		*s.gave++
+		s.mu.Unlock()
+	}
+	// The two are the ends of a pipe, so the site's command has whatever one
+	// that failed wrote first.
 	to := *cmd.To
 	to.Stdin, from.Stdout = from.Stdout, nil
 	res, err := s.Run(ctx, to)

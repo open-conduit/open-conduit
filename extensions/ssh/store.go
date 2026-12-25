@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -33,9 +34,9 @@ const (
 	storeDir = ".open-conduit/store"
 	// storeDays is how long a key nothing uses is kept.
 	storeDays = 14
-	// spoolDir holds what a store command wrote until the run's account has
-	// read it. It is on a disk, where /tmp can be memory.
-	spoolDir = "/var/tmp"
+	// pipeDir holds the pipe between a store command and the one at the
+	// site, in a directory of its own that only those told its name can use.
+	pipeDir = "/var/tmp"
 )
 
 // Scripts for the store, run as its account but for scriptStoreTake. A file is
@@ -45,40 +46,79 @@ const (
 const (
 	storePrelude = `umask 077; B="$HOME/` + storeDir + `"
 `
-	// scriptStoreHealth: the store made, and who and where its account is.
-	scriptStoreHealth = storePrelude + `mkdir -p "$B/run" && chmod 700 "$B" "$B/run" && [ -O "$B" ] || { echo "unwritable $B"; exit 0; }
+	// scriptStoreHealth: the store made, and who and where its account is,
+	// unless another account but root could change what is there. That takes
+	// more than a store that is closed to them: whoever can write a directory
+	// above it can put another in its place, and whoever can write a file the
+	// account's shell reads runs commands as it. A directory above the home
+	// may be one that all can add to and none can move another's from (/tmp).
+	scriptStoreHealth = storePrelude + `mkdir -p "$B/run" && chmod 700 "$B" "$B/run" || { echo "unwritable $B"; exit 0; }
+others() {
+  set -- "$1" $(ls -ldnL -- "$1" 2>/dev/null)
+  case ${2-} in ?????w*|????????w*)
+    case $where$2 in above?????????[tT]*) ;; *) return 0;; esac;;
+  esac
+  [ "${4-}" != 0 ] && [ ! -O "$1" ]
+}
+home=$(cd "$HOME" && pwd -P)
+real=$(cd "$B/run" && pwd -P)
+set -- "$B/run"; [ "$real" = "$1" ] || set -- "$1" "$real"
+for d; do
+  while :; do
+    case $d/ in "$HOME"/*|"$home"/*) where=within;; *) where=above;; esac
+    if others "$d"; then echo "exposed $d"; exit 0; fi
+    [ "$d" != / ] || break
+    d=${d%/*}; d=${d:-/}
+  done
+done
+f=$(find "$HOME/" -mindepth 1 -maxdepth 1 \( -type f -o -type d \) \( -perm -020 -o -perm -002 \) 2>/dev/null | head -n 1)
+[ -z "$f" ] || { echo "exposed $f"; exit 0; }
 echo "uid $(id -u)"; echo "home $HOME"`
-	// scriptStoreRunner: who the run's account is, and whether it could be
-	// the store's, as root or by asking sudo.
+	// scriptStoreRunner <store's home>: who the run's account is, whether it
+	// could be the store's by acting as root, and whether it can write the
+	// store's home however that is allowed (an access list, say).
 	scriptStoreRunner = `echo "uid $(id -u)"
-if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then echo sudo; fi`
-	// scriptStorePrepare <key> <nonce>: the key's directory and one for the
-	// command, with the execution's toolbelt token, from stdin, and an empty
-	// home.
-	scriptStorePrepare = storePrelude + `mkdir -p "$B/$1" && true > "$B/$1.used" && mkdir "$B/run/$2" "$B/run/$2/home" && cat > "$B/run/$2/token"`
-	// scriptStoreRun <key> <nonce> <spool> <env and argv>...: the command in
+if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then echo "root with sudo"; fi
+for g in $(id -Gn); do
+  case $g in docker|lxd|incus-admin|libvirt|disk) echo "root through the group $g";; esac
+done
+if [ -w "$1" ]; then echo "exposed $1"; fi`
+	// scriptStorePrepare <key> <nonce> <pipe>: the key's directory and one
+	// for the command, with the execution's toolbelt token, from stdin, and an
+	// empty home; and, when there is one, the pipe its output goes through,
+	// which others can read, in a directory whose names they can't list.
+	scriptStorePrepare = storePrelude + `mkdir -p "$B/$1" && true > "$B/$1.used" && mkdir "$B/run/$2" "$B/run/$2/home" && cat > "$B/run/$2/token" || exit 1
+[ -z "$3" ] || { mkdir -p "$R` + pipeDir + `" && mkdir -m 711 "$R${3%/*}" && mkfifo "$R$3" && chmod 644 "$R$3"; }`
+	// scriptStoreRun <key> <nonce> <pipe> <env and argv>...: the command in
 	// the key's directory, with an empty environment but its home, a PATH and
-	// its own. With a spool, its output goes to that file, which others can
-	// read, in a directory whose names they can't list.
-	scriptStoreRun = storePrelude + `k=$1 n=$2 s=$3; shift 3
-cd "$B/$k" || exit 125
-if [ -n "$s" ]; then
-  mkdir -p "$R` + spoolDir + `" && mkdir -m 711 "$R${s%/*}" && true > "$R$s" && chmod 644 "$R$s" || exit 125
-  exec > "$R$s"
+	// its own. With a pipe, its output goes there. Each end waits as it opens
+	// the pipe for the other to, so it is opened before anything can fail.
+	scriptStoreRun = storePrelude + `k=$1 n=$2 p=$3; shift 3
+if [ -n "$p" ]; then
+  [ -w "$R$p" ] || exit 125
+  exec > "$R$p"
 fi
+cd "$B/$k" || exit 125
 exec env -i HOME="$B/run/$n/home" PATH=` + sitePath + ` "$@"`
-	// scriptStoreTake <spool> <dir> <env and argv>...: the command in dir,
-	// as a site command, with the spool as its stdin.
-	scriptStoreTake = `[ -r "$R$1" ] || exit 125
+	// scriptStoreTake <pipe> <dir> <env and argv>...: the command in dir,
+	// as a site command, with the pipe as its stdin.
+	scriptStoreTake = `[ -r "$R$1" ] || { echo "$R$1 can't be read" >&2; exit 125; }
 exec < "$R$1"; shift
 ` + scriptSiteRun
-	// scriptStoreDone <nonce> <spool>: what the command had removed, with
-	// what an earlier one that was cut short left, and the keys nothing has
-	// used for a while.
-	scriptStoreDone = storePrelude + `rm -rf -- "$B/run/$1"
-[ -z "$2" ] || rm -rf -- "$R${2%/*}"
+	// scriptStoreDone <nonce> <pipe> <days>: what the command had removed,
+	// with what an earlier one that was cut short left, and the keys nothing
+	// has used for a while. A pipe is held open at both ends as it goes, so
+	// that a command still waiting for the other end is let go.
+	scriptStoreDone = storePrelude + `end() {
+  for p in "$1"/*; do
+    if [ -p "$p" ]; then rm -rf -- "$1" 3<> "$p"; fi
+  done
+  rm -rf -- "$1"
+}
+rm -rf -- "$B/run/$1"
+[ -z "$2" ] || end "$R${2%/*}"
 find "$B/run" -mindepth 1 -maxdepth 1 -mtime +0 -exec rm -rf {} + 2>/dev/null
-find "$R` + spoolDir + `" -maxdepth 1 -name 'open-conduit-*' -user "$(id -u)" -mtime +0 -exec rm -rf {} + 2>/dev/null
+find "$R` + pipeDir + `" -maxdepth 1 -name 'open-conduit-*' -user "$(id -u)" -mtime +0 2>/dev/null | while IFS= read -r d; do end "$d"; done
 for u in "$B"/*.used; do
   if [ -n "$(find "$u" -mtime +"$3" 2>/dev/null)" ]; then rm -rf -- "${u%.used}" "$u"; fi
 done
@@ -115,21 +155,33 @@ func (p *Provider) storeOf(ctx context.Context, s Settings) (store, error) {
 		return store{}, err
 	}
 	mine := facts(out)
+	exposed := func(path string) error {
+		return fmt.Errorf("accounts other than %s can write %s, so a run could change what is kept for others", as.Endpoint(), path)
+	}
+	if path, bad := mine["exposed"]; bad {
+		return store{}, exposed(path)
+	}
 	if why, bad := mine["unwritable"]; bad || mine["home"] == "" {
 		return store{}, fmt.Errorf("%s can't keep a store in %s", as.Endpoint(), why)
 	}
-	if out, err = p.ssh(ctx, s, nil, scriptStoreRunner); err != nil {
+	if out, err = p.ssh(ctx, s, nil, scriptStoreRunner, mine["home"]); err != nil {
 		return store{}, err
 	}
 	runs := facts(out)
-	_, sudo := runs["sudo"]
+	how, root := runs["root"]
+	if runs["uid"] == "0" {
+		how, root = "themselves", true
+	}
+	path, bad := runs["exposed"]
 	switch {
 	case runs["uid"] == "" || mine["uid"] == "":
 		return store{}, fmt.Errorf("%s doesn't say which accounts it has", s.Host)
 	case runs["uid"] == mine["uid"]:
 		return store{}, fmt.Errorf("%s and %s are one account, so a run could change what is kept for others", s.Endpoint(), as.Endpoint())
-	case runs["uid"] == "0" || sudo:
-		return store{}, fmt.Errorf("runs on %s can act as root, so one could change what is kept for others", s.Endpoint())
+	case root:
+		return store{}, fmt.Errorf("runs on %s can act as root (%s), so one could change what is kept for others", s.Endpoint(), how)
+	case bad:
+		return store{}, exposed(path)
 	}
 	got := store{s: as, home: mine["home"], at: p.o.Now()}
 	p.mu.Lock()
@@ -150,8 +202,10 @@ func facts(out []byte) map[string]string {
 	return got
 }
 
-// StoreRun runs a command in the store of a remote a binding uses, and then
-// one at the remote, as the run's account, with what it wrote.
+// StoreRun runs a command in the store of a remote a binding uses, and one at
+// the remote, as the run's account, with what it writes. The two run at once,
+// joined by a pipe, so what the store gives is never on the remote's disk
+// but where the second puts it.
 func (p *Provider) StoreRun(ctx context.Context, placement string, cmd extension.StoreCommand) (extension.StoreResult, error) {
 	s, err := p.remote(placement)
 	if err != nil {
@@ -179,24 +233,29 @@ func (p *Provider) StoreRun(ctx context.Context, placement string, cmd extension
 	if err != nil {
 		return extension.StoreResult{}, err
 	}
-	spool := ""
+	pipe := ""
 	if cmd.To != nil {
 		name, err := newNonce()
 		if err != nil {
 			return extension.StoreResult{}, err
 		}
-		spool = spoolDir + "/open-conduit-" + nonce + "/" + name
+		pipe = pipeDir + "/open-conduit-" + nonce + "/" + name
 	}
-	parent := ctx
-	defer func() {
-		// Whatever became of the command, and of ctx.
+	done := sync.OnceFunc(func() {
+		// Whatever became of the commands, and of ctx.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
-		_, _ = p.ssh(ctx, at.s, nil, scriptStoreDone, nonce, spool, fmt.Sprint(storeDays))
-	}()
-	ctx, cancel := context.WithTimeout(ctx, commandTimeout(cmd.From))
+		_, _ = p.ssh(ctx, at.s, nil, scriptStoreDone, nonce, pipe, fmt.Sprint(storeDays))
+	})
+	defer done()
+	timeout := commandTimeout(cmd.From)
+	if cmd.To != nil {
+		// Each waits for the other.
+		timeout += commandTimeout(*cmd.To)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if _, err := p.ssh(ctx, at.s, bytes.NewReader(token), scriptStorePrepare, cmd.Key, nonce); err != nil {
+	if _, err := p.ssh(ctx, at.s, bytes.NewReader(token), scriptStorePrepare, cmd.Key, nonce, pipe); err != nil {
 		return extension.StoreResult{}, fmt.Errorf("%w: %v", extension.ErrSiteUnavailable, err)
 	}
 	env, forward := cmd.From.Env, []string(nil)
@@ -208,18 +267,54 @@ func (p *Provider) StoreRun(ctx context.Context, placement string, cmd extension
 		})
 		env = append(env, "OS_ENDPOINT=unix://"+own+"/s", "OS_TOKEN_FILE="+own+"/token")
 	}
-	from, err := p.run(ctx, at.s, forward, nil, scriptStoreRun, append(append([]string{cmd.Key, nonce, spool}, env...), cmd.From.Argv...)...)
-	if err != nil || cmd.To == nil || from.ExitCode != 0 {
-		return extension.StoreResult{From: from}, err
+	give := func() ran {
+		res, err := p.run(ctx, at.s, forward, nil, scriptStoreRun, append(append([]string{cmd.Key, nonce, pipe}, env...), cmd.From.Argv...)...)
+		return ran{res, err}
 	}
-	ctx, cancel = context.WithTimeout(parent, commandTimeout(*cmd.To))
-	defer cancel()
-	to, err := p.run(ctx, s, nil, nil, scriptStoreTake, append(append([]string{spool, cmd.To.Dir}, cmd.To.Env...), cmd.To.Argv...)...)
-	if err != nil {
-		return extension.StoreResult{}, err
+	if cmd.To == nil {
+		from := give()
+		return extension.StoreResult{From: from.res}, from.err
 	}
-	return extension.StoreResult{From: from, To: &to}, nil
+	giving, taking := make(chan ran, 1), make(chan ran, 1)
+	go func() { giving <- give() }()
+	go func() {
+		res, err := p.run(ctx, s, nil, nil, scriptStoreTake, append(append([]string{pipe, cmd.To.Dir}, cmd.To.Env...), cmd.To.Argv...)...)
+		taking <- ran{res, err}
+	}()
+	var from, to ran
+	select {
+	case from = <-giving:
+		if from.unstarted() {
+			done()
+		}
+		to = <-taking
+	case to = <-taking:
+		if to.unstarted() {
+			done()
+		}
+		from = <-giving
+	}
+	switch {
+	case from.err != nil:
+		return extension.StoreResult{}, from.err
+	case to.err != nil:
+		return extension.StoreResult{}, to.err
+	case to.unstarted() && from.res.ExitCode != 0:
+		// The store's command failed only for want of anyone to read it.
+		return extension.StoreResult{}, fmt.Errorf("%w: %s", extension.ErrSiteUnavailable, bytes.TrimSpace(to.res.Stderr))
+	}
+	return extension.StoreResult{From: from.res, To: &to.res}, nil
 }
+
+// ran is how one end of a pipe went.
+type ran struct {
+	res extension.SiteResult
+	err error
+}
+
+// unstarted reports whether the command may never have opened its end, which
+// leaves the other waiting to open its own.
+func (r ran) unstarted() bool { return r.err != nil || r.res.ExitCode == 125 }
 
 // forwardSocket is ssh's arguments that make the host's socket reachable at
 // path on the remote.

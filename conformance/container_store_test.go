@@ -15,8 +15,9 @@ import (
 )
 
 // storeProvider keeps a store in a directory of this machine, and closes it
-// to its owner while a command runs at the site, as another account's would
-// be. Its fields each break one rule of the contract.
+// to its owner, and holds the directory it is in as it is, while a command
+// runs at the site, as another account's would be. Its fields each break one
+// rule of the contract.
 type storeProvider struct {
 	extension.ContainerPlacer
 	root   string
@@ -32,6 +33,7 @@ type storeProvider struct {
 	echoes    bool // the output is in the result too
 	hides     bool // a command that failed isn't said to have
 	open      bool // the site can use the store
+	movable   bool // or can't, but can put another in its place
 	spills    bool // what is in the store is copied where the site finds it
 }
 
@@ -73,6 +75,12 @@ func (p *storeProvider) atSite(cmd extension.SiteCommand, stdin []byte) (extensi
 			return extension.SiteResult{}, err
 		}
 		defer func() { _ = os.Chmod(p.dir("store"), 0o700) }()
+	}
+	if !p.movable {
+		if err := os.Chmod(p.root, 0o500); err != nil {
+			return extension.SiteResult{}, err
+		}
+		defer func() { _ = os.Chmod(p.root, 0o700) }()
 	}
 	return p.exec(cmd, cmd.Dir, p.dir("site/home"), stdin)
 }
@@ -154,6 +162,7 @@ func TestCheckContainerStore(t *testing.T) {
 		{"output in the result", "as well as given", func(p *storeProvider) { p.echoes = true }, ""},
 		{"a failure hidden", "ran and failed", func(p *storeProvider) { p.hides = true }, ""},
 		{"open to the site", "reaches the store", func(p *storeProvider) { p.open = true }, ""},
+		{"in a directory the site can write", "can put another store in this one's place", func(p *storeProvider) { p.movable = true }, ""},
 		{"spilled at the site", "reaches the store", func(p *storeProvider) { p.spills = true }, ""},
 		{"a search that finds nothing", "can't show the store is out of reach", func(*storeProvider) {}, "site/home"},
 	} {
