@@ -229,6 +229,10 @@ type turnRecord struct {
 	// Without it an older version launched the segment, whose driver leaves
 	// them in the run directory (run.older).
 	Streams bool `json:"streams,omitempty"`
+	// StartedAt is when the segment was launched. What codex's session file
+	// says of the plan before then is an earlier turn's, which may have signed
+	// in with another account. An older version recorded none.
+	StartedAt time.Time `json:"started_at,omitzero"`
 }
 
 // workspaceRecord is the acquired resource's opaque lease reference and
@@ -463,7 +467,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	if err = writeJSON(filepath.Join(rn.records, specFile), spec); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true}
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true, StartedAt: in.StartedAt}
 	if err = writeJSON(filepath.Join(rn.records, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}

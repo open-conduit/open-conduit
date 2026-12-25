@@ -42,7 +42,8 @@ func TestMain(m *testing.M) {
 // fresh launch's thread is the thread file's (thread-1 by default); when
 // the context file is there, the thread's session file under CODEX_HOME
 // ends with a token_count of that context. A turn that fails first writes
-// FAKE_LIMITS there as a token_count's rate_limits, when set. Each turn uses FAKE_USAGE ("input
+// FAKE_LIMITS there as a token_count's rate_limits, when set, and every turn
+// writes FAKE_ROLLOUT there. Each turn uses FAKE_USAGE ("input
 // cached output", 10 4 3 by default) and reports the thread's running total,
 // as codex does, kept in total-THREAD.
 const fakeCodex = `#!/bin/sh
@@ -71,6 +72,10 @@ echo '{"type":"turn.started"}'
 : > "$d/started-$n"
 if [ $resume = 0 ] && [ -n "$FAKE_BARRIER" ]; then
   while [ ! -e "$FAKE_BARRIER" ]; do sleep 0.02; done
+fi
+if [ -n "$FAKE_ROLLOUT" ]; then
+  mkdir -p "$CODEX_HOME/sessions/2026/11/03"
+  printf '%s\n' "$FAKE_ROLLOUT" >> "$CODEX_HOME/sessions/2026/11/03/rollout-2026-11-03T00-00-00-$thread.jsonl"
 fi
 if [ -n "$FAKE_FAIL" ]; then
   if [ -n "$FAKE_LIMITS" ]; then

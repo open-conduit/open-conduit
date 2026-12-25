@@ -530,6 +530,7 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 		if id != "" && turn.Work != "" {
 			usage := threadUsage(turn.CodexHome, id)
 			f.Context = usage.Context
+			result.Plan = usage.plan(turn.StartedAt, e.o.Now())
 			if f.Limited {
 				f.ResetsAt = usage.resets(e.o.Now())
 			}
