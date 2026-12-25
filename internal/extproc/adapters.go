@@ -28,6 +28,8 @@ type Remote struct {
 	// described are the describe lines of the config objects validate
 	// accepted lately (Described).
 	described describedCache
+	// hooks are the turns of the extension's webhook requests (Webhook).
+	hooks webhookTurns
 }
 
 // NewRemote adapts a started process and its service.
@@ -111,12 +113,13 @@ type remoteIngress struct {
 
 func (i *remoteIngress) Spec() extension.IngressSpec { return i.spec }
 
-// Push carries one delivery. A crash mid-call is protocol.ErrTransport:
-// nothing was accepted, so the delivery is not acknowledged and the service
-// retries (reconcile is the backstop).
+// Push carries one delivery, asking again while the extension is at its
+// request limit: its sender may never send it again. A crash mid-call is
+// protocol.ErrTransport: nothing was accepted, so the delivery is not
+// acknowledged (reconcile is the backstop).
 func (i *remoteIngress) Push(ctx context.Context, s extension.Source, d extension.Delivery) (extension.PushResult, error) {
 	var out protocol.PushResult
-	if err := i.r.p.Call(ctx, "ingress.push", protocol.IngressPushParams{Name: i.name, Source: protocol.FromSource(s), Delivery: protocol.FromDelivery(d)}, &out); err != nil {
+	if err := i.r.p.CallAdmitted(ctx, "ingress.push", protocol.IngressPushParams{Name: i.name, Source: protocol.FromSource(s), Delivery: protocol.FromDelivery(d)}, &out); err != nil {
 		return extension.PushResult{}, err
 	}
 	res := out.Extension()
