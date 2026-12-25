@@ -2,6 +2,7 @@ package slack_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/extensions/slack"
 )
@@ -12,6 +13,11 @@ func TestProgressConfig(t *testing.T) {
 		base + `}`:                             true,
 		base + `,"progress":{"enabled":true}}`: true,
 		base + `,"progress":{"enabled":true,"stop":["slack:` + alice + `","slack:W0ENTERPRISE"]}}`:  true,
+		base + `,"progress":{"enabled":true,"after_seconds":0}}`:                                    true,
+		base + `,"progress":{"enabled":true,"after_seconds":86400}}`:                                true,
+		base + `,"progress":{"enabled":true,"after_seconds":-1}}`:                                   false,
+		base + `,"progress":{"enabled":true,"after_seconds":86401}}`:                                false,
+		base + `,"progress":{"after_seconds":0}}`:                                                   false, // when to post no message
 		base + `,"progress":{"stop":["slack:` + alice + `"]}}`:                                      false, // a Stop button on no message
 		base + `,"progress":{"enabled":true,"stop":["` + alice + `"]}}`:                             false, // not slack:<user>
 		base + `,"progress":{"enabled":true,"stop":["operator"]}}`:                                  false, // only Slack can vouch for a press
@@ -28,6 +34,9 @@ func TestProgressConfig(t *testing.T) {
 	}
 	if !s.Progress || !s.MayStop(alice) || !s.MayStop(bob) || s.MayStop("UCAROL") || s.MayStop("") {
 		t.Fatalf("settings: %+v", s)
+	}
+	if s.ProgressAfter != time.Minute || settings(t, `,"progress":{"enabled":true,"after_seconds":0}`).ProgressAfter != 0 || settings(t, `,"progress":{"enabled":true,"after_seconds":90}`).ProgressAfter != 90*time.Second {
+		t.Fatalf("when a run gets its message: %v unset", s.ProgressAfter)
 	}
 	if off := settings(t, ""); off.Progress || off.MayStop(alice) {
 		t.Fatal("progress on without the setting")

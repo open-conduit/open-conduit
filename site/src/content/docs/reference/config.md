@@ -759,7 +759,7 @@ Extension entry `config`:
 | `signing_secret` |  | names a selected scope secret that verifies the entry's own routes (POST /slack/<scope>/<entry> and its /interactivity); without it, receiver http takes the connection's |
 | `projection` |  | {"disabled", "dry_run", "format": "markdown" (default, text read as standard markdown) or "mrkdwn" (Slack's own syntax)} |
 | `post` |  |  |
-| `progress` |  | {"enabled": true, "stop": ["slack:U…"]}: one live progress message per run in its thread, with a Stop button for those listed |
+| `progress` |  | {"enabled": true, "after_seconds": 60, "stop": ["slack:U…"]}: a reaction on each person's message that follows its run, and one live progress message in the thread for a run that hands off work, waits on something or goes on for after_seconds (default 60; 0 for every run at once), with a Stop button for those listed |
 | `identities` |  | a binding's own name and icon: [{binding, username, icon_emoji or icon_url}] |
 | `request_messages` |  | {"enabled": true}: a direct message to each Slack person a request names as a responder, with its buttons, changed to the result once it settles |
 | `uploads` |  | turns slack.upload on: {max_bytes (default and at most 1 GiB, what Slack takes), media_types: ["image/png", "image/*" or "*/*"]}, checked before anything is sent |

@@ -229,13 +229,17 @@ An app created before this needs reinstalling from the manifest (`open-conduit i
 
 ## Show progress in the thread
 
-Without it, the thread is quiet between the agent's replies, while it hands work to child Work or waits for an approval. Turn on a progress message in the entry:
+Without it, the thread is quiet between the agent's replies, while it hands work to child Work or waits for an approval. Nobody can tell a slow answer from a message that was missed, either. Turn on progress in the entry:
 
 ```json
 "progress": {"enabled": true, "stop": ["slack:U0ALICE", "slack:U0BOB"]}
 ```
 
-Each message a person writes then gets an `eyes` reaction and, in the thread, a plan of what the run is doing: a task per child Work and per approval or wait, ticked off as each finishes. When the run hands back, the plan shows its last state and the reaction becomes a check mark (`x` if it failed). The people in `stop` see a **Stop** button on it that cancels the conversation; leave `stop` out for no button. The daemon keeps the message up to date from the run's own state, so the agent doesn't call anything and a run parked for hours still shows where it is. The app needs no new scope. See [progress messages](../../architecture/slack-extension/#progress-messages).
+Each message a person writes then gets an `eyes` reaction, which becomes a check mark when the run hands back (`x` if it failed).
+
+A run that hands work on, or waits for an approval, an answer or something else it names, also gets a message in the thread: a plan with a task for each, ticked off as it finishes. So does any run still going after a minute. A quick answer gets only the reaction. To change the minute, set `after_seconds`: `0` posts the message at the start of every run.
+
+The people in `stop` see a **Stop** button on that message, which cancels the conversation; leave `stop` out for no button. The daemon keeps the message up to date from the run's own state, so the agent doesn't call anything and a run parked for hours still shows where it is. The app needs no new scope. See [progress messages](../../architecture/slack-extension/#progress-messages).
 
 To see the approvals and questions of the Work the conversation hands tasks to, add `"child_requests": true` too. Each one shows below its hand-off in the plan, naming who asks and who can answer, and is ticked off, or marked as an error if it is refused or times out. When a Slack person can answer one, it is also posted in the thread with its buttons. See [child requests](../../architecture/slack-extension/#child-requests).
 

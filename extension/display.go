@@ -3,6 +3,7 @@ package extension
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -65,6 +66,21 @@ func ValidateDisplay(d *domain.WorkDisplay) error {
 // DueLayout is how a due time reads in a description ("until 25 Oct 2026
 // 09:00 UTC"): core describes a timed Wait nobody described with it.
 const DueLayout = "2 Jan 2006 15:04 UTC"
+
+// DueDescription is core's description of a timed Wait nobody described:
+// when it ends.
+func DueDescription(due time.Time) string { return "until " + due.UTC().Format(DueLayout) }
+
+// OnlyDue reports whether a Wait's description says only when it ends, as
+// DueDescription's does, and so nothing of what the Wait is for.
+func OnlyDue(description string) bool {
+	due, ok := strings.CutPrefix(description, "until ")
+	if !ok {
+		return false
+	}
+	_, err := time.Parse(DueLayout, due)
+	return err == nil
+}
 
 // DisplayURL reports whether s can be a display link's URL: an absolute
 // http or https URL within MaxDisplayURL. Producers check links with it.

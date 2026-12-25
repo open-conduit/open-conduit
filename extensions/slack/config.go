@@ -198,9 +198,10 @@ type ExtensionConfig struct {
 	// Uploads, when set, lets slack.upload put files into a Work's thread
 	// within its limits. Without it every upload is refused.
 	Uploads *UploadsConfig `json:"uploads,omitempty"`
-	// Progress, when enabled, keeps one progress message in a
-	// conversation's thread for each run a person's message starts or
-	// wakes, updated from the run's durable state. Off by default.
+	// Progress, when enabled, puts a reaction on each person's message that
+	// follows the run it starts or wakes, and keeps one progress message in
+	// the thread for a run with something to show or that goes on for a
+	// while, updated from the run's durable state. Off by default.
 	Progress *ProgressConfig `json:"progress,omitempty"`
 	// Feedback, when enabled, puts Slack's thumbs up and down below the
 	// replies of the bindings it names (every binding when it names none).
@@ -257,15 +258,26 @@ type FeedbackConfig struct {
 	Bindings []string `json:"bindings,omitempty"`
 }
 
-// ProgressConfig turns on the progress message and says who may stop a run
-// from it.
+// ProgressConfig turns on the reaction and the progress message, and says
+// who may stop a run from it.
 type ProgressConfig struct {
 	Enabled bool `json:"enabled"`
+	// AfterSeconds is how long a run with nothing to show but that it is
+	// working goes on before it gets a progress message: 0 for at once, at
+	// most maxProgressAfter, DefaultProgressAfter when unset.
+	AfterSeconds *int `json:"after_seconds,omitempty"`
 	// Stop lists who may press the progress message's Stop button, each
 	// slack:<user ID>, the form a gate's responders take. Empty shows no
 	// Stop button.
 	Stop []string `json:"stop,omitempty"`
 }
+
+// DefaultProgressAfter is how long a run with nothing to show goes without a
+// progress message when the entry doesn't say. A coding agent's CLI can take
+// half a minute to start, so a shorter time would post for plain questions.
+const DefaultProgressAfter = time.Minute
+
+const maxProgressAfter = 24 * time.Hour
 
 // UploadsConfig is the host's limits on slack.upload, checked before
 // anything is sent to Slack.
@@ -370,10 +382,12 @@ type Settings struct {
 	Uploads     bool
 	UploadMax   int
 	UploadTypes []string
-	// Progress turns on the progress message; StopUsers (sorted) are the
-	// Slack users who may press its Stop button.
-	Progress  bool
-	StopUsers []string
+	// Progress turns on the reaction and the progress message, which a run
+	// with nothing to show gets once it has gone on for ProgressAfter;
+	// StopUsers (sorted) are the Slack users who may press its Stop button.
+	Progress      bool
+	ProgressAfter time.Duration
+	StopUsers     []string
 	// Feedback turns on feedback buttons below replies; FeedbackBindings
 	// (sorted) narrows them to those bindings' replies, empty for all.
 	Feedback         bool
@@ -576,6 +590,16 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 		}
 		if len(users) > 0 && !pc.Enabled {
 			return s, errors.New("slack extension: progress stop needs progress enabled")
+		}
+		s.ProgressAfter = DefaultProgressAfter
+		if n := pc.AfterSeconds; n != nil {
+			if *n < 0 || *n > int(maxProgressAfter/time.Second) {
+				return s, fmt.Errorf("slack extension: progress after_seconds must be between 0 and %d", int(maxProgressAfter/time.Second))
+			}
+			if !pc.Enabled {
+				return s, errors.New("slack extension: progress after_seconds needs progress enabled")
+			}
+			s.ProgressAfter = time.Duration(*n) * time.Second
 		}
 		s.Progress, s.StopUsers = pc.Enabled, users
 	}

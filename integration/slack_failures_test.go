@@ -58,7 +58,7 @@ const slFailureReplies = `,"failure_replies":{"enabled":true,"text":"It broke.",
 // reason; later failures for the same message and a restart post nothing
 // more, and the person's next message is told of its own failure.
 func TestSlackFailedRunIsToldOncePerMessage(t *testing.T) {
-	e := newSlackEnv(t, slFailureReplies+`,"progress":{"enabled":true}`, sl.IngressOptions{})
+	e := newSlackEnv(t, slFailureReplies+`,"progress":{"enabled":true,"after_seconds":0}`, sl.IngressOptions{})
 	var next inproc.RetryStatus
 	e.retry = func(context.Context, domain.ID) (inproc.RetryStatus, bool, error) { return next, true, nil }
 	root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
