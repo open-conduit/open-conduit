@@ -48,6 +48,9 @@ type thread struct {
 	// last turn that ended. The thread has them, and core presents them to
 	// no later attempt, so a new thread is shown them again.
 	Taken []domain.Event `json:"taken,omitempty"`
+	// Unanswered are the toolbelt calls the last turn ended without an answer
+	// to, which the next is told of.
+	Unanswered []toolCall `json:"unanswered,omitempty"`
 	// By is the segment that recorded it.
 	By writer `json:"by"`
 }
