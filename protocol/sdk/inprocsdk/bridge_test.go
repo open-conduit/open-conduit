@@ -142,7 +142,7 @@ func (x *acme) Tasks() []inproc.Task {
 
 func (*acme) Checks() []inproc.Check {
 	return []inproc.Check{{Run: func(context.Context, protocol.CheckConfig) inproc.CheckResult {
-		return inproc.CheckResult{Name: "acme", Status: inproc.CheckWarn, Code: "half_set_up", Items: []string{"one entry"}}
+		return inproc.CheckResult{Name: "acme", Status: inproc.CheckWarn, Code: "half_set_up", Items: []string{"one entry"}, Data: domain.Payload{Schema: "acme.entries.v1", Data: json.RawMessage(`{"entries":1}`)}}
 	}}}
 }
 
@@ -237,7 +237,7 @@ func TestBridgeServesTheInprocContract(t *testing.T) {
 		t.Fatalf("task ran %v", ran)
 	}
 	c, err := h.Check(ctx, "acme")
-	if err != nil || c.OK || c.Status != inproc.CheckWarn || c.Code != "half_set_up" || !slices.Equal(c.Items, []string{"one entry"}) {
+	if err != nil || c.OK || c.Status != inproc.CheckWarn || c.Code != "half_set_up" || !slices.Equal(c.Items, []string{"one entry"}) || c.Data == nil || c.Data.Schema != "acme.entries.v1" || string(c.Data.Data) != `{"entries":1}` {
 		t.Fatalf("check %+v %v", c, err)
 	}
 	var v protocol.ValidateResult

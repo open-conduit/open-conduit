@@ -820,6 +820,9 @@ func (x *installed) Checks() []packageCheck {
 			default:
 				res.Detail = r.Detail
 			}
+			if r.Data != nil && res.Code != "extension_check_invalid" {
+				res.Data = r.Data.Domain()
+			}
 			return res
 		}})
 	}

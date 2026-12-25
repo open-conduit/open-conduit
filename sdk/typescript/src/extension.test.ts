@@ -760,6 +760,26 @@ test("a failing check answers ok false with its message as detail", async () => 
   end();
 });
 
+test("a check may answer a whole result, with data for a program", async () => {
+  const answer = {
+    ok: true,
+    status: "info",
+    code: "half_full",
+    items: ["tank: 50%"],
+    data: { schema: "weather.tank.v1", data: { percent: 50 } },
+  };
+  const ext = extension("weather", { version: "0.1.0" }).check(
+    "weather",
+    () => answer,
+  );
+  const { host, end } = await ready(ext);
+  assert.deepEqual(
+    await host.call("check.run", { check: "weather", config: {} }),
+    answer,
+  );
+  end();
+});
+
 test("the host cancelling a call aborts the handler's signal", async () => {
   let aborted!: () => void;
   const wasAborted = new Promise<void>((r) => (aborted = r));

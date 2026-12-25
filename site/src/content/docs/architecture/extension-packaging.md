@@ -204,7 +204,7 @@ void ext.main();
 | `route(handler, { config, match, samples })` | `routes[]`. The config is checked before the daemon applies it, and decoded before `match` sees it |
 | `workKind(kind, { standing, timed, runOnce, trigger })` | `work_kinds[]` |
 | `family(...families)`, `schema(name, ...versions)` | `families[]`, `schemas[]`. A schema is named `<extension>.<thing>`, with the versions it reads, ascending. An Event's `data` must be absent or carry `<name>.v<N>` for the highest version, or the host refuses it with `unreadable_schema` |
-| `check(name, fn, { deep })`, `task(name, intervalSeconds, fn)` | `checks[]` (throw to fail), `tasks[]` |
+| `check(name, fn, { deep })`, `task(name, intervalSeconds, fn)` | `checks[]` (return the detail line or a [whole result](../extension-protocol/#doctor-checks), throw to fail), `tasks[]` |
 | `executor(name, { capabilities, config, run, recover, resume, inject, interrupt, stop, … })` | `executors[]`, with its `controls` from the handlers given |
 | `resourceProvider(type, …)`, `sandboxProvider(type, …)`, `containerProvider(type, …)`, `tunnelProvider(type, …)` | `resources[]`, `sandboxes[]`, `containers[]`, `tunnels[]` |
 | `backupDestination(type, …)`, `secretScheme(scheme, …)`, `verifier(type, …)` | `backup_destinations[]`, `secret_schemes[]`, `verifiers[]` |

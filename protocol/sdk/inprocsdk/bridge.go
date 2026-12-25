@@ -411,7 +411,12 @@ func (b *Bridge) wire() {
 			run := ch.Run
 			e.CheckRuns[b.checks[i]] = func(ctx context.Context, _ *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
 				r := run(ctx, p.Config)
-				return protocol.CheckRunResult{OK: r.Status == inproc.CheckOK || r.Status == inproc.CheckInfo, Status: r.Status, Code: r.Code, Detail: r.Detail, Items: r.Items}, nil
+				out := protocol.CheckRunResult{OK: r.Status == inproc.CheckOK || r.Status == inproc.CheckInfo, Status: r.Status, Code: r.Code, Detail: r.Detail, Items: r.Items}
+				if r.Data.Schema != "" || len(r.Data.Data) > 0 {
+					data := protocol.FromPayload(r.Data)
+					out.Data = &data
+				}
+				return out, nil
 			}
 		}
 	}

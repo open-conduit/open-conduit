@@ -452,6 +452,8 @@ It holds:
 The result is `{ok, detail}` or, with `status` (`ok`, `info`, `warn`, `fail`), a full check: `status`, `code`, `detail` and `items`.
 Without `status`, `ok` gives `ok`, and its absence `warn` with `extension_check_failed`.
 An unknown status is `warn` with `extension_check_invalid`.
+Either may add `data`, a `{schema, data}` for programs to read, under a schema of the extension's own.
+The host never reads it: it goes as it is to anyone who may run doctor, so it must hold no secret.
 Doctor lists each declared check under its own name: the check's name when it is the package's name or starts with `<package>_` or `<package>-`, else `<package>_<check>`.
 The `extensions` check keeps the packages' own health (started, version, protocol, restarts).
 

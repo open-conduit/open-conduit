@@ -19,6 +19,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/extproc"
 	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/provenance"
+	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/internal/tui"
 	"github.com/open-conduit/open-conduit/internal/web"
 	"github.com/open-conduit/open-conduit/protocol"
@@ -124,11 +125,11 @@ func main() {
 	env.StoreSecret = bootstrap.StoreSecret
 	env.FilesystemCheck = func(stateDir string) client.Check {
 		c := bootstrap.FilesystemCheck(stateDir, "")
-		return client.Check{Name: c.Name, Status: c.Status, Code: c.Code, Detail: c.Detail, Items: c.Items}
+		return clientCheck(c)
 	}
 	env.OwnershipCheck = func(ctx context.Context, stateDir string) (client.Check, bool) {
 		c, ok := bootstrap.OwnershipCheck(ctx, stateDir)
-		return client.Check{Name: c.Name, Status: c.Status, Code: c.Code, Detail: c.Detail, Items: c.Items}, ok
+		return clientCheck(c), ok
 	}
 	env.Service = cli.SystemServiceHost()
 	env.Updater = updater
@@ -179,7 +180,17 @@ func details(diags []config.Diagnostic, err error) ([]client.Detail, error) {
 func offlineChecks(ctx context.Context, path string, data []byte) []client.Check {
 	var out []client.Check
 	for _, c := range bootstrap.OfflineChecks(ctx, path, data) {
-		out = append(out, client.Check{Name: c.Name, Status: c.Status, Code: c.Code, Detail: c.Detail, Items: c.Items})
+		out = append(out, clientCheck(c))
+	}
+	return out
+}
+
+// clientCheck is a check made without the daemon, as the daemon's doctor
+// answers it.
+func clientCheck(c runtime.Check) client.Check {
+	out := client.Check{Name: c.Name, Status: c.Status, Code: c.Code, Detail: c.Detail, Items: c.Items}
+	if c.Data.Schema != "" || len(c.Data.Data) > 0 {
+		out.Data = &client.Payload{Schema: c.Data.Schema, Data: c.Data.Data}
 	}
 	return out
 }

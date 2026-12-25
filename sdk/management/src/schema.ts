@@ -1621,6 +1621,7 @@ export interface components {
     };
     Check: {
       code: string;
+      data?: components["schemas"]["Payload"];
       detail?: string;
       items?: string[];
       name: string;

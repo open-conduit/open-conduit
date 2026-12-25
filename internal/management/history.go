@@ -381,12 +381,15 @@ type wireLiveOutput struct {
 
 // ---- doctor ----
 
+// wireCheck is one check. Data is what an extension's check found for a
+// program to read, under the extension's own schema.
 type wireCheck struct {
-	Name   string   `json:"name"`
-	Status string   `json:"status"`
-	Code   string   `json:"code"`
-	Detail string   `json:"detail,omitempty"`
-	Items  []string `json:"items,omitempty"`
+	Name   string       `json:"name"`
+	Status string       `json:"status"`
+	Code   string       `json:"code"`
+	Detail string       `json:"detail,omitempty"`
+	Items  []string     `json:"items,omitempty"`
+	Data   *wirePayload `json:"data,omitempty"`
 }
 
 func checkRank(status string) int {
@@ -435,7 +438,7 @@ func (s *Server) doctor(c *call) (int, *wireDoctor, error) {
 		if checkRank(ch.Status) > checkRank(state) {
 			state = ch.Status
 		}
-		out = append(out, wireCheck{Name: ch.Name, Status: ch.Status, Code: ch.Code, Detail: ch.Detail, Items: ch.Items})
+		out = append(out, wireCheck{Name: ch.Name, Status: ch.Status, Code: ch.Code, Detail: ch.Detail, Items: ch.Items, Data: payload(ch.Data)})
 	}
 	return 200, &wireDoctor{State: state, Checks: out}, nil
 }

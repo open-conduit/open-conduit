@@ -24,9 +24,12 @@ const (
 
 // Check is one safe health/doctor finding. Code is stable; Detail and Items
 // carry identifiers and counts only, never payloads, references or secrets.
+// Data is what an extension's check found for a program to read, under the
+// extension's own schema: the host passes it on and never reads it.
 type Check struct {
 	Name, Status, Code, Detail string
 	Items                      []string
+	Data                       domain.Payload
 }
 
 // DoctorOptions selects generic runtime diagnostics. Exporter- or host-

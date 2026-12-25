@@ -686,10 +686,12 @@ const (
 	CheckFail = "fail"
 )
 
-// CheckResult is one doctor check.
+// CheckResult is one doctor check. Data is what it found for a program to
+// read, under a schema of the extension's own (protocol.CheckRunResult).
 type CheckResult struct {
 	Name, Status, Code, Detail string
 	Items                      []string
+	Data                       domain.Payload
 }
 
 // Check is a doctor check. A deep check runs only when secrets are checked
