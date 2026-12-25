@@ -331,7 +331,7 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		claimed.LeaseToken = token
 		claimed.LeaseUntil = now.Add(i.options.ScanLease)
 		if claimed.ScanID == "" {
-			claimed.GenerationRequests, claimed.Missed = claimed.Requests, false
+			claimed.GenerationRequests, claimed.Missed, claimed.Began = claimed.Requests, false, now
 		}
 		return putJSON(tx, ns, "state", claimed)
 	})
@@ -396,6 +396,7 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		return result, err
 	}
 	var fresh []domain.AcceptedEvent
+	var since time.Time // when the last complete scan began
 	err = i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
 		result.Accepted, result.Complete, result.Partial = []domain.AcceptedEvent{}, false, false
 		var state ingressState
@@ -478,6 +479,9 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 			if fresh = nil; !state.LastComplete.IsZero() {
 				fresh = found // a source's first scan reads its history
 			}
+			if since = state.LastBegan; since.IsZero() {
+				since = state.LastComplete
+			}
 			result.Accepted, state.LeftOut = events, left
 			state.Exceeded = nil
 			if cause != nil {
@@ -493,7 +497,7 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 			result.Complete = true
 			state.Restarts = 0
 			state.Checkpoint = page.Checkpoint
-			state.LastComplete = now
+			state.LastComplete, state.LastBegan = now, state.Began
 			state.NextDue = now.Add(r.interval)
 			if state.Missed {
 				// A delivery failed during this generation, which may have
@@ -528,8 +532,11 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		return result, i.finishFailure(ctx, r, token, result.ErrorCode, result.Failure, err)
 	}
 	done := i.now()
-	i.late(ctx, r, slices.DeleteFunc(fresh, func(a domain.AcceptedEvent) bool { return done.Sub(a.Event.OccurredAt) < LateAfter }), func(e domain.Event) IngressLate {
-		return IngressLate{After: done.Sub(e.OccurredAt), Scan: true}
+	after := func(e domain.Event) time.Duration {
+		return min(done.Sub(e.OccurredAt), done.Sub(since))
+	}
+	i.late(ctx, r, slices.DeleteFunc(fresh, func(a domain.AcceptedEvent) bool { return after(a.Event) < LateAfter }), func(e domain.Event) IngressLate {
+		return IngressLate{After: after(e), Scan: true, Known: e.Revises}
 	})
 	return result, nil
 }

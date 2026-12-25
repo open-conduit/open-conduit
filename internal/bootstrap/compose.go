@@ -429,7 +429,11 @@ func (d *daemon) sourceLate(l runtime.IngressLate) {
 	about := []any{"event", string(l.EventID), "type", l.EventType, "work", string(l.WorkID), "source", l.Name, "scope", string(l.Source.ScopeID), "delivery", l.DeliveryID, "after", round(l.After)}
 	if l.Scan {
 		// The only way in for a source without webhooks, so no warning.
-		d.log.Info("a scan found an event that no delivery had brought", about...)
+		item := "new"
+		if l.Known {
+			item = "changed"
+		}
+		d.log.Info("a scan found an event that no delivery had brought", append(about, "item", item)...)
 		return
 	}
 	d.log.Warn("an event was slow to be accepted", append(about, "waited_its_turn", round(l.Held), "extension_read_it", round(l.Read), "database_write", round(l.Stored))...)

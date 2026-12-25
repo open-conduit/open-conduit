@@ -208,3 +208,56 @@ func TestIngressSaysWhyAnEventWasLate(t *testing.T) {
 		t.Fatalf("sent again: %v, told of %+v", err, f.late[1:])
 	}
 }
+
+// TestIngressSaysHowLongAScansNewsWentUnheard: an Event of an old item says
+// when the item began, so one a scan finds is late from no earlier than the
+// start of the last complete scan, which would have found it. The host is told
+// whether the item is new to it or only changed (#1418).
+func TestIngressSaysHowLongAScansNewsWentUnheard(t *testing.T) {
+	f := newLateFixture(t)
+	scan := func(id string, o extension.Observation) runtime.IngressLate {
+		t.Helper()
+		f.late = nil
+		f.scanned(id, o)
+		if r := reconcilePage(t, f.r, "source_a"); !r.Complete {
+			t.Fatalf("%s: %+v", id, r)
+		}
+		if len(f.late) != 1 || !f.late[0].Scan {
+			t.Fatalf("%s: told of %+v, want the one Event", id, f.late)
+		}
+		return f.late[0]
+	}
+	old := func(version string) extension.Observation {
+		o := f.checks(version)
+		o.Event.OccurredAt = ingressTime.Add(-72 * time.Hour)
+		return o
+	}
+
+	f.clock.Set(f.clock.Now().Add(15 * time.Minute))
+	if l := scan("an old item, new to the host", old("v1")); l.Known || l.After != 15*time.Minute {
+		t.Errorf("an item from before the last scan: %+v", l)
+	}
+	f.clock.Set(f.clock.Now().Add(10 * time.Minute))
+	if l := scan("a change to it", old("v2")); !l.Known || l.After != 10*time.Minute {
+		t.Errorf("a change to an old item: %+v", l)
+	}
+	f.clock.Set(f.clock.Now().Add(10 * time.Minute))
+	since := f.checks("v3")
+	f.clock.Set(f.clock.Now().Add(4 * time.Minute))
+	if l := scan("a dated change", since); !l.Known || l.After != 4*time.Minute {
+		t.Errorf("a change that says when it happened: %+v", l)
+	}
+
+	// A scan that takes an hour may have read the item as it began.
+	f.in.pages[""] = extension.Snapshot{ScanID: "long", NextCursor: "2", Observations: []extension.Observation{since}}
+	f.in.pages["2"] = extension.Snapshot{ScanID: "long", Complete: true}
+	reconcilePage(t, f.r, "source_a")
+	f.clock.Set(f.clock.Now().Add(time.Hour))
+	if r := reconcilePage(t, f.r, "source_a"); !r.Complete {
+		t.Fatalf("the long scan: %+v", r)
+	}
+	f.clock.Set(f.clock.Now().Add(15 * time.Minute))
+	if l := scan("after a long scan", old("v4")); !l.Known || l.After != 75*time.Minute {
+		t.Errorf("a change during a long scan: %+v", l)
+	}
+}
