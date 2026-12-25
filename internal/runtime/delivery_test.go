@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
@@ -255,7 +256,7 @@ func TestSuccessorDeliversOnItsPredecessorsBinding(t *testing.T) {
 // TestTerminalInputRecordsWhyNoSuccessor: input for finished Work that
 // opens no successor is terminal, and its route record says why: each
 // route's reason for declining it, the route that matched without asking
-// for one, or the failure that stopped a route being asked (issue #639).
+// for one, or the failure that asking again can't mend (issue #639).
 func TestTerminalInputRecordsWhyNoSuccessor(t *testing.T) {
 	start := routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
 		if in.Work != nil {
@@ -270,7 +271,7 @@ func TestTerminalInputRecordsWhyNoSuccessor(t *testing.T) {
 		case "work/matched":
 			return extension.RouteDecision{Match: true, Reason: "a later message"}, nil
 		}
-		return extension.RouteDecision{}, errors.New("work kind not declared")
+		return extension.RouteDecision{}, fmt.Errorf("%w: work kind not declared", extension.ErrInvalid)
 	})
 	o := conformance.RuntimeOptions{Routes: []conformance.RuntimeRoute{
 		{Route: domain.Route{Name: "start"}, Handler: start},
@@ -319,4 +320,67 @@ func TestTerminalInputRecordsWhyNoSuccessor(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// TestAPassingFailureOnFinishedWorkIsAskedAgain: a route that fails for a
+// reason that may pass, such as an extension at its request limit, is asked
+// again about finished Work's input, which may open a successor. It was
+// recorded as terminal at once, so the successor never opened (#1361). One
+// that keeps failing is given up on, as for any other Work.
+func TestAPassingFailureOnFinishedWorkIsAskedAgain(t *testing.T) {
+	refused := errors.New("too many requests in flight")
+	failures := map[domain.ID]int{"passing": 1, "lasting": 1 << 30}
+	f, _ := schedulerFixture(t, "persistent", routingOptions(routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+		if in.Work == nil || !in.Work.State.Terminal() {
+			return routingDecision(in)
+		}
+		if id := in.Event.Event.ID; failures[id] > 0 {
+			failures[id]--
+			return extension.RouteDecision{}, refused
+		}
+		next := in.Work.ID + "/g2"
+		return extension.RouteDecision{Match: true, Successor: true, CreateID: next, Kind: in.Work.Kind,
+			AttachKeys: []domain.CorrelationKey{{Source: "fixture/account", ExternalID: string(next)}}}, nil
+	}), "queue"))
+	driver := f.Driver.(*schedulerDriver)
+	event := func(id domain.ID) (a domain.AcceptedEvent) {
+		routingRead(t, f, func(tx storage.Tx) (err error) { a, err = tx.Event(id); return err })
+		return a
+	}
+	for _, name := range []string{"passing", "lasting"} {
+		key := domain.CorrelationKey{Source: "fixture/account", ExternalID: name}
+		id, work := domain.ID(name), domain.ID("work/"+name)
+		requireAccept(t, f, "started-"+name, &key)
+		requireRoute(t, driver, domain.ID("started-"+name))
+		ref, err := driver.Start(work)
+		if err == nil {
+			err = driver.Complete(ref)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireAccept(t, f, name, &key)
+		var re *runtime.RouteError
+		if err := driver.Route(id); !errors.As(err, &re) || !errors.Is(err, refused) || re.WorkID != work || re.Attempts != 1 || re.DeadLettered {
+			t.Fatalf("%s: a failure that may pass was not left to be asked again: %+v", name, err)
+		}
+		if a := event(id); a.Routed {
+			t.Fatalf("%s: settled as %s while its route may yet answer", name, a.Disposition)
+		}
+	}
+	f.Clock.Advance(time.Minute)
+	requireRoute(t, driver, "passing")
+	if a := event("passing"); a.RoutedWorkID != "work/passing/g2" {
+		t.Fatalf("no successor was opened: %+v", a)
+	}
+	for !event("lasting").Routed {
+		f.Clock.Advance(runtime.DefaultRouteFailureWindow)
+		var re *runtime.RouteError
+		if err := driver.Route("lasting"); !errors.As(err, &re) || re.Attempts > runtime.DefaultMaxRouteFailures {
+			t.Fatalf("never given up on: %v", err)
+		}
+	}
+	if a := event("lasting"); a.Disposition != runtime.DispositionFailed || a.RoutedWorkID != "work/lasting" {
+		t.Fatalf("given up on as %+v", a)
+	}
 }

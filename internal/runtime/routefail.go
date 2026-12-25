@@ -59,7 +59,10 @@ const (
 // RouteError is a route's failure to decide an Event. Retryable failures
 // count towards MaxRouteFailures; the rest route the Event as failed at once.
 type RouteError struct {
-	EventID   domain.ID
+	EventID domain.ID
+	// WorkID is the Work the Event is for, if there is one yet. It is set
+	// once the failure is counted.
+	WorkID    domain.ID
 	Route     string
 	Code      string
 	Retryable bool
@@ -175,6 +178,13 @@ func (r *Router) match(ctx context.Context, event domain.ID, route domain.Route,
 	return res.d, &RouteError{EventID: event, Route: route.Name, Code: RouteHandlerFailed, Retryable: true, Err: res.err}
 }
 
+// routeFailedForGood reports whether err is a route's failure that asking
+// again can't mend.
+func routeFailedForGood(err error) bool {
+	var re *RouteError
+	return errors.As(err, &re) && !re.Retryable
+}
+
 // routeConfigError is a route that cannot be evaluated as configured (its
 // handler or binding is gone): retrying the same generation cannot help.
 func routeConfigError(event domain.ID, route domain.Route, code string, err error) error {
@@ -210,6 +220,9 @@ func (r *Router) fail(ctx context.Context, re *RouteError) error {
 		}
 		if a.Routed {
 			return nil
+		}
+		if w, e := routeOwner(tx, a.Event); e == nil {
+			re.WorkID = w.ID
 		}
 		now := r.now()
 		key := routeFailureKey(re.EventID)
