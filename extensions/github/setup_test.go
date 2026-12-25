@@ -71,13 +71,10 @@ func TestGitHubScopeConfig(t *testing.T) {
 	if !strings.Contains(strings.Join(r.Summary, "\n"), "workspace-free") {
 		t.Fatalf("summary: %v", r.Summary)
 	}
-	// Next says what gets picked up and how to preview it.
-	next := strings.Join(r.Next, "\n")
-	for _, want := range []string{"serve --dry-run", "owner, members or collaborators", "forks", "backlog, human or milestone", "--require LABEL"} {
-		if !strings.Contains(next, want) {
-			t.Fatalf("next lacks %q: %s", want, next)
-		}
-	}
+	// Next says what the daemon will start, and what the agent can reach,
+	// before the step that starts it; then the quick start's steps in order.
+	inOrder(t, r.Next, "every open issue opened by the repository's owner, members or collaborators", "--require LABEL --force", "serve --dry-run", "no sandbox",
+		"service install", "doctor --check-secrets", "claim support#N", "tui", "scopes reconcile support", "backlog, human or milestone")
 	// --require LABEL picks up only the issues labelled with it.
 	opt := gh.GitHubScope{Repo: "acme/support", Scope: "support", Connection: "github", Token: "env:GH", Require: "agent"}
 	if r, err = opt.Result(); err != nil {
@@ -92,8 +89,26 @@ func TestGitHubScopeConfig(t *testing.T) {
 		t.Fatalf("scope %s: %v", r.Scope, err)
 	}
 	settings, err := gh.ParseExtension(cfg.Extensions[0].Config, nil)
-	if err != nil || len(settings.Labels.Require) != 1 || settings.Labels.Require[0] != "agent" || !strings.Contains(strings.Join(r.Next, "\n"), "labelled agent") {
-		t.Fatalf("require: %+v %v %v", settings.Labels, err, r.Next)
+	if err != nil || len(settings.Labels.Require) != 1 || settings.Labels.Require[0] != "agent" {
+		t.Fatalf("require: %+v %v", settings.Labels, err)
+	}
+	inOrder(t, r.Next, "every open issue labelled agent opened by", "no sandbox", "service install", "claim support#N", "An issue you label agent is seen")
+	if strings.Contains(strings.Join(r.Next, "\n"), "--require") {
+		t.Fatalf("next suggests --require to a scope that has it: %v", r.Next)
+	}
+}
+
+// inOrder fails unless lines say each of wants, in that order.
+func inOrder(t *testing.T, lines []string, wants ...string) {
+	t.Helper()
+	text := strings.Join(lines, "\n")
+	rest := text
+	for _, want := range wants {
+		_, after, ok := strings.Cut(rest, want)
+		if !ok {
+			t.Fatalf("lacks %q, or has it out of order:\n%s", want, text)
+		}
+		rest = after
 	}
 }
 
