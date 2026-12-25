@@ -455,6 +455,49 @@ func TestPageApply(t *testing.T) {
 	}
 }
 
+// An operator who isn't an admin gets no config from the daemon, only that
+// there is one: the page has every change and its controls, says an admin
+// applies them in place of Apply, and never that they don't validate.
+func TestPageSaysAnAdminApplies(t *testing.T) {
+	f, s := candidateFake(t)
+	f.candidate.Ready = true
+	body := decideOf(t, get(t, s, notesHref))
+	for _, want := range []string{"An admin applies them.", `id="change-c1"`, `id="change-c2"`, `value="approve_c1"`, `value="reject_c2"`, `value="validate"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "/pages/apply") || strings.Contains(body, "don't validate") {
+		t.Errorf("Apply is offered, or the changes are called invalid:\n%s", body)
+	}
+	// Posted anyway, it is refused for the role and nothing is sent.
+	form := url.Values{"csrf": {s.csrf}, "work": {sessionID}, "back": {notesHref}}
+	flash := ""
+	for _, c := range do(s.Handler(addr), "POST", "/pages/apply", form, s).Result().Cookies() {
+		if c.Name == flashCookie {
+			flash, _ = url.QueryUnescape(c.Value)
+		}
+	}
+	if !strings.Contains(flash, "needs the admin role") || len(f.applied) != 0 {
+		t.Errorf("apply without the role: %q, applied %q", flash, f.applied)
+	}
+	// Once the session ends, what was approved in it still waits for the
+	// admin.
+	w := f.work[sessionID]
+	w.State = "completed"
+	f.work[sessionID] = w
+	s.cachedWorld(t.Context(), true)
+	ended := notesHref + "?session=" + url.QueryEscape(sessionID)
+	if body := decideOf(t, get(t, s, ended)); !strings.Contains(body, "An admin applies them.") {
+		t.Errorf("after the session ended:\n%s", body)
+	}
+	// An admin is offered Apply instead.
+	f.candidate.ConfigText, f.candidate.CandidateHash = "{}\n", "abc"
+	if body := decideOf(t, get(t, s, ended)); !strings.Contains(body, `action="/pages/apply"`) || strings.Contains(body, "An admin applies them.") {
+		t.Errorf("an admin's page:\n%s", body)
+	}
+}
+
 // A session that ended offers a new one in place of the message box, whose
 // form stays, hidden, for the page to hide it when a session ends live.
 // Undecided changes are no longer offered; approved ones can be applied.

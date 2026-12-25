@@ -82,6 +82,7 @@ box stays out of them, so typing never holds back what the agent says. */}}
         </div>
         {{- if .Apply}}<p class="quiet small">Apply validates the approved changes again and makes them the next generation, but only if the configuration hasn't changed since they were based on it.</p>{{end}}
         {{- end}}
+        {{- if and .Ready (not .Apply)}}<p class="quiet small">The approved changes are ready. An admin applies them.</p>{{end}}
         {{- if .Invalid}}<p class="quiet small">The approved changes don't validate, so there is nothing to apply yet. Validate them to see why.</p>{{end}}
         </section>
         {{- end}}{{end}}
@@ -142,7 +143,7 @@ box stays out of them, so typing never holds back what the agent says. */}}
         {{- range .Panels}}{{template "bench-panel" .}}{{end}}
         {{- with .Changes}}
         <h2 class="section-rule">Changes</h2>
-        <p class="quiet small">Based on generation {{.BaseGeneration}}. Approved changes take effect when you apply them.</p>
+        <p class="quiet small">Based on generation {{.BaseGeneration}}. Approved changes take effect once they are applied.</p>
         <div class="ledger-states"><span><b>{{len .Open}}</b> open</span><span><b>{{.Approved}}</b> approved</span><span><b>{{len .All}}</b> in all</span></div>
         <table class="change-table">
           <thead><tr><th>Change</th><th>What</th><th>State</th></tr></thead>

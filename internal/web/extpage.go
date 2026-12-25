@@ -112,7 +112,7 @@ func sessionLoss(v workView, c *changeReview) string {
 	}
 	if c != nil {
 		dropped, not := len(c.Open), "applied"
-		if c.Apply {
+		if c.Ready {
 			dropped, not = dropped-c.Approved, "approved"
 		}
 		switch {
@@ -159,18 +159,19 @@ type changeReview struct {
 	All            []client.CandidateChange
 	Open           []changeView
 	Approved       int
-	// ApproveAll and Validate are offered when the session lists them;
-	// Apply when the approved changes make a candidate to apply, and
-	// Invalid says why not when some are approved.
+	// ApproveAll and Validate are offered when the session lists them.
 	ApproveAll, Validate *actionView
-	Apply, Invalid       bool
-	Applied              bool
+	// Ready says the approved changes make a candidate to apply, and
+	// Invalid that some are approved and don't. Apply is offered when it is
+	// this operator's to apply, which takes the admin role.
+	Ready, Invalid, Apply bool
+	Applied               bool
 }
 
 // Deciding says the conversation shows the changes with their controls:
 // while some are open and the operator can still act on them. A session that
 // ended takes no decision, but what was approved in it can still be applied.
-func (c *changeReview) Deciding(ended bool) bool { return len(c.Open) > 0 && (!ended || c.Apply) }
+func (c *changeReview) Deciding(ended bool) bool { return len(c.Open) > 0 && (!ended || c.Ready) }
 
 // changeView is a change waiting on the operator, or approved and not yet
 // applied: what it adds and removes (Lines), its edits with their before
@@ -434,7 +435,7 @@ func review(c client.ConfigCandidate, act func(id string) *actionView) *changeRe
 	if len(c.Changes) == 0 {
 		return nil
 	}
-	cr := &changeReview{BaseGeneration: c.BaseGeneration, All: c.Changes, ApproveAll: act(c.ApproveAll), Validate: act(c.Validate), Apply: c.CandidateHash != ""}
+	cr := &changeReview{BaseGeneration: c.BaseGeneration, All: c.Changes, ApproveAll: act(c.ApproveAll), Validate: act(c.Validate), Ready: c.Ready || c.CandidateHash != "", Apply: c.CandidateHash != ""}
 	for _, x := range c.Changes {
 		switch x.State {
 		case changeApplied:
@@ -457,7 +458,7 @@ func review(c client.ConfigCandidate, act func(id string) *actionView) *changeRe
 		}
 		cr.Open = append(cr.Open, cv)
 	}
-	cr.Invalid = cr.Approved > 0 && !cr.Apply
+	cr.Invalid = cr.Approved > 0 && !cr.Ready
 	return cr
 }
 
@@ -557,12 +558,19 @@ func (s *Server) endSession(w http.ResponseWriter, r *http.Request) {
 // errNothingToApply refuses apply while nothing approved makes a candidate.
 var errNothingToApply = &client.Error{Status: http.StatusNotFound, Code: "not_found"}
 
+// errAdminApplies refuses apply to an operator the daemon gave no config to
+// apply, because they don't hold the admin role.
+var errAdminApplies = &client.Error{Status: http.StatusForbidden, Code: "forbidden_role", Message: "applying the approved changes needs the admin role"}
+
 func (s *Server) applyCandidate(ctx context.Context, work string) (client.ConfigApplied, error) {
 	c, err := s.src.WorkConfigCandidate(ctx, work)
 	if err != nil {
 		return client.ConfigApplied{}, err
 	}
 	if c.CandidateHash == "" {
+		if c.Ready {
+			return client.ConfigApplied{}, errAdminApplies
+		}
 		return client.ConfigApplied{}, errNothingToApply
 	}
 	return s.src.ApplyConfigText(ctx, []byte(c.ConfigText), c.CandidateHash, c.BaseGeneration, s.opts.NewKey())

@@ -80,6 +80,8 @@ type managementHarness struct {
 	viewDeadline    func() <-chan time.Time
 	// sandbox, when set, binds each attempt's sandbox as the daemon's
 	// bindSandbox does; attach, when set, is the executors' attach.
+	// candidate, when set, is the configuration a Work proposes.
+	candidate func(domain.Work) management.ConfigCandidate
 	sandbox func(context.Context, runtime.AttemptState, extension.ResourceBroker, func(extension.SandboxPlan) error) (extension.SandboxBroker, extension.ResourceBroker, error)
 	attach  func(context.Context, string, domain.Work) (management.AttachSpec, error)
 	// container, when set, binds each attempt's container as the daemon's
@@ -321,6 +323,12 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 		Verifiers: func(typ string) (management.Verifier, bool) {
 			v, ok := h.verifiers[typ]
 			return v, ok
+		ConfigCandidate: func(_ context.Context, w domain.Work) (management.ConfigCandidate, error) {
+			if h.candidate == nil {
+				return management.ConfigCandidate{}, storage.ErrNotFound
+			}
+			return h.candidate(w), nil
+		},
 		},
 		Actions:       func(context.Context, domain.ID) map[string]extension.ActionProvider { return h.actions },
 		Addresses:     func() map[string]management.AddressProvider { return h.addresses },
