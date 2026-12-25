@@ -135,7 +135,7 @@ roll() (
 	made=$(git --git-dir=../.. pack-objects -q pack < ../roll)
 	rm -f ../roll
 	[ -f "pack-$made.idx" ] || exit 0
-	[ -z "$filter" ] || : > "pack-$made.promisor"
+	[ -z "$filter" ] || true > "pack-$made.promisor" || exit 0
 	for p; do [ "$p" = "pack-$made.pack" ] || rm -f -- "${p%.pack}".*; done
 )
 if have=$(g rev-parse -q --verify "refs/heads/base^{commit}" 2>/dev/null); then

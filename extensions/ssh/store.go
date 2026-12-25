@@ -38,7 +38,10 @@ const (
 	spoolDir = "/var/tmp"
 )
 
-// Scripts for the store, run as its account but for scriptStoreTake.
+// Scripts for the store, run as its account but for scriptStoreTake. A file is
+// made with true, not ":", and tried before an exec opens it: when one of a
+// POSIX shell's special builtins can't open a file the shell exits there, with
+// a code of its own.
 const (
 	storePrelude = `umask 077; B="$HOME/` + storeDir + `"
 `
@@ -52,7 +55,7 @@ if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then echo su
 	// scriptStorePrepare <key> <nonce>: the key's directory and one for the
 	// command, with the execution's toolbelt token, from stdin, and an empty
 	// home.
-	scriptStorePrepare = storePrelude + `mkdir -p "$B/$1" && : > "$B/$1.used" && mkdir "$B/run/$2" "$B/run/$2/home" && cat > "$B/run/$2/token"`
+	scriptStorePrepare = storePrelude + `mkdir -p "$B/$1" && true > "$B/$1.used" && mkdir "$B/run/$2" "$B/run/$2/home" && cat > "$B/run/$2/token"`
 	// scriptStoreRun <key> <nonce> <spool> <env and argv>...: the command in
 	// the key's directory, with an empty environment but its home, a PATH and
 	// its own. With a spool, its output goes to that file, which others can
@@ -60,12 +63,14 @@ if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then echo su
 	scriptStoreRun = storePrelude + `k=$1 n=$2 s=$3; shift 3
 cd "$B/$k" || exit 125
 if [ -n "$s" ]; then
-  mkdir -p "$R` + spoolDir + `" && mkdir -m 711 "$R${s%/*}" && : > "$R$s" && chmod 644 "$R$s" && exec > "$R$s" || exit 125
+  mkdir -p "$R` + spoolDir + `" && mkdir -m 711 "$R${s%/*}" && true > "$R$s" && chmod 644 "$R$s" || exit 125
+  exec > "$R$s"
 fi
 exec env -i HOME="$B/run/$n/home" PATH=` + sitePath + ` "$@"`
 	// scriptStoreTake <spool> <dir> <env and argv>...: the command in dir,
 	// as a site command, with the spool as its stdin.
-	scriptStoreTake = `exec < "$R$1" || exit 125; shift
+	scriptStoreTake = `[ -r "$R$1" ] || exit 125
+exec < "$R$1"; shift
 ` + scriptSiteRun
 	// scriptStoreDone <nonce> <spool>: what the command had removed, with
 	// what an earlier one that was cut short left, and the keys nothing has

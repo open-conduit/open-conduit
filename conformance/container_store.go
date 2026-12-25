@@ -1,7 +1,6 @@
 package conformance
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,7 +22,7 @@ type StoreFixture struct {
 	Dir, Pwd string
 	// Search is where a command at a site looks for the store: "/" for a site
 	// with a filesystem of its own. A fake site that shares the machine
-	// running the check names what a run there could reach.
+	// running the check names what a run there could reach. Dir is within it.
 	Search string
 }
 
@@ -72,9 +71,11 @@ func CheckContainerStore(f StoreFixture) error {
 	// secret is what no command at the site may find. It is made in the
 	// store, so nothing outside has it to begin with but this check.
 	secret := string(extension.StoreKey("conformance", at.ID, at.Store))
+	// bait is what the search for it must find, or it searched nothing.
+	bait := string(extension.StoreKey("conformance", at.ID, at.Store+" bait"))
 	// A site command's home is the run's to write, so it can't be the store's.
 	planted := f.Pwd + "/conformance-home"
-	if res, err := p.SiteRun(ctx, at.ID, sh(`mkdir -p "$1" && echo planted > "$1/planted" && { [ -z "$HOME" ] || echo planted > "$HOME/.conformance-planted"; }`, planted)); err != nil || res.ExitCode != 0 {
+	if res, err := p.SiteRun(ctx, at.ID, sh(`mkdir -p "$1" && printf %s "$2" > "$1/planted" && { [ -z "$HOME" ] || echo planted > "$HOME/.conformance-planted"; }`, planted, bait)); err != nil || res.ExitCode != 0 {
 		return fmt.Errorf("a command at the site can't write where a run can: exit %d, %s (%v)", res.ExitCode, res.Stderr, err)
 	}
 	defer func() {
@@ -134,15 +135,29 @@ cat bytes; rm -f bytes`, &take)
 		return fmt.Errorf("a command in the store that ran and failed: exit %d (%v), want 7", res.From.ExitCode, err)
 	}
 
-	// Nobody at the site can use the directory or find what is in it.
-	found, err := p.SiteRun(ctx, at.ID, sh(`if ls -A "$1" >/dev/null 2>&1 || cat "$1/kept" >/dev/null 2>&1 || { : > "$1/conformance-poison"; } 2>/dev/null; then echo "its directory $1 can be used"; fi
-find "$2" -type f -size -2 -not -path '/proc/*' -not -path '/sys/*' -not -path '/dev/*' -exec grep -l -- "$3" {} + 2>/dev/null
-exit 0`, dir, f.Search, secret))
-	if err != nil {
-		return fmt.Errorf("looking for the store from the site: %v", err)
+	// Nobody at the site can use the directory or find what is in it. (Not
+	// ":" to write the file: it is a special builtin, so a POSIX shell that
+	// can't exits there, before it has looked for anything.)
+	found, err := p.SiteRun(ctx, at.ID, sh(`if ls -A "$1" >/dev/null 2>&1 || cat "$1/kept" >/dev/null 2>&1 || { true > "$1/conformance-poison"; } 2>/dev/null; then echo "its directory $1 can be used"; fi
+find "$2" -type f -size -2 -not -path '/proc/*' -not -path '/sys/*' -not -path '/dev/*' -exec grep -l -e "$3" -e "$4" {} + 2>/dev/null
+exit 0`, dir, f.Search, secret, bait))
+	if err != nil || found.ExitCode != 0 {
+		return fmt.Errorf("looking for the store from the site: exit %d, %s (%v)", found.ExitCode, found.Stderr, err)
 	}
-	if out := bytes.TrimSpace(found.Stdout); len(out) != 0 {
-		return fmt.Errorf("a command at the site reaches the store: %s", out)
+	var baited bool
+	var reached []string
+	for _, line := range strings.Split(strings.TrimSpace(string(found.Stdout)), "\n") {
+		if strings.HasSuffix(line, "/conformance-home/planted") {
+			baited = true
+		} else if line != "" {
+			reached = append(reached, line)
+		}
+	}
+	if len(reached) != 0 {
+		return fmt.Errorf("a command at the site reaches the store: %s", strings.Join(reached, "\n"))
+	}
+	if !baited {
+		return fmt.Errorf("a command at the site that searched %s didn't find a file in %s, so it can't show the store is out of reach", f.Search, f.Pwd)
 	}
 	if res, err = in(key, `[ ! -e conformance-poison ] && [ "$(cat kept)" = "$1" ]`, nil, secret); err != nil || res.From.ExitCode != 0 {
 		return fmt.Errorf("a command at the site changed what is in the store (%v)", err)

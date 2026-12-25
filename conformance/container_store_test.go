@@ -141,19 +141,21 @@ func TestCheckContainerStore(t *testing.T) {
 	for _, tc := range []struct {
 		name, want string
 		spoil      func(*storeProvider)
+		search     string // where the site looks, "" for everywhere
 	}{
-		{"keeps the contract", "", func(*storeProvider) {}},
-		{"no store", "names no store", func(p *storeProvider) { p.unnamed = true }},
-		{"another name each time", "names the store", func(p *storeProvider) { p.renames = true }},
-		{"nothing kept", "isn't there", func(p *storeProvider) { p.forgets = true }},
-		{"one directory for every key", "another key's command", func(p *storeProvider) { p.shares = true }},
-		{"the site's home", "home isn't an empty directory", func(p *storeProvider) { p.siteHome = true }},
-		{"one home", "home holds what another command left", func(p *storeProvider) { p.keepsHome = true }},
-		{"output cut short", "the command at the site was given", func(p *storeProvider) { p.cutsShort = true }},
-		{"output in the result", "as well as given", func(p *storeProvider) { p.echoes = true }},
-		{"a failure hidden", "ran and failed", func(p *storeProvider) { p.hides = true }},
-		{"open to the site", "reaches the store", func(p *storeProvider) { p.open = true }},
-		{"spilled at the site", "reaches the store", func(p *storeProvider) { p.spills = true }},
+		{"keeps the contract", "", func(*storeProvider) {}, ""},
+		{"no store", "names no store", func(p *storeProvider) { p.unnamed = true }, ""},
+		{"another name each time", "names the store", func(p *storeProvider) { p.renames = true }, ""},
+		{"nothing kept", "isn't there", func(p *storeProvider) { p.forgets = true }, ""},
+		{"one directory for every key", "another key's command", func(p *storeProvider) { p.shares = true }, ""},
+		{"the site's home", "home isn't an empty directory", func(p *storeProvider) { p.siteHome = true }, ""},
+		{"one home", "home holds what another command left", func(p *storeProvider) { p.keepsHome = true }, ""},
+		{"output cut short", "the command at the site was given", func(p *storeProvider) { p.cutsShort = true }, ""},
+		{"output in the result", "as well as given", func(p *storeProvider) { p.echoes = true }, ""},
+		{"a failure hidden", "ran and failed", func(p *storeProvider) { p.hides = true }, ""},
+		{"open to the site", "reaches the store", func(p *storeProvider) { p.open = true }, ""},
+		{"spilled at the site", "reaches the store", func(p *storeProvider) { p.spills = true }, ""},
+		{"a search that finds nothing", "can't show the store is out of reach", func(*storeProvider) {}, "site/home"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, err := filepath.EvalSymlinks(t.TempDir())
@@ -167,7 +169,7 @@ func TestCheckContainerStore(t *testing.T) {
 			}
 			p := &storeProvider{root: root}
 			tc.spoil(p)
-			err = CheckContainerStore(StoreFixture{Provider: p, Dir: filepath.Join(root, "site/work"), Search: root})
+			err = CheckContainerStore(StoreFixture{Provider: p, Dir: filepath.Join(root, "site/work"), Search: filepath.Join(root, tc.search)})
 			if tc.want == "" {
 				if err != nil {
 					t.Fatal(err)
