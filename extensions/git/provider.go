@@ -940,9 +940,7 @@ func (p *Provider) abandon(ctx context.Context, l *lease, log io.Writer, cause e
 	logf(log, "%s", cause)
 	ctx, cancel := afterwards(ctx)
 	defer cancel()
-	unmade := *l
-	unmade.Branch = ""
-	if err := p.removeWorkspace(ctx, unmade); err != nil {
+	if err := p.removeWorkspace(ctx, *l, false); err != nil {
 		l.State, l.Code = stateCleanupFailed, "cleanup_failed"
 		_ = p.save(l)
 		logf(log, "couldn't clear the unfinished workspace; it will be removed later")
@@ -960,11 +958,12 @@ func (p *Provider) owned(path string) bool {
 	return err == nil && refName.MatchString(rel)
 }
 
-// removeWorkspace stops stray processes in the workspace, removes the
-// worktree and prunes it. The branch is kept, so nothing committed is lost: a
-// clone's branch is first saved into the checkout when it has commits no
-// remote has.
-func (p *Provider) removeWorkspace(ctx context.Context, l lease) error {
+// removeWorkspace stops stray processes in the workspace and removes it, with
+// the checkout's record of a worktree. With save, what was committed there is
+// kept: a worktree's branches are the checkout's, and commits that would go
+// with the workspace, on a clone's branches or a detached HEAD, are first
+// saved into the checkout (saveClone, saveDetached).
+func (p *Provider) removeWorkspace(ctx context.Context, l lease, save bool) error {
 	if l.Path == "" || !p.owned(l.Path) {
 		return nil // Shared leases (the main checkout) are never removed.
 	}
@@ -977,13 +976,20 @@ func (p *Provider) removeWorkspace(ctx context.Context, l lease) error {
 	}
 	defer p.lock("repo:" + l.Checkout)()
 	if isClone(l) {
-		if there {
-			if err := p.saveBranch(ctx, l); err != nil {
+		if !there {
+			return nil
+		}
+		if save {
+			if err := p.saveClone(ctx, l); err != nil {
 				return err
 			}
-			return os.RemoveAll(l.Path)
 		}
-		return nil
+		return os.RemoveAll(l.Path)
+	}
+	if save {
+		if err := p.saveDetached(ctx, l); err != nil {
+			return err
+		}
 	}
 	if there {
 		_, _ = p.git(ctx, l.Checkout, "worktree", "remove", "--force", l.Path)
@@ -992,7 +998,9 @@ func (p *Provider) removeWorkspace(ctx context.Context, l lease) error {
 		}
 	}
 	if exists(l.Checkout) {
-		_, _ = p.git(ctx, l.Checkout, "worktree", "prune")
+		// Only this one's record: a prune would drop those of other worktrees
+		// that aren't whole, and the commits only their HEAD has.
+		_ = p.forget(ctx, l.Checkout, l.Path)
 	}
 	return nil
 }
@@ -1120,7 +1128,7 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 		if l.Site != "" {
 			return p.reconcileAtSite(ctx, &l, retain, report)
 		}
-		if err := p.removeWorkspace(ctx, l); err != nil {
+		if err := p.removeWorkspace(ctx, l, true); err != nil {
 			l.State, l.Code = stateCleanupFailed, "cleanup_failed"
 			l.Attempts++
 			report.Attention = append(report.Attention, extension.ResourceLeaseReport{Ref: l.Ref, Mode: l.Mode, State: l.State, Code: l.Code})

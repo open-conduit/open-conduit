@@ -136,8 +136,8 @@ printf '%s\n' "$base"
 `
 	// siteScriptInfo <dir> <remote> <base>: whether dir is still a clone of
 	// its own (exit 2 when nothing is there, 5 when something else is), and
-	// its head, branch, uncommitted paths, commits no remote-tracking
-	// branch has, and siteBaseline's two.
+	// its head, branch, uncommitted paths, commits on HEAD or any branch
+	// that no remote-tracking branch has, and siteBaseline's two.
 	// Any other exit code means git couldn't say, never that there is
 	// nothing. Renames aren't looked for: finding one compares contents,
 	// which a partial clone may not have.
@@ -154,7 +154,7 @@ case $? in 0) ;; 1) head= ;; *) exit 4;; esac
 branch=$(g symbolic-ref -q --short HEAD || true)
 changes=$(g status --porcelain --no-renames --ignore-submodules=all -- .) || exit 4
 if [ -n "$changes" ]; then dirty=$(printf '%s\n' "$changes" | wc -l | tr -d ' '); else dirty=0; fi
-if [ -n "$head" ]; then unpushed=$(g rev-list --count HEAD --not --remotes) || exit 4; else unpushed=0; fi
+unpushed=$(g rev-list --count ${head:+HEAD} --branches --not --remotes) || exit 4
 ` + siteBaseline + `printf 'head=%s\nbranch=%s\ndirty=%s\nunpushed=%s\nsnapshot=%s\nupstream=%s\n' "$head" "$branch" "$dirty" "$unpushed" "$snapshot" "$upstream"
 `
 	// siteScriptLook <dir> <remote> <base> <url>: the version the clone holds
