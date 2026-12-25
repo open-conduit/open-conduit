@@ -357,7 +357,7 @@ func renderTurnLimit(e domain.Event) string {
 	if p.TimeoutSeconds > 0 {
 		limit += " of " + spell(time.Duration(p.TimeoutSeconds)*time.Second)
 	}
-	return "### Your last turn ended at its time limit\nYour last turn ran for " + limit + " and was stopped partway through, perhaps in the middle of a command. Nothing failed. See where it got to (the workspace, anything it had started) and carry on from there. A single step that runs long belongs in a task (`" + OpTaskStart + "`), which outlives the turn."
+	return "### Your last turn ended at its time limit\nYour last turn ran for " + limit + " and was stopped partway through, perhaps in the middle of a command. Nothing failed. See where it got to (the workspace, anything it had started) and carry on from there. If your toolbelt lists `" + OpTaskStart + "`, run a single step that takes long as a task, which outlives the turn."
 }
 
 // spell is a time limit in words: "1 hour", "90 minutes", "45s".
