@@ -1,4 +1,11 @@
-# How this project reviews docs
+# How this project reviews PRs
+
+## Before you approve
+
+- **Check the issue's "Done when".** Each line is shown by a test in the diff, by what the PR says was run and seen, or by a follow-up issue held until the PR merges. A line that is none of these is a P2: name the line.
+- **A push that answers your finding is new code.** Review everything it adds as you would on a first turn, not only whether it answers you, and say in the review what else it added. A new field or method in a public contract, a new setting, a cache, or a change to what an existing config does gets the principles again.
+
+## Docs
 
 The project's rule for docs:
 
