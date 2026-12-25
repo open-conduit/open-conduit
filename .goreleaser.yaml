@@ -128,7 +128,7 @@ homebrew_casks:
     # removed (bootstrap.ErrInstallRemoved) and launchd starts the new one.
     # The label is launchdLabel in internal/cli/service.go.
     caveats: |
-      Run the daemon in the background (a per-user launchd service that starts at login):
+      Run the daemon in the background (a per-user service that starts at login):
         open-conduit service install
       Upgrades restart it on the new version. Remove it with
       open-conduit service uninstall before brew uninstall, or use brew uninstall --zap.
