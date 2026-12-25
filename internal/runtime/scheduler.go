@@ -2408,14 +2408,6 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 	if s.options.Toolbelt != nil {
 		s.options.Toolbelt.options.CutOffs.forget(ref.ExecutionID)
 	}
-	if retried {
-		return nil
-	}
-	if result.Outcome.Kind != domain.OutcomeFailed {
-		// Best effort: a turn told again that its workspace was made again
-		// loses nothing, and the result is already recorded.
-		_ = s.toldResource(ctx, ref.ExecutionID)
-	}
 	return nil
 }
 func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result extension.Result) error {

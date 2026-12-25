@@ -372,42 +372,24 @@ func RefreshedResourceInTx(tx storage.Tx, work domain.ID, of extension.BindingRe
 	return from, putJSON(tx, resourceNamespace, key, now)
 }
 
-// toldResource records that a turn of the attempt's Work ended normally, so
-// the Work's next one need not be told again what this one was
-// (ResourceNews).
-func (s *Scheduler) toldResource(ctx context.Context, execution domain.ID) error {
-	read := func(tx storage.Tx) (r workResource, err error) {
-		x, err := tx.Execution(execution)
-		if err != nil {
-			return r, err
-		}
-		err = getJSON(tx, resourceNamespace, identity(string(x.WorkID)), &r)
-		if errors.Is(err, storage.ErrNotFound) {
-			err = nil
-		}
-		return r, err
-	}
-	var r workResource
-	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) (err error) {
-		r, err = read(tx)
-		return err
-	}); err != nil || !r.untold() {
+// toldResourceInTx records that a turn of the Work ended normally, so the
+// Work's next one need not be told again what this one was (ResourceNews). It
+// is part of the transition that ends the turn (turnEndedInTx): the next turn
+// may launch as soon as that commits, and what its launch records is its own
+// to be told.
+func toldResourceInTx(tx storage.Tx, work domain.ID) error {
+	r, err := workResourceInTx(tx, work)
+	if err != nil || !r.untold() {
 		return err
 	}
-	return s.transact(ctx, nil, func(tx storage.Tx) error {
-		r, err := read(tx)
-		if err != nil || !r.untold() {
-			return err
-		}
-		r.Remade, r.MovedFrom, r.LatestTold = false, "", r.behind()
-		switch r.Ask {
-		case askMade:
-			r.Ask = askHeld
-		case askFailed:
-			r.Ask, r.Problem = askNone, ""
-		}
-		return putJSON(tx, resourceNamespace, identity(string(r.WorkID)), r)
-	})
+	r.Remade, r.MovedFrom, r.LatestTold = false, "", r.behind()
+	switch r.Ask {
+	case askMade:
+		r.Ask = askHeld
+	case askFailed:
+		r.Ask, r.Problem = askNone, ""
+	}
+	return putJSON(tx, resourceNamespace, identity(string(work)), r)
 }
 
 // untold reports whether the Work's turns still have something to be told.

@@ -10,7 +10,11 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// turnEndedInTx publishes the turn-ended Event of an execution whose outcome
+// turnEndedInTx is what the runtime does in the transition that ends an
+// execution's turn. Unless the turn failed, what it was told of its Work's
+// resource is settled (toldResourceInTx); a failed one leaves it to its retry.
+//
+// It also publishes the turn-ended Event of an execution whose outcome
 // declares a turn (domain.TurnSchema) in any status of the right shape
 // (domain.ValidTurnStatus; the core reads no meaning into it), in the
 // transition that stores the
@@ -23,6 +27,11 @@ import (
 // A turn of child Work that hands back a result and leaves the Work open
 // also reports it to the parent (childReportedInTx).
 func (s *Scheduler) turnEndedInTx(tx storage.Tx, x domain.Execution, now time.Time) error {
+	if x.State != domain.ExecutionFailed {
+		if err := toldResourceInTx(tx, x.WorkID); err != nil {
+			return err
+		}
+	}
 	if err := childReportedInTx(tx, now, x); err != nil {
 		return err
 	}
