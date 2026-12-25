@@ -149,6 +149,10 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 	if !ok {
 		return extension.Skip("the key is not a Slack thread"), nil
 	}
+	if !s.Reaches(channel) {
+		// Accepted before the channel was taken off the entry's list.
+		return extension.Skip("the entry no longer watches channel " + channel), nil
+	}
 	// A route's channels choose the binding a conversation runs on. A
 	// thread a posting Work owns runs on that Work's binding instead, so
 	// every slack route takes its messages.

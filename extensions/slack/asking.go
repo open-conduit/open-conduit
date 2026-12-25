@@ -334,7 +334,7 @@ func (p *Projector) closePrompts(ctx context.Context, limit int) (int, []string,
 		rows, err := tx.List(p.ns, "intent/")
 		for _, row := range rows {
 			var rec intentRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.Asks != nil && !rec.Closed && rec.State == IntentPosted && rec.TS != "" {
+			if json.Unmarshal(row.Value, &rec) == nil && rec.Asks != nil && !rec.Closed && rec.State == IntentPosted && rec.TS != "" && p.Settings().Reaches(rec.Channel) {
 				posted = append(posted, open{row.Key, rec})
 			}
 		}
@@ -352,7 +352,7 @@ func (p *Projector) closePrompts(ctx context.Context, limit int) (int, []string,
 		rs, ok := requests[o.rec.Work]
 		if !ok {
 			var err error
-			if rs, err = p.o.Requests(ctx, domain.ID(p.o.Settings.Scope), o.rec.Work); err != nil {
+			if rs, err = p.o.Requests(ctx, domain.ID(p.Settings().Scope), o.rec.Work); err != nil {
 				p.hostRefused("requests", err)
 				continue
 			}
@@ -370,7 +370,7 @@ func (p *Projector) closePrompts(ctx context.Context, limit int) (int, []string,
 			}
 			line = ended(r.Request)
 		}
-		if !settled || p.o.Settings.Projection.DryRun {
+		if !settled || p.Settings().Projection.DryRun {
 			continue
 		}
 		n++

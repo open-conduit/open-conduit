@@ -3,6 +3,9 @@ package slack
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strings"
 	"testing"
@@ -32,8 +35,8 @@ func TestSocketsStartAfterRegistrationAndRefusalsShow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &source{name: "slack/eng/e", settings: settings, client: client, projector: projector, socket: NewSocket(client, SocketOptions{})}
-	x.sources[s.settings.Namespace] = s
+	s := &source{name: "slack/eng/e", settings: live(settings), client: client, projector: projector, socket: NewSocket(client, SocketOptions{})}
+	x.sources[s.settings.get().Namespace] = s
 	if s.stop != nil {
 		t.Fatal("a receiver started before the sockets task")
 	}
@@ -116,12 +119,12 @@ func TestForeignRecordsOnlyWorkUnknownHere(t *testing.T) {
 func TestAddresses(t *testing.T) {
 	x := New()
 	for _, s := range []*source{
-		{name: "slack/eng/a", connection: "app", shared: true, settings: Settings{Namespace: "slack/A", Receiver: ReceiverHTTP}},
-		{name: "slack/eng/b", connection: "own", settings: Settings{Namespace: "slack/B", Receiver: ReceiverHTTP, SigningSecret: "sign"}},
-		{name: "slack/eng/c", connection: "app", shared: true, settings: Settings{Namespace: "slack/C", Receiver: ReceiverSocket}},
-		{name: "slack/eng/d", connection: "own", settings: Settings{Namespace: "slack/D", Receiver: ReceiverHTTP}},
+		{name: "slack/eng/a", connection: "app", shared: true, settings: live(Settings{Namespace: "slack/A", Receiver: ReceiverHTTP})},
+		{name: "slack/eng/b", connection: "own", settings: live(Settings{Namespace: "slack/B", Receiver: ReceiverHTTP, SigningSecret: "sign"})},
+		{name: "slack/eng/c", connection: "app", shared: true, settings: live(Settings{Namespace: "slack/C", Receiver: ReceiverSocket})},
+		{name: "slack/eng/d", connection: "own", settings: live(Settings{Namespace: "slack/D", Receiver: ReceiverHTTP})},
 	} {
-		x.sources[s.settings.Namespace] = s
+		x.sources[s.settings.get().Namespace] = s
 	}
 	as, err := x.DeliveryAddresses(context.Background())
 	if err != nil {
@@ -137,5 +140,40 @@ func TestAddresses(t *testing.T) {
 	want := "slack/eng/a[events]=/slack/app slack/eng/a[interactivity]=/slack/app/interactivity slack/eng/b[events]=/slack/eng/b slack/eng/b[interactivity]=/slack/eng/b/interactivity"
 	if strings.Join(got, " ") != want {
 		t.Fatalf("addresses\n%s\nwant\n%s", strings.Join(got, " "), want)
+	}
+}
+
+// A large file takes a while to send. When its channel is taken off the
+// entry's list meanwhile, it is never shared there.
+func TestAFileIsNotSharedInAChannelTakenAwayWhileItIsSent(t *testing.T) {
+	var called []string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = append(called, strings.Trim(r.URL.Path, "/"))
+		_, _ = io.WriteString(w, `{"ok":true,"upload_url":"`+srv.URL+`/sent","file_id":"F1"}`)
+	}))
+	defer srv.Close()
+	client, err := NewClient(ConnectionConfig{APIURL: srv.URL}, func(context.Context, string) (string, error) { return "xoxb-test", nil }, ClientOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := Settings{Namespace: "slack/T1", Channels: []string{"C1", "C2"}}
+	p, err := NewProjector(ProjectorOptions{Store: claimStore{&claimTx{kv: map[string][]byte{}}}, Client: client, Settings: settings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := ContentUpload(UploadIntent{ID: "call/1", Work: "w", Channel: "C1", Thread: "1700000000.000001", Name: "a.png", Title: "a"}, []byte("png"))
+	open := in.Open
+	in.Open = func(ctx context.Context) (io.ReadCloser, error) {
+		settings.Channels = []string{"C2"}
+		p.settings.set(settings)
+		return open(ctx)
+	}
+	state, err := p.Upload(context.Background(), in)
+	if err != nil || state != IntentFailed || strings.Join(called, " ") != "files.getUploadURLExternal sent" {
+		t.Fatalf("upload %s %v, calls %v", state, err, called)
+	}
+	if st, err := p.LookupUpload(context.Background(), in.ID); err != nil || st.Code != CodeUnwatched {
+		t.Fatalf("the record says %+v %v", st, err)
 	}
 }

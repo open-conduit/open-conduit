@@ -68,6 +68,10 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 	a := at("eng", "a", "slack/a", "")
 	unconnected := at("eng", "broken", "slack/broken", "")
 	unconnected.Connection = nil
+	more := at("ops", "b", "slack/b", "")
+	more.Config = json.RawMessage(strings.Replace(string(more.Config), `"channels":["`, `"channels":["`+chanB+`","`, 1))
+	moved := at("ops", "b", "slack/b", "")
+	moved.Connection = &protocol.ConnectionEntry{ID: "other", Type: slack.Type, Config: conn.Config, Secrets: conn.Secrets}
 	for _, step := range []struct {
 		name           string
 		entries        []protocol.ConfigEntry
@@ -79,6 +83,8 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 		{"two entries and one that can't register", []protocol.ConfigEntry{a, at("web", "b", "slack/b", ""), unconnected}, "slack/eng/a=slack/a slack/web/b=slack/b", 2, 2, 0, "slack_connection_required"},
 		{"moved to another scope", []protocol.ConfigEntry{a, at("ops", "b", "slack/b", "")}, "slack/eng/a=slack/a slack/ops/b=slack/b", 2, 3, 1, ""},
 		{"changed in place", []protocol.ConfigEntry{a, at("ops", "b", "slack/b", `,"history_hours":48`)}, "slack/eng/a=slack/a slack/ops/b=slack/b", 2, 3, 2, "restart_required"},
+		{"given another channel", []protocol.ConfigEntry{a, more}, "slack/eng/a=slack/a slack/ops/b=slack/b", 2, 3, 2, ""},
+		{"given another connection", []protocol.ConfigEntry{a, moved}, "slack/eng/a=slack/a slack/ops/b=slack/b", 2, 3, 2, "restart_required"},
 		{"one removed", []protocol.ConfigEntry{a}, "slack/eng/a=slack/a", 1, 3, 1, ""},
 		{"added back", []protocol.ConfigEntry{a, at("ops", "b", "slack/b", "")}, "slack/eng/a=slack/a slack/ops/b=slack/b", 2, 4, 1, ""},
 		{"every one removed", nil, "", 0, 4, 0, ""},

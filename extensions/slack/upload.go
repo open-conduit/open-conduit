@@ -123,7 +123,7 @@ func (p *Projector) Upload(ctx context.Context, in UploadIntent) (string, error)
 		// needs only the file's ID.
 		return p.share(ctx, key, rec, true)
 	}
-	if p.o.Settings.Projection.DryRun {
+	if p.Settings().Projection.DryRun {
 		return rec.State, nil
 	}
 	uploadURL, file, err := p.o.Client.UploadURL(ctx, in.Name, int(in.Size))
@@ -172,6 +172,9 @@ func (p *Projector) Upload(ctx context.Context, in UploadIntent) (string, error)
 // there is shared again. caller says a tool call waits for the answer
 // (Intent.Caller).
 func (p *Projector) share(ctx context.Context, key string, rec uploadRecord, caller bool) (string, error) {
+	if !p.Settings().Reaches(rec.Channel) {
+		return p.finishUpload(ctx, key, IntentFailed, rec.File, CodeUnwatched, false)
+	}
 	if p.o.Now().Sub(rec.AttemptedAt) < p.o.SearchDelay {
 		return rec.State, nil
 	}
@@ -180,7 +183,7 @@ func (p *Projector) share(ctx context.Context, key string, rec uploadRecord, cal
 	} else if found {
 		return p.finishUpload(ctx, key, IntentPosted, rec.File, "", true)
 	}
-	if p.o.Settings.Projection.DryRun {
+	if p.Settings().Projection.DryRun {
 		return rec.State, nil
 	}
 	var attempted uploadRecord
@@ -207,6 +210,9 @@ func (p *Projector) share(ctx context.Context, key string, rec uploadRecord, cal
 // earlier share's answer was lost, so a refusal may mean it was made after
 // all: the thread is read once more before the upload is called failed.
 func (p *Projector) complete(ctx context.Context, key string, rec uploadRecord, again, caller bool) (string, error) {
+	if !p.Settings().Reaches(rec.Channel) { // taken away while the content was sent
+		return p.finishUpload(ctx, key, IntentFailed, rec.File, CodeUnwatched, false)
+	}
 	err := p.o.Client.CompleteUpload(ctx, rec.File, rec.Title, rec.Channel, rec.Thread)
 	var limit *RateLimitError
 	refused, isRefused := refusedBy(err)

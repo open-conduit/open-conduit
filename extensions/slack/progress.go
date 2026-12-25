@@ -215,7 +215,7 @@ func (c conversation) unsettled() bool {
 // so the cursor waits for this (converge): on an error it stays, and it stays
 // before the Work in left, whose messages couldn't be recorded.
 func (p *Projector) progressRuns(ctx context.Context, changed []domain.Work) (runs []*runView, left []domain.ID, err error) {
-	if !p.o.Settings.Progress {
+	if !p.Settings().Progress {
 		return nil, nil, p.progressOff(ctx)
 	}
 	since, convs, err := p.conversations(ctx, changed)
@@ -321,7 +321,7 @@ func (p *Projector) conversations(ctx context.Context, changed []domain.Work) (s
 				pending[rec.Work] = append(pending[rec.Work], rec)
 			}
 		}
-		works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope), Kind: WorkKind, States: storage.LiveWorkStates})
+		works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.Settings().Scope), Kind: WorkKind, States: storage.LiveWorkStates})
 		if err != nil {
 			return err
 		}
@@ -351,12 +351,12 @@ func (p *Projector) conversations(ctx context.Context, changed []domain.Work) (s
 		}
 		sort.Slice(works, func(i, j int) bool { return works[i].ID < works[j].ID })
 		for _, w := range works {
-			if string(w.ScopeID) != p.o.Settings.Scope || w.Kind != WorkKind {
+			if string(w.ScopeID) != p.Settings().Scope || w.Kind != WorkKind {
 				continue
 			}
 			c := conversation{work: w, recs: pending[w.ID]}
 			var ok bool
-			if c.channel, c.thread, ok = p.Thread(w); !ok {
+			if c.channel, c.thread, ok = p.Thread(w); !ok || !p.Settings().Reaches(c.channel) {
 				continue
 			}
 			sort.Slice(c.recs, func(i, j int) bool { return c.recs[i].Seq < c.recs[j].Seq })
@@ -537,7 +537,7 @@ func (c conversation) runs(turns map[domain.ID]turnStart, failure *failedRun, bi
 
 // askersOf are each of kids' subtrees, when the entry shows child requests.
 func (p *Projector) askersOf(tx storage.Tx, kids []domain.Work, f *family) (map[domain.ID][]asker, error) {
-	if !p.o.Settings.ChildRequests || p.o.Requests == nil {
+	if !p.Settings().ChildRequests || p.o.Requests == nil {
 		return nil, nil
 	}
 	out := map[domain.ID][]asker{}
@@ -578,7 +578,7 @@ func (p *Projector) messagesSince(tx storage.Tx, w domain.Work, channel, thread 
 		for _, a := range page {
 			after = a.Sequence
 			e := a.Event
-			if e.Type != TypeMessageHuman || e.Source != p.o.Settings.Namespace || !a.Routed || a.RoutedWorkID != w.ID || a.Disposition == extension.DispositionAttach || e.Data.Schema != SchemaMessage {
+			if e.Type != TypeMessageHuman || e.Source != p.Settings().Namespace || !a.Routed || a.RoutedWorkID != w.ID || a.Disposition == extension.DispositionAttach || e.Data.Schema != SchemaMessage {
 				continue
 			}
 			var pl MessagePayload
@@ -739,7 +739,7 @@ func planTask(id, title, status string) map[string]any {
 // what is shown, so an unchanged plan is never sent again.
 func (p *Projector) progressBlocks(work domain.ID, pl runPlan) ([]map[string]any, string) {
 	// Stop is shown only where a press can be received (Settings.Presses).
-	stop := pl.live && len(p.o.Settings.StopUsers) > 0 && p.o.Settings.Presses()
+	stop := pl.live && len(p.Settings().StopUsers) > 0 && p.Settings().Presses()
 	raw, _ := json.Marshal([]any{pl.title, pl.tasks, stop})
 	d := digest(string(raw))[:16]
 	blocks := []map[string]any{{"type": "plan", "block_id": "oc_plan_" + d, "title": pl.title, "tasks": pl.tasks}}
@@ -779,7 +779,7 @@ func (p *Projector) steps(ctx context.Context, v *runView, waits []domain.Wait) 
 	w := v.work
 	if !v.rec.Ended && !w.State.Terminal() {
 		if p.o.Actions != nil && (w.State == domain.WorkWaiting || w.State == domain.WorkReady) {
-			offers, err := p.o.Actions(ctx, domain.ID(p.o.Settings.Scope), w.ID)
+			offers, err := p.o.Actions(ctx, domain.ID(p.Settings().Scope), w.ID)
 			if err != nil {
 				p.hostRefused("actions", err)
 			}
@@ -952,7 +952,7 @@ func (p *Projector) syncShown(ctx context.Context, v *runView) (int, error) {
 // reacted reports whether the person's message carries the reaction v shows,
 // or can't carry one. A dry run sets none.
 func (p *Projector) reacted(v *runView) bool {
-	return p.o.Settings.Projection.DryRun || v.rec.Reaction == v.show.reaction || v.rec.Message == "" || v.rec.MessageGone
+	return p.Settings().Projection.DryRun || v.rec.Reaction == v.show.reaction || v.rec.Message == "" || v.rec.MessageGone
 }
 
 // syncMessage brings one run's progress message up to date with what it
@@ -963,7 +963,7 @@ func (p *Projector) syncMessage(ctx context.Context, v *runView) (int, error) {
 		return 0, nil
 	}
 	changed, settled := 0, true
-	if !p.o.Settings.Projection.DryRun {
+	if !p.Settings().Projection.DryRun {
 		var err error
 		if changed, settled, err = p.message(ctx, v); err != nil {
 			return changed, err
@@ -992,7 +992,7 @@ func (p *Projector) message(ctx context.Context, v *runView) (changed int, settl
 	}
 	blocks, d := p.progressBlocks(v.work.ID, pl)
 	if st.State != IntentPosted {
-		due := pl.live && (pl.detail || p.o.Now().Sub(rec.Since) >= p.o.Settings.ProgressAfter)
+		due := pl.live && (pl.detail || p.o.Now().Sub(rec.Since) >= p.Settings().ProgressAfter)
 		if !due && st.State != IntentAttempted {
 			return 0, true, nil
 		}
@@ -1083,9 +1083,9 @@ func (p *Projector) stop(ctx context.Context, in interaction, value, at string) 
 	msg := ""
 	var err error
 	switch {
-	case p.o.Cancel == nil || !p.o.Settings.Progress:
+	case p.o.Cancel == nil || !p.Settings().Progress:
 		return nil
-	case !p.o.Settings.MayStop(user):
+	case !p.Settings().MayStop(user):
 		msg = "You are not one of the people who may stop this run."
 	default:
 		msg, err = p.cancel(ctx, v.Work, in.Container.ChannelID, user, at)
@@ -1094,7 +1094,7 @@ func (p *Projector) stop(ctx context.Context, in interaction, value, at string) 
 	if thread == "" {
 		thread = in.Container.MessageTS
 	}
-	if p.o.Settings.Projection.DryRun || msg == "" {
+	if p.Settings().Projection.DryRun || msg == "" {
 		return err
 	}
 	if e := p.o.Client.PostEphemeral(ctx, Ephemeral{Channel: in.Container.ChannelID, User: user, ThreadTS: thread, Text: msg}); e != nil && err == nil {
@@ -1119,7 +1119,7 @@ func (p *Projector) cancel(ctx context.Context, work domain.ID, channel, user, a
 			return "", err
 		}
 		c, _, ok := p.Thread(w)
-		if !ok || c != channel || string(w.ScopeID) != p.o.Settings.Scope || w.Kind != WorkKind {
+		if !ok || c != channel || string(w.ScopeID) != p.Settings().Scope || w.Kind != WorkKind {
 			return "", nil
 		}
 		if w.State.Terminal() {

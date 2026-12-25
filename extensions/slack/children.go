@@ -55,7 +55,7 @@ func latestAttempt(tx storage.Tx, w domain.ID) (domain.Execution, error) {
 // who names the agent asking: its binding's Slack identity, else its
 // binding, else its title, else its kind.
 func (p *Projector) who(w domain.Work, binding string) string {
-	if id, ok := p.o.Settings.IdentityOf(binding); ok && strings.TrimSpace(id.Username) != "" {
+	if id, ok := p.Settings().IdentityOf(binding); ok && strings.TrimSpace(id.Username) != "" {
 		return strings.TrimSpace(id.Username)
 	}
 	if binding != "" {
@@ -113,12 +113,12 @@ type childRequest struct {
 // requestsOf lists each asker's requests. A provider that fails now is
 // asked again next pass.
 func (p *Projector) requestsOf(ctx context.Context, as []asker) []childRequest {
-	if p.o.Requests == nil || !p.o.Settings.ChildRequests {
+	if p.o.Requests == nil || !p.Settings().ChildRequests {
 		return nil
 	}
 	var out []childRequest
 	for _, a := range as {
-		rs, err := p.o.Requests(ctx, domain.ID(p.o.Settings.Scope), a.work.ID)
+		rs, err := p.o.Requests(ctx, domain.ID(p.Settings().Scope), a.work.ID)
 		if err != nil {
 			p.hostRefused("requests", err)
 			continue
@@ -184,7 +184,7 @@ func slackAnswers(responders []string) bool {
 // Slack person may answer, in the thread of the child's nearest ancestor
 // that is a conversation, with the buttons of the action that answers it.
 func (p *Projector) childPrompts(ctx context.Context) ([]Intent, error) {
-	if !p.o.Settings.ChildRequests || p.o.Requests == nil || p.o.Actions == nil {
+	if !p.Settings().ChildRequests || p.o.Requests == nil || p.o.Actions == nil {
 		return nil, nil
 	}
 	type held struct {
@@ -194,7 +194,7 @@ func (p *Projector) childPrompts(ctx context.Context) ([]Intent, error) {
 	var hs []held
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		hs = nil
-		works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope), States: askingStates})
+		works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.Settings().Scope), States: askingStates})
 		if err != nil {
 			return err
 		}
@@ -250,7 +250,7 @@ func (p *Projector) childPrompts(ctx context.Context) ([]Intent, error) {
 				continue
 			}
 			if offers == nil {
-				if offers, err = p.o.Actions(ctx, domain.ID(p.o.Settings.Scope), h.work.ID); err != nil {
+				if offers, err = p.o.Actions(ctx, domain.ID(p.Settings().Scope), h.work.ID); err != nil {
 					p.hostRefused("actions", err)
 					break
 				}
@@ -260,7 +260,7 @@ func (p *Projector) childPrompts(ctx context.Context) ([]Intent, error) {
 					continue
 				}
 				req := r.Request
-				in, ok := asked{who: h.who, work: h.work.ID, offer: o, request: &req, replies: !p.o.Settings.Presses()}.intent(h.channel, h.thread, h.binding)
+				in, ok := asked{who: h.who, work: h.work.ID, offer: o, request: &req, replies: !p.Settings().Presses()}.intent(h.channel, h.thread, h.binding)
 				if !ok {
 					continue
 				}

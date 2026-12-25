@@ -73,8 +73,12 @@ A route with neither claims everything the entry observes, and one with only `ch
 
 - **Secrets are read when needed**, and again after Slack refuses one, so a rotated token needs no restart.
   A failure never shows the reference or its value.
-- **An entry that is removed, renamed, moved to another scope or given another `namespace`** takes effect at the apply.
-  Any other change to an entry reports `restart_required` until the daemon restarts.
+- **An entry's `channels` and `post` change at the apply**, as does an entry that is removed, renamed, moved to another scope or given another `namespace`.
+  Any other change to an entry, such as its `start` or its connection, reports `restart_required` until the daemon restarts.
+- **A channel taken off the list is left alone from the apply on.**
+  Nothing there is read, claimed or posted.
+  Work with a thread there isn't ended, but its calls to read or post there are refused as `channel_not_watched`, and a reply its run ends with is dropped.
+  If the channel is added back, the Work hears its thread again, and a question still open is asked then.
 
 ## Identity and event families
 
@@ -201,11 +205,13 @@ Two rules prevent that, for threads no Work here owns:
 - **A thread is claimed only if it began after its channel's start point.**
   By default (`claim_from` `registration`) that is when this daemon first registered the channel, and a restart, config change or restore never moves it.
   `all` claims threads of any age, and an RFC 3339 time claims from then.
+  A channel added to a running entry is registered at the apply, so by default a message written just before it starts nothing, even if it is delivered again.
+  With a time, it does.
 - **A thread with a reply by Work this daemon has no record of is never claimed**, whatever `claim_from` says, because another daemon owned it.
   Reconcile finds these and records them before it passes the thread on.
 
 A start point is recorded before the entry takes any message.
-An entry that can't record it reports `slack_state_unavailable` and isn't registered.
+An entry that can't record it reports `slack_state_unavailable` and isn't registered, and a channel added to a running entry isn't watched until a later apply records it.
 
 The `slack` check says from when each entry claims threads, and how many it left alone.
 It warns `state_not_moved` when threads carry an earlier daemon's replies ([moving to a new host](#moving-to-a-new-host)).

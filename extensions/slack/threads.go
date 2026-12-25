@@ -143,7 +143,7 @@ func turnTriggers(tx storage.Tx, x domain.Execution) ([]domain.ID, error) {
 // Thread is the thread a Work acts in, in this projector's namespace, when
 // no message led to what it does (home).
 func (p *Projector) Thread(w domain.Work) (channel, thread string, ok bool) {
-	held := heldThreads(w, p.o.Settings.Namespace)
+	held := heldThreads(w, p.Settings().Namespace)
 	if len(held) == 0 {
 		return "", "", false
 	}
@@ -155,7 +155,7 @@ func (p *Projector) Thread(w domain.Work) (channel, thread string, ok bool) {
 // of them that a message in one led to deciding (actsIn). An attempt may be
 // another Work's, such as a child's w asked for.
 func (p *Projector) threadFor(tx storage.Tx, w domain.Work, attempts ...domain.Execution) (channel, thread string, ok bool, err error) {
-	held := heldThreads(w, p.o.Settings.Namespace)
+	held := heldThreads(w, p.Settings().Namespace)
 	if len(held) == 0 {
 		return "", "", false, nil
 	}

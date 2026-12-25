@@ -63,10 +63,10 @@ type Unclaimed struct {
 
 // Ingress is one app installation's (push, reconcile) pair.
 type Ingress struct {
-	s   Settings
-	c   *Client
-	now func() time.Time
-	o   IngressOptions
+	settings *liveSettings
+	c        *Client
+	now      func() time.Time
+	o        IngressOptions
 
 	mu       sync.Mutex
 	threads  map[string]*threadMemo // by thread key, across generations
@@ -147,17 +147,17 @@ func NewIngress(s Settings, c *Client, now func() time.Time, o IngressOptions) *
 	if o.DirectPages <= 0 {
 		o.DirectPages = 50
 	}
-	return &Ingress{s: s, c: c, now: now, o: o, threads: map[string]*threadMemo{}, answered: map[string]int{}}
+	return &Ingress{settings: live(s), c: c, now: now, o: o, threads: map[string]*threadMemo{}, answered: map[string]int{}}
 }
 
-// Settings returns the bound extension settings.
-func (g *Ingress) Settings() Settings { return g.s }
+// Settings returns the entry's settings as they stand.
+func (g *Ingress) Settings() Settings { return g.settings.get() }
 
 // Spec declares every family; only push-only deletions are non-re-derivable.
 func (g *Ingress) Spec() extension.IngressSpec { return extension.IngressSpec{Families: Families()} }
 
 func (g *Ingress) checkSource(src extension.Source) error {
-	if src.Namespace != g.s.Namespace || string(src.ScopeID) != g.s.Scope {
+	if src.Namespace != g.Settings().Namespace || string(src.ScopeID) != g.Settings().Scope {
 		return extension.ErrInvalid
 	}
 	return nil
@@ -182,7 +182,8 @@ type callback struct {
 // For reports whether a callback from workspace team about channel is this
 // entry's: its team, and a channel it watches or a direct message it takes.
 func (g *Ingress) For(team, channel string) bool {
-	return team != "" && team == g.s.Team && channel != "" && g.s.Observes(channel)
+	s := g.Settings()
+	return team != "" && team == s.Team && channel != "" && s.Observes(channel)
 }
 
 // Target is who a verified callback (VerifyDelivery's) is for: its
@@ -284,12 +285,12 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 		if cb.EventTime > 0 {
 			at = time.Unix(cb.EventTime, 0)
 		}
-		out.Events = []domain.Event{removedEvent(g.s, e.Channel, thread, ts, at, received)}
+		out.Events = []domain.Event{removedEvent(g.Settings(), e.Channel, thread, ts, at, received)}
 		return out, nil
 	default:
 		m = e.Message
 	}
-	o, err := normalize(g.s, e.Channel, m, received)
+	o, err := normalize(g.Settings(), e.Channel, m, received)
 	if errors.Is(err, errSkip) {
 		return out, nil
 	}
@@ -311,51 +312,48 @@ const (
 // cursor is "<channel>:h:<offset>:<slack cursor>" for a history page
 // (re-read deterministically from its Slack cursor, resumed at offset) or
 // "<channel>:a:<after ts>" for owned threads older than the window.
-// <channel> is a watched channel's index, or a direct message's own ID: the
-// app's direct messages are listed afresh, so a cursor names one by ID and
-// a DM opened since cannot shift it.
+// <channel> is the ID of a watched channel or a direct message: an apply may
+// change the channels while a generation runs, and the app's direct messages
+// are listed afresh, so neither can shift what a cursor names.
 type cursor struct {
-	channel int
-	direct  string
+	channel string
 	phase   string
 	offset  int
 	slack   string
 	after   string
 }
 
-func (c cursor) at() string {
-	if c.direct != "" {
-		return c.direct
-	}
-	return strconv.Itoa(c.channel)
-}
-
 func (c cursor) String() string {
 	if c.phase == phaseActive {
-		return c.at() + ":a:" + c.after
+		return c.channel + ":a:" + c.after
 	}
-	return c.at() + ":h:" + strconv.Itoa(c.offset) + ":" + c.slack
+	return c.channel + ":h:" + strconv.Itoa(c.offset) + ":" + c.slack
 }
 
-func parseCursor(s string, channels int, directs bool) (cursor, bool) {
+// parseCursor reads a cursor of an entry with settings set. Its channel may
+// be one the entry has since stopped watching.
+func parseCursor(s string, set Settings) (cursor, bool) {
 	parts := strings.SplitN(s, ":", 4)
 	if len(parts) < 3 || len(s) > 4096 {
 		return cursor{}, false
 	}
-	ci, direct := 0, ""
-	if IsDirect(parts[0]) && directs {
-		direct = parts[0]
-	} else if n, err := strconv.Atoi(parts[0]); err != nil || n < 0 || n >= channels {
+	channel := parts[0]
+	if n, err := strconv.Atoi(channel); err == nil {
+		// An earlier version's, which names a watched channel by its place.
+		if n < 0 || n >= len(set.Channels) {
+			return cursor{}, false
+		}
+		channel = set.Channels[n]
+	}
+	if !slackIDPattern.MatchString(channel) || IsDirect(channel) && !set.DirectMessages {
 		return cursor{}, false
-	} else {
-		ci = n
 	}
 	switch parts[1] {
 	case phaseActive:
 		if len(parts) != 3 || (parts[2] != "" && !tsPattern.MatchString(parts[2])) {
 			return cursor{}, false
 		}
-		return cursor{channel: ci, direct: direct, phase: phaseActive, after: parts[2]}, true
+		return cursor{channel: channel, phase: phaseActive, after: parts[2]}, true
 	case phaseHistory:
 		if len(parts) != 4 {
 			return cursor{}, false
@@ -364,7 +362,7 @@ func parseCursor(s string, channels int, directs bool) (cursor, bool) {
 		if err != nil || off < 0 || off > 1000 {
 			return cursor{}, false
 		}
-		return cursor{channel: ci, direct: direct, phase: phaseHistory, offset: off, slack: parts[3]}, true
+		return cursor{channel: channel, phase: phaseHistory, offset: off, slack: parts[3]}, true
 	}
 	return cursor{}, false
 }
@@ -408,11 +406,11 @@ func parseGeneration(id string) (start, oldest time.Time, ok bool) {
 // maxLookback, history_hours or two of the entry's intervals, whichever is
 // longest.
 func (g *Ingress) oldestFor(start time.Time, checkpoint string) time.Time {
-	oldest := start.Add(-g.s.History)
+	oldest := start.Add(-g.Settings().History)
 	if last, _, ok := parseGeneration(checkpoint); ok && last.Before(oldest) {
 		oldest = last
 	}
-	if floor := start.Add(-max(g.s.History, maxLookback, 2*g.s.Reconcile)); oldest.Before(floor) {
+	if floor := start.Add(-max(g.Settings().History, maxLookback, 2*g.Settings().Reconcile)); oldest.Before(floor) {
 		oldest = floor
 	}
 	return oldest
@@ -451,11 +449,11 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 		return extension.Snapshot{ScanID: scanID}, nil // foreign generation: restart
 	}
 	if oldest.IsZero() {
-		oldest = start.Add(-g.s.History)
+		oldest = start.Add(-g.Settings().History)
 	}
-	c := cursor{phase: phaseHistory}
+	var c cursor // before the first channel
 	if scan.Cursor != "" {
-		if c, ok = parseCursor(scan.Cursor, len(g.s.Channels), g.s.DirectMessages); !ok {
+		if c, ok = parseCursor(scan.Cursor, g.Settings()); !ok {
 			return extension.Snapshot{ScanID: scanID}, nil
 		}
 	}
@@ -468,7 +466,7 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 		}
 		g.lastID = scanID
 	}
-	answerKey := scanID + "|" + c.String()
+	answerKey := scanID + "|" + scan.Cursor
 	if g.memoID != scanID {
 		g.memoID, g.answered, g.page = scanID, map[string]int{}, nil
 	}
@@ -485,18 +483,15 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	b := &budget{started: time.Now(), limit: g.o.PageBudget, max: g.o.BatchUnits}
 	var snap extension.Snapshot
 	var err error
-	if len(g.s.Channels) == 0 && c.direct == "" {
-		// An entry of direct messages only starts at the first of them.
-		var done bool
-		if c, done, err = g.nextDirect(ctx, scanID, "", b); err != nil {
+	done := false
+	if !g.Settings().Reaches(c.channel) {
+		// The first page, or a channel no longer watched: the next one's.
+		if c, done, err = g.nextChannel(ctx, scanID, c.channel, b); err != nil {
 			return g.deferred(scan, scanID, err)
-		}
-		if done {
-			c.phase = ""
 		}
 	}
 	switch {
-	case c.phase == "":
+	case done:
 		snap.Complete = true
 	case c.phase == phaseActive:
 		snap, err = g.activePage(ctx, scanID, oldest, start, c, b)
@@ -510,7 +505,7 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	snap.Observations = dedupe(snap.Observations)
 	// History holds everyone who wrote in the window; only those whose
 	// message may start Work now are worth a call.
-	g.learnNames(ctx, snap.Observations, g.s.Starts)
+	g.learnNames(ctx, snap.Observations, g.Settings().Starts)
 	g.mu.Lock()
 	if g.memoID == scanID {
 		g.answered[answerKey]++
@@ -549,36 +544,41 @@ func (g *Ingress) deferred(scan extension.Scan, scanID string, err error) (exten
 	return extension.Snapshot{ScanID: scanID, NextCursor: scan.Cursor, NotBefore: limit.Until}, nil
 }
 
-// channelOf is the channel a cursor reads.
-func (g *Ingress) channelOf(c cursor) string {
-	if c.direct != "" {
-		return c.direct
-	}
-	return g.s.Channels[c.channel]
-}
-
 // next advances past a finished phase of c's channel: its owned threads
-// after its history, then the next watched channel, then the app's direct
-// messages in ID order.
+// after its history, then the next channel.
 func (g *Ingress) next(ctx context.Context, scanID string, c cursor, b *budget) (string, bool, error) {
 	if c.phase == phaseHistory {
-		return cursor{channel: c.channel, direct: c.direct, phase: phaseActive}.String(), false, nil
+		return cursor{channel: c.channel, phase: phaseActive}.String(), false, nil
 	}
-	if c.direct == "" && c.channel+1 < len(g.s.Channels) {
-		return cursor{channel: c.channel + 1, phase: phaseHistory}.String(), false, nil
-	}
-	n, done, err := g.nextDirect(ctx, scanID, c.direct, b)
+	n, done, err := g.nextChannel(ctx, scanID, c.channel, b)
 	if err != nil || done {
 		return "", done, err
 	}
 	return n.String(), false, nil
 }
 
+// nextChannel is the history cursor of the channel after after (the first of
+// all when empty), or done when there is none: the watched channels in ID
+// order, then the app's direct messages in theirs. A channel added behind
+// after is left to the next generation, whose window reaches back past this
+// one's start.
+func (g *Ingress) nextChannel(ctx context.Context, scanID, after string, b *budget) (cursor, bool, error) {
+	if IsDirect(after) {
+		return g.nextDirect(ctx, scanID, after, b)
+	}
+	for _, ch := range g.Settings().Channels {
+		if ch > after {
+			return cursor{channel: ch, phase: phaseHistory}, false, nil
+		}
+	}
+	return g.nextDirect(ctx, scanID, "", b)
+}
+
 // nextDirect is the history cursor of the first direct message after
 // after (the first of all when empty), or done when there is none. The
 // DMs read are computed once per generation (directsFor).
 func (g *Ingress) nextDirect(ctx context.Context, scanID, after string, b *budget) (cursor, bool, error) {
-	if !g.s.DirectMessages {
+	if !g.Settings().DirectMessages {
 		return cursor{}, true, nil
 	}
 	g.mu.Lock()
@@ -598,7 +598,7 @@ func (g *Ingress) nextDirect(ctx context.Context, scanID, after string, b *budge
 	}
 	for _, ch := range list {
 		if IsDirect(ch) && ch > after {
-			return cursor{direct: ch, phase: phaseHistory}, false, nil
+			return cursor{channel: ch, phase: phaseHistory}, false, nil
 		}
 	}
 	return cursor{}, true, nil
@@ -627,7 +627,7 @@ func (g *Ingress) directsFor(ctx context.Context, b *budget) ([]string, error) {
 		}
 	}
 	for _, d := range listed {
-		if g.s.AdmitsDirect(d.User) {
+		if g.Settings().AdmitsDirect(d.User) {
 			add(d.ID)
 		}
 	}
@@ -645,8 +645,8 @@ func (g *Ingress) directsFor(ctx context.Context, b *budget) ([]string, error) {
 }
 
 func (g *Ingress) historyPage(ctx context.Context, scanID string, oldest, latest time.Time, c cursor, b *budget) (extension.Snapshot, error) {
-	channel := g.channelOf(c)
-	key := scanID + "|" + c.at() + "|" + c.slack
+	channel := c.channel
+	key := scanID + "|" + c.channel + "|" + c.slack
 	g.mu.Lock()
 	memo := g.page
 	g.mu.Unlock()
@@ -685,7 +685,7 @@ func (g *Ingress) historyPage(ctx context.Context, scanID string, oldest, latest
 			continue // a broadcast reply: observed with its thread
 		}
 		asks := false
-		if o, err := normalize(g.s, channel, m, g.now()); err == nil {
+		if o, err := normalize(g.Settings(), channel, m, g.now()); err == nil {
 			out = append(out, o)
 			asks = g.asks(o)
 		} else if !errors.Is(err, errSkip) {
@@ -716,9 +716,9 @@ func (g *Ingress) historyPage(ctx context.Context, scanID string, oldest, latest
 	snap := extension.Snapshot{Observations: out}
 	switch {
 	case i < len(messages):
-		snap.NextCursor = cursor{channel: c.channel, direct: c.direct, phase: phaseHistory, offset: i, slack: c.slack}.String()
+		snap.NextCursor = cursor{channel: c.channel, phase: phaseHistory, offset: i, slack: c.slack}.String()
 	case next != "":
-		snap.NextCursor = cursor{channel: c.channel, direct: c.direct, phase: phaseHistory, slack: next}.String()
+		snap.NextCursor = cursor{channel: c.channel, phase: phaseHistory, slack: next}.String()
 	default:
 		var err error
 		if snap.NextCursor, snap.Complete, err = g.next(ctx, scanID, c, b); err != nil {
@@ -729,7 +729,7 @@ func (g *Ingress) historyPage(ctx context.Context, scanID string, oldest, latest
 }
 
 func (g *Ingress) activePage(ctx context.Context, scanID string, oldest, latest time.Time, c cursor, b *budget) (extension.Snapshot, error) {
-	channel := g.channelOf(c)
+	channel := c.channel
 	var threads []string
 	if g.o.ActiveThreads != nil {
 		all, err := g.o.ActiveThreads(ctx)
@@ -765,7 +765,7 @@ func (g *Ingress) activePage(ctx context.Context, scanID string, oldest, latest 
 	}
 	snap := extension.Snapshot{Observations: out}
 	if done < len(threads) {
-		snap.NextCursor = cursor{channel: c.channel, direct: c.direct, phase: phaseActive, after: threads[done-1]}.String()
+		snap.NextCursor = cursor{channel: c.channel, phase: phaseActive, after: threads[done-1]}.String()
 	} else {
 		var err error
 		if snap.NextCursor, snap.Complete, err = g.next(ctx, scanID, c, b); err != nil {
@@ -786,7 +786,7 @@ func (g *Ingress) thread(ctx context.Context, scanID, channel, thread string, pa
 	m := g.threads[key]
 	// A read earlier in this generation stands whatever its age: a paced
 	// generation can outlast refresh_minutes.
-	if !withParent && m != nil && m.latest == parent.LatestReply && m.count == parent.ReplyCount && (m.seen == scanID || now.Sub(m.readAt) < g.s.Refresh) {
+	if !withParent && m != nil && m.latest == parent.LatestReply && m.count == parent.ReplyCount && (m.seen == scanID || now.Sub(m.readAt) < g.Settings().Refresh) {
 		m.seen = scanID
 		obs := m.obs
 		g.mu.Unlock()
@@ -806,7 +806,7 @@ func (g *Ingress) thread(ctx context.Context, scanID, channel, thread string, pa
 		if msg.ThreadTS != thread || (msg.TS == thread && !withParent) {
 			continue
 		}
-		o, err := normalize(g.s, channel, msg, now)
+		o, err := normalize(g.Settings(), channel, msg, now)
 		if errors.Is(err, errSkip) {
 			continue
 		}
@@ -864,7 +864,7 @@ func (g *Ingress) asks(o extension.Observation) bool {
 		return false
 	}
 	var p MessagePayload
-	return json.Unmarshal(o.Event.Data.Data, &p) == nil && g.s.asks(p)
+	return json.Unmarshal(o.Event.Data.Data, &p) == nil && g.Settings().asks(p)
 }
 
 // unclaimedThreads finds which of a page's threads (begun before the start

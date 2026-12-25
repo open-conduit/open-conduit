@@ -176,6 +176,9 @@ func failed(what, binding string, st IntentState) error {
 	if st.Code == CodeIdentityScope {
 		return refuse("identity_scope_missing", "nothing was posted: binding %s posts under its own name and icon, which needs the Slack app's %s scope, and its token lacks it; report it as a problem so the owner adds the scope and reinstalls the app", binding, CustomizeScope)
 	}
+	if st.Code == CodeUnwatched {
+		return unwatched(st.Channel)
+	}
 	if st.Detail != "" {
 		return refuse("slack_refused", "Slack refused the %s (%s): %s", what, st.Code, st.Detail)
 	}
@@ -220,17 +223,26 @@ func (b *bound) in(h heldThread) {
 }
 
 // at moves b to the thread a call names by its first message's ts, which
-// must be one the Work holds; "" stays in the turn's.
+// must be one the Work holds; "" stays in the turn's. Either is refused in a
+// channel the entry no longer watches.
 func (b *bound) at(ts string) error {
-	if ts == "" || ts == b.thread {
-		return nil
+	if ts != "" && ts != b.thread {
+		i := slices.IndexFunc(b.held, func(h heldThread) bool { return h.thread == ts })
+		if i < 0 {
+			return refuse("thread_not_held", "this Work holds no Slack thread %.40q: give the thread_ts of a message you were handed or of a post you made, or leave it out to act in the thread this turn is about", ts)
+		}
+		b.in(b.held[i])
 	}
-	i := slices.IndexFunc(b.held, func(h heldThread) bool { return h.thread == ts })
-	if i < 0 {
-		return refuse("thread_not_held", "this Work holds no Slack thread %.40q: give the thread_ts of a message you were handed or of a post you made, or leave it out to act in the thread this turn is about", ts)
+	if !b.src.Settings.Reaches(b.channel) {
+		return unwatched(b.channel)
 	}
-	b.in(b.held[i])
 	return nil
+}
+
+// unwatched is the refusal of a call in a channel the entry no longer
+// watches (Settings.Reaches).
+func unwatched(channel string) error {
+	return refuse(CodeUnwatched, "the Slack entry no longer watches channel %s, so nothing can be read or posted there; trying again won't help unless the owner adds the channel back", channel)
 }
 
 func (t *Tools) bind(ctx context.Context, a extension.Authority) (*bound, error) {
@@ -592,6 +604,9 @@ func (t *Tools) upload(ctx context.Context, b *bound, data json.RawMessage) (any
 	case st.State == IntentPosted:
 		return map[string]any{"state": IntentPosted, "file": st.File, "name": name}, nil
 	case st.State == IntentFailed:
+		if st.Code == CodeUnwatched {
+			return nil, unwatched(b.channel)
+		}
 		if st.Code == "missing_scope" {
 			return nil, refuse("upload_scope_missing", "nothing was uploaded: the Slack app lacks the %s scope; report it as a problem so the owner adds the scope and reinstalls the app", FilesScope)
 		}
