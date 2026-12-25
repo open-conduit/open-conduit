@@ -49,8 +49,9 @@ if grep -qx "$who" "$f/broken" 2>/dev/null; then echo boom >&2; exit 1; fi
 printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"%s","num_turns":1,"total_cost_usd":0,"structured_output":{"state":"finished","summary":"done","handoff":""},"modelUsage":{}}\n' "$session"
 `
 
-// limitDrill is a daemon with two agents, plan and api, each on a credential
-// of its own that the test replaces and puts at its limit.
+// limitDrill is a daemon with two Claude agents, plan and api, each on a
+// credential of its own that the test replaces and puts at its limit, and two
+// bindings that never run.
 type limitDrill struct {
 	*drill
 	reset time.Time
@@ -74,9 +75,12 @@ func newLimitDrill(t *testing.T) *limitDrill {
 		"scopes": []any{map[string]any{
 			"id": "drill", "name": "Drill",
 			"authorization": map[string]any{"connections": []any{}, "operations": ops, "read_scopes": []any{}},
-			"bindings":      []any{binding("plan", "claude-plan", "CLAUDE_CODE_OAUTH_TOKEN"), binding("api", "claude-key", "ANTHROPIC_API_KEY")},
-			"routes":        []any{},
-			"secret_refs":   map[string]any{"claude-plan": "stored:claude-plan", "claude-key": "stored:claude-key"},
+			"bindings": []any{binding("plan", "claude-plan", "CLAUDE_CODE_OAUTH_TOKEN"), binding("api", "claude-key", "ANTHROPIC_API_KEY"),
+				map[string]any{"name": "chat", "executor": "chat-completions", "requires": map[string]any{"toolbelt": "sdk"}, "operations": ops, "secret_names": []string{},
+					"config": map[string]any{"base_url": "http://127.0.0.1:1/v1", "model": "m"}},
+				map[string]any{"name": "job", "executor": "shell", "requires": map[string]any{"toolbelt": "cli"}, "operations": ops, "secret_names": []string{}, "config": map[string]any{"command": "true"}}},
+			"routes":      []any{},
+			"secret_refs": map[string]any{"claude-plan": "stored:claude-plan", "claude-key": "stored:claude-key"},
 		}},
 	})
 	if err := os.WriteFile(d.config, cfg, 0o600); err != nil {
@@ -182,8 +186,9 @@ func TestUsageLimitHoldsTheAccount(t *testing.T) {
 	if !strings.HasPrefix(h.Reason, "Claude Code is at its usage limit until ") || !strings.HasSuffix(h.Reason, ". It carries on by itself then.") {
 		t.Fatalf("reason %q", h.Reason)
 	}
-	if !slices.Equal(h.CarryOn, []string{"api"}) {
-		t.Fatalf("carry on with %v, want api", h.CarryOn)
+	// Every agent on another account, whatever runs it; a shell job has none.
+	if !slices.Equal(h.CarryOn, []string{"api", "chat"}) {
+		t.Fatalf("carry on with %v, want api and chat", h.CarryOn)
 	}
 
 	// Other Work on the account is held before it starts; the other agent's

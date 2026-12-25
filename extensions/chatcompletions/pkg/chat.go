@@ -54,7 +54,7 @@ func Manifest() protocol.Manifest {
 		Command: protocol.HostRunCommand(Name),
 		Provides: protocol.Provides{Executors: []protocol.ExecutorDecl{{Name: Name,
 			Capabilities: protocol.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, NoProcess: c.NoProcess},
-			Controls:     protocol.Controls{Stop: true, Forget: true, Live: true, Continuity: true, TakenIn: true},
+			Controls:     protocol.Controls{Stop: true, Forget: true, Live: true, Continuity: true, TakenIn: true, Account: true},
 			Playbook:     true, Fields: chatcompletions.BindingFields()}},
 			Tasks:  []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 300}},
 			Checks: []protocol.CheckDecl{{Name: chatcompletions.AuthCheckName, Deep: true}}}}
@@ -150,6 +150,13 @@ func (x *executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, erro
 	}
 	return e.TakenIn(ctx, id)
 }
+func (x *executor) Account(ctx context.Context, r extension.AccountRequest) (extension.Account, error) {
+	e, err := x.get()
+	if err != nil {
+		return extension.Account{}, err
+	}
+	return e.Account(ctx, r)
+}
 func (x *executor) Stop(ctx context.Context, id domain.ID, epoch uint64) error {
 	e, err := x.get()
 	if err != nil {
@@ -235,6 +242,7 @@ var _ interface {
 	extension.ResumeExecutor
 	extension.StopExecutor
 	extension.IntakeExecutor
+	extension.AccountExecutor
 	extension.ForgetExecutor
 	extension.LiveExecutor
 	extension.ContinuityExecutor
