@@ -74,6 +74,7 @@ export default defineConfig({
 						{ label: 'Configuration and secrets', slug: 'guides/configuration' },
 						{ label: 'Give agents their own GitHub account', slug: 'guides/github-bot' },
 						{ label: 'Run agents on Codex', slug: 'guides/codex' },
+						{ label: 'Coming from Symphony', slug: 'guides/from-symphony' },
 						{ label: 'Use models from other providers', slug: 'guides/third-party-models' },
 						{ label: 'Toolbelt-only agents on any model', slug: 'guides/chat-completions' },
 						{ label: 'Add tools from MCP servers', slug: 'guides/mcp-servers' },
