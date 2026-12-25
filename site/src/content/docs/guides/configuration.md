@@ -46,6 +46,35 @@ When much of that work only answers a question or triages an issue, set `on_dema
 - **It needs `claude-code` or `codex`**, or an installed executor that supports it.
   Add `resource.acquire` to the scope's `authorization.operations` as well as the binding's `operations`.
 
+## Let a run make what it needs as it works
+
+An installed package can offer things to make for a run that asks, such as a branch of a database.
+Grant them to a binding by name in `resources`:
+
+```json
+{
+  "name": "agent",
+  "executor": "claude-code",
+  "operations": ["resource.acquire", "github.issue.view", "github.issue.comment"],
+  "resources": [
+    {"name": "db", "provider": "branches", "access": ["connect"], "config": {"service": "/srv/branches"}}
+  ]
+}
+```
+
+- **The agent asks with `resource.acquire`**, giving the resource's name, and carries on in the same turn.
+  Asking again gives it the same one, however many of its subagents ask.
+- **`access` is all the run may do with it.**
+  Each access is granted by name, and none implies another.
+  `config check` lists what a provider offers if you name one it doesn't have.
+- **`belongs_to` says who shares it, and whose end removes it**: the `work` (the default), one `execution`, or the `work_and_children`, where each child Work's binding needs the same grant.
+- **`limit`** is how many of a kind the agent may have at once, by naming them.
+  It is 1 unless you raise it.
+- **`retain_failed_seconds`** keeps it for a while when the Work failed, so you can look at it.
+- **`pass_env`** names variables of the daemon's that its provider may read.
+
+`open-conduit doctor` says how many there are, and names any that can't be removed or whose provider can't say whether it was made.
+
 ## Edit it
 
 ```sh

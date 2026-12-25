@@ -258,7 +258,10 @@ func (faultSharedStore) SharesLocation() (shared, stated bool) { return true, tr
 
 // faultPace is OPEN_CONDUIT_INSTANCE_TTL: a shorter instance lease, renewed and
 // retried in the production proportions, so a drill can wait out an expiry.
+// OPEN_CONDUIT_RESOURCE_WAIT is how long a call waits for a resource it has
+// made, so that a drill can have one that takes longer.
 func faultPace(o *Options) {
+	o.instanceWait, _ = time.ParseDuration(os.Getenv("OPEN_CONDUIT_RESOURCE_WAIT"))
 	ttl, err := time.ParseDuration(os.Getenv("OPEN_CONDUIT_INSTANCE_TTL"))
 	if err != nil || ttl <= 0 {
 		return

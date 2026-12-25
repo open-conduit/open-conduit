@@ -101,9 +101,13 @@ Takes no input.
 
 ### `resource.acquire`
 
-Have this Work's workspace made, when its run started without one. The turn ends, and the run starts again in it.
+Have a resource you are granted made, and be told how to reach it. With no input, have this Work's workspace made: the turn ends, and the run starts again in it.
 
-Takes no input.
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `access` | string |  | how you want to reach it, one of the ways you are granted; may be left out when there is only one |
+| `name` | string |  | a name of your choice, for a second one where you may have several |
+| `resource` | string |  | the resource you are granted, by its name; leave it out for your workspace |
 
 ## Toolsets
 

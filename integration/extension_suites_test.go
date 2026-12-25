@@ -20,6 +20,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/extproc"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/protocol/examples/branches"
 	"github.com/open-conduit/open-conduit/protocol/examples/notes"
 	"github.com/open-conduit/open-conduit/protocol/examples/runner"
 	"github.com/open-conduit/open-conduit/protocol/sdk"
@@ -465,5 +466,33 @@ func TestExternalOperationActsAsBindingConnection(t *testing.T) {
 	defer mu.Unlock()
 	if want := []string{"routing-scope/acme-reviewer", "routing-scope/acme-spare"}; !slices.Equal(asked, want) {
 		t.Fatalf("secret.resolve calls %v, want %v", asked, want)
+	}
+}
+
+// The example provider of resources made while a run keeps going keeps their
+// contract as its own process, so an answer that is lost, a service that can't be
+// reached and one that refuses all reach the host for what they are.
+func TestExternalResourceInstancesSharedSuite(t *testing.T) {
+	e := newExtEnv(t)
+	r := e.load(e.install(branches.Manifest(), packageBinaries(t)["branches-extension"]), e.deps(), e.options(branches.Name))
+	p, ok := r.Provider(branches.Type)
+	instances, makes := p.(extension.InstanceProvider)
+	if !ok || !makes {
+		t.Fatalf("the package's provider is %T, which makes no instances", p)
+	}
+	s := branches.Service{Dir: t.TempDir()}
+	config, _ := json.Marshal(map[string]string{"service": s.Dir})
+	until := func(fault string) func() (func(), error) {
+		return func() (func(), error) {
+			return func() {
+				if err := s.SetFault(""); err != nil {
+					t.Error(err)
+				}
+			}, s.SetFault(fault)
+		}
+	}
+	if err := conformance.CheckResourceInstances(conformance.ResourceInstanceFixture{Provider: instances, Config: domain.Payload{Schema: "core.config.resource.v1", Data: config},
+		Made: s.Count, LoseAnswer: func() error { return s.SetFault(branches.FaultLose) }, Unreachable: until(branches.FaultDown), Refuse: until(branches.FaultFull)}); err != nil {
+		t.Error(err)
 	}
 }

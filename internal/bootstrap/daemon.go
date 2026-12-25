@@ -108,6 +108,9 @@ type Options struct {
 	// on shared state (default instanceTTL, instanceRenewEvery and
 	// instanceRetry). Tests shorten them.
 	instanceLease, instanceRenew, instanceRetry time.Duration
+	// instanceWait is how long a call waits for a resource it has made (default
+	// instanceWait). Tests shorten it.
+	instanceWait time.Duration
 	// afterUpgradeBundle, in tests, runs between keeping a pre-upgrade bundle
 	// and raising the state it preserved.
 	afterUpgradeBundle func()
@@ -232,6 +235,7 @@ type daemon struct {
 	telemetry     telemetryFanout
 	telemetryFile *rotatingLog
 	resources     resourceState
+	instances     instanceState
 	executorState executorStateSweep
 	sandboxes     sandboxState
 	containers    containerState
@@ -493,6 +497,9 @@ func (o *Options) defaults() error {
 		o.MetricInterval = DefaultMetricInterval
 	}
 	faultPace(o)
+	if o.instanceWait == 0 {
+		o.instanceWait = instanceWait
+	}
 	if o.instanceLease == 0 {
 		o.instanceLease = instanceTTL
 	}

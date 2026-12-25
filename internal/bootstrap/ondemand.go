@@ -3,8 +3,7 @@ package bootstrap
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -42,9 +41,16 @@ type acquired struct {
 // runtime records the ask as it declares this wait, and wakes it. What a
 // resource brings, its paths, environment and rules, is fixed as a process
 // starts, so a running one is never given it.
+//
+// An ask that names one of the run's grants is for an instance of that, which
+// such a run can be given (acquireInstance).
 func (d *daemon) acquireResource(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {
-	if err := noInput(extension.AcquireResource, in); err != nil {
+	ask, err := parseAcquire(in)
+	if err != nil {
 		return extension.WaitPlan{}, err
+	}
+	if ask.Resource != "" || a.Resource == nil && len(a.Resources) > 0 {
+		return d.acquireInstance(ctx, a, ask)
 	}
 	asked := func(result string) {
 		rec := observability.Record{Name: "resource.asked", Attributes: map[string]string{"resource.result": result},
@@ -332,8 +338,8 @@ func (d *daemon) observeResource(ctx context.Context, rec observability.Record) 
 		return
 	}
 	rec.At = d.now()
-	id := sha256.Sum256([]byte(rec.Name + "\x00" + string(rec.Correlation.ExecutionID) + "\x00" + rec.At.UTC().Format(time.RFC3339Nano)))
-	rec.Attributes["record_id"] = hex.EncodeToString(id[:])
+	// Each is its own occurrence, and a run may ask twice in one tick of the clock.
+	rec.Attributes["record_id"] = rand.Text()
 	if err := storage.View(context.WithoutCancel(ctx), d.coord, rec.At, func(tx storage.Tx) error {
 		x, err := tx.Execution(rec.Correlation.ExecutionID)
 		rec.Correlation.TraceID, rec.Correlation.ExecutorBinding = x.TraceID, x.ExecutorBinding

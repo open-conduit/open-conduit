@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -54,6 +55,8 @@ type ToolbeltGrant struct {
 	// Resource is the workspace resource the binding declares, or nil
 	// (extension.Authority.Resource).
 	Resource *extension.BindingResource
+	// Resources are what the binding grants besides, made only when asked for.
+	Resources []extension.ResourceGrant
 }
 
 // RefusalConfigDrift classifies a refused call whose operation the
@@ -274,8 +277,8 @@ func (t *Toolbelt) Register(r extension.Registration) error {
 		if op.Serves != "" && (op.Handler == nil || !extension.OperationName(op.Serves)) {
 			return fmt.Errorf("%w: operation %q: only a handler serves a capability, named like an operation", extension.ErrInvalid, op.Name)
 		}
-		if len(op.SecretOutput) > 0 && op.Handler == nil {
-			return fmt.Errorf("%w: operation %q: only a handler has a secret output", extension.ErrInvalid, op.Name)
+		if len(op.SecretOutput) > 0 && op.Handler == nil && op.Wait == nil {
+			return fmt.Errorf("%w: operation %q: only a handler or a wait has a secret output", extension.ErrInvalid, op.Name)
 		}
 		if err := extension.CheckSecretOutput(op.SecretOutput); err != nil {
 			return fmt.Errorf("operation %q: %w", op.Name, err)
@@ -376,10 +379,18 @@ func (t *Toolbelt) Operations() []string {
 func (t *Toolbelt) Guidance(ctx context.Context, token string, execution domain.ID) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
-	err := t.granted(ctx, token, execution, func(op extension.Operation) {
+	record, err := t.load(ctx, token)
+	if err != nil {
+		return out, err
+	}
+	a := record.Authority
+	// Without a workspace to have made, the guidance on that is left out.
+	workspace, acquires := a.Resource != nil || len(a.Resources) == 0, false
+	err = t.granted(ctx, token, execution, func(op extension.Operation) {
+		acquires = acquires || op.Name == extension.AcquireResource
 		// An operation serving a capability is its client's, not the
 		// agent's, so the agent isn't told of it.
-		if op.Serves == "" && op.Guidance != "" && !seen[op.Guidance] {
+		if op.Serves == "" && op.Guidance != "" && !seen[op.Guidance] && (op.Name != extension.AcquireResource || workspace) {
 			seen[op.Guidance] = true
 			out = append(out, op.Guidance)
 		}
@@ -387,11 +398,9 @@ func (t *Toolbelt) Guidance(ctx context.Context, token string, execution domain.
 	if err != nil {
 		return out, err
 	}
-	record, err := t.load(ctx, token)
-	if err != nil {
-		return out, err
+	if g := grantGuidance(a.Resources, contains(a.Operations, extension.Wait)); acquires && g != "" {
+		out = append(out, g)
 	}
-	a := record.Authority
 	var kinds []extension.WorkKind
 	if contains(a.Operations, extension.CreateWork) {
 		for _, k := range a.WorkKinds {
@@ -445,6 +454,47 @@ func askGuidance(kinds []extension.WorkKind, cancel bool) string {
 	if cancel {
 		b.WriteString("\n\nIf you no longer need an answer (you were resumed by something else and the task is moot), call `cancel_work` with the `work_id` `create_work` returned and a short `reason`. The other agent stops, and you still receive its end, in state `cancelled`. You can cancel only Work you asked for that hasn't ended.")
 	}
+	return b.String()
+}
+
+// grantGuidance tells an agent what it may have made without leaving its turn
+// (extension.ResourceGrant), and how to; "" when there is nothing. wait says
+// that it may call the wait builtin.
+func grantGuidance(grants []extension.ResourceGrant, wait bool) string {
+	if len(grants) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Get a resource (`" + extension.AcquireResource + "`)\n\n")
+	b.WriteString("You may use these resources, each in the ways listed and no others. One is made for you when you first ask, and your turn goes on:\n")
+	several := false
+	for _, g := range grants {
+		several = several || g.Limit > 1
+		for _, access := range g.Access {
+			fmt.Fprintf(&b, "\n- `{\"resource\": %q, \"access\": %q}`", g.Name, access.Name)
+			if access.Summary != "" {
+				b.WriteString(": " + access.Summary)
+			}
+			switch g.BelongsTo {
+			case extension.BelongsToExecution:
+				b.WriteString(" (yours for this attempt)")
+			case extension.BelongsToFamily:
+				b.WriteString(" (shared with the agents you ask for help that may use it too)")
+			}
+			if g.Limit > 1 {
+				fmt.Fprintf(&b, " (up to %d)", g.Limit)
+			}
+		}
+	}
+	b.WriteString("\n\nThe answer's `handle` and `secrets` say how to reach it. Never write a secret down: call again when you need it. Asking again always gives you the same one, and making it twice is never a danger.")
+	if several {
+		b.WriteString(" For a second one where more are allowed, add a `name` of your choice, and use that name whenever you mean that one.")
+	}
+	b.WriteString("\n\nIf the answer's `state` is `making`, it is taking longer. Carry on with what doesn't need it. You are told with `" + domain.TypeResourceSettled + "` when it is ready or couldn't be made; then call again to be told how to reach it.")
+	if wait {
+		b.WriteString(" With nothing else to do, call `wait` with `{\"match\": {\"types\": [\"" + domain.TypeResourceSettled + "\"]}}` and end your turn.")
+	}
+	b.WriteString(" It is removed once the work it was made for has ended, so keep nothing in it that has to last.")
 	return b.String()
 }
 
@@ -765,7 +815,7 @@ func (t *Toolbelt) issueForAttempt(ctx context.Context, ref domain.LeaseRef, sta
 			expires = candidate
 		}
 	}
-	return t.Issue(ctx, extension.Authority{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID, Lease: ref, ExpiresAt: expires, Operations: grant.Operations, EventTypes: grant.EventTypes, Connection: grant.Connection, WorkKinds: grant.WorkKinds, Resource: grant.Resource})
+	return t.Issue(ctx, extension.Authority{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID, Lease: ref, ExpiresAt: expires, Operations: grant.Operations, EventTypes: grant.EventTypes, Connection: grant.Connection, WorkKinds: grant.WorkKinds, Resource: grant.Resource, Resources: grant.Resources})
 }
 
 // Revoke is idempotent; unknown tokens are already unusable.
@@ -1009,6 +1059,28 @@ func (t *Toolbelt) Call(ctx context.Context, token string, c extension.ToolCall)
 	return t.CallRequest(ctx, token, "", c)
 }
 
+// serveSecrets records what is secret in an operation's output before its caller
+// has it, so that whatever the caller prints of it is scrubbed. Without a record,
+// or with output whose secrets can't be read, nothing is handed over.
+func (t *Toolbelt) serveSecrets(a extension.Authority, operation string, fields []string, output domain.Payload) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	values, err := extension.SecretValues(fields, output)
+	if err != nil || t.options.Served == nil {
+		return &extension.OperationError{Code: "secret_output_unscrubbable", Message: operation + " answered with a secret the host cannot scrub from the run, so it was not handed over"}
+	}
+	t.options.Served.Add(a.WorkID, a.ExecutionID, values)
+	return nil
+}
+
+// hasData reports whether an output says anything: a wait that parks its caller
+// needn't.
+func hasData(output domain.Payload) bool {
+	data := bytes.TrimSpace(output.Data)
+	return len(data) > 0 && string(data) != "null"
+}
+
 // CallRequest replays a committed result for the same execution, operation and
 // request ID while authority is still valid. Reuse with a different body is
 // ErrRequestConflict. Wait/outcome release authority, so duplicates after a lost
@@ -1208,27 +1280,32 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			// does not run, and the gate's registration owns the Wait.
 			return t.declarePlan(hctx, record, digest, gate, handlerAuthority, *plan, false)
 		}
-		if op.Wait != nil {
-			return t.declareTranslatedWait(hctx, record, digest, owner, op, handlerAuthority, c.Input)
-		}
 		if op.Emit != nil {
 			return t.translatedEmit(hctx, digest, owner, op, handlerAuthority, c.Input, replayKey, hash)
 		}
-		ran = true
-		output, e := op.Handler(hctx, handlerAuthority, c.Input)
-		if e != nil {
-			return out, e
-		}
-		if len(secret) > 0 {
-			// The values are remembered before the caller has them, so
-			// whatever it prints of them is scrubbed. Without a record,
-			// or with output whose secrets can't be read, nothing is
-			// handed over.
-			values, e := extension.SecretValues(secret, output)
-			if e != nil || t.options.Served == nil {
-				return out, &extension.OperationError{Code: "secret_output_unscrubbable", Message: c.Operation + " answered with a secret the host cannot scrub from the run, so it was not handed over"}
+		var output domain.Payload
+		if op.Wait != nil {
+			plan, e := op.Wait(hctx, handlerAuthority, c.Input)
+			if e != nil {
+				return out, e
 			}
-			t.options.Served.Add(a.WorkID, a.ExecutionID, values)
+			if !plan.Answered {
+				if hasData(plan.Output) {
+					if e := t.serveSecrets(a, c.Operation, secret, plan.Output); e != nil {
+						return out, e
+					}
+				}
+				return t.declarePlan(hctx, record, digest, owner, handlerAuthority, plan, op.Name == extension.AcquireResource)
+			}
+			ran, output = true, plan.Output
+		} else {
+			ran = true
+			if output, e = op.Handler(hctx, handlerAuthority, c.Input); e != nil {
+				return out, e
+			}
+		}
+		if e := t.serveSecrets(a, c.Operation, secret, output); e != nil {
+			return out, e
 		}
 		out.Output = output
 		// A file the operation hands back becomes one the execution holds,

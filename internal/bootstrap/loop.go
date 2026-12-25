@@ -84,6 +84,7 @@ func (d *daemon) loop(ctx context.Context) error {
 			d.runPackageTasks(ctx)
 			d.reconcileContainers(ctx)
 			d.reconcileResources(c)
+			d.reconcileInstances()
 			d.drainPackages(ctx)
 			d.reapValidation()
 		})

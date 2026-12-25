@@ -269,9 +269,19 @@ export interface WaitOut {
   output?: unknown;
 }
 
+/** What a wait operation's handler returns when there is nothing to wait for: the call is answered, and the run goes on. */
+export interface WaitAnswer {
+  answered: true;
+  /** The output's data, returned to the caller as the operation's output. */
+  output?: unknown;
+}
+
 export interface WaitSpec<S extends Type<unknown>> extends OperationDoc<S> {
-  /** Turns a call into a wait the host parks the Work on; throws OperationError to refuse. */
-  handler: (input: Infer<S>, ctx: CallContext) => WaitOut | Promise<WaitOut>;
+  /** Turns a call into a wait the host parks the Work on, or answers it; throws OperationError to refuse. */
+  handler: (
+    input: Infer<S>,
+    ctx: CallContext,
+  ) => WaitOut | WaitAnswer | Promise<WaitOut | WaitAnswer>;
 }
 
 /** What an emission's commit writes and returns. It must be pure and deterministic: the host may run it again. */
@@ -1032,12 +1042,18 @@ export class Extension {
   /**
    * Registers an operation that suspends the calling Work until an Event
    * (or a time) comes, and declares it with kind wait: "wait until this
-   * ticket is resolved".
+   * ticket is resolved". A call that needn't wait may be answered instead.
    */
   wait<S extends Type<unknown>>(name: string, spec: WaitSpec<S>): this {
     const output = spec.output ?? `${name}.v1`;
     return this.#operation(name, "wait", spec, async (input, ctx) => {
       const plan = await spec.handler(input as Infer<S>, ctx);
+      if ("answered" in plan)
+        return {
+          wait: {},
+          answered: true,
+          output: { schema: output, data: plan.output ?? null },
+        };
       return {
         wait: plan.wait,
         ...(plan.dependencies?.length
@@ -1471,7 +1487,8 @@ export class Extension {
    * sites as the spec gives them: a binding's resource config may then name the
    * type, the host checks it through validate (kind resource, and the
    * resource_mode, resource_sandbox and resource_site checks) and binds it
-   * to each attempt through provider.*.
+   * to each attempt through provider.*. With instances it declares accesses,
+   * and a binding may grant its runs what they reach, to be made when one asks.
    */
   resourceProvider<S extends Type<unknown> = Type<Record<string, unknown>>>(
     type: string,
@@ -2781,6 +2798,9 @@ export class Server {
       case "provider.lookup":
       case "provider.refresh":
       case "provider.read":
+      case "provider.make":
+      case "provider.reach":
+      case "provider.remove":
       case "provider.reconcile":
       case "provider.sweep":
       case "provider.unsaved": {

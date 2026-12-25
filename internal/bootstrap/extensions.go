@@ -657,7 +657,7 @@ func usesExtension(s *config.Snapshot, scope *config.EffectiveScope, m protocol.
 		containers[c.Type] = true
 	}
 	for _, b := range scope.Bindings {
-		if executors[b.Executor] || b.Resource != nil && resources[b.Resource.Provider] || b.Sandbox != nil && sandboxes[b.Sandbox.Provider] || b.Container != nil && containers[b.Container.Provider] {
+		if executors[b.Executor] || b.Resource != nil && resources[b.Resource.Provider] || slices.ContainsFunc(b.Resources, func(g config.ResourceGrant) bool { return resources[g.Provider] }) || b.Sandbox != nil && sandboxes[b.Sandbox.Provider] || b.Container != nil && containers[b.Container.Provider] {
 			return true
 		}
 	}

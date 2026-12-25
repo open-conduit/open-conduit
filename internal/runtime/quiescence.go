@@ -37,6 +37,9 @@ const (
 	// QuiescentPendingSubscription is a dependency subscription not yet
 	// installed, or one behind accepted history.
 	QuiescentPendingSubscription = "pending_subscription"
+	// QuiescentUnsettledInstance is an instance being made or removed. One
+	// that is only to be tried again later counts as a timer.
+	QuiescentUnsettledInstance = "unsettled_instance"
 )
 
 // QuiescenceReason is one kind of in-flight state and how many of it there
@@ -109,6 +112,27 @@ func QuiescenceInTx(tx storage.Tx) (reasons []QuiescenceReason, nextTimer time.T
 		}
 		counts[code] += len(rows)
 	}
+	instances, err := InstancesInTx(tx)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	var instanceDue time.Time
+	for _, i := range instances {
+		switch {
+		case i.State == InstanceReady:
+			// One whose owner has ended is about to be removed, and nothing
+			// else would wake a stopped daemon to do it.
+			if ended, _, e := InstanceEndedInTx(tx, i); e != nil {
+				return nil, time.Time{}, e
+			} else if ended {
+				counts[QuiescentUnsettledInstance]++
+			}
+		case i.State != InstanceRetained && i.Tries == 0:
+			counts[QuiescentUnsettledInstance]++
+		case instanceDue.IsZero() || i.Due.Before(instanceDue):
+			instanceDue = i.Due
+		}
+	}
 	const unroutedPage = 200
 	var after uint64
 	for {
@@ -158,6 +182,9 @@ func QuiescenceInTx(tx storage.Tx) (reasons []QuiescenceReason, nextTimer time.T
 		if nextTimer.IsZero() || t.FireAt.Before(nextTimer) {
 			nextTimer = t.FireAt
 		}
+	}
+	if !instanceDue.IsZero() && (nextTimer.IsZero() || instanceDue.Before(nextTimer)) {
+		nextTimer = instanceDue
 	}
 	for code, n := range counts {
 		if n > 0 {

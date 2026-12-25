@@ -345,6 +345,41 @@ func (r *Resource) Declared() *extension.BindingResource {
 	return &extension.BindingResource{Provider: r.Provider, Config: slices.Clone(r.Config)}
 }
 
+// ResourceGrant is something a binding's runs may have made while they keep
+// going (extension.ResourceGrant): the provider and its config, and the ways
+// they may reach it.
+type ResourceGrant struct {
+	Name     string          `json:"name"`
+	Provider string          `json:"provider"`
+	Config   json.RawMessage `json:"config"`
+	// Access are the provider's accesses that are granted, and no others.
+	Access []string `json:"access"`
+	// BelongsTo is who shares an instance, and whose end releases it: one of
+	// the extension.BelongsTo constants, BelongsToWork by default.
+	BelongsTo string `json:"belongs_to,omitempty"`
+	// Limit is how many of each kind there may be at once, 1 by default.
+	Limit int `json:"limit,omitempty"`
+	// RetainFailedSeconds keeps an instance whose owner failed for that long.
+	RetainFailedSeconds int `json:"retain_failed_seconds,omitempty"`
+	// PassEnv is as Resource.PassEnv.
+	PassEnv []string `json:"pass_env,omitempty"`
+}
+
+// Declared is the grant as an extension sees it, with what its provider declares
+// of the accesses it lists. One the provider no longer declares isn't granted.
+func (g ResourceGrant) Declared(accesses []extension.ResourceAccess) extension.ResourceGrant {
+	out := extension.ResourceGrant{Name: g.Name, Provider: g.Provider, Config: slices.Clone(g.Config), BelongsTo: g.BelongsTo, Limit: max(g.Limit, 1)}
+	if out.BelongsTo == "" {
+		out.BelongsTo = extension.BelongsToWork
+	}
+	for _, name := range g.Access {
+		if a, ok := extension.FindAccess(accesses, name); ok {
+			out.Access = append(out.Access, a)
+		}
+	}
+	return out
+}
+
 // Sandbox is a binding's process sandbox (B09): the provider and its
 // opaque policy, checked by the provider.
 type Sandbox struct {
@@ -387,6 +422,8 @@ type Binding struct {
 	// host refuses any other kind.
 	WorkKinds []string
 	Resource  *Resource
+	// Resources are what its runs may have made besides, each under a name.
+	Resources []ResourceGrant
 	// Sandbox runs the binding's executor in a process sandbox (B09).
 	Sandbox *Sandbox
 	// Container runs the binding's executor in a container. It can't be
@@ -1198,7 +1235,7 @@ func (c *checker) binding(n *node, path string) BindingEntry {
 		return BindingEntry{Binding: Binding{Name: name}, Disabled: true}
 	}
 	var b Binding
-	optional := []string{"requires", "operations", "secret_names", "config", "connection", "resource", "sandbox", "container", "timeout_seconds", "grants", "work_kinds"}
+	optional := []string{"requires", "operations", "secret_names", "config", "connection", "resource", "resources", "sandbox", "container", "timeout_seconds", "grants", "work_kinds"}
 	if !c.fragment {
 		// A folder's bindings pass no daemon variables: like its scopes'
 		// secret references, pass_env stays in the config file, so a
@@ -1248,6 +1285,9 @@ func (c *checker) binding(n *node, path string) BindingEntry {
 			b.Resource.OnDemand, _ = c.boolean(od, path+"/resource/on_demand")
 		}
 	}
+	if rs := n.field("resources"); rs != nil {
+		b.Resources = c.resourceGrants(rs, path+"/resources")
+	}
 	if r := n.field("sandbox"); r != nil && c.object(r, path+"/sandbox", []string{"provider", "config"}) {
 		b.Sandbox = &Sandbox{}
 		b.Sandbox.Provider, _ = c.str(r.field("provider"), path+"/sandbox/provider", idPattern)
@@ -1287,6 +1327,53 @@ func (c *checker) binding(n *node, path string) BindingEntry {
 		}
 	}
 	return BindingEntry{Binding: b}
+}
+
+// maxGrants bounds the resources one binding grants.
+const maxGrants = 32
+
+func (c *checker) resourceGrants(n *node, path string) []ResourceGrant {
+	if !c.typed(n, path, kArray, "array") {
+		return nil
+	}
+	if len(n.items) > maxGrants {
+		c.fail(path, "invalid_value", fmt.Sprintf("a binding grants at most %d resources", maxGrants))
+		return nil
+	}
+	optional := []string{"belongs_to", "limit", "retain_failed_seconds"}
+	if !c.fragment {
+		// As for the binding's own resource.
+		optional = append(optional, "pass_env")
+	}
+	var out []ResourceGrant
+	for i, item := range n.items {
+		p := ptr(path, i)
+		if !c.object(item, p, []string{"name", "provider", "config", "access"}, optional...) {
+			continue
+		}
+		var g ResourceGrant
+		g.Name, _ = c.str(item.field("name"), p+"/name", idPattern)
+		g.Provider, _ = c.str(item.field("provider"), p+"/provider", idPattern)
+		g.Config = c.opaque(item.field("config"), p+"/config")
+		g.Access = c.list(item.field("access"), p+"/access", idPattern)
+		if b := item.field("belongs_to"); b != nil {
+			g.BelongsTo, _ = c.enum(b, p+"/belongs_to", extension.BelongsToExecution, extension.BelongsToWork, extension.BelongsToFamily)
+		}
+		if l := item.field("limit"); l != nil {
+			g.Limit, _ = c.integer(l, p+"/limit")
+		}
+		if r := item.field("retain_failed_seconds"); r != nil {
+			g.RetainFailedSeconds, _ = c.integer(r, p+"/retain_failed_seconds")
+		}
+		if pe := item.field("pass_env"); pe != nil {
+			g.PassEnv = c.list(pe, p+"/pass_env", envPattern)
+		}
+		if slices.ContainsFunc(out, func(o ResourceGrant) bool { return o.Name == g.Name }) {
+			c.fail(p+"/name", "duplicate_name", "resource name is repeated in this binding; keep one")
+		}
+		out = append(out, g)
+	}
+	return out
 }
 func (c *checker) route(n *node, path string) RouteEntry {
 	if !c.typed(n, path, kObject, "object") {
@@ -1593,6 +1680,9 @@ func (b BindingEntry) normalized() any {
 	}
 	if b.Resource != nil {
 		m["resource"] = b.Resource
+	}
+	if len(b.Resources) > 0 {
+		m["resources"] = b.Resources
 	}
 	if b.Sandbox != nil {
 		m["sandbox"] = b.Sandbox

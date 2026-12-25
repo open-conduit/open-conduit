@@ -593,6 +593,32 @@ test("a wait operation returns the plan the host parks the Work on", async () =>
   end();
 });
 
+test("a wait operation with nothing to wait for answers the call", async () => {
+  const { host, end } = await ready(
+    extension("desk", { version: "0" }).wait("desk.wait_resolved", {
+      input: t.object({ ticket: t.string() }),
+      handler: ({ ticket }) => ({
+        answered: true,
+        output: { resolved: ticket },
+      }),
+    }),
+  );
+  const plan = decode(
+    WaitPlan,
+    await host.call("operation.wait", {
+      operation: "desk.wait_resolved",
+      authority,
+      input: { data: { ticket: "T-9" } },
+    }),
+  );
+  assert.deepEqual(plan, {
+    wait: {},
+    answered: true,
+    output: { schema: "desk.wait_resolved.v1", data: { resolved: "T-9" } },
+  });
+  end();
+});
+
 test("an emit operation plans its Event, and its commit writes records once it is accepted", async () => {
   const { host, end } = await ready(desk());
   const plan = decode(

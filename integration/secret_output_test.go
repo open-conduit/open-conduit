@@ -93,11 +93,11 @@ func TestSecretOutputScrubbed(t *testing.T) {
 				register: func(storage.Store) extension.Registration {
 					return extension.Registration{Version: extension.ContractVersion, Name: "vault", Operations: []extension.Operation{op, odd}}
 				}})
-			wait := extension.Operation{Name: "other.wait", SecretOutput: []string{"x"}, Wait: func(context.Context, extension.Authority, domain.Payload) (extension.WaitPlan, error) {
-				return extension.WaitPlan{}, nil
+			emit := extension.Operation{Name: "other.emit", SecretOutput: []string{"x"}, Emit: func(context.Context, extension.Authority, domain.Payload) (extension.EmitPlan, error) {
+				return extension.EmitPlan{}, nil
 			}}
-			if err := h.toolbelt.Register(extension.Registration{Version: extension.ContractVersion, Name: "other", Operations: []extension.Operation{wait}}); !errors.Is(err, extension.ErrInvalid) {
-				t.Fatalf("a wait with a secret output registered: %v", err)
+			if err := h.toolbelt.Register(extension.Registration{Version: extension.ContractVersion, Name: "other", Operations: []extension.Operation{emit}}); !errors.Is(err, extension.ErrInvalid) {
+				t.Fatalf("an emission with a secret output registered: %v", err)
 			}
 			ctx := context.Background()
 			c := h.operator()

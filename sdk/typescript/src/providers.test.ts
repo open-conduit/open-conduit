@@ -9,7 +9,7 @@
 // owner or creates, a reconcile that releases a running owner's lease, a
 // sandbox that widens its policy or adopts a plan it never made, and a
 // tunnel that publishes a URL with credentials, relays somewhere else or
-// accepts any config.
+// accepts any config. Those of checkResourceInstances are beside it below.
 
 import assert from "node:assert/strict";
 import { createServer as createHTTPServer } from "node:http";
@@ -18,6 +18,8 @@ import { test } from "node:test";
 import { Code, ConfigError, OperationError, ProtocolError } from "./errors.ts";
 import { extension } from "./extension.ts";
 import {
+  type InstanceRequest,
+  type ResourceInstances,
   type ResourceOut,
   type ResourceProviderSpec,
   ResourceSetupError,
@@ -27,6 +29,7 @@ import type { SandboxProviderSpec } from "./sandbox.ts";
 import { t } from "./schema.ts";
 import {
   type TestSite,
+  checkResourceInstances,
   checkResourceProvider,
   checkSandboxProvider,
   checkTunnelProvider,
@@ -345,6 +348,187 @@ test("the manifest declares each provider type with what its spec gives", () => 
         modes: [],
       }),
     /must list its modes/,
+  );
+  const { acquire, ...rest } = spec;
+  assert.ok(acquire);
+  assert.throws(
+    () => extension("x", { version: "0" }).resourceProvider("half", rest),
+    /needs acquire, lookup and reconcile/,
+  );
+});
+
+// Providers of what a run has made while it keeps going.
+
+type InstanceBreaks = {
+  /** Makes another each time it is asked, looking for none. */
+  neverLooks?: boolean;
+  /** Says that nothing was made when it can't tell. */
+  guesses?: boolean;
+  /** Refuses with an error that says nothing of whether one was made. */
+  vagueRefusal?: boolean;
+  /** Removes only what the host has heard the name of. */
+  removesByRef?: boolean;
+  /** Says that it is removed when the service can't be reached. */
+  forgetsRemoval?: boolean;
+  /** Has nothing to say of one that is gone. */
+  reachesGone?: boolean;
+};
+
+const branchConfig = t.object({ project: t.string() });
+
+/** The reference provider: tickets in a service that makes another each time it is asked to, and can be searched by tag. */
+function referenceTickets(breaks: InstanceBreaks = {}) {
+  const service = {
+    held: new Map<string, string>(),
+    down: false,
+    full: false,
+    loses: false,
+  };
+  let n = 0;
+  const reachable = () => {
+    if (service.down) throw new Error("connection refused");
+  };
+  const tagged = (id: string) => {
+    reachable();
+    return [...service.held].filter(([, tag]) => tag === id).map(([r]) => r);
+  };
+  const make = (r: InstanceRequest<{ project: string }>) => {
+    const [found] = breaks.neverLooks ? [] : tagged(r.id);
+    if (found !== undefined) return { ref: found };
+    reachable();
+    if (service.full) {
+      if (breaks.vagueRefusal) throw new Error("no more tickets");
+      throw new OperationError("ticket_limit", "no more tickets");
+    }
+    const ref = `${r.config.project}-${++n}`;
+    service.held.set(ref, r.id);
+    if (service.loses) {
+      service.loses = false;
+      throw new Error("connection reset");
+    }
+    return { ref };
+  };
+  const instances: ResourceInstances<{ project: string }> = {
+    accesses: [
+      { name: "write", kind: "ticket", summary: "Read and change it." },
+      { name: "read", kind: "ticket" },
+      { name: "audit", kind: "log" },
+    ],
+    make: (r) => {
+      try {
+        return make(r);
+      } catch (err) {
+        if (breaks.guesses && !(err instanceof OperationError))
+          throw new OperationError("not_made", "it wasn't made");
+        throw err;
+      }
+    },
+    reach: (r, access) => {
+      const [ref] = tagged(r.id);
+      if (ref === undefined && !breaks.reachesGone)
+        throw new ProtocolError(Code.ResourceNotFound);
+      return {
+        handle: { ticket: ref ?? "" },
+        secrets: { key: `${access}-key` },
+        note: "Send `key` with each request.",
+      };
+    },
+    remove: (r) => {
+      if (service.down && breaks.forgetsRemoval) return;
+      for (const ref of tagged(r.id))
+        if (!breaks.removesByRef || ref === r.ref) service.held.delete(ref);
+    },
+  };
+  return { service, instances };
+}
+
+async function checkTickets(breaks: InstanceBreaks = {}): Promise<void> {
+  const { service, instances } = referenceTickets(breaks);
+  const h = await testHost(
+    extension("tickets", { version: "0.1.0" }).resourceProvider("tickets", {
+      config: branchConfig,
+      instances,
+    }),
+  );
+  await checkResourceInstances({
+    provider: h.resourceProvider("tickets"),
+    accesses: instances.accesses,
+    config: { project: "ops" },
+    made: () => service.held.size,
+    loseAnswer: () => {
+      service.loses = true;
+    },
+    reachable: (yes) => {
+      service.down = !yes;
+    },
+    refusing: (yes) => {
+      service.full = yes;
+    },
+  });
+}
+
+test("the reference provider of instances keeps their contract", () =>
+  checkTickets());
+
+for (const [breaks, message] of [
+  [{ neverLooks: true }, /asked again for it, it answered/],
+  [{ guesses: true }, /nothing was made, which it can't know/],
+  [{ vagueRefusal: true }, /has to be an OperationError/],
+  [{ removesByRef: true }, /the outside system has/],
+  [{ forgetsRemoval: true }, /removing one while .* answered, want a refusal/],
+  [{ reachesGone: true }, /reaching one that is gone/],
+] as [InstanceBreaks, RegExp][])
+  test(`checkResourceInstances catches one that breaks ${Object.keys(breaks)[0]}`, () =>
+    assert.rejects(checkTickets(breaks), message));
+
+test("a provider of instances alone declares them, and makes no workspace", async () => {
+  const { instances } = referenceTickets();
+  const ext = extension("tickets", { version: "0.1.0" }).resourceProvider(
+    "tickets",
+    { config: branchConfig, instances },
+  );
+  assert.deepEqual(ext.manifest.provides.resources, [
+    { type: "tickets", modes: [], accesses: instances.accesses },
+  ]);
+  const h = await testHost(ext);
+  const p = h.resourceProvider("tickets");
+  const refuses = (code: string) => (err: unknown) =>
+    err instanceof ProtocolError && err.code === code;
+  await assert.rejects(p.acquire(owner, {}), refuses(Code.Unsupported));
+  await assert.rejects(p.lookup(owner, "x"), refuses(Code.ResourceNotFound));
+  assert.deepEqual(await p.reconcile(() => ({})), {
+    active: 0,
+    released: 0,
+    removed: 0,
+    retained: 0,
+  });
+  const one = { id: "oc-1", kind: "ticket", owner, config: { project: "ops" } };
+  assert.deepEqual(await p.make(one), { ref: "ops-1" });
+  assert.deepEqual(await p.reach(one, "read"), {
+    handle: { ticket: "ops-1" },
+    secrets: { key: "read-key" },
+    note: "Send `key` with each request.",
+  });
+  // A grant whose config no longer fits says nothing of what it made.
+  await assert.rejects(p.make({ ...one, config: {} }), refuses(Code.Invalid));
+  const none = await testHost(resourceExtension(referenceResources()));
+  await assert.rejects(
+    none.resourceProvider("mem").make(one),
+    refuses(Code.MethodNotFound),
+  );
+  assert.throws(
+    () =>
+      extension("x", { version: "0" }).resourceProvider("twice", {
+        config: branchConfig,
+        instances: {
+          ...instances,
+          accesses: [
+            { name: "read", kind: "ticket" },
+            { name: "read", kind: "log" },
+          ],
+        },
+      }),
+    /needs a name of its own/,
   );
 });
 

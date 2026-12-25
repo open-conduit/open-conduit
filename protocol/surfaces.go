@@ -468,6 +468,45 @@ type ProviderReadResult struct {
 	Files map[string]string `json:"files,omitempty"`
 }
 
+// ProviderInstanceParams name an instance a provider declared with accesses is to
+// make, say how to reach or remove (extension.InstanceRequest). ID is the
+// host's, the same each time one instance is asked about. A provider answers an
+// error of its own code only when nothing exists under it.
+type ProviderInstanceParams struct {
+	Type   string        `json:"type"`
+	ID     string        `json:"id"`
+	Kind   string        `json:"kind"`
+	Ref    string        `json:"ref,omitempty"`
+	Owner  ResourceOwner `json:"owner"`
+	Config Payload       `json:"config"`
+	// HostEnv is as an acquisition's (ProviderAcquireParams.HostEnv).
+	HostEnv map[string]string `json:"host_env,omitempty"`
+	// Access is the way to reach it, for provider.reach.
+	Access string `json:"access,omitempty"`
+}
+
+// FromInstanceRequest is r on the wire, for the provider of type typ.
+func FromInstanceRequest(typ string, r extension.InstanceRequest, access string) ProviderInstanceParams {
+	return ProviderInstanceParams{Type: typ, ID: r.ID, Kind: r.Kind, Ref: r.Ref, Owner: FromOwner(r.Owner), Config: FromPayload(r.Config), HostEnv: r.HostEnv, Access: access}
+}
+
+// Extension is p as the extension contract has it.
+func (p ProviderInstanceParams) Extension() extension.InstanceRequest {
+	return extension.InstanceRequest{ID: p.ID, Kind: p.Kind, Ref: p.Ref, Owner: p.Owner.Extension(), Config: p.Config.Domain(), HostEnv: p.HostEnv}
+}
+
+// ProviderMakeResult is provider.make's answer (extension.Instance).
+type ProviderMakeResult struct {
+	Ref string `json:"ref,omitempty"`
+}
+
+// ProviderReachResult is provider.reach's answer (extension.InstanceReach).
+type ProviderReachResult struct {
+	Handle  map[string]string `json:"handle,omitempty"`
+	Secrets map[string]string `json:"secrets,omitempty"`
+	Note    string            `json:"note,omitempty"`
+}
+
 type ResourceLeaseReport struct {
 	Ref         string    `json:"ref"`
 	Mode        string    `json:"mode"`

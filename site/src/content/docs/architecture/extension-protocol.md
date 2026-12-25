@@ -59,7 +59,7 @@ The last column names fields of the manifest's `provides`.
 | Workspaces for executors | | `resource.acquire`, `resource.lookup` | executor capability `workspace` |
 | Confinement for executors | | `sandbox.plan`, `sandbox.adopt`, `container.launch`, `container.adopt`, `container.reattach` | executor capabilities `sandbox`, `container` |
 | Entry sandboxes | | `sandbox.entry_plan` | `extensions[].sandbox` |
-| Resource providers | `provider.acquire`, `provider.lookup`, `provider.reconcile`, `provider.refresh`, `provider.read`, `provider.sweep`, `provider.unsaved` | `provider.owner_status`, `provider.step`, `site.run` | `resources`, with `refresh`, `read`, `sweep`, `unsaved` and `sites` for those methods |
+| Resource providers | `provider.acquire`, `provider.lookup`, `provider.reconcile`, `provider.refresh`, `provider.read`, `provider.sweep`, `provider.unsaved`, `provider.make`, `provider.reach`, `provider.remove` | `provider.owner_status`, `provider.step`, `site.run` | `resources`, with `refresh`, `read`, `sweep`, `unsaved` and `sites` for those methods, and `accesses` for the last three |
 | Sandbox providers | `sandbox_provider.plan`, `sandbox_provider.adopt` | | `sandboxes` |
 | Container providers | `container_provider.plan`, `.create`, `.signal`, `.stop`, `.inspect`, `.list`, `.remove` | | `containers` |
 | Container provider options | `container_provider.forward`, `.deliver_forward`, `.place`, `.site_run`, `.collect`, `.reattach` | | `containers[]` fields `forward`, `deliver_forward`, `place` (also `.site_run`), `collect`, `reattach` |
@@ -750,7 +750,7 @@ Validation rules:
   `in_effect` makes the entry's sources its own in each scope it is in effect in, as configure lists it there, for a type whose sources carry only what that scope asked for; its config names no scope;
 - `webhook_max_bytes` needs `webhooks` and is at most 10 MiB, so a package can't ask for an unbounded read ([flow control](#flow-control));
 - work kinds need a route handler;
-- operation kinds are `handler`, `wait` or `emit`, only emit may `commit`, only a handler `serves` a capability, named like an operation, and only a handler has a `secret_output`: at most 16 distinct field names ([secret outputs](../extensions/#secret-outputs));
+- operation kinds are `handler`, `wait` or `emit`, only emit may `commit`, only a handler `serves` a capability, named like an operation, and only a handler or a wait has a `secret_output`: at most 16 distinct field names ([secret outputs](../extensions/#secret-outputs));
 - an operation's `summary` is one line of at most 200 bytes.
   So is its `wants`: what a call does in a person's words, a phrase after "wants to" with `{field}` for a top-level input value, which a gate is given to word an approval.
   Its `guidance` is at most 4096 bytes, and its `input` (the JSON Schema of its input's data) is an object;
@@ -994,6 +994,41 @@ The executor keeps the agent's session when the directory it runs in changes.
 In Go, `extension.AskNote` is what to tell the agent in each case.
 A provider needs nothing for this beyond `version`, and `read` for the files.
 What one says in the other fields is ignored.
+
+#### Resources made while a run keeps going
+
+A workspace has to be there as a run starts.
+Something a run can reach where it already is, such as a branch of a database, can be made when the run asks, with no turn ended ([B12](../resource-access/#instances)).
+Each one made is an instance.
+
+A provider declares `accesses`, the ways of reaching what it makes: `{"name": "connect", "kind": "branch", "summary": "Read and write a copy of the database of your own."}`.
+Accesses that name one `kind` share an instance, and others never do.
+A provider that makes no workspace leaves `modes` empty.
+
+A binding grants them in its `resources`, and the run asks with `resource.acquire`.
+The host checks the access, gives the instance an `id` and records it, and only then calls the package:
+
+- **`provider.make`** makes the instance, or answers with the one made under its `id` before.
+  `ref` is the package's own name for it, for a person to find it by.
+- **`provider.reach`** says how a run reaches it by an `access`: `handle` for what isn't secret, `secrets` for what is, and a `note` in Markdown.
+  The host asks each time a run is told, stores neither, and scrubs the secrets from what the run publishes.
+  One that is no longer there is refused as `resource_not_found`.
+- **`provider.remove`** succeeds only once nothing is left under the `id`, whether or not it was ever made.
+  The host repeats it until then.
+
+**The daemon may be killed after the outside system has made something and before the package has answered**, and then the `id` is all the next call has.
+So pass it to the outside system, as an idempotency key or as a name or tag that can be looked up.
+A system that can do neither can't be offered this way.
+
+An error with a code of the package's own says that nothing exists under the `id` and nothing will.
+Its message is what the agent is told, and only after one can another instance be made.
+Any other error says that the package can't tell, so the host makes nothing else and asks again later with the same `id`.
+
+A call waits up to 40 seconds for the instance.
+After that the agent carries on, and hears how it went from a `core.resource.settled` Event, which also wakes Work that is waiting.
+
+`conformance.CheckResourceInstances` checks a provider in Go, and `checkResourceInstances` in TypeScript.
+[`protocol/examples/branches`](https://github.com/open-conduit/open-conduit/tree/main/protocol/examples/branches) is a complete one.
 
 ### Sandbox providers
 

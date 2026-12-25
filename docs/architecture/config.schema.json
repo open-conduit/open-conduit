@@ -728,6 +728,74 @@
               "additionalProperties": false,
               "description": "Resource provider and its config (such as a git workspace)."
             },
+            "resources": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_-]{0,62}$",
+                    "description": "What runs ask for it by, unique in the binding."
+                  },
+                  "provider": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+                  },
+                  "config": {
+                    "type": "object"
+                  },
+                  "access": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "description": "The ways of reaching it runs may use, from those its provider declares. None implies another."
+                  },
+                  "belongs_to": {
+                    "enum": [
+                      "execution",
+                      "work",
+                      "work_and_children"
+                    ],
+                    "description": "Who shares one, and whose end removes it: one attempt, the Work (the default), or the Work that asked first and the child Work beneath it that has the same grant."
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "How many of each kind there may be at once. 1 by default. A run asks for a further one by giving it a name."
+                  },
+                  "retain_failed_seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Keep one this long after what it belongs to failed, for a person to look at. By default it is removed at once."
+                  },
+                  "pass_env": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                    },
+                    "uniqueItems": true,
+                    "description": "Variables of the daemon's environment the provider sees, but not the run, by the rules of the binding's resource."
+                  }
+                },
+                "required": [
+                  "name",
+                  "provider",
+                  "config",
+                  "access"
+                ],
+                "additionalProperties": false
+              },
+              "description": "What runs may have made while they keep going, by asking with resource.acquire, which operations must then include (a branch of a database, say). Nothing is made until a run asks."
+            },
             "sandbox": {
               "type": "object",
               "properties": {

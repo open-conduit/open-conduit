@@ -190,6 +190,31 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return protocol.ProviderReadResult{Files: files}, nil
+	case "provider.make", "provider.reach", "provider.remove":
+		var p protocol.ProviderInstanceParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		prov, ok := s.ext.Providers[p.Type].(extension.InstanceProvider)
+		if !ok {
+			return nil, notFound(method)
+		}
+		r := p.Extension()
+		switch method {
+		case "provider.make":
+			made, err := prov.MakeInstance(ctx, r)
+			if err != nil {
+				return nil, err
+			}
+			return protocol.ProviderMakeResult(made), nil
+		case "provider.reach":
+			reach, err := prov.ReachInstance(ctx, r, p.Access)
+			if err != nil {
+				return nil, err
+			}
+			return protocol.ProviderReachResult(reach), nil
+		}
+		return struct{}{}, prov.RemoveInstance(ctx, r)
 	case "provider.reconcile":
 		var p protocol.ProviderReconcileParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

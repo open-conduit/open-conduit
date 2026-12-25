@@ -33,6 +33,11 @@ type Registry struct {
 	// relies on (extension.PlaybookOperations), by playbook name.
 	Playbooks map[string][]string
 	Resources map[string]bool
+	// ResourceAccess are the accesses a registered provider declares, for one
+	// that makes instances (extension.InstanceProvider), and InstancesOnly
+	// those that make no workspace.
+	ResourceAccess map[string][]extension.ResourceAccess
+	InstancesOnly  map[string]bool
 	// Packages are the installed and bundled extension packages by name,
 	// which settings.extensions grants (PackageWarnings).
 	Packages map[string]bool
@@ -814,7 +819,11 @@ func (v *validator) registration(p string, b Binding) {
 		if check := v.reg.ResourceConfig[b.Resource.Provider]; check != nil {
 			v.owned(p+"/resource/config", check(b.Resource.Config), fmt.Sprintf("resource provider %s rejected this config; correct it against the provider's documented config", b.Resource.Provider))
 		}
+		if v.reg.InstancesOnly[b.Resource.Provider] {
+			v.fail(p+"/resource/provider", "no_workspace", fmt.Sprintf("resource provider %s makes no workspace; grant it in resources instead", b.Resource.Provider))
+		}
 	}
+	v.resourceGrants(p, b)
 	exec, ok := v.reg.Executors[b.Executor]
 	if !ok {
 		v.fail(p+"/executor", "unknown_registration", "executor is not registered; use a registered executor"+registeredNames(v.reg.Executors, b.Executor))
@@ -839,13 +848,12 @@ func (v *validator) registration(p string, b Binding) {
 		if !c.OnDemand {
 			v.fail(p+"/resource/on_demand", "unsupported_capability", fmt.Sprintf("executor %s can't start a run before its workspace is made; select an executor that can (claude-code, codex) or remove on_demand", b.Executor))
 		}
-		asks := slices.Contains(b.Operations, extension.AcquireResource)
-		for _, g := range b.Grants {
-			asks = asks || slices.Contains(g.Operations, extension.AcquireResource)
-		}
-		if !asks {
+		if !b.asks() {
 			v.fail(p+"/operations", "on_demand_operation", "this binding's workspace is made only when a run asks for it with "+extension.AcquireResource+", which no run of it may call; add that to operations, or remove resource.on_demand")
 		}
+	}
+	if len(b.Resources) > 0 && (c.Toolbelt == "" || c.Toolbelt == "none") {
+		v.fail(p+"/resources", "unsupported_capability", fmt.Sprintf("executor %s has no toolbelt to ask for a resource with; select an executor that has one or remove resources", b.Executor))
 	}
 	if b.Sandbox != nil {
 		if !c.Sandbox {
@@ -888,13 +896,46 @@ func (v *validator) registration(p string, b Binding) {
 	}
 }
 
-// sandboxed checks a binding that declares a sandbox: a registered provider
-// that accepts its config, an executor config (alone and with each grant)
-// the executor can run in a sandbox (not for a container, whose executor
-// keeps its config in the Work's own home), and a resource that wouldn't give the sandboxed
-// executor a workspace that writes through to the operator's own files (a
-// git worktree, whose commits go through the main checkout's .git) or runs
-// setup outside the sandbox.
+// asks reports whether a run of the binding may ask for a resource to be made.
+func (b Binding) asks() bool {
+	return slices.Contains(b.Operations, extension.AcquireResource) || slices.ContainsFunc(b.Grants, func(g Grant) bool { return slices.Contains(g.Operations, extension.AcquireResource) })
+}
+
+// resourceGrants refuses a grant that lists no access, or one its provider
+// doesn't declare: nothing is granted by default, and none implies another.
+func (v *validator) resourceGrants(p string, b Binding) {
+	for i, g := range b.Resources {
+		p := ptr(p+"/resources", i)
+		if !v.reg.Resources[g.Provider] {
+			v.fail(p+"/provider", "unknown_registration", "resource provider is not registered; use a registered provider"+registeredNames(v.reg.Resources, g.Provider))
+			continue
+		}
+		declared := v.reg.ResourceAccess[g.Provider]
+		if len(declared) == 0 {
+			v.fail(p+"/provider", "no_access", fmt.Sprintf("resource provider %s makes nothing a run can ask for while it keeps going; make it the binding's resource", g.Provider))
+			continue
+		}
+		if check := v.reg.ResourceConfig[g.Provider]; check != nil {
+			v.owned(p+"/config", check(g.Config), fmt.Sprintf("resource provider %s rejected this config; correct it against the provider's documented config", g.Provider))
+		}
+		names := make([]string, 0, len(declared))
+		for _, a := range declared {
+			names = append(names, a.Name)
+		}
+		if len(g.Access) == 0 {
+			v.fail(p+"/access", "no_access", "the grant lists no access, so it grants nothing; list one or more of: "+strings.Join(names, ", "))
+		}
+		for k, name := range g.Access {
+			if !slices.Contains(names, name) {
+				v.fail(ptr(p+"/access", k), "unknown_access", fmt.Sprintf("resource provider %s has no access %s; use one of: %s", g.Provider, name, strings.Join(names, ", ")))
+			}
+		}
+	}
+	if len(b.Resources) > 0 && !b.asks() {
+		v.fail(p+"/operations", "resources_operation", "a run has its resources made with "+extension.AcquireResource+", which no run of this binding may call; add that to operations, or remove resources")
+	}
+}
+
 // passEnv fails closed on a pass_env name the host must never pass: a
 // reserved one (domain.ReservedEnv), or one an env: secret reference in the
 // document names, which only a binding's selected secrets may carry.
@@ -903,6 +944,9 @@ func (v *validator) passEnv(p string, b Binding) {
 	v.checkPassEnv(p+"/pass_env", b.PassEnv)
 	if b.Resource != nil {
 		v.checkPassEnv(p+"/resource/pass_env", b.Resource.PassEnv)
+	}
+	for i, g := range b.Resources {
+		v.checkPassEnv(ptr(p+"/resources", i)+"/pass_env", g.PassEnv)
 	}
 }
 
@@ -988,6 +1032,13 @@ func (v *validator) secretStore(st SecretStoreSettings) {
 	}
 }
 
+// sandboxed checks a binding that declares a sandbox: a registered provider
+// that accepts its config, an executor config (alone and with each grant)
+// the executor can run in a sandbox (not for a container, whose executor
+// keeps its config in the Work's own home), and a resource that wouldn't give the sandboxed
+// executor a workspace that writes through to the operator's own files (a
+// git worktree, whose commits go through the main checkout's .git) or runs
+// setup outside the sandbox.
 func (v *validator) sandboxed(p string, b Binding) {
 	if b.Sandbox != nil {
 		check, ok := v.reg.Sandboxes[b.Sandbox.Provider]
@@ -1721,6 +1772,8 @@ type bindingMeta struct {
 	Resource    *Resource  `json:"resource,omitempty"`
 	Sandbox     *Sandbox   `json:"sandbox,omitempty"`
 	Container   *Container `json:"container,omitempty"`
+
+	Resources []ResourceGrant `json:"resources,omitempty"`
 }
 type routeMeta struct {
 	UnsupportedFallback string `json:"unsupported_fallback,omitempty"`
@@ -1757,7 +1810,7 @@ func (s *Snapshot) DomainScopes() []domain.Scope {
 		for _, b := range e.Bindings {
 			d.Bindings = append(d.Bindings, domain.Binding{Name: b.Name, Executor: b.Executor, Requires: b.Requires, TimeoutSeconds: b.TimeoutSeconds,
 				Config: domain.Payload{Schema: BindingSchema, Data: slices.Clone(b.Config)}, PassEnv: slices.Clone(b.PassEnv), Grants: b.domainGrants()})
-			meta.Bindings[b.Name] = bindingMeta{b.Connection, b.Operations, b.SecretNames, b.Resource, b.Sandbox, b.Container}
+			meta.Bindings[b.Name] = bindingMeta{b.Connection, b.Operations, b.SecretNames, b.Resource, b.Sandbox, b.Container, b.Resources}
 		}
 		for _, r := range e.Routes {
 			d.Routes = append(d.Routes, domain.Route{Name: r.Name, Handler: r.Handler, Binding: r.Binding,

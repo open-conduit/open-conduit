@@ -408,6 +408,7 @@ func (d *daemon) releaseSoon() {
 	d.resources.mu.Lock()
 	d.resources.due = true
 	d.resources.mu.Unlock()
+	d.instances.due.Store(true)
 	d.poke()
 }
 
@@ -575,6 +576,7 @@ func (d *daemon) ownerStatus(ctx context.Context, c *components, o extension.Res
 // back to, until a later pass collects it.
 func (d *daemon) resourceCheck(ctx context.Context) runtime.Check {
 	check := d.resourceLeaseCheck(ctx)
+	d.instances.check(&check)
 	if err := d.containers.reconcileFailed(); err != nil {
 		check.Status, check.Code = runtime.CheckWarn, "container_reconcile_failed"
 		if errors.Is(err, extension.ErrContainerUncollected) {

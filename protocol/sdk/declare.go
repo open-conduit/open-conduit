@@ -96,7 +96,7 @@ func Serves(capability string) OperationOption {
 	return func(d *operationDecl) { d.Serves = capability }
 }
 
-// SecretOutput declares that the named top-level fields of a Handler's
+// SecretOutput declares that the named top-level fields of a Handler's or a Wait's
 // output hold secrets, such as a credential's key and token. The host then
 // never keeps the result for replay, and scrubs the values it served from
 // the calling execution's transcript, activity, outcome and live output
@@ -315,8 +315,8 @@ func (e *Extension) Operation(name string, op Op, opts ...OperationOption) *Exte
 	x.Input = d.Input
 	x.Guidance = d.Guidance
 	x.Wants = d.Wants
-	if len(d.SecretOutput) > 0 && op.kind != protocol.OperationHandler {
-		panic("sdk: operation " + name + ": only sdk.Handler operations have a secret output")
+	if len(d.SecretOutput) > 0 && op.kind != protocol.OperationHandler && op.kind != protocol.OperationWait {
+		panic("sdk: operation " + name + ": only sdk.Handler and sdk.Wait operations have a secret output")
 	}
 	x.Serves = d.Serves
 	x.SecretOutput = d.SecretOutput

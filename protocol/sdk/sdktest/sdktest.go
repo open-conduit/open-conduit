@@ -467,7 +467,8 @@ func (h *Host) Configure(ctx context.Context, p protocol.ConfigureParams) (proto
 
 // OperationResult is what an operation returned. Output is a handler's
 // output, a wait plan's output or an emission's commit output. Wait is the
-// plan of a wait operation; Event the Event an emission accepted.
+// plan of a wait operation, nil when it answered instead
+// (extension.WaitPlan.Answered); Event the Event an emission accepted.
 type OperationResult struct {
 	Output domain.Payload
 	Wait   *extension.WaitPlan
@@ -575,6 +576,9 @@ func (h *Host) OperationAs(ctx context.Context, a extension.Authority, name stri
 			return OperationResult{}, err
 		}
 		w := plan.Extension()
+		if w.Answered {
+			return OperationResult{Output: w.Output}, nil
+		}
 		return OperationResult{Output: w.Output, Wait: &w}, nil
 	case protocol.OperationEmit:
 		var plan protocol.EmitPlan

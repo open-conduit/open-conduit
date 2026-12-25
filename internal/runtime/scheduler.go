@@ -1070,18 +1070,28 @@ func HeldExecutionsInTx(tx storage.Tx) ([]domain.Execution, error) {
 	}
 	out := xs[:0]
 	for _, x := range xs {
-		if x.State.Terminal() {
-			state, err := attemptState(tx, x.ID)
-			if errors.Is(err, storage.ErrNotFound) || err == nil && state.Excluded {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
+		needs, err := needsExecutorInTx(tx, x)
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, x)
+		if needs {
+			out = append(out, x)
+		}
 	}
 	return out, nil
+}
+
+// needsExecutorInTx is whether x is one of HeldExecutionsInTx, for a caller that
+// asks of a few attempts and needn't read the rest.
+func needsExecutorInTx(tx storage.Tx, x domain.Execution) (bool, error) {
+	if !x.State.Terminal() {
+		return true, nil
+	}
+	state, err := attemptState(tx, x.ID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil && !state.Excluded, err
 }
 
 func heldCandidates(tx storage.Tx) ([]domain.Execution, error) {

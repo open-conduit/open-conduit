@@ -488,7 +488,7 @@ func (r *Remote) WebhookBodyLimit() int64 {
 func (r *Remote) Provider(typ string) (extension.ResourceProvider, bool) {
 	for _, d := range r.m.Provides.Resources {
 		if d.Type == typ {
-			p := &remoteProvider{r: r, typ: typ, refresh: d.Refresh, read: d.Read}
+			p := &remoteProvider{r: r, typ: typ, refresh: d.Refresh, read: d.Read, accesses: d.Accesses}
 			if d.Sweep && d.Unsaved {
 				return reportingProvider{sweepingProvider{p}}, true
 			}
@@ -565,6 +565,31 @@ type remoteProvider struct {
 	typ string
 	// refresh and read are whether the type is declared with them.
 	refresh, read bool
+	// accesses are those the type declares, none for one that makes no
+	// instances.
+	accesses []extension.ResourceAccess
+}
+
+// Accesses are the ways to what the provider makes (extension.InstanceProvider).
+// Its instances are asked of only a provider that declares some. For any other
+// the host hears protocol.CodeMethodNotFound, which settles nothing: a package
+// that stopped declaring them may still have some.
+func (p *remoteProvider) Accesses() []extension.ResourceAccess { return p.accesses }
+
+func (p *remoteProvider) MakeInstance(ctx context.Context, r extension.InstanceRequest) (extension.Instance, error) {
+	var out protocol.ProviderMakeResult
+	err := p.r.p.Call(ctx, "provider.make", protocol.FromInstanceRequest(p.typ, r, ""), &out)
+	return extension.Instance(out), err
+}
+
+func (p *remoteProvider) ReachInstance(ctx context.Context, r extension.InstanceRequest, access string) (extension.InstanceReach, error) {
+	var out protocol.ProviderReachResult
+	err := p.r.p.Call(ctx, "provider.reach", protocol.FromInstanceRequest(p.typ, r, access), &out)
+	return extension.InstanceReach(out), err
+}
+
+func (p *remoteProvider) RemoveInstance(ctx context.Context, r extension.InstanceRequest) error {
+	return p.r.p.Call(ctx, "provider.remove", protocol.FromInstanceRequest(p.typ, r, ""), nil)
 }
 
 // Refresh asks a provider declared with refresh (extension.ResourceRefresher),

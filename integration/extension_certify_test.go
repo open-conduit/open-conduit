@@ -52,6 +52,7 @@ func buildPackageBinaries() error {
 	pkgOnce.Do(func() {
 		builds := []struct{ out, pkg string }{
 			{"weakened-extension", "./protocol/examples/weakened/cmd/weakened-extension"},
+			{"branches-extension", "./protocol/examples/branches/cmd/branches-extension"},
 			{"os", "./cmd/os"},
 		}
 		dir, err := sharedBuild("package-bin", []string{"race=" + strconv.FormatBool(raceEnabled)}, func(dir string) error {
