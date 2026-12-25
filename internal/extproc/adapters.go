@@ -168,13 +168,16 @@ func (r *Remote) RouteHandler(handler string) extension.RouteHandler {
 	return match
 }
 
+// routeMatch asks again while the extension is at its request limit, within
+// the router's deadline: failing the route instead would leave the Event, and
+// its Work's later input, waiting for the router's next try.
 func (r *Remote) routeMatch(handler string) routeFunc {
 	return routeFunc(func(ctx context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
 		if !r.readable(in.Event.Event.Data) {
 			return extension.Skip("the extension does not read this event's data schema"), nil
 		}
 		var out protocol.RouteDecision
-		if err := r.p.Call(ctx, "route.match", protocol.RouteMatchParams{Handler: handler, Input: protocol.FromRouteInput(in)}, &out); err != nil {
+		if err := r.p.CallAdmitted(ctx, "route.match", protocol.RouteMatchParams{Handler: handler, Input: protocol.FromRouteInput(in)}, &out); err != nil {
 			return extension.RouteDecision{}, err
 		}
 		d := out.Extension()

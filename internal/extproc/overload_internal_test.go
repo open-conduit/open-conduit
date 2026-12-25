@@ -8,9 +8,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/jsonrpc"
 )
+
+// processOver is a running process whose extension serves requests with ext.
+func processOver(t *testing.T, ext jsonrpc.Handler, enabled ...string) *Process {
+	t.Helper()
+	ar, bw := io.Pipe()
+	br, aw := io.Pipe()
+	host := jsonrpc.NewConn(ar, aw, func(context.Context, string, json.RawMessage) (any, error) { return nil, nil }, jsonrpc.Options{})
+	peer := jsonrpc.NewConn(br, bw, ext, jsonrpc.Options{})
+	t.Cleanup(func() { _ = host.Close(); _ = peer.Close() })
+	p := &Process{conn: host, enabled: map[string]bool{}}
+	for _, method := range enabled {
+		p.enabled[method] = true
+	}
+	p.o.MinBackoff = time.Microsecond
+	return p
+}
 
 // TestCallAdmittedAsksAgainAfterARefusal: overloaded means the request was
 // not served, so the host repeats it. Call, the negative control, returns
@@ -28,13 +45,7 @@ func TestCallAdmittedAsksAgainAfterARefusal(t *testing.T) {
 		}
 		return struct{}{}, nil
 	}
-	ar, bw := io.Pipe()
-	br, aw := io.Pipe()
-	host := jsonrpc.NewConn(ar, aw, func(context.Context, string, json.RawMessage) (any, error) { return nil, nil }, jsonrpc.Options{})
-	peer := jsonrpc.NewConn(br, bw, ext, jsonrpc.Options{})
-	t.Cleanup(func() { _ = host.Close(); _ = peer.Close() })
-	p := &Process{conn: host, enabled: map[string]bool{"executor.stop": true, "executor.forget": true}}
-	p.o.MinBackoff = time.Microsecond
+	p := processOver(t, ext, "executor.stop", "executor.forget")
 	ctx := context.Background()
 
 	refusals.Store(1)
@@ -55,5 +66,34 @@ func TestCallAdmittedAsksAgainAfterARefusal(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("%d calls of a definite refusal, want 1", got)
+	}
+}
+
+// TestARouteCallRefusedAsOverloadedIsAskedAgain: the extension is at its
+// request limit when the router asks it about an Event, so nothing decided
+// and the host asks again rather than fail the route (#1361). A refusal that
+// outlasts the router's deadline is the error it gets, not the deadline.
+func TestARouteCallRefusedAsOverloadedIsAskedAgain(t *testing.T) {
+	var refusals atomic.Int32
+	p := processOver(t, func(context.Context, string, json.RawMessage) (any, error) {
+		if refusals.Add(-1) >= 0 {
+			return nil, protocol.Errorf(protocol.CodeOverloaded, "too many requests in flight")
+		}
+		return protocol.RouteDecision{Match: true}, nil
+	}, "route.match")
+	h := (&Remote{p: p}).RouteHandler("issues")
+	refusals.Store(3)
+	if d, err := h.Match(context.Background(), extension.RouteInput{}); err != nil || !d.Match {
+		t.Fatalf("decided %+v, %v", d, err)
+	}
+	if n := refusals.Load(); n != -1 {
+		t.Fatalf("%d refusals left, want each of the 3 asked again once", n)
+	}
+	refusals.Store(1)
+	p.o.MinBackoff = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := h.Match(ctx, extension.RouteInput{}); protocol.ErrorCode(err) != protocol.CodeOverloaded {
+		t.Fatalf("still refused as the deadline neared: %v, want the refusal", err)
 	}
 }
