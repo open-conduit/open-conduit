@@ -21,6 +21,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/observability"
 	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // Composition. Every extension, first-party or installed, runs as a
@@ -617,6 +618,29 @@ func (d *daemon) addresses() map[string]management.AddressProvider {
 		}
 	}
 	return out
+}
+
+// choices asks the package that owns an entry's type what a field of the
+// entry can name, for an entry in effect in the scope of the applied
+// generation: the package is never asked about any other.
+func (d *daemon) choices(ctx context.Context, q extension.ChoiceQuery) (extension.ChoiceList, error) {
+	s, _ := d.extensionSnapshot()
+	if s == nil || s.Scopes[q.Scope] == nil {
+		return extension.ChoiceList{}, storage.ErrNotFound
+	}
+	scope := s.Scopes[q.Scope]
+	if !slices.ContainsFunc(scope.Extensions, func(e config.Extension) bool { return e.Type == q.Type && e.Name == q.Entry }) {
+		return extension.ChoiceList{}, storage.ErrNotFound
+	}
+	if !scope.Enabled {
+		return extension.ChoiceList{}, runtime.ErrScopeInactive
+	}
+	for _, x := range d.extensionPackages() {
+		if entries, _ := typeSets(x); entries[q.Type] && x.r != nil {
+			return x.r.Choices(ctx, q)
+		}
+	}
+	return extension.ChoiceList{}, storage.ErrNotFound
 }
 
 func (d *daemon) packageRender(e domain.Event) (string, bool) {

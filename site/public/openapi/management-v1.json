@@ -793,6 +793,43 @@
         ],
         "type": "object"
       },
+      "Choice": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "private": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "private",
+          "value"
+        ],
+        "type": "object"
+      },
+      "Choices": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Choice"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "Config": {
         "properties": {
           "connections": {
@@ -7449,6 +7486,90 @@
         "x-open-conduit-role": "operate",
         "x-open-conduit-target": "scope"
       }
+    },
+    "/v1/scopes/{id}/extensions/{type}/{name}/choices/{field}": {
+      "get": {
+        "operationId": "listChoices",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Choices"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "GET /v1/scopes/{id}/extensions/{type}/{name}/choices/{field}",
+        "tags": [
+          "scopes"
+        ],
+        "x-open-conduit-mutation": false,
+        "x-open-conduit-role": "view",
+        "x-open-conduit-target": "scope"
+      },
+      "parameters": [
+        {
+          "description": "The record's ID, percent-encoded as one path segment.",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The extension entry's type, as the scope's config has it.",
+          "in": "path",
+          "name": "type",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The extension entry's name in the scope.",
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The field at the top level of the entry's config.",
+          "in": "path",
+          "name": "field",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/scopes/{id}/panels": {
       "get": {

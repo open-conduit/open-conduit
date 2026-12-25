@@ -37,6 +37,7 @@ export type {
   EntryOf,
   EntryTypeSpec,
   IngressTypeSpec,
+  ChoicesFn,
   MigrateFn,
   OperationSpec,
   Options,

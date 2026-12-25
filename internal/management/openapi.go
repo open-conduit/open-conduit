@@ -204,6 +204,12 @@ func pathParams(path string) []any {
 				d = "The action provider: an extension's name."
 			case "action":
 				d = "The action's ID."
+			case "type":
+				d = "The extension entry's type, as the scope's config has it."
+			case "name":
+				d = "The extension entry's name in the scope."
+			case "field":
+				d = "The field at the top level of the entry's config."
 			}
 			out = append(out, map[string]any{"name": name, "in": "path", "required": true, "description": d, "schema": map[string]any{"type": "string"}})
 		}

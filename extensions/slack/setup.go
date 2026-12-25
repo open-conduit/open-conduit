@@ -450,7 +450,7 @@ func verifyTokens(ctx context.Context, host extension.SetupHost, f setupFlags, c
 
 func pickChannel(ctx context.Context, host extension.SetupHost, client *Client, f setupFlags) (string, error) {
 	for round := 0; round < 2; round++ {
-		channels, err := client.Channels(ctx)
+		channels, truncated, err := client.Channels(ctx)
 		if err != nil {
 			host.Printf("Could not list the bot's channels (%s).\n", ErrorCode(err))
 			channels = nil
@@ -461,12 +461,15 @@ func pickChannel(ctx context.Context, host extension.SetupHost, client *Client, 
 					return f.channel, nil
 				}
 			}
-			if err == nil {
+			if err == nil && !truncated {
 				host.Printf("Warning: the bot is not a member of %s yet; invite it there (/invite @%s) or it reads nothing.\n", f.channel, f.name)
 			}
 			return f.channel, nil
 		}
 		if len(channels) > 0 {
+			if truncated {
+				host.Printf("The bot is in more channels than the %d listed here; pass --channel C… to watch another.\n", len(channels))
+			}
 			names := make([]string, len(channels))
 			for i, c := range channels {
 				names[i] = "#" + c.Name + " (" + c.ID + ")"

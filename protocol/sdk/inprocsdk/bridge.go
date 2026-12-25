@@ -160,6 +160,9 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 					if p.Extensions[i].Type == ct.Type && len(p.Extensions[i].Fields) == 0 {
 						p.Extensions[i].Fields = slices.Clone(ct.Fields)
 					}
+					if p.Extensions[i].Type == ct.Type && len(p.Extensions[i].Choices) == 0 {
+						p.Extensions[i].Choices = slices.Clone(ct.Choices)
+					}
 				}
 			}
 		}
@@ -358,6 +361,11 @@ func (b *Bridge) wire() {
 	if a, ok := b.x.(extension.AddressRevealer); ok {
 		e.RevealAddress = func(ctx context.Context, _ *sdk.Host, source, name string) (string, error) {
 			return a.RevealAddress(ctx, source, name)
+		}
+	}
+	if c, ok := b.x.(extension.ChoiceProvider); ok {
+		e.Choices = func(ctx context.Context, _ *sdk.Host, q extension.ChoiceQuery) (extension.ChoiceList, error) {
+			return c.Choices(ctx, q)
 		}
 	}
 	if x, ok := b.x.(inproc.Executing); ok {

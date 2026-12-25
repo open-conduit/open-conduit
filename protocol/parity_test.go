@@ -107,6 +107,7 @@ var parity = map[string][]string{
 	"ConfigType.Fields":    {"manifest:provides.connections.fields", "manifest:provides.extensions.fields", "manifest:provides.routes.fields"},
 	"ConfigType.WorkKinds": {"manifest:provides.routes.config", "method:validate"},
 	"ConfigType.Bindings":  {"method:validate"},
+	"ConfigType.Choices":   {"manifest:provides.extensions.choices"},
 }
 
 // parityGaps are the surfaces no wire method or manifest field carries yet,

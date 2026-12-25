@@ -176,6 +176,8 @@ import {
   type WaitRequest,
   WebhookHandleParams,
   AddressRevealParams,
+  ChoiceListParams,
+  type ChoiceListResult,
   type DeliveryAddress,
   type WebhookHandleResult,
   WorkActParams,
@@ -322,6 +324,18 @@ export interface EntryOf<C> {
   connection?: ConnectionEntry;
 }
 
+/**
+ * Lists what a config field of an entry can name, as the outside service has
+ * it now, asked of the service each time. An empty list says there is nothing
+ * to name: when the service refuses or can't be reached, throw an
+ * OperationError that says which. It reaches whoever asked, so it must carry
+ * no secret.
+ */
+export type ChoicesFn<C> = (
+  entry: EntryOf<C>,
+  ctx: Context,
+) => ChoiceListResult | Promise<ChoiceListResult>;
+
 export interface EntryTypeSpec<S extends Type<unknown>> {
   /** The entry's config schema. A config it refuses is invalid before the daemon applies it. */
   config: S;
@@ -337,6 +351,11 @@ export interface EntryTypeSpec<S extends Type<unknown>> {
     entries: EntryOf<Infer<S>>[],
     ctx: Context,
   ) => void | Promise<void>;
+  /**
+   * The config fields that name things in the outside service, each with what
+   * lists them, so any client can offer a person their names.
+   */
+  choices?: Record<string, ChoicesFn<Infer<S>>>;
 }
 
 /** A source an ingress entry registers, with whatever the extension keeps for it. */
@@ -450,6 +469,8 @@ export interface IngressTypeSpec<S extends Type<unknown>, D> {
   ) => WebhookResponse | Promise<WebhookResponse>;
   /** The largest webhook body the host reads, in bytes (default 1 MiB). */
   webhookMaxBytes?: number;
+  /** The config fields whose choices it lists, as for entryType. */
+  choices?: Record<string, ChoicesFn<Infer<S>>>;
   /**
    * Says where an outside service should send for a source that takes a
    * webhook, so any client can show a person what to paste into it. It is
@@ -965,6 +986,12 @@ interface EntryType {
   validate: (config: unknown) => Promise<void>;
   /** An ingress type returns the sources its entries register. */
   configure: (entries: ConfigEntry[], ctx: Context) => Promise<Registered[]>;
+  /** Lists a field's choices for an entry, undefined for a field it can't. */
+  choices: (
+    entry: ConfigEntry,
+    field: string,
+    ctx: Context,
+  ) => Promise<ChoiceListResult | undefined>;
 }
 
 interface RouteHandler {
@@ -1189,6 +1216,7 @@ export class Extension {
         await spec.configure?.(entries, ctx);
         return [];
       },
+      spec.choices,
     );
   }
 
@@ -1253,6 +1281,7 @@ export class Extension {
           };
         });
       },
+      spec.choices,
       true,
     );
     const provides = this.manifest.provides;
@@ -1280,6 +1309,7 @@ export class Extension {
       entries: EntryOf<Infer<S>>[],
       ctx: Context,
     ) => Promise<(Registered & { decl?: SourceDecl })[]>,
+    choices: Record<string, ChoicesFn<Infer<S>>> = {},
     ingress = false,
   ): this {
     if (this.#entryTypes.has(type))
@@ -1305,10 +1335,17 @@ export class Extension {
       // Decoded even with no hook, so a bad config fails configure rather than passing silently.
       configure: (entries, ctx) =>
         configure(entries.filter((e) => e.type === type).map(decode), ctx),
+      choices: async (entry, field, ctx) =>
+        Object.hasOwn(choices, field)
+          ? choices[field]!(decode(entry), ctx)
+          : undefined,
     });
-    (this.manifest.provides.extensions ??= []).push(
-      ingress ? { type, ingress: true } : { type },
-    );
+    const fields = Object.keys(choices);
+    (this.manifest.provides.extensions ??= []).push({
+      type,
+      ...(ingress ? { ingress: true } : {}),
+      ...(fields.length > 0 ? { choices: fields } : {}),
+    });
     return this;
   }
 
@@ -2418,6 +2455,8 @@ export class Server {
   #containerUses: ContainerUse[] = [];
   /** The sources the last configure registered, by name. */
   #sources = new Map<string, Registered>();
+  /** The last generation's entries (choice.list). */
+  #entries: ConfigEntry[] = [];
   /** Emissions' commits, by commit ID, until the host has had its chance to call them. */
   readonly #commits = new Map<string, (emitted: Emitted) => unknown>();
   /** The backup uploads in progress. */
@@ -2626,6 +2665,22 @@ export class Server {
           throw notFound(method);
         const ctx = { host: this.host, signal };
         return { path: await s.type.reveal(s.spec, p.name ?? "", ctx) };
+      }
+      case "choice.list": {
+        const p = params(ChoiceListParams, raw);
+        const entry = this.#entries.find(
+          (e) =>
+            e.scope_id === p.scope_id &&
+            e.type === p.type &&
+            (e.name ?? "") === p.entry,
+        );
+        if (entry === undefined)
+          throw new ProtocolError(Code.NotFound, "unknown entry");
+        const ctx = { host: this.host, signal };
+        const type = served.entryTypes.get(p.type);
+        const list = await type?.choices(entry, p.field, ctx);
+        if (list === undefined) throw notFound(method);
+        return list;
       }
       case "route.match": {
         const p = params(RouteMatchParams, raw);
@@ -3130,6 +3185,7 @@ export class Server {
       }
     // Replaced only once the whole generation is read, so a refused one keeps the last.
     this.#sources = sources;
+    this.#entries = [...(p.entries ?? [])];
     this.#containerUses = [...(p.containers ?? [])];
     const out: ConfigureResult = {
       kv_version: this.#ext.manifest.kv_version ?? 0,

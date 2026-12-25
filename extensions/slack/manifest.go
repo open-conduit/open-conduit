@@ -15,7 +15,8 @@ import (
 // BotScopes are the bot token scopes the app is granted. The extension calls
 // conversations.history and conversations.replies (channels:history,
 // groups:history), chat.postMessage (chat:write), auth.test (none) and, in
-// setup, users.conversations (channels:read, groups:read).
+// setup and to list the channels an entry can name (Choices),
+// users.conversations (channels:read, groups:read).
 // metadata.message:read lets history and replies return the reply marker
 // (message metadata) to this token, so marker recovery does not depend on the
 // bot-user/text fallback (04-02 decision; see the extension doc). users:read

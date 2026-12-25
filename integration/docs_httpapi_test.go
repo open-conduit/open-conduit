@@ -65,6 +65,19 @@ A ` + "`POST`" + ` or ` + "`PUT`" + ` takes a JSON body (` + "`Content-Type: app
 
 An address with ` + "`\"secret\": true`" + ` is enough on its own to send to, so the list leaves out its ` + "`url`" + ` and ` + "`path`" + `. ` + "`POST /v1/addresses/{source}/reveal`" + ` (admin) with ` + "`{}`" + `, or the item's ` + "`{\"name\": \"…\"}`" + `, answers with that one address. The daemon writes the audit record before it answers, keeps no copy of the answer, and works the address out again each time it is asked. ` + "`422 secret_unavailable`" + ` means the entry's secret doesn't resolve.
 
+## What a field can name
+
+Some fields of an extension entry's config name things by the outside service's own IDs. ` + "`GET /v1/scopes/{scope}/extensions/{type}/{name}/choices/{field}`" + ` lists what one of them can name, so a client can offer a person the names. ` + "`{type}`" + ` and ` + "`{name}`" + ` are the entry's in the scope's config, so ` + "`/v1/scopes/support/extensions/slack/helpdesk/choices/channels`" + ` lists the channels the bot of the ` + "`slack`" + ` entry ` + "`helpdesk`" + ` is in, whether or not the entry's ` + "`channels`" + ` has them yet. It answers ` + "`{\"items\": [{\"value\", \"name\", \"private\"}], \"truncated\"}`" + `: ` + "`value`" + ` is what the field takes, ` + "`name`" + ` what people call it (` + "`\"\"`" + ` when it has no name), and ` + "`private`" + ` whether the service shows it only to some of its people. The answer isn't paged: it holds at most 1000, and ` + "`truncated`" + ` is true when there are more.
+
+The extension asks the service each time, with the entry's own credential, which never leaves the daemon. The read changes nothing. An empty ` + "`items`" + ` means there is nothing to name; a service that couldn't be read is always an error:
+
+| Answer | When |
+| --- | --- |
+| ` + "`404 not_found`" + ` | The scope has no such entry, or the extension can't list that field |
+| ` + "`409 scope_inactive`" + ` | The scope is disabled |
+| ` + "`502`" + ` with the extension's own code | The service refused or couldn't be reached. For Slack: ` + "`slack_<error>`" + ` with Slack's error name (` + "`slack_missing_scope`" + `), ` + "`credential`" + ` for a bot token that can't be read or was refused, ` + "`rate_limited`" + `, ` + "`http_<status>`" + ` and ` + "`slack_unreachable`" + ` |
+| ` + "`503 unavailable`" + ` | The extension didn't answer in time. Retry |
+
 ## Audit ledger
 
 The daemon keeps a durable audit ledger of administrative calls: who made each, what it acted on and how it ended. Every call that changes something (` + "`POST`" + `, ` + "`PUT`" + ` and ` + "`DELETE`" + `, except a route trace, config validate and an execution's toolbelt calls) is recorded with its outcome, ` + "`ok`" + ` or the error code it was refused with. So is every operator request refused for its role, scope or subject (` + "`403`" + `), reads included. A request refused for its credential (` + "`401`" + `) on any route, the toolbelt's included, is recorded as that refusal, up to 10 a minute for each client, execution socket and the owner's socket; a throttled request (` + "`429`" + `) is never recorded. A control or action is recorded with the Event it made, by that Event's type and ID. A config apply is recorded in the transaction that publishes its generation, and a credential issued, rotated or revoked in the transaction that changes it. A secret stored or a release installed is recorded once the call returns. Successful reads are not recorded.

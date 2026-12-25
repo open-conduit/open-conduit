@@ -1731,6 +1731,39 @@ export const AddressRevealResult = t.object(
 );
 export type AddressRevealResult = Infer<typeof AddressRevealResult>;
 
+/** The field of an entry's config that choice.list asks about. */
+export const ChoiceListParams = t.object(
+  {
+    scope_id: t.string(),
+    type: t.string(),
+    entry: t.string(),
+    field: t.string(),
+  },
+  open,
+);
+export type ChoiceListParams = Infer<typeof ChoiceListParams>;
+
+/** One thing a config field can name: what the field takes, what people call it, and whether the service shows it only to some of its people. */
+export const Choice = t.object(
+  {
+    value: t.string(),
+    name: t.optional(t.string()),
+    private: t.optional(t.boolean()),
+  },
+  open,
+);
+export type Choice = Infer<typeof Choice>;
+
+/** What a config field can name, as the outside service has it now; truncated when it has more than this holds. */
+export const ChoiceListResult = t.object(
+  {
+    choices: t.optional(t.array(Choice)),
+    truncated: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ChoiceListResult = Infer<typeof ChoiceListResult>;
+
 // Routing.
 
 export const Route = t.object(
@@ -3351,6 +3384,8 @@ export const ExtensionDecl = t.object(
     type: t.string(),
     // The entry registers ingress sources at configure.
     ingress: t.optional(t.boolean()),
+    // The config fields whose values the extension can list (choice.list).
+    choices: t.optional(t.array(t.string())),
   },
   open,
 );

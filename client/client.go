@@ -1433,6 +1433,32 @@ func (c *Client) RevealAddress(ctx context.Context, source, name string) (out Ad
 	return
 }
 
+// Choice is one thing a field of an entry's config can name in the outside
+// service: Value is what the field takes (the service's ID), Name what people
+// call it there ("" when it has no name), and Private whether the service
+// shows it only to some of its people.
+type Choice struct {
+	Value   string `json:"value"`
+	Name    string `json:"name"`
+	Private bool   `json:"private"`
+}
+
+// Choices is what a field can name, as the service has it now. Truncated says
+// the service has more than Items holds.
+type Choices struct {
+	Items     []Choice `json:"items"`
+	Truncated bool     `json:"truncated"`
+}
+
+// Choices asks what a field of one of a scope's extension entries can name,
+// such as the channels of a slack entry. An empty list says there is nothing:
+// when the service refuses or can't be reached, the error's code is the
+// extension's own.
+func (c *Client) Choices(ctx context.Context, scope, extension, entry, field string) (out Choices, err error) {
+	err = c.Do(ctx, "GET", "scopes/"+esc(scope)+"/extensions/"+esc(extension)+"/"+esc(entry)+"/choices/"+esc(field), nil, nil, "", &out)
+	return
+}
+
 // AttachSpec is the local command that attaches to a Work's session.
 type AttachSpec struct {
 	WorkID   string   `json:"work_id"`

@@ -843,6 +843,21 @@ func (h *Host) RevealAddress(ctx context.Context, source, name string) (string, 
 	return out.Path, nil
 }
 
+// Choices is what a field of a configured entry can name (choice.list). It
+// fails for a field the manifest doesn't declare for the entry's type, as the
+// host never asks for one, and for a list the host would refuse.
+func (h *Host) Choices(ctx context.Context, q extension.ChoiceQuery) (extension.ChoiceList, error) {
+	if !slices.ContainsFunc(h.ext.Manifest.Provides.Extensions, func(d protocol.ExtensionDecl) bool { return d.Type == q.Type && slices.Contains(d.Choices, q.Field) }) {
+		return extension.ChoiceList{}, fmt.Errorf("sdktest: the manifest declares no choices for the field %s of %s", q.Field, q.Type)
+	}
+	var out protocol.ChoiceListResult
+	if err := h.conn.Call(ctx, "choice.list", protocol.ChoiceListParams{ScopeID: string(q.Scope), Type: q.Type, Entry: q.Entry, Field: q.Field}, &out); err != nil {
+		return extension.ChoiceList{}, err
+	}
+	l := out.Extension()
+	return l, l.Validate()
+}
+
 // checkAddress holds an address to what the last configure result declared.
 func (h *Host) checkAddress(source, path string, secret bool) error {
 	h.mu.Lock()

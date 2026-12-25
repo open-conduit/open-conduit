@@ -394,6 +394,10 @@ type ExtensionDecl struct {
 	// Fields describe the entry config's fields for the operator's
 	// catalogue (`open-conduit adapters`, the config editor).
 	Fields []FieldDecl `json:"fields,omitempty"`
+	// Choices names the entry config's fields whose values the extension
+	// can list, by name, as the outside service has them now (choice.list;
+	// extension.ChoiceProvider).
+	Choices []string `json:"choices,omitempty"`
 	// Operations marks an entry type whose config declares toolbelt
 	// operations (extension.EntryOperationDecl): validate returns an
 	// entry's (ValidateResult.Operations), the host registers each as
@@ -1158,6 +1162,11 @@ func (m Manifest) Validate() error {
 		for _, err := range settingDisagreements(x.Fields, x.Settings) {
 			fail("extension type %q %v", x.Type, err)
 		}
+		for i, f := range x.Choices {
+			if !fieldPattern.MatchString(f) || slices.Contains(x.Choices[:i], f) {
+				fail("extension type %q choices %q must be a distinct field name", x.Type, f)
+			}
+		}
 		if d := x.Describe; d != nil {
 			if !fieldPattern.MatchString(d.List) || !fieldPattern.MatchString(d.Name) || d.Detail != "" && !fieldPattern.MatchString(d.Detail) {
 				fail("extension type %q describe must name its list, name and detail fields", x.Type)
@@ -1519,6 +1528,7 @@ func (m Manifest) Enabled() []string {
 	}
 	set("extensions.ingress", ingress)
 	set("extensions.sandbox", slices.ContainsFunc(p.Extensions, func(x ExtensionDecl) bool { return x.Sandbox != "" }))
+	set("extensions.choices", slices.ContainsFunc(p.Extensions, func(x ExtensionDecl) bool { return len(x.Choices) > 0 }))
 	set("webhooks", p.Webhooks)
 	set("addresses", p.Addresses)
 	set("families", len(p.Families) > 0)

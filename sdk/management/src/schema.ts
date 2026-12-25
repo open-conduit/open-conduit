@@ -810,6 +810,32 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/scopes/{id}/extensions/{type}/{name}/choices/{field}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+        /** @description The extension entry's type, as the scope's config has it. */
+        type: string;
+        /** @description The extension entry's name in the scope. */
+        name: string;
+        /** @description The field at the top level of the entry's config. */
+        field: string;
+      };
+      cookie?: never;
+    };
+    /** GET /v1/scopes/{id}/extensions/{type}/{name}/choices/{field} */
+    get: operations["listChoices"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/scopes/{id}/panels": {
     parameters: {
       query?: never;
@@ -1562,6 +1588,15 @@ export interface components {
       items?: string[];
       name: string;
       status: string;
+    };
+    Choice: {
+      name: string;
+      private: boolean;
+      value: string;
+    };
+    Choices: {
+      items: components["schemas"]["Choice"][];
+      truncated: boolean;
     };
     Config: {
       connections: components["schemas"]["Connection"][];
@@ -4239,6 +4274,44 @@ export interface operations {
         content: {
           "application/json": {
             data: components["schemas"]["Acted"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  listChoices: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+        /** @description The extension entry's type, as the scope's config has it. */
+        type: string;
+        /** @description The extension entry's name in the scope. */
+        name: string;
+        /** @description The field at the top level of the entry's config. */
+        field: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["Choices"];
           };
         };
       };
