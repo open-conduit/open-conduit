@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -37,23 +38,12 @@ func newPlanRig(t *testing.T) *planRig {
 		if r.fail {
 			result.Outcome = domain.Outcome{Kind: domain.OutcomeFailed, Summary: "broken"}
 		}
-		for _, value := range req.Context.Secrets {
-			if u := r.told[value]; u != nil && strings.Contains(string(req.Context.Config.Data), secretNamed(req.Context.Secrets, value)) {
-				result.Plan = u
-			}
-		}
+		var c limitedConfig
+		_ = json.Unmarshal(req.Context.Config.Data, &c)
+		result.Plan = r.told[req.Context.Secrets[c.Secret]]
 		return h, nil
 	}
 	return r
-}
-
-func secretNamed(secrets map[string]string, value string) string {
-	for name, v := range secrets {
-		if v == value {
-			return `"secret":"` + name + `"`
-		}
-	}
-	return "\x00"
 }
 
 // used is a reading of the week, percent of it used, made ago.
