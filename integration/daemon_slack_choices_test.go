@@ -117,6 +117,10 @@ func TestDaemonListsTheChannelsASlackBotIsIn(t *testing.T) {
 	fake.Close()
 	refused("no Slack to ask", vera, "helpdesk", "channels", 502, "slack_unreachable")
 
+	// The last thing asked for: once the log has it, it has all before it.
+	d.until("the last refusal in the log", 30*time.Second, func() bool {
+		return d.extensionLogged("slack", "slack channels not listed.*slack_unreachable")
+	})
 	logs, err := filepath.Glob(filepath.Join(d.state, "logs", "extensions", "*.log"))
 	if err != nil {
 		t.Fatal(err)
