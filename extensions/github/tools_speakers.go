@@ -54,7 +54,7 @@ func (t *Tools) speakers(ctx context.Context, b *bound, src Source) (func(commen
 		if !asked {
 			admitted = namesLogin(named, c.user.Login)
 			if !admitted {
-				admitted, _ = n.admits(ctx, c.user, c.association)
+				admitted, _ = n.admits(ctx, c.user, c.association, "")
 			}
 			known[who] = admitted
 		}

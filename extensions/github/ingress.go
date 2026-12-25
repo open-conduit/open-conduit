@@ -54,6 +54,26 @@ type webhookPayload struct {
 	} `json:"commits"`
 }
 
+// markPushed notes on each item of the body where the API reads it, since
+// the body doesn't say all the API does of an author (normalizer.association).
+func (p webhookPayload) markPushed(event string) {
+	if p.Issue != nil {
+		p.Issue.pushed = fmt.Sprintf("/issues/%d", p.Issue.Number)
+	}
+	if p.PullRequest != nil {
+		p.PullRequest.pushed = fmt.Sprintf("/pulls/%d", p.PullRequest.Number)
+		if p.Review != nil {
+			p.Review.pushed = fmt.Sprintf("/pulls/%d/reviews/%d", p.PullRequest.Number, p.Review.ID)
+		}
+	}
+	if p.Comment != nil {
+		p.Comment.pushed = fmt.Sprintf("/issues/comments/%d", p.Comment.ID)
+		if event == "pull_request_review_comment" {
+			p.Comment.pushed = fmt.Sprintf("/pulls/comments/%d", p.Comment.ID)
+		}
+	}
+}
+
 type checkHook struct {
 	HeadSHA    string `json:"head_sha"`
 	HeadBranch string `json:"head_branch"`
@@ -276,6 +296,7 @@ func (g *Ingress) pushObservations(ctx context.Context, n *normalizer, event str
 		}
 		return []extension.Observation{o}, nil
 	}
+	p.markPushed(event)
 	switch event {
 	case "issues":
 		if p.Issue == nil || p.Issue.PullRequest != nil || !g.s.TrackIssues || p.Action == "deleted" || p.Action == "transferred" {

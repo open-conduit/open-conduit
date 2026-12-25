@@ -1,6 +1,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -211,45 +212,57 @@ func (n *normalizer) ours(ctx context.Context, login string) (bool, error) {
 
 // standing is what an account is to the repository now, read from GitHub as
 // far as admission needs. It fails when a read it needs can't be made for
-// now, with what it did learn.
-func (n *normalizer) standing(ctx context.Context, user rawUser, association string) (standing, error) {
-	at := standing{association: association}
+// now, with what it did learn. said and pushed are an item's association
+// and where the API reads it (association).
+func (n *normalizer) standing(ctx context.Context, user rawUser, said, pushed string) (standing, error) {
+	at := standing{association: said}
 	var err error
-	at.connection, err = n.ours(ctx, user.Login)
-	if at.connection || err != nil || !n.needsPermission(user.Type, user.Login, association, "open") {
+	if at.connection, err = n.ours(ctx, user.Login); at.connection || err != nil {
 		return at, err
 	}
-	at.permission, err = n.readPermission(ctx, user.Login)
-	return at, err
+	var unsaid error
+	at.association, unsaid = n.association(ctx, user, said, pushed)
+	if n.needsPermission(user.Type, user.Login, at.association, "open") {
+		at.permission, err = n.readPermission(ctx, user.Login)
+	}
+	if at.authors(n.s, user.Login) {
+		return at, nil
+	}
+	return at, cmp.Or(err, unsaid)
 }
 
 // admits reports whether user is someone the entry's agents take instructions
 // from, read from GitHub now. It fails when only a read that can't be made
-// for now could say.
-func (n *normalizer) admits(ctx context.Context, user rawUser, association string) (bool, error) {
-	if n.s.hearsLogin(user.Login) || (standing{association: association}).authors(n.s, user.Login) {
+// for now could say. said and pushed are as for standing.
+func (n *normalizer) admits(ctx context.Context, user rawUser, said, pushed string) (bool, error) {
+	if n.s.hearsLogin(user.Login) {
 		return true, nil
 	}
-	at, err := n.standing(ctx, user, association)
+	if association, _ := n.association(ctx, user, said, pushed); (standing{association: association}).authors(n.s, user.Login) {
+		return true, nil
+	}
+	at, err := n.standing(ctx, user, said, pushed)
 	return at.connection || at.authors(n.s, user.Login), err
 }
 
-// commentStanding is the Standing of the author of a new comment of type typ.
+// commentStanding is the Standing of the author of a new comment c, of type typ.
 // A comment is news only when it is first accepted, so while GitHub can't say
 // who its author is this fails, for a later scan to observe the comment again,
 // rather than passing them for a stranger.
-func (n *normalizer) commentStanding(ctx context.Context, typ string, user rawUser, association string) (Standing, error) {
+func (n *normalizer) commentStanding(ctx context.Context, typ string, c rawComment) (Standing, error) {
+	user := c.User
 	if typ == TypeCommentBot {
 		if namesLogin(n.s.Commenters, user.Login) {
 			return StandingCommenter, nil
 		}
 		return StandingNone, nil
 	}
-	at := standing{association: association}
-	if typ == TypeCommentHuman && at.authors(n.s, user.Login) {
-		return StandingAuthor, nil
+	if typ == TypeCommentHuman {
+		if association, _ := n.association(ctx, user, c.Association, c.pushed); (standing{association: association}).authors(n.s, user.Login) {
+			return StandingAuthor, nil
+		}
 	}
-	at, err := n.standing(ctx, user, association)
+	at, err := n.standing(ctx, user, c.Association, c.pushed)
 	switch {
 	case typ == TypeCommentAgent && at.connection:
 		return StandingConnection, nil

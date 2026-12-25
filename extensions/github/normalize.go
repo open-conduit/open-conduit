@@ -100,7 +100,8 @@ type IssuePayload struct {
 	Author      string   `json:"author"`
 	AuthorType  string   `json:"author_type,omitempty"`
 	// AuthorAssociation is the author's relation to the repository
-	// (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE…), which admission reads.
+	// (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE…) as the API tells this
+	// connection (normalizer.association), which admission reads.
 	AuthorAssociation string `json:"author_association,omitempty"`
 	// AuthorPermission is the author's permission on the repository
 	// (admin, write, read, none), read only when the association alone
@@ -446,6 +447,9 @@ type memo struct {
 	// from its page budget.
 	permissions     map[string]permissionRead
 	permissionReads int
+	// associations are the author associations read for a webhook's items,
+	// by the item's path (association).
+	associations map[string]associationRead
 	// listedOpen is the issue and PR numbers a generation's open listings
 	// observed, which its closed listings then leave alone.
 	listedOpen map[int]bool
@@ -459,6 +463,13 @@ type permissionRead struct {
 	err   error
 }
 
+// associationRead is an author association as read, or why the read failed
+// when that may pass, with the one the webhook gave.
+type associationRead struct {
+	association string
+	err         error
+}
+
 // forgetFailedPermissions drops the permission reads that failed, for the next
 // one to be tried.
 func (m *memo) forgetFailedPermissions() {
@@ -468,7 +479,7 @@ func (m *memo) forgetFailedPermissions() {
 }
 
 func newMemo() *memo {
-	return &memo{issues: map[string]rawIssue{}, pulls: map[int]rawPull{}, pullsAt: map[string][]int{}, reopens: map[string][]rawIssueEvent{}, notFound: map[string]bool{}, required: map[string]RequiredChecks{}, permissions: map[string]permissionRead{}, listedOpen: map[int]bool{}}
+	return &memo{issues: map[string]rawIssue{}, pulls: map[int]rawPull{}, pullsAt: map[string][]int{}, reopens: map[string][]rawIssueEvent{}, notFound: map[string]bool{}, required: map[string]RequiredChecks{}, permissions: map[string]permissionRead{}, associations: map[string]associationRead{}, listedOpen: map[int]bool{}}
 }
 
 // listed records that the open listing observed number, or (open false)
@@ -551,6 +562,40 @@ func (n *normalizer) byConnection(ctx context.Context, user rawUser) bool {
 		n.m.mu.Unlock()
 	}
 	return login != "" && strings.EqualFold(login, user.Login)
+}
+
+// association is what the author of an item is to the repository, as the API
+// tells this connection, which is how a scan reads it. A webhook's body has
+// the public's view: GitHub says a member whose org membership is private is a
+// CONTRIBUTOR there, and a MEMBER to a connection that may see it. Taking the
+// body's word would make a second version of every such item, and admit its
+// author by one way in and not the other (#1418). So for an item a webhook
+// brought (pushed) the API is asked, unless the body already says all there is
+// to say: an OWNER or a MEMBER, or a bot, which can't be a member.
+//
+// When GitHub can't say, this is the body's word, and an error if it may yet
+// say.
+func (n *normalizer) association(ctx context.Context, user rawUser, said, pushed string) (string, error) {
+	if pushed == "" || user.Type == "Bot" || user.Login == "" || n.c == nil || strings.EqualFold(said, "OWNER") || strings.EqualFold(said, "MEMBER") {
+		return said, nil
+	}
+	n.m.mu.Lock()
+	r, read := n.m.associations[pushed]
+	n.m.mu.Unlock()
+	if read {
+		return r.association, r.err
+	}
+	var err error
+	if r.association, err = n.c.Association(ctx, n.s.Repo, pushed); err != nil || r.association == "" {
+		r.association = said
+	}
+	if passes(err) {
+		r.err = err
+	}
+	n.m.mu.Lock()
+	n.m.associations[pushed] = r
+	n.m.mu.Unlock()
+	return r.association, r.err
 }
 
 // permission reads a person's permission on the repository when their
@@ -784,9 +829,12 @@ func (n *normalizer) issueObservation(ctx context.Context, i rawIssue) (extensio
 	if err != nil {
 		return extension.Observation{}, err
 	}
+	// News of an issue isn't held up for its author: if the API can't say now
+	// what it will say to the next scan, that scan observes the issue again.
+	association, _ := n.association(ctx, i.User, i.Association, i.pushed)
 	p := IssuePayload{Repo: n.s.Repo, Number: i.Number, Title: i.Title, Body: i.Body, State: i.State, StateReason: i.StateReason,
 		Labels: n.labels(i.Labels), Assignees: []string{}, Author: i.User.Login, AuthorType: i.User.Type,
-		AuthorAssociation: i.Association, AuthorPermission: n.permission(ctx, i.User, i.Association, i.State), ByConnection: n.byConnection(ctx, i.User), URL: i.HTMLURL,
+		AuthorAssociation: association, AuthorPermission: n.permission(ctx, i.User, association, i.State), ByConnection: n.byConnection(ctx, i.User), URL: i.HTMLURL,
 		CreatedAt: utc(i.CreatedAt), ClosedAt: utcPtr(i.ClosedAt), Generation: gen, Predecessor: pred}
 	if i.State != "closed" {
 		p.ClosedAt = nil
@@ -910,7 +958,7 @@ func (n *normalizer) joins(ctx context.Context, p rawPull, issue domain.Correlat
 	if n.s.Forks || !n.forked(p) {
 		return true, nil
 	}
-	admitted, unread := n.admits(ctx, p.User, p.Association)
+	admitted, unread := n.admits(ctx, p.User, p.Association, p.pushed)
 	if admitted || n.named == nil {
 		return admitted, unread
 	}
@@ -955,11 +1003,12 @@ func (n *normalizer) pullObservation(ctx context.Context, p rawPull) (extension.
 	if err != nil {
 		return extension.Observation{}, err
 	}
+	association, _ := n.association(ctx, p.User, p.Association, p.pushed) // as in issueObservation
 	merged := p.MergedAt != nil
 	payload := PullPayload{Repo: n.s.Repo, Number: p.Number, Title: p.Title, Body: p.Body, State: p.State, Merged: merged,
 		MergedAt: utcPtr(p.MergedAt), ClosedAt: utcPtr(p.ClosedAt), Draft: p.Draft, HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA,
 		BaseRef: p.Base.Ref, Labels: n.labels(p.Labels), Author: p.User.Login,
-		AuthorType: p.User.Type, AuthorAssociation: p.Association, AuthorPermission: n.permission(ctx, p.User, p.Association, p.State), ByConnection: n.byConnection(ctx, p.User), Fork: n.forked(p),
+		AuthorType: p.User.Type, AuthorAssociation: association, AuthorPermission: n.permission(ctx, p.User, association, p.State), ByConnection: n.byConnection(ctx, p.User), Fork: n.forked(p),
 		URL: p.HTMLURL, CreatedAt: utc(p.CreatedAt), Issue: ref}
 	if p.State != "closed" {
 		payload.ClosedAt, payload.MergedAt, payload.Merged = nil, nil, false
@@ -1086,7 +1135,7 @@ func (n *normalizer) commentObservation(ctx context.Context, kind string, number
 	}
 	at, accepted, err := n.acceptedStanding(ctx, kind, as)
 	if err == nil && !accepted {
-		at, err = n.commentStanding(ctx, typ, c.User, c.Association)
+		at, err = n.commentStanding(ctx, typ, c)
 	}
 	if err != nil {
 		return extension.Observation{}, err
