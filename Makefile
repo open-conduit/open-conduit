@@ -441,7 +441,7 @@ packages: build
 # (protocol/examples/weather, memvault, jwks, farm, shelf, steps, signoff, yard, tally, clerk and window). Installing their npm dependencies uses the
 # network, so it is explicit, as config-deps is; ts-check checks they are
 # formatted with Prettier's defaults (npm run format fixes it), typechecks
-# and unit-tests them, and ts-packages bundles the examples into the package
+# and unit-tests them (scripts/ts-test.sh), and ts-packages bundles the examples into the package
 # layout certify runs (installing its dependencies first if ts-deps hasn't).
 # These three and certify need Node 22.18 or later (require-node).
 TS_DIRS = sdk/typescript sdk/management internal/web/app protocol/examples/weather protocol/examples/memvault protocol/examples/jwks protocol/examples/farm protocol/examples/shelf protocol/examples/steps protocol/examples/signoff protocol/examples/yard protocol/examples/tally protocol/examples/clerk protocol/examples/window
@@ -455,7 +455,8 @@ ts-deps: require-node
 	@set -eu; for d in $(TS_DIRS); do (cd $$d && npm ci --no-audit --no-fund); done
 
 ts-check: require-node
-	@set -eu; for d in $(TS_DIRS); do (cd $$d && npm run --silent format:check && npm run --silent typecheck && npm test --silent); done
+	scripts/test-ts-test.sh
+	@set -eu; for d in $(TS_DIRS); do (cd $$d && npm run --silent format:check && npm run --silent typecheck); scripts/ts-test.sh $$d; done
 
 # Runs the package `extension new --lang ts` writes, on the weather example's
 # dependencies (installing them and the SDK's first if ts-deps hasn't).
