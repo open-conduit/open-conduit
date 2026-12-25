@@ -573,16 +573,19 @@ certify-packages: require-node build packages ts-packages ts-scaffold-check ts-c
 		bin/open-conduit extension certify $(PACKAGES_DIR)/$$name --report $(PACKAGES_DIR)/$$name.certification.json; \
 	done
 
-# What cuts a release (scripts/release.sh), installed in node_modules, and its
-# test against a throwaway repository. With it, the image build's test
-# against a stand-in docker whose registries can be down
-# (scripts/publish-image.sh).
+# What cuts a release (scripts/release.sh), exactly as tools/release's
+# lockfile pins it, and its test against a throwaway repository. With it, the
+# image build's test against a stand-in docker whose registries can be down
+# (scripts/publish-image.sh), and install.sh's against a stand-in GitHub and
+# cosign. To move the pins, run npm install --ignore-scripts with the new
+# versions in tools/release and commit both files it changes.
 release-deps: require-node
-	npm install --no-save --no-package-lock --no-audit --no-fund semantic-release@25 @semantic-release/exec@7 conventional-changelog-conventionalcommits@9
+	cd tools/release && npm ci --ignore-scripts --no-audit --no-fund
 
 release-test: require-node
 	scripts/check-temp-dir.sh scripts/test-release.sh
 	scripts/check-temp-dir.sh scripts/test-image-build.sh
+	scripts/check-temp-dir.sh scripts/test-install.sh
 
 # 09-03 release packaging without publishing: GoReleaser --snapshot builds
 # every platform's archive, the checksums and the Homebrew cask into

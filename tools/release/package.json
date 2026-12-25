@@ -1,0 +1,11 @@
+{
+  "name": "open-conduit-release-tools",
+  "version": "0.0.0",
+  "private": true,
+  "description": "What scripts/release.sh cuts a release with, pinned by the lockfile beside this. make release-deps installs it.",
+  "devDependencies": {
+    "@semantic-release/exec": "7.1.0",
+    "conventional-changelog-conventionalcommits": "9.3.1",
+    "semantic-release": "25.0.9"
+  }
+}
