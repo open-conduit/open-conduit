@@ -570,6 +570,16 @@ func (d *drill) adopted(execution string, timeout time.Duration) {
 	})
 }
 
+// handedBack waits until the records of n runs that handed back are exported.
+// The daemon exports records in the order it made them, some time after it made
+// them, so everything those runs did is then there to be read, once and whole.
+func (d *drill) handedBack(n int) {
+	d.t.Helper()
+	d.until(fmt.Sprintf("the records of %d finished turns", n), 30*time.Second, func() bool {
+		return len(d.recordsNamed("execution.handoff", "")) >= n
+	})
+}
+
 func (d *drill) recordsNamed(name, execution string) []lifecycle {
 	var out []lifecycle
 	for _, r := range d.records() {
