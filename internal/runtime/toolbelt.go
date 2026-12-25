@@ -1234,6 +1234,12 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		// call never waits for the writer to be allowed (#1191).
 		var replay *toolbeltReplay
 		var snapshot string
+		// since is where "from now" starts for a wait this call declares
+		// (Dependency.FromNow). It is read before the gate and the handler,
+		// which look at the outside world to plan the wait: what they find
+		// hasn't happened yet may happen, and its Event be accepted, before
+		// the plan is declared (#1355).
+		var since uint64
 		err = storage.View(ctx, t.store, now, func(tx storage.Tx) error {
 			replay = nil
 			_, _, _, state, e := t.authorizedInTx(tx, digest)
@@ -1250,6 +1256,9 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 				}
 			}
 			if replay, e = t.replayInTx(tx, replayKey, hash); e != nil || replay != nil {
+				return e
+			}
+			if since, e = tx.LatestSequence(); e != nil {
 				return e
 			}
 			if hasFile {
@@ -1315,7 +1324,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			// The gate parks the caller in place of the call: the operation
 			// does not run, and the gate's registration owns the Wait.
 			releasing.keep = true // the gate's answer, not the operation's
-			return t.declarePlan(hctx, record, digest, gate, handlerAuthority, *plan, false, releasing)
+			return t.declarePlan(hctx, record, digest, gate, handlerAuthority, *plan, since, false, releasing)
 		}
 		if op.Emit != nil {
 			return t.translatedEmit(hctx, digest, owner, op, handlerAuthority, c.Input, replayKey, hash)
@@ -1332,7 +1341,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 						return out, e
 					}
 				}
-				return t.declarePlan(hctx, record, digest, owner, handlerAuthority, plan, op.Name == extension.AcquireResource, releasing)
+				return t.declarePlan(hctx, record, digest, owner, handlerAuthority, plan, since, op.Name == extension.AcquireResource, releasing)
 			}
 			ran, output = true, plan.Output
 		} else {

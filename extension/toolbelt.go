@@ -560,9 +560,12 @@ type Dependency struct {
 	// Label is a short, secret-free description carried in the alias payload
 	// (for example "pr:12:merged").
 	Label string
-	// FromNow scans only Events accepted after the wait is declared (an
-	// occurrence such as "the next run ends"). Otherwise all accepted history
-	// counts, so an already-met state wakes the wait at once.
+	// FromNow scans only Events accepted after the call that asked for the
+	// wait was made (an occurrence such as "the next run ends"): one accepted
+	// while the plan is being made counts, so an operation that finds
+	// something still pending can wait for it without missing it. Otherwise
+	// all accepted history counts, so an already-met state wakes the wait at
+	// once.
 	FromNow bool
 }
 
