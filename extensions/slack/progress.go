@@ -225,11 +225,17 @@ func (c conversation) unsettled() bool {
 
 // progressRuns reads every message a pass follows: those of each
 // conversation that is not finished, or finished lately (changed), whose
-// record is not yet done, with the run each is in.
-func (p *Projector) progressRuns(ctx context.Context, changed []domain.Work) ([]*runView, error) {
+// record is not yet done, with the run each is in, and records them. Finished
+// Work is found again by its records alone once the change cursor passes it,
+// so the cursor waits for this (converge): on an error it stays, and it stays
+// before the Work in left, whose messages couldn't be recorded.
+func (p *Projector) progressRuns(ctx context.Context, changed []domain.Work) (runs []*runView, left []domain.ID, err error) {
+	if !p.o.Settings.Progress {
+		return nil, nil, p.progressOff(ctx)
+	}
 	since, convs, err := p.conversations(ctx, changed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// What is unread is asked for after the messages are read and before
 	// the Work's state is, so a message the runtime takes in meanwhile is
@@ -238,17 +244,17 @@ func (p *Projector) progressRuns(ctx context.Context, changed []domain.Work) ([]
 	for _, c := range convs {
 		if c.unsettled() {
 			if c.unread, err = p.unread(ctx, c.work.ID); ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, nil, ctx.Err()
 			} else if err != nil {
 				p.hostRefused("pending", err)
-				continue // left as it was until the host answers
+				left = append(left, c.work.ID) // until the host answers
+				continue
 			}
 		}
 		asked = append(asked, c)
 	}
-	var out []*runView
 	err = p.transact(ctx, func(tx storage.Tx) error {
-		out = nil
+		runs = nil
 		f := newFamily(tx)
 		for _, c := range asked {
 			w, turns := c.work, map[domain.ID]turnStart{}
@@ -298,12 +304,12 @@ func (p *Projector) progressRuns(ctx context.Context, changed []domain.Work) ([]
 						return err
 					}
 				}
-				out = append(out, v)
+				runs = append(runs, v)
 			}
 		}
 		return nil
 	})
-	return out, err
+	return runs, left, err
 }
 
 // conversations reads the conversations a pass follows with their messages,
@@ -826,21 +832,13 @@ func (p *Projector) steps(ctx context.Context, v *runView, waits []domain.Wait) 
 	}
 }
 
-// Progress syncs the reaction on each message and the progress message of
+// syncProgress syncs the reaction on each message and the progress message of
 // each run with the run, at most limit Slack writes, and reports how many it
-// changed. changed is the Work that finished since the last pass, whose runs
-// no pass may have seen live. Every reaction comes before any message, so a
-// message Slack refuses, holds back or loses makes no reaction late. Rate
-// limits and credential failures stop the pass; another failure is reported
-// as a code and retried next pass.
-func (p *Projector) Progress(ctx context.Context, changed []domain.Work, limit int) (int, []string, error) {
-	if !p.o.Settings.Progress {
-		return 0, nil, p.progressOff(ctx)
-	}
-	runs, err := p.progressRuns(ctx, changed)
-	if err != nil {
-		return 0, nil, err
-	}
+// changed. Every reaction comes before any message, so a message Slack
+// refuses, holds back or loses makes no reaction late. Rate limits and
+// credential failures stop the pass; another failure is reported as a code
+// and retried next pass.
+func (p *Projector) syncProgress(ctx context.Context, runs []*runView, limit int) (int, []string, error) {
 	wrote := 0
 	var codes []string
 	for _, sync := range []func(context.Context, *runView) (int, error){p.syncReaction, p.syncMessage} {

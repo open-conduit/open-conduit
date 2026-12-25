@@ -328,6 +328,69 @@ func TestSlackProgressMissesNoMessageAfterAFailedPass(t *testing.T) {
 	e.wantEach("once it can", map[string]string{root: "eyes", m[0]: "eyes", m[1]: "eyes"})
 }
 
+// listFails is a store that can't list what it keeps under prefix.
+type listFails struct {
+	storage.Store
+	prefix string
+}
+
+func (s listFails) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return s.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(listFailsTx{tx, s.prefix}) })
+}
+
+type listFailsTx struct {
+	storage.Tx
+	prefix string
+}
+
+func (t listFailsTx) List(namespace, prefix string) ([]storage.Entry, error) {
+	if prefix == t.prefix {
+		return nil, errors.New("fixture: store unavailable")
+	}
+	return t.Tx.List(namespace, prefix)
+}
+
+// Work that finished between two passes is found by when it changed, and a
+// pass that fails doesn't move past it: its message still gets its tick once
+// a pass works, whatever changed since.
+func TestSlackProgressFindsFinishedWorkAfterAFailedPass(t *testing.T) {
+	for name, c := range map[string]struct{ refuse, prefix string }{
+		"the host can't say what is unread":  {"fixture: host unavailable", ""},
+		"the messages can't be read":         {"", "progress/"},
+		"a step before the reactions failed": {"", "upload/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSlackEnv(t, `,"progress":{"enabled":true}`, sl.IngressOptions{})
+			e.converge()
+			root := e.fake.Post(slChannel, slAlice, "Thanks, that's all")
+			e.write(root)
+			w, _ := e.workFor(root)
+			e.finishAttempt(e.takeTurn(w.ID), domain.WorkCompleted, "")
+			// Past storage.ChangeLag, a pass that settles both moves its
+			// cursor past the first.
+			e.fake.Advance(2 * storage.ChangeLag)
+			later := e.fake.Post(slChannel, slBob, "Search is slow")
+			e.write(later)
+			p, err := sl.NewProjector(sl.ProjectorOptions{Store: listFails{e.store, c.prefix}, Client: e.client, Settings: e.settings, Now: e.clock.Now,
+				Pending: func(ctx context.Context, work domain.ID) ([]inproc.PendingInput, error) {
+					if c.refuse != "" {
+						return nil, errors.New(c.refuse)
+					}
+					return hostPending(e.store, e.clock.Now)(ctx, work)
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res, err := p.Converge(context.Background(), 50); err == nil && len(res.Codes) == 0 {
+				t.Fatalf("the pass didn't fail: %+v", res)
+			}
+			e.wantEach("the failed pass", map[string]string{root: "", later: ""})
+			e.converge()
+			e.wantEach("the next pass", map[string]string{root: "white_check_mark", later: "eyes"})
+		})
+	}
+}
+
 // Turning progress on leaves the messages of runs already over alone, and
 // shows every message of a run still going. Turned off and on again, it
 // leaves alone what was written in between.

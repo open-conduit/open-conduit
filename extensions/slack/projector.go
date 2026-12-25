@@ -681,7 +681,8 @@ func (p *Projector) outcomeIntents(ctx context.Context) ([]Intent, outcomePass, 
 }
 
 // saveWorksCursor moves the change cursor past the finished Work whose
-// outcome replies the pass settled (storage.NextChangeCursor).
+// outcome replies the pass settled and whose messages it recorded for
+// progress (storage.NextChangeCursor).
 func (p *Projector) saveWorksCursor(ctx context.Context, read outcomePass, unsettled map[domain.ID]bool) error {
 	next := storage.NextChangeCursor(read.since, time.Time{}, read.works, func(w domain.Work) bool { return unsettled[w.ID] })
 	if next.Equal(read.since) {
@@ -794,7 +795,11 @@ func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, 
 			res.Codes = append(res.Codes, code)
 		}
 	}
-	if !p.o.Settings.Projection.DryRun {
+	runs, left, progressErr := p.progressRuns(ctx, read.works)
+	for _, id := range left {
+		unsettled[id] = true
+	}
+	if !p.o.Settings.Projection.DryRun && progressErr == nil {
 		if err := p.saveWorksCursor(ctx, read, unsettled); err != nil {
 			return res, err
 		}
@@ -833,7 +838,10 @@ func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, 
 			return res, err
 		}
 	}
-	n, codes, err := p.Progress(ctx, read.works, limit)
+	if progressErr != nil {
+		return res, progressErr
+	}
+	n, codes, err := p.syncProgress(ctx, runs, limit)
 	res.Progress = n
 	res.Codes = append(res.Codes, codes...)
 	return res, err
