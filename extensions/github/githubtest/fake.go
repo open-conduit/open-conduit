@@ -568,6 +568,9 @@ type Server struct {
 	// collaborators are users' repository permissions by lower-case login
 	// (none for a user not listed).
 	collaborators map[string]string
+	// privateMembers are the lower-case logins of organisation members whose
+	// membership is private (HideMembership).
+	privateMembers map[string]bool
 	// resolved holds the review threads resolved through GraphQL, by the
 	// ID of the inline comment that opened them; threadPage is how many
 	// threads a reviewThreads page holds; refuseResolve makes resolving
@@ -656,6 +659,26 @@ func (s *Server) SetCollaborator(login, permission string) {
 		s.collaborators = map[string]string{}
 	}
 	s.collaborators[strings.ToLower(login)] = permission
+}
+
+// HideMembership makes login's membership of the organisation private: what
+// they write is by a MEMBER to a connection that reads it, and by a
+// CONTRIBUTOR in a webhook's body, which has the public's view.
+func (s *Server) HideMembership(login string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.privateMembers == nil {
+		s.privateMembers = map[string]bool{}
+	}
+	s.privateMembers[strings.ToLower(login)] = true
+}
+
+// hookItem is an item as a webhook's body has it (HideMembership).
+func (s *Server) hookItem(item map[string]any) map[string]any {
+	if u, ok := item["user"].(User); ok && s.privateMembers[strings.ToLower(u.Login)] && item["author_association"] == "MEMBER" {
+		item["author_association"] = "CONTRIBUTOR"
+	}
+	return item
 }
 
 type limit struct {
@@ -1760,7 +1783,7 @@ func (s *Server) repository() map[string]any { return map[string]any{"full_name"
 func (s *Server) IssuesHook(action string, n int) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return mustJSON(map[string]any{"action": action, "repository": s.repository(), "issue": s.issueJSON(s.issue(n)), "sender": User{Login: "someone", Type: "User"}})
+	return mustJSON(map[string]any{"action": action, "repository": s.repository(), "issue": s.hookItem(s.issueJSON(s.issue(n))), "sender": User{Login: "someone", Type: "User"}})
 }
 
 // CommentHook is an `issue_comment` delivery body.
@@ -1768,14 +1791,14 @@ func (s *Server) CommentHook(action string, id int64) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.comment(id)
-	return mustJSON(map[string]any{"action": action, "repository": s.repository(), "issue": s.issueJSON(s.issue(c.Number)), "comment": s.commentJSON(c)})
+	return mustJSON(map[string]any{"action": action, "repository": s.repository(), "issue": s.hookItem(s.issueJSON(s.issue(c.Number))), "comment": s.hookItem(s.commentJSON(c))})
 }
 
 // PullHook is a `pull_request` delivery body.
 func (s *Server) PullHook(action string, n int) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pr := s.pullJSON(n)
+	pr := s.hookItem(s.pullJSON(n))
 	pr["merged"] = s.pulls[n].MergedAt != nil
 	pr["mergeable"] = s.pulls[n].Mergeable
 	return mustJSON(map[string]any{"action": action, "repository": s.repository(), "pull_request": pr, "number": n})
@@ -1788,12 +1811,12 @@ func (s *Server) ReviewHook(action string, n int, id int64) []byte {
 	defer s.mu.Unlock()
 	for _, r := range s.pulls[n].Reviews {
 		if r.ID == id {
-			rj := reviewJSON(r, s.web(n))
+			rj := s.hookItem(reviewJSON(r, s.web(n)))
 			rj["state"] = strings.ToLower(r.State)
 			if r.Body == "" {
 				rj["body"] = nil
 			}
-			return mustJSON(map[string]any{"action": action, "repository": s.repository(), "pull_request": s.pullJSON(n), "review": rj})
+			return mustJSON(map[string]any{"action": action, "repository": s.repository(), "pull_request": s.hookItem(s.pullJSON(n)), "review": rj})
 		}
 	}
 	panic("githubtest: no review")
@@ -1804,7 +1827,7 @@ func (s *Server) ReviewCommentHook(action string, id int64) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.comment(id)
-	return mustJSON(map[string]any{"action": action, "repository": s.repository(), "pull_request": s.pullJSON(c.Number), "comment": s.commentJSON(c)})
+	return mustJSON(map[string]any{"action": action, "repository": s.repository(), "pull_request": s.hookItem(s.pullJSON(c.Number)), "comment": s.hookItem(s.commentJSON(c))})
 }
 
 // CheckRunHook is a completed `check_run` delivery body.
@@ -2294,11 +2317,12 @@ var (
 	reIssueComms   = regexp.MustCompile(`^/issues/([0-9]+)/comments$`)
 	reIssueLabels  = regexp.MustCompile(`^/issues/([0-9]+)/labels$`)
 	reIssueLabel   = regexp.MustCompile(`^/issues/([0-9]+)/labels/(.+)$`)
-	reComment      = regexp.MustCompile(`^/issues/comments/([0-9]+)$`)
+	reComment      = regexp.MustCompile(`^/(issues|pulls)/comments/([0-9]+)$`)
 	reCommentReact = regexp.MustCompile(`^/(issues|pulls)/comments/([0-9]+)/reactions$`)
 	rePull         = regexp.MustCompile(`^/pulls/([0-9]+)$`)
 	rePullFiles    = regexp.MustCompile(`^/pulls/([0-9]+)/files$`)
 	rePullReviews  = regexp.MustCompile(`^/pulls/([0-9]+)/reviews$`)
+	rePullReview   = regexp.MustCompile(`^/pulls/([0-9]+)/reviews/([0-9]+)$`)
 	rePullMerge    = regexp.MustCompile(`^/pulls/([0-9]+)/merge$`)
 	rePullUpdate   = regexp.MustCompile(`^/pulls/([0-9]+)/update-branch$`)
 	reDispatch     = regexp.MustCompile(`^/actions/workflows/([^/]+)/dispatches$`)
@@ -2806,7 +2830,7 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 	}
 	if x := reComment.FindStringSubmatch(rest); x != nil && get {
 		for _, c := range s.comments {
-			if c.ID == int64(atoi(x[1])) {
+			if c.ID == int64(atoi(x[2])) && c.Inline == (x[1] == "pulls") {
 				return http.StatusOK, s.commentJSON(c)
 			}
 		}
@@ -2911,6 +2935,16 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			s.comment(s.addComment(p.Number, writer, c.Body, true, c.Path, c.Line)).Side = c.Side
 		}
 		return http.StatusOK, reviewJSON(rv, s.web(p.Number))
+	}
+	if x := rePullReview.FindStringSubmatch(rest); x != nil && get {
+		if p, ok := s.pulls[atoi(x[1])]; ok {
+			for _, rv := range p.Reviews {
+				if rv.ID == int64(atoi(x[2])) {
+					return http.StatusOK, reviewJSON(rv, s.web(p.Number))
+				}
+			}
+		}
+		return 0, nil
 	}
 	if x := rePullReviews.FindStringSubmatch(rest); x != nil && get {
 		p, ok := s.pulls[atoi(x[1])]

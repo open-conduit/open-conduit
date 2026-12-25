@@ -542,3 +542,64 @@ func TestGitHubLongThreadAsksOnlyAboutThePartRead(t *testing.T) {
 		t.Fatalf("%d permission reads for %d of %d comments", reads, given, strangers)
 	}
 }
+
+// An organisation member whose membership is private, and who can't write to
+// the repository, is a CONTRIBUTOR in a webhook and a MEMBER in a scan. They are
+// admitted by whichever comes first, and the other adds no Event (#1418).
+func TestGitHubPrivateMemberIsAdmittedOnceByWebhookAndScan(t *testing.T) {
+	priya := githubtest.User{Login: "priya", Type: "User"}
+	for _, first := range []string{"webhook", "scan"} {
+		t.Run(first+" first", func(t *testing.T) {
+			e := newAdmitEnv(t, "")
+			e.fake.HideMembership("priya")
+			e.fake.SetCollaborator("priya", "read")
+			// both brings what is new by one way in, checks what came of it, then
+			// brings it by the other.
+			both := func(event, id string, body []byte, check func()) {
+				t.Helper()
+				hook := func() {
+					if code := e.deliver(event, id, body); code != 202 {
+						t.Fatalf("delivery %s: %d", id, code)
+					}
+					e.route()
+				}
+				if first == "webhook" {
+					hook()
+					check()
+					e.sync()
+				} else {
+					e.sync()
+					check()
+					hook()
+				}
+				check()
+			}
+			n := e.fake.OpenIssue("Header wobbles", "On mobile.", priya)
+			e.fake.SetAssociation(n, "MEMBER")
+			var w domain.Work
+			both("issues", "i-1", e.fake.IssuesHook("opened", n), func() {
+				t.Helper()
+				var ok bool
+				if w, ok = e.workFor(gh.IssueKey(n, "")); !ok || e.countType(gh.TypeIssueOpen) != 1 {
+					t.Fatalf("claimed %v, from %d Events of the issue, want 1", ok, e.countType(gh.TypeIssueOpen))
+				}
+			})
+			e.finish(e.start(w.ID), &extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Data: statusData("review")}})
+			said := e.commentBy(n, priya, "MEMBER", "Any news?")
+			both("issue_comment", "c-1", e.fake.CommentHook("created", said), func() {
+				t.Helper()
+				if q := e.queued(w.ID); len(q) != 1 || q[0] != gh.TypeCommentHuman || e.countType(gh.TypeCommentHuman) != 1 {
+					t.Fatalf("queued %v from %d Events of the comment", q, e.countType(gh.TypeCommentHuman))
+				}
+			})
+			// A label is a change to the issue: one more Event, not two.
+			e.fake.SetLabels(n, "bug")
+			both("issues", "i-2", e.fake.IssuesHook("labeled", n), func() {
+				t.Helper()
+				if got := e.countType(gh.TypeIssueOpen); got != 2 {
+					t.Fatalf("%d Events of the issue after a label, want 2", got)
+				}
+			})
+		})
+	}
+}

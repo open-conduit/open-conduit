@@ -212,7 +212,7 @@ A scan reads open issues and PRs, those closed within the horizon, and recent co
 
 - Their association is one `admit.authors` names.
 - They can write to the repository and `admit.authors` names `COLLABORATOR`.
-  GitHub reports a member whose org membership is private as `CONTRIBUTOR`, so the extension reads their permission.
+  GitHub reports a member whose org membership is private as `CONTRIBUTOR` to a connection that can't see it, so the extension reads their permission.
 - They are the bot this connection writes as, which is how issues an agent files are worked.
 
 Any other bot needs `admit.authors`, or a route's `authors`, to let it in, whatever its text says, because release notes and workflow output carry outside text.

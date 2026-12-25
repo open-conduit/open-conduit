@@ -86,7 +86,10 @@ type IngressOptions struct {
 const LateAfter = 5 * time.Second
 
 // IngressLate is an Event that was slow to be accepted: a delivery's from
-// when it was received, or, for one only a scan found, from when it happened.
+// when it was received. One only a scan found is slow from when it happened,
+// or from when the last complete scan began if that is later: that scan would
+// have found it, so what is new since is the change and not the item. An
+// Event of an old item says when the item began, not when it changed.
 type IngressLate struct {
 	Name                  string
 	Source                extension.Source
@@ -96,8 +99,10 @@ type IngressLate struct {
 	WorkID domain.ID
 	After  time.Duration
 	// Scan is an Event a scan found, so no delivery brought it: none was
-	// sent, or the host didn't take it. The rest is zero.
-	Scan bool
+	// sent, or the host didn't take it. Known is one of those whose item the
+	// host had already accepted another version of (domain.Event.Revises), so
+	// what no delivery brought is a change to it. The rest is zero.
+	Scan, Known bool
 	// Held is how long the delivery waited before its source was asked to
 	// read it, Read how long the source took, and Stored how long the write
 	// did, its wait for the database included.
@@ -197,6 +202,10 @@ type ingressState struct {
 	// state written before it.
 	Failure      *IngressFailure `json:",omitempty"`
 	LastComplete time.Time
+	// Began is when the current generation's first page was claimed, and
+	// LastBegan when that of the last complete one was; zero in state written
+	// before they were kept.
+	Began, LastBegan time.Time `json:",omitzero"`
 	// PacedSince is when the provider first deferred a page of the current
 	// generation (Snapshot.NotBefore); zero when it hasn't.
 	PacedSince time.Time `json:",omitzero"`

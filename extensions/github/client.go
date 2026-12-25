@@ -714,6 +714,8 @@ type rawIssue struct {
 	Type      *struct {
 		Name string `json:"name"`
 	} `json:"type"`
+	// pushed is as on rawPull.
+	pushed string
 }
 
 type rawComment struct {
@@ -737,6 +739,8 @@ type rawComment struct {
 	// commit_id and line, which follow the PR's head, it and original_line
 	// never change.
 	OriginalCommitID string `json:"original_commit_id"`
+	// pushed is as on rawPull.
+	pushed string
 }
 
 type rawPull struct {
@@ -777,6 +781,10 @@ type rawPull struct {
 	// the repository's rules (clean, blocked, behind, dirty, draft,
 	// unstable, unknown), on a single PR's read only.
 	MergeableState string `json:"mergeable_state"`
+	// pushed is where the API reads this same item, a path in the
+	// repository, on one a webhook's body brought; "" on one the API gave
+	// (normalizer.association).
+	pushed string
 }
 
 // rawFile is one file of a PR's changes or of a comparison. Patch is empty
@@ -912,6 +920,16 @@ func (c *Client) CollaboratorPermission(ctx context.Context, repo, login string)
 		return "", err
 	}
 	return strings.ToLower(out.Permission), nil
+}
+
+// Association reads the author_association of the issue, PR, comment or review
+// at a path in repo, as GitHub gives it to this connection.
+func (c *Client) Association(ctx context.Context, repo, item string) (string, error) {
+	var out struct {
+		Association string `json:"author_association"`
+	}
+	_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "%s", item), nil, &out)
+	return out.Association, err
 }
 
 // Pull reads one pull request.

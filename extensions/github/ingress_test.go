@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -1398,5 +1399,130 @@ func TestUnreadableTrackerFailsTheScan(t *testing.T) {
 				t.Fatalf("crossed as %+v", e)
 			}
 		})
+	}
+}
+
+// A webhook's body calls a member whose org membership is private a
+// CONTRIBUTOR, and the API calls them a MEMBER. What they write is one
+// observation all the same, whichever brings it, with one answer about its
+// author (#1418).
+func TestPrivateMembersItemsAreTheSameFromWebhookAndScan(t *testing.T) {
+	priya := githubtest.User{Login: "Priya", Type: "User"}
+	for _, permission := range []string{"read", "write"} {
+		t.Run(permission, func(t *testing.T) {
+			f := newFixture(t, "")
+			fk := f.fake
+			fk.HideMembership("priya")
+			fk.SetCollaborator("priya", permission)
+			by := func(n int) int { fk.SetAssociation(n, "MEMBER"); return n }
+			open := by(fk.OpenIssue("Header", "wobbles", priya))
+			closed := by(fk.OpenIssue("Footer", "wobbles", priya))
+			fk.CloseIssue(closed, "completed")
+			pr := by(fk.OpenPull("Blue header", "", "feature/blue", "sha1", priya))
+			// Whether a fork's PR joins the issue it names turns on its author.
+			fork := by(fk.OpenPull("Red header", "Closes #"+strconv.Itoa(open), "patch-1", "sha2", priya))
+			fk.SetHeadRepo(fork, "priya/repo")
+			onIssue, onPull := fk.AddComment(open, priya, "Any news?"), fk.AddComment(fork, priya, "Ready.")
+			inline := fk.AddReviewComment(pr, priya, "nit", "header.go", 12)
+			for _, id := range []int64{onIssue, onPull, inline} {
+				fk.SetCommentAssociation(id, "MEMBER")
+			}
+			review := fk.AddReview(fork, priya, "COMMENTED", "Have a look.")
+			fk.SetReviewAssociation(fork, review, "MEMBER")
+
+			scanned := f.scan(t)
+			item := func(format string, args ...any) string { return fmt.Sprintf(format, args...) }
+			for i, c := range []struct {
+				item, event string
+				body        []byte
+			}{
+				{item("issue/%d", open), "issues", fk.IssuesHook("opened", open)},
+				{item("issue/%d", closed), "issues", fk.IssuesHook("closed", closed)},
+				{item("pr/%d", pr), "pull_request", fk.PullHook("opened", pr)},
+				{item("pr/%d", fork), "pull_request", fk.PullHook("opened", fork)},
+				{item("issue/%d/comment/%d", open, onIssue), "issue_comment", fk.CommentHook("created", onIssue)},
+				{item("pr/%d/comment/%d", fork, onPull), "issue_comment", fk.CommentHook("created", onPull)},
+				{item("pr/%d/review_comment/%d", pr, inline), "pull_request_review_comment", fk.ReviewCommentHook("created", inline)},
+				{item("pr/%d/review/%d", fork, review), "pull_request_review", fk.ReviewHook("submitted", fork, review)},
+			} {
+				if !strings.Contains(string(c.body), `"author_association":"CONTRIBUTOR"`) || strings.Contains(string(c.body), `"MEMBER"`) {
+					t.Fatalf("control: %s's webhook doesn't have the public's view: %s", c.item, c.body)
+				}
+				sameIdentity(t, c.item, onlyObservation(t, f.push(t, c.event, "d-"+strconv.Itoa(i), c.body)), scanned[c.item])
+			}
+			if p := payload[gh.IssuePayload](t, scanned[item("issue/%d", open)]); p.AuthorAssociation != "MEMBER" || p.AuthorPermission != "" {
+				t.Fatalf("the issue's author is %q with permission %q", p.AuthorAssociation, p.AuthorPermission)
+			}
+			if p := payload[gh.CommentPayload](t, scanned[item("issue/%d/comment/%d", open, onIssue)]); p.Standing != gh.StandingAuthor {
+				t.Fatalf("the comment's author has standing %q", p.Standing)
+			}
+			if got := key(scanned[item("pr/%d", fork)]); got != gh.IssueKey(open, "") {
+				t.Fatalf("a member's fork is keyed %s", got)
+			}
+		})
+	}
+}
+
+// The API is asked who an author is only where the webhook's body may not say:
+// never for an owner, a public member or a bot.
+func TestWebhookAsksWhoAnAuthorIsOnlyWhenItMay(t *testing.T) {
+	for _, tc := range []struct {
+		name, association string
+		user              githubtest.User
+		asked             int
+	}{
+		{"owner", "OWNER", alice, 0}, {"public member", "MEMBER", alice, 0}, {"bot", "NONE", ci, 0},
+		{"stranger", "NONE", alice, 1}, {"collaborator", "COLLABORATOR", alice, 1},
+	} {
+		f := newFixture(t, "")
+		n := f.fake.OpenIssue("Header", "", tc.user)
+		f.fake.SetAssociation(n, tc.association)
+		f.push(t, "issues", "d-1", f.fake.IssuesHook("opened", n))
+		asked := 0
+		for _, r := range f.fake.Requests() {
+			if r == "GET /repos/"+repo+"/issues/"+strconv.Itoa(n) {
+				asked++
+			}
+		}
+		if asked != tc.asked {
+			t.Errorf("%s: asked %d times, want %d", tc.name, asked, tc.asked)
+		}
+	}
+}
+
+// While the API can't say who an author is, news of their issue goes by the
+// webhook's word, and a scan puts it right. A comment is news only once, so it
+// is refused, for a scan to bring, unless its author is admitted regardless.
+func TestWebhookWhenTheAPICannotSayWhoAnAuthorIs(t *testing.T) {
+	priya := githubtest.User{Login: "priya", Type: "User"}
+	for _, permission := range []string{"read", "write"} {
+		f := newFixture(t, "")
+		fk := f.fake
+		fk.HideMembership("priya")
+		fk.SetCollaborator("priya", permission)
+		n := fk.OpenIssue("Header", "wobbles", priya)
+		fk.SetAssociation(n, "MEMBER")
+		said := fk.AddComment(n, priya, "Any news?")
+		fk.SetCommentAssociation(said, "MEMBER")
+
+		fk.FailNext("/repos/"+repo+"/issues/"+strconv.Itoa(n), 1)
+		p := payload[gh.IssuePayload](t, onlyObservation(t, f.push(t, "issues", "d-1", fk.IssuesHook("opened", n))))
+		if p.AuthorAssociation != "CONTRIBUTOR" || p.AuthorPermission != permission {
+			t.Fatalf("%s: observed %q with permission %q", permission, p.AuthorAssociation, p.AuthorPermission)
+		}
+
+		fk.FailNext("/repos/"+repo+"/issues/comments/", 1)
+		body := fk.CommentHook("created", said)
+		d, err := gh.VerifyDelivery(secret, githubtest.Sign(secret, "issue_comment", "d-2", body), body, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := f.in.Push(context.Background(), src, d)
+		if (err == nil) != (permission == "write") {
+			t.Fatalf("%s: a comment by an author GitHub can't tell us about: %+v, %v", permission, res.Observations, err)
+		}
+		if err == nil && payload[gh.CommentPayload](t, res.Observations[0]).Standing != gh.StandingAuthor {
+			t.Fatalf("%s: observed %s", permission, res.Observations[0].Event.Data.Data)
+		}
 	}
 }
