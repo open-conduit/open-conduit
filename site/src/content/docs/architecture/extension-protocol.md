@@ -1331,6 +1331,10 @@ Provisional, like the rest of the protocol.
   A crash restarts the process with exponential backoff (100 ms to 30 s; the backoff resets after a minute of uptime), followed by `initialize` and `configure`.
   Open artifact writers are aborted.
   A call waits, bounded by its context, for a running process.
+- **A first start that fails** for any reason but a deterministic refusal is tried again with the same backoff for as long as something needs the package, with no apply or restart.
+  Until it starts, the Events that reach its routes are [kept](../routing-lifecycle/#route-failures), its webhooks are answered 503, its gates refuse and Work on its executors waits.
+  The same holds for a refused package, until an apply or a restart starts it.
+  `open-conduit doctor` names the package and says why it isn't running.
 
 **Running on demand.**
 The daemon runs a package's process only while something needs it.

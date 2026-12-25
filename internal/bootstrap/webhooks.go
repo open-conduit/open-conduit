@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/protocol"
 )
 
 // Webhook exposure (03-05). Webhooks are an accelerator: reconcile always
@@ -340,7 +342,8 @@ func stop(cancel context.CancelFunc, wg *sync.WaitGroup, srv *http.Server) func(
 // starts the provider's run, takes each URL it reports, and when the run
 // stops records the failure and starts it again after a growing wait. A
 // config the provider refuses, or a type no package provides, is not
-// started again: doctor's webhooks check says why.
+// started again: doctor's webhooks check says why. A type whose package
+// failed to start is waited for as a tunnel that stopped is.
 func (d *daemon) superviseTunnel(ctx context.Context, kind string, run extension.TunnelRun) {
 	backoff := tunnelBackoff
 	for {
@@ -390,6 +393,8 @@ func (d *daemon) superviseTunnel(ctx context.Context, kind string, run extension
 		}
 		code := "tunnel_failed"
 		switch {
+		case p == nil && d.tunnelAwaited(kind):
+			err = errors.New("the package that provides tunnel type " + kind + " hasn't started yet")
 		case p == nil:
 			code = "tunnel_unavailable"
 		case cause != nil:
@@ -417,6 +422,19 @@ func (d *daemon) superviseTunnel(ctx context.Context, kind string, run extension
 		}
 		backoff = min(backoff*2, tunnelMaxBackoff)
 	}
+}
+
+// tunnelAwaited reports whether a package that provides the tunnel type kind
+// failed to start and is being tried again.
+func (d *daemon) tunnelAwaited(kind string) bool {
+	d.external.mu.Lock()
+	defer d.external.mu.Unlock()
+	for name, a := range d.external.absent {
+		if !a.next.IsZero() && slices.ContainsFunc(d.external.found[name].Manifest.Provides.Tunnels, func(t protocol.TunnelDecl) bool { return t.Type == kind }) {
+			return true
+		}
+	}
+	return false
 }
 
 // publicURL takes a URL the tunnel reported ("" while it is down). A

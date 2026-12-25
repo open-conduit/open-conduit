@@ -49,7 +49,10 @@ import (
 // Every apply reconciles the running set with the new generation before
 // it is built, so the generation composes the packages that run with it;
 // a package that drains later is stopped and the generation rebuilt
-// without it. A package that isn't running still validates its config
+// without it. One that fails to start is tried again until it does
+// (retryPackages), and until then the generation composes a stand-in for it
+// (composedPackages), so what it handles waits for it rather than being
+// taken as nobody's. A package that isn't running still validates its config
 // objects: its catalogue entry asks a validation process, started for
 // validate alone and stopped once idle.
 
@@ -173,10 +176,103 @@ func (d *daemon) publishRunning() {
 	d.hooks.setTunnels(tunnels)
 }
 
+// How soon a package that failed to start is tried again: as soon as one
+// that crashed is started again (extproc.Options.MinBackoff, MaxBackoff),
+// though never sooner than the loop's next pass.
+const (
+	startRetryBase = 100 * time.Millisecond
+	startRetryMax  = 30 * time.Second
+)
+
+// absentPackage is a package something needs that failed to start.
+type absentPackage struct {
+	// pkg stands in for it in the generation: it declares what the package
+	// does and refuses every call (extproc.NotRunning).
+	pkg *installed
+	// tries counts the failed starts, and next is when it is tried again:
+	// zero for one refused at its handshake, which would be refused again,
+	// so only an apply or a restart tries it.
+	tries int
+	next  time.Time
+}
+
+// absent records that the package f failed to start with err, and when it is
+// tried again. It is called with change held.
+func (d *daemon) absent(f extproc.Found, err error) *absentPackage {
+	name := f.Manifest.Name
+	x := &d.external
+	x.mu.Lock()
+	a := x.absent[name]
+	x.mu.Unlock()
+	if a == nil {
+		a = &absentPackage{}
+		if r, e := extproc.NotRunning(f, d.extensionDeps(f.Manifest)); e == nil {
+			a.pkg = &installed{m: f.Manifest, r: r, d: d, dir: f.Dir}
+		}
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	a.tries++
+	a.next = time.Time{}
+	if !errors.Is(err, extproc.ErrRefused) {
+		a.next = d.now().Add(min(startRetryBase<<min(a.tries-1, 10), startRetryMax))
+	}
+	if x.absent == nil {
+		x.absent = map[string]*absentPackage{}
+	}
+	x.absent[name] = a
+	return a
+}
+
+// forgetAbsent drops the packages that failed to start and aren't in want,
+// what the generation an apply is about to build needs.
+func (d *daemon) forgetAbsent(want map[string]bool) {
+	x := &d.external
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for name := range x.absent {
+		if !want[name] {
+			delete(x.absent, name)
+			x.failed = slices.DeleteFunc(x.failed, func(diag extproc.Diagnostic) bool { return diag.Extension == name })
+		}
+	}
+}
+
+// standIns are the stand-ins of the packages s uses that failed to start.
+func (d *daemon) standIns(s *config.Snapshot) []*installed {
+	d.external.mu.Lock()
+	var out []*installed
+	for _, a := range d.external.absent {
+		if a.pkg != nil {
+			out = append(out, a.pkg)
+		}
+	}
+	d.external.mu.Unlock()
+	return slices.DeleteFunc(out, func(x *installed) bool { return !packageUsed(s, x.m) })
+}
+
+// composedPackages are the packages a generation of s is built from, in
+// discovery order: those running, and the stand-ins of those s uses that
+// failed to start.
+//
+// Without the stand-ins the generation would treat what those packages
+// declare as belonging to nobody: an Event on one of their routes fails for
+// good, a wait their filter decides passes its Event by, a call their gate
+// guards goes through, and their standing Work completes. A stand-in answers
+// as a crashed package does, which each of those already allows for.
+func (d *daemon) composedPackages(s *config.Snapshot) []*installed {
+	out := append(d.extensionPackages(), d.standIns(s)...)
+	d.external.mu.Lock()
+	defer d.external.mu.Unlock()
+	sort.SliceStable(out, func(a, b int) bool { return d.external.order[out[a].Name()] < d.external.order[out[b].Name()] })
+	return out
+}
+
 // startPackages starts the named catalogued packages that aren't running,
 // all at once, so a start takes the slowest handshake, not their sum. Each
 // joins the running packages in discovery order; one that fails to start
-// is reported in doctor. It is called with change held.
+// is reported in doctor and tried again (retryPackages). It is called with
+// change held.
 func (d *daemon) startPackages(ctx context.Context, names []string) {
 	x := &d.external
 	var found []extproc.Found
@@ -212,7 +308,16 @@ func (d *daemon) startPackages(ctx context.Context, names []string) {
 			x.mu.Lock()
 			x.failed = append(x.failed, diag)
 			x.mu.Unlock()
-			d.log.Error("extension not started", "extension", name, "code", diag.Code, "hint", diag.Hint, "docs", diag.Docs)
+			a := d.absent(f, err)
+			about := []any{"extension", name, "code", diag.Code, "hint", diag.Hint, "docs", diag.Docs, "tries", a.tries}
+			if !a.next.IsZero() {
+				about = append(about, "retry_at", a.next.UTC().Format(time.RFC3339))
+			}
+			if a.tries > 1 {
+				d.log.Warn("extension still not started", about...)
+			} else {
+				d.log.Error("extension not started", about...)
+			}
 			continue
 		}
 		r := loaded[i]
@@ -222,6 +327,7 @@ func (d *daemon) startPackages(ctx context.Context, names []string) {
 		sort.SliceStable(x.packages, func(a, b int) bool { return x.order[x.packages[a].Name()] < x.order[x.packages[b].Name()] })
 		x.byName[name] = pkg
 		delete(x.retiring, name)
+		delete(x.absent, name)
 		x.mu.Unlock()
 		// Its validation process has nothing left to do.
 		if c := d.catalogueEntry(name); c != nil && c.offline != nil {
@@ -584,6 +690,7 @@ func manifestRegistry(xs []*installed) config.Registry {
 // does, once the generation is active. It is called with change held.
 func (d *daemon) startWanted(ctx context.Context, next *config.Snapshot) {
 	want := d.packagesWanted(ctx, next)
+	d.forgetAbsent(want)
 	var start []string
 	for _, c := range d.catalogued() {
 		if want[c.Name()] {
@@ -758,6 +865,90 @@ func (d *daemon) drainPackages(ctx context.Context) {
 		d.rebuildWithout(strings.Join(done, ","))
 		d.finishStopping(detached)
 	})
+}
+
+// retryPackages starts again, off the loop, the packages that failed to
+// start and are due another try, for as long as something needs them, and
+// has the active generation compose those that start.
+func (d *daemon) retryPackages(ctx context.Context) {
+	x := &d.external
+	due := func() []string {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		var names []string
+		now := d.now()
+		for name, a := range x.absent {
+			//duty:package_retry
+			if !a.next.IsZero() && !now.Before(a.next) {
+				names = append(names, name)
+			}
+		}
+		return names
+	}
+	if len(due()) == 0 || !x.retrying.CompareAndSwap(false, true) {
+		return
+	}
+	d.goSafe("extension_retry", func() {
+		defer x.retrying.Store(false)
+		x.change.Lock()
+		defer x.change.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		// An apply may have started them meanwhile. One nothing needs now is
+		// asked about again later rather than forgotten: what the state
+		// needs can't be told while the store fails, and that may be why it
+		// didn't start.
+		s, _ := d.extensionSnapshot()
+		want := d.packagesWanted(ctx, s)
+		names := slices.DeleteFunc(due(), func(name string) bool {
+			if want[name] {
+				return false
+			}
+			x.mu.Lock()
+			defer x.mu.Unlock()
+			x.absent[name].next = d.now().Add(startRetryMax)
+			return true
+		})
+		if len(names) == 0 {
+			return
+		}
+		d.startPackages(ctx, names)
+		started := slices.DeleteFunc(d.extensionPackages(), func(p *installed) bool { return !slices.Contains(names, p.Name()) })
+		if len(started) > 0 {
+			d.composeStarted(ctx, started)
+		}
+	})
+}
+
+// composeStarted has the active generation compose packages that started
+// after it was built, as an apply would: it is rebuilt with them, then they
+// are configured and their sources registered, and the Events kept for them
+// are routed. It is called with change held.
+func (d *daemon) composeStarted(ctx context.Context, started []*installed) {
+	s, gen := d.extensionSnapshot()
+	if s == nil || gen == 0 {
+		return
+	}
+	var names []string
+	for _, x := range started {
+		names = append(names, x.Name())
+	}
+	why := strings.Join(names, ",")
+	next, err := d.build(s, gen)
+	if err != nil {
+		d.log.Error("configuration generation not rebuilt with the extensions that started late; restart required", "generation", gen, "extensions", why, "error", err)
+		return
+	}
+	d.current.Store(next)
+	d.configurePackages(ctx, started)
+	d.wakePackageTasks()
+	if err := next.router.RetryNotRunning(ctx); err != nil && ctx.Err() == nil {
+		// They are still tried, each once its backoff ends.
+		d.report("route", "", errorCode(err))
+	}
+	d.log.Info("configuration generation rebuilt with the extensions that started late", "generation", gen, "extensions", why)
+	d.poke()
 }
 
 // reapValidation stops the validation processes nothing has used for

@@ -78,11 +78,16 @@ type externalState struct {
 	draining       bool
 	drained        time.Time
 	failed         []extproc.Diagnostic
-	sources        map[string]extension.Source // registered ingress sources by name
-	tasks          map[string]time.Time        // last start by package/task
-	running        map[string]bool             // task in flight
-	clock          taskClock                   // tasks that handed their waiting back
-	public         string                      // public URL last sent in configure
+	// absent are the packages something needs that failed to start, by
+	// name, until they start (retryPackages); retrying is set while a retry
+	// runs.
+	absent   map[string]*absentPackage
+	retrying atomic.Bool
+	sources  map[string]extension.Source // registered ingress sources by name
+	tasks    map[string]time.Time        // last start by package/task
+	running  map[string]bool             // task in flight
+	clock    taskClock                   // tasks that handed their waiting back
+	public   string                      // public URL last sent in configure
 	// startGrants are the package grants (settings.extensions) the
 	// packages start with before a generation is published: the
 	// committed generation's, or the config file's on a first start.
@@ -1207,7 +1212,7 @@ func (d *daemon) lifetime() context.Context {
 // configureExtensions configures every package, bundled and installed
 // (config apply, tunnel URL change).
 func (d *daemon) configureExtensions(ctx context.Context) {
-	d.configurePackages(ctx)
+	d.configurePackages(ctx, d.extensionPackages())
 	d.wakePackageTasks()
 	d.hooks.mu.Lock()
 	d.external.mu.Lock()
@@ -1242,6 +1247,12 @@ func (d *daemon) extensionCheck(context.Context) runtime.Check {
 	}
 	d.external.mu.Lock()
 	failed := append([]extproc.Diagnostic(nil), d.external.failed...)
+	retried := map[string]string{}
+	for name, a := range d.external.absent {
+		if !a.next.IsZero() {
+			retried[name] = fmt.Sprintf(". Failed to start %d time(s); trying again at %s", a.tries, a.next.UTC().Format(time.RFC3339))
+		}
+	}
 	retiringFor := map[string]int{}
 	for name, r := range d.external.retiring {
 		retiringFor[name] = len(r.ids)
@@ -1269,7 +1280,7 @@ func (d *daemon) extensionCheck(context.Context) runtime.Check {
 	}
 	for _, f := range failed {
 		raise(runtime.CheckFail, f.Code)
-		check.Items = append(check.Items, f.String())
+		check.Items = append(check.Items, f.String()+retried[f.Extension])
 	}
 	for _, x := range packages {
 		p, m := x.r.Process(), x.m

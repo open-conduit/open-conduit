@@ -44,6 +44,8 @@ Any other failure, such as an extension restarting or a handler that took too lo
 Routing gives up on one of those only after at least five failures over at least fifteen minutes, so a short outage loses no input.
 A new configuration is tried at once.
 
+An Event for a route whose package failed to start is kept until the package runs, however long that takes, and is then routed.
+
 An Event routing gives up on is recorded as `failed` in its Work's history, and the Work takes its later input.
 `open-conduit doctor` warns about Events that stay unrouted.
 To act on one:

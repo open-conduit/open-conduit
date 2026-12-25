@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/internal/config"
+	"github.com/open-conduit/open-conduit/internal/extproc"
 	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 	"github.com/open-conduit/open-conduit/protocol"
 )
@@ -131,5 +133,59 @@ func TestPackageNamesAreReservedRunningOrNot(t *testing.T) {
 	}
 	if d.packageNamed("acme-ui") {
 		t.Fatal("a kind no package has is reserved")
+	}
+}
+
+// A package that failed to start is tried again with the back-off a crashed
+// one gets, up to its cap; one refused at its handshake would be refused
+// again, so it isn't; and one nothing needs any more is forgotten, with what
+// doctor said of it.
+func TestAPackageThatFailedToStartIsTriedAgain(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	d := &daemon{now: func() time.Time { return now }}
+	found := func(name string) extproc.Found {
+		return extproc.Found{Manifest: protocol.Manifest{Protocol: []int{1}, Name: name, Version: "1", Command: []string{"./" + name}, Provides: protocol.Provides{Extensions: []protocol.ExtensionDecl{{Type: name}}}}}
+	}
+	wait := 100 * time.Millisecond
+	for try := 1; try <= 40; try++ {
+		a := d.absent(found("acme"), extproc.ErrHandshake)
+		if a.tries != try || a.next.Sub(now) != wait {
+			t.Fatalf("try %d: %d tries, next in %s, want %s", try, a.tries, a.next.Sub(now), wait)
+		}
+		wait = min(wait*2, 30*time.Second)
+	}
+	if a := d.absent(found("old"), fmt.Errorf("%w: no common version", extproc.ErrRefused)); !a.next.IsZero() {
+		t.Fatalf("a refused package is tried again at %s", a.next)
+	}
+
+	// A tunnel waits for its package only while that is tried again.
+	d.external.found = map[string]extproc.Found{}
+	for _, name := range []string{"acme", "old"} {
+		d.external.found[name] = extproc.Found{Manifest: protocol.Manifest{Name: name, Provides: protocol.Provides{Tunnels: []protocol.TunnelDecl{{Type: name + "-tunnel"}}}}}
+	}
+	if !d.tunnelAwaited("acme-tunnel") || d.tunnelAwaited("old-tunnel") || d.tunnelAwaited("nobody-tunnel") {
+		t.Fatal("tunnels are waited for wrongly")
+	}
+
+	// The generation composes a stand-in only for a package it uses.
+	uses := func(typ string) *config.Snapshot {
+		return &config.Snapshot{Order: []domain.ID{"ops"}, Scopes: map[domain.ID]*config.EffectiveScope{"ops": {ID: "ops", Enabled: true, Extensions: []config.Extension{{Name: "a", Type: typ}}}}}
+	}
+	for _, name := range []string{"acme", "old"} {
+		if xs := d.composedPackages(uses(name)); len(xs) != 1 || xs[0].Name() != name || xs[0].r == nil {
+			t.Fatalf("composed for a scope using %s: %+v", name, xs)
+		}
+	}
+	if xs := d.composedPackages(uses("other")); len(xs) != 0 {
+		t.Fatalf("composed for a scope using neither: %+v", xs)
+	}
+
+	d.external.failed = []extproc.Diagnostic{{Extension: "acme"}, {Extension: "old"}, {Extension: "conflicting"}}
+	d.forgetAbsent(map[string]bool{"old": true})
+	if len(d.external.absent) != 1 || d.external.absent["old"] == nil {
+		t.Fatalf("still absent: %v", d.external.absent)
+	}
+	if f := d.external.failed; len(f) != 2 || f[0].Extension != "old" || f[1].Extension != "conflicting" {
+		t.Fatalf("doctor's failures: %+v", f)
 	}
 }

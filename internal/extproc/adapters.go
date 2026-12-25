@@ -202,6 +202,11 @@ func (r *Remote) routeMatch(handler string) routeFunc {
 		}
 		var out protocol.RouteDecision
 		if err := r.p.CallAdmitted(ctx, "route.match", protocol.RouteMatchParams{Handler: handler, Input: protocol.FromRouteInput(in)}, &out); err != nil {
+			if r.p.Err() != nil {
+				// It has no process and won't get one by itself: that is
+				// no verdict on the Event, which waits for it.
+				return extension.RouteDecision{}, fmt.Errorf("%w: %w", runtime.ErrHandlerNotRunning, err)
+			}
 			return extension.RouteDecision{}, err
 		}
 		d := out.Extension()

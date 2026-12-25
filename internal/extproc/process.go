@@ -133,6 +133,19 @@ type Process struct {
 	exited  chan struct{}
 }
 
+// newProcess is a Process that hasn't started.
+func newProcess(o Options) *Process {
+	if o.Log == nil {
+		o.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	p := &Process{o: o, name: o.Found.Manifest.Name, enabled: map[string]bool{}, changed: make(chan struct{}), stop: make(chan struct{}), exited: make(chan struct{})}
+	for _, m := range o.Found.Manifest.Enabled() {
+		p.enabled[m] = true
+	}
+	o.Service.hold = p.txs.hold
+	return p
+}
+
 // Start launches the extension and completes its handshake. A deterministic
 // refusal returns ErrRefused and starts nothing further; any other failure
 // of the first start is returned too (the caller decides whether to retry).
@@ -159,14 +172,7 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 	if o.MaxLogBytes <= 0 {
 		o.MaxLogBytes = 1 << 20
 	}
-	if o.Log == nil {
-		o.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
-	}
-	p := &Process{o: o, name: o.Found.Manifest.Name, enabled: map[string]bool{}, changed: make(chan struct{}), stop: make(chan struct{}), exited: make(chan struct{})}
-	for _, m := range o.Found.Manifest.Enabled() {
-		p.enabled[m] = true
-	}
-	o.Service.hold = p.txs.hold
+	p := newProcess(o)
 	if err := os.MkdirAll(o.StateDir, 0o700); err != nil {
 		return nil, err
 	}
