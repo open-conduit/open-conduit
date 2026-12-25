@@ -263,7 +263,7 @@ If a run can't reach its model (no key stored, a refused key, no credit), the ag
 "failure_replies": {
   "enabled": true,
   "text": "Something went wrong. Ask #it-help to take a look.",
-  "reasons": {"secret_unavailable": "No model is connected yet.", "auth": "The model key was refused.", "no_credit": "The model account is out of credit.", "usage_limit": "I'm at my usage limit. I'll carry on {resets_at}."}
+  "reasons": {"secret_unavailable": "No model is connected yet.", "auth": "The model key was refused.", "no_credit": "The model account is out of credit or at its spending limit.", "usage_limit": "I'm at my usage limit. I'll carry on {resets_at}."}
 }
 ```
 

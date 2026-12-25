@@ -16,6 +16,12 @@ func TestClassify(t *testing.T) {
 		{402, "Payment required", NoCredit, true},
 		{400, "Your credit balance is too low to access the Anthropic API", NoCredit, true},
 		{401, "insufficient credits", NoCredit, true},
+		// A spend limit set in the Claude Console. Anthropic's docs give how
+		// each message starts, and that it says when access resumes:
+		// https://platform.claude.com/docs/en/api/rate-limits
+		{400, "You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.", NoCredit, true},
+		{400, "You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.", NoCredit, true},
+		{429, "This request would exceed your organization's rate limit of 30,000 input tokens per minute", RateLimit, false},
 		// Some providers word a per-minute quota this way.
 		{429, "You exceeded your current quota", NoCredit, false},
 		{0, "You exceeded your current quota", NoCredit, true},

@@ -53,7 +53,8 @@ func TestProviderRefusals(t *testing.T) {
 			permanent             bool
 		}{
 			{"ratelimit", "rate_limit", "The model provider's rate limit was reached", false},
-			{"credit", "no_credit", "The model provider's account is out of credit", true},
+			{"credit", "no_credit", "The model provider's account is out of credit or at its spending limit", true},
+			{"spendlimit", "no_credit", "The model provider's account is out of credit or at its spending limit", true},
 			{"badkey", "auth", "The model provider refused the API key", true},
 		} {
 			t.Run(c.mode+old, func(t *testing.T) {
@@ -77,6 +78,26 @@ func TestProviderRefusals(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestOtherBadRequestsAreRetried: a 400 that isn't about the account's credit
+// or spend limit is an ordinary error, whether or not claude gives the status.
+func TestOtherBadRequestsAreRetried(t *testing.T) {
+	for _, old := range []string{"", "1"} {
+		t.Run("badrequest"+old, func(t *testing.T) {
+			h := newHarness(t)
+			h.mode("badrequest")
+			r, _ := h.request("work/b", "exec-b", 1, map[string]any{"env": map[string]string{"FAKE_DIR": h.fake, "FAKE_OLD": old}})
+			res := h.run(h.executor(), r)
+			var d struct{ Reason string }
+			if err := json.Unmarshal(res.Outcome.Data.Data, &d); err != nil {
+				t.Fatal(err)
+			}
+			if res.Outcome.Kind != domain.OutcomeFailed || d.Reason != "error" || res.Permanent {
+				t.Fatalf("%+v %s, permanent %v", res.Outcome, res.Outcome.Data.Data, res.Permanent)
+			}
+		})
 	}
 }
 

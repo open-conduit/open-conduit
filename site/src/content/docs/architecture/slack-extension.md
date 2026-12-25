@@ -434,7 +434,7 @@ With `failure_replies` enabled, the extension does.
   "reasons": {
     "secret_unavailable": "Connect a model first: https://example.com/connect",
     "auth": "Your model key was refused. Reconnect it: https://example.com/connect",
-    "no_credit": "Your model account is out of credit.",
+    "no_credit": "Your model account is out of credit or at its spending limit.",
     "usage_limit": "I'm at my usage limit. I'll carry on {resets_at}."
   }
 }

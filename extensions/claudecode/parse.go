@@ -3,6 +3,7 @@ package claudecode
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"strconv"
@@ -503,6 +504,9 @@ func refusal(r *result, stdout string) (reason string, permanent bool) {
 			reason = modelprovider.NoCredit
 		case "authentication_failed":
 			reason = modelprovider.Auth
+		case "invalid_request":
+			// Only the message says more, such as a spend limit reached.
+			reason = modelprovider.Classify(http.StatusBadRequest, text)
 		}
 	}
 	return reason, modelprovider.Permanent(reason, status)
