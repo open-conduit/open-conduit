@@ -784,6 +784,13 @@ type rawCheckRun struct {
 	DetailsURL  string     `json:"details_url"`
 	StartedAt   *time.Time `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
+	App         struct {
+		ID   int64  `json:"id"`
+		Slug string `json:"slug"`
+	} `json:"app"`
+	Suite struct {
+		ID int64 `json:"id"`
+	} `json:"check_suite"`
 }
 
 type rawStatus struct {
@@ -874,7 +881,8 @@ func (c *Client) Reviews(ctx context.Context, repo string, n int) ([]rawComment,
 	return all[rawComment](ctx, c, repo, repoPath(repo, "/pulls/%d/reviews", n))
 }
 
-// checkState reads a commit's check runs and combined statuses. A
+// checkState reads the newest run of each check on a commit
+// (newestCheckRuns) and its combined statuses. A
 // fine-grained personal access token cannot be granted the Checks permission,
 // so GitHub refuses check runs with an ordinary 403. Then the commit's GitHub
 // Actions workflow runs (Actions: read) stand in for its check runs; when
@@ -883,11 +891,16 @@ func (c *Client) Reviews(ctx context.Context, repo string, n int) ([]rawComment,
 // RunsUnreadable). A rate limit is never treated as a refusal.
 func (c *Client) checkState(ctx context.Context, repo, sha string) (runs []rawCheckRun, statuses []rawStatus, from string, err error) {
 	from = RunsFromCheckRuns
-	if runs, err = c.checkRuns(ctx, repo, sha); IsStatus(err, http.StatusForbidden) {
+	if runs, err = c.checkRuns(ctx, repo, sha); err == nil {
+		runs, err = c.newestCheckRuns(ctx, repo, sha, runs)
+	} else if IsStatus(err, http.StatusForbidden) {
 		from = RunsFromWorkflows
-		runs, err = c.workflowRuns(ctx, repo, sha)
-		if IsStatus(err, http.StatusForbidden) || IsStatus(err, http.StatusNotFound) {
-			runs, err, from = nil, nil, RunsUnreadable
+		var list []workflowRun
+		if list, err = c.workflowRuns(ctx, repo, sha); refusedRead(err) {
+			err, from = nil, RunsUnreadable
+		}
+		for _, w := range newestWorkflowRuns(list) {
+			runs = append(runs, w.checkRun())
 		}
 	}
 	if err != nil {
@@ -923,34 +936,18 @@ func (c *Client) checkRuns(ctx context.Context, repo, sha string) ([]rawCheckRun
 	return runs, nil
 }
 
-// workflowRuns reads the GitHub Actions workflow runs for a head commit as
-// check runs (name, status, conclusion and link), the fallback when check
-// runs are refused.
-func (c *Client) workflowRuns(ctx context.Context, repo, sha string) ([]rawCheckRun, error) {
-	var runs []rawCheckRun
+// workflowRuns reads every GitHub Actions workflow run on a head commit.
+func (c *Client) workflowRuns(ctx context.Context, repo, sha string) ([]workflowRun, error) {
+	var runs []workflowRun
 	for n := 1; n <= 20; n++ {
 		var page struct {
-			TotalCount int `json:"total_count"`
-			Runs       []struct {
-				ID         int64      `json:"id"`
-				Name       string     `json:"name"`
-				Status     string     `json:"status"`
-				Conclusion string     `json:"conclusion"`
-				HTMLURL    string     `json:"html_url"`
-				StartedAt  *time.Time `json:"run_started_at"`
-				UpdatedAt  *time.Time `json:"updated_at"`
-			} `json:"workflow_runs"`
+			TotalCount int           `json:"total_count"`
+			Runs       []workflowRun `json:"workflow_runs"`
 		}
 		if _, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/actions/runs?head_sha=%s&per_page=100&page=%d", url.QueryEscape(sha), n), nil, &page); err != nil {
 			return nil, err
 		}
-		for _, r := range page.Runs {
-			run := rawCheckRun{ID: r.ID, Name: r.Name, Status: r.Status, Conclusion: r.Conclusion, HTMLURL: r.HTMLURL, StartedAt: r.StartedAt}
-			if r.Status == "completed" {
-				run.CompletedAt = r.UpdatedAt
-			}
-			runs = append(runs, run)
-		}
+		runs = append(runs, page.Runs...)
 		if len(page.Runs) < 100 || len(runs) >= page.TotalCount {
 			break
 		}

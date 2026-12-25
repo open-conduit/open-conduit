@@ -270,8 +270,8 @@ func (c *Client) CreateReview(ctx context.Context, repo string, n int, r ReviewR
 	return out, err
 }
 
-// CheckState reads a commit's check runs (or, when those are refused, its
-// Actions workflow runs) and statuses; from is RunsFromCheckRuns,
+// CheckState reads the newest run of each check on a commit (or, when check
+// runs are refused, of each Actions workflow) and its statuses; from is RunsFromCheckRuns,
 // RunsFromWorkflows or RunsUnreadable (neither kind of run could be read).
 func (c *Client) CheckState(ctx context.Context, repo, sha string) ([]rawCheckRun, []rawStatus, string, error) {
 	return c.checkState(ctx, repo, sha)
@@ -591,6 +591,7 @@ type ActionsJob struct {
 	Status     string        `json:"status"`
 	Conclusion string        `json:"conclusion"`
 	HTMLURL    string        `json:"html_url"`
+	StartedAt  *time.Time    `json:"started_at"`
 	Steps      []ActionsStep `json:"steps"`
 }
 
@@ -603,19 +604,30 @@ type ActionsStep struct {
 	CompletedAt *time.Time `json:"completed_at"`
 }
 
-// HeadJobs are the latest attempt's jobs of every workflow run on a commit.
+// HeadJobs are the jobs of a commit's workflow runs, the newest run of each as
+// github.checks counts them (newestCheckRuns).
 func (c *Client) HeadJobs(ctx context.Context, repo, sha string) ([]ActionsJob, error) {
 	runs, err := c.workflowRuns(ctx, repo, sha)
 	if err != nil {
 		return nil, err
 	}
-	var jobs []ActionsJob
+	type runJob struct {
+		ActionsJob
+		run workflowRun
+	}
+	var all []runJob
 	for _, r := range runs {
 		of, err := c.RunJobs(ctx, repo, r.ID, 0)
 		if err != nil {
 			return nil, err
 		}
-		jobs = append(jobs, of...)
+		for _, j := range of {
+			all = append(all, runJob{j, r})
+		}
+	}
+	var jobs []ActionsJob
+	for _, j := range newestRuns(all, func(j runJob) ranRun { return j.run.job(j.Name, j.StartedAt) }) {
+		jobs = append(jobs, j.ActionsJob)
 	}
 	return jobs, nil
 }
