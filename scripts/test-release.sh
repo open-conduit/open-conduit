@@ -101,14 +101,24 @@ said "would release v1.1.0 from $checked"
 [ -z "$(tag_at v1.1.0)" ] && [ ! -s "$work/published" ] || die "the dry run published something"
 ok "a dry run says what it would release, and publishes nothing"
 
+# As the workflow checks out a branch: with no main beside it.
 checkout branch
+git -C "$work/branch" checkout --quiet -b other
+git -C "$work/branch" branch --quiet -D main
 git -C "$work/branch" commit --quiet --allow-empty -m 'feat: not merged yet'
 release_with "GITHUB_REF=refs/heads/other" branch --dry-run || die "a dry run of a branch failed"
 said "would release v2.0.0 from $(sha branch)"
 if release_with "GITHUB_REF=refs/heads/other" branch; then die "released a branch"; fi
 said "$(sha branch) is not on main"
 [ -z "$(tag_at v2.0.0)" ] && [ ! -s "$work/published" ] || die "a branch published something"
-ok "a branch gets a dry run, and no release"
+checkout own
+main=$(sha own)
+git -C "$work/own" checkout --quiet -b other
+git -C "$work/own" commit --quiet --allow-empty -m 'feat: not merged yet'
+if release_with "GITHUB_ACTIONS=" own --dry-run; then die "a dry run of a branch passed outside the workflow"; fi
+said "$(sha own) is not on main"
+[ "$(git -C "$work/own" rev-parse main)" = "$main" ] || die "a dry run moved someone's own main"
+ok "a branch gets a dry run in the workflow only, and no release"
 
 if release_with "GITHUB_REF=refs/heads/other" checked; then die "a run semantic-release refused passed"; fi
 said "stopped before it read the commits"

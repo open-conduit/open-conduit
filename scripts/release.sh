@@ -3,7 +3,7 @@
 #
 #   scripts/release.sh            tag and publish the next version
 #   scripts/release.sh --dry-run  only print the next version and its notes;
-#                                 on a branch, what they would be on main
+#                                 in the workflow, of a branch too
 #
 # The release workflow runs this on the commit its checks passed on
 # (GITHUB_SHA). semantic-release only releases the tip of a branch: once main
@@ -37,11 +37,13 @@ head=$(git rev-parse HEAD)
 [ "$head" = "${GITHUB_SHA:-$head}" ] || fail "Not released: $head is checked out, but the checks ran on $GITHUB_SHA."
 
 git fetch --quiet --tags origin +refs/heads/main:refs/release/main
-if [ -n "$dry_run" ]; then
-	# A dry run may be of a branch: that is how a change to the release
-	# workflow is tried before it merges. semantic-release takes the branch
-	# from here, and refuses any but main.
+if [ -n "$dry_run" ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+	# The workflow's dry run may be of a branch: that is how a change to the
+	# release is tried before it merges. semantic-release releases only main,
+	# by the name the run gives and by the local branch, so the runner's
+	# checkout becomes main. Nobody else's does: this would move their main.
 	export GITHUB_REF=refs/heads/main
+	git checkout --quiet -B main
 else
 	git merge-base --is-ancestor "$head" refs/release/main || fail "Not released: $head is not on main."
 fi
