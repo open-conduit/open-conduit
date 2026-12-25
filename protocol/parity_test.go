@@ -87,6 +87,7 @@ var parity = map[string][]string{
 	"Host.WaitProgress":             {"method:wait.progress"},
 	"Host.Pending":                  {"method:state.pending"},
 	"Host.Retry":                    {"method:state.retry"},
+	"Host.Hold":                     {"method:state.hold"},
 	"Host.SettleHold":               {"manifest:permissions", "method:work.settle_hold"},
 	"Host.Capture":                  {"manifest:permissions", "method:telemetry.capture"},
 	"Host.Act":                      {"manifest:permissions", "method:action.submit"},

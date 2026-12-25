@@ -270,7 +270,7 @@ func (s *Service) Handle(ctx context.Context, method string, raw json.RawMessage
 	return out, err
 }
 
-var storeMethods = map[string]bool{"kv.get": true, "kv.list": true, "kv.commit": true, "state.work": true, "state.works": true, "state.executions": true, "state.execution": true, "state.event": true, "state.delivery": true, "state.events": true, "state.work_events": true, "state.scopes": true, "state.timers": true, "state.waits": true, "state.pending": true, "state.retry": true, "state.sequence": true, "event.accept": true, "timer.cancel": true, "work.cancel": true, "wait.progress": true}
+var storeMethods = map[string]bool{"kv.get": true, "kv.list": true, "kv.commit": true, "state.work": true, "state.works": true, "state.executions": true, "state.execution": true, "state.event": true, "state.delivery": true, "state.events": true, "state.work_events": true, "state.scopes": true, "state.timers": true, "state.waits": true, "state.pending": true, "state.retry": true, "state.hold": true, "state.sequence": true, "event.accept": true, "timer.cancel": true, "work.cancel": true, "wait.progress": true}
 
 func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	m, ok := protocol.Lookup(method)
@@ -305,7 +305,7 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return s.kvCommit(ctx, p)
-	case "state.work", "state.works", "state.executions", "state.execution", "state.event", "state.delivery", "state.events", "state.work_events", "state.scopes", "state.timers", "state.waits", "state.pending", "state.retry", "state.sequence":
+	case "state.work", "state.works", "state.executions", "state.execution", "state.event", "state.delivery", "state.events", "state.work_events", "state.scopes", "state.timers", "state.waits", "state.pending", "state.retry", "state.hold", "state.sequence":
 		var p protocol.StateParams
 		if err := jsonrpc.Params(raw, &p); err != nil {
 			return nil, err
@@ -1098,6 +1098,27 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 				if !st.EligibleAt.IsZero() {
 					at := st.EligibleAt
 					status.EligibleAt = &at
+				}
+			}
+			out = status
+		case "state.hold":
+			// What keeps the Work from starting, null when nothing does.
+			w, err := tx.Work(domain.ID(p.ID))
+			if err != nil {
+				return err
+			}
+			if !readable(w) {
+				return notFound
+			}
+			h, held, err := runtime.HoldInTx(tx, w.ID)
+			if err != nil {
+				return err
+			}
+			var status *protocol.HoldStatus
+			if held {
+				status = &protocol.HoldStatus{Kind: h.Kind, Reason: h.Reason, At: h.At}
+				if h.Limit != nil {
+					status.Until, status.ResetsAt = &h.Limit.Until, h.Limit.ResetsAt
 				}
 			}
 			out = status

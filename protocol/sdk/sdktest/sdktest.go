@@ -106,6 +106,17 @@ func WithRetry(work domain.ID, r protocol.RetryStatus) Option {
 	}
 }
 
+// WithHold seeds what keeps work from starting, read with state.hold (for a
+// Work seeded with WithWorks in a configured scope).
+func WithHold(work domain.ID, held protocol.HoldStatus) Option {
+	return func(h *Host) {
+		if h.holds == nil {
+			h.holds = map[domain.ID]protocol.HoldStatus{}
+		}
+		h.holds[work] = held
+	}
+}
+
 // WithExecutions seeds Executions, read with state.executions and the
 // coordination state executor.known answers from. A kv.commit's lease is
 // checked against them: it is held while its Execution is running under it.
@@ -219,6 +230,7 @@ type Host struct {
 	waits      []domain.Wait
 	pending    map[domain.ID][]protocol.PendingInput
 	retries    map[domain.ID]protocol.RetryStatus
+	holds      map[domain.ID]protocol.HoldStatus
 	events     []domain.AcceptedEvent
 	causal     map[domain.ID]causal
 	kv         map[string]map[string][]byte
@@ -1084,7 +1096,7 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 			}
 		}
 		return out, nil
-	case "state.work", "state.works", "state.executions", "state.execution", "state.event", "state.delivery", "state.events", "state.work_events", "state.scopes", "state.timers", "state.waits", "state.pending", "state.retry", "state.sequence":
+	case "state.work", "state.works", "state.executions", "state.execution", "state.event", "state.delivery", "state.events", "state.work_events", "state.scopes", "state.timers", "state.waits", "state.pending", "state.retry", "state.hold", "state.sequence":
 		var p protocol.StateParams
 		if err := jsonrpc.Params(raw, &p); err != nil {
 			return nil, err
@@ -1500,6 +1512,16 @@ func (h *Host) stateLocked(method string, p protocol.StateParams) (any, error) {
 			if h.works[i].ID == domain.ID(p.ID) && h.allowedLocked(h.works[i].ScopeID) {
 				if r, ok := h.retries[h.works[i].ID]; ok {
 					return &r, nil
+				}
+				return nil, nil
+			}
+		}
+		return nil, notFound
+	case "state.hold":
+		for i := range h.works {
+			if h.works[i].ID == domain.ID(p.ID) && h.allowedLocked(h.works[i].ScopeID) {
+				if held, ok := h.holds[h.works[i].ID]; ok {
+					return &held, nil
 				}
 				return nil, nil
 			}

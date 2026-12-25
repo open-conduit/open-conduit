@@ -669,6 +669,38 @@ func TestTakenInIsCarried(t *testing.T) {
 	}
 }
 
+func (*liveExecutor) Account(_ context.Context, r extension.AccountRequest) (extension.Account, error) {
+	if r.Secrets["KEY"] == "" {
+		return extension.Account{}, extension.ErrNoAccount
+	}
+	return extension.Account{ID: r.ID(r.Secrets["KEY"], r.HostEnv["REGION"]), Name: "KEY", Agent: "Agent", Class: string(r.Work.ID)}, nil
+}
+
+// The account a binding signs in with crosses the wire (#1404), its ID made
+// with the host's key, and a binding with none is ErrNoAccount.
+func TestAccountIsCarried(t *testing.T) {
+	b, err := inprocsdk.New(&operated{}, protocol.Manifest{Version: "0.1.0", Command: []string{"operated"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.Extension().Manifest.Provides.Executors[0].Controls.Account {
+		t.Fatal("the account control is not declared")
+	}
+	h := sdktest.New(t, b.Extension())
+	p := protocol.ExecutorAccountParams{Executor: "operated", Work: protocol.Work{ID: "work/1"}, Key: []byte("host key"), HostEnv: map[string]string{"REGION": "eu"}, Secrets: map[string]string{"KEY": "sk-value"}}
+	var out protocol.AccountResult
+	if err := h.Call(context.Background(), "executor.account", p, &out); err != nil {
+		t.Fatal(err)
+	}
+	if want := (extension.AccountRequest{Key: []byte("host key")}).ID("sk-value", "eu"); out != (protocol.AccountResult{ID: want, Name: "KEY", Agent: "Agent", Class: "work/1"}) {
+		t.Fatalf("account %+v, want ID %s", out, want)
+	}
+	p.Secrets = nil
+	if err := h.Call(context.Background(), "executor.account", p, &out); !errors.Is(err, extension.ErrNoAccount) {
+		t.Fatalf("no credential: %v, want ErrNoAccount", err)
+	}
+}
+
 // An executor's live output and container attach cross the wire (#428):
 // the bridge declares both controls, a running execution's tail comes back
 // and a finished one is ErrNotLive, and the attach request arrives whole.

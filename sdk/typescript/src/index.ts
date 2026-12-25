@@ -208,6 +208,8 @@ export {
   wireResult,
 } from "./executor.ts";
 export type {
+  Account,
+  AccountRequest,
   AcquiredResource,
   AttemptRequest,
   ContainerAttachRequest,

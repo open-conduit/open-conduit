@@ -20,6 +20,7 @@ export const Code = {
   NothingToAttach: "nothing_to_attach",
   NotLive: "not_live",
   NoContinuity: "no_continuity",
+  NoAccount: "no_account",
   ResourceSetup: "resource_setup_failed",
   ResourceNotFound: "resource_not_found",
   ResourceExhausted: "resource_exhausted",

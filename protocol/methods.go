@@ -112,7 +112,7 @@ var Methods = []Method{
 
 	// Executors.
 	{Name: "executor.run", Direction: HostToExtension, Provides: "executors", Contract: []string{"extension.Executor.Run", "extension.RunRequest", "extension.ExecutionContext"}},
-	{Name: "executor.wait", Direction: HostToExtension, Lane: LaneHeld, Provides: "executors", Contract: []string{"extension.RunHandle.Wait", "extension.Result", "extension.RetryHintProvider"}},
+	{Name: "executor.wait", Direction: HostToExtension, Lane: LaneHeld, Provides: "executors", Contract: []string{"extension.RunHandle.Wait", "extension.Result", "extension.UsageLimit", "extension.RetryHintProvider"}},
 	{Name: "executor.recover", Direction: HostToExtension, Lane: LaneControl, Provides: "executors", Contract: []string{"extension.Executor.Recover"}},
 	{Name: "executor.resume", Direction: HostToExtension, Provides: "executors.resume", Contract: []string{"extension.ResumeExecutor.Resume"}},
 	{Name: "executor.interrupt", Direction: HostToExtension, Lane: LaneControl, Provides: "executors.interrupt", Contract: []string{"extension.InterruptExecutor.Interrupt"}},
@@ -125,6 +125,7 @@ var Methods = []Method{
 	{Name: "executor.container_attach", Direction: HostToExtension, Provides: "executors.container_attach", Contract: []string{"extension.ContainerAttachExecutor.ContainerAttach", "extension.ContainerAttachRequest", "extension.ContainerAttachSpec"}},
 	{Name: "executor.interactive_launch", Direction: HostToExtension, Provides: "executors.interactive_launch", Contract: []string{"extension.InteractiveLauncher.InteractiveLaunch", "extension.InteractiveLaunchRequest", "extension.InteractiveLaunchSpec"}},
 	{Name: "executor.taken_in", Direction: HostToExtension, Lane: LaneControl, Provides: "executors.taken_in", Contract: []string{"extension.IntakeExecutor.TakenIn"}},
+	{Name: "executor.account", Direction: HostToExtension, Provides: "executors.account", Contract: []string{"extension.AccountExecutor.Account", "extension.AccountRequest", "extension.Account", "extension.ErrNoAccount"}},
 	{Name: "executor.live", Direction: HostToExtension, Provides: "executors.live", Contract: []string{"extension.LiveExecutor.Live", "extension.LiveOutput"}},
 	{Name: "executor.continuity", Direction: HostToExtension, Provides: "executors.continuity", Contract: []string{"extension.ContinuityExecutor.Continuity"}},
 	{Name: "executor.clear_continuity", Direction: HostToExtension, Provides: "executors.continuity", Contract: []string{"extension.ContinuityExecutor.ClearContinuity"}},
@@ -197,6 +198,7 @@ var Methods = []Method{
 	{Name: "state.waits", Direction: ExtensionToHost, Contract: []string{"storage.Tx.ListWaits"}},
 	{Name: "state.pending", Direction: ExtensionToHost, Contract: []string{"inproc.Host.Pending", "inproc.PendingInput", "host:runtime.PendingInputsInTx"}},
 	{Name: "state.retry", Direction: ExtensionToHost, Contract: []string{"inproc.Host.Retry", "inproc.RetryStatus", "host:runtime.RetryStateInTx"}},
+	{Name: "state.hold", Direction: ExtensionToHost, Contract: []string{"inproc.Host.Hold", "inproc.HoldStatus", "host:runtime.HoldInTx"}},
 	{Name: "state.sequence", Direction: ExtensionToHost, Contract: []string{"storage.Tx.LatestSequence"}},
 
 	// Timers, derived events and control, from background tasks.

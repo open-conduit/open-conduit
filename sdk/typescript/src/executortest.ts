@@ -29,6 +29,7 @@ import {
   type Payload,
   Result,
   LiveResult,
+  AccountResult,
   TakenInResult,
   AttachSpec,
   ContainerAttachSpec,
@@ -132,6 +133,16 @@ export interface TestExecutor {
   ): Promise<Infer<typeof StateSweepReport>>;
   /** One executor.taken_in. */
   takenIn(execution: string): Promise<string[]>;
+  /** One executor.account: the account a binding config signs in with, its ID made with a test key. */
+  account(
+    work: Work,
+    config: unknown,
+    o?: {
+      secrets?: Record<string, string>;
+      hostEnv?: Record<string, string>;
+      container?: boolean;
+    },
+  ): Promise<AccountResult>;
   live(execution: string, tail?: number): Promise<Infer<typeof LiveResult>>;
   /** One executor.continuity: what the executor keeps for a Work. */
   continuity(work: string, tail?: number): Promise<Infer<typeof LiveResult>>;
@@ -382,6 +393,19 @@ export function testExecutor(name: string, w: ExecutorWiring): TestExecutor {
           config: { data: config ?? {} },
           ...(o.secrets ? { secrets: o.secrets } : {}),
           home: o.home ?? "/sdktest/home",
+        }),
+      ),
+    account: async (work, config, o = {}) =>
+      decoded(
+        AccountResult,
+        "executor.account",
+        await target("executor.account", x.account, {
+          work,
+          config: { data: config ?? {} },
+          ...(o.secrets ? { secrets: o.secrets } : {}),
+          ...(o.hostEnv ? { host_env: o.hostEnv } : {}),
+          ...(o.container ? { container: true } : {}),
+          key: Buffer.from("host key").toString("base64"),
         }),
       ),
     interactiveLaunch: async (r) =>

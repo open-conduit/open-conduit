@@ -7,7 +7,7 @@
 // the start returned. The attempt saves its continuity state through
 // persistRecovery before it is acknowledged, and recover and resume are
 // given that state back. The controls (interrupt, inject, stop, forget,
-// sweep, live, taken_in, attach, container_attach, interactive_launch) are
+// sweep, live, taken_in, account, attach, container_attach, interactive_launch) are
 // served as the spec gives them, and the manifest declares exactly those. A run
 // whose binding names a sandbox or container reaches it through the run's
 // brokers (sandbox.plan and sandbox.adopt, container.launch, adopt and
@@ -15,11 +15,13 @@
 // executor_probe, executor_needs and executor_folder are answered by the
 // hooks given.
 
+import { createHmac } from "node:crypto";
 import { Code, ConfigError, ProtocolError } from "./errors.ts";
 import type { Context } from "./extension.ts";
 import type { Host } from "./host.ts";
 import { type Infer, type Type, matches, t } from "./schema.ts";
 import {
+  type AccountResult,
   type ArtifactRef,
   type Event,
   type Execution,
@@ -27,6 +29,7 @@ import {
   ContainerAttachParams,
   ContainerExit,
   type ContainerAttachSpec as WireContainerAttachSpec,
+  ExecutorAccountParams,
   ExecutorKnown,
   ExecutorRunParams,
   ExecutorSweepParams,
@@ -125,6 +128,14 @@ export interface ExecutorResult {
    * configured retry delays apply.
    */
   retry?: { resetAt?: Date | string };
+  /**
+   * A failed outcome because the account the turn signed in with is at its
+   * usage limit, with when that resets and the only use (Account.class) it is
+   * on, when known. Open Conduit then holds the Work, spending no retry, and
+   * other Work on the same account until the limit lifts. It needs `account`;
+   * give `retry` too for a host that knows no limits.
+   */
+  limit?: { resetsAt?: Date | string; class?: string };
   /** A failed outcome trying again can't cure (the config is wrong). */
   permanent?: boolean;
   /**
@@ -320,6 +331,38 @@ export interface AttemptRequest<C = unknown> {
   container?: ContainerBroker;
 }
 
+/** A binding as a launch of it for a Work would be given (extension.AccountRequest). */
+export interface AccountRequest<C = unknown> {
+  work: Work;
+  /** The binding's config data, decoded through the spec's config schema. */
+  config: C;
+  secrets: Record<string, string>;
+  hostEnv: Record<string, string>;
+  /**
+   * The runs are in a container, where the host's own logins aren't, so only
+   * what the binding selects signs them in.
+   */
+  container: boolean;
+  /**
+   * Makes an account's ID of what tells it from any other: its credential, or
+   * the account a login names, and the endpoint it is for. The parts can't be
+   * read back from it or checked against a guess, so a credential may be one.
+   */
+  id(...parts: string[]): string;
+}
+
+/** What a binding's runs sign in with (extension.Account). */
+export interface Account {
+  /** From AccountRequest.id: never a credential, part of one or a plain hash of one. */
+  id: string;
+  /** What a person would know it by, such as the secret's name. It is shown. */
+  name?: string;
+  /** What a sentence calls the agent that signs in; the executor's name when absent. */
+  agent?: string;
+  /** The part of the account's use the runs count towards, where it limits some separately. */
+  class?: string;
+}
+
 /** What an operator's takeover in the binding's container attaches to (extension.ContainerAttachRequest). */
 export interface ContainerAttachRequest<C = unknown> {
   work: Work;
@@ -504,6 +547,13 @@ export interface ExecutorSpec<S extends Type<unknown>> {
    * The attempt is inside its declaring call meanwhile: don't wait for it.
    */
   takenIn?(execution: string, ctx: ExecutorContext): Promise<string[]>;
+  /**
+   * Which account a binding's runs sign in with (control account), so a
+   * result's limit holds only the Work that shares it. Open Conduit asks
+   * before a launch and while Work is held. Start nothing and call no model.
+   * Throw Code.NoAccount when it can't be told.
+   */
+  account?(r: AccountRequest<Infer<S>>, ctx: ExecutorContext): Promise<Account>;
   /** A running attempt's outputs so far; Code.NotLive when none runs here. */
   live?(
     execution: string,
@@ -608,6 +658,9 @@ export function invalidResult(r: ExecutorResult): string {
   if (r.permanent && !failed) return "permanent on a non-failed outcome";
   if (r.permanent && r.retry !== undefined)
     return "a permanent failure with a retry hint";
+  if (r.limit !== undefined && (!failed || r.permanent))
+    return "a usage limit on anything but a failure that can be tried again";
+  if (!shown(r.limit?.class ?? "")) return "usage limit class";
   const seen = new Set<string>();
   for (const id of r.consumedInputs ?? []) {
     if (typeof id !== "string" || id === "" || seen.has(id))
@@ -676,6 +729,15 @@ export function wireResult(r: ExecutorResult): Result {
     if (at !== undefined)
       out.retry_reset_at = at instanceof Date ? at.toISOString() : at;
   }
+  if (r.limit !== undefined) {
+    const at = r.limit.resetsAt;
+    out.limit = {
+      ...(at !== undefined
+        ? { resets_at: at instanceof Date ? at.toISOString() : at }
+        : {}),
+      ...(r.limit.class ? { class: r.limit.class } : {}),
+    };
+  }
   if (r.permanent) out.permanent = true;
   if (r.consumedInputs?.length) out.consumed_inputs = [...r.consumedInputs];
   if (r.workspace !== undefined) out.workspace = r.workspace;
@@ -707,10 +769,32 @@ export function fromWireResult(r: Result): ExecutorResult {
   if (r.output_error) out.outputError = r.output_error;
   if (r.retry_after)
     out.retry = r.retry_reset_at ? { resetAt: r.retry_reset_at } : {};
+  if (r.limit)
+    out.limit = {
+      ...(r.limit.resets_at ? { resetsAt: r.limit.resets_at } : {}),
+      ...(r.limit.class ? { class: r.limit.class } : {}),
+    };
   if (r.permanent) out.permanent = true;
   if (r.consumed_inputs?.length) out.consumedInputs = [...r.consumed_inputs];
   if (r.workspace) out.workspace = r.workspace;
   return out;
+}
+
+/** An account's ID, as extension.AccountRequest.ID makes it. */
+function accountID(key: Uint8Array, parts: string[]): string {
+  const mac = createHmac("sha256", key);
+  for (const p of parts) {
+    const b = Buffer.from(p, "utf8");
+    const n = Buffer.alloc(8);
+    n.writeBigUInt64BE(BigInt(b.length));
+    mac.update(n).update(b);
+  }
+  return mac.digest("hex").slice(0, 32);
+}
+
+/** Whether s is short enough, and printable, to record and show. */
+function shown(s: string): boolean {
+  return Buffer.byteLength(s) <= 200 && !/[\x00-\x1f\x7f\ufffd]/.test(s);
 }
 
 function params<S extends Type<unknown>>(schema: S, raw: unknown): Infer<S> {
@@ -922,6 +1006,7 @@ export function executorHandler<S extends Type<unknown>>(
     ...(spec.interactiveLaunch ? { interactive_launch: true } : {}),
     ...(spec.continuity ? { continuity: true } : {}),
     ...(spec.takenIn ? { taken_in: true } : {}),
+    ...(spec.account ? { account: true } : {}),
   };
   if (Object.keys(controls).length > 0) decl.controls = controls;
   if (spec.resourceMode) decl.resource_mode = true;
@@ -1112,6 +1197,30 @@ export function executorHandler<S extends Type<unknown>>(
           const out: WireContainerAttachSpec = {
             needs: { ...a.needs },
             launch: { ...a.launch, argv: [...(a.launch.argv ?? [])] },
+          };
+          return out;
+        }
+        case "executor.account": {
+          const p = params(ExecutorAccountParams, raw);
+          if (spec.account === undefined)
+            throw new ProtocolError(Code.Unsupported, method);
+          const key = Buffer.from(p.key, "base64");
+          const a = await spec.account(
+            {
+              work: p.work,
+              config: decode(p.config),
+              secrets: { ...(p.secrets ?? {}) },
+              hostEnv: { ...(p.host_env ?? {}) },
+              container: p.container ?? false,
+              id: (...parts) => accountID(key, parts),
+            },
+            ctx,
+          );
+          const out: AccountResult = {
+            id: a.id,
+            ...(a.name ? { name: a.name } : {}),
+            ...(a.agent ? { agent: a.agent } : {}),
+            ...(a.class ? { class: a.class } : {}),
           };
           return out;
         }

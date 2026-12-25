@@ -51,6 +51,7 @@ var sentinels = []struct {
 	{CodeNothingToAttach, extension.ErrNothingToAttach},
 	{CodeNotLive, extension.ErrNotLive},
 	{CodeNoContinuity, extension.ErrNoContinuity},
+	{CodeNoAccount, extension.ErrNoAccount},
 	{CodeResourceSetup, extension.ErrResourceSetup},
 	{CodeResourceNotFound, extension.ErrResourceNotFound},
 	{CodeResourceExhausted, extension.ErrResourceExhausted},

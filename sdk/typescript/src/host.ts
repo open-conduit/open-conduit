@@ -31,6 +31,7 @@ import {
   ProbeRunResult,
   type ProbeInfo,
   RequestListResult,
+  HoldStatus,
   RetryStatus,
   ActionListResult,
   ActionSubmitResult,
@@ -477,6 +478,19 @@ export class Host {
       "state.retry",
       { id: workId },
       t.nullable(RetryStatus),
+      signal,
+    );
+  }
+
+  /**
+   * What keeps a Work from starting though it has input, such as its account
+   * being at its usage limit; null when nothing holds it.
+   */
+  async hold(workId: string, signal?: AbortSignal): Promise<HoldStatus | null> {
+    return this.call(
+      "state.hold",
+      { id: workId },
+      t.nullable(HoldStatus),
       signal,
     );
   }
