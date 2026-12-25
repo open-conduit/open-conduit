@@ -1054,9 +1054,12 @@ type keyIn struct {
 	Source     string `json:"source" api:"required"`
 	ExternalID string `json:"external_id" api:"required"`
 }
+
+// payloadIn is a payload with its schema. Runtime refuses one without the
+// other (runtime.InputError).
 type payloadIn struct {
-	Schema string          `json:"schema"`
-	Data   json.RawMessage `json:"data"`
+	Schema string          `json:"schema" api:"required" doc:"What the data is: a name with a namespace before a dot, such as operator.task.v1."`
+	Data   json.RawMessage `json:"data" api:"required"`
 }
 
 func (p *payloadIn) domain() domain.Payload {
@@ -1104,7 +1107,7 @@ func (s *Server) postEvent(c *call, in *wirePostEventRequest) (int, *wireEvent, 
 // wirePostWorkRequest is the body of POST /v1/work.
 type wirePostWorkRequest struct {
 	ScopeID         string     `json:"scope_id" api:"required"`
-	Kind            string     `json:"kind" api:"required"`
+	Kind            string     `json:"kind" api:"required" doc:"What kind of Work it is: a name with a namespace before a dot, such as manual.task."`
 	Context         *payloadIn `json:"context"`
 	CorrelationKeys []keyIn    `json:"correlation_keys"`
 	ParentID        string     `json:"parent_id"`

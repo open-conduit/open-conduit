@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/internal/bootstrap"
 	"github.com/open-conduit/open-conduit/internal/cli"
+	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/extproc"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 )
@@ -136,6 +137,7 @@ var (
 	docMake        = regexp.MustCompile(`^(?:[A-Z][A-Z0-9_]*=\S+\s+)*make\s+([a-z][a-z0-9-]*)`)
 	makeTarget     = regexp.MustCompile(`(?m)^([a-z][a-z0-9-]*):`)
 	docFlag        = regexp.MustCompile(`(?:^|\s)(--[a-z][a-z0-9-]*)`)
+	docWorkKind    = regexp.MustCompile(`^work create\b.*\s--kind[ =](\S+)`)
 	subcommandLike = regexp.MustCompile(`^[a-z]+$`)
 )
 
@@ -156,7 +158,8 @@ func helpText(t *testing.T) string {
 }
 
 // Every open-conduit command in the user docs' shell blocks names a
-// command (and subcommand) the help lists, with flags it documents.
+// command (and subcommand) the help lists, with flags it documents, and
+// every work create a kind the daemon takes.
 func TestDocsCommandsExist(t *testing.T) {
 	help := helpText(t)
 	words := map[string]bool{}
@@ -186,6 +189,9 @@ func TestDocsCommandsExist(t *testing.T) {
 				// are not checked.
 				if len(fields) > 1 && subcommandLike.MatchString(fields[1]) && !words[fields[1]] {
 					t.Errorf("%s: %q: unknown subcommand %q", filepath.Base(path), line, fields[1])
+				}
+				if k := docWorkKind.FindStringSubmatch(m[1]); k != nil && !config.WorkKind(k[1]) {
+					t.Errorf("%s: %q: the daemon refuses the kind %q: it has no namespace before a dot", filepath.Base(path), line, k[1])
 				}
 				for _, f := range docFlag.FindAllStringSubmatch(m[1], -1) {
 					if !words[f[1]] {

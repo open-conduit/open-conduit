@@ -229,6 +229,8 @@ scopes reconcile ID [--revision N]
 work list [--scope S --state --kind --parent-id] [--json] | work get ID
 work create --scope S --kind K --binding B [--schema S --data JSON] [--key K | --idempotency-key K]
       [--wait [--timeout D] [--cancel-on-timeout] [--accept-handoff] [--fail-fast]]
+                               K has a namespace before a dot, such as manual.task; --data needs a --schema named the
+                               same way, such as operator.task.v1
                                with --wait, wait for the Work to end as work wait does (--timeout counts creation)
 work wait ID [--timeout D] [--cancel-on-timeout] [--accept-handoff] [--fail-fast]
                                wait for the Work to end; prints {result, work, latest_run} and exits:

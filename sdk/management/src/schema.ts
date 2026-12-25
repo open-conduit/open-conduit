@@ -2085,8 +2085,9 @@ export interface components {
     };
     PayloadIn: {
       /** @description Any JSON value. */
-      data?: unknown;
-      schema?: string;
+      data: unknown;
+      /** @description What the data is: a name with a namespace before a dot, such as operator.task.v1. */
+      schema: string;
     };
     PlanAccount: {
       account: string;
@@ -2167,6 +2168,7 @@ export interface components {
       binding: string;
       context?: components["schemas"]["PayloadIn"];
       correlation_keys?: components["schemas"]["KeyIn"][];
+      /** @description What kind of Work it is: a name with a namespace before a dot, such as manual.task. */
       kind: string;
       parent_id?: string;
       scope_id: string;

@@ -241,6 +241,7 @@ func mapError(err error) *apiError {
 	var refusal *extension.OperationError
 	var inUse *ScopeInUseError
 	var identity *runtime.IdentityError
+	var input *runtime.InputError
 	switch {
 	case errors.As(err, &api):
 		return api
@@ -319,6 +320,8 @@ func mapError(err error) *apiError {
 		return fail(413, "file_too_large", strings.ToValidUTF8(err.Error(), ""))
 	case errors.Is(err, extension.ErrUndeclared):
 		return fail(403, "undeclared", "operation or event family is not declared or allowed")
+	case errors.As(err, &input):
+		return fail(422, "invalid_request", input.Reason)
 	case errors.Is(err, storage.ErrInvalid), errors.Is(err, extension.ErrInvalid), errors.Is(err, extension.ErrUnsupported):
 		return fail(422, "invalid_request", "request is semantically invalid")
 	}

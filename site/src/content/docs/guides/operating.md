@@ -112,7 +112,7 @@ open-conduit events reroute ID                       # route a failed or skipped
 A CI step can pass or fail with the Work it ran, without parsing output:
 
 ```sh
-open-conduit work create --scope eng --kind review --binding claude --idempotency-key "ci-$RUN_ID" --wait --timeout 30m --cancel-on-timeout
+open-conduit work create --scope eng --kind ci.review --binding claude --idempotency-key "ci-$RUN_ID" --wait --timeout 30m --cancel-on-timeout
 open-conduit work wait ID --timeout 30m      # the same, for Work that already exists
 ```
 
