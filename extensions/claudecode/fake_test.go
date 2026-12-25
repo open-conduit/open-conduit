@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -103,21 +104,29 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"all done
 `
 
 // memStore is a small serializable public-contract store: namespaced KV plus
-// Work lookups, which is all the executor's continuity uses.
+// Work and scope lookups, which is all the executor's continuity and tasks
+// use. A hidden scope, and Work in it, is not found, as the host answers for
+// a disabled one. A stuck key can't be deleted.
 type memStore struct {
-	mu    sync.Mutex
-	kv    map[string][]byte
-	works map[domain.ID]domain.Work
+	mu     sync.Mutex
+	kv     map[string][]byte
+	works  map[domain.ID]domain.Work
+	hidden map[domain.ID]bool
+	stuck  string
 }
 
 func newMemStore() *memStore {
-	return &memStore{kv: map[string][]byte{}, works: map[domain.ID]domain.Work{}}
+	return &memStore{kv: map[string][]byte{}, works: map[domain.ID]domain.Work{}, hidden: map[domain.ID]bool{}}
 }
+
+var errStuck = errors.New("the key can't be deleted")
 
 type memTx struct {
 	storage.Tx
-	kv    map[string][]byte
-	works map[domain.ID]domain.Work
+	kv     map[string][]byte
+	works  map[domain.ID]domain.Work
+	hidden map[domain.ID]bool
+	stuck  string
 }
 
 func (s *memStore) Transact(ctx context.Context, _ storage.Guard, fn func(storage.Tx) error) error {
@@ -126,7 +135,7 @@ func (s *memStore) Transact(ctx context.Context, _ storage.Guard, fn func(storag
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx := &memTx{kv: map[string][]byte{}, works: s.works}
+	tx := &memTx{kv: map[string][]byte{}, works: s.works, hidden: s.hidden, stuck: s.stuck}
 	for k, v := range s.kv {
 		tx.kv[k] = v
 	}
@@ -141,6 +150,18 @@ func (s *memStore) setWork(w domain.Work) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.works[w.ID] = w
+}
+
+func (s *memStore) hide(scope domain.ID, hidden bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hidden[scope] = hidden
+}
+
+func (s *memStore) stick(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stuck = key
 }
 
 func (s *memStore) record(t *testing.T, work string) map[string]any {
@@ -177,6 +198,9 @@ func (tx *memTx) Put(ns, key string, v []byte) error {
 	return nil
 }
 func (tx *memTx) Delete(ns, key string) error {
+	if key == tx.stuck {
+		return errStuck
+	}
 	delete(tx.kv, ns+"\x00"+key)
 	return nil
 }
@@ -191,10 +215,16 @@ func (tx *memTx) List(ns, prefix string) ([]storage.Entry, error) {
 	return out, nil
 }
 func (tx *memTx) Work(id domain.ID) (domain.Work, error) {
-	if w, ok := tx.works[id]; ok {
+	if w, ok := tx.works[id]; ok && !tx.hidden[w.ScopeID] {
 		return w, nil
 	}
 	return domain.Work{}, storage.ErrNotFound
+}
+func (tx *memTx) Scope(id domain.ID) (domain.Scope, error) {
+	if tx.hidden[id] {
+		return domain.Scope{}, storage.ErrNotFound
+	}
+	return domain.Scope{ID: id}, nil
 }
 
 // memoryArtifacts is a minimal public-contract artifact store.

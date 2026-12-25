@@ -626,7 +626,7 @@ func (e *Executor) TaskWait(ctx context.Context, a extension.Authority, in domai
 	}
 	// The segment parked on its tasks: its turn's end isn't flagged.
 	if err := e.o.Store.Transact(ctx, storage.Guard{Now: e.o.Now()}, func(tx storage.Tx) error {
-		return putJSON(tx, e.o.Namespace, taskWaitKey(a.ExecutionID), taskWaited{Work: a.WorkID, Epoch: a.Lease.Epoch})
+		return putJSON(tx, e.o.Namespace, taskWaitKey(a.ExecutionID), taskWaited{Work: a.WorkID, Scope: a.ScopeID, Epoch: a.Lease.Epoch})
 	}); err != nil {
 		return extension.WaitPlan{}, err
 	}
@@ -653,6 +653,7 @@ func taskWaitKey(execution domain.ID) string { return taskWaitPrefix + hashKey(s
 // tasks.
 type taskWaited struct {
 	Work  domain.ID `json:"work"`
+	Scope domain.ID `json:"scope,omitempty"`
 	Epoch uint64    `json:"epoch"`
 }
 
@@ -698,6 +699,12 @@ type TaskSweepReport struct {
 // timed_out), or one whose Work finished (stopped). It is safe to repeat
 // and after restart: the announcement and the record's update commit
 // together, and the Event's delivery identity makes a repeat a duplicate.
+//
+// A task whose scope is hidden from the package (scopeHidden) runs on to its
+// end or its deadline, and stays unannounced, its files kept, until a sweep
+// that can read the scope. A task that can't be announced or released is
+// left for the next sweep and never keeps this one from the rest; the error
+// returned joins every such failure.
 func (e *Executor) SweepTasks(ctx context.Context) (TaskSweepReport, error) {
 	e.tasks.sweep.Lock()
 	defer e.tasks.sweep.Unlock()
@@ -707,9 +714,9 @@ func (e *Executor) SweepTasks(ctx context.Context) (TaskSweepReport, error) {
 	e.tasks.mu.Unlock()
 	now := e.o.Now().UTC()
 	var records []taskRecord
-	terminal := map[domain.ID]bool{}
+	var over, hidden map[domain.ID]bool // by Work, by scope
 	if err := e.o.Store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
-		records, terminal = nil, map[domain.ID]bool{}
+		records, over, hidden = nil, map[domain.ID]bool{}, map[domain.ID]bool{}
 		entries, err := tx.List(e.o.Namespace, taskPrefix)
 		if err != nil {
 			return err
@@ -720,8 +727,15 @@ func (e *Executor) SweepTasks(ctx context.Context) (TaskSweepReport, error) {
 				continue
 			}
 			records = append(records, t)
-			if _, err := workDone(tx, terminal, t.Work); err != nil {
-				return err
+			if _, seen := over[t.Work]; !seen {
+				if over[t.Work], err = workOver(tx, t.Work, t.Scope); err != nil {
+					return err
+				}
+			}
+			if _, seen := hidden[t.Scope]; !seen {
+				if hidden[t.Scope], err = scopeHidden(tx, t.Scope); err != nil {
+					return err
+				}
 			}
 		}
 		// What finished Work's segments recorded of their waits goes too.
@@ -734,9 +748,12 @@ func (e *Executor) SweepTasks(ctx context.Context) (TaskSweepReport, error) {
 			if json.Unmarshal(entry.Value, &w) != nil {
 				continue
 			}
-			if done, err := workDone(tx, terminal, w.Work); err != nil {
-				return err
-			} else if done {
+			if _, seen := over[w.Work]; !seen {
+				if over[w.Work], err = workOver(tx, w.Work, w.Scope); err != nil {
+					return err
+				}
+			}
+			if over[w.Work] {
 				if err := tx.Delete(e.o.Namespace, entry.Key); err != nil {
 					return err
 				}
@@ -746,47 +763,32 @@ func (e *Executor) SweepTasks(ctx context.Context) (TaskSweepReport, error) {
 	}); err != nil {
 		return report, err
 	}
+	var failed []error
 	for _, t := range records {
 		if t.State != TaskRunning {
-			if terminal[t.Work] {
+			if over[t.Work] {
 				if err := e.releaseTask(ctx, t); err != nil {
-					return report, err
+					failed = append(failed, fmt.Errorf("release task %s: %w", t.ID, err))
+					continue
 				}
 				report.Released++
 			}
 			continue
 		}
-		ended, stopped := e.observeTask(t, now, terminal[t.Work])
+		ended, stopped := e.observeTask(t, now, over[t.Work])
 		if stopped {
 			report.Stopped++
 		}
-		if ended == nil {
+		if ended == nil || hidden[t.Scope] {
 			continue
 		}
 		if err := e.announceTask(ctx, host, *ended, now); err != nil {
-			return report, err
+			failed = append(failed, fmt.Errorf("announce the end of task %s: %w", t.ID, err))
+			continue
 		}
 		report.Ended++
 	}
-	return report, nil
-}
-
-// workDone reports whether the Work is terminal or gone, remembering the
-// answer in seen.
-func workDone(tx storage.Tx, seen map[domain.ID]bool, id domain.ID) (bool, error) {
-	if done, ok := seen[id]; ok {
-		return done, nil
-	}
-	w, err := tx.Work(id)
-	switch {
-	case errors.Is(err, storage.ErrNotFound):
-		seen[id] = true
-	case err != nil:
-		return false, err
-	default:
-		seen[id] = w.State.Terminal()
-	}
-	return seen[id], nil
+	return report, errors.Join(failed...)
 }
 
 // testHookObserved, when a test sets it, runs between the sweep's
@@ -917,15 +919,18 @@ func (e *Executor) announceTask(ctx context.Context, host TaskHost, t taskRecord
 	return err
 }
 
-// releaseTask drops an announced task of finished Work: its record and
-// files.
+// releaseTask drops an announced task of finished Work: its files, then its
+// record, so a release that fails part way is tried again.
 func (e *Executor) releaseTask(ctx context.Context, t taskRecord) error {
+	if err := os.RemoveAll(e.taskDir(t.ID)); err != nil {
+		return err
+	}
 	if err := e.o.Store.Transact(ctx, storage.Guard{Now: e.o.Now()}, func(tx storage.Tx) error {
 		return tx.Delete(e.o.Namespace, taskPrefix+t.ID)
 	}); err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return err
 	}
-	return os.RemoveAll(e.taskDir(t.ID))
+	return nil
 }
 
 // taskEnded is TypeTaskEnded's payload.

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,9 +21,11 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// accepted collects the Events the task sweep announces.
+// accepted collects the Events the task sweep announces. refuse, when set,
+// says which the host refuses.
 type accepted struct {
 	mu     sync.Mutex
+	refuse func(scope domain.ID, e domain.Event) error
 	events []domain.Event
 	parent []domain.ID
 	scope  []domain.ID
@@ -31,8 +34,19 @@ type accepted struct {
 func (a *accepted) accept(_ storage.Tx, scope, parent domain.ID, e domain.Event) (domain.AcceptedEvent, bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.refuse != nil {
+		if err := a.refuse(scope, e); err != nil {
+			return domain.AcceptedEvent{}, false, err
+		}
+	}
 	a.events, a.parent, a.scope = append(a.events, e), append(a.parent, parent), append(a.scope, scope)
 	return domain.AcceptedEvent{Event: e}, true, nil
+}
+
+func (a *accepted) refusing(fn func(scope domain.ID, e domain.Event) error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.refuse = fn
 }
 
 func (a *accepted) all() []domain.Event {
@@ -321,6 +335,116 @@ func TestTaskEndsWithItsWork(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(th.state, "tasks", task["task"].(string))); !os.IsNotExist(err) {
 		t.Fatalf("task files kept: %v", err)
 	}
+}
+
+// TestTaskOfAHiddenScopeRunsToItsTimeLimit (#1427): the host answers not
+// found for Work in a scope hidden from the package, which isn't the Work's
+// end. The task runs on, its time limit still ends it, and the end is
+// announced only once the scope can be read.
+func TestTaskOfAHiddenScopeRunsToItsTimeLimit(t *testing.T) {
+	th, handle := liveTurn(t, nil)
+	th.store.setWork(domain.Work{ID: "work/t", ScopeID: "eng", State: domain.WorkWaiting})
+	task := th.start(context.Background(), map[string]any{"command": `echo up; while :; do sleep 0.05; done`, "name": "slow", "timeout_minutes": 5})
+	if _, err := th.e.TaskWait(context.Background(), th.auth, domain.Payload{}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(th.state, "tasks", task["task"].(string))
+	waitFor(t, "the task's output", func() bool { b, _ := os.ReadFile(filepath.Join(dir, "log")); return len(b) > 0 })
+	th.store.hide("eng", true)
+	th.got.refusing(func(scope domain.ID, _ domain.Event) error {
+		return errors.New("scope " + string(scope) + " is not configured for this extension")
+	})
+	sweep := func() claudecode.TaskSweepReport {
+		t.Helper()
+		r, err := th.e.SweepTasks(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for range 3 {
+		if r := sweep(); r != (claudecode.TaskSweepReport{}) {
+			t.Fatalf("swept a hidden scope's running task: %+v", r)
+		}
+	}
+	// The wait it parked with is kept too, so its turn isn't flagged.
+	var data map[string]any
+	_ = json.Unmarshal(th.release(handle).Outcome.Data.Data, &data)
+	if data["tasks_unwatched"] != nil {
+		t.Fatalf("the turn parked on its task and is flagged: %v", data)
+	}
+	th.clock.Advance(6 * time.Minute)
+	waitFor(t, "the time limit's stop", func() bool {
+		sweep()
+		th.clock.Advance(100 * time.Millisecond)
+		_, err := os.Stat(filepath.Join(dir, "exit"))
+		return err == nil
+	})
+	for range 3 {
+		if r := sweep(); r.Ended != 0 || r.Released != 0 {
+			t.Fatalf("announced or released a hidden scope's task: %+v", r)
+		}
+	}
+	th.store.hide("eng", false)
+	th.got.refusing(nil)
+	var p map[string]any
+	_ = json.Unmarshal(th.ended(1)[0].Data.Data, &p)
+	if p["outcome"] != claudecode.TaskTimedOut {
+		t.Fatalf("payload %v", p)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "log")); err != nil {
+		t.Fatalf("the task's log is gone: %v", err)
+	}
+}
+
+// TestRefusedTaskDoesNotStopTheSweep (#1427): a task whose end the host
+// refuses, or that can't be released, is reported and tried again; the
+// others are still announced and released.
+func TestRefusedTaskDoesNotStopTheSweep(t *testing.T) {
+	th, handle := liveTurn(t, nil)
+	refused := errors.New("refused")
+	var ids []string
+	for _, name := range []string{"a", "b", "c"} {
+		ids = append(ids, th.start(context.Background(), map[string]any{"command": `while [ ! -e "$FAKE_DIR/go" ]; do sleep 0.05; done`, "name": name})["task"].(string))
+	}
+	// The one refused is first in the sweep's order.
+	sort.Strings(ids)
+	th.got.refusing(func(_ domain.ID, e domain.Event) error {
+		if e.CorrelationKey.ExternalID == "task/"+ids[0] {
+			return refused
+		}
+		return nil
+	})
+	if err := os.WriteFile(filepath.Join(th.fake, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the other tasks' ends", func() bool {
+		_, _ = th.e.SweepTasks(context.Background())
+		return len(th.got.all()) == 2
+	})
+	waitFor(t, "the refused task's exit", func() bool {
+		_, err := os.Stat(filepath.Join(th.state, "tasks", ids[0], "exit"))
+		return err == nil
+	})
+	if r, err := th.e.SweepTasks(context.Background()); !errors.Is(err, refused) || !strings.Contains(err.Error(), ids[0]) || r.Ended != 0 {
+		t.Fatalf("the refusal isn't reported: %+v %v", r, err)
+	}
+	th.release(handle)
+	th.store.setWork(domain.Work{ID: "work/t", ScopeID: "eng", State: domain.WorkCompleted})
+	th.store.stick("task/" + ids[1])
+	if r, err := th.e.SweepTasks(context.Background()); !errors.Is(err, refused) || !errors.Is(err, errStuck) || r.Released != 1 {
+		t.Fatalf("the first two tasks kept the third from being released: %+v %v", r, err)
+	}
+	// Both are tried again.
+	th.store.stick("")
+	th.got.refusing(nil)
+	th.ended(3)
+	waitFor(t, "every task's release", func() bool {
+		if _, err := th.e.SweepTasks(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return len(th.list()) == 0
+	})
 }
 
 func TestTaskWaitPlan(t *testing.T) {

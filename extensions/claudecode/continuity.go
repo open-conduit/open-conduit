@@ -332,7 +332,7 @@ func (e *Executor) Maintain(ctx context.Context) (MaintainReport, error) {
 			if json.Unmarshal(entry.Value, &rec) != nil || rec.Work == "" {
 				continue
 			}
-			if over, err := ended(tx, rec); err != nil {
+			if over, err := workOver(tx, rec.Work, rec.Scope); err != nil {
 				return err
 			} else if !over {
 				continue
@@ -347,25 +347,34 @@ func (e *Executor) Maintain(ctx context.Context) (MaintainReport, error) {
 	return report, err
 }
 
-// ended says the record's Work is finished or gone. The host answers not
+// workOver says the Work, of scope, is finished or gone. The host answers not
 // found for Work in a scope hidden from the package as it does for Work that
 // is gone, so not found counts only while the Work's scope can be read.
-func ended(tx storage.Tx, rec record) (bool, error) {
-	w, err := tx.Work(rec.Work)
+func workOver(tx storage.Tx, work, scope domain.ID) (bool, error) {
+	w, err := tx.Work(work)
 	if err == nil {
 		return w.State.Terminal(), nil
 	}
 	if !errors.Is(err, storage.ErrNotFound) {
 		return false, err
 	}
-	if rec.Scope == "" {
-		return false, nil
+	hidden, err := scopeHidden(tx, scope)
+	return err == nil && !hidden, err
+}
+
+// scopeHidden says the package can't read the scope: it is disabled, or no
+// longer bound to this executor. The host refuses the package's Events there
+// too. A record from before its scope was kept ("") can't say, so it counts
+// as hidden.
+func scopeHidden(tx storage.Tx, scope domain.ID) (bool, error) {
+	if scope == "" {
+		return true, nil
 	}
-	_, err = tx.Scope(rec.Scope)
+	_, err := tx.Scope(scope)
 	if errors.Is(err, storage.ErrNotFound) {
-		return false, nil
+		return true, nil
 	}
-	return err == nil, err
+	return false, err
 }
 
 // ErrNoSession means the Work has no Claude Code session to attach to. It
