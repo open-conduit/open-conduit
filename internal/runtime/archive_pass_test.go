@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -333,4 +334,78 @@ func TestArchivePassLeavesATrail(t *testing.T) {
 	if r.Archived != 1 || r.LastLap[runtime.ArchiveKeptRecent] == 0 || len(r.Lap) != 0 {
 		t.Fatalf("record after a pass that kept an Event: %+v", r)
 	}
+}
+
+// slowRetire makes each Event take a while to retire, on the test's clock,
+// as on a host whose disk and processors are busy.
+type slowRetire struct {
+	storage.Store
+	retired func()
+}
+
+type slowRetireTx struct {
+	storage.Tx
+	retired func()
+}
+
+func (s slowRetire) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return s.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(slowRetireTx{tx, s.retired}) })
+}
+
+func (t slowRetireTx) RetireEvent(id domain.ID) error {
+	t.retired()
+	return t.Tx.RetireEvent(id)
+}
+
+// TestArchivePassLetsDeliveriesIn: a delivery waits for no more of a pass
+// than one short transaction, however slow the host. It once waited seconds
+// for each (#1361).
+func TestArchivePassLetsDeliveriesIn(t *testing.T) {
+	const events, each = 12, 100 * time.Millisecond
+	ctx := context.Background()
+	f, archive := passFixture(t)
+	for i := range events {
+		acceptUnmatched(t, f, fmt.Sprintf("old-%d", i))
+	}
+	policy := everything(f)
+	now := f.Clock.Now()
+	var inOne, most, delivered int
+	d := f.Driver.(*waitDriver)
+	options := d.Options
+	options.EventArchive = archive
+	options.Pause = func(context.Context) error {
+		inOne = 0
+		delivered++
+		return f.Driver.Accept(routingEvent(f, fmt.Sprintf("delivered-%d", delivered), nil))
+	}
+	store := slowRetire{f.Store, func() {
+		now = now.Add(each)
+		inOne++
+		most = max(most, inOne)
+	}}
+	s, err := runtime.NewScheduler(store, func() time.Time { return now }, d.Router, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass, err := s.ArchiveEvents(ctx, policy, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pass.Archived != events || !pass.Wrapped {
+		t.Fatalf("pass = %+v, want all %d Events archived", pass, events)
+	}
+	if most != 3 {
+		t.Errorf("one transaction retired %d Events at %s each, want it to stop after 3", most, each)
+	}
+	if delivered != 3 {
+		t.Errorf("%d deliveries were accepted during the pass, want one in each gap between its 4 transactions", delivered)
+	}
+	routingRead(t, f, func(tx storage.Tx) error {
+		for i := range delivered {
+			if a, err := tx.Event(domain.ID(fmt.Sprintf("delivered-%d", i+1))); err != nil || a.Retired {
+				return fmt.Errorf("delivery %d: retired %v, %w", i+1, a.Retired, err)
+			}
+		}
+		return nil
+	})
 }
