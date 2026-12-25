@@ -171,8 +171,9 @@ func TestGitHubDiffPagesALargePR(t *testing.T) {
 		if asked := e.fake.Requests()[before:]; pages > 0 && (len(asked) != 1 || !strings.HasSuffix(asked[0], "/pulls/"+itoa(pr))) {
 			t.Fatalf("page %d asked GitHub %v", pages, asked)
 		}
-		if n := len(mustJSON(out)); n > 80<<10 {
-			t.Fatalf("page %d is %d bytes", pages, n)
+		shown, err := json.MarshalIndent(map[string]any{"schema": gh.SchemaTool, "data": out}, "", "  ")
+		if err != nil || len(shown) > clientResultLimit {
+			t.Fatalf("page %d has %d characters, %v", pages, len(shown), err)
 		}
 		if out["total_files"] != float64(250) {
 			t.Fatalf("total: %v", out["total_files"])

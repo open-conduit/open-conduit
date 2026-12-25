@@ -22,14 +22,12 @@ const (
 )
 
 const (
-	// maxDiffText bounds the text of one page of a diff or a file.
-	maxDiffText = 48 << 10
-	// maxDiffLine bounds one line of either (a minified file's), so a page
-	// always holds whole lines and always moves on.
+	// maxDiffLine bounds one line of a diff or a file (a minified one's), so
+	// a page always holds whole lines and always moves on.
 	maxDiffLine = 2000
-	// diffFileCost is what a file's entry takes of a page besides its patch
-	// and paths.
-	diffFileCost = 160
+	// patchFields is what the names of a file's patch and patch_lines, and
+	// the latter's value, take of a page.
+	patchFields = 100
 	// maxViewFiles is how many changed files github.pr.view lists.
 	maxViewFiles = 100
 	// diffReads is how often a diff is read again because the PR moved
@@ -135,11 +133,11 @@ func (t *Tools) prDiff(ctx context.Context, b *bound, data json.RawMessage) (any
 		var missing []string
 		files, missing = keepPaths(files, paths)
 		if len(missing) > 0 {
-			out["unmatched_paths"] = missing
+			which := listUnmatched(out, missing)
 			if unlisted != 0 {
-				notes = append(notes, "unmatched_paths match no file GitHub lists, but may be among those it doesn't")
+				notes = append(notes, which+" match no file GitHub lists, but may be among those it doesn't")
 			} else {
-				notes = append(notes, "unmatched_paths match no file changed here")
+				notes = append(notes, which+" match no file changed here")
 			}
 		}
 		out["matched_files"] = len(files)
@@ -158,7 +156,7 @@ func (t *Tools) prDiff(ctx context.Context, b *bound, data json.RawMessage) (any
 			return nil, refuse("diff_moved", "that next is from another diff: the PR changed since (its head is now %s), or paths or since differ; read the diff again without next", short(p.Head.SHA))
 		}
 	}
-	shown, item, at, more := diffPage(len(files), first, line, func(i int) (diffFile, []string) {
+	shown, item, at, more := diffPage(len(files), first, line, replyRoom(out, notes), func(i int) (diffFile, []string) {
 		f := files[i]
 		pr := inPR[f.Filename]
 		var side map[int]bool
@@ -258,7 +256,8 @@ type pullDiff struct {
 func (d pullDiff) size() int {
 	n := 0
 	for _, f := range d.files {
-		n += diffFileCost + len(f.Filename) + len(f.Previous) + len(f.Patch)
+		// 160 is roughly what the rest of a file takes.
+		n += 160 + len(f.Filename) + len(f.Previous) + len(f.Patch)
 	}
 	return n
 }
@@ -291,27 +290,31 @@ func patched(f rawFile, right map[int]bool, base, head string) (diffFile, []stri
 	return d, lines
 }
 
-// diffPage is a page of n changed files, from a line of the first of them.
-// file gives the i-th and its patch's lines. When the page doesn't end the
-// diff, more is true and the next page starts at line at of file item.
-func diffPage(n, first, line int, file func(i int) (diffFile, []string)) (shown []diffFile, item, at int, more bool) {
-	room := maxDiffText
+// diffPage is a page of n changed files, from a line of the first of them,
+// that takes at most room of a reply. file gives the i-th and its patch's
+// lines. When the page doesn't end the diff, more is true and the next page
+// starts at line at of file item.
+func diffPage(n, first, line, room int, file func(i int) (diffFile, []string)) (shown []diffFile, item, at int, more bool) {
 	shown = []diffFile{}
 	for i := first; i < n; i++ {
 		d, lines := file(i)
-		cost := diffFileCost + len(d.Path) + len(d.PreviousPath)
 		start := 0
 		if i == first {
 			start = min(line, len(lines))
 		}
-		end, size := start, 0
-		for end < len(lines) && cost+size+len(lines[end])+1 <= room {
-			size += len(lines[end]) + 1
-			end++
+		room -= jsonSize(d, 3) + patchFields
+		end := start
+		for ; end < len(lines); end++ {
+			size := textSize(lines[end]) + textSize("\n")
+			// A page holds at least a line, so the next one moves on.
+			if size > room && (end > start || len(shown) > 0) {
+				break
+			}
+			room -= size
 		}
 		// A file that doesn't fit starts the next page, unless it has this
 		// one to itself: then the page holds what fits of it.
-		if len(shown) > 0 && (cost > room || end < len(lines)) {
+		if len(shown) > 0 && (room < 0 || end < len(lines)) {
 			return shown, i, 0, true
 		}
 		d.Patch = strings.Join(lines[start:end], "\n")
@@ -319,7 +322,6 @@ func diffPage(n, first, line int, file func(i int) (diffFile, []string)) (shown 
 			d.PatchLines = fmt.Sprintf("%d-%d of %d", start+1, end, len(lines))
 		}
 		shown = append(shown, d)
-		room -= cost + size
 		if end < len(lines) {
 			return shown, i, end, true
 		}
@@ -359,6 +361,17 @@ func keepPaths(files []rawFile, paths []string) (kept []rawFile, missing []strin
 		}
 	}
 	return kept, missing
+}
+
+// listUnmatched puts the paths that match nothing in out, as many as a quarter
+// of a reply takes, and is what a note calls them.
+func listUnmatched(out map[string]any, missing []string) string {
+	listed := fitPaths(missing, maxReply/4)
+	out["unmatched_paths"] = listed
+	if len(listed) < len(missing) {
+		return fmt.Sprintf("unmatched_paths and %d more", len(missing)-len(listed))
+	}
+	return "unmatched_paths"
 }
 
 // under reports whether path is want or a file in the directory want.
@@ -555,10 +568,10 @@ func (t *Tools) fileView(ctx context.Context, b *bound, data json.RawMessage) (a
 		last = min(in.End, last)
 	}
 	var text strings.Builder
-	end := start - 1
+	end, room := start-1, replyRoom(out, nil)
 	for end < last {
 		l := fmt.Sprintf("%6d %s\n", end+1, cutLine(lines[end]))
-		if text.Len()+len(l) > maxDiffText {
+		if room -= textSize(l); room < 0 && end >= start {
 			break
 		}
 		text.WriteString(l)

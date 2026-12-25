@@ -35,7 +35,8 @@ const (
 	commitListMax     = 100
 	commitListDefault = 30
 	// maxCommitTitle and maxCommitMessage bound a commit's first line in a
-	// listing and its whole message in github.commit.view.
+	// listing and its whole message in github.commit.view, the latter as the
+	// agent is shown it (textSize), so its changes have the rest of the reply.
 	maxCommitTitle   = 200
 	maxCommitMessage = 16 << 10
 	// maxCommitCache and maxTreeCache bound what repositoryReads keeps.
@@ -393,9 +394,9 @@ func (t *Tools) commitView(ctx context.Context, b *bound, data json.RawMessage) 
 	}
 	out := map[string]any{"repo": src.Settings.Repo, "commit": c.SHA, "parents": parents, "author": c.author(), "at": stamp(c.Commit.Committer.Date), "url": c.HTMLURL}
 	if in.Next == "" {
-		message, left := cutText(strings.TrimSpace(c.Commit.Message), maxCommitMessage)
-		if left > 0 {
-			message += fmt.Sprintf("… [cut: %d more bytes]", left)
+		message := strings.TrimSpace(c.Commit.Message)
+		if n := fitText(message, maxCommitMessage); n < len(message) {
+			message = fmt.Sprintf("%s… [cut: %d more bytes]", message[:n], len(message)-n)
 		}
 		out["message"] = message
 	}
@@ -560,12 +561,11 @@ func (ch changes) page(out map[string]any, src Source, paths []string, next stri
 	if len(paths) > 0 {
 		var missing []string
 		if files, missing = keepPaths(files, paths); len(missing) > 0 {
-			out["unmatched_paths"] = missing
-			notes = append(notes, "unmatched_paths match no changed file GitHub lists")
+			notes = append(notes, listUnmatched(out, missing)+" match no changed file GitHub lists")
 		}
 		out["matched_files"] = len(files)
 	}
-	shown, item, line, more := diffPage(len(files), at.item, at.line, func(i int) (diffFile, []string) {
+	shown, item, line, more := diffPage(len(files), at.item, at.line, replyRoom(out, notes), func(i int) (diffFile, []string) {
 		return patched(files[i], nil, ch.base, ch.head)
 	})
 	out["files"], out["complete"] = shown, !more && !unlisted
@@ -661,7 +661,7 @@ func (t *Tools) fileList(ctx context.Context, b *bound, data json.RawMessage) (a
 		return nil, err
 	}
 	out := at.in(map[string]any{"repo": repo, "path": dir, "total": len(entries)})
-	names, room := []string{}, maxDiffText
+	names, room := []string{}, replyRoom(out, nil)
 	var links, modules []string
 	i := next.item
 	for ; i < len(entries); i++ {
@@ -670,8 +670,12 @@ func (t *Tools) fileList(ctx context.Context, b *bound, data json.RawMessage) (a
 		if e.kind == kindDir {
 			name += "/"
 		}
-		// What JSON puts around it, once more if it is a link or module.
-		if room -= len(name) + 8; room < 0 && len(names) > 0 {
+		cost := jsonSize(name, 3)
+		if e.kind == kindLink || e.kind == kindModule {
+			// It is listed as one too.
+			cost *= 2
+		}
+		if room -= cost; room < 0 && len(names) > 0 {
 			break
 		}
 		names = append(names, name)
