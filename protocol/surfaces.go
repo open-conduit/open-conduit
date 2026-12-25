@@ -386,7 +386,7 @@ type ProviderAcquireParams struct {
 	Version string `json:"version,omitempty"`
 }
 
-// AcquireSite is the site of one acquisition or look (provider.refresh): its
+// AcquireSite is the site of one acquisition, look (provider.refresh) or read: its
 // ID (extension.Site.ID) and the call ID site.run quotes to run a command
 // there.
 type AcquireSite struct {
@@ -404,7 +404,7 @@ type ProviderStepParams struct {
 
 // SiteRunParams asks the host to run a command at a site for a provider
 // declared with sites (site.run; extension.Site.Run). With Call, it runs
-// at the site of the provider.acquire or provider.refresh that gave the call,
+// at the site of the provider.acquire, provider.refresh or provider.read that gave the call,
 // with the execution's toolbelt and run environment, and Site, when set, must
 // be that site's. Without, it runs at Site, a site the host resolves for
 // Type (extension.SiteResolver): one it gave the resource type in an
@@ -445,6 +445,27 @@ type ResourceVersion struct {
 	Snapshot string `json:"snapshot,omitempty"`
 	Latest   string `json:"latest,omitempty"`
 	Next     string `json:"next,omitempty"`
+}
+
+// ProviderReadParams ask a provider declared with read for files of its
+// resource at a version (extension.ResourceRead), with none made.
+type ProviderReadParams struct {
+	Type   string        `json:"type"`
+	Owner  ResourceOwner `json:"owner"`
+	Config Payload       `json:"config"`
+	// HostEnv is the acquisition's (ProviderAcquireParams.HostEnv).
+	HostEnv map[string]string `json:"host_env,omitempty"`
+	Version string            `json:"version"`
+	Files   []string          `json:"files,omitempty"`
+	// Site is that of the launch that waits, given as an acquisition's is
+	// (ProviderAcquireParams.Site).
+	Site *AcquireSite `json:"site,omitempty"`
+}
+
+// ProviderReadResult is provider.read's answer: the contents of the files
+// there are, by name.
+type ProviderReadResult struct {
+	Files map[string]string `json:"files,omitempty"`
 }
 
 type ResourceLeaseReport struct {

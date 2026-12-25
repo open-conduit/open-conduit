@@ -10,6 +10,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -112,11 +113,20 @@ func noInput(operation string, in domain.Payload) error {
 // ask makes it, at that version, and an ask that fails is answered rather than
 // failing the launch. Once it is made, every launch has it, and one that can't
 // fails as any other binding's does.
+//
+// A launch without it is given the files its executor names, as they are at
+// the Work's version. Asked again, it answers the same with the files named
+// then, so an executor can follow what one file says to another.
 type onDemandResources struct {
 	phasedResources
 	// look finds the newest version of a resource that isn't made (ref ""),
 	// nil when its provider can't.
 	look func(ctx context.Context, ref string) string
+	// read reads files of the resource at a version. Its error is
+	// extension.ErrUnsupported when its provider can't.
+	read func(ctx context.Context, version string, files []string) (map[string]string, error)
+	// without is this launch's answer when it has no resource.
+	without *withoutResource
 	// demand reads how the Work stands with it, and unmade records a launch
 	// without it.
 	demand func(context.Context) (runtime.ResourceDemand, error)
@@ -127,8 +137,14 @@ type onDemandResources struct {
 	now     func() time.Time
 }
 
-func (d *daemon) onDemand(b phasedResources, look func(context.Context, string) string, state runtime.AttemptState, of extension.BindingResource) onDemandResources {
-	return onDemandResources{phasedResources: b, look: look, now: d.now,
+// withoutResource is what a launch with no resource was told, once it has been.
+type withoutResource struct {
+	mu   sync.Mutex
+	told *extension.Resource
+}
+
+func (d *daemon) onDemand(b phasedResources, look func(context.Context, string) string, read func(context.Context, string, []string) (map[string]string, error), state runtime.AttemptState, of extension.BindingResource) onDemandResources {
+	return onDemandResources{phasedResources: b, look: look, read: read, without: &withoutResource{}, now: d.now,
 		demand: func(ctx context.Context) (demand runtime.ResourceDemand, err error) {
 			err = storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 				demand, err = runtime.ResourceDemandInTx(tx, state.WorkID, of)
@@ -155,6 +171,44 @@ func (d *daemon) onDemand(b phasedResources, look func(context.Context, string) 
 }
 
 func (r onDemandResources) Acquire(ctx context.Context, req extension.ResourceRequest) (extension.Resource, error) {
+	r.without.mu.Lock()
+	defer r.without.mu.Unlock()
+	if r.without.told == nil {
+		res, err := r.acquire(ctx, req)
+		if err != nil || !res.Unmade {
+			return res, err
+		}
+		r.without.told = &res
+	}
+	res := *r.without.told
+	res.Files, res.Unread = r.files(ctx, res.Snapshot, req.Files)
+	return res, nil
+}
+
+// files reads those of the resource named at version, and says whether it
+// couldn't.
+func (r onDemandResources) files(ctx context.Context, version string, named []string) (files map[string]string, unread bool) {
+	if named = extension.ResourceFileNames(named); len(named) == 0 {
+		return nil, false
+	}
+	if version == "" {
+		return nil, true
+	}
+	var err error
+	r.during(func(step func(string)) error {
+		step("reading files at its version")
+		if files, err = r.read(ctx, version, named); errors.Is(err, extension.ErrUnsupported) {
+			return nil // nothing was tried, so nothing failed
+		}
+		return err
+	})
+	if err != nil {
+		return nil, true
+	}
+	return files, false
+}
+
+func (r onDemandResources) acquire(ctx context.Context, req extension.ResourceRequest) (extension.Resource, error) {
 	demand, err := r.demand(ctx)
 	if err != nil {
 		return extension.Resource{}, err

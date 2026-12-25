@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -51,5 +53,102 @@ func TestReadWorkspaceFile(t *testing.T) {
 	}
 	if _, err := ReadWorkspaceFile(root, "dir/file", 4); !errors.Is(err, ErrFileTooLarge) {
 		t.Errorf("over the limit: %v", err)
+	}
+}
+
+// What an execution left in its directory never has the host write or remove
+// anything outside it: a link in a file's way, or its directory's, is replaced.
+func TestWriteWorkspaceFilesStaysBeneathTheRoot(t *testing.T) {
+	outside := t.TempDir()
+	keep := func(name string) string { return filepath.Join(outside, name) }
+	for _, name := range []string{"target", "dir/file"} {
+		if err := os.MkdirAll(filepath.Dir(keep(name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(keep(name), []byte("theirs"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := t.TempDir()
+	if err := WriteWorkspaceFiles(root, nil, map[string]string{"RULES.md": "one", "rules/old.md": "old", "rules/sub/a.md": "a"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, to := range map[string]string{"linked.md": keep("target"), "linkdir": keep("dir"), "rules/away": keep("dir")} {
+		if err := os.Symlink(to, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, "adir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"RULES.md": "two", "linked.md": "ours", "linkdir/file": "ours", "adir": "a file now"}
+	if err := WriteWorkspaceFiles(root, []string{"rules/", "never/there", "RULES.md/below", "linkdir/file"}, want); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range want {
+		if got, err := ReadWorkspaceFile(root, name, 100); err != nil || string(got) != text {
+			t.Errorf("%s holds %q (%v), want %q", name, got, err, text)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(root, "rules")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old files are still there: %v", err)
+	}
+	for _, name := range []string{"target", "dir/file"} {
+		if got, err := os.ReadFile(keep(name)); err != nil || string(got) != "theirs" {
+			t.Errorf("%s outside the directory now holds %q (%v)", name, got, err)
+		}
+	}
+	for _, name := range []string{"../out", "/abs", ".", ""} {
+		if err := WriteWorkspaceFiles(root, nil, map[string]string{name: "x"}); err == nil {
+			t.Errorf("it wrote %q", name)
+		}
+	}
+}
+
+func TestResourceFiles(t *testing.T) {
+	names := []string{"RULES.md", "docs/a b.md", "rules/", "RULES.md"}
+	for _, bad := range []string{"", "/", ".", "./", "../x", "a/../b", "/etc/passwd", "a//b", "a\nb", `a\b`, "\xff"} {
+		names = append(names, bad)
+	}
+	if got := ResourceFileNames(names); !slices.Equal(got, []string{"RULES.md", "docs/a b.md", "rules/"}) {
+		t.Errorf("kept %q", got)
+	}
+	asked := []string{"RULES.md", "rules/"}
+	for name, tc := range map[string]struct {
+		got map[string]string
+		ok  bool
+	}{
+		"what was asked for":  {map[string]string{"RULES.md": "x", "rules/a/b.md": "y"}, true},
+		"nothing":             {nil, true},
+		"another file":        {map[string]string{"SECRETS": "x"}, false},
+		"beside a directory":  {map[string]string{"rules2/a": "x"}, false},
+		"a directory":         {map[string]string{"rules/": "x"}, false},
+		"out of a directory":  {map[string]string{"rules/../../x": "x"}, false},
+		"not text":            {map[string]string{"RULES.md": "\xff"}, false},
+		"more than there may": {map[string]string{"RULES.md": strings.Repeat("x", MaxResourceFiles+1)}, false},
+	} {
+		if err := CheckResourceFiles(asked, tc.got); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// An agent with no workspace is told whether it was given the project's
+// instructions, once: a session that carries on knows.
+func TestAskNoteSaysWhetherItHasTheInstructions(t *testing.T) {
+	r := Resource{Unmade: true, Snapshot: "v1"}
+	given, unread := "You have been given the project's own instructions", "instructions couldn't be read"
+	if note := r.AskNote(false); strings.Contains(note, given) || strings.Contains(note, unread) || !strings.Contains(note, "`v1`") {
+		t.Errorf("a project with none: %q", note)
+	}
+	r.Files = map[string]string{"RULES.md": "x"}
+	if note := r.AskNote(false); !strings.Contains(note, given) {
+		t.Errorf("one with some: %q", note)
+	}
+	if r.Files, r.Unread = nil, true; !strings.Contains(r.AskNote(false), unread) {
+		t.Errorf("some that couldn't be read: %q", r.AskNote(false))
+	}
+	if note := r.AskNote(true); note != "" {
+		t.Errorf("a session that carries on is told %q", note)
 	}
 }

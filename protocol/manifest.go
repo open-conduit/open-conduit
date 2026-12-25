@@ -864,6 +864,9 @@ type ResourceDecl struct {
 	// out the newest one when a run asks, through provider.refresh
 	// (extension.ResourceRefresher).
 	Refresh bool `json:"refresh,omitempty"`
+	// Read marks a provider that can read files of its resource without
+	// making one, through provider.read (extension.ResourceReader).
+	Read bool `json:"read,omitempty"`
 	// Sites marks a provider that makes resources at the site a launch is
 	// placed at (extension.ResourceSiteUser): provider.acquire hands it the
 	// site, it runs commands there and later at the sites its resources
@@ -1541,6 +1544,7 @@ func (m Manifest) Enabled() []string {
 		set("resources.sweep", r.Sweep)
 		set("resources.unsaved", r.Unsaved)
 		set("resources.refresh", r.Refresh)
+		set("resources.read", r.Read)
 		set("resources.sites", r.Sites)
 	}
 	set("sandboxes", len(p.Sandboxes) > 0)

@@ -474,7 +474,7 @@ func (r *Remote) WebhookBodyLimit() int64 {
 func (r *Remote) Provider(typ string) (extension.ResourceProvider, bool) {
 	for _, d := range r.m.Provides.Resources {
 		if d.Type == typ {
-			p := &remoteProvider{r: r, typ: typ, refresh: d.Refresh}
+			p := &remoteProvider{r: r, typ: typ, refresh: d.Refresh, read: d.Read}
 			if d.Sweep && d.Unsaved {
 				return reportingProvider{sweepingProvider{p}}, true
 			}
@@ -549,8 +549,8 @@ func (r *Remote) endOwnerStatus(id string) {
 type remoteProvider struct {
 	r   *Remote
 	typ string
-	// refresh is whether the type is declared with refresh.
-	refresh bool
+	// refresh and read are whether the type is declared with them.
+	refresh, read bool
 }
 
 // Refresh asks a provider declared with refresh (extension.ResourceRefresher),
@@ -567,6 +567,19 @@ func (p *remoteProvider) Refresh(ctx context.Context, r extension.ResourceRefres
 		return extension.ResourceVersion{}, err
 	}
 	return extension.ResourceVersion(out), nil
+}
+
+// ReadResource asks a provider declared with read (extension.ResourceReader),
+// and answers for any other that it can't.
+func (p *remoteProvider) ReadResource(ctx context.Context, r extension.ResourceRead) (map[string]string, error) {
+	if !p.read {
+		return nil, extension.ErrUnsupported
+	}
+	site, done := p.atSite(r.Site)
+	defer done()
+	var out protocol.ProviderReadResult
+	err := p.r.p.Call(ctx, "provider.read", protocol.ProviderReadParams{Type: p.typ, Owner: protocol.FromOwner(r.Owner), Config: protocol.FromPayload(r.Config), HostEnv: r.HostEnv, Version: r.Version, Files: r.Files, Site: site}, &out)
+	return out.Files, err
 }
 
 // atSite gives a call to the provider the site its launch is placed at, under

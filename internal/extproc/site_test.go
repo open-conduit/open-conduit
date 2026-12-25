@@ -266,12 +266,11 @@ func TestRemovedContainersAreTold(t *testing.T) {
 	}
 }
 
-// The version to make a resource at crosses to the provider, and its refusal
-// of one that is gone comes back as itself, since the host answers the agent
-// that asked rather than failing its launch.
-func TestAcquisitionCarriesItsVersion(t *testing.T) {
-	m := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "acme", Version: "1.0.0", Command: []string{"acme"},
-		Provides: protocol.Provides{Resources: []protocol.ResourceDecl{{Type: "acme", Modes: []string{"work"}}}}}
+// packaged is the host's side of a package that serves p as its provider acme.
+func packaged(t *testing.T, decl protocol.ResourceDecl, p extension.ResourceProvider) extension.ResourceProvider {
+	t.Helper()
+	decl.Type, decl.Modes = "acme", []string{"work"}
+	m := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "acme", Version: "1.0.0", Command: []string{"acme"}, Provides: protocol.Provides{Resources: []protocol.ResourceDecl{decl}}}
 	s, err := NewService(m, Deps{Now: time.Now})
 	if err != nil {
 		t.Fatal(err)
@@ -279,26 +278,51 @@ func TestAcquisitionCarriesItsVersion(t *testing.T) {
 	hr, ew := io.Pipe()
 	er, hw := io.Pipe()
 	host := jsonrpc.NewConn(hr, hw, s.Handle, jsonrpc.Options{})
-	sdk.NewServer(&sdk.Extension{Manifest: m, Providers: map[string]extension.ResourceProvider{"acme": versionProvider{}}}, er, ew)
-
+	sdk.NewServer(&sdk.Extension{Manifest: m, Providers: map[string]extension.ResourceProvider{"acme": p}}, er, ew)
 	t.Cleanup(func() { _ = host.Close() })
-	ctx := context.Background()
-	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{protocol.Version}}, nil); err != nil {
+	if err := host.Call(context.Background(), "initialize", protocol.InitializeParams{ProtocolVersions: []int{protocol.Version}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	p, ok := (&Remote{m: m, s: s, p: &Process{enabled: s.enabled, conn: host}}).Provider("acme")
+	remote, ok := (&Remote{m: m, s: s, p: &Process{enabled: s.enabled, conn: host}}).Provider("acme")
 	if !ok {
 		t.Fatal("no such provider")
 	}
+	return remote
+}
+
+// The version to make a resource at crosses to the provider, and its refusal
+// of one that is gone comes back as itself, since the host answers the agent
+// that asked rather than failing its launch.
+func TestAcquisitionCarriesItsVersion(t *testing.T) {
+	p := packaged(t, protocol.ResourceDecl{}, versionProvider{})
 	for version, want := range map[string]error{"": nil, "v1": nil, "gone": extension.ErrResourceVersion} {
-		res, err := p.Acquire(ctx, extension.ResourceAcquisition{Request: extension.ResourceRequest{Version: version}})
+		res, err := p.Acquire(context.Background(), extension.ResourceAcquisition{Request: extension.ResourceRequest{Version: version}})
 		if !errors.Is(err, want) || err == nil && res.Snapshot != "at "+version {
 			t.Errorf("at %q: %+v %v, want %v", version, res, err, want)
 		}
 	}
 }
 
-// versionProvider makes a resource at any version but "gone".
+// So does a read, at the site of the launch that waits for it. A provider that
+// isn't declared with read is asked nothing.
+func TestReadCrosses(t *testing.T) {
+	r := extension.ResourceRead{Owner: extension.ResourceOwner{WorkID: "w1"}, HostEnv: map[string]string{"K": "v"}, Version: "v1", Files: []string{"a", "b/"}, Site: &recordingSite{id: "pod/a"}}
+	p := packaged(t, protocol.ResourceDecl{Read: true, Sites: true}, versionProvider{})
+	got, err := p.(extension.ResourceReader).ReadResource(context.Background(), r)
+	if want := "w1 v at v1 on pod/a: ok"; err != nil || len(got) != 2 || got["a"] != want || got["b/"] != want {
+		t.Errorf("read %q, %v", got, err)
+	}
+	r.Version = "gone"
+	if _, err = p.(extension.ResourceReader).ReadResource(context.Background(), r); !errors.Is(err, extension.ErrResourceVersion) {
+		t.Errorf("a version that is gone gave %v", err)
+	}
+	p = packaged(t, protocol.ResourceDecl{}, versionProvider{})
+	if _, err = p.(extension.ResourceReader).ReadResource(context.Background(), r); !errors.Is(err, extension.ErrUnsupported) {
+		t.Errorf("a provider that can't read gave %v", err)
+	}
+}
+
+// versionProvider has a resource at any version but "gone".
 type versionProvider struct{ extension.ResourceProvider }
 
 func (versionProvider) Acquire(_ context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
@@ -306,4 +330,16 @@ func (versionProvider) Acquire(_ context.Context, a extension.ResourceAcquisitio
 		return extension.Resource{}, extension.ErrResourceVersion
 	}
 	return extension.Resource{Kind: "dir", Ref: "r", Dir: "/r", Snapshot: "at " + a.Request.Version}, nil
+}
+
+func (versionProvider) ReadResource(ctx context.Context, r extension.ResourceRead) (map[string]string, error) {
+	if r.Version == "gone" {
+		return nil, extension.ErrResourceVersion
+	}
+	ran, err := r.Site.Run(ctx, extension.SiteCommand{Argv: []string{"read"}})
+	out := map[string]string{}
+	for _, name := range r.Files {
+		out[name] = fmt.Sprintf("%s %s at %s on %s: %s", r.Owner.WorkID, r.HostEnv["K"], r.Version, r.Site.ID(), ran.Stdout)
+	}
+	return out, err
 }

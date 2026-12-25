@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,6 +113,22 @@ func projectAdditions(root, playbook string) string {
 // additionsFile is a playbook's additions, relative to the checkout.
 func additionsFile(playbook string) string {
 	return filepath.ToSlash(filepath.Join(AdditionsDir, playbook+".md"))
+}
+
+// instructionFiles are what codex reads a project's instructions from as it
+// starts in the project's root, but for a name its own config adds.
+var instructionFiles = []string{"AGENTS.override.md", "AGENTS.md"}
+
+// bringInstructions puts the project's instructions in dir, where a run that
+// has no workspace yet starts, so codex reads them there as it would in one.
+// They are as they are at the version the Work is at, and take the place of
+// what an earlier run was given, which stays when they couldn't be read.
+func bringInstructions(ctx context.Context, resources extension.ResourceBroker, dir string) (files map[string]string, unread bool, err error) {
+	res, err := resources.Acquire(ctx, extension.ResourceRequest{Files: instructionFiles})
+	if err != nil || res.Unread {
+		return nil, res.Unread, err
+	}
+	return res.Files, false, extension.WriteWorkspaceFiles(dir, instructionFiles, res.Files)
 }
 
 // siteAdditions are a playbook's additions as the provider read them from

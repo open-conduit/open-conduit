@@ -5,6 +5,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"syscall"
 )
 
@@ -52,4 +53,101 @@ func ReadWorkspaceFile(root, name string, limit int64) ([]byte, error) {
 		return nil, ErrFileTooLarge
 	}
 	return data, err
+}
+
+// WriteWorkspaceFiles puts files (contents by slash-separated name) beneath the
+// directory root for an execution to read, once it has removed what old names,
+// files or directories. An execution may have written the directory before, and
+// what it left isn't trusted: nothing outside root is ever written or removed,
+// and a link in the way of a file is replaced, not followed.
+func WriteWorkspaceFiles(root string, old []string, files map[string]string) error {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	for _, name := range old {
+		if name = path.Clean(name); !linked(r, name) {
+			if err := removeAll(r, name); err != nil {
+				return err
+			}
+		}
+	}
+	for name, text := range files {
+		if err := writeBeneath(r, name, text); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeBeneath(r *os.Root, name, text string) error {
+	if !fs.ValidPath(name) || name == "." {
+		return &fs.PathError{Op: "write", Path: name, Err: fs.ErrInvalid}
+	}
+	for i, c := range name {
+		if c != '/' {
+			continue
+		}
+		dir := name[:i]
+		if info, err := r.Lstat(dir); err == nil && !info.IsDir() {
+			if err = r.Remove(dir); err != nil {
+				return err
+			}
+		}
+		if err := r.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	if err := removeAll(r, name); err != nil {
+		return err
+	}
+	f, err := r.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(f, text)
+	return errors.Join(err, f.Close())
+}
+
+// linked reports whether a parent of name isn't a directory but a link, say, so
+// what is there isn't at name.
+func linked(r *os.Root, name string) bool {
+	for i, c := range name {
+		if c == '/' {
+			if info, err := r.Lstat(name[:i]); err != nil || !info.IsDir() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// removeAll removes name beneath r, with all it holds when it is a directory.
+// Nothing there is no error, and neither is a parent that isn't a directory.
+func removeAll(r *os.Root, name string) error {
+	info, err := r.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		d, err := r.Open(name)
+		if err != nil {
+			return err
+		}
+		names, err := d.Readdirnames(-1)
+		d.Close()
+		if err != nil {
+			return err
+		}
+		for _, n := range names {
+			if err := removeAll(r, path.Join(name, n)); err != nil {
+				return err
+			}
+		}
+	}
+	return r.Remove(name)
 }

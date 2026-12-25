@@ -2555,6 +2555,8 @@ export const Resource = t.object(
     unmade: t.optional(t.boolean()),
     asked: t.optional(t.boolean()),
     problem: t.optional(t.string()),
+    // The host's too: the files asked for couldn't be read.
+    unread: t.optional(t.boolean()),
   },
   open,
 );
@@ -2679,6 +2681,32 @@ export const ResourceVersion = t.object(
   open,
 );
 export type ResourceVersion = Infer<typeof ResourceVersion>;
+
+/** Asks a provider declared with read for files of its resource at a version, with none made (extension.ResourceRead). */
+export const ProviderReadParams = t.object(
+  {
+    type: t.string(),
+    owner: ResourceOwner,
+    config: Payload,
+    host_env: t.optional(t.record(t.string())),
+    version: t.string(),
+    files: t.optional(t.array(t.string())),
+    // The site of the launch that waits, as an acquisition's.
+    site: t.optional(AcquireSite),
+  },
+  open,
+);
+export type ProviderReadParams = Infer<typeof ProviderReadParams>;
+
+/** provider.read's answer: the contents of the files there are, by name. */
+export const ProviderReadResult = t.object(
+  {
+    // Absent when none of them is there.
+    files: t.optional(t.record(t.string())),
+  },
+  open,
+);
+export type ProviderReadResult = Infer<typeof ProviderReadResult>;
 
 /** A command a resource provider runs at a site (site.run): at its acquisition's site under call, or at a site it names. */
 export const SiteRunParams = t.object(
@@ -3307,6 +3335,8 @@ export const ResourceDecl = t.object(
     unsaved: t.optional(t.boolean()),
     // It finds out the newest version of its resources when a run asks (provider.refresh).
     refresh: t.optional(t.boolean()),
+    // It can read files of its resource without making one (provider.read).
+    read: t.optional(t.boolean()),
     // It makes resources at the site a launch is placed at (site.run, validate resource_site).
     sites: t.optional(t.boolean()),
     settings: t.optional(t.array(SettingDecl)),

@@ -141,6 +141,7 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 	owner := extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID}
 	hostEnv := resourceEnv(desc.PassEnv, os.LookupEnv)
 	refresher, _ := p.(extension.ResourceRefresher)
+	reader, _ := p.(extension.ResourceReader)
 	p = answeringProvider{p, func(ctx context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
 		return d.ownerStatus(ctx, d.current.Load(), o)
 	}}
@@ -165,8 +166,27 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 	if !desc.OnDemand {
 		return newest{phased}, nil
 	}
-	return d.onDemand(phased, remembered.look, state, *desc.Declared()), nil
+	read := func(ctx context.Context, version string, files []string) (map[string]string, error) {
+		if reader == nil {
+			return nil, extension.ErrUnsupported
+		}
+		ctx, cancel := context.WithTimeout(ctx, readTimeout)
+		defer cancel()
+		got, err := reader.ReadResource(ctx, extension.ResourceRead{Owner: owner, Config: config, HostEnv: hostEnv, Version: version, Files: files, Site: site})
+		if err == nil {
+			err = extension.CheckResourceFiles(files, got)
+		}
+		if err != nil && !errors.Is(err, extension.ErrUnsupported) {
+			d.log.Warn("couldn't read a project's files for a run with no workspace", "provider", desc.Provider, "work", state.WorkID, "error", err.Error())
+		}
+		return got, err
+	}
+	return d.onDemand(phased, remembered.look, read, state, *desc.Declared()), nil
 }
+
+// readTimeout is how long a launch waits for the files its executor named of a
+// resource that isn't made (extension.ResourceReader).
+const readTimeout = 30 * time.Second
 
 // lookTimeout is how long a launch waits to hear whether its resource is at
 // the newest version (extension.ResourceRefresh.Look). It is longer than a
@@ -251,7 +271,7 @@ func (r rememberedResources) Lookup(ctx context.Context, ref string) (extension.
 // remember is what both ways to a resource do with it. step, when it isn't
 // nil, says what the acquisition is on.
 func (r rememberedResources) remember(ctx context.Context, res extension.Resource, err error, step func(string)) (extension.Resource, error) {
-	res.Remade, res.MovedFrom, res.LatestTold, res.Unmade, res.Asked, res.Problem = false, "", false, false, false, ""
+	res.Remade, res.MovedFrom, res.LatestTold, res.Unmade, res.Asked, res.Problem, res.Unread = false, "", false, false, false, "", false
 	// A resource with no version has none newer, and a run whose resource
 	// can't be used isn't told of one.
 	if err == nil && res.Ref != "" && res.Snapshot != "" && res.Latest == "" && r.look != nil {

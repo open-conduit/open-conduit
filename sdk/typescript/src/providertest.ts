@@ -60,6 +60,50 @@ export interface ResourceFixture {
    * Works share: there, another Work gets the one already made.
    */
   goneVersion?: string;
+  /**
+   * Some files the resource holds at the version it is first made at, by
+   * path, for a provider that reads them with none made (read). At least one
+   * is in a directory.
+   */
+  files?: Record<string, string>;
+}
+
+/** Checks what a provider reads for a Work that has nothing made (ResourceFixture.files). */
+async function checkRead(
+  f: ResourceFixture,
+  files: Record<string, string>,
+  reader: ResourceOwner,
+  version: string,
+): Promise<void> {
+  const read = (names: string[], at = version) =>
+    f.provider.read(reader, f.config, { version: at, files: names });
+  const names = Object.keys(files).sort();
+  const nested = names.find((n) => n.includes("/"));
+  if (nested === undefined)
+    return fail("the fixture has no file in a directory");
+  const dir = nested.slice(0, nested.lastIndexOf("/") + 1);
+  const missing = "conformance/not/there";
+  const got = await read([...names, missing, dir.slice(0, -1)]).catch((err) =>
+    fail(`read of files: ${String(err)}`),
+  );
+  const sorted = (r: Record<string, string>) =>
+    show(Object.entries(r).sort(([a], [b]) => (a < b ? -1 : 1)));
+  if (sorted(got) !== sorted(files))
+    fail(`read answered ${sorted(got)}, not ${sorted(files)}`);
+  const beneath = await read([dir, "conformance/nowhere/"]).catch((err) =>
+    fail(`read of a directory's files: ${String(err)}`),
+  );
+  for (const name of names)
+    if (name.startsWith(dir) && beneath[name] !== files[name])
+      fail(
+        `read of ${show(dir)} has ${show(beneath[name])} for ${show(name)}, not ${show(files[name])}`,
+      );
+  if (f.goneVersion !== undefined)
+    await refused(
+      "read of a version that no longer exists",
+      read(names, f.goneVersion),
+      Code.ResourceVersion,
+    );
 }
 
 /**
@@ -76,7 +120,9 @@ export interface ResourceFixture {
  * same when the host only looks, and leaves the version the resource holds as
  * it was. Given a goneVersion, it refuses to make a resource at that with
  * resource_version, leaving nothing, and makes one at the version another
- * Work's holds.
+ * Work's holds. Given files, it reads them at that version, by name and by
+ * directory, for a Work that has nothing made, leaves out what isn't there,
+ * and refuses to read a goneVersion.
  */
 export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
   const p = f.provider;
@@ -171,6 +217,8 @@ export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
       Code.ResourceNotFound,
     );
   }
+  if (f.files !== undefined)
+    await checkRead(f, f.files, other, first.resource.snapshot ?? "");
   if (f.goneVersion !== undefined) {
     await refused(
       "acquire at a version that no longer exists",

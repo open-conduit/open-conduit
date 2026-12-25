@@ -25,6 +25,7 @@ import {
   ProviderAcquireParams,
   ProviderLookupParams,
   ProviderReconcileParams,
+  ProviderReadParams,
   ProviderRefreshParams,
   type ResourceDecl,
   type ResourceOwner,
@@ -194,6 +195,23 @@ export interface ResourceRefresh<C> {
    * Where that launch will run, as an acquisition's site: look from there with
    * the launch's own sign-in. Absent on the host, and when an agent asks.
    */
+  site?: Site;
+}
+
+/** The trusted request to read files with no resource made (extension.ResourceRead). */
+export interface ResourceRead<C> {
+  type: string;
+  /** The owner the host bound, never one an executor supplied. */
+  owner: ResourceOwner;
+  /** The binding's resource config, decoded by the provider's schema. */
+  config: C;
+  /** As an acquisition's. */
+  hostEnv: Record<string, string>;
+  /** The version to read, by the provider's own naming (ResourceOut.snapshot). */
+  version: string;
+  /** Slash-separated paths within the resource. One that ends in / is every file beneath that directory. */
+  files: string[];
+  /** Where the launch that waits will run, as a refresh's. */
   site?: Site;
 }
 
@@ -385,6 +403,22 @@ export interface ResourceProviderSpec<S extends Type<unknown>> {
     r: ResourceRefresh<Infer<S>>,
     ctx: ResourceContext,
   ) => ResourceVersion | Promise<ResourceVersion>;
+  /**
+   * Reads files of the resource at a version without making one (manifest
+   * read): the host gives a run that starts before its resource is made the
+   * files its executor named, such as a project's instructions to an agent.
+   * It answers with the contents of those that are there, by the name asked
+   * for, or for a directory by that name and the file's path beneath it, and
+   * leaves out what isn't there or isn't text.
+   *
+   * Refuse a version that no longer exists with Code.ResourceVersion, never
+   * reading another. The host takes at most 1 MiB in all, and carries on
+   * without an answer after half a minute.
+   */
+  read?: (
+    r: ResourceRead<Infer<S>>,
+    ctx: ResourceContext,
+  ) => Record<string, string> | Promise<Record<string, string>>;
 }
 
 /** @internal */
@@ -442,6 +476,7 @@ export function resourceHandler<S extends Type<unknown>>(
       ...(spec.sweep ? { sweep: true } : {}),
       ...(spec.unsaved ? { unsaved: true } : {}),
       ...(spec.refresh ? { refresh: true } : {}),
+      ...(spec.read ? { read: true } : {}),
       ...(spec.needsSite ? { sites: true } : {}),
       ...(spec.settings?.length ? { settings: spec.settings } : {}),
       ...(spec.fields?.length ? { fields: spec.fields } : {}),
@@ -579,6 +614,21 @@ export function resourceHandler<S extends Type<unknown>>(
             ...(v.latest ? { latest: v.latest } : {}),
             ...(v.next ? { next: v.next } : {}),
           };
+        }
+        case "provider.read": {
+          if (spec.read === undefined) break;
+          const p = params(ProviderReadParams, raw);
+          const r: ResourceRead<Infer<S>> = {
+            type,
+            owner: p.owner,
+            config: config(p.config.data),
+            hostEnv: { ...(p.host_env ?? {}) },
+            version: p.version,
+            files: p.files ?? [],
+          };
+          if (p.site !== undefined && spec.needsSite !== undefined)
+            r.site = site(ctx, type, p.site.id, p.site.call);
+          return { files: await spec.read(r, ctx) };
         }
         case "provider.reconcile": {
           const p = params(ProviderReconcileParams, raw);

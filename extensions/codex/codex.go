@@ -276,8 +276,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	}
 	defer log.Close()
 	workdir := cfg.Dir
-	// A workspace at the container's site isn't on the host, so what the
-	// turn reads of it came back with the acquisition.
+	// A workspace at the container's site isn't on the host, and one the agent
+	// hasn't asked for is nowhere, so what the turn reads of it came back with
+	// the acquisition.
 	var site string
 	var siteFiles map[string]string
 	var layer map[string]string
@@ -311,7 +312,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 			return e.preset(ctx, rn, "workspace_unavailable", unavailable(err))
 		}
 		workdir, layer, held = res.Dir, res.Env, res
-		site, siteFiles = res.Site, res.Files
+		site, siteFiles, held.Files = res.Site, res.Files, nil
 	} else if workdir != "" {
 		if info, err := os.Stat(workdir); err != nil || !info.IsDir() {
 			return e.preset(ctx, rn, "workspace_unavailable", "the binding's dir is not there")
@@ -322,7 +323,10 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		// hasn't asked for its own yet, live in a folder that stays the same
 		// for the Work.
 		workdir = filepath.Join(e.o.StateDir, "work", executionKey(r.Work.ID))
-		if err = os.MkdirAll(workdir, 0o700); err != nil {
+		if err = os.MkdirAll(workdir, 0o700); err == nil && held.Unmade && !held.Unread {
+			held.Files, held.Unread, err = bringInstructions(ctx, r.Context.Resources, workdir)
+		}
+		if err != nil {
 			return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 		}
 	}
@@ -423,7 +427,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		text = strings.TrimSpace(text + "\n\n" + note)
 	}
 	additions := projectAdditions(workdir, cfg.Playbook)
-	if site != "" {
+	if site != "" || held.Unmade {
 		additions = siteAdditions(siteFiles, cfg.Playbook)
 	}
 	text = withAdditions(text, additions)

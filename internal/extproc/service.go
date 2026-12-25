@@ -1619,7 +1619,7 @@ func (k LocalKV) CommitBatch(ctx context.Context, b protocol.KVCommitParams) (pr
 	return k.S.kvCommit(ctx, b)
 }
 
-// acquireSite is the site one provider.acquire or provider.refresh was given,
+// acquireSite is the site one provider.acquire, provider.refresh or provider.read was given,
 // for site.run quoting its call while it runs.
 type acquireSite struct {
 	typ  string
@@ -1650,7 +1650,7 @@ func (s *Service) site(ctx context.Context, p protocol.SiteRunParams) (extension
 		at, ok := s.sites[p.Call]
 		s.mu.Unlock()
 		if !ok || at.typ != p.Type {
-			return nil, protocol.Errorf(protocol.CodeConflict, "no provider.acquire or provider.refresh in progress under that call")
+			return nil, protocol.Errorf(protocol.CodeConflict, "no provider.acquire, provider.refresh or provider.read in progress under that call")
 		}
 		if p.Site != "" && p.Site != at.site.ID() {
 			return nil, unauthorized("the call's acquisition is at another site")

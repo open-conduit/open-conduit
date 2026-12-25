@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -70,7 +72,12 @@ type ResourceOwner struct {
 // read at acquisition (a project's playbook additions, say). A provider
 // that makes the resource at a site (Resource.Site) returns their contents
 // in Resource.Files, since the executor can't read them on the host; one
-// on the host's disk may leave them for the executor to read itself.
+// on the host's disk may leave them for the executor to read itself. A run
+// that starts without its resource (Resource.Unmade) is given them too, when
+// the provider can read them without making it (ResourceReader). There a name
+// that ends in / is every file beneath that directory, and the executor may
+// acquire again in the same launch, to name more files once it has read these:
+// nothing is made, and only Files differs.
 //
 // Step, when set, is the host's: the provider calls it as it begins a part
 // of the acquisition that can take long ("cloning the repository"), in a few
@@ -159,6 +166,9 @@ type ResourceRequest struct {
 // (AcquireResource), and no turn has ended normally since it was answered.
 // The answer is this resource, or with Unmade, that it couldn't be made, and
 // Problem says why. An executor tells its agent with AskNote.
+//
+// Unread is the host's, with Unmade: the request named Files, and they
+// couldn't be read, so Files doesn't say which of them there are.
 type Resource struct {
 	Kind       string
 	Ref        string
@@ -179,6 +189,7 @@ type Resource struct {
 	Unmade     bool
 	Asked      bool
 	Problem    string
+	Unread     bool
 }
 
 // MaxResourceProblem bounds a Resource's Problem, in bytes.
@@ -194,6 +205,12 @@ func (r Resource) AskNote(resumed bool) string {
 		return "## Your workspace couldn't be made\n\n" + r.Problem + "\n\nYou are still in the directory you were in. Carry on without a workspace if you can, or call `" + AcquireResource + "` to try again."
 	case r.Unmade && !resumed:
 		note := "## You have no workspace yet\n\nYou are in a directory of your own, and the project's files aren't in it. Call `" + AcquireResource + "` if you need them on disk, to change, build or run them."
+		switch {
+		case r.Unread:
+			note += " The project's own instructions couldn't be read this time, so before you do anything they might cover, call it and read them."
+		case len(r.Files) > 0:
+			note += " You have been given the project's own instructions, and any copy of them in your directory is only for you to read. What else they refer to is in the workspace."
+		}
 		if r.Snapshot != "" {
 			note += " Your Work is at the upstream version `" + r.Snapshot + "`: what your toolbelt reads for you is of that version unless you name another, and your workspace will be too."
 		}
@@ -498,6 +515,95 @@ type ResourceModer interface {
 type FolderConfigurer interface {
 	FolderConfig(config json.RawMessage, folder string, resource bool) (json.RawMessage, error)
 }
+
+// ResourceReader is optionally implemented by a ResourceProvider that can read
+// files of what it provides without making a resource of it (B12): a file of a
+// repository at a commit, say. The host asks it as a run starts without its
+// resource, for the files its executor named (ResourceRequest.Files), such as
+// the project's instructions to an agent.
+//
+// ReadResource answers with the contents of the files that exist at the
+// version, by the name asked for, or for a directory by that name and the
+// file's path beneath it. A link is followed while it stays within the
+// resource. A name that isn't there, or isn't a file of text, is left out,
+// and that is no error. It makes nothing an owner has to release, and takes
+// no lease.
+//
+// It never answers with another version, or with a part of what was asked. A
+// version that no longer exists is refused with ErrResourceVersion, and files
+// that come to more than MaxResourceFiles bytes with ErrFileTooLarge. An
+// OperationError is a refusal in words for a person; any other error is only
+// logged.
+type ResourceReader interface {
+	ReadResource(context.Context, ResourceRead) (map[string]string, error)
+}
+
+// ResourceRead is the trusted request a ResourceReader receives: the owner,
+// config, HostEnv and Site a ResourceRefresh that looks has, the version to
+// read (Resource.Snapshot), which is never empty, and the files. Each is a
+// ResourceFileName. A launch is waiting for the answer, and the host carries
+// on without it after half a minute.
+type ResourceRead struct {
+	Owner   ResourceOwner
+	Config  domain.Payload
+	HostEnv map[string]string
+	Version string
+	Files   []string
+	Site    Site
+}
+
+const (
+	// MaxResourceFiles bounds what a ResourceReader answers with, in bytes.
+	MaxResourceFiles = 1 << 20
+	// maxResourceNames bounds how many files a ResourceRead names.
+	maxResourceNames = 256
+)
+
+// ResourceFileName reports whether name can be a ResourceRead's: a
+// slash-separated path that stays within the resource, of printable text,
+// ending in / for a directory.
+func ResourceFileName(name string) bool {
+	path := strings.TrimSuffix(name, "/")
+	return path != "." && len(path) <= 1024 && fs.ValidPath(path) && !strings.ContainsFunc(path, func(r rune) bool { return !unicode.IsPrint(r) || r == '\\' || r == utf8.RuneError })
+}
+
+// ResourceFileNames is the names of files a ResourceRead may have, each once.
+// The others can't be in any resource.
+func ResourceFileNames(files []string) []string {
+	var out []string
+	for _, name := range files {
+		if len(out) < maxResourceNames && ResourceFileName(name) && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// CheckResourceFiles reports whether got can be the answer to a ResourceRead
+// for files: only what it asked for, as text, within MaxResourceFiles.
+func CheckResourceFiles(files []string, got map[string]string) error {
+	size := 0
+	for name, text := range got {
+		asked := slices.ContainsFunc(files, func(f string) bool {
+			return f == name && !strings.HasSuffix(f, "/") || strings.HasSuffix(f, "/") && len(name) > len(f) && strings.HasPrefix(name, f)
+		})
+		if !asked || !ResourceFileName(name) || strings.HasSuffix(name, "/") {
+			return fmt.Errorf("%w: a file that wasn't asked for", ErrInvalid)
+		}
+		if !ResourceText(text) {
+			return fmt.Errorf("%w: a file that isn't text", ErrInvalid)
+		}
+		size += len(text)
+	}
+	if size > MaxResourceFiles {
+		return ErrFileTooLarge
+	}
+	return nil
+}
+
+// ResourceText reports whether a file's contents are text, as a ResourceReader
+// answers with.
+func ResourceText(s string) bool { return utf8.ValidString(s) && !strings.ContainsRune(s, 0) }
 
 // ConfigWarner is optionally implemented by an executor to warn about a
 // binding config that is valid but should change: a setting that is
