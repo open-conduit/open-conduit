@@ -8,7 +8,7 @@ Open Conduit's agents run on Claude Code by default. They can run on the [Codex 
 ## What you need
 
 - **The Codex CLI**, installed and signed in on the machine the daemon runs on: `codex login`, or an API key you store as a secret (see [the API key](#use-an-api-key)).
-- **The Codex package.** Homebrew, the release archives and the install script bundle it in `extensions/codex/`, so there's nothing to install. Check it's there with `open-conduit extension list`. A `go install` or a source build brings no packages: run `make packages` and then `open-conduit extension install dist/packages/codex`, beside the other packages you use ([install](/open-conduit/start/install/#from-source)).
+- **The Codex package.** Homebrew, the release archives and the install script bundle it in `extensions/codex/`, so there's nothing to install. Check it's there with `open-conduit extension list`. A source build brings no packages: run `make packages` and then `open-conduit extension install dist/packages/codex`, beside the other packages you use ([install](/open-conduit/start/install/#from-source)).
 
 ## Set it up
 

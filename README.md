@@ -62,7 +62,7 @@ open-conduit tui                                     # watch and control runs
 open-conduit web                                     # the same in a browser, on open-conduit.localhost
 ```
 
-The GitHub setup runs its agents with the Claude Code executor, and the GitHub CLI's (`gh`) login is its default credential. To run something else, point a binding at a shell command or at an executor from an extension. Release binaries, an install script and `go install` are covered in [Install](https://open-conduit.github.io/open-conduit/start/install/).
+The GitHub setup runs its agents with the Claude Code executor, and the GitHub CLI's (`gh`) login is its default credential. To run something else, point a binding at a shell command or at an executor from an extension. Release binaries, an install script and building from source are covered in [Install](https://open-conduit.github.io/open-conduit/start/install/).
 
 To see routing before you set anything up, [look around without credentials](https://open-conduit.github.io/open-conduit/start/quick-start/#look-around-without-credentials): a dry-run daemon and a sample event, no GitHub access needed.
 

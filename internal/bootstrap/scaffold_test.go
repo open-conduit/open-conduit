@@ -2,10 +2,12 @@ package bootstrap
 
 import (
 	"encoding/json"
+	"errors"
 	"go/format"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +61,55 @@ func TestNewPackageRefusesNames(t *testing.T) {
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
 			t.Errorf("%s: wrote %s", name, dir)
 		}
+	}
+}
+
+// What a new package's go.mod requires is the commit the binary was built
+// from, never the release's number, which Go refuses from v2 on (#1331).
+// TestExtensionNewRelease has Go read the result.
+func TestCoreVersion(t *testing.T) {
+	const pseudo = "v1.14.1-0.20261225042407-24778bfc3ae3"
+	built := func(path, version string) *debug.BuildInfo {
+		return &debug.BuildInfo{Main: debug.Module{Path: path, Version: version}}
+	}
+	for name, c := range map[string]struct {
+		info *debug.BuildInfo
+		want string
+	}{
+		"a release":              {built(coreModule, pseudo), pseudo},
+		"uncommitted changes":    {built(coreModule, pseudo+"+dirty"), pseudo},
+		"no version control":     {built(coreModule, "(devel)"), ""},
+		"a binary of another's":  {built("example.com/other", "v1.0.0"), ""},
+		"no build info recorded": {nil, ""},
+	} {
+		if got := stampedVersion(c.info, c.info != nil); got != c.want {
+			t.Errorf("%s: stamped %q, want %q", name, got, c.want)
+		}
+	}
+
+	// A release needs neither go nor the network to know its commit.
+	noGo := errors.New("no go")
+	if got, err := coreVersion("7.20.0", "24778bfc", pseudo, "", noGo); err != nil || got != pseudo {
+		t.Errorf("a release: %q, %v", got, err)
+	}
+
+	// Any other build asks Go for the commit, by the best name it has.
+	gocmd := filepath.Join(t.TempDir(), "go")
+	if err := os.WriteFile(gocmd, []byte("#!/bin/sh\nfor ref; do :; done\necho \"${ref#*@}\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct{ version, commit, stamped, want string }{
+		"a development build":          {"dev", "24778bfc", pseudo, "24778bfc"},
+		"one built by go build":        {"dev", "unknown", pseudo, pseudo},
+		"a release without Go's stamp": {"7.20.0", "24778bfc", "", "24778bfc"},
+		"a build that knows no commit": {"dev", "unknown", "", "main"},
+	} {
+		if got, err := coreVersion(c.version, c.commit, c.stamped, gocmd, nil); err != nil || got != c.want {
+			t.Errorf("%s: %q, %v, want %q", name, got, err, c.want)
+		}
+	}
+	if _, err := coreVersion("dev", "24778bfc", pseudo, "", noGo); !errors.Is(err, noGo) {
+		t.Errorf("a development build without go: %v", err)
 	}
 }
 

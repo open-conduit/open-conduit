@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strings"
 
@@ -62,6 +63,52 @@ func scaffoldPath(name, tmpl string) string {
 	return p
 }
 
+// stampedVersion is the version of the core module Go recorded in this
+// binary when it was built from a checkout: the commit's pseudo-version,
+// without the +dirty that marks uncommitted changes. It is empty when Go
+// recorded none (-buildvcs=false, a source archive, a test binary).
+func stampedVersion(info *debug.BuildInfo, ok bool) string {
+	if !ok || info.Main.Path != coreModule {
+		return ""
+	}
+	v, _, _ := strings.Cut(info.Main.Version, "+")
+	if !releaseVersion.MatchString(v) {
+		return "" // "(devel)"
+	}
+	return v
+}
+
+// coreVersion is the version of the core module a new package's go.mod
+// requires: the commit this binary was built from, as the pseudo-version Go
+// resolves it to. It is never the release's own number. Go takes a tag of v2
+// or later only for a module whose path ends in /vN, and this one's doesn't,
+// so to Go no release after v1.14.0 exists (#1331).
+func coreVersion(version, commit, stamped, gocmd string, goErr error) (string, error) {
+	// A release's commit is published, so what Go recorded can be required
+	// as it is, with neither go nor the network. Any other build's may not
+	// be, so Go is asked for it before anything is written.
+	if stamped != "" && releaseVersion.MatchString(version) {
+		return stamped, nil
+	}
+	ref := commit
+	if ref == "" || ref == "unknown" {
+		ref = stamped
+	}
+	if ref == "" {
+		ref = "main"
+	}
+	if goErr != nil {
+		return "", fmt.Errorf("the open-conduit version to require comes from `go list` for this build, and go is not on PATH: %w", goErr)
+	}
+	cmd := exec.Command(gocmd, "list", "-m", "-f", "{{.Version}}", coreModule+"@"+ref)
+	cmd.Dir = os.TempDir()
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("this open-conduit was built from %s and Go cannot resolve that commit (%s); build against a checkout with --replace DIR", ref, strings.TrimSpace(string(raw)))
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
 // newPackage writes the repository and runs `go mod tidy` in it, so its
 // go.sum is complete.
 func newPackage(version, commit string, r cli.NewRequest) (cli.NewResult, error) {
@@ -87,25 +134,11 @@ func newPackage(version, commit string, r cli.NewRequest) (cli.NewResult, error)
 		}
 		out.Requires = unresolved
 		replace = "\nreplace " + coreModule + " => " + r.Replace + "\n"
-	case releaseVersion.MatchString(version):
-		out.Requires = "v" + strings.TrimPrefix(version, "v")
 	default:
-		// A build that is not a release: require the commit it was built
-		// from, as the pseudo-version Go resolves it to.
-		ref := commit
-		if ref == "" || ref == "unknown" {
-			ref = "main"
+		var err error
+		if out.Requires, err = coreVersion(version, commit, stampedVersion(debug.ReadBuildInfo()), gocmd, goErr); err != nil {
+			return out, err
 		}
-		if goErr != nil {
-			return out, fmt.Errorf("this open-conduit is a development build, so the version to require comes from `go list`, and go is not on PATH: %w", goErr)
-		}
-		cmd := exec.Command(gocmd, "list", "-m", "-f", "{{.Version}}", coreModule+"@"+ref)
-		cmd.Dir = os.TempDir()
-		raw, err := cmd.CombinedOutput()
-		if err != nil {
-			return out, fmt.Errorf("this open-conduit is a development build of %s and Go cannot resolve that commit (%s); build against a checkout with --replace DIR", ref, strings.TrimSpace(string(raw)))
-		}
-		out.Requires = strings.TrimSpace(string(raw))
 	}
 	values := strings.NewReplacer("{{NAME}}", r.Name, "{{MODULE}}", out.Module, "{{CORE_VERSION}}", out.Requires, "{{REPLACE}}", replace)
 	var err error

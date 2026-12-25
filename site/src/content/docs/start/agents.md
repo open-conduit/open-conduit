@@ -30,7 +30,6 @@ Ask the owner which method to use. Suggest the first one that fits:
 
 - **Homebrew** (macOS or Linux with `brew`): `brew install open-conduit/tap/open-conduit`
 - **Install script** (no Homebrew): `curl -fsSL https://raw.githubusercontent.com/open-conduit/open-conduit/main/install.sh | sh`. It verifies the release checksum and links `open-conduit` into `~/.local/bin`. Check that's on their `PATH`.
-- **Go 1.24.2 or later**: `go install` both `github.com/open-conduit/open-conduit/cmd/open-conduit@latest` and `.../cmd/os@latest`. They must end up in the same directory.
 
 [Install](/open-conduit/start/install/) has the details of each. Then confirm it runs with `open-conduit --help`.
 
