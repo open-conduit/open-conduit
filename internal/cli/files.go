@@ -42,9 +42,9 @@ type openFunc func(id string) (io.ReadCloser, error)
 
 // putFile sends a file to the host through c.
 func (t *toolbelt) putFile(path, name string) (out client.ToolbeltFile, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), fileTimeout)
-	defer cancel()
-	err = t.withRecovery(ctx, func(c *client.Client) error {
+	err = t.withRecovery(context.Background(), func(c *client.Client) error {
+		ctx, cancel := context.WithTimeout(context.Background(), fileTimeout)
+		defer cancel()
 		f, err := os.Open(path)
 		if err != nil {
 			return fmt.Errorf("file_path %s is not readable", path)
@@ -63,17 +63,18 @@ func (t *toolbelt) putFile(path, name string) (out client.ToolbeltFile, err erro
 // openFile reads a file the execution holds from the host through c. The
 // returned reader's transfer ends with fileTimeout.
 func (t *toolbelt) openFile(id string) (io.ReadCloser, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), fileTimeout)
 	var r io.ReadCloser
-	err := t.withRecovery(ctx, func(c *client.Client) (e error) {
-		r, e = c.OpenToolbeltFile(ctx, id)
-		return e
+	err := t.withRecovery(context.Background(), func(c *client.Client) error {
+		ctx, cancel := context.WithTimeout(context.Background(), fileTimeout)
+		body, err := c.OpenToolbeltFile(ctx, id)
+		if err != nil {
+			cancel()
+			return err
+		}
+		r = cancelOnClose{body, cancel}
+		return nil
 	})
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	return cancelOnClose{r, cancel}, nil
+	return r, err
 }
 
 type cancelOnClose struct {

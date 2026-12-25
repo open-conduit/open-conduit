@@ -50,6 +50,11 @@ const (
 	ForwardServerName = "toolbelt.open-conduit.invalid"
 )
 
+// CodeToolbeltUnreachable is the error code a forward answers a toolbelt
+// request with when it can't reach the host: the request went no further, so
+// making it again once the host is back does nothing twice.
+const CodeToolbeltUnreachable = "toolbelt_unreachable"
+
 // forwardValidity bounds every certificate the authority signs. The CA
 // lives as long as the host's process and its files are rewritten on each
 // launch and recovery, so this only needs to outlast one process.

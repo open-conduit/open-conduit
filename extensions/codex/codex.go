@@ -545,6 +545,10 @@ func (e *Executor) codexArgs(cfg Config, r extension.RunRequest, dir string, con
 		// The token itself never appears in codex's config or environment:
 		// `os mcp` reads the file, which adoption replaces.
 		prefix := "mcp_servers." + mcpServer + "."
+		// Codex gives up on a tool call after five minutes unless told, which
+		// is sooner than one that waits for the daemon to be upgraded. Claude
+		// Code needs no such setting: it allows a stdio server 30 minutes.
+		args = append(args, "-c", prefix+"tool_timeout_sec="+strconv.Itoa(int(extension.MaxToolCall.Seconds())))
 		if contained {
 			args = append(args,
 				"-c", prefix+`command="os"`,

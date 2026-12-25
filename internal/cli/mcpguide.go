@@ -49,11 +49,12 @@ var guideTool = mcpTool{
 	}, "additionalProperties": false},
 }
 
-// toolbeltGuide is what the execution is granted, as the host tells it.
-func (t *toolbelt) toolbeltGuide() (guide client.ToolbeltGuide, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), guideTimeout)
-	defer cancel()
+// toolbeltGuide is what the execution is granted, as the host tells it, each
+// try of asking with guideTimeout and all of them with ctx.
+func (t *toolbelt) toolbeltGuide(ctx context.Context) (guide client.ToolbeltGuide, err error) {
 	err = t.withRecovery(ctx, func(c *client.Client) (e error) {
+		ctx, cancel := context.WithTimeout(ctx, guideTimeout)
+		defer cancel()
 		guide, e = c.ToolbeltGuide(ctx)
 		return e
 	})
@@ -64,9 +65,12 @@ func (t *toolbelt) toolbeltGuide() (guide client.ToolbeltGuide, err error) {
 // whole guide when it fits in maxInstructions, so that an agent with a small
 // grant has it without asking. Otherwise they say to call the guide tool and
 // name the operations. When the host doesn't answer they still name the
-// tool, which asks it again.
+// tool, which asks it again. The client holds its agent back until it has
+// them, so they don't wait for a daemon that is away as that tool does.
 func (t *toolbelt) mcpInstructions() string {
-	guide, err := t.toolbeltGuide()
+	ctx, cancel := context.WithTimeout(context.Background(), guideTimeout)
+	defer cancel()
+	guide, err := t.toolbeltGuide(ctx)
 	if err != nil {
 		return mcpBaseInstructions + "\n\n" + guidePointer
 	}
@@ -113,7 +117,7 @@ func (t *toolbelt) mcpGuide(arguments json.RawMessage) (string, error) {
 	if len(arguments) > 0 && json.Unmarshal(arguments, &in) != nil {
 		return "", errors.New("guide takes an operation (a string) and a page (a whole number), both optional")
 	}
-	guide, err := t.toolbeltGuide()
+	guide, err := t.toolbeltGuide(context.Background())
 	if err != nil {
 		return "", errors.New(callError(err))
 	}

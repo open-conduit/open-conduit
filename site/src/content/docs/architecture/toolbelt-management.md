@@ -43,6 +43,8 @@ A refused call tells an executor only what it can act on:
 | `403 forbidden` | Any other refusal of authority. |
 
 The `os` command retries `authority_recovering` by itself for up to 30 seconds, with the same request ID.
+It also waits up to 10 minutes for a daemon that is restarting, so a call made during an upgrade is answered by the next daemon.
+An executor whose agent gives up on a tool call sooner than that must raise its limit (`extension.MaxToolCall`).
 The host never says "recovering" once an extension's handler has started, because its effect may have happened.
 
 Each refusal of a genuine token is recorded as `toolbelt.rejected`.
@@ -61,8 +63,12 @@ For a refusal of authority, `toolbelt.refusal` says which check refused it:
 - **An extension's handler can run twice.**
   If the host crashes between the handler's effect and recording its result, the retry runs it again.
   Handlers must therefore be idempotent on the request ID ([extension protocol](../extension-protocol/#operation-handlers-and-request-ids)).
-- **`wait` and `declare_outcome` end the run's authority.**
-  Repeating one after a lost answer is refused as `authority_released`, which means the first one landed.
+- **A wait or an outcome ends the run's authority, and only that same call is answered after it.**
+  Made again with the same input, it returns the first answer, so a caller that lost the answer learns that it landed.
+  A `wait` with a timeout needs the same request ID too.
+- **A call made again without a request ID says so, with `"retry": true`.**
+  The host makes it only where that can't do anything twice.
+  Otherwise it refuses with `422 call_interrupted`, because it can't tell whether the first one finished.
 
 A declared wait or outcome is only a request.
 It takes effect when the host sees the executor finish or suspend its turn, because the request doesn't prove that a process stopped ([timers and waits](../timers-waits/#waits)).
@@ -146,7 +152,8 @@ The daemon signs git's requests in itself, over the execution's socket, so git w
   A repository no granted operation gives a credential for is reached unsigned, by git itself, within whatever network the sandbox allows.
 
 If the daemon is slow to answer, `os git-remote` asks again for the session and the repository's refs, which change nothing.
-It sends a push only once.
+If the daemon restarts, it opens a new session and goes on.
+It never sends a push again once that push may have reached the repository.
 
 A run launched before 6.3.0 and adopted after an upgrade still has the old git configuration.
 Its git command fails to sign in, and the error gives the options to run it again with.

@@ -22,7 +22,9 @@ import (
 // the wait of a call to extension.AcquireResource. It is the operation called,
 // which the call was authorized for, that says so, and nothing in the plan: no
 // other operation, and no gate, can have a resource made.
-func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, owner string, a extension.Authority, plan extension.WaitPlan, asks bool) (out extension.ToolResult, err error) {
+//
+// releasing is the call that is parked, whose answer is kept with the wait.
+func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, owner string, a extension.Authority, plan extension.WaitPlan, asks bool, releasing releasingToolCall) (out extension.ToolResult, err error) {
 	seen := map[string]bool{}
 	for _, d := range plan.Dependencies {
 		if d.ID == "" || len(d.ID) > 256 || seen[d.ID] || d.SourceKey.Source == "" || d.SourceKey.ExternalID == "" || !validType(d.AliasType) || strings.HasPrefix(d.AliasType, "core.") || len(d.Label) > 200 {
@@ -109,13 +111,12 @@ func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, 
 			return e
 		}
 		planned := *decl.Wait
-		out.Wait = &planned
-		return nil
+		out.Wait, out.Output = &planned, plan.Output
+		return releasing.putInTx(tx, out, now)
 	})
 	if err = errors.Join(err, refusal); err != nil {
 		return extension.ToolResult{}, err
 	}
-	out.Output = plan.Output
 	return out, nil
 }
 
