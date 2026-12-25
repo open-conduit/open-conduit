@@ -518,6 +518,9 @@ type normalizer struct {
 	approvalsSince time.Time
 	// refused is what a scan remembers GitHub refusing, nil outside one.
 	refused *refusals
+	// exact makes a commit time that couldn't be read for now an error, for a
+	// caller that won't look again (checksDue).
+	exact bool
 	// unread are the items a scan page came to and could not read (skip).
 	unread []extension.UnreadItem
 }
@@ -794,6 +797,22 @@ func (n *normalizer) generation(ctx context.Context, repo string, issue rawIssue
 		prev = ""
 	}
 	return gen, prev, reopenedAt, nil
+}
+
+// endsFrom is the earliest a merge or close of PR p counts, by GitHub's clock:
+// when p was last reopened, since a close from before then is over. Nil is any.
+func (n *normalizer) endsFrom(ctx context.Context, p rawPull) (*time.Time, error) {
+	reopened, err := n.reopenings(ctx, n.s.Repo, p.Number)
+	if err != nil || len(reopened) == 0 {
+		return nil, err
+	}
+	at := reopened[len(reopened)-1].CreatedAt.UTC()
+	if p.State == "open" {
+		// GitHub gives whole seconds, so a PR closed and reopened within one
+		// has both at the same time. It is open, so that close came first.
+		at = at.Add(time.Second)
+	}
+	return &at, nil
 }
 
 // observation builds a canonical observation. The version hashes the whole
@@ -1325,7 +1344,11 @@ func (n *normalizer) checksObservation(ctx context.Context, p rawPull, runs []ra
 		}
 		if out.Missing = missingChecks(out.Runs, req.Names); len(out.Missing) > 0 && typ == TypeChecksPassed {
 			typ = TypeChecksPending
-			if due, ok := n.checksDue(ctx, p); ok {
+			due, ok, err := n.checksDue(ctx, p)
+			if err != nil {
+				return extension.Observation{}, false, err
+			}
+			if ok {
 				typ = TypeChecksMissing
 				if due.After(occurred) {
 					occurred = due
@@ -1363,16 +1386,21 @@ func (n *normalizer) checksForPull(ctx context.Context, p rawPull) (extension.Ob
 // normalizer's receive time has reached it. The commit time makes it
 // deterministic, so push and reconcile agree once both see it. It is a
 // latency signal only, so a failed commit read is "not yet" rather than a
-// failed scan. NoChecks disabled (-1) never stops waiting.
-func (n *normalizer) checksDue(ctx context.Context, p rawPull) (time.Time, bool) {
+// failed scan, unless the normalizer is exact. One GitHub refuses is "not yet"
+// for both: the scan is refused it too, so it never reports the head.
+// NoChecks disabled (-1) never stops waiting.
+func (n *normalizer) checksDue(ctx context.Context, p rawPull) (time.Time, bool, error) {
 	if n.s.NoChecks <= 0 || n.received.IsZero() {
-		return time.Time{}, false
+		return time.Time{}, false, nil
 	}
 	at, err := n.c.CommitTime(ctx, n.s.Repo, p.Head.SHA)
-	if err != nil || at.IsZero() || n.received.Sub(at) < n.s.NoChecks {
-		return time.Time{}, false
+	if err != nil && n.exact && !refused(err) {
+		return time.Time{}, false, err
 	}
-	return at.Add(n.s.NoChecks), true
+	if err != nil || at.IsZero() || n.received.Sub(at) < n.s.NoChecks {
+		return time.Time{}, false, nil
+	}
+	return at.Add(n.s.NoChecks), true, nil
 }
 
 // noChecksObservation reports a head with no checks at all once checksDue
@@ -1381,9 +1409,9 @@ func (n *normalizer) checksDue(ctx context.Context, p rawPull) (time.Time, bool)
 // the head is github.checks.missing naming every required check rather than
 // "no checks ran". Before then nothing is observed.
 func (n *normalizer) noChecksObservation(ctx context.Context, p rawPull, from string) (extension.Observation, bool, error) {
-	due, ok := n.checksDue(ctx, p)
-	if !ok {
-		return extension.Observation{}, false, nil
+	due, ok, err := n.checksDue(ctx, p)
+	if err != nil || !ok {
+		return extension.Observation{}, false, err
 	}
 	key, _, err := n.pullKey(ctx, p)
 	if err != nil {

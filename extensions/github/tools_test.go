@@ -84,6 +84,16 @@ func TestParseCondAndHoldMarkers(t *testing.T) {
 	if c, _ := gh.ParseCond("pr:9:merged"); c.Happened(gh.TypePullClosed) != "PR #9 was closed without merging, so it won't merge" {
 		t.Fatal(c.Happened(gh.TypePullClosed))
 	}
+	pushed, _ := gh.ParseCond("pr:eng/9:pushed")
+	for typ, says := range map[string]string{
+		gh.TypePullOpen:   "PR #9 in eng got a new push",
+		gh.TypePullMerged: "PR #9 in eng was merged, so it won't get new pushes",
+		gh.TypePullClosed: "PR #9 in eng was closed without merging, so it won't get new pushes",
+	} {
+		if got := pushed.Happened(typ); got != says {
+			t.Fatalf("%s reads %q, want %q", typ, got, says)
+		}
+	}
 	if c, err := gh.ParseCond("pr:137:checks"); err != nil || c.Describe() != "checks on PR #137" || c.Happened(gh.TypeChecksFailed) != "checks on PR #137 finished: failed" || c.Happened(gh.TypePullOpen) != "PR #137 got a new push before its checks finished; wait on pr:137:checks again for the new head's" {
 		t.Fatal(c.Describe(), err)
 	}
@@ -171,6 +181,23 @@ func TestDependencyFilterSelectsTheNamedItem(t *testing.T) {
 	push := filter(map[string]any{"kind": "pr_push", "repo": repo, "number": 8, "head": "s1"})
 	if !meets(push, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 8, HeadSHA: "s2"})) || meets(push, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 8, HeadSHA: "s1", Title: "Renamed"})) || meets(push, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 7, HeadSHA: "s2"})) {
 		t.Fatal("push filter")
+	}
+	// The PR merging or closing ends each wait on it, at its last head too,
+	// but only from when it was last opened.
+	opened := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	for _, kind := range []string{"pr", "pr_push", "pr_checks"} {
+		f := filter(map[string]any{"kind": kind, "repo": repo, "number": 8, "head": "s1", "since": opened})
+		for _, typ := range []string{gh.TypePullMerged, gh.TypePullClosed} {
+			for at, want := range map[time.Time]bool{opened.Add(-time.Second): false, opened: true, opened.Add(time.Hour): true} {
+				for _, head := range []string{"s1", "s2"} {
+					e := ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 8, HeadSHA: head})
+					e.Type, e.OccurredAt = typ, at
+					if meets(f, e) != want {
+						t.Fatalf("%s: %s at %s with head %s: met %v", kind, typ, at, head, !want)
+					}
+				}
+			}
+		}
 	}
 	// A new comment, review or thread reply on the PR from anyone but the
 	// waiting Work; not another version of one already seen, nor a comment on an issue of the same number.

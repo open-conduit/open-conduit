@@ -18,7 +18,7 @@ func (t *Tools) normalizer(ctx context.Context, src Source, m *memo) (*normalize
 	if err != nil {
 		return nil, err
 	}
-	return &normalizer{s: src.Settings, c: src.Client, m: m, accounts: t.o.Accounts,
+	return &normalizer{s: src.Settings, c: src.Client, m: m, received: t.o.Now(), accounts: t.o.Accounts,
 		named: func(ctx context.Context, key domain.CorrelationKey) ([]string, error) {
 			return authorsNamedFor(ctx, t.o.Store, t.o.Now(), key)
 		},

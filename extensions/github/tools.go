@@ -1808,7 +1808,6 @@ func (t *Tools) checks(ctx context.Context, b *bound, data json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	n.received = t.o.Now()
 	n.remember(p)
 	// The checks the base branch requires (08-01), read once here and
 	// shared with the evaluation through the normalizer's memo.
@@ -1837,7 +1836,7 @@ func (t *Tools) checks(ctx context.Context, b *bound, data json.RawMessage) (any
 	if len(runs)+len(statuses) == 0 && verify && len(req.Names) > 0 {
 		// Nothing reported at all, though the base branch requires checks.
 		out["state"], out["missing"] = "waiting on required checks", req.Names
-		if _, due := n.checksDue(ctx, p); due {
+		if _, due, _ := n.checksDue(ctx, p); due {
 			out["state"] = "required checks missing"
 		}
 	}

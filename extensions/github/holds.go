@@ -43,8 +43,9 @@ type Cond struct {
 // prOns are what a PR can be waited on for: commented (the next human
 // comment, review or review-thread reply) and pushed (the next new head
 // commit) are about what happens from the wait on; checks is the checks
-// on its head as the wait begins finishing, passed or not (a new push,
-// a merge or a close ends that wait too). Any other turn status
+// on its head as the wait begins finishing, passed or not (a new push
+// ends that wait too). A merge or a close ends a wait for either a push or
+// the checks. Any other turn status
 // (domain.ValidTurnStatus) waits for the PR's own agent (its reviewer, or
 // Work that opened it without an issue) to end a turn in that state.
 var prOns = []string{"merged", "closed", "commented", "pushed", "checks"}
@@ -180,6 +181,12 @@ func (c Cond) Happened(sourceType string) string {
 		case "commented":
 			return fmt.Sprintf("someone replied on PR #%s%s", c.Ref, where)
 		case "pushed":
+			switch sourceType {
+			case TypePullMerged:
+				return fmt.Sprintf("PR #%s%s was merged, so it won't get new pushes", c.Ref, where)
+			case TypePullClosed:
+				return fmt.Sprintf("PR #%s%s was closed without merging, so it won't get new pushes", c.Ref, where)
+			}
 			return fmt.Sprintf("PR #%s%s got a new push", c.Ref, where)
 		case "checks":
 			switch sourceType {

@@ -45,8 +45,10 @@ type dependencyFilter struct {
 	Named []string `json:"named,omitempty"`
 	// Label is the scheduled label an unscheduled filter waits to see gone.
 	Label string `json:"label,omitempty"`
-	// Since bounds a turn wait that counts history: only turns ending at or
-	// after it meet it (when a work_active refusal saw the agent busy).
+	// Since bounds what counts by when it happened: a turn wait that counts
+	// history is met only by turns ending at or after it (when a work_active
+	// refusal saw the agent busy), and a PR's merge or close counts only from
+	// it on (when the PR was last opened, normalizer.endsFrom).
 	Since *time.Time `json:"since,omitempty"`
 	// Item is the busy agent (busyItem) such a turn wait is on.
 	Item string `json:"item,omitempty"`
@@ -85,6 +87,26 @@ func peerCommentsOn(b *bound, id string, key domain.CorrelationKey, number int) 
 		Filter: filterPayload(dependencyFilter{Kind: "peer", Number: number, Work: string(b.work.ID), Named: b.named})}
 }
 
+// stale reports whether e happened before what the filter counts from.
+func (f dependencyFilter) stale(e domain.Event) bool {
+	return f.Since != nil && e.OccurredAt.Before(*f.Since)
+}
+
+// pull is the PR e is about, when that is the one the filter names.
+func (f dependencyFilter) pull(e domain.Event) (p PullPayload, ok bool) {
+	ok = e.Data.Schema == SchemaPull && json.Unmarshal(e.Data.Data, &p) == nil && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo)
+	return p, ok
+}
+
+// overtakes reports whether e, which is about the PR p, ends a wait for its
+// head's checks or its next push: the PR merged or closed, or has another head.
+func (f dependencyFilter) overtakes(e domain.Event, p PullPayload) bool {
+	if e.Type == TypePullMerged || e.Type == TypePullClosed {
+		return !f.stale(e)
+	}
+	return p.HeadSHA != "" && p.HeadSHA != f.Head
+}
+
 // DependencyFilter selects the named item among Events on a shared
 // correlation key (for example one of several PRs keyed to the same issue).
 // A comment meets a wait only when the waiting Work hears its author, which
@@ -96,26 +118,19 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 	}
 	switch f.Kind {
 	case "pr":
-		var p PullPayload
-		return e.Data.Schema == SchemaPull && json.Unmarshal(e.Data.Data, &p) == nil && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo)
+		_, ok := f.pull(e)
+		return ok && !f.stale(e)
 	case "pr_push":
-		var p PullPayload
-		return e.Data.Schema == SchemaPull && json.Unmarshal(e.Data.Data, &p) == nil && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo) && p.HeadSHA != "" && p.HeadSHA != f.Head
+		p, ok := f.pull(e)
+		return ok && f.overtakes(e, p)
 	case "pr_checks":
-		// A result for the waited head, a push of another head, or the PR
-		// merging or closing.
-		switch e.Data.Schema {
-		case SchemaChecks:
+		// A result for the waited head, or what overtakes it.
+		if e.Data.Schema == SchemaChecks {
 			var p ChecksPayload
 			return json.Unmarshal(e.Data.Data, &p) == nil && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo) && p.SHA == f.Head
-		case SchemaPull:
-			var p PullPayload
-			if json.Unmarshal(e.Data.Data, &p) != nil || p.Number != f.Number || !strings.EqualFold(p.Repo, f.Repo) {
-				return false
-			}
-			return e.Type == TypePullMerged || e.Type == TypePullClosed || p.HeadSHA != "" && p.HeadSHA != f.Head
 		}
-		return false
+		p, ok := f.pull(e)
+		return ok && f.overtakes(e, p)
 	case "pr_comment":
 		// A new comment, review or thread reply on the PR (not another
 		// version of one already seen), from anyone heard but the waiting
@@ -134,7 +149,7 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 		// turns never meet it (a merge bot keyed to the PR it waits on).
 		var p domain.TurnEnded
 		return e.Type == domain.TypeTurnEnded && e.Data.Schema == domain.SchemaTurnEnded && json.Unmarshal(e.Data.Data, &p) == nil && p.Status == f.State &&
-			(f.Work == "" || p.Work != f.Work) && (f.Since == nil || !e.OccurredAt.Before(*f.Since))
+			(f.Work == "" || p.Work != f.Work) && !f.stale(e)
 	case "peer":
 		// A new comment by an agent on another Work.
 		var p CommentPayload
@@ -370,13 +385,19 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 			return r, err
 		}
 		r.dep.SourceKey = key
+		var since *time.Time
+		if c.On != "commented" && !c.TurnState() {
+			if since, err = n.endsFrom(ctx, p); err != nil {
+				return r, err
+			}
+		}
 		switch c.On {
 		case "merged", "closed":
 			if p.State != "open" {
 				r.met = "PR #" + c.Ref + " is already " + pullState(p)
 			}
 			r.dep.Types = []string{TypePullMerged, TypePullClosed}
-			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr", Repo: repo, Number: c.Number()})
+			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr", Repo: repo, Number: c.Number(), Since: since})
 		case "commented":
 			// The next comment from now on, not an earlier one.
 			r.dep.Types, r.dep.FromNow = []string{TypeCommentHuman, TypeCommentAgent, TypeCommentBot}, true
@@ -385,8 +406,10 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 			if p.State != "open" {
 				return r, refuse("invalid_condition", "%s: PR #%d is already %s, so it won't get new pushes", c, c.Number(), pullState(p))
 			}
-			r.dep.Types, r.dep.FromNow = []string{TypePullOpen}, true
-			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_push", Repo: repo, Number: c.Number(), Head: p.Head.SHA})
+			// The PR merging or closing ends the wait too, so it never
+			// outlives what it waits for.
+			r.dep.Types, r.dep.FromNow = []string{TypePullOpen, TypePullMerged, TypePullClosed}, true
+			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_push", Repo: repo, Number: c.Number(), Head: p.Head.SHA, Since: since})
 		case "checks":
 			// The checks on the head as the wait begins finishing; a new push
 			// or the PR merging or closing first ends the wait too, so it
@@ -394,13 +417,26 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 			if p.State != "open" {
 				return r, refuse("invalid_condition", "%s: PR #%d is already %s, so its checks won't run", c, c.Number(), pullState(p))
 			}
-			o, ok, err := n.checksForPull(ctx, p)
+			n.exact = true
+			o, finished, err := n.checksForPull(ctx, p)
 			if err != nil {
 				return r, err
 			}
+			switch o.Event.Type {
+			case TypeChecksPending:
+				finished = false
+			case TypeChecksNone, TypeChecksMissing:
+				// That checks never ran goes by the age of the head's commit,
+				// so one committed a while before its push looks like that
+				// until CI starts. It has happened once the ingress records
+				// it; before then its next scan does, which wakes the wait.
+				if finished, err = t.recorded(ctx, o.Event); err != nil {
+					return r, err
+				}
+			}
 			r.dep.Types = []string{TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing, TypePullOpen, TypePullMerged, TypePullClosed}
-			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_checks", Repo: repo, Number: c.Number(), Head: p.Head.SHA})
-			if ok && o.Event.Type != TypeChecksPending {
+			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_checks", Repo: repo, Number: c.Number(), Head: p.Head.SHA, Since: since})
+			if finished {
 				// Finished on this head: its result, in history, meets it
 				// (a hold keeps it; an agent's wait is refused as met).
 				// Earlier heads' pushes in history must not.
@@ -473,6 +509,20 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 		}
 	}
 	return r, nil
+}
+
+// recorded reports whether the host has accepted an observation's Event, whose
+// delivery is the same whoever makes the observation.
+func (t *Tools) recorded(ctx context.Context, e domain.Event) (found bool, err error) {
+	err = storage.View(ctx, t.o.Store, t.o.Now(), func(tx storage.Tx) error {
+		_, err := tx.EventByDelivery(e.Source, e.DeliveryID)
+		found = err == nil
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		return err
+	})
+	return found, err
 }
 
 // fromAgent points r, a wait for a turn of the agent on item, at the keys
