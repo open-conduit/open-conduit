@@ -53,7 +53,8 @@ type queryParam struct{ name, description string }
 // listQuery is each list endpoint's query filters, described.
 var filterDescriptions = map[string]string{
 	"with":    "Adds to each item what its own endpoint returns, comma-separated. On events, `description` adds what the event says to a person reading its Work's history.",
-	"sort":    "The order of the list.",
+	"sort":    "The order of the list; a leading `-` puts the latest first.",
+	"key":     "The external ID of a correlation key, whatever its source. It also finds the keys beneath it: `issue/12` finds `issue/12/generation/2`, and not `issue/120`.",
 	"q":       "Words that must all appear in each Work's title, reference, kind, ID, scope (its ID or name), state, keys, requester, links or latest outcome.",
 	"may":     "Keeps only the scopes the caller holds this role in: `view`, `operate`, `configure` or `admin`.",
 	"enabled": "`true` or `false`.",

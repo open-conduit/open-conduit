@@ -101,6 +101,29 @@ func (h EventHistory) TypeEvents(ctx context.Context, tx Tx, eventType string, s
 	})
 }
 
+// QueryEvents is Tx.QueryEvents across the live log and the archive.
+func (h EventHistory) QueryEvents(ctx context.Context, tx Tx, q EventQuery) ([]domain.AcceptedEvent, error) {
+	current, err := tx.QueryEvents(q)
+	if err != nil || h.Archive == nil {
+		return current, err
+	}
+	// The archive may hold Events accepted since this view, and the newest
+	// come first of a page: bounding the read keeps them from filling it.
+	bound, err := tx.LatestSequence()
+	if err != nil {
+		return nil, err
+	}
+	past := q
+	if past.Before == 0 || past.Before > bound+1 {
+		past.Before = bound + 1
+	}
+	old, err := h.Archive.QueryEvents(ctx, past)
+	if err != nil {
+		return nil, err
+	}
+	return mergeEvents(current, old, q.Newest, q.Limit), nil
+}
+
 type eventPage func(after uint64, limit int) ([]domain.AcceptedEvent, error)
 
 // merged reads up to limit from each side and keeps the first limit in
@@ -119,22 +142,33 @@ func (h EventHistory) merged(tx Tx, after uint64, limit int, live, archived even
 	if err != nil {
 		return nil, err
 	}
-	out := make([]domain.AcceptedEvent, 0, len(current)+len(old))
+	for i, a := range old {
+		if a.Sequence > bound {
+			old = old[:i]
+			break
+		}
+	}
+	return mergeEvents(current, old, false, limit), nil
+}
+
+// mergeEvents merges two pages, both in sequence order or both newest first,
+// into one of at most limit (zero is all). An Event in both is answered from
+// the live log.
+func mergeEvents(live, archived []domain.AcceptedEvent, newest bool, limit int) []domain.AcceptedEvent {
+	out := make([]domain.AcceptedEvent, 0, len(live)+len(archived))
 	i, j := 0, 0
-	for (i < len(current) || j < len(old)) && (limit <= 0 || len(out) < limit) {
+	for (i < len(live) || j < len(archived)) && (limit <= 0 || len(out) < limit) {
 		switch {
-		case j < len(old) && old[j].Sequence > bound:
-			j = len(old)
-		case j == len(old) || i < len(current) && current[i].Sequence < old[j].Sequence:
-			out = append(out, current[i])
+		case j == len(archived) || i < len(live) && live[i].Sequence != archived[j].Sequence && (live[i].Sequence < archived[j].Sequence) != newest:
+			out = append(out, live[i])
 			i++
-		case i == len(current) || old[j].Sequence < current[i].Sequence:
-			out = append(out, old[j])
+		case i == len(live) || live[i].Sequence != archived[j].Sequence:
+			out = append(out, archived[j])
 			j++
 		default:
-			out = append(out, current[i])
+			out = append(out, live[i])
 			i, j = i+1, j+1
 		}
 	}
-	return out, nil
+	return out
 }

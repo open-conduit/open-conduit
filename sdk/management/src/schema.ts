@@ -3466,8 +3466,12 @@ export interface operations {
         cursor?: components["parameters"]["Cursor"];
         scope_id?: string;
         work_id?: string;
+        /** @description The external ID of a correlation key, whatever its source. It also finds the keys beneath it: `issue/12` finds `issue/12/generation/2`, and not `issue/120`. */
+        key?: string;
         type?: string;
         after_sequence?: string;
+        /** @description The order of the list; a leading `-` puts the latest first. */
+        sort?: string;
         /** @description Adds to each item what its own endpoint returns, comma-separated. On events, `description` adds what the event says to a person reading its Work's history. */
         with?: string;
       };
@@ -4024,7 +4028,7 @@ export interface operations {
         executor?: string;
         work_kind?: string;
         outcome?: string;
-        /** @description The order of the list. */
+        /** @description The order of the list; a leading `-` puts the latest first. */
         sort?: string;
       };
       header?: {
@@ -4703,12 +4707,14 @@ export interface operations {
         state?: string;
         kind?: string;
         parent_id?: string;
+        /** @description The external ID of a correlation key, whatever its source. It also finds the keys beneath it: `issue/12` finds `issue/12/generation/2`, and not `issue/120`. */
+        key?: string;
         source?: string;
         executor?: string;
         updated_after?: string;
         /** @description Words that must all appear in each Work's title, reference, kind, ID, scope (its ID or name), state, keys, requester, links or latest outcome. */
         q?: string;
-        /** @description The order of the list. */
+        /** @description The order of the list; a leading `-` puts the latest first. */
         sort?: string;
         /** @description Adds to each item what its own endpoint returns, comma-separated. On events, `description` adds what the event says to a person reading its Work's history. */
         with?: string;

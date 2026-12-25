@@ -464,6 +464,19 @@ func annotationsQuery(c *call) (extensions bool, err error) {
 
 // ---- events ----
 
+// eventSorts are the orders GET /events takes; the first is the default.
+var eventSorts = []string{"sequence", "-sequence"}
+
+// keyFilter is the list's key filter, "" without one. An empty key would
+// read as no filter, and answer with everything.
+func keyFilter(q listQuery) (string, error) {
+	key, ok := q.filters["key"]
+	if ok && key == "" {
+		return "", fail(400, "invalid_filter", "key must not be empty")
+	}
+	return key, nil
+}
+
 func (s *Server) listEvents(c *call) (int, *wireList[wireEventWith], error) {
 	q, err := s.query(c, "events", listFilters["events"]...)
 	if err != nil {
@@ -479,57 +492,49 @@ func (s *Server) listEvents(c *call) (int, *wireList[wireEventWith], error) {
 			return 0, nil, fail(400, "invalid_filter", "after_sequence must be a decimal string")
 		}
 	}
+	key, err := keyFilter(q)
+	if err != nil {
+		return 0, nil, err
+	}
+	sorted := q.filters["sort"]
+	if sorted != "" && !slices.Contains(eventSorts, sorted) {
+		return 0, nil, fail(400, "invalid_filter", "sort takes "+strings.Join(eventSorts, ", "))
+	}
 	var out []wireEventWith
 	var found []domain.AcceptedEvent // the Events of out, for their descriptions
 	var next string
-	start := after
 	err = s.read(c.ctx, func(tx storage.Tx) error {
-		out, found, next, after = []wireEventWith{}, nil, "", start
+		out, found, next = []wireEventWith{}, nil, ""
+		// Storage selects by every filter through its indexes. An Event
+		// whose scope isn't recorded yet is read with a scope's, and its
+		// own resolved below.
+		eq := storage.EventQuery{Key: key, WorkID: domain.ID(q.filters["work_id"]), Type: q.filters["type"], After: after, Newest: sorted == "-sequence", Limit: 200}
+		if scope := q.filters["scope_id"]; scope != "" {
+			eq.Within = []domain.ID{domain.ID(scope), ""}
+		} else if c.reach != nil {
+			// Only the scopes the operator's grants cover.
+			eq.Within = append(c.scopes(), "")
+		}
 		bound := uint64(0)
 		if q.cursor != nil {
-			last, _ := strconv.ParseUint(q.cursor.Last, 10, 64)
 			bound, _ = strconv.ParseUint(q.cursor.Bound, 10, 64)
-			if last > after {
-				after = last
-			}
 		} else {
 			var e error
 			if bound, e = tx.LatestSequence(); e != nil {
 				return e
 			}
 		}
-		// A Work's events, and a scope's (with those whose scope isn't
-		// recorded yet), are read through their index, not the log.
-		page := func(after uint64) ([]domain.AcceptedEvent, error) { return s.o.History.Events(c.ctx, tx, after, 200) }
-		if work := q.filters["work_id"]; work != "" {
-			page = func(after uint64) ([]domain.AcceptedEvent, error) {
-				return s.o.History.WorkEvents(c.ctx, tx, domain.ID(work), after, 200)
-			}
-		} else if typ := q.filters["type"]; typ != "" {
-			// A type's events are read through its index, so following
-			// one (the usage feed) costs the same however long the log.
-			var within []domain.ID
-			if scope := q.filters["scope_id"]; scope != "" {
-				within = []domain.ID{domain.ID(scope), ""}
-			} else if c.reach != nil {
-				within = append(c.scopes(), "")
-			}
-			page = func(after uint64) ([]domain.AcceptedEvent, error) {
-				return s.o.History.TypeEvents(c.ctx, tx, typ, within, after, 200)
-			}
-		} else if scope := q.filters["scope_id"]; scope != "" {
-			page = func(after uint64) ([]domain.AcceptedEvent, error) {
-				return s.o.History.ScopeEvents(c.ctx, tx, []domain.ID{domain.ID(scope), ""}, after, 200)
-			}
-		} else if c.reach != nil {
-			// Only the scopes the operator's grants cover.
-			within := append(c.scopes(), "")
-			page = func(after uint64) ([]domain.AcceptedEvent, error) {
-				return s.o.History.ScopeEvents(c.ctx, tx, within, after, 200)
+		eq.Before = bound + 1
+		if q.cursor != nil {
+			last, _ := strconv.ParseUint(q.cursor.Last, 10, 64)
+			if eq.Newest {
+				eq.Before = min(eq.Before, last)
+			} else {
+				eq.After = max(eq.After, last)
 			}
 		}
 		for {
-			batch, e := page(after)
+			batch, e := s.o.History.QueryEvents(c.ctx, tx, eq)
 			if e != nil {
 				return e
 			}
@@ -537,10 +542,14 @@ func (s *Server) listEvents(c *call) (int, *wireList[wireEventWith], error) {
 				return nil
 			}
 			for _, a := range batch {
-				if a.Sequence > bound {
-					return nil
+				// last is the cursor's position just short of a, so that
+				// the next page starts with it.
+				last := a.Sequence - 1
+				if eq.Newest {
+					eq.Before, last = a.Sequence, a.Sequence+1
+				} else {
+					eq.After = a.Sequence
 				}
-				after = a.Sequence
 				scope, e := runtime.EventScopeInTx(tx, a)
 				if e != nil {
 					return e
@@ -549,7 +558,7 @@ func (s *Server) listEvents(c *call) (int, *wireList[wireEventWith], error) {
 					continue
 				}
 				if len(out) == q.limit {
-					next = s.sign(cursor{Endpoint: "events", Filters: q.norm, Bound: u64(bound), Last: u64(a.Sequence - 1), Expires: s.o.Now().Add(15 * time.Minute).Unix()})
+					next = s.sign(cursor{Endpoint: "events", Filters: q.norm, Bound: u64(bound), Last: u64(last), Expires: s.o.Now().Add(15 * time.Minute).Unix()})
 					return nil
 				}
 				found = append(found, a)

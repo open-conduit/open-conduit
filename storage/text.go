@@ -576,6 +576,14 @@ func (h holdsValidText) CorrelationEvents(key domain.CorrelationKey, after uint6
 	return h.Tx.CorrelationEvents(key, after, limit)
 }
 
+func (h holdsValidText) QueryEvents(q EventQuery) ([]domain.AcceptedEvent, error) {
+	if !validIDs(q.WorkID) || !ValidText(q.Key) || !ValidText(q.Type) {
+		return []domain.AcceptedEvent{}, nil
+	}
+	q.Within = only(q.Within)
+	return h.Tx.QueryEvents(q)
+}
+
 func (h holdsValidText) EventByDelivery(source, deliveryID string) (domain.AcceptedEvent, error) {
 	if !ValidText(source) || !ValidText(deliveryID) {
 		return domain.AcceptedEvent{}, ErrNotFound
@@ -618,7 +626,7 @@ func (h holdsValidText) query(q WorkQuery) (WorkQuery, error) {
 	if q.After != nil && !validIDs(q.After.ID) {
 		return q, ErrInvalid
 	}
-	none := !validIDs(q.ScopeID, q.ParentID) || !ValidText(q.Kind) || !ValidText(q.Executor)
+	none := !validIDs(q.ScopeID, q.ParentID) || !ValidText(q.Kind) || !ValidText(q.Executor) || !ValidText(q.Key)
 	for _, list := range [][]string{strs(q.States...), strs(q.Within...), q.Sources} {
 		if len(list) > 0 && len(only(list)) == 0 {
 			none = true

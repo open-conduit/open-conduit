@@ -5960,6 +5960,15 @@
             }
           },
           {
+            "description": "The external ID of a correlation key, whatever its source. It also finds the keys beneath it: `issue/12` finds `issue/12/generation/2`, and not `issue/120`.",
+            "in": "query",
+            "name": "key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "in": "query",
             "name": "type",
             "required": false,
@@ -5970,6 +5979,15 @@
           {
             "in": "query",
             "name": "after_sequence",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The order of the list; a leading `-` puts the latest first.",
+            "in": "query",
+            "name": "sort",
             "required": false,
             "schema": {
               "type": "string"
@@ -6990,7 +7008,7 @@
             }
           },
           {
-            "description": "The order of the list.",
+            "description": "The order of the list; a leading `-` puts the latest first.",
             "in": "query",
             "name": "sort",
             "required": false,
@@ -8268,6 +8286,15 @@
             }
           },
           {
+            "description": "The external ID of a correlation key, whatever its source. It also finds the keys beneath it: `issue/12` finds `issue/12/generation/2`, and not `issue/120`.",
+            "in": "query",
+            "name": "key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "in": "query",
             "name": "source",
             "required": false,
@@ -8301,7 +8328,7 @@
             }
           },
           {
-            "description": "The order of the list.",
+            "description": "The order of the list; a leading `-` puts the latest first.",
             "in": "query",
             "name": "sort",
             "required": false,

@@ -382,6 +382,58 @@ func (b brokenCorrelationEventsTx) CorrelationEvents(key domain.CorrelationKey, 
 	return out, err
 }
 
+// brokenEventQueries weakens one property of QueryEvents: a key matches
+// whatever begins with it ("prefix"), the page is cut before it is put
+// newest first ("oldest"), or Before is ignored ("cursor").
+type brokenEventQueries struct {
+	storage.Store
+	weaken string
+}
+type brokenEventQueriesTx struct {
+	storage.Tx
+	weaken string
+}
+
+func (b brokenEventQueries) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(brokenEventQueriesTx{tx, b.weaken}) })
+}
+func (b brokenEventQueriesTx) QueryEvents(q storage.EventQuery) ([]domain.AcceptedEvent, error) {
+	switch b.weaken {
+	case "prefix":
+		key := q.Key
+		q.Key = ""
+		all, err := b.Tx.QueryEvents(q)
+		return slices.DeleteFunc(all, func(a domain.AcceptedEvent) bool {
+			return key != "" && (a.Event.CorrelationKey == nil || !strings.HasPrefix(a.Event.CorrelationKey.ExternalID, key))
+		}), err
+	case "oldest":
+		newest := q.Newest
+		q.Newest = false
+		out, err := b.Tx.QueryEvents(q)
+		if newest {
+			slices.Reverse(out)
+		}
+		return out, err
+	}
+	q.Before = 0
+	return b.Tx.QueryEvents(q)
+}
+
+// exactWorkKey selects Work by the key itself, missing those beneath it, as
+// a store that looks the key up as an owner's would.
+type exactWorkKey struct{ storage.Store }
+type exactWorkKeyTx struct{ storage.Tx }
+
+func (b exactWorkKey) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(exactWorkKeyTx{tx}) })
+}
+func (b exactWorkKeyTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {
+	all, err := b.Tx.QueryWorks(q)
+	return slices.DeleteFunc(all, func(w domain.Work) bool {
+		return q.Key != "" && !slices.ContainsFunc(w.CorrelationKeys, func(k domain.CorrelationKey) bool { return k.ExternalID == q.Key })
+	}), err
+}
+
 // anyAttemptExecutor selects Work by the executor of any of its attempts,
 // not the latest's, as a store indexing attempts without asking which is
 // latest might.
@@ -969,6 +1021,10 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"type_events_follow_type_scope_cursor_and_limit", "type events in a scope and the unrecorded", func() storage.Store { return brokenTypeEvents{reference.New(), "unrecorded"} }},
 		{"correlation_events_follow_key_cursor_and_limit", "correlation events of a key", func() storage.Store { return brokenCorrelationEvents{reference.New(), "source"} }},
 		{"correlation_events_follow_key_cursor_and_limit", "correlation events after a cursor", func() storage.Store { return brokenCorrelationEvents{reference.New(), "cursor"} }},
+		{"event_queries_select_order_and_page", "event queries of a key, whatever its source", func() storage.Store { return brokenEventQueries{reference.New(), "prefix"} }},
+		{"event_queries_select_order_and_page", "its newest two", func() storage.Store { return brokenEventQueries{reference.New(), "oldest"} }},
+		{"event_queries_select_order_and_page", "the page before a cursor", func() storage.Store { return brokenEventQueries{reference.New(), "cursor"} }},
+		{"work_queries_select_order_page_and_count", "owning a key or one beneath it", func() storage.Store { return exactWorkKey{reference.New()} }},
 		{"unrouted_input_follows_work_attempts_and_keys", "unrouted input of a Work", func() storage.Store { return brokenUnroutedInput{reference.New()} }},
 		{"work_queries_select_order_page_and_count", "latest attempt is claude's", func() storage.Store { return anyAttemptExecutor{reference.New()} }},
 		{"work_queries_select_order_page_and_count", "every Work by creation", func() storage.Store { return textTimes{reference.New()} }},

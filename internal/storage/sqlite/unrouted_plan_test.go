@@ -82,6 +82,38 @@ func TestUnroutedReadsSearchIndexes(t *testing.T) {
 	if p := plan(correlationEventsQuery, []any{"github", "1", 10, 200}); !strings.HasPrefix(p, "SEARCH events USING INDEX events_key (") || strings.Contains(p, "TEMP B-TREE") {
 		t.Errorf("the correlation key read: %s", p)
 	}
+	// A filtered list's read (QueryEvents) is driven by the narrowest thing
+	// it names, whatever else it does: a key's and a Work's Events are
+	// gathered from their indexes alone and then read by sequence, already
+	// in order, so a page never sorts records or walks the log.
+	for _, q := range []struct {
+		q    storage.EventQuery
+		want []string
+	}{
+		{storage.EventQuery{Key: "issue/1"}, []string{"INDEX events_key (<expr>=? AND <expr>=? AND sequence>? AND sequence<?)", "INDEX events_key (<expr>=? AND <expr>>? AND <expr><?)"}},
+		{storage.EventQuery{Key: "issue/1", Type: "a.b", Within: []domain.ID{"a", ""}}, []string{"INDEX events_key ("}},
+		{storage.EventQuery{WorkID: "w"}, []string{"INDEX events_work (<expr>=? AND sequence>? AND sequence<?)", "INDEX events_routed_work (<expr>=? AND sequence>? AND sequence<?)"}},
+		{storage.EventQuery{WorkID: "w", Type: "a.b", Within: []domain.ID{"a", ""}}, []string{"INDEX events_work ("}},
+	} {
+		for _, newest := range []bool{false, true} {
+			q.q.Newest, q.q.Limit = newest, 200
+			query, args := liveEventFields.query("record", q.q)
+			p := plan(query, args)
+			ok := strings.HasPrefix(p, "SEARCH events USING INTEGER PRIMARY KEY (rowid=?)") && !strings.Contains(p, "SCAN events") && !strings.Contains(p, "TEMP B-TREE")
+			for _, want := range q.want {
+				ok = ok && strings.Contains(p, "COVERING "+want)
+			}
+			if !ok {
+				t.Errorf("the event query %+v: %s", q.q, p)
+			}
+		}
+	}
+	for _, newest := range []bool{false, true} {
+		q, args := liveEventFields.query("record", storage.EventQuery{Type: domain.TypeExecutionUsage, Within: []domain.ID{"a", ""}, Newest: newest, Limit: 200})
+		if p := plan(q, args); !strings.HasPrefix(p, "SEARCH events USING INDEX events_type (<expr>=? AND sequence>? AND sequence<?)") || strings.Contains(p, "TEMP B-TREE") {
+			t.Errorf("the event query of a type, newest %v: %s", newest, p)
+		}
+	}
 	keys := []domain.CorrelationKey{{Source: "github", ExternalID: "1"}, {Source: "slack", ExternalID: "2"}}
 	for _, target := range []storage.InputTarget{{Work: "w", Keys: keys}, {Work: "w"}, {Keys: keys[:1]}} {
 		for _, bounds := range [][2]uint64{{0, 0}, {10, 500}} {

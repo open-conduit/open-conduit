@@ -354,6 +354,10 @@ func (t *transaction) CorrelationEvents(key domain.CorrelationKey, after uint64,
 	}
 	return out, nil
 }
+func (t *transaction) QueryEvents(q storage.EventQuery) ([]domain.AcceptedEvent, error) {
+	all, err := t.Events(q.After, 0)
+	return storage.SelectEvents(all, q), err
+}
 func (t *transaction) SetEventScope(id, scope domain.ID) error {
 	a, err := t.Event(id)
 	if err != nil {

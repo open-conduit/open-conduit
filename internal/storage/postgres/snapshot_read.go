@@ -454,6 +454,14 @@ func (t snapshotTx) TypeEvents(eventType string, scopes []domain.ID, after uint6
 func (t snapshotTx) CorrelationEvents(key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error) {
 	return t.events(false, after, func(e eventEntry) bool { return e.key != nil && *e.key == key }, limit)
 }
+func (t snapshotTx) QueryEvents(q storage.EventQuery) ([]domain.AcceptedEvent, error) {
+	found, err := t.events(false, q.After, func(e eventEntry) bool {
+		return (q.Key == "" || e.key != nil && storage.UnderKey(e.key.ExternalID, q.Key)) &&
+			(q.WorkID == "" || domain.ID(e.work) == q.WorkID || domain.ID(e.routedWork) == q.WorkID) &&
+			(q.Type == "" || e.typ == q.Type)
+	}, 0)
+	return storage.SelectEvents(found, q), err
+}
 func (t snapshotTx) LatestSequence() (uint64, error) { return t.s.sequence, nil }
 func (t snapshotTx) Work(id domain.ID) (domain.Work, error) {
 	w, ok := t.s.works[id]

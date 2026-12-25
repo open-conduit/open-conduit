@@ -33,7 +33,7 @@ func archivedHistory(t *testing.T, h *managementHarness) storage.EventHistory {
 	t.Cleanup(func() { archive.Close() })
 	accept := func(tx storage.Tx, id, scope, cause string) (domain.AcceptedEvent, error) {
 		now := h.clock.Now()
-		a, _, e := tx.AcceptEvent(domain.Event{ID: domain.ID(id), Type: "test.history", Source: "test", DeliveryID: id, CausationID: domain.ID(cause), OccurredAt: now, ReceivedAt: now,
+		a, _, e := tx.AcceptEvent(domain.Event{ID: domain.ID(id), Type: "test.history", Source: "test", DeliveryID: id, CausationID: domain.ID(cause), CorrelationKey: &domain.CorrelationKey{Source: "test", ExternalID: "thread"}, OccurredAt: now, ReceivedAt: now,
 			Data: domain.Payload{Schema: "test.history.v1", Data: json.RawMessage(`{"secret":"` + id + `"}`)}})
 		if e != nil {
 			return a, e
@@ -112,6 +112,18 @@ func TestManagementReadsEventsAcrossTheArchive(t *testing.T) {
 	}
 	if !reflect.DeepEqual(ids, []string{"history-root", "history-child"}) {
 		t.Fatalf("listed %v", ids)
+	}
+	if page, err = c.Events(ctx, url.Values{"key": {"thread"}, "sort": {"-sequence"}, "limit": {"2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 2 || page.Items[0].ID != "history-foreign" || page.Items[1].ID != "history-child" || page.NextCursor == "" {
+		t.Fatalf("the newest two of a key: %+v", page)
+	}
+	if page, err = c.Events(ctx, url.Values{"key": {"thread"}, "sort": {"-sequence"}, "limit": {"2"}, "cursor": {page.NextCursor}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 || page.Items[0].ID != "history-root" || page.Items[0].Data == nil || page.NextCursor != "" {
+		t.Fatalf("the page before them: %+v", page)
 	}
 	chain, err := c.EventChain(ctx, "history-child")
 	if err != nil || len(chain) != 2 || chain[1].ID != "history-root" {

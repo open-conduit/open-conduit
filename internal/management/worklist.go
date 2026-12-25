@@ -64,10 +64,16 @@ type workFilter struct {
 	updatedAfter time.Time
 	words        []string
 	sort         string
+	// under is the key filter: Work owning that key or one beneath it.
+	under string
 }
 
 func parseWorkFilter(q listQuery) (workFilter, error) {
-	f := workFilter{q: q, sort: q.filters["sort"]}
+	key, err := keyFilter(q)
+	if err != nil {
+		return workFilter{}, err
+	}
+	f := workFilter{q: q, sort: q.filters["sort"], under: key}
 	if f.sort == "" {
 		f.sort = workSorts[0]
 	} else if !slices.Contains(workSorts, f.sort) {
@@ -90,6 +96,7 @@ func (f workFilter) cheap(w domain.Work) bool {
 	q := f.q
 	return (f.within == nil || slices.Contains(f.within, w.ScopeID)) && match(q, "scope_id", string(w.ScopeID)) && matchAny(q, "state", string(w.State)) && match(q, "kind", w.Kind) &&
 		match(q, "parent_id", string(w.ParentID)) && match(q, "source", workSource(w)) && match(q, "executor", w.LatestExecutor) &&
+		(storage.WorkQuery{Key: f.under}).Matches(w) &&
 		(f.updatedAfter.IsZero() || !w.UpdatedAt.Before(f.updatedAfter))
 }
 
@@ -218,7 +225,7 @@ func (f workFilter) storageQuery(sources []string) storage.WorkQuery {
 		}
 	}
 	q.ScopeID, q.Kind, q.ParentID = domain.ID(f.q.filters["scope_id"]), f.q.filters["kind"], domain.ID(f.q.filters["parent_id"])
-	q.Executor = f.q.filters["executor"]
+	q.Executor, q.Key = f.q.filters["executor"], f.under
 	q.Within = f.within
 	return q
 }

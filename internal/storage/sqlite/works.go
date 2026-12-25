@@ -67,16 +67,25 @@ var workIndexes = []string{
 	`CREATE INDEX IF NOT EXISTS works_parent ON works(parent_id)`,
 }
 
-// workWhere is q's filters as a condition on works, with its arguments.
+// workWhere is q's filters as a condition on works, with its arguments. A
+// key names a few Work, so it drives the read: the other filters are then
+// checked on those, each behind a unary plus so that the planner can't
+// drive it by one of them.
 func workWhere(q storage.WorkQuery) (string, []any) {
 	conds, args := []string{"1"}, []any{}
+	field := func(expr string) string {
+		if q.Key != "" {
+			return "+" + expr
+		}
+		return expr
+	}
 	in := func(expr string, values []string) {
 		marks := make([]string, len(values))
 		for i, v := range values {
 			marks[i] = "?"
 			args = append(args, v)
 		}
-		conds = append(conds, expr+" IN ("+strings.Join(marks, ",")+")")
+		conds = append(conds, field(expr)+" IN ("+strings.Join(marks, ",")+")")
 	}
 	if len(q.States) > 0 {
 		states := make([]string, len(q.States))
@@ -86,7 +95,7 @@ func workWhere(q storage.WorkQuery) (string, []any) {
 		in(workState, states)
 	}
 	if q.ScopeID != "" {
-		conds, args = append(conds, "scope_id=?"), append(args, string(q.ScopeID))
+		conds, args = append(conds, field("scope_id")+"=?"), append(args, string(q.ScopeID))
 	}
 	if q.Within != nil {
 		if len(q.Within) == 0 {
@@ -99,20 +108,27 @@ func workWhere(q storage.WorkQuery) (string, []any) {
 			in("scope_id", within)
 		}
 	}
+	if q.Key != "" {
+		// The primary key leads with the source, which q doesn't name, so
+		// step through the few there are.
+		from, to := storage.KeysBeneath(q.Key)
+		arm := "SELECT work_id FROM (" + distinct("correlations", "source", "", "1") + ") CROSS JOIN correlations WHERE source=v AND external_id"
+		conds, args = append(conds, "id IN ("+arm+"=? UNION ALL "+arm+">=? AND external_id<?)"), append(args, q.Key, from, to)
+	}
 	if q.Kind != "" {
-		conds, args = append(conds, workKind+"=?"), append(args, q.Kind)
+		conds, args = append(conds, field(workKind)+"=?"), append(args, q.Kind)
 	}
 	if q.ParentID != "" {
-		conds, args = append(conds, "parent_id=?"), append(args, string(q.ParentID))
+		conds, args = append(conds, field("parent_id")+"=?"), append(args, string(q.ParentID))
 	}
 	if len(q.Sources) > 0 {
 		in(workSource, q.Sources)
 	}
 	if q.Executor != "" {
-		conds, args = append(conds, workExecutor+"=?"), append(args, q.Executor)
+		conds, args = append(conds, field(workExecutor)+"=?"), append(args, q.Executor)
 	}
 	if !q.UpdatedSince.IsZero() {
-		conds, args = append(conds, workUpdated+">=?"), append(args, q.UpdatedSince.UnixNano())
+		conds, args = append(conds, field(workUpdated)+">=?"), append(args, q.UpdatedSince.UnixNano())
 	}
 	return strings.Join(conds, " AND "), args
 }

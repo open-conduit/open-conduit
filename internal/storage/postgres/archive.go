@@ -51,7 +51,14 @@ var archiveStatements = []string{
 	`CREATE INDEX archived_events_scope ON archived_events(scope_id, sequence)`,
 	`CREATE INDEX archived_events_type ON archived_events(event_type, scope_id, sequence)`,
 	`CREATE INDEX archived_events_correlation ON archived_events(correlation_source, correlation_id, sequence)`,
+	archivedEventsKey,
 }
+
+// archivedEventsKey orders keys by their bytes, whatever the database's
+// collation, so that those beneath one (storage.UnderKey) are a range. An
+// archive made before it gains it when it is opened, and an older binary
+// that opens the archive keeps it current.
+const archivedEventsKey = `CREATE INDEX IF NOT EXISTS archived_events_key ON archived_events(correlation_source COLLATE "C", correlation_id COLLATE "C", sequence)`
 
 // archiveKey is the advisory lock every PutEvents takes, so two processes
 // writing one archive do it in turn. Creating the tables takes migrateKey,
@@ -137,7 +144,14 @@ func (a *eventArchive) migrate(ctx context.Context) error {
 		if n > archiveSchemaVersion {
 			return fmt.Errorf("postgres: event archive %s: %w (archive schema %d; this binary supports %d)", a.loc.described, storage.ErrSchemaNewer, n, archiveSchemaVersion)
 		}
-		return nil
+		var indexed bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname=$1 AND indexname='archived_events_key')`, a.loc.schema).Scan(&indexed); err != nil || indexed {
+			return mapError(err)
+		}
+		if _, err = tx.ExecContext(ctx, archivedEventsKey); err != nil {
+			return fmt.Errorf("postgres: indexing the event archive: %w", mapError(err))
+		}
+		return mapError(tx.Commit())
 	}
 	if err = ensureSchema(ctx, tx, a.loc.schema); err != nil {
 		return err

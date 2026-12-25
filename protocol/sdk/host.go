@@ -291,12 +291,23 @@ func (h *Host) Works(ctx context.Context, scope domain.ID) ([]domain.Work, error
 // its indexes, a page of at most protocol.MaxWorksPage at a time, so the
 // cost follows the Work q selects, not every Work ever made. With
 // correlation set it is the Work owning that key, if q selects it. q.Within
-// is the host's to set and is ignored.
+// is the host's to set and is ignored. The protocol doesn't carry q.Key, so
+// with it the cost follows the Work the rest of q selects.
 func (h *Host) QueryWorks(ctx context.Context, q storage.WorkQuery, correlation *domain.CorrelationKey) ([]domain.Work, error) {
 	if !q.Order.Valid() || q.Limit < 0 {
 		return nil, storage.ErrInvalid
 	}
 	q.Within = nil
+	if q.Key != "" {
+		rest := q
+		rest.Key, rest.After, rest.Limit = "", nil, 0
+		works, err := h.QueryWorks(ctx, rest, correlation)
+		if err != nil {
+			return nil, err
+		}
+		page, _ := storage.SelectWorks(works, q)
+		return page, nil
+	}
 	all := []domain.Work{}
 	for {
 		page := protocol.MaxWorksPage

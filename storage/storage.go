@@ -157,6 +157,12 @@ type Tx interface {
 	// archive. Its cost follows the key's own Events, not retained history.
 	// A key with an empty part is an empty page.
 	CorrelationEvents(key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error)
+	// QueryEvents returns the Events q selects (EventQuery), in sequence
+	// order or, with q.Newest, the latest first: the read behind a list an
+	// operator filters. Its cost follows the Events of the first of q's
+	// Key, WorkID, Type and Within that is given, not retained history.
+	// SelectEvents gives its meaning.
+	QueryEvents(q EventQuery) ([]domain.AcceptedEvent, error)
 	// LatestSequence is the last accepted sequence visible to this
 	// transaction, zero before any event. Every Event at or below it is
 	// visible too (see Sequences above).
@@ -174,12 +180,13 @@ type Tx interface {
 	// marked Retired. Event and EventByDelivery answer with the tombstone, so
 	// a redelivery is still a duplicate, its ID and delivery stay taken (by
 	// a new Event or a Timer's), and a new Event, a Timer, an attempt's
-	// trigger or a Wait's wake can still cite it. The list reads (Events, WorkEvents,
-	// ScopeEvents, TypeEvents, CorrelationEvents and the unrouted reads) omit it, as a gap in
-	// the sequence, and LatestSequence and later sequences never go back
-	// past it. Its routing and scope stay fixed: the same MarkRouted again
-	// is nil, and any change is ErrConflict. Retiring it again is nil, an
-	// unrouted Event is ErrInvalid and an unknown one ErrNotFound.
+	// trigger or a Wait's wake can still cite it. The list reads (Events,
+	// WorkEvents, ScopeEvents, TypeEvents, CorrelationEvents, QueryEvents and
+	// the unrouted reads) omit it, as a gap in the sequence, and
+	// LatestSequence and later sequences never go back past it. Its routing
+	// and scope stay fixed: the same MarkRouted again is nil, and any change
+	// is ErrConflict. Retiring it again is nil, an unrouted Event is
+	// ErrInvalid and an unknown one ErrNotFound.
 	RetireEvent(eventID domain.ID) error
 	// Tombstones lists what RetireEvent left, in sequence order, exclusively
 	// after after, at most limit (zero is all), so a backup can walk it

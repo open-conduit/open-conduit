@@ -116,6 +116,18 @@ func identifierText(s storage.Store) error {
 				e, err := tx.CorrelationEvents(domain.CorrelationKey{Source: "test", ExternalID: bad.text}, 0, 0)
 				return empty(len(e), err)
 			}},
+			{"an event query by key", func(tx storage.Tx) error {
+				e, err := tx.QueryEvents(storage.EventQuery{Key: bad.text})
+				return empty(len(e), err)
+			}},
+			{"an event query by scope", func(tx storage.Tx) error {
+				e, err := tx.QueryEvents(storage.EventQuery{Within: []domain.ID{badID}})
+				return empty(len(e), err)
+			}},
+			{"a Work query by key", func(tx storage.Tx) error {
+				w, err := tx.QueryWorks(storage.WorkQuery{Key: bad.text})
+				return empty(len(w), err)
+			}},
 			{"events of a Work", func(tx storage.Tx) error { e, err := tx.WorkEvents(badID, 0, 0); return empty(len(e), err) }},
 			{"events in a scope", func(tx storage.Tx) error {
 				e, err := tx.ScopeEvents([]domain.ID{badID}, 0, 0)
