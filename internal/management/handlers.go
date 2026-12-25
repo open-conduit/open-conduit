@@ -1929,6 +1929,7 @@ func (s *Server) toolbeltCall(c *call) (int, any, error) {
 		WorkID      string          `json:"work_id"`
 		ExecutionID string          `json:"execution_id"`
 		Capability  string          `json:"capability"`
+		Retry       bool            `json:"retry"`
 	}
 	if err := c.decodeInto(&in); err != nil {
 		return 0, nil, err
@@ -1951,7 +1952,7 @@ func (s *Server) toolbeltCall(c *call) (int, any, error) {
 	if in.Capability != "" {
 		return 0, nil, &extension.OperationError{Code: extension.CodeCapabilityOnly, Message: extension.DescribeCapabilityCall(in.Capability, domain.Payload{Data: in.Input}).Direct}
 	}
-	call := extension.ToolCall{Operation: in.Operation, ScopeID: domain.ID(in.ScopeID), WorkID: domain.ID(in.WorkID), ExecutionID: domain.ID(in.ExecutionID)}
+	call := extension.ToolCall{Operation: in.Operation, ScopeID: domain.ID(in.ScopeID), WorkID: domain.ID(in.WorkID), ExecutionID: domain.ID(in.ExecutionID), Retry: in.Retry}
 	// On an execution's own socket the call asserts that execution, so a
 	// token issued to any other execution is refused by the toolbelt.
 	if id := scopedExecution(c.ctx); id != "" {

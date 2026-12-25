@@ -41,6 +41,7 @@ type Executor struct {
 	OnInject                                       func(context.Context, domain.ID, domain.Event) error
 	OnInterrupt                                    func(context.Context, domain.ID) error
 	OnTakenIn                                      func(context.Context, domain.ID) ([]domain.ID, error)
+	OnResume                                       func(context.Context, extension.RunRequest, domain.Payload) (extension.RunHandle, error)
 }
 
 func (e *Executor) Capabilities() domain.Capabilities {
@@ -117,7 +118,13 @@ func (e *Executor) Interrupt(ctx context.Context, id domain.ID) error {
 	}
 	return nil
 }
-func (e *Executor) Resume(context.Context, extension.RunRequest, domain.Payload) (extension.RunHandle, error) {
+func (e *Executor) Resume(ctx context.Context, r extension.RunRequest, p domain.Payload) (extension.RunHandle, error) {
+	e.Mu.Lock()
+	hook := e.OnResume
+	e.Mu.Unlock()
+	if hook != nil {
+		return hook(ctx, r, p)
+	}
 	return nil, errors.New("this executor does not resume; use WaitExecutor")
 }
 func (e *Executor) Counts() (int, int, int, int) {

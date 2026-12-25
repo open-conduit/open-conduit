@@ -86,8 +86,20 @@ func newToolbeltHarness(t *testing.T, mode string) *toolbeltHarness {
 // newToolbeltHarnessRouting is newToolbeltHarness with its own route handler.
 func newToolbeltHarnessRouting(t *testing.T, mode string, handler extension.RouteHandler) *toolbeltHarness {
 	t.Helper()
+	return newToolbeltHarnessOf(t, mode, handler, domain.Capabilities{Toolbelt: extension.ToolbeltCLI})
+}
+
+// newResumingToolbeltHarness is newToolbeltHarness with an executor whose
+// parked attempt goes on as the same execution when it is woken.
+func newResumingToolbeltHarness(t *testing.T) *toolbeltHarness {
+	t.Helper()
+	return newToolbeltHarnessOf(t, "persistent", routingHandlerFunc(routingDecision), domain.Capabilities{Toolbelt: extension.ToolbeltCLI, Resume: true})
+}
+
+func newToolbeltHarnessOf(t *testing.T, mode string, handler extension.RouteHandler, capabilities domain.Capabilities) *toolbeltHarness {
+	t.Helper()
 	o := routingOptions(handler, "queue")
-	o.Capabilities = domain.Capabilities{Toolbelt: extension.ToolbeltCLI}
+	o.Capabilities = capabilities
 	f, executor := schedulerFixture(t, mode, o)
 	base := f.Driver.(*schedulerDriver)
 	h := &toolbeltHarness{f: f, executor: executor, echoes: new(int), served: new(int), deny: new(bool), connection: new(string), mu: &sync.Mutex{}, records: new([]observability.Record)}

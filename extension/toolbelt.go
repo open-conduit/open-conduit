@@ -150,7 +150,19 @@ type ToolCall struct {
 	// capability, and a call naming a capability its operation doesn't
 	// serve is refused too.
 	Capability string
+	// Retry says an earlier try of this same call, made without a request
+	// ID, broke off unanswered, so it may have been carried out. The host
+	// makes the call only where that can't do it twice, and otherwise
+	// refuses it as CodeCallInterrupted. It is no part of what the call
+	// asks for, so it stays out of the identity a kept result is found by.
+	Retry bool `json:"-"`
 }
+
+// CodeCallInterrupted is the OperationError code of a call made again
+// (ToolCall.Retry) that the host can't tell the end of: the daemon stopped
+// while carrying it out, and without a request ID nothing says whether it
+// finished.
+const CodeCallInterrupted = "call_interrupted"
 
 // CancelRequest is cancel_work's input: the child Work to cancel and,
 // optionally, why (at most MaxCancelReason bytes). The host allows it only

@@ -234,6 +234,11 @@ type toolbeltReplay struct {
 	// execution has finished; records written before them are kept.
 	Execution domain.ID `json:",omitempty"`
 	At        time.Time `json:",omitzero"`
+	// Operation, RequestID and Timed are set only on the record of the call
+	// that released the authority (releasingToolCall).
+	Operation string `json:",omitempty"`
+	RequestID string `json:",omitempty"`
+	Timed     bool   `json:",omitempty"`
 }
 
 func NewToolbelt(store storage.Store, now func() time.Time, router *Router, options ToolbeltOptions) (*Toolbelt, error) {
@@ -1100,8 +1105,8 @@ func hasData(output domain.Payload) bool {
 
 // CallRequest replays a committed result for the same execution, operation and
 // request ID while authority is still valid. Reuse with a different body is
-// ErrRequestConflict. Wait/outcome release authority, so duplicates after a lost
-// response fail authorization and must be resolved by inspection.
+// ErrRequestConflict. A wait or outcome releases the authority, and only that
+// same call made again is answered after it (repeatInTx).
 func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c extension.ToolCall) (out extension.ToolResult, err error) {
 	defer func() {
 		if errors.Is(err, storage.ErrLeaseLost) {
@@ -1207,6 +1212,9 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 	if requestID != "" && serves == "" && len(secret) == 0 {
 		replayKey = identity(string(a.ExecutionID), c.Operation, requestID)
 	}
+	// Taken before the input is changed for the handler (an inlined file).
+	releasing := releasingCall(a.ExecutionID, requestID, c)
+	releasing.keep = serves == "" && len(secret) == 0
 	ref := a.Lease
 	now := t.now()
 	if !builtinOperation(c.Operation) {
@@ -1227,10 +1235,15 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		var replay *toolbeltReplay
 		var snapshot string
 		err = storage.View(ctx, t.store, now, func(tx storage.Tx) error {
-			if _, _, _, _, e := t.authorizedInTx(tx, digest); e != nil {
+			replay = nil
+			_, _, _, state, e := t.authorizedInTx(tx, digest)
+			if errors.Is(e, extension.ErrAuthorityReleased) {
+				replay, e = releasing.repeatInTx(tx, state, e)
 				return e
 			}
-			var e error
+			if e != nil {
+				return e
+			}
 			if a.Resource != nil {
 				if _, snapshot, e = WorkResourceInTx(tx, a.WorkID, *a.Resource); e != nil {
 					return e
@@ -1256,6 +1269,12 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		op := t.operations[c.Operation]
 		owner := t.owners[c.Operation]
 		t.mu.RUnlock()
+		if c.Retry && requestID == "" && op.Wait == nil && len(secret) == 0 {
+			// The try before may have run the handler, and nothing says. A
+			// wait would have released the authority, and a secret is asked
+			// for afresh each time.
+			return out, interrupted(c.Operation)
+		}
 		handlerAuthority := a
 		handlerAuthority.Operations = append([]string(nil), a.Operations...)
 		handlerAuthority.EventTypes = append([]string(nil), a.EventTypes...)
@@ -1295,7 +1314,8 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		if plan != nil {
 			// The gate parks the caller in place of the call: the operation
 			// does not run, and the gate's registration owns the Wait.
-			return t.declarePlan(hctx, record, digest, gate, handlerAuthority, *plan, false)
+			releasing.keep = true // the gate's answer, not the operation's
+			return t.declarePlan(hctx, record, digest, gate, handlerAuthority, *plan, false, releasing)
 		}
 		if op.Emit != nil {
 			return t.translatedEmit(hctx, digest, owner, op, handlerAuthority, c.Input, replayKey, hash)
@@ -1312,7 +1332,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 						return out, e
 					}
 				}
-				return t.declarePlan(hctx, record, digest, owner, handlerAuthority, plan, op.Name == extension.AcquireResource)
+				return t.declarePlan(hctx, record, digest, owner, handlerAuthority, plan, op.Name == extension.AcquireResource, releasing)
 			}
 			ran, output = true, plan.Output
 		} else {
@@ -1350,6 +1370,11 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		})
 		return out, err
 	}
+	if c.Retry && requestID == "" && c.Operation == extension.CreateWork && c.Child != nil && c.Child.ID == "" {
+		// Any other builtin made again finds what it did: the Event's
+		// delivery, the ended child, the declaration.
+		return out, interrupted(c.Operation)
+	}
 	var takenIn []domain.ID
 	if c.Operation == extension.Wait || c.Operation == extension.DeclareOutcome {
 		takenIn = t.takenIn(ctx, a.ExecutionID)
@@ -1367,6 +1392,13 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 	err = transact(func(tx storage.Tx) error {
 		out, refusal = extension.ToolResult{}, nil
 		_, x, w, state, e := t.authorizedInTx(tx, digest)
+		if errors.Is(e, extension.ErrAuthorityReleased) {
+			again, e := releasing.repeatInTx(tx, state, e)
+			if again != nil {
+				out = again.Result
+			}
+			return e
+		}
 		if e != nil {
 			return e
 		}
@@ -1498,7 +1530,10 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			planned := *decl.Wait
 			out.Wait = &planned
 		}
-		if replayKey != "" && c.Operation != extension.Wait && c.Operation != extension.DeclareOutcome {
+		if c.Operation == extension.Wait || c.Operation == extension.DeclareOutcome {
+			return releasing.putInTx(tx, out, t.now())
+		}
+		if replayKey != "" {
 			return putJSON(tx, requestNamespace, replayKey, toolbeltReplay{Hash: hash, Result: out, Execution: a.ExecutionID, At: t.now()})
 		}
 		return nil
