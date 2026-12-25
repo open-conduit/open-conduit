@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -43,6 +44,55 @@ func TestEventArchiveIsSharedAndRegistered(t *testing.T) {
 	}
 	if shared, stated := r.SharesLocation(); !shared || !stated {
 		t.Fatalf("SharesLocation = %v, %v; want shared, stated", shared, stated)
+	}
+}
+
+// An archive made before archived_events_key gains it when it is opened, so a
+// key is looked up in it by an index too, and keeps what it held.
+func TestEventArchiveGainsTheKeyIndex(t *testing.T) {
+	testDSN(t)
+	ctx := context.Background()
+	location := freshLocation(t)
+	indexed := func() (n int) {
+		t.Helper()
+		db, err := sql.Open("pgx", location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if err := db.QueryRow("SELECT count(*) FROM pg_indexes WHERE schemaname=$1 AND indexname='archived_events_key'", schemaOf(t, location)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	a, err := postgres.ArchiveBackend.Open(ctx, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	held := domain.AcceptedEvent{Sequence: 1, Routed: true, ScopeID: "scope", Event: domain.Event{ID: "held", Type: "test.changed", Source: "test", DeliveryID: "held", OccurredAt: now, ReceivedAt: now,
+		CorrelationKey: &domain.CorrelationKey{Source: "test", ExternalID: "issue/12/generation/2"}}}
+	if err = errors.Join(a.PutEvents(ctx, []domain.AcceptedEvent{held}), a.Close()); err != nil {
+		t.Fatal(err)
+	}
+	raw(t, location, "DROP INDEX archived_events_key")
+	if n := indexed(); n != 0 {
+		t.Fatalf("the older archive has %d key indexes", n)
+	}
+	for range 2 {
+		if a, err = postgres.ArchiveBackend.Open(ctx, location); err != nil {
+			t.Fatal(err)
+		}
+		got, err := a.QueryEvents(ctx, storage.EventQuery{Key: "issue/12", Newest: true, Limit: 1})
+		if err != nil || len(got) != 1 || got[0].Event.ID != "held" {
+			t.Fatalf("the key's Events after opening: %+v, %v", got, err)
+		}
+		if err = a.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if n := indexed(); n != 1 {
+			t.Fatalf("opened, the archive has %d key indexes, want 1", n)
+		}
 	}
 }
 

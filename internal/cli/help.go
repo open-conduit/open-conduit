@@ -128,7 +128,7 @@ var helpGroups = []helpGroup{
 		{"executions", `  executions list [--scope S --work-id --state] [--json] | executions get ID`},
 		{"waits", `  waits list [--scope S --work-id --execution-id --state] [--json] | waits get ID`},
 		{"artifacts", `  artifacts list [--work-id --execution-id --kind] [--json] | artifacts cat ID [--range bytes=A-B]`},
-		{"route", `  route KEY [--scope S] [--limit N]   explain how a key's Events were routed (KEY: ENG-12, issue/ENG-12, #12 or an external ID)
+		{"route", `  route KEY [--scope S] [--limit N]   explain how a key's newest N Events (50) were routed (KEY: ENG-12, issue/ENG-12, #12 or an external ID)
   route --trace TYPE|SAMPLE --scope S [--source SRC] [--key-source S --key-external-id X] [--work-id W] [--schema S --data JSON]
                              dry-run how an Event would route now (nothing is recorded)
   route --samples --scope S  the sample Events the scope's routes offer for --trace`},

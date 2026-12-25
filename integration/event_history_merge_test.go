@@ -22,6 +22,10 @@ func (failingArchive) Event(context.Context, domain.ID) (domain.AcceptedEvent, e
 	return domain.AcceptedEvent{}, errArchiveDown
 }
 
+func (failingArchive) QueryEvents(context.Context, storage.EventQuery) ([]domain.AcceptedEvent, error) {
+	return nil, errArchiveDown
+}
+
 func (failingArchive) Events(context.Context, uint64, int) ([]domain.AcceptedEvent, error) {
 	return nil, errArchiveDown
 }
@@ -131,6 +135,33 @@ func TestEventHistoryReadsAcrossTheArchive(t *testing.T) {
 				t.Fatalf("%s paged: got %v, want %v", name, paged, all)
 			}
 		}
+		// A query merges both sides in either order, its limit taken from
+		// the end it starts at; the archive's record past this view (beyond)
+		// takes up none of it.
+		for _, q := range []struct {
+			q    storage.EventQuery
+			want []domain.ID
+		}{
+			{storage.EventQuery{}, all},
+			{storage.EventQuery{After: 1, Limit: 2}, []domain.ID{"e2", "e3"}},
+			{storage.EventQuery{Newest: true}, []domain.ID{"e5", "e4", "e3", "e2", "e1"}},
+			{storage.EventQuery{Newest: true, Limit: 1}, []domain.ID{"e5"}},
+			{storage.EventQuery{Newest: true, Limit: 2, Before: 5}, []domain.ID{"e4", "e3"}},
+			{storage.EventQuery{Newest: true, Limit: 2, Before: 3, Type: "test.history", Within: []domain.ID{"scope"}}, []domain.ID{"e2", "e1"}},
+		} {
+			got, e := h.QueryEvents(ctx, tx, q.q)
+			if e != nil {
+				return e
+			}
+			if ids := historyIDs(got); !reflect.DeepEqual(ids, q.want) {
+				t.Errorf("query %+v: got %v, want %v", q.q, ids, q.want)
+			}
+			for _, a := range got {
+				if a.Retired || len(a.Event.Data.Data) == 0 {
+					t.Errorf("query %+v: %s came back without its payload", q.q, a.Event.ID)
+				}
+			}
+		}
 		for _, read := range []func() (domain.AcceptedEvent, error){
 			func() (domain.AcceptedEvent, error) { return h.Event(ctx, tx, "e2") },
 			func() (domain.AcceptedEvent, error) { return h.EventByDelivery(ctx, tx, "test", "e2") },
@@ -185,6 +216,9 @@ func TestEventHistoryFailsClosedWhenTheArchiveFails(t *testing.T) {
 	err := storage.View(ctx, store, time.Now(), func(tx storage.Tx) error {
 		if _, e := h.Events(ctx, tx, 0, 0); !errors.Is(e, errArchiveDown) {
 			t.Fatalf("list: %v", e)
+		}
+		if _, e := h.QueryEvents(ctx, tx, storage.EventQuery{Newest: true}); !errors.Is(e, errArchiveDown) {
+			t.Fatalf("query: %v", e)
 		}
 		if _, e := h.Event(ctx, tx, "e2"); !errors.Is(e, errArchiveDown) {
 			t.Fatalf("event: %v", e)

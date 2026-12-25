@@ -588,6 +588,21 @@ func (t *storeTx) CorrelationEvents(key domain.CorrelationKey, after uint64, lim
 	return out, nil
 }
 
+// QueryEvents is answered from Events, or from WorkEvents for one Work's.
+func (t *storeTx) QueryEvents(q storage.EventQuery) ([]domain.AcceptedEvent, error) {
+	read := t.Events
+	if q.WorkID != "" {
+		read = func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
+			return t.WorkEvents(q.WorkID, after, limit)
+		}
+	}
+	all, err := read(q.After, 0)
+	if err != nil {
+		return nil, err
+	}
+	return storage.SelectEvents(all, q), nil
+}
+
 // LatestSequence is the log's latest sequence, through state.sequence: a
 // cursor for Events, which may lie past the last Event of the extension's
 // own scopes.

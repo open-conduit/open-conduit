@@ -38,6 +38,9 @@ func workWhere(q storage.WorkQuery, a *args) string {
 			conds = append(conds, "scope_id=ANY("+a.add(ids(q.Within))+")")
 		}
 	}
+	if q.Key != "" {
+		conds = append(conds, "id IN (SELECT work_id FROM correlations WHERE "+underKey("correlations", "source", "external_id", q.Key, a)+")")
+	}
 	if q.Kind != "" {
 		conds = append(conds, "kind="+a.add(q.Kind))
 	}

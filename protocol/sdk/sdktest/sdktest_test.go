@@ -374,6 +374,62 @@ func TestStoreWorkReadsFollowWhatTheySelect(t *testing.T) {
 	}
 }
 
+// The protocol carries no key filter and no event query, so sdk.Store answers
+// both itself, over what the host sends: the Work owning a key or one
+// beneath it, however far into a long list, and a key's newest Events.
+func TestStoreSelectsByKey(t *testing.T) {
+	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	var works []domain.Work
+	for i := range 2500 {
+		key := fmt.Sprintf("issue/%d", 1000+i)
+		if i == 2100 {
+			key = "issue/12"
+		} else if i == 2400 {
+			key = "issue/12/generation/2"
+		}
+		works = append(works, domain.Work{ID: domain.ID(fmt.Sprintf("w-%04d", i)), Kind: "acme.job", ScopeID: "s1", State: domain.WorkCompleted,
+			CorrelationKeys: []domain.CorrelationKey{{Source: "acme", ExternalID: key}}, CreatedAt: at.Add(time.Duration(i) * time.Second), UpdatedAt: at})
+	}
+	var events []domain.Event
+	for i, key := range []string{"issue/12", "issue/120", "issue/12/generation/2", "issue/12", "issue/13"} {
+		id := domain.ID(fmt.Sprintf("e%d", i+1))
+		events = append(events, domain.Event{ID: id, Type: "acme.changed", Source: "acme", DeliveryID: string(id), WorkID: "w-2100", OccurredAt: at, ReceivedAt: at, CorrelationKey: &domain.CorrelationKey{Source: "acme", ExternalID: key}})
+	}
+	var owners []string
+	var newest, ofWork []domain.AcceptedEvent
+	h := sdktest.New(t, task(func(ctx context.Context, h *sdk.Host) error {
+		return sdk.NewStore(h).Transact(ctx, storage.Guard{}, func(tx storage.Tx) error {
+			for _, limit := range []int{0, 1} {
+				ws, err := tx.QueryWorks(storage.WorkQuery{Key: "issue/12", Order: storage.WorkCreatedDesc, Limit: limit})
+				if err != nil {
+					return err
+				}
+				for _, w := range ws {
+					owners = append(owners, string(w.ID))
+				}
+			}
+			var err error
+			if newest, err = tx.QueryEvents(storage.EventQuery{Key: "issue/12", Newest: true, Limit: 2}); err != nil {
+				return err
+			}
+			ofWork, err = tx.QueryEvents(storage.EventQuery{WorkID: "w-2100", Before: 5, Newest: true, Limit: 1})
+			return err
+		})
+	}), sdktest.WithScopes(domain.Scope{ID: "s1"}), sdktest.WithWorks(works...), sdktest.WithEvents("s1", events...))
+	if err := h.RunTask(context.Background(), "acme-sync"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(owners, []string{"w-2400", "w-2100", "w-2400"}) {
+		t.Errorf("Work owning the key, all and then the latest: %v", owners)
+	}
+	if len(newest) != 2 || newest[0].Event.ID != "e4" || newest[1].Event.ID != "e3" {
+		t.Errorf("the key's newest two Events: %+v", newest)
+	}
+	if len(ofWork) != 1 || ofWork[0].Event.ID != "e4" {
+		t.Errorf("the Work's newest Event before the fifth: %+v", ofWork)
+	}
+}
+
 // TestLeaseFencesTransactions: sdk.Store writes and reads under a guard's
 // lease only while the host says it is held, refuses the guard of an
 // instance, which no extension holds, and refuses a lease outright on a

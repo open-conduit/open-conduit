@@ -154,6 +154,18 @@ func (a weakenedArchive) CorrelationEvents(ctx context.Context, key domain.Corre
 	return out, nil
 }
 
+func (a weakenedArchive) QueryEvents(ctx context.Context, q storage.EventQuery) ([]domain.AcceptedEvent, error) {
+	newest := q.Newest
+	if a.mode == "oldest" {
+		q.Newest = false
+	}
+	out, err := a.EventArchive.QueryEvents(ctx, q)
+	if a.mode == "oldest" && newest {
+		slices.Reverse(out)
+	}
+	return out, err
+}
+
 func TestWeakenedEventArchivesAreRejected(t *testing.T) {
 	for _, negative := range []struct{ mode, name, diagnostic string }{
 		{"payload", "keeps_the_whole_record", "archived record changed"},
@@ -165,6 +177,7 @@ func TestWeakenedEventArchivesAreRejected(t *testing.T) {
 		{"scope", "scope_and_type_reads_select_by_the_record", "scope events"},
 		{"type", "scope_and_type_reads_select_by_the_record", "type events"},
 		{"correlation", "correlation_events_select_by_the_key", "correlation events"},
+		{"oldest", "event_queries_select_order_and_page", "its newest two"},
 		{"forgets", "records_survive_reopen", "records after reopen"},
 		{"unowned", "a_claimed_archive_refuses_another_installation", "want ErrOwnedElsewhere"},
 		{"takeover", "a_forced_take_over_replaces_the_claim", "a forced takeover"},

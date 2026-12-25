@@ -17,7 +17,8 @@ import (
 // several states sorts only the merged pages (one temporary b-tree), not
 // every Work in them. A query by an executor searches that executor's
 // index, so it reads that executor's Work, not every Work its other
-// filters select. A query by a field with no index is the control.
+// filters select, and one by a key reads the Work owning it, whatever its
+// other filters. A query by a field with no index is the control.
 func TestWorkQueriesUseIndexes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "conduit.db")
 	s, err := Open(context.Background(), path)
@@ -55,6 +56,12 @@ func TestWorkQueriesUseIndexes(t *testing.T) {
 		}
 		return false
 	}
+	// byKey is whether a plan finds Work by the keys it owns, and those
+	// through the keys' own index from their first column on.
+	byKey := func(p string) bool {
+		return strings.HasPrefix(p, "SEARCH works USING ") && strings.Contains(p, "sqlite_autoindex_works_1 (id=?)") &&
+			strings.Contains(p, "(source=? AND external_id=?)") && strings.Contains(p, "(source=? AND external_id>? AND external_id<?)") && !strings.Contains(p, "SCAN correlations")
+	}
 	closed := []domain.WorkState{domain.WorkCompleted, domain.WorkFailed, domain.WorkCancelled}
 	at := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 	for _, q := range []storage.WorkQuery{
@@ -68,6 +75,9 @@ func TestWorkQueriesUseIndexes(t *testing.T) {
 		{Executor: "claude", Order: storage.WorkCreated, Limit: 51},
 		{States: []domain.WorkState{domain.WorkCompleted}, ScopeID: "ops", Executor: "claude", Order: storage.WorkCreatedDesc, Limit: 51},
 		{States: closed, UpdatedSince: at, Order: storage.WorkUpdatedDesc, Limit: 51},
+		{Key: "issue/1", Order: storage.WorkCreatedDesc, Limit: 51},
+		{Key: "issue/1", ScopeID: "ops", Order: storage.WorkCreatedDesc, Limit: 51},
+		{Key: "issue/1", States: []domain.WorkState{domain.WorkReady}, Within: []domain.ID{"ops", "eng"}, Executor: "claude", UpdatedSince: at, Order: storage.WorkUpdatedDesc, Limit: 51},
 		{States: closed, ScopeID: "ops", Kind: "x.y", ParentID: "p", Order: storage.WorkCreatedDesc, Limit: 51},
 	} {
 		query, args := queryWorks(q)
@@ -80,16 +90,22 @@ func TestWorkQueriesUseIndexes(t *testing.T) {
 		}
 		byExecutor := func(what, p string) {
 			// With a scope, the scope's index is as narrow a range.
-			if q.Executor != "" && (!strings.Contains(p, "works_executor_") && q.ScopeID == "" || strings.Contains(p, "CORRELATED")) {
+			if q.Key == "" && q.Executor != "" && (!strings.Contains(p, "works_executor_") && q.ScopeID == "" || strings.Contains(p, "CORRELATED")) {
 				t.Errorf("%s %+v doesn't search the executor's index: %s", what, q, p)
 			}
 		}
 		byExecutor("QueryWorks", p)
+		if q.Key != "" && !byKey(p) {
+			t.Errorf("QueryWorks %+v isn't driven by the key: %s", q, p)
+		}
 		query, args = countWorks(q)
 		if p = plan(query, args); scans(p) {
 			t.Errorf("CountWorks %+v scans: %s", q, p)
 		}
 		byExecutor("CountWorks", p)
+		if q.Key != "" && !byKey(p) {
+			t.Errorf("CountWorks %+v isn't driven by the key: %s", q, p)
+		}
 		scopes, sources, executors, args := facetQueries(q)
 		for _, f := range []string{scopes, sources, executors} {
 			if p = plan(f, args); scans(p) {

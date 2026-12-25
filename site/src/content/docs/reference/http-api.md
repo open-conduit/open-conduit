@@ -101,7 +101,7 @@ To follow what runs use, read `GET /v1/events?type=core.execution.usage&after_se
 | `GET` | `/v1/schema` | view | any | – | – |
 | `GET` | `/v1/scopes` | view | list | – | `parent_id`, `enabled`, `may` |
 | `GET` | `/v1/scopes/{id}` | view | scope | – | – |
-| `GET` | `/v1/work` | view | list | – | `scope_id`, `state`, `kind`, `parent_id`, `source`, `executor`, `updated_after`, `q`, `sort`, `with` |
+| `GET` | `/v1/work` | view | list | – | `scope_id`, `state`, `kind`, `parent_id`, `key`, `source`, `executor`, `updated_after`, `q`, `sort`, `with` |
 | `GET` | `/v1/work/facets` | view | list | – | `scope_id`, `state`, `kind` |
 | `GET` | `/v1/work/{id}` | view | work | – | – |
 | `GET` | `/v1/work/{id}/actions` | view | work | – | – |
@@ -117,7 +117,7 @@ To follow what runs use, read `GET /v1/events?type=core.execution.usage&after_se
 | `GET` | `/v1/scopes/{id}/panels` | view | scope | – | – |
 | `GET` | `/v1/scopes/{id}/extensions/{type}/{name}/choices/{field}` | view | scope | – | – |
 | `GET` | `/v1/scopes/{id}/route/samples` | view | scope | – | – |
-| `GET` | `/v1/events` | view | list | – | `scope_id`, `work_id`, `type`, `after_sequence`, `with` |
+| `GET` | `/v1/events` | view | list | – | `scope_id`, `work_id`, `key`, `type`, `after_sequence`, `sort`, `with` |
 | `GET` | `/v1/events/{id}` | view | event | – | – |
 | `GET` | `/v1/events/{id}/route` | view | event | – | – |
 | `GET` | `/v1/executions` | view | list | – | `scope_id`, `work_id`, `state` |

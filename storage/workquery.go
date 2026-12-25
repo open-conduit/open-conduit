@@ -61,6 +61,9 @@ type WorkQuery struct {
 	ScopeID  domain.ID
 	Kind     string
 	ParentID domain.ID
+	// Key is the external ID, whatever its source, of a correlation key the
+	// Work owns: that ID itself or one beneath it (UnderKey).
+	Key string
 	// Within, when not nil, keeps only Work in one of these scopes: an
 	// empty, non-nil Within selects no Work. It is how a reader whose
 	// authority covers some scopes lists only those, so it bounds
@@ -111,6 +114,7 @@ func (q WorkQuery) Matches(w domain.Work) bool {
 		(q.ScopeID == "" || w.ScopeID == q.ScopeID) && (q.Within == nil || slices.Contains(q.Within, w.ScopeID)) &&
 		(q.Kind == "" || w.Kind == q.Kind) &&
 		(q.ParentID == "" || w.ParentID == q.ParentID) &&
+		(q.Key == "" || slices.ContainsFunc(w.CorrelationKeys, func(k domain.CorrelationKey) bool { return UnderKey(k.ExternalID, q.Key) })) &&
 		(len(q.Sources) == 0 || slices.Contains(q.Sources, WorkSource(w))) &&
 		(q.Executor == "" || w.LatestExecutor == q.Executor) &&
 		(q.UpdatedSince.IsZero() || !w.UpdatedAt.Before(q.UpdatedSince))

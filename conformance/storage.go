@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -104,6 +105,7 @@ func StorageCases() []StorageCase {
 		{"event_scope_recorded_once_and_indexed", scopeEvents},
 		{"type_events_follow_type_scope_cursor_and_limit", typeEvents},
 		{"correlation_events_follow_key_cursor_and_limit", correlationEvents},
+		{"event_queries_select_order_and_page", eventQueries},
 		{"unrouted_input_follows_work_attempts_and_keys", unroutedInput},
 		{"work_queries_select_order_page_and_count", workQueries},
 		{"view_reads_committed_state_alongside_writes", viewAlongsideWrites},
@@ -2330,6 +2332,138 @@ func correlationEvents(s storage.Store) error {
 	})
 }
 
+// keyedEvents are the Events a query selects among, for both the live log
+// and the archive: one subject's keys under two sources, one of them nested,
+// and the keys a prefix match or a collation would mistake for them.
+var keyedEvents = []keyedEvent{
+	{"opened", "test.keys", "issue/12", "test.wanted", "", "work", "scope"},
+	{"longer", "test.keys", "issue/120", "test.wanted", "", "", "scope"},
+	{"sibling", "test.keys", "issue/12-draft", "test.wanted", "", "", "scope"},
+	{"none", "", "", "test.wanted", "work", "", "scope"},
+	{"reopened", "test.keys", "issue/12/generation/2", "test.wanted", "", "", "scope"},
+	{"elsewhere", "test.others", "issue/12", "test.wanted", "", "", "other"},
+	{"digit", "test.keys", "issue/12:1", "test.wanted", "", "", "scope"},
+	{"unrecorded", "test.keys", "issue/12", "test.changed", "", "", ""},
+}
+
+// keyedEvent is an Event with the key, type, Work and scope a query selects
+// it by.
+type keyedEvent struct {
+	id                domain.ID
+	source, key, kind string
+	// named is the Work the Event names, and routed the one it went to.
+	named, routed domain.ID
+	scope         domain.ID
+}
+
+func (k keyedEvent) event(now time.Time) domain.Event {
+	e := event(k.id, now)
+	e.Type, e.WorkID = k.kind, k.named
+	if k.source != "" {
+		e.CorrelationKey = &domain.CorrelationKey{Source: k.source, ExternalID: k.key}
+	}
+	return e
+}
+
+// eventQueryCases are queries over keyedEvents, whose sequences seq gives.
+func eventQueryCases(seq map[domain.ID]uint64) []struct {
+	q           storage.EventQuery
+	want, label string
+} {
+	type c = struct {
+		q           storage.EventQuery
+		want, label string
+	}
+	return []c{
+		{storage.EventQuery{Key: "issue/12"}, "opened reopened elsewhere unrecorded", "of a key, whatever its source, and those beneath it"},
+		{storage.EventQuery{Key: "issue/12", Newest: true}, "unrecorded elsewhere reopened opened", "of a key, newest first"},
+		{storage.EventQuery{Key: "issue/12", Newest: true, Limit: 2}, "unrecorded elsewhere", "of a key, its newest two"},
+		{storage.EventQuery{Key: "issue/12", Newest: true, Limit: 2, Before: seq["elsewhere"]}, "reopened opened", "of a key, the page before a cursor"},
+		{storage.EventQuery{Key: "issue/12", Limit: 1, After: seq["opened"]}, "reopened", "of a key, the page after a cursor"},
+		{storage.EventQuery{Key: "issue/12", Within: []domain.ID{"scope"}}, "opened reopened", "of a key in a scope"},
+		{storage.EventQuery{Key: "issue/12", Within: []domain.ID{"scope", ""}, Newest: true}, "unrecorded reopened opened", "of a key in a scope and the unrecorded"},
+		{storage.EventQuery{Key: "issue/12", Type: "test.wanted", Newest: true, Limit: 1}, "elsewhere", "of a key and a type"},
+		{storage.EventQuery{Key: "issue/12", WorkID: "work"}, "opened", "of a key and a Work"},
+		{storage.EventQuery{Key: "issue/12/generation"}, "reopened", "of a key only others are beneath"},
+		{storage.EventQuery{Key: "issue/1"}, "", "of a key others only begin with"},
+		{storage.EventQuery{Key: "issue/%"}, "", "of a key that reads as a pattern"},
+		{storage.EventQuery{WorkID: "work", Newest: true}, "none opened", "of a Work, newest first"},
+		{storage.EventQuery{WorkID: "work", Newest: true, Before: seq["none"]}, "opened", "of a Work, before a cursor"},
+		{storage.EventQuery{Type: "test.wanted", Within: []domain.ID{"other"}}, "elsewhere", "of a type in a scope"},
+		{storage.EventQuery{Type: "test.wanted", Newest: true, Limit: 2}, "digit elsewhere", "of a type, its newest two"},
+		{storage.EventQuery{Within: []domain.ID{"other", ""}, After: seq["opened"], Newest: true}, "unrecorded elsewhere", "in a scope and the unrecorded, newest first"},
+		{storage.EventQuery{After: seq["none"], Before: seq["digit"]}, "reopened elsewhere", "between two sequences"},
+		{storage.EventQuery{After: seq["none"], Newest: true, Limit: 3}, "unrecorded digit elsewhere", "the newest three"},
+		{storage.EventQuery{Key: "issue/12", Within: []domain.ID{}}, "", "in no scope"},
+		{storage.EventQuery{Key: "issue/12", Before: math.MaxUint64}, "opened reopened elsewhere unrecorded", "before a cursor past any sequence"},
+		{storage.EventQuery{Key: "issue/12", After: math.MaxUint64 - 1, Before: math.MaxUint64}, "", "after a cursor past any sequence"},
+	}
+}
+
+// checkEventQueries reads every query of eventQueryCases through read.
+func checkEventQueries(seq map[domain.ID]uint64, read func(storage.EventQuery) ([]domain.AcceptedEvent, error)) error {
+	for _, q := range eventQueryCases(seq) {
+		got, err := read(q.q)
+		if err != nil {
+			return fmt.Errorf("event queries %s: %w", q.label, err)
+		}
+		var found []string
+		for _, a := range got {
+			found = append(found, string(a.Event.ID))
+		}
+		if joined := strings.Join(found, " "); joined != q.want {
+			return fmt.Errorf("event queries %s: %q, want %q", q.label, joined, q.want)
+		}
+	}
+	return nil
+}
+
+// eventQueries: QueryEvents returns exactly the Events a query selects, in
+// either order, between its cursors and within its limit. A key finds the
+// Events carrying it or one beneath it, under every source, and none whose
+// key it only begins; a retired Event is omitted.
+func eventQueries(s storage.Store) error {
+	c := NewClock()
+	if err := seed(s, c); err != nil {
+		return err
+	}
+	return transact(s, c, func(tx storage.Tx) error {
+		if err := tx.PutScope(domain.Scope{ID: "other", Name: "other"}, 0); err != nil {
+			return err
+		}
+		seq := map[domain.ID]uint64{}
+		for _, r := range keyedEvents {
+			a, _, err := tx.AcceptEvent(r.event(c.Now()))
+			if err != nil {
+				return err
+			}
+			seq[r.id] = a.Sequence
+			if r.scope != "" {
+				if err = tx.SetEventScope(r.id, r.scope); err != nil {
+					return err
+				}
+			}
+			if r.routed != "" {
+				if err = tx.MarkRouted(r.id, r.routed, "matched"); err != nil {
+					return err
+				}
+			}
+		}
+		retired := keyedEvents[0]
+		retired.id = "retired"
+		if _, _, err := tx.AcceptEvent(retired.event(c.Now())); err != nil {
+			return err
+		}
+		if err := tx.MarkRouted("retired", "", "ignored"); err != nil {
+			return err
+		}
+		if err := tx.RetireEvent("retired"); err != nil {
+			return err
+		}
+		return checkEventQueries(seq, tx.QueryEvents)
+	})
+}
+
 // scopeEvents: SetEventScope records an Event's scope once, the record
 // keeps it through every rewrite (routing, a duplicate delivery), and
 // ScopeEvents returns exactly the Events recorded in the scopes asked for,
@@ -2568,7 +2702,7 @@ func workQueries(s storage.Store) error {
 		return tx.PutWork(w, w.Revision)
 	}
 	east := time.FixedZone("east", 5*3600)
-	github := []domain.CorrelationKey{{Source: "github.issue", ExternalID: "1"}}
+	github := []domain.CorrelationKey{{Source: "github.issue", ExternalID: "issue/1"}}
 	steps := []struct {
 		d    time.Duration
 		zone *time.Location
@@ -2634,8 +2768,8 @@ func workQueries(s storage.Store) error {
 		}},
 		{2 * time.Second, time.UTC, func(tx storage.Tx) error {
 			// w3 gained its lineage key before its issue's: it is from the
-			// issue.
-			return tx.PutWork(domain.Work{ID: "w3", Kind: "test.objective", ScopeID: "scope", ParentID: "w1", State: domain.WorkReady, CorrelationKeys: []domain.CorrelationKey{domain.LineageKey("w3"), {Source: "github.issue", ExternalID: "3"}}}, 0)
+			// issue. Its last key, from another source, is beneath w1's.
+			return tx.PutWork(domain.Work{ID: "w3", Kind: "test.objective", ScopeID: "scope", ParentID: "w1", State: domain.WorkReady, CorrelationKeys: []domain.CorrelationKey{domain.LineageKey("w3"), {Source: "github.issue", ExternalID: "issue/20"}, {Source: "test.pager", ExternalID: "issue/1/generation/2"}}}, 0)
 		}},
 		// Written five hours east, the time reads later than it is.
 		{5*time.Second + 500*time.Millisecond, east, func(tx storage.Tx) error {
@@ -2700,6 +2834,11 @@ func workQueries(s storage.Store) error {
 			{storage.WorkQuery{ScopeID: "scope", Within: []domain.ID{"other"}}, "", "of a scope outside those within"},
 			{storage.WorkQuery{Kind: "test.other"}, "w2", "of a kind"},
 			{storage.WorkQuery{ParentID: "w1"}, "w3", "of a parent"},
+			{storage.WorkQuery{Key: "issue/1"}, "w1 w3", "owning a key or one beneath it, whatever its source"},
+			{storage.WorkQuery{Key: "issue/1", Order: storage.WorkCreatedDesc, Limit: 1}, "w3", "owning a key, the latest"},
+			{storage.WorkQuery{Key: "issue/1", ScopeID: "scope", States: closed, Executor: "shell"}, "w1", "owning a key, of every other filter"},
+			{storage.WorkQuery{Key: "issue"}, "w1 w3", "owning a key beneath one nobody owns"},
+			{storage.WorkQuery{Key: "issue/2"}, "", "owning a key another's only begins with"},
 			{storage.WorkQuery{Sources: []string{"github.issue"}}, "w1 w3", "from a correlation source"},
 			{storage.WorkQuery{Sources: []string{"test", "test.other"}}, "work w2", "from a source or kind"},
 			{storage.WorkQuery{Executor: "shell"}, "work w1", "whose latest attempt is shell's"},

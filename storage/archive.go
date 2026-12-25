@@ -55,6 +55,8 @@ type EventArchive interface {
 	// CorrelationEvents is Events restricted to those carrying key as their
 	// CorrelationKey. An empty key is an empty page.
 	CorrelationEvents(ctx context.Context, key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error)
+	// QueryEvents returns the records q selects, as Tx.QueryEvents.
+	QueryEvents(ctx context.Context, q EventQuery) ([]domain.AcceptedEvent, error)
 	// Close releases the archive. Calls after it are ErrInvalid.
 	Close() error
 }

@@ -54,6 +54,7 @@ func EventArchiveCases() []EventArchiveCase {
 		{"work_events_follow_naming_and_routing", archiveWorkEvents},
 		{"scope_and_type_reads_select_by_the_record", archiveScopeAndType},
 		{"correlation_events_select_by_the_key", archiveCorrelationEvents},
+		{"event_queries_select_order_and_page", archiveEventQueries},
 		{"records_survive_reopen", archiveReopen},
 		{"a_claimed_archive_refuses_another_installation", archiveRefusesAnotherInstallation},
 		{"a_forced_take_over_replaces_the_claim", archiveTakeOver},
@@ -323,6 +324,28 @@ func archiveCorrelationEvents(t *testing.T, h EventArchiveHarness) error {
 		}
 	}
 	return nil
+}
+
+// archiveEventQueries holds QueryEvents to what the live log's answers.
+func archiveEventQueries(t *testing.T, h EventArchiveHarness) error {
+	a, _, err := openArchive(t, h)
+	if err != nil {
+		return err
+	}
+	seq := map[domain.ID]uint64{}
+	var records []domain.AcceptedEvent
+	for i, k := range keyedEvents {
+		// Alternate months, so an answer in order merges periods.
+		r := archived(k.id, uint64(i+1), archiveMonth.AddDate(0, i%2, 0))
+		data := r.Event.Data
+		r.Event, r.RoutedWorkID, r.ScopeID = k.event(r.Event.ReceivedAt), k.routed, k.scope
+		r.Event.Data = data
+		seq[k.id], records = r.Sequence, append(records, r)
+	}
+	if err = a.PutEvents(archiveCtx, records); err != nil {
+		return err
+	}
+	return checkEventQueries(seq, func(q storage.EventQuery) ([]domain.AcceptedEvent, error) { return a.QueryEvents(archiveCtx, q) })
 }
 
 func archiveReopen(t *testing.T, h EventArchiveHarness) error {

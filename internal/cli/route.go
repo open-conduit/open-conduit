@@ -1,16 +1,23 @@
 package cli
 
 import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/open-conduit/open-conduit/client"
 )
 
 // routeExplanation is `route KEY`: the Work owning the key and, for each
 // Event correlated with it, how the router decided (the durable route
-// decision, so the explanation is what execution actually used).
+// decision, so the explanation is what execution actually used). Both list
+// the newest first.
 type routeExplanation struct {
 	Key    string        `json:"key"`
 	Works  []routeWork   `json:"works"`
@@ -32,23 +39,67 @@ type routedEvent struct {
 	client.EventRoute
 }
 
-// keyMatches reports whether an external ID names the key: the ID itself, an
-// issue key (any generation, or the copy of its opening an acknowledgement
-// route reads), or a number (#12 or 12).
-func keyMatches(external, key string) bool {
+// keyNames are the external IDs a KEY may stand for: the ID itself, or an
+// issue's or a PR's by its name or number (ENG-12, 12 or #12). The daemon
+// finds those beneath each too, so an issue's later generations and its
+// acknowledgement need no name here.
+func keyNames(key string) []string {
 	k := strings.TrimPrefix(key, "#")
-	if external == key || external == k {
-		return true
+	names := []string{key}
+	if k == "" {
+		return names
 	}
-	if external == "issue/"+k+"/ack" {
-		return true
+	names = append(names, k)
+	for _, prefix := range []string{"issue/", "pr/", "pull_request/"} {
+		names = append(names, prefix+k, prefix+strings.ToUpper(k))
 	}
-	for _, prefix := range []string{"issue/", "pr/"} {
-		if external == prefix+k || strings.HasPrefix(external, prefix+k+"/generation/") || strings.HasPrefix(external, prefix+strings.ToUpper(k)+"/generation/") || external == prefix+strings.ToUpper(k) {
-			return true
+	seen := map[string]bool{}
+	return slices.DeleteFunc(names, func(name string) bool {
+		again := seen[name]
+		seen[name] = true
+		return again
+	})
+}
+
+const (
+	// routeEvents is how many Events route shows without --limit.
+	routeEvents = 50
+	// routeWorks bounds the Work route shows, and so what it asks for the
+	// Events of: a KEY with much beneath it (a Slack channel) may name a
+	// great many.
+	routeWorks = 50
+)
+
+// newest reads up to n+1 of what each query lists, newest first, and
+// returns the newest n of them all, each once, and whether there are more:
+// the newest n of a union are among the newest n of its parts.
+func newest[T any](n int, queries []url.Values, list func(url.Values) (client.Page[T], error), id func(T) string, order func(a, b T) int) ([]T, bool, error) {
+	seen := map[string]bool{}
+	var all []T
+	for _, q := range queries {
+		for left := n + 1; left > 0; {
+			q.Set("limit", strconv.Itoa(min(left, 200)))
+			page, err := list(q)
+			if err != nil {
+				return nil, false, err
+			}
+			for _, item := range page.Items {
+				if !seen[id(item)] {
+					seen[id(item)] = true
+					all = append(all, item)
+				}
+			}
+			if left -= len(page.Items); page.NextCursor == "" {
+				break
+			}
+			q.Set("cursor", page.NextCursor)
 		}
 	}
-	return false
+	slices.SortFunc(all, order)
+	if len(all) > n {
+		return all[:n], true, nil
+	}
+	return all, false, nil
 }
 
 func (o *operator) route(args []string) int {
@@ -65,7 +116,7 @@ func (o *operator) route(args []string) int {
 	if err != nil || len(pos) != 1 || pos[0] == "" {
 		return usageError(o.errOut, "expected route KEY [--scope S] [--limit N]")
 	}
-	limit := 2000
+	limit := routeEvents
 	if v := f.get("limit"); v != "" {
 		if limit, err = strconv.Atoi(v); err != nil || limit < 1 || limit > 100000 {
 			return usageError(o.errOut, "--limit must be 1-100000")
@@ -77,66 +128,79 @@ func (o *operator) route(args []string) int {
 	}
 	cx, cancel := ctx()
 	defer cancel()
-	key := pos[0]
+	out, err := explainRoute(cx, c, pos[0], f.get("scope"), limit)
+	var api *client.Error
+	if errors.As(err, &api) && api.Code == "invalid_filter" {
+		// Nothing else it asks can be refused as a filter.
+		err = fmt.Errorf("the daemon is older than this command and can't look up a key: upgrade it, or use its own version of open-conduit (%v)", err)
+	}
+	return o.emit(out, err)
+}
+
+// explainRoute asks the daemon for the Work owning key and for the newest
+// limit of its Events: those carrying it, and those naming or routed to that
+// Work, whatever key they carry.
+func explainRoute(cx context.Context, c *client.Client, key, scope string, limit int) (routeExplanation, error) {
 	out := routeExplanation{Key: key, Works: []routeWork{}, Events: []routedEvent{}}
-	owned := map[string]bool{}
-	q := url.Values{"limit": {"200"}}
-	if s := f.get("scope"); s != "" {
-		q.Set("scope_id", s)
-	}
-	for seen := 0; seen < limit; {
-		page, err := c.Works(cx, q)
-		if err != nil {
-			return o.emit(nil, err)
+	query := func(filter, value, sort string) url.Values {
+		q := url.Values{filter: {value}, "sort": {sort}}
+		if scope != "" {
+			q.Set("scope_id", scope)
 		}
-		for _, w := range page.Items {
-			seen++
-			for _, k := range w.CorrelationKeys {
-				if keyMatches(k.ExternalID, key) {
-					out.Works = append(out.Works, routeWork{ID: w.ID, Kind: w.Kind, Scope: w.ScopeID, State: w.State, Keys: w.CorrelationKeys})
-					owned[w.ID] = true
-					break
-				}
-			}
-		}
-		if page.NextCursor == "" {
-			break
-		}
-		q.Set("cursor", page.NextCursor)
+		return q
 	}
-	eq := url.Values{"limit": {"200"}}
-	if s := f.get("scope"); s != "" {
-		eq.Set("scope_id", s)
+	var byWork, byEvent []url.Values
+	for _, name := range keyNames(key) {
+		byWork = append(byWork, query("key", name, "-created"))
+		byEvent = append(byEvent, query("key", name, "-sequence"))
 	}
-	scanned := 0
-	for scanned < limit {
-		page, err := c.Events(cx, eq)
-		if err != nil {
-			return o.emit(nil, err)
+	works, moreWorks, err := newest(routeWorks, byWork, func(q url.Values) (client.Page[client.Work], error) { return c.Works(cx, q) },
+		func(w client.Work) string { return w.ID },
+		func(a, b client.Work) int {
+			x, _ := time.Parse(time.RFC3339Nano, a.CreatedAt)
+			y, _ := time.Parse(time.RFC3339Nano, b.CreatedAt)
+			return cmp.Or(y.Compare(x), strings.Compare(b.ID, a.ID))
+		})
+	if err != nil {
+		return out, err
+	}
+	for _, w := range works {
+		out.Works = append(out.Works, routeWork{ID: w.ID, Kind: w.Kind, Scope: w.ScopeID, State: w.State, Keys: w.CorrelationKeys})
+		byEvent = append(byEvent, query("work_id", w.ID, "-sequence"))
+	}
+	events, moreEvents, err := newest(limit, byEvent, func(q url.Values) (client.Page[client.Event], error) { return c.EventsWithRoutes(cx, q) },
+		func(e client.Event) string { return e.ID },
+		func(a, b client.Event) int {
+			x, _ := strconv.ParseUint(a.Sequence, 10, 64)
+			y, _ := strconv.ParseUint(b.Sequence, 10, 64)
+			return cmp.Compare(y, x)
+		})
+	if err != nil {
+		return out, err
+	}
+	for _, e := range events {
+		r := routedEvent{Sequence: e.Sequence, Key: e.CorrelationKey}
+		if e.Route != nil {
+			r.EventRoute = *e.Route
 		}
-		for _, e := range page.Items {
-			scanned++
-			if !(e.CorrelationKey != nil && keyMatches(e.CorrelationKey.ExternalID, key)) && !owned[e.RoutedWorkID] && !owned[e.WorkID] {
-				continue
-			}
-			r, err := c.EventRoute(cx, e.ID)
-			if err != nil {
-				return o.emit(nil, err)
-			}
-			out.Events = append(out.Events, routedEvent{Sequence: e.Sequence, Key: e.CorrelationKey, EventRoute: r})
+		out.Events = append(out.Events, r)
+	}
+	var notes []string
+	if moreWorks {
+		notes = append(notes, fmt.Sprintf("only the newest %d Work are shown; there are older ones", routeWorks))
+	}
+	if moreEvents {
+		notes = append(notes, fmt.Sprintf("only the newest %d Events are shown; raise --limit to see older ones", limit))
+	}
+	if len(works) == 0 && len(events) == 0 {
+		in := ""
+		if scope != "" {
+			in = " in scope " + scope
 		}
-		if page.NextCursor == "" {
-			break
-		}
-		eq.Set("cursor", page.NextCursor)
+		notes = append(notes, "no Work or Event"+in+" carries that key")
 	}
-	if scanned >= limit {
-		out.Note = "stopped after --limit events; raise it to see older history"
-	}
-	if len(out.Works) == 0 && len(out.Events) == 0 {
-		out.Note = "no Work or Event carries that key"
-	}
-	return o.emit(out, nil)
+	out.Note = strings.Join(notes, ". ")
+	return out, nil
 }
 
 // routeSamples is `route --samples --scope S`: the sample Events the scope's

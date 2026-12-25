@@ -733,9 +733,9 @@ var routes = []route{
 // also takes limit and cursor. APIRoutes reports them.
 var listFilters = map[string][]string{
 	"scopes":      {"parent_id", "enabled", "may"},
-	"work":        {"scope_id", "state", "kind", "parent_id", "source", "executor", "updated_after", "q", "sort", "with"},
+	"work":        {"scope_id", "state", "kind", "parent_id", "key", "source", "executor", "updated_after", "q", "sort", "with"},
 	"work/facets": {"scope_id", "state", "kind"},
-	"events":      {"scope_id", "work_id", "type", "after_sequence", "with"},
+	"events":      {"scope_id", "work_id", "key", "type", "after_sequence", "sort", "with"},
 	"executions":  {"scope_id", "work_id", "state"},
 	"waits":       {"scope_id", "work_id", "execution_id", "state"},
 	"artifacts":   {"work_id", "execution_id", "kind"},

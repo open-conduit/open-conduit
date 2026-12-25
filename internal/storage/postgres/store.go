@@ -1410,6 +1410,15 @@ func limitArg(limit int) any {
 // selects nothing.
 const maxSequence = math.MaxInt64
 
+// bigint is a bound on a sequence as a BIGINT argument. One past maxSequence
+// becomes it, since a plain conversion would make the bound negative.
+func bigint(sequence uint64) int64 {
+	if sequence > maxSequence {
+		return maxSequence
+	}
+	return int64(sequence)
+}
+
 // SQLSTATEs the store maps onto the contract's errors.
 const (
 	serializationFailure = "40001"
