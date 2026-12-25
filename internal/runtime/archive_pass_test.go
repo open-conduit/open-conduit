@@ -340,7 +340,9 @@ func TestArchivePassLeavesATrail(t *testing.T) {
 // as on a host whose disk and processors are busy.
 type slowRetire struct {
 	storage.Store
-	retired func()
+	// began is called as each run of a transaction begins: an aborted one
+	// is run again (make test-rerun).
+	began, retired func()
 }
 
 type slowRetireTx struct {
@@ -349,7 +351,10 @@ type slowRetireTx struct {
 }
 
 func (s slowRetire) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
-	return s.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(slowRetireTx{tx, s.retired}) })
+	return s.Store.Transact(ctx, g, func(tx storage.Tx) error {
+		s.began()
+		return fn(slowRetireTx{tx, s.retired})
+	})
 }
 
 func (t slowRetireTx) RetireEvent(id domain.ID) error {
@@ -374,11 +379,10 @@ func TestArchivePassLetsDeliveriesIn(t *testing.T) {
 	options := d.Options
 	options.EventArchive = archive
 	options.Pause = func(context.Context) error {
-		inOne = 0
 		delivered++
 		return f.Driver.Accept(routingEvent(f, fmt.Sprintf("delivered-%d", delivered), nil))
 	}
-	store := slowRetire{f.Store, func() {
+	store := slowRetire{f.Store, func() { inOne = 0 }, func() {
 		now = now.Add(each)
 		inOne++
 		most = max(most, inOne)
