@@ -1036,13 +1036,17 @@ type CheckRunParams struct {
 
 // CheckRunResult is one check's outcome. Status, when set, is ok, info,
 // warn or fail, with a stable Code and Items listed under the check; unset,
-// OK alone decides (ok, or warn with code extension_check_failed).
+// OK alone decides (ok, or warn with code extension_check_failed). Data is
+// what the check found for a program to read, under a schema of the
+// extension's own: the host hands it to doctor's caller as it is, to
+// anyone who may run doctor, so it never carries a secret.
 type CheckRunResult struct {
 	OK     bool     `json:"ok"`
 	Detail string   `json:"detail,omitempty"`
 	Status string   `json:"status,omitempty"`
 	Code   string   `json:"code,omitempty"`
 	Items  []string `json:"items,omitempty"`
+	Data   *Payload `json:"data,omitempty"`
 }
 
 // CheckConfig is the read-only view of the current configuration a check

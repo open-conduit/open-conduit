@@ -2636,13 +2636,18 @@ type RunWorkspace struct {
 	Dir     string `json:"dir,omitempty"`
 	Summary string `json:"summary,omitempty"`
 }
+
+// Check is one doctor check. Data is what an extension's check found for a
+// program to read, under a schema of the extension's own.
 type Check struct {
 	Name   string   `json:"name"`
 	Status string   `json:"status"`
 	Code   string   `json:"code"`
 	Detail string   `json:"detail,omitempty"`
 	Items  []string `json:"items,omitempty"`
+	Data   *Payload `json:"data,omitempty"`
 }
+
 type Doctor struct {
 	State  string  `json:"state"`
 	Checks []Check `json:"checks"`

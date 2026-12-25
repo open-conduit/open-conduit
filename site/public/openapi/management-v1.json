@@ -770,6 +770,9 @@
           "code": {
             "type": "string"
           },
+          "data": {
+            "$ref": "#/components/schemas/Payload"
+          },
           "detail": {
             "type": "string"
           },

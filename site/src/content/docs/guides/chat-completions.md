@@ -87,6 +87,31 @@ The [Chat Completions executor](/open-conduit/architecture/chat-completions-exec
 
 `open-conduit doctor --check-secrets` lists `<base_url>/models` once for each binding, with its `api_key_secret` and `headers`, and says whether the key works: `ok`, `unauthorised` or `unreachable` (`chat-completions-auth`). OpenRouter lists its models to anyone, so for it doctor asks `<base_url>/key`, which refuses a wrong key. Another provider whose model list takes any key shows `not_checked`, since a wrong key would pass there too. Plain `open-conduit doctor` sends nothing.
 
+For an OpenRouter key it also says what spending limit the key has at that moment, such as `limit $20, $14.50 left, resets monthly` or `no spending limit`. It is the key's own limit: a budget on the OpenRouter workspace or a guardrail isn't shown.
+
+A program reads the same from `GET /v1/doctor?check_secrets=true`, in the `data` of the `chat-completions-auth` check:
+
+```json
+{
+  "schema": "open-conduit.chat-completions.key_limits.v1",
+  "data": {
+    "keys": [
+      { "scope_id": "eng", "binding": "agent", "limit": "set", "limit_usd": 20, "remaining_usd": 14.5, "resets": "monthly" },
+      { "scope_id": "eng", "binding": "drafts", "limit": "none" },
+      { "scope_id": "eng", "binding": "local", "limit": "unknown" }
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `limit` | `set`, `none` (OpenRouter says the key has no limit) or `unknown` (the key was refused, the reply didn't come or couldn't be read, or the provider isn't OpenRouter). |
+| `limit_usd`, `remaining_usd` | The limit and what is left of it, in US dollars. |
+| `resets` | `daily`, `weekly`, `monthly` or `never`. |
+
+A figure that is missing isn't known. Neither is any limit when the check has no `data`, as when the extension couldn't be asked.
+
 ## When the provider says no
 
 A rate limit or a provider outage ends the attempt. When the provider said when to come back (`Retry-After`), Open Conduit retries shortly after that time: seconds after it for a wait of seconds. If the retry fails too, the next one leaves two minutes past the time. Without a time, or on a timeout, it is an ordinary failure, retried on the runtime's retry delays (`settings.retry_delays_seconds`). A bad key or an unknown model fails at once without retrying: fix the config or the secret, then retry the Work. Nothing sleeps in the meantime, so a rate-limited provider holds no capacity.

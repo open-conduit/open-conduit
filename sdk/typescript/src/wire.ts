@@ -459,6 +459,7 @@ export const CheckRunResult = t.object(
     status: t.optional(t.string()),
     code: t.optional(t.string()),
     items: t.optional(t.array(t.string())),
+    data: t.optional(Payload),
   },
   open,
 );

@@ -3,6 +3,7 @@ package chatcompletions
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -56,7 +57,8 @@ type AuthOptions struct {
 // credential its turns use. The request lists <base_url>/models, or asks a
 // provider whose list is public for its authenticated equivalent
 // (authProbes). A key accepted by a model list that also answers a made-up
-// one went unchecked: not_checked, never ok.
+// one went unchecked: not_checked, never ok. Its data is each key's
+// spending limit (KeyLimits), from that same request.
 func CheckAuth(ctx context.Context, cfg protocol.CheckConfig, o AuthOptions) protocol.CheckRunResult {
 	res := protocol.CheckRunResult{OK: true, Status: "ok", Code: credOK}
 	// Every binding is tried at once, each within its own budget, so one
@@ -80,6 +82,7 @@ func CheckAuth(ctx context.Context, cfg protocol.CheckConfig, o AuthOptions) pro
 	}
 	budget := o.budget()
 	codes := make([]string, len(bindings))
+	limits := KeyLimits{Keys: make([]KeyLimit, len(bindings))}
 	res.Items = make([]string, len(bindings))
 	var wg sync.WaitGroup
 	for i, j := range bindings {
@@ -88,8 +91,8 @@ func CheckAuth(ctx context.Context, cfg protocol.CheckConfig, o AuthOptions) pro
 			defer wg.Done()
 			cx, cancel := context.WithTimeout(ctx, budget)
 			defer cancel()
-			code, detail := credential(cx, j.scope, j.b, j.c, o)
-			codes[i] = code
+			code, detail, limit := credential(cx, j.scope, j.b, j.c, o)
+			codes[i], limits.Keys[i] = code, KeyLimit{ScopeID: string(j.scope), Binding: j.b.Name, SpendingLimit: limit}
 			res.Items[i] = fmt.Sprintf("%s/%s: %s (%s)", j.scope, j.b.Name, code, detail)
 		}()
 	}
@@ -106,12 +109,15 @@ func CheckAuth(ctx context.Context, cfg protocol.CheckConfig, o AuthOptions) pro
 	}
 	res.Status, res.Code = credStatus[worst], worst
 	res.OK = res.Status != "fail"
+	res.Data = limits.payload()
 	return res
 }
 
-// credential checks one binding's key: its code and what was checked
-// against where (never a value).
-func credential(ctx context.Context, scope domain.ID, b protocol.CheckBinding, c Config, o AuthOptions) (string, string) {
+// credential checks one binding's key: its code, what was checked against
+// where (never a value), and the key's spending limit where the provider
+// says.
+func credential(ctx context.Context, scope domain.ID, b protocol.CheckBinding, c Config, o AuthOptions) (string, string, SpendingLimit) {
+	unknown := SpendingLimit{Limit: LimitUnknown}
 	host := "the configured endpoint"
 	if u, err := url.Parse(c.BaseURL); err == nil && u.Host != "" {
 		host = u.Host
@@ -119,61 +125,71 @@ func credential(ctx context.Context, scope domain.ID, b protocol.CheckBinding, c
 	key, detail := "", host+", no key"
 	if c.APIKeySecret != "" {
 		if o.Secrets == nil {
-			return credNotChecked, "the host can't resolve the binding's secrets"
+			return credNotChecked, "the host can't resolve the binding's secrets", unknown
 		}
 		v, err := o.Secrets(ctx, scope, b.Name, []string{c.APIKeySecret})
 		if err != nil || v[c.APIKeySecret] == "" {
-			return credUnresolved, "api_key_secret didn't resolve"
+			return credUnresolved, "api_key_secret didn't resolve", unknown
 		}
 		key, detail = v[c.APIKeySecret], host+", api_key_secret"
 	}
-	path := probePath(host)
-	code, status := probe(ctx, c, path, key, o)
+	p, described := authProbes[strings.ToLower(host)]
+	if !described {
+		p = modelsProbe
+	}
+	code, status, limit := probe(ctx, c, p, key, o)
 	switch {
 	case code == "":
-		return credUnreachable, detail
+		return credUnreachable, detail, unknown
 	case code == credUnexpected:
-		return credUnexpected, fmt.Sprintf("%s, HTTP %d", detail, status)
-	case code != credOK || key == "" || path != modelsPath:
-		return code, detail
+		return credUnexpected, fmt.Sprintf("%s, HTTP %d", detail, status), unknown
+	case code != credOK:
+		return code, detail, unknown
+	case described:
+		return code, detail + ", " + limit.String(), limit
+	case key == "":
+		return code, detail, unknown
 	}
 	// The key was accepted, but a provider whose model list is public
 	// accepts any key there: ask again with one that can't be valid, and if
 	// that is answered too, the key went unchecked rather than passed.
-	if again, _ := probe(ctx, c, path, bogusKey, o); again == credOK {
-		return credNotChecked, detail + ", the model list takes any key"
+	if again, _, _ := probe(ctx, c, p, bogusKey, o); again == credOK {
+		return credNotChecked, detail + ", the model list takes any key", unknown
 	}
-	return credOK, detail
+	return credOK, detail, unknown
 }
 
-// modelsPath is the probe for an endpoint with no authenticated one known:
+// authProbe is a free request under <base_url> that needs the key. limit
+// reads the key's spending limit from the reply, for a provider that
+// describes the key there.
+type authProbe struct {
+	path  string
+	limit func(body io.Reader) SpendingLimit
+}
+
+// modelsProbe is the probe for an endpoint with no authenticated one known:
 // listing its models, free and usually behind the key.
-const modelsPath = "/models"
+var modelsProbe = authProbe{path: "/models"}
 
 // bogusKey is the made-up key sent to tell an endpoint that checks keys
 // from one that answers any.
 const bogusKey = "open-conduit-doctor-not-a-key"
 
-// authProbes are the providers whose model list is public, with a free
-// request under <base_url> that needs the key instead: OpenRouter's
-// GET /key describes the key it is sent and refuses an unknown one.
-var authProbes = map[string]string{"openrouter.ai": "/key"}
+// authProbes are the providers whose model list is public, with the
+// request that needs the key instead: OpenRouter's GET /key describes the
+// key it is sent and refuses an unknown one.
+var authProbes = map[string]authProbe{"openrouter.ai": {path: "/key", limit: openRouterLimit}}
 
-func probePath(host string) string {
-	if p, ok := authProbes[strings.ToLower(host)]; ok {
-		return p
-	}
-	return modelsPath
-}
-
-// probe sends one GET to <base_url><path> with the binding's headers and,
+// probe sends one GET to <base_url><p.path> with the binding's headers and,
 // when given, the key as the bearer token, and classifies the answer by its
 // status alone: "" when nothing answered, else a credential code and the
-// HTTP status.
-func probe(ctx context.Context, c Config, path, key string, o AuthOptions) (string, int) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
+// HTTP status. An accepted key's limit is read from the same answer, and an
+// answer that can't be read costs only that.
+func probe(ctx context.Context, c Config, p authProbe, key string, o AuthOptions) (string, int, SpendingLimit) {
+	limit := SpendingLimit{Limit: LimitUnknown}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+p.path, nil)
 	if err != nil {
-		return "", 0
+		return "", 0, limit
 	}
 	for name, value := range c.Headers {
 		req.Header.Set(name, value)
@@ -188,18 +204,21 @@ func probe(ctx context.Context, c Config, path, key string, o AuthOptions) (stri
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", 0
+		return "", 0, limit
 	}
-	_ = resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	switch s := resp.StatusCode; {
 	case s >= 200 && s < 300:
-		return credOK, s
+		if p.limit != nil {
+			limit = p.limit(resp.Body)
+		}
+		return credOK, s, limit
 	case s == http.StatusUnauthorized || s == http.StatusForbidden:
-		return credUnauthorised, s
+		return credUnauthorised, s, limit
 	case s == http.StatusTooManyRequests:
-		return credRateLimited, s
+		return credRateLimited, s, limit
 	default:
-		return credUnexpected, s
+		return credUnexpected, s, limit
 	}
 }
 

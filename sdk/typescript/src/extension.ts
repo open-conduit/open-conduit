@@ -552,8 +552,14 @@ export interface CheckContext extends Context {
   config: unknown;
 }
 
-/** A check returns its detail line, and throws to fail with the error's message as detail. */
-export type CheckFn = (ctx: CheckContext) => string | Promise<string>;
+/**
+ * A check returns its detail line, or a whole result (a status, a code,
+ * items, and data for a program to read), and throws to fail with the
+ * error's message as detail.
+ */
+export type CheckFn = (
+  ctx: CheckContext,
+) => string | CheckRunResult | Promise<string | CheckRunResult>;
 
 /**
  * A task may return when it next has something to do and what wakes it
@@ -3133,15 +3139,13 @@ export class Server {
         const fn = served.checks.get(p.check);
         if (fn === undefined) throw notFound(method);
         try {
-          return result(
-            true,
-            await fn({
-              host: this.host,
-              deep: p.deep === true,
-              config: p.config,
-              signal,
-            }),
-          );
+          const out = await fn({
+            host: this.host,
+            deep: p.deep === true,
+            config: p.config,
+            signal,
+          });
+          return typeof out === "string" ? result(true, out) : out;
         } catch (err) {
           return result(
             false,
