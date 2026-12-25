@@ -1,7 +1,9 @@
 package provenance
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/testing/ca"
+	"github.com/sigstore/sigstore-go/pkg/verify"
 )
 
 // testdata holds a real release's checksums.txt and its bundle (v6.10.0),
@@ -87,9 +90,13 @@ func TestVerifyRefuses(t *testing.T) {
 	}
 }
 
-// A signature from a CA the trusted root does trust, but by another
-// identity, is refused; by the expected one, accepted.
-func TestVerifyMatchesTheIdentity(t *testing.T) {
+// A certificate has to carry a signed certificate timestamp from a log the
+// trusted root names, which proves it was logged where its owner can see it.
+func TestVerifyNeedsACertificateTimestamp(t *testing.T) {
+	const missing = "failed to verify signed certificate timestamp"
+
+	// The virtual CA puts none in its certificates. Without asking for one,
+	// the same signature by the same identity verifies.
 	vs, err := ca.NewVirtualSigstore()
 	if err != nil {
 		t.Fatal(err)
@@ -99,15 +106,41 @@ func TestVerifyMatchesTheIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := verifyEntity(vs, entity, artifact, releaseWorkflow); err != nil || got != releaseWorkflow {
-		t.Fatalf("%+v %v", got, err)
-	}
-	impostor, err := vs.Sign("https://github.com/someone/fork/.github/workflows/release.yml@refs/heads/main", releaseWorkflow.Issuer, artifact)
+	lax, err := verify.NewVerifier(vs, verify.WithTransparencyLog(1), verify.WithObserverTimestamps(1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := verifyEntity(vs, impostor, artifact, releaseWorkflow); err == nil {
-		t.Fatal("verified another identity's signature")
+	id, err := verify.NewShortCertificateIdentity(releaseWorkflow.Issuer, "", releaseWorkflow.Subject, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lax.Verify(entity, verify.NewPolicy(verify.WithArtifact(bytes.NewReader(artifact)), verify.WithCertificateIdentity(id))); err != nil {
+		t.Fatalf("something other than the timestamp is wrong with the signature: %v", err)
+	}
+	if _, err := verifyEntity(vs, entity, artifact, releaseWorkflow); err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("a certificate with no timestamp: %v", err)
+	}
+
+	// A real release's certificate has one, which counts only from a log
+	// the root names.
+	var saved map[string]json.RawMessage
+	if err := json.Unmarshal(testdata(t, "trusted_root.json"), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved["ctlogs"]) == 0 {
+		t.Fatal("the saved trusted root names no certificate transparency log")
+	}
+	delete(saved, "ctlogs")
+	b, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlogged, err := root.NewTrustedRootFromJSON(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(unlogged, testdata(t, "checksums.txt.sigstore.json"), testdata(t, "checksums.txt"), releaseWorkflow); err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("a timestamp from a log the root doesn't name: %v", err)
 	}
 }
 

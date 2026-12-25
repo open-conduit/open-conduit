@@ -38,9 +38,10 @@ type Identity struct {
 const GitHubActions = "https://token.actions.githubusercontent.com"
 
 // Verify checks that bundleJSON is a Sigstore bundle signing artifact,
-// made by id, with a certificate that chains to trusted, and recorded in a
-// transparency log trusted names at a time the certificate was valid. Any
-// failure is an error; nothing is trusted on a partial match.
+// made by id, with a certificate that chains to trusted and carries a signed
+// certificate timestamp from a certificate transparency log trusted names,
+// and recorded in a transparency log trusted names at a time the certificate
+// was valid. Any failure is an error; nothing is trusted on a partial match.
 func Verify(trusted root.TrustedMaterial, bundleJSON, artifact []byte, id Identity) error {
 	_, err := Signer(trusted, bundleJSON, artifact, id)
 	return err
@@ -64,7 +65,7 @@ func Signer(trusted root.TrustedMaterial, bundleJSON, artifact []byte, id Identi
 
 // verifyEntity is Signer on an entity already read.
 func verifyEntity(trusted root.TrustedMaterial, entity verify.SignedEntity, artifact []byte, id Identity) (Identity, error) {
-	v, err := verify.NewVerifier(trusted, verify.WithTransparencyLog(1), verify.WithObserverTimestamps(1))
+	v, err := verify.NewVerifier(trusted, verify.WithSignedCertificateTimestamps(1), verify.WithTransparencyLog(1), verify.WithObserverTimestamps(1))
 	if err != nil {
 		return Identity{}, fmt.Errorf("setting up signature verification: %w", err)
 	}
