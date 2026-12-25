@@ -291,8 +291,11 @@ func (c *Conn) admit(method string) (release func(), ok bool) {
 	}
 }
 
+// serve answers m. Its slot is free by the time the peer can have the answer,
+// so a peer at the bound may send its next request at once; until the
+// answer's turn to be written it keeps the slot, which is what limits the
+// answers waiting for a peer that doesn't read.
 func (c *Conn) serve(ctx context.Context, cancel context.CancelFunc, m message, release func()) {
-	defer release()
 	var result any
 	err := ctx.Err() // cancelled already: there is nothing to serve
 	if err == nil {
@@ -314,10 +317,16 @@ func (c *Conn) serve(ctx context.Context, cancel context.CancelFunc, m message, 
 			c.opts.OnUnauthored(m.Method, err)
 		}
 	}
-	if werr := c.write(reply); werr != nil && reply.Error == nil {
+	data, err := c.encode(reply)
+	if err != nil && reply.Error == nil {
 		// An oversized result is refused rather than closing the stream.
-		_ = c.write(message{ID: m.ID, Error: encodeError(werr, false)})
+		data, err = c.encode(message{ID: m.ID, Error: encodeError(err, false)})
 	}
+	if err != nil {
+		release()
+		return
+	}
+	c.w.Reply(data, release)
 }
 
 func encodeError(err error, cancelled bool) *wireError {

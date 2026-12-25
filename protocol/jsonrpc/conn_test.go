@@ -130,6 +130,134 @@ func TestOverloadRefusesWithoutBlockingTheReader(t *testing.T) {
 	}
 }
 
+// handover is a pipe whose peer has each line before the write of it
+// returns, which it does only once the test closes returned.
+type handover struct {
+	lines    chan string
+	returned chan struct{}
+}
+
+func (h handover) Write(b []byte) (int, error) {
+	h.lines <- string(b)
+	<-h.returned
+	return len(b), nil
+}
+
+// next is the next line the peer has been handed.
+func (h handover) next(t *testing.T) string {
+	t.Helper()
+	select {
+	case line := <-h.lines:
+		return line
+	case <-time.After(10 * time.Second):
+		t.Fatal("no answer")
+		return ""
+	}
+}
+
+// laned serves ext, with the lanes an extension has and room for bound
+// requests outside them, to a peer that sends with send and is answered
+// through the handover. send returns once the request has been taken on or
+// refused.
+func laned(t *testing.T, bound int, ext jsonrpc.Handler) (send func(method string), out handover) {
+	t.Helper()
+	in, feed := io.Pipe()
+	out = handover{make(chan string, 1000), make(chan struct{})}
+	c := jsonrpc.NewConn(in, out, ext, jsonrpc.Options{MaxInflight: bound, Lane: protocol.LaneOf})
+	t.Cleanup(func() { _ = c.Close(); _ = feed.Close() })
+	id := 0
+	return func(method string) {
+		id++
+		_, _ = fmt.Fprintf(feed, `{"jsonrpc":"2.0","id":%d,"method":%q}`+"\n", id, method)
+		// The reader takes this empty line only when it is done with the
+		// one before.
+		_, _ = feed.Write([]byte("\n"))
+	}, out
+}
+
+// A peer at the bound of either lane that has an answer can send its next
+// request at once (#1363), even while the write of that answer has still to
+// return.
+func TestAnAnsweredRequestHoldsNoSlot(t *testing.T) {
+	const bound = 2
+	for _, method := range []string{"executor.run", "executor.stop"} {
+		t.Run(method, func(t *testing.T) {
+			finish := map[string]chan struct{}{"executor.run": make(chan struct{}), "executor.stop": make(chan struct{})}
+			var started sync.WaitGroup
+			started.Add(bound + protocol.MaxControlInflight)
+			var arrived atomic.Int32
+			send, out := laned(t, bound, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+				if arrived.Add(1) <= bound+protocol.MaxControlInflight {
+					started.Done()
+				}
+				<-finish[method]
+				return "ok", nil
+			})
+			// Both lanes are full, so only the answered request's own slot
+			// can take the next one.
+			for range bound {
+				send("executor.run")
+			}
+			for range protocol.MaxControlInflight {
+				send("executor.stop")
+			}
+			started.Wait()
+
+			finish[method] <- struct{}{}
+			if line := out.next(t); !strings.Contains(line, `"ok"`) {
+				t.Fatalf("the first answer: %s", line)
+			}
+			send(method)
+
+			close(out.returned)
+			for _, c := range finish {
+				close(c)
+			}
+			for range bound + protocol.MaxControlInflight {
+				if line := out.next(t); !strings.Contains(line, `"ok"`) {
+					t.Fatalf("a request sent after an answer was refused: %s", line)
+				}
+			}
+		})
+	}
+}
+
+// A peer that sends requests and reads no answers is served only as many as
+// there are slots, and one more whose answer is being written. The rest are
+// refused, and pipe.Writer.Answer limits the refusals.
+func TestUnreadAnswersKeepTheirSlots(t *testing.T) {
+	const bound, refused = 2, 100
+	for method, slots := range map[string]int{
+		"executor.run":  bound,
+		"executor.stop": bound + protocol.MaxControlInflight,
+	} {
+		t.Run(method, func(t *testing.T) {
+			send, out := laned(t, bound, func(context.Context, string, json.RawMessage) (any, error) { return "ok", nil })
+			send(method)
+			first := out.next(t) // its write returns only once the peer reads
+			for range slots + refused {
+				send(method)
+			}
+
+			close(out.returned)
+			served := 0
+			for line, left := first, slots+refused; ; line, left = out.next(t), left-1 {
+				if strings.Contains(line, `"ok"`) {
+					served++
+				} else if !strings.Contains(line, protocol.CodeOverloaded) {
+					t.Fatalf("neither served nor refused: %s", line)
+				}
+				if left == 0 {
+					break
+				}
+			}
+			if served != slots+1 {
+				t.Fatalf("%d requests were served with no answer read, want %d", served, slots+1)
+			}
+		})
+	}
+}
+
 // A malformed, truncated or oversized message closes the connection and
 // fails pending calls with ErrTransport, never a result or a hang.
 func TestMalformedStreamsCloseTheConnection(t *testing.T) {
