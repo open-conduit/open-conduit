@@ -249,7 +249,7 @@ type Operation struct {
 	// and the host uses it on the execution's behalf without handing it
 	// over.
 	Serves string
-	// SecretOutput, on a Handler or a Wait that may be answered, names the
+	// SecretOutput, on a Handler or a Wait, names the
 	// top-level fields of its output's data that hold secrets, such as a
 	// credential's key and token: every string in them is one. The toolbelt never keeps such an operation's result for replay,
 	// and the host remembers the values it served each execution, in memory

@@ -472,7 +472,7 @@ func TestManifestRejections(t *testing.T) {
 		"target kind":                   {`"webhooks": true,`, `"webhooks": true, "targets": ["Job"],`},
 		"target twice":                  {`"webhooks": true,`, `"webhooks": true, "targets": ["job", "job"],`},
 		"serves on wait":                {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "wait", "serves": "git.credential"}`},
-		"secret output on wait":         {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "wait", "secret_output": ["token"]}`},
+		"secret output on emit":         {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "emit", "secret_output": ["token"]}`},
 		"secret output field twice":     {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "handler", "secret_output": ["token", "token"]}`},
 		"secret output empty field":     {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "handler", "secret_output": [""]}`},
 		"input not an object":           {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "handler", "input": ["city"]}`},
@@ -503,15 +503,17 @@ func TestManifestRejections(t *testing.T) {
 			t.Errorf("%s: accepted (%v)", name, err)
 		}
 	}
-	// The secret output cases' positive control: a handler names its
-	// secret fields.
-	secret := strings.Replace(string(base), `{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "handler", "secret_output": ["token"]}`, 1)
-	m, err := protocol.ParseManifest([]byte(secret))
-	if err != nil {
-		t.Fatalf("a secret output was refused: %v", err)
-	}
-	if i := slices.IndexFunc(m.Provides.Operations, func(o protocol.OperationDecl) bool { return o.Name == "chat.reply" }); i < 0 || !slices.Equal(m.Provides.Operations[i].SecretOutput, []string{"token"}) {
-		t.Fatalf("the secret output was lost: %+v", m.Provides.Operations)
+	// The secret output cases' positive control: a handler and a wait name
+	// their secret fields.
+	for _, kind := range []string{"handler", "wait"} {
+		secret := strings.Replace(string(base), `{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "`+kind+`", "secret_output": ["token"]}`, 1)
+		m, err := protocol.ParseManifest([]byte(secret))
+		if err != nil {
+			t.Fatalf("a %s's secret output was refused: %v", kind, err)
+		}
+		if i := slices.IndexFunc(m.Provides.Operations, func(o protocol.OperationDecl) bool { return o.Name == "chat.reply" }); i < 0 || !slices.Equal(m.Provides.Operations[i].SecretOutput, []string{"token"}) {
+			t.Fatalf("a %s's secret output was lost: %+v", kind, m.Provides.Operations)
+		}
 	}
 	// The launch-name cases' positive control: an executor with the
 	// interactive_launch control may take another name.

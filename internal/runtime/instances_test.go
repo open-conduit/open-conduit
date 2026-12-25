@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -372,6 +373,12 @@ func TestAWaitOperationMayAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
+	park := extension.Operation{Name: "fixture.park", SecretOutput: []string{"key"}, Wait: func(context.Context, extension.Authority, domain.Payload) (extension.WaitPlan, error) {
+		return extension.WaitPlan{Wait: extension.WaitRequest{Match: domain.EventMatch{Types: []string{"fixture.changed"}}}, Output: domain.Payload{Schema: "fixture.v1", Data: []byte(`{"key":"toy-hunter33"}`)}}, nil
+	}}
+	if err = belt.Register(extension.Registration{Version: extension.ContractVersion, Name: "fixture", Operations: []extension.Operation{park}}); err != nil {
+		t.Fatal(err)
+	}
 	if err = belt.Register(extension.Registration{Version: extension.ContractVersion, Name: "resource", Operations: []extension.Operation{{Name: extension.AcquireResource, SecretOutput: []string{"secrets"},
 		Wait: func(context.Context, extension.Authority, domain.Payload) (extension.WaitPlan, error) {
 			calls++
@@ -389,7 +396,7 @@ func TestAWaitOperationMayAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := belt.Issue(ctx, extension.Authority{ScopeID: "routing-scope", WorkID: work, ExecutionID: a.Lease.ExecutionID, Lease: a.Lease, ExpiresAt: f.Clock.Now().Add(time.Hour), Operations: []string{extension.AcquireResource, extension.Wait},
+	token, err := belt.Issue(ctx, extension.Authority{ScopeID: "routing-scope", WorkID: work, ExecutionID: a.Lease.ExecutionID, Lease: a.Lease, ExpiresAt: f.Clock.Now().Add(time.Hour), Operations: []string{extension.AcquireResource, extension.Wait, park.Name},
 		Resources: []extension.ResourceGrant{{Name: "db", Provider: "branches", Access: []extension.ResourceAccess{{Name: "connect", Kind: "branch", Summary: "Write to a copy."}}, Limit: 1}}})
 	if err != nil {
 		t.Fatal(err)
@@ -412,5 +419,12 @@ func TestAWaitOperationMayAnswer(t *testing.T) {
 	}
 	if text := strings.Join(guidance, "\n"); !strings.Contains(text, `{"resource": "db", "access": "connect"}`) || !strings.Contains(text, "Write to a copy.") || !strings.Contains(text, domain.TypeResourceSettled) {
 		t.Errorf("the run is told:\n%s", text)
+	}
+	// One that parks its caller has what is secret scrubbed too.
+	if out, err := belt.Call(ctx, token, extension.ToolCall{Operation: park.Name}); err != nil || out.Wait == nil || !strings.Contains(string(out.Output.Data), "toy-hunter33") {
+		t.Fatalf("a wait that parks: %+v %v", out, err)
+	}
+	if got := served.Values(a.Lease.ExecutionID); !slices.Contains(got, "toy-hunter33") {
+		t.Errorf("once parked it scrubs %q", got)
 	}
 }

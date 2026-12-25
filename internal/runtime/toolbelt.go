@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -277,7 +278,7 @@ func (t *Toolbelt) Register(r extension.Registration) error {
 			return fmt.Errorf("%w: operation %q: only a handler serves a capability, named like an operation", extension.ErrInvalid, op.Name)
 		}
 		if len(op.SecretOutput) > 0 && op.Handler == nil && op.Wait == nil {
-			return fmt.Errorf("%w: operation %q: only a handler has a secret output", extension.ErrInvalid, op.Name)
+			return fmt.Errorf("%w: operation %q: only a handler or a wait has a secret output", extension.ErrInvalid, op.Name)
 		}
 		if err := extension.CheckSecretOutput(op.SecretOutput); err != nil {
 			return fmt.Errorf("operation %q: %w", op.Name, err)
@@ -1058,6 +1059,28 @@ func (t *Toolbelt) Call(ctx context.Context, token string, c extension.ToolCall)
 	return t.CallRequest(ctx, token, "", c)
 }
 
+// serveSecrets records what is secret in an operation's output before its caller
+// has it, so that whatever the caller prints of it is scrubbed. Without a record,
+// or with output whose secrets can't be read, nothing is handed over.
+func (t *Toolbelt) serveSecrets(a extension.Authority, operation string, fields []string, output domain.Payload) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	values, err := extension.SecretValues(fields, output)
+	if err != nil || t.options.Served == nil {
+		return &extension.OperationError{Code: "secret_output_unscrubbable", Message: operation + " answered with a secret the host cannot scrub from the run, so it was not handed over"}
+	}
+	t.options.Served.Add(a.WorkID, a.ExecutionID, values)
+	return nil
+}
+
+// hasData reports whether an output says anything: a wait that parks its caller
+// needn't.
+func hasData(output domain.Payload) bool {
+	data := bytes.TrimSpace(output.Data)
+	return len(data) > 0 && string(data) != "null"
+}
+
 // CallRequest replays a committed result for the same execution, operation and
 // request ID while authority is still valid. Reuse with a different body is
 // ErrRequestConflict. Wait/outcome release authority, so duplicates after a lost
@@ -1267,6 +1290,11 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 				return out, e
 			}
 			if !plan.Answered {
+				if hasData(plan.Output) {
+					if e := t.serveSecrets(a, c.Operation, secret, plan.Output); e != nil {
+						return out, e
+					}
+				}
 				return t.declarePlan(hctx, record, digest, owner, handlerAuthority, plan, op.Name == extension.AcquireResource)
 			}
 			ran, output = true, plan.Output
@@ -1276,16 +1304,8 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 				return out, e
 			}
 		}
-		if len(secret) > 0 {
-			// The values are remembered before the caller has them, so
-			// whatever it prints of them is scrubbed. Without a record,
-			// or with output whose secrets can't be read, nothing is
-			// handed over.
-			values, e := extension.SecretValues(secret, output)
-			if e != nil || t.options.Served == nil {
-				return out, &extension.OperationError{Code: "secret_output_unscrubbable", Message: c.Operation + " answered with a secret the host cannot scrub from the run, so it was not handed over"}
-			}
-			t.options.Served.Add(a.WorkID, a.ExecutionID, values)
+		if e := t.serveSecrets(a, c.Operation, secret, output); e != nil {
+			return out, e
 		}
 		out.Output = output
 		// A file the operation hands back becomes one the execution holds,
