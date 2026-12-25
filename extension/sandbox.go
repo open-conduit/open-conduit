@@ -104,9 +104,17 @@ type SandboxPaths struct {
 
 // SandboxPolicy is the operator's policy for one launch: the binding's
 // opaque sandbox config and this attempt's paths.
+//
+// Held are the paths the host holds read-only whatever the policy grants.
+// Only the provider can read its policy, so it works out what its grants
+// reach and lift with HoldPaths, and refuses the launch where that fails.
+// They are among the ReadOnly needs as well, so a provider that doesn't know
+// this field still holds every one of them, but they are not needs to read:
+// a policy that denies reading one is neither refused nor lifted for it.
 type SandboxPolicy struct {
 	Config domain.Payload
 	Paths  SandboxPaths
+	Held   []HeldPath
 }
 
 // SandboxPlan is a wrapped launch: the argv and environment to run in place

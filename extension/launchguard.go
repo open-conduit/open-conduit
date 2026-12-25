@@ -58,7 +58,7 @@ type GuardedLaunch struct {
 // it can't check is ErrSandboxUnavailable.
 func GuardLaunch(g LaunchGuard) (GuardedLaunch, error) {
 	if g.MaxScan <= 0 {
-		g.MaxScan = 1_000_000
+		g.MaxScan = defaultMaxScan
 	}
 	protected := sandboxAliases(g.Protected)
 	inside := func(p string) bool { return Within(p, protected) }
@@ -244,6 +244,25 @@ func sandboxAliases(paths []string) []string {
 // A hard link is the same file under another path, and no path policy can
 // tell the two apart: one to a protected file would read it from inside.
 func hardLinks(root string, max int) error {
+	name, err := outsideLink(root, max)
+	if errors.Is(err, errTooMany) {
+		return fmt.Errorf("%w: the workspace has more than %d entries to check for hard links", ErrSandboxUnavailable, max)
+	} else if err != nil {
+		return fmt.Errorf("%w: could not check the workspace for hard links: %v", ErrSandboxUnavailable, err)
+	}
+	if name != "" {
+		return fmt.Errorf("%w: %s is a hard link to a file outside the workspace; remove it", ErrSandboxDenied, name)
+	}
+	return nil
+}
+
+// defaultMaxScan bounds a hard-link walk (LaunchGuard.MaxScan).
+const defaultMaxScan = 1_000_000
+
+// outsideLink is a file beneath root that has another name outside it, ""
+// when there is none, looking at up to max entries. A root that doesn't
+// exist holds none.
+func outsideLink(root string, max int) (string, error) {
 	type inode struct{ dev, ino uint64 }
 	links := map[inode]uint64{}
 	found := map[inode]uint64{}
@@ -272,17 +291,15 @@ func hardLinks(root string, max int) error {
 		found[k]++
 		return nil
 	})
-	if errors.Is(err, errTooMany) {
-		return fmt.Errorf("%w: the workspace has more than %d entries to check for hard links", ErrSandboxUnavailable, max)
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%w: could not check the workspace for hard links: %v", ErrSandboxUnavailable, err)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
 	}
 	for k, nlink := range links {
 		if found[k] < nlink {
-			return fmt.Errorf("%w: %s is a hard link to a file outside the workspace; remove it", ErrSandboxDenied, names[k])
+			return names[k], nil
 		}
 	}
-	return nil
+	return "", nil
 }
 
 var errTooMany = errors.New("too many entries")

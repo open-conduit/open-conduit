@@ -113,7 +113,8 @@ The folder's file holds only scopes, in the same shape as the main config's:
 - **Beneath the parent.** A scope without a `parent` sits under the include's parent. It inherits that scope's authorization and secrets, and can only narrow them.
 - **No credentials.** A folder can't define connections, settings or secret references. It selects the secret names its parent already has, so a cloned repository can't run a `cmd:` reference of its own.
 - **Runs in the folder.** A `claude-code` binding without a resource or `dir` runs in the folder, and a relative `dir` or `plugin_dir` is resolved against it.
-- **Safe to delete.** If the folder or its file goes, the configuration still applies. Its scopes stay as last applied, but disabled, until the folder is back. `config check` warns about it. To drop them for good, run `open-conduit config include remove FOLDER`.
+- **Read-only to confined runs.** A run in a sandbox or container can't change an included folder's `.open-conduit` directory, or the playbooks its bindings name unless the binding's `write` names that exact directory.
+- **Safe to delete.** If the folder or its file goes, the configuration still applies. Its scopes stay as last applied, but disabled, until the folder is back. `config check` warns about it, and until the folder is back or the include removed, a sandboxed or contained run that could write there doesn't start. To drop them for good, run `open-conduit config include remove FOLDER`.
 
 As with the main file, edits to a folder's config take effect on `config apply`.
 

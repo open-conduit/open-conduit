@@ -1468,6 +1468,24 @@ type SandboxProviderPlanParams struct {
 	Paths  SandboxPaths  `json:"paths"`
 	Needs  SandboxNeeds  `json:"needs"`
 	Launch SandboxLaunch `json:"launch"`
+	// Held are the paths held read-only whatever the policy grants
+	// (extension.SandboxPolicy.Held); they are in Needs.ReadOnly too.
+	Held []HeldPath `json:"held,omitempty"`
+}
+
+// HeldPath is a path held read-only for every confined launch
+// (extension.HeldPath).
+type HeldPath struct {
+	Path     string `json:"path"`
+	Folder   string `json:"folder,omitempty"`
+	Liftable bool   `json:"liftable,omitempty"`
+}
+
+func FromHeldPath(h extension.HeldPath) HeldPath {
+	return HeldPath{Path: h.Path, Folder: h.Folder, Liftable: h.Liftable}
+}
+func (h HeldPath) Extension() extension.HeldPath {
+	return extension.HeldPath{Path: h.Path, Folder: h.Folder, Liftable: h.Liftable}
 }
 
 // SandboxProviderAdoptParams asks a sandbox provider to prove a recovered

@@ -156,7 +156,11 @@ type dockerLab struct {
 	run, other, records, runRoot           string
 	port, gateway, network                 string
 	// segment is the segment the lab's bindings open (1 when zero).
-	segment  int
+	segment int
+	// held are the included folders' paths the host holds read-only, and
+	// workHome the Work's home, when the lab's bindings have them.
+	held     []extension.HeldPath
+	workHome string
 	provider *docker.Provider
 	mu       sync.Mutex
 	pins     []extension.ContainerPin
@@ -262,7 +266,9 @@ func (l *dockerLab) binding(config string, exec domain.ID, pinned *extension.Con
 		Shared:    []string{l.run},
 		RunRoot:   l.runRoot,
 		Records:   l.records,
+		Held:      l.held,
 		Home:      l.home,
+		WorkHome:  l.workHome,
 		Pin: func(c extension.ContainerPin) error {
 			l.mu.Lock()
 			l.pins = append(l.pins, c)

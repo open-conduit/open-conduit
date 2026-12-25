@@ -268,7 +268,11 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if !ok {
 			return nil, notFound(method)
 		}
-		plan, err := prov.Plan(ctx, p.Owner.Extension(), extension.SandboxPolicy{Config: p.Config.Domain(), Paths: p.Paths.Extension()}, p.Needs.Extension(), p.Launch.Extension())
+		policy := extension.SandboxPolicy{Config: p.Config.Domain(), Paths: p.Paths.Extension()}
+		for _, h := range p.Held {
+			policy.Held = append(policy.Held, h.Extension())
+		}
+		plan, err := prov.Plan(ctx, p.Owner.Extension(), policy, p.Needs.Extension(), p.Launch.Extension())
 		if err != nil {
 			return nil, err
 		}

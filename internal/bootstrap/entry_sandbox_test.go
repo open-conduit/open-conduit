@@ -34,13 +34,18 @@ func (p *jailProvider) Adopt(context.Context, extension.SandboxPlan, int, int) e
 
 // A package's process for an entry is planned with the provider and policy
 // the entry's own sandbox names, in a fresh directory beneath the package's
-// runs, with the host's protected set denied; an entry with no sandbox, or
+// runs, with the host's protected set denied and the config of the folders
+// the config file includes held; an entry with no sandbox, or
 // of a type the package declares none for, or in a scope it isn't in, gets
 // nothing.
 func TestEntrySandboxPlansWithTheEntrysPolicy(t *testing.T) {
 	state := t.TempDir()
 	jail := &jailProvider{}
-	d := &daemon{o: Options{StateDir: state}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	file, folder := filepath.Join(t.TempDir(), "config.json"), t.TempDir()
+	if err := os.WriteFile(file, []byte(`{"includes":[{"path":"`+folder+`","parent":"org"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := &daemon{o: Options{StateDir: state, ConfigPath: file}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	d.openSandboxes()
 	d.sandboxes.providers.set(map[string]extension.SandboxProvider{"jail": jail})
 	sb := &config.Sandbox{Provider: "jail", Config: json.RawMessage(`{"network":{"allow":["api.example.com"]}}`)}
@@ -70,6 +75,9 @@ func TestEntrySandboxPlansWithTheEntrysPolicy(t *testing.T) {
 	}
 	if !slices.Contains(jail.needs.Deny, extension.CanonicalPath(state)) {
 		t.Fatalf("the state directory isn't denied: %v", jail.needs.Deny)
+	}
+	if want := (extension.HeldPath{Path: filepath.Join(folder, ".open-conduit"), Folder: folder}); !slices.Equal(jail.policy.Held, []extension.HeldPath{want}) {
+		t.Fatalf("held = %+v, want %+v", jail.policy.Held, want)
 	}
 	if got.Digest == "" || !slices.Contains(got.Argv, "server") {
 		t.Fatalf("plan = %+v", got)

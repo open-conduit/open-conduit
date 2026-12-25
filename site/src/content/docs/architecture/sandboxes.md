@@ -91,6 +91,17 @@ It also refuses a read exception that reaches into one.
 The exceptions above are allowed.
 A protected path inside a write grant with nothing writable beneath it (the fallback socket root under a granted `/tmp`) is denied inside the grant.
 
+An [included folder's](../../guides/configuration/#config-in-a-working-folder) configuration is held read-only instead, so that a run can work in the folder around it:
+
+- **Its `.open-conduit` directory**, whatever the policy grants.
+- **The playbook directories its bindings name** (`plugin_dir`), unless the policy's `write` names that exact directory.
+  A broader grant doesn't lift it.
+
+The host works these out from the includes at each launch, for every executor.
+They hold in a container and under srt, and however the run rearranges the folder.
+They say nothing about reading, which stays the policy's to allow or deny.
+Where a path can't be held, the launch is refused with a message that names the folder and what to do: the path is missing, is reached through a symbolic link inside a write grant, holds a file with another name outside it (a hard link), or is where the run itself works.
+
 ### 3. Fail closed
 
 A declared sandbox that can't be enforced runs nothing.

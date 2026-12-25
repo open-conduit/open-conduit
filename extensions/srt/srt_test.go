@@ -385,3 +385,62 @@ func TestPlanDefaultDenies(t *testing.T) {
 		t.Errorf("a need beneath ~/.aws: %v, want ErrSandboxDenied", err)
 	}
 }
+
+// What the host holds is write-denied wherever a grant reaches it, lifted only
+// by a grant that names a liftable path, and is no need to read: a policy that
+// denies reading it neither refuses the launch nor has its deny lifted.
+func TestPlanHoldsPaths(t *testing.T) {
+	l := newLab(t, "")
+	config, playbooks := filepath.Join(l.ws, ".open-conduit"), filepath.Join(l.ws, "plugin")
+	for _, d := range []string{config, playbooks} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := func(t *testing.T, pol string, held ...extension.HeldPath) settings {
+		t.Helper()
+		p, n := l.policy(pol), l.needs()
+		p.Held = held
+		for _, h := range held {
+			n.ReadOnly = append(n.ReadOnly, h.Path)
+		}
+		if _, err := l.provider("darwin").Plan(context.Background(), extension.ResourceOwner{}, p, n, l.launch()); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(l.records, "srt.json"))
+		var s settings
+		_ = json.Unmarshal(raw, &s)
+		return s
+	}
+	for _, c := range []struct {
+		name, write string
+		lifted      bool
+	}{
+		{"workspace", `"{workspace}"`, false},
+		{"playbooks_named", `"{workspace}","{workspace}/plugin"`, true},
+		{"config_named", `"{workspace}","{workspace}/.open-conduit"`, false},
+		{"beneath_the_config_named", `"{workspace}","{workspace}/.open-conduit/state"`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ro := paths(plan(t, strings.Replace(policy, `"{workspace}"`, c.write, 1),
+				extension.HeldPath{Path: config, Folder: l.ws}, extension.HeldPath{Path: playbooks, Folder: l.ws, Liftable: true}).Filesystem.DenyWrite)
+			if !has(ro, config) || has(ro, playbooks) == c.lifted {
+				t.Errorf("denyWrite %q, want the config, and the playbooks unless lifted (%v)", ro, c.lifted)
+			}
+		})
+	}
+	t.Run("reading_denied", func(t *testing.T) {
+		folder := filepath.Join(filepath.Dir(l.state), "folder")
+		config := filepath.Join(folder, ".open-conduit")
+		if err := os.MkdirAll(config, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, write := range []string{`"{workspace}"`, `"{workspace}","` + folder + `"`} {
+			pol := strings.Replace(strings.Replace(policy, `"{workspace}"`, write, 1), `"~/.ssh"`, `"`+config+`"`, 1)
+			s := plan(t, pol, extension.HeldPath{Path: config, Folder: folder})
+			if !has(paths(s.Filesystem.DenyRead), config) || has(paths(s.Filesystem.AllowRead), config) {
+				t.Errorf("write %s: denyRead %q allowRead %q, want the policy's deny to stand", write, paths(s.Filesystem.DenyRead), paths(s.Filesystem.AllowRead))
+			}
+		}
+	})
+}

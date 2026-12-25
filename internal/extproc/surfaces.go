@@ -719,7 +719,11 @@ type remoteSandbox struct {
 
 func (p *remoteSandbox) Plan(ctx context.Context, owner extension.ResourceOwner, policy extension.SandboxPolicy, needs extension.SandboxNeeds, launch extension.SandboxLaunch) (extension.SandboxPlan, error) {
 	var out protocol.SandboxPlan
-	err := p.r.p.Call(ctx, "sandbox_provider.plan", protocol.SandboxProviderPlanParams{Type: p.typ, Owner: protocol.FromOwner(owner), Config: protocol.FromPayload(policy.Config), Paths: protocol.FromSandboxPaths(policy.Paths), Needs: protocol.FromSandboxNeeds(needs), Launch: protocol.FromSandboxLaunch(launch)}, &out)
+	var held []protocol.HeldPath
+	for _, h := range policy.Held {
+		held = append(held, protocol.FromHeldPath(h))
+	}
+	err := p.r.p.Call(ctx, "sandbox_provider.plan", protocol.SandboxProviderPlanParams{Held: held, Type: p.typ, Owner: protocol.FromOwner(owner), Config: protocol.FromPayload(policy.Config), Paths: protocol.FromSandboxPaths(policy.Paths), Needs: protocol.FromSandboxNeeds(needs), Launch: protocol.FromSandboxLaunch(launch)}, &out)
 	if err != nil {
 		return extension.SandboxPlan{}, sandboxErr(err)
 	}

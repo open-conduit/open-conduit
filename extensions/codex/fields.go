@@ -10,7 +10,7 @@ func BindingFields() []protocol.FieldDecl {
 		{Name: "model", Help: "passed as --model; empty keeps Codex's own default"},
 		{Name: "sandbox", Help: "Codex's own sandbox_mode for the commands the agent runs", Default: "danger-full-access", Options: []string{"read-only", "workspace-write", "danger-full-access"}},
 		{Name: "playbook", Help: "the playbook a turn starts on; none (or -) starts it on the rendered Work alone"},
-		{Name: "plugin_dir", Help: "holds the playbooks as <dir>/skills/<playbook>/SKILL.md; the host's own by default"},
+		{Name: "plugin_dir", Help: "holds the playbooks as <dir>/skills/<playbook>/SKILL.md; the host's own by default", Playbooks: true},
 		{Name: "args", Help: "the playbook's argument template", Default: "{number}"},
 		{Name: "structured", Help: "ask for the turn status with --output-schema", Default: "true"},
 		{Name: "asks", Help: "which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing"},

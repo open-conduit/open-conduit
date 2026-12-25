@@ -35,6 +35,9 @@ type SandboxBinding struct {
 	// Shared are paths beneath Protected a process may read: the
 	// execution's toolbelt directory and the published playbooks.
 	Shared []string
+	// Held are the paths the host holds read-only whatever the policy
+	// grants (SandboxPolicy.Held).
+	Held []HeldPath
 	// RunRoot is the executor's runs directory: a launch's RunDir must be
 	// a directory beneath it, reached without symbolic links.
 	RunRoot string
@@ -72,7 +75,7 @@ type BoundSandbox struct {
 // executors only see the broker.
 func BindSandbox(b SandboxBinding) *BoundSandbox {
 	if b.MaxScan <= 0 {
-		b.MaxScan = 1_000_000
+		b.MaxScan = defaultMaxScan
 	}
 	return &BoundSandbox{b: b}
 }
@@ -197,11 +200,12 @@ func (s *BoundSandbox) Plan(ctx context.Context, needs SandboxNeeds, l SandboxLa
 		merged.Read = append(merged.Read, dir)
 	}
 	merged.Deny = append(merged.Deny, g.Protected...)
+	merged.ReadOnly = append(merged.ReadOnly, heldPaths(b.Held)...)
 	merged = canonicalNeeds(merged)
 	paths := SandboxPaths{Workspace: workspace, Run: run, Toolbelt: b.Toolbelt, Records: dir}
 	l.Dir, l.RunDir = workspace, run
 	end := phase(b.Phase, "sandbox plan")
-	p, err := b.Provider.Plan(ctx, b.Owner, SandboxPolicy{Config: b.Config, Paths: paths}, merged, l)
+	p, err := b.Provider.Plan(ctx, b.Owner, SandboxPolicy{Config: b.Config, Paths: paths, Held: b.Held}, merged, l)
 	end(err)
 	if err != nil {
 		return SandboxPlan{}, err

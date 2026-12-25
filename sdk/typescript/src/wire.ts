@@ -3040,6 +3040,17 @@ export const SandboxPlan = t.object(
 );
 export type SandboxPlan = Infer<typeof SandboxPlan>;
 
+/** A path held read-only for every confined launch (extension.HeldPath). */
+export const HeldPath = t.object(
+  {
+    path: t.string(),
+    folder: t.optional(t.string()),
+    liftable: t.optional(t.boolean()),
+  },
+  open,
+);
+export type HeldPath = Infer<typeof HeldPath>;
+
 export const SandboxProviderPlanParams = t.object(
   {
     type: t.string(),
@@ -3048,6 +3059,7 @@ export const SandboxProviderPlanParams = t.object(
     paths: SandboxPaths,
     needs: SandboxNeeds,
     launch: SandboxLaunch,
+    held: t.optional(t.array(HeldPath)),
   },
   open,
 );
@@ -3445,6 +3457,8 @@ export const FieldDecl = t.object(
     required: t.optional(t.boolean()),
     options: t.optional(t.array(t.string())),
     secret: t.optional(t.boolean()),
+    // An executor's field naming the directory its playbooks are read from.
+    playbooks: t.optional(t.boolean()),
   },
   open,
 );

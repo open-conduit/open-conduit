@@ -332,6 +332,18 @@ func remap(path string, origins []string) string {
 // IncludeWarnings returns one warning per include whose folder has no config
 // file: its scopes stay as last applied, disabled, until it is back.
 func IncludeWarnings(data []byte, base string) []string {
+	var out []string
+	for _, folder := range fileFolders(data, base) {
+		if _, err := os.Stat(filepath.Join(folder, FragmentFile)); errors.Is(err, fs.ErrNotExist) {
+			out = append(out, "include "+folder+" has no "+FragmentFile+": its scopes stay as last applied, disabled, until it is back; remove the include to drop them")
+		}
+	}
+	return out
+}
+
+// fileFolders are the folders a config file includes, none for one that
+// doesn't parse.
+func fileFolders(data []byte, base string) []string {
 	var doc struct {
 		Includes []struct {
 			Path string `json:"path"`
@@ -342,13 +354,65 @@ func IncludeWarnings(data []byte, base string) []string {
 	}
 	var out []string
 	for _, in := range doc.Includes {
-		folder, ok := includeFolder(in.Path, base)
-		if !ok {
-			continue
+		if folder, ok := includeFolder(in.Path, base); ok && in.Path != "" {
+			out = append(out, folder)
 		}
-		if _, err := os.Stat(filepath.Join(folder, FragmentFile)); errors.Is(err, fs.ErrNotExist) {
-			out = append(out, "include "+folder+" has no "+FragmentFile+": its scopes stay as last applied, disabled, until it is back; remove the include to drop them")
+	}
+	return out
+}
+
+// HeldPaths are the parts of the configuration that sit in included folders,
+// which the host holds read-only for every confined run (extension.HeldPath):
+// each folder's .open-conduit directory, and, unless a policy names it, each
+// directory a binding the folder defines reads its playbooks from.
+//
+// The folders are those of the generation s and those of the config file as
+// it is now (file, with relative paths resolved against base): a generation
+// records a folder only through its scopes, and one with none yet, or not
+// applied yet, is read at the next apply all the same. playbooks names, by
+// executor, the config fields that hold a playbook directory.
+func HeldPaths(s *Snapshot, file []byte, base string, playbooks map[string][]string) []extension.HeldPath {
+	var out []extension.HeldPath
+	seen := map[extension.HeldPath]bool{}
+	add := func(h extension.HeldPath) {
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
 		}
+	}
+	folder := func(f string) {
+		add(extension.HeldPath{Path: filepath.Join(f, filepath.Dir(FragmentFile)), Folder: f})
+	}
+	if s != nil {
+		// The stored document, since an effective scope's bindings are its
+		// parents' too, and those aren't the folder's.
+		if doc, err := Parse(s.Normalized); err == nil {
+			for _, sc := range doc.Scopes {
+				if sc.Source == "" || strings.HasPrefix(sc.Source, SubmittedSource("")) {
+					continue
+				}
+				folder(sc.Source)
+				for _, b := range sc.Bindings {
+					configs := []json.RawMessage{b.Config}
+					for _, g := range b.Grants {
+						configs = append(configs, g.Config)
+					}
+					for _, raw := range configs {
+						var fields map[string]json.RawMessage
+						_ = json.Unmarshal(raw, &fields)
+						for _, name := range playbooks[b.Executor] {
+							var dir string
+							if json.Unmarshal(fields[name], &dir) == nil && filepath.IsAbs(dir) {
+								add(extension.HeldPath{Path: filepath.Clean(dir), Folder: sc.Source, Liftable: true})
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, f := range fileFolders(file, base) {
+		folder(f)
 	}
 	return out
 }

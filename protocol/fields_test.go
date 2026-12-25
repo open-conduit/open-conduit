@@ -29,6 +29,13 @@ func TestFieldDeclarations(t *testing.T) {
 		}}
 	}
 	// A connection's secret_refs key may share a config field's name.
+	named := []protocol.FieldDecl{{Name: "plugin_dir", Playbooks: true}}
+	if err := m(nil, nil, nil, named, nil).Validate(); err != nil {
+		t.Errorf("an executor's playbooks field: %v", err)
+	}
+	if err := m(nil, named, nil, nil, nil).Validate(); err == nil || !strings.Contains(err.Error(), "only an executor") {
+		t.Errorf("another type's playbooks field: %v, want refused", err)
+	}
 	conn := append([]protocol.FieldDecl{secret, {Name: "token", Help: "a config field of the same name"}}, ok...)
 	if err := m(conn, ok, ok, ok, ok).Validate(); err != nil {
 		t.Fatalf("well-formed fields: %v", err)

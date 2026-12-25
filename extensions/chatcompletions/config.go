@@ -231,7 +231,7 @@ func BindingFields() []protocol.FieldDecl {
 		{Name: "api_key_secret", Help: "a selected secret sent as the bearer token"},
 		{Name: "headers", Help: "added to every request; may not carry credentials"},
 		{Name: "playbook", Help: "the playbook a turn starts on; none (or -) starts it on the rendered Work alone"},
-		{Name: "plugin_dir", Help: "holds the playbooks as <dir>/skills/<playbook>/SKILL.md; the host's own by default"},
+		{Name: "plugin_dir", Help: "holds the playbooks as <dir>/skills/<playbook>/SKILL.md; the host's own by default", Playbooks: true},
 		{Name: "args", Help: "the playbook's argument template", Default: "{number}"},
 		{Name: "asks", Help: "which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing"},
 		{Name: "operations", Help: "narrows which granted operations become tools: names, or name.* for a namespace"},

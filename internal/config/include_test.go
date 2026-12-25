@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // folderExecutor records the folder Compose hands it in its config.
@@ -267,5 +268,47 @@ func TestCommittedOnlyReadsNoOtherFolder(t *testing.T) {
 	}
 	if there, absent := refusal(other), refusal(filepath.Join(base, "absent")); there != absent {
 		t.Fatalf("the refusal tells the folders apart: %+v %+v", there, absent)
+	}
+}
+
+// TestHeldPaths: what is held of the configuration is each included folder's
+// .open-conduit directory and the playbook directories its own bindings and
+// their grants name. A folder with no scopes yet, or not applied yet, is
+// held from the config file; the file's own bindings hold nothing.
+func TestHeldPaths(t *testing.T) {
+	base := t.TempDir()
+	folder, empty := filepath.Join(base, "web"), filepath.Join(base, "empty")
+	writeFragment(t, folder, `{"version":1,"scopes":[{"id":"web","name":"web",
+		"bindings":[{"name":"run","executor":"folder_agent","requires":{"toolbelt":"cli"},"operations":["emit"],"secret_names":[],
+			"config":{"plugin_dir":`+quote(filepath.Join(folder, "plugin"))+`,"other":"/not/playbooks"},
+			"grants":[{"name":"deep","label":"Deep","config":{"plugin_dir":"/elsewhere/deep"}}]}]}]}`, 0o644)
+	file := []byte(`{"version":1,"settings":{},"connections":[],
+		"includes":[{"path":"web","parent":"home"},{"path":"empty","parent":"home"}],
+		"scopes":[{"id":"home","name":"home",
+			"authorization":{"connections":[],"operations":["emit","read_context","declare_outcome"],"read_scopes":[]},"secret_refs":{},
+			"bindings":[{"name":"mine","executor":"folder_agent","requires":{"toolbelt":"cli"},"operations":["emit"],"secret_names":[],"config":{"plugin_dir":"/the/operators"}}]}]}`)
+	writeFragment(t, empty, `{"version":1,"scopes":[]}`, 0o644)
+	s, err := ValidateFile(file, includeRegistry(), Includes{Base: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	playbooks := map[string][]string{"folder_agent": {"plugin_dir"}}
+	fromGeneration := []extension.HeldPath{
+		{Path: filepath.Join(folder, ".open-conduit"), Folder: folder},
+		{Path: filepath.Join(folder, "plugin"), Folder: folder, Liftable: true},
+		{Path: "/elsewhere/deep", Folder: folder, Liftable: true},
+	}
+	all := append(slices.Clone(fromGeneration), extension.HeldPath{Path: filepath.Join(empty, ".open-conduit"), Folder: empty})
+	if got := HeldPaths(s, file, base, playbooks); !slices.Equal(got, all) {
+		t.Errorf("held %+v, want %+v", got, all)
+	}
+	// The generation alone, as when the file is being edited or is elsewhere.
+	for _, f := range []string{"", `{"includes":[`} {
+		if got := HeldPaths(s, []byte(f), base, playbooks); !slices.Equal(got, fromGeneration) {
+			t.Errorf("held %+v with the file %q, want %+v", got, f, fromGeneration)
+		}
+	}
+	if got := HeldPaths(nil, nil, base, playbooks); len(got) != 0 {
+		t.Errorf("held %+v of no configuration", got)
 	}
 }

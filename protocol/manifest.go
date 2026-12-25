@@ -449,14 +449,18 @@ type SettingDecl struct {
 // when absent, whether it is required and, for a fixed set of values, its
 // options. On a connection type, Secret marks a key of the connection's
 // secret_refs rather than a config field. It is descriptive only: the
-// type's own validate checks the config.
+// type's own validate checks the config. The exception is Playbooks, on an
+// executor: it marks the field naming the directory its playbooks are read
+// from, which the host holds read-only for confined runs when a binding of an
+// included folder names one (extension.HeldPath).
 type FieldDecl struct {
-	Name     string   `json:"name"`
-	Help     string   `json:"help,omitempty"`
-	Default  string   `json:"default,omitempty"`
-	Required bool     `json:"required,omitempty"`
-	Options  []string `json:"options,omitempty"`
-	Secret   bool     `json:"secret,omitempty"`
+	Name      string   `json:"name"`
+	Help      string   `json:"help,omitempty"`
+	Default   string   `json:"default,omitempty"`
+	Required  bool     `json:"required,omitempty"`
+	Options   []string `json:"options,omitempty"`
+	Secret    bool     `json:"secret,omitempty"`
+	Playbooks bool     `json:"playbooks,omitempty"`
 }
 
 // DefaultText is the setting's default as a catalogue field shows it: a
@@ -1116,6 +1120,11 @@ func (m Manifest) Validate() error {
 		}
 	}
 	fieldDecls := func(kind, typ string, decls []FieldDecl, secrets bool) {
+		for _, f := range decls {
+			if f.Playbooks && kind != "executor" {
+				fail("%s %q field %q: only an executor's field names its playbooks", kind, typ, f.Name)
+			}
+		}
 		for _, err := range validateFields(decls, secrets) {
 			fail("%s %q %v", kind, typ, err)
 		}

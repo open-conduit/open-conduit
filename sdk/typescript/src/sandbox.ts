@@ -10,6 +10,7 @@ import { Code, ConfigError, ProtocolError } from "./errors.ts";
 import type { Context } from "./extension.ts";
 import { type Infer, type Type, diagnose, matches } from "./schema.ts";
 import {
+  type HeldPath,
   type Payload,
   type ResourceOwner,
   type SandboxLaunch,
@@ -39,6 +40,13 @@ export interface SandboxPlanRequest<C> {
   /** The launch's needs, the resource's and the host's protected set already merged in. */
   needs: SandboxNeeds;
   launch: SandboxLaunch;
+  /**
+   * The paths the host holds read-only whatever the policy grants
+   * (extension.SandboxPolicy.Held). They are in needs.read_only too, so
+   * holding those is enough; this says which are not needs to read, and
+   * which (liftable) a write grant naming that exact path makes writable.
+   */
+  held: HeldPath[];
 }
 
 /** A wrapped launch (extension.SandboxPlan). The host computes its digest from argv and data. */
@@ -155,6 +163,7 @@ export function sandboxHandler<S extends Type<unknown>>(
               paths: p.paths,
               needs: p.needs,
               launch: p.launch,
+              held: p.held ?? [],
             },
             ctx,
           );

@@ -64,6 +64,7 @@ func TestWireCarriesEveryContractField(t *testing.T) {
 		carried(protocol.FromEmitted, protocol.Emitted.Extension),
 		carried(protocol.FromEvent, protocol.Event.Domain),
 		carried(protocol.FromExecution, protocol.Execution.Domain),
+		carried(protocol.FromHeldPath, protocol.HeldPath.Extension),
 		carried(protocol.FromKey, protocol.Key.Domain),
 		carried(protocol.FromLeaseRef, protocol.LeaseRef.Domain),
 		carried(protocol.FromOutcome, protocol.Outcome.Domain),
