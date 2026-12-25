@@ -85,6 +85,9 @@ type parsed struct {
 	Total     Tokens
 	ToolCalls int
 	Text      string
+	// Last is the last message of the last turn, once that turn has
+	// completed: a structured turn's status.
+	Last string
 }
 
 type codexEvent struct {
@@ -103,6 +106,9 @@ type codexEvent struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"item"`
+	// Inputs are what a driver's own event is about (takenEvent,
+	// consumedEvent).
+	Inputs []string `json:"inputs"`
 }
 
 // parseEvents reads the events of every turn the segment ran. A turn
@@ -117,6 +123,7 @@ func parseEvents(path, thread string, total Tokens) parsed {
 		return p
 	}
 	defer f.Close()
+	last := ""
 	for line := range lines(f) {
 		var ev codexEvent
 		if json.Unmarshal(line, &ev) != nil {
@@ -130,10 +137,15 @@ func parseEvents(path, thread string, total Tokens) parsed {
 			if ev.ThreadID != thread {
 				thread, p.Total = ev.ThreadID, Tokens{}
 			}
+		case takenEvent:
+			// The turn that follows may end before it says it started.
+			p.Last = ""
 		case "turn.started":
 			p.Turns++
 			p.Failed, p.Error = false, ""
+			last, p.Last = "", ""
 		case "turn.completed":
+			p.Last = last
 			if ev.Usage != nil {
 				now := Tokens{Input: ev.Usage.InputTokens, Output: ev.Usage.OutputTokens, CacheRead: ev.Usage.CachedInputTokens}
 				p.Tokens = p.Tokens.add(now.since(p.Total))
@@ -154,7 +166,7 @@ func parseEvents(path, thread string, total Tokens) parsed {
 			}
 			switch ev.Item.Type {
 			case "agent_message":
-				p.Text = ev.Item.Text
+				p.Text, last = ev.Item.Text, ev.Item.Text
 			case "command_execution", "mcp_tool_call", "file_change", "web_search":
 				p.ToolCalls++
 			}
@@ -202,15 +214,38 @@ func (t *Tokens) add(u Tokens) *Tokens {
 	return &u
 }
 
-// readStatus reads a structured turn's last message: the status object,
-// or nil when the message is not one.
-func readStatus(path string) *Status {
-	b, err := os.ReadFile(path)
+// marked are the digests of the injected Events a segment's driver says a
+// follow-up turn was given (taken), and those one has had (consumed).
+func marked(path string) (taken, consumed map[string]bool) {
+	taken, consumed = map[string]bool{}, map[string]bool{}
+	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return taken, consumed
 	}
+	defer f.Close()
+	for line := range lines(f) {
+		if !bytes.HasPrefix(line, []byte(`{`)) || !bytes.Contains(line, []byte(`"open-conduit.`)) {
+			continue
+		}
+		var ev codexEvent
+		if json.Unmarshal(line, &ev) != nil {
+			continue
+		}
+		into := map[string]map[string]bool{takenEvent: taken, consumedEvent: consumed}[ev.Type]
+		for _, digest := range ev.Inputs {
+			if into != nil {
+				into[digest] = true
+			}
+		}
+	}
+	return taken, consumed
+}
+
+// statusOf reads a structured turn's last message: the status object,
+// or nil when the message is not one.
+func statusOf(text string) *Status {
 	var s Status
-	if json.Unmarshal([]byte(strings.TrimSpace(string(b))), &s) != nil {
+	if json.Unmarshal([]byte(strings.TrimSpace(text)), &s) != nil {
 		return nil
 	}
 	switch s.State {

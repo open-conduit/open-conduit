@@ -28,6 +28,7 @@ import (
 // (0.50 USD and, by default, 10 uncached input, 5 output, 100 cache-read and 3
 // cache-write tokens per turn so far; FAKE_USAGE sets the four). The mode file
 // selects review, finished, limit, ratelimit, credit, badkey, error or wait (block until released);
+// the tidy file, when there is one, is run before the turn ends;
 // the context file, the context its last main-thread call reports (1000 by
 // default).
 const fakeClaude = `#!/bin/sh
@@ -69,6 +70,8 @@ if [ "$mode" = wait ]; then
   while [ ! -e "$f/release" ]; do sleep 0.05; done
   mode=review
 fi
+# What the turn does to its own run directory, $RUN, before it ends.
+[ -e "$f/tidy" ] && { RUN=$(dirname "$mcp"); . "$f/tidy"; }
 echo '{"type":"user","timestamp":"2026-10-25T10:00:00Z"}' >> "$t/$session.jsonl"
 turns=$(wc -l < "$t/$session.jsonl" | tr -d ' ')
 cost=$((turns * 50))

@@ -602,3 +602,65 @@ func TestAStaleResetIsNotBelievedTwice(t *testing.T) {
 		t.Fatalf("believed the same reset again: %+v", h.Limit)
 	}
 }
+
+// A reset further off than any provider's window is a misreading, so the Work
+// is tried every half hour rather than held until then, and one within a
+// window is believed. Doctor shows each hold and when it is next tried.
+func TestAResetTooFarOffIsNotBelieved(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		off      time.Duration
+		believed bool
+	}{
+		{"three hours", 3 * time.Hour, true},
+		{"a week", 7 * 24 * time.Hour, true},
+		{"nine days", 9 * 24 * time.Hour, false},
+		{"a year", 365 * 24 * time.Hour, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newLimitRig(t)
+			now := r.f.Clock.Now()
+			resets := now.Add(c.off).UTC()
+			r.e.limit("plan-token-1", &extension.UsageLimit{ResetsAt: &resets})
+			met, same := r.work("met", "fixture"), r.work("same", "second")
+			if check := usageLimits(t, r); check.Status != runtime.CheckOK || len(check.Items) != 0 {
+				t.Fatalf("doctor before the limit: %+v", check)
+			}
+			r.run(met)
+			if _, err := r.s.Start(context.Background(), same); !errors.Is(err, runtime.ErrUsageLimitHeld) {
+				t.Fatalf("work on the same account: %v", err)
+			}
+			until := now.Add(30 * time.Minute)
+			if c.believed {
+				until = resets.Add(2 * time.Minute)
+			}
+			for _, id := range []domain.ID{met, same} {
+				h := r.limited(id)
+				if !h.Limit.Until.Equal(until) || (h.Limit.ResetsAt != nil) != c.believed {
+					t.Fatalf("%s is held %+v, want it tried at %s", id, h.Limit, until)
+				}
+			}
+			check := usageLimits(t, r)
+			if check.Status != runtime.CheckWarn || check.Code != "held" || len(check.Items) != 2 {
+				t.Fatalf("doctor on the hold: %+v", check)
+			}
+			for i, id := range []domain.ID{met, same} {
+				if item := check.Items[i]; !strings.HasPrefix(item, string(id)+": Fixture is at its usage limit") || !strings.HasSuffix(item, " Next tried "+until.UTC().Format(time.RFC3339)+".") {
+					t.Fatalf("doctor says %q of %s, want why it is held and when it is next tried", item, id)
+				}
+			}
+		})
+	}
+}
+
+// usageLimits is doctor's usage_limits check.
+func usageLimits(t *testing.T, r *limitRig) runtime.Check {
+	t.Helper()
+	for _, c := range runtime.Diagnose(context.Background(), r.f.Store, r.f.Clock.Now(), runtime.DoctorOptions{}) {
+		if c.Name == "usage_limits" {
+			return c
+		}
+	}
+	t.Fatal("doctor makes no usage_limits check")
+	return runtime.Check{}
+}

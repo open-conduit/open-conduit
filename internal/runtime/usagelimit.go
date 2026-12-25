@@ -65,8 +65,10 @@ const (
 	// and limitRetry how long after a limit with no known one.
 	limitGrace = 2 * time.Minute
 	limitRetry = 30 * time.Minute
-	// limitMax is how far off a reset may be and still be believed.
-	limitMax = 365 * 24 * time.Hour
+	// limitMax is how far off a reset may be and still be believed. The
+	// longest window a provider counts use over is a week, so one further off
+	// is a misreading, which would hold every agent on the account until then.
+	limitMax = 8 * 24 * time.Hour
 
 	// limitLaunchState is the LaunchState of an attempt a usage limit ended.
 	// client.Run.UsageLimited reads it.

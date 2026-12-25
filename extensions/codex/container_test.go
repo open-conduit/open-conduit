@@ -102,10 +102,11 @@ func TestCodexInAContainer(t *testing.T) {
 	// What a failed Inject and its retry leave: an earlier entry for the
 	// same Event with no .json, and one for another Event. Neither is
 	// delivered, so the follow-up turn shows the Event once.
-	inbox, _ := filepath.Glob(filepath.Join(f.state, "runs", "*", "*", "inbox"))
-	if len(inbox) != 1 {
-		t.Fatalf("inboxes %v", inbox)
+	records, _ := filepath.Glob(filepath.Join(f.state, "runs", "*", "*.records"))
+	if len(records) != 1 {
+		t.Fatalf("records %v", records)
 	}
+	inbox := filepath.Join(strings.TrimSuffix(records[0], ".records"), "inbox")
 	sum := sha256.Sum256([]byte("ev-late"))
 	late := hex.EncodeToString(sum[:12])
 	orphan := sha256.Sum256([]byte("ev-orphan"))
@@ -113,7 +114,7 @@ func TestCodexInAContainer(t *testing.T) {
 		"000009-" + hex.EncodeToString(orphan[:12]) + ".md": "ORPHAN",
 		"000000-" + late + ".md":                            "DUPLICATE",
 	} {
-		if err := os.WriteFile(filepath.Join(inbox[0], name), []byte(body), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(inbox, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -143,7 +144,7 @@ func TestCodexInAContainer(t *testing.T) {
 		}
 	}
 	if !slices.Equal(needs.Write, []string{workdir(t, f, "work-c"), home}) || !slices.Equal(needs.Read, []string{tokens}) ||
-		!slices.Equal(needs.Sockets, []string{"/tmp/toolbelt.sock"}) || !slices.Equal(needs.Hosts, []string{"api.openai.com"}) {
+		!slices.Equal(needs.ReadOnly, []string{inbox}) || !slices.Equal(needs.Sockets, []string{"/tmp/toolbelt.sock"}) || !slices.Equal(needs.Hosts, []string{"api.openai.com"}) {
 		t.Fatalf("needs %+v", needs)
 	}
 

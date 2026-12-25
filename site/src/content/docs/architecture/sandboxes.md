@@ -660,6 +660,9 @@ A listing error refuses the launch: it never counts as "none running".
 **Stop.**
 After the executor's `Stop`, the host stops the pinned container and confirms only once an inspection shows it isn't running.
 Until then the attempt isn't confirmed stopped (`container_stop_unverified`) and replacement stays blocked.
+An executor that can't show its own process stopped doesn't keep the container running: the host stops it all the same, and still reports the stop as unverified.
+It does the same for a [process sandbox](#recovery-proves-the-boundary), once the provider has proved the process is the one it launched.
+A daemon whose attempt another has since adopted stops neither.
 
 **Reconcile.**
 At start, every resource interval and whenever a run ends or parks, the daemon removes its labelled containers, with the provider's gateways and networks, whose execution runs no segment: parked, terminal or gone.

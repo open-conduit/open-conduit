@@ -985,9 +985,13 @@ func (c *BoundContainer) provePinned(st ContainerState) error {
 // interrupted reports whether the pinned container's entry stub saw a TERM
 // the host never sent.
 func (c *BoundContainer) interrupted(pin ContainerPin) bool {
-	if _, err := os.Stat(filepath.Join(pin.Run, ContainerTermMarker)); err != nil {
+	// The run may write its run directory, so the marker is opened as any
+	// file of its is: from above, and only where it is a file of its own.
+	f, err := OpenWorkspaceFile(filepath.Dir(pin.Run), filepath.Base(pin.Run)+"/"+ContainerTermMarker)
+	if err != nil {
 		return false
 	}
+	f.Close()
 	return !ContainerSignalled(c.b.Records, pin.ID)
 }
 

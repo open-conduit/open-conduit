@@ -380,7 +380,7 @@ The limits:
   The record doesn't survive a daemon restart.
   A process adopted after a restart publishes what it printed before as it is.
 - **The executor's own files.**
-  An executor's working files on the host, such as Claude Code's run directory, keep what the process printed until retention removes them.
+  An executor's working files on the host, such as Claude Code's records of a run, keep what the process printed until retention removes them.
 - **The model.**
   The model saw the value when the agent printed it, and it can derive or transform it in ways a literal match won't catch.
   Scrubbing keeps the secret out of the record, not out of the run.

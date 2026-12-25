@@ -480,9 +480,9 @@ type ContainerBroker interface {
 	// Reattach gives a recovered segment whose wrapper is gone a new one
 	// for its pinned container, when the provider can reattach
 	// (ContainerReattacher): the plan's argv and environment are what the
-	// executor's new wrapper runs, with Signals SandboxTerm, and the run's
-	// output comes back to run, the executor's run directory for the
-	// segment on this host. When the plan's Replays is set, the new
+	// executor's new wrapper runs, with Signals SandboxTerm, and what the
+	// run changed in its run directory comes back to run, the executor's
+	// for the segment on this host. When the plan's Replays is set, the new
 	// wrapper writes the run's whole output, from its start, on its own
 	// standard output and error, so the executor starts its copy afresh;
 	// otherwise it writes only what the run writes from now on, and the

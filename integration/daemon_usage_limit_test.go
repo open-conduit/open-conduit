@@ -314,12 +314,8 @@ func TestUsageLimitOutlivesTheDaemon(t *testing.T) {
 // Its session file has the plan's windows from the windows file, if any.
 const limitCodex = `#!/bin/sh
 case "$1" in --version) echo "codex-cli 0.177.1"; exit 0 ;; esac
-last=; prev=; resume=0
-for a in "$@"; do
-  [ "$prev" = --output-last-message ] && last=$a
-  [ "$a" = resume ] && resume=1
-  prev=$a
-done
+resume=0
+for a in "$@"; do [ "$a" = resume ] && resume=1; done
 cat > /dev/null
 echo "$resume" >> "$FAKE_DIR/launches"
 [ $resume = 0 ] && echo '{"type":"thread.started","thread_id":"thread-1"}'
@@ -327,8 +323,8 @@ echo '{"type":"turn.started"}'
 day="$CODEX_HOME/sessions/2026/12/25"
 mkdir -p "$day"
 if [ -e "$FAKE_DIR/free" ]; then
+  printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"state\":\"finished\",\"summary\":\"done\",\"handoff\":\"\",\"report\":\"\"}"}}'
   echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
-  printf '{"state":"finished","summary":"done","handoff":"","report":""}' > "$last"
   exit 0
 fi
 printf '{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":%s}}\n' "$(cat "$FAKE_DIR/windows" 2>/dev/null || echo null)" >> "$day/rollout-2026-12-25T00-00-00-thread-1.jsonl"

@@ -470,6 +470,20 @@ func (d *daemon) stopContainer(ctx context.Context, state runtime.AttemptState) 
 	return extension.StopContainer(ctx, d.containers.providers.all()[pin.Provider], pin, d.containerRecords(state.ExecutionID), containerStopGrace)
 }
 
+// stopConfined stops the container or process sandbox an attempt's latest
+// segment was launched in, for an executor that couldn't show it had. Nothing
+// of the host's holds an unconfined run, so there is nothing to stop for one.
+func (d *daemon) stopConfined(ctx context.Context, state runtime.AttemptState) error {
+	if pin := state.SandboxPin(); pin != nil {
+		var p extension.SandboxProvider
+		if desc, err := d.configs.Sandbox(state); err == nil && desc != nil {
+			p = d.sandboxes.providers.all()[desc.Provider]
+		}
+		return extension.StopSandbox(ctx, p, d.sandboxRecords(state.ExecutionID), pin.Digest, containerStopGrace)
+	}
+	return d.stopContainer(ctx, state)
+}
+
 // reconcileContainers removes this host's containers whose execution runs
 // no segment (parked, terminal or gone), with what each provider made for
 // them, and the homes of finished Work, once per resource interval and when

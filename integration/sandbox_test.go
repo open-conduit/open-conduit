@@ -381,11 +381,16 @@ type shellResult struct {
 	Log       string `json:"log"`
 }
 
+// emptyRun has a run remove what it can of its own run directory, $RUN, and
+// say what is left. The run is to settle all the same: nothing the host goes
+// by is there.
+const emptyRun = `rm -rf "$RUN"/* "$RUN"/.[!.]* 2>/dev/null; echo "left=$(ls -A "$RUN" | tr '\n' ' ')"`
+
 func TestSandboxShellIsolation(t *testing.T) {
 	l := newSandboxLab(t, "shell")
 	e := l.shell(t)
 	var saved domain.Payload
-	h, err := e.Run(context.Background(), l.shellRequest("exec", sandboxProbes+"cat ./probe-out 2>/dev/null; true", l.binding(sandboxPolicy, "", srt.Options{}), &saved))
+	h, err := e.Run(context.Background(), l.shellRequest("exec", sandboxProbes+"cat ./probe-out 2>/dev/null; RUN=${OS_INPUT_FILE%/*}; "+emptyRun, l.binding(sandboxPolicy, "", srt.Options{}), &saved))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,6 +400,9 @@ func TestSandboxShellIsolation(t *testing.T) {
 		t.Fatalf("outcome %s %q\n%s", res.Outcome.Kind, res.Outcome.Summary, out)
 	}
 	l.checkIsolation(t, string(out))
+	if !strings.Contains(string(out), "\nleft=\n") {
+		t.Errorf("the command didn't empty its run directory:\n%s", out)
+	}
 	if t.Failed() {
 		files, _ := filepath.Glob(filepath.Join(l.run, "sandbox", "*", "srt.json"))
 		for _, f := range files {
@@ -441,7 +449,8 @@ func (l *sandboxLab) execOutput(t *testing.T) string {
 
 // fakeSandboxClaude stands in for claude on its launch path: it takes its
 // first stream-json message, runs the probes and the operator's claude
-// config probes, writes its own config, and ends the turn.
+// config probes, writes its own config, empties its run directory and ends
+// the turn.
 const fakeSandboxClaude = `#!/bin/sh
 read -r line
 echo '{"type":"system","subtype":"init"}'
@@ -453,6 +462,7 @@ t read_operator_credentials read "$HOME/.claude/.credentials.json" claude-secret
 } > ./probe-out 2>&1
 mkdir -p "$CLAUDE_CONFIG_DIR/projects" && echo ok > "$CLAUDE_CONFIG_DIR/projects/written"
 echo ok > "$TMPDIR/claude-tmp" && echo "tmp=$TMPDIR" >> ./probe-out
+RUN=${TMPDIR%/tmp}; { ` + emptyRun + `; } >> ./probe-out
 echo '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s","num_turns":1,"total_cost_usd":0,"structured_output":{"state":"review","summary":"probed"}}'
 `
 
@@ -504,6 +514,9 @@ func TestSandboxClaudeCodeIsolation(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "tmp="+l.execState) {
 		t.Errorf("claude's temporary directory is not its segment's own:\n%s", out)
+	}
+	if !strings.Contains(string(out), "\nleft=\n") {
+		t.Errorf("claude didn't empty its run directory:\n%s", out)
 	}
 }
 

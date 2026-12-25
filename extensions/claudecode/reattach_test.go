@@ -97,8 +97,10 @@ func TestRecoverReattachesOffTheHost(t *testing.T) {
 	}
 	gone := func(what string) {
 		t.Helper()
-		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("%s left its run directory: %v", what, err)
+		for _, left := range []string{dir, dir + ".records"} {
+			if _, err := os.Stat(left); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s left %s: %v", what, left, err)
+			}
 		}
 	}
 	if _, _, err := recover(nil, nil); !errors.Is(err, extension.ErrNotAdoptable) {
@@ -198,7 +200,7 @@ func reattachOwnRun(t *testing.T, replays bool) string {
 	var proc struct {
 		PID int `json:"pid"`
 	}
-	raw, _ := os.ReadFile(filepath.Join(dir, "process.json"))
+	raw, _ := os.ReadFile(filepath.Join(dir+".records", "process.json"))
 	if json.Unmarshal(raw, &proc) != nil || proc.PID <= 1 {
 		t.Fatalf("process record %s", raw)
 	}
@@ -210,7 +212,7 @@ func reattachOwnRun(t *testing.T, replays bool) string {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	f, _ := os.OpenFile(filepath.Join(dir, "out.jsonl"), os.O_APPEND|os.O_WRONLY, 0o600)
+	f, _ := os.OpenFile(filepath.Join(dir+".records", "out.jsonl"), os.O_APPEND|os.O_WRONLY, 0o600)
 	_, _ = f.WriteString(`{"type":"system","subtype":"stale"}` + "\n")
 	f.Close()
 	h.mode("review")

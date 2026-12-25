@@ -510,6 +510,20 @@ func TestContainerUnrequestedTerm(t *testing.T) {
 	if got := b.Settle(done); got.Outcome.Kind != domain.OutcomeCompleted {
 		t.Fatalf("no TERM: %+v", got.Outcome)
 	}
+	// A link the run made to a file of the host's is no marker.
+	outside := filepath.Join(t.TempDir(), "host")
+	if err := os.WriteFile(outside, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(h.run, extension.ContainerTermMarker)); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Settle(done); got.Outcome.Kind != domain.OutcomeCompleted {
+		t.Fatalf("a link in the marker's place: %+v", got.Outcome)
+	}
+	if err := os.Remove(filepath.Join(h.run, extension.ContainerTermMarker)); err != nil {
+		t.Fatal(err)
+	}
 	// The entry stub saw a TERM nobody in Open Conduit sent.
 	if err := os.WriteFile(filepath.Join(h.run, extension.ContainerTermMarker), nil, 0o600); err != nil {
 		t.Fatal(err)

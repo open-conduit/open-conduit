@@ -37,13 +37,16 @@ func (f *fakeSandbox) Plan(_ context.Context, _ extension.ResourceOwner, p exten
 		return *f.plan, nil
 	}
 	return extension.SandboxPlan{Argv: append([]string{"fake-sandbox", "--"}, l.Argv...), Env: l.Env, Signals: extension.SandboxTerm, Summary: "fake",
-		Data: domain.Payload{Schema: "fake.v1", Data: json.RawMessage(`{"policy":1}`)}}, nil
+		Data: fakePolicy}, nil
 }
 
 func (f *fakeSandbox) Adopt(_ context.Context, plan extension.SandboxPlan, parent, root int) error {
 	f.adopt.plan, f.adopt.parent, f.adopt.root, f.adopt.called = plan, parent, root, true
 	return nil
 }
+
+// fakePolicy is the effective policy a fake plan carries.
+var fakePolicy = domain.Payload{Schema: "fake.v1", Data: json.RawMessage(`{"policy":1}`)}
 
 type sandboxHost struct {
 	state, runRoot, run, ws, toolbelt, records string

@@ -81,7 +81,8 @@ func buildOffhostBinaries() error {
 // holds every path under its root, R, so the run names its toolbelt
 // socket, token file and output directory there, as a run on a real
 // remote names the same paths without a prefix. It counts its starts,
-// waits for its release, then reaches the toolbelt and leaves an output.
+// waits for its release, empties its run directory, then reaches the toolbelt
+// and leaves an output.
 const offhostScript = `set -e
 R=$DRILL_ROOT
 echo "$OS_EXECUTION_ID" >> "$R/starts"
@@ -89,9 +90,26 @@ printf '%s' "${OS_ENDPOINT#unix://}" > "$R/endpoint"
 : > "$R/started"
 while [ ! -e "$R/release" ]; do sleep 0.05; done
 export OS_ENDPOINT="unix://$R${OS_ENDPOINT#unix://}" OS_TOKEN_FILE="$R$OS_TOKEN_FILE"
+RUN=${OS_OUTPUT_DIR%/outputs}
+` + drillEmpty + `
 os outcome completed --summary "carried on off the host" --request-id done >/dev/null
+mkdir -p "$R$OS_OUTPUT_DIR"
 printf 'from the remote' > "$R$OS_OUTPUT_DIR/carried.txt"
 `
+
+// drillEmpty has a run on the fake remote empty the remote's copy of its run
+// directory, $RUN, which the remote holds under its root. An argument names it
+// there already, and a variable as a run on a real remote would.
+const drillEmpty = `RUN=$R${RUN#"$R"}; { echo "had=$(ls -A "$RUN" | tr '\n' ' ')"; ` + emptyRun + `; } > "$R/left"`
+
+// emptied checks the run did, and had something there to remove.
+func (o *offhostDrill) emptied(t *testing.T) {
+	t.Helper()
+	left, _ := os.ReadFile(filepath.Join(o.root, "left"))
+	if had, now, ok := strings.Cut(string(left), "\n"); !ok || had == "had=" || now != "left=\n" {
+		t.Fatalf("the run's directory on the remote: %q, want it emptied", left)
+	}
+}
 
 // offhostDrill is a holder running one attempt on the fake remote and a
 // standby waiting behind it, over the shared stand-in.
@@ -293,6 +311,7 @@ func TestDaemonTakeoverAdoptsARunOffTheHost(t *testing.T) {
 	if starts, _ := os.ReadFile(filepath.Join(o.root, "starts")); strings.Count(string(starts), o.attempt.ID) != 1 {
 		t.Fatalf("the run started %q, want once", starts)
 	}
+	o.emptied(t)
 	var carried string
 	for _, a := range x.Artifacts {
 		var b strings.Builder

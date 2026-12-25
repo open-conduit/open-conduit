@@ -22,17 +22,21 @@ import (
 // acknowledgement). `codex exec` takes no input once a turn has started,
 // so an injected Event becomes a follow-up turn on the same thread within
 // the same segment. A segment's run directory holds inbox/. Inject writes
-// each accepted Event there as <order>-<id digest>.json. When a turn ends,
-// the segment driver reads what is pending, starts `codex exec resume`
-// with it (marking each event inbox/taken/<id digest> as it starts) and, once
-// that turn has run, acknowledges each event with
-// inbox/consumed/<id digest>, unless the turn failed before it started (codex
-// missing, or signed out), when the thread never had them. Beside each entry Inject writes the event
-// as the follow-up turn shows it (<order>-<id digest>.md), which a
-// container's driver reads in place of the .json. The result reports acknowledged events, and
-// only those core put in the inbox, as Result.ConsumedInputs. The inbox
-// lives on disk, so an adopted segment keeps receiving input; once the
-// result is recorded nothing more is accepted.
+// each accepted Event there as <order>-<id digest>.json, and beside it the
+// event as the follow-up turn shows it (<order>-<id digest>.md), which a
+// container's driver reads in place of the .json. When a turn ends,
+// the segment driver reads what is pending, says on its output that it is
+// taken, starts `codex exec resume` with it and, once
+// that turn has run, says it is consumed, unless the turn failed before it
+// started (codex missing, or signed out), when the thread never had them.
+// The inbox lives on disk, so an adopted segment keeps receiving input; once
+// the result is recorded nothing more is accepted.
+//
+// The host goes by its own copy of what it delivered, in the segment's
+// records, and by the driver's output: the result reports the Events consumed,
+// and only those core put in the inbox, as Result.ConsumedInputs. A confined
+// run may read its inbox and not write it, so no turn takes away what the next
+// is to be given.
 
 const inboxDir = "inbox"
 
@@ -57,38 +61,50 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 		return extension.ErrNotAccepting
 	}
 	// The finalize lock orders every delivery before or after the result.
-	unlock, err := lockFile(filepath.Join(rn.dir, "finalize.lock"))
+	unlock, err := lockFile(filepath.Join(rn.records, "finalize.lock"))
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if _, ok, err := readResult(rn.dir); err != nil {
+	if _, ok, err := readResult(rn.records); err != nil {
 		return err
 	} else if ok {
 		return extension.ErrNotAccepting
 	}
-	dir := filepath.Join(rn.dir, inboxDir)
-	if err := os.MkdirAll(filepath.Join(dir, "consumed"), 0o700); err != nil {
-		return err
-	}
-	digest := eventDigest(ev.ID)
-	entries, err := inboxEntries(dir)
+	kept := filepath.Join(rn.records, inboxDir)
+	entries, err := inboxEntries(kept)
 	if err != nil {
 		return err
 	}
-	for _, name := range entries {
-		if strings.HasSuffix(strings.TrimSuffix(name, ".json"), "-"+digest) {
-			return nil // a retried dispatch of the same Event
+	digest := eventDigest(ev.ID)
+	name := fmt.Sprintf("%06d-%s", len(entries)+1, digest)
+	for _, entry := range entries {
+		if entryDigest(entry) != digest {
+			continue
+		}
+		// A retried dispatch of the same Event. It is delivered again only
+		// where the first may not have been.
+		if exists(filepath.Join(rn.dir, inboxDir, entry)) {
+			return nil
+		}
+		name = strings.TrimSuffix(entry, ".json")
+	}
+	data, err := json.Marshal(toInput(ev))
+	if err != nil {
+		return err
+	}
+	if !rn.older() {
+		if err := writeFile(filepath.Join(kept, name+".json"), data); err != nil {
+			return err
 		}
 	}
 	// The event as the follow-up turn shows it goes first, for a driver
 	// that can't render it (a container's): an entry is delivered once its
 	// .json is there.
-	name := fmt.Sprintf("%06d-%s", len(entries)+1, digest)
-	if err := writeFile(filepath.Join(dir, name+".md"), []byte(renderEvent(ev))); err != nil {
+	if err := deliver(rn.dir, inboxDir+"/"+name+".md", []byte(renderEvent(ev))); err != nil {
 		return err
 	}
-	return writeJSON(filepath.Join(dir, name+".json"), toInput(ev))
+	return deliver(rn.dir, inboxDir+"/"+name+".json", data)
 }
 
 // TakenIn implements extension.IntakeExecutor: the delivered
@@ -103,7 +119,8 @@ func (e *Executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, erro
 	if rn == nil {
 		return nil, nil
 	}
-	return markedInputs(rn.dir, "taken", "consumed"), nil
+	taken, consumed := rn.marks()
+	return eventIDs(rn.delivered(taken, consumed)), nil
 }
 
 // inboxEntries lists delivered event files in delivery order.
@@ -124,42 +141,68 @@ func inboxEntries(dir string) ([]string, error) {
 	return names, nil
 }
 
-// consumedInputs is the proof for a finishing segment: the delivered events
-// the process acknowledged, in delivery order. An acknowledgement for anything
-// not delivered is ignored.
-func consumedInputs(runDir string) []domain.ID { return markedInputs(runDir, "consumed") }
-
-// consumedEvents are those events themselves.
-func consumedEvents(runDir string) []domain.Event { return markedEvents(runDir, "consumed") }
-
-// markedInputs are the IDs of markedEvents.
-func markedInputs(runDir string, marks ...string) []domain.ID {
-	var out []domain.ID
-	for _, ev := range markedEvents(runDir, marks...) {
-		out = append(out, ev.ID)
-	}
-	return out
+// entryDigest is the digest of the Event an entry is of.
+func entryDigest(name string) string {
+	return name[strings.LastIndex(name, "-")+1 : len(name)-len(".json")]
 }
 
-// markedEvents is the delivered events the driver has marked in any of the
-// inbox's marks directories, in delivery order.
-func markedEvents(runDir string, marks ...string) []domain.Event {
-	dir := filepath.Join(runDir, inboxDir)
-	names, err := inboxEntries(dir)
+// marks are the digests of the Events the driver says a follow-up turn was
+// given, and those one has had.
+func (rn *run) marks() (taken, consumed map[string]bool) {
+	if !rn.older() {
+		return marked(filepath.Join(rn.records, eventsFile))
+	}
+	read := func(mark string) map[string]bool {
+		out := map[string]bool{}
+		root, dir := beneath(rn.dir, inboxDir+"/"+mark)
+		files, _ := extension.ReadWorkspaceDir(root, dir, maxMarks)
+		for _, f := range files {
+			out[f.Name()] = true
+		}
+		return out
+	}
+	return read("taken"), read("consumed")
+}
+
+// maxMarks is the most an older version's segment is read of what its driver
+// did with injected Events.
+const maxMarks = 10000
+
+// consumed is the proof for a finishing segment: the delivered events a
+// follow-up turn has had, in delivery order. A mark for anything not
+// delivered is ignored.
+func (rn *run) consumed() []domain.Event {
+	_, consumed := rn.marks()
+	return rn.delivered(consumed)
+}
+
+// delivered are the events put in the inbox that any of marks names, in
+// delivery order.
+func (rn *run) delivered(marks ...map[string]bool) []domain.Event {
+	kept := filepath.Join(rn.records, inboxDir)
+	names, err := inboxEntries(kept)
 	if err != nil {
 		return nil
 	}
 	var out []domain.Event
 	for _, name := range names {
-		digest := name[strings.LastIndex(name, "-")+1 : len(name)-len(".json")]
-		if !slices.ContainsFunc(marks, func(mark string) bool { return exists(filepath.Join(dir, mark, digest)) }) {
+		digest := entryDigest(name)
+		if !slices.ContainsFunc(marks, func(mark map[string]bool) bool { return mark[digest] }) {
 			continue
 		}
 		var ev inputEvent
-		if readJSON(filepath.Join(dir, name), &ev) != nil || ev.ID == "" || eventDigest(domain.ID(ev.ID)) != digest {
+		if readJSON(filepath.Join(kept, name), &ev) != nil || ev.ID == "" || eventDigest(domain.ID(ev.ID)) != digest {
 			continue
 		}
 		out = append(out, ev.event())
+	}
+	return out
+}
+
+func eventIDs(events []domain.Event) []domain.ID {
+	var out []domain.ID
+	for _, ev := range events {
+		out = append(out, ev.ID)
 	}
 	return out
 }
@@ -195,9 +238,9 @@ func (in inputEvent) event() domain.Event {
 	return ev
 }
 
-// pendingInbox lists the delivered events not yet acknowledged, in
-// delivery order, with their digests.
-func pendingInbox(dir string) ([]domain.Event, []string) {
+// pendingInbox lists the delivered events no turn has had, in delivery
+// order, with their digests.
+func pendingInbox(dir string, had map[string]bool) ([]domain.Event, []string) {
 	names, err := inboxEntries(dir)
 	if err != nil {
 		return nil, nil
@@ -205,8 +248,8 @@ func pendingInbox(dir string) ([]domain.Event, []string) {
 	var events []domain.Event
 	var digests []string
 	for _, name := range names {
-		digest := name[strings.LastIndex(name, "-")+1 : len(name)-len(".json")]
-		if _, err := os.Stat(filepath.Join(dir, "consumed", digest)); err == nil {
+		digest := entryDigest(name)
+		if had[digest] {
 			continue
 		}
 		var in inputEvent

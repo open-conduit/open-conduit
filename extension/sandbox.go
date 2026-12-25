@@ -57,7 +57,10 @@ func (n SandboxNeeds) Merge(o SandboxNeeds) SandboxNeeds {
 
 // SandboxLaunch is the launch an executor would make: the argv its /bin/sh
 // wrapper runs as "$@", the working directory, the child's environment
-// (KEY=VALUE), and RunDir, the segment's private directory. WrapperEnv
+// (KEY=VALUE), and RunDir, the segment's private directory. The process may
+// write anything in RunDir, so an executor keeps there only what the process
+// reads or writes, and what it goes by itself (the lease, the process, the
+// output, the result) in a directory of its own that no need names. WrapperEnv
 // overrides the sandbox tool's own environment and never reaches the child
 // (a short TMPDIR for its sockets); a key there has its child value restored
 // in the clear inside the sandbox, so it must never hold a secret.

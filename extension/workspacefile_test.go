@@ -56,6 +56,52 @@ func TestReadWorkspaceFile(t *testing.T) {
 	}
 }
 
+// The host lists only a directory beneath the workspace, and no more of it than
+// it asked for: a link out of it, a file and a pipe are refused at once.
+func TestReadWorkspaceDir(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.WriteFile(filepath.Join(outside, "secret"), nil, 0o600))
+	must(os.MkdirAll(filepath.Join(root, "dir", "sub"), 0o700))
+	for _, name := range []string{"b", "a", "c"} {
+		must(os.WriteFile(filepath.Join(root, "dir", name), nil, 0o600))
+	}
+	must(os.Mkdir(filepath.Join(root, "empty"), 0o700))
+	must(os.Symlink("dir", filepath.Join(root, "inside")))
+	must(os.Symlink(outside, filepath.Join(root, "linked")))
+	must(syscall.Mkfifo(filepath.Join(root, "pipe"), 0o600))
+	for name, want := range map[string]string{"dir": "a b c sub", "inside": "a b c sub", "empty": "", "linked": "refused", "pipe": "refused", "dir/a": "refused", "../x": "refused", "none": "refused"} {
+		done := make(chan string, 1)
+		go func() {
+			entries, err := ReadWorkspaceDir(root, name, 10)
+			names := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			if err != nil {
+				names = append(names, "refused")
+			}
+			done <- strings.Join(names, " ")
+		}()
+		select {
+		case got := <-done:
+			if got != want {
+				t.Errorf("%s: %q, want %q", name, got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the read never returned", name)
+		}
+	}
+	if entries, err := ReadWorkspaceDir(root, "dir", 2); err != nil || len(entries) != 2 {
+		t.Errorf("limited to 2: %d entries, %v", len(entries), err)
+	}
+}
+
 // What an execution left in its directory never has the host write or remove
 // anything outside it: a link in a file's way, or its directory's, is replaced.
 func TestWriteWorkspaceFilesStaysBeneathTheRoot(t *testing.T) {

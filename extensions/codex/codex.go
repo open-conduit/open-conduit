@@ -90,7 +90,8 @@ type Options struct {
 	// before a result is given without what it could not take (default
 	// storage.DefaultPublishRetry).
 	PublishRetry storage.RetryPolicy
-	// Driver is the segment driver's argv; the run directory is appended.
+	// Driver is the segment driver's argv; the run directory and the
+	// segment's records are appended.
 	// Default: this executable's `segment` subcommand (RunSegment).
 	Driver []string
 	// ToolbeltDir holds `os` when the request names none
@@ -180,7 +181,7 @@ func newNonce() (string, error) {
 
 // recovery is the segment's recovery metadata: its run directory's key,
 // and, for a container launch, the turn and workspace records the segment
-// finishes from. Those are kept in the run directory too, but a successor
+// finishes from. Those are kept in its records too, but a successor
 // that reattaches to the run from another host (Recover) has none of the
 // first host's files until the run's own come back with it.
 type recovery struct {
@@ -212,6 +213,10 @@ type turnRecord struct {
 	StatusSchema string `json:"status_schema,omitempty"`
 	// Asks is the binding's Config.Asks at launch.
 	Asks modelprovider.Asks `json:"asks,omitempty"`
+	// Streams says the segment's driver gives codex's events as its output.
+	// Without it an older version launched the segment, whose driver leaves
+	// them in the run directory (run.older).
+	Streams bool `json:"streams,omitempty"`
 }
 
 // workspaceRecord is the acquired resource's opaque lease reference and
@@ -252,28 +257,27 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if err = recordExecution(filepath.Join(e.o.StateDir, "runs", key), r.Execution.ID); err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(e.o.StateDir, "runs", key, nonce)
-	if err = os.MkdirAll(filepath.Join(dir, inboxDir, "consumed"), 0o700); err != nil {
-		return nil, err
-	}
-	rn := &run{id: r.Execution.ID, dir: dir, nonce: nonce, epoch: r.Execution.Lease.Epoch}
-	if err = writeLease(dir, rn.epoch); err != nil {
-		os.RemoveAll(dir)
+	rn := e.segment(r.Execution.ID, nonce)
+	rn.epoch = r.Execution.Lease.Epoch
+	dir := rn.dir
+	if err = rn.makeSegment(); err != nil {
+		rn.remove()
 		return nil, err
 	}
 	data, _ := json.Marshal(recovery{Run: key + "/" + nonce})
 	if err = r.PersistRecovery(domain.Payload{Schema: RecoverySchema, Data: data}); err != nil {
-		os.RemoveAll(dir)
+		rn.remove()
 		return nil, err
 	}
 	cfg, err := ParseConfig(r.Context.Config.Data)
 	if err != nil {
 		return e.preset(ctx, rn, "invalid_config", "invalid codex binding config")
 	}
-	log, err := os.OpenFile(filepath.Join(dir, errFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	events, log, err := rn.output()
 	if err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
+	defer events.Close()
 	defer log.Close()
 	workdir := cfg.Dir
 	// A workspace at the container's site isn't on the host, and one the agent
@@ -297,7 +301,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		}
 		res, err := r.Context.Resources.Acquire(ctx, req)
 		if res.Ref != "" {
-			_ = writeJSON(filepath.Join(dir, "workspace.json"), workspaceRecord{Ref: res.Ref, Schema: res.Data.Schema, Data: res.Data.Data, Kind: res.Kind, Dir: res.Dir, Summary: res.Summary})
+			_ = writeJSON(filepath.Join(rn.records, "workspace.json"), workspaceRecord{Ref: res.Ref, Schema: res.Data.Schema, Data: res.Data.Data, Kind: res.Kind, Dir: res.Dir, Summary: res.Summary})
 		}
 		switch {
 		case errors.Is(err, extension.ErrResourceSetup):
@@ -338,7 +342,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if !rn.deadline.IsZero() {
 		in.Deadline = &rn.deadline
 	}
-	if err = writeJSON(filepath.Join(dir, "intent.json"), in); err != nil {
+	if err = writeJSON(filepath.Join(rn.records, "intent.json"), in); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
 	contained := r.Context.Container != nil
@@ -365,11 +369,6 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 			return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 		}
 		env = setEnv(env, "TMPDIR", tmp)
-	}
-	if contained || sandboxed {
-		if err = writeFile(filepath.Join(dir, interjectionFile), []byte(interjectionHeader)); err != nil {
-			return e.preset(ctx, rn, "start_failed", "could not prepare codex")
-		}
 	}
 	if contained {
 		if env, secrets, err = containerHome(cfg, r.Context.ContainerHome, env, r.Context.Secrets); err != nil {
@@ -437,28 +436,26 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	spec := segmentSpec{Binary: cfg.Binary, Thread: thread}
 	if *cfg.Structured {
 		schema, _ := json.Marshal(StatusSchema)
-		spec.Schema = filepath.Join(dir, "status-schema.json")
-		if err = writeFile(spec.Schema, schema); err != nil {
-			return e.preset(ctx, rn, "start_failed", "could not prepare codex")
-		}
+		spec.Schema = string(schema)
 	}
 	if spec.Args, err = e.codexArgs(cfg, r, dir, contained); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare the toolbelt")
 	}
-	if err = writeJSON(filepath.Join(dir, specFile), spec); err != nil {
+	if err = writeJSON(filepath.Join(rn.records, specFile), spec); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asks: cfg.Asks}
-	if err = writeJSON(filepath.Join(dir, "turn.json"), turn); err != nil {
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asks: cfg.Asks, Streams: true}
+	if err = writeJSON(filepath.Join(rn.records, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	argv := append(append([]string{}, e.o.Driver...), dir)
+	argv := append(append([]string{}, e.o.Driver...), dir, rn.records)
 	var plan extension.SandboxPlan
 	if contained {
 		// The container runs the driver in /bin/sh. It needs its workspace,
 		// the Work's home, its token and toolbelt socket and the model's
-		// API; the run directory is the container's own.
-		needs := extension.SandboxNeeds{Write: []string{workdir, r.Context.ContainerHome}, Hosts: []string{cfg.apiHost()}}
+		// API; the run directory is the container's own, but for the inbox,
+		// which only the host writes.
+		needs := extension.SandboxNeeds{Write: []string{workdir, r.Context.ContainerHome}, ReadOnly: []string{filepath.Join(dir, inboxDir)}, Hosts: []string{cfg.apiHost()}}
 		if r.Context.ToolbeltTokenFile != "" {
 			needs.Read = append(needs.Read, filepath.Dir(r.Context.ToolbeltTokenFile))
 		}
@@ -470,7 +467,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		// shared store, for a successor that reattaches to it (Recover).
 		meta := recovery{Run: key + "/" + nonce, Turn: &turn}
 		var ws workspaceRecord
-		if readJSON(filepath.Join(dir, "workspace.json"), &ws) == nil && ws.Ref != "" {
+		if readJSON(filepath.Join(rn.records, "workspace.json"), &ws) == nil && ws.Ref != "" {
 			meta.Workspace = &ws
 		}
 		data, _ := json.Marshal(meta)
@@ -485,8 +482,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		// The sandbox runs the driver in /bin/sh, as a container does. It
 		// needs its workspace, its own codex home, its token, `os` and
 		// toolbelt socket and the model's API, and never reaches the
-		// operator's codex home; the host grants the run directory.
-		needs := extension.SandboxNeeds{Write: []string{workdir, ownHome}, Deny: deny, Hosts: []string{cfg.apiHost()}}
+		// operator's codex home; the host grants the run directory, whose
+		// inbox only the host writes.
+		needs := extension.SandboxNeeds{Write: []string{workdir, ownHome}, ReadOnly: []string{filepath.Join(dir, inboxDir)}, Deny: deny, Hosts: []string{cfg.apiHost()}}
 		belt := r.Context.ToolbeltToken != "" && r.Context.ToolbeltEndpoint != "" && e.toolbeltDir(r) != ""
 		if belt {
 			needs.Read = append(needs.Read, e.toolbeltDir(r))
@@ -502,8 +500,8 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		}
 		argv, env = plan.Argv, plan.Env
 	}
-	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + nonce, dir}, argv...)...)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = workdir, env, log, log
+	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + nonce, rn.records}, argv...)...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = workdir, env, events, log
 	// A workspace at the container's site isn't on the host: the wrapper
 	// runs where the plan says.
 	if plan.Dir != "" {
@@ -514,7 +512,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		return e.preset(ctx, rn, "start_failed", "could not start codex")
 	}
 	rn.pid, rn.done = cmd.Process.Pid, make(chan struct{})
-	_ = writeJSON(filepath.Join(dir, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
+	_ = writeJSON(filepath.Join(rn.records, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
 	go func() {
 		state, _ := cmd.Process.Wait()
 		rn.mu.Lock()
@@ -613,7 +611,7 @@ func (e *Executor) preset(ctx context.Context, rn *run, reason, summary string) 
 func (e *Executor) presetWith(ctx context.Context, rn *run, reason, summary string, permanent bool) (extension.RunHandle, error) {
 	out := domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary}
 	out.Data = resultData(ResultSchema, resultFields{Reason: reason})
-	if err := writeJSON(filepath.Join(rn.dir, presetFile), presetRecord{Outcome: out, Permanent: permanent}); err != nil {
+	if err := writeJSON(filepath.Join(rn.records, presetFile), presetRecord{Outcome: out, Permanent: permanent}); err != nil {
 		return nil, err
 	}
 	if _, err := e.finalize(ctx, rn); err != nil {
@@ -772,29 +770,29 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 	if !ok || k != key || !hexName.MatchString(nonce) {
 		return nil, extension.ErrNotAdoptable
 	}
-	dir := filepath.Join(e.o.StateDir, "runs", key, nonce)
+	found := e.segment(r.Execution.ID, nonce)
 	epoch := r.Execution.Lease.Epoch
-	if _, err := os.Stat(filepath.Join(dir, "lease")); err != nil {
+	if _, err := os.Stat(filepath.Join(found.records, "lease")); err != nil {
 		// The segment ran from another host's state directory: only a
 		// container that outlives its wrapper (one off the host) can carry
 		// on here, under a wrapper this host starts for it.
 		if r.Context.Container == nil || !errors.Is(err, os.ErrNotExist) || meta.Turn == nil {
 			return nil, extension.ErrNotAdoptable
 		}
-		rn := &run{id: r.Execution.ID, dir: dir, nonce: nonce, epoch: epoch}
-		return e.reattach(ctx, r, state, rn, meta, true)
+		found.epoch = epoch
+		return e.reattach(ctx, r, state, found, meta, true)
 	}
-	if current, err := readLease(dir); err != nil || current > epoch {
+	if current, err := readLease(found.records); err != nil || current > epoch {
 		return nil, extension.ErrNotAdoptable
 	}
-	if err := writeLease(dir, epoch); err != nil {
+	if err := writeLease(found.records, epoch); err != nil {
 		return nil, err
 	}
 	e.mu.Lock()
 	rn := e.runs[r.Execution.ID]
 	fresh := rn == nil || rn.nonce != nonce
 	if fresh {
-		rn = &run{id: r.Execution.ID, dir: dir, nonce: nonce}
+		rn = found
 	}
 	rn.mu.Lock()
 	rn.epoch = epoch
@@ -812,7 +810,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		e.register(rn)
 		return &handle{e: e, r: rn}, nil
 	}
-	if _, ok, err := readResult(dir); err != nil {
+	if _, ok, err := readResult(rn.records); err != nil {
 		return nil, err
 	} else if ok {
 		return adopt()
@@ -827,7 +825,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		return nil, err
 	}
 	if !alive {
-		if !exists(filepath.Join(dir, "exit")) && !exists(filepath.Join(dir, "stop.json")) && !exists(filepath.Join(dir, presetFile)) {
+		if !exists(filepath.Join(rn.records, "exit")) && !exists(filepath.Join(rn.records, "stop.json")) && !exists(filepath.Join(rn.records, presetFile)) {
 			// A container's exit stands for the wrapper's lost one, once the
 			// host proves it is the container pinned.
 			if r.Context.Container == nil {
@@ -846,7 +844,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 			if err != nil || !exit.Exited {
 				return nil, errors.Join(extension.ErrNotAdoptable, err)
 			}
-			if err := writeFile(filepath.Join(dir, "exit"), []byte(strconv.Itoa(exit.ExitCode)+"\n")); err != nil {
+			if err := writeFile(filepath.Join(rn.records, "exit"), []byte(strconv.Itoa(exit.ExitCode)+"\n")); err != nil {
 				return nil, err
 			}
 		}
@@ -865,16 +863,12 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 	// already revoked lower-epoch tokens.
 	// With a host-kept token file the host has rotated it already; a segment
 	// launched with its own file (before the host kept one) keeps that current.
-	token := filepath.Join(dir, "token")
 	if r.Context.ToolbeltToken != "" {
-		if r.Context.ToolbeltTokenFile == "" || exists(token) {
-			err = writeFile(token, []byte(r.Context.ToolbeltToken+"\n"))
+		if r.Context.ToolbeltTokenFile == "" || exists(filepath.Join(rn.dir, "token")) {
+			err = deliver(rn.dir, "token", []byte(r.Context.ToolbeltToken+"\n"))
 		}
 	} else {
-		err = os.Remove(token)
-		if errors.Is(err, os.ErrNotExist) {
-			err = nil
-		}
+		err = dropToken(rn.dir)
 	}
 	if err != nil {
 		return nil, err
@@ -883,12 +877,13 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 }
 
 // reattach starts a new wrapper for a recovered segment whose container
-// runs on without one (extension.ContainerBroker.Reattach), in the
-// segment's run directory: made here from the recovery metadata's turn and
-// workspace records when the segment ran from another host's state
-// directory (fresh). What the run writes in its run directory (codex's
-// events, its last status, what its inbox consumed) comes back here with
-// it, so the segment finishes as a launched one does. A fresh segment's
+// runs on without one (extension.ContainerBroker.Reattach), with the
+// segment's run directory and records: made here from the recovery
+// metadata's turn and workspace records when the segment ran from another
+// host's state directory (fresh). The run's output, codex's events, is the
+// new wrapper's, so the segment finishes as a launched one does. That of a
+// run an older version launched is in its run directory, which comes back
+// here with it. A fresh segment's
 // timeout runs from the reattach, and an Event injected into it can't
 // reach the run, whose inbox is on the run's machine.
 func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state domain.Payload, rn *run, meta recovery, fresh bool) (extension.RunHandle, error) {
@@ -898,7 +893,7 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 	dir := rn.dir
 	// Everything that can fail here does before the provider claims the
 	// run for a new wrapper: the re-acknowledgement (which a host that has
-	// lost the lease fails) and the run directory's files. After the claim
+	// lost the lease fails) and the segment's files. After the claim
 	// only the wrapper's start can fail, and a fresh directory goes with
 	// it.
 	if err := r.PersistRecovery(state); err != nil {
@@ -906,7 +901,7 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 	}
 	failed := func(err error) (extension.RunHandle, error) {
 		if fresh {
-			os.RemoveAll(dir)
+			rn.remove()
 		}
 		return nil, err
 	}
@@ -914,23 +909,23 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 		if err := recordExecution(filepath.Dir(dir), r.Execution.ID); err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(filepath.Join(dir, inboxDir, "consumed"), 0o700); err != nil {
+		turn, dirs := *meta.Turn, rn.makeSegment
+		if !turn.Streams {
+			dirs = rn.makeOlder
+		}
+		if err := dirs(); err != nil {
 			return failed(err)
 		}
-		if err := writeLease(dir, rn.epoch); err != nil {
-			return failed(err)
-		}
-		turn := *meta.Turn
 		// codex keeps its sessions in the Work's home, which is this
 		// host's own here.
 		if r.Context.ContainerHome != "" {
 			turn.CodexHome = filepath.Join(r.Context.ContainerHome, ".codex")
 		}
-		if err := writeJSON(filepath.Join(dir, "turn.json"), turn); err != nil {
+		if err := writeJSON(filepath.Join(rn.records, "turn.json"), turn); err != nil {
 			return failed(err)
 		}
 		if meta.Workspace != nil {
-			if err := writeJSON(filepath.Join(dir, "workspace.json"), meta.Workspace); err != nil {
+			if err := writeJSON(filepath.Join(rn.records, "workspace.json"), meta.Workspace); err != nil {
 				return failed(err)
 			}
 		}
@@ -941,28 +936,30 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 			rn.deadline = e.o.Now().Add(time.Duration(cfg.TimeoutSeconds) * time.Second).UTC()
 			in.Deadline = &rn.deadline
 		}
-		if err := writeJSON(filepath.Join(dir, "intent.json"), in); err != nil {
+		if err := writeJSON(filepath.Join(rn.records, "intent.json"), in); err != nil {
 			return failed(err)
 		}
 	}
-	log, err := os.OpenFile(filepath.Join(dir, errFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	events, log, err := rn.output()
 	if err != nil {
 		return failed(err)
 	}
+	defer events.Close()
 	defer log.Close()
 	plan, err := r.Context.Container.Reattach(ctx, dir)
 	if err != nil {
 		return failed(errors.Join(extension.ErrNotAdoptable, err))
 	}
 	// A new wrapper that replays the run's whole output from its start
-	// (extension.SandboxPlan.Replays) starts the log afresh; otherwise
-	// what it writes is added to what the log has.
+	// (extension.SandboxPlan.Replays) starts its files afresh; otherwise
+	// what it writes is added to what they have.
 	if plan.Replays {
+		_ = events.Truncate(0)
 		_ = log.Truncate(0)
 	}
-	_ = os.Remove(filepath.Join(dir, "pid"))
-	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + rn.nonce, dir}, plan.Argv...)...)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, plan.Env, log, log
+	_ = os.Remove(filepath.Join(rn.records, "pid"))
+	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + rn.nonce, rn.records}, plan.Argv...)...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, plan.Env, events, log
 	if plan.Dir != "" {
 		cmd.Dir = plan.Dir
 	}
@@ -971,7 +968,7 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 		return failed(errors.Join(extension.ErrNotAdoptable, err))
 	}
 	rn.pid, rn.done = cmd.Process.Pid, make(chan struct{})
-	_ = writeJSON(filepath.Join(dir, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
+	_ = writeJSON(filepath.Join(rn.records, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
 	go func() {
 		state, _ := cmd.Process.Wait()
 		rn.mu.Lock()
@@ -996,7 +993,7 @@ func (e *Executor) Interrupt(ctx context.Context, id domain.ID) error {
 	if rn == nil {
 		return ErrUnknownExecution
 	}
-	if _, ok, _ := readResult(rn.dir); ok {
+	if _, ok, _ := readResult(rn.records); ok {
 		return nil
 	}
 	return e.requestStop(rn, "interrupted")
@@ -1007,29 +1004,23 @@ func (e *Executor) Interrupt(ctx context.Context, id domain.ID) error {
 // process tree is verified stopped, so the host may call ConfirmStopped with
 // the same epoch. A newer adopting epoch makes it fail with ErrSuperseded.
 func (e *Executor) Stop(ctx context.Context, id domain.ID, epoch uint64) error {
-	base := filepath.Join(e.o.StateDir, "runs", executionKey(id))
-	entries, err := os.ReadDir(base)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
+	nonces, err := segments(filepath.Join(e.o.StateDir, "runs", executionKey(id)))
+	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !hexName.MatchString(entry.Name()) {
-			continue
-		}
-		dir := filepath.Join(base, entry.Name())
-		if current, err := readLease(dir); err != nil {
+	for _, nonce := range nonces {
+		rn := e.segment(id, nonce)
+		rn.epoch = epoch
+		if current, err := readLease(rn.records); err != nil {
 			return err
 		} else if current > epoch {
 			return ErrSuperseded
 		}
-		if _, ok, _ := readResult(dir); ok {
+		if _, ok, _ := readResult(rn.records); ok {
 			continue
 		}
-		rn := &run{id: id, dir: dir, nonce: entry.Name(), epoch: epoch}
 		e.mu.Lock()
-		if held := e.runs[id]; held != nil && held.dir == dir {
+		if held := e.runs[id]; held != nil && held.nonce == nonce {
 			rn.pid, rn.done, rn.timeout, rn.deadline = held.pid, held.done, held.timeout, held.deadline
 		}
 		e.mu.Unlock()
@@ -1053,21 +1044,15 @@ var ErrLiveSegment = errors.New("codex: segment still running")
 // leaving its state intact.
 func (e *Executor) Forget(ctx context.Context, id domain.ID) error {
 	base := filepath.Join(e.o.StateDir, "runs", executionKey(id))
-	entries, err := os.ReadDir(base)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
+	nonces, err := segments(base)
+	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !hexName.MatchString(entry.Name()) {
+	for _, nonce := range nonces {
+		rn := e.segment(id, nonce)
+		if _, ok, _ := readResult(rn.records); ok {
 			continue
 		}
-		dir := filepath.Join(base, entry.Name())
-		if _, ok, _ := readResult(dir); ok {
-			continue
-		}
-		rn := &run{id: id, dir: dir, nonce: entry.Name()}
 		if err := rn.load(e.procs); errors.Is(err, errUnidentified) {
 			return err // It may be this segment's process.
 		} else if err != nil {

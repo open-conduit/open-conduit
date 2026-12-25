@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,17 +76,7 @@ func ServeFixture(stdin io.Reader, stdout io.Writer) error {
 // barrier file when CODEX_FAKE_BARRIER names one. Every turn ends with the
 // status review.
 func FakeCodex(args []string, stdin io.Reader, stdout io.Writer) int {
-	resume, last := false, ""
-	for i, a := range args {
-		switch a {
-		case "resume":
-			resume = true
-		case "--output-last-message":
-			if i+1 < len(args) {
-				last = args[i+1]
-			}
-		}
-	}
+	resume := slices.Contains(args, "resume")
 	_, _ = io.Copy(io.Discard, stdin)
 	out := json.NewEncoder(stdout)
 	if !resume {
@@ -100,12 +91,7 @@ func FakeCodex(args []string, stdin io.Reader, stdout io.Writer) int {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
+	_ = out.Encode(map[string]any{"type": "item.completed", "item": map[string]string{"type": "agent_message", "text": `{"state":"review","summary":"certified","handoff":"","report":""}`}})
 	_ = out.Encode(map[string]any{"type": "turn.completed", "usage": map[string]int{"input_tokens": 1, "output_tokens": 1}})
-	if last != "" {
-		status := `{"state":"review","summary":"certified","handoff":"","report":""}`
-		if err := os.WriteFile(last, []byte(status), 0o600); err != nil {
-			return 1
-		}
-	}
 	return 0
 }

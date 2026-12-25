@@ -304,7 +304,7 @@ When the hold ends it carries on in the same session.
   Other Work that signs in with it is held before it starts, and Work on any other credential runs.
   A limit on one model family holds only the Work on that family.
 - **It ends by itself** two minutes after the reset the provider gave.
-  With no known reset, the Work is tried every 30 minutes for as long as it takes.
+  With no known reset, or one more than eight days off, the Work is tried every 30 minutes for as long as it takes.
   A daemon that was stopped or asleep at that time carries the Work on when it wakes.
 - **It ends sooner** when the credential is replaced, the binding signs in with another, any turn on the account gets an answer, or an operator releases the hold.
   A release tries the Work at once, and it is held again if the limit still stands.

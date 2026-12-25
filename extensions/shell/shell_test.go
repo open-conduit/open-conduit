@@ -459,7 +459,7 @@ func TestIdentityBeyondPID(t *testing.T) {
 	}
 	var meta struct{ Run string }
 	_ = json.Unmarshal(saved.Data, &meta)
-	seg := filepath.Join(dir, "runs", meta.Run)
+	seg := filepath.Join(dir, "runs", meta.Run+".records")
 	// Simulate a crash before the exit was recorded and PID reuse by an
 	// unrelated process group leader.
 	unrelated := exec.Command("sleep", "30")

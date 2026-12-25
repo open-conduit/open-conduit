@@ -221,7 +221,7 @@ func hashKey(id string) string {
 
 // recovery is the segment's recovery metadata: its run directory's key,
 // and, for a container launch, the turn and workspace records the segment
-// settles from. Those are kept in the run directory too, but a successor
+// settles from. Those are kept in its records too, but a successor
 // that reattaches to the run from another host (Recover) has none of the
 // first host's files: the shared store's copy is what it settles from.
 type recovery struct {
@@ -254,32 +254,32 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		_ = e.Stop(ctx, r.Execution.ID, r.Execution.Lease.Epoch)
 		return nil, extension.ErrNotAdoptable
 	}
-	dir, nonce, ok := e.segmentDir(r.Execution.ID, state)
+	found, ok := e.recovered(r.Execution.ID, state)
 	if !ok {
 		return nil, extension.ErrNotAdoptable
 	}
 	epoch := r.Execution.Lease.Epoch
-	if _, err := os.Stat(filepath.Join(dir, "lease")); err != nil {
+	if _, err := os.Stat(filepath.Join(found.records, "lease")); err != nil {
 		// The segment ran from another host's state directory: only a
 		// container that outlives its wrapper (one off the host) can carry
 		// on here, under a wrapper this host starts for it.
 		if r.Context.Container == nil || !errors.Is(err, os.ErrNotExist) {
 			return nil, extension.ErrNotAdoptable
 		}
-		rn := &run{id: r.Execution.ID, dir: dir, nonce: nonce, epoch: epoch, attempt: r.Execution.Attempt, leaseOwner: r.Execution.Lease.Owner}
-		return e.reattach(ctx, r, state, rn, true)
+		found.epoch, found.attempt, found.leaseOwner = epoch, r.Execution.Attempt, r.Execution.Lease.Owner
+		return e.reattach(ctx, r, state, found, true)
 	}
-	if current, err := readLease(dir); err != nil || current > epoch {
+	if current, err := readLease(found.records); err != nil || current > epoch {
 		return nil, extension.ErrNotAdoptable
 	}
-	if err := writeLease(dir, epoch); err != nil {
+	if err := writeLease(found.records, epoch); err != nil {
 		return nil, err
 	}
 	e.mu.Lock()
 	rn := e.runs[r.Execution.ID]
-	fresh := rn == nil || rn.nonce != nonce
+	fresh := rn == nil || rn.nonce != found.nonce
 	if fresh {
-		rn = &run{id: r.Execution.ID, dir: dir, nonce: nonce}
+		rn = found
 	}
 	rn.mu.Lock()
 	rn.epoch, rn.attempt, rn.leaseOwner = epoch, r.Execution.Attempt, r.Execution.Lease.Owner
@@ -297,7 +297,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		e.register(rn)
 		return &handle{e: e, r: rn}, nil
 	}
-	if _, ok, err := readResult(dir); err != nil {
+	if _, ok, err := readResult(rn.records); err != nil {
 		return nil, err
 	} else if ok {
 		return adopt()
@@ -312,7 +312,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		return nil, err
 	}
 	if !alive {
-		if !exists(filepath.Join(dir, "exit")) && !exists(filepath.Join(dir, "stop.json")) {
+		if !exists(filepath.Join(rn.records, "exit")) && !exists(filepath.Join(rn.records, "stop.json")) {
 			// A container's exit stands for the wrapper's lost one, once the
 			// host proves it is the container pinned.
 			if r.Context.Container == nil {
@@ -331,7 +331,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 			if err != nil || !exit.Exited {
 				return nil, errors.Join(extension.ErrNotAdoptable, err)
 			}
-			if err := writeFile(filepath.Join(dir, "exit"), []byte(strconv.Itoa(exit.ExitCode)+"\n")); err != nil {
+			if err := writeFile(filepath.Join(rn.records, "exit"), []byte(strconv.Itoa(exit.ExitCode)+"\n")); err != nil {
 				return nil, err
 			}
 		}
@@ -352,16 +352,12 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 	// Runtime has already revoked lower-epoch tokens.
 	// With a host-kept token file the host has rotated it already; a segment
 	// launched with its own file (before the host kept one) keeps that current.
-	token := filepath.Join(dir, "token")
 	if r.Context.ToolbeltToken != "" {
-		if r.Context.ToolbeltTokenFile == "" || exists(token) {
-			err = writeFile(token, []byte(r.Context.ToolbeltToken+"\n"))
+		if r.Context.ToolbeltTokenFile == "" || exists(filepath.Join(rn.dir, "token")) {
+			err = deliver(rn.dir, "token", []byte(r.Context.ToolbeltToken+"\n"))
 		}
 	} else {
-		err = os.Remove(token)
-		if errors.Is(err, os.ErrNotExist) {
-			err = nil
-		}
+		err = dropToken(rn.dir)
 	}
 	if err != nil {
 		return nil, err
@@ -370,10 +366,10 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 }
 
 // reattach starts a new wrapper for a recovered segment whose container
-// runs on without one (extension.ContainerBroker.Reattach), in the
-// segment's run directory: made here from the recovery metadata's turn and
-// workspace records when the segment ran from another host's state
-// directory (fresh). A provider that replays the run's output
+// runs on without one (extension.ContainerBroker.Reattach), with the
+// segment's run directory and records: made here from the recovery
+// metadata's turn and workspace records when the segment ran from another
+// host's state directory (fresh). A provider that replays the run's output
 // (extension.SandboxPlan.Replays) has the new wrapper write the whole
 // stream-json output from its start, so the transcript and stderr start
 // afresh and the turn settles from them as a launched one does; under
@@ -397,7 +393,7 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 	}
 	// Everything that can fail here does before the provider claims the
 	// run for a new wrapper: the re-acknowledgement (which a host that has
-	// lost the lease fails) and the run directory's files. After the claim
+	// lost the lease fails) and the segment's files. After the claim
 	// only the wrapper's start can fail, and a fresh directory goes with
 	// it.
 	if err := r.PersistRecovery(state); err != nil {
@@ -405,7 +401,7 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 	}
 	failed := func(err error) (extension.RunHandle, error) {
 		if fresh {
-			os.RemoveAll(dir)
+			rn.remove()
 		}
 		return nil, err
 	}
@@ -413,27 +409,24 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 		if err := recordExecution(filepath.Dir(dir), r.Execution.ID); err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		if err := rn.makeSegment(); err != nil {
 			return failed(err)
 		}
-		if err := writeLease(dir, rn.epoch); err != nil {
-			return failed(err)
-		}
-		if err := writeJSON(filepath.Join(dir, "turn.json"), meta.Turn); err != nil {
+		if err := writeJSON(filepath.Join(rn.records, "turn.json"), meta.Turn); err != nil {
 			return failed(err)
 		}
 		if meta.Workspace != nil {
-			if err := writeJSON(filepath.Join(dir, "workspace.json"), meta.Workspace); err != nil {
+			if err := writeJSON(filepath.Join(rn.records, "workspace.json"), meta.Workspace); err != nil {
 				return failed(err)
 			}
 		}
 	}
-	out, err := os.OpenFile(filepath.Join(dir, "out.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	out, err := os.OpenFile(filepath.Join(rn.records, "out.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return failed(err)
 	}
 	defer out.Close()
-	errLog, err := os.OpenFile(filepath.Join(dir, "err.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	errLog, err := os.OpenFile(filepath.Join(rn.records, "err.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return failed(err)
 	}
@@ -446,8 +439,8 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 		_ = out.Truncate(0)
 		_ = errLog.Truncate(0)
 	}
-	_ = os.Remove(filepath.Join(dir, "pid"))
-	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + rn.nonce, dir}, plan.Argv...)...)
+	_ = os.Remove(filepath.Join(rn.records, "pid"))
+	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + rn.nonce, rn.records}, plan.Argv...)...)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, plan.Env, out, errLog
 	if plan.Dir != "" {
 		cmd.Dir = plan.Dir
@@ -459,7 +452,7 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 	rn.mu.Lock()
 	rn.pid, rn.done, rn.offset, rn.partial = cmd.Process.Pid, make(chan struct{}), 0, ""
 	rn.mu.Unlock()
-	_ = writeJSON(filepath.Join(dir, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
+	_ = writeJSON(filepath.Join(rn.records, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
 	go func() {
 		state, _ := cmd.Process.Wait()
 		rn.mu.Lock()
@@ -471,18 +464,18 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 	return &handle{e: e, r: rn}, nil
 }
 
-// segmentDir resolves recovery metadata to this execution's segment.
-func (e *Executor) segmentDir(id domain.ID, state domain.Payload) (string, string, bool) {
+// recovered is the execution's segment that recovery metadata names, as this
+// host has it.
+func (e *Executor) recovered(id domain.ID, state domain.Payload) (*run, bool) {
 	var meta recovery
 	if state.Schema != RecoverySchema || json.Unmarshal(state.Data, &meta) != nil {
-		return "", "", false
+		return nil, false
 	}
-	key := hashKey(string(id))
 	k, nonce, ok := strings.Cut(meta.Run, "/")
-	if !ok || k != key || !hexName.MatchString(nonce) {
-		return "", "", false
+	if !ok || k != hashKey(string(id)) || !hexName.MatchString(nonce) {
+		return nil, false
 	}
-	return filepath.Join(e.o.StateDir, "runs", key, nonce), nonce, true
+	return e.segment(id, nonce), true
 }
 
 // Interrupt requests termination of the segment this instance holds. Success
@@ -497,7 +490,7 @@ func (e *Executor) Interrupt(ctx context.Context, id domain.ID) error {
 	if rn == nil {
 		return ErrUnknownExecution
 	}
-	if _, ok, _ := readResult(rn.dir); ok {
+	if _, ok, _ := readResult(rn.records); ok {
 		return nil
 	}
 	return e.requestStop(rn, "interrupted")
@@ -543,7 +536,7 @@ func (e *Executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, erro
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
 	var in injected
-	if err := readJSON(filepath.Join(rn.dir, "injected.json"), &in); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := readJSON(filepath.Join(rn.records, "injected.json"), &in); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	ids := make([]domain.ID, 0, len(in.Consumed))
@@ -558,29 +551,23 @@ func (e *Executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, erro
 // segment's process tree is verified stopped. A newer adopting epoch makes it
 // fail with ErrSuperseded.
 func (e *Executor) Stop(ctx context.Context, id domain.ID, epoch uint64) error {
-	base := filepath.Join(e.o.StateDir, "runs", hashKey(string(id)))
-	entries, err := os.ReadDir(base)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
+	nonces, err := segments(filepath.Join(e.o.StateDir, "runs", hashKey(string(id))))
+	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !hexName.MatchString(entry.Name()) {
-			continue
-		}
-		dir := filepath.Join(base, entry.Name())
-		if current, err := readLease(dir); err != nil {
+	for _, nonce := range nonces {
+		rn := e.segment(id, nonce)
+		rn.epoch = epoch
+		if current, err := readLease(rn.records); err != nil {
 			return err
 		} else if current > epoch {
 			return ErrSuperseded
 		}
-		if _, ok, _ := readResult(dir); ok {
+		if _, ok, _ := readResult(rn.records); ok {
 			continue
 		}
-		rn := &run{id: id, dir: dir, nonce: entry.Name(), epoch: epoch}
 		e.mu.Lock()
-		if held := e.runs[id]; held != nil && held.dir == dir {
+		if held := e.runs[id]; held != nil && held.nonce == nonce {
 			rn.pid, rn.done = held.pid, held.done
 		}
 		e.mu.Unlock()
@@ -600,21 +587,15 @@ func (e *Executor) Stop(ctx context.Context, id domain.ID, epoch uint64) error {
 // Maintain when the Work is terminal.
 func (e *Executor) Forget(ctx context.Context, id domain.ID) error {
 	base := filepath.Join(e.o.StateDir, "runs", hashKey(string(id)))
-	entries, err := os.ReadDir(base)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
+	nonces, err := segments(base)
+	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !hexName.MatchString(entry.Name()) {
+	for _, nonce := range nonces {
+		rn := e.segment(id, nonce)
+		if _, ok, _ := readResult(rn.records); ok {
 			continue
 		}
-		dir := filepath.Join(base, entry.Name())
-		if _, ok, _ := readResult(dir); ok {
-			continue
-		}
-		rn := &run{id: id, dir: dir, nonce: entry.Name()}
 		if err := rn.load(e.procs); errors.Is(err, errUnidentified) {
 			return err // It may be this segment's process.
 		} else if err != nil {

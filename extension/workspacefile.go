@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -53,6 +55,28 @@ func ReadWorkspaceFile(root, name string, limit int64) ([]byte, error) {
 		return nil, ErrFileTooLarge
 	}
 	return data, err
+}
+
+// ReadWorkspaceDir lists the directory name (slash-separated, relative) beneath
+// root, opened as OpenWorkspaceFile opens a file: at most limit of its entries,
+// by name, so an execution can't have the host hold more.
+func ReadWorkspaceDir(root, name string, limit int) ([]fs.DirEntry, error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	d, err := r.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	entries, err := d.ReadDir(max(limit, 1))
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, nil
 }
 
 // WriteWorkspaceFiles puts files (contents by slash-separated name) beneath the

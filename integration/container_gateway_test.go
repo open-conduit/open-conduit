@@ -185,7 +185,8 @@ func TestDockerShell(t *testing.T) {
 	}
 	command := `os context > ./context.json
 i=0; until wget -q -T 3 -O ./fetched http://allowed.test:8080/; do i=$((i+1)); [ $i -lt 40 ] || exit 9; sleep 0.5; done
-echo in-container > "$OS_OUTPUT_DIR/note"
+RUN=${OS_INPUT_FILE%/*}; { ` + emptyRun + `; } > ./left
+mkdir "$OS_OUTPUT_DIR" && echo in-container > "$OS_OUTPUT_DIR/note"
 [ "$(id -u)" = "$LAB_UID" ] || exit 8
 exit 0`
 	config, _ := json.Marshal(map[string]any{"command": command, "env": map[string]string{"LAB_UID": fmt.Sprint(os.Getuid())}})
@@ -214,7 +215,7 @@ exit 0`
 	}
 	r = b.Settle(r)
 	logs := ""
-	if raw, err := os.ReadFile(filepath.Join(pin.Run, "output.log")); err == nil {
+	if raw, err := os.ReadFile(filepath.Join(pin.Run+".records", "output.log")); err == nil {
 		logs = string(raw)
 	}
 	if r.Outcome.Kind != domain.OutcomeCompleted {
@@ -225,6 +226,9 @@ exit 0`
 	}
 	if raw, _ := os.ReadFile(l.ws + "/context.json"); !strings.Contains(string(raw), "the forward") {
 		t.Errorf("os context in the container: %q", raw)
+	}
+	if raw, _ := os.ReadFile(l.ws + "/left"); string(raw) != "left=\n" {
+		t.Errorf("the command left %q of its run directory", raw)
 	}
 	if raw, _ := os.ReadFile(filepath.Join(pin.Run, "outputs", "note")); strings.TrimSpace(string(raw)) != "in-container" {
 		t.Errorf("the output written in the container: %q", raw)

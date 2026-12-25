@@ -31,11 +31,13 @@ import (
 // the instance that started the process; adopted segments are observed by
 // polling and take no injected input.
 type run struct {
-	id    domain.ID
-	dir   string
-	nonce string
-	mu    sync.Mutex
-	epoch uint64
+	id domain.ID
+	// dir is the run directory, which the run may write, and records the
+	// host's own files of it (records.go).
+	dir, records string
+	nonce        string
+	mu           sync.Mutex
+	epoch        uint64
 	// attempt and leaseOwner are, with epoch, the attempt and lease the
 	// segment is held under.
 	attempt    uint32
@@ -142,9 +144,9 @@ type workspaceRecord struct {
 
 // historyWorkspace is the generic history record of the segment's resource
 // (extension.Result.Workspace), read before the private copy drops Dir.
-func historyWorkspace(dir string) *extension.WorkspaceRecord {
+func (rn *run) historyWorkspace() *extension.WorkspaceRecord {
 	var ws workspaceRecord
-	if readJSON(filepath.Join(dir, "workspace.json"), &ws) != nil || ws.Ref == "" {
+	if readJSON(filepath.Join(rn.records, "workspace.json"), &ws) != nil || ws.Ref == "" {
 		return nil
 	}
 	return &extension.WorkspaceRecord{Kind: ws.Kind, Ref: ws.Ref, Dir: ws.Dir, Summary: ws.Summary, Data: domain.Payload{Schema: ws.Schema, Data: ws.Data}}
@@ -177,18 +179,16 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	if err = recordExecution(filepath.Join(e.o.StateDir, "runs", key), r.Execution.ID); err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(e.o.StateDir, "runs", key, nonce)
-	if err = os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	rn := &run{id: r.Execution.ID, dir: dir, nonce: nonce, epoch: r.Execution.Lease.Epoch, attempt: r.Execution.Attempt, leaseOwner: r.Execution.Lease.Owner}
-	if err = writeLease(dir, rn.epoch); err != nil {
-		os.RemoveAll(dir)
+	rn := e.segment(r.Execution.ID, nonce)
+	rn.epoch, rn.attempt, rn.leaseOwner = r.Execution.Lease.Epoch, r.Execution.Attempt, r.Execution.Lease.Owner
+	dir := rn.dir
+	if err = rn.makeSegment(); err != nil {
+		rn.remove()
 		return nil, err
 	}
 	data, _ := json.Marshal(recovery{Run: key + "/" + nonce})
 	if err = r.PersistRecovery(domain.Payload{Schema: RecoverySchema, Data: data}); err != nil {
-		os.RemoveAll(dir)
+		rn.remove()
 		return nil, err
 	}
 	cfg, err := ParseConfig(r.Context.Config.Data)
@@ -197,7 +197,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	}
 	cfg.Playbook = e.playbook(cfg)
 	now := e.o.Now().UTC()
-	errLog, err := os.OpenFile(filepath.Join(dir, "err.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	errLog, err := os.OpenFile(filepath.Join(rn.records, "err.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
 	}
@@ -224,7 +224,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	} else if r.Context.Resources != nil {
 		res, err := e.workspace(ctx, r, cfg, prev, errLog)
 		if res.Ref != "" {
-			_ = writeJSON(filepath.Join(dir, "workspace.json"), workspaceRecord{Ref: res.Ref, Dir: res.Dir, Schema: res.Data.Schema, Data: res.Data.Data, Kind: res.Kind, Summary: res.Summary, Site: res.Site, Files: res.Files})
+			_ = writeJSON(filepath.Join(rn.records, "workspace.json"), workspaceRecord{Ref: res.Ref, Dir: res.Dir, Schema: res.Data.Schema, Data: res.Data.Data, Kind: res.Kind, Summary: res.Summary, Site: res.Site, Files: res.Files})
 		}
 		switch {
 		case errors.Is(err, extension.ErrResourceSetup):
@@ -349,7 +349,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	for _, ev := range inputs {
 		turn.InputTypes = append(turn.InputTypes, ev.Type)
 	}
-	if err = writeJSON(filepath.Join(dir, "turn.json"), turn); err != nil {
+	if err = writeJSON(filepath.Join(rn.records, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
 	}
 	argv := []string{cfg.Binary, "-p", "--model", model, "--permission-mode", cfg.PermissionMode,
@@ -373,7 +373,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	}
 	argv = append(argv, cfg.toolArgs()...)
 	argv = append(argv, cfg.ExtraArgs...)
-	out, err := os.OpenFile(filepath.Join(dir, "out.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	out, err := os.OpenFile(filepath.Join(rn.records, "out.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
 	}
@@ -423,7 +423,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		// shared store, for a successor that reattaches to it (Recover).
 		meta := recovery{Run: key + "/" + nonce, Turn: &turn}
 		var ws workspaceRecord
-		if readJSON(filepath.Join(dir, "workspace.json"), &ws) == nil && ws.Ref != "" {
+		if readJSON(filepath.Join(rn.records, "workspace.json"), &ws) == nil && ws.Ref != "" {
 			ws.Files = nil
 			meta.Workspace = &ws
 		}
@@ -443,7 +443,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		return e.preset(ctx, rn, cfg.StatusSchema, extension.SandboxReason(err), err.Error())
 	}
 	argv, env = plan.Argv, plan.Env
-	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + nonce, dir}, argv...)...)
+	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + nonce, rn.records}, argv...)...)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = workdir, env, out, errLog
 	if plan.Dir != "" {
 		cmd.Dir = plan.Dir
@@ -459,7 +459,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	rn.pid, rn.done, rn.stdin, rn.open = cmd.Process.Pid, make(chan struct{}), pipe.NewWriter(stdin, nil), true
 	rn.sending = make(chan struct{}, 1)
 	rn.reply = cfg.Reply == ReplyText && !e.o.DryRun
-	_ = writeJSON(filepath.Join(dir, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
+	_ = writeJSON(filepath.Join(rn.records, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
 	// The prompt may be more than the pipe holds; it goes in as claude reads
 	// it, ahead of anything injected, and the run has started either way.
 	rn.stdin.Post(userMessage(first))
@@ -484,9 +484,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 // workspace acquires the binding's resource for a new segment, or looks up
 // the parked attempt's lease when resuming (Lookup never creates).
 func (e *Executor) workspace(ctx context.Context, r extension.RunRequest, cfg Config, prev domain.Payload, log io.Writer) (extension.Resource, error) {
-	if prevDir, _, ok := e.segmentDir(r.Execution.ID, prev); ok {
+	if parked, ok := e.recovered(r.Execution.ID, prev); ok {
 		var ws workspaceRecord
-		if readJSON(filepath.Join(prevDir, "workspace.json"), &ws) == nil && ws.Ref != "" {
+		if readJSON(filepath.Join(parked.records, "workspace.json"), &ws) == nil && ws.Ref != "" {
 			res, err := r.Context.Resources.Lookup(ctx, ws.Ref)
 			if err == nil && res.Site != "" && res.Site == ws.Site && res.Files == nil {
 				res.Files = ws.Files
@@ -583,11 +583,11 @@ func (e *Executor) preset(ctx context.Context, rn *run, schema, reason, summary 
 func (e *Executor) presetWith(ctx context.Context, rn *run, schema, reason, summary string, permanent bool) (extension.RunHandle, error) {
 	f := resultFields{Reason: reason}
 	var ws workspaceRecord
-	if readJSON(filepath.Join(rn.dir, "workspace.json"), &ws) == nil && ws.Ref != "" {
+	if readJSON(filepath.Join(rn.records, "workspace.json"), &ws) == nil && ws.Ref != "" {
 		ws.Dir, ws.Files = "", nil
 		f.Workspace = &ws
 	}
-	res := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary, Data: resultData(schema, f)}, Permanent: permanent, Workspace: historyWorkspace(rn.dir)}
+	res := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary, Data: resultData(schema, f)}, Permanent: permanent, Workspace: rn.historyWorkspace()}
 	if _, err := e.finalizeWith(ctx, rn, &res); err != nil {
 		return nil, err
 	}
@@ -785,7 +785,7 @@ func (rn *run) send(ctx context.Context, ev domain.Event, text string) error {
 		return ErrNotAccepting
 	}
 	var in injected
-	_ = readJSON(filepath.Join(rn.dir, "injected.json"), &in)
+	_ = readJSON(filepath.Join(rn.records, "injected.json"), &in)
 	for _, a := range in.Accepted {
 		if a == string(ev.ID) {
 			// A retried ambiguous dispatch of the same Event: it is already
@@ -815,14 +815,14 @@ func (rn *run) send(ctx context.Context, ev domain.Event, text string) error {
 // the Event. The caller holds rn.mu.
 func (rn *run) recordInjected(ev domain.Event, consumed bool) error {
 	var in injected
-	_ = readJSON(filepath.Join(rn.dir, "injected.json"), &in)
+	_ = readJSON(filepath.Join(rn.records, "injected.json"), &in)
 	if consumed {
 		in.Consumed = append(in.Consumed, string(ev.ID))
 	} else {
 		in.Accepted = append(in.Accepted, string(ev.ID))
 	}
 	in.Events = extension.MergeInputs(in.Events, []domain.Event{ev})
-	return writeJSON(filepath.Join(rn.dir, "injected.json"), in)
+	return writeJSON(filepath.Join(rn.records, "injected.json"), in)
 }
 
 // testHookFollow, when a test sets it, runs before a launched turn's
@@ -856,7 +856,7 @@ func (e *Executor) follow(rn *run) {
 func (rn *run) readNew() {
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
-	f, err := os.Open(filepath.Join(rn.dir, "out.jsonl"))
+	f, err := os.Open(filepath.Join(rn.records, "out.jsonl"))
 	if err != nil {
 		return
 	}
@@ -967,11 +967,11 @@ func (rn *run) askReply() bool {
 	if !rn.reply || rn.replyAsked || !rn.open || rn.final.text() != "" {
 		return false
 	}
-	if _, err := os.Stat(filepath.Join(rn.dir, "stop.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(rn.records, "stop.json")); !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
 	rn.replyAsked = true
-	if writeFile(filepath.Join(rn.dir, replyAskedFile), nil) != nil {
+	if writeFile(filepath.Join(rn.records, replyAskedFile), nil) != nil {
 		return false
 	}
 	rn.stdin.Post(userMessage(replyMissing))
@@ -985,11 +985,11 @@ func (rn *run) load(procs processTable) error {
 		return nil
 	}
 	var p processRecord
-	if err := readJSON(filepath.Join(rn.dir, "process.json"), &p); err == nil && p.PID > 1 {
+	if err := readJSON(filepath.Join(rn.records, "process.json"), &p); err == nil && p.PID > 1 {
 		rn.pid = p.PID
 		return nil
 	}
-	if b, err := os.ReadFile(filepath.Join(rn.dir, "pid")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(rn.records, "pid")); err == nil {
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
 			rn.pid = pid
 			return nil
@@ -1027,7 +1027,7 @@ func (e *Executor) leaderAlive(rn *run) (bool, error) {
 
 // owner refuses process control once a newer epoch has adopted the segment.
 func (e *Executor) owner(rn *run) error {
-	current, err := readLease(rn.dir)
+	current, err := readLease(rn.records)
 	if err != nil {
 		return err
 	}
@@ -1062,7 +1062,7 @@ func (e *Executor) requestStop(rn *run, reason string) error {
 	if err != nil || !ok {
 		return err
 	}
-	path := filepath.Join(rn.dir, "stop.json")
+	path := filepath.Join(rn.records, "stop.json")
 	if !exists(path) {
 		if err = writeJSON(path, stopRecord{Reason: reason, At: e.o.Now().UTC()}); err != nil {
 			return err
@@ -1170,7 +1170,7 @@ type handle struct {
 func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
 	e, rn := h.e, h.r
 	for {
-		if result, ok, err := readResult(rn.dir); err != nil {
+		if result, ok, err := readResult(rn.records); err != nil {
 			return result, err
 		} else if ok {
 			return e.republish(ctx, rn, result)
@@ -1186,7 +1186,7 @@ func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
 			return extension.Result{}, err
 		}
 		wake := e.o.PollInterval
-		if rn.done == nil || exists(filepath.Join(rn.dir, "stop.json")) {
+		if rn.done == nil || exists(filepath.Join(rn.records, "stop.json")) {
 			wake = min(wake, 50*time.Millisecond)
 		}
 		timer := time.NewTimer(wake)
@@ -1209,7 +1209,7 @@ func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
 // holds across daemon restart.
 func (e *Executor) escalate(rn *run) error {
 	var stop stopRecord
-	err := readJSON(filepath.Join(rn.dir, "stop.json"), &stop)
+	err := readJSON(filepath.Join(rn.records, "stop.json"), &stop)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return nil
@@ -1352,7 +1352,7 @@ func usageOf(p parsed) extension.Usage {
 // published by then (republish). When ctx ends first nothing is recorded, so
 // a later Recover finalizes it.
 func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *extension.Result) (extension.Result, error) {
-	if result, ok, err := readResult(rn.dir); err != nil || ok {
+	if result, ok, err := readResult(rn.records); err != nil || ok {
 		return result, err
 	}
 	var output resultFields
@@ -1365,12 +1365,12 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *extension.
 			return extension.Result{}, err
 		}
 	}
-	unlock, err := lockFile(filepath.Join(rn.dir, "finalize.lock"))
+	unlock, err := lockFile(filepath.Join(rn.records, "finalize.lock"))
 	if err != nil {
 		return extension.Result{}, err
 	}
 	defer unlock()
-	if result, ok, err := readResult(rn.dir); err != nil || ok {
+	if result, ok, err := readResult(rn.records); err != nil || ok {
 		return result, err
 	}
 	var result extension.Result
@@ -1379,11 +1379,11 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *extension.
 	} else if result, err = e.settle(ctx, rn, output, artifacts); err != nil {
 		return extension.Result{}, err
 	}
-	if err = writeJSON(filepath.Join(rn.dir, "result.json"), result); err != nil {
+	if err = writeJSON(filepath.Join(rn.records, "result.json"), result); err != nil {
 		return extension.Result{}, err
 	}
-	_ = os.Remove(filepath.Join(rn.dir, "token"))
-	result, _, err = readResult(rn.dir)
+	_ = dropToken(rn.dir)
+	result, _, err = readResult(rn.records)
 	return result, err
 }
 
@@ -1395,14 +1395,14 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *extension.
 func (e *Executor) publishOutput(ctx context.Context, rn *run, f *resultFields, had []domain.ArtifactRef) ([]domain.ArtifactRef, error) {
 	store := &storage.Publisher{Artifacts: e.o.Artifacts, Retry: e.o.PublishRetry}
 	activity := func() (io.ReadCloser, error) {
-		text := RenderActivity(readText(filepath.Join(rn.dir, "out.jsonl")))
+		text := RenderActivity(readText(filepath.Join(rn.records, "out.jsonl")))
 		if text == "" {
 			return nil, os.ErrNotExist
 		}
 		return io.NopCloser(strings.NewReader(text)), nil
 	}
 	file := func(name string) func() (io.ReadCloser, error) {
-		return func() (io.ReadCloser, error) { return openRegular(filepath.Join(rn.dir, name)) }
+		return func() (io.ReadCloser, error) { return openRegular(filepath.Join(rn.records, name)) }
 	}
 	var out []domain.ArtifactRef
 	for _, a := range []struct {
@@ -1430,8 +1430,8 @@ func (e *Executor) publishOutput(ctx context.Context, rn *run, f *resultFields, 
 }
 
 // republish gives a recorded result, first trying again to publish what the
-// artifact store would not take when it was recorded: the files are still in
-// the run directory. A result that lost nothing is given as it is.
+// artifact store would not take when it was recorded: the host still has the
+// files. A result that lost nothing is given as it is.
 func (e *Executor) republish(ctx context.Context, rn *run, result extension.Result) (extension.Result, error) {
 	var f resultFields
 	if result.OutputError == "" || e.o.Artifacts == nil || json.Unmarshal(result.Outcome.Data.Data, &f) != nil {
@@ -1446,12 +1446,12 @@ func (e *Executor) republish(ctx context.Context, rn *run, result extension.Resu
 	}
 	result.Artifacts, result.OutputError = artifacts, f.ArtifactError
 	result.Outcome.Data = resultData(result.Outcome.Data.Schema, f)
-	unlock, err := lockFile(filepath.Join(rn.dir, "finalize.lock"))
+	unlock, err := lockFile(filepath.Join(rn.records, "finalize.lock"))
 	if err != nil {
 		return extension.Result{}, err
 	}
 	defer unlock()
-	return result, writeJSON(filepath.Join(rn.dir, "result.json"), result)
+	return result, writeJSON(filepath.Join(rn.records, "result.json"), result)
 }
 
 // refOf is the ref of had with id, if any.
@@ -1468,14 +1468,14 @@ func refOf(had []domain.ArtifactRef, id string) (domain.ArtifactRef, bool) {
 // what publishing the output came to.
 func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, artifacts []domain.ArtifactRef) (extension.Result, error) {
 	var turn turnRecord
-	if err := readJSON(filepath.Join(rn.dir, "turn.json"), &turn); err != nil {
+	if err := readJSON(filepath.Join(rn.records, "turn.json"), &turn); err != nil {
 		return extension.Result{}, err
 	}
 	var f resultFields
 	f.Kind = string(turn.Kind)
 	var stop stopRecord
-	stopped := readJSON(filepath.Join(rn.dir, "stop.json"), &stop) == nil
-	if b, err := os.ReadFile(filepath.Join(rn.dir, "exit")); err == nil {
+	stopped := readJSON(filepath.Join(rn.records, "stop.json"), &stop) == nil
+	if b, err := os.ReadFile(filepath.Join(rn.records, "exit")); err == nil {
 		if code, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
 			f.ExitCode = &code
 		}
@@ -1490,17 +1490,17 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 		}
 	}
 	now := e.o.Now().UTC()
-	stdout, stderr := readText(filepath.Join(rn.dir, "out.jsonl")), readText(filepath.Join(rn.dir, "err.log"))
+	stdout, stderr := readText(filepath.Join(rn.records, "out.jsonl")), readText(filepath.Join(rn.records, "err.log"))
 	p := parse(stdout, stderr, f.ExitCode, turn.Structured, now)
 	if stopped {
 		p.OK, p.Status, p.Limited, p.Refusal, p.Permanent, p.Error = false, nil, false, "", false, "claude turn "+stop.Reason
 		var proc processRecord
-		_ = readJSON(filepath.Join(rn.dir, "process.json"), &proc)
+		_ = readJSON(filepath.Join(rn.records, "process.json"), &proc)
 		if f.Interrupt = proc.Signals; f.Interrupt == extension.SandboxKill {
 			p.Error += " (killed: its sandbox delivers no TERM)"
 		}
 	}
-	if _, err := os.Stat(filepath.Join(rn.dir, replyAskedFile)); err == nil {
+	if _, err := os.Stat(filepath.Join(rn.records, replyAskedFile)); err == nil {
 		f.ReplyAsked = true
 		p = afterAsk(p, stdout, turn.Structured, now, &f)
 	}
@@ -1512,7 +1512,7 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 	// another attempt to present it again.
 	rn.readNew()
 	var in injected
-	_ = readJSON(filepath.Join(rn.dir, "injected.json"), &in)
+	_ = readJSON(filepath.Join(rn.records, "injected.json"), &in)
 	if len(in.Accepted) > 0 {
 		f.Injected = &struct {
 			Accepted int `json:"accepted"`
@@ -1579,13 +1579,13 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 	f.Activity, f.Transcript, f.Log, f.ArtifactError = output.Activity, output.Transcript, output.Log, output.ArtifactError
 	result.Artifacts, result.OutputError = artifacts, output.ArtifactError
 	var ws workspaceRecord
-	if readJSON(filepath.Join(rn.dir, "workspace.json"), &ws) == nil && ws.Ref != "" {
+	if readJSON(filepath.Join(rn.records, "workspace.json"), &ws) == nil && ws.Ref != "" {
 		ws.Dir, ws.Files = "", nil
 		f.Workspace = &ws
 	}
 	f.TasksUnwatched = e.unwatchedTasks(ctx, domain.ID(turn.WorkID), rn.id, rn.epoch)
 	result.Outcome.Data = resultData(turn.StatusSchema, f)
-	result.Workspace = historyWorkspace(rn.dir)
+	result.Workspace = rn.historyWorkspace()
 	if fresh {
 		e.reportTurn(turn, end, outcome, now, f)
 	}
@@ -1633,7 +1633,7 @@ func (e *Executor) reportTurn(turn turnRecord, end turnEnd, outcome domain.Outco
 	e.report("agent_turn", a)
 }
 
-// openRegular opens a regular, non-empty file of the run directory; anything else there
+// openRegular opens a regular, non-empty file of the records; anything else there
 // is no output (fs.ErrNotExist).
 func openRegular(path string) (io.ReadCloser, error) {
 	info, err := os.Lstat(path)

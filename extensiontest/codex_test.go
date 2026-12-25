@@ -11,8 +11,8 @@ import (
 
 // TestFakeCodexTurns plays a fresh turn and a resumed one without a
 // toolbelt: each records its input and arguments, starts or continues
-// the thread and writes its status where --output-last-message says, and
-// a launch past the last turn fails.
+// the thread and gives its status as its last message, and where
+// --output-last-message says, and a launch past the last turn fails.
 func TestFakeCodexTurns(t *testing.T) {
 	dir := t.TempDir()
 	c, err := FakeCodex(dir, Turn{State: "help", Summary: "asked"}, Turn{State: "finished"})
@@ -42,6 +42,10 @@ func TestFakeCodexTurns(t *testing.T) {
 		b, _ := os.ReadFile(last)
 		if err := json.Unmarshal(b, &status); err != nil || status["state"] != tc.state {
 			t.Fatalf("turn %d status: %s %v", n+1, b, err)
+		}
+		said, _ := json.Marshal(string(b))
+		if !strings.Contains(out.String(), `"item":{"text":`+string(said)+`,"type":"agent_message"}`) {
+			t.Fatalf("turn %d didn't say %s: %s", n+1, said, out.String())
 		}
 	}
 	turns := c.Turns()

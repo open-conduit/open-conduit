@@ -130,6 +130,12 @@ func ProtectedPaths(stateDir, shortRoot, configPath string) []string {
 	return out
 }
 
+// sandboxRecords is the host-owned directory an execution's sandbox plans are
+// kept in, outside every grant.
+func (d *daemon) sandboxRecords(id domain.ID) string {
+	return filepath.Join(d.endpoints.Dir(id), "sandbox")
+}
+
 // bindSandbox gives an attempt its binding's sandbox, bound to the attempt's
 // trusted owner, this execution's own toolbelt and run directories, and the
 // host's protected set. A binding without one gets none: a segment launched
@@ -173,7 +179,7 @@ func (d *daemon) bindSandbox(ctx context.Context, state runtime.AttemptState, re
 		Shared:    shared,
 		RunRoot:   filepath.Join(d.o.StateDir, "executors", state.Executor, "runs"),
 		Toolbelt:  socket,
-		Records:   filepath.Join(run, "sandbox"),
+		Records:   d.sandboxRecords(state.ExecutionID),
 		Pin:       pin,
 		Pinned:    pinned,
 		Phase:     runtime.LaunchPhases(ctx),
