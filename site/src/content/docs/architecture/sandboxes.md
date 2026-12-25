@@ -639,6 +639,8 @@ The Work then [waits for capacity](../execution-scheduling/#container-capacity) 
 The [SSH provider](#the-ssh-provider) places.
 Docker doesn't: it runs on the host's own engine.
 
+[B13](../site-stores/) later let a provider that places keep storage its runs can't reach, as the SSH provider does with a second account.
+
 ### Pinned per segment
 
 Before the command reaches the executor, the host pins the container with the open segment: the provider, the plan's digest and summary, the image digest, the container daemon's ID, the container's ID, the run directory and the time.

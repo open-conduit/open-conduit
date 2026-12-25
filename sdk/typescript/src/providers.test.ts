@@ -19,6 +19,7 @@ import { Code, ConfigError, OperationError, ProtocolError } from "./errors.ts";
 import { extension } from "./extension.ts";
 import {
   type InstanceRequest,
+  type ResourceAcquisition,
   type ResourceInstances,
   type ResourceOut,
   type ResourceProviderSpec,
@@ -767,6 +768,55 @@ test("an acquisition at a site runs its commands there, under its call", async (
     unplaced.resourceProvider("plain").acquire(owner, {}, { site: "m1" }),
     (err) => err instanceof ProtocolError && err.code === Code.Unauthorized,
   );
+});
+
+test("an acquisition uses its site's store, and only one that has one", async () => {
+  const ran: unknown[] = [];
+  const text = (b: Uint8Array) => new TextDecoder().decode(b);
+  const spec = {
+    modes: ["fresh" as const],
+    needsSite: () => true,
+    acquire: async (a: ResourceAcquisition<unknown>) => {
+      const kept = await a.site!.store?.run({
+        key: "k",
+        from: { argv: ["give"], env: ["A=1"] },
+        to: { argv: ["take"], dir: "/ws" },
+      });
+      if (kept) {
+        a.log(`from ${kept.from.exitCode} ${text(kept.from.stdout)}|`);
+        a.log(`to ${kept.to?.exitCode} ${text(kept.to!.stdout)}`);
+      }
+      return { kind: "dir", ref: "r", data: {}, site: a.site!.id };
+    },
+    lookup: () => ({ kind: "dir", ref: "r", data: {} }),
+    reconcile: () => ({ active: 0, released: 0, removed: 0, retained: 0 }),
+  };
+  const site: TestSite = (c) => {
+    ran.push({ at: "site", argv: c.argv, dir: c.dir, stdin: text(c.stdin) });
+    return { exitCode: 0, stdout: `took ${text(c.stdin)}` };
+  };
+  const h = await testHost(
+    extension("s", { version: "0" }).resourceProvider("s", spec),
+    {
+      sites: { m1: site, m2: site },
+      stores: {
+        m1: (c) => {
+          ran.push({ at: "store", key: c.key, argv: c.argv, env: c.env });
+          return { exitCode: 0, stdout: "objects" };
+        },
+      },
+    },
+  );
+  const p = h.resourceProvider("s");
+  assert.equal(
+    (await p.acquire(owner, {}, { site: "m1" })).log,
+    "from 0 |to 0 took objects",
+  );
+  assert.deepEqual(ran, [
+    { at: "store", key: "k", argv: ["give"], env: ["A=1"] },
+    { at: "site", argv: ["take"], dir: "/ws", stdin: "objects" },
+  ]);
+  assert.equal((await p.acquire(owner, {}, { site: "m2" })).log, "");
 });
 
 test("what an acquisition says it is doing reaches the host in order, and no later", async () => {

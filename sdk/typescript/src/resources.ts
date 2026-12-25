@@ -39,7 +39,9 @@ import {
   type ResourceVersion,
   type SandboxNeeds,
   type SettingDecl,
+  type SiteCommand,
   SiteResult,
+  StoreResult,
   type ValidateParams,
 } from "./wire.ts";
 
@@ -83,6 +85,31 @@ export interface SiteRunResult {
 export interface Site {
   readonly id: string;
   run(cmd: SiteCommandInput, signal?: AbortSignal): Promise<SiteRunResult>;
+  /** The site's store, when it has one, which only an acquisition is given. */
+  readonly store?: SiteStore;
+}
+
+/**
+ * Storage a container provider keeps out of every run's reach, for what one
+ * run fetched that another may use (extension.SiteStorer). run starts from in
+ * the directory kept for key, empty the first time or once the provider has
+ * cleared it, and then to at the site with what from wrote to its standard
+ * output as its standard input: the only way anything leaves the store. Check
+ * with the run's own sign-in, which from has, that it may have what is there
+ * before giving it any. Whatever goes wrong with it, make the resource
+ * without it.
+ */
+export interface SiteStore {
+  /** Two sites that give the same one reach the same storage. */
+  readonly id: string;
+  run(
+    cmd: {
+      key: string;
+      from: Omit<SiteCommandInput, "dir">;
+      to?: Omit<SiteCommandInput, "stdin">;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ from: SiteRunResult; to?: SiteRunResult }>;
 }
 
 /** The trusted request a provider receives (extension.ResourceAcquisition). */
@@ -689,7 +716,7 @@ export function resourceHandler<S extends Type<unknown>>(
           if (p.call !== undefined) a.status = ownerStatus(ctx, p.call);
           // Only a type declared with sites is given one, as the host gives it.
           if (p.site !== undefined && spec.needsSite !== undefined)
-            a.site = site(ctx, type, p.site.id, p.site.call);
+            a.site = site(ctx, type, p.site.id, p.site.call, p.site.store);
           let out: ResourceResult;
           try {
             out = { resource: resourceOut(await spec.acquire(a, ctx)) };
@@ -820,37 +847,71 @@ export function site(
   type: string,
   id: string,
   call?: string,
+  store?: string,
 ): Site {
   return {
     id,
-    run: async (cmd, signal) => {
-      const stdin = cmd.stdin === undefined ? undefined : toBytes(cmd.stdin);
-      const out = await ctx.host.call(
-        "site.run",
-        {
-          type,
-          ...(call ? { call } : {}),
-          site: id,
-          command: {
-            argv: [...cmd.argv],
-            ...(cmd.dir ? { dir: cmd.dir } : {}),
-            ...(cmd.env?.length ? { env: [...cmd.env] } : {}),
-            ...(stdin?.length ? { stdin: base64(stdin) } : {}),
-            ...(cmd.timeoutMs
-              ? { timeout_millis: Math.floor(cmd.timeoutMs) }
-              : {}),
+    run: async (cmd, signal) =>
+      ran(
+        await ctx.host.call(
+          "site.run",
+          {
+            type,
+            ...(call ? { call } : {}),
+            site: id,
+            command: command(cmd),
           },
-        },
-        SiteResult,
-        signal ?? ctx.signal,
-      );
-      return {
-        exitCode: out.exit_code,
-        stdout: bytes(out.stdout),
-        stderr: bytes(out.stderr),
-        truncated: out.truncated === true,
-      };
-    },
+          SiteResult,
+          signal ?? ctx.signal,
+        ),
+      ),
+    ...(call && store
+      ? {
+          store: {
+            id: store,
+            run: async (cmd, signal) => {
+              const out = await ctx.host.call(
+                "site.store_run",
+                {
+                  type,
+                  call,
+                  command: {
+                    key: cmd.key,
+                    from: command(cmd.from),
+                    ...(cmd.to ? { to: command(cmd.to) } : {}),
+                  },
+                },
+                StoreResult,
+                signal ?? ctx.signal,
+              );
+              return {
+                from: ran(out.from),
+                ...(out.to ? { to: ran(out.to) } : {}),
+              };
+            },
+          },
+        }
+      : {}),
+  };
+}
+
+function command(cmd: SiteCommandInput): SiteCommand {
+  const stdin = cmd.stdin === undefined ? undefined : toBytes(cmd.stdin);
+  return {
+    argv: [...cmd.argv],
+    ...(cmd.dir ? { dir: cmd.dir } : {}),
+    ...(cmd.env?.length ? { env: [...cmd.env] } : {}),
+    ...(stdin?.length ? { stdin: base64(stdin) } : {}),
+    ...(cmd.timeoutMs ? { timeout_millis: Math.floor(cmd.timeoutMs) } : {}),
+  };
+}
+
+function ran(out: SiteResult): SiteRunResult {
+  return {
+    exitCode: out.exit_code,
+    stdout: bytes(out.stdout),
+    stderr: bytes(out.stderr),
+    truncated: out.truncated === true,
   };
 }
 

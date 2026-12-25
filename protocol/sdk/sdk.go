@@ -1132,6 +1132,8 @@ type site struct {
 	conn    *jsonrpc.Conn
 	typ, id string
 	call    string
+	// store names the acquisition's site's store, "" for none.
+	store string
 }
 
 func (s *site) ID() string { return s.id }
@@ -1140,6 +1142,19 @@ func (s *site) Run(ctx context.Context, cmd extension.SiteCommand) (extension.Si
 	var out protocol.SiteResult
 	if err := s.conn.Call(ctx, "site.run", protocol.SiteRunParams{Type: s.typ, Call: s.call, Site: s.id, Command: protocol.FromSiteCommand(cmd)}, &out); err != nil {
 		return extension.SiteResult{}, err
+	}
+	return out.Extension(), nil
+}
+
+func (s *site) Store() string { return s.store }
+
+func (s *site) StoreRun(ctx context.Context, cmd extension.StoreCommand) (extension.StoreResult, error) {
+	if s.store == "" {
+		return extension.StoreResult{}, fmt.Errorf("%w: it has no store", extension.ErrSiteUnavailable)
+	}
+	var out protocol.StoreResult
+	if err := s.conn.Call(ctx, "site.store_run", protocol.SiteStoreRunParams{Type: s.typ, Call: s.call, Command: protocol.FromStoreCommand(cmd)}, &out); err != nil {
+		return extension.StoreResult{}, err
 	}
 	return out.Extension(), nil
 }

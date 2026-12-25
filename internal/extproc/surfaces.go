@@ -632,7 +632,11 @@ func (p *remoteProvider) atSite(site extension.Site) (given *protocol.AcquireSit
 	p.r.s.mu.Lock()
 	p.r.s.sites[id] = acquireSite{typ: p.typ, site: site}
 	p.r.s.mu.Unlock()
-	return &protocol.AcquireSite{ID: site.ID(), Call: id}, func() {
+	given = &protocol.AcquireSite{ID: site.ID(), Call: id}
+	if st, ok := extension.StoreAt(site); ok {
+		given.Store = st.Store()
+	}
+	return given, func() {
 		p.r.s.mu.Lock()
 		delete(p.r.s.sites, id)
 		p.r.s.mu.Unlock()
@@ -693,7 +697,7 @@ func (p *remoteSandbox) Adopt(ctx context.Context, plan extension.SandboxPlan, p
 func (r *Remote) Container(typ string) (extension.ContainerProvider, bool) {
 	for _, d := range r.m.Provides.Containers {
 		if d.Type == typ {
-			p := &remoteContainer{r: r, typ: typ, collect: d.Collect, reattach: d.Reattach, deliver: d.DeliverForward}
+			p := &remoteContainer{r: r, typ: typ, collect: d.Collect, reattach: d.Reattach, deliver: d.DeliverForward, store: d.Store}
 			switch {
 			case d.Forward && d.Place:
 				return forwardingPlacingContainer{forwardingContainer{p}, placingContainer{p}}, true
@@ -834,6 +838,7 @@ type remoteContainer struct {
 	collect  bool
 	reattach bool
 	deliver  bool
+	store    bool
 }
 
 type remoteTunnel struct {
@@ -861,12 +866,35 @@ func (p forwardingPlacingContainer) SiteRun(ctx context.Context, placement strin
 	return p.placing.SiteRun(ctx, placement, cmd)
 }
 
+func (p forwardingPlacingContainer) StoreRun(ctx context.Context, placement string, cmd extension.StoreCommand) (extension.StoreResult, error) {
+	return p.placing.StoreRun(ctx, placement, cmd)
+}
+
+// Storing is whether the type is declared with store
+// (extension.ContainerStoring).
+func (p *remoteContainer) Storing() bool { return p.store }
+
 // Place fails closed: anything but the provider's own refusal means
 // nothing may be acquired or run.
 func (p placingContainer) Place(ctx context.Context, owner extension.ResourceOwner, policy extension.ContainerPolicy, prefer string) (extension.Placement, error) {
 	var out protocol.Placement
 	if err := p.r.p.Call(ctx, "container_provider.place", protocol.ContainerProviderPlaceParams{Type: p.typ, Owner: protocol.FromOwner(owner), Config: protocol.FromPayload(policy.Config), Prefer: prefer}, &out); err != nil {
 		return extension.Placement{}, sandboxErr(err)
+	}
+	return out.Extension(), nil
+}
+
+// StoreRun fails as SiteRun does: the command didn't run.
+func (p placingContainer) StoreRun(ctx context.Context, placement string, cmd extension.StoreCommand) (extension.StoreResult, error) {
+	if !p.store {
+		return extension.StoreResult{}, fmt.Errorf("%w: the provider keeps no store", extension.ErrSiteUnavailable)
+	}
+	var out protocol.StoreResult
+	if err := p.r.p.Call(ctx, "container_provider.store_run", protocol.ContainerProviderStoreRunParams{Type: p.typ, Placement: placement, Command: protocol.FromStoreCommand(cmd)}, &out); err != nil {
+		if errors.Is(err, extension.ErrSiteUnavailable) {
+			return extension.StoreResult{}, err
+		}
+		return extension.StoreResult{}, errors.Join(extension.ErrSiteUnavailable, err)
 	}
 	return out.Extension(), nil
 }

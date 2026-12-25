@@ -81,9 +81,11 @@ type Site interface {
 // stable for as long as the machine is the same one, and the Daemon that
 // a container created there reports (ContainerCreated.Daemon), so the host
 // can prove the launch ran where the resource was made. Summary is a line
-// for history.
+// for history. Store names the store the placement reaches
+// (ContainerStorer), "" for none: placements that share one give the same
+// name.
 type Placement struct {
-	ID, Daemon, Summary string
+	ID, Daemon, Summary, Store string
 }
 
 // ContainerPlacer is an optional ContainerProvider capability: a provider
@@ -138,6 +140,10 @@ type PlacedSite struct {
 	// environment (ApplyEnv), so git there reaches the repository as the
 	// run's git will, through the toolbelt's git transport.
 	Env map[string]string
+	// StoreSpace and StoreFor say whose the site's store is (StoreRun): the
+	// installation and scope, and the resource provider's type. Without both
+	// the site has none.
+	StoreSpace, StoreFor string
 }
 
 func (s PlacedSite) ID() string { return SiteID(s.Provider, s.At.ID) }
@@ -146,6 +152,12 @@ func (s PlacedSite) Run(ctx context.Context, cmd SiteCommand) (SiteResult, error
 	if len(cmd.Argv) == 0 {
 		return SiteResult{}, errors.New("site command: empty argv")
 	}
+	return s.Placer.SiteRun(ctx, s.At.ID, s.command(cmd))
+}
+
+// command is cmd with the execution's toolbelt and the run's environment
+// layer.
+func (s PlacedSite) command(cmd SiteCommand) SiteCommand {
 	cmd.Toolbelt, cmd.TokenFile = s.Toolbelt, s.TokenFile
 	if len(s.Env) > 0 {
 		cmd.Env = layered(s.Env, cmd.Env)
@@ -153,7 +165,7 @@ func (s PlacedSite) Run(ctx context.Context, cmd SiteCommand) (SiteResult, error
 	if s.Toolbelt != "" && s.TokenFile != "" {
 		cmd.Env = append(append([]string{}, cmd.Env...), "OS_ENDPOINT=unix://"+s.Toolbelt, "OS_TOKEN_FILE="+s.TokenFile)
 	}
-	return s.Placer.SiteRun(ctx, s.At.ID, cmd)
+	return cmd
 }
 
 // layered is a command's environment over the run's layer: the layer's

@@ -909,6 +909,11 @@ type ContainerDecl struct {
 	// execution, and runs a resource provider's commands at the placement
 	// through container_provider.site_run.
 	Place bool `json:"place,omitempty"`
+	// Store marks a provider declared with place that keeps storage out of
+	// every run's reach (extension.ContainerStorer): its placements name the
+	// store they reach, and the host runs a resource provider's commands in
+	// one through container_provider.store_run.
+	Store bool `json:"store,omitempty"`
 	// Collect marks a provider that brings back what an exited container
 	// wrote when its wrapper didn't (extension.ContainerCollector): the
 	// host calls container_provider.collect before it adopts an exited
@@ -1362,6 +1367,9 @@ func (m Manifest) Validate() error {
 		if x.DeliverForward && !x.Forward {
 			fail("container provider %q delivers a forward but isn't declared with forward", x.Type)
 		}
+		if x.Store && !x.Place {
+			fail("container provider %q keeps a store but isn't declared with place", x.Type)
+		}
 	}
 	tunnels := map[string]bool{}
 	for _, x := range p.Tunnels {
@@ -1563,6 +1571,7 @@ func (m Manifest) Enabled() []string {
 	for _, c := range p.Containers {
 		set("containers.forward", c.Forward)
 		set("containers.place", c.Place)
+		set("containers.store", c.Store)
 		set("containers.collect", c.Collect)
 		set("containers.reattach", c.Reattach)
 		set("containers.deliver_forward", c.DeliverForward)

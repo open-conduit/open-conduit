@@ -602,6 +602,32 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 			return nil, errors.Join(extension.ErrSiteUnavailable, err)
 		}
 		return protocol.FromSiteResult(res), nil
+	case "site.store_run":
+		var p protocol.SiteStoreRunParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		if p.Call == "" {
+			// A run's sign-in is what lets anything out of a store, and
+			// only an acquisition has a run.
+			return nil, invalid("site.store_run names no call")
+		}
+		site, err := s.site(ctx, protocol.SiteRunParams{Type: p.Type, Call: p.Call})
+		if err != nil {
+			return nil, err
+		}
+		store, ok := extension.StoreAt(site)
+		if !ok {
+			return nil, fmt.Errorf("%w: it has no store", extension.ErrSiteUnavailable)
+		}
+		res, err := store.StoreRun(ctx, p.Command.Extension())
+		if err != nil {
+			if errors.Is(err, extension.ErrSiteUnavailable) {
+				return nil, err
+			}
+			return nil, errors.Join(extension.ErrSiteUnavailable, err)
+		}
+		return protocol.FromStoreResult(res), nil
 	case "tunnel.url":
 		var p protocol.TunnelURLParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

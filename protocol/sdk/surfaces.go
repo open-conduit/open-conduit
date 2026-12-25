@@ -122,7 +122,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		var log bytes.Buffer
 		a := extension.ResourceAcquisition{Owner: p.Owner.Extension(), Config: p.Config.Domain(), Request: extension.ResourceRequest{Mode: p.Mode, Params: p.Params.Domain(), Log: &log, Files: p.Files, Version: p.Version}, HostEnv: p.HostEnv}
 		if p.Site != nil {
-			a.Site = &site{conn: s.conn, typ: p.Type, id: p.Site.ID, call: p.Site.Call}
+			a.Site = &site{conn: s.conn, typ: p.Type, id: p.Site.ID, call: p.Site.Call, store: p.Site.Store}
 		}
 		if p.Call != "" {
 			a.Request.Step = func(step string) {
@@ -443,6 +443,20 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return protocol.FromSiteResult(res), nil
+	case "container_provider.store_run":
+		var p protocol.ContainerProviderStoreRunParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		prov, ok := s.ext.Containers[p.Type].(extension.ContainerStorer)
+		if !ok {
+			return nil, notFound(method)
+		}
+		res, err := prov.StoreRun(ctx, p.Placement, p.Command.Extension())
+		if err != nil {
+			return nil, err
+		}
+		return protocol.FromStoreResult(res), nil
 	case "backup_destination.write", "backup_destination.abort", "backup_destination.list", "backup_destination.files", "backup_destination.read", "backup_destination.stored", "backup_destination.delete":
 		return s.backupDestination(ctx, method, raw)
 	case "tunnel.run":

@@ -81,6 +81,12 @@ type Provider struct {
 	// stopWithin stops what runs from a workspace that is about to go
 	// (killWithin), so a test of other things needn't list every process.
 	stopWithin func(path string)
+	// storeFills are the copies in sites' stores being filled now, each
+	// closed once it has been, and storeFailed when one last couldn't be
+	// (storeUse.fill). Both are only this process's: another daemon that
+	// fills the same copy costs time and nothing else.
+	storeFills  map[string]chan struct{}
+	storeFailed map[string]time.Time
 }
 
 // commitID is a commit's full ID, which names a version (Provider.snapshot).
@@ -113,7 +119,7 @@ func New(o Options) (*Provider, error) {
 	if o.DiskSpace == nil {
 		o.DiskSpace = diskSpace
 	}
-	return &Provider{o: o, locks: map[string]*sync.Mutex{}, stopWithin: killWithin}, nil
+	return &Provider{o: o, locks: map[string]*sync.Mutex{}, stopWithin: killWithin, storeFills: map[string]chan struct{}{}, storeFailed: map[string]time.Time{}}, nil
 }
 
 // lock serializes work on one key (a lease or a repository).
@@ -183,6 +189,9 @@ type workspace struct {
 	Reused   bool   `json:"reused,omitempty"`
 	Dirty    int    `json:"dirty,omitempty"`
 	SetupRan bool   `json:"setup_ran,omitempty"`
+	// Seeded says a clone at a site started from the copy its store keeps
+	// (storeUse).
+	Seeded bool `json:"seeded,omitempty"`
 	// created says this acquisition made it (extension.Resource.Created),
 	// and snapshot is the version it holds (Provider.snapshot). latest is
 	// the newest upstream, when the acquisition fetched and so knows it.
@@ -495,6 +504,9 @@ func summary(w workspace) string {
 	s := "worktree on branch " + w.Branch
 	if w.Mode == ModeClone {
 		s = "clone on branch " + w.Branch
+	}
+	if w.Seeded {
+		s += ", from a kept copy"
 	}
 	if w.Reused {
 		s += ", reused"

@@ -44,6 +44,11 @@ type Settings struct {
 	//     the provider checks it can't connect out directly before a run
 	//     (Health): the allowlist is enforced.
 	Network string `json:"network"`
+	// StoreUser is another account on the remote that keeps what one run
+	// fetched for the next, such as a repository's objects, where no run can
+	// change it (StoreRun). It signs in as User does. Without it, nothing is
+	// kept: every run there is User.
+	StoreUser string `json:"store_user,omitempty"`
 }
 
 // NetworkHost and NetworkGateway are the Settings.Network values: the
@@ -77,7 +82,7 @@ func ParseConfig(raw json.RawMessage) (extension.ContainerConfig, Settings, erro
 	if err != nil {
 		return extension.ContainerConfig{}, Settings{}, err
 	}
-	const shape = `the ssh provider's settings are {"host": "<host>", "user": "<user>", "port": 22, "host_key": "<type> <base64>", "identity": "<key file>", "network": "host" or "gateway"}`
+	const shape = `the ssh provider's settings are {"host": "<host>", "user": "<user>", "port": 22, "host_key": "<type> <base64>", "identity": "<key file>", "network": "host" or "gateway", "store_user": "<user>"}`
 	if len(bytes.TrimSpace(cfg.Provider)) == 0 {
 		return extension.ContainerConfig{}, Settings{}, errors.New(shape)
 	}
@@ -92,6 +97,10 @@ func ParseConfig(raw json.RawMessage) (extension.ContainerConfig, Settings, erro
 		return extension.ContainerConfig{}, Settings{}, fmt.Errorf("ssh host %q is not a host name or address", s.Host)
 	case s.User != "" && !userPattern.MatchString(s.User):
 		return extension.ContainerConfig{}, Settings{}, fmt.Errorf("ssh user %q is not a user name", s.User)
+	case s.StoreUser != "" && !userPattern.MatchString(s.StoreUser):
+		return extension.ContainerConfig{}, Settings{}, fmt.Errorf("ssh store_user %q is not a user name", s.StoreUser)
+	case s.StoreUser != "" && (s.StoreUser == s.User || s.StoreUser == "root"):
+		return extension.ContainerConfig{}, Settings{}, errors.New("ssh store_user must be an account of its own: not the one runs use, whose files a run can change, and not root")
 	case s.Port < 0 || s.Port > 65535:
 		return extension.ContainerConfig{}, Settings{}, fmt.Errorf("ssh port %d is out of range", s.Port)
 	case s.Identity != "" && !strings.HasPrefix(s.Identity, "/") && !strings.HasPrefix(s.Identity, "~/"):

@@ -78,6 +78,26 @@ cat /etc/ssh/ssh_host_ed25519_key.pub
 
 Keep the first two fields, `ssh-ed25519 AAAA…`.
 
+### 5. An account to keep repositories (optional)
+
+When the binding's `git` resource names a `repository`, each new Work clones it on the remote. A second account there can keep a copy, so that later clones take seconds. Runs can't reach that account, so none can change what the next is given.
+
+On the remote, make an account that runs don't use:
+
+```sh
+sudo useradd --create-home --shell /bin/bash open-conduit-store
+```
+
+On your machine, authorise the same key for it:
+
+```sh
+ssh-copy-id -i ~/.ssh/open-conduit.pub open-conduit-store@runner.example.com
+```
+
+Then set `"store_user": "open-conduit-store"` beside `user` in the binding's `provider`. It works for `https` repositories the run signs in to itself, through a GitHub App connection for example. A run is given the copy only once the repository has let it in.
+
+The runs' account mustn't be root, able to use `sudo` without a password, or in a group that amounts to root, such as `docker`. No other account may be able to write the store account's home or own a file in it, and it can't hold links. Otherwise nothing is kept, and `open-conduit doctor` says why. A copy nothing has used for 14 days is removed.
+
 ## The binding
 
 A remote binding declares a `container` with the `ssh` provider:
@@ -121,6 +141,7 @@ A remote binding declares a `container` with the `ssh` provider:
 | `provider.host`, `user`, `port` | Where to connect (port 22 unless you set one). |
 | `provider.host_key` | The remote's host key, `<type> <base64>`. |
 | `provider.identity` | The key to sign in with. Without it, ssh uses your `~/.ssh/config` and, if you grant it, your agent (below). |
+| `provider.store_user` | An account of its own on the remote that keeps copies of repositories between runs (step 5). Without it, every new Work clones from scratch. |
 | `provider.network` | `gateway` to enforce `network.allow` on a firewalled remote, or `host` to accept the remote's own network. |
 
 Leave `limits` out: the provider can't enforce them and refuses a config with them. Your `~/.ssh/config` still applies, so a `ProxyJump` to reach the remote works. Nothing there can change the host key Open Conduit checks.
