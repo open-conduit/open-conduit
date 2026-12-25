@@ -76,19 +76,33 @@ fi
 // Scripts run as `sh -c <script> open-conduit <args>`.
 const (
 	// siteScriptCreate <dir> <url> <remote> <branch> <base> <filter>
-	// <version>: a clone of url at dir on branch, which follows remote's branch
+	// <version> <seeded>: a clone of url at dir on branch, which follows remote's branch
 	// of that name when it has one and otherwise starts at base (the remote's
 	// HEAD, else main, when empty), or at the commit version when that isn't
 	// empty (exit 6 when the remote no longer has it). With filter, the clone leaves out what it
 	// names (Config.CloneFilter), and the checkout fetches what it needs of
-	// that in one go; a server that can't filter sends everything. It
-	// prints the base it used.
+	// that in one go; a server that can't filter sends everything. With
+	// seeded, dir already has much of the repository (siteScriptTake), and
+	// the rest is fetched into it, which leaves it as a clone would. A
+	// checkout then must have every file: git says nothing went wrong when it
+	// can't read one from a damaged pack. It prints the base it used.
 	siteScriptCreate = `set -eu
-dir=$1 url=$2 remote=$3 branch=$4 base=$5 filter=$6 version=$7
-rm -rf -- "$dir"
-mkdir -p -- "${dir%/*}"
-git clone -q --no-checkout ${filter:+"--filter=$filter"} --origin "$remote" -- "$url" "$dir"
-cd -- "$dir"
+dir=$1 url=$2 remote=$3 branch=$4 base=$5 filter=$6 version=$7 seeded=$8
+if [ -n "$seeded" ]; then
+	cd -- "$dir"
+	git remote add "$remote" "$url"
+	if [ -n "$filter" ]; then
+		git config "remote.$remote.promisor" true
+		git config "remote.$remote.partialclonefilter" "$filter"
+	fi
+	git -c gc.auto=0 -c maintenance.auto=false fetch -q --tags --prune ${filter:+"--filter=$filter"} "$remote"
+	git remote set-head "$remote" --auto >/dev/null 2>&1 || true
+else
+	rm -rf -- "$dir"
+	mkdir -p -- "${dir%/*}"
+	git clone -q --no-checkout ${filter:+"--filter=$filter"} --origin "$remote" -- "$url" "$dir"
+	cd -- "$dir"
+fi
 initial=$(git symbolic-ref -q --short HEAD || true)
 if [ -z "$base" ]; then
 	base=$(git symbolic-ref -q --short "refs/remotes/$remote/HEAD" || true)
@@ -111,6 +125,10 @@ elif git show-ref --verify -q "refs/remotes/$remote/$base"; then
 	git config "branch.$branch.merge" "refs/heads/$branch"
 else
 	git checkout -q --orphan "$branch"
+fi
+if [ -n "$seeded" ] && [ -n "$(git ls-files --deleted | head -n 1)" ]; then
+	echo "files are missing from the checkout" >&2
+	exit 4
 fi
 if [ -n "$initial" ] && [ "$initial" != "$branch" ]; then git branch -q -D "$initial" 2>/dev/null || true; fi
 mkdir -p .git/hooks .git/info
@@ -447,8 +465,8 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 		if err = p.save(&l); err != nil {
 			return extension.Resource{}, err
 		}
-		step(a.Request, "cloning the repository")
-		if err = p.createAtSite(ctx, cfg, site, a.Request.Version, &l, log); err != nil {
+		step(a.Request, cloningStep)
+		if w.Seeded, err = p.createAtSite(ctx, cfg, site, p.storeAt(cfg, a), a.Request.Version, &l, log); err != nil {
 			p.abandonAtSite(ctx, site, &l, log, err)
 			return extension.Resource{}, err
 		}
@@ -558,18 +576,38 @@ func (p *Provider) setAsideAt(ctx context.Context, cfg Config, site extension.Si
 	return nil
 }
 
+// cloningStep is what an acquisition says it is doing while it makes a
+// clone.
+const cloningStep = "cloning the repository"
+
 // createAtSite clones the repository at the site, after checking its disk
-// has room.
-func (p *Provider) createAtSite(ctx context.Context, cfg Config, site extension.Site, version string, l *lease, log io.Writer) error {
-	if err := p.roomAtSite(ctx, cfg, site, l); err != nil {
-		return err
+// has room: from the copy its store keeps when it can, which it reports, and
+// otherwise from the remote alone.
+func (p *Provider) createAtSite(ctx context.Context, cfg Config, site extension.Site, kept *storeUse, version string, l *lease, log io.Writer) (seeded bool, err error) {
+	if err := p.roomAtSite(ctx, cfg, site, kept, l); err != nil {
+		return false, err
 	}
-	out, err := siteRun(ctx, site, siteTimeout, nil, siteScriptCreate, l.Path, cfg.Repository, cfg.Remote, l.Branch, cfg.BaseBranch, cfg.CloneFilter, version)
+	create := func(seeded string) (string, error) {
+		return siteRun(ctx, site, siteTimeout, nil, siteScriptCreate, l.Path, cfg.Repository, cfg.Remote, l.Branch, cfg.BaseBranch, cfg.CloneFilter, version, seeded)
+	}
+	var out string
+	if seeded = kept.seed(ctx, l.Path); seeded {
+		out, err = create("seeded")
+		if code := exitCode(err); code != 0 && code != 6 {
+			// The copy may be what is wrong, so it goes.
+			logf(log, "couldn't finish the clone from the kept copy, so cloning without it: %s", err)
+			kept.distrust(ctx)
+			seeded = false
+		}
+	}
+	if !seeded {
+		out, err = create("")
+	}
 	if exitCode(err) == 6 {
-		return fmt.Errorf("%w: commit %s", extension.ErrResourceVersion, version)
+		return false, fmt.Errorf("%w: commit %s", extension.ErrResourceVersion, version)
 	}
 	if err != nil {
-		return fmt.Errorf("couldn't clone the repository at %s: %w", site.ID(), err)
+		return false, fmt.Errorf("couldn't clone the repository at %s: %w", site.ID(), err)
 	}
 	if base := strings.TrimSpace(out); validRef(base) {
 		l.Base = base
@@ -579,12 +617,13 @@ func (p *Provider) createAtSite(ctx context.Context, cfg Config, site extension.
 		what += " (partially, with " + cfg.CloneFilter + ")"
 	}
 	logf(log, "cloned %s on %s at %s in %s", what, l.Branch, site.ID(), l.Path)
-	return nil
+	return seeded, nil
 }
 
 // roomAtSite is roomFor at the site: with no checkout to measure, it
-// refuses a clone only when the site's disk is already past its share.
-func (p *Provider) roomAtSite(ctx context.Context, cfg Config, site extension.Site, l *lease) error {
+// refuses a clone only when the site's disk is already past its share. A
+// copy kept on the same disk makes way for the clone first.
+func (p *Provider) roomAtSite(ctx context.Context, cfg Config, site extension.Site, kept *storeUse, l *lease) error {
 	if cfg.DiskFullPercent <= 0 || cfg.DiskFullPercent >= 100 {
 		return nil
 	}
@@ -608,6 +647,10 @@ func (p *Provider) roomAtSite(ctx context.Context, cfg Config, site extension.Si
 	keep := min(uint64(float64(total)*(100-cfg.DiskFullPercent)/100), cfg.DiskReserveBytes)
 	if free >= keep {
 		return nil
+	}
+	if dropped, _ := kept.drop(ctx, f[0]); dropped {
+		logf(kept.log, "the disk at %s is running out, so the copy of the repository kept there was removed", site.ID())
+		return p.roomAtSite(ctx, cfg, site, nil, l)
 	}
 	e := &NoSpaceError{Path: site.ID() + ":" + l.Path, Free: free, Keep: keep}
 	e.Workspaces, e.Spare = p.spareFor(l.Owner.ScopeID, l.Ref)
