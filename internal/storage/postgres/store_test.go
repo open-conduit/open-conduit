@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -872,9 +873,57 @@ func TestEveryWriteNamesItsTables(t *testing.T) {
 	}
 }
 
+// TestNoStatementParsesJSON: the server's JSON functions refuse a document
+// that escapes a NUL byte or half of a surrogate pair, which a record's
+// payload and free text may hold, so no statement has the server parse one.
+func TestNoStatementParsesJSON(t *testing.T) {
+	parses := regexp.MustCompile(`(?i)(::|\bas)\s*jsonb?\b|\b(to_)?jsonb?(_\w+)?\s*\(|\bis\s+json\b|->`)
+	for q, want := range map[string]bool{
+		"SELECT convert_from(record, 'UTF8')::jsonb->>'Revision' FROM timers": true,
+		"SELECT CAST(convert_from(record, 'UTF8') AS json) FROM timers":       true,
+		"SELECT jsonb_path_query(record, '$.Revision') FROM timers":           true,
+		"SELECT record FROM timers WHERE id=$1":                               false,
+		"INSERT INTO metadata(key,value) VALUES('schema_version',$1)":         false,
+		"storage.json selects it":                                             false,
+	} {
+		if parses.MatchString(q) != want {
+			t.Errorf("control: %q is taken to parse JSON: %v, want %v", q, !want, want)
+		}
+	}
+	literals := stringLiterals(t, func(string) bool { return true })
+	if len(literals) < 200 {
+		t.Fatalf("found %d string literals in the package, want them all", len(literals))
+	}
+	for _, q := range literals {
+		if parses.MatchString(q) {
+			t.Errorf("%q has the server parse JSON: decode the record in Go", q)
+		}
+	}
+}
+
 // writeStatements is every SQL string literal in the package's own files
 // that begins a statement that writes, outside the event archive.
 func writeStatements(t *testing.T) []string {
+	t.Helper()
+	// The event archive writes its own tables on its own pool, never in a
+	// store's transaction.
+	var out []string
+	for _, v := range stringLiterals(t, func(file string) bool { return file != "archive.go" }) {
+		f := strings.Fields(v)
+		if len(f) < 2 {
+			continue
+		}
+		word := strings.ToUpper(f[0])
+		if word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "WITH" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// stringLiterals is every string literal in the package's own files, tests
+// aside, that in takes.
+func stringLiterals(t *testing.T, in func(file string) bool) []string {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -883,9 +932,7 @@ func writeStatements(t *testing.T) []string {
 	var out []string
 	fset := token.NewFileSet()
 	for _, name := range files {
-		// The event archive writes its own tables on its own pool, never
-		// in a store's transaction.
-		if strings.HasSuffix(name, "_test.go") || name == "archive.go" {
+		if strings.HasSuffix(name, "_test.go") || !in(name) {
 			continue
 		}
 		f, err := parser.ParseFile(fset, name, nil, 0)
@@ -897,16 +944,7 @@ func writeStatements(t *testing.T) []string {
 			if !ok || lit.Kind != token.STRING {
 				return true
 			}
-			v, err := strconv.Unquote(lit.Value)
-			if err != nil {
-				return true
-			}
-			f := strings.Fields(v)
-			if len(f) < 2 {
-				return true
-			}
-			word := strings.ToUpper(f[0])
-			if word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "WITH" {
+			if v, err := strconv.Unquote(lit.Value); err == nil {
 				out = append(out, v)
 			}
 			return true

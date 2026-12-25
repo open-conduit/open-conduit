@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/open-conduit/open-conduit/domain"
 )
 
 // IntegrityCheck examines the whole of the stored state, in one REPEATABLE
@@ -76,24 +78,38 @@ func integrityCheck(ctx context.Context, db *sql.DB, schema string) error {
 	return nil
 }
 
-// crossCheck asks the server what holds across records and needs a set of
-// keys to see, which no constraint declares: no Event both live and retired,
-// and every timer's revision its version. Restore runs it on the loaded state
-// before it commits, and the integrity check on the stored state.
-func crossCheck(ctx context.Context, q queryRower) error {
-	for _, c := range []struct{ query, says string }{
-		{`SELECT EXISTS(SELECT 1 FROM events e JOIN event_tombstones t ON t.id=e.id OR t.sequence=e.sequence)`, "an Event is both live and retired"},
-		{`SELECT EXISTS(SELECT 1 FROM timers t JOIN timer_versions v USING (id) WHERE (convert_from(t.record, 'UTF8')::jsonb->>'Revision')::bigint IS DISTINCT FROM v.revision)`, "a timer's revision isn't its version"},
-	} {
-		var found bool
-		if err := q.QueryRowContext(ctx, c.query).Scan(&found); err != nil {
-			return mapError(err)
-		}
-		if found {
-			return badSnapshot("%s", c.says)
-		}
+// crossCheck checks what holds across records and needs a set of keys to
+// see, which no constraint declares: no Event both live and retired, and
+// every timer's revision its version. Restore and Import run it on the loaded
+// state before they commit, and the integrity check on the stored state.
+//
+// The server matches the rows, but the records are decoded here: its JSON
+// functions refuse a whole document for an escaped NUL byte or half a
+// surrogate pair anywhere in it, which a timer's payload may hold.
+func crossCheck(ctx context.Context, tx *sql.Tx) error {
+	var both bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN event_tombstones t ON t.id=e.id OR t.sequence=e.sequence)`).Scan(&both); err != nil {
+		return mapError(err)
 	}
-	return nil
+	if both {
+		return badSnapshot("an Event is both live and retired")
+	}
+	return eachRow(ctx, tx, `SELECT v.id, v.revision, t.record FROM timers t JOIN timer_versions v USING (id)`, nil, func(rows *sql.Rows) error {
+		var id string
+		var version int64
+		var b []byte
+		if err := rows.Scan(&id, &version, &b); err != nil {
+			return err
+		}
+		tm, err := decode[domain.Timer](b)
+		if err != nil {
+			return err
+		}
+		if int64(tm.Revision) != version {
+			return badSnapshot("timer %s's revision isn't its version", id)
+		}
+		return nil
+	})
 }
 
 // foreignKeys is how many foreign keys the tables declare.
