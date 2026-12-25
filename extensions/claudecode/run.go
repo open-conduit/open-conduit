@@ -331,8 +331,19 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 			return e.preset(ctx, rn, cfg.StatusSchema, "sandbox_denied", err.Error())
 		}
 	}
-	e.adoptMovedSession(ctx, r, configDir, workdir, private, contained)
-	resumable := func(session string) bool { return hasConversation(configDir, workdir, session) }
+	// The sessions this turn may go on with are looked up here, as the agent
+	// can write to their files, and every other Work's writes wait for the
+	// transaction below. The attempt's lease keeps them the record's until then.
+	last, err := e.lastRecord(ctx, r)
+	if err != nil {
+		return e.preset(ctx, rn, cfg.StatusSchema, "continuity_unavailable", "claude code continuity unavailable")
+	}
+	e.adoptMovedSession(r, last, configDir, workdir, private, contained)
+	filed, resumable := map[string]bool{}, map[string]bool{}
+	for _, session := range last.sessions() {
+		filed[session] = transcriptExists(configDir, workdir, session)
+		resumable[session] = hasConversation(configDir, workdir, session)
+	}
 	attach := attachInfo{Dir: workdir, Binary: cfg.Binary, Model: cfg.model(r.Work), PermissionMode: cfg.PermissionMode, PluginDir: cfg.PluginDir, ExtraArgs: append(cfg.toolArgs(), cfg.ExtraArgs...), Container: contained}
 	if real, err := filepath.EvalSymlinks(workdir); err == nil {
 		attach.RealDir = real
@@ -347,8 +358,8 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		if rec, err = e.loadRecord(tx, r.Work); err != nil {
 			return err
 		}
-		d = e.decide(rec, cfg, now, resumable)
-		if !d.Resume && transcriptExists(configDir, workdir, d.Session) {
+		d = e.decide(rec, cfg, now, func(session string) bool { return resumable[session] })
+		if !d.Resume && filed[d.Session] {
 			// claude starts no session under an ID that has a transcript.
 			d.Session = newSession()
 		}
@@ -791,51 +802,59 @@ func TranscriptPath(configDir, cwd, session string) string {
 	return filepath.Join(configDir, "projects", nonAlnum.ReplaceAllString(cwd, "-"), session+".jsonl")
 }
 
-// transcripts are the session's transcripts in this working directory (by its
-// literal or resolved path).
-func transcripts(configDir, cwd, session string) (files []string) {
-	paths := []string{cwd}
+// transcriptPaths are where the session's transcript in this working directory
+// would be (by the directory's literal and its resolved path).
+func transcriptPaths(configDir, cwd, session string) []string {
+	paths := []string{TranscriptPath(configDir, cwd, session)}
 	if real, err := filepath.EvalSymlinks(cwd); err == nil && real != cwd {
-		paths = append(paths, real)
+		paths = append(paths, TranscriptPath(configDir, real, session))
 	}
-	for _, p := range paths {
-		file := TranscriptPath(configDir, p, session)
-		if _, err := os.Stat(file); err == nil {
-			files = append(files, file)
-		}
-	}
-	return files
+	return paths
 }
 
-// transcriptExists reports whether the session has been written in this
-// working directory.
+// transcriptExists reports whether anything is in the place of the session's
+// transcript in this working directory.
 func transcriptExists(configDir, cwd, session string) bool {
-	return len(transcripts(configDir, cwd, session)) > 0
+	return slices.ContainsFunc(transcriptPaths(configDir, cwd, session), func(path string) bool {
+		_, err := os.Lstat(path)
+		return err == nil
+	})
 }
 
 // hasConversation reports whether the session's transcript in this working
 // directory has a message in it. claude makes the file as it starts, before it
 // saves its prompt there, and doesn't resume one that got no further.
 func hasConversation(configDir, cwd, session string) bool {
-	return slices.ContainsFunc(transcripts(configDir, cwd, session), func(file string) bool {
-		if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
-			return false
+	return slices.ContainsFunc(transcriptPaths(configDir, cwd, session), hasMessage)
+}
+
+// firstMessageLimit is how much of a transcript is read for its first message.
+// That message is the turn's prompt, which fits the model's context of a few
+// MB, and claude may have written it out once before, as it queued it.
+const firstMessageLimit = 16 << 20
+
+// hasMessage reports whether a transcript has a message near its start. The
+// agent can write to the file and its directory, so nothing but a regular file
+// is read, and no more of it than the limit. What can't be read that way has no
+// message, and the turn goes on as it does when the file is gone.
+func hasMessage(path string) bool {
+	f, err := openUnfollowed(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	for r := bufio.NewReader(io.LimitReader(f, firstMessageLimit)); ; {
+		line, err := r.ReadBytes('\n')
+		if isMessage(line) {
+			return true
 		}
-		f, err := os.Open(file)
 		if err != nil {
 			return false
 		}
-		defer f.Close()
-		for r := bufio.NewReader(f); ; {
-			line, err := r.ReadBytes('\n')
-			if isMessage(line) {
-				return true
-			}
-			if err != nil {
-				return false
-			}
-		}
-	})
+	}
 }
 
 // userMessage is a user message as claude reads it on stdin.

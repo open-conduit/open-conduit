@@ -124,6 +124,9 @@ type memStore struct {
 	works  map[domain.ID]domain.Work
 	hidden map[domain.ID]bool
 	stuck  string
+	// during, when set, is called as each transaction begins, and what it
+	// returns as that transaction ends.
+	during func() func()
 }
 
 func newMemStore() *memStore {
@@ -146,6 +149,9 @@ func (s *memStore) Transact(ctx context.Context, _ storage.Guard, fn func(storag
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.during != nil {
+		defer s.during()()
+	}
 	tx := &memTx{kv: map[string][]byte{}, works: s.works, hidden: s.hidden, stuck: s.stuck}
 	for k, v := range s.kv {
 		tx.kv[k] = v

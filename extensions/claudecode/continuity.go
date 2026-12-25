@@ -183,6 +183,28 @@ func (e *Executor) loadRecord(tx storage.Tx, w domain.Work) (record, error) {
 	return rec, err
 }
 
+// lastRecord is the Work's record as its last turn left it, read under the
+// attempt's lease.
+func (e *Executor) lastRecord(ctx context.Context, r extension.RunRequest) (rec record, err error) {
+	err = e.o.Store.Transact(ctx, e.guard(r.Execution.ID, r.Execution.Lease), func(tx storage.Tx) (err error) {
+		rec, err = e.loadRecord(tx, r.Work)
+		return err
+	})
+	return rec, err
+}
+
+// sessions are those the next turn may go on with (decide).
+func (rec record) sessions() []string {
+	var out []string
+	if rec.Session != "" {
+		out = append(out, rec.Session)
+	}
+	if p := rec.Pending; p != nil && p.Session != "" && p.Session != rec.Session {
+		out = append(out, p.Session)
+	}
+	return out
+}
+
 // newSession makes a random UUID, as claude --session-id wants.
 func newSession() string {
 	b := make([]byte, 16)
