@@ -187,6 +187,27 @@ test("an answer in Slack leads, and a failure on the way says it didn't matter",
   has(html, 'action="/work/message"', 'name="work" value="w-idle"');
 });
 
+test("an answer handed back as a result is what came of the Work", async () => {
+  const html = await page("answered", "/work?id=w-answer");
+  const seen = text(html);
+  const came = seen.slice(
+    seen.indexOf("What came of it"),
+    seen.indexOf("What happens next"),
+  );
+  has(
+    came,
+    "Triaged the export timeout as a regression and drafted a reply.",
+    "High priority : exports over 10,000 rows",
+    "I will write again when the fix is out.",
+    "Show all",
+  );
+  assert.ok(came.indexOf("Triaged") < came.indexOf("High priority"), came);
+  has(html, "<strong>Orders</strong>", "&lt;b&gt;totals&lt;/b&gt;");
+  assert.ok(!html.includes("<b>totals"));
+  // The run keeps it too, for when a later one says something else.
+  has(seen.slice(seen.indexOf("Conversation")), "Answer Triage");
+});
+
 test("Work started by hand reads from its task to its report", async () => {
   const html = await page("byhand", "/work?id=w-hand");
   has(

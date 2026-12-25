@@ -485,6 +485,15 @@
 }
 .wrote pre {
   overflow-x: auto;
+  margin: 6px 0 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--code-bg);
+}
+.wrote pre code {
+  padding: 0;
+  background: none;
+  white-space: pre-wrap; /* a value can be a paragraph on one line */
 }
 .clamp {
   max-height: 186px; /* eight lines of prose */

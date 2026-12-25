@@ -195,6 +195,16 @@ func example(t *testing.T) (*fake, *Server) {
 	reported.Outcome.Data = &client.Payload{Schema: "acme.result.v1", Data: []byte(`{"report":"4 of the 37 flags are never read:\n\n- ` + "`old_checkout`" + `\n- ` + "`beta_search`" + `\n- ` + "`eu_banner`" + `\n- ` + "`fast_images`" + `\n\nAll four have been fully on since March, so removing them changes nothing."}`)}
 	f.runs = append(f.runs, reported)
 	says("w-hand-e1", "w-hand", "core.work.created", 2*d, &client.EventDescription{Speaker: "person", Author: "priya", Summary: "asked for this", Text: "Find the feature flags that no code reads any more, and say which are safe to remove."})
+
+	// Asked for by hand too, and finished with an answer as its result.
+	triage := work("w-answer", "completed", "Triage the export timeout", "", 2*d)
+	triage.UpdatedAt, triage.CorrelationKeys, triage.Display.Links = at(2*d-3*m), []client.Key{{Source: "core.work", ExternalID: "w-answer"}}, nil
+	triage.Kind, triage.Display.Requester = "manual.task", "priya"
+	f.work["w-answer"] = triage
+	answered := done(turn("w-answer", 1, "completed", "core.work.created", seg(2*d-m, 2*d-3*m)), "completed", "Triaged the export timeout as a regression and drafted a reply.")
+	answered.Outcome.Data = &client.Payload{Schema: "core.turn.v1", Data: []byte(`{"result":"## Triage\n\n**High priority**: exports over 10,000 rows have timed out since the last release.\n\n- The new <b>totals</b> query reads every order once per row.\n- Smaller exports still finish, but take four times as long.\n- Nothing is lost: the export can be run again.\n\n## Reply to send\n\nHi Priya,\n\nThanks for the report. Exports of more than 10,000 rows stop after 30 seconds because of a change in our last release. We are fixing it now, and nothing in your orders has been lost or changed.\n\nUntil then, export one month at a time:\n\n1. Open **Orders** and choose *Last month*.\n2. Choose **Export**, then CSV.\n3. Do the same for each month you need.\n\nIf you need a longer export before then, reply here and we will run it for you.\n\nI will write again when the fix is out."}`)}
+	f.runs = append(f.runs, answered)
+	says("w-answer-e1", "w-answer", "core.work.created", 2*d, &client.EventDescription{Speaker: "person", Author: "priya", Summary: "asked for this", Text: "Triage the report that exports time out, and draft a reply."})
 	ended := work("w-done", "completed", "Show the VAT number on invoices", "#201", 4*d)
 	ended.UpdatedAt = at(3 * d)
 	f.work["w-done"] = ended
@@ -215,7 +225,7 @@ func TestViewData(t *testing.T) {
 	_, s := example(t)
 	for name, target := range map[string]string{
 		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
-		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "limited": "/work?id=w-limit", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
+		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "limited": "/work?id=w-limit", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "answered": "/work?id=w-answer", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
 	} {
 		v := viewAt(t, s.Handler(addr), s, target)
 		v.CSRF = "csrf"

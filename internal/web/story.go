@@ -53,6 +53,8 @@ type cameView struct {
 	// what it wrote, as HTML the server escaped.
 	Text string `json:"text,omitempty"`
 	Body string `json:"body,omitempty"`
+	// Summary is the run's own line about Body, when that is its result.
+	Summary string `json:"summary,omitempty"`
 	// Since is what the latest run came to, when that was after At.
 	Since string `json:"since,omitempty"`
 	// Failed is that the latest run failed, and Since says how.
@@ -163,7 +165,9 @@ func askedOf(w workView, story []storyItem) askedView {
 }
 
 // cameOf is the latest thing the agent said, and what its latest run came to
-// when nothing was said after it.
+// when nothing was said after it. A result in words is something it said, as
+// its run ended; any other value was meant for a program, so it leads only
+// when the agent left no words but its summary.
 func cameOf(story []storyItem, runs []stretch) cameView {
 	var c cameView
 	linked := map[string]bool{}
@@ -182,6 +186,14 @@ func cameOf(story []storyItem, runs []stretch) cameView {
 			}
 		}
 	}
+	for _, s := range slices.Backward(runs) {
+		if s.worded {
+			if s.B > c.At {
+				c.At, c.Text, c.Summary, c.Body = s.B, "", s.lead, s.Result
+			}
+			break
+		}
+	}
 	latest := true
 	for _, s := range slices.Backward(runs) {
 		// A failure that a later run got past is no outcome, and nor is a
@@ -194,6 +206,8 @@ func cameOf(story []storyItem, runs []stretch) cameView {
 		case c.At > s.A && !c.Failed:
 		case c.Body == "" && s.Report != "":
 			c.At, c.Body = s.B, s.Report
+		case c.Body == "" && s.Result != "" && !c.Failed:
+			c.At, c.Summary, c.Body = s.B, s.lead, s.Result
 		case c.Body == "" && s.Summary != "" && !c.Failed:
 			c.At, c.Body = s.B, string(prose(s.Summary))
 		default:

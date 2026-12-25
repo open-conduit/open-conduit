@@ -45,7 +45,7 @@
       {
         "label": "Finished",
         "href": "/?g=closed",
-        "n": 2
+        "n": 3
       }
     ],
     "query": "",
@@ -988,8 +988,8 @@
     "open_for": 1489500000,
     "ran": 19222000,
     "shown": 0,
-    "closed": 2,
-    "faceted": 14,
+    "closed": 3,
+    "faceted": 15,
     "state": "open",
     "start": false
   }
