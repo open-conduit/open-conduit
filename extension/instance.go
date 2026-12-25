@@ -163,6 +163,26 @@ func CheckInstanceReach(r InstanceReach) error {
 	return nil
 }
 
+// SettledNote tells an agent, in Markdown, how a resource it asked for went, from
+// the domain.TypeResourceSettled Event that says so. It is empty for any other.
+func SettledNote(e domain.Event) string {
+	var s domain.ResourceSettled
+	if e.Type != domain.TypeResourceSettled || json.Unmarshal(e.Data.Data, &s) != nil || s.Resource == "" {
+		return ""
+	}
+	what := "`" + s.Resource + "`"
+	if s.Name != "" {
+		what += ", the one you named `" + s.Name + "`,"
+	}
+	switch s.State {
+	case domain.ResourceReady:
+		return "### Your resource " + what + " is ready\n\nCall `" + AcquireResource + "` again as you did, for `" + s.Access + "`, to be told how to reach it."
+	case domain.ResourceFailed:
+		return "### Your resource " + what + " couldn't be made\n\n" + s.Problem + "\n\nCarry on without it if you can, or call `" + AcquireResource + "` to have it tried again."
+	}
+	return "### It isn't known yet whether your resource " + what + " was made\n\nNothing else is made until that is known, and it is still being looked into. Carry on without it if you can. You are told once it is known."
+}
+
 var accessName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 
 // CheckAccesses reports whether a provider can declare accesses: at least one,

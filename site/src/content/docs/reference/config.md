@@ -148,6 +148,7 @@ Each entry of a scope's `bindings`.
 | `pass_env` | array of string |  |  | Variables of the daemon's environment this binding's runs see (a proxy, CLAUDE_CONFIG_DIR). Never OS_* or OPEN_CONDUIT_*, nor one an env: secret reference names. |
 | `requires` | [requires](#requires) |  |  | Capabilities the executor must declare; binding fails closed otherwise. |
 | `resource` | object |  |  | Resource provider and its config (such as a git workspace). |
+| `resources` | array of object |  |  | What runs may have made while they keep going, by asking with resource.acquire, which operations must then include (a branch of a database, say). Nothing is made until a run asks. |
 | `sandbox` | object |  |  | Process sandbox provider and its config. |
 | `secret_names` | array of string |  |  | Scope secrets the executor may resolve. |
 | `timeout_seconds` | integer |  |  | Replaces settings.timeout_seconds, the time limit of one turn, for this binding's attempts. |

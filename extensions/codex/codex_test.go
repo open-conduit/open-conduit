@@ -779,3 +779,11 @@ func TestRenderUnknownPayload(t *testing.T) {
 		t.Fatalf("an empty payload rendered as %q", got)
 	}
 }
+
+// What an agent asked to have made is told in words, not as its payload.
+func TestRenderResourceSettled(t *testing.T) {
+	got := codex.RenderEvents([]domain.Event{{Type: domain.TypeResourceSettled, Data: domain.Payload{Schema: domain.SchemaResourceSettled, Data: []byte(`{"resource":"db","access":"connect","state":"ready"}`)}}})
+	if !strings.Contains(got, "Your resource `db` is ready") || strings.Contains(got, "{") {
+		t.Errorf("rendered as %q", got)
+	}
+}

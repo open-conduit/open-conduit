@@ -70,8 +70,10 @@ Each has a `record_id`, which is the same when a record is sent again.
 | `timer.armed`, `.fired`, `.cancelled` | Timers. |
 | `wait.registered`, `.woken`, `.cancelled` | Waits, and the Event that woke one. |
 | `toolbelt.called`, `.rejected`, `.declared` | An execution's toolbelt calls. `toolbelt.refusal` says why one was refused ([refusals](../toolbelt-management/#refusals)). |
-| `resource.asked` | An agent asked for its resource to be made. `resource.result` says whether its run `parked` for it, or was refused: it was `already_made`, or the binding has `no_resource`. |
-| `resource.settled` | A resource an agent asked for was `made`, or `failed` with a `resource.code`. `duration_ms` is the time since the ask, and `resource.provider_ms` the provider's part of it. |
+| `resource.asked` | An agent asked for a resource. For its workspace, `resource.result` says whether its run `parked` for it, or was refused: it was `already_made`, or the binding has `no_resource`. For [one made while it keeps going](../extension-protocol/#resources-made-while-a-run-keeps-going), it is `new`, `existing`, or `joined` while it was being made, or the code of the refusal, with `resource.name`, `.access` and `.instance`. |
+| `resource.settled` | A resource an agent asked for was `made`, or `failed` with a `resource.code`, or whether it was made is `unknown` and is asked again. `duration_ms` is the time since the ask, and `resource.provider_ms` the provider's part of it. |
+| `resource.released` | A resource made while a run kept going is to be removed: what it belongs to `ended`, it was `lost`, or the time it was kept for has `expired`. With `retained`, it is kept for now. |
+| `resource.removed` | It was `removed`, or that `failed` and is tried again. `duration_ms` is how long it lasted. |
 | `resource.refreshed` | An agent asked for its resource's latest version. `resource.result` says whether its Work `moved` to it, was already at the `latest`, is `behind`, or the latest is `unknown`. |
 | `ingress.scan_started`, `.scan_page`, `.scan_completed`, `.scan_partial`, `.scan_failed` | A source being read, with the error when it fails. |
 | `provider.timing_out`, `provider.answering` | An extension that views ask stopped answering in time, or answers again. |
@@ -122,6 +124,7 @@ The numbers below are collected every minute, but only while a package takes met
 | `open_conduit.events.unrouted`, `.unrouted.oldest_age` | Events not yet routed. The count stops at 1,000. |
 | `open_conduit.reconcile.lag`, `.reconcile.sources` | The longest since a complete read of a source, and sources by state. |
 | `open_conduit.leases.held` | Leases this daemon renews. |
+| `open_conduit.resources.instances` | Resources made while a run kept going, by provider and state. |
 | `open_conduit.telemetry.records`, `.export_failures` | The pipeline itself. |
 
 Metrics never carry an identifier, so their number of series stays small.

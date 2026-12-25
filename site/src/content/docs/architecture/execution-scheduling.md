@@ -351,7 +351,7 @@ The Work's history records `core.gate.held`, `core.gate.released` and `core.gate
 
 ## Quiescence
 
-Any of these keeps the daemon from being [quiescent](../timers-waits/#when-the-daemon-next-needs-to-be-awake): a pending or running attempt, a stop not yet proved, ready Work with unread input and no hold, an undelivered control, or usage not yet charged.
+Any of these keeps the daemon from being [quiescent](../timers-waits/#when-the-daemon-next-needs-to-be-awake): a pending or running attempt, a stop not yet proved, ready Work with unread input and no hold, an undelivered control, usage not yet charged, or a [resource](../extension-protocol/#resources-made-while-a-run-keeps-going) being made or removed for a run.
 A parked attempt doesn't, and nor does Work a budget holds.
 
 A scheduled backup that is overdue when the daemon starts waits for the first request the daemon serves, other than health and quiescence reads, or for ten minutes.

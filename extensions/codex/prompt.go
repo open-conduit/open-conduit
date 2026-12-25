@@ -181,6 +181,10 @@ func renderEvent(e domain.Event) string {
 	case domain.TypeResourceAsked:
 		// How that went is told with the workspace (extension.Resource.AskNote).
 		return "### You asked for your workspace"
+	case domain.TypeResourceSettled:
+		if note := extension.SettledNote(e); note != "" {
+			return note
+		}
 	}
 	var m map[string]any
 	_ = json.Unmarshal(e.Data.Data, &m)

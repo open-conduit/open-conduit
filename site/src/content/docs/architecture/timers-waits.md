@@ -90,7 +90,7 @@ A dependency lets Work wait for something on another Work's key, such as a pull 
 `open-conduit quiescence` (`GET /v1/quiescence`) says whether anything is in flight and, if not, when the daemon next has something to do.
 The answer comes from storage, so it doesn't depend on what the process remembers.
 
-The daemon is **not quiescent** while anything needs it now: a live attempt, a process not yet known to have stopped, input not yet routed or read, a wait or dependency behind the log, or a duty that is due.
+The daemon is **not quiescent** while anything needs it now: a live attempt, a process not yet known to have stopped, input not yet routed or read, a wait or dependency behind the log, a resource being made or removed for a run, or a duty that is due.
 The answer gives each reason with a count.
 Parked Work, and Work a budget holds, are not reasons.
 
