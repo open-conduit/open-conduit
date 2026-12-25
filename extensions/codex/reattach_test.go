@@ -19,12 +19,15 @@ import (
 // its own that keeps the run directory at the path it was launched with.
 // Launch stands for a host lost once its turn was recorded: it keeps the
 // launch and refuses, so nothing ran on that host. Reattach gives a
-// recovered segment a wrapper that runs the launch there and brings back
-// what the run wrote to the run directory it is given, as a provider's
-// copy back does.
+// recovered segment a wrapper that runs the launch there, whose output is the
+// run's. Where older is set, the run is one an older version launched: what
+// stands for its driver leaves its events and last message in the run
+// directory, and the wrapper brings them back to the one it is given, as a
+// provider's copy back does.
 type machine struct {
 	fakeBroker
 	refuse error
+	older  bool
 	runs   []string
 }
 
@@ -45,9 +48,13 @@ func (b *machine) Reattach(_ context.Context, run string) (extension.SandboxPlan
 	}
 	b.runs = append(b.runs, run)
 	_, l := b.last()
-	script := `"$@"; c=$?
-for f in events.jsonl last.json err.log; do [ -e "$LAUNCHED/$f" ] && cp "$LAUNCHED/$f" "$HERE/$f"; done
+	script := `exec "$@"`
+	if b.older {
+		script = `"$@" > "$LAUNCHED/events.jsonl"; c=$?
+printf '%s' '{"state":"review","summary":"turn 1","handoff":"note 1","report":""}' > "$LAUNCHED/last.json"
+for f in events.jsonl last.json; do cp "$LAUNCHED/$f" "$HERE/$f"; done
 exit $c`
+	}
 	argv := append(append([]string{"/bin/sh", "-c", script, "wrapper", "env"}, l.Secrets...), l.Argv...)
 	return extension.SandboxPlan{Argv: argv, Env: append(append([]string{}, l.Env...), "LAUNCHED="+l.RunDir, "HERE="+run), Signals: extension.SandboxTerm}, nil
 }
@@ -62,13 +69,19 @@ exit $c`
 // host that lost the lease are each not adoptable, with nothing left
 // behind.
 func TestRecoverReattachesOffTheHost(t *testing.T) {
+	for name, older := range map[string]bool{"launched by this version": false, "launched by an older version": true} {
+		t.Run(name, func(t *testing.T) { reattachOffTheHost(t, older) })
+	}
+}
+
+func reattachOffTheHost(t *testing.T, older bool) {
 	f := newFixture(t)
 	home := filepath.Join(f.fake, "work-home")
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	cfg := f.config(nil, nil)
-	b := &machine{}
+	b := &machine{older: older}
 	var saved domain.Payload
 	r := request("work-off", "exec-off", cfg)
 	r.Context.Container, r.Context.ContainerHome = b, home
@@ -82,6 +95,12 @@ func TestRecoverReattachesOffTheHost(t *testing.T) {
 		t.Fatalf("the container launch's recovery metadata %s carries no turn", saved.Data)
 	}
 	state := saved
+	if older {
+		var m map[string]any
+		_ = json.Unmarshal(saved.Data, &m)
+		delete(m["turn"].(map[string]any), "streams")
+		state.Data, _ = json.Marshal(m)
+	}
 
 	// The successor, on a state directory of its own.
 	f.state = filepath.Join(filepath.Dir(f.state), "state-b")
@@ -101,8 +120,10 @@ func TestRecoverReattachesOffTheHost(t *testing.T) {
 	}
 	gone := func(what string) {
 		t.Helper()
-		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("%s left its run directory: %v", what, err)
+		for _, left := range []string{dir, dir + ".records"} {
+			if _, err := os.Stat(left); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s left %s: %v", what, left, err)
+			}
 		}
 	}
 	if _, _, err := recover(nil, nil, state); !errors.Is(err, extension.ErrNotAdoptable) {

@@ -21,6 +21,13 @@ import (
 // takes the follow-up turn's events from the .md beside each inbox entry,
 // which Inject renders on the host. As for the host's driver, an entry is
 // delivered only once its .json is there, and each Event is taken once.
+//
+// The driver is as confined as codex is, so it reaches none of the host's
+// records: codex's events and its own (takenEvent, consumedEvent) are its
+// output, which the host's wrapper keeps. What it needs of a turn's events
+// itself it reads from a copy in the run directory, opened before the turn
+// starts, and it holds everything else it reads after one, but for the inbox,
+// in its arguments: a turn may empty the run directory.
 
 // containerPath is a container's PATH unless the binding's env sets one:
 // the daemon's own names host directories.
@@ -30,63 +37,70 @@ const containerPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/
 const openaiHost = "api.openai.com"
 
 // shellDriver is RunSegment in /bin/sh: $1 is the run directory, $2
-// the thread to resume ("" for a new one), $3 the --output-schema file
-// ("" for none), and the rest codex and the options every turn passes. It
-// exits with the last turn's status.
-var shellDriver = `d=$1 t=$2 s=$3; shift 3
+// the thread to resume ("" for a new one), $3 the --output-schema ("" for
+// none), $4 what a follow-up turn's events come under, and the rest codex and
+// the options every turn passes. It exits with the last turn's status.
+//
+// turn leaves codex's status in c and, in e, a line "t <thread>" for each
+// thread its events say it started and "s" for each turn. codex's output goes
+// through tee, which outlives a stop's signals so what codex says as it ends
+// is kept; its status comes past the pipe on 3.
+var shellDriver = `d=$1 t=$2 s=$3 h=$4 nl='
+'; shift 4
 turn() {
-  m=$1; shift
-  b=$1; shift
-  rm -f "$d/` + lastFile + `"
+  m=$1 b=$2; shift 2
+  mkdir -p "$d"
   if [ -n "$t" ]; then set -- exec resume "$@"; else set -- exec "$@"; fi
-  set -- "$@" --json --output-last-message "$d/` + lastFile + `"
-  if [ -n "$s" ]; then set -- "$@" --output-schema "$s"; fi
+  set -- "$@" --json
+  if [ -n "$s" ]; then printf '%s\n' "$s" >"$d/` + schemaFile + `"; set -- "$@" --output-schema "$d/` + schemaFile + `"; fi
   if [ -n "$t" ]; then set -- "$@" "$t"; fi
-  "$b" "$@" - <"$m" >>"$d/` + eventsFile + `" 2>>"$d/` + errFile + `"
+  c= e=
+  : >"$d/` + turnFile + `"
+  {
+    c=$({ { "$b" "$@" - <"$m" 3>&- 4>&- 6<&-; echo $? >&3; } | (trap '' HUP INT TERM; exec tee "$d/` + turnFile + `" >&4 3>&- 4>&- 6<&-); } 3>&1)
+    e=$(sed -n -e 's/.*"type":"thread\.started".*"thread_id":"\([^"]*\)".*/t \1/p' -e 's/.*"thread_id":"\([^"]*\)".*"type":"thread\.started".*/t \1/p' -e '/"turn\.started"/s/.*/s/p' <&6)
+  } 4>&1 6<"$d/` + turnFile + `"
+  c=${c:-143}
 }
-thread() {
-  sed -n 's/.*"type":"thread\.started".*"thread_id":"\([^"]*\)".*/\1/p;s/.*"thread_id":"\([^"]*\)".*"type":"thread\.started".*/\1/p' "$d/` + eventsFile + `" 2>/dev/null | head -n 1
-}
-started() { sed -n '/"turn\.started"/p' "$d/` + eventsFile + `" 2>/dev/null | wc -l; }
-turn "$d/` + promptFile + `" "$@"; c=$?
-n=0
+note() { printf '\n{"type":"%s","inputs":[%s]}\n' "$1" "$j"; }
+turn "$d/` + promptFile + `" "$@"
+n=0 o=
 while :; do
-  [ -n "$t" ] || t=$(thread)
+  [ -n "$t" ] || t=$(printf '%s\n' "$e" | sed -n 's/^t //p' | head -n 1)
   if [ "$c" -ne 0 ] || [ -z "$t" ] || [ "$n" -ge ` + fmt.Sprint(maxFollowUp) + ` ]; then exit "$c"; fi
-  p= q=
+  p= q= j=
   for f in "$d/` + inboxDir + `"/*.md; do
     [ -e "${f%.md}.json" ] || continue
     b=${f##*/}; b=${b%.md}; g=${b##*-}
-    [ -e "$d/` + inboxDir + `/consumed/$g" ] && continue
-    case " $q " in *" $g "*) continue ;; esac
-    p="$p $b" q="$q $g"
+    case " $o $q " in *" $g "*) continue ;; esac
+    p="$p $b" q="$q $g" j="$j${j:+,}\"$g\""
   done
   [ -n "$p" ] || exit 0
+  mkdir -p "$d"
   {
-    cat "$d/` + interjectionFile + `"; sep=
+    printf '%s' "$h"; sep=
     for b in $p; do printf '%s' "$sep"; cat "$d/` + inboxDir + `/$b.md"; sep='
 
 '; done
   } >"$d/` + followUpFile + `"
-  mkdir -p "$d/` + inboxDir + `/taken"
-  for g in $q; do : >"$d/` + inboxDir + `/taken/$g"; done
-  was=$(started)
-  turn "$d/` + followUpFile + `" "$@"; c=$?
-  if [ "$c" -ne 0 ] && [ "$(started)" = "$was" ]; then exit "$c"; fi
-  for g in $q; do : >"$d/` + inboxDir + `/consumed/$g"; done
-  n=$((n+1))
+  note ` + takenEvent + `
+  turn "$d/` + followUpFile + `" "$@"
+  if [ "$c" -ne 0 ]; then case "$nl$e" in *"${nl}s"*) ;; *) exit "$c" ;; esac; fi
+  note ` + consumedEvent + `
+  o="$o $q" n=$((n+1))
 done`
 
-// Files the shell driver reads from its run directory.
+// Files the shell driver makes in its run directory.
 const (
-	interjectionFile = "interjection.md"
-	followUpFile     = "follow-up.md"
+	followUpFile = "follow-up.md"
+	turnFile     = "turn.jsonl"
 )
 
 // shellArgv is a container's or sandbox's command for a segment: the
-// driver, its run directory, the thread, the schema file and codex's argv.
+// driver, its run directory, the thread, the schema, the follow-up turns'
+// heading and codex's argv.
 func shellArgv(dir string, spec segmentSpec) []string {
-	return append([]string{"/bin/sh", "-c", shellDriver, "codex-segment", dir, spec.Thread, spec.Schema, spec.Binary}, spec.Args...)
+	return append([]string{"/bin/sh", "-c", shellDriver, "codex-segment", dir, spec.Thread, spec.Schema, interjectionHeader, spec.Binary}, spec.Args...)
 }
 
 // credentialSuffixes mark a variable as a credential by its name.

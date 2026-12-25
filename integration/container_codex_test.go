@@ -23,13 +23,14 @@ import (
 // Each turn records where it ran and what it was given, calls the
 // toolbelt with `os context` from the environment codex hands its MCP
 // server, tries to read the operator's token, starts thread-1 on a fresh
-// turn, writes its session under CODEX_HOME and ends with a review status.
+// turn, writes its session under CODEX_HOME, removes what it can of its run
+// directory and ends with a review status.
 const fakeContainerCodex = `#!/bin/sh
 f=${FAKE_DIR:?}
-resume=0 last= prev=
+resume=0
 for a in "$@"; do
-  [ "$prev" = --output-last-message ] && last=$a
   [ "$a" = resume ] && resume=1
+  [ "$prev" = --output-schema ] && RUN=${a%/*}
   prev=$a
 done
 cat >/dev/null
@@ -37,18 +38,20 @@ where=host; [ -f /.dockerenv ] && where=container
 private=hidden; cat "$LAB_STATE/private/operator.token" >/dev/null 2>&1 && private=read
 printf 'resume=%s where=%s home=%s codex_home=%s key=%s private=%s\n' "$resume" "$where" "$HOME" "$CODEX_HOME" "$CODEX_API_KEY" "$private" >> "$f/invocations"
 os context >> "$f/context" 2>&1
+rm -rf "$RUN"/* "$RUN"/.[!.]* 2>/dev/null; ls -A "$RUN" >> "$f/left"
 [ $resume = 0 ] && echo '{"type":"thread.started","thread_id":"thread-1"}'
 mkdir -p "$CODEX_HOME/sessions" && echo '{}' >> "$CODEX_HOME/sessions/rollout-thread-1.jsonl"
 echo '{"type":"turn.started"}'
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"state\":\"review\",\"summary\":\"ok\",\"handoff\":\"note\",\"report\":\"\"}"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
-printf '{"state":"review","summary":"ok","handoff":"note","report":""}' > "$last"
 `
 
 // TestDockerCodex: a codex binding runs in a container with the Work's
 // home as HOME and CODEX_HOME in it, its API key present inside but not in
 // docker inspect, and its toolbelt reachable from what codex hands its MCP
 // server; it can't read the state directory's private/. The next segment
-// resumes the thread from the home in a new container. A grant whose
+// resumes the thread from the home in a new container. A turn that empties
+// its run directory settles all the same, and can't take its inbox away. A grant whose
 // network doesn't allow the model's API refuses the launch, and nothing
 // runs.
 func TestDockerCodex(t *testing.T) {
@@ -128,6 +131,9 @@ func TestDockerCodex(t *testing.T) {
 	}
 	if inv := invocations(); len(inv) != 2 || !strings.HasPrefix(inv[1], "resume=1 where=container") {
 		t.Fatalf("the second turn did not resume: %v", inv)
+	}
+	if left, _ := os.ReadFile(filepath.Join(fake, "left")); string(left) != "inbox\ninbox\n" {
+		t.Fatalf("the turns left %q of their run directories, want the inbox alone", left)
 	}
 	if second := l.pinned(); second.ID == pin.ID {
 		t.Error("the second turn ran in the first's container")

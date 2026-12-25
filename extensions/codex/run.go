@@ -24,16 +24,18 @@ import (
 // run is one launched segment. done/state exist only in the instance that
 // started the process (it reaps it); adopted segments are observed by polling.
 type run struct {
-	id       domain.ID
-	dir      string
-	nonce    string
-	mu       sync.Mutex
-	epoch    uint64
-	deadline time.Time
-	timeout  int64
-	pid      int
-	done     chan struct{}
-	state    *os.ProcessState
+	id domain.ID
+	// dir is the run directory, which the run may write, and records the
+	// host's own files of it (records.go).
+	dir, records string
+	nonce        string
+	mu           sync.Mutex
+	epoch        uint64
+	deadline     time.Time
+	timeout      int64
+	pid          int
+	done         chan struct{}
+	state        *os.ProcessState
 }
 
 type intent struct {
@@ -58,7 +60,7 @@ type stopRecord struct {
 // PID the wrapper itself wrote, or a scan for the nonce when neither exists.
 func (rn *run) load(procs processTable) error {
 	var in intent
-	if err := readJSON(filepath.Join(rn.dir, "intent.json"), &in); err == nil {
+	if err := readJSON(filepath.Join(rn.records, "intent.json"), &in); err == nil {
 		rn.timeout = in.TimeoutSeconds
 		if in.Deadline != nil {
 			rn.deadline = *in.Deadline
@@ -70,11 +72,11 @@ func (rn *run) load(procs processTable) error {
 		return nil
 	}
 	var p processRecord
-	if err := readJSON(filepath.Join(rn.dir, "process.json"), &p); err == nil && p.PID > 1 {
+	if err := readJSON(filepath.Join(rn.records, "process.json"), &p); err == nil && p.PID > 1 {
 		rn.pid = p.PID
 		return nil
 	}
-	if b, err := os.ReadFile(filepath.Join(rn.dir, "pid")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(rn.records, "pid")); err == nil {
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
 			rn.pid = pid
 			return nil
@@ -112,7 +114,7 @@ func (e *Executor) leaderAlive(rn *run) (bool, error) {
 
 // owner refuses process control once a newer epoch has adopted the segment.
 func (e *Executor) owner(rn *run) error {
-	current, err := readLease(rn.dir)
+	current, err := readLease(rn.records)
 	if err != nil {
 		return err
 	}
@@ -147,7 +149,7 @@ func (e *Executor) requestStop(rn *run, reason string) error {
 	if err != nil || !ok {
 		return err
 	}
-	path := filepath.Join(rn.dir, "stop.json")
+	path := filepath.Join(rn.records, "stop.json")
 	if !exists(path) {
 		if err = writeJSON(path, stopRecord{Reason: reason, At: e.o.Now().UTC()}); err != nil {
 			return err
@@ -218,7 +220,7 @@ func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
 	ticker := time.NewTicker(e.o.PollInterval)
 	defer ticker.Stop()
 	for {
-		if result, ok, err := readResult(rn.dir); err != nil {
+		if result, ok, err := readResult(rn.records); err != nil {
 			return result, err
 		} else if ok {
 			return e.republish(ctx, rn, result)
@@ -234,7 +236,7 @@ func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
 			return extension.Result{}, err
 		}
 		wake := e.o.PollInterval
-		if rn.done == nil || !rn.deadline.IsZero() || exists(filepath.Join(rn.dir, "stop.json")) {
+		if rn.done == nil || !rn.deadline.IsZero() || exists(filepath.Join(rn.records, "stop.json")) {
 			wake = min(wake, 50*time.Millisecond)
 		}
 		timer := time.NewTimer(wake)
@@ -257,7 +259,7 @@ func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
 // across daemon restart.
 func (e *Executor) enforce(rn *run) error {
 	var stop stopRecord
-	err := readJSON(filepath.Join(rn.dir, "stop.json"), &stop)
+	err := readJSON(filepath.Join(rn.records, "stop.json"), &stop)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		if !rn.deadline.IsZero() && !e.o.Now().Before(rn.deadline) {
@@ -287,6 +289,8 @@ type resultFields struct {
 	permanent bool
 	// total is the thread's running token total once the segment ended.
 	total Tokens
+	// handoff is the last completed turn's note, for the Work's next thread.
+	handoff string
 	// Report is the status's write-up for the operator.
 	Report    string  `json:"report,omitempty"`
 	Kind      string  `json:"kind,omitempty"`
@@ -335,8 +339,8 @@ func resultData(schema string, f resultFields) domain.Payload {
 func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.RetryHint, error) {
 	var f resultFields
 	var stop stopRecord
-	stopped := readJSON(filepath.Join(rn.dir, "stop.json"), &stop) == nil
-	if b, err := os.ReadFile(filepath.Join(rn.dir, "exit")); err == nil {
+	stopped := readJSON(filepath.Join(rn.records, "stop.json"), &stop) == nil
+	if b, err := os.ReadFile(filepath.Join(rn.records, "exit")); err == nil {
 		if code, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
 			f.ExitCode = &code
 		}
@@ -353,10 +357,14 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 		}
 	}
 	var turn turnRecord
-	_ = readJSON(filepath.Join(rn.dir, "turn.json"), &turn)
-	p := parseEvents(filepath.Join(rn.dir, eventsFile), turn.Thread, turn.Total)
+	_ = readJSON(filepath.Join(rn.records, "turn.json"), &turn)
+	p := rn.parse(turn)
 	f.Turns, f.ToolCalls, f.Tokens, f.total = p.Turns, p.ToolCalls, p.Tokens, p.Total
 	f.Kind = turn.Kind
+	s := statusOf(p.Last)
+	if s != nil {
+		f.handoff = s.Handoff
+	}
 	failed := func(summary string) (domain.Outcome, resultFields, *extension.RetryHint, error) {
 		return domain.Outcome{Kind: domain.OutcomeFailed, Summary: truncate(summary, 300)}, f, nil, nil
 	}
@@ -379,7 +387,7 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 		f.Reason = "error"
 		msg := p.Error
 		if msg == "" {
-			msg = lastLine(filepath.Join(rn.dir, errFile))
+			msg = lastLine(filepath.Join(rn.records, errFile))
 		}
 		if msg == "" {
 			msg = "codex exited with status " + strconv.Itoa(*f.ExitCode)
@@ -404,7 +412,6 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 		f.Reason = "result"
 		return domain.Outcome{Kind: domain.OutcomeCompleted, Summary: truncate(strings.TrimSpace(p.Text), 300)}, f, nil, nil
 	}
-	s := readStatus(filepath.Join(rn.dir, lastFile))
 	if s == nil {
 		f.Reason = "no_status"
 		return failed("codex ended its turn without a status")
@@ -415,6 +422,16 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 		kind = domain.OutcomeCompleted
 	}
 	return domain.Outcome{Kind: kind, Summary: truncate(s.Summary, 300)}, f, nil, nil
+}
+
+// parse is what the segment's events say.
+func (rn *run) parse(turn turnRecord) parsed {
+	p := parseEvents(filepath.Join(rn.records, eventsFile), turn.Thread, turn.Total)
+	if rn.older() {
+		b, _ := os.ReadFile(filepath.Join(rn.records, lastFile))
+		p.Last = string(b)
+	}
+	return p
 }
 
 // lastLine is the last non-empty line of a file, for an error codex gave
@@ -445,11 +462,11 @@ const presetFile = "preset.json"
 // then (republish). When ctx ends first nothing is recorded, so a later
 // Recover finalizes it.
 func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, error) {
-	if result, ok, err := readResult(rn.dir); err != nil || ok {
+	if result, ok, err := readResult(rn.records); err != nil || ok {
 		return result, err
 	}
 	var preset presetRecord
-	err := readJSON(filepath.Join(rn.dir, presetFile), &preset)
+	err := readJSON(filepath.Join(rn.records, presetFile), &preset)
 	ended := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return extension.Result{}, err
@@ -463,16 +480,16 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			return extension.Result{}, err
 		}
 	}
-	unlock, err := lockFile(filepath.Join(rn.dir, "finalize.lock"))
+	unlock, err := lockFile(filepath.Join(rn.records, "finalize.lock"))
 	if err != nil {
 		return extension.Result{}, err
 	}
 	defer unlock()
-	if result, ok, err := readResult(rn.dir); err != nil || ok {
+	if result, ok, err := readResult(rn.records); err != nil || ok {
 		return result, err
 	}
 	var turn turnRecord
-	_ = readJSON(filepath.Join(rn.dir, "turn.json"), &turn)
+	_ = readJSON(filepath.Join(rn.records, "turn.json"), &turn)
 	schema := ResultSchema
 	var outcome domain.Outcome
 	var f resultFields
@@ -488,19 +505,12 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 		if f.Status != "" && turn.StatusSchema != "" {
 			schema = turn.StatusSchema
 		}
-		id := threadOf(filepath.Join(rn.dir, eventsFile))
+		id := threadOf(filepath.Join(rn.records, eventsFile))
 		if id == "" {
 			// A resumed turn may not announce its thread again.
-			var spec segmentSpec
-			if readJSON(filepath.Join(rn.dir, specFile), &spec) == nil {
-				id = spec.Thread
-			}
+			id = turn.Thread
 		}
 		if id != "" && turn.Work != "" {
-			note := ""
-			if s := readStatus(filepath.Join(rn.dir, lastFile)); s != nil {
-				note = s.Handoff
-			}
 			usage := threadUsage(turn.CodexHome, id)
 			f.Context = usage.Context
 			if f.Limited {
@@ -509,7 +519,7 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			rn.mu.Lock()
 			by := writer{Attempt: turn.Attempt, Epoch: rn.epoch}
 			rn.mu.Unlock()
-			if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: note, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, Limited: f.Limited, Taken: consumedEvents(rn.dir), By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
+			if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, Limited: f.Limited, Taken: rn.consumed(), By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
 				return extension.Result{}, err
 			}
 		}
@@ -529,23 +539,23 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 	f.Transcript, f.Log, f.ArtifactError = output.Transcript, output.Log, output.ArtifactError
 	result.Artifacts, result.OutputError = artifacts, output.ArtifactError
 	var ws workspaceRecord
-	if readJSON(filepath.Join(rn.dir, "workspace.json"), &ws) == nil && ws.Ref != "" {
+	if readJSON(filepath.Join(rn.records, "workspace.json"), &ws) == nil && ws.Ref != "" {
 		f.Workspace = &ws
 		result.Workspace = &extension.WorkspaceRecord{Kind: ws.Kind, Ref: ws.Ref, Dir: ws.Dir, Summary: ws.Summary, Data: domain.Payload{Schema: ws.Schema, Data: ws.Data}}
 	}
-	result.ConsumedInputs = consumedInputs(rn.dir)
-	if entries, _ := inboxEntries(filepath.Join(rn.dir, inboxDir)); len(entries) > 0 {
+	result.ConsumedInputs = eventIDs(rn.consumed())
+	if entries, _ := inboxEntries(filepath.Join(rn.records, inboxDir)); len(entries) > 0 {
 		f.Injected = &injected{Accepted: len(entries), Consumed: len(result.ConsumedInputs)}
 	}
 	outcome.Data = resultData(schema, f)
 	result.Outcome = outcome
 	result.Permanent = f.permanent || preset.Permanent
 	result.RetryHint = hint
-	if err = writeJSON(filepath.Join(rn.dir, "result.json"), result); err != nil {
+	if err = writeJSON(filepath.Join(rn.records, "result.json"), result); err != nil {
 		return extension.Result{}, err
 	}
-	_ = os.Remove(filepath.Join(rn.dir, "token"))
-	result, _, err = readResult(rn.dir)
+	_ = dropToken(rn.dir)
+	result, _, err = readResult(rn.records)
 	return result, err
 }
 
@@ -563,7 +573,7 @@ func (e *Executor) publishOutput(ctx context.Context, rn *run, f *resultFields, 
 		ref, ok := refOf(had, *a.id)
 		if !ok {
 			var err error
-			if ref, err = store.Publish(ctx, a.name, a.media, func() (io.ReadCloser, error) { return openRegular(filepath.Join(rn.dir, a.file)) }); err != nil {
+			if ref, err = store.Publish(ctx, a.name, a.media, func() (io.ReadCloser, error) { return openRegular(filepath.Join(rn.records, a.file)) }); err != nil {
 				*a.id = ""
 				continue
 			}
@@ -576,8 +586,8 @@ func (e *Executor) publishOutput(ctx context.Context, rn *run, f *resultFields, 
 }
 
 // republish gives a recorded result, first trying again to publish what the
-// artifact store would not take when it was recorded: the files are still in
-// the run directory. A result that lost nothing is given as it is.
+// artifact store would not take when it was recorded: the host still has the
+// files. A result that lost nothing is given as it is.
 func (e *Executor) republish(ctx context.Context, rn *run, result extension.Result) (extension.Result, error) {
 	var f resultFields
 	if result.OutputError == "" || e.o.Artifacts == nil || json.Unmarshal(result.Outcome.Data.Data, &f) != nil {
@@ -592,12 +602,12 @@ func (e *Executor) republish(ctx context.Context, rn *run, result extension.Resu
 	}
 	result.Artifacts, result.OutputError = artifacts, f.ArtifactError
 	result.Outcome.Data = resultData(result.Outcome.Data.Schema, f)
-	unlock, err := lockFile(filepath.Join(rn.dir, "finalize.lock"))
+	unlock, err := lockFile(filepath.Join(rn.records, "finalize.lock"))
 	if err != nil {
 		return extension.Result{}, err
 	}
 	defer unlock()
-	return result, writeJSON(filepath.Join(rn.dir, "result.json"), result)
+	return result, writeJSON(filepath.Join(rn.records, "result.json"), result)
 }
 
 // refOf is the ref of had with id, if any.
@@ -609,7 +619,7 @@ func refOf(had []domain.ArtifactRef, id string) (domain.ArtifactRef, bool) {
 	return had[i], true
 }
 
-// openRegular opens a regular, non-empty file of the run directory; anything else there
+// openRegular opens a regular, non-empty file of the records; anything else there
 // is no output (fs.ErrNotExist).
 func openRegular(path string) (io.ReadCloser, error) {
 	info, err := os.Lstat(path)

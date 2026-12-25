@@ -23,7 +23,7 @@ import (
 )
 
 // The test binary is also the segment driver: the executor runs it as
-// `<test binary> segment <run dir>`.
+// `<test binary> segment <run dir> <records>`.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == codex.SegmentCommand {
 		os.Exit(codex.RunSegment(os.Args[2:]))
@@ -36,7 +36,9 @@ func TestMain(m *testing.M) {
 // fresh launch, waits on a fresh launch for FAKE_BARRIER when it is set,
 // fails with FAKE_FAIL when set, fails a resumed launch before or after its
 // turn starts with FAKE_FAIL_RESUMED "early" or "started", and otherwise ends with FAKE_STATE (default
-// review) written to --output-last-message, with the handoff "note N". A
+// review) as the status its last message is, with the handoff "note N". The
+// tidy file, when there is one, is run before a structured turn's last
+// message, the run directory in $RUN and the turn in $n. A
 // fresh launch's thread is the thread file's (thread-1 by default); when
 // the context file is there, the thread's session file under CODEX_HOME
 // ends with a token_count of that context. A turn that fails first writes
@@ -49,11 +51,12 @@ n=1; while [ -e "$d/call-$n" ]; do n=$((n+1)); done
 printf '%s\n' "$@" > "$d/call-$n"
 cat > "$d/stdin-$n"
 env > "$d/env-$n"
-last=; prev=; resume=0; penult=; ult=
+resume=0; structured=0; RUN=; prev=; penult=; ult=
 for a in "$@"; do
-  [ "$prev" = --output-last-message ] && last=$a
   [ "$a" = resume ] && resume=1
-  prev=$a; penult=$ult; ult=$a
+  [ "$prev" = --output-schema ] && { structured=1; RUN=$(dirname "$a"); }
+  prev=$a
+  penult=$ult; ult=$a
 done
 thread=$penult
 [ $resume = 0 ] && thread=$(cat "$d/thread" 2>/dev/null || echo thread-1)
@@ -79,14 +82,15 @@ if [ -n "$FAKE_FAIL" ]; then
   exit 1
 fi
 echo '{"type":"item.completed","item":{"type":"mcp_tool_call"}}'
+[ -e "$d/tidy" ] && . "$d/tidy"
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
+[ $structured = 1 ] && printf '{"type":"item.completed","item":{"type":"agent_message","text":"{\\"state\\":\\"%s\\",\\"summary\\":\\"turn %s\\",\\"handoff\\":\\"note %s\\",\\"report\\":\\"\\"}"}}\n' "${FAKE_STATE:-review}" "$n" "$n"
 [ $resume = 0 ] && rm -f "$d/total-$thread"
 read -r in cached out 2>/dev/null < "$d/total-$thread" || { in=0; cached=0; out=0; }
 set -- ${FAKE_USAGE:-10 4 3}
 in=$((in+$1)); cached=$((cached+$2)); out=$((out+$3))
 echo "$in $cached $out" > "$d/total-$thread"
 printf '{"type":"turn.completed","usage":{"input_tokens":%s,"cached_input_tokens":%s,"output_tokens":%s}}\n' $in $cached $out
-printf '{"state":"%s","summary":"turn %s","handoff":"note %s","report":""}' "${FAKE_STATE:-review}" "$n" "$n" > "$last"
 `
 
 type fixture struct {

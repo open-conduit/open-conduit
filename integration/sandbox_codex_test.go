@@ -27,13 +27,14 @@ import (
 
 // fakeSandboxCodex stands in for `codex exec --json`. A first turn runs
 // the lab's probes and tries the operator's codex home; every turn
-// writes its session under CODEX_HOME and records whether it resumed.
+// writes its session under CODEX_HOME, records whether it resumed and
+// removes what it can of its run directory.
 // With FAKE_BLOCK it waits to be stopped instead.
 const fakeSandboxCodex = `#!/bin/sh
-resume=0 last= prev=
+resume=0
 for a in "$@"; do
-  [ "$prev" = --output-last-message ] && last=$a
   [ "$a" = resume ] && resume=1
+  [ "$prev" = --output-schema ] && RUN=${a%/*}
   prev=$a
 done
 cat >/dev/null
@@ -53,9 +54,10 @@ t write_operator_codex sh -c 'echo x > "$HOME/.codex/config.toml"'
 fi
 mkdir -p "$CODEX_HOME/sessions" && echo '{}' >> "$CODEX_HOME/sessions/rollout-thread-1.jsonl"
 echo "resume=$resume" >> ./invocations
+rm -rf "$RUN"/* "$RUN"/.[!.]* 2>/dev/null; ls -A "$RUN" >> ./left
 echo '{"type":"turn.started"}'
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"state\":\"review\",\"summary\":\"ok\",\"handoff\":\"note\",\"report\":\"\"}"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
-printf '{"state":"review","summary":"ok","handoff":"note","report":""}' > "$last"
 `
 
 // codexPolicy is the lab's policy with codex's own home and OpenAI's API
@@ -108,7 +110,8 @@ func (l *sandboxLab) codexRequest(work, id domain.ID, epoch uint64, cfg []byte, 
 // isolation, can't read the operator's codex login or write their codex
 // home, keeps its session in the binding's own CODEX_HOME and its
 // temporary files in its segment's directory, and the next segment
-// resumes the thread in a new sandbox.
+// resumes the thread in a new sandbox. A turn that empties its run
+// directory settles all the same, and can't take its inbox away.
 func TestSandboxCodexIsolation(t *testing.T) {
 	l, own, bin := codexLab(t)
 	e := l.codex(t)
@@ -150,6 +153,9 @@ func TestSandboxCodexIsolation(t *testing.T) {
 	}
 	if inv, _ := os.ReadFile(filepath.Join(l.ws, "invocations")); string(inv) != "resume=0\nresume=1\n" {
 		t.Fatalf("the second segment did not resume the thread: %q", inv)
+	}
+	if left, _ := os.ReadFile(filepath.Join(l.ws, "left")); string(left) != "inbox\ninbox\n" {
+		t.Fatalf("the turns left %q of their run directories, want the inbox alone", left)
 	}
 	if len(l.pins) != 2 {
 		t.Fatalf("%d sandboxed launches, want one for each segment", len(l.pins))

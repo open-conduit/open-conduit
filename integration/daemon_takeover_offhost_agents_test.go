@@ -38,11 +38,9 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"carried on
 `
 
 // drillCodex plays codex exec --json on the remote, as drillClaude does,
-// with its status in --output-last-message.
+// with its status its last message.
 const drillCodex = `#!/bin/sh
 R=$DRILL_ROOT
-last=; prev=
-for a in "$@"; do [ "$prev" = --output-last-message ] && last=$a; prev=$a; done
 cat > /dev/null
 echo '{"type":"thread.started","thread_id":"thread-drill"}'
 echo '{"type":"turn.started"}'
@@ -50,8 +48,8 @@ echo x >> "$R/starts"
 : > "$R/started"
 while [ ! -e "$R/release" ]; do sleep 0.05; done
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"carried on"}}'
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"state\":\"review\",\"summary\":\"carried on off the host\",\"handoff\":\"note\",\"report\":\"\"}"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
-printf '{"state":"review","summary":"carried on off the host","handoff":"note","report":""}' > "$last"
 `
 
 // agentBinding is a binding of executor running the fake CLI on the

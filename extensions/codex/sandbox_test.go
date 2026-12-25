@@ -109,6 +109,7 @@ func TestCodexInASandbox(t *testing.T) {
 		t.Fatalf("srt's own environment %v", launch.WrapperEnv)
 	}
 	if !slices.Equal(needs.Write, []string{workdir(t, f, "work-s"), own}) || !slices.Equal(needs.Read, []string{"/opt/oc", tokens}) ||
+		!slices.Equal(needs.ReadOnly, []string{filepath.Join(launch.RunDir, "inbox")}) ||
 		!slices.Equal(needs.Sockets, []string{"/tmp/toolbelt.sock"}) || !slices.Equal(needs.Hosts, []string{"api.openai.com"}) ||
 		!slices.Contains(needs.Deny, "/nonexistent/.codex") {
 		t.Fatalf("needs %+v", needs)

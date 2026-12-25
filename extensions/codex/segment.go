@@ -14,43 +14,61 @@ import (
 )
 
 // SegmentCommand is the subcommand the executor's own binary runs a
-// segment under: `<binary> segment <run dir>`. A package's main hands it to
-// RunSegment before anything else.
+// segment under: `<binary> segment <run dir> <records dir>`. A package's main
+// hands it to RunSegment before anything else.
 const SegmentCommand = "segment"
 
-// segmentSpec is what the executor writes for the driver before launch.
+// segmentSpec is what a segment's driver is told of its turns.
 type segmentSpec struct {
 	// Binary is the Codex CLI and Args the options every turn passes.
 	Binary string   `json:"binary"`
 	Args   []string `json:"args"`
 	// Thread is the session to resume; empty starts a new one.
 	Thread string `json:"thread,omitempty"`
-	// Schema is the --output-schema file; empty for an unstructured turn.
+	// Schema is the --output-schema; empty for an unstructured turn. The
+	// driver writes its file before each turn, since an earlier one may have
+	// removed it.
 	Schema string `json:"schema,omitempty"`
 }
 
-// Files in a segment's run directory.
+// Files in a segment's run directory: the prompt, which the host writes, and
+// those the driver makes.
 const (
-	specFile    = "segment.json"
-	promptFile  = "prompt.md"
-	eventsFile  = "events.jsonl"
-	errFile     = "err.log"
-	lastFile    = "last.json"
-	maxFollowUp = 20
+	promptFile = "prompt.md"
+	schemaFile = "status-schema.json"
+)
+
+// Files in a segment's records.
+const (
+	specFile   = "segment.json"
+	eventsFile = "events.jsonl"
+	errFile    = "err.log"
+	// lastFile is the last message of a segment an older version launched.
+	lastFile = "last.json"
+)
+
+const maxFollowUp = 20
+
+// A driver says on its output, as an event among codex's, which injected
+// Events a follow-up turn is about to be given, and once that turn has had
+// them, by their digests.
+const (
+	takenEvent    = "open-conduit.taken"
+	consumedEvent = "open-conduit.consumed"
 )
 
 // RunSegment is the detached segment driver: it runs one `codex exec`
 // turn on the segment's prompt, then a `codex exec resume` turn for
 // whatever was injected meanwhile, until nothing is pending. It exits with
-// the last turn's status. args are the run directory.
+// the last turn's status. args are the run directory and the records.
 func RunSegment(args []string) int {
-	if len(args) != 1 || !filepath.IsAbs(args[0]) {
-		fmt.Fprintln(os.Stderr, "usage: segment RUN_DIR")
+	if len(args) != 2 || !filepath.IsAbs(args[0]) || !filepath.IsAbs(args[1]) {
+		fmt.Fprintln(os.Stderr, "usage: segment RUN_DIR RECORDS_DIR")
 		return 2
 	}
-	dir := args[0]
+	dir, records := args[0], args[1]
 	var spec segmentSpec
-	if err := readJSON(filepath.Join(dir, specFile), &spec); err != nil {
+	if err := readJSON(filepath.Join(records, specFile), &spec); err != nil {
 		fmt.Fprintln(os.Stderr, "segment: unreadable spec")
 		return 2
 	}
@@ -59,67 +77,82 @@ func RunSegment(args []string) int {
 		fmt.Fprintln(os.Stderr, "segment: unreadable prompt")
 		return 2
 	}
+	events := filepath.Join(records, eventsFile)
 	thread := spec.Thread
-	code := runTurn(dir, spec, thread, string(text))
+	had := map[string]bool{}
+	code := runTurn(dir, records, spec, thread, string(text))
 	for followUps := 0; ; followUps++ {
 		if thread == "" {
-			thread = threadOf(filepath.Join(dir, eventsFile))
+			thread = threadOf(events)
 		}
 		if code != 0 || thread == "" || followUps >= maxFollowUp {
 			return code
 		}
-		inbox := filepath.Join(dir, inboxDir)
-		pending, digests := pendingInbox(inbox)
+		pending, digests := pendingInbox(filepath.Join(dir, inboxDir), had)
 		if len(pending) == 0 {
 			return 0
 		}
 		// The turn starts with the events, so whatever it declares comes
 		// after it took them in (TakenIn).
-		_ = os.MkdirAll(filepath.Join(inbox, "taken"), 0o700)
-		for _, d := range digests {
-			_ = writeFile(filepath.Join(inbox, "taken", d), nil)
-		}
-		before := turnsStarted(filepath.Join(dir, eventsFile))
-		code = runTurn(dir, spec, thread, interjection(pending))
-		if code != 0 && turnsStarted(filepath.Join(dir, eventsFile)) == before {
+		note(events, takenEvent, digests)
+		before := turnsStarted(events)
+		code = runTurn(dir, records, spec, thread, interjection(pending))
+		if code != 0 && turnsStarted(events) == before {
 			// codex never took the events in: they stay pending.
 			return code
 		}
 		// The follow-up turn has had the events: acknowledge them, so the
 		// result proves consumption, whatever that turn's outcome.
+		note(events, consumedEvent, digests)
 		for _, d := range digests {
-			_ = writeFile(filepath.Join(inbox, "consumed", d), nil)
+			had[d] = true
 		}
 	}
 }
 
+// note appends a driver's own event to an events file, on a line of its own
+// even after a turn that was cut off in the middle of one.
+func note(path, kind string, digests []string) {
+	line, _ := json.Marshal(map[string]any{"type": kind, "inputs": digests})
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.Write([]byte("\n" + string(line) + "\n"))
+}
+
 // runTurn runs one codex exec turn with message on stdin, appending its
-// JSONL events and stderr to the segment's files.
-func runTurn(dir string, spec segmentSpec, thread, message string) int {
+// JSONL events and stderr to the segment's records.
+func runTurn(dir, records string, spec segmentSpec, thread, message string) int {
 	argv := []string{"exec"}
 	if thread != "" {
 		argv = append(argv, "resume")
 	}
 	argv = append(argv, spec.Args...)
-	argv = append(argv, "--json", "--output-last-message", filepath.Join(dir, lastFile))
+	argv = append(argv, "--json")
 	if spec.Schema != "" {
-		argv = append(argv, "--output-schema", spec.Schema)
+		schema := filepath.Join(dir, schemaFile)
+		if err := writeFile(schema, []byte(spec.Schema)); err != nil {
+			fmt.Fprintf(os.Stderr, "segment: could not write the status schema: %v\n", err)
+			return 1
+		}
+		argv = append(argv, "--output-schema", schema)
 	}
 	if thread != "" {
 		argv = append(argv, thread)
 	}
 	argv = append(argv, "-")
-	events, err := os.OpenFile(filepath.Join(dir, eventsFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	events, err := os.OpenFile(filepath.Join(records, eventsFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return 1
 	}
 	defer events.Close()
-	errs, err := os.OpenFile(filepath.Join(dir, errFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	errs, err := os.OpenFile(filepath.Join(records, errFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return 1
 	}
 	defer errs.Close()
-	_ = os.Remove(filepath.Join(dir, lastFile))
 	cmd := exec.Command(spec.Binary, argv...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(message), events, errs
 	if err := cmd.Run(); err != nil {
