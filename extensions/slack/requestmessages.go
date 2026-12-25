@@ -105,7 +105,7 @@ type wanted struct {
 // for, and closes those whose request is no longer open. It returns the
 // writes it made and safe codes for what failed.
 func (p *Projector) requestMessages(ctx context.Context, limit int) (int, []string, error) {
-	if !p.o.Settings.RequestMessages || p.o.Requests == nil || p.o.Actions == nil || limit <= 0 {
+	if !p.Settings().RequestMessages || p.o.Requests == nil || p.o.Actions == nil || limit <= 0 {
 		return 0, nil, nil
 	}
 	want, err := p.wantedMessages(ctx)
@@ -129,7 +129,7 @@ func (p *Projector) requestMessages(ctx context.Context, limit int) (int, []stri
 		return false
 	}
 	for _, w := range want {
-		if !p.o.Settings.Presses() {
+		if !p.Settings().Presses() {
 			// A DM's buttons would take no press (receiver none): none is
 			// sent, and doctor says so. One already sent still closes.
 			break
@@ -204,7 +204,7 @@ func (p *Projector) wantedMessages(ctx context.Context) ([]wanted, error) {
 	var as []asking
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		as = nil
-		works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope), States: askingStates})
+		works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.Settings().Scope), States: askingStates})
 		if err != nil {
 			return err
 		}
@@ -225,7 +225,7 @@ func (p *Projector) wantedMessages(ctx context.Context) ([]wanted, error) {
 					holder = anc
 				}
 				// Its attempts tell only which of several threads to use.
-				if len(heldThreads(holder, p.o.Settings.Namespace)) > 1 {
+				if len(heldThreads(holder, p.Settings().Namespace)) > 1 {
 					ancX, err := latestAttempt(tx, holder.ID)
 					if err != nil {
 						return err
@@ -245,7 +245,7 @@ func (p *Projector) wantedMessages(ctx context.Context) ([]wanted, error) {
 	}
 	var out []wanted
 	for _, a := range as {
-		rs, err := p.o.Requests(ctx, domain.ID(p.o.Settings.Scope), a.work.ID)
+		rs, err := p.o.Requests(ctx, domain.ID(p.Settings().Scope), a.work.ID)
 		if err != nil {
 			p.hostRefused("requests", err)
 			continue
@@ -263,7 +263,7 @@ func (p *Projector) wantedMessages(ctx context.Context) ([]wanted, error) {
 				continue
 			}
 			if offers == nil {
-				if offers, err = p.o.Actions(ctx, domain.ID(p.o.Settings.Scope), a.work.ID); err != nil {
+				if offers, err = p.o.Actions(ctx, domain.ID(p.Settings().Scope), a.work.ID); err != nil {
 					p.hostRefused("actions", err)
 					break
 				}
@@ -324,7 +324,7 @@ func (p *Projector) sendRequestMessage(ctx context.Context, w wanted) (bool, err
 			return false, p.recordRequestMessage(ctx, key, rec, messagePosted, channel, ts, "")
 		}
 	}
-	if p.o.Settings.Projection.DryRun {
+	if p.Settings().Projection.DryRun {
 		return false, nil
 	}
 	if rec.Link == "" && w.thread != "" {
@@ -424,7 +424,7 @@ func (p *Projector) resolveAttempted(ctx context.Context, rec requestMessage) (r
 		rec.State, rec.Channel, rec.TS = messagePosted, channel, ts
 		return rec, nil
 	}
-	rs, err := p.o.Requests(ctx, domain.ID(p.o.Settings.Scope), rec.Work)
+	rs, err := p.o.Requests(ctx, domain.ID(p.Settings().Scope), rec.Work)
 	if err != nil {
 		return rec, err
 	}
@@ -479,7 +479,7 @@ func (p *Projector) refusedRequestMessage(ctx context.Context, key string, rec r
 // Slack.
 func (p *Projector) closeRequestMessage(ctx context.Context, rec requestMessage) (bool, error) {
 	line := "This request is closed."
-	rs, err := p.o.Requests(ctx, domain.ID(p.o.Settings.Scope), rec.Work)
+	rs, err := p.o.Requests(ctx, domain.ID(p.Settings().Scope), rec.Work)
 	if err != nil {
 		return false, err
 	}
@@ -499,7 +499,7 @@ func (p *Projector) closeRequestMessage(ctx context.Context, rec requestMessage)
 		}
 		line = ended(r.Request)
 	}
-	if p.o.Settings.Projection.DryRun {
+	if p.Settings().Projection.DryRun {
 		return false, nil
 	}
 	text := rec.Title + "\n\n" + plainLine(line)

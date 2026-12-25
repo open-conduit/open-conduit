@@ -60,7 +60,7 @@ func (p *Projector) promptIntents(ctx context.Context) ([]Intent, error) {
 	var ws []waiting
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		ws = nil
-		works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope), States: askingStates})
+		works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.Settings().Scope), States: askingStates})
 		if err != nil {
 			return err
 		}
@@ -101,7 +101,7 @@ func (p *Projector) promptIntents(ctx context.Context) ([]Intent, error) {
 	var out []Intent
 	seen := map[string]bool{}
 	for _, w := range ws {
-		offers, err := p.o.Actions(ctx, domain.ID(p.o.Settings.Scope), w.work)
+		offers, err := p.o.Actions(ctx, domain.ID(p.Settings().Scope), w.work)
 		if err != nil {
 			p.hostRefused("actions", err)
 			continue
@@ -114,7 +114,7 @@ func (p *Projector) promptIntents(ctx context.Context) ([]Intent, error) {
 		// doesn't serve listing at all reports none.
 		var rs []extension.RequestOffer
 		if p.o.Requests != nil && slices.ContainsFunc(offers, func(o extension.ActionOffer) bool { return len(o.Choices) > 0 }) {
-			if rs, err = p.o.Requests(ctx, domain.ID(p.o.Settings.Scope), w.work); err != nil {
+			if rs, err = p.o.Requests(ctx, domain.ID(p.Settings().Scope), w.work); err != nil {
 				p.hostRefused("requests", err)
 				if protocol.ErrorCode(err) != protocol.CodeUnsupported {
 					continue
@@ -131,7 +131,7 @@ func (p *Projector) promptIntents(ctx context.Context) ([]Intent, error) {
 			if r == nil && slices.ContainsFunc(rs, func(q extension.RequestOffer) bool { return q.Provider == o.Provider }) {
 				continue
 			}
-			in, ok := asked{who: w.who, work: w.work, offer: o, request: r, replies: !p.o.Settings.Presses()}.intent(w.channel, w.thread, w.binding)
+			in, ok := asked{who: w.who, work: w.work, offer: o, request: r, replies: !p.Settings().Presses()}.intent(w.channel, w.thread, w.binding)
 			if !ok || seen[in.ID] {
 				continue
 			}
@@ -210,7 +210,7 @@ func (p *Projector) Interact(ctx context.Context, payload []byte) error {
 	}
 	// A press in a DM is taken when the entry sends request messages
 	// there: the provider still decides whether the presser may answer.
-	if !slackIDPattern.MatchString(in.User.ID) || !p.o.Settings.TakesPress(in.Team.ID, in.Container.ChannelID) {
+	if !slackIDPattern.MatchString(in.User.ID) || !p.Settings().TakesPress(in.Team.ID, in.Container.ChannelID) {
 		return nil
 	}
 	for _, a := range in.Actions {
@@ -244,7 +244,7 @@ func (p *Projector) Interact(ctx context.Context, payload []byte) error {
 // they are told again ("" tells them nothing, for an answer tried again
 // without them).
 func (p *Projector) answer(ctx context.Context, v buttonValue, user, channel, thread, key, again string) (taken bool, err error) {
-	res, err := p.o.Act(ctx, extension.ActRequest{Scope: domain.ID(p.o.Settings.Scope), Work: v.Work, Provider: v.Provider, Action: v.Action, Input: v.Input,
+	res, err := p.o.Act(ctx, extension.ActRequest{Scope: domain.ID(p.Settings().Scope), Work: v.Work, Provider: v.Provider, Action: v.Action, Input: v.Input,
 		Caller: user, Key: key})
 	var oe *extension.OperationError
 	msg := ""
@@ -262,7 +262,7 @@ func (p *Projector) answer(ctx context.Context, v buttonValue, user, channel, th
 		msg = again
 	}
 	refused := oe != nil || errors.Is(err, storage.ErrNotFound)
-	if p.o.Settings.Projection.DryRun || msg == "" {
+	if p.Settings().Projection.DryRun || msg == "" {
 		if refused {
 			return false, nil
 		}

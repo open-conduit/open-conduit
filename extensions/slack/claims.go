@@ -164,9 +164,12 @@ type Registration struct {
 // a config change moves it. A channel's first start point is now, or, when
 // Work here already holds one of its threads (the entry ran before start
 // points were recorded), when the earliest such Work was created, so a
-// message missed during the upgrade is still claimed. It changes nothing
-// outside tx: a transaction that runs again reads them afresh.
-func Register(tx storage.Tx, namespace string, channels []string, now time.Time) (Registration, error) {
+// message missed during the upgrade is still claimed. refused is when the
+// earliest message this daemon had just refused was written, by start point:
+// the first start point is no later, or that message would be history once
+// its channel is watched. It changes nothing outside tx: a transaction that
+// runs again reads them afresh.
+func Register(tx storage.Tx, namespace string, channels []string, refused map[string]time.Time, now time.Time) (Registration, error) {
 	starts := map[string]time.Time{}
 	var earliest map[string]time.Time
 	for _, ch := range channels {
@@ -189,8 +192,10 @@ func Register(tx storage.Tx, namespace string, channels []string, now time.Time)
 			}
 		case errors.Is(err, storage.ErrNotFound):
 			at := now.UTC()
-			if t, ok := earliest[startChannel(ch)]; ok && t.Before(at) {
-				at = t.UTC()
+			for _, from := range []map[string]time.Time{earliest, refused} {
+				if t, ok := from[startChannel(ch)]; ok && t.Before(at) {
+					at = t.UTC()
+				}
 			}
 			rec = claimRecord{Namespace: namespace, Channel: ch, At: at}
 			data, err := json.Marshal(rec)

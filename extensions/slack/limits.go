@@ -75,7 +75,7 @@ func (p *Projector) limitIntents(ctx context.Context, works []domain.Work) ([]In
 	}
 	var out []Intent
 	for _, w := range works {
-		if _, _, ok := p.Thread(w); !ok || string(w.ScopeID) != p.o.Settings.Scope || w.State != domain.WorkReady {
+		if _, _, ok := p.Thread(w); !ok || string(w.ScopeID) != p.Settings().Scope || w.State != domain.WorkReady {
 			continue
 		}
 		hold, err := p.limited(ctx, w)
@@ -151,14 +151,14 @@ const resetsAtToken = "{resets_at}"
 // Slack's _pretty ones: they show "Today" with a capital wherever they stand,
 // and the operator's text may have the reset in the middle of a sentence.
 func (p *Projector) failureText(reason string, resets time.Time) string {
-	text := p.o.Settings.FailureReply(reason)
+	text := p.Settings().FailureReply(reason)
 	if !strings.Contains(text, resetsAtToken) {
 		return text
 	}
 	if resets.IsZero() {
 		return strings.ReplaceAll(text, resetsAtToken, "when the limit resets")
 	}
-	if p.o.Settings.Projection.Format != FormatMrkdwn {
+	if p.Settings().Projection.Format != FormatMrkdwn {
 		text = toMrkdwn(text)
 	}
 	return strings.ReplaceAll(text, resetsAtToken, fmt.Sprintf("<!date^%d^{date_short} at {time}|%s>", resets.Unix(), resets.UTC().Format("2 Jan at 15:04 UTC")))

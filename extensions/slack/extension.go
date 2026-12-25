@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -30,10 +31,10 @@ import (
 // process.
 
 type source struct {
-	name      string
-	scope     domain.ID
-	config    json.RawMessage
-	settings  Settings
+	name  string
+	scope domain.ID
+	// settings are shared with ingress and projector.
+	settings  *liveSettings
 	client    *Client
 	ingress   *Ingress
 	projector *Projector
@@ -78,7 +79,12 @@ type Extension struct {
 	codes   map[string]string
 	// unmatched is by route ("slack/<connection>" or an entry's name).
 	unmatched map[string]*unmatched
-	sockets   sync.WaitGroup
+	// refused are the messages refused lately because no entry watched
+	// their channel (refusedStarts), oldest first. changing keeps a callback
+	// from being refused while follow adds its channel.
+	refused  []turnedAway
+	changing sync.RWMutex
+	sockets  sync.WaitGroup
 	// presses are the button presses taken over HTTP, each acted on
 	// detached from its request (pressing counts them, up to maxPresses).
 	presses  sync.WaitGroup
@@ -228,9 +234,10 @@ func (e codeError) Error() string { return string(e) }
 // of one the config no longer names, or now names in another scope or for
 // another namespace: the host refuses this extension a scope the config
 // doesn't have, so every pass over an entry kept there would fail. Then it
-// registers every enabled scope's entry not yet registered. A registration is
-// immutable, so an entry changed in any other way keeps its own until restart
-// and reports restart_required.
+// registers every enabled scope's entry not yet registered, and gives each
+// registered one its channels and post grants (follow). The rest of a
+// registration is immutable, so an entry changed in any other way keeps its
+// own until restart and reports restart_required.
 func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	type key struct{ namespace, name string }
 	named, namespaces := map[key]bool{}, map[string]bool{}
@@ -243,6 +250,9 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 		settings, err := ParseExtension(e.Config, e.Secrets)
 		if err != nil || settings.Scope != e.ScopeID {
 			continue
+		}
+		if x.h.DryRun {
+			settings.Projection.DryRun = true
 		}
 		named[key{settings.Namespace, entryName(e)}], namespaces[settings.Namespace] = true, true
 		entries, parsed = append(entries, e), append(parsed, settings)
@@ -270,17 +280,26 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 		x.mu.Lock()
 		prev, ok := x.sources[settings.Namespace]
 		x.mu.Unlock()
-		if ok {
-			restart = restart || string(prev.config) != string(e.Config)
-			if e.Connection != nil {
-				x.mu.Lock()
-				prev.shared = prev.connection == e.Connection.ID && slices.Contains(e.Connection.Secrets, SecretSigning)
-				x.mu.Unlock()
-			}
+		if ok && prev.name != entryName(e) {
+			restart = true // another entry holds the namespace
 			continue
 		}
+		var err error
+		if ok {
+			now := prev.settings.get().following(settings)
+			same := e.Connection != nil && prev.connection == e.Connection.ID
+			restart = restart || !same || !reflect.DeepEqual(now, settings)
+			if e.Connection != nil {
+				x.mu.Lock()
+				prev.shared = same && slices.Contains(e.Connection.Secrets, SecretSigning)
+				x.mu.Unlock()
+			}
+			err = x.follow(ctx, prev, now)
+		} else {
+			err = x.add(ctx, e, settings)
+		}
 		code := ""
-		if err := x.add(ctx, e, settings); err != nil {
+		if err != nil {
 			var named codeError
 			if code = ErrorCode(err); errors.As(err, &named) {
 				code = string(named)
@@ -335,35 +354,21 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 	if err != nil {
 		return err
 	}
-	if x.h.DryRun {
-		settings.Projection.DryRun = true
-	}
 	projector, err := NewProjector(ProjectorOptions{Store: x.h.Store, Client: client, Settings: settings, Now: x.now, Log: x.h.Log,
 		Actions: x.h.Actions, Act: x.h.Act, Requests: x.h.Requests, Accept: x.accept, Cancel: x.h.CancelWork, Retry: x.h.Retry, Hold: x.h.Hold, Pending: x.h.Pending,
 		Wake: func() { x.wakeTask("projection") }})
 	if err != nil {
 		return err
 	}
-	// Each channel's start point is recorded the first time this daemon
-	// registers it, before its source ingests anything, so the route
-	// reads it for every Event of the channel.
-	if x.h.Store == nil {
-		return codeError("slack_state_unavailable")
-	}
-	var reg Registration
-	if err := x.h.Store.Transact(ctx, storage.Guard{Now: x.now()}, func(tx storage.Tx) error {
-		var err error
-		reg, err = Register(tx, settings.Namespace, settings.StartChannels(), x.now())
+	if err := x.recordStarts(ctx, settings, entryName(e), conn); err != nil {
 		return err
-	}); err != nil {
-		return codeError("slack_state_unavailable")
 	}
-	x.book.Load(reg)
-	s := &source{name: entryName(e), scope: scope, config: append(json.RawMessage(nil), e.Config...), settings: settings, client: client, projector: projector,
+	s := &source{name: entryName(e), scope: scope, settings: projector.settings, client: client, projector: projector,
 		connection: conn, shared: slices.Contains(e.Connection.Secrets, SecretSigning)}
 	s.ingress = NewIngress(settings, client, x.now, IngressOptions{ActiveThreads: x.activeThreads(settings),
 		StartPoint: func(channel string) (time.Time, bool) { return settings.StartPoint(x.book, channel) },
 		Unowned:    x.unowned(settings), Foreign: x.foreign(settings)})
+	s.ingress.settings = s.settings
 	if settings.Receiver == ReceiverSocket {
 		name := s.name
 		s.socket = NewSocket(client, SocketOptions{Now: x.now, Interact: func(ctx context.Context, payload []byte) {
@@ -375,6 +380,27 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 	x.mu.Lock()
 	x.sources[settings.Namespace] = s
 	x.mu.Unlock()
+	return nil
+}
+
+// recordStarts records the start point of each of the entry's channels the
+// first time this daemon registers it, before its source ingests anything
+// there, so the route reads it for every Event of the channel. name and conn
+// are the entry's registration name and its connection.
+func (x *Extension) recordStarts(ctx context.Context, settings Settings, name, conn string) error {
+	if x.h.Store == nil {
+		return codeError("slack_state_unavailable")
+	}
+	refused := x.refusedStarts(settings, name, conn)
+	var reg Registration
+	if err := x.h.Store.Transact(ctx, storage.Guard{Now: x.now()}, func(tx storage.Tx) error {
+		var err error
+		reg, err = Register(tx, settings.Namespace, settings.StartChannels(), refused, x.now())
+		return err
+	}); err != nil {
+		return codeError("slack_state_unavailable")
+	}
+	x.book.Load(reg)
 	return nil
 }
 
@@ -518,7 +544,7 @@ func (x *Extension) list() []*source {
 func (x *Extension) toolSources() []Source {
 	var out []Source
 	for _, s := range x.list() {
-		out = append(out, Source{Settings: s.settings, Client: s.client, Projector: s.projector})
+		out = append(out, Source{Settings: s.settings.get(), Client: s.client, Projector: s.projector})
 	}
 	return out
 }
@@ -526,7 +552,7 @@ func (x *Extension) toolSources() []Source {
 func (x *Extension) Sources() []inproc.Source {
 	var out []inproc.Source
 	for _, s := range x.list() {
-		out = append(out, inproc.Source{Name: s.name, Source: extension.Source{Namespace: s.settings.Namespace, ScopeID: s.scope}, Ingress: s.ingress, Interval: s.settings.Reconcile})
+		out = append(out, inproc.Source{Name: s.name, Source: extension.Source{Namespace: s.settings.get().Namespace, ScopeID: s.scope}, Ingress: s.ingress, Interval: s.settings.get().Reconcile})
 	}
 	return out
 }
@@ -556,18 +582,14 @@ func (x *Extension) eventsWebhook(path string) http.Handler {
 		return x.connectionWebhook(path)
 	}
 	for _, s := range x.list() {
-		if s.name == Type+"/"+path && s.settings.Receiver == ReceiverHTTP && s.settings.SigningSecret != "" {
+		if s.name == Type+"/"+path && s.settings.get().Receiver == ReceiverHTTP && s.settings.get().SigningSecret != "" {
 			src := s
 			route := func(ctx context.Context, d extension.Delivery) (Routed, error) {
-				team, channel, err := Target(d)
-				if err != nil {
+				to, err := x.entriesFor(src.name, []*source{src}, d)
+				if err != nil || len(to) == 0 {
 					return Routed{}, err
 				}
-				if !src.ingress.For(team, channel) {
-					x.recordUnmatched(src.name, team, channel)
-					return Routed{}, nil
-				}
-				return x.deliver(ctx, []*source{src}, d)
+				return x.deliver(ctx, to, d)
 			}
 			return RoutedHandler(x.signingSecret(src), route, x.now)
 		}
@@ -585,7 +607,7 @@ func (x *Extension) DeliveryAddresses(context.Context) ([]extension.DeliveryAddr
 		x.mu.Lock()
 		shared := s.shared
 		x.mu.Unlock()
-		if s.settings.Receiver != ReceiverHTTP || !shared && s.settings.SigningSecret == "" {
+		if s.settings.get().Receiver != ReceiverHTTP || !shared && s.settings.get().SigningSecret == "" {
 			continue
 		}
 		path := "/" + s.name
@@ -606,7 +628,7 @@ func (x *Extension) WebhookPaths() []string {
 		x.mu.Lock()
 		shared := s.shared
 		x.mu.Unlock()
-		if shared && s.settings.Receiver == ReceiverHTTP && !slices.Contains(out, s.connection) {
+		if shared && s.settings.get().Receiver == ReceiverHTTP && !slices.Contains(out, s.connection) {
 			out = append(out, s.connection)
 		}
 	}
@@ -622,7 +644,7 @@ func (x *Extension) connectionWebhook(conn string) http.Handler {
 		x.mu.Lock()
 		shared := s.shared
 		x.mu.Unlock()
-		if s.connection == conn && shared && s.settings.Receiver == ReceiverHTTP {
+		if s.connection == conn && shared && s.settings.get().Receiver == ReceiverHTTP {
 			sources = append(sources, s)
 		}
 	}
@@ -643,23 +665,35 @@ func (x *Extension) connectionWebhook(conn string) http.Handler {
 		return values[SecretSigning], nil
 	}
 	route := func(ctx context.Context, d extension.Delivery) (Routed, error) {
-		team, channel, err := Target(d)
-		if err != nil {
+		to, err := x.entriesFor(Type+"/"+conn, sources, d)
+		if err != nil || len(to) == 0 {
 			return Routed{}, err
-		}
-		var to []*source
-		for _, s := range sources {
-			if s.ingress.For(team, channel) {
-				to = append(to, s)
-			}
-		}
-		if len(to) == 0 {
-			x.recordUnmatched(Type+"/"+conn, team, channel)
-			return Routed{}, nil
 		}
 		return x.deliver(ctx, to, d)
 	}
 	return RoutedHandler(secret, route, x.now)
+}
+
+// entriesFor are those of sources, the entries route serves, that a verified
+// callback is for. One for none is refused, and recorded.
+func (x *Extension) entriesFor(route string, sources []*source, d extension.Delivery) ([]*source, error) {
+	team, channel, err := Target(d)
+	if err != nil {
+		return nil, err
+	}
+	x.changing.RLock()
+	defer x.changing.RUnlock()
+	var to []*source
+	for _, s := range sources {
+		if s.ingress.For(team, channel) {
+			to = append(to, s)
+		}
+	}
+	if len(to) == 0 {
+		x.recordUnmatched(route, team, channel)
+		x.recordRefused(route, team, channel, d)
+	}
+	return to, nil
 }
 
 // maxPresses bounds the presses taken over HTTP being acted on at once; a
@@ -682,7 +716,7 @@ func (x *Extension) interactivityWebhook(base string) http.Handler {
 			x.mu.Lock()
 			shared := s.shared
 			x.mu.Unlock()
-			if s.connection == base && shared && s.settings.Receiver == ReceiverHTTP {
+			if s.connection == base && shared && s.settings.get().Receiver == ReceiverHTTP {
 				sources = append(sources, s)
 			}
 		}
@@ -702,7 +736,7 @@ func (x *Extension) interactivityWebhook(base string) http.Handler {
 		}
 	} else {
 		for _, s := range x.list() {
-			if s.name == Type+"/"+base && s.settings.Receiver == ReceiverHTTP && s.settings.SigningSecret != "" {
+			if s.name == Type+"/"+base && s.settings.get().Receiver == ReceiverHTTP && s.settings.get().SigningSecret != "" {
 				sources, secret = []*source{s}, x.signingSecret(s)
 				break
 			}
@@ -725,7 +759,7 @@ func (x *Extension) takePress(route string, sources []*source, payload []byte) b
 	_ = json.Unmarshal(payload, &in)
 	var to *source
 	for _, s := range sources {
-		if s.settings.TakesPress(in.Team.ID, in.Container.ChannelID) {
+		if s.settings.get().TakesPress(in.Team.ID, in.Container.ChannelID) {
 			to = s
 			break
 		}
@@ -813,16 +847,19 @@ func (x *Extension) recordUnmatched(route, team, channel string) {
 }
 
 // dropUnmatchedLocked forgets the callbacks of routes no registered entry
-// serves any more.
+// serves any more, and of those whose last callback an entry would now take.
 func (x *Extension) dropUnmatchedLocked() {
-	served := map[string]bool{}
+	served, taken := map[string]bool{}, map[string]bool{}
 	for _, s := range x.sources {
 		for _, route := range []string{s.name, Type + "/" + s.connection} {
-			served[route], served[route+"/"+InteractivityPath] = true, true
+			for _, r := range []string{route, route + "/" + InteractivityPath} {
+				u := x.unmatched[r]
+				served[r], taken[r] = true, taken[r] || u != nil && s.settings.get().TakesPress(u.team, u.channel)
+			}
 		}
 	}
 	for route := range x.unmatched {
-		if !served[route] {
+		if !served[route] || taken[route] {
 			delete(x.unmatched, route)
 		}
 	}
@@ -853,7 +890,7 @@ func (x *Extension) unmatchedItems() []string {
 // secrets.
 func (x *Extension) signingSecret(s *source) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		name := s.settings.SigningSecret
+		name := s.settings.get().SigningSecret
 		if name == "" || x.h.Secrets == nil {
 			return "", ErrCredential
 		}
@@ -992,10 +1029,14 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 	}
 	for ns, code := range failed {
 		raise(inproc.CheckFail, code)
-		check.Items = append(check.Items, ns+": not registered ("+code+")")
+		what := "not registered"
+		if slices.ContainsFunc(sources, func(s *source) bool { return s.settings.get().Namespace == ns }) {
+			what = "added channels not watched yet" // follow
+		}
+		check.Items = append(check.Items, ns+": "+what+" ("+code+")")
 	}
 	for _, s := range sources {
-		set := s.settings
+		set := s.settings.get()
 		var notes []string
 		if until, paused := s.client.PausedUntil(); paused {
 			raise(inproc.CheckWarn, "rate_limited")
@@ -1166,7 +1207,7 @@ func (x *Extension) authCheck(ctx context.Context, _ protocol.CheckConfig) inpro
 	}
 	for _, s := range sources {
 		cx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		r := CheckAuth(cx, s.client, s.settings)
+		r := CheckAuth(cx, s.client, s.settings.get())
 		cancel()
 		status := inproc.CheckOK
 		switch r.Severity {
@@ -1178,7 +1219,7 @@ func (x *Extension) authCheck(ctx context.Context, _ protocol.CheckConfig) inpro
 		if rank[status] > rank[check.Status] {
 			check.Status, check.Code = status, r.Code
 		}
-		check.Items = append(check.Items, s.settings.Namespace+": "+r.Item)
+		check.Items = append(check.Items, s.settings.get().Namespace+": "+r.Item)
 	}
 	sort.Strings(check.Items)
 	return check

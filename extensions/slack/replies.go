@@ -171,7 +171,7 @@ func (p *Projector) askWhich(ctx context.Context, pl MessagePayload, found []mat
 		}
 		lines = append(lines, "• "+orAll(says)+": "+escape(cmp.Or(r.Name, r.Action)))
 	}
-	if p.o.Settings.Projection.DryRun {
+	if p.Settings().Projection.DryRun {
 		return nil
 	}
 	return p.o.Client.PostEphemeral(ctx, Ephemeral{Channel: pl.Channel, User: pl.User, ThreadTS: pl.Thread, Text: clipRunes(strings.Join(lines, "\n"), maxSection)})
@@ -201,7 +201,7 @@ func tsAfter(a, b string) bool {
 // before a reply the host could not act on, so the next pass tries it
 // again.
 func (p *Projector) answerReplies(ctx context.Context, limit int) (int, []string, error) {
-	if p.o.Settings.Presses() || p.o.Act == nil || limit <= 0 {
+	if p.Settings().Presses() || p.o.Act == nil || limit <= 0 {
 		return 0, nil, nil
 	}
 	var prompts []openPrompt
@@ -225,7 +225,7 @@ func (p *Projector) answerReplies(ctx context.Context, limit int) (int, []string
 		// attempted, and holds it.
 		for _, row := range rows {
 			var rec intentRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.Replies != nil && rec.State != IntentFailed && rec.State != IntentPending {
+			if json.Unmarshal(row.Value, &rec) == nil && rec.Replies != nil && rec.State != IntentFailed && rec.State != IntentPending && p.Settings().Reaches(rec.Channel) {
 				o := openPrompt{row.Key, rec}
 				if o.settled() && rec.SettledAt.IsZero() {
 					continue // Settled by a release that didn't say when.
@@ -259,7 +259,7 @@ func (p *Projector) answerReplies(ctx context.Context, limit int) (int, []string
 		var events []domain.AcceptedEvent
 		if err := p.transact(ctx, func(tx storage.Tx) error {
 			var err error
-			events, err = tx.ScopeEvents([]domain.ID{domain.ID(p.o.Settings.Scope)}, cur.After, 500)
+			events, err = tx.ScopeEvents([]domain.ID{domain.ID(p.Settings().Scope)}, cur.After, 500)
 			return err
 		}); err != nil {
 			return n, codes, err
@@ -270,12 +270,12 @@ func (p *Projector) answerReplies(ctx context.Context, limit int) (int, []string
 			}
 			e := a.Event
 			var pl MessagePayload
-			if e.Type != TypeMessageHuman || e.Source != p.o.Settings.Namespace || e.Data.Schema != SchemaMessage ||
+			if e.Type != TypeMessageHuman || e.Source != p.Settings().Namespace || e.Data.Schema != SchemaMessage ||
 				json.Unmarshal(e.Data.Data, &pl) != nil || pl.Edited != "" || pl.Deleted || pl.Thread == "" || !slackIDPattern.MatchString(pl.User) || !tsPattern.MatchString(pl.TS) {
 				cur.After = a.Sequence
 				continue
 			}
-			found := matches(prompts, pl, p.o.Settings.BotUser)
+			found := matches(prompts, pl, p.Settings().BotUser)
 			if len(found) == 0 || !slices.ContainsFunc(found, func(m match) bool { return !m.prompt.settled() }) {
 				cur.After = a.Sequence
 				continue

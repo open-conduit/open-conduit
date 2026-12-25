@@ -143,7 +143,7 @@ func (p *Projector) failedMessage(tx storage.Tx, w domain.Work, x domain.Executi
 // doesn't change it. A run that declared a reply of its own spoke for
 // itself. Work held at a usage limit is told the same way (limitIntents).
 func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]Intent, error) {
-	if !p.o.Settings.FailureReplies || p.o.Settings.Projection.DryRun {
+	if !p.Settings().FailureReplies || p.Settings().Projection.DryRun {
 		return nil, nil
 	}
 	type told struct {
@@ -154,7 +154,7 @@ func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		found = nil
 		for _, w := range works {
-			if _, _, ok := p.Thread(w); !ok || string(w.ScopeID) != p.o.Settings.Scope || w.State != domain.WorkReady && w.State != domain.WorkFailed {
+			if _, _, ok := p.Thread(w); !ok || string(w.ScopeID) != p.Settings().Scope || w.State != domain.WorkReady && w.State != domain.WorkFailed {
 				continue
 			}
 			xs, err := tx.ListExecutions(w.ID)

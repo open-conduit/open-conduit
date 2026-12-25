@@ -79,7 +79,7 @@ func (p *Projector) tellRefused(tx storage.Tx, r slackRefusal, id string, work, 
 		}
 		cause = from.TriggerID
 	}
-	scope := domain.ID(p.o.Settings.Scope)
+	scope := domain.ID(p.Settings().Scope)
 	if cause != "" {
 		// An attempt may have started on another scope's Event, which the
 		// host takes for no parent here. Refused, the whole transaction would
@@ -92,13 +92,13 @@ func (p *Projector) tellRefused(tx storage.Tx, r slackRefusal, id string, work, 
 			cause = ""
 		}
 	}
-	data, err := json.Marshal(Refused{Namespace: p.o.Settings.Namespace, Team: p.o.Settings.Team, Channel: channel, Thread: thread,
+	data, err := json.Marshal(Refused{Namespace: p.Settings().Namespace, Team: p.Settings().Team, Channel: channel, Thread: thread,
 		Message: r.Message, Method: r.Method, Code: r.Code, Detail: r.Detail})
 	if err != nil {
 		return err
 	}
-	err = p.o.Accept(tx, scope, cause, domain.Event{Type: TypeRefused, Source: p.o.Settings.Namespace,
-		DeliveryID: "refused/" + digest(p.o.Settings.Namespace, id, r.Method, r.Code, r.At.Format(time.RFC3339Nano))[:32],
+	err = p.o.Accept(tx, scope, cause, domain.Event{Type: TypeRefused, Source: p.Settings().Namespace,
+		DeliveryID: "refused/" + digest(p.Settings().Namespace, id, r.Method, r.Code, r.At.Format(time.RFC3339Nano))[:32],
 		WorkID:     work, OccurredAt: r.At, ReceivedAt: p.o.Now().UTC(), Data: domain.Payload{Schema: SchemaRefused, Data: data}})
 	if errors.Is(err, inproc.ErrCausalLimit) {
 		return nil
@@ -114,7 +114,7 @@ func (p *Projector) recordRefusal(ctx context.Context, r slackRefusal, work doma
 		return err
 	}
 	if p.o.Log != nil {
-		p.o.Log.Warn("slack refused a message", "namespace", p.o.Settings.Namespace, "message", r.Message, "work", work, "method", r.Method, "code", r.Code, "detail", r.Detail)
+		p.o.Log.Warn("slack refused a message", "namespace", p.Settings().Namespace, "message", r.Message, "work", work, "method", r.Method, "code", r.Code, "detail", r.Detail)
 	}
 	return nil
 }

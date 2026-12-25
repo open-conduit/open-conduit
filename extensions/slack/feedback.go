@@ -38,7 +38,7 @@ func (p *Projector) feedback(ctx context.Context, in interaction, value, at stri
 	if !tsPattern.MatchString(thread) {
 		return nil
 	}
-	data, err := json.Marshal(Feedback{Namespace: p.o.Settings.Namespace, Team: in.Team.ID, Channel: in.Container.ChannelID, Thread: thread,
+	data, err := json.Marshal(Feedback{Namespace: p.Settings().Namespace, Team: in.Team.ID, Channel: in.Container.ChannelID, Thread: thread,
 		Message: in.Container.MessageTS, User: in.User.ID, Value: v.Value, Execution: string(v.Execution), Intent: v.Intent, PressedAt: at})
 	if err != nil {
 		return err
@@ -48,25 +48,25 @@ func (p *Projector) feedback(ctx context.Context, in interaction, value, at stri
 	if !ok {
 		pressed = now
 	}
-	e := domain.Event{Type: TypeFeedback, Source: p.o.Settings.Namespace,
-		DeliveryID: "feedback/" + digest(p.o.Settings.Namespace, in.Container.ChannelID, in.Container.MessageTS, in.User.ID, at)[:32],
+	e := domain.Event{Type: TypeFeedback, Source: p.Settings().Namespace,
+		DeliveryID: "feedback/" + digest(p.Settings().Namespace, in.Container.ChannelID, in.Container.MessageTS, in.User.ID, at)[:32],
 		WorkID:     v.Work, OccurredAt: pressed.UTC(), ReceivedAt: now, Data: domain.Payload{Schema: SchemaFeedback, Data: data}}
 	err = p.transact(ctx, func(tx storage.Tx) error {
 		w, err := tx.Work(v.Work)
 		if err != nil {
 			return err
 		}
-		if held, _ := holds(w, p.o.Settings.Namespace, in.Container.ChannelID, thread); !held || string(w.ScopeID) != p.o.Settings.Scope {
+		if held, _ := holds(w, p.Settings().Namespace, in.Container.ChannelID, thread); !held || string(w.ScopeID) != p.Settings().Scope {
 			return storage.ErrNotFound
 		}
-		return p.o.Accept(tx, domain.ID(p.o.Settings.Scope), "", e)
+		return p.o.Accept(tx, domain.ID(p.Settings().Scope), "", e)
 	})
 	if err == nil || errors.Is(err, storage.ErrNotFound) {
 		// A reply of Work that is gone, or isn't this entry's: nothing
 		// to record it on, and nothing the person can do about it.
 		return nil
 	}
-	if !p.o.Settings.Projection.DryRun {
+	if !p.Settings().Projection.DryRun {
 		if e := p.o.Client.PostEphemeral(ctx, Ephemeral{Channel: in.Container.ChannelID, User: in.User.ID, ThreadTS: thread,
 			Text: "Open Conduit couldn't record that feedback just now. Please press it again."}); e != nil {
 			return errors.Join(err, e)

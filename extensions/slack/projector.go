@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -108,8 +109,9 @@ type ProjectorOptions struct {
 // (Slack message metadata), so a post whose local completion was lost is
 // found again by reading the thread instead of being repeated.
 type Projector struct {
-	o  ProjectorOptions
-	ns string
+	o        ProjectorOptions
+	settings *liveSettings
+	ns       string
 	// mu guards refused: what the host refused this pass when asked what
 	// is offered or requested on Work, as codes the pass reports.
 	mu      sync.Mutex
@@ -169,11 +171,12 @@ func NewProjector(o ProjectorOptions) (*Projector, error) {
 	if o.SearchDelay <= 0 {
 		o.SearchDelay = 30 * time.Second
 	}
-	return &Projector{o: o, ns: "slack.projection." + digest(o.Settings.Namespace)[:16]}, nil
+	return &Projector{o: o, settings: live(o.Settings), ns: "slack.projection." + digest(o.Settings.Namespace)[:16]}, nil
 }
 
-// Settings returns the bound settings.
-func (p *Projector) Settings() Settings { return p.o.Settings }
+// Settings returns the entry's settings as they stand: o's are those it
+// registered with.
+func (p *Projector) Settings() Settings { return p.settings.get() }
 
 // Intent is one non-re-derivable reply, or with no Thread a new top-level
 // message (slack.post). ID must be stable across retries and restarts (for
@@ -300,6 +303,10 @@ func (p *Projector) transact(ctx context.Context, fn func(storage.Tx) error) err
 // own identity and the token lacks CustomizeScope: nothing was posted.
 const CodeIdentityScope = "identity_scope_missing"
 
+// CodeUnwatched is the failed intent and upload code when the entry no longer
+// watches the channel (Settings.Reaches): nothing more was posted there.
+const CodeUnwatched = "channel_not_watched"
+
 // ErrIdentityScope is returned for an outcome reply or prompt held pending
 // because its binding's identity needs CustomizeScope, which the token lacks.
 var ErrIdentityScope = errors.New("slack token lacks " + CustomizeScope)
@@ -387,6 +394,14 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 	if err != nil || rec.State == IntentPosted || rec.State == IntentFailed {
 		return rec.State, err
 	}
+	if !p.Settings().Reaches(in.Channel) {
+		// Ended, not held: a reply would come long after what it answers
+		// if the channel were ever watched again.
+		if p.o.Log != nil {
+			p.o.Log.Info("slack message not posted: the entry no longer watches its channel", "namespace", p.Settings().Namespace, "channel", in.Channel, "work", in.Work)
+		}
+		return p.finish(ctx, key, IntentFailed, "", CodeUnwatched, false)
+	}
 	marker := MarkerID(in.ID)
 	if rec.State == IntentAttempted {
 		if p.o.Now().Sub(rec.AttemptedAt) < p.o.SearchDelay {
@@ -403,22 +418,22 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 	if in.Find {
 		return p.finish(ctx, key, IntentPending, "", "", false)
 	}
-	if p.o.Settings.Projection.DryRun {
+	if p.Settings().Projection.DryRun {
 		return rec.State, nil
 	}
 	post := Post{Channel: in.Channel, ThreadTS: in.Thread, Text: in.Text, Broadcast: in.Broadcast, Blocks: raws(in.Blocks), Metadata: Marker(in.Work, in.Execution, in.ID)}
 	if post.Blocks == nil {
-		post.Blocks = layout(p.o.Settings.Projection.Format, in.Text, in.Content)
+		post.Blocks = layout(p.Settings().Projection.Format, in.Text, in.Content)
 		// The record's choice, so a retried or recovered post has the
 		// buttons the first attempt had.
 		if fb, ok := feedbackBlock(in.Work, in.Execution, in.ID); ok && rec.Feedback && in.Thread != "" && p.o.Accept != nil {
-			post.Blocks = withFeedback(p.o.Settings.Projection.Format, in.Text, in.Content, fb)
+			post.Blocks = withFeedback(p.Settings().Projection.Format, in.Text, in.Content, fb)
 		}
 		if ownSyntax(in) {
 			post.Blocks = nil
 		}
 	}
-	if id, ok := p.o.Settings.IdentityOf(rec.Binding); ok {
+	if id, ok := p.Settings().IdentityOf(rec.Binding); ok {
 		// Slack posts under the app's name when the token lacks the
 		// scope, so the scope is checked first: a binding with its own
 		// identity is never shown as the app.
@@ -527,7 +542,7 @@ func (p *Projector) find(ctx context.Context, messages []Message, marker, text s
 // which a message posted under a binding's own name carries instead. Never
 // by the name a message shows.
 func (p *Projector) own(ctx context.Context, m Message) bool {
-	if p.o.Settings.BotUser != "" && m.User == p.o.Settings.BotUser {
+	if p.Settings().BotUser != "" && m.User == p.Settings().BotUser {
 		return true
 	}
 	if m.BotID == "" {
@@ -601,15 +616,15 @@ func (p *Projector) opened(tx storage.Tx, rec intentRecord) error {
 	if p.o.Accept == nil || rec.Work == "" || rec.TS == "" {
 		return storage.ErrInvalid
 	}
-	data, err := json.Marshal(ThreadOpened{Namespace: p.o.Settings.Namespace, Team: p.o.Settings.Team, Channel: rec.Channel, TS: rec.TS, Binding: rec.Binding})
+	data, err := json.Marshal(ThreadOpened{Namespace: p.Settings().Namespace, Team: p.Settings().Team, Channel: rec.Channel, TS: rec.TS, Binding: rec.Binding})
 	if err != nil {
 		return err
 	}
 	thread := ThreadKey(rec.Channel, rec.TS)
 	at := p.o.Now().UTC()
-	e := domain.Event{Type: TypeThreadOpened, Source: p.o.Settings.Namespace, DeliveryID: "thread/" + digest(p.o.Settings.Namespace, thread)[:32],
+	e := domain.Event{Type: TypeThreadOpened, Source: p.Settings().Namespace, DeliveryID: "thread/" + digest(p.Settings().Namespace, thread)[:32],
 		WorkID: rec.Work, OccurredAt: at, ReceivedAt: at, Data: domain.Payload{Schema: SchemaThreadOpened, Data: data}}
-	err = p.o.Accept(tx, domain.ID(p.o.Settings.Scope), rec.Cause, e)
+	err = p.o.Accept(tx, domain.ID(p.Settings().Scope), rec.Cause, e)
 	if errors.Is(err, inproc.ErrCausalLimit) {
 		return nil
 	}
@@ -670,13 +685,13 @@ func (p *Projector) outcomeIntents(ctx context.Context) ([]Intent, outcomePass, 
 		if _, err := p.get(tx, worksCursor, &cur); err != nil {
 			return err
 		}
-		works, err := storage.LiveOrChanged(tx, storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope)}, cur.Since)
+		works, err := storage.LiveOrChanged(tx, storage.WorkQuery{ScopeID: domain.ID(p.Settings().Scope)}, cur.Since)
 		if err != nil {
 			return err
 		}
 		read = outcomePass{works: works, since: cur.Since}
 		for _, w := range works {
-			if string(w.ScopeID) != p.o.Settings.Scope {
+			if string(w.ScopeID) != p.Settings().Scope {
 				continue
 			}
 			if _, _, ok := p.Thread(w); !ok {
@@ -702,7 +717,7 @@ func (p *Projector) outcomeIntents(ctx context.Context) ([]Intent, outcomePass, 
 						return err
 					}
 					out = append(out, Intent{ID: id, Work: w.ID, Execution: x.ID, Channel: channel, Thread: thread, Text: d.Text, Broadcast: d.Broadcast, Binding: x.ExecutorBinding,
-						Feedback: p.o.Settings.AsksFeedback(x.ExecutorBinding)})
+						Feedback: p.Settings().AsksFeedback(x.ExecutorBinding)})
 				}
 			}
 		}
@@ -738,7 +753,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 
 func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, error) {
 	var res ProjectionResult
-	if p.o.Settings.Projection.Disabled {
+	if p.Settings().Projection.Disabled {
 		return res, nil
 	}
 	if limit <= 0 {
@@ -755,12 +770,13 @@ func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, 
 	if err != nil {
 		return res, err
 	}
-	intents = append(intents, prompts...)
 	children, err := p.childPrompts(ctx)
 	if err != nil {
 		return res, err
 	}
-	intents = append(intents, children...)
+	// What a prompt asks stays open, so one for a channel no longer watched is
+	// left out, not ended: it is asked if the channel comes back.
+	intents = append(intents, slices.DeleteFunc(append(prompts, children...), func(in Intent) bool { return !p.Settings().Reaches(in.Channel) })...)
 	failures, err := p.failureIntents(ctx, read.works)
 	if err != nil {
 		return res, err
@@ -825,7 +841,7 @@ func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, 
 	for _, id := range left {
 		unsettled[id] = true
 	}
-	if !p.o.Settings.Projection.DryRun && progressErr == nil {
+	if !p.Settings().Projection.DryRun && progressErr == nil {
 		if err := p.saveWorksCursor(ctx, read, unsettled); err != nil {
 			return res, err
 		}
@@ -877,13 +893,13 @@ func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, 
 // live Work in a thread or under another Work (its prompts and progress move
 // without a change to it), and no reply or upload unfinished.
 func (p *Projector) Quiet(ctx context.Context) (bool, error) {
-	if p.o.Settings.Projection.Disabled {
+	if p.Settings().Projection.Disabled {
 		return true, nil
 	}
 	quiet := false
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		quiet = false
-		live, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope), States: storage.LiveWorkStates})
+		live, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.Settings().Scope), States: storage.LiveWorkStates})
 		if err != nil {
 			return err
 		}
