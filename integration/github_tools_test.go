@@ -2818,3 +2818,35 @@ func hostPending(store storage.Store, now func() time.Time) func(context.Context
 		return out, err
 	}
 }
+
+// What an agent posts in a dry run isn't kept for later: once the dry run is
+// over, no pass posts what its caller was told wasn't posted.
+func TestGitHubDryRunPostsNothingLater(t *testing.T) {
+	e := newToolsEnv(t)
+	n, w := e.claim("Dry", "", "bug")
+	a := e.start(w.ID)
+	dry := func(on bool) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.settings.Projection.DryRun = on
+		var err error
+		if e.projector, err = gh.NewProjector(gh.ProjectorOptions{Store: e.store, Client: e.client, Settings: e.settings, Now: e.clock.Now, Scope: ghScope}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dry(true)
+	for op, in := range map[string]map[string]any{gh.OpIssueComment: {"body": "Started."}, gh.OpIssueCreate: {"title": "Follow-up", "body": "Later."}} {
+		if out := e.must(a, op, op, in); out["state"] != "dry_run" {
+			t.Fatalf("%s: %v", op, out)
+		}
+	}
+	dry(false)
+	e.clock.Add(time.Hour)
+	e.converge()
+	if mine := e.agentComments(n); len(mine) != 0 {
+		t.Errorf("posted once the dry run was over: %+v", mine)
+	}
+	if issues := e.fake.Issues(); len(issues) != 1 {
+		t.Errorf("%d issues once the dry run was over, want the one there was", len(issues))
+	}
+}

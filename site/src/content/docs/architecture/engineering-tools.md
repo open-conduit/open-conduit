@@ -75,6 +75,7 @@ Which events start Work and which repositories an agent may use are separate dec
 The allowed set is both together.
 A prompt can only name one of them.
 A repository only a binding grants brings no events, so waiting on its PRs or issues is refused (`not_registered`).
+Nothing works its issues either, so one opened there can't be held or backlogged (`hold_unsupported`, `backlog_unsupported`).
 
 ### Reading a repository
 

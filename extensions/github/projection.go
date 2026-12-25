@@ -43,6 +43,10 @@ type ProjectorOptions struct {
 	// AfterPost runs after a comment was created and before local completion
 	// is recorded. Tests use it to crash at exactly that boundary.
 	AfterPost func(intent string)
+	// grant is set for a repository only a binding grants, which no entry
+	// registers: there is only what agents post there to finish
+	// (finishGrant), kept apart from any entry's.
+	grant *grant
 }
 
 // Projector converges tracker projections from durable Work state. Labels are
@@ -61,10 +65,30 @@ type ProjectionResult struct {
 	Codes                               []string
 }
 
+// fail records a write that failed as stage:code, and returns err when the
+// pass must stop, since no other write would get further.
+func (r *ProjectionResult) fail(stage string, err error) error {
+	var limitErr *RateLimitError
+	if errors.As(err, &limitErr) {
+		r.Codes = append(r.Codes, stage+":rate_limited")
+		return err
+	}
+	if errors.Is(err, ErrCredential) {
+		r.Codes = append(r.Codes, stage+":credential")
+		return err
+	}
+	r.Codes = append(r.Codes, stage+":"+errorCode(err))
+	return nil
+}
+
 // NewProjector validates options.
 func NewProjector(o ProjectorOptions) (*Projector, error) {
-	if o.Store == nil || o.Client == nil || o.Settings.Namespace == "" {
+	if o.Store == nil || o.Client == nil || o.Settings.Namespace == "" && o.grant == nil {
 		return nil, storage.ErrInvalid
+	}
+	of := digest(o.Settings.Namespace)
+	if o.grant != nil {
+		of = o.grant.digest()
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -72,7 +96,7 @@ func NewProjector(o ProjectorOptions) (*Projector, error) {
 	if o.SearchDelay <= 0 {
 		o.SearchDelay = 30 * time.Second
 	}
-	return &Projector{o: o, ns: "github.projection." + digest(o.Settings.Namespace)[:16]}, nil
+	return &Projector{o: o, ns: "github.projection." + of[:16]}, nil
 }
 
 type labelState struct {
@@ -188,6 +212,16 @@ func (p *Projector) put(tx storage.Tx, key string, v any) error {
 		return err
 	}
 	return tx.Put(p.ns, key, data)
+}
+
+// record keeps a new post's record. In a repository only a binding grants,
+// the grant is kept with it: no entry leads a later pass to the post, and
+// the execution whose binding did may be gone by then.
+func (p *Projector) record(tx storage.Tx, key string, v any) error {
+	if err := p.put(tx, key, v); err != nil || p.o.grant == nil {
+		return err
+	}
+	return p.o.grant.keep(tx, key)
 }
 
 func (p *Projector) transact(ctx context.Context, fn func(storage.Tx) error) error {
@@ -330,7 +364,10 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 			if in.Durable {
 				rec.Body, rec.Review = in.Body, in.Review
 			}
-			return p.put(tx, key, rec)
+			if p.o.Settings.Projection.DryRun {
+				return nil // a record would have a pass post it once the dry run is over
+			}
+			return p.record(tx, key, rec)
 		}
 		if rec.BodyDigest != bodyDigest || rec.Number != in.Number || rec.Repo != repo || rec.ReplyTo != in.ReplyTo || rec.Writer != in.Writer {
 			return ErrIntentConflict
@@ -737,19 +774,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 	// unsettled is the Work whose labels or outcome comments this pass
 	// left to a later one; the change cursor stays before it.
 	unsettled := map[domain.ID]bool{}
-	fail := func(stage string, err error) error {
-		var limitErr *RateLimitError
-		if errors.As(err, &limitErr) {
-			res.Codes = append(res.Codes, stage+":rate_limited")
-			return err
-		}
-		if errors.Is(err, ErrCredential) {
-			res.Codes = append(res.Codes, stage+":credential")
-			return err
-		}
-		res.Codes = append(res.Codes, stage+":"+errorCode(err))
-		return nil
-	}
+	fail := res.fail
 	budget := limit
 	if p.o.Settings.TrackIssues {
 		for _, item := range items {
@@ -857,9 +882,24 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			return res, err
 		}
 	}
-	// Intents whose delivery is unfinished and whose record keeps the body:
-	// agent tool calls, finished notices, and outcome comments refused for
-	// lack of access.
+	if err := p.finishPosts(ctx, limit, intents, &res); err != nil {
+		return res, err
+	}
+	reacted, err := p.acknowledge(ctx, 200)
+	res.Reacted = reacted
+	if err != nil {
+		if stop := fail("react", err); stop != nil {
+			return res, stop
+		}
+	}
+	return res, nil
+}
+
+// finishPosts delivers the intents whose delivery is unfinished and whose
+// record keeps the body (agent tool calls, finished notices, and outcome
+// comments refused for lack of access), up to the pass's limit less the
+// intents it has spent, then opens the issues whose caller is gone.
+func (p *Projector) finishPosts(ctx context.Context, limit, spent int, res *ProjectionResult) error {
 	var pending []intentRecord
 	if err := p.transact(ctx, func(tx storage.Tx) error {
 		pending = nil
@@ -875,18 +915,14 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 		}
 		return err
 	}); err != nil {
-		return res, err
+		return err
 	}
-	for _, rec := range pending {
-		if intents >= limit {
-			break
-		}
-		intents++
+	for _, rec := range pending[:min(len(pending), max(limit-spent, 0))] {
 		state, err := p.Deliver(ctx, Intent{ID: rec.ID, Work: rec.Work, Number: rec.Number, Body: rec.Body, ReplyTo: rec.ReplyTo, Review: rec.Review, Durable: true, Derived: rec.Derived, Writer: rec.Writer})
 		switch {
 		case err != nil:
-			if stop := fail("comment", err); stop != nil {
-				return res, stop
+			if stop := res.fail("comment", err); stop != nil {
+				return stop
 			}
 		case state == "recovered":
 			res.Recovered++
@@ -894,17 +930,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			res.Posted++
 		}
 	}
-	if err := p.redriveIssues(ctx, limit, func(err error) error { return fail("issue", err) }); err != nil {
-		return res, err
-	}
-	reacted, err := p.acknowledge(ctx, 200)
-	res.Reacted = reacted
-	if err != nil {
-		if stop := fail("react", err); stop != nil {
-			return res, stop
-		}
-	}
-	return res, nil
+	return p.redriveIssues(ctx, limit, func(err error) error { return res.fail("issue", err) })
 }
 
 // Quiet says whether the projector has nothing to do until Work changes or a
@@ -931,32 +957,9 @@ func (p *Projector) Quiet(ctx context.Context) (quiet bool, next time.Time, err 
 				}
 			}
 		}
-		rows, err := tx.List(p.ns, "intent/")
-		if err != nil {
+		var due bool
+		if due, next, err = p.unfinished(tx); err != nil || due {
 			return err
-		}
-		for _, row := range rows {
-			var rec intentRecord
-			if json.Unmarshal(row.Value, &rec) != nil {
-				continue
-			}
-			at, ok := rec.due()
-			switch {
-			case !ok:
-			case !p.o.Now().Before(at):
-				return nil
-			case next.IsZero() || at.Before(next):
-				next = at
-			}
-		}
-		if rows, err = tx.List(p.ns, "issue-intent/"); err != nil {
-			return err
-		}
-		for _, row := range rows {
-			var rec issueRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.State != intentPosted {
-				return nil
-			}
 		}
 		var cur ackCursor
 		if _, err = p.get(tx, "ack/cursor", &cur); err != nil {
@@ -981,6 +984,39 @@ func (p *Projector) Quiet(ctx context.Context) (quiet bool, next time.Time, err 
 		return nil
 	})
 	return quiet, next, err
+}
+
+// unfinished says whether a post has a pass to finish it now, and when one
+// that was refused is next due another try, zero when none is.
+func (p *Projector) unfinished(tx storage.Tx) (due bool, next time.Time, err error) {
+	rows, err := tx.List(p.ns, "intent/")
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	for _, row := range rows {
+		var rec intentRecord
+		if json.Unmarshal(row.Value, &rec) != nil {
+			continue
+		}
+		at, ok := rec.due()
+		switch {
+		case !ok:
+		case !p.o.Now().Before(at):
+			return true, time.Time{}, nil
+		case next.IsZero() || at.Before(next):
+			next = at
+		}
+	}
+	if rows, err = tx.List(p.ns, "issue-intent/"); err != nil {
+		return false, time.Time{}, err
+	}
+	for _, row := range rows {
+		var rec issueRecord
+		if json.Unmarshal(row.Value, &rec) == nil && rec.State != intentPosted {
+			return true, time.Time{}, nil
+		}
+	}
+	return false, next, nil
 }
 
 // FinishedNotice is posted once on an issue that is still open when its

@@ -388,3 +388,33 @@ func TestEntryWaitOperationsOverTheWire(t *testing.T) {
 		t.Fatalf("a mismatched call reached Wait: %+v", planned)
 	}
 }
+
+// TestAPanicLeavesTheExtensionServing: an operation that panics fails its
+// own call, and another operation of the same process answers after it.
+func TestAPanicLeavesTheExtensionServing(t *testing.T) {
+	op := func(name string, f func() domain.Payload) extension.Operation {
+		return extension.Operation{Name: name, Handler: func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) { return f(), nil }}
+	}
+	host, s, _ := serve(t, &sdk.Extension{Manifest: manifest(), Operations: []extension.Operation{
+		op("chat.break", func() domain.Payload { var none *domain.Payload; return *none }),
+		op("chat.post", func() domain.Payload { return domain.Payload{Schema: "chat.post.v1", Data: []byte(`{}`)} }),
+	}})
+	ctx := context.Background()
+	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.Call(ctx, "configure", protocol.ConfigureParams{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.Call(ctx, "operation.call", protocol.OperationParams{Operation: "chat.break"}, nil); protocol.ErrorCode(err) != protocol.CodeInternal {
+		t.Fatalf("the operation that panics: %v, want an internal error", err)
+	}
+	if err := host.Call(ctx, "operation.call", protocol.OperationParams{Operation: "chat.post"}, nil); err != nil {
+		t.Fatalf("another operation after it: %v", err)
+	}
+	select {
+	case <-s.Done():
+		t.Fatal("the panic ended the connection")
+	default:
+	}
+}
