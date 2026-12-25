@@ -264,7 +264,12 @@ export interface LaunchPlan {
  * and policy (extension.SandboxBroker). Any error means nothing may run.
  */
 export interface SandboxBroker {
-  /** Wraps one launch; needs are the executor's own, the host merges the rest. */
+  /**
+   * Wraps one launch; needs are the executor's own, the host merges the rest.
+   * Where the wrapper's stdout or stderr is a file, the process gets a pipe
+   * that is copied into it, and the file is whole once the wrapper's process
+   * group is empty.
+   */
   plan(
     needs: SandboxNeeds,
     launch: SandboxLaunch,

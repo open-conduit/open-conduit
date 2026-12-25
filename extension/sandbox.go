@@ -65,6 +65,11 @@ func (n SandboxNeeds) Merge(o SandboxNeeds) SandboxNeeds {
 // (a short TMPDIR for its sockets); a key there has its child value restored
 // in the clear inside the sandbox, so it must never hold a secret.
 //
+// A sandboxed process never holds an output file of the executor's. Where the
+// wrapper's stdout or stderr is a file, the process gets a pipe, and a process
+// in the wrapper's group copies it into the file. The file is therefore whole
+// once that group is empty, which can be just after the wrapper exits.
+//
 // Secrets and TTY are for container launches only. Secrets (KEY=VALUE) are
 // the child's credentials: a container provider keeps them out of the
 // container's own environment (and so out of its inspect output and the

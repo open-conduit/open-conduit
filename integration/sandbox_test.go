@@ -640,7 +640,7 @@ func TestSandboxFailClosed(t *testing.T) {
 // TestSandboxProcessControl: Stop, Interrupt and Inject reach the sandboxed
 // command, and Recover adopts only a process inside the original boundary.
 func TestSandboxProcessControl(t *testing.T) {
-	cmd := `trap 'echo term > ./got-term; exit 3' TERM
+	cmd := `trap 'echo term > ./got-term; echo said as it was stopped; exit 3' TERM
 while :; do
   for f in "$OS_INBOX"/*.json; do [ -e "$f" ] && cp "$f" ./inbox-seen; done
   sleep 0.1
@@ -686,6 +686,9 @@ done`
 		_, termErr := os.Stat(filepath.Join(l.ws, "got-term"))
 		if want == extension.SandboxTerm && termErr != nil {
 			t.Error("the sandboxed command's TERM handler did not run")
+		}
+		if out, _ := os.ReadFile(l.execOutput(t)); want == extension.SandboxTerm && !strings.Contains(string(out), "said as it was stopped\n") {
+			t.Errorf("what the command said as it was stopped is not in its log:\n%s", out)
 		}
 		noneLeft(t)
 	})
@@ -892,22 +895,7 @@ func TestSandboxedShellPackageInDaemon(t *testing.T) {
 	bin := srtBinary(t)
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	d := newDrill(t)
-	cfg := map[string]any{
-		"version": 1, "settings": map[string]any{}, "connections": []any{},
-		"scopes": []any{map[string]any{
-			"id": "drill", "name": "Drill",
-			"authorization": map[string]any{"connections": []any{}, "operations": []string{"read_context", "declare_outcome"}, "read_scopes": []any{}},
-			"bindings": []any{map[string]any{"name": "run", "executor": "shell", "requires": map[string]any{"toolbelt": "cli"}, "operations": []string{"read_context", "declare_outcome"}, "secret_names": []any{},
-				"config":  map[string]any{"command": `os outcome completed --summary sandboxed --schema core.turn.v1 --data '{"status":"done"}' --request-id done >/dev/null`},
-				"sandbox": map[string]any{"provider": "srt", "config": map[string]any{"sockets": []string{"{toolbelt}"}, "unix_sockets": "all"}}}},
-			"routes":      []any{map[string]any{"name": "incoming", "handler": "manual", "binding": "run", "active_policy": "queue", "config": map[string]any{}}},
-			"secret_refs": map[string]any{},
-		}},
-	}
-	raw, _ := json.Marshal(cfg)
-	if err := os.WriteFile(d.config, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	d.sandboxedShell(`os outcome completed --summary sandboxed --schema core.turn.v1 --data '{"status":"done"}' --request-id done >/dev/null`)
 	d.start("")
 	if _, err := d.submit("drill.sandboxed"); err != nil {
 		t.Fatal(err)

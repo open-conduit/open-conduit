@@ -45,12 +45,10 @@ const openaiHost = "api.openai.com"
 // thread its events say it started and "s" once they say its turn did. Those
 // are codex's first events, so pass reads its output a line at a time only
 // until it has both, and tee takes the rest: read takes nothing past its line
-// from a pipe. (macOS's cat won't do: it looks at the file it writes to, which
-// is one of the host's records, and Seatbelt refuses that.) Nothing is opened
-// by name while codex runs, as a copy tee made would be: codex may have removed
-// a file by then, and Seatbelt refuses to open /dev/fd. pass outlives a stop's
-// signals, so what codex says as it ends is kept; what turn learns, and codex's
-// status, come past the pipe on 3.
+// from a pipe. Nothing is opened by name while codex runs, as a copy tee made
+// would be: codex may have removed a file by then, and Seatbelt refuses to open
+// /dev/fd. pass outlives a stop's signals, so what codex says as it ends is
+// kept; what turn learns, and codex's status, come past the pipe on 3.
 var shellDriver = `d=$1 t=$2 s=$3 h=$4 nl='
 '; shift 4
 pass() {
