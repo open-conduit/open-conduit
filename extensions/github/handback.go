@@ -197,7 +197,7 @@ func (t *Tools) agentBehind(c Cond, w domain.Work) bool {
 		for _, k := range w.CorrelationKeys {
 			switch c.Kind {
 			case CondPR:
-				if k.Source == s.Settings.Namespace && (k.ExternalID == PullKey(c.Number()) || k.ExternalID == PullRequestKey(c.Number())) {
+				if n, ok := ParsePullRequestKey(k.ExternalID); k.Source == s.Settings.Namespace && (k.ExternalID == PullKey(c.Number()) || ok && n == c.Number()) {
 					return true
 				}
 			case CondIssue:

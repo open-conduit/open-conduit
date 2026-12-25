@@ -60,13 +60,13 @@ const unscheduledLabel = "label:unscheduled"
 // agent comments on its issue or PR.
 const peerLabel = "comment:peer"
 
-// peerComments is the agent comments on the Work's own key that don't come
+// peerComments is the agent comments on the Work's issue or PR that don't come
 // from the Work itself. Agent comments can't join waitInputTypes: the
 // agent's own, its wait's reason comment among them, would wake it too. One
 // that reached the Work too late for its turn counts, though it came before
 // the wait (extension.Dependency.FromNow).
 func peerComments(b *bound) extension.Dependency {
-	return peerCommentsOn(b, peerLabel, b.key, b.number)
+	return peerCommentsOn(b, peerLabel, newsKey(b.key), b.number)
 }
 
 // ownedPeerComments is peerComments for Work without an issue: the agent
@@ -424,8 +424,10 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 				return r, err
 			}
 			filter := filterPayload(dependencyFilter{Kind: "turn", Repo: repo, Number: c.Number(), State: c.On, Work: string(b.work.ID), Since: since, Item: item})
-			r.dep.SourceKey = domain.CorrelationKey{Source: codeSrc.Settings.Namespace, ExternalID: PullRequestKey(c.Number())}
 			r.dep.Types, r.dep.FromNow, r.dep.Filter = []string{domain.TypeTurnEnded}, since == nil, filter
+			if err = t.fromAgent(ctx, &r, domain.CorrelationKey{Source: codeSrc.Settings.Namespace, ExternalID: PullRequestKey(c.Number())}); err != nil {
+				return r, err
+			}
 			opener := r.dep
 			opener.ID = c.String() + "/opener"
 			opener.SourceKey = domain.CorrelationKey{Source: codeSrc.Settings.Namespace, ExternalID: PullKey(c.Number())}
@@ -465,9 +467,38 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 			}
 			r.dep.Types, r.dep.FromNow = []string{domain.TypeTurnEnded}, since == nil
 			r.dep.Filter = filterPayload(dependencyFilter{Kind: "turn", Repo: repo, Number: c.Number(), State: c.On, Work: string(b.work.ID), Since: since, Item: item})
+			if err = t.fromAgent(ctx, &r, r.dep.SourceKey); err != nil {
+				return r, err
+			}
 		}
 	}
 	return r, nil
+}
+
+// fromAgent points r, a wait for a turn of the agent on item, at the keys
+// that agent's turns come on. The host publishes a turn on the keys its Work
+// owns, which for a later claim of the item isn't the item's own (claimKey).
+// The next claim's key counts too, so that the wait still ends when the item
+// is claimed again while it lasts.
+func (t *Tools) fromAgent(ctx context.Context, r *resolvedCond, item domain.CorrelationKey) error {
+	var nth int
+	if err := storage.View(ctx, t.o.Store, t.o.Now(), func(tx storage.Tx) error {
+		nth = 1
+		w, err := holderInTx(tx, item)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		nth = max(claimOf(w, item), 1)
+		return err
+	}); err != nil {
+		return err
+	}
+	r.dep.SourceKey = claimKey(item, nth)
+	next := r.dep
+	next.ID += "/next"
+	next.SourceKey = claimKey(item, nth+1)
+	r.more = append(r.more, next)
+	return nil
 }
 
 // waitPlan translates github.wait (an agent parking its turn) or
@@ -721,7 +752,8 @@ func (t *Tools) keepHeld(ctx context.Context, b *bound, h *Hold, resolved []reso
 
 // latestHold is the latest hold marker on an issue: its body, then the
 // comments of those who may set one (setsHold), in order. A cancel marker
-// drops the hold.
+// drops the hold. On an issue claimed again by hand, only what was said since
+// counts (bound.predates): the person who claimed it started afresh.
 // unscheduled reports that the issue no longer carries the scheduled label.
 // It leaves b.issue with the labels and authors the hold route goes by now
 // (asRouted), so the rest of the call reads the same ones.
@@ -741,7 +773,9 @@ func (t *Tools) latestHold(ctx context.Context, b *bound) (h *Hold, cancelled, u
 		}
 	}
 	var found *Hold
-	if h, ok := HoldIn(i.Body); ok {
+	_, nth := splitClaim(b.key)
+	again := nth > 1
+	if h, ok := HoldIn(i.Body); ok && !again {
 		found = &h
 	}
 	comments, err := b.issue.Client.IssueComments(ctx, repo, b.number, time.Time{})
@@ -751,7 +785,7 @@ func (t *Tools) latestHold(ctx context.Context, b *bound) (h *Hold, cancelled, u
 	setters := map[string]bool{}
 	for _, c := range comments {
 		h, ok := HoldIn(c.Body)
-		if !ok {
+		if !ok || again && b.predates(c) {
 			continue
 		}
 		who := strings.ToLower(c.User.Login) + "\x00" + c.Association
@@ -770,6 +804,15 @@ func (t *Tools) latestHold(ctx context.Context, b *bound) (h *Hold, cancelled, u
 		return nil, true, unscheduled, nil
 	}
 	return found, false, unscheduled, nil
+}
+
+// predates reports whether a comment is from before the Work: another Work
+// wrote it, whenever it was posted, or a person did before the Work was made.
+func (b *bound) predates(c rawComment) bool {
+	if a := ParseAgent(c.Body); a != nil && a.Work != "" {
+		return a.Work != string(b.work.ID)
+	}
+	return c.CreatedAt != nil && c.CreatedAt.Before(b.work.CreatedAt)
 }
 
 // setsHold reports whether a comment's marker counts: its author is one

@@ -2020,13 +2020,6 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 			}
 			continue
 		}
-		target, er := potentiallyTargets(tx, prior.Event, work)
-		if er != nil {
-			return false, er
-		}
-		if !target {
-			continue
-		}
 		scope, er := scopeForEvent(tx, prior)
 		if er != nil {
 			return false, er

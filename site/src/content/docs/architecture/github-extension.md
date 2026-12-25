@@ -274,6 +274,12 @@ A comment by anyone else who is heard is input, but waits for a manual retry.
 **Labels decide only this claim.**
 Work's lifecycle never reads them.
 
+**A claim by hand starts an issue again** once its Work has ended, whether it was cancelled, failed or completed.
+The new Work succeeds the old one under a key of its own, `issue/N/claim/2`, then `/claim/3` and on, and the issue's news goes to it.
+Conditions the issue was waiting for before the claim don't count for it.
+A reopened issue is claimed in its current generation, and Work left from an earlier one must end first.
+An issue whose Work ended in another scope, before its entry moved, is refused: that scope keeps its news until it is reopened.
+
 ### Pull request Work
 
 A route with `{"claim": "pull_requests"}` gives each open PR `github.pull_request` Work of its own, which owns `pull_request/N`.
@@ -285,10 +291,12 @@ It needs an entry with `track_pull_requests`, and the route trace says so when i
   A PR whose issue has Work is claimed all the same.
 - **Claimed by hand:** `open-conduit claim 34` gives a PR that is already open the Work the route would have started, by the same rules.
   Unlike an issue's claim it overrides none of them, so a refusal gives the route's reason.
+  As with an issue, it can be claimed again once its Work has ended, under `pull_request/N/claim/2` and on.
 - **Heard:** what an issue's Work hears of its PRs, and also pushes and changes of title, body or draft state.
 - **Waiting:** between passes the agent calls `github.wait`, with no condition needed.
   Its `ignore` drops news its role doesn't act on.
-- **Not claimed again:** a PR reopened after its Work completed, because the completed Work keeps the key.
+- **Not claimed again by itself:** a PR reopened after its Work completed, because the completed Work keeps the key.
+  Claim it by hand.
 
 The PR operations default to the Work's PR, and nothing labels it.
 
@@ -351,7 +359,7 @@ If GitHub's answer is lost, the extension looks for the marker before it posts a
 - **A rate limit or a refused credential** leaves the comment to a later pass.
 - **The same request with different text** is refused as `intent_conflict`.
 
-**An issue still open when its Work completes gets one notice**: the agent has finished, a comment won't reach one, and closing and reopening the issue brings one back.
+**An issue still open when its Work completes gets one notice**: the agent has finished, a comment won't reach one, and claiming the issue by hand, or closing and reopening it, brings one back.
 
 **Reactions** acknowledge what was heard: `+1` for each human comment delivered to Work.
 

@@ -17,8 +17,8 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// claimStore answers Scope and WorkByCorrelation from a fixed scope and set of
-// owned keys.
+// claimStore answers Scope, WorkByCorrelation and LiveWorks from a fixed scope
+// and set of owned keys.
 type claimStore struct {
 	scope domain.Scope
 	owned map[domain.CorrelationKey]domain.Work
@@ -36,6 +36,16 @@ func (t claimTx) WorkByCorrelation(k domain.CorrelationKey) (domain.Work, error)
 		return w, nil
 	}
 	return domain.Work{}, storage.ErrNotFound
+}
+func (t claimTx) LiveWorks() ([]domain.Work, error) {
+	var live []domain.Work
+	for k, w := range t.owned {
+		if !w.State.Terminal() {
+			w.CorrelationKeys = []domain.CorrelationKey{k}
+			live = append(live, w)
+		}
+	}
+	return live, nil
 }
 func (t claimTx) Scope(id domain.ID) (domain.Scope, error) {
 	if id != t.scope.ID {
@@ -129,7 +139,52 @@ func TestClaimActionTakesAnIssue(t *testing.T) {
 	}
 	store.owned[*plan.Event.CorrelationKey] = domain.Work{ID: "w7", State: domain.WorkRunning}
 	_, err = claim(a, n)
-	refusedAs(t, err, "already_claimed", "w7", "running")
+	refusedAs(t, err, "already_claimed", "w7", "running", "open-conduit work get w7", "open-conduit work cancel w7")
+}
+
+// Only Work that is still alive keeps an issue from being claimed. Finished
+// Work owns its keys for good, so the claim is of the key the issue's news
+// carries, whatever became of the Work on it.
+func TestClaimActionTakesAnIssueWhoseWorkFinished(t *testing.T) {
+	a, f, store := claimer(t, "", issuesRoute)
+	n := f.fake.OpenIssue("Header wobbles", "", alice)
+	first := domain.CorrelationKey{Source: ns, ExternalID: gh.IssueKey(n, "")}
+	second := domain.CorrelationKey{Source: ns, ExternalID: first.ExternalID + "/claim/2"}
+	claims := func(key domain.CorrelationKey) {
+		t.Helper()
+		if plan, err := claim(a, n); err != nil || *plan.Event.CorrelationKey != key {
+			t.Fatalf("claim: %+v %v, want key %s", plan.Event.CorrelationKey, err, key.ExternalID)
+		}
+	}
+	for _, state := range []domain.WorkState{domain.WorkCancelled, domain.WorkFailed, domain.WorkCompleted} {
+		store.owned[first] = domain.Work{ID: "w1", ScopeID: "eng", State: state}
+		claims(first)
+	}
+	for _, state := range []domain.WorkState{domain.WorkReady, domain.WorkRunning, domain.WorkWaiting} {
+		store.owned[second] = domain.Work{ID: "w2", ScopeID: "eng", State: state}
+		_, err := claim(a, n)
+		refusedAs(t, err, "already_claimed", "w2", string(state))
+	}
+	store.owned[second] = domain.Work{ID: "w2", ScopeID: "eng", State: domain.WorkCancelled}
+	claims(first)
+
+	// A reopened issue's news carries its generation's key. Work from before
+	// it was reopened has the issue all the same while it is alive.
+	f.fake.CloseIssue(n, "completed")
+	reopened := domain.CorrelationKey{Source: ns, ExternalID: gh.IssueKey(n, "reopen-"+strconv.FormatInt(f.fake.ReopenIssue(n), 10))}
+	claims(reopened)
+	store.owned[second] = domain.Work{ID: "w2", ScopeID: "eng", State: domain.WorkWaiting}
+	_, err := claim(a, n)
+	refusedAs(t, err, "already_claimed", "w2")
+	delete(store.owned, second)
+	store.owned[reopened] = domain.Work{ID: "w3", ScopeID: "eng", State: domain.WorkFailed}
+	claims(reopened)
+
+	// Finished Work in another scope keeps the issue's news there, so Work
+	// here would never hear it.
+	store.owned[reopened] = domain.Work{ID: "w3", ScopeID: "old", State: domain.WorkFailed}
+	_, err = claim(a, n)
+	refusedAs(t, err, "other_scope", "scope old", "w3", "reopen it")
 }
 
 // A PR is claimed on its own key, carrying the PR as a scan observes it, by
@@ -200,8 +255,8 @@ func TestClaimActionRefusesAPull(t *testing.T) {
 	}
 }
 
-// A PR with Work is not claimed again, though that Work has finished: it keeps
-// the PR's key. Work on the issue the PR belongs to doesn't count.
+// A PR with Work of its own is not claimed again until that Work has finished.
+// Work on the issue the PR belongs to doesn't count.
 func TestClaimActionRefusesAnOwnedPull(t *testing.T) {
 	a, f, store := claimer(t, `,"track_pull_requests":true`, pullsRoute("reviews", ""))
 	n := f.fake.OpenPull("Steady the header", "", "header", "s1", alice)
@@ -209,9 +264,13 @@ func TestClaimActionRefusesAnOwnedPull(t *testing.T) {
 	if _, err := claim(a, n); err != nil {
 		t.Fatalf("the builder's Work kept the PR from a reviewer: %v", err)
 	}
-	store.owned[domain.CorrelationKey{Source: ns, ExternalID: gh.PullRequestKey(n)}] = domain.Work{ID: "reviewer", State: domain.WorkCompleted}
+	store.owned[domain.CorrelationKey{Source: ns, ExternalID: gh.PullRequestKey(n)}] = domain.Work{ID: "reviewer", ScopeID: "eng", State: domain.WorkWaiting}
 	_, err := claim(a, n)
-	refusedAs(t, err, "already_claimed", "reviewer", "completed")
+	refusedAs(t, err, "already_claimed", "reviewer", "waiting")
+	store.owned[domain.CorrelationKey{Source: ns, ExternalID: gh.PullRequestKey(n)}] = domain.Work{ID: "reviewer", ScopeID: "eng", State: domain.WorkCompleted}
+	if _, err := claim(a, n); err != nil {
+		t.Fatalf("a finished reviewer kept the PR from another: %v", err)
+	}
 }
 
 // A number that is nothing, an issue where only PRs are read, and an answer
@@ -261,11 +320,23 @@ func TestRouteManualClaimOfAPull(t *testing.T) {
 	if d := matchRoute(t, scope, pulls, claimed(pull), &domain.Work{ID: "w", Kind: gh.WorkKindPull}); d.Match {
 		t.Fatalf("a claim fed existing Work: %+v", d)
 	}
+	prKey := domain.CorrelationKey{Source: ns, ExternalID: gh.PullRequestKey(7)}
+	done := &domain.Work{ID: "w", Kind: gh.WorkKindPull, State: domain.WorkCompleted, CorrelationKeys: []domain.CorrelationKey{prKey}}
+	again := matchRoute(t, scope, pulls, claimed(pull), done)
+	if !again.Match || !again.Successor || again.Kind != gh.WorkKindPull || again.Deliver != extension.DeliverRoute || len(again.AttachKeys) != 1 || again.AttachKeys[0].ExternalID != prKey.ExternalID+"/claim/2" ||
+		again.Display == nil || again.Display.Title != pull.Title || string(again.Context.Data) != string(d.Context.Data) {
+		t.Fatalf("a PR claimed again after its Work finished: %+v", again)
+	}
+	if d := matchRoute(t, scope, pulls, event(gh.TypePullOpen, prKey.ExternalID, gh.SchemaPull, pull), done); d.Successor {
+		t.Fatalf("a push succeeded finished Work: %+v", d)
+	}
 	fork, draft := pull, pull
 	fork.Fork, draft.Draft = true, true
 	for name, p := range map[string]gh.PullPayload{"fork": fork, "draft": draft} {
-		if d := matchRoute(t, scope, pulls, claimed(p), nil); d.Match {
-			t.Fatalf("a claimed %s was taken: %+v", name, d)
+		for _, w := range []*domain.Work{nil, done} {
+			if d := matchRoute(t, scope, pulls, claimed(p), w); d.Match {
+				t.Fatalf("a claimed %s was taken: %+v", name, d)
+			}
 		}
 	}
 	for _, source := range []string{"execution/x", "core.manual", ns} {

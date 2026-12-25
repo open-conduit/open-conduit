@@ -124,13 +124,13 @@ func routeAuthors(routes []domain.Route, w domain.Work) []string {
 	return nil
 }
 
-// authorsNamedFor is routeAuthors for the Work that owns key, by the config
-// as it is now: none while nothing owns it.
+// authorsNamedFor is routeAuthors for the Work that news on key reaches
+// (holderInTx), by the config as it is now: none while nothing owns it.
 func authorsNamedFor(ctx context.Context, store storage.Store, now time.Time, key domain.CorrelationKey) ([]string, error) {
 	var out []string
 	err := storage.View(ctx, store, now, func(tx storage.Tx) error {
 		out = nil
-		w, err := tx.WorkByCorrelation(key)
+		w, err := holderInTx(tx, key)
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil
 		}

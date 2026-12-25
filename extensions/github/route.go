@@ -97,17 +97,18 @@ func ValidateRoute(data json.RawMessage) error {
 
 // TypeClaimRequested is an operator's claim by hand: the Event of the
 // entry's "claim" action (Actions), accepted under extension.ActionSource,
-// whose correlation key is the entry's `issue/N` or `pull_request/N`. It
+// whose correlation key is the one the entry's news of the issue or PR
+// carries: `issue/N`, its generation's once reopened, or `pull_request/N`. It
 // creates Work for the issue whatever its labels (a manual claim overrides
 // routes). A PR's carries the PR (SchemaPull), and creates Work where a
-// pull_requests route admits it. The same Event posted any other way claims
-// nothing.
+// pull_requests route admits it. Work that had the item and has finished is
+// succeeded (claimed). The same Event posted any other way claims nothing.
 const TypeClaimRequested = "github.claim.requested"
 
 // claimSource is the entry a TypeClaimRequested Event names, or false for one
 // that didn't come from the claim action.
 func claimSource(e domain.Event) (string, bool) {
-	if e.Source != extension.ActionSource || e.CorrelationKey == nil {
+	if e.Source != extension.ActionSource || e.CorrelationKey == nil || newsKey(*e.CorrelationKey) != *e.CorrelationKey {
 		return "", false
 	}
 	return e.CorrelationKey.Source, true
@@ -293,7 +294,11 @@ func (s Settings) pullRefusal(p PullPayload) string {
 // issues, saying what the Work is when the input tells (display).
 func (r Route) Match(ctx context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
 	d, err := r.match(ctx, in)
-	if err == nil && d.Match && d.Deliver != extension.DeliverNone {
+	switch {
+	case err != nil || !d.Match || d.Deliver == extension.DeliverNone:
+	case d.Successor:
+		d.Display = displayAgain(*in.Work, in.Event.Event)
+	default:
 		d.Display = display(in.Work, in.Event.Event)
 	}
 	return d, err
@@ -325,7 +330,7 @@ func (r Route) match(_ context.Context, in extension.RouteInput) (extension.Rout
 	default:
 		d = r.matchIssue(in, rc)
 	}
-	if in.Work != nil && in.Work.Kind != WorkKindHeld && d.Match && d.Deliver == extension.DeliverRoute {
+	if in.Work != nil && in.Work.Kind != WorkKindHeld && d.Match && !d.Successor && d.Deliver == extension.DeliverRoute {
 		// News of existing Work doesn't say who opened the issue or PR, so
 		// the first route to hear it may not be the one that claimed the
 		// Work, which stays with the agent it has. A held issue's Work runs
@@ -370,8 +375,8 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 		if _, ok := ParsePullRequestKey(e.CorrelationKey.ExternalID); ok {
 			return extension.Skip("a claim of a PR, for a pull_requests route")
 		}
-		if _, generation, ok := ParseIssueKey(e.CorrelationKey.ExternalID); !ok || generation != "" {
-			return extension.Skip("a claim names an issue number")
+		if _, _, ok := ParseIssueKey(e.CorrelationKey.ExternalID); !ok {
+			return extension.Skip("a claim names an issue")
 		}
 	}
 	s, ok := settingsFor(in.Scope, source)
@@ -383,14 +388,14 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 	}
 	if e.Type == TypeClaimRequested {
 		// A manual claim overrides the admission labels.
-		// It never feeds existing Work, which already owns the issue.
-		if in.Work != nil {
+		// It never feeds Work that is still alive, which has the issue.
+		if in.Work != nil && !in.Work.State.Terminal() {
 			return extension.Skip("the issue already has Work")
 		}
 		if len(rc.Authors) > 0 {
 			return extension.Skip("a claim by hand doesn't say who opened the issue; an issues route without authors takes it")
 		}
-		return extension.RouteDecision{Match: true, Kind: WorkKind, Reason: "claimed by hand"}
+		return claimed(in, extension.RouteDecision{Match: true, Kind: WorkKind, Reason: "claimed by hand"})
 	}
 	if in.Work == nil {
 		if e.Type != TypeIssueOpen || e.Data.Schema != SchemaIssue {
@@ -589,7 +594,7 @@ func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.Rout
 	if !ok || !s.TrackPulls {
 		return extension.Skip("no github entry in this scope tracks the pull requests of " + source + " (track_pull_requests)")
 	}
-	if in.Work == nil {
+	if in.Work == nil || e.Type == TypeClaimRequested && in.Work.State.Terminal() {
 		if !starts {
 			return extension.Skip("only an open PR starts Work")
 		}
@@ -621,6 +626,7 @@ func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.Rout
 		if e.Type == TypeClaimRequested {
 			data, _ := json.Marshal(pullClaim{Number: number, State: pullDigest(p)})
 			d.Context = domain.Payload{Schema: SchemaClaim, Data: data}
+			d = claimed(in, d)
 		}
 		return d
 	}
