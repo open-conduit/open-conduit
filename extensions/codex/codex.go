@@ -446,7 +446,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 		inputs = extension.MergeInputs(inputs, rec.Taken)
 	}
 	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(inputs))
-	text = strings.TrimSpace(unansweredNote(rec.Unanswered) + "\n\n" + text)
+	note := unansweredNote(rec.Unanswered)
+	if note == "" && thread != "" {
+		note = cutOffNote(rec.Taken, inputs)
+	}
+	text = strings.TrimSpace(note + "\n\n" + text)
 	text = strings.TrimSpace(text + "\n\n" + held.AskNote(thread != ""))
 	if held.Remade {
 		text = strings.TrimSpace(text + "\n\n" + remadeNote(held.RemadeNote))

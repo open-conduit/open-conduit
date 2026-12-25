@@ -371,6 +371,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		inputs = extension.MergeInputs(inputs, rec.Taken)
 	}
 	args, text := body(d.Kind, expand(cfg.Args, r.Work), rec.Handoff, e.o.Render(inputs))
+	if d.Resume {
+		text = strings.TrimSpace(cutOffNote(rec.Taken, inputs) + "\n\n" + text)
+	}
 	additions := projectAdditions(workdir, cfg.Playbook)
 	if site != "" || held.Unmade {
 		additions = siteAdditions(siteFiles, cfg.Playbook)

@@ -107,9 +107,13 @@ func TestResumedTurnThatDiesUnsavedIsToldAgain(t *testing.T) {
 		t.Fatalf("a turn whose message codex saved: %+v, consumed %v", res.Outcome, res.ConsumedInputs)
 	}
 	run(t, e, request("work-r", "exec-r4", ok))
-	for _, call := range []string{"call-2", "call-3", "call-4"} {
-		if !strings.Contains(f.read(call), "\nresume\n") {
-			t.Fatalf("%s left the Work's thread:\n%s", call, f.read(call))
+	// Only the last is sent back to a message its thread has unanswered.
+	for n, cut := range map[string]bool{"2": false, "3": false, "4": true} {
+		if !strings.Contains(f.read("call-"+n), "\nresume\n") {
+			t.Fatalf("turn %s left the Work's thread:\n%s", n, f.read("call-"+n))
+		}
+		if in := f.read("stdin-" + n); strings.Contains(in, "## Your last turn was cut off") != cut {
+			t.Fatalf("turn %s was told that the one before it was cut off: %t\n%s", n, !cut, in)
 		}
 	}
 }

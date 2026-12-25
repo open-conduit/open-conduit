@@ -87,8 +87,14 @@ exit 1
 					}
 					return n, nil
 				}})
-			if resumed := strings.Contains(slices.Clone(h.invocations())[len(h.invocations())-1], "resume=1"); resumed != (c.took && !c.lost) {
+			resumed := strings.Contains(slices.Clone(h.invocations())[len(h.invocations())-1], "resume=1")
+			if resumed != (c.took && !c.lost) {
 				t.Errorf("the retry resumed: %t", resumed)
+			}
+			// Only a session that has the message unanswered is sent back to it.
+			prompts := h.prompts()
+			if told := strings.Contains(prompts[len(prompts)-1], "## Your last turn was cut off"); told != resumed {
+				t.Errorf("the retry was told that its last turn was cut off: %t, and resumed: %t", told, resumed)
 			}
 		})
 	}
