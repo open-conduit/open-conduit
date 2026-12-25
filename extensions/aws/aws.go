@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -70,6 +71,9 @@ type Options struct {
 	// Getenv replaces the package's environment, which the secret
 	// provider reads its region and endpoint from (tests).
 	Getenv func(string) string
+	// Log is where the artifact store says what it couldn't clear up
+	// (default stderr, the provider's log; tests).
+	Log io.Writer
 }
 
 type entry struct {

@@ -103,6 +103,10 @@ func (s *Server) s3(w http.ResponseWriter, r *http.Request, body []byte) {
 		maxKeys, _ := strconv.Atoi(q.Get("max-keys"))
 		s.s3List(w, key, q.Get("prefix"), q.Get("delimiter"), q.Get("start-after"), q.Get("continuation-token"), maxKeys)
 	case r.Method == http.MethodGet && q.Has("uploads"):
+		if s.RefuseUploadListing != "" {
+			s3Fail(w, 403, s.RefuseUploadListing)
+			return
+		}
 		s.s3Uploads(w, key, q.Get("prefix"), q.Get("key-marker"), q.Get("upload-id-marker"))
 	case r.Method == http.MethodPost && q.Has("uploads"):
 		s.next++

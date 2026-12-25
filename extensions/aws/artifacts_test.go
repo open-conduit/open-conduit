@@ -65,7 +65,7 @@ func fixtureKeys(context.Context) (Keys, error) {
 // testBackend copies in parts of 3 bytes above maxCopy, so a multipart
 // copy of the suite's small contents has several parts in flight.
 func testBackend(part, maxCopy int64) *artifactBackend {
-	return &artifactBackend{o: Options{Now: time.Now, Backoff: func(int) time.Duration { return 0 }}, keys: fixtureKeys, part: part, maxCopy: maxCopy, copyPart: 3}
+	return &artifactBackend{o: Options{Now: time.Now, Backoff: func(int) time.Duration { return 0 }, Log: os.Stderr}, keys: fixtureKeys, part: part, maxCopy: maxCopy, copyPart: 3}
 }
 
 // testInstallation is the installation the tests claim stores for.
@@ -241,6 +241,41 @@ func TestS3ArtifactOpenClearsUpDeadWriters(t *testing.T) {
 	}
 	if keys := fake.Keys(pending); len(keys) != 1 || keys[0] != pending+"aa" {
 		t.Fatalf("pending objects after the sweep: %v", keys)
+	}
+}
+
+// An identity may be kept from listing uploads on purpose, so that refusal
+// is logged as what it means and any other as the fault it is. Either way
+// the store opens and stale pending objects are cleared up.
+func TestS3ArtifactSweepWithoutUploadListing(t *testing.T) {
+	for _, c := range []struct{ code, log string }{
+		{"AccessDenied", "aws artifact store: not allowed to list unfinished uploads (s3:ListBucketMultipartUploads), so clearing them up is left to the bucket's lifecycle rules\n"},
+		{"RequestTimeTooSkewed", "aws artifact store: listing unfinished uploads: s3 refused the call: RequestTimeTooSkewed (403)\n"},
+	} {
+		t.Run(c.code, func(t *testing.T) {
+			fake, location := artifactFake(t)
+			fake.RefuseUploadListing = c.code
+			loc := location()
+			at, _ := ParseArtifactLocation(loc)
+			pending := at.Bucket + "/" + at.root() + "pending/"
+			fake.PutObject(pending+"zz1", []byte("a dead writer's"))
+			fake.Age(s3Stale + time.Hour)
+			b := testBackend(s3PartSize, s3MaxCopy)
+			var log strings.Builder
+			b.o.Log = &log
+			s, err := b.Open(context.Background(), loc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			swept(t, s)
+			if log.String() != c.log {
+				t.Errorf("logged %q, want %q", log.String(), c.log)
+			}
+			if keys := fake.Keys(pending); len(keys) != 0 {
+				t.Errorf("pending objects after the sweep: %v", keys)
+			}
+		})
 	}
 }
 

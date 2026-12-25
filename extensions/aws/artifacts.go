@@ -75,6 +75,9 @@ func ArtifactBackend(o Options) storage.ArtifactBackend {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	if o.Log == nil {
+		o.Log = os.Stderr
+	}
 	keys := (&Ambient{Getenv: o.Getenv, Now: o.Now}).Keys
 	if o.Ambient != nil {
 		keys = o.Ambient("")
@@ -722,13 +725,12 @@ func (a *s3Artifacts) Close() error {
 // sweep clears up after writers that died: multipart uploads under
 // pending/ and pending objects a commit didn't remove, once they are
 // s3Stale old, reading every page of both listings. It is best effort,
-// stops when the store closes, and says on stderr (the provider's log)
-// what it couldn't do.
+// stops when the store closes, and logs what it couldn't do.
 func (a *s3Artifacts) sweep(ctx context.Context) {
 	cutoff := a.s3.o.Now().Add(-s3Stale)
 	logf := func(format string, args ...any) {
 		if ctx.Err() == nil {
-			fmt.Fprintf(os.Stderr, "aws artifact store: "+format+"\n", args...)
+			fmt.Fprintf(a.s3.o.Log, "aws artifact store: "+format+"\n", args...)
 		}
 	}
 	keyMarker, idMarker := "", ""
@@ -751,6 +753,13 @@ func (a *s3Artifacts) sweep(ctx context.Context) {
 		}
 		if err == nil && xml.Unmarshal(raw, &page) != nil {
 			err = errors.New("s3: answer unreadable")
+		}
+		var refused *s3Error
+		if errors.As(err, &refused) && refused.Code == "AccessDenied" {
+			// Not a fault: S3 can't limit this permission to a prefix, so an
+			// identity that shares its bucket may be meant to go without it.
+			logf("not allowed to list unfinished uploads (s3:ListBucketMultipartUploads), so clearing them up is left to the bucket's lifecycle rules")
+			break
 		}
 		if err != nil {
 			logf("listing unfinished uploads: %v", err)

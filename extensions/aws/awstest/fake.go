@@ -69,6 +69,10 @@ type Server struct {
 	// without If-None-Match: *, as a policy requiring s3:if-none-match
 	// does: a write-once bucket.
 	RequireConditionalWrites bool
+	// RefuseUploadListing, when set, is the error code every listing of
+	// multipart uploads is refused with (403): AccessDenied for an identity
+	// without s3:ListBucketMultipartUploads.
+	RefuseUploadListing string
 	// S3PageSize bounds a listing's page; zero is 1000.
 	S3PageSize int
 	// InvalidRequest answers a Secrets Manager call it returns true for
