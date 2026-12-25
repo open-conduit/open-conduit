@@ -163,6 +163,9 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 		d.Summary = extension.Clip(strings.TrimSuffix(said, ": "), extension.MaxEventSummary)
 	case TypeClaimRequested:
 		d.Speaker, d.Summary = extension.SpeakerPerson, "claimed the issue by hand"
+		if p, ok := claimedPull(e); ok {
+			d.Summary, d.Links = fmt.Sprintf("claimed PR #%d by hand", p.Number), linkTo(fmt.Sprintf("PR #%d", p.Number), p.URL)
+		}
 	case TypeDependencyMet:
 		var p struct {
 			SourceType string `json:"source_type"`

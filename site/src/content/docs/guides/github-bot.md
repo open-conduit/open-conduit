@@ -202,7 +202,7 @@ Open Conduit can give each newly opened PR its own reviewer, alongside the agent
 
    Each repository can add to it in `.open-conduit/playbooks/review-pr.md`.
 
-Run `open-conduit config check` and apply as in step 4. PRs opened while the daemon was down are claimed at the next reconcile.
+Run `open-conduit config check` and apply as in step 4. PRs opened while the daemon was down are claimed at the next reconcile. To have a PR that was already open reviewed now, claim it by its number: `open-conduit claim 34`.
 
 A PR on an issue's branch, or one that says `Closes #12`, belongs to that issue's Work and is also claimed as its own Work, which the reviewer works. The builder hears the reviewer's reviews as another agent's comments, and the reviewer hears the builder's replies and pushes, so the two can go back and forth until the PR is ready.
 

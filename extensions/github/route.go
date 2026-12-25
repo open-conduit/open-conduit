@@ -97,10 +97,42 @@ func ValidateRoute(data json.RawMessage) error {
 
 // TypeClaimRequested is an operator's claim by hand: the Event of the
 // entry's "claim" action (Actions), accepted under extension.ActionSource,
-// whose correlation key is the entry's `issue/N`. It creates Work for the
-// issue whatever its labels (a manual claim overrides routes). The same
-// Event posted any other way claims nothing.
+// whose correlation key is the entry's `issue/N` or `pull_request/N`. It
+// creates Work for the issue whatever its labels (a manual claim overrides
+// routes). A PR's carries the PR (SchemaPull), and creates Work where a
+// pull_requests route admits it. The same Event posted any other way claims
+// nothing.
 const TypeClaimRequested = "github.claim.requested"
+
+// claimSource is the entry a TypeClaimRequested Event names, or false for one
+// that didn't come from the claim action.
+func claimSource(e domain.Event) (string, bool) {
+	if e.Source != extension.ActionSource || e.CorrelationKey == nil {
+		return "", false
+	}
+	return e.CorrelationKey.Source, true
+}
+
+// pullClaim is the context (SchemaClaim) of a PR's Work that a claim by hand
+// started. State is the PR's state the claim gave it (pullDigest). A PR claimed
+// before any scan or webhook brought it is observed for the first time only
+// afterwards, which is no news to that Work unless the PR changed meanwhile.
+type pullClaim struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
+}
+
+// pullDigest identifies everything an observation of a PR says of it.
+func pullDigest(p PullPayload) string {
+	data, _ := json.Marshal(p)
+	return digest(string(data))
+}
+
+// claimedAs reports whether w was started by a claim of a PR in the state p.
+func claimedAs(w domain.Work, p PullPayload) bool {
+	var c pullClaim
+	return w.Context.Schema == SchemaClaim && json.Unmarshal(w.Context.Data, &c) == nil && c.State == pullDigest(p)
+}
 
 // Route is the deterministic `github` route handler: the adapter's opt-in/skip
 // claim policy and input selection. It reads only the detached Event, Scope
@@ -331,13 +363,16 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 	}
 	if e.Type == TypeClaimRequested {
 		// Only the claim action claims by hand; the key names the entry's issue.
-		if e.Source != extension.ActionSource || e.CorrelationKey == nil {
+		var ok bool
+		if source, ok = claimSource(e); !ok {
 			return extension.Skip("a claim comes only from the claim action")
+		}
+		if _, ok := ParsePullRequestKey(e.CorrelationKey.ExternalID); ok {
+			return extension.Skip("a claim of a PR, for a pull_requests route")
 		}
 		if _, generation, ok := ParseIssueKey(e.CorrelationKey.ExternalID); !ok || generation != "" {
 			return extension.Skip("a claim names an issue number")
 		}
-		source = e.CorrelationKey.Source
 	}
 	s, ok := settingsFor(in.Scope, source)
 	if !ok {
@@ -528,7 +563,8 @@ func ownHistory(reason string, sure bool) extension.RouteDecision {
 }
 
 // matchPull is a pull_requests route: it creates Work for an open PR's
-// copy and selects that Work's input. It never touches an issue's Work, so
+// copy, or for one claimed by hand that it would admit just the same, and
+// selects that Work's input. It never touches an issue's Work, so
 // the issue's Work and the PR's each hear their own copy of the PR's news.
 func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.RouteDecision {
 	e := in.Event.Event
@@ -539,17 +575,28 @@ func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.Rout
 	if !ok {
 		return extension.Skip("not a pull request's own copy")
 	}
-	s, ok := settingsFor(in.Scope, e.Source)
+	source, starts, reason := e.Source, e.Type == TypePullOpen, "an open PR its author and head admit"
+	if e.Type == TypeClaimRequested {
+		if source, starts = claimSource(e); !starts {
+			return extension.Skip("a claim comes only from the claim action")
+		}
+		reason = "claimed by hand"
+	}
+	var p PullPayload
+	readable := e.Data.Schema == SchemaPull && json.Unmarshal(e.Data.Data, &p) == nil
+	s, ok := settingsFor(in.Scope, source)
 	if !ok || !s.TrackPulls {
-		return extension.Skip("no github entry in this scope tracks the pull requests of " + e.Source + " (track_pull_requests)")
+		return extension.Skip("no github entry in this scope tracks the pull requests of " + source + " (track_pull_requests)")
 	}
 	if in.Work == nil {
-		if e.Type != TypePullOpen || e.Data.Schema != SchemaPull {
+		if !starts {
 			return extension.Skip("only an open PR starts Work")
 		}
-		var p PullPayload
-		if json.Unmarshal(e.Data.Data, &p) != nil || p.Number != number {
+		if !readable || p.Number != number {
 			return extension.Skip("the PR data is unreadable")
+		}
+		if p.Merged {
+			return extension.Skip("the PR is merged")
 		}
 		if p.State != "open" {
 			return extension.Skip("the PR is " + p.State)
@@ -560,15 +607,21 @@ func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.Rout
 		if reason := rc.authorSkip("PR", p.Author); reason != "" {
 			return extension.Skip(reason)
 		}
+		author := p
 		if len(rc.Authors) > 0 {
 			// A login the route names is admitted by name, whatever its
 			// association (a bot's is NONE); a fork is still refused.
-			p.ByConnection = true
+			author.ByConnection = true
 		}
-		if reason := s.pullRefusal(p); reason != "" {
+		if reason := s.pullRefusal(author); reason != "" {
 			return extension.Skip(reason)
 		}
-		return extension.RouteDecision{Match: true, Kind: WorkKindPull, Reason: "an open PR its author and head admit"}
+		d := extension.RouteDecision{Match: true, Kind: WorkKindPull, Reason: reason}
+		if e.Type == TypeClaimRequested {
+			data, _ := json.Marshal(pullClaim{Number: number, State: pullDigest(p)})
+			d.Context = domain.Payload{Schema: SchemaClaim, Data: data}
+		}
+		return d
 	}
 	if in.Work.Kind != WorkKindPull {
 		return extension.Skip("not a PR's own Work")
@@ -576,7 +629,12 @@ func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.Rout
 	// The same news an issue's Work hears about its PRs, and new versions
 	// of the open PR (a push, a retitle, a draft change) as well.
 	switch e.Type {
+	case TypeClaimRequested:
+		return extension.Skip("the PR already has Work")
 	case TypePullOpen:
+		if readable && claimedAs(*in.Work, p) {
+			return ownHistory("the PR as it was when it was claimed by hand", true)
+		}
 		return extension.RouteDecision{Match: true, Reason: "the PR changed (a push, or its title, body or draft state)"}
 	case TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
 		return extension.RouteDecision{Match: true, Reason: "news for the PR's agent"}

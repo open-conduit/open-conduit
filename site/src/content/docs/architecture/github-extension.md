@@ -266,6 +266,8 @@ It needs an entry with `track_pull_requests`, and the route trace says so when i
 - **Claimed:** an open PR that isn't a draft (unless `drafts`), isn't from a fork (unless `admit.forks`), and whose author the route's `authors` names or, when it has none, `admit` admits.
   A draft is claimed once it is ready for review.
   A PR whose issue has Work is claimed all the same.
+- **Claimed by hand:** `open-conduit claim 34` gives a PR that is already open the Work the route would have started, by the same rules.
+  Unlike an issue's claim it overrides none of them, so a refusal gives the route's reason.
 - **Heard:** what an issue's Work hears of its PRs, and also pushes and changes of title, body or draft state.
 - **Waiting:** between passes the agent calls `github.wait`, with no condition needed.
   Its `ignore` drops news its role doesn't act on.

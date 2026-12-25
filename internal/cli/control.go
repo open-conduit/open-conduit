@@ -419,7 +419,7 @@ func (o *operator) claim(args []string) int {
 	}
 	scope, n, ok := ParseClaim(pos[0])
 	if !ok {
-		return usageError(o.errOut, "expected an issue number, #N or SCOPE#N")
+		return usageError(o.errOut, "expected the number of an issue or PR, as N, #N or SCOPE#N")
 	}
 	if scope == "" {
 		scope = f.get("scope")

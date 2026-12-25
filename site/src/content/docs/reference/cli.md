@@ -320,7 +320,7 @@ container attach ID [--stream]
 ### `open-conduit claim`
 
 ```text
-claim [SCOPE#]N [--scope S] [--entry NAME]   start work on an issue by hand, whatever its labels (the scope's claim action); SCOPE may be left out when only one scope offers a claim
+claim [SCOPE#]N [--scope S] [--entry NAME]   start work by hand on an issue, whatever its labels, or on an open PR a pull_requests route admits (the scope's claim action); SCOPE may be left out when only one scope offers a claim
 ```
 
 ## Maintain

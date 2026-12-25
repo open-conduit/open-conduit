@@ -13,6 +13,7 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 	gh "github.com/open-conduit/open-conduit/extensions/github"
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
+	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -166,6 +167,135 @@ func TestGitHubReconcileClaimsMissedPullRequests(t *testing.T) {
 	e.sync()
 	if _, ok := e.workFor(gh.PullRequestKey(draft)); !ok {
 		t.Fatal("a draft marked ready was not claimed")
+	}
+}
+
+// claimAction invokes the entry's claim action on n as the operator does, and
+// routes what it accepts.
+func (e *toolsEnv) claimAction(n int, key string) (string, error) {
+	e.t.Helper()
+	control, err := runtime.NewControl(e.store, e.clock.Now, e.router, e.scheduler, runtime.CausalLimits{})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	_, _, message, err := control.Act(context.Background(), "github/eng/widgets", gh.Actions{Store: e.store, Ingress: e.adapter},
+		extension.ActionCall{Target: extension.ActionTarget{Scope: e.scope(ghScope)}, Action: gh.ActionClaim, Input: itoa(n), Caller: extension.LocalOperator}, key)
+	e.route()
+	return message, err
+}
+
+// A PR claimed before anything has read it is read for the first time later,
+// which wakes no one: the claim gave the Work the PR as it is. A push does.
+func TestGitHubPullRequestClaimedBeforeItIsRead(t *testing.T) {
+	e := newPullEnv(t)
+	pr := e.fake.OpenPull("Steady the header", "It wobbled.", "header", "sha1", ghAlice)
+	if _, err := e.claimAction(pr, "claim"); err != nil {
+		t.Fatal(err)
+	}
+	pull, ok := e.workFor(gh.PullRequestKey(pr))
+	if !ok {
+		t.Fatal("not claimed")
+	}
+	r := e.start(pull.ID)
+	e.must(r, gh.OpWait, "park", map[string]any{"reason": "Waiting for changes."})
+	e.finish(r, &extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Data: statusData("review")}})
+	e.sync()
+	if e.countType(gh.TypePullOpen) == 0 {
+		t.Fatal("the PR was not read")
+	}
+	if got := e.work(pull.ID); got.State != domain.WorkWaiting || len(e.queued(pull.ID)) != 0 {
+		t.Fatalf("reading the claimed PR woke the reviewer: %v %v", got.State, e.queued(pull.ID))
+	}
+	e.fake.PushPull(pr, "sha2")
+	e.sync()
+	if got := e.work(pull.ID); got.State != domain.WorkReady || !contains(e.queued(pull.ID), gh.TypePullOpen) {
+		t.Fatalf("the push did not wake the reviewer: %v %v", got.State, e.queued(pull.ID))
+	}
+}
+
+// A PR that was open, and read, before the scope reviewed PRs starts nothing
+// when a pull_requests route is added, however often it is read again. Claimed
+// by hand it gets the Work that route would have started: on the route's
+// binding, hearing the PR's later pushes, reviews and comments, and not
+// claimable twice.
+func TestGitHubPullRequestClaimedByHand(t *testing.T) {
+	e := newPullEnv(t)
+	routed := e.scope(ghScope)
+	route := func(routes []domain.Route) {
+		t.Helper()
+		if err := e.store.Transact(context.Background(), storage.Guard{Now: e.clock.Now()}, func(tx storage.Tx) error {
+			s, err := tx.Scope(ghScope)
+			if err != nil {
+				return err
+			}
+			s.Routes = routes
+			return tx.PutScope(s, s.Revision)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	route(slices.DeleteFunc(slices.Clone(routed.Routes), func(r domain.Route) bool { return r.Name == "pulls" }))
+	pr := e.fake.OpenPull("Steady the header", "It wobbled.", "header", "sha1", ghAlice)
+	e.sync()
+	_, err := e.claimAction(pr, "early")
+	refused(t, err, "no_route")
+	route(routed.Routes)
+	e.sync()
+	if w, ok := e.workFor(gh.PullRequestKey(pr)); ok {
+		t.Fatalf("a quiet PR started %s without a claim", w.ID)
+	}
+
+	if message, err := e.claimAction(pr, "first"); err != nil || message != "claimed PR "+ghRepo+"#"+itoa(pr) {
+		t.Fatalf("claim: %q %v", message, err)
+	}
+	pull, ok := e.workFor(gh.PullRequestKey(pr))
+	if !ok || pull.Kind != gh.WorkKindPull || pull.Route != "pulls" || pull.Display == nil || pull.Display.Title != "Steady the header" {
+		t.Fatalf("claimed PR's Work: %+v", pull)
+	}
+	if _, ok := e.workFor(gh.IssueKey(pr, "")); ok {
+		t.Fatal("the PR was claimed as an issue as well")
+	}
+	before := e.countType(gh.TypeClaimRequested)
+	_, err = e.claimAction(pr, "second")
+	refused(t, err, "already_claimed")
+	if e.countType(gh.TypeClaimRequested) != before {
+		t.Fatal("a refused claim left an Event")
+	}
+
+	// The reviewer runs on the PR, and reading the PR again tells it nothing.
+	r := e.start(pull.ID)
+	if got := e.bindingOf(pull.ID); got != "reviewer" {
+		t.Fatalf("the claimed PR ran on binding %q", got)
+	}
+	if ctx := e.must(r, gh.OpContext, "context", map[string]any{}); ctx["pr"] != float64(pr) || ctx["repo"] != ghRepo {
+		t.Fatalf("PR context: %v", ctx)
+	}
+	park := func(a runtime.Attempt, request string) {
+		t.Helper()
+		e.must(a, gh.OpWait, request, map[string]any{"reason": "Waiting for changes."})
+		e.finish(a, &extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Data: statusData("review")}})
+		e.sync()
+		if got := e.work(pull.ID); got.State != domain.WorkWaiting {
+			t.Fatalf("%s: not parked: %v (input %v)", request, got.State, e.queued(pull.ID))
+		}
+	}
+	park(r, "park-1")
+
+	// The PR's news reaches it, as it does Work the route started.
+	for i, news := range []struct {
+		typ string
+		do  func()
+	}{
+		{gh.TypePullOpen, func() { e.fake.PushPull(pr, "sha2") }},
+		{gh.TypeCommentHuman, func() { e.fake.AddReview(pr, ghAlice, "COMMENTED", "Have another look.") }},
+		{gh.TypeCommentHuman, func() { e.fake.AddComment(pr, ghAlice, "Any news?") }},
+	} {
+		news.do()
+		e.sync()
+		if got := e.work(pull.ID); got.State != domain.WorkReady || !contains(e.queued(pull.ID), news.typ) {
+			t.Fatalf("news %d did not wake the reviewer: %v %v", i, got.State, e.queued(pull.ID))
+		}
+		park(e.start(pull.ID), "park-"+itoa(i+2))
 	}
 }
 
