@@ -156,7 +156,11 @@ type dockerLab struct {
 	run, other, records, runRoot           string
 	port, gateway, network                 string
 	// segment is the segment the lab's bindings open (1 when zero).
-	segment  int
+	segment int
+	// held are the included folders' paths the host holds read-only, and
+	// workHome the Work's home, when the lab's bindings have them.
+	held     []extension.HeldPath
+	workHome string
 	provider *docker.Provider
 	mu       sync.Mutex
 	pins     []extension.ContainerPin
@@ -262,7 +266,9 @@ func (l *dockerLab) binding(config string, exec domain.ID, pinned *extension.Con
 		Shared:    []string{l.run},
 		RunRoot:   l.runRoot,
 		Records:   l.records,
+		Held:      func() ([]extension.HeldPath, error) { return l.held, nil },
 		Home:      l.home,
+		WorkHome:  l.workHome,
 		Pin: func(c extension.ContainerPin) error {
 			l.mu.Lock()
 			l.pins = append(l.pins, c)
@@ -537,6 +543,32 @@ func TestDockerIsolation(t *testing.T) {
 		if !strings.Contains(ginspect, want) {
 			t.Errorf("the gateway lacks %s: %s", want, ginspect)
 		}
+	}
+}
+
+// TestDockerHoldsGitConfigAgainstARename: a run can't move a clone's .git
+// aside and leave a config of its own where the host's git reads it, since
+// each directory above a read-only path is a mount of its own.
+func TestDockerHoldsGitConfigAgainstARename(t *testing.T) {
+	l := newDockerLab(t)
+	before, err := os.ReadFile(l.ws + "/.git/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err := l.launch(l.binding(l.grant(""), "rename", nil, nil), "rename",
+		`mv .git .git-moved && mkdir .git && echo run > .git/config; echo run > ./probe`, extension.SandboxNeeds{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := startWrapper(t, plan, nil)
+	if code := w.wait(t); code != 0 {
+		t.Fatalf("the run exited %d:\n%s", code, w.out.String())
+	}
+	if after, _ := os.ReadFile(l.ws + "/.git/config"); string(after) != string(before) {
+		t.Errorf(".git/config is now %q\n%s", after, w.out.String())
+	}
+	if _, err := os.Stat(l.ws + "/probe"); err != nil {
+		t.Errorf("the run could not write its workspace: %v", err)
 	}
 }
 

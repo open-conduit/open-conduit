@@ -212,6 +212,16 @@ func (p *Provider) Plan(ctx context.Context, _ extension.ResourceOwner, policy e
 	defaults := p.defaultDenies(expand, allSockets, append(append([]string{}, readAllow...), sockets...))
 	readDeny := append(expand(pol.Read.Deny), defaults...)
 
+	// What the host holds read-only is worked out against the grants, and is
+	// no need to read: a policy may deny reading it.
+	held, err := extension.HoldPaths(policy.Held, grants, append([]string{run, extension.CanonicalPath(paths.Workspace)}, needs.Write...))
+	if err != nil {
+		return extension.SandboxPlan{}, err
+	}
+	needs.ReadOnly = slices.DeleteFunc(slices.Clone(needs.ReadOnly), func(p string) bool {
+		return slices.ContainsFunc(policy.Held, func(h extension.HeldPath) bool { return extension.CanonicalPath(h.Path) == p })
+	})
+
 	// The host's denies are not the operator's to lift: a grant never
 	// reaches into one except at its own exceptions (this attempt's run
 	// directory, its workspace and what the host shares), which the host
@@ -339,7 +349,9 @@ func (p *Provider) Plan(ctx context.Context, _ extension.ResourceOwner, policy e
 	s.Filesystem.DenyRead = literals(deny)
 	s.Filesystem.AllowRead = literals(allow)
 	s.Filesystem.AllowWrite = literals(grants)
-	s.Filesystem.DenyWrite = literals(readOnly)
+	// srt's write denies win over a grant beneath them, and keep every
+	// directory above one from being renamed.
+	s.Filesystem.DenyWrite = literals(append(readOnly, held...))
 	doc, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return extension.SandboxPlan{}, err

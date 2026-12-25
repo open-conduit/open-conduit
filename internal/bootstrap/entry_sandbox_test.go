@@ -34,13 +34,18 @@ func (p *jailProvider) Adopt(context.Context, extension.SandboxPlan, int, int) e
 
 // A package's process for an entry is planned with the provider and policy
 // the entry's own sandbox names, in a fresh directory beneath the package's
-// runs, with the host's protected set denied; an entry with no sandbox, or
+// runs, with the host's protected set denied and the config of the folders
+// the config file includes held; an entry with no sandbox, or
 // of a type the package declares none for, or in a scope it isn't in, gets
 // nothing.
 func TestEntrySandboxPlansWithTheEntrysPolicy(t *testing.T) {
 	state := t.TempDir()
 	jail := &jailProvider{}
-	d := &daemon{o: Options{StateDir: state}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	file, folder := filepath.Join(t.TempDir(), "config.json"), t.TempDir()
+	if err := os.WriteFile(file, []byte(`{"includes":[{"path":"`+folder+`","parent":"org"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := &daemon{o: Options{StateDir: state, ConfigPath: file}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	d.openSandboxes()
 	d.sandboxes.providers.set(map[string]extension.SandboxProvider{"jail": jail})
 	sb := &config.Sandbox{Provider: "jail", Config: json.RawMessage(`{"network":{"allow":["api.example.com"]}}`)}
@@ -71,6 +76,9 @@ func TestEntrySandboxPlansWithTheEntrysPolicy(t *testing.T) {
 	if !slices.Contains(jail.needs.Deny, extension.CanonicalPath(state)) {
 		t.Fatalf("the state directory isn't denied: %v", jail.needs.Deny)
 	}
+	if want := (extension.HeldPath{Path: filepath.Join(folder, ".open-conduit"), Folder: folder}); !slices.Equal(jail.policy.Held, []extension.HeldPath{want}) {
+		t.Fatalf("held = %+v, want %+v", jail.policy.Held, want)
+	}
 	if got.Digest == "" || !slices.Contains(got.Argv, "server") {
 		t.Fatalf("plan = %+v", got)
 	}
@@ -78,6 +86,16 @@ func TestEntrySandboxPlansWithTheEntrysPolicy(t *testing.T) {
 		if _, _, err := plan(context.Background(), domain.ID(c.scope), c.entry, extension.SandboxNeeds{}, extension.SandboxLaunch{Argv: []string{"server"}}); !errors.Is(err, extension.ErrSandboxUnavailable) {
 			t.Errorf("%s/%s: %v, want sandbox unavailable", c.scope, c.entry, err)
 		}
+	}
+	// While the config file can't be read, what to hold can't be told.
+	if err := os.WriteFile(file, []byte(`{"includes":[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := plan(context.Background(), "org", "crm", extension.SandboxNeeds{}, extension.SandboxLaunch{Argv: []string{"server"}}); !errors.Is(err, extension.ErrSandboxUnavailable) || !strings.Contains(err.Error(), file) {
+		t.Errorf("a config file that doesn't parse: %v, want sandbox unavailable that names it", err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
 	}
 	// A need into the host's state is refused, and nothing is left behind.
 	if _, _, err := plan(context.Background(), "org", "crm", extension.SandboxNeeds{Write: []string{filepath.Join(state, "db")}}, extension.SandboxLaunch{Argv: []string{"server"}}); !errors.Is(err, extension.ErrSandboxDenied) {

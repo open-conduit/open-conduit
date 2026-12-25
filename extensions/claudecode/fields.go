@@ -10,7 +10,7 @@ func bindingFields() []protocol.FieldDecl {
 		{Name: "model"},
 		{Name: "permission_mode", Default: "bypassPermissions"},
 		{Name: "playbook", Help: "the playbook skill turns start on, as the extension's setup writes it; none (or -) starts them on the rendered Work alone"},
-		{Name: "plugin_dir"},
+		{Name: "plugin_dir", Playbooks: true},
 		{Name: "args", Help: "a template of {key}, {number} and {work}", Default: "{number}"},
 		{Name: "status_schema", Default: "core.turn.v1"},
 		{Name: "asks", Help: "which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing"},

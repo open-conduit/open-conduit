@@ -78,6 +78,7 @@ func TestDockerMountsCoverReadOnlyAndDenied(t *testing.T) {
 	}
 	want := map[string]Mount{
 		ws:                  {Target: ws},
+		ws + "/.git":        {Target: ws + "/.git"},
 		paths.Run:           {Target: paths.Run},
 		p.o.Home + "/.cfg":  {Target: p.o.Home + "/.cfg", ReadOnly: true},
 		paths.Records:       {Target: paths.Records, ReadOnly: true},
@@ -91,6 +92,17 @@ func TestDockerMountsCoverReadOnlyAndDenied(t *testing.T) {
 	for k, w := range want {
 		if got[k] != w {
 			t.Errorf("mount %s: %+v, want %+v", k, got[k], w)
+		}
+	}
+	// A directory inside something covered is never bound over it again,
+	// which would make it writable.
+	mounts, err = p.mounts(cfg, paths, extension.SandboxNeeds{ReadOnly: []string{ws + "/.git", ws + "/.git/config"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range mounts {
+		if m.Target == ws+"/.git" && !m.ReadOnly {
+			t.Errorf("a read-only directory was bound writable for what is beneath it: %+v", mounts)
 		}
 	}
 	for name, n := range map[string]extension.SandboxNeeds{

@@ -332,23 +332,154 @@ func remap(path string, origins []string) string {
 // IncludeWarnings returns one warning per include whose folder has no config
 // file: its scopes stay as last applied, disabled, until it is back.
 func IncludeWarnings(data []byte, base string) []string {
-	var doc struct {
-		Includes []struct {
-			Path string `json:"path"`
-		} `json:"includes"`
-	}
-	if json.Unmarshal(data, &doc) != nil {
-		return nil
-	}
 	var out []string
-	for _, in := range doc.Includes {
-		folder, ok := includeFolder(in.Path, base)
-		if !ok {
-			continue
-		}
+	folders, _ := fileFolders(data, base) // The check itself reports one that doesn't parse.
+	for _, folder := range folders {
 		if _, err := os.Stat(filepath.Join(folder, FragmentFile)); errors.Is(err, fs.ErrNotExist) {
 			out = append(out, "include "+folder+" has no "+FragmentFile+": its scopes stay as last applied, disabled, until it is back; remove the include to drop them")
 		}
 	}
 	return out
+}
+
+// fileFolders are the folders a config file includes.
+func fileFolders(data []byte, base string) ([]string, error) {
+	var doc struct {
+		Includes []struct {
+			Path string `json:"path"`
+		} `json:"includes"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, in := range doc.Includes {
+		if folder, ok := includeFolder(in.Path, base); ok && in.Path != "" {
+			out = append(out, folder)
+		}
+	}
+	return out, nil
+}
+
+// folderBindings are the bindings a folder's config file defines as it is now,
+// none when there is no file. Only what HeldPaths needs is read of them: a file
+// the next apply would refuse for something else still says what it names.
+func folderBindings(folder string) ([]BindingEntry, error) {
+	data, err := readFragment(filepath.Join(folder, FragmentFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Scopes []struct {
+			Bindings []struct {
+				Executor string          `json:"executor"`
+				Config   json.RawMessage `json:"config"`
+				Grants   []struct {
+					Config json.RawMessage `json:"config"`
+				} `json:"grants"`
+			} `json:"bindings"`
+		} `json:"scopes"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	var out []BindingEntry
+	for _, sc := range doc.Scopes {
+		for _, b := range sc.Bindings {
+			binding := BindingEntry{Binding: Binding{Executor: b.Executor, Config: b.Config}}
+			for _, g := range b.Grants {
+				binding.Grants = append(binding.Grants, Grant{Config: g.Config})
+			}
+			out = append(out, binding)
+		}
+	}
+	return out, nil
+}
+
+// HeldPaths are the parts of the configuration that sit in included folders,
+// which the host holds read-only for every confined run (extension.HeldPath):
+// each folder's .open-conduit directory, and, unless a policy names it, each
+// directory a binding the folder defines reads its playbooks from. playbooks
+// names, by executor, the config fields that hold such a directory.
+//
+// They are those of the generation s and those of the files as they are now,
+// the config file at path and each folder's own. What the files say and s
+// doesn't is what the next apply makes config, so a run that could change it
+// until then would choose what the operator applies.
+//
+// It fails when what the config file includes can't be told, since that could be
+// any folder. A folder whose own file can't be read is held whole, as one
+// nothing may launch with write access to (extension.HeldPath.Unread): that
+// stops the runs which could change its playbooks and no others. The one thing
+// it can't cover is a playbook directory outside the folder that only that file
+// names.
+func HeldPaths(s *Snapshot, path string, playbooks map[string][]string) ([]extension.HeldPath, error) {
+	var out []extension.HeldPath
+	seen := map[extension.HeldPath]bool{}
+	add := func(h extension.HeldPath) {
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	hold := func(folder string, bindings []BindingEntry) {
+		add(extension.HeldPath{Path: filepath.Join(folder, filepath.Dir(FragmentFile)), Folder: folder})
+		for _, b := range bindings {
+			configs := []json.RawMessage{b.Config}
+			for _, g := range b.Grants {
+				configs = append(configs, g.Config)
+			}
+			for _, raw := range configs {
+				var fields map[string]json.RawMessage
+				_ = json.Unmarshal(raw, &fields)
+				for _, name := range playbooks[b.Executor] {
+					var dir string
+					if json.Unmarshal(fields[name], &dir) != nil || dir == "" {
+						continue
+					}
+					// As the executor's FolderConfig has it. The host doesn't
+					// ask: it would be a call to each package at every launch,
+					// and one that isn't running couldn't answer.
+					if !filepath.IsAbs(dir) {
+						dir = filepath.Join(folder, dir)
+					}
+					add(extension.HeldPath{Path: filepath.Clean(dir), Folder: folder, Liftable: true})
+				}
+			}
+		}
+	}
+	if s != nil {
+		// The stored document, since an effective scope's bindings are its
+		// parents' too, and those aren't the folder's.
+		doc, err := Parse(s.Normalized)
+		if err != nil {
+			return nil, fmt.Errorf("the applied config can't be read: %w", err)
+		}
+		for _, sc := range doc.Scopes {
+			if sc.Source != "" && !strings.HasPrefix(sc.Source, SubmittedSource("")) {
+				hold(sc.Source, sc.Bindings)
+			}
+		}
+	}
+	data, err := ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return out, nil
+	}
+	var folders []string
+	if err == nil {
+		folders, err = fileFolders(data, filepath.Dir(path))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the config file %s can't be read, so which folders it includes can't be told; fix it (open-conduit config check says what is wrong): %w", path, err)
+	}
+	for _, folder := range folders {
+		bindings, err := folderBindings(folder)
+		hold(folder, bindings)
+		if err != nil {
+			add(extension.HeldPath{Path: folder, Folder: folder, Unread: err.Error()})
+		}
+	}
+	return out, nil
 }

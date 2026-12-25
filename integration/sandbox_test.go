@@ -77,6 +77,8 @@ type sandboxLab struct {
 	// protected is the host's protected set when set; the daemon's own
 	// (bootstrap.ProtectedPaths) for the lab's state and config otherwise.
 	protected []string
+	// held are the included folders' paths the host holds read-only.
+	held      []extension.HeldPath
 	mu        sync.Mutex
 	listeners []net.Listener
 }
@@ -183,6 +185,7 @@ func (l *sandboxLab) binding(policy string, pinned string, o srt.Options) *exten
 		Owner:     extension.ResourceOwner{ScopeID: "scope", WorkID: "work", ExecutionID: "exec"},
 		Config:    domain.Payload{Schema: "core.config.sandbox.v1", Data: json.RawMessage(policy)},
 		Protected: l.protectedSet(),
+		Held:      func() ([]extension.HeldPath, error) { return l.held, nil },
 		Shared:    []string{l.run},
 		RunRoot:   filepath.Join(l.execState, "runs"),
 		Toolbelt:  l.sock,

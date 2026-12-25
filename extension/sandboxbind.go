@@ -35,6 +35,11 @@ type SandboxBinding struct {
 	// Shared are paths beneath Protected a process may read: the
 	// execution's toolbelt directory and the published playbooks.
 	Shared []string
+	// Held gives the paths the host holds read-only whatever the policy
+	// grants (SandboxPolicy.Held). Only a launch asks, and an error refuses
+	// it: adopting a process that already runs in its sandbox needs none of
+	// this, so it never waits on the operator's files.
+	Held func() ([]HeldPath, error)
 	// RunRoot is the executor's runs directory: a launch's RunDir must be
 	// a directory beneath it, reached without symbolic links.
 	RunRoot string
@@ -72,7 +77,7 @@ type BoundSandbox struct {
 // executors only see the broker.
 func BindSandbox(b SandboxBinding) *BoundSandbox {
 	if b.MaxScan <= 0 {
-		b.MaxScan = 1_000_000
+		b.MaxScan = defaultMaxScan
 	}
 	return &BoundSandbox{b: b}
 }
@@ -190,6 +195,10 @@ func (s *BoundSandbox) Plan(ctx context.Context, needs SandboxNeeds, l SandboxLa
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return SandboxPlan{}, fmt.Errorf("%w: %v", ErrSandboxUnavailable, err)
 	}
+	held, err := heldNow(b.Held)
+	if err != nil {
+		return SandboxPlan{}, err
+	}
 	merged := needs.Merge(g.Resource)
 	merged.Read = append(merged.Read, g.Shared...)
 	// The process's output pipes are made here (sandboxRoot).
@@ -197,11 +206,12 @@ func (s *BoundSandbox) Plan(ctx context.Context, needs SandboxNeeds, l SandboxLa
 		merged.Read = append(merged.Read, dir)
 	}
 	merged.Deny = append(merged.Deny, g.Protected...)
+	merged.ReadOnly = append(merged.ReadOnly, heldPaths(held)...)
 	merged = canonicalNeeds(merged)
 	paths := SandboxPaths{Workspace: workspace, Run: run, Toolbelt: b.Toolbelt, Records: dir}
 	l.Dir, l.RunDir = workspace, run
 	end := phase(b.Phase, "sandbox plan")
-	p, err := b.Provider.Plan(ctx, b.Owner, SandboxPolicy{Config: b.Config, Paths: paths}, merged, l)
+	p, err := b.Provider.Plan(ctx, b.Owner, SandboxPolicy{Config: b.Config, Paths: paths, Held: held}, merged, l)
 	end(err)
 	if err != nil {
 		return SandboxPlan{}, err

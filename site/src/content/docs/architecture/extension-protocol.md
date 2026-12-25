@@ -781,7 +781,7 @@ Validation rules:
 - the command and playbooks stay inside the extension directory;
 - external stores name a declared connection type;
 - an extension type's `settings` are distinct top-level field names, each a `string`, `boolean`, `number` or `strings` with a default of that type, and its `describe` names its `list`, `name` and `detail` fields;
-- a type's `fields` each name a distinct field (a connection's `secret` keys apart from its config fields), with help of one line of at most 400 bytes, no default when `required`, distinct non-empty `options` that include the default, `secret` only on a connection type, and no default that differs from the same field's `settings` default;
+- a type's `fields` each name a distinct field (a connection's `secret` keys apart from its config fields), with help of one line of at most 400 bytes, no default when `required`, distinct non-empty `options` that include the default, `secret` only on a connection type, `playbooks` only on an executor, and no default that differs from the same field's `settings` default;
 - permissions are known and distinct;
 - payload schema bases are dotted names under the extension's name without a version suffix, with positive, strictly increasing readable versions; `kv_version` is not negative;
 - unknown fields are rejected.
@@ -807,7 +807,9 @@ Neither may name a field that can carry a credential.
 
 Every config type a package declares (a connection, an extension type, a route handler, an executor, or a resource, tunnel, backup destination or verifier provider) may also describe its config's fields for the operator, as `fields`: each field's `name`, `help`, the `default` it takes when absent (as text), whether it is `required` and, for a fixed set of values, its `options`.
 On a connection type, a field marked `secret` is a key of the connection's `secret_refs` rather than of its config.
-The fields are descriptive only, since the type's `validate` still checks a config.
+The fields are descriptive only, since the type's `validate` still checks a config, with one exception.
+An executor marks the field that names the directory it reads its playbooks from with `playbooks`: when a binding in an included folder names one, the host holds that directory read-only for confined runs.
+The host takes a relative path there as beneath the folder, so an executor's `folder_config` must do the same.
 A field the type's `settings` also declare takes its default from there when it gives none.
 `open-conduit adapters`, the config editor and the generated configuration reference build their catalogue from them, for every package installed or bundled alike.
 
@@ -1053,6 +1055,10 @@ After that the agent carries on, and hears how it went from a `core.resource.set
 
 - **`sandboxes`**: process sandbox provider types.
   For each attempt the host merges the resource's needs and its own protected set into a launch's needs before `sandbox_provider.plan`, computes the plan's digest itself from what comes back and pins it, and asks `sandbox_provider.adopt` with the pinned plan when it recovers a segment.
+  `held` lists the paths the host holds read-only whatever the policy grants (an included folder's configuration).
+  They are among the `read_only` needs too, so a provider that ignores `held` still holds them, but they aren't needs to read, and a write grant that names one marked `liftable` exactly makes it writable.
+  One with `unread` is a whole folder whose configuration the host couldn't read, and why: a provider that reads `held` refuses a launch that may write there.
+  In Go, `extension.HoldPaths` works out what the provider's grants leave to hold.
   A refusal crosses as `sandbox_denied` or `sandbox_unavailable`, and anything else (the package down, an internal error) as `sandbox_unavailable`, so nothing runs.
   The provider's checks see each binding of theirs with its `sandbox`.
 - **`extensions[].sandbox`**: an entry of the type names a process sandbox for the processes the package runs for it, `required` or `optional`; config check refuses a sandbox on any other type.

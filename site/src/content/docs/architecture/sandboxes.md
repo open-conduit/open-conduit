@@ -91,6 +91,19 @@ It also refuses a read exception that reaches into one.
 The exceptions above are allowed.
 A protected path inside a write grant with nothing writable beneath it (the fallback socket root under a granted `/tmp`) is denied inside the grant.
 
+An [included folder's](../../guides/configuration/#config-in-a-working-folder) configuration is held read-only instead, so that a run can work in the folder around it:
+
+- **Its `.open-conduit` directory**, whatever the policy grants.
+- **The playbook directories its bindings name** (`plugin_dir`), unless the policy's `write` names that exact directory.
+  A broader grant doesn't lift it.
+
+The host works these out at each launch, for every executor, from the applied config and from the files as they are now, so an edit that isn't applied yet is held too.
+They hold in a container and under srt, and however the run rearranges the folder.
+They say nothing about reading, which stays the policy's to allow or deny.
+Where a path can't be held, the launch is refused with a message that names the folder and what to do: the path is missing, is reached through a symbolic link inside a write grant, holds a file with another name outside it (a hard link), or is where the run itself works.
+It is refused too while the config file can't be read, since that could include any folder, or while the config of a folder the run may write to can't be.
+A run that is already going isn't stopped by either.
+
 ### 3. Fail closed
 
 A declared sandbox that can't be enforced runs nothing.
@@ -845,6 +858,7 @@ A container's ID is `<context>/<docker ID>`.
   The write grant, the run directory and the Work's home are read-write.
   The read grant, what the host shares (the toolbelt token directory) and the records are read-only.
   - Every read-only need and every protected path inside a mount is covered: a read-only bind over it, or an empty file or directory bound over it to hide it.
+    Each directory between the mount and what is covered is bound over itself, because a directory that holds a mount can be renamed and one that is a mount can't.
     So the clone's `.git/config`, `hooks` and `info` are read-only over the read-write workspace.
   - A path that can't be covered (one that doesn't exist, or a symlink, which the host refuses first) refuses the launch as `sandbox_unavailable` rather than leave it writable.
   - A write grant that doesn't exist is refused, and a read grant that doesn't exist is left out.

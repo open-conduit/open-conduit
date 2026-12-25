@@ -448,6 +448,10 @@ func shortImage(image string) string {
 // and the records read-only. Every read-only need and every denied path
 // inside a mount is covered by a read-only bind over it or an empty one
 // hiding it; one that can't be (missing, or a symlink) refuses the launch.
+// Each directory between a write grant and what is covered beneath it is
+// bound over itself: a mount point can't be renamed but a directory holding
+// one can, so without this a run could move .git aside and leave a config of
+// its own at .git/config.
 func (p *Provider) mounts(cfg extension.ContainerConfig, paths extension.SandboxPaths, needs extension.SandboxNeeds) ([]Mount, error) {
 	expand := func(list []string) []string {
 		var out []string
@@ -502,6 +506,7 @@ func (p *Provider) mounts(cfg extension.ContainerConfig, paths extension.Sandbox
 		}
 		return fi, nil
 	}
+	var covered []string
 	for _, r := range needs.ReadOnly {
 		if !extension.Within(r, rw) {
 			continue
@@ -510,6 +515,7 @@ func (p *Provider) mounts(cfg extension.ContainerConfig, paths extension.Sandbox
 			return nil, err
 		}
 		byTarget[r] = Mount{Target: r, ReadOnly: true}
+		covered = append(covered, r)
 	}
 	empty := filepath.Join(paths.Records, "empty")
 	emptyDir := filepath.Join(paths.Records, "empty.d")
@@ -534,6 +540,14 @@ func (p *Provider) mounts(cfg extension.ContainerConfig, paths extension.Sandbox
 			return nil, fmt.Errorf("%w: %v", extension.ErrSandboxUnavailable, err)
 		}
 		byTarget[d] = Mount{Source: src, Target: d, ReadOnly: true}
+		covered = append(covered, d)
+	}
+	for _, c := range covered {
+		for d := filepath.Dir(c); extension.Within(d, rw) && !slices.Contains(rw, d); d = filepath.Dir(d) {
+			if !extension.Within(d, covered) {
+				byTarget[d] = Mount{Target: d}
+			}
+		}
 	}
 	out := make([]Mount, 0, len(byTarget))
 	for _, m := range byTarget {

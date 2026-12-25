@@ -44,6 +44,11 @@ type ContainerBinding struct {
 	Protected, Shared          []string
 	RunRoot, Toolbelt, Records string
 	MaxScan                    int
+	// Held gives the paths held read-only whatever the grant says. The grant
+	// is the host's own to read, so the broker works out which it reaches
+	// and lifts (HoldPaths) and passes the rest as ReadOnly needs. As for a
+	// sandbox, only a launch asks, and an error refuses it.
+	Held func() ([]HeldPath, error)
 	// Home expands ~ in the grant.
 	Home string
 	// Instance is this host's identity: random, kept in its own state
@@ -381,6 +386,10 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 	if err := containerGrant(cfg, g, b, needs, atSite); err != nil {
 		return SandboxPlan{}, err
 	}
+	held, err := containerHeld(cfg, g, b, needs, atSite)
+	if err != nil {
+		return SandboxPlan{}, err
+	}
 	// No second container: the execution's containers are listed first,
 	// and a listing that fails refuses the launch.
 	listed, err := b.Provider.List(ctx, b.Owner)
@@ -423,6 +432,7 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 	merged.Read = append(merged.Read, g.Shared...)
 	merged.Deny = append(merged.Deny, g.Protected...)
 	merged = canonicalNeedsAt(merged, siteRoot(atSite, g.Workspace))
+	merged.ReadOnly = append(merged.ReadOnly, held...)
 	if err := os.MkdirAll(b.Records, 0o700); err != nil {
 		return SandboxPlan{}, fmt.Errorf("%w: %v", ErrSandboxUnavailable, err)
 	}
@@ -660,6 +670,49 @@ func canonicalLaunch(l SandboxLaunch, roots []string) SandboxLaunch {
 	return l
 }
 
+// grantPath is a path of a grant or a need, canonical as this host has it: a
+// path in a workspace at the site (atSite) is the site's, so only cleaned.
+func grantPath(p string, g GuardedLaunch, atSite bool) string {
+	if atSite && Within(filepath.Clean(p), []string{g.Workspace}) {
+		return filepath.Clean(p)
+	}
+	return CanonicalPath(p)
+}
+
+// expandGrant is a grant's list with its placeholders and ~ filled in, each
+// path as grantPath has it.
+func expandGrant(list []string, g GuardedLaunch, b ContainerBinding, atSite bool) []string {
+	var out []string
+	for _, s := range list {
+		s = strings.NewReplacer("{workspace}", g.Workspace, "{run}", g.Run).Replace(s)
+		if (s == "~" || strings.HasPrefix(s, "~/")) && b.Home != "" {
+			s = b.Home + s[1:]
+		}
+		if filepath.IsAbs(s) {
+			out = append(out, grantPath(s, g, atSite))
+		}
+	}
+	return out
+}
+
+// containerHeld is what the launch must keep read-only of the host's held
+// paths (HoldPaths). What is in a workspace at the site is no path of this
+// host's, so it neither reaches one nor lifts it.
+func containerHeld(cfg ContainerConfig, g GuardedLaunch, b ContainerBinding, needs SandboxNeeds, atSite bool) ([]string, error) {
+	here := func(paths []string) []string {
+		return slices.DeleteFunc(paths, func(p string) bool { return p == "" || atSite && Within(p, []string{g.Workspace}) })
+	}
+	writes := []string{g.Workspace, g.Run, g.Home}
+	for _, w := range needs.Write {
+		writes = append(writes, grantPath(w, g, atSite))
+	}
+	held, err := heldNow(b.Held)
+	if err != nil {
+		return nil, err
+	}
+	return HoldPaths(held, here(append(expandGrant(cfg.Write, g, b, atSite), g.Run, g.Home)), here(writes))
+}
+
 // containerGrant checks the grant and the executor's needs against each
 // other: the grant never reaches into the protected set except at the
 // launch's own directories and what the host shares, and every need falls
@@ -667,25 +720,8 @@ func canonicalLaunch(l SandboxLaunch, roots []string) SandboxLaunch {
 // path in a workspace at the site (atSite) is the site's, compared as
 // written rather than through the host's links.
 func containerGrant(cfg ContainerConfig, g GuardedLaunch, b ContainerBinding, needs SandboxNeeds, atSite bool) error {
-	canon := func(p string) string {
-		if atSite && Within(filepath.Clean(p), []string{g.Workspace}) {
-			return filepath.Clean(p)
-		}
-		return CanonicalPath(p)
-	}
-	expand := func(list []string) []string {
-		var out []string
-		for _, s := range list {
-			s = strings.NewReplacer("{workspace}", g.Workspace, "{run}", g.Run).Replace(s)
-			if (s == "~" || strings.HasPrefix(s, "~/")) && b.Home != "" {
-				s = b.Home + s[1:]
-			}
-			if filepath.IsAbs(s) {
-				out = append(out, canon(s))
-			}
-		}
-		return out
-	}
+	canon := func(p string) string { return grantPath(p, g, atSite) }
+	expand := func(list []string) []string { return expandGrant(list, g, b, atSite) }
 	write := append(expand(cfg.Write), g.Run)
 	if g.Home != "" {
 		write = append(write, g.Home)

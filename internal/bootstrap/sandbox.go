@@ -80,6 +80,7 @@ func (d *daemon) entrySandbox(m protocol.Manifest) extension.EntrySandbox {
 			Owner:     extension.ResourceOwner{ScopeID: scope},
 			Config:    domain.Payload{Schema: SandboxConfigSchema, Data: append([]byte(nil), desc.Config...)},
 			Protected: d.protectedPaths(),
+			Held:      d.heldPaths,
 			RunRoot:   runs,
 			Records:   filepath.Join(root, "records"),
 			// An entry's process is no attempt's segment: its plan is
@@ -130,6 +131,30 @@ func ProtectedPaths(stateDir, shortRoot, configPath string) []string {
 	return out
 }
 
+// heldPaths are what every confined run may work beside but not change: the
+// included folders' own configuration (config.HeldPaths). They are worked out
+// at each launch, so a folder included since the last one is held, and one
+// they can't be worked out for is refused.
+func (d *daemon) heldPaths() ([]extension.HeldPath, error) {
+	var s *config.Snapshot
+	if d.configs != nil {
+		s, _ = d.configs.Current()
+	}
+	// From the manifests of every package found, running or not: a folder's
+	// playbooks are held whether or not its executor is in use.
+	playbooks := map[string][]string{}
+	for _, x := range d.catalogued() {
+		for _, e := range x.m.Provides.Executors {
+			for _, f := range e.Fields {
+				if f.Playbooks {
+					playbooks[e.Name] = append(playbooks[e.Name], f.Name)
+				}
+			}
+		}
+	}
+	return config.HeldPaths(s, d.o.ConfigPath, playbooks)
+}
+
 // sandboxRecords is the host-owned directory an execution's sandbox plans are
 // kept in, outside every grant.
 func (d *daemon) sandboxRecords(id domain.ID) string {
@@ -176,6 +201,7 @@ func (d *daemon) bindSandbox(ctx context.Context, state runtime.AttemptState, re
 		Owner:     extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID},
 		Config:    domain.Payload{Schema: SandboxConfigSchema, Data: append([]byte(nil), desc.Config...)},
 		Protected: d.protectedPaths(),
+		Held:      d.heldPaths,
 		Shared:    shared,
 		RunRoot:   filepath.Join(d.o.StateDir, "executors", state.Executor, "runs"),
 		Toolbelt:  socket,

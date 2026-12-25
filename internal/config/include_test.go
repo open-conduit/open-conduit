@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // folderExecutor records the folder Compose hands it in its config.
@@ -268,4 +270,106 @@ func TestCommittedOnlyReadsNoOtherFolder(t *testing.T) {
 	if there, absent := refusal(other), refusal(filepath.Join(base, "absent")); there != absent {
 		t.Fatalf("the refusal tells the folders apart: %+v %+v", there, absent)
 	}
+}
+
+// TestHeldPaths: what is held of the configuration is each included folder's
+// .open-conduit directory and the playbook directories its own bindings and
+// their grants name, as applied and as the files say now. The file's own
+// bindings hold nothing.
+func TestHeldPaths(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "config.json")
+	folder, empty := filepath.Join(base, "web"), filepath.Join(base, "empty")
+	binding := func(name, dir string) string {
+		return `{"name":"` + name + `","executor":"folder_agent","requires":{"toolbelt":"cli"},"operations":["emit"],"secret_names":[],
+			"config":{"plugin_dir":` + quote(dir) + `,"other":"/not/playbooks"},
+			"grants":[{"name":"deep","label":"Deep","config":{"plugin_dir":"/elsewhere/deep"}}]}`
+	}
+	fragment := func(bindings ...string) string {
+		return `{"version":1,"scopes":[{"id":"web","name":"web","bindings":[` + strings.Join(bindings, ",") + `]}]}`
+	}
+	file := func(includes string) string {
+		return `{"version":1,"settings":{},"connections":[],"includes":[` + includes + `],
+		"scopes":[{"id":"home","name":"home",
+			"authorization":{"connections":[],"operations":["emit","read_context","declare_outcome"],"read_scopes":[]},"secret_refs":{},
+			"bindings":[{"name":"mine","executor":"folder_agent","requires":{"toolbelt":"cli"},"operations":["emit"],"secret_names":[],"config":{"plugin_dir":"/the/operators"}}]}]}`
+	}
+	const web, both = `{"path":"web","parent":"home"}`, `{"path":"web","parent":"home"},{"path":"empty","parent":"home"}`
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applied := fragment(binding("run", filepath.Join(folder, "plugin")))
+	writeFragment(t, folder, applied, 0o644)
+	writeFragment(t, empty, `{"version":1,"scopes":[]}`, 0o644)
+	write(file(both))
+	s, err := ValidateFile([]byte(file(both)), includeRegistry(), Includes{Base: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	playbooks := map[string][]string{"folder_agent": {"plugin_dir"}}
+	config := func(f string) extension.HeldPath {
+		return extension.HeldPath{Path: filepath.Join(f, ".open-conduit"), Folder: f}
+	}
+	plays := func(dir string) extension.HeldPath {
+		return extension.HeldPath{Path: dir, Folder: folder, Liftable: true}
+	}
+	fromGeneration := []extension.HeldPath{config(folder), plays(filepath.Join(folder, "plugin")), plays("/elsewhere/deep")}
+	held := func(what string, s *Snapshot, want ...extension.HeldPath) {
+		t.Helper()
+		if got, err := HeldPaths(s, path, playbooks); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: held %+v, %v; want %+v", what, got, err, want)
+		}
+	}
+	held("as applied", s, append(slices.Clone(fromGeneration), config(empty))...)
+
+	// What isn't applied yet is held beside what is: a binding added to a
+	// folder's file, its directory relative to the folder, and one moved.
+	writeFragment(t, folder, fragment(binding("run", "moved"), binding("new", "./review/plugin/")), 0o644)
+	held("the folder's file edited", s, append(slices.Clone(fromGeneration), plays(filepath.Join(folder, "moved")), plays(filepath.Join(folder, "review/plugin")), config(empty))...)
+	held("a folder never applied", nil, config(folder), plays(filepath.Join(folder, "moved")), plays("/elsewhere/deep"), plays(filepath.Join(folder, "review/plugin")), config(empty))
+
+	// A folder's file that can't be read holds the folder whole, and says why.
+	for what, breakIt := range map[string]func(){
+		"half saved":         func() { writeFragment(t, folder, `{"version":1,"scopes":[{`, 0o644) },
+		"writable by others": func() { writeFragment(t, folder, applied, 0o666) },
+	} {
+		breakIt()
+		got, err := HeldPaths(s, path, playbooks)
+		i := slices.IndexFunc(got, func(h extension.HeldPath) bool { return h.Unread != "" })
+		if err != nil || i < 0 || got[i].Path != folder || got[i].Folder != folder || got[i].Liftable {
+			t.Errorf("the folder's file %s: held %+v, %v; want %s held as unread", what, got, err, folder)
+			continue
+		}
+		if rest := slices.Delete(slices.Clone(got), i, i+1); !slices.Equal(rest, append(slices.Clone(fromGeneration), config(empty))) {
+			t.Errorf("the folder's file %s: held %+v beside it", what, rest)
+		}
+	}
+	if err := os.Remove(filepath.Join(folder, FragmentFile)); err != nil {
+		t.Fatal(err)
+	}
+	held("the folder's file gone", s, append(slices.Clone(fromGeneration), config(empty))...)
+
+	// The config file: one that is gone includes nothing, and one that can't
+	// be read could include any folder.
+	write(file(web))
+	held("a folder taken out", s, fromGeneration...)
+	write(`{"includes":[`)
+	if got, err := HeldPaths(s, path, playbooks); err == nil || !strings.Contains(err.Error(), path) {
+		t.Errorf("a config file that doesn't parse: held %+v, %v; want an error that names it", got, err)
+	}
+	write(file(both))
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := HeldPaths(s, path, playbooks); !errors.Is(err, ErrUnsafeFile) {
+		t.Errorf("a config file others may read: held %+v, %v; want %v", got, err, ErrUnsafeFile)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	held("no config file", s, fromGeneration...)
+	held("no configuration", nil)
 }
