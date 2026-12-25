@@ -207,9 +207,9 @@ type conversation struct {
 	// each oldest first.
 	recs  []progressRecord
 	wrote []personMessage
-	// unread is the input no attempt has read, nil when it wasn't asked for
-	// (unsettled) or the host can't say.
-	unread map[domain.ID]bool
+	// unread is the input no attempt has read, oldest first, nil when it
+	// wasn't asked for (unsettled) or the host can't say.
+	unread []domain.ID
 }
 
 // undecided reports whether c has a message whose run isn't known yet.
@@ -428,11 +428,11 @@ func (p *Projector) progressOff(ctx context.Context) error {
 	return err
 }
 
-// unread is work's queued input that no attempt has read, nil when the host
-// can't say: every message is then taken as read by the run going on. An
-// Event not routed yet is left out, since it may be no input at all (a press
-// of a feedback button, a refusal).
-func (p *Projector) unread(ctx context.Context, work domain.ID) (map[domain.ID]bool, error) {
+// unread is work's queued input that no attempt has read, oldest first, nil
+// when the host can't say: every message is then taken as read by the run
+// going on. An Event not routed yet is left out, since it may be no input at
+// all (a press of a feedback button, a refusal).
+func (p *Projector) unread(ctx context.Context, work domain.ID) ([]domain.ID, error) {
 	if p.o.Pending == nil {
 		return nil, nil
 	}
@@ -443,10 +443,10 @@ func (p *Projector) unread(ctx context.Context, work domain.ID) (map[domain.ID]b
 	if err != nil {
 		return nil, err
 	}
-	out := map[domain.ID]bool{}
+	out := []domain.ID{}
 	for _, in := range pending {
 		if !in.Unrouted {
-			out[in.EventID] = true
+			out = append(out, in.EventID)
 		}
 	}
 	return out, nil
@@ -517,8 +517,11 @@ func (c conversation) runs(turns map[domain.ID]turnStart, failure *failedRun, bi
 		turn, began := turns[rec.Run]
 		// The run before it is over: it had handed back or failed when last
 		// shown, or its turn ended and this message is what starts the next.
+		// With older input waiting, that starts the next turn and the run
+		// goes on: a turn that met a usage limit has all it was given put
+		// back, though its attempt reads as failed.
 		over := run == nil || run.rec.Since.IsZero()
-		next := !over && c.work.State == domain.WorkReady && c.unread[rec.Run] && !c.unread[run.rec.Run]
+		next := !over && c.work.State == domain.WorkReady && len(c.unread) > 0 && c.unread[0] == rec.Run
 		switch {
 		case began || over || next:
 			at := rec.At
@@ -530,7 +533,7 @@ func (c conversation) runs(turns map[domain.ID]turnStart, failure *failedRun, bi
 			end(at, !over && (began && turn.failed || !began && failure != nil))
 			rec.Queued, rec.At, rec.Since, rec.Binding = false, at, at, binding
 			run = v
-		case c.unread[rec.Run] && !c.unread[run.rec.Run]:
+		case slices.Contains(c.unread, rec.Run) && !slices.Contains(c.unread, run.rec.Run):
 			v.run = run
 		default:
 			rec.Queued, rec.With, v.run = false, run.rec.Run, run

@@ -245,6 +245,67 @@ func TestSlackProgressTicksARunThatHandedOff(t *testing.T) {
 	e.wantEach("the next run", map[string]string{root: "white_check_mark", next: "eyes"})
 }
 
+// A turn that meets its account's usage limit waits with everything it was
+// given, and the turn that carries on takes in what was written meanwhile. So
+// every message keeps its eyes until then, and none gets a cross, even one
+// answered before, when it was an edit of it that met the limit.
+func TestSlackProgressFollowsARunThatMeetsAUsageLimit(t *testing.T) {
+	for name, edited := range map[string]bool{"its first turn": false, "a turn on an edit, once answered": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newSlackEnv(t, `,"progress":{"enabled":true,"after_seconds":0}`, sl.IngressOptions{})
+			root := e.fake.Post(slChannel, slAlice, "Checkout is slow")
+			sent := append(e.write(root, "since this morning"), root)
+			w, _ := e.workFor(root)
+			all := func(name string) map[string]string {
+				want := map[string]string{}
+				for _, ts := range sent {
+					want[ts] = name
+				}
+				return want
+			}
+			if edited {
+				first := e.takeTurn(w.ID)
+				e.converge()
+				e.finishAttempt(first, domain.WorkReady, "")
+				e.converge()
+				e.wantEach("answered", all("white_check_mark"))
+				e.fake.Edit(slChannel, root, "Checkout is very slow")
+				e.write(root)
+			}
+			// The turn's input is left on the queue, where the runtime puts
+			// it back.
+			attempt := e.startAttempt(w.ID)
+			e.moveWork(w.ID, domain.WorkRunning)
+			e.converge()
+			e.wantEach("in the turn", all("eyes"))
+			e.failAttempt(attempt, domain.Outcome{Kind: domain.OutcomeFailed, Data: domain.Payload{Schema: "fixture.v1", Data: []byte(`{"reason":"usage_limit"}`)}})
+			asked := 0
+			e.holdWork(w.ID, &inproc.HoldStatus{Kind: inproc.HoldUsageLimit, At: e.clock.Now()}, &asked)
+			e.converge()
+			e.wantEach("at the limit", all("eyes"))
+			sent = append(sent, e.write(root, "hello?")...)
+			for range 2 {
+				e.converge()
+				e.wantEach("written at the limit", all("eyes"))
+			}
+			shown := e.progress(root)
+			if title, _, _ := planOf(t, shown[0]); len(shown) != 1 || title != "Waiting for a usage limit to lift" {
+				t.Fatalf("at the limit: %q of %d", title, len(shown))
+			}
+			e.holdWork(w.ID, nil, &asked)
+			next := e.takeTurn(w.ID)
+			e.converge()
+			e.wantEach("carrying on", all("eyes"))
+			e.finishAttempt(next, domain.WorkWaiting, "")
+			e.converge()
+			e.wantEach("over", all("white_check_mark"))
+			if got := len(e.progress(root)); got != 1 {
+				t.Fatalf("%d progress messages for one run", got)
+			}
+		})
+	}
+}
+
 // A run that handed off under an earlier release was left with eyes and a
 // message that says it is starting. The first pass after the upgrade puts both
 // right, however old the thread, and posts nothing.

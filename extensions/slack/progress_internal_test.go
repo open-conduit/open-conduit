@@ -64,14 +64,16 @@ func TestRunsOfAConversationsMessages(t *testing.T) {
 		"after one shown as failed":  {state: domain.WorkReady, recs: []progressRecord{failed}, wrote: wrote(2), unread: []int{2}, want: []string{"1!x", "2"}},
 		"a retry goes on":            {state: domain.WorkRunning, recs: []progressRecord{live, taken}, wrote: wrote(3), unread: []int{3}, xs: []domain.Execution{{Attempt: 1, State: domain.ExecutionFailed, TriggerID: "1"}, {Attempt: 2, State: domain.ExecutionRunning, TriggerID: "retry"}}, want: []string{"1", "2<1", "3?"}},
 		"returned for capacity":      {state: domain.WorkReady, recs: []progressRecord{live}, wrote: wrote(2), unread: []int{1, 2}, xs: attempts(domain.ExecutionPending), want: []string{"1", "2<1"}},
+		"limited, with more waiting": {state: domain.WorkReady, recs: []progressRecord{live}, wrote: wrote(3), unread: []int{2, 3}, xs: attempts(domain.ExecutionCompleted, domain.ExecutionFailed), failed: true, want: []string{"1", "3?"}},
+		"limited, then carrying on":  {state: domain.WorkRunning, recs: []progressRecord{live, queued(3)}, xs: []domain.Execution{{Attempt: 1, State: domain.ExecutionCompleted, TriggerID: "1"}, {Attempt: 2, State: domain.ExecutionFailed, TriggerID: "2"}, {Attempt: 3, State: domain.ExecutionRunning, TriggerID: "2"}}, want: []string{"1", "3<1"}},
 		"stopped with one queued":    {state: domain.WorkCancelled, recs: []progressRecord{live, queued(2)}, want: []string{"1", "2<1"}},
 		"just turned on":             {state: domain.WorkRunning, wrote: wrote(1, 2, 3, 4), since: 4, xs: attempts(domain.ExecutionCompleted, domain.ExecutionCompleted, domain.ExecutionRunning), want: []string{"3", "4<3"}},
 		"on all along":               {state: domain.WorkRunning, wrote: wrote(1, 2, 3, 4), xs: attempts(domain.ExecutionCompleted, domain.ExecutionCompleted, domain.ExecutionRunning), want: []string{"1!", "2!", "3", "4<3"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			conv := conversation{work: domain.Work{ID: "w", State: c.state}, recs: c.recs, wrote: c.wrote, unread: map[domain.ID]bool{}}
+			conv := conversation{work: domain.Work{ID: "w", State: c.state}, recs: c.recs, wrote: c.wrote}
 			for _, n := range c.unread {
-				conv.unread[id(n)] = true
+				conv.unread = append(conv.unread, id(n))
 			}
 			var failure *failedRun
 			if c.failed {
@@ -111,7 +113,7 @@ func TestRunsOfAConversationsMessages(t *testing.T) {
 // next was already queued.
 func TestRunChildrenEndWithTheRun(t *testing.T) {
 	at := func(s int) time.Time { return time.Date(2026, 12, 25, 4, 0, s, 0, time.UTC) }
-	conv := conversation{work: domain.Work{State: domain.WorkRunning}, unread: map[domain.ID]bool{},
+	conv := conversation{work: domain.Work{State: domain.WorkRunning},
 		recs: []progressRecord{{Run: "1", Seq: 1, At: at(1), Since: at(1)}, {Run: "2", Seq: 2, At: at(2), Queued: true}}}
 	xs := []domain.Execution{{Attempt: 1, State: domain.ExecutionCompleted, TriggerID: "1", CreatedAt: at(1)}, {Attempt: 2, State: domain.ExecutionRunning, TriggerID: "2", CreatedAt: at(20)}}
 	kids := []domain.Work{{ID: "first", CreatedAt: at(10)}, {ID: "second", CreatedAt: at(21)}}
