@@ -1833,8 +1833,6 @@ func TestGitHubWorkWithoutAnIssueOpensAndKeepsItsPR(t *testing.T) {
 	if ed := e.must(a, gh.OpPREdit, "", map[string]any{"number": pr, "title": "Centre the header logo"}); ed["state"] != "edited" {
 		t.Fatalf("edit: %v", ed)
 	}
-	_, err = e.call(a, gh.OpPREdit, "", map[string]any{"number": pr, "body": "Fixes #3"})
-	refused(t, err, "issue_link")
 	_, err = e.call(a, gh.OpPREdit, "", map[string]any{"number": pr, "closes_issue": true})
 	refused(t, err, "no_issue")
 	e.finish(a, nil)

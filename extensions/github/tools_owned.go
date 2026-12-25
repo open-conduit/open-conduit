@@ -23,10 +23,11 @@ import (
 // edits the PRs it opened, and hears their news. A PR it opens becomes its
 // own through TypePullOwned, which the tools accept for it once the PR is
 // open and the `github` route turns into the PR's key (PullKey) on the
-// Work: the key the PR's observations carry when no tracker issue claims
-// the PR. A PR in a repository only the binding grants is opened but not
-// owned: no entry brings its news. Nothing here reads the prompt to choose the repository or the
-// owner: the scope's registrations and the Work's durable keys decide.
+// Work: the key the PR's observations carry from then on, whatever issue its
+// description names (normalizer.joins). A PR in a repository only the binding
+// grants is opened but not owned: no entry brings its news. Nothing here reads
+// the prompt to choose the repository or the owner: the scope's registrations
+// and the Work's durable keys decide.
 
 // PullOwned is the SchemaPullOwned payload: the entry (by namespace), its
 // repository, and the PR a Work opened there.
@@ -87,12 +88,12 @@ func ownRepoOnly(b *bound, repo string) error {
 	return refuse("other_repo", "this Work's PRs are in %s, the repository of its issue's branch", b.code.Settings.Repo)
 }
 
-// noIssueLink refuses a body that names a tracker issue with a closing or
-// reference keyword: the PR would then be keyed to that issue and its news
-// would go to the issue's Work instead of this one.
+// noIssueLink refuses to open a PR whose body names a tracker issue with a
+// closing or reference keyword: until the PR is this Work's own (own), it
+// would be keyed to that issue and its news would go to the issue's Work.
 func noIssueLink(src Source, body string) error {
 	if refs := bodyRefs(src.Settings, body); len(refs) > 0 {
-		return refuse("issue_link", "the body links issue #%d with a keyword (Closes, Fixes, Refs …), which would give the PR to that issue's Work; drop the keyword, or mention the issue without one", refs[0])
+		return refuse("issue_link", "the body links issue #%d with a keyword (Closes, Fixes, Refs …), which would give the PR's first news to that issue's Work; open it without the keyword, and add the link with %s once the PR is open", refs[0], OpPREdit)
 	}
 	return nil
 }
@@ -161,9 +162,9 @@ func (t *Tools) ownedContext(ctx context.Context, b *bound) (any, error) {
 // ownedCreate opens a PR for Work without an issue, from the branch it
 // names in the repository the repo rule picks, and gives the PR to it. The
 // branch must be the repository's own (not a fork's) and not an issue's
-// branch, and the body must link no issue, or the PR's news would go to
-// that issue's Work. A retried or lost create finds the open PR from the
-// branch, and takes it only if it carries this Work's marker.
+// branch, and the body must link no issue yet (noIssueLink). A retried or lost
+// create finds the open PR from the branch, and takes it only if it carries
+// this Work's marker.
 func (t *Tools) ownedCreate(ctx context.Context, b *bound, in prCreateInput) (any, error) {
 	if in.ClosesIssue != nil {
 		return nil, noIssueToClose()

@@ -18,9 +18,13 @@ func (t *Tools) normalizer(ctx context.Context, src Source, m *memo) (*normalize
 	if err != nil {
 		return nil, err
 	}
-	return &normalizer{s: src.Settings, c: src.Client, m: m, accounts: t.o.Accounts, named: func(ctx context.Context, key domain.CorrelationKey) ([]string, error) {
-		return authorsNamedFor(ctx, t.o.Store, t.o.Now(), key)
-	}}, nil
+	return &normalizer{s: src.Settings, c: src.Client, m: m, accounts: t.o.Accounts,
+		named: func(ctx context.Context, key domain.CorrelationKey) ([]string, error) {
+			return authorsNamedFor(ctx, t.o.Store, t.o.Now(), key)
+		},
+		held: func(ctx context.Context, key domain.CorrelationKey) (bool, error) {
+			return keyHeld(ctx, t.o.Store, t.o.Now(), key)
+		}}, nil
 }
 
 // named is the logins the route that created the calling Work names.

@@ -108,7 +108,7 @@ type IngressOptions struct {
 	// read-backs are the same calls on the same connection.
 	Memo func(delivery string) *memo
 	// Store, when set, is where the entry's current config, what the host
-	// has accepted and the Work a PR's issue has are read.
+	// has accepted and the Work a PR or its issue has are read.
 	Store storage.Store
 	// Accounts tells the accounts of this daemon's connections (nil: the
 	// client's own is the only one).
@@ -266,6 +266,9 @@ func (g *Ingress) normalizer(ctx context.Context, m *memo, received time.Time) (
 	}
 	n.named = func(ctx context.Context, key domain.CorrelationKey) ([]string, error) {
 		return authorsNamedFor(ctx, g.o.Store, g.now(), key)
+	}
+	n.held = func(ctx context.Context, key domain.CorrelationKey) (bool, error) {
+		return keyHeld(ctx, g.o.Store, g.now(), key)
 	}
 	n.accepted = func(ctx context.Context, deliveries []string) (found string, err error) {
 		err = storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
@@ -880,16 +883,16 @@ func (g *Ingress) pullsPage(ctx context.Context, n *normalizer, c cursor, horizo
 	return out, len(items), more, i, nil
 }
 
-// conflicts reads an open PR that belongs to an issue (any open PR when the
-// entry tracks pull requests) on its own, since only
-// that read carries mergeable, and observes it if it has conflicts. GitHub
+// conflicts reads an open PR whose conflicts someone is told of
+// (conflictsKey) on its own, since only that read carries mergeable, and
+// observes it if it has conflicts. GitHub
 // sends no webhook when a PR's mergeability changes (the base branch moving
 // under it), so each generation asks.
 func (g *Ingress) conflicts(ctx context.Context, n *normalizer, p rawPull) ([]extension.Observation, error) {
 	if p.State != "open" {
 		return nil, nil
 	}
-	if _, ref, err := n.pullKey(ctx, p); err != nil || ref == nil && !g.s.TrackPulls {
+	if _, told, err := n.conflictsKey(ctx, p); err != nil || !told {
 		return nil, err
 	}
 	full, err := g.c.Pull(ctx, g.s.Repo, p.Number)
