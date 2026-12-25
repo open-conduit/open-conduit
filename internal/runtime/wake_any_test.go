@@ -14,10 +14,15 @@ import (
 
 // wakeFixture is Work parked on a wait for "fixture.applied", whose route
 // wakes it for "person/" input, only attaches "approval/" input and passes
-// the rest on.
-func wakeFixture(t *testing.T) (*schedulerDriver, func(id string) domain.AcceptedEvent, func(id string), func() domain.Wait, conformance.RuntimeFixture) {
+// the rest on. failing, when given, is asked first, and fails the route.
+func wakeFixture(t *testing.T, failing ...func(domain.ID) error) (*schedulerDriver, func(id string) domain.AcceptedEvent, func(id string), func() domain.Wait, conformance.RuntimeFixture) {
 	t.Helper()
 	f, _ := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+		for _, fails := range failing {
+			if err := fails(in.Event.Event.ID); err != nil {
+				return extension.RouteDecision{}, err
+			}
+		}
 		d, err := routingDecision(in)
 		id := string(in.Event.Event.ID)
 		d.Wake = strings.HasPrefix(id, "person/")

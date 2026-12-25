@@ -96,10 +96,15 @@ func owner(tx storage.Tx, e domain.Event) (domain.Work, error) {
 }
 func (r *Runtime) Route(id domain.ID) error {
 	var input extension.RouteInput
+	var again bool
 	if err := r.tx(nil, func(tx storage.Tx) error {
 		input = extension.RouteInput{}
 		a, err := tx.Event(id)
 		if err != nil {
+			return err
+		}
+		_, err = tx.Get("runtime.unanswered", string(id))
+		if again = err == nil; err != nil && !errors.Is(err, storage.ErrNotFound) {
 			return err
 		}
 		if !a.Routed {
@@ -126,7 +131,7 @@ func (r *Runtime) Route(id domain.ID) error {
 	}); err != nil {
 		return err
 	}
-	if input.Event.Routed {
+	if input.Event.Routed && !again {
 		return nil
 	}
 	var decision extension.RouteDecision
@@ -137,6 +142,9 @@ func (r *Runtime) Route(id domain.ID) error {
 		candidate := &r.options.Routes[i]
 		d, err := candidate.Handler.Match(context.Background(), input)
 		if err != nil {
+			if !again && input.Work != nil && input.Work.State == domain.WorkWaiting {
+				return errors.Join(err, r.takeIn(id, input.Work.ID))
+			}
 			return err
 		}
 		if d.Match {
@@ -144,6 +152,9 @@ func (r *Runtime) Route(id domain.ID) error {
 			selected = candidate
 			break
 		}
+	}
+	if again {
+		return r.answer(id, input.Event.RoutedWorkID, decision)
 	}
 	return r.tx(nil, func(tx storage.Tx) error {
 		a, err := tx.Event(id)
@@ -264,17 +275,57 @@ func (r *Runtime) Route(id domain.ID) error {
 		if err := tx.MarkRouted(id, w.ID, policy); err != nil || !decision.Wake || w.State != domain.WorkWaiting {
 			return err
 		}
-		waits, err := tx.ListWaits(w.ID)
-		if err != nil {
+		return r.wakeAll(tx, w.ID)
+	})
+}
+
+// takeIn makes id waiting Work's input though its route failed, so it holds
+// nothing up, and leaves the route to be asked again (answer).
+func (r *Runtime) takeIn(id, work domain.ID) error {
+	return r.tx(nil, func(tx storage.Tx) error {
+		if err := tx.MarkRouted(id, work, "wait_context"); err != nil {
 			return err
 		}
-		for _, wait := range waits {
-			if err := r.wake(tx, wait.ID); err != nil {
-				return err
-			}
+		if err := tx.Put("runtime.queue", string(work)+"/"+string(id), []byte(id)); err != nil {
+			return err
 		}
-		return nil
+		if err := tx.Put("runtime.unanswered", string(id), []byte(work)); err != nil {
+			return err
+		}
+		return r.wakeAll(tx, work)
 	})
+}
+
+// answer applies what a route says at last about input taken in without it.
+// Only a wake matters to this double's cases.
+func (r *Runtime) answer(id, work domain.ID, d extension.RouteDecision) error {
+	return r.tx(nil, func(tx storage.Tx) error {
+		if err := tx.Delete("runtime.unanswered", string(id)); err != nil || !d.Match || !d.Wake || d.Deliver == extension.DeliverNone {
+			return err
+		}
+		if _, err := tx.Get("runtime.queue", string(work)+"/"+string(id)); errors.Is(err, storage.ErrNotFound) {
+			return nil // already read
+		} else if err != nil {
+			return err
+		}
+		if err := tx.Put("runtime.wakes", string(work)+"/"+string(id), []byte(id)); err != nil {
+			return err
+		}
+		return r.wakeAll(tx, work)
+	})
+}
+
+func (r *Runtime) wakeAll(tx storage.Tx, work domain.ID) error {
+	waits, err := tx.ListWaits(work)
+	if err != nil {
+		return err
+	}
+	for _, wait := range waits {
+		if err := r.wake(tx, wait.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func queue(tx storage.Tx, id domain.ID) ([]storage.Entry, error) {
 	return tx.List("runtime.queue", string(id)+"/")

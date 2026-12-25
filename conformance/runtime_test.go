@@ -2,6 +2,7 @@ package conformance_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -161,6 +162,37 @@ func (d refusesForever) Route(id domain.ID) error {
 	return d.RuntimeDriver.Route(id)
 }
 
+// forgetsFailedRoute is a runtime that never asks a route again about input a
+// Wait took in while the route was failing.
+type forgetsFailedRoute struct {
+	conformance.RuntimeDriver
+	store storage.Store
+	now   func() time.Time
+}
+
+func (d forgetsFailedRoute) Route(id domain.ID) error {
+	routed := false
+	if err := d.store.Transact(context.Background(), storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+		a, err := tx.Event(id)
+		routed = a.Routed
+		return err
+	}); err != nil || routed {
+		return err
+	}
+	return d.RuntimeDriver.Route(id)
+}
+
+// holdsForFailedRoute is a runtime that leaves waiting Work's input unrouted
+// while its route fails.
+type holdsForFailedRoute struct{ conformance.RuntimeDriver }
+
+func (d holdsForFailedRoute) Route(id domain.ID) error {
+	if id == "person" {
+		return errors.New("fixture: the route is restarting")
+	}
+	return d.RuntimeDriver.Route(id)
+}
+
 type unboundedChain struct{ conformance.RuntimeDriver }
 
 func (b unboundedChain) Derive(e domain.Event) error { return b.Accept(e) }
@@ -279,6 +311,10 @@ func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 		{"input_renews_spent_retries", "ordinary input renewed spent retries", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return alwaysRenews{h} })},
 		{"input_wakes_any_wait", "waking input did not wake the wait", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return setsWake{h, false} })},
 		{"input_wakes_any_wait", "ordinary input woke a wait", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return setsWake{h, true} })},
+		{"failed_route_is_asked_again", "after a failed route the wait is active", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
+			return forgetsFailedRoute{d, f.Store, f.Clock.Now}
+		}, nil},
+		{"failed_route_is_asked_again", "a failed route held later input", func(d conformance.RuntimeDriver) conformance.RuntimeDriver { return holdsForFailedRoute{d} }, nil, nil},
 		{"unrouted_event_holds_wait", "judged an event before it was routed", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
 			return judgesUnrouted{d, f.Store, f.Clock.Now}
 		}, nil},

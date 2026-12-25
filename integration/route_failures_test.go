@@ -483,3 +483,51 @@ func TestRouteOfAPackageThatIsNotRunningIsKept(t *testing.T) {
 		f.Clock.Advance(time.Hour)
 	}
 }
+
+// TestRouteOfAWaitsInputStillToBeAnswered: an operator who asks how input was
+// routed is told that its Work's Wait took it in while the route was failing,
+// and why the route failed (#1393).
+func TestRouteOfAWaitsInputStillToBeAnswered(t *testing.T) {
+	h := newManagementHarness(t)
+	ctx := context.Background()
+	key := domain.CorrelationKey{Source: "fixture", ExternalID: "request/9"}
+	accept := func(id domain.ID) {
+		t.Helper()
+		now := h.clock.Now()
+		if err := h.store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+			_, _, e := runtime.AcceptInTx(tx, "ops", domain.Event{ID: id, Type: "fixture.approved", Source: "fixture/source", DeliveryID: string(id), OccurredAt: now, ReceivedAt: now, CorrelationKey: &key})
+			return e
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accept("first")
+	if err := h.router.Route(ctx, "first"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := h.operatorClient().EventRoute(ctx, "first")
+	if err != nil || first.RoutedWorkID == "" || first.Error != "" {
+		t.Fatalf("control: %+v %v", first, err)
+	}
+	a, err := h.scheduler.Start(ctx, domain.ID(first.RoutedWorkID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.scheduler.Wait(ctx, a.Lease, domain.Wait{ID: "wait", AfterSequence: 1, Match: domain.EventMatch{Keys: []domain.CorrelationKey{key}, Types: []string{"fixture.other"}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	accept("poison")
+	failing, err := runtime.NewRouter(h.store, h.clock.Now, runtime.RouterOptions{Generation: "1", Handlers: map[string]extension.RouteHandler{"manual": poisonHandler(func(context.Context) (extension.RouteDecision, error) {
+		return extension.RouteDecision{}, errors.New("extension restarting")
+	})}, Bindings: map[string]runtime.RouteBinding{"fixture": {Executor: h.executor, Capabilities: h.executor.Capabilities()}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if re := routeErr(t, failing.Route(ctx, "poison")); !re.TakenIn || re.DeadLettered {
+		t.Fatalf("not taken in: %+v", re)
+	}
+	got, err := h.operatorClient().EventRoute(ctx, "poison")
+	if err != nil || !got.Routed || got.Disposition != "wait_context" || got.RoutedWorkID != first.RoutedWorkID || got.Route != "incoming" || got.Error != "extension restarting" || got.Attempts != 1 {
+		t.Fatalf("the route explains nothing: %+v %v", got, err)
+	}
+}

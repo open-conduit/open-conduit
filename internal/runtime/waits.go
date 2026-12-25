@@ -739,11 +739,11 @@ func wakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id, decidin
 		if owner.ID != work.ID {
 			return "", storage.ErrInvalid
 		}
-		if er = queueWaitInput(tx, work.ID, meta.Binding, a, "wait_context", false); er != nil {
+		if er = queueWaitInput(tx, work.ID, meta.Binding, a, dispositionWaitContext, false); er != nil {
 			return "", er
 		}
 	}
-	if err = queueWaitInput(tx, work.ID, meta.Binding, winner, "wake", false); err != nil {
+	if err = queueWaitInput(tx, work.ID, meta.Binding, winner, dispositionWake, false); err != nil {
 		return "", err
 	}
 	if wait.TimeoutTimerID != "" {
@@ -784,7 +784,8 @@ func wakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id, decidin
 // it is input at all isn't known. Not so for what no route decides: the wait's
 // own timeout, the alias of a dependency it subscribed to, and the scheduler's
 // Events. Nor for an Event a route has failed on, whose retry may be a while
-// off: a Wait never holds input up for a route that errs.
+// off: a Wait never holds input up for a route that errs, and the route is
+// asked about what the Wait took in afterwards (askAgain).
 func awaitsRouteInTx(tx storage.Tx, meta waitMetadata, a domain.AcceptedEvent) (bool, error) {
 	if a.Routed || timeoutMatches(meta, a) || a.Event.Source == subscriptionSource || SchedulerEvent(a.Event) {
 		return false, nil
@@ -1126,6 +1127,14 @@ func waitMatchInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work doma
 	}
 	return domain.AcceptedEvent{}, nil
 }
+
+// How a Wait's Work took input in: the input that woke it, or context it
+// reads when something does.
+const (
+	dispositionWake        = "wake"
+	dispositionWaitContext = "wait_context"
+)
+
 func queueWaitInput(tx storage.Tx, work domain.ID, binding string, a domain.AcceptedEvent, disposition string, wake bool) error {
 	if err := putJSON(tx, queueNamespace, queueKey(work, a.Sequence), QueuedInput{EventID: a.Event.ID, Sequence: a.Sequence, Binding: binding, Wake: wake}); err != nil {
 		return err
@@ -1841,6 +1850,20 @@ func (s *Scheduler) unansweredInTx(sub *subscription, source domain.AcceptedEven
 	return f
 }
 
+// activeWaitInTx is the Wait that waiting Work is parked on.
+func activeWaitInTx(tx storage.Tx, work domain.ID) (domain.Wait, error) {
+	waits, err := tx.ListWaits(work)
+	if err != nil {
+		return domain.Wait{}, err
+	}
+	for _, w := range waits {
+		if w.State == domain.WaitActive {
+			return w, nil
+		}
+	}
+	return domain.Wait{}, storage.ErrInvalid
+}
+
 // routeWaitingInTx handles predicates before ordinary route policy. It queues
 // input that doesn't wake the Work as context without making it ready, unless
 // skip says no route passes it to the Work: then, unless it matches the wait,
@@ -1864,19 +1887,9 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 	if work.State != domain.WorkWaiting {
 		return false, nil
 	}
-	waits, err := tx.ListWaits(work.ID)
+	active, err := activeWaitInTx(tx, work.ID)
 	if err != nil {
 		return false, err
-	}
-	var active *domain.Wait
-	for i := range waits {
-		if waits[i].State == domain.WaitActive {
-			active = &waits[i]
-			break
-		}
-	}
-	if active == nil {
-		return false, storage.ErrInvalid
 	}
 	var meta waitMetadata
 	if err = getJSON(tx, waitNamespace, identity(string(active.ID)), &meta); err != nil {
@@ -1925,7 +1938,7 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 	if err != nil {
 		return false, err
 	}
-	skipped := skip != nil && skip.EventID == a.Event.ID && !waitMatches(*active, asSuccessorInput(inherited, current, a)) && !timeoutMatches(meta, a)
+	skipped := skip != nil && skip.EventID == a.Event.ID && !waitMatches(active, asSuccessorInput(inherited, current, a)) && !timeoutMatches(meta, a)
 	// The Work's earlier input, then the Event itself, in acceptance order.
 	all, err := unroutedInputTo(tx, work, 0, a.Sequence)
 	if err != nil {
@@ -1963,7 +1976,7 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 		if owner.ID != work.ID {
 			return false, storage.ErrInvalid
 		}
-		if er = queueWaitInput(tx, work.ID, meta.Binding, prior, "wait_context", wake && prior.Event.ID == a.Event.ID); er != nil {
+		if er = queueWaitInput(tx, work.ID, meta.Binding, prior, dispositionWaitContext, wake && prior.Event.ID == a.Event.ID); er != nil {
 			return false, er
 		}
 	}

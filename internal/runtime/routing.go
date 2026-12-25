@@ -753,14 +753,18 @@ func potentiallyTargets(tx storage.Tx, e domain.Event, w domain.Work) (bool, err
 // names disagree (IdentityError), the first time it is met: no route is asked
 // about it, and nothing can make it input.
 //
+// Input its Work's Wait took in while its route was failing is routed, and
+// still in need of an answer: Route asks again (askAgain).
+//
 // The scheduler's own Events (SchedulerEvent) are not input to route: Route
 // leaves one as it is, for Scheduler.Poll.
 func (r *Router) Route(ctx context.Context, id domain.ID) error {
 	for {
 		err := r.route(ctx, id, true)
 		var re *RouteError
-		// A retry not yet due was counted when it failed.
-		if !errors.As(err, &re) || re.Backoff || ctx.Err() != nil {
+		// A retry not yet due was counted when it failed, and a Wait's
+		// input when it was taken in.
+		if !errors.As(err, &re) || re.Backoff || re.TakenIn || ctx.Err() != nil {
 			return err
 		}
 		if e := r.fail(ctx, re); e != nil {
@@ -784,15 +788,21 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 		// check shares the snapshot's View rather than taking one of its
 		// own (#1033).
 		var s routeSnapshot
+		var unanswered bool
 		if err := r.view(ctx, func(tx storage.Tx) error {
 			if e := r.backoffInTx(tx, id); e != nil {
 				return e
 			}
 			var e error
-			s, e = snapshot(tx, id)
+			if s, e = snapshot(tx, id); e == nil && s.event.Routed {
+				_, unanswered, e = RouteFailureInTx(tx, id)
+			}
 			return e
 		}); err != nil {
 			return err
+		}
+		if unanswered {
+			return r.askAgain(ctx, id)
 		}
 		if s.event.Routed || SchedulerEvent(s.event.Event) {
 			return nil
@@ -833,22 +843,38 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 			// A match that only attaches keys (DeliverNone) isn't input, so
 			// the Wait has nothing to decide: it is routed below as for
 			// Work that isn't waiting.
+			// Input whose route fails is the Wait's to take in all the same,
+			// and the route is asked again later (askAgain).
 			wp, werr = r.evaluate(ctx, s, nil)
 			attachOnly = werr == nil && wp.selected != nil && wp.decision.Deliver == extension.DeliverNone
 		}
 		if s.work != nil && s.work.State == domain.WorkWaiting && !attachOnly {
 			display, skip := r.waitingDecision(s, wp, werr)
 			var handled bool
+			var failed *RouteError
 			err := r.transact(ctx, nil, func(tx storage.Tx) error {
-				var e error
-				handled, e = routeWaitingInTx(tx, r.now(), r.options.CausalLimits, id, skip, werr == nil && wp.selected != nil && wp.decision.Wake)
-				if e == nil && handled {
-					e = putDisplayInTx(tx, *s.work, display)
+				failed = nil
+				a, e := tx.Event(id)
+				if handled = e == nil && a.Routed; handled || e != nil {
+					return e
 				}
-				return e
+				handled, e = routeWaitingInTx(tx, r.now(), r.options.CausalLimits, id, skip, werr == nil && wp.selected != nil && wp.decision.Wake)
+				if e != nil || !handled {
+					return e
+				}
+				var re *RouteError
+				if errors.As(werr, &re) {
+					counted := *re
+					failed = &counted
+					return r.failInTx(tx, failed, true)
+				}
+				return putDisplayInTx(tx, *s.work, display)
 			})
 			if err != nil {
 				return err
+			}
+			if failed != nil {
+				return failed
 			}
 			if handled {
 				return nil

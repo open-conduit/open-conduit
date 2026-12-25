@@ -12,6 +12,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/internal/runtime/runtimetest"
 	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // TestALateEventIsLoggedWithItsWorkAndWhy: an operator can see from the log
@@ -65,5 +66,71 @@ func TestAFailedRouteIsLoggedWithItsWorkAndWhy(t *testing.T) {
 	want := `level=WARN msg="runtime diagnostic" kind=route id=refused code=route_handler_failed cause="route default, for work/w: protocol: overloaded: too many requests in flight"`
 	if got := strings.TrimSpace(out.String()); !strings.HasSuffix(got, want) || strings.Count(got, "\n") != 0 {
 		t.Errorf("logged %s\nwant   %s", got, want)
+	}
+}
+
+// TestARouteThatFailedWaitingWorkIsAskedAgain: the daemon asks again about
+// input a Wait took in while its route was failing, with no new Event to
+// prompt it, and the answer wakes the Work. The log says which route failed,
+// for which Work and why, once for as long as it fails (#1393).
+func TestARouteThatFailedWaitingWorkIsAskedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failures int
+		woken    bool
+		last     string
+	}{
+		{name: "answers", failures: 2, woken: true},
+		{name: "never answers", failures: 1 << 30, last: `level=WARN msg="route given up on for input its waiting work took in" event=person work=work/quiet route=default code=handler_failed attempts=5 error="protocol: overloaded: too many requests in flight"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failures := tc.failures
+			f := runtimetest.WaitFixture(t, runtimetest.Store(t, "direct"), runtimetest.Options(runtimetest.HandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+				if in.Event.Event.ID == "person" && failures > 0 {
+					failures--
+					return extension.RouteDecision{}, protocol.Errorf(protocol.CodeOverloaded, "too many requests in flight")
+				}
+				d, err := runtimetest.Decision(in)
+				d.Wake = in.Event.Event.ID == "person"
+				return d, err
+			}), "queue"))
+			parkWork(t, f, 24*time.Hour)
+			driver := f.Driver.(*runtimetest.WaitDriver)
+			var out bytes.Buffer
+			d := quietDaemon(f)
+			d.log, d.ingress = slog.New(slog.NewTextHandler(&out, nil)), driver.Ingress
+			c := &components{router: driver.Router}
+			person := runtimetest.Event(f, "person", &quietKey)
+			person.Type = "fixture.person" // not what the Wait is for
+			if err := f.Driver.Accept(person); err != nil {
+				t.Fatal(err)
+			}
+			for range 10 {
+				d.routePending(t.Context(), c)
+				d.routePending(t.Context(), c) // not due again yet
+				f.Clock.Advance(5 * time.Minute)
+			}
+			var w domain.Wait
+			runtimetest.Read(t, f, func(tx storage.Tx) (err error) { w, err = tx.Wait("wait/quiet"); return err })
+			if woken := w.State == domain.WaitWoken && w.WakeEventID == "person"; woken != tc.woken {
+				t.Fatalf("the wait is %s by %q", w.State, w.WakeEventID)
+			}
+			want := []string{`level=WARN msg="runtime diagnostic" kind=route id=person code=route_handler_failed cause="route default, for work/quiet: protocol: overloaded: too many requests in flight"`}
+			if tc.last != "" {
+				want = append(want, tc.last)
+			}
+			got := strings.Split(strings.TrimSpace(out.String()), "\n")
+			if len(got) != len(want) {
+				t.Fatalf("logged %q", got)
+			}
+			for i := range want {
+				if !strings.HasSuffix(got[i], want[i]) {
+					t.Errorf("logged %s\nwant   %s", got[i], want[i])
+				}
+			}
+			if code := d.reportedCode("route", "person"); code != "" {
+				t.Errorf("still reported as %s", code)
+			}
+		})
 	}
 }

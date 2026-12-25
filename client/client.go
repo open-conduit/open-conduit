@@ -1069,8 +1069,8 @@ type EventRoute struct {
 	// DisplayRefused is why the route's Work display was dropped.
 	DisplayRefused string `json:"display_refused,omitempty"`
 	// Error is why routing gave up on the Event (disposition "failed"),
-	// or why its routes last failed while it is unrouted; Attempts is how
-	// many times they have.
+	// or why its routes last failed while they are still to answer;
+	// Attempts is how many times they have.
 	Error    string `json:"error,omitempty"`
 	Attempts int    `json:"attempts,omitempty"`
 	// Refusals is, for an unmatched Event, each route that declined it and
