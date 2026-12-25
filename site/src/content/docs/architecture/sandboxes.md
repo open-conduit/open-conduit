@@ -845,6 +845,7 @@ A container's ID is `<context>/<docker ID>`.
   The write grant, the run directory and the Work's home are read-write.
   The read grant, what the host shares (the toolbelt token directory) and the records are read-only.
   - Every read-only need and every protected path inside a mount is covered: a read-only bind over it, or an empty file or directory bound over it to hide it.
+    Each directory between the mount and what is covered is bound over itself, because a directory that holds a mount can be renamed and one that is a mount can't.
     So the clone's `.git/config`, `hooks` and `info` are read-only over the read-write workspace.
   - A path that can't be covered (one that doesn't exist, or a symlink, which the host refuses first) refuses the launch as `sandbox_unavailable` rather than leave it writable.
   - A write grant that doesn't exist is refused, and a read grant that doesn't exist is left out.

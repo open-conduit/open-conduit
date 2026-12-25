@@ -540,6 +540,32 @@ func TestDockerIsolation(t *testing.T) {
 	}
 }
 
+// TestDockerHoldsGitConfigAgainstARename: a run can't move a clone's .git
+// aside and leave a config of its own where the host's git reads it, since
+// each directory above a read-only path is a mount of its own.
+func TestDockerHoldsGitConfigAgainstARename(t *testing.T) {
+	l := newDockerLab(t)
+	before, err := os.ReadFile(l.ws + "/.git/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err := l.launch(l.binding(l.grant(""), "rename", nil, nil), "rename",
+		`mv .git .git-moved && mkdir .git && echo run > .git/config; echo run > ./probe`, extension.SandboxNeeds{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := startWrapper(t, plan, nil)
+	if code := w.wait(t); code != 0 {
+		t.Fatalf("the run exited %d:\n%s", code, w.out.String())
+	}
+	if after, _ := os.ReadFile(l.ws + "/.git/config"); string(after) != string(before) {
+		t.Errorf(".git/config is now %q\n%s", after, w.out.String())
+	}
+	if _, err := os.Stat(l.ws + "/probe"); err != nil {
+		t.Errorf("the run could not write its workspace: %v", err)
+	}
+}
+
 // TestDockerFailClosed: each launch that can't be enforced is refused and
 // creates nothing.
 func TestDockerFailClosed(t *testing.T) {
