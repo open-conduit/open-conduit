@@ -73,8 +73,9 @@ type IssuePayload struct {
 	State   string `json:"state"`
 	Waiting bool   `json:"waiting,omitempty"`
 	// LeftOut is the entry's own setting that doesn't select the issue
-	// (Jira's jql). A scan never lists such an issue; a delivery about one
-	// still says so, for Work that owns it and for the route trace.
+	// (Jira's jql), so it isn't claimed. Only a delivery about one says so,
+	// for the route trace, since a scan doesn't list it. It is never set for
+	// an issue live Work has, which is followed whether or not it is selected.
 	LeftOut string `json:"left_out,omitempty"`
 	// Status is the workflow status, empty when it is one the entry's
 	// transitions name (a projection).

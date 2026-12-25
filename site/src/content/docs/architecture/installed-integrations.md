@@ -45,7 +45,7 @@ An agent's mark in an outside person's comment is ignored.
 **What reconcile recovers.**
 It reads open issues and those updated within `closed_horizon_hours`, with their comments.
 `reconcile_seconds` can't be longer than that horizon, because a pass looks back only that far.
-A close older than the horizon can't be recovered.
+It also reads each issue that unfinished Work owns and that listing left out, one at a time, so a close older than the horizon still reaches its Work.
 
 **What it writes back:**
 
@@ -112,8 +112,9 @@ It works with Jira Cloud and Data Center.
 - **Closed** means a status in the done category or, when the issue shows no category, having a resolution.
   A `finished` or `done` transition to a done status therefore closes the issue.
 - **Transitions** are matched by target status first, then by the transition's name.
-- **An entry's `jql`** holds for a pushed issue too.
+- **An entry's `jql`** decides which issues are claimed, and holds for a pushed issue too.
   Jira is asked whether it selects the issue, since a delivery doesn't say.
+  An issue that unfinished Work owns is followed whether or not the `jql` still selects it.
 - **Labels** can't contain spaces.
 - **Text** is converted between Markdown and Jira's wiki markup.
 

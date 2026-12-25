@@ -48,7 +48,7 @@ type Issue struct {
 	// an owner, but never claimed on its own.
 	Waiting bool
 	// LeftOut is the entry's setting that doesn't select the issue
-	// (Service.LeftOut), set on a pushed one.
+	// (Service.LeftOut), set on a pushed one that no live Work has.
 	LeftOut string
 	// Status is the workflow state's name ("In Progress").
 	Status    string
@@ -155,7 +155,7 @@ type Service interface {
 	Issue(ctx context.Context, key string) (Issue, error)
 	// LeftOut names the entry's own setting that keeps the open issue i out
 	// of ListIssues (Jira's jql), "" when it is listed. A pushed issue is read
-	// by its key alone, so this is what holds it to the same rule.
+	// by its key alone, so this is what holds its claim to the same rule.
 	LeftOut(ctx context.Context, i Issue) (string, error)
 	// Comments lists every comment on an issue, oldest first.
 	Comments(ctx context.Context, key string) ([]Comment, error)
