@@ -506,6 +506,8 @@ type normalizer struct {
 	// named is the logins the route that created the Work owning a key
 	// names (authorsNamedFor), nil for none.
 	named func(context.Context, domain.CorrelationKey) ([]string, error)
+	// held reports whether any Work holds a key (keyHeld), nil for none.
+	held func(context.Context, domain.CorrelationKey) (bool, error)
 	// accepted is the first of some deliveries the host has accepted, ""
 	// for none; nil when that can't be told (acceptedStanding).
 	accepted func(ctx context.Context, deliveries []string) (string, error)
@@ -869,21 +871,29 @@ func (n *normalizer) issueObservation(ctx context.Context, i rawIssue) (extensio
 
 var refsPattern = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+([\w.-]+/[\w.-]+)?#(\d+)\b`)
 
-// pullIssue finds the tracker issue a PR belongs to: its branch, then a
+// pullIssue finds the tracker issue a PR names: its branch, then a
 // closing/reference keyword in its body. A shared tracker accepts only
 // owner/repo#N references naming it, since a bare #N names this repository.
 func (n *normalizer) pullIssue(p rawPull) (int, bool) {
-	if n.s.Branch != nil {
-		if m := n.s.Branch.FindStringSubmatch(p.Head.Ref); m != nil {
-			if v, ok := parseNumber(m[1]); ok {
-				return v, true
-			}
-		}
+	if v, ok := n.branchIssue(p); ok {
+		return v, true
 	}
 	if refs := bodyRefs(n.s, p.Body); len(refs) > 0 {
 		return refs[0], true
 	}
 	return 0, false
+}
+
+// branchIssue is the tracker issue whose branch a PR is from.
+func (n *normalizer) branchIssue(p rawPull) (int, bool) {
+	if n.s.Branch == nil {
+		return 0, false
+	}
+	m := n.s.Branch.FindStringSubmatch(p.Head.Ref)
+	if m == nil {
+		return 0, false
+	}
+	return parseNumber(m[1])
 }
 
 // bodyRefs is every tracker issue a PR body names with a closing or
@@ -948,16 +958,41 @@ func rewriteLinks(s Settings, number int, body string, pattern *regexp.Regexp, w
 
 // forked reports whether a PR's head is in another repository, or in a fork
 // since deleted.
-func (n *normalizer) forked(p rawPull) bool {
-	return p.Head.Repo == nil || !strings.EqualFold(p.Head.Repo.FullName, n.s.Repo)
+func (s Settings) forked(p rawPull) bool {
+	return p.Head.Repo == nil || !strings.EqualFold(p.Head.Repo.FullName, s.Repo)
+}
+
+// owned reports whether Work holds PR p's own key, as Work without an issue
+// does for a PR it opened (TypePullOwned). Finished Work keeps its keys, so
+// once a PR is owned it stays so.
+func (n *normalizer) owned(ctx context.Context, p rawPull) (bool, error) {
+	if n.held == nil {
+		return false, nil
+	}
+	return n.held(ctx, n.ownKey(p))
+}
+
+// ownKey is the key of PR p itself, whatever issue it names.
+func (n *normalizer) ownKey(p rawPull) domain.CorrelationKey {
+	return domain.CorrelationKey{Source: n.s.Namespace, ExternalID: PullKey(p.Number)}
 }
 
 // joins reports whether PR p is one of the PRs of the issue it names, whose
 // key is issue. Anyone can open a PR whose branch or body names an issue, so
 // its head is in the repository, which only someone who can push there makes,
 // or admit.forks is on, or its author is admitted.
+//
+// A PR that is owned doesn't join an issue its body names: anyone may edit the
+// body, and its news stays with the agent that opened it (#1426). One on an
+// issue's branch joins all the same, because an agent chooses the keys of the
+// child Work it creates and could otherwise take the PR from its issue.
 func (n *normalizer) joins(ctx context.Context, p rawPull, issue domain.CorrelationKey) (bool, error) {
-	if n.s.Forks || !n.forked(p) {
+	if _, ok := n.branchIssue(p); !ok {
+		if owned, err := n.owned(ctx, p); err != nil || owned {
+			return false, err
+		}
+	}
+	if n.s.Forks || !n.s.forked(p) {
 		return true, nil
 	}
 	admitted, unread := n.admits(ctx, p.User, p.Association, p.pushed)
@@ -997,7 +1032,7 @@ func (n *normalizer) pullKey(ctx context.Context, p rawPull) (domain.Correlation
 			return domain.CorrelationKey{}, nil, err
 		}
 	}
-	return domain.CorrelationKey{Source: n.s.Namespace, ExternalID: PullKey(p.Number)}, nil, nil
+	return n.ownKey(p), nil, nil
 }
 
 func (n *normalizer) pullObservation(ctx context.Context, p rawPull) (extension.Observation, error) {
@@ -1010,7 +1045,7 @@ func (n *normalizer) pullObservation(ctx context.Context, p rawPull) (extension.
 	payload := PullPayload{Repo: n.s.Repo, Number: p.Number, Title: p.Title, Body: p.Body, State: p.State, Merged: merged,
 		MergedAt: utcPtr(p.MergedAt), ClosedAt: utcPtr(p.ClosedAt), Draft: p.Draft, HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA,
 		BaseRef: p.Base.Ref, Labels: n.labels(p.Labels), Author: p.User.Login,
-		AuthorType: p.User.Type, AuthorAssociation: association, AuthorPermission: n.permission(ctx, p.User, association, p.State), ByConnection: n.byConnection(ctx, p.User), Fork: n.forked(p),
+		AuthorType: p.User.Type, AuthorAssociation: association, AuthorPermission: n.permission(ctx, p.User, association, p.State), ByConnection: n.byConnection(ctx, p.User), Fork: n.s.forked(p),
 		URL: p.HTMLURL, CreatedAt: utc(p.CreatedAt), Issue: ref}
 	if p.State != "closed" {
 		payload.ClosedAt, payload.MergedAt, payload.Merged = nil, nil, false

@@ -108,7 +108,7 @@ type IngressOptions struct {
 	// read-backs are the same calls on the same connection.
 	Memo func(delivery string) *memo
 	// Store, when set, is where the entry's current config, what the host
-	// has accepted and the Work a PR's issue has are read.
+	// has accepted and the Work a PR or its issue has are read.
 	Store storage.Store
 	// Accounts tells the accounts of this daemon's connections (nil: the
 	// client's own is the only one).
@@ -266,6 +266,9 @@ func (g *Ingress) normalizer(ctx context.Context, m *memo, received time.Time) (
 	}
 	n.named = func(ctx context.Context, key domain.CorrelationKey) ([]string, error) {
 		return authorsNamedFor(ctx, g.o.Store, g.now(), key)
+	}
+	n.held = func(ctx context.Context, key domain.CorrelationKey) (bool, error) {
+		return keyHeld(ctx, g.o.Store, g.now(), key)
 	}
 	n.accepted = func(ctx context.Context, deliveries []string) (found string, err error) {
 		err = storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {

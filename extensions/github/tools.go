@@ -1244,8 +1244,12 @@ func (t *Tools) issuePulls(ctx context.Context, b *bound) (own, others []rawPull
 	}
 	for _, p := range found {
 		// A fork's author GitHub can't tell us about for now isn't admitted,
-		// as in speakers.
-		if joins, _ := n.joins(ctx, p, b.key); joins {
+		// as in speakers. Nothing else about a PR is guessed.
+		joins, err := n.joins(ctx, p, b.key)
+		if err != nil && !b.code.Settings.forked(p) {
+			return nil, nil, err
+		}
+		if joins {
 			own = append(own, p)
 		} else {
 			others = append(others, p)
@@ -1307,7 +1311,11 @@ func (t *Tools) prList(ctx context.Context, b *bound, data json.RawMessage) (any
 		add(p)
 	}
 	for _, p := range others {
-		add(p)["someone_elses"] = "it names this issue, but comes from a fork by someone who isn't admitted: it isn't this Work's PR, and its news doesn't reach you"
+		why := "another agent opened it for Work of its own"
+		if b.code.Settings.forked(p) {
+			why = "comes from a fork by someone who isn't admitted"
+		}
+		add(p)["someone_elses"] = "it names this issue, but " + why + ": it isn't this Work's PR, and its news doesn't reach you"
 	}
 	return map[string]any{"prs": out}, nil
 }
@@ -1516,8 +1524,6 @@ func (t *Tools) prEdit(ctx context.Context, b *bound, data json.RawMessage) (any
 		}
 		if b.number > 0 {
 			body = editLink(src.Settings, b.number, p.Body, body, in.ClosesIssue)
-		} else if err := noIssueLink(src, body); err != nil {
-			return nil, err
 		}
 		if body = withPullMarker(body, string(b.work.ID)); !sameBody(body, p.Body) {
 			fields["body"] = body

@@ -185,8 +185,9 @@ This suits teams that track work elsewhere and keep only code on GitHub.
 - **It names its branch.**
   `head` is a branch the agent pushed (`head_required`).
   It must be in the repository itself (`invalid_head`) and not an issue's branch (`issue_branch`).
-- **It may not link an issue.**
-  A closing or reference keyword in the body is refused (`issue_link`), because the PR's news would then go to that issue's Work.
+- **It links an issue only once the PR is open.**
+  `github.pr.create` refuses a closing or reference keyword in the body (`issue_link`), because the PR's first news would go to that issue's Work.
+  Afterwards the agent, with `github.pr.edit`, or a person can add one, and the PR stays the Work's own.
   `closes_issue` is refused `no_issue`.
 - **The PR becomes the Work's own.**
   Its merge, close, conflicts, finished checks, human comments and other agents' comments reach the Work as input.

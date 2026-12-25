@@ -144,6 +144,18 @@ func authorsNamedFor(ctx context.Context, store storage.Store, now time.Time, ke
 	return out, err
 }
 
+// keyHeld reports whether any Work, finished or not, holds key.
+func keyHeld(ctx context.Context, store storage.Store, now time.Time, key domain.CorrelationKey) (held bool, err error) {
+	err = storage.View(ctx, store, now, func(tx storage.Tx) error {
+		_, err := tx.WorkByCorrelation(key)
+		if held = err == nil; errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		return err
+	})
+	return held, err
+}
+
 // scopeRoutesInTx is a scope's effective routes, its ancestors' included;
 // none for a scope the config doesn't have.
 func scopeRoutesInTx(tx storage.Tx, id domain.ID) ([]domain.Route, error) {

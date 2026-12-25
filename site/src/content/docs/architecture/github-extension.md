@@ -137,6 +137,8 @@ Push and reconcile normalize the same way, so a change seen by both is [one Even
   It is found from the branch (`branch_pattern`) first, then from a closing or reference keyword in the PR's body.
   A shared tracker accepts only `owner/repo#N`.
   A reference to a missing or transferred issue leaves the PR under its own key.
+- **A PR that [Work without an issue opened](#prs-that-work-without-an-issue-opened) stays with that Work**, whatever issue its description names later.
+  The issue's Work hears only that the merge closed the issue.
 - **A PR from a fork joins the issue it names only when its author is [heard](#who-is-heard)** or `admit.forks` is on, since anyone can name an issue.
   Otherwise it stays under its own key, and `github.pr.list` marks it `someone_elses`.
 - **A reopened issue is a new generation**, with Work of its own that is linked to the old.
@@ -289,6 +291,7 @@ The PR becomes that Work's, and its merge, close, conflicts, finished checks and
   Set `track_issues: false` when the repository's issues aren't used.
 - No executor can claim a PR this way itself, because only the tools can publish the Event that assigns it.
 - A PR that belongs to a tracker issue goes to that issue's Work, so `github.pr.create` refuses an issue's branch or link here.
+  Once the PR is open, anyone can link it to an issue and its news still reaches the agent that opened it.
 
 ### Acknowledgement Work
 
