@@ -27,8 +27,8 @@ import (
 // TestLoadWriter measures how long the database's writer is held, and what
 // waits for it, on state the size of a long-lived daemon's (#1191): Events of
 // 8 KB up to OC_LOAD_MB (1,700), with archiving, retention, compaction, a
-// backup, new dependencies on the whole history, webhook deliveries, toolbelt
-// calls (git's sign-in included) and finishing runs all at once for
+// backup, new dependencies on the whole history, live Work with OC_LOAD_ATTEMPTS
+// (480) finished attempts between them, webhook deliveries, toolbelt calls (git's sign-in included) and finishing runs all at once for
 // OC_LOAD_SECONDS (40). It fails when a write holds the database for a second,
 // a call isn't answered in ten, or a finished run takes five to end. It is a
 // measurement of its host, so it runs by hand: make load-writer.
@@ -61,6 +61,7 @@ func TestLoadWriter(t *testing.T) {
 		}
 		requests = append(requests, runtime.SubscriptionRequest{ID: name, WaitID: wait.ID, SourceScopeID: "routing-scope", SourceKey: domain.CorrelationKey{Source: "fixture/account", ExternalID: "source-" + name}, Types: []string{"fixture.ready"}, TargetKey: target, AliasType: "fixture.alias"})
 	}
+	seedAttempts(t, filepath.Join(dir, "conduit.db"), loadInt(t, "OC_LOAD_ATTEMPTS", 480))
 	belt, err := runtime.NewToolbelt(store, f.Clock.Now, d.Router, runtime.ToolbeltOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -250,6 +251,51 @@ func seedLog(t *testing.T, store storage.Store, path string, now time.Time, mb i
 		}
 	}
 	t.Logf("seeded %d Events in %s", total, time.Since(began))
+}
+
+// seedAttempts gives the live Work n finished attempts between them, each
+// with 7 KB of state, as Work woken again and again for weeks has.
+func seedAttempts(t *testing.T, path string, n int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=synchronous(OFF)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT id FROM executions ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		attempts = append(attempts, id)
+	}
+	if err = rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := range n {
+		from, id := attempts[i%len(attempts)], fmt.Sprintf("ended-%d", i)
+		if _, err = tx.Exec(`INSERT INTO executions(id,work_id,attempt,active,record) SELECT ?, work_id, ?, 0,
+			CAST(json_set(CAST(record AS TEXT),'$.ID',?,'$.Attempt',?,'$.State','handoff') AS BLOB) FROM executions WHERE id=?`, id, 1000+i, id, 1000+i, from); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(`INSERT INTO kv(namespace,key,value) SELECT namespace, ?, CAST(json_set(CAST(value AS TEXT),'$.ExecutionID',?,'$.Padding',?) AS BLOB)
+			FROM kv WHERE namespace='core.scheduler.attempts' AND key=?`, runtime.Identity(id), id, strings.Repeat("x", 7<<10), runtime.Identity(from)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func latestSequence(t *testing.T, store storage.Store) (n uint64) {

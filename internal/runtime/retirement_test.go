@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,7 +24,26 @@ func (t retirementTx) LiveWorks() ([]domain.Work, error) { return t.works, nil }
 func (t retirementTx) ListExecutions(id domain.ID) ([]domain.Execution, error) {
 	return t.executions[id], nil
 }
-func (t retirementTx) ListWaits(id domain.ID) ([]domain.Wait, error) { return t.waits[id], nil }
+func (t retirementTx) LiveExecutions() (out []domain.Execution, _ error) {
+	for _, xs := range t.executions {
+		for _, x := range xs {
+			if !x.State.Terminal() {
+				out = append(out, x)
+			}
+		}
+	}
+	return out, nil
+}
+func (t retirementTx) ActiveWaits() (out []domain.Wait, _ error) {
+	for _, waits := range t.waits {
+		for _, w := range waits {
+			if w.State == domain.WaitActive {
+				out = append(out, w)
+			}
+		}
+	}
+	return out, nil
+}
 func (t retirementTx) Get(ns, key string) ([]byte, error) {
 	if b, ok := t.kv[ns][key]; ok {
 		return b, nil
@@ -107,6 +127,83 @@ func TestRetirementGuardKeepsWhatTheLiveSystemDecidesWith(t *testing.T) {
 			t.Errorf("%s: blocked %q, want %q", c.name, got, c.want)
 		}
 	}
+}
+
+// attemptReads counts the attempt records read.
+type attemptReads struct {
+	retirementTx
+	attempts *int
+}
+
+func (t attemptReads) Get(ns, key string) ([]byte, error) {
+	if ns == attemptNamespace {
+		*t.attempts++
+	}
+	return t.retirementTx.Get(ns, key)
+}
+
+// TestRetirementGuardIsBroughtUpToDate: what came to be needed after the
+// guard was read is kept once it is brought up to date, under the writer,
+// without reading again the attempts that had ended: a daemon with 465 of
+// them read them all for every 20 Events it retired (#1361).
+func TestRetirementGuardIsBroughtUpToDate(t *testing.T) {
+	ended := func(work domain.ID, n int) (xs []domain.Execution) {
+		for i := range n {
+			id := string(work) + "/" + strconv.Itoa(i)
+			xs = append(xs, domain.Execution{ID: domain.ID(id), WorkID: work, State: domain.ExecutionHandoff, TriggerID: domain.ID("trigger-" + id)})
+		}
+		return xs
+	}
+	state := func(input string) []byte {
+		return mustJSON(t, AttemptState{InputEventIDs: []domain.ID{domain.ID(input)}})
+	}
+	tx := retirementTx{
+		works: []domain.Work{{ID: "idle", State: domain.WorkWaiting, Revision: 9}, {ID: "busy", State: domain.WorkRunning, Revision: 4}},
+		executions: map[domain.ID][]domain.Execution{
+			"idle": ended("idle", 200),
+			"busy": append(ended("busy", 100), domain.Execution{ID: "running", WorkID: "busy", State: domain.ExecutionRunning}),
+		},
+		waits: map[domain.ID][]domain.Wait{},
+		kv:    map[string]map[string][]byte{attemptNamespace: {identity("idle/7"): state("old-input"), identity("running"): state("first-input")}},
+	}
+	reads := 0
+	g, err := NewRetirementGuardInTx(attemptReads{tx, &reads})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads < 301 {
+		t.Fatalf("read %d attempts, want all 301", reads)
+	}
+	blocked := func(id domain.ID, sequence uint64, want string) {
+		t.Helper()
+		if got := g.Blocked(retirable(id, sequence)); got != want {
+			t.Errorf("%s at %d: blocked %q, want %q", id, sequence, got, want)
+		}
+	}
+	for _, id := range []domain.ID{"second-input", "late-trigger", "late-input"} {
+		blocked(id, 10, "")
+	}
+	blocked("anything", 80, "")
+
+	// The running attempt is resumed with other input; "idle" runs another,
+	// which ends; and a Wait is made.
+	tx.kv[attemptNamespace][identity("running")] = state("second-input")
+	tx.works[0].Revision++
+	tx.executions["idle"] = append(tx.executions["idle"], domain.Execution{ID: "late", WorkID: "idle", State: domain.ExecutionHandoff, TriggerID: "late-trigger"})
+	tx.kv[attemptNamespace][identity("late")] = state("late-input")
+	tx.waits["idle"] = []domain.Wait{{ID: "wait", WorkID: "idle", State: domain.WaitActive, AfterSequence: 50}}
+	reads = 0
+	if err = g.renewInTx(attemptReads{tx, &reads}); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 2 {
+		t.Errorf("read %d attempts, want the one running and the new one", reads)
+	}
+	for _, id := range []domain.ID{"first-input", "second-input", "late-trigger", "late-input", "old-input", "trigger-idle/7"} {
+		blocked(id, 10, RetireBlockedAttempt)
+	}
+	blocked("anything", 80, RetireBlockedWaitScan)
+	blocked("anything", 50, "")
 }
 
 // With no active Wait or dependency, nothing bounds the scan: an ended

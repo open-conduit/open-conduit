@@ -23,8 +23,9 @@ const (
 )
 
 // RetirementGuard says which Events the live system no longer decides with,
-// so their payload may leave the log. Build it in the transaction that
-// retires them, so nothing it read can change before they go.
+// so their payload may leave the log. Build it, or bring it up to date
+// (renewInTx), in the transaction that retires them, so nothing it read can
+// change before they go.
 //
 // It keeps an Event whose payload a later decision reads from the Tx:
 //   - one an operator can still route again, whose copy carries the payload;
@@ -39,67 +40,104 @@ type RetirementGuard struct {
 	live, attempts, once map[domain.ID]bool
 	scanned              uint64
 	bounded              bool
+	// read is the revision each live Work had when its attempts were read,
+	// and ended the attempts read once they had finished.
+	read  map[domain.ID]domain.Revision
+	ended map[domain.ID]bool
 }
 
 // NewRetirementGuardInTx reads what the live system still needs. Its cost
-// follows the live Work, the active subscriptions and the once-only
-// emissions, not retained history.
+// follows the live Work and all their attempts, the active subscriptions and
+// the once-only emissions, not retained history.
 func NewRetirementGuardInTx(tx storage.Tx) (*RetirementGuard, error) {
-	g := &RetirementGuard{live: map[domain.ID]bool{}, attempts: map[domain.ID]bool{}, once: map[domain.ID]bool{}}
+	g := &RetirementGuard{live: map[domain.ID]bool{}, attempts: map[domain.ID]bool{}, once: map[domain.ID]bool{}, read: map[domain.ID]domain.Revision{}, ended: map[domain.ID]bool{}}
+	return g, g.renewInTx(tx)
+}
+
+// renewInTx adds what the live system has come to need since the guard was
+// last read, and drops nothing, so it may keep an Event that could now go. It
+// doesn't read again the attempts that had ended, whose needs no longer
+// change: with hundreds of them, that held the writer for seconds (#1361). An
+// attempt can only have started, and ended, since then if its Work's revision
+// moved.
+func (g *RetirementGuard) renewInTx(tx storage.Tx) error {
 	works, err := tx.LiveWorks()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, w := range works {
 		g.live[w.ID] = true
+		if at, ok := g.read[w.ID]; ok && at == w.Revision {
+			continue
+		}
 		xs, err := tx.ListExecutions(w.ID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, x := range xs {
-			g.need(x.TriggerID)
-			state, err := attemptState(tx, x.ID)
-			if errors.Is(err, storage.ErrNotFound) {
+			if g.ended[x.ID] {
 				continue
 			}
-			if err != nil {
-				return nil, err
+			if err = g.attemptInTx(tx, x); err != nil {
+				return err
 			}
-			g.need(state.WakeEventID)
-			for _, id := range state.InputEventIDs {
-				g.need(id)
-			}
+			g.ended[x.ID] = x.State.Terminal()
 		}
-		waits, err := tx.ListWaits(w.ID)
-		if err != nil {
-			return nil, err
+		g.read[w.ID] = w.Revision
+	}
+	// An attempt still going can have been given more input, or resumed.
+	running, err := tx.LiveExecutions()
+	if err != nil {
+		return err
+	}
+	for _, x := range running {
+		if err = g.attemptInTx(tx, x); err != nil {
+			return err
 		}
-		for _, wait := range waits {
-			if wait.State != domain.WaitActive {
-				continue
-			}
-			var meta waitMetadata
-			if err = getJSON(tx, waitNamespace, identity(string(wait.ID)), &meta); err != nil && !errors.Is(err, storage.ErrNotFound) {
-				return nil, err
-			}
-			g.bound(max(wait.AfterSequence, meta.Scanned))
+	}
+	waits, err := tx.ActiveWaits()
+	if err != nil {
+		return err
+	}
+	for _, wait := range waits {
+		var meta waitMetadata
+		if err = getJSON(tx, waitNamespace, identity(string(wait.ID)), &meta); err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return err
 		}
+		g.bound(max(wait.AfterSequence, meta.Scanned))
 	}
 	subscriptions, err := activeSubscriptionsInTx(tx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, a := range subscriptions {
 		g.bound(a.sub.Checkpoint)
 	}
 	emitted, err := tx.List(onceNamespace, "")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, row := range emitted {
 		g.once[domain.ID(row.Value)] = true
 	}
-	return g, nil
+	return nil
+}
+
+// attemptInTx adds the Events attempt x was given.
+func (g *RetirementGuard) attemptInTx(tx storage.Tx, x domain.Execution) error {
+	g.need(x.TriggerID)
+	state, err := attemptState(tx, x.ID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	g.need(state.WakeEventID)
+	for _, id := range state.InputEventIDs {
+		g.need(id)
+	}
+	return nil
 }
 
 func (g *RetirementGuard) need(id domain.ID) {

@@ -719,12 +719,16 @@ const overloadWindow = 10 * time.Second
 
 // CallAdmitted is Call for a method whose refusal should be asked again:
 // overloaded means the request was not served, so repeating it is safe. It
-// backs off for up to overloadWindow, then returns the refusal.
+// backs off for up to overloadWindow, or until ctx's deadline would come
+// first, then returns the refusal, which says more than the deadline would.
 func (p *Process) CallAdmitted(ctx context.Context, method string, params, out any) error {
 	backoff, deadline := p.o.MinBackoff, time.Now().Add(overloadWindow)
 	for {
 		err := p.Call(ctx, method, params, out)
 		if protocol.ErrorCode(err) != protocol.CodeOverloaded || !time.Now().Before(deadline) {
+			return err
+		}
+		if ends, ok := ctx.Deadline(); ok && time.Until(ends) <= backoff {
 			return err
 		}
 		select {

@@ -28,6 +28,8 @@ type Remote struct {
 	// described are the describe lines of the config objects validate
 	// accepted lately (Described).
 	described describedCache
+	// hooks are the turns of the extension's webhook requests (Webhook).
+	hooks webhookTurns
 }
 
 // NewRemote adapts a started process and its service.
@@ -111,12 +113,13 @@ type remoteIngress struct {
 
 func (i *remoteIngress) Spec() extension.IngressSpec { return i.spec }
 
-// Push carries one delivery. A crash mid-call is protocol.ErrTransport:
-// nothing was accepted, so the delivery is not acknowledged and the service
-// retries (reconcile is the backstop).
+// Push carries one delivery, asking again while the extension is at its
+// request limit: its sender may never send it again. A crash mid-call is
+// protocol.ErrTransport: nothing was accepted, so the delivery is not
+// acknowledged (reconcile is the backstop).
 func (i *remoteIngress) Push(ctx context.Context, s extension.Source, d extension.Delivery) (extension.PushResult, error) {
 	var out protocol.PushResult
-	if err := i.r.p.Call(ctx, "ingress.push", protocol.IngressPushParams{Name: i.name, Source: protocol.FromSource(s), Delivery: protocol.FromDelivery(d)}, &out); err != nil {
+	if err := i.r.p.CallAdmitted(ctx, "ingress.push", protocol.IngressPushParams{Name: i.name, Source: protocol.FromSource(s), Delivery: protocol.FromDelivery(d)}, &out); err != nil {
 		return extension.PushResult{}, err
 	}
 	res := out.Extension()
@@ -165,13 +168,16 @@ func (r *Remote) RouteHandler(handler string) extension.RouteHandler {
 	return match
 }
 
+// routeMatch asks again while the extension is at its request limit, within
+// the router's deadline: failing the route instead would leave the Event, and
+// its Work's later input, waiting for the router's next try.
 func (r *Remote) routeMatch(handler string) routeFunc {
 	return routeFunc(func(ctx context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
 		if !r.readable(in.Event.Event.Data) {
 			return extension.Skip("the extension does not read this event's data schema"), nil
 		}
 		var out protocol.RouteDecision
-		if err := r.p.Call(ctx, "route.match", protocol.RouteMatchParams{Handler: handler, Input: protocol.FromRouteInput(in)}, &out); err != nil {
+		if err := r.p.CallAdmitted(ctx, "route.match", protocol.RouteMatchParams{Handler: handler, Input: protocol.FromRouteInput(in)}, &out); err != nil {
 			return extension.RouteDecision{}, err
 		}
 		d := out.Extension()

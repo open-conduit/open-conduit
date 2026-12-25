@@ -62,15 +62,20 @@ func ArchiveRecordInTx(tx storage.Tx) (ArchiveRecord, error) {
 // ArchiveEvents moves up to limit Events' worth of finished history to the
 // archive. It reads a page from a rotating cursor, so an Event kept today is
 // looked at again and the cost of a pass doesn't follow the log's size. Each
-// record is durable in the archive before the transaction that retires it, one
-// for every archivePiece of them, which rebuilds the guard and decides again, so a crash at any point leaves
-// the Event live or archived and the next pass completes it.
+// record is durable in the archive before the transaction that retires it,
+// which brings the guard up to date and decides again, so a crash at any
+// point leaves the Event live or archived and the next pass completes it.
+//
+// Every other write waits for that transaction, a delivery's included, so
+// there is one for every archivePiece Events or archiveHold, whichever is
+// less, and what the guard reads at length is read before it.
 func (s *Scheduler) ArchiveEvents(ctx context.Context, policy ArchivePolicy, limit int) (ArchivePass, error) {
 	if limit < 1 || limit > 200 || s.options.EventArchive == nil || policy.FinishedBefore.IsZero() || policy.UnmatchedBefore.IsZero() {
 		return ArchivePass{}, storage.ErrInvalid
 	}
 	var page, candidates []domain.AcceptedEvent
 	var kept map[string]int
+	var guard *RetirementGuard
 	// Choosing the page only reads, and the transaction that retires it
 	// decides again, so the choice reads a View, off the writer lock (#1130).
 	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
@@ -83,8 +88,7 @@ func (s *Scheduler) ArchiveEvents(ctx context.Context, policy ArchivePolicy, lim
 		if page, er = tx.Events(cursor, limit); er != nil {
 			return er
 		}
-		guard, er := NewRetirementGuardInTx(tx)
-		if er != nil {
+		if guard, er = NewRetirementGuardInTx(tx); er != nil {
 			return er
 		}
 		for _, a := range page {
@@ -116,13 +120,11 @@ func (s *Scheduler) ArchiveEvents(ctx context.Context, policy ArchivePolicy, lim
 				return ArchivePass{}, err
 			}
 		}
-		piece := copied[:min(len(copied), archivePiece)]
-		copied = copied[len(piece):]
-		var retired int
+		var done, retired int
 		var changed map[string]int
 		if err = s.transact(ctx, nil, func(tx storage.Tx) error {
 			var er error
-			if retired, changed, er = retireInTx(tx, policy, piece); er != nil {
+			if done, retired, changed, er = s.retireInTx(tx, guard, policy, copied); er != nil {
 				return er
 			}
 			record, er := ArchiveRecordInTx(tx)
@@ -136,7 +138,7 @@ func (s *Scheduler) ArchiveEvents(ctx context.Context, policy ArchivePolicy, lim
 			for why, n := range changed {
 				record.Lap[why] += n
 			}
-			if len(copied) == 0 {
+			if done == len(copied) {
 				var next uint64
 				if !pass.Wrapped {
 					next = page[len(page)-1].Sequence
@@ -155,6 +157,7 @@ func (s *Scheduler) ArchiveEvents(ctx context.Context, policy ArchivePolicy, lim
 		}); err != nil {
 			return ArchivePass{}, err
 		}
+		copied = copied[done:]
 		pass.Archived += retired
 		for why, n := range changed {
 			late[why] += n
@@ -167,25 +170,36 @@ func (s *Scheduler) ArchiveEvents(ctx context.Context, policy ArchivePolicy, lim
 	return pass, nil
 }
 
-// archivePiece is the most Events one transaction of a pass retires, so that
-// other writes go in between.
-const archivePiece = 20
+const (
+	// archivePiece is the most Events one transaction of a pass retires, so
+	// that other writes go in between.
+	archivePiece = 20
+	// archiveHold is how long one goes on retiring, for a host so busy that
+	// a piece would take seconds.
+	archiveHold = 250 * time.Millisecond
+)
 
-// retireInTx retires those of copied that may still go, deciding again from
-// what the live system needs now, and counts why the rest stay.
-func retireInTx(tx storage.Tx, policy ArchivePolicy, copied []domain.AcceptedEvent) (retired int, late map[string]int, err error) {
+// retireInTx retires those of the next piece of copied that may still go,
+// deciding again from what the live system needs now, and counts why the rest
+// stay. done is how many it got through, at least one of any.
+func (s *Scheduler) retireInTx(tx storage.Tx, guard *RetirementGuard, policy ArchivePolicy, copied []domain.AcceptedEvent) (done, retired int, late map[string]int, err error) {
 	late = map[string]int{}
 	if len(copied) == 0 {
-		return 0, late, nil
+		return 0, 0, late, nil
 	}
-	guard, err := NewRetirementGuardInTx(tx)
-	if err != nil {
-		return 0, nil, err
+	fail := func(err error) (int, int, map[string]int, error) { return 0, 0, nil, err }
+	began := s.now()
+	if err = guard.renewInTx(tx); err != nil {
+		return fail(err)
 	}
-	for _, held := range copied {
+	for _, held := range copied[:min(len(copied), archivePiece)] {
+		if done > 0 && s.now().Sub(began) >= archiveHold {
+			break
+		}
+		done++
 		current, err := tx.Event(held.Event.ID)
 		if err != nil {
-			return 0, nil, err
+			return fail(err)
 		}
 		if current.Retired {
 			continue
@@ -196,18 +210,18 @@ func retireInTx(tx storage.Tx, policy ArchivePolicy, copied []domain.AcceptedEve
 		}
 		why, err := archiveBlockedInTx(tx, guard, policy, current)
 		if err != nil {
-			return 0, nil, err
+			return fail(err)
 		}
 		if why != "" {
 			late[why]++
 			continue
 		}
 		if err = tx.RetireEvent(current.Event.ID); err != nil {
-			return 0, nil, err
+			return fail(err)
 		}
 		retired++
 	}
-	return retired, late, nil
+	return done, retired, late, nil
 }
 
 // copyToArchive stores candidates durably and returns those the archive

@@ -484,7 +484,12 @@ func (d *daemon) routePending(ctx context.Context, c *components) {
 
 // routeEvent routes one accepted Event and reports how it went.
 func (d *daemon) routeEvent(ctx context.Context, c *components, id domain.ID) {
+	began := d.now()
 	err := c.router.Route(ctx, id)
+	if took := d.now().Sub(began); err == nil && took >= runtime.LateAfter {
+		decision, _ := c.router.Decision(ctx, id)
+		d.log.Warn("an event was slow to be routed", "event", string(id), "work", string(decision.WorkID), "route", decision.Route, "took", round(took))
+	}
 	var re *runtime.RouteError
 	switch {
 	case err == nil, errors.Is(err, runtime.ErrScopeInactive):
@@ -493,11 +498,31 @@ func (d *daemon) routeEvent(ctx context.Context, c *components, id domain.ID) {
 	case errors.As(err, &re) && re.DeadLettered:
 		// Routing gave up: the Event is routed as failed, in its Work's
 		// history, and holds nothing any more.
-		d.log.Warn("event routed as failed", "event", string(re.EventID), "route", re.Route, "code", re.Code, "attempts", re.Attempts, "error", re.Err)
+		d.log.Warn("event routed as failed", "event", string(re.EventID), "work", string(re.WorkID), "route", re.Route, "code", re.Code, "attempts", re.Attempts, "error", re.Err)
 		d.clear("route", id)
 	default:
-		d.report("route", id, errorCode(err))
+		d.report("route", id, errorCode(err), routeCause(id, re))
 	}
+}
+
+// routeCause is why Event id isn't routed yet, for the log: the route that
+// failed, the Work its Event is for and the error (#1361). re is nil when no
+// route failed.
+func routeCause(id domain.ID, re *runtime.RouteError) string {
+	if re == nil {
+		return ""
+	}
+	cause := "route " + re.Route
+	if re.EventID != id {
+		cause += ", for earlier event " + string(re.EventID)
+	}
+	if re.WorkID != "" {
+		cause += ", for " + string(re.WorkID)
+	}
+	if re.Err != nil {
+		cause += ": " + extension.Clip(re.Err.Error(), runtime.MaxRefusalReason)
+	}
+	return cause
 }
 
 // settle completes Work whose attempt completed it before its last input was

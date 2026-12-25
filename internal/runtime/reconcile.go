@@ -331,7 +331,7 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		claimed.LeaseToken = token
 		claimed.LeaseUntil = now.Add(i.options.ScanLease)
 		if claimed.ScanID == "" {
-			claimed.GenerationRequests = claimed.Requests
+			claimed.GenerationRequests, claimed.Missed = claimed.Requests, false
 		}
 		return putJSON(tx, ns, "state", claimed)
 	})
@@ -395,6 +395,7 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		}
 		return result, err
 	}
+	var fresh []domain.AcceptedEvent
 	err = i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
 		result.Accepted, result.Complete, result.Partial = []domain.AcceptedEvent{}, false, false
 		var state ingressState
@@ -470,9 +471,12 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		state.addUnread(page.Unread)
 		if page.Complete {
 			cause := state.inexhaustive()
-			events, left, e := i.publishGeneration(tx, r, page.ScanID, cause == nil)
+			events, found, left, e := i.publishGeneration(tx, r, page.ScanID, cause == nil)
 			if e != nil {
 				return e
+			}
+			if fresh = nil; !state.LastComplete.IsZero() {
+				fresh = found // a source's first scan reads its history
 			}
 			result.Accepted, state.LeftOut = events, left
 			state.Exceeded = nil
@@ -491,6 +495,11 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 			state.Checkpoint = page.Checkpoint
 			state.LastComplete = now
 			state.NextDue = now.Add(r.interval)
+			if state.Missed {
+				// A delivery failed during this generation, which may have
+				// read its item before.
+				state.NextDue = now.Add(min(scanMissedEvery, r.interval))
+			}
 			if state.Requests != state.GenerationRequests {
 				// An operator request arrived during this generation.
 				state.NextDue = now
@@ -518,6 +527,10 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		result.ErrorCode, result.Failure = classifyPageFailure(err)
 		return result, i.finishFailure(ctx, r, token, result.ErrorCode, result.Failure, err)
 	}
+	done := i.now()
+	i.late(ctx, r, slices.DeleteFunc(fresh, func(a domain.AcceptedEvent) bool { return done.Sub(a.Event.OccurredAt) < LateAfter }), func(e domain.Event) IngressLate {
+		return IngressLate{After: done.Sub(e.OccurredAt), Scan: true}
+	})
 	return result, nil
 }
 
@@ -683,24 +696,25 @@ func countLeftOut(counts []IngressScopeItems, w domain.Work) []IngressScopeItems
 // publishGeneration accepts a generation's changes and drops its staging.
 // Only an exhaustive one says what is absent; after any other, an item it
 // didn't list keeps the head it had. So does an item left out for its Work in
-// another Scope, which the second result counts: the source moved back to
-// that Scope then gives the Work what it missed.
-func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID string, exhaustive bool) ([]domain.AcceptedEvent, []IngressScopeItems, error) {
+// another Scope, which left counts: the source moved back to that Scope then
+// gives the Work what it missed. found is those of events that a scan was the
+// first to bring.
+func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID string, exhaustive bool) (events, found []domain.AcceptedEvent, left []IngressScopeItems, err error) {
 	ns := sourceNamespace(r.source)
 	prefix := "stage/" + identity(scanID) + "/"
 	staged, err := tx.List(ns, prefix)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	current, err := tx.List(ns, "current/")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	old := map[string]observationHead{}
 	for _, entry := range current {
 		var head observationHead
 		if err = json.Unmarshal(entry.Value, &head); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		old[head.ID] = head
 	}
@@ -708,29 +722,31 @@ func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID
 	for _, entry := range staged {
 		var o extension.Observation
 		if err = decodeStagedObservation(entry.Value, &o); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		observations = append(observations, o)
 	}
 	sort.Slice(observations, func(a, b int) bool { return observations[a].ID < observations[b].ID })
-	events := []domain.AcceptedEvent{}
-	var left []IngressScopeItems
+	events = []domain.AcceptedEvent{}
 	for _, o := range observations {
 		previous, exists := old[o.ID]
 		delete(old, o.ID)
 		if !exists || previous.Version != o.Version {
-			accepted, _, elsewhere, e := acceptObservationInTx(tx, r, o)
+			accepted, added, elsewhere, e := acceptObservationInTx(tx, r, o)
 			if e != nil {
-				return nil, nil, e
+				return nil, nil, nil, e
 			}
 			if elsewhere != nil {
 				left = countLeftOut(left, *elsewhere)
 				continue
 			}
 			events = append(events, accepted)
+			if added {
+				found = append(found, accepted)
+			}
 		}
 		if err = putJSON(tx, ns, "current/"+identity(o.ID), observationHead{ID: o.ID, Version: o.Version, CorrelationKey: o.Event.CorrelationKey, WorkID: o.Event.WorkID}); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	if !exhaustive {
@@ -749,13 +765,13 @@ func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID
 			LastVersion string `json:"last_version"`
 		}{r.source.Namespace, id, head.Version})
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		delivery := identity(r.source.Namespace, scanID, id)
 		event := domain.Event{ID: domain.ID("ingress-absent-" + delivery), Type: "core.ingress.absent", Source: "core.ingress", DeliveryID: "core.absent/" + delivery, CorrelationKey: head.CorrelationKey, WorkID: head.WorkID, OccurredAt: i.now(), ReceivedAt: i.now(), Data: domain.Payload{Schema: "core.ingress.absent.v1", Data: data}}
 		elsewhere, err := workElsewhere(tx, r.source, event)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if elsewhere != nil && !elsewhere.State.Terminal() {
 			left = countLeftOut(left, *elsewhere)
@@ -766,23 +782,23 @@ func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID
 		if elsewhere == nil {
 			accepted, _, err := AcceptInTx(tx, r.source.ScopeID, event)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			events = append(events, accepted)
 		}
 		// Its head goes, so what the host accepted of it is kept as its
 		// first version: listed again, it is not new.
 		if _, err = firstVersionInTx(tx, ns, id, head.Version, head.CorrelationKey); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if err = tx.Delete(ns, "current/"+identity(id)); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	if err = deletePrefix(tx, ns, prefix); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return events, left, nil
+	return events, found, left, nil
 }
 
 // ReconcileDue performs at most limit external page calls in stable source-name

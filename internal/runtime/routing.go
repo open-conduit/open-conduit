@@ -908,7 +908,9 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 		if !attachOnly {
 			p, err = r.evaluate(ctx, s, nil)
 		}
-		if err != nil && !finished {
+		// A route that failed for a reason that may pass is asked again,
+		// for finished Work too: it may have asked for a successor.
+		if err != nil && (!finished || !routeFailedForGood(err)) {
 			return err
 		}
 		// Terminal ownership is final: late input never mutates finished
@@ -917,8 +919,8 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 		// the Event, so a match that only attaches never opens one.
 		var predecessor *domain.Work
 		if finished {
-			// A route that can't be evaluated asks for nothing: the input is
-			// terminal, as it always was for finished Work.
+			// A route that can never be evaluated asks for nothing: the
+			// input is terminal, as it always was for finished Work.
 			if err == nil && p.selected != nil && !p.addressed && p.decision.Successor && p.decision.Deliver != extension.DeliverNone {
 				predecessor = s.work
 			} else {

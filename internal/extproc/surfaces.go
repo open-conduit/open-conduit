@@ -402,8 +402,12 @@ const maxBindingReason = 300
 // Webhook returns the http.Handler of a webhook path the extension
 // registered at configure. The request crosses as webhook.handle; the
 // extension verifies it and pushes through ingress.deliver before it
-// answers, so a 2xx means durable acceptance. A failed call is 503, so the
-// service retries (reconcile is the backstop).
+// answers, so a 2xx means durable acceptance. A failed call is logged and
+// answered 503, for a service that sends again (reconcile is the backstop).
+//
+// Requests beyond maxWebhooks wait their turn, in order, and one the
+// extension refuses as overloaded is asked again. Neither depends on the
+// sender still being there (webhookPatience).
 //
 // The host reads at most the body limit the manifest declares
 // (WebhookBodyLimit). A larger request is answered 413 with the limit,
@@ -440,7 +444,17 @@ func (r *Remote) Webhook(path string, refused func(limit, length int64)) http.Ha
 			rc.ReceivedAt = time.Now()
 		}
 		p := protocol.WebhookHandleParams{Path: path, Method: req.Method, Query: req.URL.RawQuery, Header: req.Header, Body: body, ReceivedAt: rc.ReceivedAt.UTC(), ForwardID: rc.ForwardID}
-		if err := r.p.Call(req.Context(), "webhook.handle", p, &out); err != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), webhookPatience)
+		defer cancel()
+		asked := time.Now()
+		end, err := r.hooks.take(ctx, r.p.stop, int64(len(body)))
+		waited := time.Since(asked)
+		if err == nil {
+			err = r.p.CallAdmitted(ctx, "webhook.handle", p, &out)
+			end()
+		}
+		if err != nil {
+			r.p.o.Log.Warn("webhook request not served; its sender was answered 503", "extension", r.m.Name, "path", path, "waited", waited.Round(time.Millisecond), "took", time.Since(asked).Round(time.Millisecond), "error", err)
 			http.Error(w, "extension unavailable", http.StatusServiceUnavailable)
 			return
 		}

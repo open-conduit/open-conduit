@@ -135,7 +135,8 @@ func RoutedHandler(secret func(context.Context) (string, error), route func(cont
 		routed, err := route(r.Context(), d)
 		switch {
 		case err != nil:
-			// Not acknowledged: GitHub may redeliver, and reconcile recovers state.
+			// Not acknowledged. GitHub redelivers only when asked to, so
+			// reconcile recovers the state.
 			http.Error(w, "not accepted", extension.WebhookRefusal(err))
 			return
 		case routed.Entries == 0 && !routed.Acknowledged:

@@ -428,6 +428,7 @@ type memo struct {
 	mu       sync.Mutex
 	issues   map[string]rawIssue
 	pulls    map[int]rawPull
+	pullsAt  map[string][]int
 	reopens  map[string][]rawIssueEvent
 	notFound map[string]bool
 	required map[string]RequiredChecks
@@ -446,7 +447,7 @@ type memo struct {
 }
 
 func newMemo() *memo {
-	return &memo{issues: map[string]rawIssue{}, pulls: map[int]rawPull{}, reopens: map[string][]rawIssueEvent{}, notFound: map[string]bool{}, required: map[string]RequiredChecks{}, permissions: map[string]string{}, listedOpen: map[int]bool{}}
+	return &memo{issues: map[string]rawIssue{}, pulls: map[int]rawPull{}, pullsAt: map[string][]int{}, reopens: map[string][]rawIssueEvent{}, notFound: map[string]bool{}, required: map[string]RequiredChecks{}, permissions: map[string]string{}, listedOpen: map[int]bool{}}
 }
 
 // listed records that the open listing observed number, or (open false)
@@ -629,6 +630,28 @@ func (n *normalizer) pull(ctx context.Context, number int) (rawPull, error) {
 	}
 	n.remember(p)
 	return p, nil
+}
+
+// pullsAt is the numbers of the PRs commit sha belongs to, none for one the
+// repository doesn't have.
+func (n *normalizer) pullsAt(ctx context.Context, sha string) ([]int, error) {
+	n.m.mu.Lock()
+	numbers, ok := n.m.pullsAt[sha]
+	n.m.mu.Unlock()
+	if ok {
+		return numbers, nil
+	}
+	pulls, err := n.c.pullsForCommit(ctx, n.s.Repo, sha)
+	if err != nil && !IsStatus(err, http.StatusNotFound) && !IsStatus(err, http.StatusUnprocessableEntity) {
+		return nil, err
+	}
+	for _, p := range pulls {
+		numbers = append(numbers, p.Number)
+	}
+	n.m.mu.Lock()
+	n.m.pullsAt[sha] = numbers
+	n.m.mu.Unlock()
+	return numbers, nil
 }
 
 func (n *normalizer) remember(p rawPull) {
