@@ -568,7 +568,7 @@ func (o *operator) serviceQuery(h *ServiceHost) (serviceState, error) {
 	}
 	out, err := h.Run("systemctl", "--user", "show", systemdUnit, "--property=ActiveState,MainPID")
 	if err != nil {
-		return s, fmt.Errorf("systemctl --user show: %s", strings.TrimSpace(out))
+		return s, fmt.Errorf("systemctl --user show: %s", systemctlFailure(out))
 	}
 	for _, line := range strings.Split(out, "\n") {
 		k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
@@ -584,9 +584,20 @@ func (o *operator) serviceQuery(h *ServiceHost) (serviceState, error) {
 
 func systemctl(h *ServiceHost, args ...string) error {
 	if out, err := h.Run("systemctl", append([]string{"--user"}, args...)...); err != nil {
-		return fmt.Errorf("systemctl --user %s: %s", strings.Join(args, " "), strings.TrimSpace(out))
+		return fmt.Errorf("systemctl --user %s: %s", strings.Join(args, " "), systemctlFailure(out))
 	}
 	return nil
+}
+
+// systemctlFailure is what a failed systemctl said. A shell with no login
+// session of its own has no user manager to talk to, which systemctl reports
+// only as a bus it can't reach, so that case says how to get one.
+func systemctlFailure(out string) string {
+	out = strings.TrimSpace(out)
+	if strings.Contains(out, "Failed to connect to") && strings.Contains(out, "bus") {
+		out += " (this shell has no login session, as after su or sudo; log in as this user directly, for example over SSH, and run it again)"
+	}
+	return out
 }
 
 // serviceCheck is doctor's report on the background service; ok is false
