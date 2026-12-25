@@ -205,8 +205,11 @@ func TestGitHubConnectionWebhookFansIn(t *testing.T) {
 	}
 	var check inproc.CheckResult
 	for _, c := range s.x.Checks() {
-		if !c.Offline && !c.Deep {
-			check = c.Run(context.Background(), protocol.CheckConfig{})
+		if c.Offline || c.Deep {
+			continue
+		}
+		if got := c.Run(context.Background(), protocol.CheckConfig{}); got.Name == "github" {
+			check = got
 		}
 	}
 	items := strings.Join(check.Items, "\n")
