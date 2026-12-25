@@ -439,6 +439,16 @@ type CheckRun struct {
 	Steps   []Step
 }
 
+// WorkflowRun is one run of an Actions workflow on a commit (StartRun). It is
+// in progress until FinishRun.
+type WorkflowRun struct {
+	ID              int64
+	SHA             string
+	Workflow, Event string
+	Conclusion      string
+	Started         time.Time
+}
+
 // Step is one step of a check's Actions job.
 type Step struct {
 	Name, Conclusion   string
@@ -485,6 +495,8 @@ type Server struct {
 	comments []*Comment
 	events   map[int][]IssueEvent
 	checks   map[string][]CheckRun
+	// runs are the workflow runs StartRun started.
+	runs []*WorkflowRun
 	// superseded are the jobs of earlier attempts, by head commit.
 	superseded map[string][]CheckRun
 	// refuseRuns makes check runs an ordinary 403 (a fine-grained token);
@@ -1355,6 +1367,50 @@ func (s *Server) SetCheck(sha, name, status, conclusion string) {
 		r.Completed = &t
 	}
 	s.checks[sha] = append(s.checks[sha], r)
+}
+
+// StartRun starts a run of a workflow on sha for an event, beside any earlier
+// run of it, and returns its ID. As on GitHub, the run is a check suite of its
+// own, and has no check runs until its jobs do (SetJob).
+func (s *Server) StartRun(sha, workflow, event string) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := &WorkflowRun{ID: s.id(), SHA: sha, Workflow: workflow, Event: event, Started: s.tick()}
+	s.runs = append(s.runs, r)
+	return r.ID
+}
+
+// FinishRun completes a started run.
+func (s *Server) FinishRun(run int64, conclusion string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.startedRun(run).Conclusion = conclusion
+}
+
+func (s *Server) startedRun(id int64) *WorkflowRun {
+	for _, r := range s.runs {
+		if r.ID == id {
+			return r
+		}
+	}
+	panic("githubtest: no started run " + strconv.FormatInt(id, 10))
+}
+
+// SetJob adds or updates a job of a started run, and its check run.
+func (s *Server) SetJob(run int64, name, status, conclusion string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sha, t := s.startedRun(run).SHA, s.tick()
+	at := slices.IndexFunc(s.checks[sha], func(c CheckRun) bool { return c.Run == run && c.Name == name })
+	if at < 0 {
+		at = len(s.checks[sha])
+		s.checks[sha] = append(s.checks[sha], CheckRun{ID: s.id(), Name: name, Started: t, Run: run})
+	}
+	c := &s.checks[sha][at]
+	c.Status, c.Conclusion = status, conclusion
+	if status == "completed" {
+		c.Completed = &t
+	}
 }
 
 // SetJobLog gives the Actions job behind a named check on sha a log, which
@@ -2862,7 +2918,22 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		}
 		runs := []map[string]any{}
 		seen := map[int64]bool{}
-		for _, c := range s.checks[r.URL.Query().Get("head_sha")] {
+		sha := r.URL.Query().Get("head_sha")
+		for _, w := range s.runs {
+			if w.SHA != sha {
+				continue
+			}
+			seen[w.ID] = true
+			status, conclusion := "in_progress", any(nil)
+			if w.Conclusion != "" {
+				status, conclusion = "completed", w.Conclusion
+			}
+			// A workflow keeps one ID for all its runs.
+			id := slices.IndexFunc(s.runs, func(x *WorkflowRun) bool { return x.Workflow == w.Workflow }) + 1
+			runs = append(runs, map[string]any{"id": w.ID, "name": w.Workflow, "workflow_id": id, "check_suite_id": w.ID, "event": w.Event, "status": status, "conclusion": conclusion,
+				"html_url": s.URL + "/actions/runs/" + strconv.FormatInt(w.ID, 10), "run_started_at": ts(w.Started), "updated_at": ts(w.Started)})
+		}
+		for _, c := range s.checks[sha] {
 			if seen[c.run()] {
 				continue
 			}
@@ -2871,7 +2942,7 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			if c.Conclusion != "" {
 				conclusion = c.Conclusion
 			}
-			runs = append(runs, map[string]any{"id": c.run(), "name": c.Name, "status": c.Status, "conclusion": conclusion, "html_url": s.URL + "/actions/runs/" + strconv.FormatInt(c.run(), 10),
+			runs = append(runs, map[string]any{"id": c.run(), "name": c.Name, "workflow_id": c.run(), "check_suite_id": c.run(), "event": "pull_request", "status": c.Status, "conclusion": conclusion, "html_url": s.URL + "/actions/runs/" + strconv.FormatInt(c.run(), 10),
 				"run_started_at": ts(c.Started), "updated_at": ts(c.Started)})
 		}
 		return http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs}
@@ -2929,7 +3000,8 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 				conclusion = c.Conclusion
 			}
 			runs = append(runs, map[string]any{"id": c.ID, "name": c.Name, "status": c.Status, "conclusion": conclusion, "html_url": s.URL + "/runs/" + strconv.FormatInt(c.ID, 10),
-				"details_url": c.Details, "started_at": ts(c.Started), "completed_at": tp(c.Completed)})
+				"details_url": c.Details, "started_at": ts(c.Started), "completed_at": tp(c.Completed),
+				"app": map[string]any{"id": 15368, "slug": "github-actions"}, "check_suite": map[string]any{"id": c.run()}})
 		}
 		if runs == nil {
 			runs = []map[string]any{}

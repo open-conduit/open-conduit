@@ -310,6 +310,10 @@ To enable holds, add a `github-hold` route ahead of the scope's `github` route, 
   A head it can't read is reported as `unknown`, never as having no checks.
   Doctor's `github-auth` warns `checks_unreadable`.
   A GitHub App reads everything.
+- **A check that ran more than once.**
+  Only its newest run counts, and while a newer run of its workflow is going the check is pending.
+  Runs are of the same check when their name, workflow and triggering event match.
+  This needs Actions read: without it, every run of a GitHub Actions check counts, so an older failure stands.
 - **No checks.**
   A head with no runs or statuses is reported as such only once its commit is older than `no_checks_minutes` (default 10; `-1` turns this off).
 - **Required checks.**
