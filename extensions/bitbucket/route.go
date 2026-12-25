@@ -19,7 +19,8 @@ import (
 // Work; an unowned PR is only observed). Input: closes and merges, finished
 // checks, human comments and other agents' comments; never edits of comments
 // already seen, bot comments, this Work's own notes, open-state updates or
-// pending checks. This Work's own notes are kept in its history (DeliverNone).
+// pending checks. This Work's own notes, and those edits, are kept in its
+// history (DeliverNone).
 type Route struct{}
 
 var _ extension.RouteHandler = Route{}
@@ -77,7 +78,8 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 			return extension.Skip("the comment data is unreadable"), nil
 		}
 		if e.Revises {
-			return extension.Skip("another version of a comment already seen is not news"), nil
+			// History, not a skip, which the Wait of parked Work would take.
+			return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "another version of a comment already seen is not news"}, nil
 		}
 		if e.Type == TypeCommentAgent && selfAuthored(p.Agent, in.Work) {
 			if p.Agent.Work == "" {

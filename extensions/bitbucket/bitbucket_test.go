@@ -249,8 +249,9 @@ func TestPushMatchesReconcileAndRoute(t *testing.T) {
 }
 
 // TestOwnCommentIsHistory: a comment marked as the Work's own is recorded on
-// the Work without being input; another Work's is input, and one whose mark
-// names no Work is neither.
+// the Work without being input, and so is another version of any comment
+// already seen; another Work's is input, and one whose mark names no Work is
+// neither.
 func TestOwnCommentIsHistory(t *testing.T) {
 	meta, _ := json.Marshal(map[string]any{"extensions": []map[string]any{{"type": "bitbucket", "config": json.RawMessage(entry)}}})
 	scope := domain.Scope{ID: "proj", Config: domain.Payload{Data: meta}}
@@ -262,8 +263,9 @@ func TestOwnCommentIsHistory(t *testing.T) {
 		deliver extension.RouteDelivery
 	}{
 		{author: "w1", match: true, deliver: extension.DeliverNone},
-		{author: "w1", revises: true},
+		{author: "w1", revises: true, match: true, deliver: extension.DeliverNone},
 		{author: "w2", match: true},
+		{author: "w2", revises: true, match: true, deliver: extension.DeliverNone},
 		{author: ""},
 	} {
 		data, _ := json.Marshal(bitbucket.CommentPayload{Agent: &tracker.Agent{Work: c.author}})

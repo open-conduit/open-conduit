@@ -193,7 +193,8 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 			return extension.Skip("the comment data is unreadable"), nil
 		}
 		if e.Revises {
-			return extension.Skip("another version of a comment already seen is not news"), nil
+			// History, not a skip, which the Wait of parked Work would take.
+			return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "another version of a comment already seen is not news"}, nil
 		}
 		if e.Type == t.CommentAgent && selfAuthored(p.Agent, in.Work) {
 			if p.Agent.Work == "" {
