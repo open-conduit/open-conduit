@@ -371,3 +371,57 @@ func TestRouteFailureWindow(t *testing.T) {
 		t.Fatalf("control: not given up on past the window: %+v", re)
 	}
 }
+
+// TestRouteOfAPackageThatIsNotRunningIsKept: the host knowing that a route's
+// package isn't running is no verdict on the Event, so it is kept past the
+// limit and the window that give up on any other failure (the control, at the
+// end). It is due at once when the host has started the package, and how long
+// the package was gone doesn't count against its handler.
+func TestRouteOfAPackageThatIsNotRunningIsKept(t *testing.T) {
+	ctx := context.Background()
+	f := routingFixture(t, "persistent", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+	failure := runtime.ErrHandlerNotRunning
+	r := failureRouter(t, f, poisonHandler(func(context.Context) (extension.RouteDecision, error) {
+		return extension.RouteDecision{}, failure
+	}), time.Second, 3)
+	stuckWork(t, f, r)
+	for attempt := 1; attempt <= 12; attempt++ {
+		re := routeErr(t, r.Route(ctx, "poison"))
+		if re.Code != runtime.RouteHandlerNotRunning || !re.Retryable || re.Attempts != attempt || re.DeadLettered {
+			t.Fatalf("attempt %d: %+v", attempt, re)
+		}
+		f.Clock.Advance(time.Hour)
+	}
+	if a := eventState(t, f, "poison"); a.Routed {
+		t.Fatalf("given up on: %+v", a)
+	}
+
+	// Tried once more, it waits out its backoff, until the host says the
+	// package runs.
+	if re := routeErr(t, r.Route(ctx, "poison")); re.Backoff {
+		t.Fatalf("not tried: %+v", re)
+	}
+	if re := routeErr(t, r.Route(ctx, "poison")); !re.Backoff {
+		t.Fatalf("tried inside its backoff: %+v", re)
+	}
+	failure = errors.New("boom")
+	if err := r.RetryNotRunning(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 1; attempt <= 3; attempt++ {
+		re := routeErr(t, r.Route(ctx, "poison"))
+		if re.Code != runtime.RouteHandlerFailed || re.Backoff || re.Attempts != attempt || re.DeadLettered != (attempt == 3) {
+			t.Fatalf("failure %d of a package that runs: %+v", attempt, re)
+		}
+		// Only what waited for a package is made due.
+		if attempt == 1 {
+			if err := r.RetryNotRunning(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if re := routeErr(t, r.Route(ctx, "poison")); !re.Backoff {
+				t.Fatalf("another failure's backoff was dropped: %+v", re)
+			}
+		}
+		f.Clock.Advance(time.Hour)
+	}
+}

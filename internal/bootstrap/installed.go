@@ -468,6 +468,14 @@ func (x *installed) configured(res protocol.ConfigureResult) {
 	}
 }
 
+// wasConfigured reports whether a configure result of the package has been
+// recorded, so its webhook paths are known.
+func (x *installed) wasConfigured() bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.hooks != nil
+}
+
 // Sources are the ingress sources the package's latest configure result
 // declared, each pushing through ingress.push. Without an interval, the
 // host's reconcile setting applies.

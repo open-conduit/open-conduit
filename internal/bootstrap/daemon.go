@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -1063,14 +1064,20 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 	set := s.Settings
 	limits := runtime.CausalLimits{MaxDepth: set.CausalMaxDepth, PerMinute: set.CausalPerMinute}
 	executors, pools := d.executorMap(), d.poolMap()
+	composed := d.composedPackages(s)
+	// Routing decides input for a binding whose executor hasn't started, by
+	// what its manifest declares. The scheduler isn't given that executor,
+	// so it leaves the Work ready and starts it once there is one.
+	routable := map[string]extension.Executor{}
+	packageExecutors(d.standIns(s), routable, map[string]string{})
+	maps.Copy(routable, executors)
 	bindings := map[string]runtime.RouteBinding{}
-	for name, e := range executors {
+	for name, e := range routable {
 		bindings[name] = runtime.RouteBinding{Executor: e}
 	}
 	var err error
 	routeHandlers := handlers()
-	running := d.extensionPackages()
-	packageHandlers(routeHandlers, running)
+	packageHandlers(routeHandlers, composed)
 	if c.router, err = runtime.NewRouter(d.coord, d.now, runtime.RouterOptions{Generation: c.generation, Handlers: routeHandlers, Bindings: bindings, CausalLimits: limits, RouteTimeout: d.o.CallTimeout}); err != nil {
 		return nil, err
 	}
@@ -1092,7 +1099,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 	if err = belt.Register(extension.Registration{Version: extension.ContractVersion, Name: resourceTools, Operations: d.resourceOperations()}); err != nil {
 		return nil, err
 	}
-	if err = d.registerPackageTools(belt, s); err != nil {
+	if err = d.registerPackageTools(belt, s, composed); err != nil {
 		return nil, err
 	}
 	c.toolbelt = belt
@@ -1102,8 +1109,8 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 	for g := uint64(1); g < gen; g++ {
 		history[strconv.FormatUint(g, 10)] = executors
 	}
-	kinds := workKinds(running)
-	recurring := recurrences(running)
+	kinds := workKinds(composed)
+	recurring := recurrences(composed)
 	delays := make([]time.Duration, len(set.RetryDelaysSeconds))
 	for i, seconds := range set.RetryDelaysSeconds {
 		delays[i] = time.Duration(seconds) * time.Second

@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime/debug"
@@ -36,8 +37,16 @@ const (
 	// routeBackoffBase is the wait after the first failure; it doubles
 	// with each one after.
 	routeBackoffBase = 2 * time.Second
-	routeErrorLimit  = 2048
+	// routeNotRunningCap bounds it for RouteHandlerNotRunning, so an Event
+	// that RetryNotRunning just missed isn't left long once its package runs.
+	routeNotRunningCap = 30 * time.Second
+	routeErrorLimit    = 2048
 )
+
+// ErrHandlerNotRunning is a route handler whose package the host knows isn't
+// running. It says nothing about the Event, so the Event is kept however long
+// it lasts (RouteHandlerNotRunning), never given up on.
+var ErrHandlerNotRunning = errors.New("the route's package isn't running")
 
 // DispositionFailed marks an Event routing gave up on.
 const DispositionFailed = "failed"
@@ -54,6 +63,10 @@ const (
 	RouteHandlerInvalid = "handler_invalid"
 	RouteHandlerTimeout = "handler_timeout"
 	RouteHandlerPanic   = "handler_panic"
+	// RouteHandlerNotRunning is ErrHandlerNotRunning: retried until the
+	// package runs or the configuration changes, whatever MaxRouteFailures
+	// and RouteFailureWindow say.
+	RouteHandlerNotRunning = "handler_not_running"
 )
 
 // RouteError is a route's failure to decide an Event. Retryable failures
@@ -167,6 +180,9 @@ func (r *Router) match(ctx context.Context, event domain.ID, route domain.Route,
 	if ctx.Err() != nil {
 		return res.d, ctx.Err()
 	}
+	if errors.Is(res.err, ErrHandlerNotRunning) {
+		return res.d, &RouteError{EventID: event, Route: route.Name, Code: RouteHandlerNotRunning, Retryable: true, Err: res.err}
+	}
 	if errors.Is(res.err, context.DeadlineExceeded) {
 		return res.d, &RouteError{EventID: event, Route: route.Name, Code: RouteHandlerTimeout, Retryable: true, Err: res.err}
 	}
@@ -207,6 +223,33 @@ func (r *Router) backoffInTx(tx storage.Tx, event domain.ID) error {
 	return nil
 }
 
+// RetryNotRunning makes every Event kept because its route's package wasn't
+// running (RouteHandlerNotRunning) due at once. The host calls it when it has
+// started such a package, so its Events don't wait out a backoff that grew
+// while it was gone.
+func (r *Router) RetryNotRunning(ctx context.Context) error {
+	return r.transact(ctx, nil, func(tx storage.Tx) error {
+		rows, err := tx.List(routeFailureNamespace, "")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			var f RouteFailure
+			if err = json.Unmarshal(row.Value, &f); err != nil {
+				return err
+			}
+			if f.Code != RouteHandlerNotRunning || f.Next.IsZero() {
+				continue
+			}
+			f.Next = time.Time{}
+			if err = putJSON(tx, routeFailureNamespace, row.Key, f); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // fail counts re against its Event and, once it may not be retried, routes
 // the Event as failed. A failure inside the backoff of the last one (an
 // earlier input evaluated again in another's batch) is not counted again.
@@ -236,15 +279,24 @@ func (r *Router) fail(ctx context.Context, re *RouteError) error {
 			re.Attempts = f.Attempts
 			return nil
 		}
+		if f.Code == RouteHandlerNotRunning && re.Code != RouteHandlerNotRunning {
+			// The package runs now. How long it was gone is no part of how
+			// long its handler has been failing.
+			f.Attempts, f.First = 0, now
+		}
 		f.Attempts++
 		f.Route, f.Code, f.Last, f.Generation = re.Route, re.Code, now, r.options.Generation
 		f.Error = re.Code
 		if re.Err != nil {
 			f.Error = truncateRouteError(re.Err.Error())
 		}
-		f.Next = now.Add(min(routeBackoffBase<<min(f.Attempts-1, 10), routeBackoffCap))
+		limit := routeBackoffCap
+		if re.Code == RouteHandlerNotRunning {
+			limit = routeNotRunningCap
+		}
+		f.Next = now.Add(min(routeBackoffBase<<min(f.Attempts-1, 10), limit))
 		re.Attempts = f.Attempts
-		if re.Retryable && (f.Attempts < r.maxRouteFailures() || now.Sub(f.First) < r.routeFailureWindow()) {
+		if re.Retryable && (re.Code == RouteHandlerNotRunning || f.Attempts < r.maxRouteFailures() || now.Sub(f.First) < r.routeFailureWindow()) {
 			return putJSON(tx, routeFailureNamespace, key, f)
 		}
 		re.DeadLettered = true

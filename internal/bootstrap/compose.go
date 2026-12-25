@@ -205,7 +205,8 @@ func workKinds(xs []*installed) map[string]runtime.WorkKindPolicy {
 // run never starts.
 func (d *daemon) timedKinds() map[string]bool {
 	out := map[string]bool{}
-	for _, x := range d.extensionPackages() {
+	s, _ := d.extensionSnapshot()
+	for _, x := range d.composedPackages(s) {
 		for _, w := range x.WorkKinds() {
 			if w.Timed {
 				out[w.Kind] = true
@@ -261,10 +262,10 @@ func stopAll(xs []*installed) {
 	wg.Wait()
 }
 
-// configurePackages sends each package configure for the current
-// generation, then registers the ingress sources it declares.
-func (d *daemon) configurePackages(ctx context.Context) {
-	for _, x := range d.extensionPackages() {
+// configurePackages sends each of the running packages xs configure for the
+// current generation, then registers the ingress sources it declares.
+func (d *daemon) configurePackages(ctx context.Context, xs []*installed) {
+	for _, x := range xs {
 		x.Configure(ctx)
 		d.registerSources(x, x.Sources())
 	}
@@ -454,15 +455,33 @@ func ownFamilies(x *installed, spec extension.IngressSpec) bool {
 }
 
 // packageWebhook returns the handler a package gives a webhook path under
-// /<name>/, or nil.
+// /<name>/, or nil. The paths a package takes are known only once it has been
+// configured, so until then every path under its name is answered 503: a 404
+// would tell the sender the address is wrong.
 func (d *daemon) packageWebhook(path string) http.Handler {
 	for _, x := range d.extensionPackages() {
 		if rest, ok := strings.CutPrefix(path, x.Name()+"/"); ok {
+			if x.m.Provides.Webhooks && !x.wasConfigured() {
+				return webhookNotYet
+			}
 			return x.Webhook(rest)
+		}
+	}
+	s, _ := d.extensionSnapshot()
+	for _, x := range d.standIns(s) {
+		if x.m.Provides.Webhooks && strings.HasPrefix(path, x.Name()+"/") {
+			return webhookNotYet
 		}
 	}
 	return nil
 }
+
+// webhookNotYet answers a webhook of a package that isn't running yet, so a
+// sender that tries again does.
+var webhookNotYet = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Retry-After", "5")
+	http.Error(w, "extension not running yet", http.StatusServiceUnavailable)
+})
 
 // authorize answers whether scope from may read ("read") or file in
 // ("file") scope to under the operator's authorization config.
@@ -491,14 +510,14 @@ func (d *daemon) waitTarget(kind string) func(context.Context, domain.ID, string
 	}
 }
 
-// registerPackageTools registers each package's toolbelt registration,
+// registerPackageTools registers the toolbelt registration of each of xs,
 // with the operations the generation's entries of its types declare
 // (config.Snapshot.EntryOperations); one with neither operations, event
 // families nor a gate adds nothing and is skipped, as is an entry-gated
 // one (provides.entry_gated) no enabled scope of the generation has an
 // entry for.
-func (d *daemon) registerPackageTools(belt *runtime.Toolbelt, s *config.Snapshot) error {
-	for _, x := range d.extensionPackages() {
+func (d *daemon) registerPackageTools(belt *runtime.Toolbelt, s *config.Snapshot, xs []*installed) error {
+	for _, x := range xs {
 		if x.entryGated() && !hasEntry(s, x) {
 			continue
 		}

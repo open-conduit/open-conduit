@@ -86,6 +86,7 @@ func (d *daemon) loop(ctx context.Context) error {
 			d.reconcileResources(c)
 			d.reconcileInstances()
 			d.drainPackages(ctx)
+			d.retryPackages(ctx)
 			d.reapValidation()
 		})
 		pass.phase("endpoints", func() {
