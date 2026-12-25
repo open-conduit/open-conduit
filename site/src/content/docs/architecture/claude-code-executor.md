@@ -168,6 +168,9 @@ The toolset `@claude-code.tasks` grants all four.
 - **A task always ends.**
   It is stopped after `timeout_minutes` (240 by default, 1,440 at most) or when its Work finishes.
   Its outcome is `succeeded`, `failed`, `stopped`, `timed_out`, or `lost` when nothing recorded how it ended.
+- **Disabling a scope doesn't stop its tasks.**
+  A task there, or in a scope no longer bound to the executor, runs on until it ends or reaches its time limit, even if its Work is cancelled meanwhile.
+  Its log is kept, and its end wakes its Work once the scope is enabled or bound again.
 - **Its end is an Event.**
   `claude-code.task.ended` (schema `claude-code.task.v1`) wakes a Work parked on the task, at once if the task has already ended.
   Other input doesn't wake it early and is there when it wakes.

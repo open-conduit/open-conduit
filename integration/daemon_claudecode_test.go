@@ -22,7 +22,9 @@ import (
 // and ends with a structured status. Modes (the mode file): review; wait
 // (block until released, so a daemon kill finds it alive); mcp (drive the
 // toolbelt's MCP server named in --mcp-config: initialize, list tools, read
-// context and wait for agent.wake, then end the turn "building").
+// context and wait for agent.wake, then end the turn "building"); task (run
+// task.sh as a background task and park on it, having copied the log of the
+// one that woke it, if one did, to log-<turn>); task-read (only copy the log).
 const daemonClaude = `#!/bin/sh
 session=""; resume=0; mcp=""
 while [ $# -gt 0 ]; do
@@ -71,6 +73,17 @@ mcp)
     '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"wait","arguments":{"match":{"types":["agent.wake"]},"timeout_seconds":3600,"request_id":"wait-1"}}}' \
     | env OS_ENDPOINT="$ep" OS_TOKEN_FILE="$tf" "$cmd" mcp > "$f/mcp-out"
   state=building ;;
+task*)
+  turn=$(wc -l < "$f/invocations" | tr -d ' ')
+  log=$(printf '%s' "$content" | sed -n 's/.*Log: \([^\\"]*\).*/\1/p')
+  if [ -n "$log" ]; then cat "$log" > "$f/log.tmp" && mv "$f/log.tmp" "$f/log-$turn"; fi
+  if [ "$mode" = task ]; then
+    cmd=$(sed -n 's/.*"command": "\(.*\)",*$/\1/p' "$mcp")
+    export OS_ENDPOINT="$(sed -n 's/.*"OS_ENDPOINT": "\(.*\)",*$/\1/p' "$mcp")" OS_TOKEN_FILE="$(sed -n 's/.*"OS_TOKEN_FILE": "\(.*\)",*$/\1/p' "$mcp")"
+    "$cmd" call claude-code.task.start --request-id "start-$turn" --data "{\"command\":\"sh $f/task.sh $turn\",\"name\":\"t$turn\"}" > "$f/start-$turn" 2>&1
+    "$cmd" call claude-code.task.wait --request-id "wait-$turn" > "$f/wait-$turn" 2>&1
+    state=building
+  fi ;;
 esac
 echo '{"type":"user"}' >> "$t/$session.jsonl"
 turns=$(wc -l < "$t/$session.jsonl" | tr -d ' ')
