@@ -31,7 +31,7 @@ while :; do for f in "$OS_INBOX"/*.json; do [ -e "$f" ] && break 2; done; sleep 
 d=${f##*-}; : > "$OS_INBOX/consumed/${d%.json}"
 while [ ! -e '` + gate + `' ]; do sleep 0.02; done
 ` + tidy + `
-echo ended; exit 3`})
+echo ended`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ printf x > "$RUN/inbox/000009-forged.json"; : > "$RUN/inbox/consumed/forged"`
 			t.Parallel()
 			res, art := tidied(t, confine, ":")
 			want := settled(t, res, art)
-			if !slices.Equal(res.ConsumedInputs, []domain.ID{"injected-1"}) || res.Outcome.Summary != "exit status 3" || art.content(data(t, res).Log) != "started\nended\n" {
+			if !slices.Equal(res.ConsumedInputs, []domain.ID{"injected-1"}) || res.Outcome.Summary != "exit status 0" || art.content(data(t, res).Log) != "started\nended\n" {
 				t.Fatalf("left alone, the run settled as %+v", want)
 			}
 			for what, tidy := range map[string]string{

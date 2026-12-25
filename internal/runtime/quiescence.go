@@ -24,8 +24,8 @@ const (
 	// QuiescentUnansweredRoute is input waiting Work took in while its route
 	// was failing, whose route is still to be asked again (Router.Unanswered).
 	QuiescentUnansweredRoute = "unanswered_route"
-	// QuiescentUnreadInput is ready Work, not held and in an active scope,
-	// with input it hasn't read.
+	// QuiescentUnreadInput is ready Work, not held, in an active scope and
+	// not kept back by its last failure, with input it hasn't read.
 	QuiescentUnreadInput = "unread_input"
 	// QuiescentUnsettledWork is Work whose attempt completed it ahead of
 	// input that wasn't routed yet, not yet settled (SettleCompleted).
@@ -183,9 +183,17 @@ func QuiescenceInTx(tx storage.Tx) (reasons []QuiescenceReason, nextTimer time.T
 		if e != nil {
 			return nil, time.Time{}, e
 		}
-		if len(inputs) > 0 {
-			counts[QuiescentUnreadInput]++
+		if len(inputs) == 0 {
+			continue
 		}
+		// What a failed attempt left waits with it for the retry: its Timer
+		// is the next one due, and a retry that isn't coming needs a person.
+		if err := retryEligibleInTx(tx, w.ID); errors.Is(err, ErrNotEligible) {
+			continue
+		} else if err != nil {
+			return nil, time.Time{}, err
+		}
+		counts[QuiescentUnreadInput]++
 	}
 	if err = countUnjudgedInTx(tx, counts); err != nil {
 		return nil, time.Time{}, err

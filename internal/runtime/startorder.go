@@ -20,19 +20,24 @@ type StartFirst struct {
 // StartOrderInTx splits the ready Work of works into the Work with unread
 // input, in the order a pass of starts should claim it, the held Work, which
 // no claim would start, in that same order, the Work whose scope isn't
-// active, which starts nothing either, and the idle Work with no unread
-// input, and says which new Work waits for started Work (Behind). The order
-// is by the first StartFirst entry the Work matches, Work that matches none
-// last, and then by when its oldest unread input was accepted. New input
-// therefore joins behind what already waits, so while slots come free
-// everything with no entry before it starts. It reads the queue and the holds
-// once, and scopes only when an entry names one.
+// active and the Work with nothing but what its last failure put back, which
+// start nothing either, and the idle Work with no unread input, and says which
+// new Work waits for started Work (Behind). The order is by the first
+// StartFirst entry the Work matches, Work that matches none last, and then by
+// when its oldest unread input was accepted. New input therefore joins behind
+// what already waits, so while slots come free everything with no entry before
+// it starts. It reads the queue, the holds and the failures once, and scopes
+// only when an entry names one.
 func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOrder, error) {
 	queued, err := QueuedWorkInTx(tx)
 	if err != nil {
 		return nil, err
 	}
 	held, err := heldKeysInTx(tx)
+	if err != nil {
+		return nil, err
+	}
+	returned, err := returnedKeysInTx(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -99,6 +104,10 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOr
 		}
 		if held[identity(string(w.ID))] {
 			waits = append(waits, waiting{w.ID, rank, oldest.Sequence})
+			continue
+		}
+		if key := identity(string(w.ID)); returned[key] > 0 && returned[key] == queued[key].count {
+			out.Failed = append(out.Failed, w.ID)
 			continue
 		}
 		order = append(order, waiting{w.ID, rank, oldest.Sequence})

@@ -408,7 +408,11 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 	outcome.Data = resultData(f)
 	result.Outcome = outcome
 	result.Permanent = preset.Permanent
-	result.ConsumedInputs, _ = rn.inbox()
+	if outcome.Kind != domain.OutcomeFailed {
+		// A command that failed is run again as a new process, which
+		// remembers nothing: whatever this one read is given to it again.
+		result.ConsumedInputs, _ = rn.inbox()
+	}
 	// The segment's wall time is what a shell command costs: budgets can
 	// limit it in minutes (#361).
 	var in intent

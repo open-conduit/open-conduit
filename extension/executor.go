@@ -80,6 +80,9 @@ type RunRequest struct {
 	Trigger   domain.Event
 	// Inputs retains the acceptance-ordered batch, including context preceding a
 	// wake. Trigger remains the selected event; recovery restores the same batch.
+	// A retry has the inputs the failed attempt's result didn't name as consumed
+	// (Result.ConsumedInputs) before anything newer, and Trigger is the failed
+	// attempt's when it is one of them; Execution.TriggerID is the retry's own.
 	Inputs  []domain.Event
 	Context ExecutionContext
 	// PersistRecovery durably saves opaque executor-owned metadata before launch
@@ -239,6 +242,16 @@ type Result struct {
 	// failed, and grew too long to go on with) keeps the input itself and
 	// shows it to the new one (MergeInputs). A turn stopped by a Limit
 	// consumes nothing: everything it was given is presented again.
+	//
+	// It names those of RunRequest.Inputs too, when the turn was given them
+	// and the Work's next attempt will still have them. That is how core
+	// knows what a retry needs: the inputs a failed attempt doesn't name go
+	// back to the Work, in their order, and its retry has them in its own
+	// Inputs. So an executor that can't tell, or whose next attempt remembers
+	// nothing (a new process), leaves them out, and one that failed before it
+	// gave them to anything names none. It may name them whatever the
+	// outcome, which the attempt's own declaration can still turn into a
+	// failure; only a failed attempt's are ever presented again.
 	ConsumedInputs []domain.ID
 	// Workspace describes the resource the attempt ran in, when its binding
 	// declared one (B07, 05-02). An executor that acquired a resource reports
@@ -574,8 +587,8 @@ func ValidateBinding(b domain.Binding, e Executor) error {
 
 // MergeInputs is inputs with those of taken it doesn't have, in the order
 // they occurred: what an executor shows a conversation it starts afresh in
-// place of one whose turn failed. taken are the injected inputs that turn had
-// taken in (Result.ConsumedInputs), which core presents to no later attempt.
+// place of one whose turn failed. taken are the inputs that turn had taken in
+// (Result.ConsumedInputs), which core presents to no later attempt.
 func MergeInputs(inputs, taken []domain.Event) []domain.Event {
 	out := slices.Clone(inputs)
 	for _, ev := range taken {

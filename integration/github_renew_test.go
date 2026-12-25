@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,7 +46,8 @@ func (e *toolsEnv) permissionReads() int {
 
 // An admitted person's comment on an issue whose retries are spent starts a
 // fresh attempt, whether it arrives by webhook or by reconcile; anyone
-// else's isn't input. A member whose org membership is private is admitted by
+// else's isn't input. What the failed attempt was started with is still
+// queued before it. A member whose org membership is private is admitted by
 // their permission on the repository, read once for each new comment and not
 // on later scans; while GitHub can't say, the comment waits for a scan that
 // can, rather than being taken for a stranger's.
@@ -97,8 +99,12 @@ func TestGitHubAdmittedCommentRestartsSpentWork(t *testing.T) {
 					e.clock.Add(15 * time.Minute)
 					e.sync()
 				}
-				if q := e.queued(w.ID); c.renews && (len(q) != 1 || q[0] != gh.TypeCommentHuman) || !c.renews && len(q) != 0 {
-					t.Fatalf("queued %v, want the comment only from someone admitted", q)
+				want := []string{gh.TypeIssueOpen}
+				if c.renews {
+					want = append(want, gh.TypeCommentHuman)
+				}
+				if q := e.queued(w.ID); !slices.Equal(q, want) {
+					t.Fatalf("queued %v, want %v: the comment only from someone admitted", q, want)
 				}
 				if e.spent(w.ID) == c.renews {
 					t.Fatalf("spent %v after the comment, want renewed %v", e.spent(w.ID), c.renews)
@@ -154,7 +160,7 @@ func TestGitHubAgentCommentRenewsNothing(t *testing.T) {
 	e.spend(w.ID)
 	e.deliver("issue_comment", "c-2", e.fake.CommentHook("created", e.fake.AddComment(n, ghAlice, "Heads up.\n\n<!-- open-conduit:agent work=work/other -->")))
 	e.route()
-	if q := e.queued(w.ID); len(q) != 1 || q[0] != gh.TypeCommentAgent || !e.spent(w.ID) {
+	if q := e.queued(w.ID); !slices.Equal(q, []string{gh.TypeIssueOpen, gh.TypeCommentHuman, gh.TypeCommentAgent}) || !e.spent(w.ID) {
 		t.Fatalf("queued %v, spent %v", q, e.spent(w.ID))
 	}
 }

@@ -446,13 +446,23 @@ func (t *Tools) stillWorking(ctx context.Context, w domain.Work) (why, status st
 		return "", "", err
 	}
 	pending = slices.DeleteFunc(pending, func(in inproc.PendingInput) bool { return !holdsMerge(in.Type, wait) })
+	d, ok := declaration(latest)
 	if len(pending) > 0 {
-		return fmt.Sprintf("has %d unread input(s) (%s) it hasn't started on", len(pending), pending[0].Type), "", nil
+		unread := fmt.Sprintf("has %d unread input(s) (%s)", len(pending), pending[0].Type)
+		// A turn that broke off leaves what it was given to be read again,
+		// so the input alone would hide why the Work isn't getting on.
+		switch {
+		case latest == nil || ok && d.Status != "":
+		case latest.State == domain.ExecutionCancelled:
+			return "had its last turn cancelled before it ended, and " + unread, "", nil
+		case latest.State == domain.ExecutionFailed:
+			return "had its last turn fail before it ended, and " + unread, "", nil
+		}
+		return unread + " it hasn't started on", "", nil
 	}
 	if latest == nil {
 		return "hasn't started yet", "", nil
 	}
-	d, ok := declaration(latest)
 	switch {
 	case ok && slices.Contains(handedBack, d.Status):
 		return "", d.Status, nil

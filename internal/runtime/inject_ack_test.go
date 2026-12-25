@@ -182,7 +182,8 @@ func TestInjectProofOnWaitingResult(t *testing.T) {
 }
 
 // TestInjectProofOnFailedResult: a failed turn's proved injection is
-// consumed like its claimed input; an unproved one stays for the retry.
+// consumed; an unproved one stays for the retry, and what started the turn is
+// back before it, since the result doesn't say that was taken in.
 func TestInjectProofOnFailedResult(t *testing.T) {
 	x := newInjectAckFixture(t, "failed")
 	taken, missed := x.inject("taken"), x.inject("missed")
@@ -194,7 +195,7 @@ func TestInjectProofOnFailedResult(t *testing.T) {
 	if err := x.s.Fail(context.Background(), x.first.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "crashed"}, ConsumedInputs: []domain.ID{"taken"}}); err != nil {
 		t.Fatal(err)
 	}
-	if p := x.pending(); !reflect.DeepEqual(p, []domain.ID{"missed"}) {
+	if p := x.pending(); !reflect.DeepEqual(p, []domain.ID{"trigger/failed", "missed"}) {
 		t.Fatalf("pending %v, want only the unproved input", p)
 	}
 	if x.status(taken) != "consumed" || x.status(missed) != "accepted" {

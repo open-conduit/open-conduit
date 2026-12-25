@@ -429,6 +429,9 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 		if err := writeJSON(filepath.Join(rn.records, "turn.json"), meta.Turn); err != nil {
 			return failed(err)
 		}
+		if err := writeJSON(filepath.Join(rn.records, inputsFile), r.Inputs); err != nil {
+			return failed(err)
+		}
 		if meta.Workspace != nil {
 			if err := writeJSON(filepath.Join(rn.records, "workspace.json"), meta.Workspace); err != nil {
 				return failed(err)

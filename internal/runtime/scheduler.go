@@ -323,6 +323,10 @@ type AttemptState struct {
 	CurrentTriggerID     domain.ID
 	CausalTriggerID      domain.ID
 	WaitID, WakeEventID  domain.ID
+	// RetriedTriggerID is the Event the failed attempt this one retries was
+	// for, when that attempt left it for this one: what the executor is told
+	// triggered the turn. The attempt's own trigger stays what started it.
+	RetriedTriggerID domain.ID `json:",omitempty"`
 	// InterruptEventID is the Event whose interrupt fenced the attempt,
 	// set when DispatchControl fences it.
 	InterruptEventID domain.ID `json:",omitempty"`
@@ -1433,6 +1437,9 @@ func (s *Scheduler) requestInTx(tx storage.Tx, state AttemptState, ref domain.Le
 	if triggerOverride != "" {
 		trigger = triggerOverride
 	}
+	if state.RetriedTriggerID != "" {
+		trigger = state.RetriedTriggerID
+	}
 	a, err := tx.Event(trigger)
 	if err != nil {
 		return req, err
@@ -1497,7 +1504,7 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 	var scopeRevisions []domain.Scope
 	var ready domain.Work
 	var input QueuedInput
-	var parked domain.ID
+	var parked, retried domain.ID
 	var wake wakeReady
 	var budgetHeld bool
 	// gated: the start gates are asked (Work's first attempt, with gates
@@ -1515,6 +1522,7 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 	// View, off the writer lock (#1033).
 	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		pinned, granted, scopeRevisions, input, parked, wake = domain.Binding{}, nil, nil, QueuedInput{}, "", wakeReady{}
+		retried = ""
 		gated, gatePassed, gateInput = false, false, domain.Event{}
 		limits, limitPass = false, ""
 		var e error
@@ -1538,7 +1546,11 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 		if len(inputs) == 0 {
 			return storage.ErrInvalid
 		}
-		input = inputs[0]
+		failed, _, e := RetryStateInTx(tx, id)
+		if e != nil {
+			return e
+		}
+		input, retried = startsAttempt(inputs, failed)
 		if pick := s.options.WorkKinds[ready.Kind].Trigger; pick != nil && len(inputs) > 1 {
 			events := make([]domain.Event, 0, len(inputs))
 			for _, in := range inputs {
@@ -1548,9 +1560,11 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 				}
 				events = append(events, a.Event)
 			}
-			if i := pick(events); i >= 0 && i < len(inputs) {
-				input = inputs[i]
+			i := pick(events)
+			if i < 0 || i >= len(inputs) {
+				i = 0
 			}
+			input, retried = inputs[i], ""
 		}
 		wakeErr := getJSON(tx, wakeReadyNamespace, identity(string(id)), &wake)
 		if wakeErr != nil && !errors.Is(wakeErr, storage.ErrNotFound) {
@@ -1560,7 +1574,7 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 			found := false
 			for _, candidate := range inputs {
 				if candidate.EventID == wake.EventID {
-					input = candidate
+					input, retried = candidate, ""
 					found = true
 					break
 				}
@@ -1800,7 +1814,7 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 		for _, pending := range inputs {
 			state.InputEventIDs = append(state.InputEventIDs, pending.EventID)
 		}
-		state.CurrentTriggerID = input.EventID
+		state.CurrentTriggerID, state.RetriedTriggerID = input.EventID, retried
 		if parked == "" {
 			state.CausalTriggerID = input.EventID
 		}

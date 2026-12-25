@@ -394,14 +394,16 @@ func (c *Control) CancelExecution(ctx context.Context, executionID domain.ID, ex
 		if e = CancelExecutionDeadlineInTx(tx, x.ID); e != nil {
 			return e
 		}
+		parked := x.State == domain.ExecutionParked
 		x.State, x.Outcome = domain.ExecutionCancelled, nil
 		if e = tx.PutExecution(x, x.Revision); e != nil {
 			return e
 		}
-		if state, er := attemptState(tx, x.ID); er == nil {
+		attempt, er := attemptState(tx, x.ID)
+		if er == nil {
 			// Physical stop is unproven until trusted ConfirmStopped evidence.
-			state.LaunchState, state.Declaration = "cancelled", nil
-			if e = putAttemptState(tx, state); e != nil {
+			attempt.LaunchState, attempt.Declaration = "cancelled", nil
+			if e = putAttemptState(tx, attempt); e != nil {
 				return e
 			}
 		} else if !errors.Is(er, storage.ErrNotFound) {
@@ -422,6 +424,13 @@ func (c *Control) CancelExecution(ctx context.Context, executionID domain.ID, ex
 		}
 		state.WorkID, state.FailedExecutionID, state.Binding = w.ID, x.ID, x.ExecutorBinding
 		state.FailureSequence, state.Blocked, state.BlockedReason = accepted.Sequence, true, "operator_cancelled"
+		if parked {
+			// Its turn ended well, so it has dealt with what it was given.
+			attempt.InputEventIDs = nil
+		}
+		if e = returnInputsInTx(tx, x, attempt, nil, &state); e != nil {
+			return e
+		}
 		return putJSON(tx, retryNamespace, identity(string(w.ID)), state)
 	})
 	return

@@ -564,8 +564,9 @@ export interface InjectFixture {
  * Checks the inject acknowledgement (conformance.CheckInjectExecutor):
  * inject to an execution the executor doesn't hold is not accepting; to
  * the running attempt, and again with the same Event, it is accepted; the
- * result proves the attempt took the Event in, exactly once; after the
- * result inject is not accepting; and recover gives the same proof.
+ * result proves the attempt took the Event in, exactly once, and may name
+ * the request's own inputs beside it; after the result inject is not
+ * accepting; and recover gives the same proof.
  */
 export async function checkInjectExecutor(f: InjectFixture): Promise<void> {
   const x = f.executor;
@@ -611,9 +612,11 @@ export async function checkInjectExecutor(f: InjectFixture): Promise<void> {
   await f.finish?.();
   const result = await h.wait();
   const consumed = result.consumedInputs ?? [];
-  if (consumed.length !== 1 || consumed[0] !== first.id)
+  // It may say it took in what it was started with too.
+  const proof = consumed.filter((id) => !r.inputs?.some((e) => e.id === id));
+  if (proof.length !== 1 || proof[0] !== first.id)
     fail(
-      `consumption proof ${JSON.stringify(consumed)}, want exactly [${first.id}]`,
+      `consumption proof ${JSON.stringify(consumed)}, want exactly [${first.id}] of what was injected`,
     );
   await notAccepting("after the result", id, {
     id: "inject-conformance-late",

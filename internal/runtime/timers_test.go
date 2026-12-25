@@ -369,7 +369,7 @@ func TestDurableTimerRetryAcceptanceSurvivesCoordinatorRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Request.Execution.Attempt != 2 || next.Request.Trigger.ID != fired.Event.Event.ID {
+	if next.Request.Execution.Attempt != 2 || next.Request.Execution.TriggerID != fired.Event.Event.ID {
 		t.Fatalf("retry bypassed accepted event: %+v", next.Request.Execution)
 	}
 }

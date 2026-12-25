@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -82,9 +83,9 @@ func TestTurnOutputPublishedLater(t *testing.T) {
 	}
 }
 
-// #1177: a message a turn took in before it failed is core's no longer. A
-// session the next attempt starts afresh is shown it again, until a turn
-// ends; one it resumes has it already.
+// #1177, #1409: what a turn took in before it failed, what it was started
+// with included, is core's no longer. A session the next attempt starts afresh
+// is shown it again, until a turn ends; one it resumes has it already.
 func TestFreshSessionIsShownWhatAFailedTurnTookIn(t *testing.T) {
 	h := newHarness(t)
 	h.mode("review")
@@ -106,21 +107,21 @@ func TestFreshSessionIsShownWhatAFailedTurnTookIn(t *testing.T) {
 	if err := e.Inject(context.Background(), "exec-k2", more); err != nil {
 		t.Fatal(err)
 	}
-	if res := h.wait(handle); res.Outcome.Kind != domain.OutcomeFailed || len(res.ConsumedInputs) != 1 {
+	if res := h.wait(handle); res.Outcome.Kind != domain.OutcomeFailed || !slices.Equal(res.ConsumedInputs, []domain.ID{"ev-exec-k2", "ev-more"}) {
 		t.Fatalf("the failed turn: %+v, consumed %v", res.Outcome, res.ConsumedInputs)
 	}
 
 	h.mode("review")
 	last := func(execution string) string {
 		t.Helper()
-		retry, _ := h.request("work/k", execution, 1, cfg, r.Inputs...)
+		retry, _ := h.request("work/k", execution, 1, cfg, domain.Event{ID: domain.ID("due-" + execution), Type: "core.retry.due"})
 		retry.Execution.Attempt = 2
 		h.run(e, retry)
 		p := h.prompts()
 		return p[len(p)-1]
 	}
 	keep := h.store.record(t, "work/k")
-	if p := last("exec-k3"); strings.Contains(p, "also the footer") {
+	if p := last("exec-k3"); strings.Contains(p, "also the footer") || strings.Contains(p, "please fix") {
 		t.Fatalf("a resumed session was told twice: %q", p)
 	}
 	h.store.edit(t, "work/k", func(m map[string]any) {
@@ -132,7 +133,7 @@ func TestFreshSessionIsShownWhatAFailedTurnTookIn(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(h.config, "projects")); err != nil {
 		t.Fatal(err)
 	}
-	if p := last("exec-k4"); !strings.Contains(p, "handoff") || strings.Count(p, "also the footer") != 1 || !strings.Contains(p, "please fix") {
+	if p := last("exec-k4"); !strings.Contains(p, "handoff") || strings.Count(p, "also the footer") != 1 || strings.Count(p, "please fix") != 1 {
 		t.Fatalf("the fresh session's prompt: %q", p)
 	}
 	if err := os.RemoveAll(filepath.Join(h.config, "projects")); err != nil {

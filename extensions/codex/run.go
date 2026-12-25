@@ -473,6 +473,10 @@ type presetRecord struct {
 
 const presetFile = "preset.json"
 
+// inputsFile keeps the inputs core gave the segment, for its result to say
+// whether the turn took them in.
+const inputsFile = "inputs.json"
+
 // finalize records the Work's thread, publishes the transcript and log and
 // durably records the result exactly once across instances; a later Recover
 // returns this identical result, unless output it lost can be published by
@@ -512,6 +516,7 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 	var f resultFields
 	var hint *extension.RetryHint
 	var result extension.Result
+	var given []domain.Event
 	if ended {
 		outcome = preset.Outcome
 		_ = json.Unmarshal(outcome.Data.Data, &f)
@@ -528,6 +533,12 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			id = turn.Thread
 		}
 		if id != "" && turn.Work != "" {
+			if f.Turns > 0 {
+				// Codex began the turn, so its thread has the prompt and the
+				// inputs in it. A segment an earlier version launched kept no
+				// record of them, and core presents them again.
+				_ = readJSON(filepath.Join(rn.records, inputsFile), &given)
+			}
 			usage := threadUsage(turn.CodexHome, id)
 			f.Context = usage.Context
 			result.Plan = usage.plan(turn.StartedAt, e.o.Now())
@@ -537,7 +548,7 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			rn.mu.Lock()
 			by := writer{Attempt: turn.Attempt, Epoch: rn.epoch}
 			rn.mu.Unlock()
-			if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, Limited: f.Limited, Taken: rn.consumed(), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
+			if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, Limited: f.Limited, Taken: slices.Concat(given, rn.consumed()), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
 				return extension.Result{}, err
 			}
 		}
@@ -561,9 +572,10 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 		f.Workspace = &ws
 		result.Workspace = &extension.WorkspaceRecord{Kind: ws.Kind, Ref: ws.Ref, Dir: ws.Dir, Summary: ws.Summary, Data: domain.Payload{Schema: ws.Schema, Data: ws.Data}}
 	}
-	result.ConsumedInputs = eventIDs(rn.consumed())
+	consumed := rn.consumed()
+	result.ConsumedInputs = eventIDs(slices.Concat(given, consumed))
 	if entries, _ := inboxEntries(filepath.Join(rn.records, inboxDir)); len(entries) > 0 {
-		f.Injected = &injected{Accepted: len(entries), Consumed: len(result.ConsumedInputs)}
+		f.Injected = &injected{Accepted: len(entries), Consumed: len(consumed)}
 	}
 	outcome.Data = resultData(schema, f)
 	result.Outcome = outcome

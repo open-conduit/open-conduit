@@ -115,6 +115,39 @@ type injected struct {
 	Events []domain.Event `json:"events,omitempty"`
 }
 
+// inputsFile keeps the inputs core gave the segment, for the result to say
+// whether the turn took them in (given).
+const inputsFile = "inputs.json"
+
+// given are the inputs core gave the segment, once stdout shows that claude
+// read the prompt they are in; none before that, and none for a segment an
+// earlier version launched, which kept no record of them.
+func (rn *run) given(stdout string) []domain.Event {
+	var inputs []domain.Event
+	if !readPrompt(stdout) || readJSON(filepath.Join(rn.records, inputsFile), &inputs) != nil {
+		return nil
+	}
+	return inputs
+}
+
+// readPrompt reports whether claude took the turn's prompt in, and so has it
+// in its session: it echoed a message (--replay-user-messages), the first of
+// which is the prompt, or answered.
+func readPrompt(stdout string) bool {
+	for line := range strings.Lines(stdout) {
+		if !strings.Contains(line, `"user"`) && !strings.Contains(line, `"assistant"`) {
+			continue
+		}
+		var m struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal([]byte(line), &m) == nil && (m.Type == "user" || m.Type == "assistant") {
+			return true
+		}
+	}
+	return false
+}
+
 // taken are the consumed inputs.
 func (in injected) taken() []domain.Event {
 	var out []domain.Event
@@ -316,6 +349,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		return e.preset(ctx, rn, cfg.StatusSchema, "continuity_unavailable", "claude code continuity unavailable")
 	}
 
+	if err = writeJSON(filepath.Join(rn.records, inputsFile), r.Inputs); err != nil {
+		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
+	}
 	inputs := r.Inputs
 	if len(inputs) == 0 && r.Trigger.ID != "" {
 		inputs = []domain.Event{r.Trigger}
@@ -1513,6 +1549,7 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 	rn.readNew()
 	var in injected
 	_ = readJSON(filepath.Join(rn.records, "injected.json"), &in)
+	given := rn.given(stdout)
 	if len(in.Accepted) > 0 {
 		f.Injected = &struct {
 			Accepted int `json:"accepted"`
@@ -1545,7 +1582,7 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 		if p.OK {
 			rec.Taken = nil
 		} else {
-			rec.Taken = extension.MergeInputs(rec.Taken, in.taken())
+			rec.Taken = extension.MergeInputs(rec.Taken, slices.Concat(given, in.taken()))
 		}
 		rec.By = by
 		return putJSON(tx, e.o.Namespace, workKey(rec.Work), rec)
@@ -1567,9 +1604,14 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 	outcome, hint := mapOutcome(p, &f)
 	f.Asks = turn.Asks[f.Status]
 	result := extension.Result{Outcome: outcome, Usage: usageOf(p), RetryHint: hint, Limit: limit, Plan: planUsage(stdout, rn.outputEnded(now), now), Permanent: p.Permanent}
-	// claude echoed these injected inputs back (--replay-user-messages): the
-	// running turn took them in, so core need not present them again.
+	// The turn took these in, so its session has them, or the record does for
+	// a fresh one (Taken): core need not present them again. claude echoed
+	// back the injected ones (--replay-user-messages).
 	seen := map[domain.ID]bool{}
+	for _, ev := range given {
+		seen[ev.ID] = true
+		result.ConsumedInputs = append(result.ConsumedInputs, ev.ID)
+	}
 	for _, id := range in.Consumed {
 		if id != "" && !seen[domain.ID(id)] {
 			seen[domain.ID(id)] = true

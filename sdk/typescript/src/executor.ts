@@ -172,6 +172,11 @@ export interface ExecutorResult {
    * read of its inbox), each at most once. Without proof an input stays
    * pending and is presented again. An attempt that declared a wait or an
    * outcome consumes only what it had taken in by then (takenIn).
+   *
+   * Name those of the attempt's own inputs too, once the turn was given them
+   * and only if the Work's next attempt will still have them (it resumes the
+   * conversation). A retry is given the inputs a failed attempt didn't name,
+   * so leave them out when you can't tell.
    */
   consumedInputs?: string[];
   /** The resource the attempt ran in, as its provider described it. */

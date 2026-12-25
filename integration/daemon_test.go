@@ -137,11 +137,13 @@ const drillLease = 2 * time.Second
 // drillScript is the deterministic shell fixture. The first segment parks on a
 // wait (drill.event: woken by a reply Event; drill.timer: by its 2s timeout;
 // drill.slow: runs until released, so a daemon kill finds it alive). A retry
-// after a failed recovery parks like drill.event. A later wake trigger declares the final outcome naming the waking Event type.
+// after a failed recovery is for that same Event, and parks like drill.event.
+// A later wake trigger declares the final outcome naming the waking Event type.
 const drillScript = `set -e
 echo "$OS_EXECUTION_ID $OS_TRIGGER_TYPE" >> "$DRILL_DIR/launches"
+case "$OS_TRIGGER_TYPE" in drill.timer|drill.slow) [ "$OS_ATTEMPT" = 1 ] || OS_TRIGGER_TYPE=drill.event ;; esac
 case "$OS_TRIGGER_TYPE" in
-drill.event|core.retry.due) os wait --type drill.reply --timeout 3600 --request-id wait >/dev/null; echo parked ;;
+drill.event) os wait --type drill.reply --timeout 3600 --request-id wait >/dev/null; echo parked ;;
 drill.timer) os wait --type drill.reply --timeout 2 --request-id wait >/dev/null; echo parked ;;
 drill.slow)
   printf '%s' "$OS_TOKEN" > "$DRILL_DIR/token"

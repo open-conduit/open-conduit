@@ -148,8 +148,8 @@ func TestProductionTurnLimitFailsAnAttemptThatCannotResume(t *testing.T) {
 					t.Fatalf("run past its limit: %s %+v, want failed: execution timed out", run.Execution.State, run.Execution.Outcome)
 				}
 				pending, err := runtime.PendingInputsInTx(tx, r.work)
-				if err != nil || len(pending) != 0 {
-					t.Fatalf("a failed attempt queued input: %+v (%v)", pending, err)
+				if err != nil || len(pending) != 1 || pending[0].EventID != "trigger/turn-limit-fails" {
+					t.Fatalf("queued after a failed attempt: %+v (%v), want what it was started with and no deadline Event", pending, err)
 				}
 				return nil
 			})

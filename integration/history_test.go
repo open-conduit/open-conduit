@@ -373,8 +373,8 @@ func shellRunDir(state string, id domain.ID) string {
 // released, the kept attempt is untouched.
 func TestShellRetentionReleasesRunDirectories(t *testing.T) {
 	ctx := context.Background()
-	script := `case "$OS_TRIGGER_TYPE" in
-operator.flaky) echo first-failure; exit 3;;
+	script := `case "$OS_ATTEMPT" in
+1) echo first-failure; exit 3;;
 *) echo retried-ok;;
 esac`
 	state, bin := shellState(t, shellConfig(t, map[string]any{"command": script}))

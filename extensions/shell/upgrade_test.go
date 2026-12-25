@@ -71,7 +71,7 @@ func TestRunLiveAcrossTheUpgradeSettles(t *testing.T) {
 	}
 
 	r, saved, dir := launch("exec-old", "0123456789abcdef0123456789abcdef", `while :; do for f in "$OS_INBOX"/*.json; do [ -e "$f" ] && break 2; done; sleep 0.02; done
-d=${f##*-}; : > "$OS_INBOX/consumed/${d%.json}"; echo done; exit 4`)
+d=${f##*-}; : > "$OS_INBOX/consumed/${d%.json}"; echo done`)
 	h, err := e.Recover(ctx, r, saved)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ d=${f##*-}; : > "$OS_INBOX/consumed/${d%.json}"; echo done; exit 4`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Outcome.Summary != "exit status 4" || !slices.Equal(res.ConsumedInputs, []domain.ID{"injected-1"}) || res.Usage.Units["minutes"] < 1 {
+	if res.Outcome.Summary != "exit status 0" || !slices.Equal(res.ConsumedInputs, []domain.ID{"injected-1"}) || res.Usage.Units["minutes"] < 1 {
 		t.Fatalf("settled %+v, usage %+v, inputs %v", res.Outcome, res.Usage, res.ConsumedInputs)
 	}
 	if !exists(filepath.Join(dir, "result.json")) || exists(dir+recordsSuffix) {

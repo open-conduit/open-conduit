@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -114,8 +115,9 @@ func failedFollowUp(t *testing.T, f *fixture, env map[string]string) (extension.
 	return r, res
 }
 
-// #1177: a message a turn took in before it failed is core's no longer, so a
-// new thread is shown it again, until a turn ends.
+// #1177, #1409: what a turn took in before it failed, what it was started
+// with included, is core's no longer, so a new thread is shown it again, until
+// a turn ends.
 func TestNewThreadIsShownWhatAFailedTurnTookIn(t *testing.T) {
 	f := newFixture(t)
 	home := filepath.Join(f.fake, "home")
@@ -123,8 +125,8 @@ func TestNewThreadIsShownWhatAFailedTurnTookIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, res := failedFollowUp(t, f, map[string]string{"CODEX_HOME": home, "FAKE_FAIL_RESUMED": "started"})
-	if len(res.ConsumedInputs) != 1 {
-		t.Fatalf("consumed %v, want the message", res.ConsumedInputs)
+	if !slices.Equal(res.ConsumedInputs, []domain.ID{"first", "more"}) {
+		t.Fatalf("consumed %v, want both messages", res.ConsumedInputs)
 	}
 	lose := func() {
 		t.Helper()
@@ -135,8 +137,9 @@ func TestNewThreadIsShownWhatAFailedTurnTookIn(t *testing.T) {
 	lose()
 	r.Context.Config = f.config(nil, map[string]string{"CODEX_HOME": home})
 	r.Execution.ID, r.Execution.Attempt = "exec-k2", 2
+	r.Inputs = []domain.Event{{ID: "due", Type: "core.retry.due"}}
 	run(t, f.executor(), r)
-	if in := f.read("stdin-3"); strings.Contains(f.read("call-3"), "\nresume\n") || strings.Count(in, "also the footer") != 1 || !strings.Contains(in, "please fix") {
+	if in := f.read("stdin-3"); strings.Contains(f.read("call-3"), "\nresume\n") || strings.Count(in, "also the footer") != 1 || strings.Count(in, "please fix") != 1 {
 		t.Fatalf("the new thread's prompt:\n%s", in)
 	}
 	lose()
@@ -148,9 +151,10 @@ func TestNewThreadIsShownWhatAFailedTurnTookIn(t *testing.T) {
 }
 
 // #1177: codex that fails before its turn starts (it is signed out, say)
-// has not taken the message in, so it stays core's to present.
+// has not taken the message in, so it stays core's to present. The turn before
+// it has taken in what it was started with.
 func TestUnstartedFollowUpConsumesNothing(t *testing.T) {
-	if _, res := failedFollowUp(t, newFixture(t), map[string]string{"FAKE_FAIL_RESUMED": "early"}); len(res.ConsumedInputs) != 0 {
-		t.Fatalf("consumed %v by a turn that never started", res.ConsumedInputs)
+	if _, res := failedFollowUp(t, newFixture(t), map[string]string{"FAKE_FAIL_RESUMED": "early"}); !slices.Equal(res.ConsumedInputs, []domain.ID{"first"}) {
+		t.Fatalf("consumed %v, want nothing by a turn that never started", res.ConsumedInputs)
 	}
 }

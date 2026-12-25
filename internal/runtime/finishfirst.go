@@ -31,10 +31,11 @@ const finishFirstPassNamespace = "core.finish_first.pass"
 type StartOrder struct {
 	// Ready is the Work with unread input, in the order to claim it. Held is
 	// such Work that is held, so no claim would start it, in the same order,
-	// Inactive such Work, held or not, whose scope isn't active, and Idle the
-	// ready Work with no unread input.
-	Ready, Held, Inactive, Idle []domain.ID
-	finishing                   map[domain.ID]finishing
+	// Inactive such Work, held or not, whose scope isn't active, Failed such
+	// Work whose input is all what its last failed attempt left for a retry
+	// that isn't due, and Idle the ready Work with no unread input.
+	Ready, Held, Inactive, Failed, Idle []domain.ID
+	finishing                           map[domain.ID]finishing
 	// unread counts, per finish-first scope, the started Work with unread
 	// input, by the scope whose limit refused its claim ("" when none did,
 	// or a pool's did).

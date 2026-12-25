@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -665,7 +666,7 @@ func TestInterjection(t *testing.T) {
 	if d.Injected == nil || d.Injected.Accepted != 1 || d.Injected.Consumed != 1 {
 		t.Fatalf("injection %+v", d.Injected)
 	}
-	if len(res.ConsumedInputs) != 1 || res.ConsumedInputs[0] != "ev-more" {
+	if !slices.Equal(res.ConsumedInputs, []domain.ID{"ev-exec-i", "ev-more"}) {
 		t.Fatalf("consumption proof %+v", res.ConsumedInputs)
 	}
 	if p := h.prompts(); len(p) != 2 || !strings.HasPrefix(p[1], "## Arrived during this turn") || !strings.Contains(p[1], "also the footer") {
@@ -706,7 +707,7 @@ func TestInterjectionEchoedAsTheTurnEnds(t *testing.T) {
 	if d := dataOf(t, res); d.Injected == nil || d.Injected.Accepted != 1 || d.Injected.Consumed != 1 {
 		t.Fatalf("injection %+v", d.Injected)
 	}
-	if len(res.ConsumedInputs) != 1 || res.ConsumedInputs[0] != "ev-last" {
+	if !slices.Equal(res.ConsumedInputs, []domain.ID{"ev-exec-e", "ev-last"}) {
 		t.Fatalf("consumption proof %+v", res.ConsumedInputs)
 	}
 }
@@ -754,7 +755,7 @@ func TestTakenIn(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(h.fake, "release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if res := h.wait(handle); len(res.ConsumedInputs) != 1 || res.ConsumedInputs[0] != "ev-seen" {
+	if res := h.wait(handle); !slices.Equal(res.ConsumedInputs, []domain.ID{"ev-exec-t", "ev-seen"}) {
 		t.Fatalf("consumption proof %v", res.ConsumedInputs)
 	}
 }
