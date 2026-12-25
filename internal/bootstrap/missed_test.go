@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -95,4 +98,75 @@ func TestAStopRecordsTheScansItOwes(t *testing.T) {
 			t.Fatalf("logged:\n%s", log.String())
 		}
 	})
+}
+
+// TestAStartOwesAScanToEachWebhookSource: nothing took a source's webhooks
+// until its package was here to, and their sender may not send them again. So
+// a start brings the scans of the sources with webhooks forward, unless
+// something in front of the listener holds what comes meanwhile.
+func TestAStartOwesAScanToEachWebhookSource(t *testing.T) {
+	listener := config.Webhooks{Addr: "127.0.0.1:8787"}
+	forwarded := listener
+	forwarded.Forwarder = &config.Forwarder{Name: "edge", Secret: "env:FORWARDER"}
+	const own, shared = "/desk/one", "/desk/app"
+	for _, tc := range []struct {
+		name   string
+		o      Options
+		stored config.Webhooks
+		paths  []string
+		owed   []string
+	}{
+		{name: "a source's own webhook", stored: listener, paths: []string{own}, owed: []string{"desk/one"}},
+		{name: "one webhook for every source", stored: listener, paths: []string{shared}, owed: []string{"desk/one", "desk/two"}},
+		{name: "no webhooks", stored: listener},
+		{name: "no listener", paths: []string{own, shared}},
+		{name: "serve --no-tunnel", o: Options{NoTunnel: true}, stored: listener, paths: []string{own, shared}},
+		{name: "behind a forwarder", stored: forwarded, paths: []string{own, shared}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := quietFixture(t)
+			var sources []ingressSource
+			res := protocol.ConfigureResult{WebhookPaths: tc.paths}
+			for _, name := range []string{"desk/one", "desk/two"} {
+				decl := protocol.SourceDecl{Name: name, Source: protocol.Source{Namespace: name, ScopeID: "routing-scope"}}
+				res.Sources = append(res.Sources, decl)
+				sources = append(sources, ingressSource{Name: name, Source: decl.Source.Extension(), Ingress: emptySource{}, Interval: 2 * time.Hour})
+			}
+			start := func() *daemon {
+				d := quietDaemon(f)
+				d.o.NoTunnel, d.hooks.stored = tc.o.NoTunnel, tc.stored
+				var err error
+				if d.ingress, err = runtime.NewIngress(d.coord, d.now, runtime.IngressOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				x := &installed{m: protocol.Manifest{Name: "desk"}}
+				x.configured(res)
+				d.registerSources(x, sources)
+				return d
+			}
+			d := start()
+			for _, s := range sources {
+				if _, err := d.ingress.Reconcile(ctx, s.Name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.Clock.Advance(10 * time.Minute)
+			d = start()
+			d.settleMissed(ctx)
+			all, err := d.ingress.Inspect(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var owed []string
+			for _, s := range all {
+				if s.NextDue.Sub(d.now()) < time.Minute {
+					owed = append(owed, s.Name)
+				}
+			}
+			if !slices.Equal(owed, tc.owed) {
+				t.Fatalf("scanned soon after the start: %v, want %v", owed, tc.owed)
+			}
+		})
+	}
 }

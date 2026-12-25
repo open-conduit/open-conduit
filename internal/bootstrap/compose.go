@@ -341,6 +341,12 @@ func (d *daemon) registerSources(x *installed, sources []ingressSource) {
 				continue
 			}
 			progress = true
+			if d.losesWebhooks() && x.takesWebhooks(s.Name) {
+				// Until now nobody was here to take the source's webhooks, and
+				// a sender may never send one again. Its next scan could be a
+				// whole interval away.
+				d.ingress.Missed(s.Name)
+			}
 		}
 		pending = refused
 		if progress {

@@ -481,7 +481,7 @@ func (r *Remote) Webhook(path string, refused func(mount string, limit, length i
 func (r *Remote) webhookDropped(p protocol.WebhookHandleParams, waited, took time.Duration, err error) {
 	var scans []string
 	if r.s.deps.Missed != nil {
-		scans = r.s.deps.Missed(r.webhookSources(p.Path))
+		scans = r.s.deps.Missed(WebhookSources(r.p.Configured().Sources, p.Path))
 	}
 	about := []any{"extension", r.m.Name, "path", r.webhookMount(p.Path), "received", p.ReceivedAt.Format(time.RFC3339Nano), "bytes", len(p.Body)}
 	if p.ForwardID != "" {
@@ -495,13 +495,13 @@ func (r *Remote) webhookDropped(p protocol.WebhookHandleParams, waited, took tim
 	r.p.o.Log.Warn("webhook dropped and answered 503; a scan of its sources will make up for it", about...)
 }
 
-// webhookSources names the sources a request to path could have been for: the
-// one the path is named for (protocol.ConfigureResult.WebhookPaths), or any
-// of the extension's.
-func (r *Remote) webhookSources(path string) []string {
+// WebhookSources names which of an extension's sources a request to path could
+// have been for: the one the path is named for
+// (protocol.ConfigureResult.WebhookPaths), or any of them.
+func WebhookSources(sources []protocol.SourceDecl, path string) []string {
 	var all []string
 	own := ""
-	for _, s := range r.p.Configured().Sources {
+	for _, s := range sources {
 		all = append(all, s.Name)
 		if len(s.Name) > len(own) && beneath(path, "/"+s.Name) {
 			own = s.Name

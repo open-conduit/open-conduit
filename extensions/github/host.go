@@ -106,6 +106,10 @@ type registry struct {
 	entries map[string]*entry // by namespace
 	failed  map[string]string // registration failure code by namespace
 	hooks   map[string]*hook  // by namespace
+	// recoveries make up for what GitHub couldn't deliver to the entries' own
+	// hooks, by namespace; resend is when more of it may be asked for.
+	recoveries map[string]*recovery
+	resend     time.Time
 	// grants are the repositories only a binding grants where a post may be
 	// unfinished (Tools.grantsKept), as the last projection pass found them.
 	grants    map[grant]*grantPass
@@ -128,7 +132,7 @@ type registry struct {
 // own entries.
 func New() *Extension {
 	x := NewExtension(nil)
-	x.own = &registry{entries: map[string]*entry{}, failed: map[string]string{}, hooks: map[string]*hook{}, grants: map[grant]*grantPass{}, codes: map[string]string{},
+	x.own = &registry{entries: map[string]*entry{}, failed: map[string]string{}, hooks: map[string]*hook{}, recoveries: map[string]*recovery{}, grants: map[grant]*grantPass{}, codes: map[string]string{},
 		unmatched: map[string]*unmatched{}, memos: map[string]*sharedMemo{}, budgets: NewBudgets()}
 	return x
 }
@@ -360,6 +364,7 @@ func (x *Extension) register(ctx context.Context, p protocol.ConfigureParams) {
 	for ns, e := range r.entries {
 		if !named[key{ns, e.name}] {
 			delete(r.entries, ns)
+			delete(r.recoveries, ns)
 		}
 	}
 	for ns := range r.failed {
@@ -880,9 +885,10 @@ func (x *Extension) followGrants(ctx context.Context) ([]*grantPass, error) {
 	return out, nil
 }
 
-// planHooks sleeps until a managed hook's retry or delivery read is due,
-// and is idle while none is: a new public URL or entry reaches the task
-// through configure.
+// planHooks sleeps until a managed hook's retry or delivery read is due, or
+// a delivery GitHub couldn't make is to be looked for or sent again, and is
+// idle while none is: a new public URL or entry reaches the task through
+// configure.
 func (x *Extension) planHooks(ctx context.Context) (inproc.TaskPlan, error) {
 	if err := x.manageHooks(ctx); err != nil {
 		return inproc.TaskPlan{}, err
@@ -894,7 +900,10 @@ func (x *Extension) planHooks(ctx context.Context) (inproc.TaskPlan, error) {
 	if public == "" {
 		return inproc.TaskPlan{Idle: true}, nil
 	}
-	var next time.Time
+	next, wanted := x.recoveryDue()
+	if wanted && next.IsZero() {
+		return inproc.TaskPlan{}, nil
+	}
 	for _, e := range x.list() {
 		s := e.ingress.Settings()
 		r.mu.Lock()
@@ -1051,8 +1060,9 @@ func projectionCode(err error) string {
 }
 
 // manageHooks keeps each manage_webhook entry's repository webhook pointed at
-// the public URL, enabled, and signing with the entry's current secret. A dry
-// run (daemon or entry) only reports what it would do.
+// the public URL, enabled, and signing with the entry's current secret, then
+// has GitHub send again what it couldn't deliver to the entries' own hooks. A
+// dry run (daemon or entry) only reports what it would do.
 func (x *Extension) manageHooks(ctx context.Context) error {
 	r := x.own
 	r.mu.Lock()
@@ -1141,6 +1151,7 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 	}
 	r.mu.Unlock()
 	x.report("webhook", code)
+	x.recoverDeliveries(ctx, public)
 	return nil
 }
 
@@ -1295,7 +1306,7 @@ func (x *Extension) hookItems(raise func(status, code string)) map[string]string
 		r.mu.Unlock()
 		var items []string
 		if shared {
-			items = append(items, "POST /"+Type+"/"+e.connection+" (the connection's webhook)")
+			items = append(items, "POST /"+Type+"/"+e.connection+" (the connection's webhook)", "failed deliveries to it aren't sent again")
 			if s.ManageWebhook {
 				raise(inproc.CheckWarn, "manage_webhook_ignored")
 				items = append(items, "manage_webhook ignored: the connection's webhook delivers this repository's deliveries; turn it off")
@@ -1326,6 +1337,14 @@ func (x *Extension) hookItems(raise func(status, code string)) map[string]string
 			}
 		case s.ManageWebhook && !shared:
 			item += "; hook pending"
+		}
+		if !shared {
+			r.mu.Lock()
+			lost := r.recoveryItem(e)
+			r.mu.Unlock()
+			if lost != "" {
+				item += "; " + lost
+			}
 		}
 		out[s.Namespace] = strings.Join(append(items, item), "; ")
 	}

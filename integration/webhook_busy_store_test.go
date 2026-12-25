@@ -251,8 +251,8 @@ func TestWebhooksOutlastABusyDatabase(t *testing.T) {
 // TestAWebhookDroppedAtAStopIsScannedFor: the extension is stopped while the
 // database is held. A webhook for the other scope's source is still waiting
 // its turn, so it never reached the extension and nobody else knows of it. Its
-// source's scan is due as soon as the database can take it, and brings the
-// news.
+// source's scan is brought forward once the database can take that, and brings
+// the news.
 func TestAWebhookDroppedAtAStopIsScannedFor(t *testing.T) {
 	ctx := context.Background()
 	h := newBusyHost(t)
@@ -282,14 +282,15 @@ func TestAWebhookDroppedAtAStopIsScannedFor(t *testing.T) {
 		t.Fatalf("while the database is held: %v, %d scans owed, next in %s", err, h.ingress.ScansOwed(), h.dueIn(other))
 	}
 	release()
-	if _, err := h.ingress.SettleMissed(ctx); err != nil || h.ingress.ScansOwed() != 0 || h.dueIn(other) != 0 {
-		t.Fatalf("once it is free: %v, %d scans owed, next in %s, want it due", err, h.ingress.ScansOwed(), h.dueIn(other))
+	if _, err := h.ingress.SettleMissed(ctx); err != nil || h.ingress.ScansOwed() != 0 || h.dueIn(other) != 5*time.Second {
+		t.Fatalf("once it is free: %v, %d scans owed, next in %s, want it just after the other source's", err, h.ingress.ScansOwed(), h.dueIn(other))
 	}
 	if log := h.log.String(); !strings.Contains(log, "webhook dropped and answered 503; a scan of its sources will make up for it") || !strings.Contains(log, "path=/"+other+" ") {
 		t.Errorf("logged:\n%s", log)
 	}
 
-	// The next start, on the same database, scans it at once.
+	// The next start, on the same database, scans it then.
+	h.clock.Advance(5 * time.Second)
 	next, err := runtime.NewIngress(h.store, h.clock.Now, runtime.IngressOptions{})
 	if err != nil {
 		t.Fatal(err)

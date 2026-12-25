@@ -128,7 +128,7 @@ Push and reconcile normalize the same way, so a change seen by both is [one Even
 | `github.pull_request.open`, `.closed`, `.merged`, `.conflicts` | The tracker issue the PR belongs to, else `pr/N` |
 | `github.comment.human`, `.bot`, `.agent` (conversation, inline and review) | Their issue's or PR's key |
 | `github.checks.pending`, `.passed`, `.failed`, `.none`, `.missing` | The PR's key |
-| `github.delivery` | The raw webhook delivery, for webhook jobs. It can't be read again, so one missed is lost. |
+| `github.delivery` | The raw webhook delivery, for webhook jobs. A scan can't bring it, so one missed is lost unless GitHub [sends it again](#push). |
 
 - **An event type names a state, not a webhook action**, because reconcile sees only states.
 - **Projection never feeds back.**
@@ -177,6 +177,16 @@ Without a webhook the daemon runs on reconcile alone, which costs latency, and r
 With `manage_webhook`, the entry's repository hook is written when the daemon starts, then compared every five minutes and rewritten if it was disabled or its URL, events, settings or secret differ.
 A rotated secret therefore reaches GitHub within about five minutes, or on a restart.
 
+**A webhook that didn't get through.**
+GitHub doesn't send one again by itself, but it keeps each delivery of a repository webhook for three days.
+The extension looks for those that failed and has GitHub send each again, once.
+
+- **For a managed webhook** that is every five minutes, and half a minute after a start.
+  For one you added yourself it is about once an hour, and after a start too, if the daemon has a public URL to know it by.
+- **It needs the grants of `manage_webhook`**: Webhooks read/write, or `admin:repo_hook`.
+  Without them nothing is sent again, and the `github` check says so.
+- **After a long outage** they are sent 30 a minute, and only those among each webhook's latest 1,000 deliveries.
+
 ### One webhook for a connection
 
 A GitHub App or an organisation has one webhook for all its repositories.
@@ -185,7 +195,7 @@ The entries then need no secret of their own.
 
 - **Each delivery goes to every entry of the connection for its repository.**
   If one entry fails, the rest are still tried and the answer is 503.
-  GitHub doesn't redeliver on its own; redeliver by hand or through the API, and entries that had accepted it ignore the repeat.
+  GitHub doesn't redeliver on its own, and the extension asks it to only for a repository's webhook; redeliver by hand or through the API, and entries that had accepted it ignore the repeat.
 - **The config stays the only list of repositories.**
   A delivery for another repository, or an App event without one such as `installation`, is answered 421.
   The `github` check counts them, and the extension's log has each as `github delivery for no configured entry`.

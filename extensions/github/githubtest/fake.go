@@ -588,6 +588,12 @@ type Server struct {
 	installPerms map[string]string
 	// refusePings makes pinging a hook fail.
 	refusePings bool
+	// hookClient delivers the webhooks (SendHooks), loseHooks is what a try
+	// lost on its way is answered, and sending counts the tries under way.
+	hookClient    *http.Client
+	loseHooks     int
+	refuseRepeats bool
+	sending       sync.WaitGroup
 	// refusePullEdits makes editing a PR (PATCH and the draft mutations)
 	// forbidden, as for a connection without Pull requests write.
 	refusePullEdits bool
@@ -612,6 +618,8 @@ type Hook struct {
 	LastCode    int
 	LastMessage string
 	Pings       int
+	// Tries are the deliveries made to it, oldest first (SendHooks).
+	Tries []HookTry
 }
 
 // RefusePings makes pinging a hook answer 503.
@@ -642,7 +650,9 @@ func (s *Server) Hooks() []Hook {
 	defer s.mu.Unlock()
 	out := make([]Hook, 0, len(s.hooks))
 	for _, h := range s.hooks {
-		out = append(out, *h)
+		c := *h
+		c.Tries = slices.Clone(h.Tries)
+		out = append(out, c)
 	}
 	return out
 }
@@ -2443,6 +2453,8 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			list = append(list, map[string]any{"id": h.ID, "active": h.Active, "events": h.Events, "config": map[string]any{"url": h.URL, "content_type": "json", "insecure_ssl": "0", "secret": "********"}})
 		}
 		return http.StatusOK, paged(r, list)
+	case reHookTries.MatchString(rest):
+		return s.hookTries(r, reHookTries.FindStringSubmatch(rest))
 	case (get || r.Method == http.MethodPost && strings.HasSuffix(rest, "/pings")) && strings.HasPrefix(rest, "/hooks/"):
 		id := strings.TrimSuffix(strings.TrimPrefix(rest, "/hooks/"), "/pings")
 		for _, h := range s.hooks {
@@ -2454,6 +2466,7 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			}
 			if !get {
 				h.Pings++
+				s.sendHook(h, HookTry{GUID: "ping-" + strconv.FormatInt(s.id(), 10), Event: "ping", body: mustJSON(map[string]any{"zen": "", "repository": s.repository()})})
 				return http.StatusNoContent, nil
 			}
 			last := map[string]any{"code": nil, "status": "unused", "message": nil}
