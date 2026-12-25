@@ -25,14 +25,14 @@ var (
 // is "" when no Event can be.
 func (f eventFields) query(q storage.EventQuery) (string, args) {
 	before := q.Before
-	if before == 0 || before > maxSequence {
+	if before == 0 {
 		before = maxSequence
 	}
 	if q.After >= before || q.Within != nil && len(q.Within) == 0 {
 		return "", nil
 	}
 	var a args
-	conds := []string{"sequence>" + a.add(int64(q.After)), "sequence<" + a.add(int64(before))}
+	conds := []string{"sequence>" + a.add(bigint(q.After)), "sequence<" + a.add(bigint(before))}
 	if q.Key != "" {
 		conds = append(conds, underKey(f.table, f.keySource, f.keyID, q.Key, &a))
 	}

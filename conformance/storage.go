@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -2394,6 +2395,8 @@ func eventQueryCases(seq map[domain.ID]uint64) []struct {
 		{storage.EventQuery{After: seq["none"], Before: seq["digit"]}, "reopened elsewhere", "between two sequences"},
 		{storage.EventQuery{After: seq["none"], Newest: true, Limit: 3}, "unrecorded digit elsewhere", "the newest three"},
 		{storage.EventQuery{Key: "issue/12", Within: []domain.ID{}}, "", "in no scope"},
+		{storage.EventQuery{Key: "issue/12", Before: math.MaxUint64}, "opened reopened elsewhere unrecorded", "before a cursor past any sequence"},
+		{storage.EventQuery{Key: "issue/12", After: math.MaxUint64 - 1, Before: math.MaxUint64}, "", "after a cursor past any sequence"},
 	}
 }
 

@@ -3,6 +3,7 @@ package conformance_test
 import (
 	"context"
 	"errors"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -384,7 +385,8 @@ func (b brokenCorrelationEventsTx) CorrelationEvents(key domain.CorrelationKey, 
 
 // brokenEventQueries weakens one property of QueryEvents: a key matches
 // whatever begins with it ("prefix"), the page is cut before it is put
-// newest first ("oldest"), or Before is ignored ("cursor").
+// newest first ("oldest"), a cursor past an int64 turns negative ("wrap"), or
+// Before is ignored ("cursor").
 type brokenEventQueries struct {
 	storage.Store
 	weaken string
@@ -414,6 +416,11 @@ func (b brokenEventQueriesTx) QueryEvents(q storage.EventQuery) ([]domain.Accept
 			slices.Reverse(out)
 		}
 		return out, err
+	case "wrap":
+		if q.Before > math.MaxInt64 {
+			return []domain.AcceptedEvent{}, nil
+		}
+		return b.Tx.QueryEvents(q)
 	}
 	q.Before = 0
 	return b.Tx.QueryEvents(q)
@@ -1024,6 +1031,7 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"event_queries_select_order_and_page", "event queries of a key, whatever its source", func() storage.Store { return brokenEventQueries{reference.New(), "prefix"} }},
 		{"event_queries_select_order_and_page", "its newest two", func() storage.Store { return brokenEventQueries{reference.New(), "oldest"} }},
 		{"event_queries_select_order_and_page", "the page before a cursor", func() storage.Store { return brokenEventQueries{reference.New(), "cursor"} }},
+		{"event_queries_select_order_and_page", "before a cursor past any sequence", func() storage.Store { return brokenEventQueries{reference.New(), "wrap"} }},
 		{"work_queries_select_order_page_and_count", "owning a key or one beneath it", func() storage.Store { return exactWorkKey{reference.New()} }},
 		{"unrouted_input_follows_work_attempts_and_keys", "unrouted input of a Work", func() storage.Store { return brokenUnroutedInput{reference.New()} }},
 		{"work_queries_select_order_page_and_count", "latest attempt is claude's", func() storage.Store { return anyAttemptExecutor{reference.New()} }},
