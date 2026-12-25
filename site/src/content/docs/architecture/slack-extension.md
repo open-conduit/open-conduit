@@ -18,7 +18,7 @@ It is a package bundled with the release, built only on the public contracts, an
 | Socket Mode | On, or off for an app that receives over HTTP |
 | Interactivity | On, for button presses |
 | App Home | The messages tab on and writable, for [direct messages](#direct-messages) |
-| Bot token scopes | `channels:history`, `groups:history`, `channels:read`, `groups:read`, `chat:write`, `chat:write.customize`, `metadata.message:read`, `reactions:write`, `users:read`, `app_mentions:read`, `files:write`, `im:history`, `im:read` |
+| Bot token scopes | `channels:history`, `groups:history`, `channels:read`, `groups:read`, `chat:write`, `chat:write.customize`, `metadata.message:read`, `reactions:write`, `users:read`, `app_mentions:read`, `files:write`, `files:read`, `im:history`, `im:read` |
 | Bot events | `message.channels`, `message.groups`, `message.im`, `app_mention` |
 | App-level token | `connections:write`, for Socket Mode only |
 
@@ -311,12 +311,12 @@ If Slack's answer is lost, or Slack reports a fault of its own, the extension wa
 
 **A reply goes to the thread it answers.**
 Work holds every thread it posted, so a nightly job's one Work holds a thread for each report.
-`slack.reply`, `slack.thread`, `slack.context` and `slack.upload` act only on threads the Work holds:
+`slack.reply`, `slack.thread`, `slack.context`, `slack.file` and `slack.upload` act only on threads the Work holds:
 
 - A turn that a message led to acts on that message's thread, also when a wait's timeout or a child's result comes in between.
 - Any other turn, such as a job's next slot, acts on the latest thread the Work posted.
   A conversation acts on its own.
-- `thread_ts` on `slack.reply`, `slack.thread` and `slack.upload` names another.
+- `thread_ts` on `slack.reply`, `slack.thread`, `slack.file` and `slack.upload` names another.
   Each message the agent is given says which thread it came from, and a thread the Work doesn't hold is refused as `thread_not_held`.
 
 Prompts, failure replies and the reply an outcome declares follow the same rule.

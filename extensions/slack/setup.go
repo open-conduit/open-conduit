@@ -36,7 +36,7 @@ import (
 type Setup struct{}
 
 // ThreadOperations are the toolbelt operations of the binding init writes.
-var ThreadOperations = []string{"read_context", "wait", "declare_outcome", OpContext, OpThread, OpReply}
+var ThreadOperations = []string{"read_context", "wait", "declare_outcome", OpContext, OpThread, OpFile, OpReply}
 
 // ThreadWaitSeconds is the thread playbook's default wait on the thread
 // (seven days): long enough that a conversation stays parked over a weekend,

@@ -27,8 +27,9 @@ import (
 // chat:write.customize (CustomizeScope) lets chat.postMessage post under a
 // binding's own name and icon (the entry's identities). files:write
 // (FilesScope) lets slack.upload reserve and share a file
-// (files.getUploadURLExternal, files.completeUploadExternal).
-var BotScopes = []string{"channels:history", "groups:history", "channels:read", "groups:read", "chat:write", "chat:write.customize", "metadata.message:read", "reactions:write", "users:read", "app_mentions:read", FilesScope}
+// (files.getUploadURLExternal, files.completeUploadExternal), and files:read
+// (FilesReadScope) lets slack.file download one from the URL its message gives.
+var BotScopes = []string{"channels:history", "groups:history", "channels:read", "groups:read", "chat:write", "chat:write.customize", "metadata.message:read", "reactions:write", "users:read", "app_mentions:read", FilesScope, FilesReadScope}
 
 // DirectScopes are the bot scopes direct messages need: im:history for
 // conversations.history and conversations.replies in a DM, im:read to list

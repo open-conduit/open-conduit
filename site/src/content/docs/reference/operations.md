@@ -997,6 +997,16 @@ Show the Slack thread this Work serves and how to read it, reply in it and wait 
 
 Takes no input.
 
+#### `slack.file`
+
+Save a file someone attached in this Work's Slack thread (a screenshot, a log) of up to 100 MiB to a path you choose, to open it.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `file_id` | string | yes | the file's ID (F…), as slack.thread and the message it came with give it |
+| `save_to` | string |  | the path the os client saves the file to; without it the file isn't saved |
+| `thread_ts` | string |  | the thread the file is in, of those this Work holds; default the thread of the message that led to this turn, or the latest this Work posted when none did |
+
 #### `slack.post`
 
 Post a new message to a Slack channel; its thread becomes this Work's, so replies there reach it.
@@ -1021,7 +1031,7 @@ Post a reply in this Work's Slack thread; a retried call posts it once.
 
 #### `slack.thread`
 
-Read the messages of this Work's Slack thread, oldest first, saying which are by people outside the organisation.
+Read the messages of this Work's Slack thread, oldest first, saying which are by people outside the organisation and how to read the files attached.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -1104,6 +1114,16 @@ Show the Slack thread this Work serves and how to read it, reply in it and wait 
 
 Takes no input.
 
+#### `slack.file`
+
+Save a file someone attached in this Work's Slack thread (a screenshot, a log) of up to 100 MiB to a path you choose, to open it.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `file_id` | string | yes | the file's ID (F…), as slack.thread and the message it came with give it |
+| `save_to` | string |  | the path the os client saves the file to; without it the file isn't saved |
+| `thread_ts` | string |  | the thread the file is in, of those this Work holds; default the thread of the message that led to this turn, or the latest this Work posted when none did |
+
 #### `slack.post`
 
 Post a new message to a Slack channel; its thread becomes this Work's, so replies there reach it.
@@ -1128,7 +1148,7 @@ Post a reply in this Work's Slack thread; a retried call posts it once.
 
 #### `slack.thread`
 
-Read the messages of this Work's Slack thread, oldest first, saying which are by people outside the organisation.
+Read the messages of this Work's Slack thread, oldest first, saying which are by people outside the organisation and how to read the files attached.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |

@@ -53,6 +53,53 @@ func slackDaemonConfigWith(apiURL string, entry map[string]any) []byte {
 	return b
 }
 
+// TestDaemonSlackAgentReadsAnAttachedImage: an agent handed a message with a
+// screenshot saves it through the toolbelt with the call slack.thread gives,
+// byte for byte, over the served daemon.
+func TestDaemonSlackAgentReadsAnAttachedImage(t *testing.T) {
+	fake := slacktest.New("T0TEAM", "xoxb-test")
+	defer fake.Close()
+	fake.AddAppToken("xapp-test")
+	fake.SetClock(time.Now().Add(-time.Minute))
+	fake.Join("C0SUPPORT", "UBOB")
+	root := fake.Post("C0SUPPORT", "UALICE", "This diagram is wrong")
+	image := append([]byte(slPNG), bytes.Repeat([]byte{0, 1, 2, 0xff}, 1<<20)...)
+	file := fake.Attach("C0SUPPORT", root, "Image from iOS.png", "image/png", image)
+	t.Setenv("OC_TEST_SLACK_BOT_TOKEN", "xoxb-test")
+	t.Setenv("OC_TEST_SLACK_APP_TOKEN", "xapp-test")
+	d := newDrill(t)
+	out := t.TempDir()
+	var cfg map[string]any
+	if err := json.Unmarshal(slackDaemonConfig(fake.URL), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	scope := cfg["scopes"].([]any)[0].(map[string]any)
+	binding := scope["bindings"].([]any)[0].(map[string]any)
+	auth := scope["authorization"].(map[string]any)
+	auth["operations"] = append(auth["operations"].([]any), sl.OpFile)
+	binding["operations"] = append(binding["operations"].([]any), sl.OpFile)
+	binding["config"] = map[string]any{"command": `os call slack.thread --data '{}' > '` + out + `/thread' && ` +
+		`os call slack.file --data '{"file_id":"` + file + `","save_to":"` + out + `/shot.png"}' > '` + out + `/answer' && ` +
+		`os call slack.reply --data '{"text":"Seen it."}' --request-id seen >/dev/null && os outcome handoff --summary replied --request-id done >/dev/null`}
+	b, _ := json.Marshal(cfg)
+	if err := os.WriteFile(d.config, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.start("")
+	d.until("the agent has seen the image", 30*time.Second, func() bool { return len(fake.AgentReplies("C0SUPPORT", root)) == 1 })
+	if got, err := os.ReadFile(out + "/shot.png"); err != nil || !bytes.Equal(got, image) {
+		t.Fatalf("saved %d bytes of %d: %v", len(got), len(image), err)
+	}
+	thread, _ := os.ReadFile(out + "/thread")
+	if !strings.Contains(string(thread), sl.OpFile) || !strings.Contains(string(thread), file) || strings.Contains(string(thread), "unreadable") {
+		t.Fatalf("slack.thread doesn't say how to read it: %s", thread)
+	}
+	// The agent is shown where the file is, never its content.
+	if answer, _ := os.ReadFile(out + "/answer"); !strings.Contains(string(answer), "shot.png") || len(answer) > 4096 {
+		t.Fatalf("answer: %d bytes, %.300s", len(answer), answer)
+	}
+}
+
 func slackEntry(extra map[string]any) map[string]any {
 	e := map[string]any{"namespace": "slack/T0TEAM", "scope": "support", "team": "T0TEAM", "channels": []string{"C0SUPPORT"}, "bot_user_id": "UBOT"}
 	for k, v := range extra {

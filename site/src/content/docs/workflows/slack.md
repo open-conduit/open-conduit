@@ -40,6 +40,15 @@ Every thread's agent then runs in that folder as it is: no git, no copy. Claude 
 
 `dir` must be an absolute path to an existing directory, and a binding with `dir` takes no `resource`. The agent works in the folder with the binding's permission mode, so it can change the files there unless that mode stops it.
 
+## Let the agent open files people attach
+
+An agent sees only the name of a file attached to a message until it saves the file with `slack.file` and opens it. `init slack` sets that up. For an app and a scope made before it did:
+
+1. Add the `files:read` scope to the app, on its **OAuth & Permissions** page, and reinstall it to the workspace. `open-conduit doctor --check-secrets` warns until the token has the scope.
+2. Add `slack.file` to the `operations` of the scope and of the binding.
+
+The daemon hands an agent only files from threads its own Work holds, of up to 100 MiB each. A file kept outside Slack, such as one shared from Google Drive, is shown to the agent as a link instead.
+
 ## Example config
 
 Each workflow is a scope in the config. The example below is a complete, minimal config that passes `open-conduit config check`; see [configuration and secrets](/open-conduit/guides/configuration/) for what each part means.
@@ -59,7 +68,7 @@ Each workflow is a scope in the config. The example below is a complete, minimal
       "secret_refs": {},
       "authorization": {
         "connections": ["slack"],
-        "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.reply"],
+        "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.file", "slack.reply"],
         "read_scopes": []
       },
       "extensions": [
@@ -76,7 +85,7 @@ Each workflow is a scope in the config. The example below is a complete, minimal
           "executor": "claude-code",
           "connection": "slack",
           "requires": {"toolbelt": "mcp", "inject": true, "resume": true, "workspace": false},
-          "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.reply"],
+          "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.file", "slack.reply"],
           "secret_names": [],
           "config": {"playbook": "slack-thread", "args": "{key}"}
         }
@@ -166,7 +175,7 @@ Open Conduit ships `slack-thread`, which covers working a thread and leaves its 
       "secret_refs": {},
       "authorization": {
         "connections": ["slack"],
-        "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.reply"],
+        "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.file", "slack.reply"],
         "read_scopes": []
       },
       "extensions": [
@@ -185,7 +194,7 @@ Open Conduit ships `slack-thread`, which covers working a thread and leaves its 
           "executor": "claude-code",
           "connection": "slack",
           "requires": {"toolbelt": "mcp", "inject": true, "resume": true, "workspace": false},
-          "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.reply"],
+          "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.file", "slack.reply"],
           "secret_names": [],
           "config": {"playbook": "review-pr", "args": "{key}"}
         },
@@ -194,7 +203,7 @@ Open Conduit ships `slack-thread`, which covers working a thread and leaves its 
           "executor": "claude-code",
           "connection": "slack",
           "requires": {"toolbelt": "mcp", "inject": true, "resume": true, "workspace": false},
-          "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.reply"],
+          "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.file", "slack.reply"],
           "secret_names": [],
           "config": {"playbook": "slack-thread", "args": "{key}"}
         }

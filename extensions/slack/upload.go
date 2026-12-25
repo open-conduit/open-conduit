@@ -272,7 +272,7 @@ func (p *Projector) shared(ctx context.Context, rec uploadRecord) (bool, error) 
 		return false, err
 	}
 	for _, m := range messages {
-		if slices.ContainsFunc(m.Files, func(f File) bool { return f.ID == rec.File }) {
+		if slices.ContainsFunc(m.Files, func(f SharedFile) bool { return f.ID == rec.File }) {
 			return true, nil
 		}
 	}

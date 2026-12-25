@@ -2,8 +2,8 @@
 // deliveries and interactivity requests (button presses over HTTP) for
 // tests. It implements only what the Slack extension calls:
 // conversations.history, conversations.replies, chat.postMessage,
-// chat.update, reactions.add and reactions.remove, the external file upload
-// and auth.test, with cursor pagination, message metadata, edits, deletions
+// chat.update, reactions.add and reactions.remove, the external file upload,
+// the download of a file from its private URL and auth.test, with cursor pagination, message metadata, edits, deletions
 // (tombstones for parents with replies), 429 rate limits and injected faults.
 // It is test support only; nothing in production imports it.
 package slacktest
@@ -71,14 +71,16 @@ type Server struct {
 	// names are users.info's display names, by user ID.
 	names map[string]string
 
-	files        map[string]*upload // reserved files by ID
+	files        map[string]*upload // reserved and attached files by ID
 	fileSeq      int
+	downloads    map[string]int // by file ID
 	completeMode string
 	// reserveCode is the next files.getUploadURLExternal's error.
 	reserveCode string
 }
 
-// upload is a file reserved with files.getUploadURLExternal.
+// upload is a file reserved with files.getUploadURLExternal, or attached by a
+// person (Attach).
 type upload struct {
 	Name    string
 	Length  int
@@ -116,6 +118,79 @@ func (s *Server) FileContent(id string) ([]byte, bool) {
 		return nil, false
 	}
 	return append([]byte(nil), f.Content...), true
+}
+
+// Attach attaches a file to the message ts as its author would, and returns
+// the file's ID. Its content is served at its private URL to a token with
+// files:read; any other request is sent to sign in, as Slack does.
+func (s *Server) Attach(channel, ts, name, mimetype string, content []byte) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.newFile(&upload{Name: name, Length: len(content), Content: content, Sent: true, Shared: true})
+	s.attach(channel, ts, s.shared(id, mimetype))
+	return id
+}
+
+// AttachFile attaches a file the message ts carries exactly as given, such as
+// one kept outside Slack or since deleted.
+func (s *Server) AttachFile(channel, ts string, f slack.SharedFile) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.attach(channel, ts, f)
+}
+
+// Downloads counts the times a file's content was served.
+func (s *Server) Downloads(id string) int { s.mu.Lock(); defer s.mu.Unlock(); return s.downloads[id] }
+
+func (s *Server) attach(channel, ts string, f slack.SharedFile) {
+	if m := s.find(channel, ts); m != nil {
+		m.Files = append(m.Files, f)
+	}
+}
+
+func (s *Server) newFile(f *upload) string {
+	if s.files == nil {
+		s.files = map[string]*upload{}
+	}
+	s.fileSeq++
+	id := fmt.Sprintf("F%08d", s.fileSeq)
+	s.files[id] = f
+	return id
+}
+
+// shared is a file the fake holds, as a message carries it.
+func (s *Server) shared(id, mimetype string) slack.SharedFile {
+	f := s.files[id]
+	link := strings.TrimSuffix(s.URL, "/api") + "/files-pri/" + id
+	return slack.SharedFile{File: slack.File{ID: id, Name: f.Name}, Mimetype: mimetype, Size: int64(f.Length), Mode: "hosted",
+		URLPrivate: link, URLPrivateDownload: link + "?download=1"}
+}
+
+// download serves a file's content at its private URL.
+func (s *Server) download(w http.ResponseWriter, r *http.Request, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l, ok := s.limits["files-pri"]; ok && l[1] > 0 {
+		s.limits["files-pri"] = [2]int{l[0], l[1] - 1}
+		w.Header().Set("Retry-After", strconv.Itoa(l[0]))
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	if !s.tokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")] || !s.granted(slack.FilesReadScope) {
+		http.Redirect(w, r, "https://fake.slack.com/?redir="+url.QueryEscape(r.URL.Path), http.StatusFound)
+		return
+	}
+	f, ok := s.files[id]
+	if !ok || !f.Sent {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if s.downloads == nil {
+		s.downloads = map[string]int{}
+	}
+	s.downloads[id]++
+	w.Header().Set("Content-Type", http.DetectContentType(f.Content))
+	_, _ = w.Write(f.Content)
 }
 
 // Reactions are the app's reactions on the message ts in channel.
@@ -296,7 +371,8 @@ func (s *Server) RefuseReads(channel, thread, code string) {
 // AddToken accepts another token.
 func (s *Server) AddToken(t string) { s.mu.Lock(); s.tokens[t] = true; s.mu.Unlock() }
 
-// RateLimit answers the next n calls to method with HTTP 429 and Retry-After.
+// RateLimit answers the next n calls to method with HTTP 429 and Retry-After;
+// "files-pri" is a file's download.
 func (s *Server) RateLimit(method string, retryAfter, n int) {
 	s.mu.Lock()
 	s.limits[method] = [2]int{retryAfter, n}
@@ -554,6 +630,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if id, ok := strings.CutPrefix(r.URL.Path, "/upload/"); ok {
 		s.receive(w, r, id)
+		return
+	}
+	if id, ok := strings.CutPrefix(r.URL.Path, "/files-pri/"); ok {
+		s.download(w, r, id)
 		return
 	}
 	method := strings.TrimPrefix(r.URL.Path, "/api/")
@@ -899,12 +979,7 @@ func (s *Server) reserve(r *http.Request) apiAnswer {
 	if err != nil || length <= 0 || r.Form.Get("filename") == "" {
 		return apiAnswer{"ok": false, "error": "invalid_arguments"}
 	}
-	if s.files == nil {
-		s.files = map[string]*upload{}
-	}
-	s.fileSeq++
-	id := fmt.Sprintf("F%08d", s.fileSeq)
-	s.files[id] = &upload{Name: r.Form.Get("filename"), Length: length}
+	id := s.newFile(&upload{Name: r.Form.Get("filename"), Length: length})
 	return apiAnswer{"ok": true, "upload_url": strings.TrimSuffix(s.URL, "/api") + "/upload/" + id, "file_id": id}
 }
 
@@ -941,14 +1016,14 @@ func (s *Server) complete(r *http.Request) (apiAnswer, int) {
 	if code, ok := strings.CutPrefix(mode, "refuse:"); ok {
 		return apiAnswer{"ok": false, "error": code}, http.StatusOK
 	}
-	var shared []slack.File
+	var shared []slack.SharedFile
 	for _, f := range files {
 		up, ok := s.files[f.ID]
 		if !ok || !up.Sent || up.Shared {
 			return apiAnswer{"ok": false, "error": "file_not_found"}, http.StatusOK
 		}
 		up.Shared = true
-		shared = append(shared, slack.File{ID: f.ID, Name: up.Name})
+		shared = append(shared, s.shared(f.ID, http.DetectContentType(up.Content)))
 	}
 	s.channels[channel] = append(s.channels[channel], &slack.Message{Type: "message", User: s.botUser, BotID: s.botID, TS: s.tick(), ThreadTS: thread, Files: shared})
 	if mode == "lost" {

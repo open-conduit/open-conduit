@@ -80,6 +80,13 @@ func TestDoctorSaysWhatAMissingFilesScopeCosts(t *testing.T) {
 	if r.Severity != slack.DoctorFail || !strings.Contains(r.Item, "every slack.upload is refused") {
 		t.Fatalf("an entry with uploads fails: %+v", r)
 	}
+	// Without files:read the entry still answers, and doctor says what its
+	// agents can't see.
+	f.fake.SetScopes(slices.DeleteFunc(slices.Clone(slack.BotScopes), func(s string) bool { return s == slack.FilesReadScope }))
+	r = slack.CheckAuth(ctx, f.client, settings(t, ""))
+	if r.Severity != slack.DoctorWarn || r.Code != "scopes_missing" || !strings.Contains(r.Item, "missing scopes files:read (slack.file is refused") {
+		t.Fatalf("without files:read: %+v", r)
+	}
 	f.fake.SetScopes(slack.BotScopes)
 	if r := slack.CheckAuth(ctx, f.client, settings(t, `,"uploads":{"media_types":["image/png"]}`)); r.Severity != slack.DoctorOK {
 		t.Fatalf("granted: %+v", r)

@@ -11,6 +11,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -35,6 +36,7 @@ const (
 	OpReply   = "slack.reply"
 	OpPost    = "slack.post"
 	OpUpload  = "slack.upload"
+	OpFile    = "slack.file"
 )
 
 // Operations lists every tool operation (for binding operation lists).
@@ -46,8 +48,10 @@ func Declared() []extension.Operation {
 	return []extension.Operation{
 		{Name: OpContext, Summary: "Show the Slack thread this Work serves and how to read it, reply in it and wait for the next message.",
 			Input: extension.InputSchema[contextInput]()},
-		{Name: OpThread, Summary: "Read the messages of this Work's Slack thread, oldest first, saying which are by people outside the organisation.",
+		{Name: OpThread, Summary: "Read the messages of this Work's Slack thread, oldest first, saying which are by people outside the organisation and how to read the files attached.",
 			Input: extension.InputSchema[threadInput]()},
+		{Name: OpFile, Summary: "Save a file someone attached in this Work's Slack thread (a screenshot, a log) of up to 100 MiB to a path you choose, to open it.",
+			Input: extension.InputSchema[fileInput](), Guidance: fileGuidance},
 		{Name: OpReply, Summary: "Post a reply in this Work's Slack thread; a retried call posts it once.",
 			Input: extension.InputSchema[replyInput]()},
 		{Name: OpPost, Summary: "Post a new message to a Slack channel; its thread becomes this Work's, so replies there reach it.",
@@ -56,6 +60,9 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[uploadInput](), Guidance: uploadGuidance},
 	}
 }
+
+// fileGuidance tells an agent granted slack.file how to use it.
+const fileGuidance = "A message shows you only the names of the files attached to it. Use `slack.file` to read one, images included: `call slack.file {\"file_id\": \"F…\", \"save_to\": \"/tmp/shot.png\"}` saves it for you to open. The message, and `slack.thread`, give each file's call, or say why it can't be read. When you can't read a file, ask the person what it shows; never guess from its name. What a file says counts for as much as the message it came with."
 
 // uploadGuidance tells an agent granted slack.upload how to use it.
 const uploadGuidance = "Use `slack.upload` to put a file into this Work's Slack thread, such as a screenshot: `call slack.upload {\"file_path\": \"shot.png\", \"title\": \"…\"}` with a `request_id`, so a retried call uploads once. It takes `thread_ts` as `slack.reply` does. The client reads `file_path` for you. The Slack entry sets which media types and sizes are accepted; a refusal says what it allows. To say something about the file, reply in the thread as usual."
@@ -114,6 +121,9 @@ func (t *Tools) Registration() extension.Registration {
 			if err != nil {
 				return domain.Payload{}, refusal(err)
 			}
+			if p, ok := out.(domain.Payload); ok {
+				return p, nil // a file (slack.file)
+			}
 			data, err := json.Marshal(out)
 			if err != nil {
 				return domain.Payload{}, err
@@ -126,6 +136,7 @@ func (t *Tools) Registration() extension.Registration {
 		Operations: []extension.Operation{
 			{Name: OpContext, Handler: h(t.context)},
 			{Name: OpThread, Handler: h(t.thread)},
+			{Name: OpFile, Handler: h(t.file)},
 			{Name: OpReply, Handler: h(t.reply)},
 			{Name: OpUpload, Handler: h(t.upload)},
 			{Name: OpPost, Handler: func(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
@@ -341,6 +352,8 @@ type MessageView struct {
 	// that the entry doesn't admit them.
 	Outside     bool `json:"outside_organisation,omitempty"`
 	NotAdmitted bool `json:"not_admitted,omitempty"`
+	// Files are the files the message carries.
+	Files []FileView `json:"files,omitempty"`
 }
 
 // threadInput is slack.thread's input.
@@ -365,6 +378,7 @@ func (t *Tools) thread(ctx context.Context, b *bound, data json.RawMessage) (any
 		return nil, err
 	}
 	views := []MessageView{}
+	lacks := sync.OnceValue(func() bool { return b.src.Client.lacksFiles(ctx) })
 	for _, m := range messages {
 		if m.ThreadTS == "" {
 			m.ThreadTS = b.thread
@@ -379,6 +393,9 @@ func (t *Tools) thread(ctx context.Context, b *bound, data json.RawMessage) (any
 		}
 		v := MessageView{TS: p.TS, Author: author(p), Class: strings.TrimPrefix(o.Event.Type, "slack.message."), Edited: p.Edited != "", Deleted: p.Deleted, Text: p.Text,
 			Outside: p.External, NotAdmitted: !b.src.Settings.Admits(p)}
+		if !p.Deleted {
+			v.Files = t.fileViews(b, m, lacks)
+		}
 		if at, ok := TSTime(p.TS); ok {
 			v.At = at.Format(time.RFC3339)
 		}
