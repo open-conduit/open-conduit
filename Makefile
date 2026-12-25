@@ -12,7 +12,7 @@ TEST_TIMEOUT ?= 20m
 # time, one for each processor when empty, each taking the next tests from
 # one queue as it comes free. INTEGRATION_SLICE is the share of the package
 # this run takes, i/n, so CI can spread it over runners:
-# make test-integration INTEGRATION_SLICE=2/3.
+# make test-integration INTEGRATION_SLICE=2/4.
 INTEGRATION_PROCS ?=
 INTEGRATION_SLICE ?= 1/1
 # What -race leaves alone. modernc.org/sqlite is SQLite's own C translated to
