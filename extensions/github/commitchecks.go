@@ -20,7 +20,7 @@ import (
 
 // goingPace is how often a commit whose checks are still going is read again,
 // so that a webhook GitHub never sent holds a result back no longer than that
-// while others arrive.
+// while others arrive. It isn't while little of the allowance is left.
 const goingPace = time.Minute
 
 // readLag is how long GitHub may still list a check as unfinished after the
@@ -195,7 +195,7 @@ func (n *normalizer) checksAt(ctx context.Context, sha string, numbers []int, do
 		done.at = began
 		c.told[done.end] = done
 	}
-	if c.going(done) && began.Sub(c.read) < goingPace {
+	if c.going(done) && (began.Sub(c.read) < goingPace || !n.c.tr.budgets.spareFrom(budget, began).IsZero()) {
 		return c.soFar(), false, nil
 	}
 	if c.read.After(n.received) && (len(c.last.named) == 0 || slices.Equal(c.last.named, numbers)) {

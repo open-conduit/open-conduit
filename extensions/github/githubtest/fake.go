@@ -536,6 +536,7 @@ type Server struct {
 	requests                         []string
 	notMod                           int
 	limitNext                        []limit
+	counters                         []*Counter
 	failNext                         map[string]int
 	answers                          map[string]int
 	loseNext                         map[string]int
@@ -689,6 +690,44 @@ func (s *Server) hookItem(item map[string]any) map[string]any {
 		item["author_association"] = "CONTRIBUTOR"
 	}
 	return item
+}
+
+// Counter is one hourly counter of requests, for those whose path in the
+// repository starts with one of Paths (every one, with none). Once Used is
+// Limit the requests it counts are refused until Reset, on the clock of
+// whoever asks. It doesn't start again by itself.
+type Counter struct {
+	Paths       []string
+	Limit, Used int
+	Reset       time.Time
+}
+
+func (c *Counter) write(h http.Header) {
+	h.Set("X-RateLimit-Resource", "core")
+	h.Set("X-RateLimit-Limit", strconv.Itoa(c.Limit))
+	h.Set("X-RateLimit-Used", strconv.Itoa(c.Used))
+	h.Set("X-RateLimit-Remaining", strconv.Itoa(c.Limit-c.Used))
+	h.Set("X-RateLimit-Reset", strconv.FormatInt(c.Reset.Unix(), 10))
+}
+
+// CountRequests counts requests as GitHub does, each on the first of the
+// counters that takes its path, and says so in every answer. A 304 isn't
+// counted.
+func (s *Server) CountRequests(counters ...*Counter) {
+	s.mu.Lock()
+	s.counters = counters
+	s.mu.Unlock()
+}
+
+// counter is the counter r is counted on, nil for none.
+func (s *Server) counter(r *http.Request) *Counter {
+	path := strings.TrimPrefix(r.URL.Path, "/repos/"+s.Repo)
+	for _, c := range s.counters {
+		if len(c.Paths) == 0 || slices.ContainsFunc(c.Paths, func(p string) bool { return strings.HasPrefix(path, p) }) {
+			return c
+		}
+	}
+	return nil
 }
 
 type limit struct {
@@ -2194,6 +2233,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"message":%q}`, l.message)
 		return
 	}
+	counter := s.counter(r)
+	if counter != nil {
+		if counter.Used >= counter.Limit {
+			counter.write(w.Header())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+			return
+		}
+		counter.Used++
+		counter.write(w.Header())
+	}
 	for prefix, n := range s.failNext {
 		if n > 0 && strings.HasPrefix(r.URL.Path, prefix) {
 			s.failNext[prefix] = n - 1
@@ -2305,6 +2356,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", etag)
 		if r.Header.Get("If-None-Match") == etag {
 			s.notMod++
+			if counter != nil {
+				counter.Used--
+				counter.write(w.Header())
+			}
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}

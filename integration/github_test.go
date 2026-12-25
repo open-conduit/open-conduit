@@ -496,10 +496,10 @@ func TestGitHubRateLimitedScanInfersNoAbsence(t *testing.T) {
 	reset := e.clock.Now().Add(20 * time.Minute)
 	e.fake.RateLimitPrimary(reset)
 	res, err := e.ingress.Reconcile(context.Background(), ghSource)
-	if err == nil || res.Complete || res.ErrorCode != "provider_failed" {
-		t.Fatalf("rate-limited scan: %+v %v", res, err)
+	if err != nil || res.Complete || res.ErrorCode != "" || !res.Deferred.Equal(reset) {
+		t.Fatalf("rate-limited scan: %+v %v, want it put off until %s", res, err, reset)
 	}
-	// The paused credential fails locally on later attempts; still no absence.
+	// It isn't asked for again before the limit lifts; still no absence.
 	for i := 0; i < 3; i++ {
 		e.clock.Add(time.Minute)
 		_, _ = e.ingress.ReconcileDue(context.Background(), 10)
@@ -508,7 +508,7 @@ func TestGitHubRateLimitedScanInfersNoAbsence(t *testing.T) {
 		t.Fatalf("absence inferred from a rate-limited scan: %d", n)
 	}
 	statuses, err := e.ingress.Inspect(context.Background())
-	if err != nil || len(statuses) != 1 || statuses[0].LastError == "" {
+	if err != nil || len(statuses) != 1 || statuses[0].LastError != "" || statuses[0].PacedSince.IsZero() || !statuses[0].NextDue.Equal(reset) {
 		t.Fatalf("inspection: %+v %v", statuses, err)
 	}
 	e.clock.Add(20 * time.Minute)

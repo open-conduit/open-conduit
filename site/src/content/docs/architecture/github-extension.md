@@ -93,6 +93,11 @@ The cost is that the broker must answer these endpoints as GitHub does.
 - **A limit pauses only its own budget.**
   A budget is an App's installation, across all its tokens, or a plain token.
   Calls on it fail locally until the limit lifts, except a token's own revocation.
+  GitHub can count one budget's requests on more than one counter.
+  When one is spent, requests known to be on another still go out.
+- **The last fifth of an hour's allowance is for webhooks and agents.**
+  Reconciling slows down once less is left, and doctor says the source is `paced by the provider until` a time.
+  How much is kept back shrinks as the hour runs out, so reconciling goes on unless something else spends the rest.
 - **An unfinished listing is an error**, never a short success.
 
 ## Git as the bot
