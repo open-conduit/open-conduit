@@ -599,7 +599,12 @@ func (c *Client) raw(ctx context.Context, authorization, method, path string, bo
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 64<<20))
 	if err != nil {
-		return res, fmt.Errorf("github: reading response: %w", err)
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		// Not wrapped: the client's own time limit reads as the caller's
+		// context ending, which it isn't.
+		return res, fmt.Errorf("github: reading response: %v", err)
 	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		var e struct {

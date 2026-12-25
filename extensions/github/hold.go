@@ -89,7 +89,6 @@ type HoldExecutorImpl struct {
 	order    []domain.ID
 	// Dial opens a toolbelt client (default client.New over the endpoint).
 	Dial func(endpoint, token string) (ToolbeltClient, error)
-	Now  func() time.Time
 }
 
 // ToolbeltClient is the toolbelt surface the hold executor uses
@@ -100,7 +99,7 @@ type ToolbeltClient interface {
 
 // NewHoldExecutor returns the executor.
 func NewHoldExecutor() *HoldExecutorImpl {
-	return &HoldExecutorImpl{attempts: map[domain.ID]*holdAttempt{}, Now: time.Now}
+	return &HoldExecutorImpl{attempts: map[domain.ID]*holdAttempt{}}
 }
 
 // Capabilities: the hold runs in the package and acts only through the
@@ -314,51 +313,34 @@ func call(ctx context.Context, tb ToolbeltClient, op string, data any) (client.T
 }
 
 func (h *HoldExecutorImpl) decide(ctx context.Context, tb ToolbeltClient, r extension.RunRequest) (extension.Result, error) {
-	woken := r.Trigger.Type == TypeDependencyMet || r.Trigger.Type == "core.wait.timeout"
 	var why string
-	if woken && r.Trigger.Type == TypeDependencyMet {
+	if r.Trigger.Type == TypeDependencyMet {
 		why = heldWake(r.Trigger, nil)
 	} else {
-		res, err := call(ctx, tb, OpHoldStatus, map[string]any{})
+		// The first attempt, or the time of the wait before came: the hold's
+		// own, which the owner may have moved since, or the one to ask GitHub
+		// again at. github.hold parks the issue, or says why nothing holds it.
+		res, err := call(ctx, tb, OpHold, map[string]any{})
 		if err != nil {
 			return extension.Result{}, refusalOf(err)
 		}
 		var s HoldStatus
-		if res.Output != nil {
-			_ = json.Unmarshal(res.Output.Data, &s)
+		if res.Output == nil || json.Unmarshal(res.Output.Data, &s) != nil {
+			return extension.Result{}, errors.New("github-hold: github.hold didn't say whether the issue is held")
 		}
-		expired := woken && s.Until != nil && !s.Until.After(h.Now())
-		if s.Held && !expired {
-			// Still held (first attempt, or the owner moved the time while
-			// it waited): declare the translated wait and park.
-			held, err := call(ctx, tb, OpHold, map[string]any{})
-			if err == nil {
-				summary := "held: waiting for " + s.Describe
-				var plan HoldStatus
-				if held.Output != nil {
-					_ = json.Unmarshal(held.Output.Data, &plan)
-				}
-				if len(plan.Refused) > 0 {
-					// Part of the hold can't be met (a project this one may
-					// not wait on): it waits for the rest, and says why.
-					summary += "; it can't wait on " + strings.Join(plan.Refused, "; ")
-				}
-				return extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Summary: summary}}, nil
+		if s.Held {
+			summary := "held: waiting for " + s.Describe
+			if len(s.Refused) > 0 {
+				// Part of the hold can't be met (a project this one may
+				// not wait on): it waits for the rest, and says why.
+				summary += "; it can't wait on " + strings.Join(s.Refused, "; ")
 			}
-			if !notHeld(err) {
-				return extension.Result{}, refusalOf(err)
+			if s.RetryAt != nil {
+				summary += fmt.Sprintf("; %s, so it asks again at %s", s.Unanswered, s.RetryAt.UTC().Format(time.RFC3339))
 			}
-			// Nothing here can meet the hold (an unknown job or project, a
-			// project this one may not wait on) and it has no time: start
-			// now, saying why, so neither the Work nor the agent retries a
-			// hold that can't register until the config changes.
-			why = fmt.Sprintf("This issue was held, waiting for %s, which nothing here can tell has happened; it starts now.", s.Describe)
-			if msg := refusalMessage(err); msg != "" {
-				why += " " + msg
-			}
-		} else {
-			why = releasedWhy(s, woken)
+			return extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Summary: summary}}, nil
 		}
+		why = releasedWhy(s)
 	}
 	key := r.Work.CorrelationKeys
 	if len(key) == 0 {
@@ -395,7 +377,8 @@ func heldWake(alias domain.Event, review *CommentPayload) string {
 	return "This issue was held, and what it waited for has happened."
 }
 
-func releasedWhy(s HoldStatus, timedOut bool) string {
+// releasedWhy is why an issue github.hold doesn't hold starts now.
+func releasedWhy(s HoldStatus) string {
 	at := ""
 	if s.Until != nil {
 		at = s.Until.UTC().Format(time.RFC3339)
@@ -407,6 +390,10 @@ func releasedWhy(s HoldStatus, timedOut bool) string {
 		return unscheduledWhy
 	case s.Reason == "scheduled_now":
 		return "This issue was scheduled to start now."
+	case s.Reason == "unmeetable":
+		// It starts, saying why, so neither the Work nor the agent retries a
+		// hold that can't register until the config changes.
+		return fmt.Sprintf("This issue was held, waiting for %s, which nothing here can tell has happened; it starts now. None of the hold's conditions can be met here and it has no time: %s.", s.Describe, strings.TrimSuffix(strings.Join(s.Refused, "; "), "."))
 	case len(s.Waits) > 0:
 		var conds []Cond
 		for _, w := range s.Waits {
@@ -414,21 +401,11 @@ func releasedWhy(s HoldStatus, timedOut bool) string {
 				conds = append(conds, c)
 			}
 		}
-		return fmt.Sprintf("This issue was held, waiting for %s, or until %s at the latest. That time has come, and none of the rest has happened.", CondsText(conds), at)
+		return fmt.Sprintf("This issue was held, waiting for %s, or until %s at the latest. That time has come, and none of the rest was seen to happen.", CondsText(conds), at)
 	case at != "":
 		return fmt.Sprintf("This issue was scheduled to start at %s, and that time has come.", at)
 	}
-	if timedOut {
-		return "The time this issue was held until has come."
-	}
 	return "This issue was scheduled to start now."
-}
-
-// notHeld reports the github.hold refusal for a hold nothing can meet.
-func notHeld(err error) bool {
-	var api *client.Error
-	var op *extension.OperationError
-	return errors.As(err, &api) && api.Code == "not_held" || errors.As(err, &op) && op.Code == "not_held"
 }
 
 // refusalOf presents a toolbelt refusal as an extension.OperationError, so
@@ -440,26 +417,4 @@ func refusalOf(err error) error {
 		return &extension.OperationError{Code: api.Code, Message: api.Message}
 	}
 	return err
-}
-
-// refusalMessage is the reason a not_held refusal gives, as a sentence.
-func refusalMessage(err error) string {
-	var api *client.Error
-	var op *extension.OperationError
-	msg := ""
-	switch {
-	case errors.As(err, &api):
-		msg = api.Message
-	case errors.As(err, &op):
-		msg = op.Message
-	}
-	msg = strings.TrimSpace(msg)
-	if msg == "" {
-		return ""
-	}
-	msg = strings.ToUpper(msg[:1]) + msg[1:]
-	if !strings.HasSuffix(msg, ".") {
-		msg += "."
-	}
-	return msg
 }
