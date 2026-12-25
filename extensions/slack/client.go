@@ -144,6 +144,8 @@ type Client struct {
 	// self is the last auth.test answer and when it was read (Self).
 	self   Identity
 	selfAt time.Time
+	// selfRetry is when identity may ask again after a failure.
+	selfRetry time.Time
 	// names are people's names as UserName last read them.
 	names map[string]userName
 }
@@ -358,9 +360,13 @@ type File struct {
 
 // Message is a Slack message as the Web API and the Events API present it.
 type Message struct {
-	Type        string `json:"type,omitempty"`
-	Subtype     string `json:"subtype,omitempty"`
-	User        string `json:"user,omitempty"`
+	Type    string `json:"type,omitempty"`
+	Subtype string `json:"subtype,omitempty"`
+	User    string `json:"user,omitempty"`
+	// UserTeam is the author's own workspace, and Team theirs too when
+	// UserTeam is left out (external).
+	UserTeam    string `json:"user_team,omitempty"`
+	Team        string `json:"team,omitempty"`
 	BotID       string `json:"bot_id,omitempty"`
 	Text        string `json:"text,omitempty"`
 	TS          string `json:"ts"`
@@ -582,11 +588,14 @@ func (c *Client) PostEphemeral(ctx context.Context, e Ephemeral) error {
 // token's granted scopes (the X-OAuth-Scopes header); nil when Slack did not
 // report them.
 type Identity struct {
-	Team   string   `json:"team_id"`
-	User   string   `json:"user_id"`
-	BotID  string   `json:"bot_id"`
-	TeamNm string   `json:"team"`
-	Scopes []string `json:"-"`
+	Team   string `json:"team_id"`
+	User   string `json:"user_id"`
+	BotID  string `json:"bot_id"`
+	TeamNm string `json:"team"`
+	// Enterprise is the Enterprise Grid organisation of the workspace, ""
+	// for none.
+	Enterprise string   `json:"enterprise_id"`
+	Scopes     []string `json:"-"`
 }
 
 // OpenConnection asks for a Socket Mode WebSocket URL with the app-level

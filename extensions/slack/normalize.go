@@ -192,6 +192,10 @@ type MessagePayload struct {
 	Edited  string `json:"edited,omitempty"`
 	Deleted bool   `json:"deleted,omitempty"`
 	Agent   *Agent `json:"agent,omitempty"`
+	// External is that the author belongs to another workspace than the
+	// entry's. It is left out for everyone else, so an ordinary message is
+	// the observation it was before entries had admit.
+	External bool `json:"external,omitempty"`
 }
 
 // RemovedPayload is the SchemaRemoved payload.
@@ -354,8 +358,8 @@ func mentions(text string) []string {
 // normalize turns one message into its canonical observation. Push and
 // reconcile both call it, so equal external state yields equal identity: the
 // version hashes the whole normalized envelope (type, key, occurrence time,
-// payload) and the delivery ID is item@version.
-func normalize(s Settings, channel string, m Message, received time.Time) (extension.Observation, error) {
+// payload) and the delivery ID is item@version. from is m's origin.
+func normalize(s Settings, channel string, m Message, from origin, received time.Time) (extension.Observation, error) {
 	if !observed[m.Subtype] || !tsPattern.MatchString(m.TS) {
 		return extension.Observation{}, errSkip
 	}
@@ -393,18 +397,21 @@ func normalize(s Settings, channel string, m Message, received time.Time) (exten
 				occurred = t
 			}
 		}
+		mark := markerOf(m.Metadata)
 		switch {
-		case markerOf(m.Metadata) != nil:
-			typ, p.Agent = TypeMessageAgent, markerOf(m.Metadata)
+		case mark != nil && from.ours:
+			typ, p.Agent = TypeMessageAgent, mark
 		case s.BotUser != "" && m.User == s.BotUser:
 			// The app's own message without a marker (posted by other
 			// tooling with this token): an agent note of no known Work.
 			typ, p.Agent = TypeMessageAgent, &Agent{}
-		case m.BotID != "" || m.Subtype == "bot_message":
+		case mark != nil || m.BotID != "" || m.Subtype == "bot_message":
+			// Any app can send the marker; another's is a bot's message.
 			typ = TypeMessageBot
 		case m.User == "":
 			return extension.Observation{}, errSkip
 		}
+		p.External = typ == TypeMessageHuman && from.external
 	}
 	data, err := json.Marshal(p)
 	if err != nil {

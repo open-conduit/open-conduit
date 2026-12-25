@@ -506,6 +506,7 @@ Extension entry `config`:
 | `namespace` |  | Required. stable source identity and correlation-key source |
 | `scope` |  | Required. the containing scope's id |
 | `labels` |  | claimed, help, review, done, skip[], require[] (defaults agent-in-progress, agent-needs-help, ready-for-review, might-be-done; skip backlog, human, milestone) |
+| `admit` | `atlassian` | {"authors": ["atlassian", …]}: whose issues start Work and whose comments its agent hears, of atlassian, customer, app, or "*" for anyone; atlassian is required |
 | `transitions` |  | workflow status per state: claimed, building, review, help, done, finished (missing leaves it alone) |
 | `closed_horizon_hours` | `168` | how long closed issues stay observed |
 | `reconcile_seconds` |  | this entry's reconcile interval, up to closed_horizon_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer |
@@ -513,7 +514,7 @@ Extension entry `config`:
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the service webhook at the listener's public URL (needs admin) |
 | `projects` |  | Required. project keys (PROJ) |
-| `jql` |  | ANDed with the project and open filter |
+| `jql` |  | ANDed with the project and open filter; it decides which issues start Work however they arrive, by scan or by webhook |
 | `fields` |  | extra field ids routes match on (customfield_10010) |
 
 Route `config`:
@@ -547,6 +548,7 @@ Extension entry `config`:
 | `namespace` |  | Required. stable source identity and correlation-key source |
 | `scope` |  | Required. the containing scope's id |
 | `labels` |  | claimed, help, review, done, skip[], require[] (defaults agent-in-progress, agent-needs-help, ready-for-review, might-be-done; skip backlog, human, milestone) |
+| `admit` | `member` | {"authors": ["member", …]}: whose issues start Work and whose comments its agent hears, of member, guest, external, app, or "*" for anyone; member is required |
 | `transitions` |  | workflow status per state: claimed, building, review, help, done, finished (missing leaves it alone) |
 | `closed_horizon_hours` | `168` | how long closed issues stay observed |
 | `reconcile_seconds` |  | this entry's reconcile interval, up to closed_horizon_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer |
@@ -747,7 +749,8 @@ Extension entry `config`:
 | `scope` |  | Required. the containing scope's id |
 | `team` |  | Required. |
 | `channels` |  | 1-100 channel IDs to observe; none needs direct_messages |
-| `direct_messages` |  | {"users": ["U…"]} or {"anyone": true}: a direct message with the app starts Work, from those people only |
+| `admit` | `member` | {"authors": ["member", "external"]}: whose messages start conversations and are heard in them. member is anyone of the workspace the entry is installed in, and is required; external is someone of another workspace, in a shared channel or a direct message; "*" is everyone |
+| `direct_messages` |  | {"users": ["U…"]} or {"anyone": true}: a direct message with the app starts Work, from those people only; anyone is anyone of the workspace the entry is installed in |
 | `start` |  |  |
 | `bot_user_id` |  |  |
 | `start_window_hours` |  |  |

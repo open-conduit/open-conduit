@@ -15,7 +15,7 @@ func New() *tracker.Extension { return tracker.NewExtension(Kind()) }
 // Kind is the tracker kit's description of Linear: its type, validators and client.
 func Kind() tracker.Kind {
 	return tracker.Kind{Type: Type, ValidateConnection: ValidateConnection, ValidateExtension: ValidateExtension, Open: open, HookPermission: nil, Setup: Setup{},
-		ConnectionFields: connectionFields(), EntryFields: entryFields()}
+		ConnectionFields: connectionFields(), EntryFields: entryFields(), Authors: authorKinds()}
 }
 
 // open builds an entry's settings and Linear client.

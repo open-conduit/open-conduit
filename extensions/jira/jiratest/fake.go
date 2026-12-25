@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,7 +30,13 @@ type Issue struct {
 	Status                                                 string // status id
 	Created, Updated                                       time.Time
 	Custom                                                 map[string]any
-	History                                                []Change
+	// ReporterType is the reporter's accountType ("" leaves it out, as Data
+	// Center does).
+	ReporterType string
+	// Unindexed says the search index hasn't caught up with the issue, so
+	// only a search told to reconcile it finds it.
+	Unindexed bool
+	History   []Change
 	// Previous are the keys it had in other projects (MoveProject).
 	Previous []string
 }
@@ -45,8 +52,11 @@ type Change struct {
 type Comment struct {
 	ID, Issue, Body, Author string
 	App                     bool
-	Created, Updated        time.Time
-	Properties              map[string]json.RawMessage
+	// AuthorType is the author's accountType when it is neither App's nor an
+	// ordinary user's ("-" leaves it out).
+	AuthorType       string
+	Created, Updated time.Time
+	Properties       map[string]json.RawMessage
 }
 
 // Fake is the fake site.
@@ -82,7 +92,10 @@ type Fake struct {
 	LoseWrite bool
 	// TooMany answers the next N calls 429 with Retry-After.
 	TooMany int
-	seq     int
+	// Me is the signed-in account's name, whose ID and type its issues and
+	// comments carry (default Agent, an ordinary user's).
+	Me, MeType string
+	seq        int
 }
 
 // New starts a fake site with standard statuses.
@@ -128,6 +141,14 @@ func (f *Fake) AddIssue(key, summary, status string, labels ...string) *Issue {
 		Labels: labels, Status: f.status(status).ID, Created: now.Add(time.Duration(n) * time.Millisecond), Updated: now, Custom: map[string]any{}}
 	f.Issues[key] = i
 	return i
+}
+
+// Label adds a label to an issue.
+func (f *Fake) Label(key, label string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	i := f.Issues[key]
+	i.Labels, i.Updated = append(slices.Clone(i.Labels), label), f.Now().UTC()
 }
 
 // Move changes an issue's status by name, recording history.
@@ -236,6 +257,13 @@ func (f *Fake) Snapshot(key string) (labels []string, status string, comments []
 
 const jiraTime = "2006-01-02T15:04:05.000-0700"
 
+func (f *Fake) me() string {
+	if f.Me != "" {
+		return f.Me
+	}
+	return "Agent"
+}
+
 func (f *Fake) issueJSON(i *Issue) map[string]any {
 	st := f.status(i.Status)
 	status := map[string]any{"id": st.ID, "name": st.Name, "statusCategory": map[string]any{"key": st.Category}}
@@ -246,25 +274,35 @@ func (f *Fake) issueJSON(i *Issue) map[string]any {
 	if st.Category == "done" {
 		resolution = map[string]any{"name": "Done"}
 	}
+	reporter := map[string]any{"accountId": "acc-" + strings.ToLower(i.Reporter), "displayName": i.Reporter}
+	if i.ReporterType != "" {
+		reporter["accountType"] = i.ReporterType
+	}
 	fields := map[string]any{"summary": i.Summary, "description": i.Description, "labels": i.Labels,
 		"status": status, "resolution": resolution,
 		"created": i.Created.Format(jiraTime), "updated": i.Updated.Format(jiraTime),
-		"reporter": map[string]any{"displayName": i.Reporter}, "project": map[string]any{"key": i.Project, "name": i.Project + " project"},
+		"reporter": reporter, "project": map[string]any{"key": i.Project, "name": i.Project + " project"},
 		"issuetype": map[string]any{"name": "Task"}, "priority": map[string]any{"name": i.Priority},
 		"components": []any{map[string]any{"name": "Web"}}}
 	for k, v := range i.Custom {
 		fields[k] = v
 	}
-	return map[string]any{"key": i.Key, "fields": fields}
+	return map[string]any{"id": i.id(), "key": i.Key, "fields": fields}
 }
 
 func (f *Fake) commentJSON(c *Comment, props bool) map[string]any {
 	acct := "atlassian"
 	if c.App {
 		acct = "app"
+	} else if c.AuthorType != "" {
+		acct = c.AuthorType
+	}
+	author := map[string]any{"accountId": "acc-" + strings.ToLower(c.Author), "displayName": c.Author, "accountType": acct}
+	if acct == "-" {
+		delete(author, "accountType")
 	}
 	out := map[string]any{"id": c.ID, "body": c.Body, "created": c.Created.Format(jiraTime), "updated": c.Updated.Format(jiraTime),
-		"author": map[string]any{"accountId": "acc-" + strings.ToLower(c.Author), "displayName": c.Author, "accountType": acct}}
+		"author": author}
 	if props {
 		var ps []any
 		for k, v := range c.Properties {
@@ -284,6 +322,8 @@ var (
 	reHook        = regexp.MustCompile(`^/rest/webhooks/1.0/webhook/(.+)$`)
 	reProject     = regexp.MustCompile(`project (?:= "([A-Z0-9_]+)"|in \(([^)]*)\))`)
 	reUpdated     = regexp.MustCompile(`updated >= -(\d+)m`)
+	reKey         = regexp.MustCompile(`^key = "([A-Z0-9_]+-\d+)"`)
+	reLabel       = regexp.MustCompile(`labels = ([a-z0-9-]+)`)
 )
 
 func (f *Fake) write(w http.ResponseWriter, status int, v any) {
@@ -294,7 +334,32 @@ func (f *Fake) write(w http.ResponseWriter, status int, v any) {
 	}
 }
 
-func (f *Fake) search(jql string) []*Issue {
+// id is an issue's own ID, which stays when its key changes.
+func (i *Issue) id() string { return strconv.FormatInt(i.Created.UnixMilli()%1e9, 10) }
+
+// search answers the parts of JQL the extension writes (projects or one key,
+// and the open filter) and, of an operator's own, "labels = x". reconcile
+// are the issues to find even when the index is behind.
+func (f *Fake) search(jql string, reconcile any) []*Issue {
+	fresh := map[string]bool{}
+	if ids, ok := reconcile.([]any); ok {
+		for _, id := range ids {
+			fresh[fmt.Sprintf("%.0f", id)] = true
+		}
+	}
+	label := ""
+	if m := reLabel.FindStringSubmatch(jql); m != nil {
+		label = m[1]
+	}
+	takes := func(i *Issue) bool {
+		return (!i.Unindexed || fresh[i.id()]) && (label == "" || slices.Contains(i.Labels, label))
+	}
+	if m := reKey.FindStringSubmatch(jql); m != nil {
+		if i := f.find(m[1]); i != nil && takes(i) {
+			return []*Issue{i}
+		}
+		return nil
+	}
 	var projects []string
 	if m := reProject.FindStringSubmatch(jql); m != nil {
 		if m[1] != "" {
@@ -316,7 +381,7 @@ func (f *Fake) search(jql string) []*Issue {
 		for _, p := range projects {
 			in = in || i.Project == p
 		}
-		if in && (f.status(i.Status).Category != "done" || !i.Updated.Before(since)) {
+		if in && takes(i) && (f.status(i.Status).Category != "done" || !i.Updated.Before(since)) {
 			out = append(out, i)
 		}
 	}
@@ -364,7 +429,12 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case p == "/rest/api/2/myself":
-		f.write(w, 200, map[string]any{"displayName": "Fake Owner"})
+		f.Calls["myself"]++
+		me := map[string]any{"accountId": "acc-" + strings.ToLower(f.me()), "displayName": "Fake Owner"}
+		if f.MeType != "" {
+			me["accountType"] = f.MeType
+		}
+		f.write(w, 200, me)
 	case p == "/rest/api/2/status":
 		if f.NoCategories {
 			f.write(w, 403, nil)
@@ -381,7 +451,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			f.write(w, 404, nil)
 			return
 		}
-		list := f.search(fmt.Sprint(body["jql"]))
+		list := f.search(fmt.Sprint(body["jql"]), body["reconcileIssues"])
 		max := int(body["maxResults"].(float64))
 		start := 0
 		if tok, ok := body["nextPageToken"].(string); ok {
@@ -399,9 +469,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.write(w, 200, out)
 	case p == "/rest/api/2/search" && r.Method == http.MethodPost:
 		f.Calls["search"]++
-		list := f.search(fmt.Sprint(body["jql"]))
+		list := f.search(fmt.Sprint(body["jql"]), nil)
 		max := int(body["maxResults"].(float64))
-		start := int(body["startAt"].(float64))
+		at, _ := body["startAt"].(float64)
+		start := int(at)
 		end := min(start+max, len(list))
 		var issues []any
 		for _, i := range list[min(start, len(list)):end] {
@@ -418,7 +489,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		now := f.Now().UTC()
 		i := &Issue{Key: fmt.Sprintf("%s-%d", project["key"], n), Summary: fmt.Sprint(fields["summary"]), Description: fmt.Sprint(fields["description"]),
-			Project: fmt.Sprint(project["key"]), Status: "1", Created: now, Updated: now, Reporter: "Agent", Custom: map[string]any{}}
+			Project: fmt.Sprint(project["key"]), Status: "1", Created: now, Updated: now, Reporter: f.me(), ReporterType: f.MeType, Custom: map[string]any{}}
 		if ls, ok := fields["labels"].([]any); ok {
 			for _, l := range ls {
 				i.Labels = append(i.Labels, fmt.Sprint(l))
@@ -448,7 +519,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		key := i.Key
 		now := f.Now().UTC()
 		f.seq++
-		c := &Comment{ID: strconv.Itoa(10000 + f.seq), Issue: key, Body: fmt.Sprint(body["body"]), Author: "Agent", Created: now, Updated: now, Properties: map[string]json.RawMessage{}}
+		c := &Comment{ID: strconv.Itoa(10000 + f.seq), Issue: key, Body: fmt.Sprint(body["body"]), Author: f.me(), App: f.MeType == "app", Created: now, Updated: now, Properties: map[string]json.RawMessage{}}
 		if ps, ok := body["properties"].([]any); ok {
 			for _, x := range ps {
 				prop, _ := x.(map[string]any)

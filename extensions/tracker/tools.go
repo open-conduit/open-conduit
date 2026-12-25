@@ -39,7 +39,7 @@ func Declared(typ string) []extension.Operation {
 	return []extension.Operation{
 		{Name: typ + OpContext, Summary: "Show the tracker, this Work's issue and its URL, the branch to push, how a PR refers to the issue and where the rules are.",
 			Input: extension.InputSchema[struct{}]()},
-		{Name: typ + OpIssueView, Summary: "Read an issue with its status, labels and every comment; this Work's issue unless another is named.",
+		{Name: typ + OpIssueView, Summary: "Read an issue with its status, labels and every comment, saying which are by people outside the organisation; this Work's issue unless another is named.",
 			Input: extension.InputSchema[issueViewInput]()},
 		{Name: typ + OpIssueComment, Summary: "Comment on this Work's issue, or another issue of the same tracker; a retried call never posts twice.",
 			Input: extension.InputSchema[issueCommentInput]()},
@@ -153,6 +153,9 @@ type bound struct {
 	work  domain.Work
 	src   Source
 	issue string
+	// admits is who the entry admits as the config stands now, which the
+	// route reads too, so a view and the route agree about an author.
+	admits func(kind string) bool
 	// external is the Work's correlation external ID (generation included),
 	// which names its branch: claude-code's `agent/{key}` template.
 	external string
@@ -160,9 +163,13 @@ type bound struct {
 
 func (t *Tools) bind(ctx context.Context, a extension.Authority) (*bound, error) {
 	var w domain.Work
+	var scope domain.Scope
 	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
 		var err error
-		w, err = tx.Work(a.WorkID)
+		if w, err = tx.Work(a.WorkID); err != nil {
+			return err
+		}
+		scope, err = tx.Scope(w.ScopeID)
 		return err
 	}); err != nil {
 		return nil, extension.ErrUnauthorized
@@ -178,7 +185,11 @@ func (t *Tools) bind(ctx context.Context, a extension.Authority) (*bound, error)
 		}
 		for _, s := range sources {
 			if s.Settings.Scope == string(w.ScopeID) && s.Settings.Namespace == k.Source {
-				return &bound{a: a, work: w, src: s, issue: key, external: k.ExternalID}, nil
+				admits := s.Settings.Admits
+				if now, ok := (Route{Type: t.o.Type}).settingsFor(scope, k.Source); ok {
+					admits = now.Admits
+				}
+				return &bound{a: a, work: w, src: s, issue: key, external: k.ExternalID, admits: admits}, nil
 			}
 		}
 	}
@@ -227,14 +238,33 @@ func (t *Tools) context(_ context.Context, b *bound, data json.RawMessage) (any,
 		"rules": "the repository's CLAUDE.md or AGENTS.md (and any rule skills they list)"}, nil
 }
 
+// authorView says who wrote an issue or a comment when they are outside the
+// team: their kind, in the service's words, and whether the entry admits it.
+type authorView struct {
+	Kind        string `json:"author_kind,omitempty"`
+	Outside     bool   `json:"outside_organisation,omitempty"`
+	NotAdmitted bool   `json:"not_admitted,omitempty"`
+}
+
+// author is the view of an author. When the connection's own account can't be
+// read now, one outside the team is shown as that rather than failing the
+// read, since a thread can be read again.
+func (b *bound) author(ctx context.Context, id, kind string) authorView {
+	if k, err := outsider(ctx, b.src.Service, id, kind); err == nil {
+		kind = k
+	}
+	return authorView{Kind: kind, Outside: kind != "", NotAdmitted: !b.admits(kind)}
+}
+
 type commentView struct {
 	ID     string `json:"id"`
 	Author string `json:"author,omitempty"`
-	Agent  string `json:"agent,omitempty"`
-	Bot    bool   `json:"bot,omitempty"`
-	At     string `json:"at,omitempty"`
-	URL    string `json:"url,omitempty"`
-	Body   string `json:"body"`
+	authorView
+	Agent string `json:"agent,omitempty"`
+	Bot   bool   `json:"bot,omitempty"`
+	At    string `json:"at,omitempty"`
+	URL   string `json:"url,omitempty"`
+	Body  string `json:"body"`
 }
 
 type issueViewInput struct {
@@ -264,21 +294,28 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	}
 	views := []commentView{}
 	for _, c := range comments {
-		v := commentView{ID: c.ID, Author: c.Author, Bot: c.Bot, URL: c.URL, Body: strings.TrimSpace(c.Body)}
+		v := commentView{ID: c.ID, Author: c.Author, authorView: b.author(ctx, c.AuthorID, c.AuthorKind), Bot: c.Bot, URL: c.URL, Body: strings.TrimSpace(c.Body)}
 		if !c.CreatedAt.IsZero() {
 			v.At = c.CreatedAt.UTC().Format(time.RFC3339)
 		}
-		if c.Agent != nil {
+		if mark := c.marked(v.Kind); mark != nil {
 			v.Agent = "agent"
-			if c.Agent.Work != "" {
-				v.Agent = "agent on " + c.Agent.Work
+			if mark.Work != "" {
+				v.Agent = "agent on " + mark.Work
 			}
 		}
 		views = append(views, v)
 	}
-	return map[string]any{"key": key, "title": i.Title, "url": i.URL, "state": state, "status": i.Status, "author": i.Author,
+	out := map[string]any{"key": key, "title": i.Title, "url": i.URL, "state": state, "status": i.Status, "author": i.Author,
 		"labels": i.Labels, "attrs": i.Attrs, "body": strings.TrimSpace(i.Body), "comments": views,
-		"reply": fmt.Sprintf("call %s {\"body\": …}", t.o.Type+OpIssueComment)}, nil
+		"reply": fmt.Sprintf("call %s {\"body\": …}", t.o.Type+OpIssueComment)}
+	if by := b.author(ctx, i.AuthorID, i.AuthorKind); by.Outside {
+		out["author_kind"], out["outside_organisation"] = by.Kind, true
+		if by.NotAdmitted {
+			out["not_admitted"] = true
+		}
+	}
+	return out, nil
 }
 
 type issueCommentInput struct {

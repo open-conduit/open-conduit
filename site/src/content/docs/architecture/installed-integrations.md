@@ -15,14 +15,24 @@ Linear and Jira share one kit, so they behave alike.
 Bitbucket uses parts of it.
 
 **What is claimed.**
-An open issue with no skip label, a required label if you configured any, and no claimed label unless it was reopened.
+An open issue by an author the entry admits, with no skip label, a required label if you configured any, and no claimed label unless it was reopened.
 In Linear it must also be in one of the entry's `states`.
 A route's `match` narrows this by labels, status, team and other attributes.
 `<type>.claim.requested`, from an operator, overrides the policy.
 
+**Whom an entry admits.**
+The team's own people, and the kinds of outside author `admit.authors` names.
+
+- **The kind is the service's own word**: Jira's `accountType` (`customer`, `app`), and in Linear a guest user, an external user or an application.
+  Linear's own automations count as the team's.
+- **An author the service says nothing about is admitted**, as is every author on Jira Data Center, which has no account types.
+- **The connection's own account is always admitted**, whatever its kind, and so is `agent_account`.
+
 **What the Work hears.**
-Closes, new human comments and other Works' agent comments.
-It doesn't hear edits of comments already seen, bots or its own notes.
+Closes, new comments by people the entry admits and other Works' agent comments.
+It doesn't hear edits of comments already seen or its own notes, and hears an app only when `admit.authors` names `app` or is `"*"`.
+Anyone else's comment is kept in its history, starts no turn and ends no wait, and `issue.view` marks it `not_admitted`.
+An agent's mark in an outside person's comment is ignored.
 
 **Issues that move or reopen:**
 
@@ -102,6 +112,8 @@ It works with Jira Cloud and Data Center.
 - **Closed** means a status in the done category or, when the issue shows no category, having a resolution.
   A `finished` or `done` transition to a done status therefore closes the issue.
 - **Transitions** are matched by target status first, then by the transition's name.
+- **An entry's `jql`** holds for a pushed issue too.
+  Jira is asked whether it selects the issue, since a delivery doesn't say.
 - **Labels** can't contain spaces.
 - **Text** is converted between Markdown and Jira's wiki markup.
 

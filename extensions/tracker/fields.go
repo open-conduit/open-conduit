@@ -5,11 +5,12 @@ import "github.com/open-conduit/open-conduit/protocol"
 // EntryFields are the entry config fields every tracker kind takes, for
 // the operator's catalogue (manifest fields); a kind adds its own after
 // them (Kind.EntryFields).
-func EntryFields() []protocol.FieldDecl {
+func EntryFields(k AuthorKinds) []protocol.FieldDecl {
 	return []protocol.FieldDecl{
 		{Name: "namespace", Help: "stable source identity and correlation-key source", Required: true},
 		{Name: "scope", Help: "the containing scope's id", Required: true},
 		{Name: "labels", Help: "claimed, help, review, done, skip[], require[] (defaults agent-in-progress, agent-needs-help, ready-for-review, might-be-done; skip backlog, human, milestone)"},
+		admitField(k),
 		{Name: "transitions", Help: "workflow status per state: claimed, building, review, help, done, finished (missing leaves it alone)"},
 		{Name: "closed_horizon_hours", Help: "how long closed issues stay observed", Default: "168"},
 		{Name: "reconcile_seconds", Help: "this entry's reconcile interval, up to closed_horizon_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer"},

@@ -108,6 +108,9 @@ func ParseExtension(data []byte, secretNames []string) (Settings, error) {
 	if err != nil {
 		return s, err
 	}
+	if err := authorKinds().Check(Type, common.Authors); err != nil {
+		return s, err
+	}
 	projects, err := tracker.SplitKeys(c.Projects, projectPattern)
 	if err != nil {
 		return s, errors.New("jira extension: projects must list Jira project keys (PROJ)")

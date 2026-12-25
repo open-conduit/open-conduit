@@ -15,7 +15,7 @@ func New() *tracker.Extension { return tracker.NewExtension(Kind()) }
 // Kind is the tracker kit's description of Jira: its type, validators and client.
 func Kind() tracker.Kind {
 	return tracker.Kind{Type: Type, ValidateConnection: ValidateConnection, ValidateExtension: ValidateExtension, Open: open, HookPermission: ErrHookPermission, Setup: Setup{},
-		ConnectionFields: connectionFields(), EntryFields: entryFields()}
+		ConnectionFields: connectionFields(), EntryFields: entryFields(), Authors: authorKinds()}
 }
 
 // open builds an entry's settings and Jira client.
@@ -54,7 +54,7 @@ func connectionFields() []protocol.FieldDecl {
 func entryFields() []protocol.FieldDecl {
 	return []protocol.FieldDecl{
 		{Name: "projects", Help: "project keys (PROJ)", Required: true},
-		{Name: "jql", Help: "ANDed with the project and open filter"},
+		{Name: "jql", Help: "ANDed with the project and open filter; it decides which issues start Work however they arrive, by scan or by webhook"},
 		{Name: "fields", Help: "extra field ids routes match on (customfield_10010)"},
 	}
 }

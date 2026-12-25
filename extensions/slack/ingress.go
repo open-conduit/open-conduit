@@ -51,6 +51,9 @@ type IngressOptions struct {
 	// refuses to claim them, and returns the threads it recorded. An error
 	// fails the page.
 	Foreign func(ctx context.Context, channel string, marked map[string][]string) ([]string, error)
+	// Posted reports whether an app of one of this daemon's entries posted a
+	// message; nil asks only about the entry's own.
+	Posted func(context.Context, Message) bool
 }
 
 // Unclaimed is what a channel's last complete reconcile found that no Work
@@ -172,39 +175,51 @@ type pushEvent struct {
 }
 
 type callback struct {
-	Type      string    `json:"type"`
-	TeamID    string    `json:"team_id"`
+	Type   string `json:"type"`
+	TeamID string `json:"team_id"`
+	// ContextTeamID and Authorizations say which installation of the app
+	// the callback came through (installations).
+	ContextTeamID  string `json:"context_team_id"`
+	Authorizations []struct {
+		TeamID string `json:"team_id"`
+	} `json:"authorizations"`
 	EventID   string    `json:"event_id"`
 	EventTime int64     `json:"event_time"`
 	Event     pushEvent `json:"event"`
 }
 
-// For reports whether a callback from workspace team about channel is this
-// entry's: its team, and a channel it watches or a direct message it takes.
-func (g *Ingress) For(team, channel string) bool {
+// For reports whether a callback for workspaces teams (Target) about channel
+// is this entry's: its team, and a channel it watches or a direct message it
+// takes.
+func (g *Ingress) For(teams []string, channel string) bool {
 	s := g.Settings()
-	return team != "" && team == s.Team && channel != "" && s.Observes(channel)
+	return s.Team != "" && slices.Contains(teams, s.Team) && channel != "" && s.Observes(channel)
 }
 
-// Target is who a verified callback (VerifyDelivery's) is for: its
-// workspace and the channel its event is in ("" for an event in none, such
-// as team_join or app_uninstalled).
-func Target(d extension.Delivery) (team, channel string, err error) {
+// origin is who wrote m, beyond what it says.
+func (g *Ingress) origin(ctx context.Context, m Message) origin {
+	return originOf(ctx, g.Settings(), g.c, g.o.Posted, m)
+}
+
+// Target is who a verified callback (VerifyDelivery's) is for: the
+// workspaces (callback.installations) and the channel its event is in ("" for
+// an event in none, such as team_join or app_uninstalled).
+func Target(d extension.Delivery) (teams []string, channel string, err error) {
 	var cb struct {
-		TeamID string `json:"team_id"`
-		Event  struct {
+		callback
+		Event struct {
 			Channel any `json:"channel"`
 		} `json:"event"`
 	}
 	if d.ContentType != DeliveryContentType || json.Unmarshal(d.Body, &cb) != nil {
-		return "", "", extension.ErrInvalid
+		return nil, "", extension.ErrInvalid
 	}
 	// Most events name their channel by ID; a few (channel_created) carry
 	// the channel object, which no entry takes.
 	if ch, ok := cb.Event.Channel.(string); ok {
 		channel = ch
 	}
-	return cb.TeamID, channel, nil
+	return cb.installations(), channel, nil
 }
 
 // nameTimeout bounds how long taking messages in waits for their authors'
@@ -252,7 +267,7 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 		return out, extension.ErrInvalid
 	}
 	e := cb.Event
-	if !g.For(cb.TeamID, e.Channel) || e.Type != "message" {
+	if !g.For(cb.installations(), e.Channel) || e.Type != "message" {
 		return out, nil
 	}
 	received := d.ReceivedAt.UTC()
@@ -290,7 +305,8 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	default:
 		m = e.Message
 	}
-	o, err := normalize(g.Settings(), e.Channel, m, received)
+	m = cb.authored(m)
+	o, err := normalize(g.Settings(), e.Channel, m, g.origin(ctx, m), received)
 	if errors.Is(err, errSkip) {
 		return out, nil
 	}
@@ -605,7 +621,7 @@ func (g *Ingress) nextDirect(ctx context.Context, scanID, after string, b *budge
 }
 
 // directsFor is the sorted DMs a generation reads: those with a person
-// direct_messages admits, since only they can start Work or be its input,
+// direct_messages lets start Work, since only they can start it or be its input,
 // and every DM live Work owns a thread in, whoever it is with. Reconcile
 // therefore costs one history read per admitted person's DM, not per
 // person who ever wrote to the app. A listing longer than DirectPages
@@ -685,7 +701,7 @@ func (g *Ingress) historyPage(ctx context.Context, scanID string, oldest, latest
 			continue // a broadcast reply: observed with its thread
 		}
 		asks := false
-		if o, err := normalize(g.Settings(), channel, m, g.now()); err == nil {
+		if o, err := normalize(g.Settings(), channel, m, g.origin(ctx, m), g.now()); err == nil {
 			out = append(out, o)
 			asks = g.asks(o)
 		} else if !errors.Is(err, errSkip) {
@@ -806,7 +822,7 @@ func (g *Ingress) thread(ctx context.Context, scanID, channel, thread string, pa
 		if msg.ThreadTS != thread || (msg.TS == thread && !withParent) {
 			continue
 		}
-		o, err := normalize(g.Settings(), channel, msg, now)
+		o, err := normalize(g.Settings(), channel, msg, g.origin(ctx, msg), now)
 		if errors.Is(err, errSkip) {
 			continue
 		}

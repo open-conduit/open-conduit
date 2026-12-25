@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -235,7 +236,7 @@ func (e codeError) Error() string { return string(e) }
 // another namespace: the host refuses this extension a scope the config
 // doesn't have, so every pass over an entry kept there would fail. Then it
 // registers every enabled scope's entry not yet registered, and gives each
-// registered one its channels and post grants (follow). The rest of a
+// registered one its channels, post grants and admit (follow). The rest of a
 // registration is immutable, so an entry changed in any other way keeps its
 // own until restart and reports restart_required.
 func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
@@ -367,7 +368,7 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		connection: conn, shared: slices.Contains(e.Connection.Secrets, SecretSigning)}
 	s.ingress = NewIngress(settings, client, x.now, IngressOptions{ActiveThreads: x.activeThreads(settings),
 		StartPoint: func(channel string) (time.Time, bool) { return settings.StartPoint(x.book, channel) },
-		Unowned:    x.unowned(settings), Foreign: x.foreign(settings)})
+		Unowned:    x.unowned(settings), Foreign: x.foreign(settings), Posted: x.posted})
 	s.ingress.settings = s.settings
 	if settings.Receiver == ReceiverSocket {
 		name := s.name
@@ -544,7 +545,7 @@ func (x *Extension) list() []*source {
 func (x *Extension) toolSources() []Source {
 	var out []Source
 	for _, s := range x.list() {
-		out = append(out, Source{Settings: s.settings.get(), Client: s.client, Projector: s.projector})
+		out = append(out, Source{Settings: s.settings.get(), Client: s.client, Projector: s.projector, Posted: x.posted})
 	}
 	return out
 }
@@ -677,7 +678,7 @@ func (x *Extension) connectionWebhook(conn string) http.Handler {
 // entriesFor are those of sources, the entries route serves, that a verified
 // callback is for. One for none is refused, and recorded.
 func (x *Extension) entriesFor(route string, sources []*source, d extension.Delivery) ([]*source, error) {
-	team, channel, err := Target(d)
+	teams, channel, err := Target(d)
 	if err != nil {
 		return nil, err
 	}
@@ -685,13 +686,13 @@ func (x *Extension) entriesFor(route string, sources []*source, d extension.Deli
 	defer x.changing.RUnlock()
 	var to []*source
 	for _, s := range sources {
-		if s.ingress.For(team, channel) {
+		if s.ingress.For(teams, channel) {
 			to = append(to, s)
 		}
 	}
 	if len(to) == 0 {
-		x.recordUnmatched(route, team, channel)
-		x.recordRefused(route, team, channel, d)
+		x.recordUnmatched(route, teams[0], channel)
+		x.recordRefused(route, teams[0], channel, d)
 	}
 	return to, nil
 }
@@ -1197,8 +1198,10 @@ func (x *Extension) startNote(set Settings) string {
 
 // authCheck (check_secrets only) runs the connection test per entry
 // (CheckAuth: team, bot user and the granted scopes compared with the
-// manifest). It reports codes, never the reference or the token.
-func (x *Extension) authCheck(ctx context.Context, _ protocol.CheckConfig) inproc.CheckResult {
+// manifest). It reports codes, never the reference or the token. It also warns
+// of an entry that hears people of other workspaces on a binding that runs
+// unconfined.
+func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResult {
 	check := inproc.CheckResult{Name: "slack_auth", Status: inproc.CheckOK, Code: "verified"}
 	sources := x.list()
 	if len(sources) == 0 {
@@ -1215,6 +1218,15 @@ func (x *Extension) authCheck(ctx context.Context, _ protocol.CheckConfig) inpro
 			status = inproc.CheckFail
 		case DoctorWarn:
 			status = inproc.CheckWarn
+		}
+		if set := s.settings.get(); set.AdmitExternal {
+			// Work that posts is answered on its own binding, not a route's.
+			if open := inproc.Unconfined(cfg, string(s.scope), Type, slices.Sorted(maps.Keys(set.Post))...); len(open) > 0 {
+				r.Item += "; " + inproc.OutsideUnconfined([]string{KindExternal}, open)
+				if status == inproc.CheckOK {
+					status, r.Code = inproc.CheckWarn, inproc.CodeOutsideUnconfined
+				}
+			}
 		}
 		if rank[status] > rank[check.Status] {
 			check.Status, check.Code = status, r.Code

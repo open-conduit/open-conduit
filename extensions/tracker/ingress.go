@@ -306,6 +306,11 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 		if err != nil {
 			return extension.PushResult{}, err
 		}
+		if i.Open && !i.Waiting {
+			if i.LeftOut, err = g.svc.LeftOut(ctx, i); err != nil {
+				return extension.PushResult{}, err
+			}
+		}
 		g.prime(n, i)
 		o, err := n.issueObservation(ctx, i)
 		if err != nil {

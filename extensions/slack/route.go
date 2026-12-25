@@ -77,6 +77,7 @@ func settingsFor(scope domain.Scope, source string) (Settings, bool) {
 // and is a top-level message (start all) or mentions the bot (start mention).
 // In a direct message nobody mentions the app, so every top-level message
 // starts one, whatever start says, when direct_messages admits its sender.
+// Its author must be one the entry admits (Admits).
 func (s Settings) Starts(e domain.Event, p MessagePayload) bool {
 	if e.Type != TypeMessageHuman || p.Deleted {
 		return false
@@ -88,11 +89,16 @@ func (s Settings) Starts(e domain.Event, p MessagePayload) bool {
 	return s.asks(p)
 }
 
-// asks reports whether a person's message is the kind the start policy
-// starts a conversation for: a top-level message (start all) or one that
-// mentions the bot (start mention); in a direct message, a top-level
-// message from a sender direct_messages admits.
-func (s Settings) asks(p MessagePayload) bool {
+// asks reports whether a person's message is one the start policy starts a
+// conversation for: of the kind that does (invites), by someone the entry
+// admits.
+func (s Settings) asks(p MessagePayload) bool { return s.invites(p) && s.Admits(p) }
+
+// invites reports whether a message is of the kind that starts a
+// conversation: a top-level message (start all) or one that mentions the bot
+// (start mention); in a direct message, a top-level message from a sender
+// direct_messages names or, with anyone, from anyone.
+func (s Settings) invites(p MessagePayload) bool {
 	if p.Deleted || p.Agent != nil {
 		return false
 	}
@@ -108,8 +114,10 @@ func (s Settings) asks(p MessagePayload) bool {
 // Match selects input for an existing conversation and starts one for an
 // admitted message.
 //
-//   - Human messages (including edits) are input. One by a person the entry
-//     lets start the Work also renews its spent retries (renews).
+//   - Human messages (including edits) are input, by people the entry
+//     admits. Anyone else's is kept in the Work's history (DeliverNone). One by
+//     a person the entry lets start the Work also renews its spent retries
+//     (renews).
 //   - Agent replies marked by another Work are input; the Work's own replies,
 //     unmarked app messages and other bots' messages never are, so a reply
 //     cannot start an event loop. The Work's own replies are kept in its
@@ -223,6 +231,9 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		}
 		if before {
 			d.Reason, d.Deliver, d.Renew = beforeJoining, extension.DeliverNone, false
+		} else if !s.Admits(p) {
+			// Not a skip, which the Wait of Work that is parked would take.
+			d.Reason, d.Deliver, d.Renew = s.notAdmitted(p)+" to hear them. The message starts no turn and ends no wait; it stays in the Work's history", extension.DeliverNone, false
 		}
 		// The thread's first message says what the Work is when it was
 		// edited, or when the Work has no display yet: Work from before
@@ -292,7 +303,7 @@ func predates(p MessagePayload, w domain.Work, source, channel, thread string) b
 // Starting spent Work again takes the authority to start it: in a direct
 // message, a sender direct_messages admits; in the thread of a post
 // (posted), the follow_up of the binding that posted it, as for a finished
-// Work's successor. In a watched channel, anyone in it has that authority.
+// Work's successor. In a watched channel, anyone the entry admits has it.
 func (s Settings) renews(p MessagePayload, posted bool, binding string) bool {
 	if posted {
 		_, ok := s.FollowsUp(binding, p.Channel)
@@ -319,6 +330,9 @@ func (s Settings) renews(p MessagePayload, posted bool, binding string) bool {
 func (s Settings) followUp(w *domain.Work, e domain.Event, channel, thread, binding string, p MessagePayload, name string) extension.RouteDecision {
 	if p.Edited != "" {
 		return extension.Skip("an edit in the thread of a finished Work's post")
+	}
+	if !s.Admits(p) {
+		return extension.Skip(s.notAdmitted(p) + " to let their replies follow up")
 	}
 	if binding == "" {
 		return extension.Skip("the thread's post names no binding whose config allows follow-ups")
@@ -473,6 +487,9 @@ func (s Settings) startRefusal(e domain.Event, p MessagePayload) string {
 	}
 	if e.ReceivedAt.Sub(written) > s.StartWindow {
 		return "the message is older than the start window"
+	}
+	if s.invites(p) && !s.Admits(p) {
+		return s.notAdmitted(p) + " to start conversations for them"
 	}
 	if IsDirect(p.Channel) {
 		switch {

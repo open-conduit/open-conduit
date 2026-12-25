@@ -48,6 +48,8 @@ type Kind struct {
 	// secret_refs, and EntryFields the entry config fields it adds to the
 	// kit's own (EntryFields), for the operator's catalogue.
 	ConnectionFields, EntryFields []protocol.FieldDecl
+	// Authors are the service's kinds of author, which admit.authors names.
+	Authors AuthorKinds
 }
 
 // CodeError is a fixed, secret-free registration diagnostic.
@@ -102,6 +104,7 @@ var (
 	_ inproc.Tasker     = (*Extension)(nil)
 	_ inproc.Checker    = (*Extension)(nil)
 	_ inproc.Playbooker = (*Extension)(nil)
+	_ inproc.Renderer   = (*Extension)(nil)
 
 	_ extension.AddressProvider = (*Extension)(nil)
 )
@@ -115,7 +118,7 @@ func (x *Extension) SetupFlow() extension.Setup { return x.k.Setup }
 func (x *Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{
 		{Kind: protocol.ValidateConnection, Type: x.k.Type, Validate: func(c json.RawMessage, _ []string) error { return x.k.ValidateConnection(c) }, Fields: x.k.ConnectionFields},
-		{Kind: protocol.ValidateExtension, Type: x.k.Type, Ingress: true, Validate: x.k.ValidateExtension, Fields: append(EntryFields(), x.k.EntryFields...)},
+		{Kind: protocol.ValidateExtension, Type: x.k.Type, Ingress: true, Validate: x.k.ValidateExtension, Fields: append(EntryFields(x.k.Authors), x.k.EntryFields...)},
 		{Kind: protocol.ValidateRoute, Type: x.k.Type, Validate: func(c json.RawMessage, _ []string) error { return ValidateRoute(c) }, Fields: RouteFields()},
 	}
 }
@@ -125,7 +128,7 @@ func (x *Extension) Operations() []string { return Operations(x.k.Type) }
 func (x *Extension) Declarations() []extension.Operation { return Declared(x.k.Type) }
 
 func (x *Extension) Routes() map[string]extension.RouteHandler {
-	return map[string]extension.RouteHandler{x.k.Type: Route{Type: x.k.Type}}
+	return map[string]extension.RouteHandler{x.k.Type: Route{Type: x.k.Type, Authors: x.k.Authors}}
 }
 
 // Playbooks are the tracker playbooks every tracker shares.
@@ -526,8 +529,9 @@ func (x *Extension) check(context.Context, protocol.CheckConfig) inproc.CheckRes
 }
 
 // authCheck (check_secrets only) signs each entry in: the connection test.
-// It reports codes, never the reference or the token.
-func (x *Extension) authCheck(ctx context.Context, _ protocol.CheckConfig) inproc.CheckResult {
+// It reports codes, never the reference or the token. It also warns of an
+// entry that hears people outside the team on a binding that runs unconfined.
+func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResult {
 	check := inproc.CheckResult{Name: x.k.Type + "_auth", Status: inproc.CheckOK, Code: "verified"}
 	sources := x.list()
 	if len(sources) == 0 {
@@ -538,7 +542,14 @@ func (x *Extension) authCheck(ctx context.Context, _ protocol.CheckConfig) inpro
 		cx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		who, err := s.service.Verify(cx)
 		cancel()
-		check.Items = append(check.Items, VerifyItem(&check, s.settings.Namespace, who, err))
+		item := VerifyItem(&check, s.settings.Namespace, who, err)
+		if kinds := s.settings.admitsOutside(x.k.Authors); len(kinds) > 0 {
+			if open := inproc.Unconfined(cfg, string(s.scope), x.k.Type); len(open) > 0 {
+				Raise(&check, inproc.CheckWarn, inproc.CodeOutsideUnconfined)
+				item += "; " + inproc.OutsideUnconfined(kinds, open)
+			}
+		}
+		check.Items = append(check.Items, item)
 	}
 	sort.Strings(check.Items)
 	return check

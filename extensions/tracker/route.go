@@ -20,7 +20,12 @@ func WorkKind(typ string) string { return typ + ".issue" }
 // input selection. It reads only the detached Event, Scope, Work snapshot and
 // route config. Labels and statuses inform the claim decision for an
 // unowned issue and nothing else; Work lifecycle never depends on them.
-type Route struct{ Type string }
+//
+// Authors are the service's kinds of author, which a refusal names.
+type Route struct {
+	Type    string
+	Authors AuthorKinds
+}
 
 var _ extension.RouteHandler = Route{}
 
@@ -57,11 +62,11 @@ func has(labels []string, name string) bool {
 }
 
 // Admits is the claim admission rule: the issue is
-// open and not waiting, carries no skip label, one of the required labels
+// open, not waiting and selected by the entry, carries no skip label, one of the required labels
 // when any are configured, and not the claimed label unless this is a
 // reopened generation (a claimed, unowned issue belongs to another owner).
 func (l Labels) Admits(p IssuePayload) bool {
-	if p.State != "open" || p.Waiting {
+	if p.State != "open" || p.Waiting || p.LeftOut != "" {
 		return false
 	}
 	for _, s := range l.Skip {
@@ -90,6 +95,8 @@ func (l Labels) refusal(p IssuePayload) string {
 		return "the issue is " + p.State
 	case p.Waiting:
 		return "the issue is waiting"
+	case p.LeftOut != "":
+		return "the entry's " + p.LeftOut + " doesn't select the issue"
 	}
 	for _, s := range l.Skip {
 		if has(p.Labels, s) {
@@ -158,6 +165,9 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		if reason := s.Labels.refusal(p); reason != "" {
 			return extension.Skip(reason), nil
 		}
+		if !s.Admits(p.AuthorKind) {
+			return extension.Skip(r.notAdmitted(s, "issue", p.Author, p.AuthorKind) + " to start Work for their issues"), nil
+		}
 		if len(in.Route.Config.Data) > 0 {
 			rc, err := ParseRoute(in.Route.Config.Data)
 			if err != nil {
@@ -167,7 +177,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 				return extension.Skip("the issue does not fit this route's match"), nil
 			}
 		}
-		return extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), Reason: "an open issue the labels admit", Display: r.display(p)}, nil
+		return extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), Reason: "an open issue the labels and its author admit", Display: r.display(p)}, nil
 	}
 	switch e.Type {
 	case t.IssueClosed:
@@ -177,7 +187,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 			d.Display = r.display(p)
 		}
 		return d, nil
-	case t.CommentHuman, t.CommentAgent:
+	case t.CommentHuman, t.CommentAgent, t.CommentBot:
 		var p CommentPayload
 		if json.Unmarshal(e.Data.Data, &p) != nil {
 			return extension.Skip("the comment data is unreadable"), nil
@@ -192,7 +202,17 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 			// Part of the Work's history, never its input.
 			return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "the agent's own comment"}, nil
 		}
-		return extension.RouteDecision{Match: true, Reason: "a comment for the issue's agent"}, nil
+		if !s.Admits(p.AuthorKind) {
+			// Not a skip, which the Wait of Work that is parked would take.
+			return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: r.notAdmitted(s, "comment", p.Author, p.AuthorKind) +
+				" to hear them. The comment starts no turn and ends no wait; it stays in the Work's history"}, nil
+		}
+		if e.Type == t.CommentBot && p.AuthorKind == "" {
+			return extension.Skip("an automation's comment, not one of a kind admit.authors names"), nil
+		}
+		// An app is heard only because the operator named its kind, so no
+		// wait needs to list its comments.
+		return extension.RouteDecision{Match: true, Wake: e.Type == t.CommentBot, Reason: "a comment for the issue's agent"}, nil
 	}
 	return extension.Skip(e.Type + " is not passed to the agent"), nil
 }

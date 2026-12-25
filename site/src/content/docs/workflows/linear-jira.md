@@ -34,17 +34,27 @@ The scope's agent runs the `work-tracker-issue` playbook. It refers to the track
 
 An issue is claimed when all of these hold:
 
-- **It is open and ready.** For Linear, its status is one of the claim states, `unstarted` or `started` by default (`init linear --states` changes them). For Jira, it is in one of the projects and matches the `jql` if you set one.
+- **It is open and ready.** For Linear, its status is one of the claim states, `unstarted` or `started` by default (`init linear --states` changes them). For Jira, it is in one of the projects and matches the `jql` if you set one, whether a scan or a webhook brings it.
+- **Its author is one of your team, as far as the service says.** In Jira, an issue reported by a service desk customer or an app isn't picked up. In Linear, one by a guest, an external requester or an integration isn't. An issue your agent files is.
 - **It has no skip label.** `backlog`, `human` and `milestone` keep an issue back. The entry's `labels.skip` changes the list.
 - **It has a required label, if you set one.** With `labels.require`, only issues carrying one of those labels are picked up.
 - **No one else has claimed it.** An issue already labelled `agent-in-progress` belongs to another owner.
+
+To work other people's issues too, name their kinds in the entry's `admit`, for example `"admit": {"authors": ["atlassian", "customer"]}` for a Jira service desk:
+
+| Service | Your own team | Others you can add |
+| --- | --- | --- |
+| Jira | `atlassian` | `customer`, `app` |
+| Linear | `member` | `guest`, `external`, `app` |
+
+`["*"]` admits everyone. What outsiders write is untrusted text, so run the binding in a [sandbox or container](../../guides/sandboxes/); `open-conduit doctor --check-secrets` warns when it has neither. Claiming an issue by hand starts it whoever wrote it. The route trace says why an issue wasn't picked up.
 
 To split a team's or project's issues between scopes, give each scope's route a `match` on labels, status, title, team, project, priority, assignee, components or Jira custom fields (`fields` on the entry names the custom fields routes can match). Keep the matches from overlapping.
 
 ## How a turn goes
 
 1. The agent starts on a newly claimed issue, does the work, pushes and opens a pull request when there is a code host, and ends its turn.
-2. A comment on the issue, the pull request's checks finishing, a review comment or the merge resumes it. A comment that arrives while it works is injected into the running session.
+2. A comment on the issue, the pull request's checks finishing, a review comment or the merge resumes it. A comment that arrives while it works is injected into the running session. Only the people whose issues would be picked up are heard. Anyone else's comment stays in the Work's history, and the agent sees it, marked as not admitted, the next time it reads the issue.
 3. The issue's labels follow the state the agent reports at the end of each turn: `ready-for-review`, `agent-needs-help` or `might-be-done`.
 4. To move the issue through your workflow as well, set the entry's `transitions`, mapping each state (`claimed`, `building`, `review`, `help`, `done`, `finished`) to the status to move it to, for example `{"claimed": "In Progress", "review": "In Review"}`. A state you leave out leaves the status alone.
 

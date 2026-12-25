@@ -73,7 +73,7 @@ A route with neither claims everything the entry observes, and one with only `ch
 
 - **Secrets are read when needed**, and again after Slack refuses one, so a rotated token needs no restart.
   A failure never shows the reference or its value.
-- **An entry's `channels` and `post` change at the apply**, as does an entry that is removed, renamed, moved to another scope or given another `namespace`.
+- **An entry's `channels`, `post` and `admit` change at the apply**, as does an entry that is removed, renamed, moved to another scope or given another `namespace`.
   Any other change to an entry, such as its `start` or its connection, reports `restart_required` until the daemon restarts.
 - **A channel taken off the list is left alone from the apply on.**
   Nothing there is read, claimed or posted.
@@ -112,7 +112,8 @@ The name isn't part of the message's Event, because a rename would make one mess
 With `direct_messages` set, a person can start a conversation by messaging the app.
 
 - **The entry says who may.**
-  Either `users` lists them or `anyone` is true.
+  Either `users` lists them or `anyone` is true, which is anyone in the workspace the entry is installed in.
+  Somebody from [another workspace](#people-from-another-workspace) needs listing, or `admit`.
   The check is on the entry and not on a route, so no route can take a message another refused.
   The route trace gives the reason for a refusal.
   Slack doesn't say whether a sender is a guest, so list the users if guests matter.
@@ -194,13 +195,29 @@ Order is the order of acceptance, so a pushed message can come before an older o
 ## Route policy
 
 **A person's message starts a conversation** when no Work owns its thread, `start` and `start_window_hours` allow it, and the [start point](#start-points) does.
-In a direct message, its sender must be admitted instead of `start`.
+In a direct message, `direct_messages` must admit its sender instead of `start`.
+Either way, its author must be in the entry's workspace or [admitted from another](#people-from-another-workspace).
 
 **An open conversation hears** people's messages, including edits, and replies by other Works.
 It never hears its own replies, other bots, deletions or the app's unmarked messages, so a reply can't start a loop.
 One that a mention started partway through a thread hears only what was written from that mention on.
 Its own replies and the thread's earlier messages stay in its history, and `slack.thread` shows the whole thread.
-Another app could send the same marker, so a message is shown as the Work's only when the Work's own record says it posted it.
+Any app could send the same marker, so a marked message is an agent's only when the app of one of this daemon's Slack entries posted it, under whatever name.
+Any other app's is another bot's.
+It is shown as the Work's own only when the Work's own record says it posted it.
+
+### People from another workspace
+
+A channel shared through Slack Connect, and a direct message, can hold people from another workspace.
+By default they start nothing and aren't heard: `admit.authors` with `external`, or `"*"`, admits them.
+
+- **Their reply in an open conversation is kept in its history.**
+  It starts no turn, ends no wait and renews no retries.
+  `slack.thread` marks it `outside_organisation` and `not_admitted`.
+- **The author's workspace is read from the message**: its `user_team`, or `team` when it has none.
+  A callback about such a person names their workspace in `team_id`, so an entry takes one whose `context_team_id` or `authorizations` name its own.
+- **A message that says neither is a member's.**
+- **On Enterprise Grid**, somebody from another workspace of the same organisation is external when Slack names their workspace, and a member when it names only the organisation.
 
 ### Start points
 
@@ -260,7 +277,7 @@ What the thread is for comes from the binding's `dir`, its `CLAUDE.md` or the pr
 A binding on an executor without inject needs an explicit `unsupported_fallback`.
 
 **After a failure**, a person's next message starts a fresh attempt with fresh retries, so fixing the cause and writing again is enough ([retries](../execution-scheduling/#outcomes-handoff-and-retry)).
-It takes the authority to start the Work: anyone in a watched channel has it, a direct message's sender must be admitted, and a posted thread needs `follow_up`.
+It takes the authority to start the Work: anyone the entry admits has it in a watched channel, `direct_messages` must admit a direct message's sender, and a posted thread needs `follow_up`.
 Without it the message is still input, but waits for a manual retry.
 
 ## Binding identities

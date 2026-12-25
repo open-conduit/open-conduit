@@ -101,6 +101,10 @@ type Common struct {
 	// Scope must be the containing scope (an ingress entry).
 	Scope  string  `json:"scope"`
 	Labels *Labels `json:"labels,omitempty"`
+	// Admit is whose issues start Work and whose comments its agent hears
+	// (default: the team's own people, and anyone the service says nothing
+	// about).
+	Admit *Admit `json:"admit,omitempty"`
 	// Transitions name the workflow status to move the issue to for each
 	// state (claimed, building, review, help, done, finished); a missing
 	// state leaves the status alone.
@@ -123,13 +127,15 @@ type Settings struct {
 	// operation prefix.
 	Type, Namespace, Scope string
 	Labels                 Labels
-	Transitions            map[string]string
-	ClosedHorizon          time.Duration
-	Reconcile              time.Duration
-	Projection             Projection
-	VerifyInterval         time.Duration
-	WebhookSecret          string
-	ManageWebhook          bool
+	// Authors are the admitted kinds of author (Admit), nil for the default.
+	Authors        []string
+	Transitions    map[string]string
+	ClosedHorizon  time.Duration
+	Reconcile      time.Duration
+	Projection     Projection
+	VerifyInterval time.Duration
+	WebhookSecret  string
+	ManageWebhook  bool
 }
 
 func validNamespace(ns string) bool {
@@ -149,6 +155,10 @@ func (c Common) Settings(typ string, secretNames []string, checkSecrets bool) (S
 	s = Settings{Type: typ, Namespace: c.Namespace, Scope: c.Scope, Labels: DefaultLabels(), ClosedHorizon: 168 * time.Hour,
 		Projection: c.Projection, VerifyInterval: 15 * time.Minute, WebhookSecret: c.WebhookSecret, ManageWebhook: c.ManageWebhook,
 		Transitions: map[string]string{}}
+	var err error
+	if s.Authors, err = c.Admit.parse(typ); err != nil {
+		return s, err
+	}
 	if c.Labels != nil {
 		s.Labels = c.Labels.merge(DefaultLabels())
 	}

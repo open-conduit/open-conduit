@@ -48,6 +48,27 @@ type trackerFake struct {
 	titled             func(title string) int
 	open, review, done string
 	close              func()
+	// own is the word for the team's own people, and outside the others.
+	own     string
+	outside []string
+	// issueBy and commentBy make one by an author of kind: one of outside,
+	// own, "" for one the service says nothing about. appToken makes the
+	// connection's account an application's.
+	issueBy   func(key, title, kind string)
+	commentBy func(key, user, body, kind string) string
+	appToken  func()
+	// label adds a label to an issue (Jira's only).
+	label func(key, label string)
+}
+
+// admitting is a tracker whose entry admits the kinds authors.
+func admitting(make func(*testing.T, *ghClock) *trackerFake, authors ...string) func(*testing.T, *ghClock) *trackerFake {
+	return func(t *testing.T, clock *ghClock) *trackerFake {
+		f := make(t, clock)
+		list, _ := json.Marshal(authors)
+		f.entry = `{"admit":{"authors":` + string(list) + `},` + strings.TrimPrefix(f.entry, "{")
+		return f
+	}
 }
 
 func linearFake(t *testing.T, clock *ghClock) *trackerFake {
@@ -65,7 +86,22 @@ func linearFakeWith(t *testing.T, clock *ghClock, teams string) *trackerFake {
 		t.Fatal(err)
 	}
 	conn, _ := linear.ParseConnection([]byte(`{"api_url":"` + f.URL() + `"}`))
-	return &trackerFake{typ: linear.Type, ns: "linear/eng", scope: "eng", key1: "ENG-1", key2: "ENG-2", key3: "ENG-3", other: "ENG-4", entry: entry, settings: s.Settings,
+	by := func(kind, name string) lineartest.Author {
+		return map[string]lineartest.Author{"guest": {Guest: true}, "external": {External: name}, "app": {Bot: name}, "": {Unsaid: true}}[kind]
+	}
+	return &trackerFake{own: "member", outside: []string{"guest", "external", "app"},
+		issueBy: func(key, title, kind string) {
+			team, number, _ := strings.Cut(key, "-")
+			n, _ := strconv.Atoi(number)
+			f.AddIssue(team, n, title, "Todo").By = by(kind, "Ada")
+		},
+		commentBy: func(key, user, body, kind string) string {
+			c := f.AddComment(key, user, body)
+			c.By = by(kind, user)
+			return c.ID
+		},
+		appToken: func() { f.MeApp = true },
+		typ:      linear.Type, ns: "linear/eng", scope: "eng", key1: "ENG-1", key2: "ENG-2", key3: "ENG-3", other: "ENG-4", entry: entry, settings: s.Settings,
 		open: "Todo", review: "In Review", done: "Done",
 		service: func(now func() time.Time) tracker.Service {
 			c, err := linear.NewClient(conn, s, func(context.Context, string) (string, error) { return "k", nil }, linear.ClientOptions{Now: now})
@@ -118,16 +154,31 @@ func jiraFake(t *testing.T, clock *ghClock) *trackerFake {
 // a site that reports no status categories (closed means resolved), and the
 // entry's projects.
 func jiraFakeWith(t *testing.T, clock *ghClock, transitions string, noCategories bool, projects string) *trackerFake {
+	return jiraFakeOf(t, clock, noCategories, `{"namespace":"jira/acme/proj","scope":"proj","projects":`+projects+`,"transitions":`+transitions+`,"webhook_secret":"hook"}`)
+}
+
+// jiraFakeOf is jiraFake with an entry of its own.
+func jiraFakeOf(t *testing.T, clock *ghClock, noCategories bool, entry string) *trackerFake {
 	f := jiratest.New("me@example.com", "tok")
 	f.Now = clock.Now
 	f.NoCategories = noCategories
-	entry := `{"namespace":"jira/acme/proj","scope":"proj","projects":` + projects + `,"transitions":` + transitions + `,"webhook_secret":"hook"}`
 	s, err := jira.ParseExtension([]byte(entry), []string{"hook"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	conn, _ := jira.ParseConnection([]byte(`{"base_url":"` + f.Server.URL + `","email":"me@example.com"}`))
-	return &trackerFake{typ: jira.Type, ns: "jira/acme/proj", scope: "proj", key1: "PROJ-1", key2: "PROJ-2", key3: "PROJ-3", other: "PROJ-4", entry: entry, settings: s.Settings,
+	return &trackerFake{own: "atlassian", outside: []string{"customer", "app"},
+		issueBy: func(key, title, kind string) { f.AddIssue(key, title, "To Do").ReporterType = kind },
+		commentBy: func(key, user, body, kind string) string {
+			c := f.AddComment(key, user, body)
+			if c.AuthorType = kind; kind == "" {
+				c.AuthorType = "-"
+			}
+			return c.ID
+		},
+		appToken: func() { f.MeType = "app" },
+		label:    f.Label,
+		typ:      jira.Type, ns: "jira/acme/proj", scope: "proj", key1: "PROJ-1", key2: "PROJ-2", key3: "PROJ-3", other: "PROJ-4", entry: entry, settings: s.Settings,
 		open: "To Do", review: "In Review", done: "Done",
 		service: func(now func() time.Time) tracker.Service {
 			c, err := jira.NewClient(conn, s, func(context.Context, string) (string, error) { return "tok", nil }, jira.ClientOptions{Now: now})
@@ -226,7 +277,7 @@ func (e *trEnv) open() {
 	if e.ingress, err = runtime.NewIngress(store, e.clock.Now, runtime.IngressOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	handlers := map[string]extension.RouteHandler{e.f.typ: tracker.Route{Type: e.f.typ}, "bitbucket": bb.Route{}}
+	handlers := map[string]extension.RouteHandler{e.f.typ: tracker.Route{Type: e.f.typ, Authors: tracker.AuthorKinds{Own: e.f.own, Outside: e.f.outside}}, "bitbucket": bb.Route{}}
 	if e.router, err = runtime.NewRouter(store, e.clock.Now, runtime.RouterOptions{Generation: "1", Handlers: handlers, Bindings: map[string]runtime.RouteBinding{"fixture": {}}}); err != nil {
 		t.Fatal(err)
 	}

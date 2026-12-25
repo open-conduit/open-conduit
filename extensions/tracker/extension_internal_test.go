@@ -24,6 +24,8 @@ type hookService struct {
 	ensured *[]string
 }
 
+func (hookService) Verify(context.Context) (string, error) { return "signed in as Ada", nil }
+
 func (s hookService) EnsureWebhook(_ context.Context, url, _, existing string) (string, error) {
 	*s.ensured = append(*s.ensured, existing+">"+url)
 	if existing == "" {
@@ -46,14 +48,17 @@ func (s failingStore) Transact(context.Context, storage.Guard, func(storage.Tx) 
 func acme(t *testing.T, store storage.Store) (*Extension, *[]string) {
 	t.Helper()
 	ensured := &[]string{}
-	x := NewExtension(Kind{Type: "acme",
+	x := NewExtension(Kind{Type: "acme", Authors: AuthorKinds{Own: "member", Outside: []string{"guest", "app"}},
 		ValidateExtension: func(json.RawMessage, []string) error { return nil },
 		Open: func(_, entry json.RawMessage, _ []string, _ SecretFunc, _ func() time.Time, _ bool) (Settings, Service, error) {
-			var s struct{ Namespace, Scope string }
+			var s struct {
+				Namespace, Scope string
+				Admit            Admit
+			}
 			if err := json.Unmarshal(entry, &s); err != nil {
 				return Settings{}, nil, err
 			}
-			return Settings{Type: "acme", Namespace: s.Namespace, Scope: s.Scope, WebhookSecret: "hook", ManageWebhook: true}, hookService{ensured: ensured}, nil
+			return Settings{Type: "acme", Namespace: s.Namespace, Scope: s.Scope, Authors: s.Admit.Authors, WebhookSecret: "hook", ManageWebhook: true}, hookService{ensured: ensured}, nil
 		}})
 	if err := x.Start(context.Background(), inproc.Host{Store: store, Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
 		return map[string]string{"hook": "s3cret"}, nil
@@ -146,6 +151,34 @@ func TestDoctorSaysWhyTheHostRefused(t *testing.T) {
 		x.Configure(context.Background(), protocol.ConfigureParams{Entries: []protocol.ConfigEntry{acmeEntry("ops", "a", "acme/a", "")}})
 		if c := x.check(context.Background(), protocol.CheckConfig{}); c.Code != "ok" || slices.ContainsFunc(c.Items, func(i string) bool { return strings.Contains(i, "projection") }) {
 			t.Errorf("%v: doctor on the moved entry before its first pass: %+v", tc.err, c)
+		}
+	}
+}
+
+// doctor --check-secrets warns about an entry that admits people outside the
+// team on a binding with no sandbox or container, and about no other.
+func TestDoctorWarnsOfOutsidersOnAnUnconfinedBinding(t *testing.T) {
+	bindings := []protocol.CheckBinding{{Name: "host"}, {Name: "boxed", Isolation: "sandbox"}}
+	for _, tc := range []struct {
+		name, more, binding, handler string
+		want                         string
+	}{
+		{"the default", "", "host", "acme", ""},
+		{"the team's own, named", `,"admit":{"authors":["member"]}`, "host", "acme", ""},
+		{"a guest on the host", `,"admit":{"authors":["member","guest"]}`, "host", "acme", "(guest) and binding host run"},
+		{"anyone on the host", `,"admit":{"authors":["*"]}`, "host", "acme", "(guest, app) and binding host run"},
+		{"anyone in a sandbox", `,"admit":{"authors":["*"]}`, "boxed", "acme", ""},
+		{"a route that is another extension's", `,"admit":{"authors":["*"]}`, "host", "other", ""},
+	} {
+		x, _ := acme(t, failingStore{})
+		x.Configure(context.Background(), protocol.ConfigureParams{Entries: []protocol.ConfigEntry{acmeEntry("eng", "a", "acme/a", tc.more)}})
+		c := x.authCheck(context.Background(), protocol.CheckConfig{Scopes: []protocol.CheckScope{
+			{ID: "eng", Bindings: bindings, Routes: []protocol.CheckRoute{{Handler: tc.handler, Binding: tc.binding}}},
+			{ID: "ops", Bindings: bindings, Routes: []protocol.CheckRoute{{Handler: "acme", Binding: "host"}}},
+		}})
+		items := strings.Join(c.Items, "\n")
+		if warned := c.Code == inproc.CodeOutsideUnconfined && c.Status == inproc.CheckWarn; warned != (tc.want != "") || !strings.Contains(items, tc.want) || !strings.Contains(items, "signed in as Ada") {
+			t.Errorf("%s: %s %s %q, want %q", tc.name, c.Status, c.Code, items, tc.want)
 		}
 	}
 }

@@ -538,18 +538,9 @@ func (p *Projector) find(ctx context.Context, messages []Message, marker, text s
 	return fallback, fallback != ""
 }
 
-// own reports whether the app posted m: by its bot user, or by its bot ID,
-// which a message posted under a binding's own name carries instead. Never
-// by the name a message shows.
+// own reports whether the entry's app posted m.
 func (p *Projector) own(ctx context.Context, m Message) bool {
-	if p.Settings().BotUser != "" && m.User == p.Settings().BotUser {
-		return true
-	}
-	if m.BotID == "" {
-		return false
-	}
-	self, err := p.o.Client.Self(ctx)
-	return err == nil && self.BotID != "" && m.BotID == self.BotID
+	return p.o.Client.posted(ctx, p.Settings().BotUser, m)
 }
 
 // finishRefused ends in, whose post Slack refused, keeping what Slack said:

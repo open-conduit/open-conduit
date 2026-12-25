@@ -49,6 +49,8 @@ func TestConfigValidation(t *testing.T) {
 		`{"namespace":"linear/eng","scope":"eng","teams":["ENG"],"transitions":{"wat":"Done"}}`,
 		`{"namespace":"linear/eng","scope":"eng","teams":["ENG"],"webhook_secret":"missing"}`,
 		`{"namespace":"linear/eng","scope":"eng","teams":["ENG"],"repo":"x"}`,
+		`{"namespace":"linear/eng","scope":"eng","teams":["ENG"],"admit":{"authors":["member","customer"]}}`,
+		`{"namespace":"linear/eng","scope":"eng","teams":["ENG"],"admit":{"authors":["guest"]}}`,
 	} {
 		if linear.ValidateExtension(json.RawMessage(bad), []string{"hook"}) == nil {
 			t.Errorf("entry %s accepted", bad)
@@ -57,6 +59,45 @@ func TestConfigValidation(t *testing.T) {
 	s, err := linear.ParseExtension([]byte(`{"namespace":"linear/eng","scope":"eng","teams":["eng"," Ops"],"states":["Backlog","started"]}`), nil)
 	if err != nil || strings.Join(s.Teams, ",") != "ENG,OPS" || strings.Join(s.States, ",") != "backlog,started" {
 		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+// An author is outside the team only when Linear says so: a guest, somebody
+// with no account, or an application. The workspace's own automation and
+// agent_account's user are the team's, and so is one Linear says nothing of.
+func TestAuthorKinds(t *testing.T) {
+	f := lineartest.New("k", "ENG")
+	defer f.Close()
+	c, _ := newClient(t, f, entry, "k")
+	ctx := context.Background()
+	for n, tc := range []struct {
+		name, user string
+		by         lineartest.Author
+		author     string
+		want       string
+		bot        bool
+	}{
+		{"a member", "Ada", lineartest.Author{}, "Ada", "", false},
+		{"nobody says", "Ada", lineartest.Author{Unsaid: true}, "Ada", "", false},
+		{"a guest", "Gus", lineartest.Author{Guest: true}, "Gus", "guest", false},
+		{"an external requester", "Ada", lineartest.Author{External: "Eve"}, "Eve", "external", false},
+		{"an integration", "Ada", lineartest.Author{Bot: "Sentry"}, "Sentry", "app", true},
+		{"an app's own user", "Helper", lineartest.Author{App: true}, "Helper", "app", true},
+		{"the workspace's automation", "Ada", lineartest.Author{Bot: "Recurring", BotType: "workflow"}, "Recurring", "", true},
+		{"agent_account's user", "robot", lineartest.Author{App: true}, "robot", "", true},
+	} {
+		i := f.AddIssue("ENG", n+1, "one", "Todo")
+		i.Creator, i.By = tc.user, tc.by
+		got, err := c.Issue(ctx, i.Identifier)
+		if err != nil || got.Author != tc.author || got.AuthorKind != tc.want {
+			t.Errorf("%s: %+v %v, want %s of kind %q", tc.name, got, err, tc.author, tc.want)
+		}
+		said := f.AddComment(i.Identifier, tc.user, "hello")
+		said.By = tc.by
+		_, heard, err := c.ReadComment(ctx, tracker.CommentRef{Issue: i.Identifier, ID: said.ID})
+		if err != nil || heard.Author != tc.author || heard.AuthorKind != tc.want || heard.Bot != tc.bot {
+			t.Errorf("a comment by %s: %+v %v, want %s of kind %q", tc.name, heard, err, tc.author, tc.want)
+		}
 	}
 }
 

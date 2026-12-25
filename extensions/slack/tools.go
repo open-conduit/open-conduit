@@ -46,7 +46,7 @@ func Declared() []extension.Operation {
 	return []extension.Operation{
 		{Name: OpContext, Summary: "Show the Slack thread this Work serves and how to read it, reply in it and wait for the next message.",
 			Input: extension.InputSchema[contextInput]()},
-		{Name: OpThread, Summary: "Read the messages of this Work's Slack thread, oldest first.",
+		{Name: OpThread, Summary: "Read the messages of this Work's Slack thread, oldest first, saying which are by people outside the organisation.",
 			Input: extension.InputSchema[threadInput]()},
 		{Name: OpReply, Summary: "Post a reply in this Work's Slack thread; a retried call posts it once.",
 			Input: extension.InputSchema[replyInput]()},
@@ -68,6 +68,8 @@ type Source struct {
 	Settings  Settings
 	Client    *Client
 	Projector *Projector
+	// Posted is as IngressOptions.Posted.
+	Posted func(context.Context, Message) bool
 }
 
 // ToolsOptions configure Tools.
@@ -335,6 +337,10 @@ type MessageView struct {
 	Edited  bool   `json:"edited,omitempty"`
 	Deleted bool   `json:"deleted,omitempty"`
 	Text    string `json:"text,omitempty"`
+	// Outside is that the author is of another workspace, and NotAdmitted
+	// that the entry doesn't admit them.
+	Outside     bool `json:"outside_organisation,omitempty"`
+	NotAdmitted bool `json:"not_admitted,omitempty"`
 }
 
 // threadInput is slack.thread's input.
@@ -363,7 +369,7 @@ func (t *Tools) thread(ctx context.Context, b *bound, data json.RawMessage) (any
 		if m.ThreadTS == "" {
 			m.ThreadTS = b.thread
 		}
-		o, err := normalize(b.src.Settings, b.channel, m, t.o.Now())
+		o, err := normalize(b.src.Settings, b.channel, m, originOf(ctx, b.src.Settings, b.src.Client, b.src.Posted, m), t.o.Now())
 		if err != nil {
 			continue
 		}
@@ -371,7 +377,8 @@ func (t *Tools) thread(ctx context.Context, b *bound, data json.RawMessage) (any
 		if json.Unmarshal(o.Event.Data.Data, &p) != nil {
 			continue
 		}
-		v := MessageView{TS: p.TS, Author: author(p), Class: strings.TrimPrefix(o.Event.Type, "slack.message."), Edited: p.Edited != "", Deleted: p.Deleted, Text: p.Text}
+		v := MessageView{TS: p.TS, Author: author(p), Class: strings.TrimPrefix(o.Event.Type, "slack.message."), Edited: p.Edited != "", Deleted: p.Deleted, Text: p.Text,
+			Outside: p.External, NotAdmitted: !b.src.Settings.Admits(p)}
 		if at, ok := TSTime(p.TS); ok {
 			v.At = at.Format(time.RFC3339)
 		}

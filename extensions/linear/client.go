@@ -36,6 +36,8 @@ type Client struct {
 	refRe    *regexp.Regexp
 	pageSize int
 
+	account tracker.AccountMemo
+
 	mu     sync.Mutex
 	labels map[string]string // lowercased name -> id
 	states map[string]rawState
@@ -178,6 +180,20 @@ func (c *Client) Verify(ctx context.Context) (string, error) {
 	return "signed in as " + r.Viewer.Name, nil
 }
 
+// Account is the signed-in user, which an app's token has too.
+func (c *Client) Account(ctx context.Context) (string, error) {
+	return c.account.Get(c.now(), func() (string, error) {
+		var r struct {
+			Viewer rawUser `json:"viewer"`
+		}
+		err := c.query(ctx, `query { viewer { id } }`, nil, &r)
+		return r.Viewer.ID, err
+	})
+}
+
+// LeftOut is always "": the states an entry claims from are Issue.Waiting.
+func (c *Client) LeftOut(context.Context, tracker.Issue) (string, error) { return "", nil }
+
 // owns reports whether an issue identifier is in one of the entry's teams.
 func (c *Client) Owns(key string) bool {
 	for _, team := range c.s.Teams {
@@ -215,6 +231,78 @@ type rawUser struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
 	Email       string `json:"email"`
+	// Guest is a user limited to some of the workspace's teams, and App an
+	// installed application's own user.
+	Guest bool `json:"guest"`
+	App   bool `json:"app"`
+}
+
+// rawExternal is somebody with no Linear account whom an integration speaks
+// for (Slack, Intercom).
+type rawExternal struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+}
+
+// rawBot is the application or automation credited with something no user is.
+type rawBot struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// Kinds of author. A member and a guest are Linear's words for its users, an
+// external user is one with no account, and an app is an integration.
+const (
+	KindMember   = "member"
+	KindGuest    = "guest"
+	KindExternal = "external"
+	KindApp      = "app"
+)
+
+// authorKinds are what admit.authors may name.
+func authorKinds() tracker.AuthorKinds {
+	return tracker.AuthorKinds{Own: KindMember, Outside: []string{KindGuest, KindExternal, KindApp}}
+}
+
+// botWorkflow is the type of a bot that is the workspace's own automation (a
+// rule, a recurring issue), whose words its members wrote.
+const botWorkflow = "workflow"
+
+// written is who wrote an issue or a comment.
+type written struct {
+	name, id, kind string
+	// bot is an application or automation; agents is agent_account's user.
+	bot, agents bool
+}
+
+// author is who wrote something, of the three Linear may credit. An external
+// user's words come before the integration that carried them, and a user who
+// is a member, or whom agent_account names, is the team's own. When Linear
+// credits nobody, the author is unknown.
+func (c *Client) author(u *rawUser, ext *rawExternal, bot *rawBot) written {
+	switch {
+	case ext != nil:
+		return written{name: first(ext.DisplayName, ext.Name), id: ext.ID, kind: KindExternal}
+	case u != nil:
+		w := written{name: first(u.DisplayName, u.Name), id: u.ID, bot: u.App}
+		if a := c.conn.AgentAccount; a != "" && (a == u.ID || strings.EqualFold(a, u.Name) || strings.EqualFold(a, u.DisplayName) || strings.EqualFold(a, u.Email)) {
+			w.agents = true
+		} else if u.App {
+			w.kind = KindApp
+		} else if u.Guest {
+			w.kind = KindGuest
+		}
+		return w
+	case bot != nil:
+		w := written{name: bot.Name, id: bot.ID, bot: true}
+		if bot.Type != botWorkflow {
+			w.kind = KindApp
+		}
+		return w
+	}
+	return written{}
 }
 
 type rawState struct {
@@ -247,6 +335,9 @@ type rawIssue struct {
 	} `json:"cycle"`
 	Assignee *rawUser `json:"assignee"`
 	Creator  *rawUser `json:"creator"`
+	// External and Bot are who created the issue when no user did.
+	External *rawExternal `json:"externalUserCreator"`
+	Bot      *rawBot      `json:"botActor"`
 	Labels   struct {
 		Nodes []struct {
 			ID   string `json:"id"`
@@ -260,7 +351,8 @@ type rawIssue struct {
 
 const issueFields = `id identifier title description url createdAt updatedAt priorityLabel estimate
 	state { id name type } team { key name } project { name } cycle { number name }
-	assignee { id name displayName email } creator { id name displayName email }
+	assignee { id name displayName email } creator { id name displayName email guest app }
+	externalUserCreator { id name displayName } botActor { id name type }
 	labels(first: 100) { nodes { id name } } parent { identifier }`
 
 // ClosedTypes are the state types an issue is closed in.
@@ -312,8 +404,9 @@ func (c *Client) issue(r rawIssue) tracker.Issue {
 			}
 		}
 	}
+	by := c.author(r.Creator, r.External, r.Bot)
+	i.ID, i.Author, i.AuthorID, i.AuthorKind = r.ID, by.name, by.id, by.kind
 	if r.Creator != nil {
-		i.Author = first(r.Creator.DisplayName, r.Creator.Name)
 		set("creator", r.Creator.Name, r.Creator.DisplayName)
 	}
 	if r.Team != nil {
@@ -462,31 +555,26 @@ type rawComment struct {
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 	User      *rawUser  `json:"user"`
-	BotActor  *struct {
-		Name string `json:"name"`
-	} `json:"botActor"`
-	Issue *struct {
+	// External and Bot are who wrote it when no user did.
+	External *rawExternal `json:"externalUser"`
+	Bot      *rawBot      `json:"botActor"`
+	Issue    *struct {
 		Identifier string `json:"identifier"`
 	} `json:"issue"`
 }
 
-const commentFields = `id body url createdAt updatedAt user { id name displayName email } botActor { name } issue { identifier }`
+const commentFields = `id body url createdAt updatedAt user { id name displayName email guest app } externalUser { id name displayName } botActor { id name type } issue { identifier }`
 
 func (c *Client) comment(r rawComment) tracker.Comment {
 	out := tracker.Comment{ID: r.ID, Body: r.Body, URL: r.URL, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC()}
-	if r.User != nil {
-		out.Author = first(r.User.DisplayName, r.User.Name)
-		if a := c.conn.AgentAccount; a != "" {
-			if a != r.User.ID && !strings.EqualFold(a, r.User.Name) && !strings.EqualFold(a, r.User.DisplayName) && !strings.EqualFold(a, r.User.Email) {
-				// Someone other than the agents' account: a mark in their
-				// comment isn't an agent's.
-				return out
-			}
-			out.Agent = &tracker.Agent{}
-		}
-	}
-	if r.BotActor != nil && r.User == nil {
-		out.Author, out.Bot = r.BotActor.Name, true
+	by := c.author(r.User, r.External, r.Bot)
+	out.Author, out.AuthorID, out.AuthorKind, out.Bot = by.name, by.id, by.kind, by.bot
+	if by.agents {
+		out.Agent = &tracker.Agent{}
+	} else if c.conn.AgentAccount != "" && !by.bot {
+		// Someone other than the agents' account: a mark in their comment
+		// isn't an agent's.
+		return out
 	}
 	if a := ParseMark(r.Body); a != nil {
 		out.Agent = a

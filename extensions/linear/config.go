@@ -92,6 +92,9 @@ func ParseExtension(data []byte, secretNames []string) (Settings, error) {
 	if err != nil {
 		return s, err
 	}
+	if err := authorKinds().Check(Type, common.Authors); err != nil {
+		return s, err
+	}
 	teams, err := tracker.SplitKeys(c.Teams, teamPattern)
 	if err != nil {
 		return s, errors.New("linear extension: teams must list Linear team keys (ENG)")
