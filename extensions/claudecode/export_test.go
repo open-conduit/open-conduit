@@ -2,7 +2,11 @@ package claudecode
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -42,3 +46,53 @@ func (x *Extension) StubAuth(apiURL string, client *http.Client, login func(ctx 
 
 // SetProbeBudget bounds each binding's credential probe.
 func (x *Extension) SetProbeBudget(d time.Duration) { x.probeBudget = d }
+
+// LaunchOlder starts argv for an execution of work as an older version did,
+// with the segment's records in its run directory, held under epoch 1. stdin
+// is the file claude reads. It gives the run directory and what recovery is
+// handed.
+func (e *Executor) LaunchOlder(work domain.Work, id domain.ID, nonce, stdin string, env []string, argv ...string) (string, domain.Payload, error) {
+	fail := func(err error) (string, domain.Payload, error) { return "", domain.Payload{}, err }
+	base := filepath.Join(e.o.StateDir, "runs", hashKey(string(id)))
+	dir := filepath.Join(base, nonce)
+	if err := recordExecution(base, id); err != nil {
+		return fail(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return fail(err)
+	}
+	if err := writeLease(dir, 1); err != nil {
+		return fail(err)
+	}
+	turn := turnRecord{ExecutionID: string(id), WorkID: string(work.ID), ScopeID: string(work.ScopeID), Nonce: nonce, StartedAt: e.o.Now(), Kind: kindStart, Structured: true, StatusSchema: "status.v1"}
+	if err := writeJSON(filepath.Join(dir, "turn.json"), turn); err != nil {
+		return fail(err)
+	}
+	in, err := os.Open(stdin)
+	if err != nil {
+		return fail(err)
+	}
+	defer in.Close()
+	out, err := os.Create(filepath.Join(dir, "out.jsonl"))
+	if err != nil {
+		return fail(err)
+	}
+	defer out.Close()
+	errLog, err := os.Create(filepath.Join(dir, "err.log"))
+	if err != nil {
+		return fail(err)
+	}
+	defer errLog.Close()
+	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + nonce, dir}, argv...)...)
+	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = dir, env, in, out, errLog
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return fail(err)
+	}
+	go func() { _ = cmd.Wait() }()
+	if err := writeJSON(filepath.Join(dir, "process.json"), processRecord{PID: cmd.Process.Pid}); err != nil {
+		return fail(err)
+	}
+	data, err := json.Marshal(recovery{Run: hashKey(string(id)) + "/" + nonce})
+	return dir, domain.Payload{Schema: RecoverySchema, Data: data}, err
+}

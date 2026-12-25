@@ -19,15 +19,15 @@ func (e *Executor) Live(ctx context.Context, id domain.ID, tail int64) ([]extens
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dir, err := e.liveSegment(id)
+	records, err := e.liveSegment(id)
 	if err != nil {
 		return nil, err
 	}
-	transcript := filepath.Join(dir, "out.jsonl")
+	transcript := filepath.Join(records, "out.jsonl")
 	activity := []byte(RenderActivity(readText(transcript)))
 	out := []extension.LiveOutput{{Name: "activity", MediaType: ActivityMediaType, Size: int64(len(activity)), Content: tailBytes(activity, tail)}}
 	for _, f := range []struct{ name, file, media string }{{"transcript", "out.jsonl", TranscriptMediaType}, {"stderr", "err.log", LogMediaType}} {
-		size, content, err := readTail(filepath.Join(dir, f.file), tail)
+		size, content, err := readTail(filepath.Join(records, f.file), tail)
 		if err != nil {
 			return nil, err
 		}
@@ -36,27 +36,21 @@ func (e *Executor) Live(ctx context.Context, id domain.ID, tail int64) ([]extens
 	return out, nil
 }
 
-// liveSegment is the execution's newest segment directory with no recorded
-// result.
+// liveSegment is the records of the execution's newest segment with no
+// recorded result.
 func (e *Executor) liveSegment(id domain.ID) (string, error) {
-	base := filepath.Join(e.o.StateDir, "runs", hashKey(string(id)))
-	entries, err := os.ReadDir(base)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", extension.ErrNotLive
-	} else if err != nil {
+	nonces, err := segments(filepath.Join(e.o.StateDir, "runs", hashKey(string(id))))
+	if err != nil {
 		return "", err
 	}
 	var dir string
 	var newest int64
-	for _, entry := range entries {
-		if !entry.IsDir() || !hexName.MatchString(entry.Name()) {
-			continue
-		}
-		d := filepath.Join(base, entry.Name())
+	for _, nonce := range nonces {
+		d := e.segment(id, nonce).records
 		if exists(filepath.Join(d, "result.json")) {
 			continue
 		}
-		info, err := entry.Info()
+		info, err := os.Stat(d)
 		if err != nil {
 			continue
 		}
