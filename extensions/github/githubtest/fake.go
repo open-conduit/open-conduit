@@ -853,11 +853,18 @@ func (s *Server) GitHandler(root, git string) http.Handler {
 			args = append(args, "--advertise-refs")
 		}
 		cmd := exec.CommandContext(r.Context(), git, append(args, dir)...)
+		// A fetch in protocol v2 when git asks for it, as GitHub does.
+		v2 := service == "git-upload-pack" && r.Header.Get("Git-Protocol") == "version=2"
+		if v2 {
+			cmd.Env = append(os.Environ(), "GIT_PROTOCOL=version=2")
+		}
 		if m[2] == "info/refs" {
 			w.Header().Set("Content-Type", "application/x-"+service+"-advertisement")
 			w.Header().Set("Cache-Control", "no-cache")
-			line := "# service=" + service + "\n"
-			fmt.Fprintf(w, "%04x%s0000", len(line)+4, line)
+			if !v2 {
+				line := "# service=" + service + "\n"
+				fmt.Fprintf(w, "%04x%s0000", len(line)+4, line)
+			}
 		} else {
 			body := io.Reader(r.Body)
 			if r.Header.Get("Content-Encoding") == "gzip" {

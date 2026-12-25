@@ -23,9 +23,10 @@ An agent calls an operation through the MCP `call` tool or with `os call <operat
   Posts carry the Work's marker, so its own comments and reviews never come back as news.
 - **A permission refusal names what is missing.**
   `github_forbidden` says which permission GitHub, or the App's installation, lacks.
-- **Dry run covers posts, edits, merges and workflow starts.**
+- **Dry run covers posts, edits, merges, workflow starts and pushes.**
   With `projection.dry_run`, comments, reviews, issues, labels, PR creation and edits, resolving threads, uploads, merges, branch updates and workflow starts report `dry_run` and change nothing.
-  `git push` isn't covered: `github.git.credential` still signs git in, so don't grant it to an agent you are trying out.
+  `git push` over `https` fails and says it is a dry run, while clone and fetch still work.
+  Open Conduit can't stop a push that doesn't go through it: one over SSH with your own key, or one from an agent that holds your git credentials and changes the run's git settings.
 
 The [toolsets](../toolbelt-management/#toolsets) `@github.author`, `@github.reviewer`, `@github.workspace` and `@github.holds` grant what each role needs.
 None includes `github.pr.merge`, `github.pr.update-branch`, `github.workflow.run` or `github.pr.search`: grant those by name.

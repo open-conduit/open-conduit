@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -83,7 +84,13 @@ type gitCredentialOutput struct {
 	Username  string `json:"username,omitempty"`
 	Password  string `json:"password,omitempty"`
 	ExpiresAt string `json:"expires_at,omitempty"`
+	// PushRefused is why the host is to refuse git's pushes, in a dry run.
+	PushRefused string `json:"push_refused,omitempty"`
 }
+
+// dryRunPush is why a push is refused in a dry run. DryRunPushHelper has it
+// inside double quotes, so it holds none, nor a $ or a backquote.
+const dryRunPush = "this is a dry run, so nothing is pushed to GitHub"
 
 // gitCredential answers git's `get` for https on the code repository's web
 // host (and, when git sends one, the repository's path) with a token
@@ -96,7 +103,10 @@ type gitCredentialOutput struct {
 // token connection has nothing to mint: its token crosses into the
 // container as it is. A newly minted token is handed out only once GitHub's
 // git service accepts it for push (Client.GitToken), so git's first push
-// doesn't meet a token GitHub is still propagating.
+// doesn't meet a token GitHub is still propagating. In a dry run the answer
+// has the host refuse pushes: it is read from the settings on each call, not
+// kept with the token, so turning dry run on or off takes effect at the next
+// git command.
 func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
 	// A call with a request ID would keep its result, the token, for
 	// replay: the host's git transport never sends one.
@@ -130,13 +140,17 @@ func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessag
 	if in.Protocol != "https" || !strings.EqualFold(in.Host, client.Host()) || path != "" && !strings.EqualFold(path, repo) {
 		return gitCredentialOutput{}, nil
 	}
+	refused := ""
+	if src.Settings.Projection.DryRun {
+		refused = dryRunPush
+	}
 	now := t.o.Now()
 	exec := b.a.ExecutionID
 	t.git.mu.Lock()
 	for _, g := range t.git.byID[exec] {
 		if g.repo == repo && g.client == client && g.expires.Sub(now) > gitReuse {
 			t.git.mu.Unlock()
-			return gitCredentialOutput{Username: "x-access-token", Password: g.token, ExpiresAt: g.expires.UTC().Format(time.RFC3339)}, nil
+			return gitCredentialOutput{Username: "x-access-token", Password: g.token, ExpiresAt: g.expires.UTC().Format(time.RFC3339), PushRefused: refused}, nil
 		}
 	}
 	t.git.mu.Unlock()
@@ -159,7 +173,7 @@ func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessag
 		defer t.o.WakeSweep() // the sweep sleeps while no token is out
 	}
 	t.git.mu.Unlock()
-	return gitCredentialOutput{Username: "x-access-token", Password: tok, ExpiresAt: expires.UTC().Format(time.RFC3339)}, nil
+	return gitCredentialOutput{Username: "x-access-token", Password: tok, ExpiresAt: expires.UTC().Format(time.RFC3339), PushRefused: refused}, nil
 }
 
 // RunEnvironment is the run environment layer (extension.RunEnvironment)
@@ -182,8 +196,13 @@ func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessag
 // the host it is a fallback; in a container, which has none of them, it is
 // how git reaches the repository with that token.
 //
+// Such a run's git signs in with what the run or the operator has, not
+// through the host, which so can't refuse its push in a dry run. Its layer
+// does instead (dryRunPushLayer).
+//
 // Every other run gets nothing, and so does a Work whose scope has no
-// single repository this extension knows and whose binding grants none.
+// single repository this extension knows and whose binding grants none,
+// but for a dry run's refusal of pushes.
 func (t *Tools) RunEnvironment(ctx context.Context, r extension.RunEnvironmentRequest) (map[string]string, error) {
 	b, err := t.bindWork(ctx, extension.Authority{ScopeID: r.Owner.ScopeID, WorkID: r.Owner.WorkID, ExecutionID: r.Owner.ExecutionID, Connection: r.Connection, Resource: r.Resource})
 	if err != nil {
@@ -191,17 +210,21 @@ func (t *Tools) RunEnvironment(ctx context.Context, r extension.RunEnvironmentRe
 	}
 	src, err := t.pullSource(b, "")
 	if err != nil || src.Client == nil {
-		return nil, nil
+		return dryRunPushLayer(dryRunHosts(t.scopeSources(b))...), nil
 	}
 	_, client, err := t.bindingClient(b, src)
 	if err != nil {
 		return nil, fmt.Errorf("github git: binding connection %s: %w", r.Connection, err)
 	}
 	if !client.GitBot() {
-		return map[string]string{
+		out := map[string]string{
 			"GIT_CONFIG_COUNT": "1",
 			"GIT_CONFIG_KEY_0": "credential.https://" + client.Host() + ".helper", "GIT_CONFIG_VALUE_0": TokenHelper,
-		}, nil
+		}
+		if src.Settings.Projection.DryRun {
+			extension.ApplyEnv(out, dryRunPushLayer(client.Host()))
+		}
+		return out, nil
 	}
 	id, err := client.GitIdentity(ctx, src.Settings.Repo)
 	if err != nil {
@@ -226,6 +249,51 @@ func (t *Tools) RunEnvironment(ctx context.Context, r extension.RunEnvironmentRe
 // GitHub web host on a run without git "bot": it answers `get` with the
 // run's GH_TOKEN (else GITHUB_TOKEN), and with nothing when it has neither.
 const TokenHelper = `!f() { test "$1" = get || exit 0; t="${GH_TOKEN:-$GITHUB_TOKEN}"; test -n "$t" || exit 0; echo username=x-access-token; echo "password=$t"; }; f`
+
+// DryRunPushHelper is the git remote helper a dry run sends pushes to where
+// git signs in without the host: it says why and fails, so git contacts
+// nothing.
+const DryRunPushHelper = `!f() { echo "Open Conduit refused the push: ` + dryRunPush + `" >&2; exit 1; }; f`
+
+// dryRunPushLayer is the git config that sends every https push to one of
+// hosts to DryRunPushHelper; fetches go where they did. It keeps an agent on
+// trial from pushing by mistake and is no boundary: the run holds the
+// credential, so an agent that drops this config, or a remote over SSH, still
+// reaches GitHub. Without hosts it is nil.
+func dryRunPushLayer(hosts ...string) map[string]string {
+	if len(hosts) == 0 {
+		return nil
+	}
+	const name = "open-conduit-dry-run"
+	out := map[string]string{"GIT_CONFIG_COUNT": strconv.Itoa(len(hosts) + 1), "GIT_CONFIG_KEY_0": "alias.remote-" + name, "GIT_CONFIG_VALUE_0": DryRunPushHelper}
+	for i, h := range hosts {
+		n := strconv.Itoa(i + 1)
+		out["GIT_CONFIG_KEY_"+n], out["GIT_CONFIG_VALUE_"+n] = "url."+name+"::https://"+h+"/.pushInsteadOf", "https://"+h+"/"
+	}
+	return out
+}
+
+// dryRunHosts are the GitHub web hosts on which every one of sources is in a
+// dry run, for Work that is for none of them in particular.
+func dryRunHosts(sources []Source) []string {
+	dry := map[string]bool{}
+	for _, s := range sources {
+		if s.Client == nil {
+			continue
+		}
+		h := s.Client.Host()
+		was, seen := dry[h]
+		dry[h] = s.Settings.Projection.DryRun && (was || !seen)
+	}
+	var out []string
+	for h, all := range dry {
+		if all {
+			out = append(out, h)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
 
 // RevokeGitTokens revokes every git token minted for the execution, once
 // its segment has ended. One that GitHub couldn't be told about is kept,

@@ -344,12 +344,14 @@ func OperationNames(ops []Operation) []string {
 
 // CapabilityGitCredential is git's sign-in to a remote as a capability:
 // input {protocol, host, path}, as git's credential request names the
-// remote; output {username, password, expires_at?} for a remote the
-// operation's extension owns, or {} for any other, so the host can ask the
-// next operation serving it. The host answers it for the toolbelt's git
-// transport (GitTransportLayer): it signs git's requests to the remote in
-// with the credential itself, so the credential never reaches the
-// execution.
+// remote; output {username, password, expires_at?, push_refused?} for a
+// remote the operation's extension owns, or {} for any other, so the host
+// can ask the next operation serving it. The host answers it for the
+// toolbelt's git transport (GitTransportLayer): it signs git's requests to
+// the remote in with the credential itself, so the credential never reaches
+// the execution. push_refused, beside a credential, says why the execution
+// may fetch from the remote but not push to it (a dry run, say): the host
+// then forwards no push, and git prints the reason.
 const CapabilityGitCredential = "git.credential"
 
 // CodeCapabilityOnly is the OperationError code of a call refused because

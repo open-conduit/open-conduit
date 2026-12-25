@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,10 +74,19 @@ type gitBotLab struct {
 	// github-reviewer connection a binding may name, with git "bot".
 	reviewerLogin, reviewerEmail string
 	connections                  sync.Map // execution → the connection its binding names
-	ownerName, ownerMail         string
+	// packs are the pushes GitHub's git service was sent.
+	packs                atomic.Int32
+	ownerName, ownerMail string
 }
 
 func newGitBotLab(t *testing.T, root string) *gitBotLab {
+	t.Helper()
+	return newGitBotLabWith(t, root, "")
+}
+
+// newGitBotLabWith is newGitBotLab with more of the repository entry's
+// config (",\"projection\":{...}").
+func newGitBotLabWith(t *testing.T, root, entry string) *gitBotLab {
 	t.Helper()
 	l := &gitBotLab{t: t, root: root, bare: filepath.Join(root, "github"), bin: filepath.Join(root, "bin"), gitconfig: filepath.Join(root, "gitconfig"),
 		ownerName: "Owner", ownerMail: "owner@example.com"}
@@ -121,6 +131,9 @@ func newGitBotLab(t *testing.T, root string) *gitBotLab {
 			api.ServeHTTP(w, r)
 			return
 		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack") {
+			l.packs.Add(1)
+		}
 		gitHTTP.ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
@@ -132,7 +145,7 @@ func newGitBotLab(t *testing.T, root string) *gitBotLab {
 
 	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	const ns = "github/github.com/octo/widgets"
-	settings, err := gh.ParseExtension([]byte(`{"namespace":"`+ns+`","scope":"scope","repo":"octo/widgets"}`), nil)
+	settings, err := gh.ParseExtension([]byte(`{"namespace":"`+ns+`","scope":"scope","repo":"octo/widgets"`+entry+`}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
