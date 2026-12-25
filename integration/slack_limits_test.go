@@ -45,7 +45,7 @@ func (e *slEnv) holdWork(work domain.ID, h *inproc.HoldStatus, asked *int) {
 // text asks for it. The run is shown waiting, not failed (#1404).
 func TestSlackUsageLimitIsToldOncePerMessage(t *testing.T) {
 	resets := time.Date(2026, 12, 25, 5, 46, 0, 0, time.UTC)
-	date := fmt.Sprintf("<!date^%d^{date_short_pretty} at {time}|25 Dec at 05:46 UTC>", resets.Unix())
+	date := fmt.Sprintf("<!date^%d^{date_short} at {time}|25 Dec at 05:46 UTC>", resets.Unix())
 	for name, c := range map[string]struct {
 		text   string
 		format string
@@ -198,7 +198,7 @@ func TestDaemonSlackUsageLimit(t *testing.T) {
 	if err := os.WriteFile(d.config, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("I'm at my limit until <!date^%d^{date_short_pretty} at {time}|%s>.", d.reset.Unix(), d.reset.UTC().Format("2 Jan at 15:04 UTC"))
+	want := fmt.Sprintf("I'm at my limit until <!date^%d^{date_short} at {time}|%s>.", d.reset.Unix(), d.reset.UTC().Format("2 Jan at 15:04 UTC"))
 	told := func(root string) []string {
 		var out []string
 		for _, m := range fake.AgentReplies("C0SUPPORT", root) {
