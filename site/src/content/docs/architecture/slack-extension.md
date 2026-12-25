@@ -79,6 +79,11 @@ A route with neither claims everything the entry observes, and one with only `ch
   Nothing there is read, claimed or posted.
   Work with a thread there isn't ended, but its calls to read or post there are refused as `channel_not_watched`, and a reply its run ends with is dropped.
   If the channel is added back, the Work hears its thread again, and a question still open is asked then.
+- **A client can offer channels by name.**
+  `GET /v1/scopes/{scope}/extensions/slack/{entry}/choices/channels` lists the public and private channels the entry's bot is in, each with its ID, its name and whether it is private ([HTTP API](../../reference/http-api/#what-a-field-can-name)).
+  Slack is asked each time, so a channel the bot has just been invited to is there before the entry's `channels` lists it.
+  It needs `view` on the entry's scope, and the bot token stays in the daemon.
+  It lists at most 1,000 channels, and says so when there are more.
 
 ## Identity and event families
 

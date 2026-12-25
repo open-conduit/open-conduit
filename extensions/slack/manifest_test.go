@@ -57,7 +57,7 @@ func TestManifestCoversWhatTheExtensionUses(t *testing.T) {
 	if id, err := f.client.AuthTest(context.Background()); err != nil || len(slack.MissingScopes(id.Scopes)) != 0 {
 		t.Fatal(err, id.Scopes)
 	}
-	if _, err := f.client.Channels(context.Background()); err != nil {
+	if _, _, err := f.client.Channels(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	posted, err := f.client.PostMessage(context.Background(), slack.Post{Channel: chanA, ThreadTS: root, Text: "hi"})

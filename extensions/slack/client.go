@@ -719,8 +719,9 @@ type Channel struct {
 
 // Channels lists the public and private channels the bot is a member of
 // (users.conversations; channels:read and groups:read), at most 1000.
-func (c *Client) Channels(ctx context.Context) ([]Channel, error) {
-	var all []Channel
+// truncated says the bot is in more than that: what was read is returned,
+// not an error.
+func (c *Client) Channels(ctx context.Context) (all []Channel, truncated bool, err error) {
 	cursor := ""
 	for page := 0; page < 5; page++ {
 		form := url.Values{"types": {"public_channel,private_channel"}, "exclude_archived": {"true"}, "limit": {"200"}}
@@ -734,14 +735,14 @@ func (c *Client) Channels(ctx context.Context) ([]Channel, error) {
 			} `json:"response_metadata"`
 		}
 		if err := c.call(ctx, "users.conversations", form, nil, &out); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		all = append(all, out.Channels...)
 		if cursor = out.Meta.Next; cursor == "" {
-			break
+			return all, false, nil
 		}
 	}
-	return all, nil
+	return all, true, nil
 }
 
 // DirectMessage is one of the app's direct messages and the person it is

@@ -204,6 +204,13 @@ func (s *Server) AddMember(channel, name string) {
 	s.members[channel] = name
 }
 
+// RemoveMember takes the bot out of a channel.
+func (s *Server) RemoveMember(channel string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.members, channel)
+}
+
 // openDirect is the app's DM with user (D…), opened as a member listing
 // it with that user when there is none yet. The caller holds s.mu.
 func (s *Server) openDirect(user string) string {
@@ -532,6 +539,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case "users.conversations":
 		_ = r.ParseForm()
 		ims := r.Form.Get("types") == "im"
+		if !ims && !(s.granted("channels:read") && s.granted("groups:read")) {
+			answer = apiAnswer{"ok": false, "error": "missing_scope", "needed": "channels:read,groups:read"}
+			break
+		}
 		ids := make([]string, 0, len(s.members))
 		for id := range s.members {
 			if slack.IsDirect(id) == ims {
