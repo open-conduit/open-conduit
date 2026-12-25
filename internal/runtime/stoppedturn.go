@@ -18,7 +18,8 @@ import (
 //
 // RecordStopped keeps it: the artifacts of the stopped turn's result are
 // published to the execution and to its last segment, exactly as a turn
-// that ended normally publishes them. Nothing else of the result is
+// that ended normally publishes them, and what it was told of its account's
+// plan is kept (notePlanUsage). Nothing else of the result is
 // applied: the execution's state and outcome stay those of the fence, and
 // its proved inputs and usage are not taken from a result that arrived
 // after it. The record is accepted only from the attempt's own epoch, only
@@ -32,6 +33,8 @@ func (s *Scheduler) RecordStopped(ctx context.Context, ref domain.LeaseRef, resu
 	if err := extension.ValidateResult(result); err != nil {
 		return false, err
 	}
+	// Best effort, as in Complete.
+	_ = s.notePlanUsage(ctx, ref, result.Plan)
 	if len(result.Artifacts) == 0 && result.OutputError == "" {
 		// Nothing to keep: a refused handoff, or a turn that wrote
 		// nothing. The segment stays pending until the stop is confirmed.

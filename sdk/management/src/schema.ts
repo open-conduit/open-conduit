@@ -587,6 +587,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/plan-usage": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** GET /v1/plan-usage */
+    get: operations["planUsage"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/portability": {
     parameters: {
       query?: never;
@@ -2070,6 +2087,30 @@ export interface components {
       /** @description Any JSON value. */
       data?: unknown;
       schema?: string;
+    };
+    PlanAccount: {
+      account: string;
+      agent: string;
+      bindings: components["schemas"]["PlanBinding"][];
+      executor: string;
+      read_at: string;
+      windows: components["schemas"]["PlanWindow"][];
+    };
+    PlanBinding: {
+      name: string;
+      scope_id: string;
+    };
+    PlanUsage: {
+      accounts: components["schemas"]["PlanAccount"][];
+    };
+    PlanWindow: {
+      class?: string;
+      id: string;
+      /** Format: int64 */
+      length_seconds?: number;
+      name: string;
+      resets_at?: string;
+      used_percent?: number;
     };
     Pool: {
       ceiling?: number;
@@ -3874,6 +3915,35 @@ export interface operations {
         content: {
           "application/json": {
             data: components["schemas"]["Pages"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  planUsage: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["PlanUsage"];
           };
         };
       };

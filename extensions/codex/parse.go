@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
@@ -314,15 +315,15 @@ type sessionUsage struct {
 	Context int64
 	// Total is the thread's running total, nil when unknown.
 	Total *Tokens
-	// Windows are the plan's usage windows.
-	Windows []usageWindow
+	// Windows are the plan's usage windows, as the last event with any has
+	// them, and Told each window's last figures and when codex wrote them.
+	Windows []extension.PlanWindow
+	Told    map[string]toldWindow
 }
 
-// usageWindow is one of a plan's usage windows: how much of it is used, and
-// when it resets (Unix seconds).
-type usageWindow struct {
-	Used     float64 `json:"used_percent"`
-	ResetsAt int64   `json:"resets_at"`
+type toldWindow struct {
+	extension.PlanWindow
+	at time.Time
 }
 
 // resets is when the plan's usage limit lifts: the last reset of the windows
@@ -330,11 +331,102 @@ type usageWindow struct {
 func (u sessionUsage) resets(now time.Time) *time.Time {
 	var at *time.Time
 	for _, w := range u.Windows {
-		if t := time.Unix(w.ResetsAt, 0).UTC(); w.Used >= 100 && t.After(now) && (at == nil || t.After(*at)) {
-			at = &t
+		if t := w.ResetsAt; w.UsedPercent != nil && *w.UsedPercent >= 100 && t != nil && t.After(now) && (at == nil || t.After(*at)) {
+			at = t
 		}
 	}
 	return at
+}
+
+// plan is how much of its plan the turn launched at started was told is used,
+// nil when it was told nothing.
+func (u sessionUsage) plan(started, now time.Time) *extension.PlanUsage {
+	var p extension.PlanUsage
+	for _, w := range u.Told {
+		if started.IsZero() || w.at.Before(started) {
+			continue
+		}
+		if w.at.After(p.ReadAt) {
+			p.ReadAt = w.at
+		}
+		p.Windows = append(p.Windows, w.PlanWindow)
+	}
+	// The longest known first, as what is likeliest to matter.
+	sort.Slice(p.Windows, func(i, j int) bool {
+		a, b := p.Windows[i], p.Windows[j]
+		if (a.Name == "") != (b.Name == "") {
+			return b.Name == ""
+		}
+		if a.Length != b.Length {
+			return a.Length > b.Length
+		}
+		return a.ID < b.ID
+	})
+	p, ok := p.Clean(now)
+	if !ok {
+		return nil
+	}
+	return &p
+}
+
+// planLimit is the limit codex has kept a plan's own windows under since it
+// told more than one apart (limit_id); before, it named none.
+const planLimit = "codex"
+
+// planWindows are the windows of a token_count event's rate_limits. The file
+// is codex's own and may change, so each figure is read by itself, and an odd
+// one is left out. A limit other than the plan's own keeps its name, and is
+// given none a person would take for the plan's.
+func planWindows(raw json.RawMessage) []extension.PlanWindow {
+	var limits map[string]json.RawMessage
+	if json.Unmarshal(raw, &limits) != nil {
+		return nil
+	}
+	var limit string
+	_ = json.Unmarshal(limits["limit_id"], &limit)
+	own := limit == "" || limit == planLimit
+	var out []extension.PlanWindow
+	for _, id := range []string{"primary", "secondary"} {
+		var f map[string]any
+		if json.Unmarshal(limits[id], &f) != nil || f == nil {
+			continue
+		}
+		w := extension.PlanWindow{ID: id}
+		if !own {
+			w.ID = limit + "/" + id
+		}
+		if used, ok := f["used_percent"].(float64); ok {
+			w.UsedPercent = &used
+		}
+		if at, ok := f["resets_at"].(float64); ok && at > 0 && at < 1<<40 {
+			t := time.Unix(int64(at), 0).UTC()
+			w.ResetsAt = &t
+		}
+		if m, ok := f["window_minutes"].(float64); ok && m >= 1 && m < 1<<20 {
+			w.Length = time.Duration(m) * time.Minute
+			if own {
+				w.Name = windowName(int(m))
+			}
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+// windowName is what a person calls a window of so many minutes.
+func windowName(minutes int) string {
+	for _, u := range []struct {
+		name    string
+		minutes int
+	}{{"week", 7 * 24 * 60}, {"day", 24 * 60}, {"hour", 60}, {"minute", 1}} {
+		if minutes == u.minutes {
+			return u.name
+		}
+		if minutes%u.minutes == 0 && u.name != "week" {
+			return strconv.Itoa(minutes/u.minutes) + " " + u.name + "s"
+		}
+	}
+	return ""
 }
 
 // threadUsage is a thread's usage from the last token_count events in the
@@ -358,7 +450,8 @@ func threadUsage(home, thread string) (u sessionUsage) {
 			continue
 		}
 		var ev struct {
-			Payload struct {
+			Timestamp any `json:"timestamp"`
+			Payload   struct {
 				Type string `json:"type"`
 				Info *struct {
 					Last *struct {
@@ -370,20 +463,21 @@ func threadUsage(home, thread string) (u sessionUsage) {
 						Output int64 `json:"output_tokens"`
 					} `json:"total_token_usage"`
 				} `json:"info"`
-				Limits *struct {
-					Primary   *usageWindow `json:"primary"`
-					Secondary *usageWindow `json:"secondary"`
-				} `json:"rate_limits"`
+				Limits json.RawMessage `json:"rate_limits"`
 			} `json:"payload"`
 		}
 		if json.Unmarshal(line, &ev) != nil || ev.Payload.Type != "token_count" {
 			continue
 		}
-		if l := ev.Payload.Limits; l != nil {
-			u.Windows = nil
-			for _, w := range []*usageWindow{l.Primary, l.Secondary} {
-				if w != nil {
-					u.Windows = append(u.Windows, *w)
+		if l := ev.Payload.Limits; len(l) > 0 && string(l) != "null" {
+			u.Windows = planWindows(l)
+			said, _ := ev.Timestamp.(string)
+			if at, err := time.Parse(time.RFC3339Nano, said); err == nil {
+				if u.Told == nil {
+					u.Told = map[string]toldWindow{}
+				}
+				for _, w := range u.Windows {
+					u.Told[w.ID] = toldWindow{w, at.UTC()}
 				}
 			}
 		}

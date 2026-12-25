@@ -61,6 +61,11 @@ const RefreshResource = "resource.refresh"
 // is answered with how to reach it. It is served as RefreshResource is.
 const AcquireResource = "resource.acquire"
 
+// ReadPlanUsage is the operation an execution asks how much of the plans its
+// project's agents run on is used with (PlanUsage). It is served as
+// RefreshResource is.
+const ReadPlanUsage = "plan.usage"
+
 // BuiltinOperation reports whether name is one of the toolbelt's builtin
 // operations, which no extension may declare and no gate decides on.
 func BuiltinOperation(name string) bool {

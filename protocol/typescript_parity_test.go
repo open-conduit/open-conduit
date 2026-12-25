@@ -213,6 +213,8 @@ var typescriptWire = map[string]any{
 	"ExecutorAccountParams":                 protocol.ExecutorAccountParams{},
 	"AccountResult":                         protocol.AccountResult{},
 	"UsageLimit":                            protocol.UsageLimit{},
+	"PlanUsage":                             protocol.PlanUsage{},
+	"PlanWindow":                            protocol.PlanWindow{},
 	"HoldStatus":                            protocol.HoldStatus{},
 	"LiveResult":                            protocol.LiveResult{},
 	"AttachSpec":                            protocol.AttachSpec{},

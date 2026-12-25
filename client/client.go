@@ -266,6 +266,42 @@ type CapacityPool struct {
 	Waiting int    `json:"waiting"`
 }
 
+// PlanUsage is GET /v1/plan-usage: how much of the plan is used on each
+// account the caller's bindings sign in with, as the last turn on it was told.
+// An account whose provider gives no figures isn't listed.
+type PlanUsage struct {
+	Accounts []PlanAccount `json:"accounts"`
+}
+
+// PlanAccount is one account's latest reading: the name a person knows it by
+// (a secret's, or "Claude login") and the bindings on it.
+type PlanAccount struct {
+	Account  string        `json:"account"`
+	Agent    string        `json:"agent"`
+	Executor string        `json:"executor"`
+	Bindings []PlanBinding `json:"bindings"`
+	ReadAt   string        `json:"read_at"`
+	Windows  []PlanWindow  `json:"windows"`
+}
+
+// PlanBinding is a binding by the scope it is in and its name.
+type PlanBinding struct {
+	ScopeID string `json:"scope_id"`
+	Name    string `json:"name"`
+}
+
+// PlanWindow is one of a plan's limits: how much is used, when the count
+// starts again and how long it runs for, each left out when the provider
+// didn't say. Class is the only use it counts, such as a family of models.
+type PlanWindow struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Class         string   `json:"class,omitempty"`
+	UsedPercent   *float64 `json:"used_percent,omitempty"`
+	ResetsAt      string   `json:"resets_at,omitempty"`
+	LengthSeconds int64    `json:"length_seconds,omitempty"`
+}
+
 // Quiescence is GET /v1/quiescence: whether the daemon has anything in
 // flight and, if not, when it next has something to do (Until; absent when
 // nothing is due).
@@ -780,6 +816,10 @@ func (c *Client) Health(ctx context.Context) (h Health, err error) {
 }
 func (c *Client) Capacity(ctx context.Context) (out Capacity, err error) {
 	err = c.Do(ctx, "GET", "capacity", nil, nil, "", &out)
+	return
+}
+func (c *Client) PlanUsage(ctx context.Context) (out PlanUsage, err error) {
+	err = c.Do(ctx, "GET", "plan-usage", nil, nil, "", &out)
 	return
 }
 func (c *Client) Quiescence(ctx context.Context) (out Quiescence, err error) {

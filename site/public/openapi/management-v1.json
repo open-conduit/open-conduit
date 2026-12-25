@@ -2541,6 +2541,100 @@
         },
         "type": "object"
       },
+      "PlanAccount": {
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/PlanBinding"
+            },
+            "type": "array"
+          },
+          "executor": {
+            "type": "string"
+          },
+          "read_at": {
+            "type": "string"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/PlanWindow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "account",
+          "agent",
+          "bindings",
+          "executor",
+          "read_at",
+          "windows"
+        ],
+        "type": "object"
+      },
+      "PlanBinding": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "scope_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "scope_id"
+        ],
+        "type": "object"
+      },
+      "PlanUsage": {
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/PlanAccount"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "accounts"
+        ],
+        "type": "object"
+      },
+      "PlanWindow": {
+        "properties": {
+          "class": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "length_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "resets_at": {
+            "type": "string"
+          },
+          "used_percent": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
       "Pool": {
         "properties": {
           "ceiling": {
@@ -6702,6 +6796,52 @@
         "x-open-conduit-mutation": false,
         "x-open-conduit-role": "view",
         "x-open-conduit-target": "daemon"
+      }
+    },
+    "/v1/plan-usage": {
+      "get": {
+        "operationId": "planUsage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/PlanUsage"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "GET /v1/plan-usage",
+        "tags": [
+          "plan-usage"
+        ],
+        "x-open-conduit-mutation": false,
+        "x-open-conduit-role": "view",
+        "x-open-conduit-target": "list"
       }
     },
     "/v1/portability": {

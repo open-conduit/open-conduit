@@ -16,11 +16,11 @@ import (
 // something that limits what each account may use (a plan's usage limit, an
 // API key's quota). Account says which account a binding's runs sign in with,
 // so the host can hold only the Work that shares an account at its limit
-// (Result.Limit), tell when that account's credential was replaced, and offer
-// the bindings on another.
+// (Result.Limit), tell when that account's credential was replaced, offer the
+// bindings on another, and keep how much of its plan is used (Result.Plan).
 //
-// The host asks before a launch, and again while Work is held, with the
-// secrets a launch would get. Account starts nothing, calls no model and
+// The host asks before a launch, again while Work is held, and when somebody
+// asks how much of a plan is used, with the secrets a launch would get. Account starts nothing, calls no model and
 // changes nothing. ErrNoAccount means the executor can't tell: the binding's
 // runs are then never held for another's limit.
 type AccountExecutor interface {
@@ -83,7 +83,7 @@ const MaxAccountField = 200
 // Valid reports whether the account may be recorded and shown.
 func (a Account) Valid() bool {
 	for _, s := range []string{a.ID, a.Name, a.Agent, a.Class} {
-		if len(s) > MaxAccountField || !plainText(s) {
+		if !shownText(s) {
 			return false
 		}
 	}

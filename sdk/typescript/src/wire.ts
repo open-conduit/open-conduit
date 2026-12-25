@@ -2550,6 +2550,30 @@ export const UsageLimit = t.object(
 );
 export type UsageLimit = Infer<typeof UsageLimit>;
 
+/** One limit of a plan and how much of it is used (extension.PlanWindow). */
+export const PlanWindow = t.object(
+  {
+    id: t.string(),
+    name: t.optional(t.string()),
+    class: t.optional(t.string()),
+    used_percent: t.optional(t.number()),
+    resets_at: t.optional(t.string()),
+    length_seconds: t.optional(t.integer()),
+  },
+  open,
+);
+export type PlanWindow = Infer<typeof PlanWindow>;
+
+/** How much of its account's plan a turn was told is used (extension.PlanUsage). */
+export const PlanUsage = t.object(
+  {
+    read_at: t.string(),
+    windows: t.optional(t.array(PlanWindow)),
+  },
+  open,
+);
+export type PlanUsage = Infer<typeof PlanUsage>;
+
 /** An attempt's result, executor.wait's answer (extension.Result). */
 export const Result = t.object(
   {
@@ -2561,6 +2585,8 @@ export const Result = t.object(
     retry_after: t.optional(t.boolean()),
     retry_reset_at: t.optional(t.string()),
     limit: t.optional(UsageLimit),
+    // How much of its account's plan the turn was told is used.
+    plan: t.optional(PlanUsage),
     permanent: t.optional(t.boolean()),
     // The injected Events the attempt has evidence it took in.
     consumed_inputs: t.optional(t.array(t.string())),

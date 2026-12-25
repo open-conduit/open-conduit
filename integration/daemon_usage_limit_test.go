@@ -21,7 +21,8 @@ import (
 // limitClaude is a fake Claude Code whose accounts can be at their limit: a
 // turn signed in with a credential listed in the limited file meets the usage
 // limit, resetting at the time in the reset file; one in the broken file fails
-// as any turn might; any other ends. Each launch is recorded with what it
+// as any turn might; any other ends. Every one first says what is in the
+// credential's figures file, when there is one. Each launch is recorded with what it
 // signed in with, its session and whether it resumed it.
 const limitClaude = `#!/bin/sh
 session=""; resume=0
@@ -40,6 +41,7 @@ IFS= read -r line
 printf '%s %s %s %s\n' "$OS_WORK_ID" "$who" "$session" "$resume" >> "$f/launches"
 echo '{"type":"system","subtype":"init"}'
 echo '{"type":"user"}' >> "$t/$session.jsonl"
+cat "$f/figures-$who" 2>/dev/null
 if grep -qx "$who" "$f/limited" 2>/dev/null; then
   echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":'"$(cat "$f/reset")"',"rateLimitType":"five_hour"}}'
   echo '{"type":"result","subtype":"success","is_error":true,"api_error":"usage_limit_reached","num_turns":1,"total_cost_usd":0,"session_id":"'"$session"'","result":"You have hit your limit"}'

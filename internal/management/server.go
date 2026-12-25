@@ -631,6 +631,7 @@ type call struct {
 var routes = []route{
 	{"GET", []string{"health"}, targetAny, false, false, respond((*Server).health)},
 	{"GET", []string{"capacity"}, targetDaemon, false, false, respond((*Server).capacity)},
+	{"GET", []string{"plan-usage"}, targetList, false, false, respond((*Server).planUsage)},
 	{"GET", []string{"quiescence"}, targetDaemon, false, false, respond((*Server).quiescence)},
 	{"POST", []string{"quiescence", "stop"}, targetDaemon, true, false, accept((*Server).stopIfQuiescent)},
 	{"GET", []string{"drain"}, targetDaemon, false, false, respond((*Server).drainStatus)},

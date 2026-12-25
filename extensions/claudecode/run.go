@@ -1566,7 +1566,7 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 	p.Asked = turn.Asked
 	outcome, hint := mapOutcome(p, &f)
 	f.Asks = turn.Asks[f.Status]
-	result := extension.Result{Outcome: outcome, Usage: usageOf(p), RetryHint: hint, Limit: limit, Permanent: p.Permanent}
+	result := extension.Result{Outcome: outcome, Usage: usageOf(p), RetryHint: hint, Limit: limit, Plan: planUsage(stdout, rn.outputEnded(now), now), Permanent: p.Permanent}
 	// claude echoed these injected inputs back (--replay-user-messages): the
 	// running turn took them in, so core need not present them again.
 	seen := map[domain.ID]bool{}

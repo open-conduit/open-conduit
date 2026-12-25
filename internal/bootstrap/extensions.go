@@ -202,7 +202,7 @@ func discoverUnder(configPath, exclude string, policy packagePolicy, warn func(n
 // cannot claim one.
 func takenNames(reg config.Registry) extproc.Taken {
 	t := extproc.Taken{}
-	t.Add("name", "core", "execution", "manual", "os", "open-conduit", extension.CallerOperator, resourceTools)
+	t.Add("name", "core", "execution", "manual", "os", "open-conduit", extension.CallerOperator, resourceTools, planTools)
 	for name := range reg.Connections {
 		t.Add("type", name)
 		t.Add("name", name)

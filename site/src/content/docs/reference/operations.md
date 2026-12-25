@@ -109,6 +109,16 @@ Have a resource you are granted made, and be told how to reach it. With no input
 | `name` | string |  | a name of your choice, for a second one where you may have several |
 | `resource` | string |  | the resource you are granted, by its name; leave it out for your workspace |
 
+## Plan operations
+
+Served by the host itself, for an agent that decides what to start next. It sees the accounts of the bindings in its own scope and those in `read_scopes`. A list grants them by name, and they are called through `call`.
+
+### `plan.usage`
+
+See how much of each plan your project's agents run on is used, and when it resets.
+
+Takes no input.
+
 ## Toolsets
 
 The operations an extension's agents need for a role, granted together as `@<name>`. Each operation joined its toolset in the version shown; a toolset only gains operations. `open-conduit doctor` reports a list that names an earlier version's operations one by one, with the `config set` that grants the toolset instead.

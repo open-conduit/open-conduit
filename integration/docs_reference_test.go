@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/pagerduty"
 	"github.com/open-conduit/open-conduit/extensions/sentry"
 	shellext "github.com/open-conduit/open-conduit/extensions/shell/pkg"
@@ -428,6 +429,16 @@ func packageManifests() []protocol.Manifest {
 	return ms
 }
 
+func hostOperation(t *testing.T, b *strings.Builder, op extension.Operation) {
+	t.Helper()
+	fmt.Fprintf(b, "\n### `%s`\n\n%s\n", op.Name, op.Summary)
+	var in map[string]any
+	if err := json.Unmarshal(op.Input, &in); err != nil {
+		t.Errorf("%s: input schema: %v", op.Name, err)
+	}
+	inputTable(b, in)
+}
+
 func operationsReference(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
@@ -455,13 +466,13 @@ See [configuration](../config/#authorization) for the fields and [toolbelt autho
 	}
 
 	b.WriteString("\n## Resource operations\n\nServed by the host itself, for a binding with a `resource`. A list grants them by name, and they are called through `call`.\n")
-	for _, op := range bootstrap.HostOperations() {
-		fmt.Fprintf(&b, "\n### `%s`\n\n%s\n", op.Name, op.Summary)
-		var in map[string]any
-		if err := json.Unmarshal(op.Input, &in); err != nil {
-			t.Errorf("%s: input schema: %v", op.Name, err)
-		}
-		inputTable(&b, in)
+	for _, op := range bootstrap.ResourceOperations() {
+		hostOperation(t, &b, op)
+	}
+
+	b.WriteString("\n## Plan operations\n\nServed by the host itself, for an agent that decides what to start next. It sees the accounts of the bindings in its own scope and those in `read_scopes`. A list grants them by name, and they are called through `call`.\n")
+	for _, op := range bootstrap.PlanOperations() {
+		hostOperation(t, &b, op)
 	}
 
 	b.WriteString("\n## Toolsets\n\nThe operations an extension's agents need for a role, granted together as `@<name>`. Each operation joined its toolset in the version shown; a toolset only gains operations. `open-conduit doctor` reports a list that names an earlier version's operations one by one, with the `config set` that grants the toolset instead.\n")
