@@ -158,6 +158,12 @@ type runView struct {
 	// they hold now, read by syncReaction.
 	askers   map[domain.ID][]asker
 	requests map[domain.ID][]childRequest
+	// answered are the children that have reported back and aren't working,
+	// though their Work is still open. stuck is the latest attempt of each
+	// that reported back and has failed since: syncReaction adds it to
+	// answered when it isn't tried again soon (Projector.stands).
+	answered map[domain.ID]bool
+	stuck    []*failedRun
 	// failure is the Work's latest attempt when it failed; failed, set by
 	// syncReaction, that it isn't tried again soon (Projector.stands).
 	failure *failedRun
@@ -200,6 +206,9 @@ type conversation struct {
 	// unread is the input no attempt has read, oldest first, nil when it
 	// wasn't asked for (unsettled) or the host can't say.
 	unread []domain.ID
+	// reported has each child that had reported back and wasn't running when
+	// the messages were read, with what it has yet to read, as unread is.
+	reported map[domain.ID][]domain.ID
 }
 
 // undecided reports whether c has a message whose run isn't known yet.
@@ -232,14 +241,12 @@ func (p *Projector) progressRuns(ctx context.Context, changed []domain.Work) (ru
 	// seen with the turn that took it.
 	var asked []conversation
 	for _, c := range convs {
-		if c.unsettled() {
-			if c.unread, err = p.unread(ctx, c.work.ID); ctx.Err() != nil {
-				return nil, nil, ctx.Err()
-			} else if err != nil {
-				p.hostRefused("pending", err)
-				left = append(left, c.work.ID) // until the host answers
-				continue
-			}
+		if err = p.readUnread(ctx, &c); ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		} else if err != nil {
+			p.hostRefused("pending", err)
+			left = append(left, c.work.ID) // until the host answers
+			continue
 		}
 		asked = append(asked, c)
 	}
@@ -272,16 +279,13 @@ func (p *Projector) progressRuns(ctx context.Context, changed []domain.Work) (ru
 			}
 			kids = slices.Clone(kids)
 			sort.Slice(kids, func(i, j int) bool { return kids[i].CreatedAt.Before(kids[j].CreatedAt) })
-			binding, asked := "", false
+			var last domain.Execution
 			if len(xs) > 0 {
-				last := xs[len(xs)-1]
-				turn, _ := domain.TurnOf(last.Outcome)
-				binding, asked = last.ExecutorBinding, turn.Asked() != ""
+				last = xs[len(xs)-1]
 			}
+			turn, _ := domain.TurnOf(last.Outcome)
 			c.work = w
-			idle := w.State == domain.WorkReady && c.unread != nil && len(c.unread) == 0 && len(xs) > 0 &&
-				(xs[len(xs)-1].State == domain.ExecutionHandoff || xs[len(xs)-1].State == domain.ExecutionCompleted)
-			for _, v := range c.runs(turns, latestFailed(w, xs), binding, p.o.Now().UTC(), since) {
+			for _, v := range c.runs(turns, latestFailed(w, xs), last.ExecutorBinding, p.o.Now().UTC(), since) {
 				// All or none: a pass reads only what was written after the
 				// newest record, so none may be saved without those before.
 				if !reflect.DeepEqual(v.rec, v.stored) {
@@ -290,8 +294,11 @@ func (p *Projector) progressRuns(ctx context.Context, changed []domain.Work) (ru
 					}
 					v.stored = v.rec
 				}
-				if v.idle, v.asked = idle, asked; v.run == nil {
+				if v.idle, v.asked = handedBack(w, last, c.unread), turn.Asked() != ""; v.run == nil {
 					v.children = runChildren(kids, v.rec)
+					if err := v.hear(tx, c.reported); err != nil {
+						return err
+					}
 					if v.askers, err = p.askersOf(tx, v.children, f); err != nil {
 						return err
 					}
@@ -374,13 +381,60 @@ func (p *Projector) conversations(ctx context.Context, changed []domain.Work) (s
 			if c.wrote, err = p.messagesSince(tx, w, c.channel, c.thread, after); err != nil {
 				return err
 			}
-			if len(c.recs)+len(c.wrote) > 0 {
-				out = append(out, c)
+			if len(c.recs)+len(c.wrote) == 0 {
+				continue
 			}
+			if c.reported, err = c.reports(tx); err != nil {
+				return err
+			}
+			out = append(out, c)
 		}
 		return nil
 	})
 	return since, out, err
+}
+
+// reports are the children that have reported back to c since its oldest
+// message here (domain.TypeChildReported) and aren't running. A report still
+// to be routed hasn't reached c, so c still waits for that child.
+func (c conversation) reports(tx storage.Tx) (map[domain.ID][]domain.ID, error) {
+	if !slices.Contains(c.work.CorrelationKeys, domain.LineageKey(c.work.ID)) {
+		return nil, nil // it has handed nothing on
+	}
+	q := storage.EventQuery{WorkID: c.work.ID, Type: domain.TypeChildReported}
+	if len(c.recs) > 0 {
+		q.After = c.recs[0].Seq
+	} else {
+		q.After = c.wrote[0].seq
+	}
+	events, err := tx.QueryEvents(q)
+	if err != nil {
+		return nil, err
+	}
+	reached := map[domain.ID]bool{} // by each child's latest report
+	for _, a := range events {
+		var r domain.ChildReported
+		if a.Event.Source == domain.LineageSource && json.Unmarshal(a.Event.Data.Data, &r) == nil {
+			reached[domain.ID(r.Work)] = a.Routed
+		}
+	}
+	out := map[domain.ID][]domain.ID{}
+	for id, ok := range reached {
+		if !ok {
+			continue
+		}
+		k, err := tx.Work(id)
+		if errors.Is(err, storage.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if k.State == domain.WorkReady || k.State == domain.WorkWaiting {
+			out[id] = nil
+		}
+	}
+	return out, nil
 }
 
 // progressOnKey keys the sequence progress was turned on at.
@@ -442,6 +496,51 @@ func (p *Projector) unread(ctx context.Context, work domain.ID) ([]domain.ID, er
 		}
 	}
 	return out, nil
+}
+
+// readUnread asks what c has yet to read, when what it shows depends on it, and
+// what each child that has reported back has.
+func (p *Projector) readUnread(ctx context.Context, c *conversation) (err error) {
+	if c.unsettled() {
+		if c.unread, err = p.unread(ctx, c.work.ID); err != nil {
+			return err
+		}
+	}
+	for id := range c.reported {
+		if c.reported[id], err = p.unread(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// handedBack reports whether w is ready but with nothing to start on: its
+// latest attempt handed back and nothing is unread (nil is not known).
+func handedBack(w domain.Work, last domain.Execution, unread []domain.ID) bool {
+	return w.State == domain.WorkReady && unread != nil && len(unread) == 0 &&
+		(last.State == domain.ExecutionHandoff || last.State == domain.ExecutionCompleted)
+}
+
+// hear notes which of v's children have reported back and aren't working now:
+// each waits for something, or has handed back, or failed (stuck).
+func (v *runView) hear(tx storage.Tx, reported map[domain.ID][]domain.ID) error {
+	v.answered = map[domain.ID]bool{}
+	for _, k := range v.children {
+		unread, ok := reported[k.ID]
+		if !ok || v.rec.Ended {
+			continue
+		}
+		last, err := latestAttempt(tx, k.ID)
+		if err != nil {
+			return err
+		}
+		if k.State == domain.WorkWaiting || handedBack(k, last, unread) {
+			v.answered[k.ID] = true
+		} else if f := latestFailed(k, []domain.Execution{last}); f != nil {
+			v.stuck = append(v.stuck, f)
+		}
+	}
+	return nil
 }
 
 // turnStart is when an Event began a turn, and whether the attempt before
@@ -620,18 +719,15 @@ type runPlan struct {
 // plan derives what v's message shows from the run's state, the steps it
 // has waited on (rec.Steps, updated by the caller) and its live waits.
 func (v runView) plan(waits []domain.Wait) runPlan {
-	w := v.work
-	liveKids := 0
+	w, awaited := v.work, v.awaited(waits)
 	var tasks []map[string]any
 	for _, k := range v.children {
-		status := taskActive
-		switch k.State {
-		case domain.WorkCompleted:
-			status = taskComplete
-		case domain.WorkFailed, domain.WorkCancelled:
+		status := taskComplete
+		switch {
+		case k.State == domain.WorkFailed, k.State == domain.WorkCancelled:
 			status = taskError
-		default:
-			liveKids++
+		case awaited[k.ID]:
+			status = taskActive
 		}
 		title := ""
 		if k.Display != nil {
@@ -675,7 +771,7 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 		pl.title, pl.live, pl.reaction = "Failed", false, reactFailed
 	case openSteps > 0 && w.State != domain.WorkRunning:
 		pl.title = "Waiting"
-	case liveKids > 0:
+	case len(awaited) > 0:
 		pl.title = "Waiting for hand-offs"
 	case w.State == domain.WorkReady && !v.idle:
 		pl.title = "Starting"
@@ -715,6 +811,34 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 	}
 	pl.tasks = tasks
 	return pl
+}
+
+// awaited are the open children v's run waits for: each that hasn't reported
+// back, is working again or holds an open request. One that has only its
+// follow-up left (a pull request to see merged) is not, unless no other is
+// and the run's Wait is for its children's news alone: then its agent wants
+// more than the report.
+func (v runView) awaited(waits []domain.Wait) map[domain.ID]bool {
+	open, out := map[domain.ID]bool{}, map[domain.ID]bool{}
+	for _, k := range v.children {
+		if k.State.Terminal() {
+			continue
+		}
+		open[k.ID] = true
+		if !v.answered[k.ID] || slices.ContainsFunc(v.requests[k.ID], func(r childRequest) bool { return r.State == extension.RequestOpen }) {
+			out[k.ID] = true
+		}
+	}
+	if len(out) == 0 && slices.ContainsFunc(waits, waitsOnChildren) {
+		return open
+	}
+	return out
+}
+
+// waitsOnChildren reports whether wt is an active Wait for news of child Work
+// that a person writing in the thread doesn't end.
+func waitsOnChildren(wt domain.Wait) bool {
+	return wt.State == domain.WaitActive && !waitsOnPerson(wt) && slices.ContainsFunc(wt.Match.Types, domain.IsChildNews)
 }
 
 // awaitsOther reports whether an active Wait is for something other than
@@ -895,6 +1019,16 @@ func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
 		return err
 	}); err != nil {
 		return 0, err
+	}
+	for _, f := range v.stuck {
+		stands, err := p.stands(ctx, f)
+		if err != nil {
+			p.hostRefused("retry", err)
+			return 0, nil // shown as it was until the host answers
+		}
+		if stands {
+			v.answered[f.work.ID] = true
+		}
 	}
 	p.steps(ctx, v, waits)
 	if len(v.askers) > 0 {
