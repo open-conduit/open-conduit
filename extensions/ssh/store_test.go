@@ -260,6 +260,23 @@ func TestNoStore(t *testing.T) {
 			write(f.t, filepath.Join(f.keeper, ".bashrc"), "", 0o600)
 			f.chmod(filepath.Join(f.keeper, ".bashrc"), 0o620)
 		}},
+		{"a file of another account's that the store's shell reads", ".profile, so a run could change", func(f *storeRemote, bin string) {
+			write(f.t, filepath.Join(f.keeper, ".profile"), "", 0o600)
+			write(f.t, filepath.Join(bin, "ls"), "#!/bin/sh\n/bin/ls \"$@\" | awk '/\\/\\.profile$/ { $3 = 1001 } { print }'\n", 0o700)
+		}},
+		{"a link to a file of another account's", ".bashrc (a link), so a run could change", func(f *storeRemote, _ string) {
+			write(f.t, filepath.Join(f.home, ".bashrc"), "", 0o600)
+			if err := os.Symlink(filepath.Join(f.home, ".bashrc"), filepath.Join(f.keeper, ".bashrc")); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+		{"a file sshd runs", "rc, so a run could change", func(f *storeRemote, _ string) {
+			if err := os.Mkdir(filepath.Join(f.keeper, ".ssh"), 0o700); err != nil {
+				f.t.Fatal(err)
+			}
+			write(f.t, filepath.Join(f.keeper, ".ssh", "rc"), "", 0o600)
+			f.chmod(filepath.Join(f.keeper, ".ssh", "rc"), 0o602)
+		}},
 		{"a store that was open", "", nil},
 		{"two accounts named", "", func(f *storeRemote, _ string) {
 			another := f.settings
@@ -275,6 +292,7 @@ func TestNoStore(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.chmod(filepath.Join(f.keeper, storeDir), 0o777)
+				write(t, filepath.Join(f.keeper, ".bashrc"), "", 0o644) // its own
 				if at := f.place(); at.Store == "" {
 					t.Error("a store that could be closed wasn't used")
 				}

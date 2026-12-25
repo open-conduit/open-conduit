@@ -108,7 +108,7 @@ Every run on a remote is one account there, so the store is a second account's, 
 - A command in the store reaches the toolbelt at paths of that account's own.
 - What it writes reaches the run's account through a named pipe on the remote, which that account can read and not write, so none of it is on the disk but in the clone.
 - A remote has no store when the two are one account, when runs there are root or could act as it (with `sudo` and no password, or through a group such as `docker`), or when its bindings name two store accounts.
-  Nor has it one when any account but the store's and root can write the store account's home, a file its shell reads there, or a directory above it: that is enough to put another store in this one's place.
+  Nor has it one when any account but the store's and root can write the store account's home, a file in it, or a directory above it, or when the home holds a link: that is enough to put another store in this one's place.
   Doctor says why, and runs go ahead without one.
 - A key nothing has used for 14 days is removed.
 

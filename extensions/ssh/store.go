@@ -49,16 +49,20 @@ const (
 	// scriptStoreHealth: the store made, and who and where its account is,
 	// unless another account but root could change what is there. That takes
 	// more than a store that is closed to them: whoever can write a directory
-	// above it can put another in its place, and whoever can write a file the
-	// account's shell reads runs commands as it. A directory above the home
-	// may be one that all can add to and none can move another's from (/tmp).
+	// above it can put another in its place, and whoever can write a file read
+	// as the account signs in (its shell's, or sshd's in .ssh) runs commands as
+	// it. So nothing in the home is another account's, or a link to what may
+	// be. A directory above the home may be one that all can add to and none
+	// can move another's from (/tmp).
 	scriptStoreHealth = storePrelude + `mkdir -p "$B/run" && chmod 700 "$B" "$B/run" || { echo "unwritable $B"; exit 0; }
+set -- $(ls -ldn "$B/run"); me=${3-}
+case $me in ''|*[!0-9]*) echo "unwritable $B, whose owner ls doesn't say"; exit 0;; esac
 others() {
   set -- "$1" $(ls -ldnL -- "$1" 2>/dev/null)
   case ${2-} in ?????w*|????????w*)
     case $where$2 in above?????????[tT]*) ;; *) return 0;; esac;;
   esac
-  [ "${4-}" != 0 ] && [ ! -O "$1" ]
+  case ${4-} in 0|"$me") return 1;; esac
 }
 home=$(cd "$HOME" && pwd -P)
 real=$(cd "$B/run" && pwd -P)
@@ -71,8 +75,11 @@ for d; do
     d=${d%/*}; d=${d:-/}
   done
 done
-f=$(find "$HOME/" -mindepth 1 -maxdepth 1 \( -type f -o -type d \) \( -perm -020 -o -perm -002 \) 2>/dev/null | head -n 1)
-[ -z "$f" ] || { echo "exposed $f"; exit 0; }
+where=within
+for f in "$HOME"/* "$HOME"/.[!.]* "$HOME"/..?* "$HOME"/.ssh/*; do
+  if [ -L "$f" ]; then echo "exposed $f (a link)"; exit 0; fi
+  if [ -e "$f" ] && others "$f"; then echo "exposed $f"; exit 0; fi
+done
 echo "uid $(id -u)"; echo "home $HOME"`
 	// scriptStoreRunner <store's home>: who the run's account is, whether it
 	// could be the store's by acting as root, and whether it can write the

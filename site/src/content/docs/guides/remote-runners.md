@@ -96,7 +96,7 @@ ssh-copy-id -i ~/.ssh/open-conduit.pub open-conduit-store@runner.example.com
 
 Then set `"store_user": "open-conduit-store"` beside `user` in the binding's `provider`. It works for `https` repositories the run signs in to itself, through a GitHub App connection for example. A run is given the copy only once the repository has let it in.
 
-The runs' account mustn't be root, able to use `sudo` without a password, or in a group that amounts to root, such as `docker`. No other account may be able to write the store account's home. Otherwise nothing is kept, and `open-conduit doctor` says why. A copy nothing has used for 14 days is removed.
+The runs' account mustn't be root, able to use `sudo` without a password, or in a group that amounts to root, such as `docker`. No other account may be able to write the store account's home or own a file in it, and it can't hold links. Otherwise nothing is kept, and `open-conduit doctor` says why. A copy nothing has used for 14 days is removed.
 
 ## The binding
 
