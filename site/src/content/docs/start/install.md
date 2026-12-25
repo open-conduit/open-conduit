@@ -1,6 +1,6 @@
 ---
 title: Install
-description: Install Open Conduit with Homebrew, a release binary, go install or from source.
+description: Install Open Conduit with Homebrew, a release binary, a container image or from source.
 ---
 
 To have your own coding agent install and set it up for you, give it [Point your agent here](/open-conduit/start/agents/).
@@ -10,7 +10,7 @@ Open Conduit ships two commands, kept side by side:
 - `open-conduit` is the daemon and operator client.
 - `os` is the small toolbelt that shell commands call from inside a run. The daemon looks for it beside its own executable.
 
-Homebrew, the release archives and the install script also carry the extension packages beside the binaries, in `extensions/`: the first-party integrations, executors and providers (GitHub, Slack, Linear, Jira, Claude Code, the [Codex executor](/open-conduit/guides/codex/), the [Chat Completions executor](/open-conduit/guides/chat-completions/), the [MCP bridge](/open-conduit/guides/mcp-servers/), the shell executor and the rest), and the setup assistant in `extensions/setup/`, which runs `init --with claude` (or `--with codex`) and the browser setup and gives a fresh install its first configuration. `go install` doesn't bring them; see [below](#go-install).
+Homebrew, the release archives and the install script also carry the extension packages beside the binaries, in `extensions/`: the first-party integrations, executors and providers (GitHub, Slack, Linear, Jira, Claude Code, the [Codex executor](/open-conduit/guides/codex/), the [Chat Completions executor](/open-conduit/guides/chat-completions/), the [MCP bridge](/open-conduit/guides/mcp-servers/), the shell executor and the rest), and the setup assistant in `extensions/setup/`, which runs `init --with claude` (or `--with codex`) and the browser setup and gives a fresh install its first configuration. A build [from source](#from-source) installs them one by one.
 
 A release build sends anonymous usage telemetry: a daily count of runs and the scopes and first-party extensions in use. [Usage telemetry](/open-conduit/reference/telemetry/) lists exactly what is sent; `open-conduit serve --no-telemetry` or `DO_NOT_TRACK=1` turns it off.
 
@@ -34,24 +34,11 @@ The install script downloads the latest release, verifies its checksum (and, if 
 curl -fsSL https://raw.githubusercontent.com/open-conduit/open-conduit/main/install.sh | sh
 ```
 
-Set `OPEN_CONDUIT_VERSION=v0.1.0` (or another tag) to install a particular release, and `BIN_DIR` or `INSTALL_DIR` to change where the link and the binaries go.
+Set `OPEN_CONDUIT_VERSION=v7.20.0` (or another tag) to install a particular release, and `BIN_DIR` or `INSTALL_DIR` to change where the link and the binaries go.
 
 ## Container image
 
 Each release also publishes an image, `ghcr.io/open-conduit/open-conduit`, for Kubernetes, ECS, Nomad or plain Docker. It holds the daemon, `os`, the bundled packages, git, Node and Claude Code, and runs `serve` as an unprivileged user with its state on one volume. [Run it on a cluster](/open-conduit/guides/headless/) covers it.
-
-## go install
-
-You need Go 1.24.2 or later. Install both commands, which puts them side by side in `$(go env GOBIN)` (default `~/go/bin`):
-
-```sh
-go install github.com/open-conduit/open-conduit/cmd/open-conduit@latest
-go install github.com/open-conduit/open-conduit/cmd/os@latest
-```
-
-`os` lands on your PATH there under that generic name. Install both into the same directory, or point the daemon elsewhere with `serve --toolbelt-dir DIR`.
-
-`go install` doesn't bring the extension packages: neither the first-party ones, without which the daemon has no integrations or executors, nor the setup assistant, which lives in its own repository, [open-conduit/extension-setup](https://github.com/open-conduit/extension-setup). Build them from source as below and install each one you use with `open-conduit extension install dist/packages/NAME` (`setup`, `github`, `claude-code` and so on). Without the setup assistant, configure with `open-conduit init github` (or `slack`, `linear`, `jira`) and `config set`, and `serve` needs a config file to start.
 
 ## From source
 

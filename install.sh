@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the latest open-conduit release:
 #   curl -fsSL https://raw.githubusercontent.com/open-conduit/open-conduit/main/install.sh | sh
-# Set OPEN_CONDUIT_VERSION=v0.1.0 for a particular one. The archive's
+# Set OPEN_CONDUIT_VERSION=v7.20.0 for a particular one. The archive's
 # checksum is verified against the release's checksums.txt before anything is
 # installed. With cosign on PATH, checksums.txt is first verified against its
 # signature (checksums.txt.sigstore.json), which only the release workflow on

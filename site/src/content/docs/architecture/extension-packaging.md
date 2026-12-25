@@ -20,7 +20,8 @@ This writes a package repository in `DIR` (default `./NAME`) whose `make check` 
 It has one operation an agent can call (`NAME.hello`), tests, a certification fixture, a playbook, a README, a Makefile, a CI workflow and a [release workflow](#provenance).
 
 - **The release it builds against** is the one that ran the command: the Open Conduit module in Go, or `@open-conduit/sdk` at the same version in TypeScript.
-  In Go, a development build requires the commit it was built from.
+  In Go, `go.mod` names that release by its commit, as a version like `v1.14.1-0.20261225042407-24778bfc3ae3`, because Go doesn't accept this module's release tags from v2 on.
+  To move to another release, run `go get github.com/open-conduit/open-conduit@COMMIT` with the commit its `open-conduit version` prints, then `go mod tidy`.
   `--replace DIR` builds against an Open Conduit checkout instead.
   A development build has no released TypeScript SDK, so `--lang ts` needs `--replace` there.
 - **`make` targets** are `check`, `package` (the [package layout](#package-layout) in `dist/NAME`), `lint` (`extension check`), `certify` and `archive`.
