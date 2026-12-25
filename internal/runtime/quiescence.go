@@ -24,7 +24,8 @@ const (
 	// QuiescentUnansweredRoute is input waiting Work took in while its route
 	// was failing, whose route is still to be asked again (Router.Unanswered).
 	QuiescentUnansweredRoute = "unanswered_route"
-	// QuiescentUnreadInput is ready Work, not held, with input it hasn't read.
+	// QuiescentUnreadInput is ready Work, not held and in an active scope,
+	// with input it hasn't read.
 	QuiescentUnreadInput = "unread_input"
 	// QuiescentUnsettledWork is Work whose attempt completed it ahead of
 	// input that wasn't routed yet, not yet settled (SettleCompleted).
@@ -169,6 +170,13 @@ func QuiescenceInTx(tx storage.Tx) (reasons []QuiescenceReason, nextTimer time.T
 		if _, held, e := HoldInTx(tx, w.ID); e != nil {
 			return nil, time.Time{}, e
 		} else if held {
+			continue
+		}
+		// Nothing starts in a scope that isn't active, and enabling it is an
+		// apply, which wakes the daemon.
+		if state, e := ScopeStateInTx(tx, w.ScopeID); e != nil {
+			return nil, time.Time{}, e
+		} else if state != ScopeActive {
 			continue
 		}
 		inputs, e := pendingInputs(tx, w.ID)

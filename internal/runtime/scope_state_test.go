@@ -145,3 +145,69 @@ func TestRoutingOpensNoWorkInAnInactiveScope(t *testing.T) {
 		t.Fatalf("decision %+v %v", rec, err)
 	}
 }
+
+// askedExecutor calls asked when the scheduler asks what it can do, which a
+// claim does between choosing its Work and claiming it.
+type askedExecutor struct {
+	*schedulerExecutor
+	asked func()
+}
+
+func (e *askedExecutor) Capabilities() domain.Capabilities {
+	if e.asked != nil {
+		e.asked()
+	}
+	return e.schedulerExecutor.Capabilities()
+}
+
+// Ready Work in a disabled scope isn't claimed, also when the generation that
+// disables the scope commits while the claim is being made. It keeps its
+// input, and is claimed once the scope is enabled.
+func TestNoAttemptIsClaimedInADisabledScope(t *testing.T) {
+	const scope = domain.ID("routing-scope")
+	for _, during := range []bool{false, true} {
+		f, base := schedulerFixture(t, "direct", routingOptions(routingHandlerFunc(runtimetest.Decision), "queue"))
+		ctx := context.Background()
+		sync := func(on bool) {
+			t.Helper()
+			routingRead(t, f, func(tx storage.Tx) error { return runtime.SyncScopeStatesInTx(tx, map[domain.ID]bool{scope: on}) })
+		}
+		executor := &askedExecutor{schedulerExecutor: base}
+		s, err := runtime.NewScheduler(f.Store, f.Clock.Now, f.Driver.(*schedulerDriver).Router, schedulerDefaultOptions(f, executor))
+		if err != nil {
+			t.Fatal(err)
+		}
+		work := seedSchedulerWork(t, f, "a")
+		disabled := 0
+		if during {
+			executor.asked = func() {
+				if disabled++; disabled == 1 {
+					sync(false)
+				}
+			}
+		} else {
+			sync(false)
+		}
+		if _, err = s.Claim(ctx, work); !errors.Is(err, runtime.ErrScopeInactive) {
+			t.Fatalf("during=%v: claim in a disabled scope: %v", during, err)
+		}
+		if during && disabled == 0 {
+			t.Fatal("control: the scope wasn't disabled during the claim")
+		}
+		routingRead(t, f, func(tx storage.Tx) error {
+			xs, err := tx.ListExecutions(work)
+			if err != nil {
+				return err
+			}
+			inputs, err := runtime.PendingInputsInTx(tx, work)
+			if len(xs) != 0 || len(inputs) != 1 {
+				t.Errorf("during=%v: %d attempts and %d inputs, want 0 and 1", during, len(xs), len(inputs))
+			}
+			return err
+		})
+		sync(true)
+		if _, err = s.Claim(ctx, work); err != nil {
+			t.Fatalf("during=%v: claim once enabled: %v", during, err)
+		}
+	}
+}

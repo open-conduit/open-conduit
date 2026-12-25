@@ -299,8 +299,11 @@ func dispositionOf(v workView, now time.Time) disposition {
 		return disposition{Group: "idle", Kind: "idle", Label: "Idle", Detail: detail, Since: updated}
 	}
 	d := disposition{Group: "queued", Kind: "queued", Label: "Queued", Detail: "Ready for the next turn", Since: updated}
+	scopeOff := false
 	if a, ok := capacityWait(v.Annotations); ok {
-		if turn, ok := strings.CutPrefix(a, "waiting for its turn"); ok {
+		if rest, ok := strings.CutPrefix(a, "its scope is "); ok {
+			d.Detail, scopeOff = "Its scope is "+rest, true
+		} else if turn, ok := strings.CutPrefix(a, "waiting for its turn"); ok {
 			d.Detail = "Waiting for its turn" + turn
 		} else if turn, ok := strings.CutPrefix(a, waitingBehind); ok {
 			d.Detail = "Waiting for started Work to catch up" + turn
@@ -309,8 +312,11 @@ func dispositionOf(v workView, now time.Time) disposition {
 		}
 	}
 	if retrying {
-		d.Detail = "Retrying after turn " + itoa(last.Number) + " failed"
 		d.Since = parseTime(last.FinishedAt)
+		if !scopeOff {
+			// In a disabled scope the retry comes due and starts nothing.
+			d.Detail = "Retrying after turn " + itoa(last.Number) + " failed"
+		}
 	}
 	return d
 }
@@ -379,7 +385,8 @@ func behindStarted(w client.Work) bool {
 }
 
 // capacityWait is the runtime's note that a capacity limit, or started Work,
-// held the Work's last start back, if it made one.
+// held the Work's last start back, or that its scope is disabled, if it made
+// one.
 func capacityWait(as []client.Annotation) (string, bool) {
 	for _, a := range as {
 		if a.Source == "runtime" && a.Name == "waiting" {

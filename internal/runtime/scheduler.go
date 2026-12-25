@@ -1523,6 +1523,9 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 		if e = refuseWhileDraining(tx); e != nil {
 			return e
 		}
+		if e = requireScopeActive(tx, ready.ScopeID); e != nil {
+			return e
+		}
 		inputs, e := PendingInputsInTx(tx, id)
 		if e != nil {
 			return e
@@ -1771,8 +1774,12 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 			}
 		}
 		// Checked again in the transaction that claims, so no attempt starts
-		// after a drain has committed.
+		// after a drain, or a generation that disables its scope, has
+		// committed.
 		if e := refuseWhileDraining(tx); e != nil {
+			return e
+		}
+		if e := requireScopeActive(tx, current.ScopeID); e != nil {
 			return e
 		}
 		ref, e := tx.Claim(executionID, s.options.Owner, s.options.LeaseDuration)

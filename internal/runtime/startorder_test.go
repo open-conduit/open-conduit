@@ -47,7 +47,7 @@ func TestStartOrder(t *testing.T) {
 		return nil
 	}
 	if err = db.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
-		for _, s := range []domain.Scope{{ID: "app", Name: "app"}, {ID: "bot", Name: "bot"}, {ID: "bot-app", Name: "bot-app", ParentID: "bot"}} {
+		for _, s := range []domain.Scope{{ID: "app", Name: "app"}, {ID: "bot", Name: "bot"}, {ID: "bot-app", Name: "bot-app", ParentID: "bot"}, {ID: "off", Name: "off"}} {
 			if err := tx.PutScope(s, 0); err != nil {
 				return err
 			}
@@ -69,15 +69,20 @@ func TestStartOrder(t *testing.T) {
 			{"g-terminal", "app", "coder", domain.WorkReady, []uint64{1}},
 			{"h-held-idle", "app", "coder", domain.WorkReady, nil},
 			{"i-held-first", "app", "reviewer", domain.WorkReady, []uint64{0}},
+			{"j-off", "off", "coder", domain.WorkReady, []uint64{0}},
+			{"k-off-held", "off", "coder", domain.WorkReady, []uint64{0}},
 		} {
 			if err := put(tx, w.id, w.scope, w.binding, w.state, w.inputs...); err != nil {
 				return err
 			}
 		}
-		for _, id := range []string{"f-held", "h-held-idle", "i-held-first"} {
+		for _, id := range []string{"f-held", "h-held-idle", "i-held-first", "k-off-held"} {
 			if err := putJSON(tx, holdNamespace, identity(id), Hold{Reason: "held", Kind: HoldKindCapacity}); err != nil {
 				return err
 			}
+		}
+		if err := SyncScopeStatesInTx(tx, map[domain.ID]bool{"app": true, "bot": true, "bot-app": true, "off": false}); err != nil {
+			return err
 		}
 		return putJSON(tx, terminalNamespace, identity("g-terminal"), TerminalSession{})
 	}); err != nil {
@@ -105,6 +110,9 @@ func TestStartOrder(t *testing.T) {
 			return err
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if want := []domain.ID{"j-off", "k-off-held"}; !slices.Equal(order.Inactive, want) {
+			t.Errorf("%s: in a disabled scope %v, want %v", name, order.Inactive, want)
 		}
 		if !slices.Equal(order.Ready, c.want) || !slices.Equal(order.Idle, []domain.ID{"d-idle", "h-held-idle"}) || !slices.Equal(order.Held, c.held) {
 			t.Errorf("%s: ready %v, want %v; idle %v; held %v, want %v", name, order.Ready, c.want, order.Idle, order.Held, c.held)

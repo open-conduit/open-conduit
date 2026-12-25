@@ -19,7 +19,8 @@ type StartFirst struct {
 
 // StartOrderInTx splits the ready Work of works into the Work with unread
 // input, in the order a pass of starts should claim it, the held Work, which
-// no claim would start, in that same order, and the idle Work with no unread
+// no claim would start, in that same order, the Work whose scope isn't
+// active, which starts nothing either, and the idle Work with no unread
 // input, and says which new Work waits for started Work (Behind). The order
 // is by the first StartFirst entry the Work matches, Work that matches none
 // last, and then by when its oldest unread input was accepted. New input
@@ -54,6 +55,7 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOr
 		}
 		return chain, nil
 	}
+	states := map[domain.ID]ScopeState{}
 	var finish *finishFirstReader
 	if len(s.options.FinishFirst) > 0 {
 		finish = s.finishFirstReader(tx, works)
@@ -65,6 +67,17 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOr
 		oldest, ok := queued.Oldest(w.ID)
 		if !ok {
 			out.Idle = append(out.Idle, w.ID)
+			continue
+		}
+		state, ok := states[w.ScopeID]
+		if !ok {
+			if state, err = ScopeStateInTx(tx, w.ScopeID); err != nil {
+				return nil, err
+			}
+			states[w.ScopeID] = state
+		}
+		if state != ScopeActive {
+			out.Inactive = append(out.Inactive, w.ID)
 			continue
 		}
 		rank := len(s.options.StartFirst)

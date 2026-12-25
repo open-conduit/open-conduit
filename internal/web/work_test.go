@@ -52,6 +52,7 @@ func TestDisposition(t *testing.T) {
 	message := client.Action{Provider: "acme", ID: "message", Label: "Send a message", Prompt: "your message"}
 	thread := []client.Panel{{Provider: "acme", ID: "thread", Title: "Conversation", Sections: []client.PanelSection{{Text: "Sent the emails."}, {Actions: []client.Action{message}}}}}
 	timer := &client.Wait{State: "active", TimeoutTimerID: "timer/1", Description: "Check Gmail for trade offers", CreatedAt: at0(4 * time.Hour)}
+	scopeOff := []client.Annotation{{Source: "runtime", Name: "waiting", Value: "its scope is disabled, so it waits until the scope is enabled"}}
 	cases := []struct {
 		name    string
 		work    client.Work
@@ -90,6 +91,8 @@ func TestDisposition(t *testing.T) {
 		{name: "held back by a limit says so", work: client.Work{State: "ready", Inputs: &one, Annotations: []client.Annotation{{Source: "runtime", Name: "waiting", Value: "limit reached: agent turns (settings.concurrency) 5/5 running"}}}, group: "queued", kind: "queued", detail: "Waiting for a slot: agent turns (settings.concurrency) 5/5 running"},
 		{name: "with a slot free says it is next in turn", work: client.Work{State: "ready", Inputs: &one, Annotations: []client.Annotation{{Source: "runtime", Name: "waiting", Value: "waiting for its turn: agent turns (settings.concurrency) 1/5 running"}}}, group: "queued", kind: "queued", detail: "Waiting for its turn: agent turns (settings.concurrency) 1/5 running"},
 		{name: "new work behind started work says so", work: client.Work{State: "ready", Inputs: &one, Annotations: []client.Annotation{{Source: "runtime", Name: "waiting", Value: "waiting for started Work to catch up: 57 with unread input (finish_first)"}}}, group: "queued", kind: "queued", detail: "Waiting for started Work to catch up: 57 with unread input (finish_first)"},
+		{name: "work in a disabled scope says so", work: client.Work{State: "ready", Inputs: &one, Annotations: scopeOff}, group: "queued", kind: "queued", detail: "Its scope is disabled, so it waits until the scope is enabled"},
+		{name: "a retry in a disabled scope says so", work: client.Work{State: "ready", Inputs: &zero, Annotations: scopeOff}, runs: []client.Run{retrying}, group: "queued", kind: "queued", detail: "Its scope is disabled, so it waits until the scope is enabled"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -192,6 +192,8 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 		checks = append(checks, Check{Name: "usage_limits", Status: CheckOK, Code: "clear", Detail: "no Work is held at a usage limit"})
 	}
 
+	checks = append(checks, disabledScopesCheck(ctx, store, now, limit))
+
 	if o.Ingress == nil {
 		return append(checks, Check{Name: "reconcile_lag", Status: CheckInfo, Code: "no_ingress", Detail: "no ingress sources are registered"})
 	}
@@ -363,6 +365,37 @@ func waitsCheck(ctx context.Context, store storage.Store, now time.Time, limit f
 		return Check{Name: "waits", Status: CheckWarn, Code: "stranded", Detail: fmt.Sprintf("%d wait(s) or retries can't carry their Work on as they should", len(stranded)), Items: limit(stranded)}
 	}
 	return Check{Name: "waits", Status: CheckOK, Code: "current", Detail: "everything waiting has something able to wake it"}
+}
+
+// disabledScopesCheck lists the Work that would start but for its scope, which
+// is disabled. It is no fault: an operator asked for it, or the scope's config
+// folder is gone, which the config check reports.
+func disabledScopesCheck(ctx context.Context, store storage.Store, now time.Time, limit func([]string) []string) Check {
+	var waiting []string
+	err := storage.View(ctx, store, now, func(tx storage.Tx) error {
+		waiting = nil
+		works, err := tx.LiveWorks()
+		if err != nil {
+			return err
+		}
+		for _, w := range works {
+			state, err := ScopeHoldingInTx(tx, w)
+			if err != nil {
+				return err
+			}
+			if state != ScopeActive {
+				waiting = append(waiting, fmt.Sprintf("%s in %s: %s", w.ID, w.ScopeID, state.Waiting()))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return Check{Name: "disabled_scopes", Status: CheckFail, Code: "storage_unavailable", Detail: "Work in disabled scopes could not be read"}
+	}
+	if len(waiting) > 0 {
+		return Check{Name: "disabled_scopes", Status: CheckInfo, Code: "waiting", Detail: fmt.Sprintf("%d Work won't start while its scope is disabled; each keeps its input and its retries", len(waiting)), Items: limit(waiting)}
+	}
+	return Check{Name: "disabled_scopes", Status: CheckOK, Code: "clear", Detail: "no Work is waiting for its scope to be enabled"}
 }
 
 // strandedWaitInTx is what is wrong with an active Wait, or "". A blocked one
