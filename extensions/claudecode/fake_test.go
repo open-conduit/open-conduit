@@ -94,6 +94,8 @@ case "$mode" in
     exit 1 ;;
   ratelimit) refuse 429 rate_limit 'API Error: Request rejected (429) · This request would exceed your organization rate limit' ;;
   credit) refuse 400 billing_error 'Credit balance is too low' ;;
+  spendlimit) refuse 400 invalid_request 'API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.' ;;
+  badrequest) refuse 400 invalid_request 'API Error: 400 messages: at least one message is required' ;;
   badkey) refuse 401 authentication_failed 'Invalid API key · Fix external API key' ;;
   finished) state=finished ;;
   *) state=review ;;

@@ -538,8 +538,8 @@ func TestFailureExplained(t *testing.T) {
 		summary string
 	}{
 		{"refused key", answer{status: 401, body: `{"error":{"message":"Incorrect API key provided: sk-proj-abcd****************wxyz. You can find your API key at https://platform.openai.com/account/api-keys."}}`}, "auth", "The model provider refused the API key"},
-		{"no credit", answer{status: 402, body: `{"error":{"message":"Insufficient credits"}}`}, "no_credit", "The model provider's account is out of credit"},
-		{"quota", answer{status: 429, body: `{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota"}}`}, "no_credit", "The model provider's account is out of credit"},
+		{"no credit", answer{status: 402, body: `{"error":{"message":"Insufficient credits"}}`}, "no_credit", "The model provider's account is out of credit or at its spending limit"},
+		{"quota", answer{status: 429, body: `{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota"}}`}, "no_credit", "The model provider's account is out of credit or at its spending limit"},
 		{"too long", answer{status: 400, body: `{"error":{"message":"This model's maximum context length is 8192 tokens"}}`}, "context_limit", "The conversation is too long for the model"},
 		{"bearer echoed", answer{status: 400, body: `{"error":{"message":"bad header Authorization: Bearer abcdefghijklmnop1234 and token 0123456789abcdefABCDEF0123456789abcd"}}`}, "request_refused", "The model provider refused the request"},
 	} {

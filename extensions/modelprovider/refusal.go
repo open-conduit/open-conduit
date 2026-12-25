@@ -19,7 +19,8 @@ const (
 	// RateLimit is a brief limit on requests or tokens. It passes by itself.
 	// A subscription's usage limit, which lasts hours, is not one.
 	RateLimit = "rate_limit"
-	// NoCredit is an account with no credit or quota left.
+	// NoCredit is an account with no credit or quota left, or at a spend limit
+	// someone set on it.
 	NoCredit = "no_credit"
 	// Auth is a credential the provider doesn't accept.
 	Auth = "auth"
@@ -61,7 +62,7 @@ func Explain(reason, setKey string) (summary, remedy string) {
 		return "The model provider's rate limit was reached",
 			"Nothing to do: the turn is tried again when the limit resets."
 	case NoCredit:
-		return "The model provider's account is out of credit",
+		return "The model provider's account is out of credit or at its spending limit",
 			"Add credit or raise the spending limit on the provider's account, then run the turn again."
 	case Auth:
 		return "The model provider refused the API key", setKey + ", then run the turn again."
@@ -71,10 +72,13 @@ func Explain(reason, setKey string) (summary, remedy string) {
 
 // outOfCredit reports a message that says the account has no credit left
 // (OpenAI's insufficient_quota, Anthropic's credit balance, OpenRouter's
-// insufficient credits).
+// insufficient credits), or is at a spend limit set on it. Anthropic refuses
+// that as a 400 invalid_request_error that only the message tells apart:
+// "specified" is the limit someone set, for the organisation or a workspace.
 func outOfCredit(detail string) bool {
 	d := strings.ToLower(detail)
-	for _, s := range []string{"insufficient_quota", "exceeded your current quota", "credit balance", "insufficient credit", "insufficient funds", "billing"} {
+	for _, s := range []string{"insufficient_quota", "exceeded your current quota", "credit balance", "insufficient credit", "insufficient funds", "billing",
+		"specified api usage limit", "specified workspace api usage limit"} {
 		if strings.Contains(d, s) {
 			return true
 		}

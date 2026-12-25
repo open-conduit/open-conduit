@@ -70,7 +70,7 @@ What it means for a kind of Work, such as that `building` follows a push, belong
 | `building`, `review`, `help`, `done` | handoff (completed for a run-once kind of Work) | ready for the next input |
 | The agent called `wait` | waiting | parked; the wake resumes the session |
 | An error, no result, an interrupt or a brief rate limit (`rate_limit`) | failed | the retry policy applies |
-| No credit (`no_credit`), or a refused key or login (`auth`) | failed for good | no retry, because a person has to fix it |
+| No credit or a spend limit reached (`no_credit`), or a refused key or login (`auth`) | failed for good | no retry, because a person has to fix it |
 | A usage limit (`usage_limit`) | failed, spending no retry | [held until the limit lifts](../execution-scheduling/#usage-limits), then resumed in the same session |
 
 - **A usage limit is the account's.**

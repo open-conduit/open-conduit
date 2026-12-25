@@ -66,7 +66,7 @@ The next attempt is told so and can check, because the host doesn't replay a req
 | Any other `4xx` | `request_refused` | yes |
 | `401` or `403` | `auth` | no: the key is wrong |
 | `404` | `not_found` | no: the model or address is wrong |
-| `402`, or a refusal naming quota, credit or billing | `no_credit` | no, except when it came as a `429`, since some providers word a per-minute quota that way |
+| `402`, or a refusal naming quota, credit, billing or a spend limit set on the account | `no_credit` | no, except when it came as a `429`, since some providers word a per-minute quota that way |
 | A bad config, an unresolved key, or a header holding a selected secret | `invalid_config` | no |
 
 An interrupt or a stop ends the attempt as `interrupted` or `stopped`, and keeps the conversation.
