@@ -279,10 +279,17 @@ func TestRenderSaysWhoIsOutside(t *testing.T) {
 	if !ok || !strings.Contains(text, "by <@UCAROL>, who is outside your organisation (") {
 		t.Fatalf("%v\n%s", ok, text)
 	}
-	for _, l := range strings.Split(text, "\n")[1:] {
+	// Theirs, down to the file's name, is quoted; how to read the file is
+	// Open Conduit's to say, so it isn't.
+	_, body, _ := strings.Cut(text, "\n")
+	theirs, ours, _ := strings.Cut(body, "\n\n")
+	for _, l := range strings.Split(theirs, "\n") {
 		if !strings.HasPrefix(l, ">") {
 			t.Fatalf("a line of theirs stands on its own: %q in\n%s", l, text)
 		}
+	}
+	if !strings.HasPrefix(ours, "You see only the file's name. ") || strings.Contains(ours, "\n") {
+		t.Fatalf("what follows the quotation: %q in\n%s", ours, text)
 	}
 	p.External = false
 	if text, _ := slack.RenderEvent(event(t, slack.TypeMessageHuman, p, at).Event); strings.Contains(text, "outside") || !strings.Contains(text, "\nHi\r### Message") {

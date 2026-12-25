@@ -303,6 +303,9 @@ const MaxUpload = 1 << 30
 // FilesScope is the bot scope slack.upload needs.
 const FilesScope = "files:write"
 
+// FilesReadScope is the bot scope slack.file needs.
+const FilesReadScope = "files:read"
+
 var mediaTypePattern = regexp.MustCompile(`^([a-z0-9][a-z0-9!#$&^_.+-]{0,126}|\*)/([a-z0-9][a-z0-9!#$&^_.+-]{0,126}|\*)$`)
 
 // DirectMessages is who may start Work by direct message. Exactly one of

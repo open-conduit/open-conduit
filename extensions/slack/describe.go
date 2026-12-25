@@ -71,7 +71,7 @@ func DescribeEvent(work domain.Work, e domain.Event, name func(user string) stri
 		}
 		body := readable(p.Text, name)
 		for _, f := range p.Files {
-			body += "\n\nFile: " + f.Name
+			body += "\n\nFile: " + fileName(f)
 		}
 		d.Text = extension.ClipText(body, extension.MaxEventText)
 		d.Links = threadLinks(p.Team, p.Channel, p.Thread, p.TS)

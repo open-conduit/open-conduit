@@ -389,7 +389,7 @@ func normalize(s Settings, channel string, m Message, from origin, received time
 			if i >= 20 {
 				break
 			}
-			p.Files = append(p.Files, File{ID: f.ID, Name: f.Name})
+			p.Files = append(p.Files, f.File)
 		}
 		if m.Edited != nil && tsPattern.MatchString(m.Edited.TS) {
 			p.Edited = m.Edited.TS

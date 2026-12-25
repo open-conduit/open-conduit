@@ -92,6 +92,8 @@ func CheckAuth(ctx context.Context, c *Client, s Settings) AuthReport {
 			r.Item += " (uploads is on, but every slack.upload is refused)"
 		case m == FilesScope:
 			r.Item += " (slack.upload is refused, should the entry turn uploads on)"
+		case m == FilesReadScope:
+			r.Item += " (slack.file is refused, so an agent sees only the names of the files people attach)"
 		}
 	}
 	if len(direct) > 0 {

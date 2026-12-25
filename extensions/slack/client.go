@@ -297,13 +297,7 @@ func (c *Client) callHeaders(ctx context.Context, secret, method string, form ur
 			return err
 		}
 		if res.StatusCode == http.StatusTooManyRequests {
-			wait := time.Minute
-			if secs, err := strconv.Atoi(strings.TrimSpace(res.Header.Get("Retry-After"))); err == nil && secs > 0 {
-				wait = time.Duration(secs) * time.Second
-			}
-			until := c.now().Add(wait)
-			c.pause(method, until)
-			return &RateLimitError{Method: method, Until: until}
+			return c.limited(method, res.Header)
 		}
 		if res.StatusCode < 200 || res.StatusCode > 299 {
 			return &StatusError{Method: method, Status: res.StatusCode}
@@ -352,7 +346,8 @@ type Metadata struct {
 	EventPayload json.RawMessage `json:"event_payload,omitempty"`
 }
 
-// File is a shared file's identity.
+// File is a shared file's identity, all that a message's Event keeps of it
+// (SharedFile is the file as Slack gives it).
 type File struct {
 	ID   string `json:"id"`
 	Name string `json:"name,omitempty"`
@@ -377,8 +372,8 @@ type Message struct {
 		User string `json:"user,omitempty"`
 		TS   string `json:"ts"`
 	} `json:"edited,omitempty"`
-	Files    []File    `json:"files,omitempty"`
-	Metadata *Metadata `json:"metadata,omitempty"`
+	Files    []SharedFile `json:"files,omitempty"`
+	Metadata *Metadata    `json:"metadata,omitempty"`
 	// Username is the name a bot message was posted under, when it set
 	// one. It is display only: it never says who posted the message.
 	Username string `json:"username,omitempty"`
@@ -642,6 +637,11 @@ func (c *Client) Self(ctx context.Context) (Identity, error) {
 		return id, nil
 	}
 	c.mu.Unlock()
+	return c.readSelf(ctx)
+}
+
+// readSelf is Self asked of Slack now, and kept.
+func (c *Client) readSelf(ctx context.Context) (Identity, error) {
 	id, err := c.AuthTest(ctx)
 	if err != nil {
 		return id, err

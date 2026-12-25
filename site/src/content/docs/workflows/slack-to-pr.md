@@ -31,7 +31,7 @@ The `support` scope answers Slack. Its `authorization` lets it file issues in `w
       "secret_refs": {},
       "authorization": {
         "connections": ["slack"],
-        "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.reply",
+        "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.file", "slack.reply",
                        "github.issue.list", "github.issue.view", "github.issue.create", "github.wait"],
         "read_scopes": ["web"],
         "file_scopes": ["web"]
@@ -50,7 +50,7 @@ The `support` scope answers Slack. Its `authorization` lets it file issues in `w
           "executor": "claude-code",
           "connection": "slack",
           "requires": {"toolbelt": "mcp", "inject": true, "resume": true, "workspace": false},
-          "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.reply",
+          "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.file", "slack.reply",
                          "github.issue.list", "github.issue.view", "github.issue.create", "github.wait"],
           "secret_names": [],
           "config": {"playbook": "slack-thread", "args": "{key}"}

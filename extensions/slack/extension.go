@@ -156,7 +156,26 @@ func (x *Extension) knownName(namespace, user string) string {
 
 func (*Extension) Playbooks() map[string]string { return playbooks.All() }
 
-func (*Extension) Render(_ context.Context, e domain.Event) (string, bool) { return RenderEvent(e) }
+// renderLimit bounds asking Slack what the app may read while an Event is
+// rendered, which the host itself gives five seconds.
+const renderLimit = 2 * time.Second
+
+func (x *Extension) Render(ctx context.Context, e domain.Event) (string, bool) {
+	return renderEvent(e, func() string {
+		x.mu.Lock()
+		s := x.sources[e.Source]
+		x.mu.Unlock()
+		if s == nil {
+			return ""
+		}
+		ctx, cancel := context.WithTimeout(ctx, renderLimit)
+		defer cancel()
+		if s.client.lacksFiles(ctx) {
+			return noFilesScope
+		}
+		return ""
+	})
+}
 
 func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 	x.h = h

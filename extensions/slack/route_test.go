@@ -356,6 +356,14 @@ func TestRenderEvent(t *testing.T) {
 		!strings.Contains(text, "call "+slack.OpReply+` {"thread_ts": "`+slack.TS(at)+`", "text": …}`) {
 		t.Fatalf("render: %q", text)
 	}
+	// It says that the name is all there is to see, and the call that reads
+	// the file.
+	if !strings.Contains(text, "You see only the file's name") || !strings.Contains(text, "call "+slack.OpFile+` {"thread_ts": "`+slack.TS(at)+`", "file_id": "F1", "save_to": …}`) {
+		t.Fatalf("a file: %q", text)
+	}
+	if text, _ := slack.RenderEvent(event(t, slack.TypeMessageHuman, slack.MessagePayload{TS: slack.TS(at), User: alice, Text: "export fails"}, at).Event); strings.Contains(text, slack.OpFile) || strings.Contains(text, "file") {
+		t.Fatalf("no file: %q", text)
+	}
 	if _, ok := slack.RenderEvent(domain.Event{Type: "github.comment.human"}); ok {
 		t.Fatal("rendered a foreign event")
 	}
