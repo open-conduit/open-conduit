@@ -132,6 +132,64 @@ func TestRouteSelectsConversationInput(t *testing.T) {
 	}
 }
 
+// TestRouteKeepsWhatPredatesAConversationAsHistory: a conversation a reply
+// started hears what was written from that reply on, and keeps in its history
+// what came before, whenever each is found (issue #1419).
+func TestRouteKeepsWhatPredatesAConversationAsHistory(t *testing.T) {
+	sc := scopeWith(t, `,"start":"mention"`)
+	joined := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	root, day := slack.TS(joined.Add(-20*24*time.Hour)), 24*time.Hour
+	mention := slack.MessagePayload{TS: slack.TS(joined), Thread: root, User: alice, Text: "<@" + botUser + "> can you look?", Mentions: []string{botUser}}
+	d := match(t, sc, event(t, slack.TypeMessageHuman, mention, joined.Add(time.Hour)), nil)
+	key := domain.CorrelationKey{Source: ns, ExternalID: slack.JoinedKey(chanA, root, mention.TS)}
+	if !d.Match || len(d.AttachKeys) != 1 || d.AttachKeys[0] != key {
+		t.Fatalf("a mention partway through a thread: %+v, want the key %v", d, key)
+	}
+	if c, th, ts, ok := slack.ParseJoinedKey(key.ExternalID); !ok || c != chanA || th != root || ts != mention.TS {
+		t.Fatalf("parsed %s %s %s %v", c, th, ts, ok)
+	}
+	thread := domain.CorrelationKey{Source: ns, ExternalID: slack.ThreadKey(chanA, root)}
+	conversation := domain.Work{ID: "w1", Kind: slack.WorkKind, ScopeID: scope, State: domain.WorkReady, CorrelationKeys: []domain.CorrelationKey{thread, key}}
+	earlier := conversation
+	earlier.CorrelationKeys = conversation.CorrelationKeys[:1]
+	other := &slack.Agent{Work: "w2", Intent: "i2"}
+	for _, c := range []struct {
+		name    string
+		work    domain.Work
+		typ     string
+		written time.Time
+		edited  time.Time
+		agent   *slack.Agent
+		input   bool
+	}{
+		{"weeks before", conversation, slack.TypeMessageHuman, joined.Add(-19 * day), time.Time{}, nil, false},
+		{"a second before", conversation, slack.TypeMessageHuman, joined.Add(-time.Second), time.Time{}, nil, false},
+		{"another Work's reply before", conversation, slack.TypeMessageAgent, joined.Add(-day), time.Time{}, other, false},
+		{"before, and edited before", conversation, slack.TypeMessageHuman, joined.Add(-19 * day), joined.Add(-18 * day), nil, false},
+		{"before, but edited since", conversation, slack.TypeMessageHuman, joined.Add(-19 * day), joined.Add(time.Minute), nil, true},
+		{"after, and before the mention was taken in", conversation, slack.TypeMessageHuman, joined.Add(time.Minute), time.Time{}, nil, true},
+		{"another Work's reply after", conversation, slack.TypeMessageAgent, joined.Add(time.Minute), time.Time{}, other, true},
+		{"before, for a conversation from before the key", earlier, slack.TypeMessageHuman, joined.Add(-19 * day), time.Time{}, nil, true},
+	} {
+		p := slack.MessagePayload{TS: slack.TS(c.written), Thread: root, User: alice, Text: "a detail", Agent: c.agent}
+		if !c.edited.IsZero() {
+			p.Edited = slack.TS(c.edited)
+		}
+		want := extension.DeliverNone
+		if c.input {
+			want = extension.DeliverRoute
+		}
+		if d := match(t, sc, event(t, c.typ, p, joined.Add(2*time.Hour)), &c.work); !d.Match || d.Deliver != want || d.Renew && !c.input {
+			t.Fatalf("%s: %+v, want deliver %q", c.name, d, want)
+		}
+	}
+	// Nothing comes before a thread's first message.
+	top := slack.MessagePayload{TS: slack.TS(joined), User: alice, Text: mention.Text, Mentions: mention.Mentions}
+	if d := match(t, sc, event(t, slack.TypeMessageHuman, top, joined), nil); !d.Match || len(d.AttachKeys) != 0 {
+		t.Fatalf("a mention that starts a thread: %+v", d)
+	}
+}
+
 func TestWebhookVerificationAndStatuses(t *testing.T) {
 	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	body := []byte(`{"type":"event_callback","team_id":"T0TEAM","event_id":"Ev123","event":{"type":"message"}}`)

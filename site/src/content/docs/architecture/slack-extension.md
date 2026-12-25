@@ -189,7 +189,8 @@ In a direct message, its sender must be admitted instead of `start`.
 
 **An open conversation hears** people's messages, including edits, and replies by other Works.
 It never hears its own replies, other bots, deletions or the app's unmarked messages, so a reply can't start a loop.
-Its own replies stay in its history.
+One that a mention started partway through a thread hears only what was written from that mention on.
+Its own replies and the thread's earlier messages stay in its history, and `slack.thread` shows the whole thread.
 Another app could send the same marker, so a message is shown as the Work's only when the Work's own record says it posted it.
 
 ### Start points
@@ -345,7 +346,7 @@ Use it for Work with no thread, or for approvers who aren't in the conversation.
 
 ## Progress messages
 
-With `progress` enabled, each message a person writes gets a reaction, and a run with something to show gets one message in the thread that shows what it is doing.
+With `progress` enabled, each message a conversation hears from a person gets a reaction, and a run with something to show gets one message in the thread that shows what it is doing.
 A run starts with a person's message and takes in any others waiting with it, so messages sent close together share a run and change reaction together.
 A message written while a run is going gets `eyes`, then goes with the run that takes it in: that one, if the executor takes messages mid-turn, or the next.
 
