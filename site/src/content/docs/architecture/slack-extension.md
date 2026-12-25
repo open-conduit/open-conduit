@@ -398,7 +398,7 @@ The progress message's title says more:
 | Starting | is about to start |
 | Working | is working |
 | Waiting | waits for an approval, an answer from someone it named, a timer or another system |
-| Waiting for hand-offs | waits for child Work that hasn't reported back, or is working again |
+| Waiting for hand-offs | waits for child Work that hasn't [reported back](../../workflows/delegation/#what-the-agents-do), is working again or holds an open [request](#child-requests), or all of it has reported and the agent waits only for more news of it |
 | Waiting for a usage limit to lift | is held at a [usage limit](../execution-scheduling/#usage-limits) |
 | Waiting for your reply | has handed back, and its last turn asked a person for something |
 | Done | has handed back and asked for nothing, or is over |
@@ -416,7 +416,8 @@ An agent that asks without declaring it reads as Done.
   A run that ends before then gets none, so a quick answer, people talking among themselves and a run that fails at once add no message to the thread.
 - **It shows a task for each child Work and each thing waited on**, and is changed in place.
   A child is named by its title, which for Work a [`work` route](../../workflows/delegation/) takes is the title its context gives, else the kind's `description`.
-  Its task is ticked off once it has [reported back](../../workflows/delegation/#what-the-agents-do), though its Work may still be open, and is in progress again while it works on.
+  Its task is in progress while a reason for **Waiting for hand-offs** above holds for it.
+  After that it is ticked off, though its Work may still be open, or marked as an error if its Work failed or was cancelled.
   A wait described only by when it ends adds no task.
 - **It costs the agent nothing and survives a restart**, because it is worked out from durable state.
 - **Stop is checked by the extension.**
