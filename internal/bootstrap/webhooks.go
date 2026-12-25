@@ -275,7 +275,7 @@ func (d *daemon) startWebhooks(ctx context.Context, stored config.Webhooks) (fun
 	d.hooks.mu.Lock()
 	d.hooks.probeToken = hex.EncodeToString(token)
 	d.hooks.mu.Unlock()
-	srv := &http.Server{Handler: d.webhookHandler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, MaxHeaderBytes: 64 << 10}
+	srv := &http.Server{Handler: d.webhookHandler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: webhookAnswerTimeout, MaxHeaderBytes: 64 << 10}
 	d.hooks.mu.Lock()
 	d.hooks.forwarder = stored.Forwarder
 	d.hooks.listening = ln.Addr().String()
@@ -614,6 +614,7 @@ func (d *daemon) capture(ctx context.Context, name string, props map[string]any)
 // request with its receipt (extension.WebhookReceipt).
 func (d *daemon) webhookHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w = &answerWriter{ResponseWriter: w}
 		// A superseded instance can persist nothing, so it must not
 		// acknowledge a delivery or answer for the public URL. The sender's
 		// retry or the next reconcile reaches the holder.
