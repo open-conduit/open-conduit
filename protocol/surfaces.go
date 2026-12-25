@@ -388,10 +388,12 @@ type ProviderAcquireParams struct {
 
 // AcquireSite is the site of one acquisition, look (provider.refresh) or read: its
 // ID (extension.Site.ID) and the call ID site.run quotes to run a command
-// there.
+// there. Store names the store it reaches (extension.SiteStorer.Store), which
+// site.store_run runs a command in; empty when it has none.
 type AcquireSite struct {
-	ID   string `json:"id"`
-	Call string `json:"call"`
+	ID    string `json:"id"`
+	Call  string `json:"call"`
+	Store string `json:"store,omitempty"`
 }
 
 // ProviderStepParams say what the provider.acquire that gave Call is doing
@@ -416,6 +418,15 @@ type SiteRunParams struct {
 	Call    string      `json:"call,omitempty"`
 	Site    string      `json:"site,omitempty"`
 	Command SiteCommand `json:"command"`
+}
+
+// SiteStoreRunParams asks the host to run a command in the store of the site
+// of the provider.acquire that gave Call, while that runs (site.store_run;
+// extension.SiteStorer.StoreRun). It is answered as site.run is.
+type SiteStoreRunParams struct {
+	Type    string       `json:"type"`
+	Call    string       `json:"call"`
+	Command StoreCommand `json:"command"`
 }
 type ProviderLookupParams struct {
 	Type  string        `json:"type"`
@@ -1962,13 +1973,16 @@ type Placement struct {
 	ID      string `json:"id"`
 	Daemon  string `json:"daemon"`
 	Summary string `json:"summary,omitempty"`
+	// Store names the store the placement reaches, from a provider declared
+	// with store.
+	Store string `json:"store,omitempty"`
 }
 
 func FromPlacement(p extension.Placement) Placement {
-	return Placement{ID: p.ID, Daemon: p.Daemon, Summary: p.Summary}
+	return Placement{ID: p.ID, Daemon: p.Daemon, Summary: p.Summary, Store: p.Store}
 }
 func (p Placement) Extension() extension.Placement {
-	return extension.Placement{ID: p.ID, Daemon: p.Daemon, Summary: p.Summary}
+	return extension.Placement{ID: p.ID, Daemon: p.Daemon, Summary: p.Summary, Store: p.Store}
 }
 
 // SiteCommand is extension.SiteCommand. Stdin, like the result's output,
@@ -2014,6 +2028,63 @@ type ContainerProviderSiteRunParams struct {
 	Type      string      `json:"type"`
 	Placement string      `json:"placement"`
 	Command   SiteCommand `json:"command"`
+}
+
+// StoreCommand is extension.StoreCommand.
+type StoreCommand struct {
+	Key  string       `json:"key"`
+	From SiteCommand  `json:"from"`
+	To   *SiteCommand `json:"to,omitempty"`
+}
+
+func FromStoreCommand(c extension.StoreCommand) StoreCommand {
+	out := StoreCommand{Key: c.Key, From: FromSiteCommand(c.From)}
+	if c.To != nil {
+		to := FromSiteCommand(*c.To)
+		out.To = &to
+	}
+	return out
+}
+func (c StoreCommand) Extension() extension.StoreCommand {
+	out := extension.StoreCommand{Key: c.Key, From: c.From.Extension()}
+	if c.To != nil {
+		to := c.To.Extension()
+		out.To = &to
+	}
+	return out
+}
+
+// StoreResult is extension.StoreResult.
+type StoreResult struct {
+	From SiteResult  `json:"from"`
+	To   *SiteResult `json:"to,omitempty"`
+}
+
+func FromStoreResult(r extension.StoreResult) StoreResult {
+	out := StoreResult{From: FromSiteResult(r.From)}
+	if r.To != nil {
+		to := FromSiteResult(*r.To)
+		out.To = &to
+	}
+	return out
+}
+func (r StoreResult) Extension() extension.StoreResult {
+	out := extension.StoreResult{From: r.From.Extension()}
+	if r.To != nil {
+		to := r.To.Extension()
+		out.To = &to
+	}
+	return out
+}
+
+// ContainerProviderStoreRunParams asks a provider declared with store to run
+// a command in the store one of its placements reaches
+// (container_provider.store_run; extension.ContainerStorer.StoreRun). It
+// fails as container_provider.site_run does.
+type ContainerProviderStoreRunParams struct {
+	Type      string       `json:"type"`
+	Placement string       `json:"placement"`
+	Command   StoreCommand `json:"command"`
 }
 
 // ContainerProviderForwardParams asks a provider declared with forward for

@@ -106,6 +106,7 @@ import {
   ResourceVersion,
   SandboxPlan,
   SiteRunParams,
+  SiteStoreRunParams,
   TunnelURLParams,
   ValidateResult,
   ResourceLookupParams,
@@ -139,7 +140,9 @@ import {
   SecretUnresolvedParams,
   SecretServeResult,
   SecretStoreResult,
+  type SiteCommand,
   SiteResult,
+  StoreResult,
   Snapshot,
   type SourceDecl,
   StateParams,
@@ -287,6 +290,8 @@ export interface TestHostOptions {
    * would.
    */
   sites?: Record<string, TestSite>;
+  /** The stores of those sites that have one, by the site's ID: only an acquisition at one runs commands there. */
+  stores?: Record<string, TestStore>;
   /**
    * The configuration the host's config service holds (config.*, for an
    * extension with the config.read permission). Without it config.* is
@@ -1440,23 +1445,25 @@ export class TestHost {
           config: containerPayload(config),
           ...(prefer ? { prefer } : {}),
         }),
-      siteRun: async (placement, c) => {
-        const stdin = c.stdin === undefined ? undefined : toBytes(c.stdin);
-        const out = await call(SiteResult, "site_run", {
+      siteRun: async (placement, c) =>
+        siteRan(
+          await call(SiteResult, "site_run", {
+            placement,
+            command: siteCommand(c),
+          }),
+        ),
+      storeRun: async (placement, c) => {
+        const out = await call(StoreResult, "store_run", {
           placement,
           command: {
-            argv: c.argv,
-            ...(c.dir ? { dir: c.dir } : {}),
-            ...(c.env?.length ? { env: c.env } : {}),
-            ...(stdin?.length ? { stdin: base64(stdin) } : {}),
-            ...(c.timeoutMs ? { timeout_millis: Math.floor(c.timeoutMs) } : {}),
+            key: c.key,
+            from: siteCommand(c.from),
+            ...(c.to ? { to: siteCommand(c.to) } : {}),
           },
         });
         return {
-          exitCode: out.exit_code,
-          stdout: bytes(out.stdout),
-          stderr: bytes(out.stderr),
-          truncated: out.truncated === true,
+          from: siteRan(out.from),
+          ...(out.to ? { to: siteRan(out.to) } : {}),
         };
       },
       collect: async (ref) => {
@@ -1547,7 +1554,17 @@ export class TestHost {
             ...(r.files?.length ? { files: r.files } : {}),
             ...(r.version ? { version: r.version } : {}),
             call: stepCall,
-            ...(siteCall ? { site: { id: r.site, call: siteCall } } : {}),
+            ...(siteCall
+              ? {
+                  site: {
+                    id: r.site,
+                    call: siteCall,
+                    ...(this.#o.stores?.[r.site!]
+                      ? { store: `store of ${r.site}` }
+                      : {}),
+                  },
+                }
+              : {}),
           });
           return {
             resource: out.resource,
@@ -2867,21 +2884,32 @@ export class TestHost {
         const site = this.#o.sites?.[id];
         if (site === undefined)
           throw new ProtocolError(Code.SiteUnavailable, "no such site");
-        const c = p.command;
-        const out = await site({
-          argv: [...(c.argv ?? [])],
-          dir: c.dir ?? "",
-          env: [...(c.env ?? [])],
-          stdin: bytes(c.stdin),
-          timeoutMs: c.timeout_millis ?? 0,
+        return siteAnswer(await site(siteGiven(p.command)));
+      }
+      case "site.store_run": {
+        const p = params(SiteStoreRunParams, raw);
+        const at = this.#siteCalls.get(p.call);
+        if (at === undefined || at.type !== p.type)
+          throw new ProtocolError(
+            Code.Conflict,
+            "no provider.acquire in progress under that call",
+          );
+        const store = this.#o.stores?.[at.site];
+        const site = this.#o.sites?.[at.site];
+        if (store === undefined || site === undefined)
+          throw new ProtocolError(Code.SiteUnavailable, "it has no store");
+        const from = await store({
+          ...siteGiven(p.command.from),
+          key: p.command.key,
         });
-        const stdout = toBytes(out.stdout ?? "");
-        const stderr = toBytes(out.stderr ?? "");
-        return {
-          exit_code: out.exitCode,
-          ...(stdout.length ? { stdout: base64(stdout) } : {}),
-          ...(stderr.length ? { stderr: base64(stderr) } : {}),
-        };
+        if (p.command.to === undefined) return { from: siteAnswer(from) };
+        const { stdout, ...rest } = from;
+        if (from.exitCode !== 0) return { from: siteAnswer(rest) };
+        const to = await site({
+          ...siteGiven(p.command.to),
+          stdin: toBytes(stdout ?? ""),
+        });
+        return { from: siteAnswer(rest), to: siteAnswer(to) };
       }
       case "tunnel.url": {
         const p = params(TunnelURLParams, raw);
@@ -3556,6 +3584,31 @@ export type TestSite = (cmd: {
   | { exitCode: number; stdout?: Value; stderr?: Value }
   | Promise<{ exitCode: number; stdout?: Value; stderr?: Value }>;
 
+/** The store of a test host's site: runs one command there, for the key it names. */
+export type TestStore = (
+  cmd: Parameters<TestSite>[0] & { key: string },
+) => ReturnType<TestSite>;
+
+function siteGiven(c: SiteCommand): Parameters<TestSite>[0] {
+  return {
+    argv: [...(c.argv ?? [])],
+    dir: c.dir ?? "",
+    env: [...(c.env ?? [])],
+    stdin: bytes(c.stdin),
+    timeoutMs: c.timeout_millis ?? 0,
+  };
+}
+
+function siteAnswer(out: Awaited<ReturnType<TestSite>>): SiteResult {
+  const stdout = toBytes(out.stdout ?? "");
+  const stderr = toBytes(out.stderr ?? "");
+  return {
+    exit_code: out.exitCode,
+    ...(stdout.length ? { stdout: base64(stdout) } : {}),
+    ...(stderr.length ? { stderr: base64(stderr) } : {}),
+  };
+}
+
 /** An owner's durable status as a test reports it; unset fields are false. */
 export type TestStatusFn = (
   owner: ResourceOwner,
@@ -3738,6 +3791,35 @@ export interface TestContainerPolicy {
   placement?: string;
 }
 
+/** A command a test runs at a placement. */
+export interface TestSiteCommand {
+  argv: string[];
+  dir?: string;
+  env?: string[];
+  stdin?: Value;
+  timeoutMs?: number;
+}
+
+function siteCommand(c: TestSiteCommand): SiteCommand {
+  const stdin = c.stdin === undefined ? undefined : toBytes(c.stdin);
+  return {
+    argv: c.argv,
+    ...(c.dir ? { dir: c.dir } : {}),
+    ...(c.env?.length ? { env: c.env } : {}),
+    ...(stdin?.length ? { stdin: base64(stdin) } : {}),
+    ...(c.timeoutMs ? { timeout_millis: Math.floor(c.timeoutMs) } : {}),
+  };
+}
+
+function siteRan(out: SiteResult): TestSiteResult {
+  return {
+    exitCode: out.exit_code,
+    stdout: bytes(out.stdout),
+    stderr: bytes(out.stderr),
+    truncated: out.truncated === true,
+  };
+}
+
 /** What a command run at a placement did, as the host reads it. */
 export interface TestSiteResult {
   exitCode: number;
@@ -3775,16 +3857,12 @@ export interface TestContainerProvider {
     config: unknown,
     prefer?: string,
   ): Promise<Placement>;
-  siteRun(
+  siteRun(placement: string, command: TestSiteCommand): Promise<TestSiteResult>;
+  /** Runs a command in the store a placement reaches (container_provider.store_run). */
+  storeRun(
     placement: string,
-    command: {
-      argv: string[];
-      dir?: string;
-      env?: string[];
-      stdin?: Value;
-      timeoutMs?: number;
-    },
-  ): Promise<TestSiteResult>;
+    command: { key: string; from: TestSiteCommand; to?: TestSiteCommand },
+  ): Promise<{ from: TestSiteResult; to?: TestSiteResult }>;
   collect(ref: ContainerRef): Promise<void>;
   /** Hands the container the forward's material (container_provider.deliver_forward). */
   deliverForward(

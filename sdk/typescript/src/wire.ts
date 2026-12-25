@@ -956,6 +956,8 @@ export const Placement = t.object(
     id: t.string(),
     daemon: t.string(),
     summary: t.optional(t.string()),
+    // The store the placement reaches, from a provider declared with store.
+    store: t.optional(t.string()),
   },
   open,
 );
@@ -997,6 +999,38 @@ export const ContainerProviderSiteRunParams = t.object(
 );
 export type ContainerProviderSiteRunParams = Infer<
   typeof ContainerProviderSiteRunParams
+>;
+
+/** One use of a site's store: from runs there, and to at the site with what it wrote. */
+export const StoreCommand = t.object(
+  {
+    key: t.string(),
+    from: SiteCommand,
+    to: t.optional(SiteCommand),
+  },
+  open,
+);
+export type StoreCommand = Infer<typeof StoreCommand>;
+
+export const StoreResult = t.object(
+  {
+    from: SiteResult,
+    to: t.optional(SiteResult),
+  },
+  open,
+);
+export type StoreResult = Infer<typeof StoreResult>;
+
+export const ContainerProviderStoreRunParams = t.object(
+  {
+    type: t.string(),
+    placement: t.string(),
+    command: StoreCommand,
+  },
+  open,
+);
+export type ContainerProviderStoreRunParams = Infer<
+  typeof ContainerProviderStoreRunParams
 >;
 
 export const ContainerProviderReattachParams = t.object(
@@ -2629,11 +2663,12 @@ export type ResourceResult = Infer<typeof ResourceResult>;
 // pinning the plan's digest; a tunnel provider holds tunnel.run open while
 // the host wants the tunnel, reporting each public URL through tunnel.url.
 
-/** The site of one acquisition: its ID, and the call ID site.run quotes to run a command there. */
+/** The site of one acquisition: its ID, the call ID site.run quotes to run a command there, and the store it reaches. */
 export const AcquireSite = t.object(
   {
     id: t.string(),
     call: t.string(),
+    store: t.optional(t.string()),
   },
   open,
 );
@@ -2784,6 +2819,17 @@ export const SiteRunParams = t.object(
   open,
 );
 export type SiteRunParams = Infer<typeof SiteRunParams>;
+
+/** A command a resource provider runs in the store of its acquisition's site (site.store_run). */
+export const SiteStoreRunParams = t.object(
+  {
+    type: t.string(),
+    call: t.string(),
+    command: StoreCommand,
+  },
+  open,
+);
+export type SiteStoreRunParams = Infer<typeof SiteStoreRunParams>;
 
 /** Asks the host for a lease owner's durable status while a reconcile or sweep runs. */
 export const OwnerStatusParams = t.object(
@@ -3442,6 +3488,8 @@ export const ContainerDecl = t.object(
     probe: t.optional(t.boolean()),
     // It chooses the machine a launch runs on and runs commands there (container_provider.place and site_run).
     place: t.optional(t.boolean()),
+    // It keeps storage out of every run's reach for its placements (container_provider.store_run).
+    store: t.optional(t.boolean()),
     // It brings back what an exited container wrote when its wrapper didn't (container_provider.collect).
     collect: t.optional(t.boolean()),
     // Its containers outlive their wrapper, and a recovered run gets a new one (container_provider.reattach).

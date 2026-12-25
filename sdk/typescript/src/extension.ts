@@ -119,6 +119,7 @@ import {
   ContainerProviderReattachParams,
   ContainerProviderRefParams,
   ContainerProviderSiteRunParams,
+  ContainerProviderStoreRunParams,
   type ContainerRef,
   type ContainerState,
   type ContainerUse,
@@ -161,6 +162,7 @@ import {
   type Scan,
   type Scope,
   type Snapshot,
+  type SiteCommand,
   type SiteResult,
   type SourceDecl,
   TaskRunParams,
@@ -713,6 +715,25 @@ export interface SiteOutcome {
   truncated?: boolean;
 }
 
+/**
+ * One use of a site's store (extension.StoreCommand). from runs in the
+ * store, in the directory kept for key, and names no directory; to, when
+ * set, then runs at the site with what from wrote to its standard output as
+ * its standard input.
+ */
+export interface StoreRun {
+  /** 64 hex digits: the host makes it the scope's and the resource provider's own. */
+  key: string;
+  from: SiteRun;
+  to?: SiteRun;
+}
+
+/** What each command of a StoreRun did (extension.StoreResult): with a to, from's stdout is left out, and to is absent when from failed first. */
+export interface StoreOutcome {
+  from: SiteOutcome;
+  to?: SiteOutcome;
+}
+
 /** A recovered segment the host asks a provider declared with reattach to give a new wrapper (extension.ContainerReattach). */
 export interface ContainerReattach {
   pin: ContainerPin;
@@ -768,6 +789,8 @@ export interface ForwardMaterial {
  * the loopback or private IP the host serves the execution's toolbelt on,
  * over mutual TLS under its own CA (dialForward reaches it); place and
  * siteRun (both or neither) choose the machine and run commands there;
+ * storeRun, with them, runs commands in storage no run can reach, which a
+ * placement's store names (extension.ContainerStorer has what it must hold);
  * collect brings back what an exited container wrote when its wrapper
  * didn't; reattach gives a recovered run a new wrapper; deliverForward,
  * with forward, puts the forward's material where a run that shares no
@@ -832,6 +855,11 @@ export interface ContainerSpec<S extends Type<unknown>> {
     command: SiteRun,
     ctx: ContainerContext,
   ) => SiteOutcome | Promise<SiteOutcome>;
+  storeRun?: (
+    placement: string,
+    command: StoreRun,
+    ctx: ContainerContext,
+  ) => StoreOutcome | Promise<StoreOutcome>;
   /** Brings back what an exited container wrote; collecting again changes nothing, and one with nothing to collect is no error. */
   collect?: (ref: ContainerRef, ctx: ContainerContext) => void | Promise<void>;
   /**
@@ -1468,12 +1496,17 @@ export class Extension {
       throw new Error(
         `sdk: container provider type ${type} needs both place and siteRun to place launches`,
       );
+    if (spec.storeRun !== undefined && spec.place === undefined)
+      throw new Error(
+        `sdk: container provider type ${type} keeps a store but places no launches`,
+      );
     this.#containers.set(type, containerHandler(spec));
     (this.manifest.provides.containers ??= []).push({
       type,
       ...(spec.forward ? { forward: true } : {}),
       ...(spec.probe ? { probe: true } : {}),
       ...(spec.place ? { place: true } : {}),
+      ...(spec.storeRun ? { store: true } : {}),
       ...(spec.collect ? { collect: true } : {}),
       ...(spec.reattach ? { reattach: true } : {}),
       ...(spec.deliverForward ? { deliver_forward: true } : {}),
@@ -2166,6 +2199,28 @@ function outputBytes(b: Uint8Array | string | undefined): string | undefined {
   return bytes.length === 0 ? undefined : base64(bytes);
 }
 
+function siteRun(c: SiteCommand): SiteRun {
+  return {
+    argv: [...(c.argv ?? [])],
+    dir: c.dir ?? "",
+    env: [...(c.env ?? [])],
+    stdin: bytes(c.stdin),
+    timeoutMs: c.timeout_millis ?? 0,
+    toolbelt: c.toolbelt ?? "",
+    tokenFile: c.token_file ?? "",
+  };
+}
+
+function siteResult(r: SiteOutcome): SiteResult {
+  const out: SiteResult = { exit_code: r.exitCode };
+  const stdout = outputBytes(r.stdout);
+  const stderr = outputBytes(r.stderr);
+  if (stdout !== undefined) out.stdout = stdout;
+  if (stderr !== undefined) out.stderr = stderr;
+  if (r.truncated) out.truncated = true;
+  return out;
+}
+
 /** A container provider type's validate and container_provider.* methods, as protocol/sdk serves sdk.Extension.Containers. */
 function containerHandler<S extends Type<unknown>>(
   spec: ContainerSpec<S>,
@@ -2272,32 +2327,33 @@ function containerHandler<S extends Type<unknown>>(
           );
           const out: Placement = { id: at.id, daemon: at.daemon };
           if (at.summary) out.summary = at.summary;
+          if (at.store) out.store = at.store;
           return out;
         }
         case "container_provider.site_run": {
           if (spec.siteRun === undefined) break;
           const p = params(ContainerProviderSiteRunParams, raw);
+          return siteResult(
+            await spec.siteRun(p.placement, siteRun(p.command), ctx),
+          );
+        }
+        case "container_provider.store_run": {
+          if (spec.storeRun === undefined) break;
+          const p = params(ContainerProviderStoreRunParams, raw);
           const c = p.command;
-          const r = await spec.siteRun(
+          const r = await spec.storeRun(
             p.placement,
             {
-              argv: [...(c.argv ?? [])],
-              dir: c.dir ?? "",
-              env: [...(c.env ?? [])],
-              stdin: bytes(c.stdin),
-              timeoutMs: c.timeout_millis ?? 0,
-              toolbelt: c.toolbelt ?? "",
-              tokenFile: c.token_file ?? "",
+              key: c.key,
+              from: siteRun(c.from),
+              ...(c.to ? { to: siteRun(c.to) } : {}),
             },
             ctx,
           );
-          const out: SiteResult = { exit_code: r.exitCode };
-          const stdout = outputBytes(r.stdout);
-          const stderr = outputBytes(r.stderr);
-          if (stdout !== undefined) out.stdout = stdout;
-          if (stderr !== undefined) out.stderr = stderr;
-          if (r.truncated) out.truncated = true;
-          return out;
+          return {
+            from: siteResult(r.from),
+            ...(r.to ? { to: siteResult(r.to) } : {}),
+          };
         }
         case "container_provider.deliver_forward": {
           if (spec.deliverForward === undefined) break;
@@ -2779,6 +2835,7 @@ export class Server {
       case "container_provider.forward":
       case "container_provider.place":
       case "container_provider.site_run":
+      case "container_provider.store_run":
       case "container_provider.collect":
       case "container_provider.deliver_forward":
       case "container_provider.reattach": {

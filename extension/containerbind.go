@@ -257,6 +257,9 @@ func (c *BoundContainer) site(ctx context.Context, prefer string) (Site, error) 
 		return nil, err
 	}
 	site := PlacedSite{Provider: c.b.Name, Placer: placer, At: at, Env: c.b.Env}
+	if c.b.Host != "" && c.b.Owner.ScopeID != "" {
+		site.StoreSpace = c.b.Host + "/" + string(c.b.Owner.ScopeID)
+	}
 	if c.b.Toolbelt != "" && c.b.TokenFile != "" {
 		site.Toolbelt, site.TokenFile = c.b.Toolbelt, c.b.TokenFile
 	}
@@ -278,7 +281,7 @@ func (c *BoundContainer) place(ctx context.Context, placer ContainerPlacer, pref
 		err = fmt.Errorf("%w: the provider returned an incomplete placement", ErrSandboxUnavailable)
 	}
 	if err == nil {
-		err = c.withheld("placement", at.ID, at.Daemon, at.Summary)
+		err = c.withheld("placement", at.ID, at.Daemon, at.Summary, at.Store)
 	}
 	end(err)
 	if err != nil {

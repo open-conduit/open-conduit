@@ -51,6 +51,8 @@ export type {
   SecretWrite,
   SiteOutcome,
   SiteRun,
+  StoreOutcome,
+  StoreRun,
   SourceAddress,
   SourceSpec,
   TaskFn,
@@ -112,6 +114,7 @@ export type {
   Site,
   SiteCommandInput,
   SiteRunResult,
+  SiteStore,
 } from "./resources.ts";
 export { SandboxSignals } from "./sandbox.ts";
 export type {

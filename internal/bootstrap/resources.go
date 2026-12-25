@@ -125,6 +125,11 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 		return nil, fmt.Errorf("%w: resource provider %s", extension.ErrUnsupported, desc.Provider)
 	}
 	if site != nil {
+		// Its store is the site's for this resource type alone.
+		if at, ok := site.(extension.PlacedSite); ok {
+			at.StoreFor = desc.Provider
+			site = at
+		}
 		// Recorded before anything is acquired there, so the provider can
 		// reach what it makes again (resolveSite), and only that.
 		if err := d.sites.give(desc.Provider, site.ID()); err != nil {
