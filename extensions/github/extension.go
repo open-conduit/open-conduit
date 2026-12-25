@@ -351,6 +351,21 @@ func verifyCode(err error) string {
 	}
 }
 
+// verifyFailure is a failed connection test's code with what to do about it.
+// It never says which reference the credential came from, so the gh login,
+// which init github sets up by default, is named as one possibility.
+func verifyFailure(code string) string {
+	switch code {
+	case "credential_unavailable":
+		return code + ": the connection's credential doesn't resolve; if it is the gh login, run gh auth login as the daemon's user"
+	case "credential_rejected":
+		return code + ": GitHub refused the credential; replace it, or run gh auth login again if it is the gh login"
+	case "repo_unreachable":
+		return code + ": GitHub shows this credential no such repository; check the name, and that the credential's account or App has access to it"
+	}
+	return code
+}
+
 // authCheck resolves each entry's credentials privately and reads its
 // repository: the connection test. It reports codes and permissions, never
 // a reference or a token.
@@ -380,7 +395,7 @@ func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inp
 		if client == nil {
 			if cerr != nil {
 				raise(inproc.CheckFail, "credential_unavailable")
-				check.Items = append(check.Items, item+"credential_unavailable")
+				check.Items = append(check.Items, item+verifyFailure("credential_unavailable"))
 				continue
 			}
 			client = configured
@@ -397,7 +412,7 @@ func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inp
 		if err != nil {
 			code := verifyCode(err)
 			raise(inproc.CheckFail, code)
-			check.Items = append(check.Items, item+code)
+			check.Items = append(check.Items, item+verifyFailure(code))
 			continue
 		}
 		var notes []string
@@ -661,7 +676,7 @@ func (x *Extension) writerItems(ctx context.Context, e ViewEntry, entry *Client)
 		cancel()
 		if err != nil {
 			code := verifyCode(err)
-			out = append(out, writerItem{inproc.CheckFail, code, item + code})
+			out = append(out, writerItem{inproc.CheckFail, code, item + verifyFailure(code)})
 			continue
 		}
 		note := "authenticated"

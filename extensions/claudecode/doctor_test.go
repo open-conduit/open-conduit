@@ -60,7 +60,7 @@ func TestCheck(t *testing.T) {
 
 	cfg.Scopes[0].Bindings = []protocol.CheckBinding{binding("agent", claudecode.Name, map[string]any{"binary": "/opt/missing"})}
 	got = checks[0].Run(context.Background(), cfg)
-	if got.Status != inproc.CheckFail || got.Code != "claude_missing" || len(got.Items) != 1 || !strings.Contains(got.Items[0], "eng/agent") {
+	if got.Status != inproc.CheckFail || got.Code != "claude_missing" || len(got.Items) != 1 || !strings.Contains(got.Items[0], "eng/agent") || !strings.Contains(got.Items[0], "install Claude Code") {
 		t.Errorf("missing binary: %+v", got)
 	}
 

@@ -125,7 +125,7 @@ func TestAuthCheck(t *testing.T) {
 		"eng/oauth: ok (" + host + ", OAuth token)",
 		"eng/gateway: ok (" + gwHost + ", bearer token)",
 		"eng/login: ok (" + host + ", Claude login)",
-		"eng/no-login: not_configured (no selected credential and no Claude login on the daemon's machine)",
+		"eng/no-login: not_configured (no selected credential and no Claude login on the daemon's machine: run claude there as the daemon's user and sign in, or select a secret for the binding)",
 		"eng/gone: secret_unresolved (a selected secret didn't resolve)",
 		"eng/bedrock: not_checked (Amazon Bedrock credentials are the cloud's to verify)",
 		"eng/boxed: ok (" + host + ", API key)",
@@ -185,7 +185,7 @@ func TestAuthCheckGrantCredential(t *testing.T) {
 	host := strings.TrimPrefix(api.URL, "http://")
 	want := []string{
 		"eng/granted: ok (with grant model: " + host + ", API key)",
-		"eng/not-stored: not_configured (no selected credential and no Claude login on the daemon's machine)",
+		"eng/not-stored: not_configured (no selected credential and no Claude login on the daemon's machine: run claude there as the daemon's user and sign in, or select a secret for the binding)",
 		"eng/refused: unauthorised (with grant model: " + host + ", API key)",
 	}
 	if !slices.Equal(got.Items, want) {

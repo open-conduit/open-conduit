@@ -437,7 +437,7 @@ func CommandWarnings(data []byte) []string {
 	walk(root)
 	out := make([]string, 0, len(missing))
 	for name := range missing {
-		out = append(out, "cmd: reference runs "+name+", which is not found on PATH "+CommandPath+"; give its absolute path")
+		out = append(out, "cmd: reference runs "+name+", which is not found on PATH "+CommandPath+"; install it, or give its absolute path")
 	}
 	sort.Strings(out)
 	return out

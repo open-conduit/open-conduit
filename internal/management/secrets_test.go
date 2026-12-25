@@ -8,7 +8,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/config"
 )
 
-func TestSecretFailureNamesMissingCommand(t *testing.T) {
+func TestSecretFailureSaysWhatToDo(t *testing.T) {
 	ctx := context.Background()
 	r := &config.Resolver{}
 	ref := "cmd:no-such-command-oc-test auth --password hunter2"
@@ -22,9 +22,20 @@ func TestSecretFailureNamesMissingCommand(t *testing.T) {
 	if strings.Contains(got, "hunter2") || strings.Contains(got, "auth") {
 		t.Fatalf("remedy leaks arguments: %q", got)
 	}
-	ref = "cmd:exit 3"
+	ref = "cmd:false --password hunter2"
 	_, err = r.Resolve(ctx, ref)
-	if got = secretFailure(ref, err); got != "command_failed" {
-		t.Fatalf("other failures keep their bare code: %q", got)
+	got = secretFailure(ref, err)
+	for _, want := range []string{"command_failed", "false exited with an error", "run the reference's command in a terminal"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "hunter2") {
+		t.Fatalf("remedy leaks arguments: %q", got)
+	}
+	ref = "env:OC_TEST_NO_SUCH_VARIABLE"
+	_, err = r.Resolve(ctx, ref)
+	if got = secretFailure(ref, err); err == nil || got != config.SecretCode(err) {
+		t.Fatalf("other failures keep their bare code: %q (%v)", got, err)
 	}
 }

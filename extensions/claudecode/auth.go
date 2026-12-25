@@ -186,7 +186,7 @@ func (x *Extension) credential(ctx context.Context, scope domain.ID, b protocol.
 		}
 		token, err := x.login(ctx, vars["CLAUDE_CONFIG_DIR"])
 		if err != nil {
-			return credNotConfigured, "no selected credential and no Claude login on the daemon's machine"
+			return credNotConfigured, "no selected credential and no Claude login on the daemon's machine: run claude there as the daemon's user and sign in, or select a secret for the binding"
 		}
 		oauth, kind = token, "Claude login"
 	}
