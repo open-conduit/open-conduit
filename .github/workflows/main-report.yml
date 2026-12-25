@@ -1,0 +1,44 @@
+# Opens an issue when main fails its checks, and says there what happens next
+# (scripts/main_report.py has the rules). It is a workflow of its own, started
+# once another has finished, so nothing waits for it: it can't delay or fail
+# the run it reports on, a pull request or the fix. And no job that runs the
+# repository's code can write issues.
+name: main-report
+on:
+  workflow_run:
+    # Every workflow that a push to main starts, by its name
+    # (scripts/main_report_test.py checks the list). Not the release: whoever
+    # starts one by hand is there to see it fail.
+    workflows: [contracts, docs]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+# One at a time, so two failures don't open two issues. All of them wait their
+# turn: by default a third would replace the second, whose failure would then
+# go unsaid.
+concurrency:
+  group: main-report
+  queue: max
+jobs:
+  report:
+    # The script checks both again. Here they save a runner.
+    if: github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # To run the failed jobs again.
+      actions: write
+      issues: write
+    steps:
+      # main's own copy, whichever commit the run was of. Pinned, as the
+      # release's actions are, since this job's token can write.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/main_report.py "$RUN_ID" "$ATTEMPT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}

@@ -3,3 +3,9 @@
 self-hosted-runner:
   labels:
     - ubuntu-26.04
+# Nor about concurrency's queue, which GitHub added after its last release
+# (v1.7.12). Take this out when a newer one knows it.
+paths:
+  .github/workflows/main-report.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
