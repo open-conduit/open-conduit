@@ -68,7 +68,11 @@ func DescribeEvent(typ string, work domain.Work, e domain.Event, postedBy func(a
 		}
 		d.Links = linkTo(p.Key, p.URL)
 		if e.Type == t.IssueClosed {
-			d.Summary = extension.Clip(p.Key+" was closed", extension.MaxEventSummary)
+			d.Summary = p.Key + " was closed"
+			if p.ReopenedAt != nil {
+				d.Summary += ", then reopened"
+			}
+			d.Summary = extension.Clip(d.Summary, extension.MaxEventSummary)
 			break
 		}
 		d.Speaker, d.Author = extension.SpeakerPerson, extension.Clip(p.Author, extension.MaxEventAuthor)

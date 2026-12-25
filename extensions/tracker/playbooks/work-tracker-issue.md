@@ -69,7 +69,7 @@ Re-read the issue and the PR before acting, then take the events in order:
 - **A comment** on the issue or the PR, from someone admitted (see Who is speaking): make a requested change (commit, push), or answer a question. For a request you think is wrong or can't act on, open with what you need from them, as a question, then say why, briefly. Reply where the comment was made (`<tracker>.issue.comment`, `<host>.pr.comment` or `<host>.pr.reply`).
 - **Checks failed**: `<host>.checks` links each failing check. Fix it, push, end with `building`.
 - **Checks passed**: post the report (step 5) if it isn't posted yet, else reply to the feedback you addressed; end with `review`.
-- **PR merged or closed**, or **the issue closed**: end with `finished`.
+- **PR merged or closed**, or **the issue closed**: end with `finished`. An issue that closed may read as open by now: reopened, it is no longer yours to work.
 - **A note or message from the owner**: do what it says.
 
 If you pushed, end with `building`. Otherwise `help` if you asked something, `done` if nothing is left, `review` otherwise.

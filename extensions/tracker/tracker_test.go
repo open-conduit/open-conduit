@@ -3,6 +3,7 @@ package tracker
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +155,14 @@ func TestGenerationAndKeys(t *testing.T) {
 	}
 	if g, p, _ := generation(reopens, t2.Add(time.Hour)); g != generationOf(t2) || p != generationOf(t1) {
 		t.Fatal(g, p)
+	}
+	// A second reopening within a second starts no generation, so it ends none.
+	want := []endedGeneration{{"", "", t1}, {generationOf(t1), "", t2}}
+	if got := endedGenerations(append(reopens, t1.Add(time.Millisecond), t2.Add(time.Millisecond))); !slices.Equal(got, want) {
+		t.Fatalf("ended %+v, want %+v", got, want)
+	}
+	if got := endedGenerations(nil); len(got) != 0 {
+		t.Fatalf("an issue never reopened ended %+v", got)
 	}
 	if k, g, ok := ParseIssueKey(IssueKey("ENG-12", generationOf(t1))); !ok || k != "ENG-12" || g != generationOf(t1) {
 		t.Fatal(k, g, ok)

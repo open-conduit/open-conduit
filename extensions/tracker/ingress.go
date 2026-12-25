@@ -273,9 +273,44 @@ func (g *Ingress) forLiveWork(ctx context.Context, o extension.Observation) (boo
 	return live, err
 }
 
+// missedClose reports whether an unfinished Work has the issue generation that
+// o closes and nobody has told it so. It is still true once o itself has, so a
+// scan goes on listing o until the Work finishes and it never reads as gone.
+//
+// Work made after the issue was reopened didn't miss a close: an operator's
+// claim names an issue by its key alone, which is its first generation's.
+func (g *Ingress) missedClose(ctx context.Context, o extension.Observation, reopened time.Time) (bool, error) {
+	missed := false
+	err := storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
+		missed = false
+		w, err := tx.WorkByCorrelation(*o.Event.CorrelationKey)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		if err != nil || w.State.Terminal() || w.CreatedAt.After(reopened) {
+			return err
+		}
+		// Indexed by Work in the store and over the protocol. A read by key is
+		// not: from an extension's own process it is one of the whole log.
+		events, err := tx.WorkEvents(w.ID, 0, 0)
+		if err != nil {
+			return err
+		}
+		missed = !slices.ContainsFunc(events, func(a domain.AcceptedEvent) bool {
+			k := a.Event.CorrelationKey
+			return a.Event.Type == o.Event.Type && k != nil && *k == *o.Event.CorrelationKey && a.Event.DeliveryID != o.Event.DeliveryID
+		})
+		return nil
+	})
+	return missed, err
+}
+
 // Push normalizes one verified delivery: it reads the issues and comments
 // the delivery reports back from the service (read-only), so push yields the
-// same observations reconcile would, plus the one-shot raw delivery Event.
+// same observations reconcile would, plus the one-shot raw delivery Event. A
+// close that nobody saw before the issue was reopened is left to reconcile
+// (closes): a scan under way may have read the issue while it was closed, and
+// would tell its Work a second time.
 func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.Delivery) (extension.PushResult, error) {
 	var out extension.PushResult
 	if err := g.checkSource(src); err != nil {
@@ -439,7 +474,8 @@ func scanStart(id string) (time.Time, bool) {
 // Reconcile returns one bounded page of a generation. A generation lists the
 // entry's issues in stable creation order (open ones and those closed or
 // updated within the horizon) and reads each listed issue's comments, then
-// the issues live Work owns that the listing left out, with theirs. Older
+// the issues live Work owns that the listing left out, with theirs. With
+// either it gives the closes the issue's Work missed (closes). Older
 // closed issues nobody works on age out as generic absence, which carries no
 // meaning.
 // Complete certifies that the listing was read to its end in this
@@ -534,6 +570,9 @@ func (p *pageRead) observe(ctx context.Context, issue Issue, takes func(context.
 	} else if ok {
 		p.snap.Observations = append(p.snap.Observations, o)
 	}
+	if err := p.closes(ctx, issue); err != nil {
+		return err
+	}
 	comments, err := p.g.svc.Comments(ctx, issue.Key)
 	p.units++
 	if err != nil && !errors.Is(err, ErrNotFound) {
@@ -551,6 +590,31 @@ func (p *pageRead) observe(ctx context.Context, issue Issue, takes func(context.
 		if ok, err := takes(ctx, o); err != nil {
 			return err
 		} else if ok {
+			p.snap.Observations = append(p.snap.Observations, o)
+		}
+	}
+	return nil
+}
+
+// closes adds the close of each earlier generation of an issue whose Work
+// missed it: the issue was closed and reopened since the last scan, and no
+// delivery told of the close in between.
+func (p *pageRead) closes(ctx context.Context, issue Issue) error {
+	if p.g.o.Store == nil {
+		return nil
+	}
+	h, err := p.n.history(ctx, issue.Key)
+	if err != nil {
+		return err
+	}
+	for _, e := range endedGenerations(h.Reopens) {
+		o, err := p.n.endedObservation(ctx, issue, h, e)
+		if err != nil {
+			return err
+		}
+		if missed, err := p.g.missedClose(ctx, o, e.reopened); err != nil {
+			return err
+		} else if missed {
 			p.snap.Observations = append(p.snap.Observations, o)
 		}
 	}
