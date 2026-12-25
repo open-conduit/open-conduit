@@ -180,6 +180,7 @@ var (
 	tsPattern      = regexp.MustCompile(`^[0-9]{1,12}\.[0-9]{1,9}$`)
 	mentionPattern = regexp.MustCompile(`<@([A-Z0-9]{2,32})(?:\|[^>]*)?>`)
 	threadKey      = regexp.MustCompile(`^channel/([A-Z0-9]{2,32})/thread/([0-9]{1,12}\.[0-9]{1,9})$`)
+	joinedKey      = regexp.MustCompile(`^(channel/[A-Z0-9]{2,32}/thread/[0-9]{1,12}\.[0-9]{1,9})/joined/([0-9]{1,12}\.[0-9]{1,9})$`)
 	postedKey      = regexp.MustCompile(`^(channel/[A-Z0-9]{2,32}/thread/[0-9]{1,12}\.[0-9]{1,9})/posted/([a-z][a-z0-9_-]{0,62})(?:/generation/([2-9]|[1-9][0-9]{1,8}))?$`)
 )
 
@@ -193,6 +194,23 @@ func ParseThreadKey(key string) (channel, thread string, ok bool) {
 		return "", "", false
 	}
 	return m[1], m[2], true
+}
+
+// JoinedKey says that a conversation joined its thread partway, at the reply
+// ts that started it (a mention): the conversation holds it beside the
+// thread's key. No message carries it.
+func JoinedKey(channel, thread, ts string) string {
+	return ThreadKey(channel, thread) + "/joined/" + ts
+}
+
+// ParseJoinedKey splits a JoinedKey.
+func ParseJoinedKey(key string) (channel, thread, ts string, ok bool) {
+	m := joinedKey.FindStringSubmatch(key)
+	if m == nil {
+		return "", "", "", false
+	}
+	channel, thread, ok = ParseThreadKey(m[1])
+	return channel, thread, m[2], ok
 }
 
 // PostedKey says that Work on binding posted the thread: the posting Work

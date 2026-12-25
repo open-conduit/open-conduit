@@ -581,7 +581,8 @@ func runChildren(kids []domain.Work, rec progressRecord) []domain.Work {
 
 // messagesSince are the messages people wrote after sequence after that were
 // routed to w as input in its own thread, oldest first. An edit or a deletion
-// is none.
+// is none, and nor is a message only kept in w's history (predates): no run
+// takes it in, so none has anything to show on it.
 func (p *Projector) messagesSince(tx storage.Tx, w domain.Work, channel, thread string, after uint64) ([]personMessage, error) {
 	var out []personMessage
 	for {
@@ -592,7 +593,7 @@ func (p *Projector) messagesSince(tx storage.Tx, w domain.Work, channel, thread 
 		for _, a := range page {
 			after = a.Sequence
 			e := a.Event
-			if e.Type != TypeMessageHuman || e.Source != p.o.Settings.Namespace || !a.Routed || a.RoutedWorkID != w.ID || e.Data.Schema != SchemaMessage {
+			if e.Type != TypeMessageHuman || e.Source != p.o.Settings.Namespace || !a.Routed || a.RoutedWorkID != w.ID || a.Disposition == extension.DispositionAttach || e.Data.Schema != SchemaMessage {
 				continue
 			}
 			var pl MessagePayload

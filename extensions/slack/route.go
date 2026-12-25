@@ -115,6 +115,8 @@ func (s Settings) asks(p MessagePayload) bool {
 //     cannot start an event loop. The Work's own replies are kept in its
 //     history (DeliverNone).
 //   - Deletions are recorded but are not input.
+//   - What was written before a conversation joined its thread is kept in
+//     its history (DeliverNone), however late it is found (predates).
 //
 // A thread a Work posted (TypeThreadOpened, which the projector accepts when a post is made) is
 // attached to that Work without being its input. Later messages in a thread
@@ -196,8 +198,13 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		if note != "" {
 			reason += " (" + note + ")"
 		}
-		return extension.RouteDecision{Match: true, Kind: WorkKind, Reason: reason, Display: Display(p, r.name(e.Source, p.User))}, nil
+		d := extension.RouteDecision{Match: true, Kind: WorkKind, Reason: reason, Display: Display(p, r.name(e.Source, p.User))}
+		if !p.Root {
+			d.AttachKeys = []domain.CorrelationKey{{Source: e.Source, ExternalID: JoinedKey(channel, thread, p.TS)}}
+		}
+		return d, nil
 	}
+	before := predates(p, *in.Work, e.Source, channel, thread)
 	switch e.Type {
 	case TypeMessageHuman:
 		if p.Deleted {
@@ -209,6 +216,9 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		d := extension.RouteDecision{Match: true, Renew: s.renews(p, posted, poster), Reason: "a person wrote in the thread"}
 		if posted {
 			d.Reason, d.Deliver = "a person replied to a post of this Work", extension.DeliverCurrent
+		}
+		if before {
+			d.Reason, d.Deliver, d.Renew = beforeJoining, extension.DeliverNone, false
 		}
 		// The thread's first message says what the Work is when it was
 		// edited, or when the Work has no display yet: Work from before
@@ -235,6 +245,9 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 			}
 			return extension.Skip("the app's own message"), nil
 		}
+		if before {
+			return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: beforeJoining}, nil
+		}
 		d := extension.RouteDecision{Match: true, Reason: "another Work's reply in the thread"}
 		if posted {
 			d.Deliver = extension.DeliverCurrent
@@ -242,6 +255,32 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		return d, nil
 	}
 	return extension.Skip(e.Type + " is not passed to the agent"), nil
+}
+
+// beforeJoining is why a message that predates its conversation is no input.
+const beforeJoining = "written before the conversation joined the thread"
+
+// predates reports whether message p was last written, or edited, before
+// conversation w joined the thread partway (JoinedKey). Its agent read the
+// thread as it stood when it joined, so the message is no news to it, though
+// a scan that reads the thread for the first time finds it only now (issue
+// #1419). Slack's own times decide, never when the Work was made: a mention
+// can be taken in long after it was written, and what followed it is input.
+//
+// Nothing predates a conversation its thread's first message started, or
+// Work in a thread it posted, and neither has the key. Nor does a
+// conversation from before the key was recorded, which hears everything.
+func predates(p MessagePayload, w domain.Work, source, channel, thread string) bool {
+	said := p.TS
+	if p.Edited != "" {
+		said = p.Edited
+	}
+	for _, k := range w.CorrelationKeys {
+		if c, t, joined, ok := ParseJoinedKey(k.ExternalID); ok && k.Source == source && c == channel && t == thread {
+			return tsAfter(joined, said)
+		}
+	}
+	return false
 }
 
 // renews reports whether a person's message p, input for live Work, gives it
