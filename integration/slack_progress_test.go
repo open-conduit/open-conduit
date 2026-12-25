@@ -15,6 +15,8 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	sl "github.com/open-conduit/open-conduit/extensions/slack"
+	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -703,4 +705,183 @@ func TestSlackProgressFollowsAMessagePostedBeforeAnUpgrade(t *testing.T) {
 	plan("Working", "complete", "eyes")
 	e.moveWork(w.ID, domain.WorkCompleted)
 	plan("Done", "complete", "white_check_mark")
+}
+
+// doctor runs the Slack extension itself, as the daemon composes it, over the
+// env's store and fake: pass is one projection pass, and check the doctor
+// line. Each call is a daemon that has just started, so check reads only what
+// was kept.
+func (e *slEnv) doctor() (pass func(), check func() inproc.CheckResult) {
+	e.t.Helper()
+	x := sl.New()
+	e.t.Cleanup(x.Stop)
+	accept := func(tx storage.Tx, scope, parent domain.ID, ev domain.Event) (domain.AcceptedEvent, bool, error) {
+		ev.ID = domain.ID(protocol.EmittedEventID(ev.Source, ev.DeliveryID))
+		return runtime.AcceptDerivedInTx(tx, e.clock.Now(), runtime.CausalLimits{MaxDepth: 32, PerMinute: 128}, scope, parent, ev)
+	}
+	if err := x.Start(context.Background(), inproc.Host{Store: e.store, Now: e.clock.Now, AcceptDerivedInTx: accept,
+		Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
+			return map[string]string{sl.SecretBotToken: "xoxb-test"}, nil
+		}}); err != nil {
+		e.t.Fatal(err)
+	}
+	x.Configure(context.Background(), protocol.ConfigureParams{Entries: []protocol.ConfigEntry{{ScopeID: slScope, Type: sl.Type, Name: "helpdesk",
+		Connection: &protocol.ConnectionEntry{ID: "slack", Type: sl.Type, Config: json.RawMessage(`{"api_url":"` + e.fake.URL + `"}`), Secrets: []string{sl.SecretBotToken}},
+		Config:     json.RawMessage(slExtensionConfigFor(e.channels, e.extra)), Secrets: []string{"signing"}}}})
+	pass = func() {
+		e.t.Helper()
+		for _, task := range x.Tasks() {
+			if task.Name == "projection" {
+				if _, err := task.Plan(context.Background()); err != nil {
+					e.t.Fatal(err)
+				}
+			}
+		}
+	}
+	return pass, func() inproc.CheckResult { return x.Checks()[0].Run(context.Background(), protocol.CheckConfig{}) }
+}
+
+// refusals are what Work's history says Slack refused, as a person reads it.
+func (e *slEnv) refusals(work domain.ID) []string {
+	e.t.Helper()
+	var out []string
+	e.read(func(tx storage.Tx) error {
+		w, err := tx.Work(work)
+		if err != nil {
+			return err
+		}
+		all, err := tx.WorkEvents(work, 0, 0)
+		for _, a := range all {
+			if a.Event.Type != sl.TypeRefused {
+				continue
+			}
+			d, ok := sl.DescribeEvent(w, a.Event, nil, nil)
+			if !ok || d.Validate() != nil {
+				e.t.Fatalf("described as %+v: %v", d, d.Validate())
+			}
+			out = append(out, d.Summary)
+		}
+		return err
+	})
+	return out
+}
+
+// Slack refusing a run's progress message, or a change to it, is said in
+// doctor and in the Work's history, with Slack's error and its detail
+// (#1401). Doctor still says so passes later, once the run is over and after
+// a restart, and stops a day on. The refusal is no input for the agent, what
+// was refused isn't sent again, and the reaction and the reply arrive as they
+// would have.
+func TestSlackSaysWhenAProgressMessageIsRefused(t *testing.T) {
+	const said = "unsupported block type: plan"
+	for name, c := range map[string]struct {
+		update  bool
+		doctor  string
+		history []string
+	}{
+		"the post":  {false, "chat.postMessage answered invalid_blocks (" + said + ")", []string{"Slack refused the progress message: invalid_blocks (" + said + ")"}},
+		"an update": {true, "chat.update answered invalid_blocks (" + said + ")", []string{"Slack refused a change to the progress message: invalid_blocks (" + said + ")"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, root, work := startedThread(t, "")
+			pass, check := e.doctor()
+			attempt := e.startAttempt(work)
+			e.moveWork(work, domain.WorkRunning)
+			e.handOff("child/1", work, "specialist", "Read the traces", domain.WorkRunning)
+			if c.update {
+				pass()
+				if got := check(); strings.Contains(strings.Join(got.Items, "\n"), "refused") {
+					t.Fatalf("doctor before a refusal: %+v", got)
+				}
+				e.fake.FailNextUpdate("refuse:invalid_blocks:" + said)
+				e.moveWork("child/1", domain.WorkCompleted)
+			} else {
+				e.fake.FailNextPost("refuse:invalid_blocks:" + said)
+			}
+			pass()
+			reported := func(when string) {
+				t.Helper()
+				got := check()
+				if items := strings.Join(got.Items, "\n"); got.Status != inproc.CheckWarn || got.Code != "progress_refused" || !strings.Contains(items, c.doctor) || !strings.Contains(items, "of 1 run in the last day") || !strings.Contains(items, string(work)) {
+					t.Fatalf("doctor %s: %+v", when, got)
+				}
+			}
+			reported("after the refusal")
+			e.wantReaction(root, "eyes")
+			e.route()
+			if q := e.queued(work); len(q) != 1 {
+				t.Fatalf("queued for the agent: %v, want the person's message alone", q)
+			}
+
+			posts, updates := e.fake.Calls("chat.postMessage"), e.fake.Calls("chat.update")
+			pass()
+			pass()
+			if p, u := e.fake.Calls("chat.postMessage"), e.fake.Calls("chat.update"); p != posts || u != updates {
+				t.Fatalf("what Slack refused was sent again: %d posts and %d updates, had %d and %d", p, u, posts, updates)
+			}
+			reported("passes later")
+			if got := e.refusals(work); !slices.Equal(got, c.history) {
+				t.Fatalf("history: %q, want %q", got, c.history)
+			}
+
+			e.finishAttempt(attempt, domain.WorkCompleted, "A slow query.")
+			pass()
+			pass()
+			e.wantReaction(root, "white_check_mark")
+			e.reply(root, "A slow query.")
+			want := 0
+			if c.update {
+				want = 1
+			}
+			shown := e.progress(root)
+			if len(shown) != want {
+				t.Fatalf("progress messages: %+v, want %d", shown, want)
+			}
+			if c.update {
+				if title, _, _ := planOf(t, shown[0]); title != "Done" {
+					t.Fatalf("the next change wasn't shown: %q", title)
+				}
+			}
+			if rec := e.progressRecord(); rec["done"] != true {
+				t.Fatalf("the ended run was not retired: %v", rec)
+			}
+			pass, check = e.doctor()
+			pass()
+			reported("after the run and a restart")
+			if got := e.refusals(work); !slices.Equal(got, c.history) {
+				t.Fatalf("history after the run: %q, want %q", got, c.history)
+			}
+			e.clock.t = e.clock.t.Add(25 * time.Hour)
+			if got := check(); strings.Contains(strings.Join(got.Items, "\n"), "refused") {
+				t.Fatalf("doctor a day on: %+v", got)
+			}
+		})
+	}
+}
+
+// Slack refusing the last change of a run that is over leaves nothing to
+// send: the run is retired, not tried again on every pass. A plan refused
+// over and over for one reason is said once in the history.
+func TestSlackProgressStopsAtARefusedChange(t *testing.T) {
+	e, _, work := startedThread(t, "")
+	e.moveWork(work, domain.WorkRunning)
+	e.handOff("child/1", work, "specialist", "Read the traces", domain.WorkRunning)
+	e.converge()
+	e.fake.FailNextUpdate("refuse:invalid_blocks")
+	e.moveWork("child/1", domain.WorkCompleted)
+	e.converge()
+	e.fake.FailNextUpdate("refuse:invalid_blocks")
+	e.moveWork(work, domain.WorkCompleted)
+	e.converge()
+	e.converge()
+	if n := e.fake.Calls("chat.update"); n != 2 {
+		t.Fatalf("updates sent: %d, want one for each change", n)
+	}
+	if rec := e.progressRecord(); rec["done"] != true {
+		t.Fatalf("the ended run was not retired: %v", rec)
+	}
+	e.route()
+	if got := e.refusals(work); !slices.Equal(got, []string{"Slack refused a change to the progress message: invalid_blocks"}) {
+		t.Fatalf("history: %q", got)
+	}
 }

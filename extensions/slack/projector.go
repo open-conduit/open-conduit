@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"sort"
 	"strings"
@@ -53,6 +54,8 @@ type ProjectorOptions struct {
 	Client   *Client
 	Settings Settings
 	Now      func() time.Time
+	// Log is told of a progress message Slack refuses; nil logs nothing.
+	Log *slog.Logger
 	// SearchDelay is how long after an ambiguous post the marker search
 	// waits, so the thread listing reflects a reply that was created
 	// (default 30s).
@@ -71,10 +74,12 @@ type ProjectorOptions struct {
 	// Accept accepts an Event of the extension's sealed families: the
 	// TypeThreadOpened that gives a posting Work the thread of its new
 	// top-level message, in the transaction that records the post as made,
-	// and a reply's TypeFeedback. It is derived from parent when there is
-	// one, else a root (inproc.Host.AcceptDerivedInTx and AcceptInTx). nil:
+	// a reply's TypeFeedback and a refused progress message's TypeRefused.
+	// It is derived from parent when there is one, else a root
+	// (inproc.Host.AcceptDerivedInTx and AcceptInTx). nil:
 	// top-level posts are refused, since their thread could not become the
-	// Work's, and feedback presses are not taken.
+	// Work's, feedback presses are not taken, and a refused progress
+	// message is missing from the Work's history.
 	Accept func(tx storage.Tx, scope, parent domain.ID, e domain.Event) error
 	// Cancel cancels a conversation's Work when a person the entry's
 	// progress stop lists presses a progress message's Stop button
@@ -563,10 +568,11 @@ func (p *Projector) opened(tx storage.Tx, rec intentRecord) error {
 }
 
 // IntentState is an intent's durable record: its state, the thread it is
-// for, the posted message's ts, and a refusal's code and what Slack said
-// about it.
+// for, the posted message's ts, a refusal's code and what Slack said about
+// it, and when the post was last attempted.
 type IntentState struct {
 	State, Channel, Thread, TS, Code, Detail string
+	AttemptedAt                              time.Time
 }
 
 // Lookup reads an intent's durable record (State is "" when unknown).
@@ -577,7 +583,7 @@ func (p *Projector) Lookup(ctx context.Context, id string) (IntentState, error) 
 		_, e := p.get(tx, intentKey(id), &rec)
 		return e
 	})
-	return IntentState{State: rec.State, Channel: rec.Channel, Thread: rec.Thread, TS: rec.TS, Code: rec.Code, Detail: rec.Detail}, err
+	return IntentState{State: rec.State, Channel: rec.Channel, Thread: rec.Thread, TS: rec.TS, Code: rec.Code, Detail: rec.Detail, AttemptedAt: rec.AttemptedAt}, err
 }
 
 func replyDeclaration(x domain.Execution) (ReplyDeclaration, bool) {

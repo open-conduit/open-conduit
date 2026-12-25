@@ -97,8 +97,9 @@ func NewTools(o ToolsOptions) (*Tools, error) {
 
 // Registration is the toolbelt registration. The tools emit no Events
 // through the toolbelt: a post's TypeThreadOpened is accepted by the
-// projector when the post is made, and a reply's TypeFeedback when a person
-// presses its feedback buttons. The families are declared and sealed here so
+// projector when the post is made, a reply's TypeFeedback when a person
+// presses its feedback buttons, and TypeRefused when Slack refuses a message
+// of the projector's own. The families are declared and sealed here so
 // the builtin emit refuses them, as the package manifest's sealed families do.
 func (t *Tools) Registration() extension.Registration {
 	h := func(f func(context.Context, *bound, json.RawMessage) (any, error)) func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
@@ -119,7 +120,7 @@ func (t *Tools) Registration() extension.Registration {
 		}
 	}
 	return extension.Registration{Version: extension.ContractVersion, Name: Type,
-		EventTypes: []string{TypeThreadOpened, TypeFeedback}, SealedEventTypes: []string{TypeThreadOpened, TypeFeedback},
+		EventTypes: []string{TypeThreadOpened, TypeFeedback, TypeRefused}, SealedEventTypes: []string{TypeThreadOpened, TypeFeedback, TypeRefused},
 		Operations: []extension.Operation{
 			{Name: OpContext, Handler: h(t.context)},
 			{Name: OpThread, Handler: h(t.thread)},

@@ -94,6 +94,17 @@ func DescribeEvent(work domain.Work, e domain.Event, name func(user string) stri
 			d.Summary = "marked the reply as not helpful"
 		}
 		d.Links = threadLinks(p.Team, p.Channel, p.Thread, p.Message)
+	case TypeRefused:
+		var p Refused
+		if e.Data.Schema != SchemaRefused || json.Unmarshal(e.Data.Data, &p) != nil {
+			return d, false
+		}
+		what := "the " + p.Message + " message"
+		if p.Method == methodUpdate {
+			what = "a change to " + what
+		}
+		d.Summary = extension.Clip("Slack refused "+what+": "+saidOf(p.Code, p.Detail), extension.MaxEventSummary)
+		d.Links = threadLinks(p.Team, p.Channel, p.Thread, "")
 	default:
 		return d, false
 	}

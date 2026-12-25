@@ -38,6 +38,10 @@ const (
 	// the reply; the route keeps it in that Work's history without making
 	// it input. The family is sealed, so no executor can emit one.
 	TypeFeedback = "slack.feedback"
+	// TypeRefused is Slack refusing a message the projector sent for a Work,
+	// with nobody else to tell (Refused). The projector accepts it on that
+	// Work; like TypeFeedback it is history, never input, and sealed.
+	TypeRefused = "slack.refused"
 )
 
 // Payload schemas.
@@ -48,6 +52,8 @@ const (
 	SchemaThreadOpened = "slack.thread.opened.v1"
 	// SchemaFeedback is TypeFeedback's payload (Feedback).
 	SchemaFeedback = "slack.feedback.v1"
+	// SchemaRefused is TypeRefused's payload (Refused).
+	SchemaRefused = "slack.refused.v1"
 )
 
 // FeedbackLoss is the declared loss limitation of TypeFeedback.
@@ -79,6 +85,28 @@ type Feedback struct {
 	Intent    string `json:"intent,omitempty"`
 	// PressedAt is the press's action_ts.
 	PressedAt string `json:"pressed_at"`
+}
+
+// RefusedLoss is the declared loss limitation of TypeRefused.
+const RefusedLoss = "accepted by the projector as Slack answers its call; Slack keeps no record of a call it refused, so nothing upstream re-derives it"
+
+// RefusedProgress is the Refused.Message of a run's progress message.
+const RefusedProgress = "progress"
+
+// Refused is the SchemaRefused payload: which message for which thread Slack
+// refused, and what it said.
+type Refused struct {
+	Namespace string `json:"namespace"`
+	Team      string `json:"team,omitempty"`
+	Channel   string `json:"channel"`
+	Thread    string `json:"thread"`
+	// Message is what the message was (RefusedProgress).
+	Message string `json:"message"`
+	// Method is the Web API method Slack refused, Code its error and Detail
+	// what it said about it, sanitized (APIError).
+	Method string `json:"method"`
+	Code   string `json:"code"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // ThreadOpenedLoss is the declared loss limitation of TypeThreadOpened.

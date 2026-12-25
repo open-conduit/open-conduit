@@ -182,8 +182,8 @@ func (x *Extension) Registration() extension.Registration {
 }
 
 // accept accepts an Event of a sealed family (a posted thread's
-// TypeThreadOpened, a reply's TypeFeedback) through the host, derived from
-// its cause when it has one (ProjectorOptions.Accept).
+// TypeThreadOpened, a reply's TypeFeedback, a refused message's TypeRefused)
+// through the host, derived from its cause when it has one (ProjectorOptions.Accept).
 func (x *Extension) accept(tx storage.Tx, scope, parent domain.ID, e domain.Event) error {
 	var err error
 	switch {
@@ -338,7 +338,7 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 	if x.h.DryRun {
 		settings.Projection.DryRun = true
 	}
-	projector, err := NewProjector(ProjectorOptions{Store: x.h.Store, Client: client, Settings: settings, Now: x.now,
+	projector, err := NewProjector(ProjectorOptions{Store: x.h.Store, Client: client, Settings: settings, Now: x.now, Log: x.h.Log,
 		Actions: x.h.Actions, Act: x.h.Act, Requests: x.h.Requests, Accept: x.accept, Cancel: x.h.CancelWork, Retry: x.h.Retry,
 		Wake: func() { x.wakeTask("projection") }})
 	if err != nil {
@@ -972,7 +972,7 @@ var rank = map[string]int{inproc.CheckOK: 0, inproc.CheckInfo: 1, inproc.CheckWa
 // check reports registration, rate-limit, reply, receiver and socket state
 // per entry. Reconcile health is the host's reconcile_lag check. It makes
 // no service calls; slack_auth tests credentials.
-func (x *Extension) check(context.Context, protocol.CheckConfig) inproc.CheckResult {
+func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.CheckResult {
 	check := inproc.CheckResult{Name: "slack", Status: inproc.CheckOK, Code: "ok"}
 	raise := func(status, code string) {
 		if rank[status] > rank[check.Status] {
@@ -1015,6 +1015,17 @@ func (x *Extension) check(context.Context, protocol.CheckConfig) inproc.CheckRes
 				note += " (" + cause + ")"
 			}
 			notes = append(notes, note)
+		}
+		if set.Progress {
+			refused, err := s.projector.refusals(ctx)
+			switch {
+			case err != nil:
+				raise(inproc.CheckWarn, "state_unreadable")
+				notes = append(notes, "whether Slack refused progress messages couldn't be read ("+ErrorCode(err)+")")
+			case refused.runs > 0:
+				raise(inproc.CheckWarn, "progress_refused")
+				notes = append(notes, refused.note())
+			}
 		}
 		notes = append(notes, fmt.Sprintf("%d channels, start %s, receiver %s", len(set.Channels), set.Start, set.Receiver))
 		if set.DirectMessages {
