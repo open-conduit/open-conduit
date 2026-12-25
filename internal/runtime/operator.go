@@ -36,9 +36,12 @@ type Hold struct {
 	// (HoldKindBudget) for Work over a budget, "gate" (HoldKindGate) for
 	// Work a start gate held, "admission" (HoldKindAdmission) for Work
 	// beyond its scope's admission limit, "capacity" (HoldKindCapacity) for
-	// Work whose container provider had no room. "" is an operator's hold
-	// or a blocked wait's.
+	// Work whose container provider had no room, "usage_limit"
+	// (HoldKindUsageLimit) for Work whose account is at its usage limit. ""
+	// is an operator's hold or a blocked wait's.
 	Kind string `json:"kind,omitempty"`
+	// Limit is what a usage-limit hold waits for.
+	Limit *LimitHold `json:"limit,omitempty"`
 	// Holder is the registration whose start gate placed a gate hold.
 	Holder string `json:"holder,omitempty"`
 	// Provider is, for a capacity hold, the type of the container provider
@@ -147,6 +150,11 @@ func noLiveAttempt(tx storage.Tx, work domain.ID, allowParked bool) error {
 // ready Work with no live or parked attempt may be rebound; Work never moves
 // scope. The control Event records the binding, the previous bindings and the
 // scheduler's current configuration generation.
+//
+// Work held at a usage limit is rebound to carry on elsewhere, so its hold
+// ends with the move and it starts: the new binding's account is asked about
+// its own limit. A parked attempt of it that was about to resume ends, and
+// what woke it starts the first attempt on the new binding.
 func (c *Control) Rebind(ctx context.Context, workID domain.ID, expected domain.Revision, binding, reason, key string) (event domain.ID, err error) {
 	if !validDelivery(key) || binding == "" {
 		return "", storage.ErrInvalid
@@ -171,7 +179,12 @@ func (c *Control) Rebind(ctx context.Context, workID domain.ID, expected domain.
 		if w.State != domain.WorkReady {
 			return storage.ErrConflict
 		}
-		if e = noLiveAttempt(tx, w.ID, false); e != nil {
+		h, held, e := HoldInTx(tx, w.ID)
+		if e != nil {
+			return e
+		}
+		limited := held && h.Kind == HoldKindUsageLimit
+		if e = noLiveAttempt(tx, w.ID, limited); e != nil {
 			return e
 		}
 		if _, e = effectiveBinding(tx, w.ScopeID, binding); e != nil {
@@ -219,10 +232,44 @@ func (c *Control) Rebind(ctx context.Context, workID domain.ID, expected domain.
 		} else if !errors.Is(er, storage.ErrNotFound) {
 			return er
 		}
+		if limited {
+			if e = retireParkedInTx(tx, w.ID, event); e != nil {
+				return e
+			}
+			return endLimitHoldInTx(tx, c.now(), w, h, "Moved to "+binding+".")
+		}
 		// Advance the revision so a concurrent control sees the change.
 		return tx.PutWork(w, w.Revision)
 	})
 	return
+}
+
+// retireParkedInTx ends ready work's parked attempt, which moved carries on
+// from in a new one. Its wait is over already, or the Work wouldn't be ready,
+// and what ended that is queued.
+func retireParkedInTx(tx storage.Tx, work, moved domain.ID) error {
+	xs, err := tx.ListExecutions(work)
+	if err != nil {
+		return err
+	}
+	for _, x := range xs {
+		if x.State != domain.ExecutionParked {
+			continue
+		}
+		x.State, x.Outcome = domain.ExecutionCancelled, nil
+		if err = tx.PutExecution(x, x.Revision); err != nil {
+			return err
+		}
+		state, err := attemptState(tx, x.ID)
+		if err != nil {
+			return err
+		}
+		state.LaunchState, state.Declaration, state.Excluded, state.InterruptEventID = "cancelled", nil, true, moved
+		if err = putAttemptState(tx, state); err != nil {
+			return err
+		}
+	}
+	return tx.Delete(wakeReadyNamespace, identity(string(work)))
 }
 
 // HoldWork places an operator scheduling hold on nonterminal Work that has
@@ -417,6 +464,16 @@ func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected do
 				if e = passFinishFirstInTx(tx, w.ID, event); e != nil {
 					return e
 				}
+			}
+		}
+		// Releasing a usage-limit hold has the Work tried whatever the
+		// limit says: only that tells whether it still stands.
+		if h.Kind == HoldKindUsageLimit {
+			if e = disarmLimitTimerInTx(tx, w.ID); e != nil {
+				return e
+			}
+			if e = putJSON(tx, limitPassNamespace, identity(string(w.ID)), event); e != nil {
+				return e
 			}
 		}
 		if e = tx.Delete(holdNamespace, identity(string(w.ID))); e != nil {

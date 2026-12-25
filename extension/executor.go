@@ -204,6 +204,13 @@ type Result struct {
 	// result also establishes that the attempt finished. Only failed outcomes
 	// may carry it.
 	RetryHint *RetryHint
+	// Limit says a failed outcome is the account the run signed in with
+	// (AccountExecutor) reaching its usage limit. Nothing is wrong with the
+	// Work: core holds it, with what the turn was given back in its queue,
+	// until the limit lifts, and spends no retry. Core holds the other Work on
+	// the account too. A hint beside it is for a host that knows no limits;
+	// one that does ignores it. Only failed outcomes may carry it.
+	Limit *UsageLimit `json:",omitempty"`
 	// Permanent says a failed outcome is one trying again cannot cure: the
 	// binding, its resource or the executor's own config is wrong, and the
 	// next attempt would fail the same way. Core arms no retry and spends the
@@ -226,7 +233,8 @@ type Result struct {
 	// what it had taken in by then (IntakeExecutor). An executor whose next
 	// attempt may start without the conversation that took an input in (it
 	// failed, and grew too long to go on with) keeps the input itself and
-	// shows it to the new one (MergeInputs).
+	// shows it to the new one (MergeInputs). A turn stopped by a Limit
+	// consumes nothing: everything it was given is presented again.
 	ConsumedInputs []domain.ID
 	// Workspace describes the resource the attempt ran in, when its binding
 	// declared one (B07, 05-02). An executor that acquired a resource reports
@@ -591,6 +599,12 @@ func ValidateResult(r Result) error {
 	}
 	if r.Permanent && r.RetryHint != nil {
 		return fmt.Errorf("%w: a permanent failure with a retry hint", ErrInvalid)
+	}
+	if r.Limit != nil && (r.Outcome.Kind != domain.OutcomeFailed || r.Permanent) {
+		return fmt.Errorf("%w: a usage limit on an outcome that isn't a failure to try again", ErrInvalid)
+	}
+	if r.Limit != nil && (len(r.Limit.Class) > MaxAccountField || !plainText(r.Limit.Class)) {
+		return fmt.Errorf("%w: usage limit class", ErrInvalid)
 	}
 	seen := map[domain.ID]bool{}
 	for _, id := range r.ConsumedInputs {
