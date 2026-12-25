@@ -38,7 +38,7 @@ where=host; [ -f /.dockerenv ] && where=container
 private=hidden; cat "$LAB_STATE/private/operator.token" >/dev/null 2>&1 && private=read
 printf 'resume=%s where=%s home=%s codex_home=%s key=%s private=%s\n' "$resume" "$where" "$HOME" "$CODEX_HOME" "$CODEX_API_KEY" "$private" >> "$f/invocations"
 os context >> "$f/context" 2>&1
-rm -rf "$RUN"/* "$RUN"/.[!.]* 2>/dev/null; ls -A "$RUN" >> "$f/left"
+{ ` + emptyRun + `; } >> "$f/left"
 [ $resume = 0 ] && echo '{"type":"thread.started","thread_id":"thread-1"}'
 mkdir -p "$CODEX_HOME/sessions" && echo '{}' >> "$CODEX_HOME/sessions/rollout-thread-1.jsonl"
 echo '{"type":"turn.started"}'
@@ -132,7 +132,7 @@ func TestDockerCodex(t *testing.T) {
 	if inv := invocations(); len(inv) != 2 || !strings.HasPrefix(inv[1], "resume=1 where=container") {
 		t.Fatalf("the second turn did not resume: %v", inv)
 	}
-	if left, _ := os.ReadFile(filepath.Join(fake, "left")); string(left) != "inbox\ninbox\n" {
+	if left, _ := os.ReadFile(filepath.Join(fake, "left")); string(left) != "left=inbox \nleft=inbox \n" {
 		t.Fatalf("the turns left %q of their run directories, want the inbox alone", left)
 	}
 	if second := l.pinned(); second.ID == pin.ID {

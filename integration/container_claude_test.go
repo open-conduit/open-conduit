@@ -24,8 +24,8 @@ import (
 
 // fakeContainerClaude stands in for claude in the test image. A turn (-p)
 // records where it ran and what it was given, takes its first stream-json
-// message, writes the session's transcript under its config directory and
-// ends the turn. An attach (no -p) does what claude would with the config
+// message, writes the session's transcript under its config directory, empties
+// its run directory and ends the turn. An attach (no -p) does what claude would with the config
 // it finds in its home and the workspace: runs every hook, helper, status
 // line and MCP server command there. Each planted command is a script that
 // notes it ran in $FAKE_DIR and touches a file outside every mount, which
@@ -55,6 +55,8 @@ read -r line
 mkdir -p "$t"
 echo '{"type":"user"}' >> "$t/$session.jsonl"
 echo '{"type":"system","subtype":"init"}'
+RUN=$(grep -o ' [^ ]*/executors/claude-code/runs/[^ ]*' /proc/mounts | head -n 1); RUN=${RUN# }
+{ ` + emptyRun + `; } >> "$f/left"
 printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":1,"total_cost_usd":0.01,"structured_output":{"state":"review","summary":"ok","handoff":"note"}}\n' "$session"
 `
 

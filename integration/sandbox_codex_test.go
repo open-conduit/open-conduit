@@ -54,7 +54,7 @@ t write_operator_codex sh -c 'echo x > "$HOME/.codex/config.toml"'
 fi
 mkdir -p "$CODEX_HOME/sessions" && echo '{}' >> "$CODEX_HOME/sessions/rollout-thread-1.jsonl"
 echo "resume=$resume" >> ./invocations
-rm -rf "$RUN"/* "$RUN"/.[!.]* 2>/dev/null; ls -A "$RUN" >> ./left
+{ ` + emptyRun + `; } >> ./left
 echo '{"type":"turn.started"}'
 printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"state\":\"review\",\"summary\":\"ok\",\"handoff\":\"note\",\"report\":\"\"}"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
@@ -154,7 +154,7 @@ func TestSandboxCodexIsolation(t *testing.T) {
 	if inv, _ := os.ReadFile(filepath.Join(l.ws, "invocations")); string(inv) != "resume=0\nresume=1\n" {
 		t.Fatalf("the second segment did not resume the thread: %q", inv)
 	}
-	if left, _ := os.ReadFile(filepath.Join(l.ws, "left")); string(left) != "inbox\ninbox\n" {
+	if left, _ := os.ReadFile(filepath.Join(l.ws, "left")); string(left) != "left=inbox \nleft=inbox \n" {
 		t.Fatalf("the turns left %q of their run directories, want the inbox alone", left)
 	}
 	if len(l.pins) != 2 {

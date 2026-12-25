@@ -24,15 +24,17 @@ import (
 )
 
 // drillClaude plays claude -p on the remote: it takes the prompt, writes
-// its init line, counts its start and waits for its release, then ends
-// the turn with a status.
+// its init line, counts its start and waits for its release, then empties
+// its run directory and ends the turn with a status.
 const drillClaude = `#!/bin/sh
 R=$DRILL_ROOT
+for a in "$@"; do [ "$p" = --mcp-config ] && RUN=${a%/*}; p=$a; done
 IFS= read -r line
 echo '{"type":"system","subtype":"init","model":"drill","note":"before the takeover"}'
 echo x >> "$R/starts"
 : > "$R/started"
 while [ ! -e "$R/release" ]; do sleep 0.05; done
+` + drillEmpty + `
 echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"carried on"}],"usage":{"input_tokens":1,"output_tokens":1}}}'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"carried on","num_turns":1,"total_cost_usd":0.01,"structured_output":{"state":"review","summary":"carried on off the host","handoff":"note"}}'
 `
@@ -41,12 +43,14 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"carried on
 // with its status its last message.
 const drillCodex = `#!/bin/sh
 R=$DRILL_ROOT
+for a in "$@"; do [ "$p" = --output-schema ] && RUN=${a%/*}; p=$a; done
 cat > /dev/null
 echo '{"type":"thread.started","thread_id":"thread-drill"}'
 echo '{"type":"turn.started"}'
 echo x >> "$R/starts"
 : > "$R/started"
 while [ ! -e "$R/release" ]; do sleep 0.05; done
+` + drillEmpty + `
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"carried on"}}'
 printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"state\":\"review\",\"summary\":\"carried on off the host\",\"handoff\":\"note\",\"report\":\"\"}"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
@@ -148,6 +152,7 @@ func agentTakeover(t *testing.T, executor, fake, api, early string) {
 	if starts, _ := os.ReadFile(filepath.Join(o.root, "starts")); strings.Count(string(starts), "x") != 1 {
 		t.Fatalf("the turn started %q times, want once", starts)
 	}
+	o.emptied(t)
 	// The transcript is the run's whole output, from before the takeover,
 	// settled in the successor's run directory and not the old host's.
 	found := false
