@@ -196,12 +196,15 @@ That leaves nothing to clean up for ever, and work lost with it is said to be lo
    Before the host removes containers, it runs a resource reconcile pass when any of them had its workspace at a site, and tells the provider that the site is leaving.
    The provider removes a workspace that can go, and looks at one that can't, or whose Work goes on.
    The resource reconcile itself never removes such a container: it only checks that it has stopped.
-   The removal waits for that one pass and no longer, so a site that can't be reached doesn't hold its machine for ever.
+   A workspace the provider can't look at, because the site doesn't answer, is reported `unsettled` with the cause, which the daemon logs with the run and the site.
+   The container then stays, stopped, and each later pass asks again, for up to a minute from the first failure.
+   After that it is removed all the same, so a site that can't be reached doesn't hold its machine for ever.
+   A machine can take several passes to go, and stops answering as it does, so a look that fails never undoes an earlier one.
 2. **The provider hears that the site is gone.**
    The container provider answers `ErrSiteGone` for a placement whose machine it knows was destroyed.
    `ErrSiteUnavailable` alone still means "try again".
 3. **What was lost is recorded** in the run's history (`losses`) and the log: the owner, the resource, the site, a line for a person and a reason.
-   The reasons are `uncommitted`, `unpushed`, `unreadable` (a [set-aside](#when-git-doesnt-answer) one included), and `unchecked` when the machine went before anything could look.
+   The reasons are `uncommitted`, `unpushed`, `unreadable` (a [set-aside](#when-git-doesnt-answer) one included), and `unchecked` when the machine went before anything could look, with the cause of the last failed look when there was one.
    The host takes a loss only from the provider it gave that run at that site, which it records with the attempt before the provider makes anything there.
    A loss from any other is refused and only logged.
    A provider says each loss once, so its report crosses the protocol even when the pass failed for other leases.
@@ -275,7 +278,7 @@ With a `checkout`, the provider ignores the site and makes the workspace on the 
   A retry waits a minute after the first failure, doubling to an hour, and each site command of a reconcile is bounded to a minute, so a site that is down or hangs doesn't hold up other leases.
   The sweep doesn't reach sites.
 - **A site that is gone.**
-  The provider keeps the clone's last known status on the lease, from when the host says the site is leaving and from when it starts to retain the clone.
+  The provider keeps the clone's last known status on the lease, from when the host says the site is leaving and from when it starts to retain the clone, until a run goes on in the clone.
   After the site was said to be leaving, it asks once whether the site is still there, waiting as a failed cleanup does if it can't tell.
   A standing remote is, and the clone stays as it was.
   At a site that is gone, the lease is dropped, and what the last look saw that no remote has is reported lost, with its counts ("lost 1 uncommitted path and 2 unpushed commits").

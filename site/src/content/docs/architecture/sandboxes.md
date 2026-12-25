@@ -689,7 +689,7 @@ At start, every resource interval and whenever a run ends or parks, the daemon r
   Their detach or the wake's launch removes them.
 - A pending or running execution keeps its own, the stopped container of a segment that recovery may adopt among them.
 - The host-wide listing also reports what the provider made for an execution that would outlive it (a network, a volume), so what a launch or removal cut short left goes too once its execution is over.
-- A container whose workspace is at a site is stopped, and the workspace settled by its resource provider, before it is removed, since its machine may go with it ([a site that goes for good](../workspaces/#a-site-that-goes-for-good)).
+- A container whose workspace is at a site is stopped, and the workspace settled by its resource provider, before it is removed, since its machine may go with it. It stays for up to a minute more while the workspace can't be looked at ([a site that goes for good](../workspaces/#a-site-that-goes-for-good)).
 - The daemon logs how many it removed, and a pass that fails is the `containers` diagnostic `reconcile_failed`, with its cause.
 
 **Collect before removing.**

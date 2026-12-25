@@ -166,11 +166,13 @@ type lease struct {
 	NextAttempt   time.Time `json:"next_attempt,omitempty"`
 	RetentionOver bool      `json:"retention_over,omitempty"`
 	// Checked is what a site lease's workspace held when it was last
-	// looked at before its site might go, nil when it hasn't been. Leaving
+	// looked at before its site might go, nil when it hasn't been, and
+	// CheckFailed why the last look failed, if it did. Leaving
 	// says the site might have gone since, so Reconcile asks. SiteGone says
 	// it has, while the Work the lease is of goes on: nothing is there any
 	// more, and the Work's next attempt makes the workspace elsewhere.
 	Checked     *siteCheck `json:"checked,omitempty"`
+	CheckFailed string     `json:"check_failed,omitempty"`
 	Leaving     bool       `json:"site_leaving,omitempty"`
 	SiteGone    bool       `json:"site_gone,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
@@ -1052,9 +1054,14 @@ func (p *Provider) Lookup(ctx context.Context, o extension.ResourceOwner, ref st
 	} else if info, ok := p.lookAtSite(ctx, l); ok {
 		w.Head, w.snapshot = info.head, info.snapshot
 	}
+	changed := l.Checked != nil || l.CheckFailed != ""
+	l.forgetLook() // A run goes on in it from here.
 	if perWork(l.Mode) && !slices.Contains(l.Holders, o.ExecutionID) {
 		l.Owner = o
 		l.Holders = append(l.Holders, o.ExecutionID)
+		changed = true
+	}
+	if changed {
 		if err = p.save(&l); err != nil {
 			return extension.Resource{}, err
 		}

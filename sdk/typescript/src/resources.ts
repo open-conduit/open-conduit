@@ -347,7 +347,10 @@ export interface ResourceOwnerStatus {
   /**
    * The host is about to remove the container the owner's run had at a
    * site, and the machine may go with it: the last sure chance to look at
-   * what is there, so reconcile can say what was lost if it goes.
+   * what is there, so reconcile can say what was lost if it goes. Report
+   * one you can't look at in unsettled. A machine can take several passes to
+   * go and answer only the first, so a look that fails says nothing against
+   * an earlier one.
    */
   siteLeaving: boolean;
 }
@@ -379,6 +382,15 @@ export interface ResourceLossReport {
   summary?: string;
 }
 
+/** A resource at a leaving site that a pass could neither settle nor look at (extension.ResourceUnsettled). */
+export interface ResourceUnsettledReport {
+  owner: ResourceOwner;
+  ref: string;
+  site: string;
+  /** Why, in one line for a person, with no credential in it. The host logs it. */
+  cause: string;
+}
+
 /** What one reconcile pass did (extension.ResourceReport). */
 export interface ReconcileReport {
   active: number;
@@ -391,9 +403,14 @@ export interface ReconcileReport {
   /** Sites that answered Code.SiteGone and that the provider keeps nothing at any more. */
   gone?: string[];
   /**
+   * What the pass couldn't look at before its site goes (siteLeaving). The
+   * host keeps the site's container for another pass, within a limit.
+   */
+  unsettled?: ResourceUnsettledReport[];
+  /**
    * The pass also failed for some leases. Return this rather than throwing
-   * when there is something in lost or gone: a throw discards the report,
-   * and a loss is said only once. The host counts the pass as failed.
+   * when there is something in lost, gone or unsettled: a throw discards the
+   * report, and a loss is said only once. The host counts the pass as failed.
    */
   failed?: boolean;
 }
@@ -990,6 +1007,16 @@ function reportOut(r: ReconcileReport): ResourceReport {
         }
       : {}),
     ...(r.gone?.length ? { gone: [...r.gone] } : {}),
+    ...(r.unsettled?.length
+      ? {
+          unsettled: r.unsettled.map((u) => ({
+            owner: u.owner,
+            ref: u.ref,
+            site: u.site,
+            cause: u.cause,
+          })),
+        }
+      : {}),
     ...(r.failed ? { failed: true } : {}),
   };
 }

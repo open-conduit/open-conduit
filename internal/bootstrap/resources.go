@@ -453,20 +453,25 @@ func (d *daemon) reconcileResources(c *components) {
 
 // reconcileProviders runs one reconcile pass of every resource provider,
 // one pass at a time. leaving are the executions whose containers the
-// caller removes next (ResourceOwnerStatus.SiteLeaving), nil for none.
-func (d *daemon) reconcileProviders(ctx context.Context, c *components, leaving map[domain.ID]bool) {
+// caller removes next (ResourceOwnerStatus.SiteLeaving), nil for none. It
+// returns what of theirs the pass couldn't settle or look at.
+func (d *daemon) reconcileProviders(ctx context.Context, c *components, leaving map[domain.ID]runtime.AttemptState) []unsettledSite {
 	r := &d.resources
 	r.pass.Lock()
 	defer r.pass.Unlock()
 	var total extension.ResourceReport
 	var errs []error
+	var unsettled []unsettledSite
 	providers := r.providers.all()
 	for _, name := range providerNames(providers) {
+		asked := leavingAsked{provider: name, leaving: leaving}
 		report, err := providers[name].Reconcile(ctx, func(ctx context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
 			st, err := d.ownerStatus(ctx, c, o)
-			st.SiteLeaving = leaving[o.ExecutionID]
+			_, st.SiteLeaving = leaving[o.ExecutionID]
+			asked.answered(o, err)
 			return st, err
 		})
+		unsettled = append(unsettled, asked.unsettled(report.Unsettled, err)...)
 		total.Active += report.Active
 		total.Released += report.Released
 		total.Removed += report.Removed
@@ -488,13 +493,14 @@ func (d *daemon) reconcileProviders(ctx context.Context, c *components, leaving 
 	}
 	err := errors.Join(errs...)
 	if err != nil {
-		d.report("resources", "", "reconcile_failed")
+		d.report("resources", "", "reconcile_failed", err.Error())
 	} else {
 		d.clear("resources", "")
 	}
 	r.mu.Lock()
 	r.last, r.report, r.err = d.now(), total, err
 	r.mu.Unlock()
+	return unsettled
 }
 
 // recordLoss puts work that went with a resource's site in the history of

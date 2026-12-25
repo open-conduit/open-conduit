@@ -3020,6 +3020,18 @@ export const ResourceLoss = t.object(
 );
 export type ResourceLoss = Infer<typeof ResourceLoss>;
 
+/** A resource a pass couldn't look at before its site goes. */
+export const ResourceUnsettled = t.object(
+  {
+    owner: ResourceOwner,
+    ref: t.string(),
+    site: t.string(),
+    cause: t.string(),
+  },
+  open,
+);
+export type ResourceUnsettled = Infer<typeof ResourceUnsettled>;
+
 export const ResourceReport = t.object(
   {
     active: t.integer(),
@@ -3029,6 +3041,7 @@ export const ResourceReport = t.object(
     attention: t.optional(t.array(ResourceLeaseReport)),
     lost: t.optional(t.array(ResourceLoss)),
     gone: t.optional(t.array(t.string())),
+    unsettled: t.optional(t.array(ResourceUnsettled)),
     // The pass also failed for some leases.
     failed: t.optional(t.boolean()),
   },
