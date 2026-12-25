@@ -81,6 +81,7 @@ var hostDuties = []hostDuty{
 	{Name: "limit_recheck", Why: "runs on the first pass after a start, so a credential replaced while stopped is noticed then; the limit's own end is a durable Timer"},
 	{Name: "tunnel_probe", Why: "probes this process's public URL"},
 	{Name: "forward_report", Why: "throttles a log line"},
+	{Name: "oversized_report", Why: "gathers a minute's refusals into a log line, which a stop writes at once"},
 	{Name: "metric_export", Why: "exports this process's meter"},
 	{Name: "usage_heartbeat", Why: "reports on this process while it runs"},
 	{Name: "dev_watch", Why: "belongs to the dev command, not a served daemon"},

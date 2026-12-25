@@ -985,7 +985,10 @@ func Serve(ctx context.Context, o Options) (err error) {
 	if err != nil {
 		return err
 	}
-	defer stopWebhooks()
+	defer func() {
+		stopWebhooks()
+		d.reportOversized(ctx, d.takeOversized(true))
+	}()
 	d.serving.Store(true)
 	stopReporting()
 	stopNetwork, err := d.startNetwork(api)

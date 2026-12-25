@@ -295,7 +295,10 @@ In-transaction methods run under [their own deadline](#transactions-and-in-trans
   The host asks only about an entry in effect in an enabled scope, waits 20 seconds, and refuses a list with an invalid choice in it whole.
 - **Webhook bodies.**
   The host reads a webhook request's body before `webhook.handle`, up to the limit the manifest declares (`webhook_max_bytes`) or 1 MiB when it declares none.
-  A larger request never reaches the package: the host answers 413 with the limit, logs a warning and records the telemetry event `webhooks.body_too_large` (extension, path, limit and, when the request said, its length).
+  A larger request never reaches the package: the host answers 413 with the limit and counts it.
+  Doctor's `webhooks` check has the count at once.
+  The log and the telemetry event `webhooks.body_too_large` have one report a minute at most for each webhook path the package registered: the extension, that path, the limit, how many were refused and, when a request said, the largest length.
+  They never have the rest of a request's path, which may end in a token.
   No package may declare more than 10 MiB (`MaxWebhookBodyBytes`), which is what fits one message once encoded as base64, less 2 MiB for the headers and envelope.
   The bundled GitHub package declares that bound; GitHub itself sends up to 25 MiB, and a delivery over 10 MiB is refused until the message bound rises.
 - **Webhooks the host drops.**

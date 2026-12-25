@@ -88,6 +88,10 @@ func (d *daemon) loop(ctx context.Context) error {
 			d.drainPackages(ctx)
 			d.retryPackages(ctx)
 			d.reapValidation()
+			// A telemetry sink may be slow, so the report is a worker's.
+			if due := d.takeOversized(false); len(due) > 0 {
+				d.goSafe("oversized_report", func() { d.reportOversized(ctx, due) })
+			}
 		})
 		pass.phase("endpoints", func() {
 			d.reconcileEndpoints(ctx)

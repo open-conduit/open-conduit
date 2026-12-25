@@ -411,16 +411,18 @@ const maxBindingReason = 300
 // (webhookDropped) and answered 503, for a service that sends again.
 //
 // The host reads at most the body limit the manifest declares
-// (WebhookBodyLimit). A larger request is answered 413 with the limit,
-// logged, and passed to refused when it is non-nil, without reaching the
-// extension.
-func (r *Remote) Webhook(path string, refused func(limit, length int64)) http.Handler {
+// (WebhookBodyLimit). A larger request is answered 413 with the limit
+// without reaching the extension, and refused, when it is non-nil, is told:
+// the registered path the request came beneath, never the rest of its path,
+// which may be a secret (extension.DeliveryAddress), the limit, and the
+// length the request declared or -1. Reporting it is the caller's, which can
+// bound how often: anyone can send one.
+func (r *Remote) Webhook(path string, refused func(mount string, limit, length int64)) http.Handler {
 	limit := r.WebhookBodyLimit()
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		tooLarge := func(length int64) {
-			r.p.o.Log.Warn("webhook body over the extension's limit", "extension", r.m.Name, "path", path, "limit", limit, "length", length)
 			if refused != nil {
-				refused(limit, length)
+				refused(r.webhookMount(path), limit, length)
 			}
 			http.Error(w, fmt.Sprintf("request body too large: the %s extension accepts at most %d bytes", r.m.Name, limit), http.StatusRequestEntityTooLarge)
 		}

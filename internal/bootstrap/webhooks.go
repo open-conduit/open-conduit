@@ -135,6 +135,12 @@ type webhookState struct {
 	// forwardUnreported counts those refused since.
 	forwardReported   time.Time
 	forwardUnreported int
+	// oversized is the requests refused for their size since each mount's
+	// last report (oversized.go); oversizedCount counts them all, and
+	// oversizedLast is the last one's mount.
+	oversized      map[string]*oversized
+	oversizedCount int
+	oversizedLast  string
 }
 
 // address is the listener's current public address, "" while it has none.
@@ -663,6 +669,7 @@ func (d *daemon) webhookCheck(context.Context) (check runtime.Check) {
 	probed, probeFails, probeCause, delivered := d.hooks.probed, d.hooks.probeFails, d.hooks.probeCause, d.hooks.delivered
 	listenFrom, tunnelFrom, stored := d.hooks.listenFrom, d.hooks.tunnelFrom, d.hooks.stored
 	noProbe, forwarder, forwarded, refused, refusedLast := d.hooks.noProbe, d.hooks.forwarder, d.hooks.forwarded, d.hooks.forwardRefused, d.hooks.forwardLast
+	oversizedCount, oversizedLast := d.hooks.oversizedCount, d.hooks.oversizedLast
 	d.hooks.mu.Unlock()
 	check = runtime.Check{Name: "webhooks", Status: runtime.CheckOK, Code: "listening"}
 	var current *config.Snapshot
@@ -730,6 +737,9 @@ func (d *daemon) webhookCheck(context.Context) (check runtime.Check) {
 			check.Detail += ", last for " + refusedLast
 		}
 		check.Detail += ")"
+	}
+	if oversizedCount > 0 {
+		check.Detail += "; " + strconv.Itoa(oversizedCount) + " refused as too large, last to " + oversizedLast
 	}
 	if delivered.IsZero() {
 		check.Detail += "; no deliveries since serve started"
