@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -52,10 +54,11 @@ const (
 // `call`, described to agents and open to a gate.
 const RefreshResource = "resource.refresh"
 
-// AcquireResource is the operation an execution asks for its binding's
-// resource with, when the binding has it made on demand (Resource.Unmade).
-// The host parks the run and starts it again with the resource made. It is
-// served as RefreshResource is.
+// AcquireResource is the operation an execution asks for something it is
+// granted to be made with. For its binding's resource, when the binding has that
+// made on demand (Resource.Unmade), the host parks the run and starts it again
+// with the resource made. For one of its ResourceGrants the run keeps going, and
+// is answered with how to reach it. It is served as RefreshResource is.
 const AcquireResource = "resource.acquire"
 
 // BuiltinOperation reports whether name is one of the toolbelt's builtin
@@ -88,6 +91,10 @@ type Authority struct {
 	// Resource is the workspace resource the Execution's binding declares,
 	// or nil when it declares none (BindingResource).
 	Resource *BindingResource `json:",omitempty"`
+	// Resources are what the Execution's binding grants it besides, each made
+	// only when it asks. An extension that serves an access to one finds here
+	// whether its caller has it.
+	Resources []ResourceGrant `json:",omitempty"`
 }
 
 // BindingResource is the workspace resource a binding declares: its
@@ -215,7 +222,9 @@ type Operation struct {
 	// request exactly like the builtin wait (same fence, watermark, authority
 	// release and host handshake) and installs the dependencies once the Wait
 	// is registered. Domain conditions never enter core: only event types,
-	// correlation keys, a timeout and opaque dependency filters do.
+	// correlation keys, a timeout and opaque dependency filters do. A plan
+	// that is WaitPlan.Answered declares nothing: the call is answered as a
+	// Handler's is.
 	Wait func(context.Context, Authority, domain.Payload) (WaitPlan, error)
 	// Emit, set instead of Handler or Wait, translates domain input into one
 	// Event the toolbelt accepts exactly like the builtin emit (declared
@@ -240,9 +249,9 @@ type Operation struct {
 	// and the host uses it on the execution's behalf without handing it
 	// over.
 	Serves string
-	// SecretOutput, on a Handler, names the top-level fields of its output's
-	// data whose string values are secrets, such as a credential's key and
-	// token. The toolbelt never keeps such an operation's result for replay,
+	// SecretOutput, on a Handler or a Wait that may be answered, names the
+	// top-level fields of its output's data that hold secrets, such as a
+	// credential's key and token: every string in them is one. The toolbelt never keeps such an operation's result for replay,
 	// and the host remembers the values it served each execution, in memory
 	// only, and scrubs them from what that execution publishes: its
 	// artifacts (the transcript and activity), its outcome and its live
@@ -269,10 +278,9 @@ func CheckSecretOutput(fields []string) error {
 	return nil
 }
 
-// SecretValues are the non-empty string values of the named top-level
-// fields of a SecretOutput operation's output. Output data that is not a
-// JSON object is ErrInvalid; a field that is absent or not a string has no
-// value.
+// SecretValues are the non-empty strings in the named top-level fields of a
+// SecretOutput operation's output, however deep. Output data that is not a JSON
+// object is ErrInvalid; a field that is absent has none.
 func SecretValues(fields []string, output domain.Payload) ([]string, error) {
 	if len(fields) == 0 {
 		return nil, nil
@@ -282,10 +290,27 @@ func SecretValues(fields []string, output domain.Payload) ([]string, error) {
 		return nil, fmt.Errorf("%w: a secret output must be a JSON object", ErrInvalid)
 	}
 	var out []string
+	var collect func(any)
+	collect = func(v any) {
+		switch v := v.(type) {
+		case string:
+			if v != "" {
+				out = append(out, v)
+			}
+		case []any:
+			for _, x := range v {
+				collect(x)
+			}
+		case map[string]any:
+			for _, k := range slices.Sorted(maps.Keys(v)) {
+				collect(v[k])
+			}
+		}
+	}
 	for _, f := range fields {
-		var v string
-		if json.Unmarshal(data[f], &v) == nil && v != "" {
-			out = append(out, v)
+		var v any
+		if raw, ok := data[f]; ok && json.Unmarshal(raw, &v) == nil {
+			collect(v)
 		}
 	}
 	return out, nil
@@ -484,10 +509,14 @@ type Record struct {
 // WaitPlan is a translated wait. Wait matches the current Work's own keys
 // (empty keys mean every key the Work owns); a dependency's AliasType must
 // pass its type filter. Output is returned to the caller.
+//
+// Answered says there is nothing to wait for: Output is the answer, the plan
+// holds nothing else, and the execution goes on with its authority.
 type WaitPlan struct {
 	Wait         WaitRequest
 	Dependencies []Dependency
 	Output       domain.Payload
+	Answered     bool
 }
 
 // Dependency is a B04 authorized dependency subscription: Events accepted on

@@ -338,6 +338,12 @@ func (x *installed) providerTypes(reg *config.Registry) {
 	}
 	for _, r := range x.m.Provides.Resources {
 		reg.Resources[r.Type] = true
+		if len(r.Accesses) > 0 {
+			if reg.ResourceAccess == nil {
+				reg.ResourceAccess, reg.InstancesOnly = map[string][]extension.ResourceAccess{}, map[string]bool{}
+			}
+			reg.ResourceAccess[r.Type], reg.InstancesOnly[r.Type] = r.Accesses, len(r.Modes) == 0
+		}
 		if s := declaredSettings(r.Settings); s != nil {
 			if reg.ResourceSettings == nil {
 				reg.ResourceSettings = map[string]func(json.RawMessage) []extension.Setting{}

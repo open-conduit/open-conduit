@@ -24,6 +24,11 @@ const (
 	// resource.
 	TypeResourceAsked   = "core.resource.asked"
 	SchemaResourceAsked = "core.resource.asked.v1"
+	// TypeResourceSettled tells a Work how something it asked to have made
+	// (extension.AcquireResource) went, when that took longer than its call:
+	// it is ready, or couldn't be made, or it isn't known yet which.
+	TypeResourceSettled   = "core.resource.settled"
+	SchemaResourceSettled = "core.resource.settled.v1"
 	// LineageSource is the correlation source of a Work's lineage key.
 	LineageSource = "core.work"
 )
@@ -77,6 +82,28 @@ type ChildReported struct {
 	Summary string          `json:"summary,omitempty"`
 	Result  json.RawMessage `json:"result"`
 }
+
+// ResourceSettled is a TypeResourceSettled Event's payload: the grant and
+// access the Work asked for, the name it gave the instance ("" for the default
+// one), and how it went. Problem says why it isn't ready.
+type ResourceSettled struct {
+	Resource string               `json:"resource"`
+	Access   string               `json:"access"`
+	Name     string               `json:"name,omitempty"`
+	State    ResourceSettledState `json:"state"`
+	Problem  string               `json:"problem,omitempty"`
+}
+
+// ResourceSettledState is how an ask for a resource went.
+type ResourceSettledState string
+
+const (
+	ResourceReady  ResourceSettledState = "ready"
+	ResourceFailed ResourceSettledState = "failed"
+	// ResourceUnknown: it may have been made, and nothing else is until that
+	// is known.
+	ResourceUnknown ResourceSettledState = "unknown"
+)
 
 // IsChildNews reports whether an Event type is one the host sends a parent
 // about its child: its end or a report.

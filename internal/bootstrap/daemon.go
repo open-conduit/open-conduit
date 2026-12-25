@@ -232,6 +232,7 @@ type daemon struct {
 	telemetry     telemetryFanout
 	telemetryFile *rotatingLog
 	resources     resourceState
+	instances     instanceState
 	executorState executorStateSweep
 	sandboxes     sandboxState
 	containers    containerState

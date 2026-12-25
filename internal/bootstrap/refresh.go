@@ -44,12 +44,13 @@ func (d *daemon) resourceOperations() []extension.Operation {
 		Guidance: refreshGuidance,
 		Handler:  d.refreshResource,
 	}, {
-		Name:     extension.AcquireResource,
-		Summary:  "Have this Work's workspace made, when its run started without one. The turn ends, and the run starts again in it.",
-		Input:    extension.InputSchema[struct{}](),
-		Wants:    "have its workspace made",
-		Guidance: acquireGuidance,
-		Wait:     d.acquireResource,
+		Name:         extension.AcquireResource,
+		Summary:      "Have a resource you are granted made, and be told how to reach it. With no input, have this Work's workspace made: the turn ends, and the run starts again in it.",
+		Input:        extension.InputSchema[acquireInput](),
+		Wants:        "have a resource it is granted made",
+		Guidance:     acquireGuidance,
+		Wait:         d.acquireResource,
+		SecretOutput: []string{"secrets"},
 	}}
 }
 

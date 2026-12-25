@@ -360,13 +360,13 @@ func unroutedInputTo(tx storage.Tx, w domain.Work, after, before uint64) ([]doma
 }
 
 // addressedEvent reports whether e is input for the Work it names without
-// a route: an operator's Event (not a core type), or a child's end or
-// report.
+// a route: an operator's Event (not a core type), a child's end or report, or
+// how something the Work asked to have made went.
 func addressedEvent(e domain.Event) bool {
 	if e.Source == ManualSource {
 		return !strings.HasPrefix(e.Type, "core.")
 	}
-	return e.Source == domain.LineageSource && domain.IsChildNews(e.Type)
+	return e.Source == domain.LineageSource && (domain.IsChildNews(e.Type) || e.Type == domain.TypeResourceSettled)
 }
 
 // rebindNamespace holds each Work's last operator rebind (Control.Rebind),
@@ -406,7 +406,8 @@ func latestAttemptInTx(tx storage.Tx, work domain.ID) (*domain.Execution, error)
 // at all. A child's domain.TypeChildEnded and domain.TypeChildReported
 // Events are addressed to its parent the same way: the parent asked for
 // the child, so its result needs no
-// route. Any other Event, Work that has ended, and Work with no binding to
+// route. So is a domain.TypeResourceSettled Event to the Work that asked. Any
+// other Event, Work that has ended, and Work with no binding to
 // continue on get "", and routing is as usual.
 func addressedBindingInTx(tx storage.Tx, e domain.Event, w *domain.Work) (string, error) {
 	if w == nil || w.State.Terminal() || e.WorkID != w.ID || !addressedEvent(e) {

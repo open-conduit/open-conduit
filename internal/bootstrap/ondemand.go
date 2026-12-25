@@ -42,9 +42,16 @@ type acquired struct {
 // runtime records the ask as it declares this wait, and wakes it. What a
 // resource brings, its paths, environment and rules, is fixed as a process
 // starts, so a running one is never given it.
+//
+// An ask that names one of the run's grants is for an instance of that, which
+// such a run can be given (acquireInstance).
 func (d *daemon) acquireResource(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {
-	if err := noInput(extension.AcquireResource, in); err != nil {
+	ask, err := parseAcquire(in)
+	if err != nil {
 		return extension.WaitPlan{}, err
+	}
+	if ask.Resource != "" || a.Resource == nil && len(a.Resources) > 0 {
+		return d.acquireInstance(ctx, a, ask)
 	}
 	asked := func(result string) {
 		rec := observability.Record{Name: "resource.asked", Attributes: map[string]string{"resource.result": result},

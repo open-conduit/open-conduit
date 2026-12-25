@@ -791,6 +791,9 @@ func (c *ConfigService) Grant(events func() []string, describe func(config.Effec
 		}
 		grant.Connection = binding.Connection
 		grant.Resource = binding.Resource.Declared()
+		for _, g := range binding.Resources {
+			grant.Resources = append(grant.Resources, g.Declared(c.registry.ResourceAccess[g.Provider]))
+		}
 		for _, kind := range binding.WorkKinds {
 			if c.Authorize(ctx, runtime.AuthorityCheck{ScopeID: state.ScopeID, Binding: state.Binding.Name, Operation: extension.CreateWork, WorkKind: kind}) == nil {
 				k := extension.WorkKind{Kind: kind}
@@ -937,7 +940,33 @@ func (c *ConfigService) Connection(state runtime.AttemptState) string {
 	return ""
 }
 
+// ResourceGrant is the resource the attempt's pinned binding grants under name,
+// nil for none. A scope or binding the current config has turned off or dropped
+// is refused (config.ErrDenied), as in Resource.
+func (c *ConfigService) ResourceGrant(state runtime.AttemptState, name string) (*config.ResourceGrant, error) {
+	b, err := c.resourceBinding(state)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range b.Resources {
+		if g.Name == name {
+			return &g, nil
+		}
+	}
+	return nil, nil
+}
+
+// Resource is the workspace resource the attempt's pinned binding declares, nil
+// for none.
 func (c *ConfigService) Resource(state runtime.AttemptState) (*config.Resource, error) {
+	b, err := c.resourceBinding(state)
+	if err != nil {
+		return nil, err
+	}
+	return b.Resource, nil
+}
+
+func (c *ConfigService) resourceBinding(state runtime.AttemptState) (*config.Binding, error) {
 	pinned := c.snapshotFor(state.Generation)
 	current, _ := c.Current()
 	if pinned == nil {
@@ -952,5 +981,5 @@ func (c *ConfigService) Resource(state runtime.AttemptState) (*config.Resource, 
 	if _, cok := cs.Binding(state.Binding.Name); !ok || !cok {
 		return nil, config.ErrDenied
 	}
-	return pb.Resource, nil
+	return &pb, nil
 }

@@ -12,28 +12,16 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// declareTranslatedWait applies an extension wait translation. The handler
-// runs outside storage after the fenced authority check; its plan is then
-// declared under the fence exactly like the builtin wait, so it releases
+// declarePlan declares a wait plan owner made (a translated wait, or a gate
+// parking a call) under the fence, exactly like the builtin wait, so it releases
 // authority immediately and registers only when the trusted host observes the
 // segment finish or suspend. Dependencies become subscription requests on the
 // planned Wait, installed after registration with their own backscan.
 //
-// The wait of a call to extension.AcquireResource is also the Work's ask for
-// its resource. It is the operation called, which the call was authorized for,
-// that says so, and nothing in the plan: no other operation, and no gate, can
-// have a resource made.
-func (t *Toolbelt) declareTranslatedWait(ctx context.Context, record tokenRecord, digest, owner string, op extension.Operation, a extension.Authority, input domain.Payload) (out extension.ToolResult, err error) {
-	plan, err := op.Wait(ctx, a, input)
-	if err != nil {
-		return out, err
-	}
-	return t.declarePlan(ctx, record, digest, owner, a, plan, op.Name == extension.AcquireResource)
-}
-
-// declarePlan declares a wait plan owner made (a translated wait, or a
-// gate parking a call) under the fence. asks says that it is also the Work's
-// ask for its resource, recorded with it.
+// asks says that it is also the Work's ask for its resource, recorded with it:
+// the wait of a call to extension.AcquireResource. It is the operation called,
+// which the call was authorized for, that says so, and nothing in the plan: no
+// other operation, and no gate, can have a resource made.
 func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, owner string, a extension.Authority, plan extension.WaitPlan, asks bool) (out extension.ToolResult, err error) {
 	seen := map[string]bool{}
 	for _, d := range plan.Dependencies {

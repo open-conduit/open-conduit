@@ -39,7 +39,8 @@ import (
 //     a surface asked for on demand (a verifier, started on first use);
 //   - it is a resource or container provider whose state directory holds
 //     something: the workspaces and containers it made are still to be
-//     reconciled and swept, whether or not a binding names it now;
+//     reconciled and swept, whether or not a binding names it now. So is a
+//     resource provider the host has an instance of on record;
 //   - an execution may still need it (liveHolds): one live, parked or
 //     finished with its resource exclusion unconfirmed, that ran on one of
 //     its executors or whose binding used it when the configuration
@@ -319,8 +320,15 @@ func (d *daemon) packagesWanted(ctx context.Context, s *config.Snapshot) map[str
 	firstRun := errors.Is(noFile, os.ErrNotExist)
 	issuers, _ := management.IssuerTypes(ctx, d.coord, d.now)
 	var armed map[string]bool
+	made := map[string]bool{}
 	_ = storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
-		var err error
+		instances, err := runtime.InstancesInTx(tx)
+		if err != nil {
+			return err
+		}
+		for _, i := range instances {
+			made[i.Provider] = true
+		}
 		armed, err = runtime.ArmedRecurrencesInTx(tx)
 		return err
 	})
@@ -332,6 +340,7 @@ func (d *daemon) packagesWanted(ctx context.Context, s *config.Snapshot) map[str
 		name := m.Name
 		switch {
 		case startAll(), onDemand[name], packageUsed(s, m), d.holdsState(m):
+		case slices.ContainsFunc(m.Provides.Resources, func(r protocol.ResourceDecl) bool { return made[r.Type] }):
 		case slices.ContainsFunc(m.Provides.Tunnels, func(t protocol.TunnelDecl) bool { return slices.Contains(tunnels, t.Type) }):
 		case slices.ContainsFunc(m.Provides.BackupDestinations, func(t protocol.BackupDestinationDecl) bool { return slices.Contains(destinations, t.Type) }):
 		case firstRun && m.Provides.Setup != nil && m.Provides.Setup.FirstRun:
@@ -430,6 +439,9 @@ func connectionTypes(s *config.Snapshot) map[string]string {
 func bindingUses(b config.Binding, m protocol.Manifest, connTypes map[string]string) bool {
 	p := m.Provides
 	if slices.ContainsFunc(p.Executors, func(e protocol.ExecutorDecl) bool { return e.Name == b.Executor }) ||
+		slices.ContainsFunc(b.Resources, func(g config.ResourceGrant) bool {
+			return slices.ContainsFunc(p.Resources, func(r protocol.ResourceDecl) bool { return r.Type == g.Provider })
+		}) ||
 		b.Resource != nil && slices.ContainsFunc(p.Resources, func(r protocol.ResourceDecl) bool { return r.Type == b.Resource.Provider }) ||
 		b.Sandbox != nil && slices.ContainsFunc(p.Sandboxes, func(s protocol.SandboxDecl) bool { return s.Type == b.Sandbox.Provider }) ||
 		b.Container != nil && slices.ContainsFunc(p.Containers, func(c protocol.ContainerDecl) bool { return c.Type == b.Container.Provider }) {

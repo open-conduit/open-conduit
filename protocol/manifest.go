@@ -839,10 +839,15 @@ type Controls struct {
 	TakenIn           bool `json:"taken_in,omitempty"`
 }
 
-// ResourceDecl declares a resource provider and the modes it supports.
+// ResourceDecl declares a resource provider and the modes it supports. One that
+// makes no workspace has none, and declares Accesses.
 type ResourceDecl struct {
 	Type  string   `json:"type"`
 	Modes []string `json:"modes"`
+	// Accesses are the ways a run may reach what the provider makes while the
+	// run keeps going, through provider.make, provider.reach and
+	// provider.remove (extension.InstanceProvider).
+	Accesses []extension.ResourceAccess `json:"accesses,omitempty"`
 	// ModeDefault marks a provider that names the mode a resource config
 	// sets as its default, through validate with kind resource_mode
 	// (config.Registry.ResourceModeDefault).
@@ -1318,8 +1323,13 @@ func (m Manifest) Validate() error {
 	}
 	for _, r := range p.Resources {
 		ident("resource provider", r.Type)
-		if len(r.Modes) == 0 {
-			fail("resource provider %q must list its modes", r.Type)
+		if len(r.Modes) == 0 && len(r.Accesses) == 0 {
+			fail("resource provider %q must list its modes, or the accesses to what it makes", r.Type)
+		}
+		if len(r.Accesses) > 0 {
+			if err := extension.CheckAccesses(r.Accesses); err != nil {
+				fail("resource provider %q: %v", r.Type, err)
+			}
 		}
 		modes := map[string]bool{}
 		for _, mode := range r.Modes {
@@ -1545,6 +1555,7 @@ func (m Manifest) Enabled() []string {
 		set("resources.unsaved", r.Unsaved)
 		set("resources.refresh", r.Refresh)
 		set("resources.read", r.Read)
+		set("resources.accesses", len(r.Accesses) > 0)
 		set("resources.sites", r.Sites)
 	}
 	set("sandboxes", len(p.Sandboxes) > 0)

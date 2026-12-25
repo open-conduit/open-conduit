@@ -716,6 +716,8 @@ type Authority struct {
 	// Resource is the workspace resource the Execution's binding declares,
 	// or absent (extension.BindingResource).
 	Resource *BindingResource `json:"resource,omitempty"`
+	// Resources are what the Execution's binding grants it besides.
+	Resources []extension.ResourceGrant `json:"resources,omitempty"`
 }
 
 // BindingResource is a binding's workspace resource: its provider and that
@@ -751,14 +753,14 @@ type WorkKind struct {
 }
 
 func FromAuthority(a extension.Authority) Authority {
-	out := Authority{ScopeID: string(a.ScopeID), WorkID: string(a.WorkID), ExecutionID: string(a.ExecutionID), Lease: FromLeaseRef(a.Lease), ExpiresAt: a.ExpiresAt, Operations: a.Operations, EventTypes: a.EventTypes, TriggerID: string(a.TriggerID), Connection: a.Connection, Resource: FromBindingResource(a.Resource)}
+	out := Authority{ScopeID: string(a.ScopeID), WorkID: string(a.WorkID), ExecutionID: string(a.ExecutionID), Lease: FromLeaseRef(a.Lease), ExpiresAt: a.ExpiresAt, Operations: a.Operations, EventTypes: a.EventTypes, TriggerID: string(a.TriggerID), Connection: a.Connection, Resource: FromBindingResource(a.Resource), Resources: a.Resources}
 	for _, k := range a.WorkKinds {
 		out.WorkKinds = append(out.WorkKinds, WorkKind{Kind: k.Kind, Description: k.Description})
 	}
 	return out
 }
 func (a Authority) Extension() extension.Authority {
-	out := extension.Authority{ScopeID: domain.ID(a.ScopeID), WorkID: domain.ID(a.WorkID), ExecutionID: domain.ID(a.ExecutionID), Lease: a.Lease.Domain(), ExpiresAt: a.ExpiresAt, Operations: a.Operations, EventTypes: a.EventTypes, TriggerID: domain.ID(a.TriggerID), Connection: a.Connection, Resource: a.Resource.Extension()}
+	out := extension.Authority{ScopeID: domain.ID(a.ScopeID), WorkID: domain.ID(a.WorkID), ExecutionID: domain.ID(a.ExecutionID), Lease: a.Lease.Domain(), ExpiresAt: a.ExpiresAt, Operations: a.Operations, EventTypes: a.EventTypes, TriggerID: domain.ID(a.TriggerID), Connection: a.Connection, Resource: a.Resource.Extension(), Resources: a.Resources}
 	for _, k := range a.WorkKinds {
 		out.WorkKinds = append(out.WorkKinds, extension.WorkKind{Kind: k.Kind, Description: k.Description})
 	}
@@ -786,17 +788,20 @@ type WaitPlan struct {
 	Wait         WaitRequest  `json:"wait"`
 	Dependencies []Dependency `json:"dependencies,omitempty"`
 	Output       Payload      `json:"output"`
+	// Answered says there is nothing to wait for: Output is the answer
+	// (extension.WaitPlan.Answered).
+	Answered bool `json:"answered,omitempty"`
 }
 
 func FromWaitPlan(p extension.WaitPlan) WaitPlan {
-	out := WaitPlan{Wait: WaitRequest{Keys: fromKeys(p.Wait.Match.Keys), Types: p.Wait.Match.Types, Timeout: p.Wait.Timeout, AfterSequence: p.Wait.AfterSequence, Description: p.Wait.Description}, Output: FromPayload(p.Output)}
+	out := WaitPlan{Wait: WaitRequest{Keys: fromKeys(p.Wait.Match.Keys), Types: p.Wait.Match.Types, Timeout: p.Wait.Timeout, AfterSequence: p.Wait.AfterSequence, Description: p.Wait.Description}, Output: FromPayload(p.Output), Answered: p.Answered}
 	for _, d := range p.Dependencies {
 		out.Dependencies = append(out.Dependencies, Dependency{ID: d.ID, SourceScopeID: string(d.SourceScopeID), SourceKey: fromKey(d.SourceKey), Types: d.Types, AliasType: d.AliasType, Filter: FromPayload(d.Filter), Label: d.Label, FromNow: d.FromNow})
 	}
 	return out
 }
 func (p WaitPlan) Extension() extension.WaitPlan {
-	out := extension.WaitPlan{Wait: extension.WaitRequest{Match: domain.EventMatch{Keys: toKeys(p.Wait.Keys), Types: p.Wait.Types}, Timeout: p.Wait.Timeout, AfterSequence: p.Wait.AfterSequence, Description: p.Wait.Description}, Output: p.Output.Domain()}
+	out := extension.WaitPlan{Wait: extension.WaitRequest{Match: domain.EventMatch{Keys: toKeys(p.Wait.Keys), Types: p.Wait.Types}, Timeout: p.Wait.Timeout, AfterSequence: p.Wait.AfterSequence, Description: p.Wait.Description}, Output: p.Output.Domain(), Answered: p.Answered}
 	for _, d := range p.Dependencies {
 		out.Dependencies = append(out.Dependencies, extension.Dependency{ID: d.ID, SourceScopeID: domain.ID(d.SourceScopeID), SourceKey: d.SourceKey.domain(), Types: d.Types, AliasType: d.AliasType, Filter: d.Filter.Domain(), Label: d.Label, FromNow: d.FromNow})
 	}
