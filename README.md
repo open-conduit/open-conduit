@@ -16,7 +16,7 @@ And around those:
 - **It improves itself.** Agents report what trips them up and log the corrections they are given. A daily triage turns the reports into fixes, and a sweep folds the corrections into your project's rules.
 - **Runs where you want it.** Run it yourself, or use [Open Conduit Cloud](https://openconduit.net/deployment/cloud/). On your own machine it is one daemon that uses your CLI and keyring logins. For a team it runs on a server, with a credential and a role for each person and the web view behind your own sign-in ([Share it with a team](https://open-conduit.github.io/open-conduit/guides/team/)). Its image runs on Kubernetes, ECS or Nomad ([Run it on a cluster](https://open-conduit.github.io/open-conduit/guides/headless/)), and on PostgreSQL a standby on another host takes over when the active daemon goes ([Standbys on PostgreSQL](https://open-conduit.github.io/open-conduit/guides/postgres/)). No credential ever sits in the config.
 
-[How it compares](https://open-conduit.github.io/open-conduit/start/compare/) sets it beside Copilot, Grok Build Cloud Agents, Codex Cloud, Claude Code in the cloud and in GitHub Actions, Devin, OpenHands, Temporal and n8n.
+[How it compares](https://open-conduit.github.io/open-conduit/start/compare/) sets it beside Symphony, Paperclip, Multica, Orchestrator.inc and Vibe Kanban, hosted agents such as Copilot, Codex Cloud, Claude Ship and Devin, and Temporal and n8n.
 
 ## Why it exists
 
