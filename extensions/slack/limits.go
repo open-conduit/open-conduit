@@ -147,7 +147,9 @@ const resetsAtToken = "{resets_at}"
 
 // failureText is the entry's reply for a failure's reason, with the reset in
 // it when its text asks for one. A text with a time in it is in Slack's own
-// syntax, which shows it in each reader's time zone.
+// syntax, which shows it in each reader's time zone. The token isn't one of
+// Slack's _pretty ones: they show "Today" with a capital wherever they stand,
+// and the operator's text may have the reset in the middle of a sentence.
 func (p *Projector) failureText(reason string, resets time.Time) string {
 	text := p.o.Settings.FailureReply(reason)
 	if !strings.Contains(text, resetsAtToken) {
@@ -159,7 +161,7 @@ func (p *Projector) failureText(reason string, resets time.Time) string {
 	if p.o.Settings.Projection.Format != FormatMrkdwn {
 		text = toMrkdwn(text)
 	}
-	return strings.ReplaceAll(text, resetsAtToken, fmt.Sprintf("<!date^%d^{date_short_pretty} at {time}|%s>", resets.Unix(), resets.UTC().Format("2 Jan at 15:04 UTC")))
+	return strings.ReplaceAll(text, resetsAtToken, fmt.Sprintf("<!date^%d^{date_short} at {time}|%s>", resets.Unix(), resets.UTC().Format("2 Jan at 15:04 UTC")))
 }
 
 // ownSyntax reports whether in is a failure reply in Slack's own syntax
