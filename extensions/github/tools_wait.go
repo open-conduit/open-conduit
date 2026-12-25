@@ -62,10 +62,27 @@ const peerLabel = "comment:peer"
 
 // peerComments is the agent comments on the Work's own key that don't come
 // from the Work itself. Agent comments can't join waitInputTypes: the
-// agent's own, its wait's reason comment among them, would wake it too.
+// agent's own, its wait's reason comment among them, would wake it too. One
+// that reached the Work too late for its turn counts, though it came before
+// the wait (extension.Dependency.FromNow).
 func peerComments(b *bound) extension.Dependency {
-	return extension.Dependency{ID: peerLabel, Label: peerLabel, SourceKey: b.key, Types: []string{TypeCommentAgent}, AliasType: TypeDependencyMet, FromNow: true,
-		Filter: filterPayload(dependencyFilter{Kind: "peer", Number: b.number, Work: string(b.work.ID), Named: b.named})}
+	return peerCommentsOn(b, peerLabel, b.key, b.number)
+}
+
+// ownedPeerComments is peerComments for Work without an issue: the agent
+// comments on each PR it opened.
+func ownedPeerComments(b *bound, owned []ownedPull) []extension.Dependency {
+	out := make([]extension.Dependency, 0, len(owned))
+	for _, p := range owned {
+		key := domain.CorrelationKey{Source: p.src.Settings.Namespace, ExternalID: PullKey(p.number)}
+		out = append(out, peerCommentsOn(b, peerLabel+":"+key.Source+"/"+key.ExternalID, key, p.number))
+	}
+	return out
+}
+
+func peerCommentsOn(b *bound, id string, key domain.CorrelationKey, number int) extension.Dependency {
+	return extension.Dependency{ID: id, Label: peerLabel, SourceKey: key, Types: []string{TypeCommentAgent}, AliasType: TypeDependencyMet, FromNow: true,
+		Filter: filterPayload(dependencyFilter{Kind: "peer", Number: number, Work: string(b.work.ID), Named: b.named})}
 }
 
 // DependencyFilter selects the named item among Events on a shared
@@ -617,13 +634,15 @@ func (t *Tools) agentWaitPlan(ctx context.Context, b *bound, data json.RawMessag
 		// wait. The news of the PRs it opened (their keys are its own) wakes it as
 		// an issue's PRs wake the issue's Work.
 		match := []string{TypeDependencyMet}
-		if len(t.ownedPulls(b, "")) > 0 {
+		owned := t.ownedPulls(b, "")
+		if len(owned) > 0 {
 			match = types
 		}
 		plan := extension.WaitPlan{Wait: extension.WaitRequest{Match: domain.EventMatch{Types: match}, Timeout: h.Until, Description: h.WaitDescription()}}
 		for _, r := range resolved {
 			plan.Dependencies = append(plan.Dependencies, r.deps()...)
 		}
+		plan.Dependencies = append(plan.Dependencies, ownedPeerComments(b, owned)...)
 		out, _ := json.Marshal(map[string]any{"waiting_for": h.Describe(), "reason": strings.TrimSpace(in.Reason),
 			"next": "end your turn now; any other call is refused until you are resumed with what happened"})
 		plan.Output = domain.Payload{Schema: SchemaTool, Data: out}

@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -229,5 +230,126 @@ func TestGitHubRefusedMergeWaitingForSomethingElseStaysParked(t *testing.T) {
 	e.publishTurns()
 	if got := e.work(merger.ID); got.State != domain.WorkWaiting {
 		t.Fatalf("woken by a hand-back it didn't wait for: %v", got.State)
+	}
+}
+
+// Another agent's comment that is queued as the reviewer's turn is launched
+// isn't in its prompt. The reviewer approves and parks, and github.pr.merge
+// counts the comment as unread, so the Work gets a turn for it: once it has
+// taken that turn the PR merges (#1520).
+func TestGitHubMergeAfterACommentReachesTheReviewerAsItsTurnStarts(t *testing.T) {
+	e := newPullEnv(t)
+	e.fake.SetMergeRules("main", githubtest.MergeRules{Approvals: 1})
+	n, builder := e.claim("Header wobbles", "", "bug")
+	pr := e.fake.OpenPull("fix(web): steady the header", "Closes #"+itoa(n), "agent/issue-"+itoa(n), "h1", ghAlice)
+	yes := true
+	e.fake.SetMergeable(pr, &yes)
+	e.sync()
+	reviewer, ok := e.workFor(gh.PullRequestKey(pr))
+	if !ok {
+		t.Fatal("no Work for the PR")
+	}
+	b := e.start(builder.ID)
+
+	// The turn is claimed, with its input, and the comment is accepted before
+	// the executor has been given its prompt.
+	r, err := e.scheduler.Claim(context.Background(), reviewer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.must(b, gh.OpPRComment, "note", map[string]any{"number": pr, "body": "Rebased; nothing else changed."})
+	e.finish(b, handoff("review"))
+	e.sync()
+	if r, err = e.scheduler.Launch(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range r.Request.Inputs {
+		if in.Type == gh.TypeCommentAgent {
+			t.Fatal("the comment was in the turn's prompt, so this tests nothing")
+		}
+	}
+
+	e.fake.AddReview(pr, githubtest.User{Login: "bob", Type: "User"}, "APPROVED", "")
+	e.must(r, gh.OpWait, "park", map[string]any{"reason": "approved; waiting for a push"})
+	e.finish(r, handoff("done"))
+	e.sync()
+	e.publishTurns()
+	m := e.start(e.request("merge-bot").ID)
+	merge := func() error {
+		_, err := e.call(m, gh.OpPRMerge, "", map[string]any{"number": pr, "head": "h1"})
+		return err
+	}
+	refusedSaying(t, merge(), "work_active", "unread", gh.TypeCommentAgent)
+	if got := e.work(reviewer.ID); got.State != domain.WorkReady {
+		t.Fatalf("the reviewer is %v with %v unread, and nothing will wake it", got.State, e.unread(reviewer.ID))
+	}
+
+	// The turn it gets has the comment, and parks again with nothing unread.
+	r = e.start(reviewer.ID)
+	if !slices.ContainsFunc(r.Request.Inputs, func(in domain.Event) bool { return in.Type == gh.TypeCommentAgent }) {
+		t.Fatalf("the turn wasn't given the comment: %+v", r.Request.Inputs)
+	}
+	e.must(r, gh.OpWait, "park-again", map[string]any{"reason": "still approved"})
+	e.finish(r, handoff("done"))
+	e.sync()
+	e.publishTurns()
+	if got := e.work(reviewer.ID); got.State != domain.WorkWaiting || len(e.unread(reviewer.ID)) != 0 {
+		t.Fatalf("the reviewer is %v with %v unread, want parked with none", got.State, e.unread(reviewer.ID))
+	}
+
+	// One that comes once the turn has ended still holds the merge, until
+	// each agent it reached has acted on it.
+	late := e.start(e.request("another-agent").ID)
+	e.must(late, gh.OpPRComment, "late", map[string]any{"number": pr, "body": "Wait, one more thing."})
+	e.sync()
+	e.finish(e.start(builder.ID), handoff("review"))
+	refusedSaying(t, merge(), "work_active", "(Work "+string(reviewer.ID)+") has 2 unread input(s) ("+gh.TypeCommentAgent)
+	r = e.start(reviewer.ID)
+	e.must(r, gh.OpWait, "park-last", map[string]any{"reason": "still approved"})
+	e.finish(r, handoff("done"))
+	e.sync()
+	if err := merge(); err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+}
+
+// Work without an issue is woken by another agent's comment on the PR it
+// opened, as an issue's agent is by one on its PR: whether the comment came
+// too late for its turn or while it was parked. Its own never wakes it.
+func TestGitHubPeerCommentWakesTheAgentThatOpenedThePR(t *testing.T) {
+	for _, during := range []bool{true, false} {
+		name := "while it is parked"
+		if during {
+			name = "as its turn starts"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newToolsEnv(t)
+			w := e.request("thread-pr")
+			a := e.start(w.ID)
+			out := e.must(a, gh.OpPRCreate, "c1", map[string]any{"title": "Fix the header", "body": "Centres the logo.", "head": "fix/header"})
+			pr := int(out["number"].(float64))
+			e.route()
+			e.must(a, gh.OpPRComment, "mine", map[string]any{"number": pr, "body": "Ready for review."})
+			peer := e.start(e.request("thread-reviewer").ID)
+			comment := func() {
+				e.must(peer, gh.OpPRComment, "peer", map[string]any{"number": pr, "body": "The logo is still off."})
+				e.sync()
+			}
+			if during {
+				comment()
+			}
+			e.must(a, gh.OpWait, "park", map[string]any{"until": e.clock.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339), "reason": "Waiting for a review."})
+			e.finish(a, handoff("review"))
+			e.sync()
+			if !during {
+				if got := e.work(w.ID); got.State != domain.WorkWaiting {
+					t.Fatalf("its own comment woke it: %v %v", got.State, e.queued(w.ID))
+				}
+				comment()
+			}
+			if got := e.work(w.ID); got.State != domain.WorkReady || !contains(e.queued(w.ID), gh.TypeCommentAgent) {
+				t.Fatalf("another agent's comment on its PR did not wake it: %v %v", got.State, e.queued(w.ID))
+			}
+		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -320,7 +321,16 @@ func newDeclaredFixture(t *testing.T, name string) *declaredFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := belt.Issue(context.Background(), extension.Authority{ScopeID: "routing-scope", WorkID: x.work, ExecutionID: x.first.Lease.ExecutionID, Lease: x.first.Lease, ExpiresAt: x.f.Clock.Now().Add(time.Minute), Operations: []string{extension.Wait, extension.DeclareOutcome}})
+	// fixture.wait waits for a comment on the Work's key through a dependency,
+	// as an extension's wait does for news its types leave out.
+	if err := belt.Register(extension.Registration{Version: extension.ContractVersion, Name: "fixture", Operations: []extension.Operation{{Name: "fixture.wait", Summary: "Wait for a comment.", Input: []byte(`{"type":"object"}`),
+		Wait: func(context.Context, extension.Authority, domain.Payload) (extension.WaitPlan, error) {
+			return extension.WaitPlan{Wait: extension.WaitRequest{Match: domain.EventMatch{Keys: []domain.CorrelationKey{x.key}, Types: []string{"fixture.applied"}}},
+				Dependencies: []extension.Dependency{{ID: "comments", SourceKey: x.key, Types: []string{"fixture.comment"}, AliasType: "fixture.applied", FromNow: true}}}, nil
+		}}}}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := belt.Issue(context.Background(), extension.Authority{ScopeID: "routing-scope", WorkID: x.work, ExecutionID: x.first.Lease.ExecutionID, Lease: x.first.Lease, ExpiresAt: x.f.Clock.Now().Add(time.Minute), Operations: []string{extension.Wait, extension.DeclareOutcome, "fixture.wait"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -478,6 +488,40 @@ func TestInjectTakenInAroundTheDeclaration(t *testing.T) {
 			}
 			if st := x.status(intent); st != tc.status {
 				t.Fatalf("intent status %s, want %s", st, tc.status)
+			}
+		})
+	}
+}
+
+// TestInjectedInputWakesADependencyUnlessTakenIn (#1520): the turn waits
+// for a comment through a dependency on its Work's own key, and one was
+// injected before it asked. Taken in, it is consumed and is no news to the
+// wait. Otherwise it is still unread, and the wait wakes for it.
+func TestInjectedInputWakesADependencyUnlessTakenIn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		taken []domain.ID
+		state domain.WorkState
+		kept  bool
+	}{
+		"taken in":     {[]domain.ID{"comment"}, domain.WorkWaiting, false},
+		"not taken in": {nil, domain.WorkReady, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newDeclaredFixture(t, "dependency")
+			x.e.OnTakenIn = func(context.Context, domain.ID) ([]domain.ID, error) { return tc.taken, nil }
+			if err := x.s.DispatchControl(context.Background(), x.injectTyped("comment", "fixture.comment")); err != nil {
+				t.Fatal(err)
+			}
+			x.declare(extension.ToolCall{Operation: "fixture.wait"})
+			x.complete(domain.OutcomeCompleted, "comment")
+			if err := x.s.ReconcileSubscriptions(context.Background(), 10); err != nil {
+				t.Fatal(err)
+			}
+			if st := x.workState(); st != tc.state {
+				t.Fatalf("work %s, want %s", st, tc.state)
+			}
+			if kept := slices.Contains(x.pending(), "comment"); kept != tc.kept {
+				t.Fatalf("pending %v, want the comment kept %v", x.pending(), tc.kept)
 			}
 		})
 	}

@@ -565,9 +565,11 @@ type Dependency struct {
 	// FromNow scans only Events accepted after the call that asked for the
 	// wait was made (an occurrence such as "the next run ends"): one accepted
 	// while the plan is being made counts, so an operation that finds
-	// something still pending can wait for it without missing it. Otherwise
-	// all accepted history counts, so an already-met state wakes the wait at
-	// once.
+	// something still pending can wait for it without missing it. So does the
+	// Work's own input that no turn of it has read when it parks, such as a
+	// comment that came too late for the turn's prompt: it is as new to the
+	// Work as what comes next. Otherwise all accepted history counts, so an
+	// already-met state wakes the wait at once.
 	FromNow bool
 }
 
