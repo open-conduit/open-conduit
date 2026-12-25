@@ -14,6 +14,10 @@ import (
 // already holds (RouteDecision.Display).
 type RouteInput struct {
 	Event domain.AcceptedEvent
+	// Scope is the Event's Scope with its effective routes and bindings:
+	// those it inherits as well as its own (InheritRoutes), so a handler
+	// can find the route that created Work (domain.Work.Route) whichever
+	// Scope declares it.
 	Scope domain.Scope
 	Work  *domain.Work
 	// Route is the effective route being evaluated, including its opaque

@@ -67,9 +67,6 @@ type ghEnv struct {
 	connMu      sync.Mutex
 	connections map[string]string
 	writers     *gh.Writers
-	// commenters is what the ingress records of comments' authors and the
-	// route reads, loaded from the store on each open.
-	commenters *gh.Commenters
 	// act is the host's Act for the projector (inproc.Host.Act); nil
 	// leaves comments that ask for an action as ordinary comments.
 	act func(context.Context, extension.ActRequest) (extension.ActResult, error)
@@ -113,11 +110,7 @@ func (e *ghEnv) open() {
 	if e.ingress, err = runtime.NewIngress(store, e.clock.Now, runtime.IngressOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	e.commenters = gh.NewCommenters()
-	if err := e.commenters.Load(context.Background(), store, e.clock.Now(), ghNS); err != nil {
-		t.Fatal(err)
-	}
-	if e.router, err = runtime.NewRouter(store, e.clock.Now, runtime.RouterOptions{Generation: "1", Handlers: map[string]extension.RouteHandler{"github": gh.Route{Commenters: e.commenters}},
+	if e.router, err = runtime.NewRouter(store, e.clock.Now, runtime.RouterOptions{Generation: "1", Handlers: map[string]extension.RouteHandler{"github": gh.Route{}},
 		Bindings: map[string]runtime.RouteBinding{"fixture": {}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +128,7 @@ func (e *ghEnv) open() {
 	if e.settings, err = gh.ParseExtension([]byte(ext), []string{"hook"}); err != nil {
 		t.Fatal(err)
 	}
-	e.adapter = gh.NewIngress(e.settings, e.client, e.clock.Now, gh.IngressOptions{Commenters: e.commenters, Store: store, Observed: func(ctx context.Context, obs []extension.Observation) {
+	e.adapter = gh.NewIngress(e.settings, e.client, e.clock.Now, gh.IngressOptions{Accounts: e.holds, Store: store, Observed: func(ctx context.Context, obs []extension.Observation) {
 		if e.observed != nil {
 			e.observed(ctx, obs)
 		}
@@ -162,6 +155,31 @@ func (e *ghEnv) open() {
 		_, err := e.ingress.Push(ctx, ghSource, d)
 		return err
 	}, e.clock.Now)
+}
+
+// holds is the host's connections' accounts: the entry's, and those of the
+// others the extension may act as (gh.AccountsFunc).
+func (e *ghEnv) holds(ctx context.Context, c *gh.Client, login string) (bool, error) {
+	clients := []*gh.Client{c}
+	e.connMu.Lock()
+	var ids []string
+	for id := range e.connections {
+		ids = append(ids, id)
+	}
+	e.connMu.Unlock()
+	for _, id := range ids {
+		other, err := e.writers.Client(ghScope, id, c)
+		if err != nil {
+			return false, err
+		}
+		clients = append(clients, other)
+	}
+	for _, x := range clients {
+		if account, err := x.Account(ctx); err != nil || account == login {
+			return err == nil, err
+		}
+	}
+	return false, nil
 }
 
 func (e *ghEnv) register() {

@@ -2,192 +2,318 @@ package github
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// commenterNamespace is the extension's durable KV namespace for the people
-// admit.authors admits who have commented: what each was to the repository
-// when their latest comment was first observed. A comment's payload can't say
-// it: the version hashes the payload, so every comment would be a new version
-// on upgrade, and again whenever its author's association changed (#1116).
-const commenterNamespace = "github.commenters"
+// Standing is what a comment's author was to the entry that observed it,
+// decided once, when the comment was first observed, and carried by its Event
+// (CommentPayload.Standing). The route, a wait's filter and a render so
+// answer alike about one comment, whenever they are asked and whatever its
+// author or the config has become since.
+type Standing string
 
-// standing is what a person is to a repository, as admission reads it
+const (
+	// StandingConnection is the account a `github` connection of this
+	// daemon writes as, so a mark in the comment says which Work wrote it.
+	StandingConnection Standing = "connection"
+	// StandingAuthor is someone admit.authors admits: they may start Work.
+	StandingAuthor Standing = "author"
+	// StandingCommenter is a login admit.commenters names, or with "*"
+	// anyone but a bot. They are heard, and start nothing.
+	StandingCommenter Standing = "commenter"
+	// StandingNone is anyone else, heard only where the Work's route names
+	// them (CommentPayload.heard).
+	StandingNone Standing = "none"
+)
+
+// heard reports whether the comment, of type typ, is news for an agent on
+// Work whose route names the logins named. A comment accepted before its
+// author's standing was recorded has none, and is heard as it was then:
+// whoever wrote it, unless a bot did.
+func (p CommentPayload) heard(typ string, named []string) bool {
+	switch p.Standing {
+	case "":
+		return typ != TypeCommentBot
+	case StandingNone:
+		// Most bots' comments are another tool's output (a coverage
+		// report, a deploy's progress), so one without an agent's mark is
+		// heard only when admit.commenters names the bot.
+		return typ != TypeCommentBot && namesLogin(named, p.Author)
+	}
+	return true
+}
+
+// wroteBy reports whether the agent on work wrote the comment itself. Anyone
+// can copy a mark, so it counts only from an account of this daemon's.
+func (p CommentPayload) wroteBy(work domain.ID) bool {
+	return p.Agent != nil && (p.Standing == StandingConnection || p.Standing == "") && (p.Agent.Work == "" || p.Agent.Work == string(work))
+}
+
+// standing is what an account is to a repository, as admission reads it
 // (Settings.authorRefusal).
 type standing struct {
-	Association string `json:"association,omitempty"`
-	Permission  string `json:"permission,omitempty"`
+	association, permission string
+	// connection marks the account a `github` connection of this daemon
+	// writes as (AccountsFunc).
+	connection bool
 }
 
-// commenter is the author of a person's comment a push or scan page
-// observed, and the comment's delivery.
-type commenter struct {
-	user        rawUser
-	association string
-	delivery    string
+// authors reports whether admit.authors admits login.
+func (at standing) authors(s Settings, login string) bool {
+	return s.authorRefusal("comment", login, at.association, at.permission, false) == ""
 }
 
-func commenterPrefix(namespace string) string { return url.PathEscape(namespace) + "/" }
-
-func commenterKey(namespace, login string) string {
-	return commenterPrefix(namespace) + url.PathEscape(strings.ToLower(login))
+// hearsLogin reports whether admit.commenters lets login in.
+func (s Settings) hearsLogin(login string) bool {
+	return slices.Contains(s.Commenters, AnyAuthor) || namesLogin(s.Commenters, login)
 }
 
-// Commenters is the extension's in-memory copy of its commenter records,
-// loaded at registration and kept in step with every record it writes, so
-// the route reads it without a transaction. A person without a record isn't
-// admitted. The ingress records a comment's author before the comment can be
-// accepted, so the route finds what the comment's own observation learned.
-type Commenters struct {
-	writing sync.Mutex // held from reading the records to updating the copy
-	mu      sync.RWMutex
-	known   map[string]standing
+// admittedBy is s with who the entry admits as now has it.
+func (s Settings) admittedBy(now Settings) Settings {
+	s.Authors, s.Commenters, s.Forks = now.Authors, now.Commenters, now.Forks
+	return s
 }
 
-// NewCommenters returns an empty copy.
-func NewCommenters() *Commenters { return &Commenters{known: map[string]standing{}} }
-
-// admits reports whether admit.authors admits login by their recorded
-// standing in the entry's repository.
-func (c *Commenters) admits(s Settings, login string) bool {
-	var at standing
-	if c != nil {
-		c.mu.RLock()
-		at = c.known[commenterKey(s.Namespace, login)]
-		c.mu.RUnlock()
-	}
-	return s.authorRefusal("comment", login, at.Association, at.Permission, false) == ""
-}
-
-// Load reads an entry's records from the store.
-func (c *Commenters) Load(ctx context.Context, store storage.Store, now time.Time, namespace string) error {
-	c.writing.Lock()
-	defer c.writing.Unlock()
-	var found map[string]standing
+// currentSettings is the settings the config stored for s's scope has now for
+// the entry s was registered from (settingsFor), which may have changed since
+// the daemon started. It is false when the scope has no such entry.
+func currentSettings(ctx context.Context, store storage.Store, now time.Time, s Settings) (Settings, bool, error) {
+	var scope domain.Scope
 	err := storage.View(ctx, store, now, func(tx storage.Tx) error {
-		found = map[string]standing{}
-		entries, err := tx.List(commenterNamespace, commenterPrefix(namespace))
-		if err != nil {
+		var err error
+		scope, err = tx.Scope(domain.ID(s.Scope))
+		return err
+	})
+	if errors.Is(err, storage.ErrNotFound) {
+		return Settings{}, false, nil
+	}
+	if err != nil {
+		return Settings{}, false, err
+	}
+	current, ok := settingsFor(scope, s.Namespace)
+	return current, ok, nil
+}
+
+// routeAuthors is the logins named by the route that created w, among its
+// scope's effective routes: none for Work no `github` route created.
+func routeAuthors(routes []domain.Route, w domain.Work) []string {
+	for _, r := range routes {
+		if w.Route == "" || r.Name != w.Route || r.Handler != Type {
+			continue
+		}
+		if rc, err := ParseRoute(r.Config.Data); err == nil {
+			return rc.Authors
+		}
+	}
+	return nil
+}
+
+// authorsNamedFor is routeAuthors for the Work that owns key, by the config
+// as it is now: none while nothing owns it.
+func authorsNamedFor(ctx context.Context, store storage.Store, now time.Time, key domain.CorrelationKey) ([]string, error) {
+	var out []string
+	err := storage.View(ctx, store, now, func(tx storage.Tx) error {
+		out = nil
+		w, err := tx.WorkByCorrelation(key)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		if err != nil || w.Route == "" {
 			return err
 		}
-		for _, e := range entries {
-			var at standing
-			if json.Unmarshal(e.Value, &at) != nil {
-				return storage.ErrInvalid
+		routes, err := scopeRoutesInTx(tx, w.ScopeID)
+		out = routeAuthors(routes, w)
+		return err
+	})
+	return out, err
+}
+
+// scopeRoutesInTx is a scope's effective routes, its ancestors' included;
+// none for a scope the config doesn't have.
+func scopeRoutesInTx(tx storage.Tx, id domain.ID) ([]domain.Route, error) {
+	var levels [][]domain.Route
+	seen := map[domain.ID]bool{}
+	for at := id; at != "" && !seen[at]; {
+		seen[at] = true
+		scope, err := tx.Scope(at)
+		if errors.Is(err, storage.ErrNotFound) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		levels, at = append(levels, scope.Routes), scope.ParentID
+	}
+	slices.Reverse(levels)
+	return extension.InheritRoutes(levels...), nil
+}
+
+// AccountsFunc reports whether login is the account a `github` connection
+// this daemon holds writes as, on the GitHub c reaches. It fails only for a
+// reason that passes, so that asking again can answer.
+type AccountsFunc func(ctx context.Context, c *Client, login string) (bool, error)
+
+// writesAs reports whether any of clients writes as login. A connection whose
+// sign-in GitHub refuses, or that has no secret, writes as nobody.
+func writesAs(ctx context.Context, clients []*Client, login string) (bool, error) {
+	var failed error
+	for _, c := range clients {
+		account, err := c.Account(ctx)
+		if err == nil && strings.EqualFold(account, login) {
+			return true, nil
+		}
+		if passes(err) && failed == nil {
+			failed = err
+		}
+	}
+	return false, failed
+}
+
+// passes reports whether a failed read failed for a reason that may pass (a
+// rate limit, an outage), rather than with an answer: a refusal, or something
+// that can't be used.
+func passes(err error) bool {
+	var s *StatusError
+	switch {
+	case err == nil, errors.Is(err, ErrCredential), errors.Is(err, errUnreadable), IsStatus(err, http.StatusUnauthorized):
+		return false
+	case errors.As(err, &s):
+		return !refused(err)
+	}
+	return true
+}
+
+// ours reports whether login is the account of a connection this daemon holds.
+func (n *normalizer) ours(ctx context.Context, login string) (bool, error) {
+	switch {
+	case login == "" || n.c == nil:
+		return false, nil
+	case n.accounts == nil:
+		return writesAs(ctx, []*Client{n.c}, login)
+	}
+	return n.accounts(ctx, n.c, login)
+}
+
+// standing is what an account is to the repository now, read from GitHub as
+// far as admission needs. It fails when a read it needs can't be made for
+// now, with what it did learn.
+func (n *normalizer) standing(ctx context.Context, user rawUser, association string) (standing, error) {
+	at := standing{association: association}
+	var err error
+	at.connection, err = n.ours(ctx, user.Login)
+	if at.connection || err != nil || !n.needsPermission(user.Type, user.Login, association, "open") {
+		return at, err
+	}
+	at.permission, err = n.readPermission(ctx, user.Login)
+	return at, err
+}
+
+// admits reports whether user is someone the entry's agents take instructions
+// from, read from GitHub now. It fails when only a read that can't be made
+// for now could say.
+func (n *normalizer) admits(ctx context.Context, user rawUser, association string) (bool, error) {
+	if n.s.hearsLogin(user.Login) || (standing{association: association}).authors(n.s, user.Login) {
+		return true, nil
+	}
+	at, err := n.standing(ctx, user, association)
+	return at.connection || at.authors(n.s, user.Login), err
+}
+
+// commentStanding is the Standing of the author of a new comment of type typ.
+// A comment is news only when it is first accepted, so while GitHub can't say
+// who its author is this fails, for a later scan to observe the comment again,
+// rather than passing them for a stranger.
+func (n *normalizer) commentStanding(ctx context.Context, typ string, user rawUser, association string) (Standing, error) {
+	if typ == TypeCommentBot {
+		if namesLogin(n.s.Commenters, user.Login) {
+			return StandingCommenter, nil
+		}
+		return StandingNone, nil
+	}
+	at := standing{association: association}
+	if typ == TypeCommentHuman && at.authors(n.s, user.Login) {
+		return StandingAuthor, nil
+	}
+	at, err := n.standing(ctx, user, association)
+	switch {
+	case typ == TypeCommentAgent && at.connection:
+		return StandingConnection, nil
+	case err != nil:
+		return "", err
+	case at.authors(n.s, user.Login):
+		return StandingAuthor, nil
+	case at.connection:
+		return StandingConnection, nil
+	case n.s.hearsLogin(user.Login):
+		return StandingCommenter, nil
+	}
+	return StandingNone, nil
+}
+
+// acceptedStanding is the Standing a comment already accepted carries: false
+// for a comment that is new. A comment keeps the one it was accepted with,
+// since its version hashes its payload: another Standing would make every
+// comment a new version on upgrade, and again whenever its author's access
+// changed (#1116). It also spares a scan reading the author's permission
+// again. as is the comment's observation with a Standing, and as settleReviews
+// marks a review whose text has changed.
+func (n *normalizer) acceptedStanding(ctx context.Context, kind string, as func(at Standing, edited bool) (extension.Observation, error)) (Standing, bool, error) {
+	if n.accepted == nil {
+		return "", false, nil
+	}
+	forms := []bool{false}
+	if kind == KindReview {
+		forms = append(forms, true)
+	}
+	var deliveries []string
+	of := map[string]Standing{}
+	for _, edited := range forms {
+		for _, at := range []Standing{"", StandingAuthor, StandingConnection, StandingCommenter, StandingNone} {
+			o, err := as(at, edited)
+			if err != nil {
+				return "", false, err
 			}
-			found[e.Key] = at
+			deliveries = append(deliveries, o.Event.DeliveryID)
+			of[o.Event.DeliveryID] = at
+		}
+	}
+	found, err := n.accepted(ctx, deliveries)
+	return of[found], found != "", err
+}
+
+// commenterNamespace is the KV namespace where earlier versions kept what each
+// commenter was to a repository. A comment's own Event says it now.
+const commenterNamespace = "github.commenters"
+
+// forgetCommenters deletes an entry's records of its commenters.
+func forgetCommenters(ctx context.Context, store storage.Store, now time.Time, namespace string) error {
+	prefix := url.PathEscape(namespace) + "/"
+	var kept []storage.Entry
+	list := func(tx storage.Tx) (err error) {
+		kept, err = tx.List(commenterNamespace, prefix)
+		return err
+	}
+	if err := storage.View(ctx, store, now, list); err != nil || len(kept) == 0 {
+		return err
+	}
+	return store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+		if err := list(tx); err != nil {
+			return err
+		}
+		for _, e := range kept {
+			if err := tx.Delete(commenterNamespace, e.Key); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for k, at := range found {
-		c.known[k] = at
-	}
-	return nil
-}
-
-// learn works out what the authors of the comments n observed since the last
-// call are to the repository, for record. A scan calls it for each item, so
-// the permission reads it makes are spent from the page's budget. A person
-// whose permission must be read is looked at only for a comment not accepted
-// yet, so scanning one again costs no read. A permission that can't be read
-// admits no one.
-func (c *Commenters) learn(ctx context.Context, store storage.Store, now time.Time, n *normalizer) error {
-	pending := n.commenters
-	n.commenters = nil
-	if slices.Contains(n.s.Authors, AnyAuthor) {
-		return nil
-	}
-	for _, x := range pending {
-		if n.needsPermission(x.user.Type, x.user.Login, x.association, "open") && !n.permissionKnown(x.user.Login) {
-			accepted := false
-			if err := storage.View(ctx, store, now, func(tx storage.Tx) error {
-				_, err := tx.EventByDelivery(n.s.Namespace, x.delivery)
-				accepted = err == nil
-				if errors.Is(err, storage.ErrNotFound) {
-					return nil
-				}
-				return err
-			}); err != nil {
-				return err
-			}
-			if accepted {
-				continue
-			}
-		}
-		at := standing{Association: x.association, Permission: n.permission(ctx, x.user, x.association, "open")}
-		if n.standings == nil {
-			n.standings = map[string]*standing{}
-		}
-		key := commenterKey(n.s.Namespace, x.user.Login)
-		n.standings[key] = nil
-		if n.s.authorRefusal("comment", x.user.Login, at.Association, at.Permission, false) == "" {
-			n.standings[key] = &at
-		}
-	}
-	return nil
-}
-
-// record keeps what learn worked out: a record for each author
-// admit.authors admits, and none for anyone else, so the records number the
-// people admitted and not everyone who comments on a public repository.
-func (c *Commenters) record(ctx context.Context, store storage.Store, now time.Time, n *normalizer) error {
-	if err := c.learn(ctx, store, now, n); err != nil {
-		return err
-	}
-	seen := n.standings // nil for someone not admitted
-	c.writing.Lock()
-	defer c.writing.Unlock()
-	c.mu.RLock()
-	for key, at := range seen {
-		if old, ok := c.known[key]; ok == (at != nil) && (at == nil || old == *at) {
-			delete(seen, key)
-		}
-	}
-	c.mu.RUnlock()
-	if len(seen) == 0 {
-		return nil
-	}
-	if err := store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
-		for key, at := range seen {
-			if at == nil {
-				if err := tx.Delete(commenterNamespace, key); err != nil {
-					return err
-				}
-				continue
-			}
-			data, err := json.Marshal(at)
-			if err != nil {
-				return err
-			}
-			if err := tx.Put(commenterNamespace, key, data); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for key, at := range seen {
-		if at == nil {
-			delete(c.known, key)
-		} else {
-			c.known[key] = *at
-		}
-	}
-	return nil
 }

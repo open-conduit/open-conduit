@@ -206,6 +206,15 @@ func withHandlers(wrap func(extension.RouteHandler) extension.RouteHandler) func
 	}
 }
 
+// namelessRoutes gives a runtime that doesn't know which route created Work.
+func namelessRoutes(o conformance.RuntimeOptions) conformance.RuntimeOptions {
+	o.Routes = slices.Clone(o.Routes)
+	for i := range o.Routes {
+		o.Routes[i].Route.Name = ""
+	}
+	return o
+}
+
 func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 	for _, test := range []struct {
 		name, diagnostic string
@@ -216,6 +225,7 @@ func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 		{"route_opened_successor", "successor not opened", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
 			return noSuccessor{d, f.Store, f.Clock.Now}
 		}, nil},
+		{"created_work_names_its_route", "names route \"\" as its creator", nil, nil, namelessRoutes},
 		{"completion_inject_orders", "completion before routing refused", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
 			return refusesCompletion{d, f.Store, f.Clock.Now}
 		}, nil},

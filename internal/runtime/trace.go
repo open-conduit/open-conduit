@@ -260,7 +260,7 @@ func (r *Router) trace(ctx context.Context, scopeID domain.ID, e domain.Event, f
 		steps := append([]RouteStep(nil), out.Routes...)
 		p, err := r.evaluate(ctx, s, traceVerdicts(steps))
 		if err == nil && p.selected != nil && !p.addressed && p.decision.Successor {
-			next, e := successorWork(s.event.Event.ID, *s.work, p.decision)
+			next, e := successorWork(s.event.Event.ID, *s.work, p.selected.Name, p.decision)
 			if e != nil {
 				return out, e
 			}

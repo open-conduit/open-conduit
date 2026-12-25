@@ -1,6 +1,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,9 +11,9 @@ import (
 	"mime"
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -227,6 +228,9 @@ type ToolsOptions struct {
 	// (inproc.Host.AcceptDerivedInTx and AcceptInTx). Nil: a PR that Work
 	// without an issue opens isn't given to it, and the call says so.
 	Own func(ctx context.Context, scope, cause domain.ID, e domain.Event) error
+	// Accounts tells the accounts of this daemon's connections (nil: each
+	// entry's own is the only one).
+	Accounts AccountsFunc
 	// Pending reads the input routed to a Work that no attempt has read
 	// (the host's state.pending), which github.pr.merge and
 	// github.pr.update-branch check every agent on the PR for. Nil: they
@@ -242,6 +246,10 @@ type Tools struct {
 	// kept of the repositories read without a checkout.
 	diffs lru[diffKey, pullDiff]
 	reads repositoryReads
+	// permissions are the commenters' permissions read lately, by entry
+	// and repository (permissionMemo).
+	permissionsMu sync.Mutex
+	permissions   map[string]permissionMemo
 }
 
 // NewTools validates options.
@@ -424,6 +432,9 @@ type bound struct {
 	// pull is the PR a PR's own Work is for (it owns the PR's key, key,
 	// and no issue); 0 otherwise.
 	pull int
+	// named are the logins the Work's route names (Tools.named), read
+	// where a call goes by them.
+	named []string
 	// ack marks an issue's acknowledgement Work: it owns the copy of the
 	// issue's opening (key), not the issue, so it reads and comments on
 	// number but does no issue Work's work (PRs, holds, uploads).
@@ -749,12 +760,17 @@ type commentView struct {
 	State  string `json:"state,omitempty"`
 	Reply  string `json:"reply,omitempty"`
 	Body   string `json:"body"`
+	// NotAdmitted is that the author isn't admitted (thread.given).
+	NotAdmitted bool `json:"not_admitted,omitempty"`
 	// BodyPart says which of the body's bytes this is, when it isn't all.
 	BodyPart string `json:"body_part,omitempty"`
+	// user and association are who wrote it, as GitHub says.
+	user        rawUser
+	association string
 }
 
 func view(kind string, c rawComment, reply string) commentView {
-	v := commentView{ID: c.ID, Kind: kind, Author: c.User.Login, Bot: c.User.Type == "Bot", URL: c.HTMLURL, Path: c.Path, State: c.State, Reply: reply, Body: strings.TrimSpace(c.Body)}
+	v := commentView{user: c.User, association: c.Association, ID: c.ID, Kind: kind, Author: c.User.Login, NotAdmitted: true, Bot: c.User.Type == "Bot", URL: c.HTMLURL, Path: c.Path, State: c.State, Reply: reply, Body: strings.TrimSpace(c.Body)}
 	if a := ParseAgent(c.Body); a != nil {
 		v.Agent = "agent"
 		if a.Work != "" {
@@ -825,11 +841,15 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	}
 	about := map[string]any{"number": n, "title": i.Title, "url": i.HTMLURL, "state": i.State, "author": i.User.Login, "labels": labels,
 		"created_at": stamp(i.CreatedAt), "updated_at": stamp(i.UpdatedAt)}
+	admits, err := t.speakers(ctx, b, src)
+	if err != nil {
+		return nil, err
+	}
 	views := []commentView{}
 	for _, c := range comments {
 		views = append(views, view(KindIssue, c, fmt.Sprintf("call %s {%s\"body\": …}", OpIssueComment, reply)))
 	}
-	return (&thread{op: OpIssueView, repo: repo, number: n, about: about, body: strings.TrimSpace(i.Body), comments: views}).reply(in.Next)
+	return (&thread{op: OpIssueView, repo: repo, number: n, about: about, body: strings.TrimSpace(i.Body), comments: views, admits: admits}).reply(in.Next)
 }
 
 func (t *Tools) post(ctx context.Context, b *bound, src Source, intent Intent) (any, error) {
@@ -988,7 +1008,7 @@ func (t *Tools) issueProject(ctx context.Context, b *bound, project string, fili
 	return src, true, err
 }
 
-// asRouted is src with the labels and admitted authors its scope's config has
+// asRouted is src with the labels and admit settings its scope's config has
 // now, read from the stored scope as the routes read them (settingsFor). A
 // registered entry keeps the settings it started with until the daemon
 // restarts, so an operation that answers for the routes, or writes a label
@@ -997,20 +1017,13 @@ func (t *Tools) issueProject(ctx context.Context, b *bound, project string, fili
 // with. A source whose entry the scope no longer has (or never had: granted)
 // is returned as it is.
 func (t *Tools) asRouted(ctx context.Context, src Source) (Source, error) {
-	var scope domain.Scope
-	err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
-		var err error
-		scope, err = tx.Scope(domain.ID(src.Settings.Scope))
-		return err
-	})
-	if errors.Is(err, storage.ErrNotFound) {
-		return src, nil
-	}
+	now, ok, err := currentSettings(ctx, t.o.Store, t.o.Now(), src.Settings)
 	if err != nil {
 		return Source{}, err
 	}
-	if now, ok := settingsFor(scope, src.Settings.Namespace); ok {
-		src.Settings.Labels, src.Settings.Authors = now.Labels, now.Authors
+	if ok {
+		src.Settings = src.Settings.admittedBy(now)
+		src.Settings.Labels = now.Labels
 	}
 	return src, nil
 }
@@ -1193,33 +1206,46 @@ func (t *Tools) issueRelease(ctx context.Context, b *bound, data json.RawMessage
 
 // ---- pull requests -------------------------------------------------------------
 
-func (t *Tools) issuePulls(ctx context.Context, b *bound) ([]rawPull, error) {
+// issuePulls are the PRs of the Work's issue, by number, and others those
+// that name the issue but aren't its own (normalizer.joins), whose news the
+// Work doesn't hear.
+func (t *Tools) issuePulls(ctx context.Context, b *bound) (own, others []rawPull, err error) {
 	found := map[int]rawPull{}
 	if branch := b.branch(); branch != "" {
 		pulls, err := b.code.Client.PullsForHead(ctx, b.code.Settings.Repo, branch)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, p := range pulls {
 			found[p.Number] = p
 		}
 	}
-	n := &normalizer{s: b.code.Settings, c: b.code.Client, m: newMemo()}
+	n, err := t.normalizer(ctx, b.code, newMemo())
+	if err != nil {
+		return nil, nil, err
+	}
 	open, err := all[rawPull](ctx, b.code.Client, b.code.Settings.Repo, repoPath(b.code.Settings.Repo, "/pulls?state=open"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, p := range open {
 		if v, ok := n.pullIssue(p); ok && v == b.number {
 			found[p.Number] = p
 		}
 	}
-	out := make([]rawPull, 0, len(found))
 	for _, p := range found {
-		out = append(out, p)
+		// A fork's author GitHub can't tell us about for now isn't admitted,
+		// as in speakers.
+		if joins, _ := n.joins(ctx, p, b.key); joins {
+			own = append(own, p)
+		} else {
+			others = append(others, p)
+		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Number < out[j].Number })
-	return out, nil
+	byNumber := func(a, b rawPull) int { return cmp.Compare(a.Number, b.Number) }
+	slices.SortFunc(own, byNumber)
+	slices.SortFunc(others, byNumber)
+	return own, others, nil
 }
 
 func pullState(p rawPull) string {
@@ -1257,14 +1283,22 @@ func (t *Tools) prList(ctx context.Context, b *bound, data json.RawMessage) (any
 	if err := ownRepoOnly(b, in.Repo); err != nil {
 		return nil, err
 	}
-	pulls, err := t.issuePulls(ctx, b)
+	pulls, others, err := t.issuePulls(ctx, b)
 	if err != nil {
 		return nil, err
 	}
 	out := []map[string]any{}
+	add := func(p rawPull) map[string]any {
+		v := map[string]any{"number": p.Number, "state": pullState(p), "author": p.User.Login, "branch": p.Head.Ref, "title": p.Title,
+			"created_at": stamp(p.CreatedAt), "updated_at": stamp(p.UpdatedAt), "url": p.HTMLURL}
+		out = append(out, v)
+		return v
+	}
 	for _, p := range pulls {
-		out = append(out, map[string]any{"number": p.Number, "state": pullState(p), "branch": p.Head.Ref, "title": p.Title,
-			"created_at": stamp(p.CreatedAt), "updated_at": stamp(p.UpdatedAt), "url": p.HTMLURL})
+		add(p)
+	}
+	for _, p := range others {
+		add(p)["someone_elses"] = "it names this issue, but comes from a fork by someone who isn't admitted: it isn't this Work's PR, and its news doesn't reach you"
 	}
 	return map[string]any{"prs": out}, nil
 }
@@ -1311,20 +1345,27 @@ func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any
 			return nil, err
 		}
 	}
+	admits, err := t.speakers(ctx, b, src)
+	if err != nil {
+		return nil, err
+	}
 	views := []commentView{}
-	for _, x := range conv {
-		views = append(views, view(KindPullRequest, x, fmt.Sprintf("call %s {%s\"number\": %d, \"body\": …}", OpPRComment, hint, in.Number)))
-	}
-	for _, x := range inline {
-		views = append(views, view(KindReviewComment, x, fmt.Sprintf("call %s {%s\"number\": %d, \"comment_id\": %d, \"body\": …}", OpPRReply, hint, in.Number, x.ID)))
-	}
-	for _, x := range reviews {
-		if x.State == "PENDING" {
-			continue
+	for _, of := range []struct {
+		kind     string
+		comments []rawComment
+	}{{KindPullRequest, conv}, {KindReviewComment, inline}, {KindReview, reviews}} {
+		for _, x := range of.comments {
+			if of.kind == KindReview && x.State == "PENDING" {
+				continue
+			}
+			reply := fmt.Sprintf("call %s {%s\"number\": %d, \"body\": …}", OpPRComment, hint, in.Number)
+			if of.kind == KindReviewComment {
+				reply = fmt.Sprintf("call %s {%s\"number\": %d, \"comment_id\": %d, \"body\": …}", OpPRReply, hint, in.Number, x.ID)
+			}
+			views = append(views, view(of.kind, x, reply))
 		}
-		views = append(views, view(KindReview, x, fmt.Sprintf("call %s {%s\"number\": %d, \"body\": …}", OpPRComment, hint, in.Number)))
 	}
-	return (&thread{op: OpPRView, repo: repo, number: p.Number, about: about, body: strings.TrimSpace(p.Body), comments: views}).reply(in.Next)
+	return (&thread{op: OpPRView, repo: repo, number: p.Number, about: about, body: strings.TrimSpace(p.Body), comments: views, admits: admits}).reply(in.Next)
 }
 
 type prCreateInput struct {
@@ -1726,7 +1767,11 @@ func (t *Tools) checks(ctx context.Context, b *bound, data json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	n := &normalizer{s: src.Settings, c: c, m: newMemo(), received: t.o.Now()}
+	n, err := t.normalizer(ctx, src, newMemo())
+	if err != nil {
+		return nil, err
+	}
+	n.received = t.o.Now()
 	n.remember(p)
 	// The checks the base branch requires (08-01), read once here and
 	// shared with the evaluation through the normalizer's memo.
@@ -1798,7 +1843,7 @@ func (t *Tools) checksPull(ctx context.Context, b *bound, src Source, number int
 		// Only the Work's own issue has PRs to default to.
 		return rawPull{}, refuse("missing_field", "number (the PR) is required outside this Work's own issue%s", hint)
 	}
-	pulls, err := t.issuePulls(ctx, b)
+	pulls, _, err := t.issuePulls(ctx, b)
 	if err != nil {
 		return rawPull{}, err
 	}
@@ -1928,6 +1973,8 @@ func (t *Tools) fetch(ctx context.Context, b *bound, data json.RawMessage) (any,
 	switch {
 	case errors.Is(err, ErrForeignLink):
 		return nil, refuse("foreign_link", "%s isn't a link to this GitHub host: fetch it with curl", in.URL)
+	case errors.Is(err, ErrPlainLink):
+		return nil, refuse("not_https", "%s is an http link, and files are fetched from this GitHub only over https", in.URL)
 	case errors.Is(err, ErrNoRepoLink):
 		return nil, refuse("not_allowed", "%s isn't under a repository: only links to this Work's repositories, ones its project may read, and comment attachments can be fetched", in.URL)
 	case err != nil:

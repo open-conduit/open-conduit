@@ -40,7 +40,7 @@ func TestRouteManualClaim(t *testing.T) {
 	if match(t, scope, other, nil).Match {
 		t.Fatal("a claim for another entry matched")
 	}
-	text, ok := gh.RenderEvent(claim.Event)
+	text, ok := gh.RenderEvent(claim.Event, nil)
 	if !ok || !strings.Contains(text, "#7") || !strings.Contains(text, gh.OpContext) {
 		t.Fatalf("render: %q", text)
 	}

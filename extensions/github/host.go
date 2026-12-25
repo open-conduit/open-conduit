@@ -157,10 +157,58 @@ func (*Extension) Operations() []string { return Operations() }
 func (*Extension) Declarations() []extension.Operation { return Declared() }
 
 func (x *Extension) Routes() map[string]extension.RouteHandler {
-	return map[string]extension.RouteHandler{Type: Route{Commenters: x.commenters}, HoldHandler: HoldRoute{}}
+	return map[string]extension.RouteHandler{Type: Route{}, HoldHandler: HoldRoute{}}
 }
 
-func (*Extension) Render(_ context.Context, e domain.Event) (string, bool) { return RenderEvent(e) }
+// Render renders an Event for an agent, saying of a comment when its author
+// isn't admitted.
+func (x *Extension) Render(ctx context.Context, e domain.Event) (string, bool) {
+	return RenderEvent(e, func(login string) bool {
+		h := x.svc()
+		if h.Store == nil || e.CorrelationKey == nil {
+			return false
+		}
+		named, err := authorsNamedFor(ctx, h.Store, x.now(), *e.CorrelationKey)
+		return err == nil && namesLogin(named, login)
+	})
+}
+
+// holds is the AccountsFunc of every `github` connection the config gives this
+// extension: the entries', and those the bindings of any scope name.
+func (x *Extension) holds(ctx context.Context, c *Client, login string) (bool, error) {
+	type held struct {
+		scope domain.ID
+		id    string
+	}
+	var conns []held
+	x.mu.Lock()
+	add := func(scope string, cs ...protocol.ConnectionEntry) {
+		for _, conn := range cs {
+			if conn.Type == Type && !slices.ContainsFunc(conns, func(h held) bool { return h.id == conn.ID }) {
+				conns = append(conns, held{domain.ID(scope), conn.ID})
+			}
+		}
+	}
+	for _, e := range x.entries {
+		if e.Connection != nil {
+			add(e.ScopeID, *e.Connection)
+		}
+		add(e.ScopeID, e.BindingConnections...)
+	}
+	for _, sc := range x.bound {
+		add(sc.ScopeID, sc.Connections...)
+	}
+	x.mu.Unlock()
+	clients := []*Client{c}
+	for _, h := range conns {
+		// One on another GitHub, where the login may be anyone's, has no
+		// client here (Writers.Client).
+		if client, err := x.clients.Client(h.scope, h.id, c); err == nil {
+			clients = append(clients, client)
+		}
+	}
+	return writesAs(ctx, clients, login)
+}
 
 // startTools builds the tools once the host services exist.
 func (x *Extension) startTools(h inproc.Host) error {
@@ -195,7 +243,7 @@ func (x *Extension) startTools(h inproc.Host) error {
 			return err
 		})
 	}
-	tools, err := NewTools(ToolsOptions{Store: h.Store, Sources: x.toolSources, DryRun: h.DryRun, Now: x.now, Jobs: jobs, WaitProgress: h.WaitProgress, Pending: h.Pending, Writers: x.clients, MayRead: authorize("read"), MayFile: authorize("file"), Own: own, Artifacts: h.Artifacts,
+	tools, err := NewTools(ToolsOptions{Store: h.Store, Sources: x.toolSources, DryRun: h.DryRun, Now: x.now, Jobs: jobs, WaitProgress: h.WaitProgress, Pending: h.Pending, Writers: x.clients, MayRead: authorize("read"), MayFile: authorize("file"), Own: own, Artifacts: h.Artifacts, Accounts: x.holds,
 		WakeSweep: func() { x.wakeTask("git_credentials") }})
 	if err != nil {
 		return err
@@ -377,13 +425,13 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		if t != nil {
 			t.ObserveChecks(ctx, obs)
 		}
-	}, Memo: x.sharedMemo, Commenters: x.commenters, Store: h.Store})
+	}, Memo: x.sharedMemo, Store: h.Store, Accounts: x.holds})
 	projector, err := NewProjector(ProjectorOptions{Store: h.Store, Client: client, Settings: settings, Now: x.now, Writers: x.clients, Scope: scope, Act: h.Act,
 		Wake: func() { x.wakeTask("projection") }})
 	if err != nil {
 		return err
 	}
-	if err := x.commenters.Load(ctx, h.Store, x.now(), settings.Namespace); err != nil {
+	if err := forgetCommenters(ctx, h.Store, x.now(), settings.Namespace); err != nil {
 		return codeError("github_state_unavailable")
 	}
 	x.own.mu.Lock()

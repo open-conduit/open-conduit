@@ -117,6 +117,7 @@ func mergeEvent(ns, repo string, pr int) domain.Event {
 func TestRouteTraceHeldBeforeIssues(t *testing.T) {
 	e := newToolsEnv(t)
 	pr := e.fake.OpenPull("Schema", "", "elsewhere", "s50", ghAlice)
+	e.fake.AddComment(pr, ghAlice, "First pass.")
 	e.sync()
 	_, held := e.heldClaim("Wave 2", "after the schema\n\n<!-- waitFor: pr:"+itoa(pr)+":merged -->")
 	if why := e.runHold(held.ID); why != "" {
@@ -180,7 +181,7 @@ func TestRouteTraceHeldBeforeIssues(t *testing.T) {
 	// say whether it reaches the Work. A comment the issue route passes on
 	// is kept as context; an event it skips is recorded as unmatched.
 	key := held.CorrelationKeys[0]
-	comment, err := json.Marshal(gh.CommentPayload{Repo: ghRepo, ID: 7, Kind: "issue_comment", Number: 1, Author: "owner", Body: "any news?"})
+	comment, err := json.Marshal(gh.CommentPayload{Repo: ghRepo, ID: 7, Kind: "issue_comment", Number: 1, Author: "alice", Standing: gh.StandingAuthor, Body: "any news?"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +191,13 @@ func TestRouteTraceHeldBeforeIssues(t *testing.T) {
 	}
 	if tr.Work == nil || tr.Work.ID != held.ID || tr.Effect.Kind != runtime.EffectQueue || !strings.Contains(tr.Effect.Detail, "does not match its wait") {
 		t.Fatalf("comment while held: %+v", tr.Effect)
+	}
+	// A stranger's isn't kept for it, and the trace says why and names the
+	// setting that would let it in.
+	comment, _ = json.Marshal(gh.CommentPayload{Repo: ghRepo, ID: 8, Kind: "issue_comment", Number: 1, Author: "mallory", Standing: gh.StandingNone, Body: "any news?"})
+	tr = e.trace(domain.Event{Type: gh.TypeCommentHuman, Source: ghNS, CorrelationKey: &key, Data: domain.Payload{Schema: gh.SchemaComment, Data: comment}})
+	if got := reasons(tr)["issues"]; tr.Effect.Kind != runtime.EffectAttach || !strings.Contains(got, "doesn't admit mallory") || !strings.Contains(got, "admit.commenters") {
+		t.Fatalf("a stranger's comment while held: %+v %+v", tr.Effect, tr.Routes)
 	}
 	tr = e.trace(domain.Event{Type: gh.TypeChecksPending, Source: ghNS, CorrelationKey: &key})
 	if got := reasons(tr); got["issues"] != gh.TypeChecksPending+" is not passed to the agent" {

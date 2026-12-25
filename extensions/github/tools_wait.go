@@ -23,9 +23,10 @@ import (
 // condition already happened wakes through the same core path.
 
 // waitInputTypes are the own-key families that still reach an agent while
-// it waits (comments, check results and merges arrive meanwhile). Agent
-// comments are excluded: the wait's own reason comment is one. Another
-// agent's comment wakes it through peerComments instead.
+// it waits (comments, check results and merges arrive meanwhile). A comment
+// by someone the agent doesn't hear wakes nothing, since the route makes it
+// no input. Agent comments are excluded: the wait's own reason comment is
+// one. Another agent's comment wakes it through peerComments instead.
 var waitInputTypes = []string{TypeDependencyMet, TypeCommentHuman, TypeIssueClosed, TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing}
 
 // dependencyFilter is the opaque filter of a translated dependency.
@@ -39,6 +40,9 @@ type dependencyFilter struct {
 	// commit when a pr_push wait began.
 	Work string `json:"work,omitempty"`
 	Head string `json:"head,omitempty"`
+	// Named are the logins the waiting Work's route names, whose comments
+	// it hears as well (Tools.named).
+	Named []string `json:"named,omitempty"`
 	// Label is the scheduled label an unscheduled filter waits to see gone.
 	Label string `json:"label,omitempty"`
 	// Since bounds a turn wait that counts history: only turns ending at or
@@ -61,22 +65,13 @@ const peerLabel = "comment:peer"
 // agent's own, its wait's reason comment among them, would wake it too.
 func peerComments(b *bound) extension.Dependency {
 	return extension.Dependency{ID: peerLabel, Label: peerLabel, SourceKey: b.key, Types: []string{TypeCommentAgent}, AliasType: TypeDependencyMet, FromNow: true,
-		Filter: filterPayload(dependencyFilter{Kind: "peer", Number: b.number, Work: string(b.work.ID)})}
-}
-
-// peer reports whether an agent comment came from another Work: the
-// route's selfAuthored, from the filter's Work and issue number.
-func (f dependencyFilter) peer(p CommentPayload) bool {
-	a := p.Agent
-	if a == nil || p.Kind == KindReview && strings.TrimSpace(p.Body) == "" {
-		return false
-	}
-	return a.Work != "" && a.Work != f.Work
+		Filter: filterPayload(dependencyFilter{Kind: "peer", Number: b.number, Work: string(b.work.ID), Named: b.named})}
 }
 
 // DependencyFilter selects the named item among Events on a shared
 // correlation key (for example one of several PRs keyed to the same issue).
-// It is pure: core evaluates it inside coordination transactions.
+// A comment meets a wait only when the waiting Work hears its author, which
+// the comment and the filter say between them, as for the route.
 func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 	var f dependencyFilter
 	if filter.Schema != SchemaFilter || json.Unmarshal(filter.Data, &f) != nil {
@@ -106,10 +101,13 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 		return false
 	case "pr_comment":
 		// A new comment, review or thread reply on the PR (not another
-		// version of one already seen), from anyone but the waiting Work
-		// itself.
+		// version of one already seen), from anyone heard but the waiting
+		// Work itself.
 		var p CommentPayload
-		return e.Data.Schema == SchemaComment && !e.Revises && json.Unmarshal(e.Data.Data, &p) == nil && p.Kind != KindIssue && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo) && (p.Agent == nil || p.Agent.Work == "" || p.Agent.Work != f.Work)
+		if e.Data.Schema != SchemaComment || e.Revises || json.Unmarshal(e.Data.Data, &p) != nil || p.Kind == KindIssue || p.Number != f.Number || !strings.EqualFold(p.Repo, f.Repo) {
+			return false
+		}
+		return p.heard(e.Type, f.Named) && (p.Agent == nil || p.Agent.Work == "" || !p.wroteBy(domain.ID(f.Work)))
 	case "issue":
 		var p IssuePayload
 		return e.Data.Schema == SchemaIssue && json.Unmarshal(e.Data.Data, &p) == nil && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo)
@@ -121,8 +119,12 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 		return e.Type == domain.TypeTurnEnded && e.Data.Schema == domain.SchemaTurnEnded && json.Unmarshal(e.Data.Data, &p) == nil && p.Status == f.State &&
 			(f.Work == "" || p.Work != f.Work) && (f.Since == nil || !e.OccurredAt.Before(*f.Since))
 	case "peer":
+		// A new comment by an agent on another Work.
 		var p CommentPayload
-		return e.Data.Schema == SchemaComment && !e.Revises && json.Unmarshal(e.Data.Data, &p) == nil && f.peer(p)
+		if e.Data.Schema != SchemaComment || e.Revises || json.Unmarshal(e.Data.Data, &p) != nil || p.Agent == nil || p.Kind == KindReview && strings.TrimSpace(p.Body) == "" {
+			return false
+		}
+		return p.heard(e.Type, f.Named) && !p.wroteBy(domain.ID(f.Work))
 	case "unscheduled":
 		// The open issue seen without its scheduled label.
 		var p IssuePayload
@@ -342,7 +344,10 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 			}
 			return r, err
 		}
-		n := &normalizer{s: codeSrc.Settings, c: codeSrc.Client, m: newMemo()}
+		n, err := t.normalizer(ctx, codeSrc, newMemo())
+		if err != nil {
+			return r, err
+		}
 		key, _, err := n.pullKey(ctx, p)
 		if err != nil {
 			return r, err
@@ -357,8 +362,8 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr", Repo: repo, Number: c.Number()})
 		case "commented":
 			// The next comment from now on, not an earlier one.
-			r.dep.Types, r.dep.FromNow = []string{TypeCommentHuman, TypeCommentAgent}, true
-			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_comment", Repo: repo, Number: c.Number(), Work: string(b.work.ID)})
+			r.dep.Types, r.dep.FromNow = []string{TypeCommentHuman, TypeCommentAgent, TypeCommentBot}, true
+			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_comment", Repo: repo, Number: c.Number(), Work: string(b.work.ID), Named: b.named})
 		case "pushed":
 			if p.State != "open" {
 				return r, refuse("invalid_condition", "%s: PR #%d is already %s, so it won't get new pushes", c, c.Number(), pullState(p))
@@ -460,6 +465,9 @@ func (t *Tools) waitPlan(hold bool) func(context.Context, extension.Authority, d
 		}
 		b, err := bind(ctx, a)
 		if err != nil {
+			return extension.WaitPlan{}, err
+		}
+		if b.named, err = t.named(ctx, b); err != nil {
 			return extension.WaitPlan{}, err
 		}
 		var plan extension.WaitPlan

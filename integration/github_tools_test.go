@@ -141,7 +141,7 @@ func (e *toolsEnv) compose() {
 	executors := map[string]extension.Executor{"fixture": e.agent, gh.HoldExecutor: e.hold}
 	var err error
 	e.router, err = runtime.NewRouter(e.store, e.clock.Now, runtime.RouterOptions{Generation: "1",
-		Handlers: map[string]extension.RouteHandler{"github": gh.Route{Commenters: e.commenters}, gh.HoldHandler: gh.HoldRoute{}, "request": requestRoute},
+		Handlers: map[string]extension.RouteHandler{"github": gh.Route{}, gh.HoldHandler: gh.HoldRoute{}, "request": requestRoute},
 		Bindings: map[string]runtime.RouteBinding{"fixture": {Executor: e.agent}, gh.HoldExecutor: {Executor: e.hold}}})
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +230,7 @@ func (e *toolsEnv) compose() {
 		})
 		return out, err
 	}
-	if e.tools, err = gh.NewTools(gh.ToolsOptions{Store: e.store, Now: e.clock.Now, Jobs: e.jobs, WaitProgress: progress, Pending: pending, Writers: e.writers, MayRead: mayRead, MayFile: mayFile, Own: own, Artifacts: e.files, Sources: func() []gh.Source {
+	if e.tools, err = gh.NewTools(gh.ToolsOptions{Store: e.store, Now: e.clock.Now, Jobs: e.jobs, WaitProgress: progress, Pending: pending, Writers: e.writers, MayRead: mayRead, MayFile: mayFile, Own: own, Artifacts: e.files, Accounts: e.holds, Sources: func() []gh.Source {
 		return append([]gh.Source{{Settings: e.settings, Connection: "github", Client: e.client, Projector: e.projector}}, e.extra...)
 	}}); err != nil {
 		t.Fatal(err)
@@ -477,12 +477,26 @@ func TestGitHubToolsWorkAnIssue(t *testing.T) {
 	if by, err := e.projector.PostedBy(context.Background(), &gh.Agent{Work: string(w.ID), Intent: "i"}, mine.ID); err != nil || by != "" {
 		t.Fatalf("a mark with no whole intent proved %q (%v)", by, err)
 	}
-	// The agent's own note is never handed back to it as input.
+	// The agent's own note is never handed back to it as input; the copy is
+	// an admitted person's, so it is.
 	e.sync()
-	for _, typ := range e.queued(w.ID) {
-		if typ == gh.TypeCommentAgent {
-			t.Fatal("own marked comment queued as input")
+	var heard []int64
+	e.read(func(tx storage.Tx) error {
+		inputs, err := runtime.PendingInputsInTx(tx, w.ID)
+		for _, in := range inputs {
+			a, err := tx.Event(in.EventID)
+			if err != nil {
+				return err
+			}
+			var c gh.CommentPayload
+			if a.Event.Type == gh.TypeCommentAgent && json.Unmarshal(a.Event.Data.Data, &c) == nil {
+				heard = append(heard, c.ID)
+			}
 		}
+		return err
+	})
+	if len(heard) != 1 || heard[0] != forged {
+		t.Fatalf("marked comments queued as input: %v, want only the copy %d", heard, forged)
 	}
 
 	// Opening the PR links it to the issue; a retried create finds it.
@@ -684,7 +698,7 @@ func TestGitHubWaitOnAnotherPRWakesTheAgentWhenItMerges(t *testing.T) {
 		}
 		return err
 	})
-	text, ok := gh.RenderEvent(wake)
+	text, ok := gh.RenderEvent(wake, nil)
 	if !ok || !strings.Contains(text, "You were waiting for PR #"+itoa(pr)+" to merge. That has happened: PR #"+itoa(pr)+" was merged.") {
 		t.Fatalf("wake turn reads:\n%s", text)
 	}
@@ -1223,7 +1237,7 @@ func TestGitHubNoChecksRanIsObserved(t *testing.T) {
 			none = ev.Event
 		}
 	}
-	if text, _ := gh.RenderEvent(none); !strings.Contains(text, "No checks ran on PR #"+itoa(pr)) {
+	if text, _ := gh.RenderEvent(none, nil); !strings.Contains(text, "No checks ran on PR #"+itoa(pr)) {
 		t.Fatalf("render: %s", text)
 	}
 	before := e.countType(gh.TypeChecksNone)
@@ -2391,7 +2405,7 @@ func TestGitHubWaitOnPRActivity(t *testing.T) {
 				}
 				return err
 			})
-			if text, ok := gh.RenderEvent(wake); !ok || !strings.Contains(text, tc.render) {
+			if text, ok := gh.RenderEvent(wake, nil); !ok || !strings.Contains(text, tc.render) {
 				t.Fatalf("wake turn reads:\n%s", text)
 			}
 		})
@@ -2419,7 +2433,7 @@ func TestGitHubWaitOnPRActivityWithoutAnIssue(t *testing.T) {
 			wake = a.Event
 			return err
 		})
-		text, _ := gh.RenderEvent(wake)
+		text, _ := gh.RenderEvent(wake, nil)
 		return text
 	}
 	before := len(e.fake.Comments(n)) + len(e.fake.Comments(pr))
@@ -2525,7 +2539,7 @@ func TestGitHubWaitOnPRChecks(t *testing.T) {
 			wake = a.Event
 			return err
 		})
-		if text, ok := gh.RenderEvent(wake); !ok || !strings.Contains(text, says) {
+		if text, ok := gh.RenderEvent(wake, nil); !ok || !strings.Contains(text, says) {
 			t.Fatalf("wake turn reads:\n%s", text)
 		}
 	}

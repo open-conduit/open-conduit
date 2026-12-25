@@ -144,7 +144,7 @@ func (r *Runtime) Route(id domain.ID) error {
 			if a.Event.CorrelationKey == nil && decision.CreateID == "" {
 				return tx.MarkRouted(id, "", "unmatched")
 			}
-			w = domain.Work{ID: decision.CreateID, Kind: decision.Kind, ScopeID: "scope", State: domain.WorkReady}
+			w = domain.Work{ID: decision.CreateID, Kind: decision.Kind, ScopeID: "scope", State: domain.WorkReady, Route: selected.Route.Name}
 			if a.Event.CorrelationKey != nil {
 				w.CorrelationKeys = append(w.CorrelationKeys, *a.Event.CorrelationKey)
 			}
@@ -163,7 +163,7 @@ func (r *Runtime) Route(id domain.ID) error {
 			}
 			// A route asked for a successor: new Work, linked to w, that
 			// w's keys route to from now on; w itself stays as it was.
-			next := domain.Work{ID: decision.CreateID, Kind: decision.Kind, ScopeID: w.ScopeID, State: domain.WorkReady, CorrelationKeys: append([]domain.CorrelationKey(nil), decision.AttachKeys...)}
+			next := domain.Work{ID: decision.CreateID, Kind: decision.Kind, ScopeID: w.ScopeID, State: domain.WorkReady, Route: selected.Route.Name, CorrelationKeys: append([]domain.CorrelationKey(nil), decision.AttachKeys...)}
 			if next.ID == "" || next.Kind == "" || next.ID == w.ID || len(decision.AttachKeys) == 0 {
 				return extension.ErrInvalid
 			}

@@ -19,14 +19,20 @@ import (
 // issue's author, a PR's reviewer), and the response belongs to that role's
 // playbook. Pointers to the operation that shows more (`github.checks` for
 // failed checks, the reply operation for a comment) are information.
-func RenderEvent(e domain.Event) (string, bool) {
+//
+// What people wrote is kept apart from what the daemon says: a body is a
+// quotation (quoted) and a title or name stays on its line (oneLine), so
+// neither can read as a heading or an event. A comment says when its author
+// isn't admitted (CommentPayload.Standing); named reports whether the Work's
+// route names a login, which admits them there, and nil names nobody.
+func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 	switch e.Type {
 	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
 		var c CommentPayload
 		if e.Data.Schema != SchemaComment || json.Unmarshal(e.Data.Data, &c) != nil {
 			return "", false
 		}
-		return renderComment(c), true
+		return renderComment(c, c.Standing != StandingNone || named != nil && named(c.Author)), true
 	case TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
 		var c ChecksPayload
 		if e.Data.Schema != SchemaChecks || json.Unmarshal(e.Data.Data, &c) != nil {
@@ -38,15 +44,15 @@ func RenderEvent(e domain.Event) (string, bool) {
 		case TypeChecksPassed:
 			s := fmt.Sprintf("### Checks passed on PR #%d at %s", c.Number, short(c.SHA))
 			if c.Preview != "" {
-				s += "\nPreview: " + c.Preview
+				s += "\nPreview: " + oneLine(c.Preview)
 			}
 			return s, true
 		case TypeChecksMissing:
-			return fmt.Sprintf("### Required checks never reported on PR #%d at %s: %s\n%s", c.Number, short(c.SHA), strings.Join(c.Missing, ", "), missingFact), true
+			return fmt.Sprintf("### Required checks never reported on PR #%d at %s: %s\n%s", c.Number, short(c.SHA), oneLine(strings.Join(c.Missing, ", ")), missingFact), true
 		}
-		s := fmt.Sprintf("### Checks failed on PR #%d at %s: %s\nSee `call %s {\"number\": %d}` for links to each.", c.Number, short(c.SHA), strings.Join(c.Failed, ", "), OpChecks, c.Number)
+		s := fmt.Sprintf("### Checks failed on PR #%d at %s: %s\nSee `call %s {\"number\": %d}` for links to each.", c.Number, short(c.SHA), oneLine(strings.Join(c.Failed, ", ")), OpChecks, c.Number)
 		if len(c.Missing) > 0 {
-			s += fmt.Sprintf("\nThese required checks never reported either: %s. %s", strings.Join(c.Missing, ", "), missingFact)
+			s += fmt.Sprintf("\nThese required checks never reported either: %s. %s", oneLine(strings.Join(c.Missing, ", ")), missingFact)
 		}
 		return s, true
 	case TypePullConflicts:
@@ -54,7 +60,7 @@ func RenderEvent(e domain.Event) (string, bool) {
 		if e.Data.Schema != SchemaConflict || json.Unmarshal(e.Data.Data, &c) != nil {
 			return "", false
 		}
-		return fmt.Sprintf("### PR #%d has conflicts with %s at %s\nIt can't merge until they're resolved.", c.Number, c.BaseRef, short(c.HeadSHA)), true
+		return fmt.Sprintf("### PR #%d has conflicts with %s at %s\nIt can't merge until they're resolved.", c.Number, oneLine(c.BaseRef), short(c.HeadSHA)), true
 	case TypePullOpen:
 		var p PullPayload
 		if e.Data.Schema != SchemaPull || json.Unmarshal(e.Data.Data, &p) != nil {
@@ -137,20 +143,42 @@ func renderPullOpen(p PullPayload) string {
 		lines = append(lines, opened)
 	}
 	if p.Title != "" {
-		lines = append(lines, "Title: "+p.Title)
+		lines = append(lines, "Title: "+oneLine(p.Title))
 	}
 	if p.URL != "" {
 		lines = append(lines, p.URL)
 	}
 	lines = append(lines, "This comes when the PR opens and again whenever anything about it changes: a push, or its title, body, labels, base branch or draft state. If its head isn't the one you last saw, it has new commits.")
 	out := strings.Join(lines, "\n")
-	if body := strings.TrimSpace(p.Body); body != "" {
+	if body := quoted(p.Body); body != "" {
 		out += "\n\n" + body
 	}
 	return out
 }
 
-func renderComment(c CommentPayload) string {
+// lineBreaks are the characters a reader may take for the end of a line,
+// besides the newline.
+var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
+
+// quoted is text somebody wrote as a Markdown quotation: every line of it is
+// marked, so none can read as the daemon's, and its links and images still
+// work.
+func quoted(text string) string {
+	text = strings.TrimSpace(lineBreaks.Replace(text))
+	if text == "" {
+		return ""
+	}
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight("> "+l, " ")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// oneLine is a name somebody chose (a title, a path, a check) on one line.
+func oneLine(s string) string { return strings.ReplaceAll(lineBreaks.Replace(s), "\n", " ") }
+
+func renderComment(c CommentPayload, admitted bool) string {
 	var where, reply string
 	switch c.Kind {
 	case KindIssue:
@@ -162,7 +190,7 @@ func renderComment(c CommentPayload) string {
 	case KindReviewComment:
 		where = fmt.Sprintf("Inline comment on PR #%d", c.Number)
 		if c.Path != "" {
-			where += " at " + c.Path
+			where += " at " + oneLine(c.Path)
 			if c.Line > 0 {
 				where += fmt.Sprintf(":%d", c.Line)
 			}
@@ -178,12 +206,15 @@ func renderComment(c CommentPayload) string {
 		where = "Comment"
 	}
 	author := c.Author
-	if c.Agent != nil {
+	switch {
+	case !admitted:
+		author += ", who isn't admitted"
+	case c.Agent != nil:
 		author += " (an agent)"
 	}
 	at := c.CreatedAt
 	if at.IsZero() {
 		at = c.UpdatedAt
 	}
-	return fmt.Sprintf("### %s by %s (%s; %s)\n%s\n\n%s", where, author, at.UTC().Format(time.RFC3339), reply, c.URL, strings.TrimSpace(c.Body))
+	return fmt.Sprintf("### %s by %s (%s; %s)\n%s\n\n%s", where, author, at.UTC().Format(time.RFC3339), reply, c.URL, quoted(c.Body))
 }

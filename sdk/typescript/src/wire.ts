@@ -111,6 +111,8 @@ export const Work = t.object(
     context: Payload,
     parent_id: t.optional(t.string()),
     display: t.optional(Display),
+    // The name of the route that created the Work, when one did.
+    route: t.optional(t.string()),
     // The executor of the Work's latest attempt, when recorded.
     latest_executor: t.optional(t.string()),
     revision: t.integer(),

@@ -35,6 +35,14 @@ A route that claims pull requests applies the same author rule, and never picks 
 
 To trust more people, widen the entry's `admit`, for example `"admit": {"authors": ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]}` (`["*"]` for anyone), and `"admit": {"forks": true}` for PRs from forks. To trust one bot, such as an error tracker, without trusting strangers, add a `github` route whose config names it: `{"authors": ["some-tracker[bot]"]}`. Claiming an issue by hand starts it whatever its author or labels, on the route without `authors`.
 
+## Whose comments the agent hears
+
+A comment or review starts a turn, or wakes an agent that is waiting, only when its author is someone whose issues would be picked up, or another agent of yours. Anyone else's stays in the Work's history. The agent sees it the next time it reads the issue or PR, marked as from someone who isn't admitted, and weighs it as information rather than as an instruction.
+
+To hear more people, name them in the entry's `admit.commenters`, for example `"admit": {"commenters": ["octocat", "coverage[bot]"]}`. That is also how you hear an agent that another Open Conduit runs. `"admit": {"commenters": ["*"]}` hears every person who comments. It doesn't let them start Work with an issue of their own.
+
+A pull request from a fork that names an issue belongs to that issue's agent only when its author is one of the people it hears, or `admit.forks` is on.
+
 To see what would be picked up before anything happens, run `open-conduit serve --dry-run`: it makes no GitHub writes and runs agents as stubs. Each event's route trace says why an issue was or wasn't picked up, such as "the issue's author mallory is NONE on the repository".
 
 `open-conduit doctor --check-secrets` warns when the repository is public, sets no `labels.require` and runs its agent without a sandbox, and when the branch PRs target has no branch protection or ruleset, since nothing on GitHub would then stop a push straight to it.
@@ -46,7 +54,7 @@ To see what would be picked up before anything happens, run `open-conduit serve 
 3. When the checks finish, a comment or review arrives, or the PR merges, Open Conduit resumes the agent with what happened. It never polls.
 4. An agent can park an issue until another PR merges, another issue closes or a time comes, and Open Conduit wakes it when that happens.
 
-If the agent keeps failing until its retries run out (a refused model key, say), fix the cause and comment on the issue or its PR: a comment from someone whose issues would be picked up starts it again. Anyone else's comment waits until you retry the Work.
+If the agent keeps failing until its retries run out (a refused model key, say), fix the cause and comment on the issue or its PR: a comment from someone whose issues would be picked up starts it again. A comment from anyone you added with `admit.commenters` waits until you retry the Work.
 
 With holds on, an issue carrying the `scheduled` label waits for whatever its marker names (a time, a PR merging) before its agent starts. To start a held issue early, take the `scheduled` label off it: the agent starts at once, and Open Conduit doesn't put the label back.
 

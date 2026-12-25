@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -84,6 +85,11 @@ type signIn struct {
 	gitPerms    []Permission // GitPermissions
 	writer      string       // Writer
 	reader      string       // Reader
+
+	mu      sync.Mutex
+	account string // Account's answer, or refusal, read at readAt
+	refusal error
+	readAt  time.Time
 }
 
 // NewClient builds a client from validated connection config. No secret is
@@ -383,6 +389,60 @@ func (c *Client) Identity(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return u.Login, nil
+}
+
+// accountFor is how long Account keeps its answer, since a rotated token can be
+// another account's, and refusedFor how long it keeps a refusal, so a
+// connection whose sign-in is broken isn't asked about at every comment.
+const (
+	accountFor = time.Hour
+	refusedFor = time.Minute
+)
+
+// Account is the login this connection's writes go out as: its App's bot (the
+// bot App's when it has one), else its token's user.
+func (c *Client) Account(ctx context.Context) (string, error) {
+	who := c.who.Load()
+	who.mu.Lock()
+	login, err, age := who.account, who.refusal, c.now().Sub(who.readAt)
+	who.mu.Unlock()
+	if login != "" && age < accountFor || err != nil && age < refusedFor {
+		return login, err
+	}
+	if app, ok := who.write.(*appToken); ok {
+		login, err = app.bot(ctx)
+	} else {
+		login, err = c.tokenUser(ctx)
+	}
+	if err != nil {
+		login = ""
+	}
+	if !passes(err) {
+		who.mu.Lock()
+		who.account, who.refusal, who.readAt = login, err, c.now()
+		who.mu.Unlock()
+	}
+	return login, err
+}
+
+// tokenUser is the login a static token acts as. GitHub refuses an
+// installation's token (GitHub Actions', say) GET /user, but GraphQL tells it
+// who it is.
+func (c *Client) tokenUser(ctx context.Context) (string, error) {
+	var u rawUser
+	_, err := c.call(ctx, false, "", http.MethodGet, "/user", nil, &u)
+	if IsStatus(err, http.StatusForbidden) {
+		var out struct {
+			Viewer rawUser `json:"viewer"`
+		}
+		if c.graphql(ctx, false, "", "query{viewer{login}}", nil, &out) == nil && out.Viewer.Login != "" {
+			return out.Viewer.Login, nil
+		}
+	}
+	if err == nil && u.Login == "" {
+		err = fmt.Errorf("%w: the token's user has no login", errUnreadable)
+	}
+	return u.Login, err
 }
 
 // OwnerRepos lists owner's repositories the connection can reach, by full

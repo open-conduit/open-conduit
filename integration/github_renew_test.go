@@ -45,9 +45,10 @@ func (e *toolsEnv) permissionReads() int {
 
 // An admitted person's comment on an issue whose retries are spent starts a
 // fresh attempt, whether it arrives by webhook or by reconcile; anyone
-// else's is input that waits. A member whose org membership is private is
-// admitted by their permission on the repository, read once for each new
-// comment and not on later scans.
+// else's isn't input. A member whose org membership is private is admitted by
+// their permission on the repository, read once for each new comment and not
+// on later scans; while GitHub can't say, the comment waits for a scan that
+// can, rather than being taken for a stranger's.
 func TestGitHubAdmittedCommentRestartsSpentWork(t *testing.T) {
 	priya := githubtest.User{Login: "Priya", Type: "User"}
 	for name, c := range map[string]struct {
@@ -61,7 +62,7 @@ func TestGitHubAdmittedCommentRestartsSpentWork(t *testing.T) {
 		"owner":                         {user: ghAlice, association: "OWNER", renews: true},
 		"private member":                {user: priya, association: "CONTRIBUTOR", permission: "write", renews: true, reads: 1},
 		"stranger":                      {user: ghMallory, association: "NONE", permission: "read", reads: 1},
-		"member, permission unreadable": {user: priya, association: "CONTRIBUTOR", permission: "write", failRead: true, reads: 1},
+		"member, permission unreadable": {user: priya, association: "CONTRIBUTOR", permission: "write", failRead: true, renews: true, reads: 2},
 	} {
 		for _, push := range []bool{true, false} {
 			t.Run(name+map[bool]string{true: "/webhook", false: "/reconcile"}[push], func(t *testing.T) {
@@ -77,15 +78,27 @@ func TestGitHubAdmittedCommentRestartsSpentWork(t *testing.T) {
 				id := e.fake.AddComment(n, c.user, "I fixed the key, try again")
 				e.fake.SetCommentAssociation(id, c.association)
 				if push {
-					if code := e.deliver("issue_comment", "c-1", e.fake.CommentHook("created", id)); code != 202 {
+					want := 202
+					if c.failRead {
+						want = 503
+					}
+					if code := e.deliver("issue_comment", "c-1", e.fake.CommentHook("created", id)); code != want {
 						t.Fatalf("delivery: %d", code)
 					}
 					e.route()
 				} else {
 					e.sync()
 				}
-				if q := e.queued(w.ID); len(q) != 1 || q[0] != gh.TypeCommentHuman {
-					t.Fatalf("the comment is not input: %v", q)
+				if c.failRead {
+					// A scan that couldn't read it runs again at once.
+					if push && e.countType("github.comment.") != 0 {
+						t.Fatal("a comment was accepted before its author was known")
+					}
+					e.clock.Add(15 * time.Minute)
+					e.sync()
+				}
+				if q := e.queued(w.ID); c.renews && (len(q) != 1 || q[0] != gh.TypeCommentHuman) || !c.renews && len(q) != 0 {
+					t.Fatalf("queued %v, want the comment only from someone admitted", q)
 				}
 				if e.spent(w.ID) == c.renews {
 					t.Fatalf("spent %v after the comment, want renewed %v", e.spent(w.ID), c.renews)
@@ -110,7 +123,7 @@ func TestGitHubAdmittedCommentRestartsSpentWork(t *testing.T) {
 // What a comment's author is to the repository survives a restart between
 // the comment's acceptance and its routing, and losing access takes effect
 // with their next comment.
-func TestGitHubCommentersSurviveRestart(t *testing.T) {
+func TestGitHubCommentersStandingSurvivesRestart(t *testing.T) {
 	e := newToolsEnv(t)
 	n, w := e.claim("Header wobbles", "On mobile.")
 	e.spend(w.ID)
@@ -180,32 +193,31 @@ func TestGitHubAdmittedCommentRestartsSpentPullWork(t *testing.T) {
 	}
 }
 
-// A change in a comment author's association is no new version of the
-// comment, and the payload says nothing of it, so an upgrade or a change
-// redelivers nothing, reads nothing again and renews nothing.
+// A comment keeps the standing it was accepted with. A change in its author's
+// association is no new version of it, so it redelivers nothing, reads nothing
+// again and renews nothing. Nor does a review whose text has changed ask about
+// its author at every scan.
 func TestGitHubCommentIdentityIgnoresItsAuthorsStanding(t *testing.T) {
 	e := newToolsEnv(t)
 	n, w := e.claim("Header wobbles", "On mobile.")
 	id := e.fake.AddComment(n, ghMallory, "me too")
 	e.fake.SetCommentAssociation(id, "NONE")
+	pr := e.fake.OpenPull("Fix the header", "Closes #1", "agent/issue-1", "sha1", ghAlice)
+	review := e.fake.AddReview(pr, ghMallory, "COMMENTED", "rename it")
+	e.fake.SetReviewAssociation(pr, review, "NONE")
+	e.sync()
+	e.fake.EditReview(pr, review, "rename it, please")
+	e.clock.Add(15 * time.Minute)
 	e.sync()
 	comments := e.countType("github.comment.")
-	if comments != 1 {
-		t.Fatalf("%d comment events", comments)
-	}
-	var c domain.Event
-	for _, a := range e.events() {
-		if a.Event.Type == gh.TypeCommentHuman {
-			c = a.Event
-		}
-	}
-	if strings.Contains(string(c.Data.Data), "association") || strings.Contains(string(c.Data.Data), "permission") {
-		t.Fatalf("the payload carries the author's standing: %s", c.Data.Data)
+	if comments != 3 {
+		t.Fatalf("%d comment events, want the comment, the review and its edit", comments)
 	}
 	e.spend(w.ID)
 	reads := e.permissionReads()
 	for _, association := range []string{"CONTRIBUTOR", "MEMBER"} {
 		e.fake.SetCommentAssociation(id, association)
+		e.fake.SetReviewAssociation(pr, review, association)
 		e.clock.Add(15 * time.Minute)
 		e.sync()
 	}
@@ -214,9 +226,9 @@ func TestGitHubCommentIdentityIgnoresItsAuthorsStanding(t *testing.T) {
 	}
 }
 
-// The extension's own registration records commenters for the route it
-// serves, by entry.
-func TestGitHubExtensionRouteReadsItsCommenters(t *testing.T) {
+// The extension's own registration judges a commenter for the route it serves,
+// by entry, and forgets what earlier versions recorded of them.
+func TestGitHubExtensionJudgesItsCommenters(t *testing.T) {
 	s := newGitHubShared(t)
 	n := s.fake.OpenIssue("Header", "", ghAlice)
 	for i, c := range []struct {
@@ -274,7 +286,7 @@ func TestGitHubCommenterReadsSpendTheScanBudget(t *testing.T) {
 			id := e.fake.AddComment(issue, githubtest.User{Login: "user" + itoa(i), Type: "User"}, "me too")
 			e.fake.SetCommentAssociation(id, association)
 		}
-		in := gh.NewIngress(e.settings, e.client, e.clock.Now, gh.IngressOptions{BatchUnits: 4, PageBudget: time.Minute, Commenters: e.commenters, Store: e.store})
+		in := gh.NewIngress(e.settings, e.client, e.clock.Now, gh.IngressOptions{BatchUnits: 4, PageBudget: time.Minute, Store: e.store})
 		scan := extension.Scan{Source: extension.Source{Namespace: ghNS, ScopeID: ghScope}}
 		for range 50 {
 			page, err := in.Reconcile(context.Background(), scan)

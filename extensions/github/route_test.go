@@ -20,7 +20,17 @@ func scopeWith(t *testing.T, config string) domain.Scope {
 	return domain.Scope{ID: "eng", Name: "eng", Config: domain.Payload{Schema: "core.config.scope.v1", Data: meta}}
 }
 
+// event is an accepted Event. A comment that doesn't say what its author was
+// to the entry is given it as the ingress would: alice is an owner, bot this
+// daemon's own account and anyone else a stranger.
 func event(typ, external string, schema string, p any) domain.AcceptedEvent {
+	if c, ok := p.(gh.CommentPayload); ok && c.Standing == "" {
+		c.Standing = gh.StandingNone
+		if at, known := map[string]gh.Standing{"alice": gh.StandingAuthor, "bot": gh.StandingConnection}[c.Author]; known && typ != gh.TypeCommentBot {
+			c.Standing = at
+		}
+		p = c
+	}
 	data, _ := json.Marshal(p)
 	return domain.AcceptedEvent{Event: domain.Event{ID: "e", Type: typ, Source: ns, DeliveryID: "d",
 		CorrelationKey: &domain.CorrelationKey{Source: ns, ExternalID: external}, Data: domain.Payload{Schema: schema, Data: data}}}
@@ -147,13 +157,10 @@ func TestRouteInputSelection(t *testing.T) {
 		d := match(t, scope, event(typ, "issue/5", gh.SchemaComment, p), work)
 		return d.Match && d.Deliver != extension.DeliverNone
 	}
-	if !comment(gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindIssue, Body: "please change the colour"}) {
+	if !comment(gh.TypeCommentHuman, gh.CommentPayload{Author: "alice", Kind: gh.KindIssue, Body: "please change the colour"}) {
 		t.Fatal("human comment not delivered")
 	}
-	if d := match(t, scope, event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "try again"}), work); d.Renew {
-		t.Fatal("a comment by an author nobody admitted renewed spent retries")
-	}
-	early := event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "x", Edited: true})
+	early := event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, gh.CommentPayload{Author: "alice", Kind: gh.KindIssue, Body: "x", Edited: true})
 	if !match(t, scope, early, work).Match {
 		t.Fatal("a comment edited before it was first seen not delivered")
 	}
@@ -161,15 +168,15 @@ func TestRouteInputSelection(t *testing.T) {
 	if match(t, scope, early, work).Match {
 		t.Fatal("edit delivered as new input")
 	}
-	late := event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "x"})
+	late := event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, gh.CommentPayload{Author: "alice", Kind: gh.KindIssue, Body: "x"})
 	late.Event.Revises = true
 	if match(t, scope, late, work).Match {
 		t.Fatal("an original accepted after its edit delivered as new input")
 	}
-	if comment(gh.TypeCommentBot, gh.CommentPayload{Kind: gh.KindIssue, Body: "beep"}) {
+	if comment(gh.TypeCommentBot, gh.CommentPayload{Author: "alice", Kind: gh.KindIssue, Body: "beep"}) {
 		t.Fatal("unmarked bot comment delivered")
 	}
-	if comment(gh.TypeCommentAgent, gh.CommentPayload{Kind: gh.KindIssue, Body: "my note", Agent: &gh.Agent{Work: "work/1"}}) {
+	if comment(gh.TypeCommentAgent, gh.CommentPayload{Author: "bot", Kind: gh.KindIssue, Body: "my note", Agent: &gh.Agent{Work: "work/1"}}) {
 		t.Fatal("own note handed back")
 	}
 	// What the Work itself said and made stays in its history; an unmarked
@@ -188,8 +195,8 @@ func TestRouteInputSelection(t *testing.T) {
 	}{
 		"a fork's PR with a copied mark":   {gh.TypePullOpen, gh.SchemaPull, forked, false},
 		"a branch's PR with a copied mark": {gh.TypePullOpen, gh.SchemaPull, elsewhere, false},
-		"own note":                         {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "my note", Agent: &gh.Agent{Work: "work/1"}}, true},
-		"unmarked":                         {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "a note", Agent: &gh.Agent{}}, false},
+		"own note":                         {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{Author: "bot", Kind: gh.KindIssue, Body: "my note", Agent: &gh.Agent{Work: "work/1"}}, true},
+		"unmarked":                         {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{Author: "bot", Kind: gh.KindIssue, Body: "a note", Agent: &gh.Agent{}}, false},
 		"own PR":                           {gh.TypePullOpen, gh.SchemaPull, mark("work/1"), true},
 		"another's PR":                     {gh.TypePullOpen, gh.SchemaPull, mark("work/9"), false},
 	} {
@@ -198,13 +205,13 @@ func TestRouteInputSelection(t *testing.T) {
 			t.Errorf("%s: %+v", name, d)
 		}
 	}
-	if !comment(gh.TypeCommentAgent, gh.CommentPayload{Kind: gh.KindIssue, Body: "I'm doing the header", Agent: &gh.Agent{Work: "work/9"}}) {
+	if !comment(gh.TypeCommentAgent, gh.CommentPayload{Author: "bot", Kind: gh.KindIssue, Body: "I'm doing the header", Agent: &gh.Agent{Work: "work/9"}}) {
 		t.Fatal("another agent's comment not delivered")
 	}
-	if comment(gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindReview, State: "APPROVED"}) {
+	if comment(gh.TypeCommentHuman, gh.CommentPayload{Author: "alice", Kind: gh.KindReview, State: "APPROVED"}) {
 		t.Fatal("empty review delivered (only reviews with a body are input)")
 	}
-	if !comment(gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindReview, State: "CHANGES_REQUESTED", Body: "rename"}) {
+	if !comment(gh.TypeCommentHuman, gh.CommentPayload{Author: "alice", Kind: gh.KindReview, State: "CHANGES_REQUESTED", Body: "rename"}) {
 		t.Fatal("review with body not delivered")
 	}
 	for typ, want := range map[string]bool{
@@ -308,7 +315,7 @@ func TestIssuesRouteNamesAuthors(t *testing.T) {
 		t.Fatalf("a held issue's release on the next route: %+v", d)
 	}
 	// A comment during the hold must not queue on the hold's own binding.
-	comment := event(gh.TypeCommentHuman, "issue/1", gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "also the footer"})
+	comment := event(gh.TypeCommentHuman, "issue/1", gh.SchemaComment, gh.CommentPayload{Author: "alice", Kind: gh.KindIssue, Body: "also the footer"})
 	if d := matchRoute(t, scope, `{}`, comment, held); !d.Match || d.Deliver != extension.DeliverRoute {
 		t.Fatalf("a comment on a held issue: %+v", d)
 	}
@@ -401,7 +408,7 @@ func TestRouteClaimsPullRequests(t *testing.T) {
 	if matchRoute(t, scope, pulls, event(gh.TypePullClosed, gh.PullRequestKey(7), gh.SchemaPull, closed), nil).Match {
 		t.Fatal("a closed PR started Work")
 	}
-	if matchRoute(t, scope, pulls, event(gh.TypeCommentHuman, gh.PullRequestKey(7), gh.SchemaComment, gh.CommentPayload{Kind: gh.KindPullRequest, Number: 7, Body: "x"}), nil).Match {
+	if matchRoute(t, scope, pulls, event(gh.TypeCommentHuman, gh.PullRequestKey(7), gh.SchemaComment, gh.CommentPayload{Author: "alice", Kind: gh.KindPullRequest, Number: 7, Body: "x"}), nil).Match {
 		t.Fatal("a comment started Work")
 	}
 	// Without track_pull_requests the entry observes no copies, and
@@ -437,15 +444,15 @@ func TestRouteClaimsPullRequests(t *testing.T) {
 		"push":               {gh.TypePullOpen, pushed, true},
 		"merge":              {gh.TypePullMerged, merged, true},
 		"close":              {gh.TypePullClosed, closed, true},
-		"human reply":        {gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindReviewComment, Number: 7, Body: "done, see a1b2"}, true},
-		"builder's reply":    {gh.TypeCommentAgent, gh.CommentPayload{Kind: gh.KindReviewComment, Number: 7, Body: "fixed", Agent: &gh.Agent{Work: "work/3"}}, true},
-		"own review":         {gh.TypeCommentAgent, gh.CommentPayload{Kind: gh.KindReview, Number: 7, Body: "please rename", Agent: &gh.Agent{Work: "work/r7"}}, false},
-		"own inline comment": {gh.TypeCommentAgent, gh.CommentPayload{Kind: gh.KindReviewComment, Number: 7, Body: "here", Agent: &gh.Agent{Work: "work/r7"}}, false},
-		"edited unseen":      {gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindPullRequest, Number: 7, Body: "x", Edited: true}, true},
-		"empty review":       {gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindReview, Number: 7, State: "APPROVED"}, false},
-		"unmarked bot":       {gh.TypeCommentBot, gh.CommentPayload{Kind: gh.KindPullRequest, Number: 7, Body: "deployed"}, false},
-		"conversation":       {gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindPullRequest, Number: 7, Body: "looks close"}, true},
-		"review with a body": {gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindReview, Number: 7, State: "COMMENTED", Body: "one more thing"}, true},
+		"human reply":        {gh.TypeCommentHuman, gh.CommentPayload{Author: "alice", Kind: gh.KindReviewComment, Number: 7, Body: "done, see a1b2"}, true},
+		"builder's reply":    {gh.TypeCommentAgent, gh.CommentPayload{Author: "bot", Kind: gh.KindReviewComment, Number: 7, Body: "fixed", Agent: &gh.Agent{Work: "work/3"}}, true},
+		"own review":         {gh.TypeCommentAgent, gh.CommentPayload{Author: "bot", Kind: gh.KindReview, Number: 7, Body: "please rename", Agent: &gh.Agent{Work: "work/r7"}}, false},
+		"own inline comment": {gh.TypeCommentAgent, gh.CommentPayload{Author: "bot", Kind: gh.KindReviewComment, Number: 7, Body: "here", Agent: &gh.Agent{Work: "work/r7"}}, false},
+		"edited unseen":      {gh.TypeCommentHuman, gh.CommentPayload{Author: "alice", Kind: gh.KindPullRequest, Number: 7, Body: "x", Edited: true}, true},
+		"empty review":       {gh.TypeCommentHuman, gh.CommentPayload{Author: "alice", Kind: gh.KindReview, Number: 7, State: "APPROVED"}, false},
+		"unmarked bot":       {gh.TypeCommentBot, gh.CommentPayload{Author: "alice", Kind: gh.KindPullRequest, Number: 7, Body: "deployed"}, false},
+		"conversation":       {gh.TypeCommentHuman, gh.CommentPayload{Author: "alice", Kind: gh.KindPullRequest, Number: 7, Body: "looks close"}, true},
+		"review with a body": {gh.TypeCommentHuman, gh.CommentPayload{Author: "alice", Kind: gh.KindReview, Number: 7, State: "COMMENTED", Body: "one more thing"}, true},
 		"checks passed":      {gh.TypeChecksPassed, pull, true},
 		"checks failed":      {gh.TypeChecksFailed, pull, true},
 		"checks pending":     {gh.TypeChecksPending, pull, false},

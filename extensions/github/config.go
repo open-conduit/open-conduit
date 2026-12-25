@@ -314,21 +314,26 @@ type ExtensionConfig struct {
 	// author is one admit.authors doesn't admit. The copy never owns the
 	// issue's key, so the issue can still be claimed.
 	AcknowledgeIssues bool `json:"acknowledge_issues,omitempty"`
-	// Admit is who may start Work by opening an issue or a PR (default:
-	// the repository's owner, members and collaborators, never a fork).
+	// Admit is who may start Work by opening an issue or a PR, and whose
+	// comments its agent hears (default: the repository's owner, members
+	// and collaborators, never a fork).
 	Admit *Admit `json:"admit,omitempty"`
 	// Workflows are the workflow files (`release.yml`) github.workflow.run
 	// may start in the repository; none by default.
 	Workflows []string `json:"workflows,omitempty"`
 }
 
-// Admit widens or narrows who may start Work. Authors are GitHub author
-// associations (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR,
-// FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, MANNEQUIN, NONE), or "*" for anyone;
-// Forks lets a PR from a fork start Work too.
+// Admit widens or narrows who may start Work and who its agent hears.
+// Authors are GitHub author associations (OWNER, MEMBER, COLLABORATOR,
+// CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, MANNEQUIN, NONE), or "*"
+// for anyone; Forks lets a PR from a fork start Work, or join its issue's,
+// too. Commenters are logins (a bot's included), or "*" for anyone, whose
+// comments and reviews are heard as well as those of the people Authors
+// admits; they start no Work.
 type Admit struct {
-	Authors []string `json:"authors,omitempty"`
-	Forks   bool     `json:"forks,omitempty"`
+	Authors    []string `json:"authors,omitempty"`
+	Forks      bool     `json:"forks,omitempty"`
+	Commenters []string `json:"commenters,omitempty"`
 }
 
 // DefaultAdmitAuthors are the associations admitted when admit.authors is
@@ -339,7 +344,8 @@ var DefaultAdmitAuthors = []string{"OWNER", "MEMBER", "COLLABORATOR"}
 // the repository counts as.
 const CollaboratorAssociation = "COLLABORATOR"
 
-// AnyAuthor in admit.authors admits every author.
+// AnyAuthor in admit.authors admits every author, and in admit.commenters
+// every commenter.
 const AnyAuthor = "*"
 
 var associations = []string{"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", "NONE"}
@@ -363,11 +369,23 @@ type Settings struct {
 	TrackPulls      bool
 	AckIssues       bool
 	// Authors are the admitted author associations (upper case, or
-	// AnyAuthor); Forks admits PRs from forks.
-	Authors []string
-	Forks   bool
+	// AnyAuthor); Forks admits PRs from forks; Commenters are the logins
+	// (or AnyAuthor) heard besides.
+	Authors    []string
+	Forks      bool
+	Commenters []string
 	// Workflows are the workflow files github.workflow.run may start.
 	Workflows []string
+}
+
+// validLogin reports whether s can be a GitHub login.
+func validLogin(s string) bool {
+	return strings.TrimSpace(s) != "" && !strings.ContainsAny(s, " \t\r\n/*")
+}
+
+// namesLogin reports whether logins names login, compared as GitHub does.
+func namesLogin(logins []string, login string) bool {
+	return login != "" && slices.ContainsFunc(logins, func(l string) bool { return strings.EqualFold(l, login) })
 }
 
 func validNamespace(ns string) bool {
@@ -399,6 +417,12 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 		TrackPulls: c.TrackPullRequests, AckIssues: c.AcknowledgeIssues, Authors: DefaultAdmitAuthors}
 	if c.Admit != nil {
 		s.Forks = c.Admit.Forks
+		for _, login := range c.Admit.Commenters {
+			if login != AnyAuthor && !validLogin(login) {
+				return s, fmt.Errorf("github extension: admit.commenters: %q is not a GitHub login, such as octocat or dependabot[bot], or \"*\" for anyone", login)
+			}
+			s.Commenters = append(s.Commenters, login)
+		}
 		if c.Admit.Authors != nil {
 			if len(c.Admit.Authors) == 0 {
 				return s, errors.New("github extension: admit.authors must name at least one association, or \"*\" for anyone")
@@ -538,6 +562,9 @@ func ExtensionSettings(data json.RawMessage) []extension.Setting {
 		extension.Setting{Name: "admit_authors", Value: strings.Join(s.Authors, ", ")},
 		extension.Setting{Name: "admit_forks", Value: s.Forks},
 		extension.Setting{Name: "closed_horizon_hours", Value: int(s.ClosedHorizon.Hours())})
+	if len(s.Commenters) > 0 {
+		out = append(out, extension.Setting{Name: "admit_commenters", Value: strings.Join(s.Commenters, ", ")})
+	}
 	if s.Reconcile > 0 {
 		out = append(out, extension.Setting{Name: "reconcile_seconds", Value: int(s.Reconcile.Seconds())})
 	}

@@ -60,6 +60,11 @@ type Work struct {
 	// Grants are the binding grants the Work opted into when it was
 	// created (Binding.Granted); they never change after.
 	Grants []string `json:",omitempty"`
+	// Route is the name of the route whose match created the Work, set by
+	// the runtime and never changed after. It is empty for Work no route
+	// created (a child, an operator's own) and for Work created before it
+	// was recorded.
+	Route string `json:",omitempty"`
 	// LatestExecutor is the Executor recorded on the Work's latest attempt
 	// (Execution.Executor), which storage keeps as attempts are registered
 	// and their executors recorded, so Work is selected by it from an

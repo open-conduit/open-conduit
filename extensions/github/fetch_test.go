@@ -49,6 +49,11 @@ func TestParseFetchLink(t *testing.T) {
 		{link: "https://example.com/octo/widgets/x", err: ErrForeignLink},
 		{link: "https://user@github.com/octo/widgets/x", err: ErrForeignLink},
 		{link: "file:///etc/passwd", err: ErrForeignLink},
+		{link: "http://github.com/octo/widgets/blob/main/docs/a.md", err: ErrPlainLink},
+		{link: "http://github.com/user-attachments/assets/1234", err: ErrPlainLink},
+		{link: "HTTP://api.github.com/repos/octo/widgets/contents/x", err: ErrPlainLink},
+		{link: "http://camo.githubusercontent.com/abc/def", err: ErrPlainLink},
+		{link: "http://example.com/octo/widgets/x", err: ErrForeignLink},
 	} {
 		got, err := c.ParseFetchLink(tc.link)
 		if tc.err != nil {
@@ -76,6 +81,47 @@ func TestParseFetchLink(t *testing.T) {
 	}
 	if _, err := ghe.ParseFetchLink("https://camo.githubusercontent.com/abc"); !errors.Is(err, ErrForeignLink) {
 		t.Fatalf("camo on Enterprise: %v", err)
+	}
+}
+
+// roundTrip is an http.RoundTripper in a function.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Only a connection whose own api_url is http fetches over http, and a
+// redirect doesn't lead another there either.
+func TestFetchStaysOnHTTPS(t *testing.T) {
+	for api, want := range map[string]error{"https://ghe.example/api/v3": ErrPlainLink, "http://ghe.example/api/v3": nil} {
+		var asked []string
+		transport := roundTrip(func(r *http.Request) (*http.Response, error) {
+			asked = append(asked, r.URL.String())
+			res := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("png")), Request: r}
+			if r.URL.Host == "ghe.example" {
+				res.StatusCode = http.StatusFound
+				res.Header.Set("Location", "http://storage.example/x.png")
+			}
+			return res, nil
+		})
+		cfg, err := ParseConnection([]byte(`{"api_url":"` + api + `"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := NewClient(cfg, secrets(map[string]string{SecretToken: "t"}), ClientOptions{HTTP: &http.Client{Transport: transport}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		scheme, _, _ := strings.Cut(api, ":")
+		link, err := c.ParseFetchLink(scheme + "://ghe.example/octo/widgets/files/x.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := c.Fetch(context.Background(), []string{"octo/widgets"}, link); !errors.Is(err, want) || (want == nil) != (len(asked) == 2) {
+			t.Errorf("%s: %v after asking %v, want %v", api, err, asked, want)
+		}
+		if _, err := c.ParseFetchLink("http://ghe.example/octo/widgets/files/x.png"); !errors.Is(err, want) {
+			t.Errorf("%s: an http link: %v, want %v", api, err, want)
+		}
 	}
 }
 

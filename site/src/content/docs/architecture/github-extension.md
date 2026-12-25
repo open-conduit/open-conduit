@@ -24,13 +24,14 @@ A binding whose `connection` is another `github` connection writes as that one, 
 A change to how the connection signs in (`auth`, the App IDs, `app_api_url`, `git` or its `secret_refs`) applies in place.
 An entry that is removed, renamed, moved to another scope or given another `namespace` takes effect at the apply too.
 Any other change to an entry, its move to another connection, or a new `api_url` reports `restart_required` until the daemon restarts.
-Routes read the current config, and so do the issue and hold operations for `labels` and `admit.authors`, so those two take effect there at once.
+Routes read the current config, and so do the issue and hold operations for `labels`, so those take effect there at once.
+So does all of `admit`, everywhere: it applies to what is observed after the change, and a comment already accepted stays as it was judged.
 
 **Entry fields the reference doesn't list:**
 
 | Field | Meaning |
 | --- | --- |
-| `admit` | Who may start Work. `authors[]` lists GitHub author associations (`OWNER`, `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR` and so on), or `"*"` for anyone. The default is `OWNER`, `MEMBER` and `COLLABORATOR`, and an empty list is refused. `forks` (default false) lets a `pull_requests` route claim PRs from forks. |
+| `admit` | Who may start Work, and whose comments it hears. `authors[]` lists GitHub author associations (`OWNER`, `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR` and so on), or `"*"` for anyone. The default is `OWNER`, `MEMBER` and `COLLABORATOR`, and an empty list is refused. `forks` (default false) lets a `pull_requests` route claim PRs from forks, and any fork's PR join the issue it names. `commenters[]` (default none) lists logins, bots included, whose comments are heard too, or `"*"` for anyone's ([who is heard](#who-is-heard)). |
 | `track_pull_requests` | Default false. Also observes every PR under a key of its own, for [pull request Work](#pull-request-work). |
 | `acknowledge_issues` | Default false. Also observes each new issue's opening under a key of its own, for [acknowledgement Work](#acknowledgement-work). Needs `track_issues`. |
 
@@ -131,6 +132,8 @@ Push and reconcile normalize the same way, so a change seen by both is [one Even
   It is found from the branch (`branch_pattern`) first, then from a closing or reference keyword in the PR's body.
   A shared tracker accepts only `owner/repo#N`.
   A reference to a missing or transferred issue leaves the PR under its own key.
+- **A PR from a fork joins the issue it names only when its author is [heard](#who-is-heard)** or `admit.forks` is on, since anyone can name an issue.
+  Otherwise it stays under its own key, and `github.pr.list` marks it `someone_elses`.
 - **A reopened issue is a new generation**, with Work of its own that is linked to the old.
   If the earlier generation's Work is still active, it hears the close and winds down.
   A PR stays with the generation current when it was created.
@@ -213,15 +216,40 @@ Any other bot needs `admit.authors`, or a route's `authors`, to let it in, whate
 An identity or permission that can't be read never admits its author.
 Scheduled issues are claimed by the [`github-hold` route](../engineering-tools/#scheduled-holds) instead.
 
-**Work that owns an issue hears** new human comments, reviews with a body, other Works' agent comments, closes, merges, finished checks and merge conflicts.
-It doesn't hear edits of comments already seen, unmarked bot comments, its own notes, pending checks or updates to something still open.
+**Work that owns an issue hears** new comments and reviews with a body by [admitted people and agents](#who-is-heard), closes, merges, finished checks and merge conflicts.
+It doesn't hear edits of comments already seen, its own notes, pending checks or updates to something still open.
 A comment edited before Open Conduit first saw it is a new comment.
 
 **Its own comments, and its PR's opening, stay in its history** without being input.
 A marker can be copied, so a comment is shown as the Work's only when the Work's own record says it posted it.
 
+### Who is heard
+
+A comment or review starts a turn, or ends a wait, only when its author is one of these:
+
+- someone `admit.authors` admits;
+- a login named by `admit.commenters`, or by the `authors` of the route that claimed the Work;
+- the account any GitHub connection of this daemon writes as, so a reviewer with its own App reaches the builder.
+
+From that follows:
+
+- **Nothing is lost.**
+  Anyone else's comment is attached to the Work's history without being input, and the route trace says why and names the setting.
+  `github.issue.view` and `github.pr.view` mark it `not_admitted`, by who is admitted when the thread is read.
+- **A bot's comment without an agent's marker is heard only when `admit.commenters` names the bot.**
+  Most are another tool's output, so `"*"` doesn't bring them in.
+- **A marker counts only with its author.**
+  A comment is an agent's when it carries one and its author is heard, and the Work's own only when one of this daemon's connections posted it.
+  Otherwise it is its author's.
+- **What people wrote is quoted** in the events an agent is sent, so no line of it reads as a heading or an event.
+- **A comment is judged once**, when it is first observed, and its Event says what its author was then (`author_standing`).
+  So the route and every wait answer alike about it, whatever its author or the config becomes later.
+- **An author GitHub can't tell us about for now** isn't taken for a stranger.
+  Their comment is left for the next scan.
+  The two views mark them `not_admitted` meanwhile, since a thread can be read again.
+
 **A comment can restart Work whose retries are spent**, if its author is a person `admit.authors` admits ([retries](../execution-scheduling/#outcomes-handoff-and-retry)).
-Anyone else's comment is still input, but waits for a manual retry.
+A comment by anyone else who is heard is input, but waits for a manual retry.
 
 **Labels decide only this claim.**
 Work's lifecycle never reads them.

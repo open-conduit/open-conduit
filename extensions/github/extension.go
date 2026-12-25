@@ -41,9 +41,6 @@ type Extension struct {
 	// view reports a host's (tests).
 	own   *registry
 	tools *Tools
-	// commenters is what the route reads to tell whether a comment's
-	// author is admitted.
-	commenters *Commenters
 }
 
 // ViewFunc reports the host's GitHub registrations for the doctor checks.
@@ -87,7 +84,7 @@ type Scan struct {
 // NewExtension returns the extension, unstarted. A nil view reports no
 // entries (offline validation needs only the types).
 func NewExtension(view ViewFunc) *Extension {
-	x := &Extension{view: view, commenters: NewCommenters()}
+	x := &Extension{view: view}
 	x.clients = NewWriters(x.connection, x.now)
 	return x
 }
