@@ -14,8 +14,9 @@ import (
 
 // Wait progress: a Work waiting on `pr:N:checks` shows how many of the
 // waited head's checks have finished, from each github.checks.pending
-// observation of that head. The wait plan records which head each Work's
-// latest wait watches; a pending observation of it sets the progress line
+// observation of that head and each check that finishes in between
+// (IngressOptions.Going). The wait plan records which head each Work's
+// latest wait watches; news of it sets the progress line
 // on the Work's active Wait through the host (ToolsOptions.WaitProgress),
 // which refuses a Wait GitHub did not declare or that is no longer active.
 
@@ -75,7 +76,13 @@ func (t *Tools) ObserveChecks(ctx context.Context, obs []extension.Observation) 
 		}
 		pending = append(pending, p)
 	}
-	if len(pending) == 0 {
+	t.showChecks(ctx, pending)
+}
+
+// showChecks sets the progress of the waits that watch one of the pending
+// heads.
+func (t *Tools) showChecks(ctx context.Context, pending []ChecksPayload) {
+	if t.o.WaitProgress == nil || len(pending) == 0 {
 		return
 	}
 	var rows []storage.Entry

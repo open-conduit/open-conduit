@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +42,7 @@ type webhookPayload struct {
 	CheckRun    *checkHook  `json:"check_run"`
 	SHA         string      `json:"sha"`
 	State       string      `json:"state"`
+	Context     string      `json:"context"`
 	Ref         string      `json:"ref"`
 	RefType     string      `json:"ref_type"`
 	Before      string      `json:"before"`
@@ -74,15 +74,12 @@ func (p webhookPayload) markPushed(event string) {
 	}
 }
 
+// checkHook is a check run or a check suite. A run's own suite names the
+// run's branch.
 type checkHook struct {
-	HeadSHA    string `json:"head_sha"`
-	HeadBranch string `json:"head_branch"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	// CheckSuite is a check run's suite, which names the run's branch.
-	CheckSuite *struct {
-		HeadBranch string `json:"head_branch"`
-	} `json:"check_suite"`
+	rawCheckRun
+	HeadSHA      string `json:"head_sha"`
+	HeadBranch   string `json:"head_branch"`
 	PullRequests []struct {
 		Number int `json:"number"`
 	} `json:"pull_requests"`
@@ -102,6 +99,9 @@ type IngressOptions struct {
 	// Observed, when set, sees each push's and scan page's observations
 	// before the host accepts them (wait progress). It cannot fail them.
 	Observed func(ctx context.Context, obs []extension.Observation)
+	// Going, when set, sees how far a head's checks have got when a check
+	// finished and others are still going, which isn't observed.
+	Going func(ctx context.Context, checks []ChecksPayload)
 	// Memo, when set, is the read memo a delivery shares with the other
 	// entries it is delivered to (nil for its own): a connection's webhook
 	// delivers one delivery to every entry of its repository, and their
@@ -358,8 +358,10 @@ func (g *Ingress) pushObservations(ctx context.Context, n *normalizer, event str
 	return nil, nil
 }
 
-// pushChecks re-reads the aggregate state for every open PR whose head is the
-// delivery's commit, exactly as reconcile evaluates it.
+// pushChecks observes the checks of every open PR whose head is the
+// delivery's commit, exactly as reconcile evaluates them, once no other check
+// is known to be going (checksAt). Until then they are pending, which only
+// the progress of a wait on them has a use for.
 func (g *Ingress) pushChecks(ctx context.Context, n *normalizer, event string, p webhookPayload) ([]extension.Observation, error) {
 	var sha string
 	var numbers []int
@@ -382,35 +384,25 @@ func (g *Ingress) pushChecks(ctx context.Context, n *normalizer, event string, p
 		}
 		sha = p.SHA
 	}
-	if len(numbers) == 0 {
-		// A status names no PR, and nor does a check whose suite isn't on the
-		// PR's own branch: CodeQL's default setup runs on refs/pull/<n>/head,
-		// and a fork's PR on the fork's branch. One of those can be the last
-		// check to finish, so the commit is asked for its PRs (#1361).
-		var err error
-		if numbers, err = n.pullsAt(ctx, sha); err != nil {
-			return nil, err
-		}
+	slices.Sort(numbers)
+	found, settled, err := n.checksAt(ctx, sha, slices.Compact(numbers), toldFinished(event, p))
+	if err != nil {
+		return nil, err
 	}
-	sort.Ints(numbers)
+	if !settled {
+		if g.o.Going != nil && len(found.pulls) > 0 {
+			var going []ChecksPayload
+			for _, pr := range found.pulls {
+				so, _ := n.checksPayload(pr, found)
+				going = append(going, so)
+			}
+			g.o.Going(ctx, going)
+		}
+		return nil, nil
+	}
 	var out []extension.Observation
-	seen := map[int]bool{}
-	for _, number := range numbers {
-		if seen[number] {
-			continue
-		}
-		seen[number] = true
-		pr, err := n.pull(ctx, number)
-		if errors.Is(err, errGone) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if pr.State != "open" || pr.Head.SHA != sha {
-			continue
-		}
-		o, ok, err := n.checksForPull(ctx, pr)
+	for _, pr := range found.pulls {
+		o, ok, err := n.checksObserved(ctx, pr, found)
 		if err != nil {
 			return nil, err
 		}
@@ -434,8 +426,8 @@ func checkHead(event string, p webhookPayload) (*checkHook, string) {
 		return nil, ""
 	}
 	branch := hook.HeadBranch
-	if branch == "" && hook.CheckSuite != nil {
-		branch = hook.CheckSuite.HeadBranch
+	if branch == "" {
+		branch = hook.Suite.HeadBranch
 	}
 	return hook, branch
 }

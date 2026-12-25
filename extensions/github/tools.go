@@ -1840,7 +1840,7 @@ func (t *Tools) checks(ctx context.Context, b *bound, data json.RawMessage) (any
 			out["state"] = "required checks missing"
 		}
 	}
-	if o, ok, err := n.checksObservation(ctx, p, runs, statuses, from); err != nil {
+	if o, ok, err := n.checksObservation(ctx, p, headChecks{runs: runs, statuses: statuses, from: from}); err != nil {
 		return nil, err
 	} else if ok {
 		var cp ChecksPayload

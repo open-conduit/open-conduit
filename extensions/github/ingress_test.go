@@ -222,7 +222,7 @@ func TestPushAndReconcileAgreeForEveryFamily(t *testing.T) {
 		t.Fatalf("agent marker: %+v", agentPayload)
 	}
 	// A status event on the same head yields the same aggregate.
-	o := onlyObservation(t, f.push(t, "status", "d-status", fk.StatusHook("sha1", "success")))
+	o := onlyObservation(t, f.push(t, "status", "d-status", fk.StatusHook("sha1", "deploy-preview", "success")))
 	sameIdentity(t, "status", o, scanned["pr/"+strconv.Itoa(pr)+"/checks"])
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -196,4 +197,58 @@ func TestLookbackCoversASlowEntrysInterval(t *testing.T) {
 	if got := slow.horizon(start, checkpoint); !got.Equal(last) {
 		t.Fatalf("slow entry's lookback: %s", got)
 	}
+}
+
+// Entries on one token have a client each, and what one has read the next asks
+// about for nothing (#1598).
+func TestClientsOnOneTokenShareTheCache(t *testing.T) {
+	s := newETagServer(t, `[{"number":1}]`)
+	c := &clock{t: time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)}
+	b := NewBudgets()
+	one, two := budgetClient(t, s, c, b), budgetClient(t, s, c, b)
+	for i, tc := range []struct {
+		client *Client
+		token  string
+		status int
+	}{{one, "a", http.StatusOK}, {two, "a", http.StatusNotModified}, {two, "b", http.StatusOK}} {
+		var out []map[string]int
+		if _, err := tc.client.raw(context.Background(), "Bearer "+tc.token, http.MethodGet, "/repos/o/r/pulls", nil, &out); err != nil {
+			t.Fatal(err)
+		}
+		if s.last() != tc.status || len(out) != 1 || out[0]["number"] != 1 {
+			t.Fatalf("read %d: status %d, body %v, want %d", i, s.last(), out, tc.status)
+		}
+	}
+	runtime.KeepAlive(one)
+}
+
+// Each client brings room for its own answers, and takes it when it goes.
+func TestEachClientBringsRoomInTheCache(t *testing.T) {
+	b := NewBudgets()
+	one, two := newTransport(nil, "api.github.com", nil, b), newTransport(nil, "api.github.com", nil, b)
+	fill := func() int {
+		for i := range 3 * cacheSize {
+			b.kept.store(&cached{key: strconv.Itoa(i)})
+		}
+		return b.kept.order.Len()
+	}
+	if n := fill(); n != 2*cacheSize {
+		t.Fatalf("two clients keep %d answers", n)
+	}
+	runtime.KeepAlive(two)
+	two = nil
+	for range 100 {
+		runtime.GC()
+		b.kept.mu.Lock()
+		left := b.kept.clients
+		b.kept.mu.Unlock()
+		if left == 1 {
+			break
+		}
+		runtime.Gosched()
+	}
+	if n := fill(); n != cacheSize {
+		t.Fatalf("one client keeps %d answers", n)
+	}
+	runtime.KeepAlive(one)
 }

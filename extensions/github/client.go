@@ -532,6 +532,15 @@ func (c *Client) hasBot() bool {
 	return who.write != who.read
 }
 
+// budget is what the reader's calls on repo are counted against.
+func (c *Client) budget(ctx context.Context, repo string) (string, error) {
+	tok, err := c.who.Load().read.token(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	return c.tr.budgets.of(tokenDigest(tok)), nil
+}
+
 // PausedUntil reports an active rate-limit pause.
 func (c *Client) PausedUntil() (time.Time, bool) { return c.tr.PausedUntil() }
 
@@ -862,8 +871,12 @@ type rawCheckRun struct {
 		Slug string `json:"slug"`
 	} `json:"app"`
 	Suite struct {
-		ID int64 `json:"id"`
+		ID         int64  `json:"id"`
+		HeadBranch string `json:"head_branch"`
 	} `json:"check_suite"`
+	// until is the check suite whose end is this run's, for one that stands
+	// for a workflow run (commitChecks); 0 for one that ends by itself.
+	until int64
 }
 
 type rawStatus struct {
