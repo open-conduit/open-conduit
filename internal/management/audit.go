@@ -26,7 +26,7 @@ import (
 //     operator request whose role, scope or subject falls short, whatever
 //     the route, records its refusal's code once it is refused. A request
 //     whose credential is refused records that refusal (401), within a
-//     budget per client.
+//     budget per client and one across them all (RefusalAudit).
 //
 // Reads and the calls that change nothing (route trace, config validate)
 // are not recorded unless refused.
@@ -154,12 +154,10 @@ func (s *Server) auditAfter(ctx context.Context, r domain.AuditRecord) {
 // auditRefusal records a request refused before or by its handler.
 //
 //   - A credential refused (401, on any route, the toolbelt's too) is
-//     recorded as that refusal, and only within the client's budget:
-//     AuthFailureLimit records per AuthFailureWindow for each network
-//     client, execution socket and the owner's socket, with as many
-//     clients tracked as the listener's throttle tracks. Someone with no
-//     credential cannot otherwise write to a ledger that is never deleted,
-//     and a throttled request (429) is never recorded.
+//     recorded as that refusal, and only within the budget RefusalAudit
+//     keeps, per client and across them all. Someone with no credential
+//     cannot otherwise write to a ledger that is never deleted. A
+//     throttled request (429) has no record of its own.
 //   - A request that authenticated an operator is recorded when its role,
 //     scope or subject falls short (403, any route but the toolbelt's),
 //     when its credential class is wrong, or when an audited call fails.
@@ -174,9 +172,12 @@ func (s *Server) auditRefusal(c *call, err error) {
 	toolbelt := c.rt != nil && c.rt.pattern[0] == "toolbelt"
 	switch {
 	case api.status == 401:
-		if wait, _ := s.unauthenticated.fail(auditClient(c.ctx)); wait > 0 {
+		if !s.o.Refusals.Admit(auditClient(c.ctx)) {
 			return
 		}
+	case api.code == codeThrottled:
+		s.o.Refusals.throttled()
+		return
 	case !c.who.operator:
 		// Nothing a request that authenticated no operator does beyond
 		// its 401 reaches the ledger: an execution's toolbelt refusals are

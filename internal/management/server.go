@@ -188,6 +188,11 @@ type Options struct {
 	// binary a package manager, an image or a fleet manages, that route
 	// answers updates_off).
 	Releases Releases
+	// Refusals budgets the audit records of refused credentials. A daemon
+	// gives every generation's server the same one, so an apply starts no
+	// new budget, and has it record what was left out
+	// (RefusalAudit.Record). Optional: the server keeps its own.
+	Refusals *RefusalAudit
 	// Diagnostic receives safe codes for what the server could not do
 	// beside answering a request (audit_unrecorded: an audit record it
 	// could not write after the call it describes was settled). Optional;
@@ -199,9 +204,6 @@ type Server struct {
 	o        Options
 	failing  *providerHealth
 	verified verifiedCache
-	// unauthenticated budgets the audit records of refused credentials
-	// per client (see auditRefusal).
-	unauthenticated *failureLimiter
 }
 
 func NewServer(o Options) (*Server, error) {
@@ -217,7 +219,10 @@ func NewServer(o Options) (*Server, error) {
 	if o.Git == nil {
 		o.Git = NewGitTransport(nil, o.Now)
 	}
-	return &Server{o: o, failing: newProviderHealth(), unauthenticated: &failureLimiter{now: o.Now, seen: map[string]*failures{}}}, nil
+	if o.Refusals == nil {
+		o.Refusals = NewRefusalAudit(o.Now)
+	}
+	return &Server{o: o, failing: newProviderHealth()}, nil
 }
 
 type apiError struct {
@@ -923,7 +928,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) (err error) {
 			}
 			if wait > 0 {
 				w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
-				return fail(429, "too_many_auth_failures", "too many failed authentications from this client; check the credential, then retry later")
+				return fail(429, codeThrottled, "too many failed authentications from this client; check the credential, then retry later")
 			}
 		}
 		return err

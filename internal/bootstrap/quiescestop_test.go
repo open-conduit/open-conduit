@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -294,5 +295,69 @@ func TestAStartOutdatesTheLastStop(t *testing.T) {
 	// It writes nothing more: no pass, no startup cost.
 	if at := since(); at == nil {
 		t.Fatal("a start that wrote nothing after opening left the last stop current")
+	}
+}
+
+// The count of refused credentials the audit ledger left out is written once
+// their minute is over, and by a stop before its fence closes, which would
+// refuse it.
+func TestRefusalsLeftOutAreRecorded(t *testing.T) {
+	ctx := context.Background()
+	f := quietFixture(t)
+	var stops int
+	d := stoppingDaemon(f, &stops)
+	quietUntilTimeout(t, f, d)
+	now := f.Clock.Now()
+	d.refusals = management.NewRefusalAudit(func() time.Time { return now })
+	flood := func(more int) {
+		for i := range management.RefusalAuditLimit + more {
+			d.refusals.Admit(fmt.Sprint("client-", i))
+		}
+	}
+	counts := func() []string {
+		t.Helper()
+		var out []string
+		runtimetest.Read(t, f, func(tx storage.Tx) error {
+			out = nil // the read may run again
+			records, err := tx.AuditRecords(0, 1000)
+			for _, r := range records {
+				if r.Action == management.AuditActionRefusals {
+					out = append(out, r.Detail["count"])
+				}
+			}
+			return err
+		})
+		return out
+	}
+	flood(7)
+	d.recordRefusals(ctx, false)
+	if got := counts(); len(got) != 0 {
+		t.Fatalf("counted within the minute: %v", got)
+	}
+	now = now.Add(management.AuthFailureWindow)
+	d.recordRefusals(ctx, false)
+	d.recordRefusals(ctx, false)
+	if got := counts(); !slices.Equal(got, []string{"7"}) {
+		t.Fatalf("after the minute: %v, want one count of 7", got)
+	}
+	flood(3)
+	if out, err := d.stopIfQuiescent(ctx, nil); err != nil || !out.Stopped {
+		t.Fatalf("stop: %+v %v", out, err)
+	}
+	if got := counts(); !slices.Equal(got, []string{"7", "3"}) {
+		t.Fatalf("after the stop: %v, want a count of 3 more", got)
+	}
+
+	// A write that fails keeps the count for the next pass.
+	now = now.Add(management.AuthFailureWindow)
+	flood(5)
+	if err := d.refusals.Record(ctx, d.coord, true); err == nil {
+		t.Fatal("the closed fence took a write")
+	}
+	if err := d.refusals.Record(ctx, f.Store, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := counts(); !slices.Equal(got, []string{"7", "3", "5"}) {
+		t.Fatalf("after a failed write: %v, want its count of 5 kept", got)
 	}
 }

@@ -36,7 +36,8 @@ The ledger records administrative calls: who made each, what it acted on and how
 - **Refusals are recorded too.**
   Every request refused for an operator's role, Scope or person is there, reads included, and so is every administrative call that fails.
 - **Strangers can't fill it.**
-  Refused credentials are recorded at most ten times a minute for each client, because the ledger is never deleted.
+  Refused credentials are recorded at most ten times a minute for each client and 100 times a minute in all, because the ledger is never deleted.
+  Past 100, one `core.auth.refusals` record says how many more there were.
   The record names a credential the daemon issued by its ID, never by its token.
 - **It holds no secrets.**
 - **A copy shows tampering.**

@@ -10,6 +10,22 @@ import (
 	"github.com/open-conduit/open-conduit/internal/management"
 )
 
+// recordRefusals records how many refused credentials the audit ledger left
+// out in the minute that ended, or up to now when all is set (the daemon is
+// stopping).
+func (d *daemon) recordRefusals(ctx context.Context, all bool) {
+	if d.refusals == nil {
+		return
+	}
+	//duty:refusal_audit
+	switch err := d.refusals.Record(ctx, d.coord, all); {
+	case err == nil:
+		d.clear("refusal_audit", "")
+	case ctx.Err() == nil:
+		d.report("refusal_audit", "", "audit_unrecorded", errorCode(err))
+	}
+}
+
 // startNetwork serves the management API on the opt-in management listener
 // (Options.Management), with the same router as the owner-only socket. It
 // returns a stop that is safe to call more than once; with no listener

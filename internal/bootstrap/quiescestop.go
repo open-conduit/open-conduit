@@ -215,6 +215,8 @@ func (d *daemon) stopIfQuiescent(ctx context.Context, inTx func(storage.Tx) erro
 	if d.beforeFence != nil {
 		d.beforeFence()
 	}
+	// The fence would refuse this record at the shutdown that follows.
+	d.recordRefusals(ctx, true)
 	// The transactions in flight finish first. A transaction's callback
 	// does nothing outside it (storage.Store), so none opens another and
 	// waits on this.

@@ -66,8 +66,10 @@ type managementHarness struct {
 	// directory under state/runs, as the daemon does.
 	endpoints *management.Endpoints
 	server    *management.Server
-	tokens    chan string
-	secrets   chan map[string]string
+	// refusals is the audit ledger's budget for refused credentials.
+	refusals *management.RefusalAudit
+	tokens   chan string
+	secrets  chan map[string]string
 	// sockets is the toolbelt endpoint each issued execution token was
 	// handed with: the execution's own socket.
 	socketsMu sync.Mutex
@@ -78,10 +80,10 @@ type managementHarness struct {
 	// calls in place of the real timers.
 	providerTimeout func(provider string) <-chan time.Time
 	viewDeadline    func() <-chan time.Time
-	// sandbox, when set, binds each attempt's sandbox as the daemon's
-	// bindSandbox does; attach, when set, is the executors' attach.
 	// candidate, when set, is the configuration a Work proposes.
 	candidate func(domain.Work) management.ConfigCandidate
+	// sandbox, when set, binds each attempt's sandbox as the daemon's
+	// bindSandbox does; attach, when set, is the executors' attach.
 	sandbox func(context.Context, runtime.AttemptState, extension.ResourceBroker, func(extension.SandboxPlan) error) (extension.SandboxBroker, extension.ResourceBroker, error)
 	attach  func(context.Context, string, domain.Work) (management.AttachSpec, error)
 	// container, when set, binds each attempt's container as the daemon's
@@ -305,7 +307,8 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 	if releasing {
 		releases = h.releases
 	}
-	server, err := management.NewServer(management.Options{Releases: releases, Store: served, Artifacts: h.artifacts, Now: h.clock.Now, Control: control, Toolbelt: h.belt, Config: h.configs, Version: harnessVersion, InstanceID: "instance-1",
+	h.refusals = management.NewRefusalAudit(h.clock.Now)
+	server, err := management.NewServer(management.Options{Refusals: h.refusals, Releases: releases, Store: served, Artifacts: h.artifacts, Now: h.clock.Now, Control: control, Toolbelt: h.belt, Config: h.configs, Version: harnessVersion, InstanceID: "instance-1",
 		Git: management.NewGitTransport(upstreamFunc(func(r *http.Request) (*http.Response, error) {
 			if h.gitUpstream == nil {
 				return nil, errors.New("no git upstream")
@@ -320,15 +323,15 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 		}},
 		Observer:   h.observed,
 		Continuity: harnessContinuity{h},
-		Verifiers: func(typ string) (management.Verifier, bool) {
-			v, ok := h.verifiers[typ]
-			return v, ok
 		ConfigCandidate: func(_ context.Context, w domain.Work) (management.ConfigCandidate, error) {
 			if h.candidate == nil {
 				return management.ConfigCandidate{}, storage.ErrNotFound
 			}
 			return h.candidate(w), nil
 		},
+		Verifiers: func(typ string) (management.Verifier, bool) {
+			v, ok := h.verifiers[typ]
+			return v, ok
 		},
 		Actions:       func(context.Context, domain.ID) map[string]extension.ActionProvider { return h.actions },
 		Addresses:     func() map[string]management.AddressProvider { return h.addresses },

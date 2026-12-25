@@ -250,6 +250,9 @@ type daemon struct {
 	// git is the toolbelt's git transport, one across config generations
 	// so a reload doesn't end a git command's session mid-push.
 	git *management.GitTransport
+	// refusals budgets the audit ledger's records of refused credentials,
+	// one across config generations so an apply starts no new budget.
+	refusals *management.RefusalAudit
 	// served are the secret values the toolbelt served each execution,
 	// in memory only, scrubbed from what the execution publishes.
 	served    runtime.ServedSecrets
@@ -582,6 +585,7 @@ func Serve(ctx context.Context, o Options) (err error) {
 	// Each execution's toolbelt is served on a socket of its own in its run
 	// directory, answered by the current generation's server.
 	d.git = management.NewGitTransport(nil, nil)
+	d.refusals = management.NewRefusalAudit(d.now)
 	if d.endpoints, err = management.NewEndpoints(lock, o.StateDir, "", func(id domain.ID) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			d.current.Load().server.ExecutionHandler(id).ServeHTTP(w, r)
@@ -1051,6 +1055,7 @@ func Serve(ctx context.Context, o Options) (err error) {
 	d.endpoints.Shutdown(shutdown)
 	stopLoop()
 	d.wg.Wait()
+	d.recordRefusals(shutdown, true)
 	d.releaseAll(shutdown)
 	if err := <-d.door.served; err != nil && !errors.Is(err, http.ErrServerClosed) && loopErr == nil {
 		loopErr = err
@@ -1146,7 +1151,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		return nil, err
 	}
 	c.control = control
-	if c.server, err = management.NewServer(management.Options{Store: d.coord, History: storage.EventHistory{Archive: d.eventArchive()}, Artifacts: d.artifacts, Now: d.now, Control: control, AdmitTrace: d.admitTrace, ConfigCandidate: d.configCandidate, Pages: d.pages, Extensions: d.installedExtensions, ExtensionKind: d.packageNamed, Toolbelt: belt, Git: d.git, Config: d.configs, Version: d.o.Version, InstanceID: d.owner, CursorKey: d.cursorKey, Ingress: d.ingress, Scheduler: c.scheduler, Resolver: d.resolver, Secrets: &config.SecretStore{File: d.resolver.SecretsFile, Providers: d.secretProvider, Policy: d.resolver.Policy, Cache: d.resolver.Cache, Owner: func(ctx context.Context) (string, error) {
+	if c.server, err = management.NewServer(management.Options{Store: d.coord, History: storage.EventHistory{Archive: d.eventArchive()}, Artifacts: d.artifacts, Now: d.now, Control: control, AdmitTrace: d.admitTrace, ConfigCandidate: d.configCandidate, Pages: d.pages, Extensions: d.installedExtensions, ExtensionKind: d.packageNamed, Toolbelt: belt, Git: d.git, Refusals: d.refusals, Config: d.configs, Version: d.o.Version, InstanceID: d.owner, CursorKey: d.cursorKey, Ingress: d.ingress, Scheduler: c.scheduler, Resolver: d.resolver, Secrets: &config.SecretStore{File: d.resolver.SecretsFile, Providers: d.secretProvider, Policy: d.resolver.Policy, Cache: d.resolver.Cache, Owner: func(ctx context.Context) (string, error) {
 		return management.SecretStoreOwner(ctx, d.coord, d.now)
 	}}, Verifiers: d.verifier, StartVerifier: d.startVerifier, Checks: d.checks(), Releases: d.o.Releases,
 		DeepChecks: d.packageChecks(true), Capacity: d.capacityPools, Annotate: d.annotate, Annotators: d.annotators, Describers: d.describers, Addresses: d.addresses, Choices: d.choices, Actions: d.actions, Observer: d.pipeline, Attach: d.attach, ContainerAttach: d.containerAttach, ContainerDetach: d.containerDetach, StartTerminal: StartTerminal, Live: d.live, Continuity: continuity{d}, Nudge: d.poke, Components: d.healthComponents, Phase: d.phase, Quiescence: d.quiescence, StopIfQuiescent: d.stopIfQuiescent, Drain: daemonDrain{d}, Backups: daemonBackups{d}, Portability: d.portability, RequestServed: d.requestServed, Diagnostic: func(code string) { d.report("audit", "", code); d.clear("audit", "") }}); err != nil {
