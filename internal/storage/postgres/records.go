@@ -766,15 +766,16 @@ func (t *transaction) writeExecution(x domain.Execution, exists bool) error {
 	// for every running attempt. Its parts see the same snapshot, so the
 	// refs dropped and those added never meet.
 	if exists {
-		_, err = t.exec(`WITH execution AS (UPDATE executions SET active=$2, record=$3 WHERE id=$1),
+		_, err = t.exec(`WITH execution AS (UPDATE executions SET active=$2, record=$3, state=$5 WHERE id=$1),
 			dropped AS (DELETE FROM execution_artifacts WHERE execution_id=$1 AND NOT artifact_id=ANY($4))
 			INSERT INTO execution_artifacts(artifact_id,execution_id) SELECT unnest($4::text[]), $1 ON CONFLICT DO NOTHING`,
-			string(x.ID), active, b, refs)
+			string(x.ID), active, b, refs, string(x.State))
 		return err
 	}
-	_, err = t.exec(`WITH execution AS (INSERT INTO executions(id,work_id,attempt,active,record) VALUES($1,$2,$3,$4,$5))
+	_, err = t.exec(`WITH execution AS (INSERT INTO executions(id,work_id,attempt,active,record,scope_id,state,created_at)
+			VALUES($1,$2,$3,$4,$5,(SELECT scope_id FROM works WHERE id=$2),$7,$8))
 		INSERT INTO execution_artifacts(artifact_id,execution_id) SELECT unnest($6::text[]), $1 ON CONFLICT DO NOTHING`,
-		string(x.ID), string(x.WorkID), int64(x.Attempt), active, b, refs)
+		string(x.ID), string(x.WorkID), int64(x.Attempt), active, b, refs, string(x.State), x.CreatedAt.UnixNano())
 	return err
 }
 

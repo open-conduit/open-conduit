@@ -199,12 +199,13 @@ func newManagementHarnessWith(t testing.TB, cfg string, register func(*config.Re
 // API reads through wrap(store) (the store itself when wrap is nil).
 func newManagementHarnessServing(t testing.TB, cfg string, register func(*config.Registry), wrap func(storage.Store) storage.Store) *managementHarness {
 	t.Helper()
-	return newHarness(t, cfg, register, wrap, true)
+	return newHarness(t, cfg, register, wrap, true, nil)
 }
 
 // newHarness is newManagementHarnessServing whose daemon installs releases
-// through h.releases, or with updates off (no Releases) unless releasing.
-func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap func(storage.Store) storage.Store, releasing bool) *managementHarness {
+// through h.releases, or with updates off (no Releases) unless releasing, and
+// whose state is in on, or in a SQLite database of its own when on is nil.
+func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap func(storage.Store) storage.Store, releasing bool, on storage.Store) *managementHarness {
 	t.Helper()
 	ctx := context.Background()
 	state, err := os.MkdirTemp("/tmp", "oc-")
@@ -219,11 +220,15 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { h.lock.Close() })
-	db, err := sqlite.Open(ctx, filepath.Join(state, "conduit.db"))
-	if err != nil {
-		t.Fatal(err)
+	db := on
+	if db == nil {
+		own, err := sqlite.Open(ctx, filepath.Join(state, "conduit.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { own.Close() })
+		db = own
 	}
-	t.Cleanup(func() { db.Close() })
 	h.store = db
 	if err = os.MkdirAll(filepath.Join(state, "artifacts"), 0o700); err != nil {
 		t.Fatal(err)

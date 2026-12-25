@@ -222,6 +222,12 @@ type Tx interface {
 	PutWork(domain.Work, domain.Revision) error
 	// Empty work ID lists all attempts for recovery.
 	ListExecutions(domain.ID) ([]domain.Execution, error)
+	// QueryExecutions lists the attempts q selects (ExecutionQuery), in
+	// q.Order, after q.After, at most q.Limit. Its cost follows the
+	// attempts it returns, read through indexes, not the history retained;
+	// with q.WorkID, it follows that Work's attempts. ScanExecutions gives
+	// its meaning.
+	QueryExecutions(q ExecutionQuery) ([]domain.Execution, error)
 	// LiveExecutions lists every attempt that has not finished (State not
 	// Terminal: pending, running or parked), in ID order, at a cost that
 	// follows the live set.

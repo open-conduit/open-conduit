@@ -135,7 +135,7 @@ func TestManagementInstallReleaseOnlyNewer(t *testing.T) {
 
 // With updates off the daemon installs nothing, even for an admin.
 func TestManagementInstallReleaseUpdatesOff(t *testing.T) {
-	h := newHarness(t, managementConfig, nil, nil, false)
+	h := newHarness(t, managementConfig, nil, nil, false, nil)
 	if _, err := h.operatorClient().InstallRelease(context.Background(), "1.0.0", "k"); apiCode(err) != "updates_off" {
 		t.Fatalf("install with updates off = %v", err)
 	}

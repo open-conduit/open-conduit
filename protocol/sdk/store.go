@@ -426,6 +426,11 @@ func (t *storeTx) ListExecutions(work domain.ID) ([]domain.Execution, error) {
 	return xs, nil
 }
 
+// QueryExecutions is answered from ListExecutions, as LiveExecutions is.
+func (t *storeTx) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execution, error) {
+	return storage.ScanExecutions(t, q)
+}
+
 // Execution reads one attempt through state.execution.
 func (t *storeTx) Execution(id domain.ID) (domain.Execution, error) {
 	return t.h.Execution(t.ctx, id)

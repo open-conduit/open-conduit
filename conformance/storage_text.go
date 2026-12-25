@@ -138,6 +138,22 @@ func identifierText(s storage.Store) error {
 				e, err := tx.UnroutedInput(storage.InputTarget{Keys: []domain.CorrelationKey{*key}}, 0, 0)
 				return empty(len(e), err)
 			}},
+			{"an attempt query by scope", func(tx storage.Tx) error {
+				x, err := tx.QueryExecutions(storage.ExecutionQuery{ScopeID: badID})
+				return empty(len(x), err)
+			}},
+			{"an attempt query within a scope", func(tx storage.Tx) error {
+				x, err := tx.QueryExecutions(storage.ExecutionQuery{Within: []domain.ID{badID}})
+				return empty(len(x), err)
+			}},
+			{"an attempt query by state", func(tx storage.Tx) error {
+				x, err := tx.QueryExecutions(storage.ExecutionQuery{States: []domain.ExecutionState{domain.ExecutionState(bad.text)}})
+				return empty(len(x), err)
+			}},
+			{"an attempt query by Work", func(tx storage.Tx) error {
+				x, err := tx.QueryExecutions(storage.ExecutionQuery{WorkID: badID})
+				return empty(len(x), err)
+			}},
 			{"attempts of a Work", func(tx storage.Tx) error { x, err := tx.ListExecutions(badID); return empty(len(x), err) }},
 			{"waits of a Work", func(tx storage.Tx) error { w, err := tx.ListWaits(badID); return empty(len(w), err) }},
 			{"a KV list", func(tx storage.Tx) error { e, err := tx.List("test.kv."+bad.text, ""); return empty(len(e), err) }},

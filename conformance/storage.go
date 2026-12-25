@@ -108,6 +108,7 @@ func StorageCases() []StorageCase {
 		{"event_queries_select_order_and_page", eventQueries},
 		{"unrouted_input_follows_work_attempts_and_keys", unroutedInput},
 		{"work_queries_select_order_page_and_count", workQueries},
+		{"execution_queries_select_order_and_page", executionQueries},
 		{"view_reads_committed_state_alongside_writes", viewAlongsideWrites},
 		{"finished_attempt_takes_its_stopped_turns_artifacts", finishedArtifacts},
 		{"referenced_artifacts_follow_attempts", referencedArtifacts},
@@ -2894,6 +2895,140 @@ func workQueries(s storage.Store) error {
 			}
 			if g := fmt.Sprintf("%d %v %v %v", f.Count, f.ScopeIDs, f.Sources, f.Executors); g != q.want {
 				return fmt.Errorf("work facets %s: got %q, want %q", q.label, g, q.want)
+			}
+		}
+		return nil
+	})
+}
+
+// executionQueries checks QueryExecutions against the attempts it selects:
+// each filter and both orders, attempts of one instant in ID order either
+// way, times compared across zones and keyset paging; and that a query
+// follows an attempt's state as it changes and a transaction's own writes.
+func executionQueries(s storage.Store) error {
+	c := NewClock()
+	t0 := c.Now()
+	if err := seed(s, c); err != nil {
+		return err
+	}
+	at := func(d time.Duration, zone *time.Location, fn func(storage.Tx) error) error {
+		return s.Transact(context.Background(), storage.Guard{Now: t0.Add(d).In(zone)}, fn)
+	}
+	attempt := func(tx storage.Tx, work domain.ID, n uint32) error {
+		return tx.PutExecution(domain.Execution{ID: domain.ID(fmt.Sprintf("%s/%d", work, n)), WorkID: work, ExecutorBinding: "run", Attempt: n, State: domain.ExecutionPending, TriggerID: "trigger"}, 0)
+	}
+	cancel := func(tx storage.Tx, id domain.ID) error {
+		x, err := tx.Execution(id)
+		if err != nil {
+			return err
+		}
+		x.State = domain.ExecutionCancelled
+		return tx.PutExecution(x, x.Revision)
+	}
+	ids := func(tx storage.Tx, q storage.ExecutionQuery) (string, error) {
+		xs, err := tx.QueryExecutions(q)
+		var out []string
+		for _, x := range xs {
+			out = append(out, string(x.ID))
+		}
+		return strings.Join(out, " "), err
+	}
+	pending := []domain.ExecutionState{domain.ExecutionPending}
+	east := time.FixedZone("east", 5*3600)
+	for _, st := range []struct {
+		d    time.Duration
+		zone *time.Location
+		fn   func(storage.Tx) error
+	}{
+		// b, then a, each with an attempt created at the same instant, in
+		// two zones.
+		{time.Second, east, func(tx storage.Tx) error {
+			for _, scope := range []domain.ID{"other", "third"} {
+				if err := tx.PutScope(domain.Scope{ID: scope, Name: string(scope)}, 0); err != nil {
+					return err
+				}
+			}
+			for id, scope := range map[domain.ID]domain.ID{"a": "scope", "b": "other", "c": "third"} {
+				if err := tx.PutWork(domain.Work{ID: id, Kind: "test.objective", ScopeID: scope, State: domain.WorkReady}, 0); err != nil {
+					return err
+				}
+			}
+			return attempt(tx, "b", 1)
+		}},
+		{time.Second, time.UTC, func(tx storage.Tx) error {
+			if err := attempt(tx, "a", 1); err != nil {
+				return err
+			}
+			if got, err := ids(tx, storage.ExecutionQuery{States: pending, Within: []domain.ID{"scope", "other"}}); err != nil || got != "execution a/1 b/1" {
+				return fmt.Errorf("execution queries in the transaction that wrote: got %q (%v), want %q", got, err, "execution a/1 b/1")
+			}
+			return cancel(tx, "a/1")
+		}},
+		// Written five hours east, the time reads later than it is.
+		{2*time.Second + 1, east, func(tx storage.Tx) error { return attempt(tx, "a", 2) }},
+		{2*time.Second + 2, time.UTC, func(tx storage.Tx) error { return attempt(tx, "c", 1) }},
+		{time.Minute, time.UTC, func(tx storage.Tx) error { return cancel(tx, "b/1") }},
+	} {
+		if err := at(st.d, st.zone, st.fn); err != nil {
+			return err
+		}
+	}
+	return transact(s, c, func(tx storage.Tx) error {
+		key := func(id domain.ID) *storage.ExecutionKey {
+			x, err := tx.Execution(id)
+			if err != nil {
+				return nil
+			}
+			k := storage.KeyOf(x)
+			return &k
+		}
+		cancelled := []domain.ExecutionState{domain.ExecutionCancelled}
+		// The scopes a reader with many covers, among them two of the three.
+		many := []domain.ID{"scope", "third"}
+		for i := range 600 {
+			many = append(many, domain.ID(fmt.Sprintf("absent/%d", i)))
+		}
+		desc := storage.ExecutionCreatedDesc
+		for _, q := range []struct {
+			q           storage.ExecutionQuery
+			want, label string
+		}{
+			{storage.ExecutionQuery{}, "execution a/1 b/1 a/2 c/1", "every attempt by creation"},
+			{storage.ExecutionQuery{Order: desc}, "c/1 a/2 a/1 b/1 execution", "latest first, one instant's still by ID"},
+			{storage.ExecutionQuery{States: pending}, "execution a/2 c/1", "of a state"},
+			{storage.ExecutionQuery{States: cancelled}, "a/1 b/1", "of the state attempts moved to"},
+			{storage.ExecutionQuery{States: append(cancelled, pending...), Order: desc, Limit: 3}, "c/1 a/2 a/1", "of two states, a page"},
+			{storage.ExecutionQuery{States: append(pending, pending...)}, "execution a/2 c/1", "of a state named twice"},
+			{storage.ExecutionQuery{States: []domain.ExecutionState{domain.ExecutionFailed}}, "", "of a state no attempt is in"},
+			{storage.ExecutionQuery{ScopeID: "scope"}, "execution a/1 a/2", "of a scope"},
+			{storage.ExecutionQuery{ScopeID: "scope", States: pending, Order: desc}, "a/2 execution", "of a scope and state"},
+			{storage.ExecutionQuery{ScopeID: "missing"}, "", "of a scope with none"},
+			{storage.ExecutionQuery{Within: []domain.ID{"third", "other"}}, "b/1 c/1", "within scopes"},
+			{storage.ExecutionQuery{Within: []domain.ID{"scope", "other"}, States: cancelled, Order: desc}, "a/1 b/1", "within scopes, of a state"},
+			{storage.ExecutionQuery{Within: many, Order: desc, Limit: 3}, "c/1 a/2 a/1", "within many scopes, a page"},
+			{storage.ExecutionQuery{Within: []domain.ID{}}, "", "within no scope"},
+			{storage.ExecutionQuery{Within: []domain.ID{}, States: pending, Order: desc, After: key("a/2"), Limit: 2}, "", "within no scope, a page"},
+			{storage.ExecutionQuery{ScopeID: "scope", Within: []domain.ID{"other"}}, "", "of a scope outside those within"},
+			{storage.ExecutionQuery{ScopeID: "scope", Within: []domain.ID{"other", "scope"}}, "execution a/1 a/2", "of a scope among those within"},
+			{storage.ExecutionQuery{WorkID: "a", Order: desc}, "a/2 a/1", "of a Work"},
+			{storage.ExecutionQuery{WorkID: "a", States: cancelled, ScopeID: "scope"}, "a/1", "of a Work, of every other filter"},
+			{storage.ExecutionQuery{WorkID: "a", Within: []domain.ID{"other"}}, "", "of a Work outside the scopes within"},
+			{storage.ExecutionQuery{WorkID: "missing"}, "", "of a Work that isn't there"},
+			{storage.ExecutionQuery{Limit: 2}, "execution a/1", "a first page"},
+			{storage.ExecutionQuery{After: key("a/1"), Limit: 2}, "b/1 a/2", "the page after one of an instant"},
+			{storage.ExecutionQuery{Order: desc, Limit: 3}, "c/1 a/2 a/1", "a first page, latest first"},
+			{storage.ExecutionQuery{Order: desc, After: key("a/1"), Limit: 2}, "b/1 execution", "the page after one of an instant, latest first"},
+			{storage.ExecutionQuery{Order: desc, After: key("a/2"), States: cancelled, Within: []domain.ID{"scope", "other"}, Limit: 1}, "a/1", "a page of every filter"},
+			{storage.ExecutionQuery{WorkID: "a", After: key("a/1")}, "a/2", "a Work's page"},
+			{storage.ExecutionQuery{After: key("c/1")}, "", "the page after the last"},
+		} {
+			if got, err := ids(tx, q.q); err != nil || got != q.want {
+				return fmt.Errorf("execution queries %s: got %q (%v), want %q", q.label, got, err, q.want)
+			}
+		}
+		for _, work := range []domain.ID{"", "a"} {
+			if _, err := tx.QueryExecutions(storage.ExecutionQuery{Order: "sideways", WorkID: work}); !errors.Is(err, storage.ErrInvalid) {
+				return fmt.Errorf("execution queries in an unknown order: %v, want %v", err, storage.ErrInvalid)
 			}
 		}
 		return nil

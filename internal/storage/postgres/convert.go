@@ -31,7 +31,7 @@ var dumpedTables = map[string]string{
 	"correlations":        "the correlation keys of Work records",
 	"events":              "Event records, and the columns derived from them",
 	"event_tombstones":    "Event records marked Retired",
-	"executions":          "Execution records",
+	"executions":          "Execution records, and the columns derived from them",
 	"execution_artifacts": "the artifact refs of Execution records",
 	"timer_versions":      "TimerVersion records",
 	"timers":              "Timer records",

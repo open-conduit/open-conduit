@@ -18,8 +18,10 @@ import (
 // record, as Go writes it: whole seconds through unixepoch, which takes the
 // offset into account, plus the fraction's digits, padded to nine. It
 // orders times exactly as time.Time does, whatever their zones.
-func nanos(path string) string {
-	t := "json_extract(CAST(record AS TEXT),'" + path + "')"
+func nanos(path string) string { return nanosOf("json_extract(CAST(record AS TEXT),'" + path + "')") }
+
+// nanosOf is nanos of the time the expression t reads.
+func nanosOf(t string) string {
 	return "(unixepoch(" + t + ")*1000000000+CAST(substr(CASE WHEN substr(" + t + ",20,1)='.' THEN substr(" + t + ",21,length(" + t + ")-20-CASE WHEN substr(" + t + ",-1)='Z' THEN 1 ELSE 6 END) ELSE '' END||'000000000',1,9) AS INTEGER))"
 }
 

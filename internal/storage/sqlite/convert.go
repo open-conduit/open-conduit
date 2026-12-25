@@ -31,6 +31,7 @@ var dumpedTables = map[string]string{
 	"event_tombstones":    "Event records marked Retired",
 	"executions":          "Execution records",
 	"execution_artifacts": "the artifact refs of Execution records, kept by triggers",
+	"execution_index":     "the scope, state and creation of Execution records, kept by triggers",
 	"timer_versions":      "TimerVersion records",
 	"timers":              "Timer records",
 	"waits":               "Wait records",
