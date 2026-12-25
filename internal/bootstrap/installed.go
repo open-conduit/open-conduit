@@ -88,6 +88,8 @@ type ingressSource struct {
 	Source   extension.Source
 	Ingress  extension.Ingress
 	Interval time.Duration
+	// PollInterval is protocol.SourceDecl.PollIntervalSeconds.
+	PollInterval time.Duration
 }
 
 // packageExecutor is an executor a package declares, with the capacity
@@ -487,7 +489,7 @@ func (x *installed) Sources() []ingressSource {
 	defer x.mu.Unlock()
 	out := make([]ingressSource, 0, len(x.sources))
 	for _, s := range x.sources {
-		out = append(out, ingressSource{Name: s.Name, Source: s.Source.Extension(), Ingress: x.r.Ingress(s), Interval: time.Duration(s.IntervalSeconds) * time.Second})
+		out = append(out, ingressSource{Name: s.Name, Source: s.Source.Extension(), Ingress: x.r.Ingress(s), Interval: time.Duration(s.IntervalSeconds) * time.Second, PollInterval: time.Duration(s.PollIntervalSeconds) * time.Second})
 	}
 	return out
 }

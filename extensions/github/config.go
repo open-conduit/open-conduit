@@ -286,8 +286,9 @@ type ExtensionConfig struct {
 	TrackIssues        *bool   `json:"track_issues,omitempty"`
 	Labels             *Labels `json:"labels,omitempty"`
 	ClosedHorizonHours int     `json:"closed_horizon_hours,omitempty"`
-	// ReconcileSeconds is how often this entry reconciles (default
-	// settings.reconcile_seconds), 1 to 31536000.
+	// ReconcileSeconds is how often this entry reconciles, 1 to 31536000
+	// (default settings.reconcile_seconds, or pollInterval when that is
+	// unset too and the host has no webhook listener).
 	ReconcileSeconds int        `json:"reconcile_seconds,omitempty"`
 	BranchPattern    *string    `json:"branch_pattern,omitempty"`
 	PreviewPattern   *string    `json:"preview_pattern,omitempty"`

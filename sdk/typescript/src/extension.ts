@@ -365,8 +365,19 @@ export interface SourceSpec<D = unknown> {
   /** Its correlation keys' source: the extension's name, or that and "/" and more. */
   namespace: string;
   scopeId: string;
-  /** How often the host reconciles it, in whole seconds (at least one). A source with no re-derivable family is never reconciled. */
-  intervalSeconds: number;
+  /**
+   * How often the host reconciles it, in whole seconds (at least one).
+   * Leave it out for the host to pace it: at the operator's
+   * settings.reconcile_seconds, or else pollIntervalSeconds or the host's
+   * default. A source with no re-derivable family is never reconciled.
+   */
+  intervalSeconds?: number;
+  /**
+   * How often it asks to be reconciled, in whole seconds (at least one), on
+   * a host with no webhook listener, where reconcile is the only way in.
+   * intervalSeconds and the operator's settings.reconcile_seconds win over it.
+   */
+  pollIntervalSeconds?: number;
   /** Serve the type's webhook for it at /<name> (default: whenever the type has one). */
   webhook?: boolean;
   /** What the handlers need for it: a client, its settings. */
@@ -1258,11 +1269,15 @@ export class Extension {
               Code.Invalid,
               `source ${s.name}: namespace ${s.namespace} must be ${name} or begin with ${name}/`,
             );
-          if (!(s.intervalSeconds >= 1))
-            throw new ProtocolError(
-              Code.Invalid,
-              `source ${s.name}: intervalSeconds must be at least one`,
-            );
+          for (const field of [
+            "intervalSeconds",
+            "pollIntervalSeconds",
+          ] as const)
+            if (s[field] !== undefined && !(s[field] >= 1))
+              throw new ProtocolError(
+                Code.Invalid,
+                `source ${s.name}: ${field} must be at least one`,
+              );
           const webhook = spec.webhook !== undefined && s.webhook !== false;
           if (webhook && !s.name.startsWith(`${name}/`))
             throw new ProtocolError(
@@ -1275,7 +1290,10 @@ export class Extension {
             decl: {
               name: s.name,
               source: { namespace: s.namespace, scope_id: s.scopeId },
-              interval_seconds: Math.floor(s.intervalSeconds),
+              interval_seconds: Math.floor(s.intervalSeconds ?? 0),
+              ...(s.pollIntervalSeconds !== undefined
+                ? { poll_interval_seconds: Math.floor(s.pollIntervalSeconds) }
+                : {}),
               families,
             },
           };

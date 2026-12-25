@@ -550,10 +550,16 @@ func (x *Extension) toolSources() []Source {
 	return out
 }
 
+// pollInterval is how often an entry is read where no webhook can reach the
+// daemon, so that an issue or a reply is seen within about a minute. An idle
+// repository's pass is answered 304 almost throughout, which GitHub doesn't
+// count (sinceStep).
+const pollInterval = time.Minute
+
 func (x *Extension) Sources() []inproc.Source {
 	var out []inproc.Source
 	for _, e := range x.list() {
-		out = append(out, inproc.Source{Name: e.name, Source: extension.Source{Namespace: e.ingress.Settings().Namespace, ScopeID: e.scope}, Ingress: e.ingress, Interval: e.ingress.Settings().Reconcile})
+		out = append(out, inproc.Source{Name: e.name, Source: extension.Source{Namespace: e.ingress.Settings().Namespace, ScopeID: e.scope}, Ingress: e.ingress, Interval: e.ingress.Settings().Reconcile, PollInterval: pollInterval})
 	}
 	return out
 }

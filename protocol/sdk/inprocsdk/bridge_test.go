@@ -95,7 +95,7 @@ func (x *acme) Sources() []inproc.Source {
 	defer x.mu.Unlock()
 	var out []inproc.Source
 	for _, e := range x.entries {
-		out = append(out, inproc.Source{Name: "acme/" + e.ScopeID + "/" + e.Name, Source: extension.Source{Namespace: "acme/" + e.Name, ScopeID: domain.ID(e.ScopeID)}, Ingress: ingress{}, Interval: time.Minute})
+		out = append(out, inproc.Source{Name: "acme/" + e.ScopeID + "/" + e.Name, Source: extension.Source{Namespace: "acme/" + e.Name, ScopeID: domain.ID(e.ScopeID)}, Ingress: ingress{}, Interval: time.Minute, PollInterval: 30 * time.Second})
 	}
 	return out
 }
@@ -209,7 +209,7 @@ func TestBridgeServesTheInprocContract(t *testing.T) {
 		var names []string
 		for _, s := range res.Sources {
 			names = append(names, s.Name)
-			if len(s.Families) != 1 || s.Families[0].Type != "acme.thing" || s.IntervalSeconds != 60 {
+			if len(s.Families) != 1 || s.Families[0].Type != "acme.thing" || s.IntervalSeconds != 60 || s.PollIntervalSeconds != 30 {
 				t.Fatalf("source %+v", s)
 			}
 		}

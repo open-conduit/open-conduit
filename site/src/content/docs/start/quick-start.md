@@ -98,7 +98,7 @@ running    1   agent        claude-code  github.issue         github.claim.reque
 
 The agent reads the issue, works on the branch `agent/issue-12`, opens a pull request and comments on the issue. Then its run ends, with the state `handoff`, and nothing runs while it waits for news. When the pull request's checks finish, or you comment on it or on the issue, Open Conduit starts the agent again to deal with that.
 
-**News can take up to 15 minutes.** Without webhooks, Open Conduit reads GitHub every 15 minutes, which it calls a **reconcile**. To have it look now, give it the scope's name:
+**News can take about a minute.** Without webhooks, Open Conduit reads GitHub every minute, which it calls a **reconcile**. To have it look now, give it the scope's name:
 
 ```sh
 open-conduit scopes reconcile web
@@ -172,7 +172,7 @@ Then run `open-conduit web`, open the Setup page and start a session, choosing t
 
 **Which agents can run it.** The assistant must have no shell, so the setup scope's **binding**, which says what runs its agent and what that may do, names Claude Code with its built-in tools off (as `init setup` writes it) or an executor that runs no process, such as the [Chat Completions executor](/open-conduit/guides/chat-completions/) on an OpenAI-compatible endpoint. Any other binding, Codex's included, is refused when the config is validated. To run setup on an endpoint, write the scope with `open-conduit init setup --base-url URL --models M1,M2` (for example `--base-url https://openrouter.ai/api/v1 --models anthropic/claude-opus-5.5,anthropic/claude-sonnet-5.5`; the first model is the default, and you choose one per session). Store the endpoint's key as `model-api-key` on the Secrets page or with `open-conduit secret set` before the first session; `--api-key-secret NAME` names another secret, and `--no-api-key` is for an endpoint that takes none, such as a local LiteLLM.
 
-**Try it straight away.** Once you've applied the changes, you don't have to wait for a real issue or message (a GitHub issue waits for the next reconcile, every 15 minutes by default, unless webhooks are set up). Use **Start Work** on the Work page: pick the scope and binding setup made, give it a title and a task, and watch it run. On a daemon you share, you need the `operate` [role](/open-conduit/guides/team/) in that scope, which lets a person start and steer work.
+**Try it straight away.** Once you've applied the changes, you don't have to wait for a real issue or message (a GitHub issue waits up to a minute for the next reconcile, unless webhooks are set up). Use **Start Work** on the Work page: pick the scope and binding setup made, give it a title and a task, and watch it run. On a daemon you share, you need the `operate` [role](/open-conduit/guides/team/) in that scope, which lets a person start and steer work.
 
 ### Add a Slack support channel
 

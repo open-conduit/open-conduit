@@ -249,6 +249,21 @@ func bindError(addr, from string, err error) error {
 		"; choose another free local port with settings.webhooks.addr or --webhook-addr (for example 127.0.0.1:8788)")
 }
 
+// takesWebhooks reports whether this serve has a webhook listener. It is
+// asked before startWebhooks binds one, when the first sources register, so
+// it answers from what the serve started with (hooks.stored); a listener that
+// can't bind ends the serve.
+func (d *daemon) takesWebhooks() bool {
+	if d.o.NoTunnel {
+		return false
+	}
+	d.hooks.mu.Lock()
+	stored := d.hooks.stored
+	d.hooks.mu.Unlock()
+	addr, _, _, _ := exposure(d.o, stored)
+	return addr != ""
+}
+
 // startWebhooks binds the listener and starts the tunnel. It returns a stop
 // function; with no address in the flags or settings.webhooks, or with
 // --no-tunnel, nothing starts.
@@ -685,10 +700,11 @@ func (d *daemon) webhookCheck(context.Context) (check runtime.Check) {
 	}
 
 	if listening == "" {
-		check.Status, check.Code, check.Detail = runtime.CheckInfo, "reconcile_only", "no webhook listener: events arrive through reconcile (settings.reconcile_seconds); store settings.webhooks (or start serve with --webhook-addr) to add webhooks"
+		why, fix := "", "; store settings.webhooks (or start serve with --webhook-addr) to add webhooks"
 		if d.o.NoTunnel {
-			check.Detail = "no webhook listener (serve --no-tunnel): events arrive through reconcile (settings.reconcile_seconds)"
+			why, fix = " (serve --no-tunnel)", ""
 		}
+		check.Status, check.Code, check.Detail = runtime.CheckInfo, "reconcile_only", "no webhook listener"+why+": events arrive when each source is reconciled, as often as reconcile_lag lists; settings.reconcile_seconds or an entry's own interval changes that"+fix
 		return check
 	}
 	check.Detail = "listener " + listening + " (from " + listenFrom + ")"

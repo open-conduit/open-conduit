@@ -38,7 +38,12 @@ So does all of `admit`, everywhere: it applies to what is observed after the cha
 A few listed fields need more than a line:
 
 - **`tracker`** `{repo, namespace}` names a shared tracker whose issues this repository's PRs reference as `owner/repo#N`.
-- **`reconcile_seconds`** saves API budget when longer, but a lost webhook delivery then stays lost longer, so raise it only where push is healthy.
+- **`reconcile_seconds`** is how often the repository is read.
+  Without it, `settings.reconcile_seconds` applies.
+  With neither set, that is every 15 minutes when the daemon has a webhook listener, as a safety net for lost deliveries, and every minute when it has none.
+  - **Reading a quiet repository costs almost nothing**, because GitHub doesn't count an unchanged answer against a token's hourly allowance.
+    It counts what changed since the last pass, so a very busy repository costs more.
+  - **To slow it down** for a token near its limit, set `900` here, or in `settings.reconcile_seconds` for every source, then restart the daemon.
 - **`no_checks_minutes`** is how long a PR head without checks waits before `github.checks.none`, and one missing a check the base branch requires before `github.checks.missing`.
   With `-1` such a head stays pending.
 

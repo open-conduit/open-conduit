@@ -355,17 +355,26 @@ func (d *daemon) registerSources(x *installed, sources []ingressSource) {
 	}
 }
 
-// registerSource registers one of a package's sources with the ingress, at
-// the host's reconcile interval when it declares none.
-func (d *daemon) registerSource(pkg string, s ingressSource) error {
-	interval := s.Interval
-	if interval < time.Second {
-		interval = time.Minute
-		if snapshot, _ := d.extensionSnapshot(); snapshot != nil && snapshot.Settings.ReconcileSeconds > 0 {
-			interval = time.Duration(snapshot.Settings.ReconcileSeconds) * time.Second
-		}
+// sourceInterval is how often a source is reconciled. What the operator set
+// wins: the entry's own interval, then settings.reconcile_seconds. With
+// neither, a source that asks for a pace of its own gets it when no webhook
+// can reach this daemon, since reconcile is then the only way in.
+func (d *daemon) sourceInterval(s ingressSource) time.Duration {
+	if s.Interval >= time.Second {
+		return s.Interval
 	}
-	if err := d.ingress.Register(d.lifetime(), s.Name, s.Source, s.Ingress, interval); err != nil {
+	if snapshot, _ := d.extensionSnapshot(); snapshot != nil && snapshot.Settings.ReconcileSeconds > 0 {
+		return time.Duration(snapshot.Settings.ReconcileSeconds) * time.Second
+	}
+	if s.PollInterval >= time.Second && !d.takesWebhooks() {
+		return s.PollInterval
+	}
+	return config.DefaultReconcileSeconds * time.Second
+}
+
+// registerSource registers one of a package's sources with the ingress.
+func (d *daemon) registerSource(pkg string, s ingressSource) error {
+	if err := d.ingress.Register(d.lifetime(), s.Name, s.Source, s.Ingress, d.sourceInterval(s)); err != nil {
 		return err
 	}
 	d.clear("extension_ingress", domain.ID(s.Name))

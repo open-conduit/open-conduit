@@ -1605,6 +1605,8 @@ export const SourceDecl = t.object(
     name: t.string(),
     source: Source,
     interval_seconds: t.integer(),
+    // For a host with no webhook listener.
+    poll_interval_seconds: t.optional(t.integer()),
     families: t.array(EventFamily),
   },
   open,

@@ -647,7 +647,7 @@ func (b *Bridge) configure(ctx context.Context, h *sdk.Host, p protocol.Configur
 			s = prior
 		}
 		b.sources[s.Name] = s
-		decl := protocol.SourceDecl{Name: s.Name, Source: protocol.FromSource(s.Source), IntervalSeconds: int(s.Interval / time.Second)}
+		decl := protocol.SourceDecl{Name: s.Name, Source: protocol.FromSource(s.Source), IntervalSeconds: int(s.Interval / time.Second), PollIntervalSeconds: int(s.PollInterval / time.Second)}
 		if s.Ingress != nil {
 			for _, f := range s.Ingress.Spec().Families {
 				decl.Families = append(decl.Families, protocol.EventFamily{Type: f.Type, ReDerivable: f.ReDerivable, Loss: f.Loss})

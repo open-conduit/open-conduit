@@ -144,9 +144,15 @@ type SourceDecl struct {
 	Name   string `json:"name"`
 	Source Source `json:"source"`
 	// IntervalSeconds is how often the host reconciles the source; zero
-	// leaves it to settings.reconcile_seconds. A source with no re-derivable
+	// leaves it to the host (PollIntervalSeconds,
+	// settings.reconcile_seconds). A source with no re-derivable
 	// family has nothing to read back, so the host never reconciles it.
 	IntervalSeconds int `json:"interval_seconds"`
+	// PollIntervalSeconds is how often the source asks to be reconciled on
+	// a host with no webhook listener, where reconcile is the only way in.
+	// It yields to IntervalSeconds and to a settings.reconcile_seconds the
+	// operator set. Zero leaves the source at the host's default.
+	PollIntervalSeconds int `json:"poll_interval_seconds,omitempty"`
 	// Families are the ingress families of this source (a subset of the
 	// manifest's families).
 	Families []EventFamily `json:"families"`

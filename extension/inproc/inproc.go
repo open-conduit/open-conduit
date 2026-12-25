@@ -523,11 +523,17 @@ type Configurer interface {
 // registration name, the extension's name or one beginning with name + "/";
 // Interval is how often the host reconciles it (zero: the configured
 // reconcile interval).
+//
+// Interval is how often the host reconciles the source; zero leaves it to
+// the host. PollInterval is how often the source asks to be reconciled on a
+// host with no webhook listener, when neither Interval nor the operator's
+// settings.reconcile_seconds says.
 type Source struct {
-	Name     string
-	Source   extension.Source
-	Ingress  extension.Ingress
-	Interval time.Duration
+	Name         string
+	Source       extension.Source
+	Ingress      extension.Ingress
+	Interval     time.Duration
+	PollInterval time.Duration
 }
 
 // Ingester extensions register ingress sources. Sources is read after

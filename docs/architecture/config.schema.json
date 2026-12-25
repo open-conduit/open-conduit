@@ -128,8 +128,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 2147483647,
-          "default": 900,
-          "description": "How often each source (a repository, a tracker, a Slack workspace) is reconciled against its service, so missed webhooks cost only this much latency. Sources added by a later generation (open-conduit config apply) use the new value; bundled sources already running keep theirs until serve restarts on that generation."
+          "description": "How often each source (a repository, a tracker, a Slack workspace) is reconciled against its service, so missed webhooks cost only this much latency. It applies to every source whose entry sets no interval of its own. Unset, that is every 900 seconds, or as often as a source asks while serve has no webhook listener: GitHub asks for every 60. Set it to 900 to slow that down for a token near its rate limit. Sources added by a later generation (open-conduit config apply) use the new value; bundled sources already running keep theirs until serve restarts on that generation."
         },
         "timeout_seconds": {
           "type": "integer",
