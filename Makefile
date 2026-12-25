@@ -37,7 +37,7 @@ $(RACE_TARGETS): export GOFLAGS := $(strip $(GOFLAGS) $(RACE_GOFLAGS))
 RACE_EXIT = $(if $(findstring atexit_sleep_ms=,$(GORACE)),$(GORACE),$(strip $(GORACE) atexit_sleep_ms=50))
 $(RACE_TARGETS): export GORACE := $(RACE_EXIT)
 
-.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-unit-packages test-unit-runtime test-rerun test-integration integration-durations boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static checked-test cross-build smoke smoke-run drill drill-replication test-postgres test-postgres-store test-postgres-daemon test-postgres-drills load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
+.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-unit-packages test-unit-runtime test-rerun test-integration integration-durations boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static checked-test main-report-test cross-build smoke smoke-run drill drill-replication test-postgres test-postgres-store test-postgres-daemon test-postgres-drills load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -177,13 +177,19 @@ image:
 check: check-static test
 
 # Everything in check but the tests; CI runs it beside them.
-check-static: fmt-check vet lint boundaries config-check docs-check checked-test build smoke
+check-static: fmt-check vet lint boundaries config-check docs-check checked-test main-report-test build smoke
 
 # The tests of scripts/checked.py, which tells a CI run what it has left to
 # check.
 checked-test:
 	@scripts/require-tool.sh $(PYTHON) 'install Python 3.10 or later, or set PYTHON' 3.10
 	$(PYTHON) scripts/checked_test.py
+
+# The tests of scripts/main_report.py, which opens an issue when main fails
+# its checks.
+main-report-test:
+	@scripts/require-tool.sh $(PYTHON) 'install Python 3.10 or later, or set PYTHON' 3.10
+	$(PYTHON) scripts/main_report_test.py
 
 smoke: build smoke-run
 
