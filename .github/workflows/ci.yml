@@ -54,7 +54,7 @@ jobs:
   # make check, spread over parallel jobs so the check takes as long as its
   # slowest part rather than the sum: the static checks and build (with the
   # config contract and docs-check), the unit tests, the integration package
-  # over three runners that take a slice of it each, and the TypeScript
+  # over four runners that take a slice of it each, and the TypeScript
   # checks with certify. check below is the one required check and fails if
   # any of them did. Every Go job restores a build cache from main (see
   # .github/actions/go), so a pull request only compiles what it changed.
@@ -176,19 +176,20 @@ jobs:
         with:
           cache: ${{ matrix.cache }}
       - run: make test-postgres-${{ matrix.part }}
-  # The integration package, a third of it to a runner. Each runs its slice
+  # The integration package, a quarter of it to a runner. Each runs its slice
   # from a pool of four test processes (scripts/test-integration.sh), and
   # the slices are evened by what each test costs
-  # (integration/testdata/durations.txt). A fourth runner would take about
-  # thirty seconds off each: change the matrix and the two 3s.
+  # (integration/testdata/durations.txt). The matrix alone says how many
+  # slices there are. A fifth would gain little, since the PostgreSQL drills
+  # and the unit tests take nearly as long as these do.
   integration:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    name: integration (${{ matrix.slice }}/3)
+    name: integration (${{ matrix.slice }}/${{ strategy.job-total }})
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3]
+        slice: [1, 2, 3, 4]
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -196,14 +197,15 @@ jobs:
         id: go
         with:
           cache: integration
-      - run: make test-integration INTEGRATION_SLICE=${{ matrix.slice }}/3
-      # Slice 1's run builds everything the others do (measured: each of
-      # them added 2 MB to what it left), so it saves for all three. It
-      # does because TestTutorialFirstExtension, which builds the daemon
-      # without the race detector, is one of its tests: if a new durations
-      # file moves that test, the slice that has it should save.
+      - run: make test-integration INTEGRATION_SLICE=${{ matrix.slice }}/${{ strategy.job-total }}
+      # Slice 2 saves for all four, because TestTutorialFirstExtension,
+      # which builds the daemon without the race detector, is one of its
+      # tests. The slice that has that test builds everything the others do
+      # (measured with three slices: each of the others added 2 MB to what
+      # it left). If a new durations file or another number of slices moves
+      # the test, the slice that then has it should save.
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && matrix.slice == 1
+        if: github.event_name == 'push' && matrix.slice == 2
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}

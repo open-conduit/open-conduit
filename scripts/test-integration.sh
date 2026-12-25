@@ -17,7 +17,7 @@
 #     CI run on their own, so they are left out here.
 #
 # Usage: scripts/test-integration.sh [test-pool flags]
-#   -slice 2/3   this run's share of the package (CI spreads it this way)
+#   -slice 2/4   this run's share of the package (CI spreads it this way)
 #   -procs 4     test processes at a time (one for each processor if unset)
 #   -record integration/testdata/durations.txt
 #                rewrite what each test costs, which evens the slices
