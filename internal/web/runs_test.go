@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -133,6 +134,27 @@ func TestRunsFiltersSortsAndGroups(t *testing.T) {
 	}
 	if d := viewOf(world{}, nil); d.Empty != "nowork" {
 		t.Errorf("no work: %q", d.Empty)
+	}
+}
+
+// An empty list says the filters left nothing only when somebody set one: a
+// state is what the list opens on, not a filter (#1497).
+func TestRunsEmpty(t *testing.T) {
+	finished := world{Works: slices.DeleteFunc(runsWorld().Works, workView.Open)}
+	for _, c := range []struct{ query, empty, state string }{
+		{"", "nostate", "open"},
+		{"g=running", "nostate", "running"},
+		{"g=waiting&w=slack", "nostate", "waiting for Slack"},
+		{"g=attention", "calm", "needs you"},
+		{"scope=a", "nomatch", "open"},
+		{"q=nothing", "nomatch", "open"},
+		{"g=attention&scope=a", "nomatch", "needs you"},
+		{"g=closed", "", "finished"},
+	} {
+		q, _ := url.ParseQuery(c.query)
+		if d := viewOf(finished, q); d.Empty != c.empty || d.GroupLabel != c.state {
+			t.Errorf("%q: empty %q in %q, want %q in %q", c.query, d.Empty, d.GroupLabel, c.empty, c.state)
+		}
 	}
 }
 

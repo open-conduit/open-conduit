@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -222,11 +223,14 @@ func example(t *testing.T) (*fake, *Server) {
 // (app/test/data) what this server sends: run with OPEN_CONDUIT_UPDATE_VIEW_DATA=1
 // to write it again.
 func TestViewData(t *testing.T) {
-	_, s := example(t)
 	for name, target := range map[string]string{
 		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
-		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "limited": "/work?id=w-limit", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "answered": "/work?id=w-answer", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
+		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "limited": "/work?id=w-limit", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "answered": "/work?id=w-answer", "missing": "/work?id=w-none", "nomatch": "/?q=nothing", "allfinished": "/",
 	} {
+		f, s := example(t)
+		if name == "allfinished" {
+			maps.DeleteFunc(f.work, func(_ string, w client.Work) bool { return w.State != "completed" })
+		}
 		v := viewAt(t, s.Handler(addr), s, target)
 		v.CSRF = "csrf"
 		got, err := json.MarshalIndent(v, "", "  ")
