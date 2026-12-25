@@ -94,9 +94,10 @@ func TestJobDeadlineRetryHintAndRunEvents(t *testing.T) {
 	e.at(start.Add(10 * time.Minute))
 	e.pass()
 	runs := e.runsOf("refresh")
-	// The retry takes the whole pending batch (one pending run); the job's
-	// trigger policy keeps the earliest request as its trigger.
-	if len(runs) != 3 || runs[2].Trigger.ID != "manual-refresh-r3" || len(runs[2].Inputs) != 2 {
+	// The retry takes the failed run's request and the whole pending batch
+	// (one pending run); the job's trigger policy keeps the earliest request
+	// as its trigger, the one it is a retry of.
+	if len(runs) != 3 || runs[2].Trigger.ID != "manual-refresh-r2" || len(runs[2].Inputs) != 3 || runs[2].Inputs[0] != "manual-refresh-r2" || runs[2].Inputs[1] != "manual-refresh-r3" {
 		t.Fatalf("busy retry %+v", runs)
 	}
 	e.finish("refresh")

@@ -316,6 +316,11 @@ func dispositionOf(v workView, now time.Time) disposition {
 		if !scopeOff {
 			// In a disabled scope the retry comes due and starts nothing.
 			d.Detail = "Retrying after turn " + itoa(last.Number) + " failed"
+			if n := v.Inputs; n != nil && *n == 1 {
+				d.Detail += ", with 1 input waiting"
+			} else if n != nil && *n > 1 {
+				d.Detail += ", with " + itoa(*n) + " inputs waiting"
+			}
 		}
 	}
 	return d

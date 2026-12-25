@@ -43,7 +43,7 @@ func TestDisposition(t *testing.T) {
 	limited := turnRun(1, "cancelled", time.Hour, 2*time.Hour)
 	limited.InterruptEventID = "execution-timeout/1"
 	limited.Interrupt = &client.Trigger{ID: "execution-timeout/1", Type: "core.execution.timeout"}
-	zero, one := 0, 1
+	zero, one, two := 0, 1, 2
 	wait := &client.Wait{ID: "wait/1", State: "active", Match: client.Match{Types: []string{"github.check_suite.completed", "github.pull_request.merged"}}, Description: "checks on PR #137", CreatedAt: at0(4 * time.Hour)}
 	ask := []client.Action{{Provider: "acme", ID: "answer", Label: "Answer the question", Awaited: true}}
 	panel := []client.Panel{{Provider: "acme", ID: "ask", Title: "The agent asks", Sections: []client.PanelSection{{Text: "May I refund?"}, {Actions: ask}}}}
@@ -87,6 +87,9 @@ func TestDisposition(t *testing.T) {
 		{name: "ready with queued input is queued", work: client.Work{State: "ready", Inputs: &one}, runs: []client.Run{handoff}, group: "queued", kind: "queued", detail: "Ready for the next turn"},
 		{name: "ready with no queued input is idle", work: client.Work{State: "ready", Inputs: &zero}, runs: []client.Run{handoff}, group: "idle", kind: "idle", label: "Idle", detail: "Opened PR #12; waiting on checks"},
 		{name: "idle with no summary", work: client.Work{State: "ready", Inputs: &zero}, group: "idle", kind: "idle", detail: "Its next event starts a run"},
+		{name: "a retry says what input waits for it", work: client.Work{State: "ready", Inputs: &one}, runs: []client.Run{retrying}, group: "queued", kind: "queued", detail: "Retrying after turn 1 failed, with 1 input waiting"},
+		{name: "a retry with more input waiting", work: client.Work{State: "ready", Inputs: &two}, runs: []client.Run{retrying}, group: "queued", kind: "queued", detail: "Retrying after turn 1 failed, with 2 inputs waiting"},
+		{name: "spent retries with input waiting are a repair", work: client.Work{State: "ready", Inputs: &one}, runs: []client.Run{exhausted}, group: "attention", kind: "repair", detail: "workspace setup failed"},
 		{name: "a retry is queued with no input", work: client.Work{State: "ready", Inputs: &zero}, runs: []client.Run{retrying}, group: "queued", kind: "queued", detail: "Retrying after turn 1 failed"},
 		{name: "held back by a limit says so", work: client.Work{State: "ready", Inputs: &one, Annotations: []client.Annotation{{Source: "runtime", Name: "waiting", Value: "limit reached: agent turns (settings.concurrency) 5/5 running"}}}, group: "queued", kind: "queued", detail: "Waiting for a slot: agent turns (settings.concurrency) 5/5 running"},
 		{name: "with a slot free says it is next in turn", work: client.Work{State: "ready", Inputs: &one, Annotations: []client.Annotation{{Source: "runtime", Name: "waiting", Value: "waiting for its turn: agent turns (settings.concurrency) 1/5 running"}}}, group: "queued", kind: "queued", detail: "Waiting for its turn: agent turns (settings.concurrency) 1/5 running"},

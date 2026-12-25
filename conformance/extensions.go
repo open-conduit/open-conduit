@@ -356,8 +356,12 @@ func CheckInjectExecutor(f InjectFixture) error {
 	if err := extension.ValidateResult(result); err != nil {
 		return err
 	}
-	if len(result.ConsumedInputs) != 1 || result.ConsumedInputs[0] != first.ID {
-		return fmt.Errorf("consumption proof %v, want exactly [%s]", result.ConsumedInputs, first.ID)
+	// It may say it took in what it was started with too.
+	proof := slices.DeleteFunc(slices.Clone(result.ConsumedInputs), func(id domain.ID) bool {
+		return slices.ContainsFunc(r.Inputs, func(in domain.Event) bool { return in.ID == id })
+	})
+	if len(proof) != 1 || proof[0] != first.ID {
+		return fmt.Errorf("consumption proof %v, want exactly [%s] of what was injected", result.ConsumedInputs, first.ID)
 	}
 	late := domain.Event{ID: "inject-conformance-late", Type: "fixture.message", Source: "fixture", DeliveryID: "late"}
 	if err := injector.Inject(ctx, r.Execution.ID, late); !errors.Is(err, extension.ErrNotAccepting) {

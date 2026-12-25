@@ -625,10 +625,10 @@ func (d *daemon) startReady(ctx context.Context) {
 	if live != nil {
 		d.clearFinished(live)
 	}
-	// Idle and held Work, and Work in a scope that isn't active, is not
-	// waiting for a slot: drop whatever its last start left, so capacity stops
-	// counting it and doctor stops listing it.
-	for _, id := range slices.Concat(order.Idle, order.Held, order.Inactive) {
+	// Idle and held Work, Work in a scope that isn't active and Work with
+	// nothing new since it failed, is not waiting for a slot: drop whatever its last
+	// start left, so capacity stops counting it and doctor stops listing it.
+	for _, id := range slices.Concat(order.Idle, order.Held, order.Inactive, order.Failed) {
 		d.clear("start", id)
 	}
 	// The pass reads capacity once, so Work waiting for a slot is held

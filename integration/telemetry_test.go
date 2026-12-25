@@ -250,9 +250,9 @@ func TestLifecycleTelemetryExplainsRuns(t *testing.T) {
 // the retried attempt's trigger, lease recovery and adoption.
 func TestLifecycleTelemetryRetriesAndRecovery(t *testing.T) {
 	ctx := context.Background()
-	script := `case "$OS_TRIGGER_TYPE" in
-operator.flaky) echo first-failure >&2; exit 3;;
-core.retry.due) echo retried-ok;;
+	script := `case "$OS_TRIGGER_TYPE $OS_ATTEMPT" in
+"operator.flaky 1") echo first-failure >&2; exit 3;;
+"operator.flaky 2") echo retried-ok;;
 *) echo $$ > "$HOME/pid"; while [ ! -e "$HOME/release" ]; do sleep 0.02; done; echo adopted-ok;;
 esac`
 	state, bin := shellState(t, shellConfig(t, map[string]any{"command": script}))

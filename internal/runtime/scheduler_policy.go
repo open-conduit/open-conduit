@@ -1,9 +1,11 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -103,6 +105,16 @@ type RetryState struct {
 	BlockedReason             string
 	EligibleAt                time.Time
 	TimerID, RetryEventID     domain.ID
+	// Returned is the input FailedExecutionID left for the next attempt:
+	// what it was started with, less what its executor says it took in
+	// (returnInputsInTx). It is back on the Work's queue, unless Kept.
+	Returned []domain.ID `json:",omitempty"`
+	// Kept says Returned isn't on the queue: the failure armed no retry, and
+	// queued input would start one. An operator's retry puts it back.
+	Kept bool `json:",omitempty"`
+	// ReturnedTrigger is the one of Returned the failed attempt was for,
+	// which its retry is for too.
+	ReturnedTrigger domain.ID `json:",omitempty"`
 }
 
 func retryState(tx storage.Tx, work domain.ID) (RetryState, error) {
@@ -135,6 +147,27 @@ func retryEligibleInTx(tx storage.Tx, work domain.ID) error {
 		return ErrNotEligible
 	}
 	return nil
+}
+
+// returnedKeysInTx is how much input the last failure of each Work it keeps
+// from starting put back on the queue, by the identity its retry state is
+// filed under, in one read. Work that has none there is left out.
+func returnedKeysInTx(tx storage.Tx) (map[string]int, error) {
+	rows, err := tx.List(retryNamespace, "")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	for _, row := range rows {
+		var state RetryState
+		if err = json.Unmarshal(row.Value, &state); err != nil {
+			return nil, err
+		}
+		if (state.Blocked || state.Exhausted) && !state.Kept && len(state.Returned) > 0 {
+			out[row.Key] = len(state.Returned)
+		}
+	}
+	return out, nil
 }
 func resetRetryInTx(tx storage.Tx, work domain.ID) error {
 	state, err := retryState(tx, work)
@@ -268,6 +301,11 @@ func (s *Scheduler) failureWithHintInTx(tx storage.Tx, x domain.Execution, resul
 	if state.Exhausted && policy.TerminalOnExhaustion {
 		w.State = domain.WorkFailed
 	}
+	if !w.State.Terminal() {
+		if err = returnInputsInTx(tx, x, pinned, result.ConsumedInputs, &state); err != nil {
+			return err
+		}
+	}
 	if err = tx.PutWork(w, w.Revision); err != nil {
 		return err
 	}
@@ -315,6 +353,94 @@ func (s *Scheduler) failureWithHintInTx(tx storage.Tx, x domain.Execution, resul
 	return s.turnEndedInTx(tx, x, now)
 }
 
+// asksRetry reports whether an Event of a type asks for an attempt after a
+// failure. The attempt it started has answered it.
+func asksRetry(eventType string) bool {
+	return eventType == retryDueType || eventType == typeRetryRequested || eventType == typeManualRetry
+}
+
+// returnInputsInTx leaves for the next attempt the input that x, which failed
+// or was cancelled, was started with (#1409), and notes it in state, x's own,
+// in place of what an earlier attempt left there. An executor that has the
+// input where its next attempt goes on from (a conversation it resumes) names
+// it in its result's ConsumedInputs. Everything else goes back: input nothing
+// was given, because the launch failed first, and input whose executor can't
+// say or remembers nothing, as a new process doesn't. Presenting input twice
+// is recoverable and losing it is not. It goes back in its place, before
+// anything accepted since. When state doesn't keep the Work from starting, it
+// stays off the queue, where it would start an attempt nothing asked for.
+func returnInputsInTx(tx storage.Tx, x domain.Execution, attempt AttemptState, consumed []domain.ID, state *RetryState) (err error) {
+	state.ReturnedTrigger, state.Kept = "", false
+	if state.Returned, err = unreadInputsInTx(tx, attempt, consumed); err != nil || len(state.Returned) == 0 {
+		return err
+	}
+	if trigger := cmp.Or(attempt.RetriedTriggerID, attempt.CurrentTriggerID); slices.Contains(state.Returned, trigger) {
+		state.ReturnedTrigger = trigger
+	}
+	if state.Kept = !state.Blocked && !state.Exhausted; state.Kept {
+		return nil
+	}
+	_, err = requeueInputsInTx(tx, x.WorkID, x.ID, state.Returned)
+	return err
+}
+
+// unreadInputsInTx is what attempt was started with that consumed doesn't
+// name, but for a retry it was started by, which it has answered.
+func unreadInputsInTx(tx storage.Tx, attempt AttemptState, consumed []domain.ID) (unread []domain.ID, err error) {
+	for _, id := range attempt.InputEventIDs {
+		if slices.Contains(consumed, id) {
+			continue
+		}
+		a, err := tx.Event(id)
+		if err != nil {
+			return nil, err
+		}
+		if !asksRetry(a.Event.Type) {
+			unread = append(unread, id)
+		}
+	}
+	return unread, nil
+}
+
+// requeueKeptInTx puts the input a failure kept off the queue back on it, for
+// the retry an operator asked for, on the binding that retry runs on.
+func requeueKeptInTx(tx storage.Tx, state *RetryState) error {
+	if !state.Kept {
+		return nil
+	}
+	inputs, err := requeueInputsInTx(tx, state.WorkID, state.FailedExecutionID, state.Returned)
+	if err != nil {
+		return err
+	}
+	for _, in := range inputs {
+		in.Binding = state.Binding
+		if err = putJSON(tx, queueNamespace, queueKey(state.WorkID, in.Sequence), in); err != nil {
+			return err
+		}
+	}
+	state.Kept = false
+	return nil
+}
+
+// startsAttempt is the one of inputs, a Work's queue in order, that starts
+// its next attempt: the oldest that came since its last failure, such as the
+// retry coming due, and the oldest of all when there is none. What the
+// failure put back goes with it. retried is the one of those the attempt is
+// for, "" when that is the input that starts it.
+func startsAttempt(inputs []QueuedInput, failed RetryState) (input QueuedInput, retried domain.ID) {
+	input = inputs[0]
+	for _, in := range inputs {
+		if !slices.Contains(failed.Returned, in.EventID) {
+			input = in
+			break
+		}
+	}
+	if failed.ReturnedTrigger != input.EventID && slices.ContainsFunc(inputs, func(in QueuedInput) bool { return in.EventID == failed.ReturnedTrigger }) {
+		retried = failed.ReturnedTrigger
+	}
+	return input, retried
+}
+
 // ProcessRetry consumes an accepted trusted retry Event. Timer dispatch must
 // first use AcceptDerivedInTx and remove the timer atomically; a due clock alone
 // cannot make Work eligible. The B05 operator family and B04 family are aliases.
@@ -324,10 +450,10 @@ func (s *Scheduler) ProcessRetry(ctx context.Context, eventID domain.ID) error {
 		if err != nil {
 			return err
 		}
-		manual := a.Event.Type == typeRetryRequested || a.Event.Type == typeManualRetry
-		if !manual && a.Event.Type != retryDueType {
+		if !asksRetry(a.Event.Type) {
 			return storage.ErrInvalid
 		}
+		manual := a.Event.Type != retryDueType
 		if a.Event.WorkID == "" {
 			return storage.ErrInvalid
 		}
@@ -416,6 +542,9 @@ func (s *Scheduler) ProcessRetry(ctx context.Context, eventID domain.ID) error {
 		state.EligibleAt = time.Time{}
 		if manual {
 			state.FailureCount = 0
+		}
+		if err = requeueKeptInTx(tx, &state); err != nil {
+			return err
 		}
 		if err = putJSON(tx, retryNamespace, identity(string(work.ID)), state); err != nil {
 			return err

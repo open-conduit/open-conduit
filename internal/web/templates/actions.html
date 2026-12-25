@@ -60,7 +60,7 @@ everyone else. */}}
   <ul class="consequences">
     <li><span>Accepts a core.manual.retry control event and lets retry policy queue a new attempt.</span></li>
     <li><span>{{with .Latest}}{{with .Retry}}The failure count ({{.FailureCount}}) resets; the retry budget is available again.{{else}}Retry state resets.{{end}}{{else}}Retry state resets.{{end}}</span></li>
-    <li><span>Inputs that arrived since the failure are presented to the new attempt.</span></li>
+    <li><span>The new attempt is given the input the last one didn't take in, then any that arrived since.</span></li>
     <li><span>If the cause is still there, it will fail the same way — check it is resolved first.</span></li>
   </ul>
   {{template "endpoint" .}}

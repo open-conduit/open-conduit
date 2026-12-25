@@ -115,7 +115,7 @@ The next turn resumes the session, except that:
 
 Without a note, a large or cold session is resumed.
 
-A fresh session is shown again any injected input that a failed turn took in, because core doesn't present consumed input a second time.
+A fresh session is shown again any input that a failed turn took in, because core doesn't present consumed input a second time.
 
 **Attach.**
 `open-conduit work attach` resumes the session in the workspace for a person ([operator controls](../operator-setup/#operator-controls)).

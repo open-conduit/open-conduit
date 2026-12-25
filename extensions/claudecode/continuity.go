@@ -78,8 +78,8 @@ type record struct {
 	// By is the segment that last recorded its turn, at its launch or end.
 	By     writer      `json:"by"`
 	Attach *attachInfo `json:"attach,omitempty"`
-	// Taken are the injected inputs turns took in and then failed, since the
-	// last turn that ended. The session has them, and core presents them to
+	// Taken are the inputs turns took in and then failed, since the last turn
+	// that ended. The session has them, and core presents them to
 	// no later attempt, so a fresh session is shown them again.
 	Taken []domain.Event `json:"taken,omitempty"`
 }

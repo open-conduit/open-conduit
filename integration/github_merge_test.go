@@ -363,8 +363,11 @@ func TestGitHubMergeWaitsOnACancelledTurnAndUnroutedInput(t *testing.T) {
 	if _, _, err := ctl.CancelExecution(context.Background(), x.ID, x.Revision, "stop", "cancel-1"); err != nil {
 		t.Fatal(err)
 	}
+	if err := e.scheduler.ConfirmStopped(context.Background(), b.Lease.ExecutionID, b.Lease.Epoch); err != nil {
+		t.Fatal(err)
+	}
 	e.route()
-	refusedSaying(t, merge(), "work_active", "cancelled")
+	refusedSaying(t, merge(), "work_active", "last turn cancelled before it ended, and has 1 unread")
 
 	// Retried by the operator, it has the retry to read before it hands
 	// back again.
@@ -372,7 +375,11 @@ func TestGitHubMergeWaitsOnACancelledTurnAndUnroutedInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.route()
-	refusedSaying(t, merge(), "work_active", "unread")
+	refusedSaying(t, merge(), "work_active", "has 2 unread")
+
+	// A turn that fails leaves what it was given too, and says so.
+	e.finish(e.start(builder.ID), &extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "broken"}})
+	refusedSaying(t, merge(), "work_active", "last turn fail before it ended, and has 1 unread")
 }
 
 // A merge refused because the PR's own Work (its reviewer) is mid-turn

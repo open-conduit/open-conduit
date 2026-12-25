@@ -136,8 +136,15 @@ If the causal limits refuse it, the outcome still stands.
   An executor can say that trying again won't help, as for a misconfigured binding.
   The retries are then spent at once, with the reason `permanent_failure`.
   After fixing the cause, retry it by hand.
+- **A retry has the input the failed attempt never took in**, in its order and before anything newer.
+  That covers a launch that failed, on a secret or a workspace say, and a turn whose executor can't tell what it read.
+  A [shell command](../shell-executor/#retries) always has it again.
+  An agent that had read it carries on in its session, or is shown it again in a new one.
+  Until the retry, `work get` and the Work's page count it as waiting.
 - **Standing Work isn't retried**, because its next input is its next attempt.
   It still waits out a rate limit.
+  A retry an operator asks for has the failed attempt's input; an attempt that new input starts doesn't.
+- **A retry after an operator cancels a run** has that run's input, all of it again.
 - **Ordinary input doesn't cut a delay short.**
 - **A manual retry gives a fresh set of retries.**
   Attempt numbers carry on.

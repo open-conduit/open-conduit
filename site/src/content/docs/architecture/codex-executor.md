@@ -94,7 +94,7 @@ They outlive the state directory, so a daemon on another host carries the Work o
 - **An old turn can't overwrite a newer one.**
   Records are ordered by attempt and lease epoch, so a superseded turn that ends late changes nothing.
 - **Failed turns lose no input.**
-  A new thread is shown again any injected Event that a failed turn took in, because core doesn't present it a second time.
+  A new thread is shown again any input that a failed turn took in, because core doesn't present it a second time.
 - **They go with the Work.**
   Records are removed once the Work has finished or is gone.
   Work whose scope is disabled, or no longer bound to the executor, keeps its record, since it may run again.

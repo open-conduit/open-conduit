@@ -154,6 +154,9 @@ func rejectExecutionTimeoutInTx(tx storage.Tx, now time.Time, event domain.Event
 		return err
 	}
 	retry := RetryState{WorkID: w.ID, FailedExecutionID: x.ID, Binding: x.ExecutorBinding, FailureCount: old.FailureCount + 1, FailureSequence: boundary, Blocked: true, BlockedReason: "causal_rejection"}
+	if err = returnInputsInTx(tx, x, state, nil, &retry); err != nil {
+		return err
+	}
 	return putJSON(tx, retryNamespace, identity(string(w.ID)), retry)
 }
 
@@ -342,6 +345,17 @@ func (s *Scheduler) expireInTx(tx storage.Tx, x domain.Execution, state AttemptS
 			return "", err
 		}
 		return "", tx.MarkRouted(event.Event.ID, "", RoutedExecutionTimeout)
+	}
+	if state.LaunchState == "launching" || state.LaunchState == "resuming" {
+		// The time went on the launch, so nothing was given the turn's
+		// input: the next attempt is, before the deadline's Event.
+		unread, err := unreadInputsInTx(tx, state, nil)
+		if err != nil {
+			return "", err
+		}
+		if _, err = requeueInputsInTx(tx, x.WorkID, x.ID, unread); err != nil {
+			return "", err
+		}
 	}
 	state.LaunchState = "turn_time_limit"
 	w, err := fenceInterruptInTx(tx, &x, &state, event.Event.ID)

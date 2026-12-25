@@ -90,7 +90,8 @@ func TestDisabledScopeKeepsItsRetries(t *testing.T) {
 	says("in back-off")
 	x.f.Clock.Advance(time.Hour)
 	x.d.pollPass(ctx, x.d.current.Load())
-	if _, _, inputs := retry(); inputs != 1 {
+	// What the failed attempt left, and the retry.
+	if _, _, inputs := retry(); inputs != 2 {
 		t.Fatal("control: the retry never came due")
 	}
 	for range 3 {
@@ -106,17 +107,18 @@ func TestDisabledScopeKeepsItsRetries(t *testing.T) {
 
 	enableScope(t, x.f, true)
 	x.fails[failing] = false
-	x.wantPass(queued)
 	if notes := x.d.annotate(ctx, x.work(failing)); len(notes) == 1 && notes[0].Value == said {
 		t.Fatalf("once enabled it still says %+v", notes)
 	}
 	if state, _, _ := retry(); state.FailureCount != 1 {
 		t.Fatalf("enabling the scope changed its retries: %+v", state)
 	}
+	// What it failed on has waited longest, so its retry goes first.
 	x.wantPass(failing)
 	if _, attempts, _ := retry(); attempts != 2 {
 		t.Fatalf("%d attempts, want 2", attempts)
 	}
+	x.wantPass(queued)
 }
 
 // TestDisabledScopeKeepsAWake: a Wait that ends while its scope is disabled

@@ -43,7 +43,7 @@ The environment is built in this order, each layer over the last:
 | `OS_ENDPOINT` | The execution's own toolbelt endpoint. |
 | `OS_TOKEN_FILE`, `OS_TOKEN` | The toolbelt token. The file is replaced when a restarted daemon adopts the process, so read it first. |
 | `OS_SCOPE_ID`, `OS_WORK_ID`, `OS_EXECUTION_ID`, `OS_ATTEMPT` | What is running. |
-| `OS_TRIGGER_ID`, `OS_TRIGGER_TYPE` | The Event that started the turn. |
+| `OS_TRIGGER_ID`, `OS_TRIGGER_TYPE` | The Event the turn is for. On a retry, the failed attempt's. |
 | `OS_INPUT_FILE` | JSON: the trigger, and the turn's input in the order it was accepted. |
 | `OS_OUTPUT_DIR` | Where to leave files to keep with the run. |
 | `OS_INBOX` | Where [injected input](#inject-inbox) arrives. |
@@ -121,6 +121,20 @@ Anything else that ends the command fails the turn, and the result's `reason` sa
   Standard output and error form one log, and up to 64 ordinary files of at most 1 GiB each from the top of `OS_OUTPUT_DIR` become artifacts.
   The log can be read once the run ends, but not while it runs.
 
+### Retries
+
+A command that fails is run again as a new process, which remembers nothing.
+So its retry is given everything the failed attempt was, whether or not the command read it.
+The same goes for a command an operator cancels and then retries.
+
+- **`OS_INPUT_FILE` has the same trigger and input**, then anything that arrived since, then a `core.retry.due` Event.
+  `OS_TRIGGER_ID` and `OS_TRIGGER_TYPE` are the failed attempt's too.
+- **To tell a retry, look in the file's `inputs`** for a `core.retry.due` Event, or `core.manual.retry` when an operator asked for it.
+  `OS_ATTEMPT` counts all the Work's attempts, so it is above 1 on the first try of a later Event too.
+- **What a failed command read from its inbox** is in its retry's `OS_INPUT_FILE`.
+
+A command that isn't safe to repeat should check what it has already done.
+
 ### Output the store won't take
 
 The Claude Code and Codex executors publish their output in the same way.
@@ -142,6 +156,6 @@ An Event a route [injects](../runtime-semantics/#generic-inject-acknowledgement)
 - **`os inbox` reads it.**
   It prints each new Event as a line of JSON, in order, and acknowledges it, without calling the daemon.
   A script can do the same itself: read the `<order>-<digest>.json` files and create `consumed/<digest>` for each one it has taken in.
-- **Only acknowledged input counts as read.**
-  What the command never acknowledges stays pending and reaches the next attempt, so a script can ignore the inbox.
+- **Only acknowledged input counts as read**, and only by a command that succeeds.
+  Anything else stays pending and reaches the next attempt, so a script can ignore the inbox.
 - **It survives a restart**, because the inbox is on disk.

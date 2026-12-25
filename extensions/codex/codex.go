@@ -436,6 +436,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 		return e.preset(ctx, rn, "invalid_config", "the binding's playbook "+cfg.Playbook+" was not found")
 	}
 	inputs := r.Inputs
+	if err = writeJSON(filepath.Join(rn.records, inputsFile), inputs); err != nil {
+		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
+	}
 	if thread == "" {
 		inputs = extension.MergeInputs(inputs, rec.Taken)
 	}
@@ -949,6 +952,9 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 			turn.CodexHome = filepath.Join(r.Context.ContainerHome, ".codex")
 		}
 		if err := writeJSON(filepath.Join(rn.records, "turn.json"), turn); err != nil {
+			return failed(err)
+		}
+		if err := writeJSON(filepath.Join(rn.records, inputsFile), r.Inputs); err != nil {
 			return failed(err)
 		}
 		if meta.Workspace != nil {

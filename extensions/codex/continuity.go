@@ -44,8 +44,8 @@ type thread struct {
 	// Limited says the last turn stopped at a usage limit, partway through:
 	// the next one carries on in the same thread, however long that took.
 	Limited bool `json:"limited,omitempty"`
-	// Taken are the injected inputs turns took in and then failed, since the
-	// last turn that ended. The thread has them, and core presents them to
+	// Taken are the inputs turns took in and then failed, since the last turn
+	// that ended. The thread has them, and core presents them to
 	// no later attempt, so a new thread is shown them again.
 	Taken []domain.Event `json:"taken,omitempty"`
 	// Unanswered are the toolbelt calls the last turn ended without an answer

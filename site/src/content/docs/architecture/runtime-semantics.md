@@ -298,6 +298,13 @@ A failure atomically ends the attempt, leaves the Work ready, records eligibilit
   The end of the backoff emits `core.retry.due` with the failed trigger's ancestry, and doesn't claim directly.
   It makes the Work eligible only if its failure is still the current one, the Work is nonterminal and no live attempt or Wait blocks it.
   Events queued during a backoff don't clear it.
+- **Input.**
+  A failure puts the attempt's claimed input back in the queue, in its place, in the transaction that records it, less what `Result.ConsumedInputs` names ([failures](#generic-inject-acknowledgement)).
+  An operator's cancellation of a running attempt puts all of it back, since nothing says what the turn read; a parked attempt has dealt with its input.
+  A retry Event isn't put back, because the attempt it started has answered it.
+  The attempt's recorded trigger is the retry, and the trigger its executor is given is the failed attempt's when that was put back.
+  Standing Work arms no retry unless its executor says when to try again, and queued input would start one, so without that its input is kept with the failure for an operator's retry.
+  A turn whose time limit passes during its launch puts its input back too.
 - **Renewal by input.**
   Once automatic retries are spent, by running out or by a permanent failure, nothing is due to start the Work again.
   Input accepted after the failure whose route asks for it (`RouteDecision.Renew`) gives a fresh budget and starts the next attempt.
@@ -434,14 +441,16 @@ This section settles how an executor acknowledges injected input, and how comple
   So a parked turn is never woken by, or handed again, what it took in before it declared the wait.
   The next new message wakes it, and only that message is the input.
 - **Failures.**
-  A failed attempt's proved injections are consumed like its claimed inputs, so a retry sees neither again.
+  A failed attempt's proved injections are consumed, so a retry doesn't see them again.
   Unproved ones remain for it.
+  The same holds for the input the attempt was started with (`RunRequest.Inputs`): an executor names what the turn took in and the Work's next attempt will still have, and core gives the retry the rest.
+  One that can't tell, that failed before its turn was given anything, or that starts each attempt afresh names none of it.
 - **Resume, the next attempt and tokens** follow the wait rules above.
   The old token is refused after a resume, and the executor replaces any credential file before acknowledging.
   A binding without resume ends its waiting attempt and starts the next with the winner and the accumulated context (`RunRequest.Inputs`).
   No service-specific runtime code is involved.
 
-`conformance.CheckInjectExecutor` checks an executor against these rules.
+`conformance.CheckInjectExecutor` checks an executor against these rules, and `conformance.CheckRetryInput` that a failed attempt loses no input.
 
 ## Pending-job coalescing and standing Work
 

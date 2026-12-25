@@ -510,8 +510,9 @@ func (c conversation) runs(turns map[domain.ID]turnStart, failure *failedRun, bi
 		// The run before it is over: it had handed back or failed when last
 		// shown, or its turn ended and this message is what starts the next.
 		// With older input waiting, that starts the next turn and the run
-		// goes on: a turn that met a usage limit has all it was given put
-		// back, though its attempt reads as failed.
+		// goes on: a turn that met a usage limit, or failed before it read
+		// what it was given, has that put back, though its attempt reads as
+		// failed.
 		over := run == nil || run.rec.Since.IsZero()
 		next := !over && c.work.State == domain.WorkReady && len(c.unread) > 0 && c.unread[0] == rec.Run
 		switch {

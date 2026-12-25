@@ -83,7 +83,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"forged","t
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			want := tidied(t, confine, ":")
-			if want["summary"] != "turn 1" || want["status"] != "review" || !slices.Equal(want["inputs"].([]domain.ID), []domain.ID{"injected-1"}) || want["transcript"] == 0 {
+			if want["summary"] != "turn 1" || want["status"] != "review" || !slices.Equal(want["inputs"].([]domain.ID), []domain.ID{"ev-exec-tidy", "injected-1"}) || want["transcript"] == 0 {
 				t.Fatalf("left alone, the turn settled as %+v", want)
 			}
 			for what, tidy := range map[string]string{

@@ -53,13 +53,15 @@ interface Attempt {
  * The reference executor: each attempt is a job with an inbox, finishing at
  * once with {"auto": true} or when the test finishes it, after making the
  * toolbelt calls its config names in order. A call whose result parks the
- * run ends the attempt waiting on it.
+ * run ends the attempt waiting on it. Its result says it took in what it was
+ * injected, and whatever its config names.
  */
 function reference(weak?: Weakness) {
   const attempts = new Map<string, Attempt>();
   const config = t.object({
     auto: t.optional(t.boolean()),
     calls: t.optional(t.array(t.string())),
+    names: t.optional(t.array(t.string())),
   });
   const handle = (a: Attempt): RunHandle => ({
     wait: (signal) =>
@@ -111,7 +113,9 @@ function reference(weak?: Weakness) {
               outcome: { kind: "waiting", summary: belt.ended.summary },
             };
         }
-        const seen = [...new Set(a.inbox.map((e) => e.id!))];
+        const seen = [
+          ...new Set([...(r.config.names ?? []), ...a.inbox.map((e) => e.id!)]),
+        ];
         const consumed = weak === "forgets_inputs" ? [] : seen;
         a.result = parked ?? {
           outcome: { kind: "completed", summary: "finished" },
@@ -260,6 +264,25 @@ describe("executor", () => {
       known: auto("known"),
       unknown: auto("unknown"),
     });
+  });
+
+  it("lets an attempt say it took in its own inputs, and no others", async () => {
+    const check = async (names: string[]) => {
+      const ref = reference();
+      const h = await testHost(ref.ext);
+      after(() => h.close());
+      await checkInjectExecutor({
+        executor: h.executor("ref"),
+        request: testRunRequest({
+          executionId: "inject-execution",
+          config: { names },
+          inputs: [{ id: "asked", type: "fixture.message", source: "fixture" }],
+        }),
+        finish: async () => ref.finish("inject-execution"),
+      });
+    };
+    await check(["asked"]);
+    await assert.rejects(check(["never-given"]), /consumption proof/);
   });
 
   it("shows and clears what it keeps for a Work", async () => {
