@@ -54,8 +54,9 @@ type dependencyFilter struct {
 	Item string `json:"item,omitempty"`
 }
 
-// unscheduledLabel labels the dependency that releases a held issue when
-// the owner takes its scheduled label off.
+// unscheduledLabel labels the dependency that wakes a held issue when it is
+// seen without its scheduled label, which releases it if the owner has taken
+// the label off (unscheduledWake).
 const unscheduledLabel = "label:unscheduled"
 
 // peerLabel labels the dependency that wakes a parked agent when another
@@ -922,7 +923,8 @@ type HoldStatus struct {
 	// allow it).
 	Refused []string `json:"refused,omitempty"`
 	// Unanswered says why GitHub couldn't be asked about part of the hold
-	// for now, and RetryAt when it is asked again.
+	// for now, or why its answer is checked, and RetryAt when it is asked
+	// again.
 	Unanswered string     `json:"unanswered,omitempty"`
 	RetryAt    *time.Time `json:"retry_at,omitempty"`
 }
@@ -935,8 +937,8 @@ const (
 	holdRetryMin = time.Minute
 )
 
-// unanswered is a read GitHub couldn't answer for now: why, and when to ask
-// again.
+// unanswered is a read GitHub couldn't answer for now, or whose answer is to be
+// checked: why, and when to ask again.
 type unanswered struct {
 	why string
 	at  time.Time
@@ -1015,6 +1017,12 @@ func (t *Tools) holdStatus(ctx context.Context, b *bound, data json.RawMessage) 
 // GitHub failing for now never ends a hold or costs it a condition: the plan
 // waits for the rest, and until GitHub is to be asked again. That is a wait and
 // not a failed attempt, so an outage of any length spends no retry.
+//
+// When the issue was just seen without its scheduled label and GitHub shows the
+// label on, what was seen is out of date, or GitHub's answer is: its API can be
+// a moment behind its webhooks. The hold goes on, and GitHub is asked once more
+// shortly, since that version of the issue is recorded only once and nothing
+// else would bring back an owner's release.
 func (t *Tools) holdPlan(ctx context.Context, b *bound, data json.RawMessage) (extension.WaitPlan, error) {
 	var in noInput
 	if err := decode(data, &in); err != nil {
@@ -1029,6 +1037,14 @@ func (t *Tools) holdPlan(ctx context.Context, b *bound, data json.RawMessage) (e
 		return extension.WaitPlan{}, err
 	case !s.Held:
 		return holdOver(s), nil
+	default:
+		woken, err := t.wokenUnscheduled(ctx, b)
+		if err != nil {
+			return extension.WaitPlan{}, err
+		}
+		if woken {
+			later = &unanswered{why: "the scheduled label was seen off, but GitHub shows it on", at: t.o.Now().Add(holdRetryMin)}
+		}
 	}
 	plan := extension.WaitPlan{Wait: extension.WaitRequest{Match: domain.EventMatch{Types: []string{TypeDependencyMet}}, Timeout: h.Until, Description: h.WaitDescription()}}
 	for _, c := range h.Conds {
@@ -1064,13 +1080,30 @@ func (t *Tools) holdPlan(ctx context.Context, b *bound, data json.RawMessage) (e
 		return holdOver(s), nil
 	}
 	if l := b.issue.Settings.Labels.Scheduled; l != "" {
-		// The owner taking the scheduled label off starts the issue now.
+		// The owner taking the scheduled label off starts the issue now. What
+		// is seen without it may be an older version, so the hold it wakes
+		// asks GitHub (HoldExecutorImpl.decide).
 		plan.Dependencies = append(plan.Dependencies, extension.Dependency{ID: unscheduledLabel, Label: unscheduledLabel, SourceKey: b.key,
 			Types: []string{TypeIssueOpen}, AliasType: TypeDependencyMet, FromNow: true,
 			Filter: filterPayload(dependencyFilter{Kind: "unscheduled", Repo: b.issue.Settings.TrackerRepo, Number: b.number, Label: l})})
 	}
 	plan.Output = holdPayload(s)
 	return plan, nil
+}
+
+// wokenUnscheduled reports whether the calling attempt was woken by its issue
+// being seen without the scheduled label.
+func (t *Tools) wokenUnscheduled(ctx context.Context, b *bound) (woken bool, err error) {
+	err = storage.View(ctx, t.o.Store, t.o.Now(), func(tx storage.Tx) error {
+		woken = false
+		trigger, err := tx.Event(b.a.TriggerID)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		woken = err == nil && unscheduledWake(trigger.Event)
+		return err
+	})
+	return woken, err
 }
 
 // holdOver answers github.hold for an issue with nothing left to wait for.
