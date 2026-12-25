@@ -110,6 +110,7 @@ func (d *daemon) housekeep(ctx context.Context, c *components) {
 		d.pruneReported,
 		func() { d.sweepCredentials(ctx, c) },
 		func() { d.sweepIdempotency(ctx, c) },
+		func() { d.forgetPlanUsage(ctx, c) },
 	}
 	for _, step := range steps {
 		if d.pace.pause(ctx) != nil {
@@ -141,6 +142,13 @@ func (d *daemon) sweepIdempotency(ctx context.Context, c *components) {
 	}
 	if _, err := c.server.SweepIdempotency(ctx, passLimit, d.pace.pause); ctx.Err() == nil {
 		d.report("idempotency_sweep", "", errorCode(err))
+	}
+}
+
+// forgetPlanUsage deletes the plan readings nobody is shown any more.
+func (d *daemon) forgetPlanUsage(ctx context.Context, c *components) {
+	if _, err := c.scheduler.ForgetPlanUsage(ctx); ctx.Err() == nil {
+		d.report("plan_usage_sweep", "", errorCode(err))
 	}
 }
 

@@ -55,6 +55,10 @@ Any other unit is what the executor reports. What counts as a cost is up to each
 
 A budget on a unit no executor reports never fills.
 
+## On a Claude or ChatGPT plan
+
+When your agents sign in with a plan rather than an API key, watch how much of the plan is used, not dollars. Nobody charges you the `usd` a turn reports: it is what the same turn would have cost at API prices. What stops your agents is the plan's own limit, which you share with them if you use the plan too. `open-conduit plan-usage` shows the percentage used of each limit and when it resets. The figures come from the last turn that ended on the account, so check how long ago that was. An account whose provider gives no figures, such as an API key, isn't listed. Nothing is held as a limit gets near; at the limit, Work [waits until it lifts](../../architecture/execution-scheduling/#usage-limits).
+
 ## When a budget is used up
 
 The next turn of each Work that the budget covers doesn't start. The Work is held with a reason such as:

@@ -118,6 +118,8 @@ var helpGroups = []helpGroup{
                              stop starting attempts so the state can be moved; exits 1 until it is safe to move`},
 		{"portability", `  portability                what is tied to this machine, before a move; exits 1 unless nothing is and it is drained`},
 		{"doctor", `  doctor [--check-secrets] [--json]   check the config, its bindings, the agent CLIs and the daemon`},
+		{"plan-usage", `  plan-usage [--json]        how much of each Claude or ChatGPT plan your agents run on is used, and when it resets,
+                             as the last turn on it was told`},
 		{"scopes", `  scopes list [--parent-id ID] [--enabled true|false] | scopes get ID`},
 		{"work", `  work list [--scope S --state --kind --parent-id] [--json] | work get ID`},
 		{"runs", `  runs list [--scope S --work-id --state --executor-binding --executor --work-kind --outcome] [--json] | runs get ID

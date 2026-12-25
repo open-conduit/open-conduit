@@ -76,7 +76,7 @@ const (
 
 	// accountTimeout bounds asking an executor for one binding's account,
 	// secrets included, and accountKept how long an answer is used again when
-	// it is only for show (CarryOnBindings).
+	// it is only for show (CarryOnBindings, PlanUsage).
 	accountTimeout = 5 * time.Second
 	accountKept    = 30 * time.Second
 	// recheckEvery is how often held Work's accounts are asked for again.
@@ -151,8 +151,8 @@ func limitReason(agent string, resets *time.Time, now time.Time) string {
 	return agent + " is at its usage limit until " + said + ". It carries on by itself then."
 }
 
-// accountCache keeps what executors answered for CarryOnBindings, which a page
-// asks for each time it is read.
+// accountCache keeps what executors answered for CarryOnBindings and
+// PlanUsage, which a page asks for each time it is read.
 type accountCache struct {
 	mu      sync.Mutex
 	entries map[string]cachedAccount
@@ -690,9 +690,13 @@ func (s *Scheduler) watchLimits() {
 	}
 }
 
-// RecheckLimitsNow makes RecheckLimits due, for a host that knows a
-// credential was replaced.
+// RecheckLimitsNow makes RecheckLimits due, and has every account asked for
+// again, for a host that knows a credential was replaced.
 func (s *Scheduler) RecheckLimitsNow() {
+	s.accounts.mu.Lock()
+	s.accounts.entries = nil
+	s.accounts.mu.Unlock()
+	s.plans.looked.Store(false)
 	s.limits.mu.Lock()
 	defer s.limits.mu.Unlock()
 	s.limits.idle, s.limits.next = false, time.Time{}

@@ -128,6 +128,9 @@ An executor's error may implement the optional `RetryHintProvider`, which return
 - A failed result whose account is at its usage limit says so in `Result.Limit`, with the reset and the model family it is on when known.
   Core then [holds the Work](../execution-scheduling/#usage-limits) and every other on that account, and applies no retry or hint.
   It needs the executor to name the account (`AccountExecutor`); without that, only the Work itself is held.
+- Any result can say in `Result.Plan` how much of the account's plan the provider told the turn is used, and when.
+  Core keeps the latest reading for each account that the executor names, and shows it in `GET /v1/plan-usage`.
+  Leave out what the provider didn't say, and never report it as 0%.
 - A structured *failed* result can carry a hint in `Result.RetryHint`.
   Core applies it like a `RetryHintProvider` error, but the observed result also establishes that the attempt finished, so no uncertain hold remains.
 - A failed result can instead be `Permanent` (`permanent` on the wire): the binding, its resource or the executor's own config is wrong, and the next attempt would fail the same way.

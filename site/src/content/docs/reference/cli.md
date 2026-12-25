@@ -209,6 +209,13 @@ portability                what is tied to this machine, before a move; exits 1 
 doctor [--check-secrets] [--json]   check the config, its bindings, the agent CLIs and the daemon
 ```
 
+### `open-conduit plan-usage`
+
+```text
+plan-usage [--json]        how much of each Claude or ChatGPT plan your agents run on is used, and when it resets,
+                           as the last turn on it was told
+```
+
 ### `open-conduit scopes`
 
 ```text

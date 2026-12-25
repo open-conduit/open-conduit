@@ -273,6 +273,7 @@ type Scheduler struct {
 	subscriptionsIndexed atomic.Bool
 	limits               limitWatch
 	accounts             accountCache
+	plans                planSweep
 }
 
 // Attempt is a claimed attempt. Claim and ClaimRecovery return it before
@@ -2457,6 +2458,10 @@ const UnstorableResultSummary = "The result's data is nested too deeply to be st
 // lease), still keeps what that turn wrote up to the stop (RecordStopped,
 // #647), and the refusal is returned.
 func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result extension.Result) error {
+	// Best effort: the next turn on the account is told again. Only the
+	// account's latest reading is kept, so the run's record has none.
+	_ = s.notePlanUsage(ctx, ref, result.Plan)
+	result.Plan = nil
 	if !storage.ValidDepth(result.Outcome.Data.Data) {
 		// The store would refuse it each time, and the run would never
 		// finish. The rest of the result is recorded.

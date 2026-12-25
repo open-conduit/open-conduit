@@ -26,9 +26,10 @@ const (
 	refreshTimeout = 5 * time.Minute
 )
 
-// HostOperations are the operations the host serves itself besides the
-// toolbelt's builtins, without their handlers.
-func HostOperations() []extension.Operation { return (*daemon)(nil).resourceOperations() }
+// ResourceOperations and PlanOperations are the operations the host serves
+// itself besides the toolbelt's builtins, to be read and never called.
+func ResourceOperations() []extension.Operation { return (*daemon)(nil).resourceOperations() }
+func PlanOperations() []extension.Operation     { return (*daemon)(nil).planOperations(nil) }
 
 // resourceOperations are the host's operations on the resource a binding
 // grants. The host serves them rather than the resource's provider because
