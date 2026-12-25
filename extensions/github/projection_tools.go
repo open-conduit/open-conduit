@@ -71,6 +71,9 @@ func (p *Projector) createIssue(ctx context.Context, in IssueIntent) (PostedIssu
 		}
 		if !found {
 			rec = issueRecord{ID: in.ID, Work: in.Work, Repo: repo, Title: in.Title, Body: in.Body, Labels: in.Labels, State: intentPending, CreatedAt: p.o.Now().UTC()}
+			if p.o.Settings.Projection.DryRun {
+				return nil // as in deliver
+			}
 			return p.put(tx, key, rec)
 		}
 		if rec.Title != in.Title || rec.Body != in.Body || rec.Repo != repo {

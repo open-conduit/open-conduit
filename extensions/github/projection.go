@@ -330,6 +330,9 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 			if in.Durable {
 				rec.Body, rec.Review = in.Body, in.Review
 			}
+			if p.o.Settings.Projection.DryRun {
+				return nil // a record would have a pass post it once the dry run is over
+			}
 			return p.put(tx, key, rec)
 		}
 		if rec.BodyDigest != bodyDigest || rec.Number != in.Number || rec.Repo != repo || rec.ReplyTo != in.ReplyTo || rec.Writer != in.Writer {
