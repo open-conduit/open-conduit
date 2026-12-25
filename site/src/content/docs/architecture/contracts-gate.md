@@ -19,8 +19,8 @@ make check
 
 CI runs the same targets, spread over parallel jobs behind one required `check` job.
 On a pull request it skips what the changed files can't affect, and a push to `main` checks everything.
-CI verifies runtime behaviour on Linux alone.
-Cross-builds prove only that the other targets compile, so macOS and the minimum Go version are checked locally.
+CI verifies runtime behaviour on Linux, and on macOS only the process sandbox's isolation, on a push to `main` and before a release.
+Cross-builds prove only that the other targets compile, so the rest of macOS and the minimum Go version are checked locally.
 
 ## Supported platforms and toolchains
 

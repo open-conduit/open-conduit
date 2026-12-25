@@ -136,10 +136,10 @@ class Markers(unittest.TestCase):
 
 class Plan(unittest.TestCase):
     @staticmethod
-    def todo(pull_request, changed, code, docs, image=lambda: True):
-        """The plan without its image, which has tests of its own below."""
-        got = checked.plan(pull_request, changed, code, docs, image)
-        del got["image"]
+    def todo(pull_request, changed, code, docs, image=lambda: True, macos=lambda: True):
+        """The plan without its image and macOS, which have tests of their own below."""
+        got = checked.plan(pull_request, changed, code, docs, image, macos)
+        del got["image"], got["macos"]
         return got
 
     def test_a_push_checks_everything_that_has_not_passed(self):
@@ -163,7 +163,7 @@ class Plan(unittest.TestCase):
 
     def test_both_platforms_of_the_image_are_built_with_the_code_until_that_has_passed(self):
         no, yes = (lambda: False), (lambda: True)
-        image = lambda pull_request, changed, code, docs, passed: checked.plan(pull_request, changed, code, docs, passed)["image"]
+        image = lambda pull_request, changed, code, docs, passed: checked.plan(pull_request, changed, code, docs, passed, yes)["image"]
         self.assertTrue(image(False, [], no, never, no))
         self.assertFalse(image(False, [], no, never, yes))
         self.assertTrue(image(True, ["cmd/main.go"], no, never, no))
@@ -172,6 +172,17 @@ class Plan(unittest.TestCase):
         self.assertFalse(image(False, [], yes, no, never))
         self.assertFalse(image(True, ["cmd/main.go"], yes, never, never))
         self.assertFalse(image(True, ["README.md"], never, no, never))
+
+    def test_macos_runs_until_it_has_passed_whatever_else_has_but_never_on_a_pull_request(self):
+        no, yes = (lambda: False), (lambda: True)
+        macos = lambda pull_request, changed, code, passed: checked.plan(pull_request, changed, code, yes, yes, passed)["macos"]
+        self.assertTrue(macos(False, [], no, no))
+        # The code passed on a pull request, which never ran macOS.
+        self.assertTrue(macos(False, [], yes, no))
+        self.assertFalse(macos(False, [], no, yes))
+        self.assertFalse(macos(False, [], yes, yes))
+        self.assertFalse(macos(True, ["extensions/srt/srt.go"], no, never))
+        self.assertFalse(macos(True, [".github/workflows/ci.yml"], no, never))
 
 
 class Run(unittest.TestCase):
@@ -300,6 +311,27 @@ class Run(unittest.TestCase):
         # With no code to check there is nothing to build it from.
         out = self.run_main("push", passed=[out["code-marker"]])
         self.assertEqual((out["code"], out["image"], out["image-marker"]), ("false", "false", ""))
+
+    def test_macos_runs_on_main_and_in_a_release_after_a_pull_request_that_passed(self):
+        base = self.git("rev-parse", "HEAD")
+        head = self.commit({"cmd/main.go": "package main // changed\n"})
+        pull = self.run_main("pull_request", BASE=base, HEAD=head)
+        self.assertEqual((pull["code"], pull["macos"], pull["macos-marker"]), ("true", "false", ""))
+        # All that the pull request's run leaves behind is not enough.
+        passed = [pull["code-marker"], pull["docs-marker"]]
+        for event in ("push", "workflow_dispatch"):
+            out = self.run_main(event, passed=passed)
+            self.assertEqual((out["code"], out["docs"], out["macos"]), ("false", "false", "true"), event)
+            self.assertTrue(out["macos-marker"].startswith("checked-macos-"), event)
+        # Once it has passed on main, a release of that commit has nothing left.
+        passed.append(out["macos-marker"])
+        out = self.run_main("workflow_dispatch", passed=passed)
+        self.assertEqual((out["macos"], out["macos-marker"]), ("false", ""))
+        # A docs change is not the sandbox's, and any code change is.
+        self.commit({"README.md": "two\n"})
+        self.assertEqual(self.run_main("push", passed=passed)["macos"], "false")
+        self.commit({"cmd/main.go": "package main // again\n"})
+        self.assertEqual(self.run_main("push", passed=passed)["macos"], "true")
 
     def test_a_pull_request_goes_by_what_it_changes(self):
         base = self.git("rev-parse", "HEAD")

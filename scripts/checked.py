@@ -2,8 +2,8 @@
 """Says what a run of the checks has left to check.
 
 ci.yml's changes job runs this, and every other job goes by what it prints:
-code, docs and workflows, each true when its jobs have to run, and the names
-of the markers the check job uploads once they have passed.
+code, docs, workflows and macos, each true when its jobs have to run, and the
+names of the markers the check job uploads once they have passed.
 
 The checks come in two parts. Docs are site/, docs/**/*.md and the Markdown
 at the repository root. Code is everything else: the playbooks' Markdown is
@@ -55,6 +55,13 @@ image, Debian's packages and npm. The image built on every run reads them
 too, for the runner's platform, so what can go unseen for that week is a
 break in them for the other platform alone; a release pushes the image
 after it has published, so it should not go unseen for longer.
+
+The process sandbox's tests on macOS have a marker of their own too, for the
+same files as the code's. A pull request never runs them, so that it never
+waits for a macOS runner, and the code's marker can come from a pull request:
+it says nothing about macOS. So a push to main or a release runs them unless
+they have passed on these files, whether or not the rest of the code has, and
+a release can't go out on a commit they failed on or never ran on.
 """
 import hashlib
 import json
@@ -148,12 +155,12 @@ def passing_run(listing, name, repository_id):
     return None
 
 
-def plan(pull_request, changed, code_passed, docs_passed, image_passed):
+def plan(pull_request, changed, code_passed, docs_passed, image_passed, macos_passed):
     """What has to run.
 
     changed are the files a pull request changes (unused otherwise), and
-    code_passed, docs_passed and image_passed say whether each marker was
-    found; each is a function, called only when the answer matters.
+    code_passed, docs_passed, image_passed and macos_passed say whether each
+    marker was found; each is a function, called only when the answer matters.
     """
     touched = {"code": True, "docs": True, "workflows": True}
     if pull_request:
@@ -170,6 +177,9 @@ def plan(pull_request, changed, code_passed, docs_passed, image_passed):
         "workflows": code and touched["workflows"],
         # Part of the code's checks, so never without them.
         "image": code and not image_passed(),
+        # Not part of them: the code can have passed on a pull request, which
+        # leaves this out.
+        "macos": not pull_request and not macos_passed(),
     }
 
 
@@ -230,6 +240,7 @@ def main():
     tree = git("ls-tree", "-r", "-z", "HEAD").split("\0")
     markers = {
         "code": marker("code", code_key(tree)),
+        "macos": marker("macos", code_key(tree)),
         "docs": marker("docs", git("rev-parse", "HEAD^{tree}").strip()),
         "image": marker("image", image_key(tree)),
     }
@@ -244,13 +255,14 @@ def main():
             note("%s: passed on these files already, in %s%s" % (part, runs, run))
         return bool(run)
 
-    todo = plan(pull_request, changed, lambda: passed("code"), lambda: passed("docs"), lambda: passed("image"))
+    todo = plan(pull_request, changed, lambda: passed("code"), lambda: passed("docs"), lambda: passed("image"), lambda: passed("macos"))
     out = {name: "true" if run else "false" for name, run in todo.items()}
     # What check uploads when the jobs pass: static runs docs-check too, so a
     # run that checks the code has checked the docs.
     out["code-marker"] = markers["code"] if todo["code"] else ""
     out["docs-marker"] = markers["docs"] if todo["code"] or todo["docs"] else ""
     out["image-marker"] = markers["image"] if todo["image"] else ""
+    out["macos-marker"] = markers["macos"] if todo["macos"] else ""
     for name, value in out.items():
         print("%s=%s" % (name, value))
         note("%s=%s" % (name, value))
