@@ -315,7 +315,7 @@ func TestPartialCloneAtSite(t *testing.T) {
 				}
 				// Directory listings are left out too with tree:0, so there it
 				// can't say, and the clone is kept as one it can't read.
-				if want := (siteInfo{head: got.head, snapshot: runGit(t, r.Dir, "rev-parse", "HEAD"), branch: "agent/work-W1", dirty: 2, valid: true}); filter != "tree:0" && got != want {
+				if want := (siteInfo{head: got.head, snapshot: runGit(t, r.Dir, "rev-parse", "HEAD"), upstream: runGit(t, r.Dir, "rev-parse", "origin/main"), branch: "agent/work-W1", dirty: 2, valid: true}); filter != "tree:0" && got != want {
 					t.Fatalf("git in %q: info %+v, want %+v", bin, got, want)
 				}
 				if got.kept() == "" {

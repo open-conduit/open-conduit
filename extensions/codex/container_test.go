@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -293,6 +294,36 @@ func TestCodexToldItsWorkspaceMoved(t *testing.T) {
 	for _, want := range []string{"## Your workspace is at another version", "`v2`", "`v1`"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("the prompt has no %q:\n%s", want, p)
+		}
+	}
+}
+
+// behindWorkspace is a workspace the host says there is a newer version than,
+// which the Work's earlier turns were told of when told is set.
+type behindWorkspace struct {
+	remadeWorkspace
+	told bool
+}
+
+func (w behindWorkspace) Acquire(context.Context, extension.ResourceRequest) (extension.Resource, error) {
+	return extension.Resource{Kind: "workspace", Ref: "work-1", Dir: w.dir, Snapshot: "v1", Latest: "v2", LatestTold: w.told}, nil
+}
+
+// TestCodexToldOfANewerVersion: a turn is told of a newer version upstream
+// than its workspace holds, and one that carries on from a turn that was told
+// isn't told again.
+func TestCodexToldOfANewerVersion(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	for i, told := range []bool{false, true} {
+		r := request("work-n", "exec-"+strconv.Itoa(i), f.config(nil, nil))
+		r.Context.Resources = behindWorkspace{remadeWorkspace{dir: dir}, told}
+		if res := run(t, f.executor(), r); res.Outcome.Kind == domain.OutcomeFailed {
+			t.Fatalf("%+v", res.Outcome)
+		}
+		p := f.read("stdin-" + strconv.Itoa(i+1))
+		if said := strings.Contains(p, "## There is a newer version upstream than in your workspace") && strings.Contains(p, "`v2`"); said == told {
+			t.Errorf("turn %d told %v:\n%s", i+1, said, p)
 		}
 	}
 }

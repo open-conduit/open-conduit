@@ -178,6 +178,15 @@ export interface AcquiredResource {
    * what it read then may no longer hold.
    */
   movedFrom: string;
+  /**
+   * The newest version upstream, by the same naming, or empty when it isn't
+   * known. When it differs from snapshot there is something newer than the
+   * resource holds: tell the agent, unless latestTold and it carries on from
+   * earlier turns.
+   */
+  latest: string;
+  /** The Work's earlier turns were told of latest. */
+  latestTold: boolean;
   /** The provider's progress for this acquisition. */
   log: string;
   /** The resource exists, returned for inspection, but its setup failed. */
@@ -696,6 +705,8 @@ function resource(out: Infer<typeof ResourceResult>): AcquiredResource {
     remadeNote: r.remade_note ?? "",
     snapshot: r.snapshot ?? "",
     movedFrom: r.moved_from ?? "",
+    latest: r.latest ?? "",
+    latestTold: r.latest_told === true,
     log: out.log ?? "",
     setupFailed: out.setup_failed === true,
   };

@@ -920,6 +920,12 @@ An extension type declares this with `"operations": true`, and its entries' conf
     It gives the executor `moved_from`, the version the Work's last turn started with, when that was another, so an agent can be told that what it read then may no longer hold.
     That stays set until a turn has ended normally, and what a provider says in `moved_from` is ignored.
   - `conformance.CheckResourceSnapshot` checks a provider in Go.
+- **`latest` and `latest_told`.**
+  The host gives the executor `latest`, the newest version upstream as the run launches, so an agent can be told when that isn't the `snapshot` its resource holds.
+  It gives `latest_told` when a turn of the Work that ended normally already knew of that version, so it needn't be told again.
+  - A provider may name `latest` itself when it has just been upstream, to make the resource say.
+    Otherwise the host asks one that declares `refresh`, with `look`.
+  - What a provider says in `latest_told` is ignored.
 - **`refresh`**: the provider finds out the newest version of a resource when an agent calls `resource.refresh` ([B12](../resource-access/#refresh)).
   The host asks `provider.refresh` with the `ref` of the lease the owner holds, or none when it has no resource yet.
   - The answer's `snapshot` is the version the resource holds now, and `latest` the newest upstream.
@@ -927,6 +933,10 @@ An extension type declares this with `"operations": true`, and its entries' conf
     `latest` is absent when the provider couldn't look.
   - `next` tells the agent, in Markdown, how to bring `latest` in, or how to look for it.
     The host cuts it at 1,024 bytes.
+  - `look` says that the host is asking as it launches a run, which waits, and not the agent.
+    The provider only says what the newest version is, as quickly as it can, and brings nothing.
+    The host carries on without an answer after 10 seconds, so a provider should give up sooner than that.
+  - `site` comes with a `look` for a launch placed off the host, as with `provider.acquire`, and `site.run` quoting its `call` runs there with the launch's own sign-in.
   - It may bring the new version to where the agent can take it from, but never into the resource, since a run is working there.
     It never makes a resource.
   - The host moves the Work to `snapshot`, so the version never gets ahead of the files.

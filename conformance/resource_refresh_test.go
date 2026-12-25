@@ -19,6 +19,10 @@ type memRefresher struct {
 	draft int
 
 	bringsIn, makesOne, namesLatestAsHeld, neverLooks, saysNothing, anyones, leavesNoDraft bool
+
+	// Of a look: it answers from the last draft, brings the edition in, or is
+	// refused.
+	looksAtDraft, lookBringsIn, noLook bool
 }
 
 func (m *memRefresher) Acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
@@ -40,6 +44,20 @@ func (m *memRefresher) Refresh(_ context.Context, r extension.ResourceRefresh) (
 	}
 	if r.Owner.WorkID != m.owner && !m.anyones {
 		return extension.ResourceVersion{}, extension.ErrResourceNotFound
+	}
+	if r.Look {
+		latest := m.published
+		switch {
+		case m.noLook:
+			return extension.ResourceVersion{}, extension.ErrUnsupported
+		case m.looksAtDraft:
+			latest = max(m.draft, m.holds)
+		}
+		v := extension.ResourceVersion{Snapshot: name(m.holds), Latest: name(latest)}
+		if m.lookBringsIn {
+			m.holds = m.published
+		}
+		return v, nil
 	}
 	if !m.leavesNoDraft {
 		m.draft = m.published
@@ -87,6 +105,9 @@ func TestCheckResourceRefresh(t *testing.T) {
 		"nothing says how to bring it in":                    {saysNothing: true},
 		"another Work's lease will do":                       {anyones: true},
 		"the newer version isn't where the owner can get it": {leavesNoDraft: true},
+		"a look answers from what was fetched before":        {looksAtDraft: true},
+		"a look changes the resource":                        {lookBringsIn: true},
+		"a look is refused":                                  {noLook: true},
 	} {
 		if err := check(broken); err == nil {
 			t.Errorf("%s: the suite passed a provider that breaks the contract", name)

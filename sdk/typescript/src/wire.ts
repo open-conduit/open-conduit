@@ -2547,6 +2547,10 @@ export const Resource = t.object(
     snapshot: t.optional(t.string()),
     // The host's: the version the Work's last turn started with, when that was another.
     moved_from: t.optional(t.string()),
+    // The newest version upstream, from a provider that has just been there or found out by the host.
+    latest: t.optional(t.string()),
+    // The host's: the Work's earlier turns were told of latest.
+    latest_told: t.optional(t.boolean()),
   },
   open,
 );
@@ -2650,6 +2654,10 @@ export const ProviderRefreshParams = t.object(
     config: Payload,
     host_env: t.optional(t.record(t.string())),
     ref: t.optional(t.string()),
+    // A launch is waiting: only say what the newest version is.
+    look: t.optional(t.boolean()),
+    // That launch's site, as an acquisition's.
+    site: t.optional(AcquireSite),
   },
   open,
 );

@@ -139,7 +139,7 @@ func (d *daemon) refreshResource(ctx context.Context, a extension.Authority, in 
 		// The provider can't tell what the files hold, so the Work stays put.
 		out.Version = of.Snapshot
 	} else if err := d.coord.Transact(ctx, storage.Guard{Now: d.now(), Lease: &a.Lease}, func(tx storage.Tx) (err error) {
-		out.Was, err = runtime.RefreshedResourceInTx(tx, a.WorkID, of, v.Snapshot)
+		out.Was, err = runtime.RefreshedResourceInTx(tx, a.WorkID, of, v.Snapshot, v.Latest)
 		return err
 	}); err != nil {
 		return domain.Payload{}, err

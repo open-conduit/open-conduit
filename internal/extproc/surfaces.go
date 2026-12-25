@@ -559,12 +559,32 @@ func (p *remoteProvider) Refresh(ctx context.Context, r extension.ResourceRefres
 	if !p.refresh {
 		return extension.ResourceVersion{}, extension.ErrUnsupported
 	}
+	site, done := p.atSite(r.Site)
+	defer done()
 	var out protocol.ResourceVersion
-	err := p.r.p.Call(ctx, "provider.refresh", protocol.ProviderRefreshParams{Type: p.typ, Owner: protocol.FromOwner(r.Owner), Config: protocol.FromPayload(r.Config), HostEnv: r.HostEnv, Ref: r.Ref}, &out)
+	err := p.r.p.Call(ctx, "provider.refresh", protocol.ProviderRefreshParams{Type: p.typ, Owner: protocol.FromOwner(r.Owner), Config: protocol.FromPayload(r.Config), HostEnv: r.HostEnv, Ref: r.Ref, Look: r.Look, Site: site}, &out)
 	if err != nil {
 		return extension.ResourceVersion{}, err
 	}
 	return extension.ResourceVersion(out), nil
+}
+
+// atSite gives a call to the provider the site its launch is placed at, under
+// a call ID site.run quotes, until done. Only a provider declared with sites
+// is given one.
+func (p *remoteProvider) atSite(site extension.Site) (given *protocol.AcquireSite, done func()) {
+	if site == nil || !p.r.sites(p.typ) {
+		return nil, func() {}
+	}
+	id := newID()
+	p.r.s.mu.Lock()
+	p.r.s.sites[id] = acquireSite{typ: p.typ, site: site}
+	p.r.s.mu.Unlock()
+	return &protocol.AcquireSite{ID: site.ID(), Call: id}, func() {
+		p.r.s.mu.Lock()
+		delete(p.r.s.sites, id)
+		p.r.s.mu.Unlock()
+	}
 }
 
 // Sandbox returns the process sandbox provider adapter of a declared type.
@@ -964,20 +984,9 @@ func sandboxErr(err error) error {
 func (p *remoteProvider) Acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
 	var out protocol.ResourceResult
 	params := protocol.ProviderAcquireParams{Type: p.typ, Owner: protocol.FromOwner(a.Owner), Config: protocol.FromPayload(a.Config), Mode: a.Request.Mode, Params: protocol.FromPayload(a.Request.Params), HostEnv: a.HostEnv, Files: a.Request.Files}
-	// Only a provider declared with sites is given the site, under a call
-	// ID site.run quotes while this acquisition runs.
-	if a.Site != nil && p.r.sites(p.typ) {
-		id := newID()
-		p.r.s.mu.Lock()
-		p.r.s.sites[id] = acquireSite{typ: p.typ, site: a.Site}
-		p.r.s.mu.Unlock()
-		defer func() {
-			p.r.s.mu.Lock()
-			delete(p.r.s.sites, id)
-			p.r.s.mu.Unlock()
-		}()
-		params.Site = &protocol.AcquireSite{ID: a.Site.ID(), Call: id}
-	}
+	var done func()
+	params.Site, done = p.atSite(a.Site)
+	defer done()
 	if a.Request.Step != nil || a.Status != nil {
 		params.Call = newID()
 		p.r.s.mu.Lock()

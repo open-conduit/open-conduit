@@ -76,6 +76,8 @@ type Provider struct {
 	// reconcileBound replaces the deadline of one lease's site commands in
 	// Reconcile, so a test can end it without waiting on real time.
 	reconcileBound func(context.Context) (context.Context, context.CancelFunc)
+	// lookBound replaces the deadline of a look upstream, likewise.
+	lookBound func(context.Context) (context.Context, context.CancelFunc)
 	// stopWithin stops what runs from a workspace that is about to go
 	// (killWithin), so a test of other things needn't list every process.
 	stopWithin func(path string)
@@ -179,9 +181,10 @@ type workspace struct {
 	Dirty    int    `json:"dirty,omitempty"`
 	SetupRan bool   `json:"setup_ran,omitempty"`
 	// created says this acquisition made it (extension.Resource.Created),
-	// and snapshot is the version it holds (Provider.snapshot).
-	created  bool
-	snapshot string
+	// and snapshot is the version it holds (Provider.snapshot). latest is
+	// the newest upstream, when the acquisition fetched and so knows it.
+	created          bool
+	snapshot, latest string
 	Sync
 }
 
@@ -399,7 +402,7 @@ const remadeNote = "Files you hadn't committed are gone, and so are commits you 
 func resource(l lease, w workspace) extension.Resource {
 	w.Mode, w.Dir, w.Remote, w.Base, w.Branch = l.Mode, l.Path, l.Remote, l.Base, l.Branch
 	data, _ := json.Marshal(w)
-	res := extension.Resource{Kind: "workspace", Created: w.created, RemadeNote: remadeNote, Snapshot: w.snapshot, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
+	res := extension.Resource{Kind: "workspace", Created: w.created, RemadeNote: remadeNote, Snapshot: w.snapshot, Latest: w.latest, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
 	// The host-side needs make directories in the clone, which for one at
 	// a site would put them on the host.
 	if l.Site != "" {
@@ -514,6 +517,9 @@ func (p *Provider) shared(ctx context.Context, cfg Config, checkout string, a ex
 		w.Sync = p.catchUp(ctx, checkout, cfg.Remote, l.Base)
 	}
 	w.Head, w.snapshot = p.head(ctx, checkout), p.snapshot(ctx, checkout, cfg.Remote, l.Base)
+	if !strings.HasPrefix(w.Stale, "couldn't ") {
+		w.latest = p.fetched(ctx, checkout, cfg.Remote, l.Base, w.snapshot)
+	}
 	if w.Dirty, err = p.dirty(ctx, checkout, nil); err != nil {
 		return extension.Resource{}, err
 	}
@@ -821,6 +827,9 @@ func (p *Provider) prepare(ctx context.Context, cfg Config, l *lease, w workspac
 	copyFiles(log, l.Checkout, l.Path, cfg.Copy)
 	ran, err := p.runSetup(ctx, r, cfg, l.Path, environment(l.Checkout, l.DotEnv, l.Sign))
 	w.SetupRan, w.Head, w.snapshot = ran, p.head(ctx, l.Path), p.snapshot(ctx, l.Path, l.Remote, l.Base)
+	if w.created {
+		w.latest = p.fetched(ctx, l.Path, l.Remote, l.Base, w.snapshot)
+	}
 	if git := (*gitError)(nil); errors.As(err, &git) {
 		// Setup didn't run, so it didn't fail: the next attempt runs it.
 		return extension.Resource{}, err

@@ -58,6 +58,21 @@ IFS=$old
 g() { git -C "$dir" $over "$@"; }
 `
 
+// siteBaseline sets, in a script after siteDistrust, snapshot to the version
+// the clone holds, as Provider.snapshot has it, and upstream to the commit the
+// base branch was at when it was last fetched. Either is empty when git can't
+// say.
+const siteBaseline = `snapshot= upstream=
+if [ -n "$base" ]; then
+	for ref in "refs/remotes/$remote/$base" "refs/heads/$base"; do
+		g show-ref --verify -q "$ref" || continue
+		snapshot=$(g merge-base HEAD "$ref" 2>/dev/null) || snapshot=
+		upstream=$(g rev-parse -q --verify "$ref^{commit}") || upstream=
+		break
+	done
+fi
+`
+
 // Scripts run as `sh -c <script> open-conduit <args>`.
 const (
 	// siteScriptCreate <dir> <url> <remote> <branch> <base> <filter>: a
@@ -95,7 +110,7 @@ printf '%s\n' "$base"
 	// siteScriptInfo <dir> <remote> <base>: whether dir is still a clone of
 	// its own (exit 2 when nothing is there, 5 when something else is), and
 	// its head, branch, uncommitted paths, commits no remote-tracking
-	// branch has, and the version it holds, as Provider.snapshot has it.
+	// branch has, and siteBaseline's two.
 	// Any other exit code means git couldn't say, never that there is
 	// nothing. Renames aren't looked for: finding one compares contents,
 	// which a partial clone may not have.
@@ -113,15 +128,19 @@ branch=$(g symbolic-ref -q --short HEAD || true)
 changes=$(g status --porcelain --no-renames --ignore-submodules=all -- .) || exit 4
 if [ -n "$changes" ]; then dirty=$(printf '%s\n' "$changes" | wc -l | tr -d ' '); else dirty=0; fi
 if [ -n "$head" ]; then unpushed=$(g rev-list --count HEAD --not --remotes) || exit 4; else unpushed=0; fi
-snapshot=
-if [ -n "$head" ] && [ -n "$base" ]; then
-	for ref in "refs/remotes/$remote/$base" "refs/heads/$base"; do
-		g show-ref --verify -q "$ref" || continue
-		snapshot=$(g merge-base HEAD "$ref") || snapshot=
-		break
-	done
-fi
-printf 'head=%s\nbranch=%s\ndirty=%s\nunpushed=%s\nsnapshot=%s\n' "$head" "$branch" "$dirty" "$unpushed" "$snapshot"
+` + siteBaseline + `printf 'head=%s\nbranch=%s\ndirty=%s\nunpushed=%s\nsnapshot=%s\nupstream=%s\n' "$head" "$branch" "$dirty" "$unpushed" "$snapshot" "$upstream"
+`
+	// siteScriptLook <dir> <remote> <base> <url>: the version the clone holds
+	// (snapshot) and the newest upstream (latest), the same one when the clone
+	// contains it. It asks url outside the clone, whose config the agent may
+	// have written, and fetches nothing.
+	siteScriptLook = `dir=$1 remote=$2 base=$3 url=$4
+cd / || exit 4
+latest=$(git ls-remote -- "$url" "refs/heads/$base") || exit 4
+latest=${latest%%[!0-9a-f]*}
+[ -n "$latest" ] || { echo "the repository has no branch $base" >&2; exit 4; }
+` + siteDistrust + siteBaseline + `if g merge-base --is-ancestor "$latest" HEAD 2>/dev/null; then latest=$snapshot; fi
+printf 'snapshot=%s\nlatest=%s\n' "$snapshot" "$latest"
 `
 	// siteScriptRepoint <dir> <remote> <old> <new>: remote's URL changed
 	// from old to new in the clone's own config, and nothing else. It
@@ -233,6 +252,7 @@ func exitCode(err error) int {
 type siteInfo struct {
 	head, branch      string
 	snapshot          string
+	upstream          string
 	dirty, unpushed   int
 	valid, unreadable bool
 }
@@ -288,6 +308,8 @@ func (p *Provider) info(ctx context.Context, site extension.Site, l lease) (site
 			got.unpushed, _ = strconv.Atoi(v)
 		case "snapshot":
 			got.snapshot = v
+		case "upstream":
+			got.upstream = v
 		}
 	}
 	return got, nil
@@ -382,7 +404,8 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 			p.abandonAtSite(ctx, site, &l, log, cause)
 			return extension.Resource{}, cause
 		}
-		w.created = true
+		// What git just cloned is the newest there is.
+		w.created, w.latest = true, info.upstream
 	}
 	if !slices.Contains(l.Holders, a.Owner.ExecutionID) {
 		l.Holders = append(l.Holders, a.Owner.ExecutionID)
@@ -394,7 +417,7 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 	}
 	ran, setupErr := p.setupAtSite(ctx, cfg, site, l.Path, a.Request)
 	w.SetupRan = ran
-	if setupErr == nil {
+	if ran && setupErr == nil {
 		if info, err := p.info(ctx, site, l); err == nil && info.valid {
 			w.Head, w.snapshot = info.head, info.snapshot
 		}

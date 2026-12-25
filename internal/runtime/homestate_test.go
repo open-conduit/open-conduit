@@ -268,7 +268,7 @@ func TestRefreshMovesTheWork(t *testing.T) {
 	refresh := func(of extension.BindingResource, to, was string) {
 		t.Helper()
 		in(func(tx storage.Tx) error {
-			from, err := runtime.RefreshedResourceInTx(tx, work, of, to)
+			from, err := runtime.RefreshedResourceInTx(tx, work, of, to, "")
 			if from != was {
 				t.Errorf("refresh to %q moved from %q, want %q", to, from, was)
 			}
@@ -319,6 +319,74 @@ func TestRefreshMovesTheWork(t *testing.T) {
 	refresh(other, "w1", "") // versions of different things aren't compared
 	at(other, "", "w1")
 	at(repo, "", "")
+}
+
+// A Work is told of the newest version upstream once: it stays news until a
+// turn has ended normally, whether an acquisition or a refresh named it, and
+// one after it is news again. What the provider doesn't name is still known
+// while the Work is at the version it was named beside.
+func TestLatestIsToldOnce(t *testing.T) {
+	ctx := context.Background()
+	f, s := homeScheduler(t, true, func(context.Context) (*domain.ArtifactRef, error) { return nil, nil })
+	var work domain.ID
+	repo := func(name string) extension.BindingResource {
+		return extension.BindingResource{Provider: "git", Config: []byte(`{"checkout":"` + name + `"}`)}
+	}
+	in := func(fn func(storage.Tx) error) {
+		t.Helper()
+		if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acquire := func(of, snapshot, latest, want string, told bool) {
+		t.Helper()
+		in(func(tx storage.Tx) error {
+			news, err := runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Of: repo(of), Ref: "work-1", Snapshot: snapshot, Latest: latest})
+			if news.Latest != want || news.LatestTold != told {
+				t.Errorf("at %q with %q named: the latest is %q, told %v, want %q, %v", snapshot, latest, news.Latest, news.LatestTold, want, told)
+			}
+			return err
+		})
+	}
+	refresh := func(snapshot, latest string) {
+		t.Helper()
+		in(func(tx storage.Tx) error {
+			_, err := runtime.RefreshedResourceInTx(tx, work, repo("a"), snapshot, latest)
+			return err
+		})
+	}
+	turn := func() {
+		t.Helper()
+		a, err := s.Start(ctx, work)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Complete(ctx, a.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Summary: "over"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	work = seedSchedulerWork(t, f, "behind")
+	acquire("a", "v1", "v1", "v1", false)
+	acquire("a", "v1", "v2", "v2", false)
+	acquire("a", "v1", "v2", "v2", false) // that turn never ran
+	acquire("a", "v1", "", "v2", false)   // the remote is away, and v2 is still newer
+	acquire("a", "", "v2", "", false)     // nothing to say it is newer than
+	turn()
+	acquire("a", "v1", "v2", "v2", true)
+	acquire("a", "v1", "", "v2", true)
+	acquire("a", "v1", "v3", "v3", false) // newer again
+	refresh("v1", "v4")
+	acquire("a", "v1", "", "v4", false) // the turn that asked never ended normally
+	acquire("a", "v4", "", "", false)   // moved, and what is newest now isn't known
+	acquire("a", "v4", "v5", "v5", false)
+	acquire("b", "v4", "", "", false) // another repository
+	acquire("b", "v4", "v5", "v5", false)
+
+	work = seedSchedulerWork(t, f, "asked")
+	acquire("a", "v1", "v1", "v1", false)
+	refresh("v1", "v2")
+	turn()
+	acquire("a", "v1", "v2", "v2", true) // told by the refresh
 }
 
 // The home holds every turn's session, so a save is scrubbed of what any of
@@ -411,7 +479,7 @@ func TestEndedWorkKeepsNoHomeOrResource(t *testing.T) {
 		t.Fatal("an ended Work's resource is still remembered")
 	}
 	if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
-		_, err := runtime.RefreshedResourceInTx(tx, work, extension.BindingResource{Provider: "git"}, "v2")
+		_, err := runtime.RefreshedResourceInTx(tx, work, extension.BindingResource{Provider: "git"}, "v2", "v3")
 		return err
 	}); err != nil {
 		t.Fatal(err)

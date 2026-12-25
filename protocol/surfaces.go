@@ -382,8 +382,9 @@ type ProviderAcquireParams struct {
 	Site *AcquireSite `json:"site,omitempty"`
 }
 
-// AcquireSite is the site of one acquisition: its ID (extension.Site.ID)
-// and the call ID site.run quotes to run a command there.
+// AcquireSite is the site of one acquisition or look (provider.refresh): its
+// ID (extension.Site.ID) and the call ID site.run quotes to run a command
+// there.
 type AcquireSite struct {
 	ID   string `json:"id"`
 	Call string `json:"call"`
@@ -399,9 +400,9 @@ type ProviderStepParams struct {
 
 // SiteRunParams asks the host to run a command at a site for a provider
 // declared with sites (site.run; extension.Site.Run). With Call, it runs
-// at the site of the provider.acquire that gave the call, with the
-// execution's toolbelt and run environment, and Site, when set, must be
-// that site's. Without, it runs at Site, a site the host resolves for
+// at the site of the provider.acquire or provider.refresh that gave the call,
+// with the execution's toolbelt and run environment, and Site, when set, must
+// be that site's. Without, it runs at Site, a site the host resolves for
 // Type (extension.SiteResolver): one it gave the resource type in an
 // acquisition, of a container provider a binding still pairs with it,
 // with no toolbelt. A site the host can't
@@ -428,6 +429,11 @@ type ProviderRefreshParams struct {
 	// HostEnv is the acquisition's (ProviderAcquireParams.HostEnv).
 	HostEnv map[string]string `json:"host_env,omitempty"`
 	Ref     string            `json:"ref,omitempty"`
+	// Look is extension.ResourceRefresh.Look: a launch is waiting.
+	Look bool `json:"look,omitempty"`
+	// Site is that launch's, given as an acquisition's is
+	// (ProviderAcquireParams.Site).
+	Site *AcquireSite `json:"site,omitempty"`
 }
 
 // ResourceVersion is provider.refresh's answer (extension.ResourceVersion).
