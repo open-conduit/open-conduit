@@ -512,6 +512,8 @@ type normalizer struct {
 	// approvalsSince is the earliest an approval with no text is observed
 	// from (approvalsSince), zero for any.
 	approvalsSince time.Time
+	// refused is what a scan remembers GitHub refusing, nil outside one.
+	refused *refusals
 	// unread are the items a scan page came to and could not read (skip).
 	unread []extension.UnreadItem
 }
@@ -1293,7 +1295,7 @@ func (n *normalizer) checksForPull(ctx context.Context, p rawPull) (extension.Ob
 	if p.State != "open" || p.Head.SHA == "" {
 		return extension.Observation{}, false, nil
 	}
-	runs, statuses, from, err := n.c.checkState(ctx, n.s.Repo, p.Head.SHA)
+	runs, statuses, from, err := n.c.checkState(ctx, n.s.Repo, p.Head.SHA, n.refused)
 	if err != nil {
 		return extension.Observation{}, false, err
 	}

@@ -275,6 +275,49 @@ test("configure registers each entry's source and the webhook paths of those tha
   end();
 });
 
+test("a source may leave its pace to the host, and ask for one without webhooks", async () => {
+  const paced = (o: {
+    intervalSeconds?: number;
+    pollIntervalSeconds?: number;
+  }) =>
+    extension("desk", { version: "0.1.0" }).ingressType("desk", {
+      config: t.object({}),
+      families,
+      sources: () => [
+        { name: "desk/a", namespace: "desk", scopeId: "s1", ...o },
+      ],
+      push: () => ({ observations: [] }),
+      reconcile: () => ({ scan_id: "1", observations: [], complete: true }),
+    });
+  const configure = {
+    generation: "g1",
+    entries: [{ scope_id: "s1", type: "desk", config: {} }],
+    kv: { stored: 0, declared: 0 },
+  };
+  const { host, end } = await ready(paced({ pollIntervalSeconds: 60 }));
+  const out = (await host.call("configure", configure)) as {
+    sources: unknown[];
+  };
+  assert.deepEqual(out.sources, [
+    {
+      name: "desk/a",
+      source: { namespace: "desk", scope_id: "s1" },
+      interval_seconds: 0,
+      poll_interval_seconds: 60,
+      families,
+    },
+  ]);
+  end();
+  for (const o of [{ intervalSeconds: 0 }, { pollIntervalSeconds: 0 }]) {
+    const bad = await ready(paced(o));
+    await assert.rejects(
+      bad.host.call("configure", configure),
+      (e: unknown) => e instanceof ProtocolError && e.code === Code.Invalid,
+    );
+    bad.end();
+  }
+});
+
 test("a source outside the extension's namespace is refused at configure", async () => {
   const { host, end } = await ready(desk());
   await assert.rejects(

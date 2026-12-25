@@ -209,6 +209,7 @@ The SDKs build these for you, with codes such as `unknown_field`, `invalid_type`
    - Each entry carries the connection it names (`connection`) and the connections the bindings in its scope name (`binding_connections`), each when it is of one of the extension's declared connection types and the scope authorization grants it.
    - The params' own `binding_connections` list, for every enabled scope, entry or not, the connections of those types its bindings name (`scope_id`, `connections`), so an operation can act as a binding's connection in a scope that takes no events from the extension.
    - The extension returns the ingress sources and webhook paths it registers, under its own namespaces.
+     A source's `poll_interval_seconds` is how often it asks to be reconciled on a host with no webhook listener; its `interval_seconds` and a `settings.reconcile_seconds` the operator set both win over it.
      The sources are the generation's: the host registers the new ones and unregisters any an earlier result declared that this one doesn't.
      An entry the generation renamed or moved to another scope, keeping its namespace, takes the source over with its checkpoint at this boundary ([event ingress](../event-ingress/)).
    - A source the runtime refuses fails doctor's `extensions` check with its code and the fix.

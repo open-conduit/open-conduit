@@ -274,7 +274,7 @@ func (c *Client) CreateReview(ctx context.Context, repo string, n int, r ReviewR
 // runs are refused, of each Actions workflow) and its statuses; from is RunsFromCheckRuns,
 // RunsFromWorkflows or RunsUnreadable (neither kind of run could be read).
 func (c *Client) CheckState(ctx context.Context, repo, sha string) ([]rawCheckRun, []rawStatus, string, error) {
-	return c.checkState(ctx, repo, sha)
+	return c.checkState(ctx, repo, sha, nil)
 }
 
 // CommitTime is a commit's committer date.

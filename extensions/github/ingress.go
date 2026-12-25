@@ -131,6 +131,7 @@ type Ingress struct {
 	answered map[string]int
 	// branches remembers whether a commit is on a branch (checkRef).
 	branches map[string]bool
+	refused  *refusals
 }
 
 var _ extension.Ingress = (*Ingress)(nil)
@@ -152,7 +153,7 @@ func NewIngress(s Settings, c *Client, now func() time.Time, o IngressOptions) *
 	if o.MaxRepeats <= 0 {
 		o.MaxRepeats = 3
 	}
-	return &Ingress{s: s, c: c, now: now, o: o, answered: map[string]int{}, branches: map[string]bool{}}
+	return &Ingress{s: s, c: c, now: now, o: o, answered: map[string]int{}, branches: map[string]bool{}, refused: newRefusals(now)}
 }
 
 // Settings returns the bound extension settings.
@@ -650,6 +651,7 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	if err != nil {
 		return extension.Snapshot{}, err
 	}
+	n.refused = g.refused
 	snap, err := g.scanPage(ctx, n, c, horizon)
 	if err != nil {
 		return extension.Snapshot{}, scanFailure(err)
@@ -740,6 +742,18 @@ func dedupe(obs []extension.Observation) []extension.Observation {
 	return out
 }
 
+// sinceStep is how often the time a listing asks for changes since moves on.
+// GitHub answers a conditional read 304, which costs none of the hourly
+// allowance, only when the URL is one it was asked before, so a since that
+// followed each pass's horizon to the second would make every pass pay. The
+// listing goes back up to a step further than the horizon instead, and the
+// pass leaves out what is older (wanted, commentsPage).
+const sinceStep = time.Hour
+
+func sinceQuery(horizon time.Time) string {
+	return "&since=" + url.QueryEscape(horizon.Truncate(sinceStep).Format(time.RFC3339))
+}
+
 // listing is the query a phase lists issues or PRs with. Open items are
 // listed oldest first, so an item opened during the scan lands after the
 // cursor and one closed during it is observed by the closed listing that
@@ -750,7 +764,7 @@ func listing(phase string, horizon time.Time) string {
 	case phaseOpenIssues, phaseOpenPulls:
 		return "?state=open&sort=created&direction=asc"
 	case phaseClosedIssues:
-		return "?state=closed&sort=updated&direction=desc&since=" + url.QueryEscape(horizon.Format(time.RFC3339))
+		return "?state=closed&sort=updated&direction=desc" + sinceQuery(horizon)
 	}
 	return "?state=closed&sort=updated&direction=desc"
 }
@@ -897,7 +911,7 @@ func (g *Ingress) commentsPage(ctx context.Context, n *normalizer, c cursor, hor
 	if c.phase == phaseReviewComments {
 		path = "/pulls/comments"
 	}
-	items, more, err := page[rawComment](ctx, g.c, g.s.Repo, repoPath(g.s.Repo, path+"?sort=created&direction=asc&since=%s", url.QueryEscape(horizon.Format(time.RFC3339))), c.page, perPage)
+	items, more, err := page[rawComment](ctx, g.c, g.s.Repo, repoPath(g.s.Repo, "%s?sort=created&direction=asc%s", path, sinceQuery(horizon)), c.page, perPage)
 	if err != nil {
 		return nil, 0, false, 0, err
 	}
@@ -908,6 +922,9 @@ func (g *Ingress) commentsPage(ctx context.Context, n *normalizer, c cursor, hor
 			break
 		}
 		cm := items[i]
+		if cm.UpdatedAt != nil && cm.UpdatedAt.Before(horizon.Truncate(time.Second)) {
+			continue
+		}
 		reads := n.permissionReads()
 		var o extension.Observation
 		var item string

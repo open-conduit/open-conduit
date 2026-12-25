@@ -85,10 +85,19 @@ func ProviderScheme(ref string) string {
 // DefaultKeptFinishedDays is settings.kept_finished_days when unset.
 const DefaultKeptFinishedDays = 14
 
+// DefaultReconcileSeconds is how often a source is reconciled when neither
+// its entry nor settings.reconcile_seconds says, and it asks for no other
+// pace (protocol.SourceDecl.PollIntervalSeconds).
+const DefaultReconcileSeconds = 900
+
 type Settings struct {
-	Concurrency, AdmissionLimit, ReconcileSeconds, TimeoutSeconds, KeptExecutions int
-	RetryDelaysSeconds                                                            []int
-	CausalMaxDepth, CausalPerMinute                                               int
+	Concurrency, AdmissionLimit int
+	// ReconcileSeconds is zero when unset, so the host can tell an interval
+	// the operator chose from its own (DefaultReconcileSeconds).
+	ReconcileSeconds                int
+	TimeoutSeconds, KeptExecutions  int
+	RetryDelaysSeconds              []int
+	CausalMaxDepth, CausalPerMinute int
 	// JobConcurrency bounds running job attempts (shell and other non-agent
 	// executors) apart from Concurrency, which then bounds agent turns (#13).
 	JobConcurrency int
@@ -724,7 +733,7 @@ func (c *checker) document(n *node) *Document {
 	return doc
 }
 func (c *checker) settings(n *node) Settings {
-	s := Settings{4, 0, 900, 3600, 20, []int{300, 600}, 32, 128, 4, DefaultKeptFinishedDays, 0, 0, Webhooks{}, nil, nil, BackupSettings{}, nil, SecretStoreSettings{}, nil}
+	s := Settings{4, 0, 0, 3600, 20, []int{300, 600}, 32, 128, 4, DefaultKeptFinishedDays, 0, 0, Webhooks{}, nil, nil, BackupSettings{}, nil, SecretStoreSettings{}, nil}
 	fields := []struct {
 		key string
 		dst *int
@@ -1506,13 +1515,18 @@ func (d *Document) normalized(redact bool) any {
 		scopes = append(scopes, m)
 	}
 	settings := map[string]any{
-		"concurrency": s.Concurrency, "reconcile_seconds": s.ReconcileSeconds,
+		"concurrency":     s.Concurrency,
 		"timeout_seconds": s.TimeoutSeconds, "kept_executions": s.KeptExecutions, "retry_delays_seconds": s.RetryDelaysSeconds,
 		"causal_max_depth": s.CausalMaxDepth, "causal_per_minute": s.CausalPerMinute, "job_concurrency": s.JobConcurrency,
 	}
 	// admission_limit has no default (#706): only a set one is written.
 	if s.AdmissionLimit > 0 {
 		settings["admission_limit"] = s.AdmissionLimit
+	}
+	// Likewise reconcile_seconds: writing the default would make it look
+	// like the operator's choice once the generation is read back.
+	if s.ReconcileSeconds > 0 {
+		settings["reconcile_seconds"] = s.ReconcileSeconds
 	}
 	// Only configured budgets join the hash, so configurations without them
 	// keep their generation hash.

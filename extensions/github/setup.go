@@ -223,7 +223,7 @@ func (g GitHubScope) next() []string {
 		lines = append(lines, fmt.Sprintf("open-conduit %-*s  %s", width, step[0], step[1]))
 	}
 	return append(lines, "",
-		pick+" is seen within 15 minutes, or at once after open-conduit scopes reconcile "+g.Scope+" (settings.webhooks makes that seconds).",
+		pick+" is seen within about a minute, or at once after open-conduit scopes reconcile "+g.Scope+" (settings.webhooks makes that seconds).",
 		"Nobody else's issues are picked up, and no PRs (the entry's admit.authors widens whose). Label an issue backlog, human or milestone to keep it back.")
 }
 

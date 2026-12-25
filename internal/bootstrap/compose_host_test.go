@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -150,44 +151,70 @@ func TestKnownPool(t *testing.T) {
 	}
 }
 
-// A source that declares no interval reconciles at settings.reconcile_seconds,
-// as a host that sleeps idle daemons relies on; one that declares its own
-// keeps it.
-func TestUndeclaredSourceIntervalFollowsSettings(t *testing.T) {
-	ctx := context.Background()
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "conduit.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	now := func() time.Time { return time.Unix(1700000000, 0).UTC() }
-	ingress, err := runtime.NewIngress(store, now, runtime.IngressOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Transact(ctx, storage.Guard{Now: now()}, func(tx storage.Tx) error {
-		return tx.PutScope(domain.Scope{ID: "eng", Name: "eng"}, 0)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	x := &installed{m: protocol.Manifest{Name: "acme"}}
-	d := &daemon{coord: store, now: now, log: slog.New(slog.DiscardHandler), ingress: ingress, external: externalState{packages: []*installed{x}}, nudge: make(chan struct{}, 1),
-		reported: map[string]string{}, reportedAt: map[string]time.Time{}}
-	d.publishGeneration(&config.Snapshot{Settings: config.Settings{ReconcileSeconds: 21600}}, 1)
-	src := func(name string, interval time.Duration) ingressSource {
-		return ingressSource{Name: name, Source: extension.Source{Namespace: name, ScopeID: "eng"}, Ingress: ownFamilyIngress{families: []string{"acme.hook"}}, Interval: interval}
-	}
-	d.registerSources(x, []ingressSource{src("acme/unset", 0), src("acme/own", 2*time.Minute)})
-	statuses, err := ingress.Inspect(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]time.Duration{}
-	for _, s := range statuses {
-		got[s.Name] = s.Interval
-	}
-	if got["acme/unset"] != 6*time.Hour || got["acme/own"] != 2*time.Minute {
-		t.Fatalf("intervals %v, want acme/unset 6h and acme/own 2m", got)
+// How often a source is reconciled is the operator's to say: the entry's own
+// interval wins, then settings.reconcile_seconds, as a host that sleeps idle
+// daemons relies on. With neither, a source that asks for a pace without
+// webhooks gets it only on a serve with no webhook listener (#1350), and any
+// other source keeps the host's default.
+func TestSourceIntervals(t *testing.T) {
+	const own, poll, unset = 2 * time.Minute, time.Minute, 15 * time.Minute
+	stored := config.Webhooks{Addr: "127.0.0.1:8787"}
+	for _, tc := range []struct {
+		name     string
+		o        Options
+		stored   config.Webhooks
+		settings int
+		// The interval of a source that declares nothing, one that asks for
+		// a pace without webhooks, and one whose entry sets its own as well.
+		plain, polled, entry time.Duration
+	}{
+		{name: "no listener", plain: unset, polled: poll, entry: own},
+		{name: "no listener, set", settings: 21600, plain: 6 * time.Hour, polled: 6 * time.Hour, entry: own},
+		{name: "no listener, set to the default", settings: 900, plain: unset, polled: unset, entry: own},
+		{name: "stored listener", stored: stored, plain: unset, polled: unset, entry: own},
+		{name: "stored listener, set", stored: stored, settings: 30, plain: 30 * time.Second, polled: 30 * time.Second, entry: own},
+		{name: "listener from the flags", o: Options{WebhookAddr: "127.0.0.1:0"}, plain: unset, polled: unset, entry: own},
+		{name: "stored listener, serve --no-tunnel", o: Options{NoTunnel: true}, stored: stored, plain: unset, polled: poll, entry: own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "conduit.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			now := func() time.Time { return time.Unix(1700000000, 0).UTC() }
+			ingress, err := runtime.NewIngress(store, now, runtime.IngressOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Transact(ctx, storage.Guard{Now: now()}, func(tx storage.Tx) error {
+				return tx.PutScope(domain.Scope{ID: "eng", Name: "eng"}, 0)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			x := &installed{m: protocol.Manifest{Name: "acme"}}
+			d := &daemon{o: tc.o, coord: store, now: now, log: slog.New(slog.DiscardHandler), ingress: ingress, external: externalState{packages: []*installed{x}}, nudge: make(chan struct{}, 1),
+				reported: map[string]string{}, reportedAt: map[string]time.Time{}}
+			d.hooks.stored = tc.stored
+			d.publishGeneration(&config.Snapshot{Settings: config.Settings{ReconcileSeconds: tc.settings}}, 1)
+			src := func(name string, interval, poll time.Duration) ingressSource {
+				return ingressSource{Name: name, Source: extension.Source{Namespace: name, ScopeID: "eng"}, Ingress: ownFamilyIngress{families: []string{"acme.hook"}}, Interval: interval, PollInterval: poll}
+			}
+			d.registerSources(x, []ingressSource{src("acme/plain", 0, 0), src("acme/polled", 0, poll), src("acme/entry", own, poll)})
+			statuses, err := ingress.Inspect(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]time.Duration{}
+			for _, s := range statuses {
+				got[s.Name] = s.Interval
+			}
+			want := map[string]time.Duration{"acme/plain": tc.plain, "acme/polled": tc.polled, "acme/entry": tc.entry}
+			if !maps.Equal(got, want) {
+				t.Fatalf("intervals %v, want %v", got, want)
+			}
+		})
 	}
 }
 

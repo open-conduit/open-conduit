@@ -49,7 +49,7 @@ In short, on that host:
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `settings.concurrency`, `settings.job_concurrency` | 4, 4 | agent turns and jobs at once ([capacity pools](../execution-scheduling/#capacity-pools)); a scope's `limits.concurrency` caps its share |
-| `settings.reconcile_seconds` | 900 | how often sources are read again |
+| `settings.reconcile_seconds` | unset | how often sources are read again: every 15 minutes when unset, and GitHub every minute if there is no webhook listener |
 | `serve --poll-interval` | 1s | the longest gap between passes; new input starts one at once |
 | `serve --lease-duration` | 1m | how long after a crash a running attempt waits to be recovered |
 | `settings.kept_executions`, `settings.kept_finished_days` | 20, 14 | how much run content stays on disk |

@@ -154,7 +154,7 @@ func openConfigChecked(ctx context.Context, store storage.Store, now func() time
 	if err != nil {
 		return nil, err
 	}
-	if err = c.dropImplicitAdmissionLimit(ctx); err != nil {
+	if err = c.dropImplicitDefaults(ctx); err != nil {
 		return nil, err
 	}
 	// A store last written by a version that kept no scope states gets them
@@ -614,9 +614,9 @@ func (c *ConfigService) publishLocked(ctx context.Context, s *config.Snapshot, e
 		if err = tx.Put(configNamespace, "generation/"+u64(next), s.Normalized); err != nil {
 			return err
 		}
-		// The old admission_limit default is only in generations published
-		// before this version: a 10 in this one is the operator's.
-		if err = tx.Put(configNamespace, admissionDefaultMigrated, []byte("true")); err != nil {
+		// The old defaults are only in generations published before this
+		// version: what this one holds is the operator's.
+		if err = markDefaultsMigrated(tx); err != nil {
 			return err
 		}
 		b, _ := json.Marshal(activation{Generation: next, Hash: s.Hash, ActivatedAt: c.now()})

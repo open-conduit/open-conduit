@@ -910,6 +910,9 @@ func Serve(ctx context.Context, o Options) (err error) {
 		return err
 	}
 	snapshot, generation := d.configs.Current()
+	d.hooks.mu.Lock()
+	d.hooks.stored = snapshot.Settings.Webhooks // before any source registers (takesWebhooks)
+	d.hooks.mu.Unlock()
 	// The configuration has the last word on which packages run: those its
 	// generation uses that weren't foreseen start now, and those started
 	// needlessly stop once it is active and configured.

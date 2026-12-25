@@ -967,14 +967,16 @@ func (c *Client) Reviews(ctx context.Context, repo string, n int) ([]rawComment,
 // those are refused as well, the commit's runs could not be read at all, and
 // only its statuses are known. from says which happened (RunsFrom*,
 // RunsUnreadable). A rate limit is never treated as a refusal.
-func (c *Client) checkState(ctx context.Context, repo, sha string) (runs []rawCheckRun, statuses []rawStatus, from string, err error) {
+// Either refusal is of the repository's, whatever the commit, so refused
+// keeps one for each.
+func (c *Client) checkState(ctx context.Context, repo, sha string, refused *refusals) (runs []rawCheckRun, statuses []rawStatus, from string, err error) {
 	from = RunsFromCheckRuns
-	if runs, err = c.checkRuns(ctx, repo, sha); err == nil {
+	if err = refused.ask(repo+" check runs", func() (err error) { runs, err = c.checkRuns(ctx, repo, sha); return err }); err == nil {
 		runs, err = c.newestCheckRuns(ctx, repo, sha, runs)
 	} else if IsStatus(err, http.StatusForbidden) {
 		from = RunsFromWorkflows
 		var list []workflowRun
-		if list, err = c.workflowRuns(ctx, repo, sha); refusedRead(err) {
+		if err = refused.ask(repo+" workflow runs", func() (err error) { list, err = c.workflowRuns(ctx, repo, sha); return err }); refusedRead(err) {
 			err, from = nil, RunsUnreadable
 		}
 		for _, w := range newestWorkflowRuns(list) {

@@ -43,7 +43,7 @@ Jira works the same way with `init jira` ([Linear and Jira](/open-conduit/workfl
 | `tracker.provider.project_slug` (Linear) | `init linear --teams` takes whole teams. To take one project, give the scope's route a `match` on `project` with the project's name, not its slug |
 | `tracker.required_labels` | the entry's `labels.require`, which `init github --require` sets. An issue needs one of the labels you list, where Symphony wants all of them |
 | `tracker.active_states` | for Linear, `init linear --states`; for Jira, `init jira --jql`. A GitHub issue is open or closed |
-| `polling.interval_ms` | nothing with [webhooks](/open-conduit/guides/configuration/#webhooks). Without them, `settings.reconcile_seconds`, which is 15 minutes unless you change it |
+| `polling.interval_ms` | nothing with [webhooks](/open-conduit/guides/configuration/#webhooks). Without them, GitHub is read every minute and Linear or Jira every 15 minutes. `settings.reconcile_seconds` sets one interval for all of them |
 | `hooks.after_create` | the Git workspace's [`copy` and `setup`](/open-conduit/reference/config/#git-workspaces-git). You don't clone: each issue gets a worktree of your checkout |
 | `agent.max_concurrent_agents` (10) | `settings.concurrency`. `init` writes 2 in a new config, and it is 4 if you leave it out |
 | `agent.max_turns` | nothing. An agent that ends its turn isn't started again until there is news. To cap an issue, set a [budget](/open-conduit/guides/budgets/) |

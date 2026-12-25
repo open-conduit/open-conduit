@@ -545,6 +545,33 @@ func TestHash(t *testing.T) {
 	}
 }
 
+// An unset reconcile_seconds stays unset through a stored generation, so the
+// host can tell its own default from an interval the operator chose, even one
+// of 900, which is a change to apply (#1350).
+func TestReconcileSecondsKnowsWhetherItWasSet(t *testing.T) {
+	data := example(t, "inheritance")
+	unset, err := Validate(data, registry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := Validate([]byte(strings.Replace(string(data), `"settings": {}`, `"settings": {"reconcile_seconds": 900}`, 1)), registry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.Hash == unset.Hash {
+		t.Fatal("setting reconcile_seconds to 900 changed nothing to apply")
+	}
+	for want, s := range map[int]*Snapshot{0: unset, DefaultReconcileSeconds: set} {
+		again, err := ValidateStored(s.Normalized, registry())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Settings.ReconcileSeconds != want || again.Settings.ReconcileSeconds != want || again.Hash != s.Hash {
+			t.Fatalf("reconcile_seconds %d, %d once stored; want %d", s.Settings.ReconcileSeconds, again.Settings.ReconcileSeconds, want)
+		}
+	}
+}
+
 func TestRedacted(t *testing.T) {
 	refs := []string{"cmd:printf token", "env:RETAINED", "keyring:chat_token", "file:code_token", "env:SUPPORT_KEY"}
 	m := generic(t, example(t, "workspace-free"))

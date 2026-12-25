@@ -103,13 +103,32 @@ func TestDaemonGitHubReconcileToProjection(t *testing.T) {
 	if !found {
 		t.Fatalf("doctor github check: %+v", report.Checks)
 	}
+	// Nothing set an interval and there is no webhook listener, so the
+	// repository is read each minute (#1350). With a listener it is read
+	// every 15 minutes, below.
+	paced := func(want, webhooks string) {
+		t.Helper()
+		report, err := d.c.Doctor(context.Background(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lag := check(report, "reconcile_lag"); len(lag.Items) != 1 || !strings.Contains(lag.Items[0], "(every "+want+")") {
+			t.Fatalf("reconcile_lag, want every %s: %+v", want, lag)
+		}
+		if c := check(report, "webhooks"); c.Code != webhooks {
+			t.Fatalf("webhooks: %+v, want %s", c, webhooks)
+		}
+	}
+	paced("1m0s", "reconcile_only")
 	// Restart: nothing is claimed or posted again.
 	d.kill()
+	d.extra = []string{"--webhook-addr", "127.0.0.1:0"}
 	d.start("")
 	d.settle()
 	if s := works(); len(s) != 1 || len(fake.Comments(n)) != 2 {
 		t.Fatalf("after restart: works %v comments %d", s, len(fake.Comments(n)))
 	}
+	paced("15m0s", "listening")
 }
 
 // githubToolsDaemonConfig binds the hold route and an agent stand-in (a

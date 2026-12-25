@@ -53,6 +53,10 @@ type RequiredChecks struct {
 // fail a scan; rate limits and other failures are errors, so no absence of a
 // requirement is inferred from them.
 func (c *Client) RequiredChecks(ctx context.Context, repo, branch string) (RequiredChecks, error) {
+	return c.requiredChecks(ctx, repo, branch, nil)
+}
+
+func (c *Client) requiredChecks(ctx context.Context, repo, branch string, refused *refusals) (RequiredChecks, error) {
 	name := escapePath(branch)
 	type check struct {
 		Context string `json:"context"`
@@ -79,7 +83,10 @@ func (c *Client) RequiredChecks(ctx context.Context, repo, branch string) (Requi
 			} `json:"required_status_checks"`
 		} `json:"protection"`
 	}
-	_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/branches/%s", name), nil, &b)
+	err := refused.ask(repo+" branch "+branch, func() error {
+		_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/branches/%s", name), nil, &b)
+		return err
+	})
 	switch {
 	case err == nil:
 		out.From = append(out.From, RequiredFromProtection)
@@ -98,12 +105,17 @@ func (c *Client) RequiredChecks(ctx context.Context, repo, branch string) (Requi
 
 	// Rulesets are not on every plan: a private repository on GitHub Free
 	// answers 403.
-	rules, err := all[struct {
+	type rule struct {
 		Type       string `json:"type"`
 		Parameters struct {
 			RequiredStatusChecks []check `json:"required_status_checks"`
 		} `json:"parameters"`
-	}](ctx, c, repo, repoPath(repo, "/rules/branches/%s", name))
+	}
+	var rules []rule
+	err = refused.ask(repo+" rulesets "+branch, func() (err error) {
+		rules, err = all[rule](ctx, c, repo, repoPath(repo, "/rules/branches/%s", name))
+		return err
+	})
 	switch {
 	case err == nil:
 		out.From = append(out.From, RequiredFromRulesets)
@@ -138,7 +150,7 @@ func (n *normalizer) requiredChecks(ctx context.Context, base string) (RequiredC
 	if ok {
 		return r, nil
 	}
-	r, err := n.c.RequiredChecks(ctx, n.s.Repo, base)
+	r, err := n.c.requiredChecks(ctx, n.s.Repo, base, n.refused)
 	if err != nil {
 		return RequiredChecks{}, err
 	}
