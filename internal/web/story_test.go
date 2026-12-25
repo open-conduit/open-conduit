@@ -47,6 +47,9 @@ func TestMessageBoxIsOfferedWhereItIsRead(t *testing.T) {
 
 func TestCameOf(t *testing.T) {
 	said := storyItem{Kind: "said", Speaker: "work", At: 15, Text: "replied", Body: "answer"}
+	worded := stretch{A: 10, B: 20, Summary: "Triaged.", Result: "result", worded: true, lead: "Triaged."}
+	value := stretch{A: 10, B: 20, Summary: "Triaged.", Result: "{}", lead: "Triaged."}
+	failed := stretch{A: 10, B: 20, Tone: "fail", Summary: "Gave up.", Result: "result", worded: true}
 	for name, c := range map[string]struct {
 		story []storyItem
 		runs  []stretch
@@ -59,10 +62,18 @@ func TestCameOf(t *testing.T) {
 		"refused a runner":       {nil, []stretch{{A: 10, B: 20, Refused: true, Summary: "No runner."}, {A: 30}}, cameView{}},
 		"refused after a run":    {nil, []stretch{{A: 10, B: 20, Summary: "Merged."}, {A: 30, B: 40, Refused: true, Summary: "No runner."}}, cameView{At: 20, Body: string(prose("Merged."))}},
 		"refused after failing":  {nil, []stretch{{A: 10, B: 20, Tone: "fail", Summary: "No key."}, {A: 30, B: 40, Refused: true, Summary: "No runner."}}, cameView{Since: "No key.", Failed: true}},
+		"a result":               {nil, []stretch{worded}, cameView{At: 20, Summary: "Triaged.", Body: "result"}},
+		"a result, then a run":   {nil, []stretch{worded, {A: 30, B: 40, Summary: "Merged."}}, cameView{At: 20, Summary: "Triaged.", Body: "result", Since: "Merged."}},
+		"a result, and running":  {nil, []stretch{worded, {A: 30}}, cameView{At: 20, Summary: "Triaged.", Body: "result"}},
+		"a result after a reply": {[]storyItem{said}, []stretch{worded}, cameView{At: 20, Summary: "Triaged.", Body: "result"}},
+		"a reply after a result": {[]storyItem{{Kind: "said", Speaker: "work", At: 35, Text: "replied", Body: "answer"}}, []stretch{worded, {A: 30, B: 40}}, cameView{At: 35, Text: "replied", Body: "answer"}},
+		"a value":                {nil, []stretch{value}, cameView{At: 20, Summary: "Triaged.", Body: "{}"}},
+		"a value after a reply":  {[]storyItem{said}, []stretch{value}, cameView{At: 15, Text: "replied", Body: "answer"}},
+		"failed with a result":   {nil, []stretch{failed}, cameView{At: 20, Body: "result", Since: "Gave up.", Failed: true}},
 		"an old failure is past": {nil, []stretch{{A: 10, B: 20, Tone: "fail", Summary: "No key."}, {A: 30, B: 40}}, cameView{}},
 	} {
 		got := cameOf(c.story, c.runs)
-		if got.At != c.want.At || got.Text != c.want.Text || got.Body != c.want.Body || got.Since != c.want.Since || got.Failed != c.want.Failed {
+		if got.At != c.want.At || got.Text != c.want.Text || got.Summary != c.want.Summary || got.Body != c.want.Body || got.Since != c.want.Since || got.Failed != c.want.Failed {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}

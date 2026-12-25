@@ -1,0 +1,155 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-answer",
+  "now": 1793188800000,
+  "title": "Triage the export timeout",
+  "needs_you": 0,
+  "work": {
+    "asked": "1.1",
+    "id": "w-answer",
+    "title": "Triage the export timeout",
+    "ref": "manual",
+    "scope": "shop",
+    "scope_name": "Shop",
+    "requester": "priya",
+    "group": "closed",
+    "kind": "completed",
+    "label": "Completed",
+    "line": "Triaged the export timeout as a regression and drafted a reply.",
+    "since": 1793016180000,
+    "life": {
+      "start": 1793016000000,
+      "end": 1793016180000,
+      "ran": 120000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1793016060000,
+          "b": 1793016180000,
+          "tone": "run"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "Finished Work cannot be retried"
+      },
+      {
+        "label": "Hold",
+        "note": "Finished Work cannot be held"
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "note": "Finished Work has no session to attach to"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "note": "No turn is running or parked",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "note": "Already finished",
+        "destructive": true
+      }
+    ],
+    "state": "completed",
+    "revision": "4",
+    "work_kind": "manual.task",
+    "created": 1793016000000,
+    "keys": [
+      "w-answer"
+    ],
+    "links": [],
+    "summary": "Triaged the export timeout as a regression and drafted a reply.",
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Started",
+        "type": "core.work.created",
+        "a": 1793016060000,
+        "b": 1793016180000,
+        "tone": "run",
+        "summary": "Triaged the export timeout as a regression and drafted a reply.",
+        "result": "\u003cdiv class=\"prose\"\u003e\u003cp class=\"h\"\u003eTriage\u003c/p\u003e\u003cp\u003e\u003cstrong\u003eHigh priority\u003c/strong\u003e: exports over 10,000 rows have timed out since the last release.\u003c/p\u003e\u003cul\u003e\u003cli\u003eThe new \u0026lt;b\u0026gt;totals\u0026lt;/b\u0026gt; query reads every order once per row.\u003c/li\u003e\u003cli\u003eSmaller exports still finish, but take four times as long.\u003c/li\u003e\u003cli\u003eNothing is lost: the export can be run again.\u003c/li\u003e\u003c/ul\u003e\u003cp class=\"h\"\u003eReply to send\u003c/p\u003e\u003cp\u003eHi Priya,\u003c/p\u003e\u003cp\u003eThanks for the report. Exports of more than 10,000 rows stop after 30 seconds because of a change in our last release. We are fixing it now, and nothing in your orders has been lost or changed.\u003c/p\u003e\u003cp\u003eUntil then, export one month at a time:\u003c/p\u003e\u003col\u003e\u003cli\u003eOpen \u003cstrong\u003eOrders\u003c/strong\u003e and choose \u003cstrong\u003eLast month\u003c/strong\u003e.\u003c/li\u003e\u003cli\u003eChoose \u003cstrong\u003eExport\u003c/strong\u003e, then CSV.\u003c/li\u003e\u003cli\u003eDo the same for each month you need.\u003c/li\u003e\u003c/ol\u003e\u003cp\u003eIf you need a longer export before then, reply here and we will run it for you.\u003c/p\u003e\u003cp\u003eI will write again when the fix is out.\u003c/p\u003e\u003c/div\u003e"
+      }
+    ],
+    "request": {
+      "who": "priya",
+      "at": 1793016000000,
+      "text": "asked for this",
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eTriage the report that exports time out, and draft a reply.\u003c/p\u003e\u003c/div\u003e"
+    },
+    "came": {
+      "at": 1793016180000,
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp class=\"h\"\u003eTriage\u003c/p\u003e\u003cp\u003e\u003cstrong\u003eHigh priority\u003c/strong\u003e: exports over 10,000 rows have timed out since the last release.\u003c/p\u003e\u003cul\u003e\u003cli\u003eThe new \u0026lt;b\u0026gt;totals\u0026lt;/b\u0026gt; query reads every order once per row.\u003c/li\u003e\u003cli\u003eSmaller exports still finish, but take four times as long.\u003c/li\u003e\u003cli\u003eNothing is lost: the export can be run again.\u003c/li\u003e\u003c/ul\u003e\u003cp class=\"h\"\u003eReply to send\u003c/p\u003e\u003cp\u003eHi Priya,\u003c/p\u003e\u003cp\u003eThanks for the report. Exports of more than 10,000 rows stop after 30 seconds because of a change in our last release. We are fixing it now, and nothing in your orders has been lost or changed.\u003c/p\u003e\u003cp\u003eUntil then, export one month at a time:\u003c/p\u003e\u003col\u003e\u003cli\u003eOpen \u003cstrong\u003eOrders\u003c/strong\u003e and choose \u003cstrong\u003eLast month\u003c/strong\u003e.\u003c/li\u003e\u003cli\u003eChoose \u003cstrong\u003eExport\u003c/strong\u003e, then CSV.\u003c/li\u003e\u003cli\u003eDo the same for each month you need.\u003c/li\u003e\u003c/ol\u003e\u003cp\u003eIf you need a longer export before then, reply here and we will run it for you.\u003c/p\u003e\u003cp\u003eI will write again when the fix is out.\u003c/p\u003e\u003c/div\u003e",
+      "summary": "Triaged the export timeout as a regression and drafted a reply."
+    },
+    "story": [
+      {
+        "kind": "said",
+        "at": 1793016000000,
+        "event": "w-answer-e1",
+        "type": "core.work.created",
+        "speaker": "person",
+        "who": "priya",
+        "text": "asked for this",
+        "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eTriage the report that exports time out, and draft a reply.\u003c/p\u003e\u003c/div\u003e"
+      },
+      {
+        "kind": "run",
+        "at": 1793016060000,
+        "text": "",
+        "turn": 1,
+        "segment": 1
+      }
+    ],
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-answer/1",
+        "state": "completed",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [
+      {
+        "id": "w-answer-e1",
+        "sequence": "3",
+        "type": "core.work.created",
+        "woke": "Started",
+        "source": "core",
+        "at": 1793016000000,
+        "received_at": 1793016000000,
+        "effect": "routed",
+        "turn": 1
+      }
+    ],
+    "related": [],
+    "facts": {
+      "scope_name": "Shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}

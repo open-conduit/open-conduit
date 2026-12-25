@@ -170,6 +170,8 @@ export interface Stretch {
   then?: string;
   failure?: Failure;
   report?: string;
+  /** What it handed back to whoever asked for the Work. */
+  result?: string;
   /** It never started, for want of a runner. */
   refused?: boolean;
   /** What became of a run that failed or was refused. */
@@ -294,6 +296,8 @@ export interface Detail extends Row {
     at?: number;
     text?: string;
     body?: string;
+    /** The run's own line about body, when that is its result. */
+    summary?: string;
     since?: string;
     failed?: boolean;
     links?: Link[];

@@ -111,6 +111,11 @@ export function Came({ work, now }: { work: Detail; now: number }) {
           <time>{clock(c.at, now)}</time>
         </p>
       )}
+      {c.summary && (
+        <p className="said">
+          <Inline text={c.summary} />
+        </p>
+      )}
       {c.body && <Clamped html={c.body} />}
       {c.since && (
         <p className="said">
@@ -278,6 +283,12 @@ function Run({ s, why, turn, latest, now, open, onOpen }: RunProps) {
           <details className="report">
             <summary className="link-btn">Report</summary>
             <Prose html={s.report} />
+          </details>
+        )}
+        {s.result && (
+          <details className="report">
+            <summary className="link-btn">Answer</summary>
+            <Prose html={s.result} />
           </details>
         )}
         {turn && latest && (open || starting) && <Launches turn={turn} />}

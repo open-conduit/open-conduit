@@ -115,6 +115,9 @@ type stretch struct {
 	Failure *failureNote `json:"failure,omitempty"`
 	// Report is the write-up the run left, as HTML.
 	Report string `json:"report,omitempty"`
+	// Result is what the run handed back to whoever asked for the Work
+	// (domain.TurnDeclaration.Result), as HTML.
+	Result string `json:"result,omitempty"`
 	// Refused is that it came to nothing and is tried again: it never
 	// started, for want of a runner (client.Run.NoCapacity), or it stopped
 	// at its account's usage limit (client.Run.UsageLimited).
@@ -125,6 +128,10 @@ type stretch struct {
 	// usage limit stopped it.
 	event   string
 	limited bool
+	// worded is that Result is the agent's words, not another JSON value,
+	// and lead the summary to show above it, when that adds something.
+	worded bool
+	lead   string
 }
 
 // turnView is a run's record: what it ran on and what it used.
@@ -366,6 +373,14 @@ func (m rowMaker) stretches(t turnInfo, types map[string]string, waits []client.
 		last.Summary, last.Failure = t.Outcome.Summary, failureOf(&t)
 		if r := outcomeReport(t.Outcome); r != "" {
 			last.Report = string(prose(r))
+		}
+		if r, worded := resultOf(t.declared()); r != "" {
+			last.Result, last.worded = string(prose(r)), worded
+			// A failure's summary is told as the failure, and one cut from
+			// the result's own start would say it twice.
+			if tone != "fail" && !strings.HasPrefix(r, strings.TrimSpace(t.Outcome.Summary)) {
+				last.lead = t.Outcome.Summary
+			}
 		}
 	case t.State != "parked":
 		last.Summary = sentence(t.State)

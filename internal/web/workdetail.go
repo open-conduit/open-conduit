@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/domain"
 )
 
 // workData is what a Work's page is built from.
@@ -322,6 +323,24 @@ func outcomeReport(o *client.Outcome) string {
 		return ""
 	}
 	return strings.TrimSpace(d.Report)
+}
+
+// unescaped undoes the escapes Go's encoder puts in JSON for HTML's sake; an
+// escaped backslash is read first, so what follows one is left alone.
+var unescaped = strings.NewReplacer(`\\`, `\\`, `\u003c`, "<", `\u003e`, ">", `\u0026`, "&")
+
+// resultOf is a turn's result as Markdown, "" when it has none, and whether it
+// is words: any other JSON value is a block of code, indented to read.
+func resultOf(d domain.TurnDeclaration) (text string, worded bool) {
+	if !d.HasResult() {
+		return "", false
+	}
+	if json.Unmarshal(d.Result, &text) == nil {
+		text = strings.TrimSpace(text)
+		return text, text != ""
+	}
+	text, _ = jsonText(d.Result)
+	return "```\n" + unescaped.Replace(text) + "\n```", false
 }
 
 // launchesOf is each of the run's segments' launches. A launch's time runs

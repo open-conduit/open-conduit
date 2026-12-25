@@ -282,6 +282,42 @@ func TestRunShowsItsReport(t *testing.T) {
 	}
 }
 
+// TestWorkShowsItsResult (#1496): what came of Work whose outcome has a result
+// is that result, below the run's summary, whatever JSON value it is.
+func TestWorkShowsItsResult(t *testing.T) {
+	const summary = "Triaged the report."
+	for name, c := range map[string]struct {
+		schema, data string
+		// lead is the line above body, both of what came of it, and run what
+		// the run itself shows; each is part of the HTML, "" for none.
+		lead, body, run string
+	}{
+		"words":                    {"core.turn.v1", `{"result":"## Reply\n\n**Sorry** about <b>that</b>."}`, summary, "<strong>Sorry</strong> about &lt;b&gt;that&lt;/b&gt;.", "<strong>Sorry</strong>"},
+		"words and a report":       {"core.turn.v1", `{"result":"The answer.","report":"The report."}`, summary, "The answer.", "The answer."},
+		"words the summary starts": {"core.turn.v1", `{"result":"Triaged the report. It is a bug."}`, "", "Triaged the report. It is a bug.", "It is a bug."},
+		"an object":                {"core.turn.v1", `{"result":{"z":"a \u003c b","n":[1,2],"p":"\\u003c"}}`, summary, "<pre><code>{\n  &#34;z&#34;: &#34;a &lt; b&#34;,\n  &#34;n&#34;: [\n    1,\n    2\n  ],\n  &#34;p&#34;: &#34;\\\\u003c&#34;\n}</code></pre>", "<pre><code>"},
+		"a number":                 {"core.turn.v1", `{"result":42}`, summary, "<pre><code>42</code></pre>", "42"},
+		"false":                    {"core.turn.v1", `{"result":false}`, summary, "<pre><code>false</code></pre>", "false"},
+		"an object and a report":   {"core.turn.v1", `{"result":{"ok":true},"report":"The report."}`, "", "The report.", "true"},
+		"null":                     {"core.turn.v1", `{"result":null}`, "", summary, ""},
+		"blank":                    {"core.turn.v1", `{"result":" \n"}`, "", summary, ""},
+		"none":                     {"core.turn.v1", `{"status":"done"}`, "", summary, ""},
+		"another schema's":         {"acme.result.v1", `{"result":"Not a turn's."}`, "", summary, ""},
+	} {
+		f, s, h := setup(t)
+		f.runs[0].Outcome = &client.Outcome{Kind: "completed", Summary: summary, Data: &client.Payload{Schema: c.schema, Data: []byte(c.data)}}
+		f.runs[0].FinishedAt = "2026-10-28T00:10:00Z"
+		f.runs, f.events = f.runs[:1], nil
+		w := viewAt(t, h, s, "/work?id="+f.runs[0].WorkID).Work
+		if w.Came.Summary != c.lead || !strings.Contains(w.Came.Body, c.body) || w.Came.Since != "" {
+			t.Errorf("%s: came %+v", name, w.Came)
+		}
+		if r := w.Runs[0]; r.Summary != summary || !strings.Contains(r.Result, c.run) || (r.Result == "") != (c.run == "") {
+			t.Errorf("%s: run %+v", name, r)
+		}
+	}
+}
+
 // TestRunShowsItsLaunchPhases (#456): a run shows where its launch's time
 // went, phase by phase, with each phase's time and any failure, and a
 // relaunch after a lost lease under its own label.

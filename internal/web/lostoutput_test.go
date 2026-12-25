@@ -26,3 +26,21 @@ func TestConversationSaysWhatWasLost(t *testing.T) {
 		}
 	}
 }
+
+// #1496: a transcript in a form that isn't read as activity is pointed to,
+// not said to be nothing.
+func TestActivityPointsToATranscriptItCannotRead(t *testing.T) {
+	s, err := New(newFake(), Options{Addr: addr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := parseConversation(`{"role":"assistant","content":"Done."}`, 0, "")
+	var b strings.Builder
+	a := activity{Run: client.Run{Execution: client.Execution{ID: "r", State: "completed"}}, Conv: &c}
+	if err := s.template("view", httptest.NewRequest("GET", "/", nil)).ExecuteTemplate(&b, "conversation", a); err != nil {
+		t.Fatal(err)
+	}
+	if out := b.String(); !strings.Contains(out, `href="/output?run=r&amp;pick=transcript"`) || strings.Contains(out, "recorded no activity") {
+		t.Errorf("activity:\n%s", out)
+	}
+}
