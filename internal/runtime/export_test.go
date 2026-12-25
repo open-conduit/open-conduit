@@ -111,3 +111,6 @@ func RefuseTimerAsBefore(tx storage.Tx, id domain.ID) error {
 	}
 	return putJSON(tx, timerFiringNamespace, firingKey(id, timer.Revision), timerFiring{TimerID: id, Revision: timer.Revision, ParentID: timer.Event.CausationID, Rejected: true})
 }
+
+// Identity is the key a record is kept under, for a test that seeds one.
+func Identity(parts ...string) string { return identity(parts...) }

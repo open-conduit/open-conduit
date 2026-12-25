@@ -249,7 +249,7 @@ Run them on a quiet host, by hand.
 | `make load-ingress` | webhook deliveries at fixed rates | `OC_LOAD_RATES`, `OC_LOAD_DELIVERIES` |
 | `make load-scheduler` | each step from an Event to a launched attempt | `OC_LOAD_RATES`, `OC_LOAD_EVENTS`, `OC_LOAD_HISTORY` |
 | `make load-contention` | reads and deliveries together, then SQLite benchmarks | `OC_LOAD_DURATION` |
-| `make load-writer` | the longest holds of the writer on a large database | `OC_LOAD_MB`, `OC_LOAD_SECONDS` |
+| `make load-writer` | the longest holds of the writer on a large database | `OC_LOAD_MB`, `OC_LOAD_SECONDS`, `OC_LOAD_ATTEMPTS` |
 | `make load-recovery` | a crash and an outage's backlog | `OC_RECOVERY_EVENTS`, `OC_RECOVERY_WORK`, `OC_RECOVERY_TIMERS`, `OC_RECOVERY_RUNNING` |
 | `make load-idle` | start-up, idle CPU and memory | `OC_LOAD_HISTORY`, `OC_LOAD_DURATION` |
 | `make load-soak` | full load over time | `OC_SOAK_DURATION`, `OC_SOAK_INTERVAL` |
