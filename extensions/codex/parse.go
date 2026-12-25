@@ -88,6 +88,9 @@ type parsed struct {
 	// Last is the last message of the last turn, once that turn has
 	// completed: a structured turn's status.
 	Last string
+	// Unanswered are the toolbelt calls the segment's turns ended without an
+	// answer to (unanswered.go).
+	Unanswered []toolCall
 }
 
 type codexEvent struct {
@@ -103,8 +106,13 @@ type codexEvent struct {
 		OutputTokens      int64 `json:"output_tokens"`
 	} `json:"usage"`
 	Item *struct {
+		ID   string `json:"id"`
 		Type string `json:"type"`
 		Text string `json:"text"`
+		// An mcp_tool_call's.
+		Server    string          `json:"server"`
+		Tool      string          `json:"tool"`
+		Arguments json.RawMessage `json:"arguments"`
 	} `json:"item"`
 	// Inputs are what a driver's own event is about (takenEvent,
 	// consumedEvent).
@@ -124,6 +132,7 @@ func parseEvents(path, thread string, total Tokens) parsed {
 	}
 	defer f.Close()
 	last := ""
+	var calls openCalls
 	for line := range lines(f) {
 		var ev codexEvent
 		if json.Unmarshal(line, &ev) != nil {
@@ -142,6 +151,9 @@ func parseEvents(path, thread string, total Tokens) parsed {
 			p.Last = ""
 		case "turn.started":
 			p.Turns++
+			// The turn before took its MCP server with it, and codex numbers
+			// each turn's items afresh.
+			p.Unanswered = append(p.Unanswered, calls.drop()...)
 			p.Failed, p.Error = false, ""
 			last, p.Last = "", ""
 		case "turn.completed":
@@ -160,10 +172,15 @@ func parseEvents(path, thread string, total Tokens) parsed {
 			if p.Error == "" {
 				p.Error = ev.Message
 			}
+		case "item.started":
+			if ev.Item != nil && ev.Item.Type == "mcp_tool_call" && ev.Item.Server == mcpServer {
+				calls.made(ev.Item.ID, newToolCall(ev.Item.Tool, ev.Item.Arguments))
+			}
 		case "item.completed":
 			if ev.Item == nil {
 				continue
 			}
+			calls.answered(ev.Item.ID)
 			switch ev.Item.Type {
 			case "agent_message":
 				p.Text, last = ev.Item.Text, ev.Item.Text
@@ -172,6 +189,7 @@ func parseEvents(path, thread string, total Tokens) parsed {
 			}
 		}
 	}
+	p.Unanswered = append(p.Unanswered, calls.drop()...)
 	return p
 }
 

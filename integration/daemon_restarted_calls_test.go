@@ -39,6 +39,15 @@ type restartedCall struct {
 // api is the GitHub it is told of, the fake itself unless given.
 func newRestartedCall(t *testing.T, fake *githubtest.Server, api, call, fault string) *restartedCall {
 	t.Helper()
+	return newRestartedAgent(t, fake, api, fault, func(d *drill, binding map[string]any) {
+		binding["config"] = map[string]any{"command": fmt.Sprintf(restartedCallScript, call), "env": map[string]string{"DRILL_DIR": d.root}}
+	})
+}
+
+// newRestartedAgent is newRestartedCall with the agent bind makes the binding
+// run, which says it is ready to make its call.
+func newRestartedAgent(t *testing.T, fake *githubtest.Server, api, fault string, bind func(*drill, map[string]any)) *restartedCall {
+	t.Helper()
 	d := &restartedCall{drill: newDrill(t), fake: fake}
 	d.environ = []string{"OC_TEST_GITHUB_TOKEN=tok"} // not t.Setenv, which parallel tests can't use
 	d.issue = fake.OpenIssue("Header wobbles", "", githubtest.User{Login: "alice", Type: "User"}, "bug")
@@ -51,7 +60,7 @@ func newRestartedCall(t *testing.T, fake *githubtest.Server, api, call, fault st
 	binding := scope["bindings"].([]any)[0].(map[string]any)
 	ops := []string{"read_context", "declare_outcome", "github.wait", "github.issue.comment"}
 	scope["authorization"].(map[string]any)["operations"], binding["operations"] = ops, ops
-	binding["config"] = map[string]any{"command": fmt.Sprintf(restartedCallScript, call), "env": map[string]string{"DRILL_DIR": d.root}}
+	bind(d.drill, binding)
 	raw, _ := json.Marshal(cfg)
 	if err := os.WriteFile(d.config, raw, 0o600); err != nil {
 		t.Fatal(err)

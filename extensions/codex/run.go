@@ -291,6 +291,9 @@ type resultFields struct {
 	total Tokens
 	// handoff is the last completed turn's note, for the Work's next thread.
 	handoff string
+	// unanswered are the toolbelt calls the segment left without an answer,
+	// for the Work's next turn.
+	unanswered []toolCall
 	// Report is the status's write-up for the operator.
 	Report    string  `json:"report,omitempty"`
 	Kind      string  `json:"kind,omitempty"`
@@ -361,6 +364,11 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 	p := rn.parse(turn)
 	f.Turns, f.ToolCalls, f.Tokens, f.total = p.Turns, p.ToolCalls, p.Tokens, p.Total
 	f.Kind = turn.Kind
+	f.unanswered = p.Unanswered
+	if p.Turns == 0 {
+		// Codex never started, so what the turn was to be told still is.
+		f.unanswered = turn.Unanswered
+	}
 	s := statusOf(p.Last)
 	if s != nil {
 		f.handoff = s.Handoff
@@ -407,6 +415,15 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 			return failed(summary)
 		}
 		return failed(msg)
+	}
+	if len(p.Unanswered) > 0 {
+		// Whatever the turn says it did, it ended before these were done, or
+		// before it could know. Only the wait of one that parked the Work
+		// needs nothing more, and core goes by that wait, not by this.
+		f.Reason = "unanswered_call"
+		now := e.o.Now()
+		out, f, _, _ := failed("codex ended its turn before the toolbelt answered " + callNames(p.Unanswered))
+		return out, f, &extension.RetryHint{ResetAt: &now}, nil
 	}
 	if !turn.Structured {
 		f.Reason = "result"
@@ -519,7 +536,7 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			rn.mu.Lock()
 			by := writer{Attempt: turn.Attempt, Epoch: rn.epoch}
 			rn.mu.Unlock()
-			if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, Limited: f.Limited, Taken: rn.consumed(), By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
+			if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, Limited: f.Limited, Taken: rn.consumed(), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
 				return extension.Result{}, err
 			}
 		}

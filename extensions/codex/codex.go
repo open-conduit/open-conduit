@@ -223,6 +223,8 @@ type turnRecord struct {
 	StatusSchema string `json:"status_schema,omitempty"`
 	// Asks is the binding's Config.Asks at launch.
 	Asks modelprovider.Asks `json:"asks,omitempty"`
+	// Unanswered are the calls of an earlier turn this one is told of.
+	Unanswered []toolCall `json:"unanswered,omitempty"`
 	// Streams says the segment's driver gives codex's events as its output.
 	// Without it an older version launched the segment, whose driver leaves
 	// them in the run directory (run.older).
@@ -242,17 +244,18 @@ type workspaceRecord struct {
 
 // Run starts a new attempt segment.
 func (e *Executor) Run(ctx context.Context, r extension.RunRequest) (extension.RunHandle, error) {
-	return e.launch(ctx, r)
+	return e.launch(ctx, r, false)
 }
 
 // Resume relaunches a parked attempt as a new segment on the Work's thread.
 func (e *Executor) Resume(ctx context.Context, r extension.RunRequest, _ domain.Payload) (extension.RunHandle, error) {
-	return e.launch(ctx, r)
+	return e.launch(ctx, r, true)
 }
 
 // launch persists recovery intent before starting any process, so a crash
-// can never leave an unacknowledged launch that recovery cannot find.
-func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extension.RunHandle, error) {
+// can never leave an unacknowledged launch that recovery cannot find. parked
+// says the attempt's last segment ended in a wait, which has woken.
+func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bool) (extension.RunHandle, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -401,6 +404,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not read the Work's thread")
 	}
+	if parked {
+		// The wait landed, answered or not, and the toolbelt takes a turn's
+		// calls in order, so those before it were answered.
+		rec.Unanswered = nil
+	}
 	home := codexHome(env)
 	thread, kind, reason := rec.next(cfg, e.o.Now(), func(id string) bool { return sessionFiled(home, id) })
 	var total Tokens
@@ -428,6 +436,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		inputs = extension.MergeInputs(inputs, rec.Taken)
 	}
 	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(inputs))
+	text = strings.TrimSpace(unansweredNote(rec.Unanswered) + "\n\n" + text)
 	text = strings.TrimSpace(text + "\n\n" + held.AskNote(thread != ""))
 	if held.Remade {
 		text = strings.TrimSpace(text + "\n\n" + remadeNote(held.RemadeNote))
@@ -454,7 +463,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if err = writeJSON(filepath.Join(rn.records, specFile), spec); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asks: cfg.Asks, Streams: true}
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true}
 	if err = writeJSON(filepath.Join(rn.records, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}

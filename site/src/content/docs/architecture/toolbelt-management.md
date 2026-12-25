@@ -45,6 +45,7 @@ A refused call tells an executor only what it can act on:
 The `os` command retries `authority_recovering` by itself for up to 30 seconds, with the same request ID.
 It also waits up to 10 minutes for a daemon that is restarting, so a call made during an upgrade is answered by the next daemon.
 An executor whose agent gives up on a tool call sooner than that must raise its limit (`extension.MaxToolCall`).
+One whose agent can end its turn with a call still unanswered must fail that turn, because the call may never have reached the host.
 The host never says "recovering" once an extension's handler has started, because its effect may have happened.
 
 Each refusal of a genuine token is recorded as `toolbelt.rejected`.

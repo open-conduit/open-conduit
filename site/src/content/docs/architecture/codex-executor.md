@@ -69,6 +69,7 @@ The segment's last turn decides:
 | `building`, `review`, `help`, `done` | handoff |
 | The agent called `wait` | waiting; the wake resumes the thread |
 | No status, or an unknown one | failed (`no_status`) |
+| A toolbelt call was still unanswered | failed (`unanswered_call`), retried at once; the next turn is told which call |
 | An error or a non-zero exit | failed (`error`) |
 | Codex couldn't be started | failed (`start_failed`) |
 | A usage limit | failed (`usage_limit`), spending no retry; the Work is [held until the limit lifts](../execution-scheduling/#usage-limits) and then resumes the thread |
