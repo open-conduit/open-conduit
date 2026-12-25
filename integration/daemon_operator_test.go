@@ -271,7 +271,7 @@ func TestDaemonFreshInstallGitHubIssue(t *testing.T) {
 		t.Fatalf("a posted claim created Work: %+v", forged)
 	}
 	var claim client.ActionResult
-	o.must(&claim, "claim", "eng#"+itoa(later))
+	o.must(&claim, "claim", itoa(later)) // eng is the only scope that offers one
 	if claim.Event.Type != "github.claim.requested" || claim.Event.Source != "core.action" {
 		t.Fatalf("claim event: %+v", claim)
 	}

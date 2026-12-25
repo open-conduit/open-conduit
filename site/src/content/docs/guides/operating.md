@@ -76,7 +76,7 @@ Every change (run again, rebind, send a wake event, hold, release, interrupt or 
 ## The same controls on the command line
 
 ```sh
-open-conduit claim 12                                # claim issue #12 by hand
+open-conduit claim 12                                # start work on issue #12 by hand (web#12 when several scopes offer a claim)
 open-conduit actions list --work ID                  # what extensions offer on a Work now
 open-conduit work list --state waiting
 open-conduit work retry ID
