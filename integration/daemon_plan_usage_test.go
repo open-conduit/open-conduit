@@ -30,9 +30,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
 `
 
 // planDrill is a daemon whose one team, claude, has an agent on a Claude plan
-// and one on an API key, and whose other, codex, has one on a Codex login. A
-// job in each of ops, which reads claude's scope, and nosy, which reads no
-// other, asks for the plans.
+// and one on an API key, and whose other, codex, has one on a Codex login. Two
+// teams under claude inherit its agents: same as they are, and own with a plan
+// of its own behind the secret's name. A job in each of ops, which reads
+// claude's scope, and nosy, which reads no other, asks for the plans.
 func planDrill(t *testing.T) *limitDrill {
 	t.Helper()
 	d := &limitDrill{drill: newDrill(t), reset: time.Now().Add(50 * time.Hour).Truncate(time.Second)}
@@ -57,14 +58,17 @@ func planDrill(t *testing.T) *limitDrill {
 			"config": map[string]any{"command": "os call plan.usage > \"$OUT\"\nos outcome completed --summary asked --request-id done > /dev/null\n", "env": map[string]string{"OUT": filepath.Join(d.root, "asked-"+id)}}}
 	}
 	scope := func(id string, reads []string, refs map[string]any, bindings ...map[string]any) map[string]any {
-		return map[string]any{"id": id, "name": id, "authorization": map[string]any{"connections": []any{}, "operations": ops, "read_scopes": reads}, "bindings": bindings, "routes": []any{}, "secret_refs": refs}
+		return map[string]any{"id": id, "name": id, "authorization": map[string]any{"connections": []any{}, "operations": ops, "read_scopes": reads}, "bindings": append([]map[string]any{}, bindings...), "routes": []any{}, "secret_refs": refs}
 	}
+	under := func(parent string, scope map[string]any) map[string]any { scope["parent"] = parent; return scope }
 	cfg, _ := json.Marshal(map[string]any{
 		"version": 1, "settings": map[string]any{"retry_delays_seconds": []int{}, "secret_store": map[string]any{"scheme": "file"}}, "connections": []any{},
 		"scopes": []any{
 			scope("claude", []string{}, map[string]any{"claude-plan": "stored:claude-plan", "claude-key": "stored:claude-key"},
 				agent("plan", "claude-code", map[string]string{"claude-plan": "CLAUDE_CODE_OAUTH_TOKEN"}, map[string]any{"binary": claude, "env": env}),
 				agent("api", "claude-code", map[string]string{"claude-key": "ANTHROPIC_API_KEY"}, map[string]any{"binary": claude, "env": env})),
+			under("claude", scope("same", []string{}, map[string]any{})),
+			under("claude", scope("own", []string{}, map[string]any{"claude-plan": "stored:own-plan"})),
 			scope("codex", []string{}, map[string]any{}, agent("agent", "codex", map[string]string{}, map[string]any{"binary": codex, "env": env})),
 			scope("ops", []string{"claude"}, map[string]any{}, ask("ops")),
 			scope("nosy", []string{}, map[string]any{}, ask("nosy")),
@@ -76,6 +80,7 @@ func planDrill(t *testing.T) *limitDrill {
 	d.start("")
 	d.secret("claude-plan", "plan-one")
 	d.secret("claude-key", "key-one")
+	d.secret("own-plan", "plan-own")
 	return d
 }
 
@@ -166,6 +171,24 @@ func TestPlanUsage(t *testing.T) {
 	if got := said(d.c); got != plan("63%") {
 		t.Fatalf("after figures nobody can read:\n got %s\nwant %s", got, plan("63%"))
 	}
+
+	// A team that inherits the agent is on its account, unless the secret is
+	// another there: that account is shown too, with the team's own agent.
+	d.turn("inherited", "same", "plan")
+	if got := said(d.c); got != plan("63%") {
+		t.Fatalf("an inherited agent on the same account:\n got %s\nwant %s", got, plan("63%"))
+	}
+	d.set("figures-plan-own", fmt.Sprintf(`{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.07,"resetsAt":%d}}}}`, resets))
+	d.turn("overridden", "own", "plan")
+	own := "claude-plan (Claude Code) own/plan | five_hour 5 hours 7% resets " + at + " of 18000s"
+	if got := said(d.c); got != plan("63%")+"\n"+own {
+		t.Fatalf("an inherited agent on an account of its own:\n got %s\nwant %s\n%s", got, plan("63%"), own)
+	}
+	d.secret("own-plan", "plan-one")
+	if got := said(d.c); got != plan("63%") {
+		t.Fatalf("once that team is on the first account:\n got %s\nwant %s", got, plan("63%"))
+	}
+	d.secret("own-plan", "plan-elsewhere")
 
 	// Codex's, from its session file: first with no figures, then with them.
 	line := func(limits string) string {

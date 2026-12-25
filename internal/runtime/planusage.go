@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -56,8 +57,9 @@ func (r planReading) live(now time.Time) []extension.PlanWindow {
 	return slices.DeleteFunc(slices.Clone(r.Usage.Windows), func(w extension.PlanWindow) bool { return w.Over(r.Usage.ReadAt, now) })
 }
 
-// PlanBinding is a binding that signs in with an account: the scope that
-// declares it, or the one that inherits it when the reader sees only that.
+// PlanBinding is a binding that signs in with an account, in a scope that uses
+// it. A scope that inherits it isn't listed too, unless it is on another
+// account there than in the scope above, or that one isn't shown.
 type PlanBinding struct {
 	ScopeID domain.ID
 	Name    string
@@ -128,11 +130,15 @@ type planBinding struct {
 	PlanBinding
 	state AttemptState
 	work  domain.Work
+	// above is the nearest scope shown above this one, when the binding is
+	// the same there, and "" otherwise.
+	above domain.ID
 }
 
-// planBindingsInTx are the bindings of the scopes sees shows, on one of
-// executors, each once: under the scope that declares it, or under each that
-// inherits it when that one isn't shown, which is then not named.
+// planBindingsInTx are the bindings, on one of executors, that each scope sees
+// shows can start Work on, its own and those it inherits. Each scope is there
+// for itself, as it may resolve an inherited binding's secrets to another
+// credential. One that is disabled or removed keeps its row but starts nothing.
 func (s *Scheduler) planBindingsInTx(tx storage.Tx, executors map[string]bool, sees func(domain.ID) bool) ([]planBinding, error) {
 	scopes, err := tx.ListScopes()
 	if err != nil {
@@ -143,22 +149,31 @@ func (s *Scheduler) planBindingsInTx(tx storage.Tx, executors map[string]bool, s
 		if !sees(scope.ID) {
 			continue
 		}
+		if state, err := ScopeStateInTx(tx, scope.ID); err != nil {
+			return nil, err
+		} else if state != ScopeActive {
+			continue
+		}
 		chain, err := scopeChain(tx, scope.ID)
 		if err != nil {
 			return nil, err
 		}
+		above := domain.ID("")
+		if i := slices.IndexFunc(chain[1:], sees); i >= 0 {
+			above = chain[1+i]
+		}
 		seen := map[string]bool{}
 		for _, id := range chain {
-			declaring, err := tx.Scope(id)
+			level, err := tx.Scope(id)
 			if err != nil {
 				return nil, err
 			}
-			for _, b := range declaring.Bindings {
+			for _, b := range level.Bindings {
 				if seen[b.Name] {
 					continue
 				}
 				seen[b.Name] = true
-				if !executors[b.Executor] || id != scope.ID && sees(id) {
+				if !executors[b.Executor] {
 					continue
 				}
 				work := domain.Work{ScopeID: scope.ID}
@@ -166,9 +181,20 @@ func (s *Scheduler) planBindingsInTx(tx storage.Tx, executors map[string]bool, s
 				if err != nil {
 					return nil, err
 				}
-				if ok {
-					out = append(out, planBinding{PlanBinding{scope.ID, b.Name}, state, work})
+				if !ok {
+					continue
 				}
+				p := planBinding{PlanBinding: PlanBinding{scope.ID, b.Name}, state: state, work: work}
+				if above != "" {
+					up, ok, err := s.nextStartInTx(tx, domain.Work{ScopeID: above}, b.Name)
+					if err != nil {
+						return nil, err
+					}
+					if ok && reflect.DeepEqual(up.Binding, state.Binding) {
+						p.above = above
+					}
+				}
+				out = append(out, p)
 			}
 		}
 	}
@@ -227,13 +253,23 @@ func (s *Scheduler) PlanUsage(ctx context.Context, sees func(domain.ID) bool) ([
 	}); err != nil {
 		return nil, err
 	}
+	accounts := s.planAccounts(ctx, bindings)
+	on := map[PlanBinding]string{}
+	for i, c := range accounts {
+		if c.ok {
+			on[bindings[i].PlanBinding] = planKey(bindings[i].state.Executor, c.account.ID)
+		}
+	}
 	var out []PlanAccount
 	at := map[string]int{}
-	for i, c := range s.planAccounts(ctx, bindings) {
+	for i, c := range accounts {
 		b := bindings[i]
-		key := planKey(b.state.Executor, c.account.ID)
+		key := on[b.PlanBinding]
 		r, ok := readings[key]
 		if !c.ok || !ok {
+			continue
+		}
+		if b.above != "" && on[PlanBinding{b.above, b.Name}] == key {
 			continue
 		}
 		n, listed := at[key]

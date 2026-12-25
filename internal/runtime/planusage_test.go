@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -271,6 +272,115 @@ func TestPlanUsageAsksForSecretsOnlyWhenItMust(t *testing.T) {
 	r.want("the readers'", onPlan+"seven_day=62 30m0s")
 	if asked.Load() != 4 {
 		t.Fatalf("a reader asked for secrets again at once: %d", asked.Load())
+	}
+}
+
+// teamRig is a planRig with two scopes beneath the first, team and squad under
+// it, that inherit its bindings. own is what a scope resolves in place of the
+// first one's secrets, and scopes whether each is enabled; one that isn't is
+// refused secrets, as the host does. stored has a scope's row hold what it
+// inherits, as config writes it; the chain is followed for one that doesn't.
+type teamRig struct {
+	*planRig
+	own    map[domain.ID]map[string]string
+	scopes map[domain.ID]bool
+}
+
+func newTeamRig(t *testing.T, stored bool) *teamRig {
+	t.Helper()
+	r := &teamRig{newPlanRig(t), map[domain.ID]map[string]string{}, map[domain.ID]bool{"routing-scope": true, "team": true, "squad": true}}
+	r.options.Secrets = func(_ context.Context, state runtime.AttemptState) (map[string]string, error) {
+		if !r.scopes[state.ScopeID] {
+			return nil, errors.New("denied")
+		}
+		if s := r.own[state.ScopeID]; s != nil {
+			return s, nil
+		}
+		return r.secrets, nil
+	}
+	r.restart()
+	r.read(func(tx storage.Tx) error {
+		top, err := tx.Scope("routing-scope")
+		if err != nil {
+			return err
+		}
+		if !stored {
+			top.Bindings = nil
+		}
+		if err = tx.PutScope(domain.Scope{ID: "team", Name: "Team", ParentID: "routing-scope", Bindings: top.Bindings}, 0); err != nil {
+			return err
+		}
+		return tx.PutScope(domain.Scope{ID: "squad", Name: "Squad", ParentID: "team", Bindings: top.Bindings}, 0)
+	})
+	// A reading for each of two credentials.
+	r.secrets["plan"] = "team-token"
+	r.turn("fixture", "team-token", r.used(9, 0))
+	r.secrets["plan"] = "plan-token-1"
+	r.turn("fixture", "plan-token-1", r.used(62, 0))
+	r.s.RecheckLimitsNow()
+	return r
+}
+
+func (r *teamRig) forget(want int) {
+	r.t.Helper()
+	if n, err := r.s.ForgetPlanUsage(context.Background()); n != want || err != nil {
+		r.t.Fatalf("forgot %d (%v), want %d", n, err, want)
+	}
+}
+
+func eitherWayStored(t *testing.T, test func(*testing.T, *teamRig)) {
+	for _, stored := range []bool{true, false} {
+		t.Run(fmt.Sprint("stored=", stored), func(t *testing.T) { test(t, newTeamRig(t, stored)) })
+	}
+}
+
+// A scope that inherits a binding may resolve its secret to another credential,
+// whose account is then shown too, and kept. While they are on one account the
+// binding is listed once, under the scope it comes from.
+func TestPlanUsageOfAnInheritedBinding(t *testing.T) {
+	eitherWayStored(t, func(t *testing.T, r *teamRig) {
+		r.want("all on one account", onPlan+"seven_day=62 0s")
+
+		team := map[string]string{"plan": "team-token", "key": "api-key-1"}
+		r.own["team"], r.own["squad"] = team, team
+		r.s.RecheckLimitsNow()
+		r.want("the team on its own", onPlan+"seven_day=62 0s", "plan: team/fixture team/light team/second seven_day=9 0s")
+		r.forget(0)
+		if n := r.rows(); n != 2 {
+			t.Fatalf("%d readings left, want both", n)
+		}
+		// Someone who isn't shown the team is told of its account by the squad.
+		if got, want := r.shown(func(id domain.ID) bool { return id != "team" }), []string{onPlan + "seven_day=62 0s", "plan: squad/fixture squad/light squad/second seven_day=9 0s"}; !slices.Equal(got, want) {
+			t.Fatalf("without the team:\n got %q\nwant %q", got, want)
+		}
+
+		// The squad isn't where the team is, though it is where the first is.
+		delete(r.own, "squad")
+		r.s.RecheckLimitsNow()
+		r.want("the squad on the first", "plan: routing-scope/fixture routing-scope/light routing-scope/second squad/fixture squad/light squad/second seven_day=62 0s", "plan: team/fixture team/light team/second seven_day=9 0s")
+	})
+}
+
+// A scope that is disabled or removed keeps its row but starts nothing, so an
+// account that only it was on is used by none, and its reading goes.
+func TestPlanUsageGoesWithItsScope(t *testing.T) {
+	for name, change := range map[string]func(map[domain.ID]bool){
+		"disabled": func(scopes map[domain.ID]bool) { scopes["team"], scopes["squad"] = false, false },
+		"removed":  func(scopes map[domain.ID]bool) { delete(scopes, "team"); delete(scopes, "squad") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			eitherWayStored(t, func(t *testing.T, r *teamRig) {
+				r.own["team"] = map[string]string{"plan": "team-token", "key": "api-key-1"}
+				r.own["squad"] = r.own["team"]
+				r.s.RecheckLimitsNow()
+				r.forget(0)
+				change(r.scopes)
+				r.read(func(tx storage.Tx) error { return runtime.SyncScopeStatesInTx(tx, r.scopes) })
+				r.restart() // as applying a config does
+				r.want("without the team", onPlan+"seven_day=62 0s")
+				r.forget(1)
+			})
+		})
 	}
 }
 
