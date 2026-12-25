@@ -150,6 +150,38 @@ func TestContainerLaunch(t *testing.T) {
 	}
 }
 
+// TestContainerToolbeltIsItsOwn: a host with no `os` still gives a contained
+// run its toolbelt, since the container has an `os` of its own. The control: a
+// run on that host gets none.
+func TestContainerToolbeltIsItsOwn(t *testing.T) {
+	h := newHarness(t)
+	e := h.executorWith(func(o *claudecode.Options) { o.ToolbeltDir = "" })
+	home := filepath.Join(h.root, "homes", "w")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b := &fakeContainer{}
+	for _, contained := range []bool{true, false} {
+		execution := "exec-" + strconv.FormatBool(contained)
+		r, _ := h.request("work/c", execution, 1, nil)
+		r.Context.ToolbeltToken, r.Context.ToolbeltEndpoint = "belt", "unix:///run/belt.sock"
+		if contained {
+			r.Context.Container, r.Context.ContainerHome = b, home
+		}
+		before, _ := filepath.Glob(filepath.Join(h.state, "runs", "*", "*", "mcp.json"))
+		if res := h.run(e, r); res.Outcome.Kind == domain.OutcomeFailed {
+			t.Fatalf("contained %v: %+v", contained, res.Outcome)
+		}
+		after, _ := filepath.Glob(filepath.Join(h.state, "runs", "*", "*", "mcp.json"))
+		if got := len(after) > len(before); got != contained {
+			t.Errorf("contained %v: given the toolbelt %v", contained, got)
+		}
+	}
+	if env := envMap(b.launches[0].Env); env["OS_ENDPOINT"] != "unix:///run/belt.sock" || env["OS_TOKEN_FILE"] == "" {
+		t.Errorf("the container's environment has endpoint %q and token file %q", env["OS_ENDPOINT"], env["OS_TOKEN_FILE"])
+	}
+}
+
 // TestContainerAttach: a session that ran in a container attaches in one:
 // Attach returns `container attach`, and ContainerAttach is an interactive
 // resume of the session in the Work's home and workspace, with the sign-in

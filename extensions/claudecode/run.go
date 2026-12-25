@@ -445,7 +445,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		// srt's own sockets go in the host's short temporary directory.
 		wrapperEnv = []string{"TMPDIR=/tmp"}
 	}
-	belt := r.Context.ToolbeltToken != "" && r.Context.ToolbeltEndpoint != "" && e.toolbeltDir(r) != ""
+	belt := e.hasToolbelt(r, contained)
 	// A run environment layer (the extensions') may call the toolbelt
 	// through `os`, as git's transport (`os git-remote`) does: a host process
 	// that has one gets the toolbelt client too. A container's comes below.
@@ -556,6 +556,13 @@ func (e *Executor) toolbeltDir(r extension.RunRequest) string {
 	return e.o.ToolbeltDir
 }
 
+// hasToolbelt reports whether the segment gets the toolbelt: a credential, an
+// endpoint and an `os` to reach it through. A container has an `os` of its own,
+// so what the host has doesn't matter there.
+func (e *Executor) hasToolbelt(r extension.RunRequest, contained bool) bool {
+	return r.Context.ToolbeltToken != "" && r.Context.ToolbeltEndpoint != "" && (contained || e.toolbeltDir(r) != "")
+}
+
 // pluginDir is a run's default --plugin-dir: the playbook directory the
 // host names for the run, else the executor's own (Options.PluginDir).
 func (e *Executor) pluginDir(r extension.RunRequest) string {
@@ -571,7 +578,7 @@ func (e *Executor) pluginDir(r extension.RunRequest) string {
 // container, `os` is the container's own (first on its PATH) and the
 // server inherits its endpoint and token file from claude's environment.
 func (e *Executor) mcpConfig(r extension.RunRequest, dir string, contained bool) (string, error) {
-	if r.Context.ToolbeltToken == "" || r.Context.ToolbeltEndpoint == "" || e.toolbeltDir(r) == "" {
+	if !e.hasToolbelt(r, contained) {
 		return "", nil
 	}
 	token := tokenFile(r, dir)
