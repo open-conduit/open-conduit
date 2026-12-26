@@ -59,7 +59,8 @@ type taskClock struct {
 	mu     sync.Mutex
 	loaded bool
 	sleeps map[string]taskSleep
-	// woken tasks run on the next pass; wakes counts them, so a wake that
+	// woken tasks run on the next pass their package is running for, which
+	// may be after it is added back; wakes counts them, so a wake that
 	// arrives during a run isn't overwritten by that run's result.
 	woken map[string]bool
 	wakes map[string]uint64
@@ -140,9 +141,10 @@ func (d *daemon) wakeTask(key string) {
 }
 
 // wakePackageTasks runs every sleeping task on the next pass: the
-// configuration they planned on, or a secret it refers to, has changed. A
-// task whose first run is under way may have planned on what was there
-// before, so it runs once more.
+// configuration they planned on, or a secret it refers to, has changed. One
+// whose package isn't running runs once that is added back. A task whose
+// first run is under way may have planned on what was there before, so it
+// runs once more.
 func (d *daemon) wakePackageTasks() {
 	c := &d.external.clock
 	c.mu.Lock()
