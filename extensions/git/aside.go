@@ -45,11 +45,12 @@ func (p *Provider) setAsides() ([]aside, error) {
 }
 
 // reusable reports whether an existing lease's workspace is still the one it
-// made, reattaching one that moved with the state directory. An error means
+// made, reattaching one that moved with the state directory. One the ledger
+// can't say was finished never is, whatever git finds there. An error means
 // that couldn't be found out: the workspace is left as it is, and the
 // acquisition fails to be tried again.
 func (p *Provider) reusable(ctx context.Context, mode, checkout string, ok bool, l *lease) (bool, error) {
-	if !ok || l.Path == "" {
+	if !ok || l.Path == "" || !l.whole() {
 		return false, nil
 	}
 	var valid bool
@@ -68,8 +69,16 @@ func (p *Provider) reusable(ctx context.Context, mode, checkout string, ok bool,
 // makeWay clears the path a new workspace of ref is made at: what is there is
 // set aside, and a checkout's record of a worktree that is no longer there is
 // dropped, since git makes no other at its path. l is the lease that held the
-// path, when ok.
+// path, when ok. Only a workspace the lease says was still being made is
+// removed: no run ever had it, so nothing in it is anyone's.
 func (p *Provider) makeWay(ctx context.Context, ref, mode, checkout string, ok bool, l lease, log io.Writer) error {
+	if ok && l.Partial == partialMaking {
+		if err := p.removeWorkspace(ctx, &l, false); err != nil {
+			logf(log, "couldn't clear the workspace an earlier try left unfinished, so it is set aside: %s", firstLine(err.Error()))
+		} else {
+			logf(log, "cleared the workspace an earlier try left unfinished")
+		}
+	}
 	defer p.lock("repo:" + checkout)()
 	path := filepath.Join(p.o.StateDir, "workspaces", ref)
 	there, err := present(path)
@@ -152,13 +161,16 @@ func (p *Provider) forget(ctx context.Context, checkout, path string) error {
 			return err
 		}
 	}
-	_, err = p.git(ctx, checkout, "worktree", "remove", "--force", path)
+	// Forced twice, since git locks a worktree while it makes one: a record
+	// cut off then stays locked, and git makes no other at its path.
+	_, err = p.git(ctx, checkout, "worktree", "remove", "--force", "--force", path)
 	return err
 }
 
 // worktreeAt is a checkout's record of the worktree at path: whether it has
-// one, and the commit its HEAD is detached at, "" when it is on a branch. The
-// worktree itself needn't be whole, or there.
+// one, and the commit its HEAD is detached at, "" when it is on a branch or, cut
+// off while git made it, at none yet (all zeros). The worktree itself needn't be
+// whole, or there.
 func (p *Provider) worktreeAt(ctx context.Context, checkout, path string) (known bool, detached string, err error) {
 	// git lists the path it resolved when it made the worktree.
 	listed := path
@@ -176,7 +188,7 @@ func (p *Provider) worktreeAt(ctx context.Context, checkout, path string) (known
 		}
 		if slices.Contains(lines, "detached") {
 			for _, line := range lines {
-				if head, ok := strings.CutPrefix(line, "HEAD "); ok {
+				if head, ok := strings.CutPrefix(line, "HEAD "); ok && strings.Trim(head, "0") != "" {
 					detached = head
 				}
 			}
