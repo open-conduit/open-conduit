@@ -414,6 +414,10 @@ func TestBackupScheduleSurvivesAnEmptyBackupDirectory(t *testing.T) {
 	if len(bundleNames(t, d.o.BackupDir)) != 1 {
 		t.Fatal("first backup not taken")
 	}
+	// The next pass settles the bundle's shipment, so none is owed when the
+	// directory goes; TestALostBundleIsReplacedWithinTheStartGrace has one owed.
+	d.scheduleBackup(ctx)
+	d.wg.Wait()
 	restart := func() *daemon {
 		o := d.o
 		o.BackupDir = filepath.Join(t.TempDir(), "backups")
