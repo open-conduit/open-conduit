@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -419,6 +420,50 @@ func TestStoreWorkReadsFollowWhatTheySelect(t *testing.T) {
 	check("unqueried", live, changed, owner, attempt, facets)
 	if read <= 2497+8 {
 		t.Fatalf("negative control: a host ignoring the query sent only %d records; the bound catches nothing", read)
+	}
+}
+
+// sdk.Store reads every Event and every Work of more than one message holds,
+// as the host sends them in pages bounded by their size (#1710). An extension
+// that asks without pages is refused, not sent some of them.
+func TestStoreReadsMoreEventsAndWorkThanAMessageHolds(t *testing.T) {
+	const rows = 18
+	large := domain.Payload{Schema: "acme.v1", Data: json.RawMessage(`"` + strings.Repeat("x", protocol.MaxMessageBytes/16) + `"`)}
+	var events []domain.Event
+	var works []domain.Work
+	for i := range rows {
+		events = append(events, domain.Event{ID: domain.ID(fmt.Sprintf("e-%02d", i)), Type: "acme.thing.changed", Source: "acme", DeliveryID: fmt.Sprint(i), WorkID: "w-00", Data: large})
+		works = append(works, domain.Work{ID: domain.ID(fmt.Sprintf("w-%02d", i)), Kind: "acme.job", ScopeID: "eng", State: domain.WorkReady, Context: large})
+	}
+	h := sdktest.New(t, task(func(ctx context.Context, h *sdk.Host) error {
+		for method, p := range map[string]protocol.StateParams{"state.events": {}, "state.work_events": {ID: "w-00"}, "state.works": {}} {
+			if err := h.Call(ctx, method, p, nil); protocol.ErrorCode(err) != protocol.CodeInvalid {
+				t.Errorf("%s without pages: %v, want it refused as invalid", method, err)
+			}
+		}
+		return sdk.NewStore(h).Transact(ctx, storage.Guard{}, func(tx storage.Tx) error {
+			for name, read := range map[string]func() ([]domain.AcceptedEvent, error){
+				"Events":     func() ([]domain.AcceptedEvent, error) { return tx.Events(0, 0) },
+				"TypeEvents": func() ([]domain.AcceptedEvent, error) { return tx.TypeEvents("acme.thing.changed", nil, 0, 0) },
+				"WorkEvents": func() ([]domain.AcceptedEvent, error) { return tx.WorkEvents("w-00", 0, 0) },
+			} {
+				got, err := read()
+				if err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+				if !slices.EqualFunc(got, events, func(a domain.AcceptedEvent, e domain.Event) bool { return a.Event.ID == e.ID }) {
+					t.Errorf("%s read %d events, want all %d in order", name, len(got), rows)
+				}
+			}
+			got, err := tx.ListWorks()
+			if err == nil && !slices.EqualFunc(got, works, func(a, b domain.Work) bool { return a.ID == b.ID }) {
+				t.Errorf("ListWorks read %d Work, want all %d in order", len(got), rows)
+			}
+			return err
+		})
+	}), sdktest.WithScopes(domain.Scope{ID: "eng"}), sdktest.WithEvents("eng", events...), sdktest.WithWorks(works...))
+	if err := h.RunTask(context.Background(), "acme-sync"); err != nil {
+		t.Fatal(err)
 	}
 }
 

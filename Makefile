@@ -37,7 +37,7 @@ $(RACE_TARGETS): export GOFLAGS := $(strip $(GOFLAGS) $(RACE_GOFLAGS))
 RACE_EXIT = $(if $(findstring atexit_sleep_ms=,$(GORACE)),$(GORACE),$(strip $(GORACE) atexit_sleep_ms=50))
 $(RACE_TARGETS): export GORACE := $(RACE_EXIT)
 
-.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-unit-packages test-unit-runtime test-rerun test-integration integration-durations boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static checked-test main-report-test cross-build smoke smoke-run drill drill-replication test-postgres test-postgres-store test-postgres-daemon test-postgres-drills load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
+.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-unit-packages test-unit-runtime test-rerun test-integration integration-durations boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static checked-test main-report-test cross-build smoke smoke-run drill drill-replication test-postgres test-postgres-store test-postgres-daemon test-postgres-drills load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-pages-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -478,6 +478,14 @@ ts-client-check: require-node
 	cd sdk/management && { [ -d node_modules ] || npm ci --no-audit --no-fund; }
 	OPEN_CONDUIT_TS_CLIENT_TESTS=1 go test ./integration -run '^TestManagementClientTS$$' -count=1
 
+# The TypeScript SDK's paged reads of Events and Work (state.events,
+# state.work_events and state.works) in a package's own process under the
+# host, with more of them than a message holds. The package runs from the
+# SDK's sources, which need no dependencies. certify runs it, as the CI job
+# with both Go and Node.
+ts-pages-check: require-node
+	OPEN_CONDUIT_TS_PAGES_TESTS=1 go test ./integration -run '^TestStatePagesAreBoundedByTheirSizeTS$$' -count=1
+
 ts-packages: require-node
 	@set -eu; for name in weather memvault jwks farm shelf steps signoff yard tally clerk window; do \
 		(cd protocol/examples/$$name && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && node scripts/package.mjs $(abspath $(PACKAGES_DIR))/$$name); \
@@ -575,7 +583,7 @@ ts-hooks-check: require-node ts-packages
 certify: certify-packages
 	$(GO) test -timeout $(TEST_TIMEOUT) -count=1 -v -run 'TestCertification' ./integration
 
-certify-packages: require-node build packages ts-packages ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check
+certify-packages: require-node build packages ts-packages ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-pages-check
 	@set -eu; for name in aws slack github shell claude-code sentry pagerduty codex chat-completions mcp posthog human observe linear jira bitbucket schedule introspection srt git docker ssh ngrok cloudflared oidc otlp webhook sns notes runner setup weather memvault jwks farm shelf steps signoff yard tally clerk window; do \
 		bin/open-conduit extension certify $(PACKAGES_DIR)/$$name --report $(PACKAGES_DIR)/$$name.certification.json; \
 	done

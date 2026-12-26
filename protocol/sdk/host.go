@@ -253,31 +253,54 @@ func (h *Host) DeliverAdded(ctx context.Context, name string, d protocol.Deliver
 	return accepted, added, nil
 }
 
-// Events reads accepted Events of configured scopes after a sequence.
+// Events reads accepted Events of configured scopes after a sequence, at most
+// limit of them (up to protocol.MaxEventsPage, which zero asks for). It is
+// short of that only at the end, however large the Events are: the host sends
+// as many at a time as fit a message.
 func (h *Host) Events(ctx context.Context, after uint64, limit int) ([]domain.AcceptedEvent, error) {
-	var out []protocol.AcceptedEvent
-	if err := h.conn.Call(ctx, "state.events", protocol.StateParams{After: after, Limit: limit}, &out); err != nil {
-		return nil, err
-	}
-	accepted := make([]domain.AcceptedEvent, len(out))
-	for i, a := range out {
-		accepted[i] = a.Domain()
-	}
-	return accepted, nil
+	return h.events(ctx, "state.events", protocol.StateParams{After: after, Limit: limit})
 }
 
 // WorkEvents reads one Work's accepted Events of configured scopes after a
-// sequence: those naming it and those routed to it.
+// sequence, those naming it and those routed to it, as Events does.
 func (h *Host) WorkEvents(ctx context.Context, work domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
-	var out []protocol.AcceptedEvent
-	if err := h.conn.Call(ctx, "state.work_events", protocol.StateParams{ID: string(work), After: after, Limit: limit}, &out); err != nil {
-		return nil, err
+	return h.events(ctx, "state.work_events", protocol.StateParams{ID: string(work), After: after, Limit: limit})
+}
+
+func (h *Host) events(ctx context.Context, method string, p protocol.StateParams) ([]domain.AcceptedEvent, error) {
+	want := protocol.MaxEventsPage
+	if p.Limit > 0 {
+		want = min(p.Limit, want)
 	}
-	accepted := make([]domain.AcceptedEvent, len(out))
-	for i, a := range out {
-		accepted[i] = a.Domain()
+	accepted := []domain.AcceptedEvent{}
+	for {
+		p.Limit = want - len(accepted)
+		page, err := h.eventsPage(ctx, method, p)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range page.Events {
+			accepted = append(accepted, a.Domain())
+		}
+		if page.Next == 0 || len(accepted) >= want {
+			return accepted, nil
+		}
+		p.After = page.Next
 	}
-	return accepted, nil
+}
+
+// eventsPage is one page of the Events p selects. A host that predates pages
+// answers with no Next, so a full page of its has more after it too.
+func (h *Host) eventsPage(ctx context.Context, method string, p protocol.StateParams) (protocol.EventsPage, error) {
+	p.Paged = true
+	var page protocol.EventsPage
+	if err := h.conn.Call(ctx, method, p, &page); err != nil {
+		return protocol.EventsPage{}, err
+	}
+	if page.Next != 0 && page.Next <= p.After {
+		return protocol.EventsPage{}, fmt.Errorf("%s: the host's pages don't advance", method)
+	}
+	return page, nil
 }
 
 // Works lists Work of configured scopes (one scope when scope is set), a
@@ -317,25 +340,46 @@ func (h *Host) QueryWorks(ctx context.Context, q storage.WorkQuery, correlation 
 		}
 		pq := q
 		pq.Limit = page
-		var out []protocol.Work
-		if err := h.conn.Call(ctx, "state.works", protocol.WorksParams(pq, correlation), &out); err != nil {
+		p := protocol.WorksParams(pq, correlation)
+		p.Paged = true
+		var out protocol.WorksPage
+		if err := h.conn.Call(ctx, "state.works", p, &out); err != nil {
 			return nil, err
 		}
-		got := make([]domain.Work, 0, len(out))
-		for _, w := range out {
+		got := make([]domain.Work, 0, len(out.Works))
+		for _, w := range out.Works {
 			if d := w.Domain(); correlation == nil || slices.Contains(d.CorrelationKeys, *correlation) {
 				got = append(got, d)
 			}
 		}
 		// A host that predates the query answers every Work in one page:
 		// keep what q selects.
-		if len(out) > page {
+		if len(out.Works) > page {
 			sel, _ := storage.SelectWorks(got, q)
 			return sel, nil
 		}
 		sel, _ := storage.SelectWorks(got, pq)
 		all = append(all, sel...)
-		if correlation != nil || len(out) < page || len(sel) == 0 || q.Limit > 0 && len(all) >= q.Limit {
+		if correlation != nil || q.Limit > 0 && len(all) >= q.Limit {
+			return all, nil
+		}
+		if out.Next != nil {
+			next := storage.WorkKey{At: out.Next.At, ID: domain.ID(out.Next.ID)}
+			if q.After != nil {
+				first, second := *q.After, next
+				if q.Order.Descending() {
+					first, second = second, first
+				}
+				if !first.Before(second) {
+					return nil, errors.New("state.works: the host's pages don't advance")
+				}
+			}
+			q.After = &next
+			continue
+		}
+		// The end, but for a host that predates the marker, which may have
+		// more after a full page.
+		if len(out.Works) < page || len(sel) == 0 {
 			return all, nil
 		}
 		k := q.Order.Key(sel[len(sel)-1])

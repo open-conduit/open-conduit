@@ -122,6 +122,10 @@ const (
 	// they take up. A page always holds at least one attempt.
 	MaxExecutionsPage      = 1000
 	MaxExecutionsPageBytes = MaxMessageBytes / 2
+	// MaxStatePageBytes is about how much of a message the Events or the
+	// Work of one paged state.events, state.work_events or state.works
+	// answer take up. A page always holds at least one.
+	MaxStatePageBytes = MaxMessageBytes / 2
 	// MaxChunkBytes bounds the raw bytes of one artifact.write chunk.
 	MaxChunkBytes = 256 << 10
 	// MaxInflight bounds requests one side serves concurrently; beyond it

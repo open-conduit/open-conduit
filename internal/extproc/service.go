@@ -914,7 +914,7 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 	}
 	notFound := protocol.Errorf(protocol.CodeNotFound, "not found")
 	var out any
-	err := storage.View(ctx, s.deps.Store, s.deps.Now(), func(tx storage.Tx) error {
+	err := storage.View(ctx, s.deps.Store, s.deps.Now(), func(tx storage.Tx) (err error) {
 		out = nil
 		switch method {
 		case "state.work":
@@ -934,6 +934,12 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			if err != nil {
 				return invalid("malformed works query")
 			}
+			if p.Paged {
+				out, err = p.WorksPage(func(q storage.WorkQuery) ([]domain.Work, error) { return s.works(tx, allowed, q, key) })
+				return err
+			}
+			// As with Events (eventsAnswer), a caller that predates pages
+			// gets all it asked for or is refused.
 			works, err := s.works(tx, allowed, q, key)
 			if err != nil {
 				return err
@@ -1034,16 +1040,16 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 				}
 			}
 			if len(within) == 0 {
-				out = []protocol.AcceptedEvent{}
-				return nil
+				out, err = eventsAnswer(p, noEvents)
+				return err
 			}
 			scopes := []domain.ID{""}
 			for id := range within {
 				scopes = append(scopes, id)
 			}
-			list, err := scopedEvents(tx, func(e domain.Event, scope domain.ID) bool {
+			out, err = eventsAnswer(p, scopedEvents(tx, func(e domain.Event, scope domain.ID) bool {
 				return within[scope] && (p.Type == "" || e.Type == p.Type)
-			}, p, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
+			}, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
 				switch k := p.Correlation; {
 				case k != nil:
 					return s.deps.History.CorrelationEvents(ctx, tx, domain.CorrelationKey{Source: k.Source, ExternalID: k.ExternalID}, after, limit)
@@ -1051,11 +1057,8 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 					return s.deps.History.TypeEvents(ctx, tx, p.Type, scopes, after, limit)
 				}
 				return s.deps.History.ScopeEvents(ctx, tx, scopes, after, limit)
-			})
-			if err != nil {
-				return err
-			}
-			out = list
+			}))
+			return err
 		case "state.work_events":
 			// One Work's events from the store's index, so the read follows
 			// the Work's own events rather than the retained log. An
@@ -1064,7 +1067,7 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			// it isn't configured for, it reads that the host ended the Work
 			// because its source moved: the entry that has the source now
 			// is the only one left to say so.
-			list := []protocol.AcceptedEvent{}
+			read := noEvents
 			if p.ID != "" {
 				scopes := allowed
 				if served, ok := s.servedScope(domain.ID(p.ID)); ok && !allowed[served] {
@@ -1076,16 +1079,14 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 					return err
 				}
 				own := err == nil && s.ownKind(w.Kind)
-				list, err = scopedEvents(tx, func(e domain.Event, scope domain.ID) bool {
+				read = scopedEvents(tx, func(e domain.Event, scope domain.ID) bool {
 					return scopes[scope] || own && scope == w.ScopeID && e.Type == domain.TypeSourceMoved
-				}, p, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
+				}, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
 					return s.deps.History.WorkEvents(ctx, tx, domain.ID(p.ID), after, limit)
 				})
-				if err != nil {
-					return err
-				}
 			}
-			out = list
+			out, err = eventsAnswer(p, read)
+			return err
 		case "state.scopes":
 			if p.ID != "" {
 				if !allowed[domain.ID(p.ID)] {
@@ -1267,38 +1268,59 @@ func (s *Service) works(tx storage.Tx, allowed map[domain.ID]bool, q storage.Wor
 	return page, nil
 }
 
-// scopedEvents is one page of read (ScopeEvents, TypeEvents,
-// CorrelationEvents or WorkEvents) after p.After, at most p.Limit (1000) of
-// the events allowed. It filters before the limit: it reads a batch at a time
-// until the page is full or read runs out, so a page comes back short only at
-// the end, however many other events sit between those allowed.
-func scopedEvents(tx storage.Tx, allowed func(e domain.Event, scope domain.ID) bool, p protocol.StateParams, read func(after uint64, limit int) ([]domain.AcceptedEvent, error)) ([]protocol.AcceptedEvent, error) {
-	limit := p.Limit
-	if limit <= 0 || limit > 1000 {
-		limit = 1000
+// eventReader reads the Events a request selects after a sequence, at most
+// limit of them, and fewer only at the end.
+type eventReader = func(after uint64, limit int) ([]protocol.AcceptedEvent, error)
+
+func noEvents(uint64, int) ([]protocol.AcceptedEvent, error) {
+	return []protocol.AcceptedEvent{}, nil
+}
+
+// eventsAnswer answers p, a state.events or state.work_events request, from
+// read. A caller that predates pages takes a short answer for the end, so it
+// gets as many Events as it asked for (at most MaxEventsPage), or is refused
+// when they don't fit one message: never fewer as though they were the last.
+func eventsAnswer(p protocol.StateParams, read eventReader) (any, error) {
+	if p.Paged {
+		return p.EventsPage(read)
 	}
-	list := []protocol.AcceptedEvent{}
-	for after := p.After; len(list) < limit; {
-		events, err := read(after, limit)
-		if err != nil {
-			return nil, err
-		}
-		for _, a := range events {
-			if len(list) == limit {
+	limit := p.Limit
+	if limit <= 0 || limit > protocol.MaxEventsPage {
+		limit = protocol.MaxEventsPage
+	}
+	return read(p.After, limit)
+}
+
+// scopedEvents reads the events allowed of those read returns (ScopeEvents,
+// TypeEvents, CorrelationEvents or WorkEvents). It filters before the limit:
+// it reads a batch at a time until it has limit of them or read runs out, so
+// it comes back short only at the end, however many other events sit between
+// those allowed.
+func scopedEvents(tx storage.Tx, allowed func(e domain.Event, scope domain.ID) bool, read func(after uint64, limit int) ([]domain.AcceptedEvent, error)) eventReader {
+	return func(after uint64, limit int) ([]protocol.AcceptedEvent, error) {
+		list := []protocol.AcceptedEvent{}
+		for len(list) < limit {
+			events, err := read(after, limit)
+			if err != nil {
+				return nil, err
+			}
+			for _, a := range events {
+				if len(list) == limit {
+					break
+				}
+				if scope, err := runtime.EventScopeInTx(tx, a); err == nil && allowed(a.Event, scope) {
+					event := protocol.FromAccepted(a)
+					event.ScopeID = string(scope)
+					list = append(list, event)
+				}
+			}
+			if len(events) < limit {
 				break
 			}
-			if scope, err := runtime.EventScopeInTx(tx, a); err == nil && allowed(a.Event, scope) {
-				event := protocol.FromAccepted(a)
-				event.ScopeID = string(scope)
-				list = append(list, event)
-			}
+			after = events[len(events)-1].Sequence
 		}
-		if len(events) < limit {
-			break
-		}
-		after = events[len(events)-1].Sequence
+		return list, nil
 	}
-	return list, nil
 }
 
 func (s *Service) ownFamily(t string) bool {

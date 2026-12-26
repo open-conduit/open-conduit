@@ -37,6 +37,10 @@ func (s sentEvents) count(handle jsonrpc.Handler) jsonrpc.Handler {
 			for _, a := range got {
 				s[a.Event.Type]++
 			}
+		case protocol.EventsPage:
+			for _, a := range got.Events {
+				s[a.Event.Type]++
+			}
 		case protocol.AcceptedEvent:
 			s[got.Event.Type]++
 		}
@@ -44,8 +48,8 @@ func (s sentEvents) count(handle jsonrpc.Handler) jsonrpc.Handler {
 	}
 }
 
-// olderHost answers as a host that predates state.events' filters: it
-// ignores them.
+// olderHost answers as a host that predates state.events' filters, and its
+// pages (#1710): it ignores them.
 func olderHost(handle jsonrpc.Handler) jsonrpc.Handler {
 	return func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 		var p map[string]json.RawMessage
@@ -53,6 +57,7 @@ func olderHost(handle jsonrpc.Handler) jsonrpc.Handler {
 			delete(p, "correlation")
 			delete(p, "type")
 			delete(p, "scopes")
+			delete(p, "paged")
 			raw, _ = json.Marshal(p)
 		}
 		return handle(ctx, method, raw)

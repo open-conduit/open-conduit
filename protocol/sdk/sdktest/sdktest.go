@@ -1527,6 +1527,14 @@ func (h *Host) stateLocked(method string, p protocol.StateParams) (any, error) {
 				readable = append(readable, w)
 			}
 		}
+		if p.Paged && !h.unqueried {
+			page, err := p.WorksPage(func(q storage.WorkQuery) ([]domain.Work, error) {
+				works, _ := storage.SelectWorks(readable, q)
+				return works, nil
+			})
+			h.worksRead += len(page.Works)
+			return page, err
+		}
 		page, _ := storage.SelectWorks(readable, q)
 		if h.unqueried {
 			page = readable
@@ -1645,38 +1653,21 @@ func (h *Host) stateLocked(method string, p protocol.StateParams) (any, error) {
 		}
 		return protocol.StateSequenceResult{Sequence: seq}, nil
 	case "state.events", "state.work_events":
+		read := func(after uint64, limit int) ([]protocol.AcceptedEvent, error) {
+			return h.selectedLocked(method, p, after, limit), nil
+		}
+		if p.Paged {
+			page, err := p.EventsPage(read)
+			h.eventsRead += len(page.Events)
+			return page, err
+		}
 		limit := p.Limit
-		if limit <= 0 || limit > 1000 {
-			limit = 1000
+		if limit <= 0 || limit > protocol.MaxEventsPage {
+			limit = protocol.MaxEventsPage
 		}
-		list := []protocol.AcceptedEvent{}
-		if method == "state.work_events" && p.ID == "" {
-			return list, nil
-		}
-		for _, a := range h.events {
-			if len(list) == limit {
-				break
-			}
-			if method == "state.work_events" && a.Event.WorkID != domain.ID(p.ID) && a.RoutedWorkID != domain.ID(p.ID) {
-				continue
-			}
-			if k := p.Correlation; method == "state.events" && k != nil && (a.Event.CorrelationKey == nil || *a.Event.CorrelationKey != domain.CorrelationKey{Source: k.Source, ExternalID: k.ExternalID}) {
-				continue
-			}
-			if method == "state.events" && (p.Type != "" && a.Event.Type != p.Type || p.Scopes != nil && !slices.Contains(p.Scopes, string(h.causal[a.Event.ID].scope))) {
-				continue
-			}
-			// The host shows the extension that one of its Work ended because
-			// its source moved, whichever scope the Work is in.
-			moved := method == "state.work_events" && a.Event.Type == domain.TypeSourceMoved
-			if scope := h.causal[a.Event.ID].scope; a.Sequence > p.After && (h.allowedLocked(scope) || moved) {
-				out := protocol.FromAccepted(a)
-				out.ScopeID = string(scope)
-				list = append(list, out)
-			}
-		}
+		list, err := read(p.After, limit)
 		h.eventsRead += len(list)
-		return list, nil
+		return list, err
 	case "state.scopes":
 		if p.ID != "" {
 			for _, s := range h.scopes {
@@ -1693,6 +1684,38 @@ func (h *Host) stateLocked(method string, p protocol.StateParams) (any, error) {
 		return list, nil
 	}
 	return []protocol.Timer{}, nil // state.timers: sdktest arms none
+}
+
+// selectedLocked is the Events p, a state.events or state.work_events
+// request, selects after a sequence, at most limit of them.
+func (h *Host) selectedLocked(method string, p protocol.StateParams, after uint64, limit int) []protocol.AcceptedEvent {
+	list := []protocol.AcceptedEvent{}
+	if method == "state.work_events" && p.ID == "" {
+		return list
+	}
+	for _, a := range h.events {
+		if len(list) == limit {
+			break
+		}
+		if method == "state.work_events" && a.Event.WorkID != domain.ID(p.ID) && a.RoutedWorkID != domain.ID(p.ID) {
+			continue
+		}
+		if k := p.Correlation; method == "state.events" && k != nil && (a.Event.CorrelationKey == nil || *a.Event.CorrelationKey != domain.CorrelationKey{Source: k.Source, ExternalID: k.ExternalID}) {
+			continue
+		}
+		if method == "state.events" && (p.Type != "" && a.Event.Type != p.Type || p.Scopes != nil && !slices.Contains(p.Scopes, string(h.causal[a.Event.ID].scope))) {
+			continue
+		}
+		// The host shows the extension that one of its Work ended because
+		// its source moved, whichever scope the Work is in.
+		moved := method == "state.work_events" && a.Event.Type == domain.TypeSourceMoved
+		if scope := h.causal[a.Event.ID].scope; a.Sequence > after && (h.allowedLocked(scope) || moved) {
+			out := protocol.FromAccepted(a)
+			out.ScopeID = string(scope)
+			list = append(list, out)
+		}
+	}
+	return list
 }
 
 func (h *Host) artifact(method string, raw json.RawMessage) (any, error) {

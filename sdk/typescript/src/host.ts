@@ -18,6 +18,7 @@ import {
   EntrySandboxResult,
   type Event,
   EventAcceptResult,
+  EventsPage,
   EventRenderResult,
   Execution,
   IngressDeliverResult,
@@ -53,6 +54,7 @@ import {
   WorkCancelResult,
   WorkSettleHoldResult,
   type WorkCursor,
+  WorksPage,
 } from "./wire.ts";
 
 /** The most Work one state.works page holds (protocol.MaxWorksPage). */
@@ -385,13 +387,7 @@ export class Host {
   ): Promise<AcceptedEvent[]> {
     if (typeof from === "number") {
       const limit = typeof limitOrSignal === "number" ? limitOrSignal : 0;
-      return this.#eventsPage(
-        {
-          ...(from > 0 ? { after: from } : {}),
-          ...(limit > 0 ? { limit } : {}),
-        },
-        signal,
-      );
+      return this.#eventsUpTo("state.events", {}, from, limit, signal);
     }
     const stop = typeof limitOrSignal === "object" ? limitOrSignal : signal;
     const { type, scopes, correlation: key } = from;
@@ -403,7 +399,8 @@ export class Host {
     let after = from.after ?? 0;
     let limit = want;
     for (;;) {
-      const page = await this.#eventsPage(
+      const { events, next } = await this.#eventsPage(
+        "state.events",
         {
           ...(after > 0 ? { after } : {}),
           limit,
@@ -413,7 +410,7 @@ export class Host {
         },
         stop,
       );
-      for (const e of page) {
+      for (const e of events) {
         after = e.sequence;
         if (
           (!type || e.event.type === type) &&
@@ -425,25 +422,83 @@ export class Host {
           selected.push(e);
         if (selected.length === want) return selected;
       }
-      if (page.length < limit) return selected;
-      // A host that predates a filter ignores it and sends every Event, so
-      // what it was asked for may be further on.
-      limit = maxEventsPage;
+      if (next === undefined && events.length < limit) return selected;
+      // A host that predates pages may predate a filter too, which it ignores
+      // and sends every Event: what it was asked for may be further on.
+      limit = next === undefined ? maxEventsPage : want - selected.length;
     }
   }
 
-  async #eventsPage(
-    params: StateParams,
+  /**
+   * The Events `select` names after a sequence, up to limit of them: short of
+   * it only at the end, however large they are.
+   */
+  async #eventsUpTo(
+    method: string,
+    select: StateParams,
+    after: number,
+    limit: number,
     signal?: AbortSignal,
   ): Promise<AcceptedEvent[]> {
-    return (
-      (await this.call(
-        "state.events",
-        params,
-        t.nullable(t.array(AcceptedEvent)),
+    const want = limit > 0 ? Math.min(limit, maxEventsPage) : maxEventsPage;
+    const all: AcceptedEvent[] = [];
+    for (;;) {
+      const { events, next } = await this.#eventsPage(
+        method,
+        {
+          ...select,
+          ...(after > 0 ? { after } : {}),
+          limit: want - all.length,
+        },
         signal,
-      )) ?? []
+      );
+      for (const e of events) all.push(e);
+      if (next === undefined || all.length >= want) return all;
+      after = next;
+    }
+  }
+
+  /**
+   * One page of Events, with where the next starts when there may be more. A
+   * host that predates pages answers an array and no next, so a full page of
+   * its has more after it too.
+   */
+  async #eventsPage(
+    method: string,
+    params: StateParams,
+    signal?: AbortSignal,
+  ): Promise<{ events: AcceptedEvent[]; next: number | undefined }> {
+    const out = await this.#page(
+      method,
+      params,
+      EventsPage,
+      t.array(AcceptedEvent),
+      signal,
     );
+    if (Array.isArray(out)) return { events: out, next: undefined };
+    if (out.next !== undefined && out.next <= (params.after ?? 0))
+      throw new Error(`${method}: the host's pages don't advance`);
+    return { events: out.events ?? [], next: out.next };
+  }
+
+  /** Asks for a page of a state read: a page, or an older host's array. */
+  async #page<P, R>(
+    method: string,
+    params: StateParams,
+    page: Type<P>,
+    rows: Type<R[]>,
+    signal?: AbortSignal,
+  ): Promise<P | R[]> {
+    const out = await this.call(
+      method,
+      { ...params, paged: true },
+      t.any(),
+      signal,
+    );
+    if (out === null) return [];
+    if (Array.isArray(out) ? matches(rows, out) : matches(page, out))
+      return out as P | R[];
+    throw new ProtocolError(Code.Invalid, `malformed ${method} result`);
   }
 
   /**
@@ -458,18 +513,12 @@ export class Host {
     signal?: AbortSignal,
   ): Promise<AcceptedEvent[]> {
     if (workId === "") return [];
-    const params = {
-      id: workId,
-      ...(after > 0 ? { after } : {}),
-      ...(limit > 0 ? { limit } : {}),
-    };
-    return (
-      (await this.call(
-        "state.work_events",
-        params,
-        t.nullable(t.array(AcceptedEvent)),
-        signal,
-      )) ?? []
+    return this.#eventsUpTo(
+      "state.work_events",
+      { id: workId },
+      after,
+      limit,
+      signal,
     );
   }
 
@@ -507,25 +556,34 @@ export class Host {
         ...(cursor ? { cursor } : {}),
         limit: page,
       };
-      const got =
-        (await this.call(
-          "state.works",
-          params,
-          t.nullable(t.array(Work)),
-          signal,
-        )) ?? [];
+      const out = await this.#page(
+        "state.works",
+        params,
+        WorksPage,
+        t.array(Work),
+        signal,
+      );
+      const got = Array.isArray(out) ? out : (out.works ?? []);
+      const next = Array.isArray(out) ? undefined : out.next;
       // A host that predates the query answers every Work in one page.
       if (got.length > page) return got;
-      all.push(...got);
-      const last = got[got.length - 1];
+      for (const w of got) all.push(w);
       if (
-        got.length < page ||
-        last === undefined ||
-        (query.limit !== undefined &&
-          query.limit > 0 &&
-          all.length >= query.limit)
+        query.limit !== undefined &&
+        query.limit > 0 &&
+        all.length >= query.limit
       )
         return all;
+      if (next !== undefined) {
+        if (next.id === cursor?.id && next.at === cursor.at)
+          throw new Error("state.works: the host's pages don't advance");
+        cursor = next;
+        continue;
+      }
+      // The end, but for a host that predates the marker, which may have more
+      // after a full page.
+      const last = got[got.length - 1];
+      if (got.length < page || last === undefined) return all;
       cursor = {
         at: order.endsWith("updated") ? last.updated_at : last.created_at,
         id: last.id,

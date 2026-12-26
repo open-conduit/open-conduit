@@ -47,6 +47,9 @@ func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == envPackageCommand {
 		os.Exit(envPackageMain())
 	}
+	if filepath.Base(os.Args[0]) == pagesPackageCommand {
+		os.Exit(pagesPackageMain())
+	}
 	if base := os.Getenv(tempDirHolderEnv); base != "" {
 		os.Exit(tempDirHolderMain(base))
 	}

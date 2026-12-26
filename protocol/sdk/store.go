@@ -456,11 +456,12 @@ func (t *storeTx) Events(after uint64, limit int) ([]domain.AcceptedEvent, error
 }
 
 // pages reads read's pages of at most 1000 after a sequence until limit
-// (zero = all) or a short page, which the host sends only at the end.
+// (zero = all) or a short page, which Host.Events and Host.WorkEvents answer
+// only at the end.
 func pages(after uint64, limit int, read func(after uint64, page int) ([]domain.AcceptedEvent, error)) ([]domain.AcceptedEvent, error) {
 	var all []domain.AcceptedEvent
 	for {
-		page := 1000
+		page := protocol.MaxEventsPage
 		if limit > 0 && limit-len(all) < page {
 			page = limit - len(all)
 		}
@@ -531,15 +532,15 @@ func (t *storeTx) selected(q storage.EventQuery, key *domain.CorrelationKey) ([]
 	for unfiltered := false; ; {
 		// What is left to find, unless the host has shown that it sends
 		// others too: then whole pages, for fewer calls.
-		p.Limit = 1000
+		p.Limit = protocol.MaxEventsPage
 		if q.Limit > 0 && !unfiltered {
 			p.Limit = min(p.Limit, q.Limit-len(out))
 		}
-		var page []protocol.AcceptedEvent
-		if err := t.h.Call(t.ctx, "state.events", p, &page); err != nil {
+		page, err := t.h.eventsPage(t.ctx, "state.events", p)
+		if err != nil {
 			return nil, err
 		}
-		for _, w := range page {
+		for _, w := range page.Events {
 			p.After = w.Sequence
 			if q.Before != 0 && w.Sequence >= q.Before {
 				return out, nil
@@ -553,7 +554,7 @@ func (t *storeTx) selected(q storage.EventQuery, key *domain.CorrelationKey) ([]
 				return out, nil
 			}
 		}
-		if len(page) < p.Limit {
+		if page.Next == 0 && len(page.Events) < p.Limit {
 			return out, nil
 		}
 	}

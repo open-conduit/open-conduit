@@ -98,6 +98,7 @@ func TestSDKStoreCorrelationEventsFollowTheKey(t *testing.T) {
 		var p map[string]json.RawMessage
 		if json.Unmarshal(raw, &p) == nil && method == "state.events" {
 			delete(p, "correlation")
+			delete(p, "paged")
 			raw, _ = json.Marshal(p)
 		}
 		return svc.Handle(ctx, method, raw)

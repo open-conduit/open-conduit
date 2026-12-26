@@ -665,6 +665,14 @@ type StateSequenceResult struct {
 // predates one of these ignores it and sends more, so here too a reader keeps
 // only what it asked for (storage.EventQuery.Matches).
 //
+// With Paged, state.events and state.work_events answer an EventsPage and
+// state.works a WorksPage: at most Limit rows (zero is as many as a page
+// holds), bounded by their size too, and where to go on from when there may
+// be more. Without it, as a caller that predates these pages asks, the answer
+// is an array that is short of its Limit only at the end, refused when it
+// doesn't fit one message. A host that predates them answers that array to
+// either, which both types read as a page with no Next.
+//
 // With Paged, state.executions answers an ExecutionsPage of the Work's
 // attempts by number: at most Limit of them (zero is all) after the one
 // numbered After (zero is none), in Order, a storage.ExecutionOrder by
@@ -784,9 +792,164 @@ func (p StateParams) ExecutionsPage(work domain.ID, read func(storage.ExecutionQ
 	return page, nil
 }
 
+// EventsPage is what state.events and state.work_events answer a caller that
+// asks for pages. Next, when set, is the After of the next page: there may be
+// more Events, whether this page stopped at its Limit, at MaxEventsPage or at
+// MaxStatePageBytes. None means that these are the last.
+type EventsPage struct {
+	Events []AcceptedEvent `json:"events"`
+	Next   uint64          `json:"next,omitempty"`
+}
+
+// UnmarshalJSON also reads the bare array that a host from before these pages
+// answers. It has no Next, so its reader goes on after a full one, as it did.
+func (p *EventsPage) UnmarshalJSON(raw []byte) error {
+	*p = EventsPage{}
+	if isArray(raw) {
+		return json.Unmarshal(raw, &p.Events)
+	}
+	type page EventsPage
+	return json.Unmarshal(raw, (*page)(p))
+}
+
+// WorksPage is what state.works answers a caller that asks for pages. Next,
+// when set, is the Cursor of the next page, as EventsPage's Next is.
+type WorksPage struct {
+	Works []Work      `json:"works"`
+	Next  *WorkCursor `json:"next,omitempty"`
+}
+
+// UnmarshalJSON also reads the bare array that a host from before these pages
+// answers, as EventsPage's does.
+func (p *WorksPage) UnmarshalJSON(raw []byte) error {
+	*p = WorksPage{}
+	if isArray(raw) {
+		return json.Unmarshal(raw, &p.Works)
+	}
+	type page WorksPage
+	return json.Unmarshal(raw, (*page)(p))
+}
+
+func isArray(raw []byte) bool { return bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) }
+
+// EventsPage is the answer to p, a paged state.events or state.work_events
+// request, from read: the Events p selects after a sequence, at most limit of
+// them, and fewer only at the end.
+func (p StateParams) EventsPage(read func(after uint64, limit int) ([]AcceptedEvent, error)) (EventsPage, error) {
+	page := EventsPage{Events: []AcceptedEvent{}}
+	most := MaxEventsPage
+	if p.Limit > 0 {
+		most = min(p.Limit, most)
+	}
+	last, filled := p.After, pageFill{}
+	for len(page.Events) < most {
+		limit := filled.read(most - len(page.Events))
+		events, err := read(last, limit)
+		if err != nil {
+			return page, err
+		}
+		for _, e := range events {
+			fits, err := filled.add(e)
+			if err != nil {
+				return page, err
+			}
+			if !fits {
+				page.Next = last
+				return page, nil
+			}
+			page.Events, last = append(page.Events, e), e.Sequence
+		}
+		if len(events) < limit {
+			return page, nil
+		}
+	}
+	page.Next = last
+	return page, nil
+}
+
+// WorksPage is the answer to p, a paged state.works request, from read
+// (storage.Tx.QueryWorks, over the Work its caller may read). It refuses what
+// Query does.
+func (p StateParams) WorksPage(read func(storage.WorkQuery) ([]domain.Work, error)) (WorksPage, error) {
+	page := WorksPage{Works: []Work{}}
+	q, _, err := p.Query()
+	if err != nil {
+		return page, err
+	}
+	most := MaxWorksPage
+	if q.Limit > 0 {
+		most = q.Limit
+	}
+	next := func() *WorkCursor { return &WorkCursor{At: q.After.At, ID: string(q.After.ID)} }
+	filled := pageFill{}
+	for len(page.Works) < most {
+		q.Limit = filled.read(most - len(page.Works))
+		works, err := read(q)
+		if err != nil {
+			return page, err
+		}
+		for _, w := range works {
+			wire := FromWork(w)
+			fits, err := filled.add(wire)
+			if err != nil {
+				return page, err
+			}
+			if !fits {
+				page.Next = next()
+				return page, nil
+			}
+			key := q.Order.Key(w)
+			page.Works, q.After = append(page.Works, wire), &key
+		}
+		if len(works) < q.Limit {
+			return page, nil
+		}
+	}
+	page.Next = next()
+	return page, nil
+}
+
+// pageFill is how much of a page's MaxStatePageBytes its rows take up.
+type pageFill struct{ rows, size int }
+
+// firstRead is the most rows a page is started with, before there is any
+// telling how large they are.
+const firstRead = 100
+
+// read is how many rows to read next for a page with room for at most more
+// than it has: about as many as fit, going by those it holds, so a page of
+// large ones doesn't read many it has no room for, and one of small ones
+// takes two reads.
+func (f pageFill) read(more int) int {
+	if f.rows == 0 {
+		return min(more, firstRead)
+	}
+	return min(more, max(0, MaxStatePageBytes-f.size)/(f.size/f.rows)+1)
+}
+
+// add counts row as it is sent, or says that it doesn't fit and starts the
+// next page. The first always fits, so one larger than a page has it to
+// itself.
+func (f *pageFill) add(row any) (bool, error) {
+	b, err := json.Marshal(row)
+	if err != nil {
+		return false, err
+	}
+	size := f.size + len(b) + 1
+	if f.rows > 0 && size > MaxStatePageBytes {
+		return false, nil
+	}
+	f.rows, f.size = f.rows+1, size
+	return true, nil
+}
+
+// MaxEventsPage is the most Events one state.events or state.work_events
+// page holds.
+const MaxEventsPage = 1000
+
 // MaxWorksPage is the most Work one state.works page holds. A Limit of
 // zero asks for every Work the query selects, as hosts before pages
-// answered.
+// answered, unless the request is Paged.
 const MaxWorksPage = 1000
 
 // WorkCursor is a Work's position in a state.works Order
