@@ -123,8 +123,8 @@ open-conduit work wait ID --timeout 30m      # the same, for Work that already e
 | Code | Meaning |
 | --- | --- |
 | 0 | completed (or handed back, with `--accept-handoff`) |
-| 1 | failed: the Work failed, or its latest attempt failed and its retries are exhausted or blocked with none due (`--fail-fast`: the first failed attempt) |
-| 2 | cancelled |
+| 1 | failed: the Work failed, or its latest attempt failed and its retries are exhausted or blocked with none due (`--fail-fast`: the first failed attempt). Also when an operator cancelled its latest run: the Work stays open, but only a retry starts it again |
+| 2 | the Work was cancelled |
 | 3 | `--timeout` passed first (`--cancel-on-timeout` cancels the Work before exiting) |
 | 4 | handed back: the latest run's outcome is `handoff` and the Work is `ready` with no input to read, so nothing runs until more arrives |
 | 5 | the daemon refused the request or config as invalid |

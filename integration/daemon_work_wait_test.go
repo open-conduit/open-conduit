@@ -26,26 +26,17 @@ type waitEnded struct {
 	LatestRun *client.Run `json:"latest_run"`
 }
 
-// TestDaemonWorkWaitHandedBack (#1786): against the composed daemon, a wait
-// ends when a run hands its Work back, whether it made the Work or came to it
-// later. Work in the same state (ready) because its retry isn't due yet, or
-// because input arrived while the run that handed back was going, is still
-// in progress.
-func TestDaemonWorkWaitHandedBack(t *testing.T) {
-	d := newDrill(t)
-	const handBack = `os outcome handoff --summary "over to you" --request-id done >/dev/null`
+// waitDrill is a composed daemon with a shell binding for each script, whose
+// failures are retried after an hour. A script finds the drill's root, for
+// files that say how far it is, in WAIT_DIR.
+type waitDrill struct{ *drill }
+
+func newWaitDrill(t *testing.T, scripts map[string]string) waitDrill {
+	t.Helper()
+	d := waitDrill{newDrill(t)}
 	ops := []string{"read_context", "declare_outcome"}
 	var bindings []any
-	for name, script := range map[string]string{
-		"back":  handBack,
-		"fails": "exit 1",
-		// The first turn hands back once the test lets it, and the next one,
-		// which the input that came meanwhile starts, completes.
-		"twice": `if [ -e "$WAIT_DIR/started" ]; then exec os outcome completed --summary read --request-id read >/dev/null; fi
-: > "$WAIT_DIR/started"
-while [ ! -e "$WAIT_DIR/go" ]; do sleep 0.05; done
-` + handBack,
-	} {
+	for name, script := range scripts {
 		bindings = append(bindings, map[string]any{"name": name, "executor": "shell", "requires": map[string]any{"toolbelt": "cli"}, "operations": ops, "secret_names": []any{},
 			"config": map[string]any{"command": script, "env": map[string]string{"WAIT_DIR": d.root}}})
 	}
@@ -57,48 +48,109 @@ while [ ! -e "$WAIT_DIR/go" ]; do sleep 0.05; done
 		t.Fatal(err)
 	}
 	d.start("")
+	return d
+}
+
+// operate runs an operator's command and returns what it printed.
+func (d waitDrill) operate(e cli.Env, args ...string) (out, errOut bytes.Buffer, code int) {
+	env := map[string]string{"HOME": d.root, "OPEN_CONDUIT_DATA_DIR": d.state}
+	e.Getenv, e.Cwd = func(k string) string { return env[k] }, d.root
+	code = cli.RunOperator("test", "abc", args, e, &out, &errOut)
+	return out, errOut, code
+}
+
+// run runs a `work` command that waits.
+func (d waitDrill) run(e cli.Env, args ...string) (waitEnded, int) {
+	d.t.Helper()
+	out, errOut, code := d.operate(e, append([]string{"work"}, args...)...)
+	var ended waitEnded
+	if err := json.Unmarshal(out.Bytes(), &ended); err != nil {
+		d.t.Fatalf("work %v exited %d: %v: %s%s", args, code, err, out.String(), errOut.String())
+	}
+	return ended, code
+}
+
+// inProgress polls the Work for ten seconds on a clock of its own, and
+// expects the wait to time out with the Work ready.
+func (d waitDrill) inProgress(why, id string) {
+	d.t.Helper()
+	now := time.Now()
+	ended, code := d.run(cli.Env{Now: func() time.Time { return now }, Sleep: func(d time.Duration) { now = now.Add(d) }}, "wait", id, "--timeout", "10s")
+	if code != 3 || ended.Result != "timed_out" || ended.Work.State != "ready" {
+		d.t.Fatalf("%s: the wait exited %d with %+v, want 3 with the Work ready", why, code, ended)
+	}
+}
+
+func (d waitDrill) create(binding string) string {
+	d.t.Helper()
+	made, err := d.c.CreateWork(context.Background(), client.WorkRequest{ScopeID: "tasks", Kind: extension.KindOperatorTask, Binding: binding,
+		Context: &client.Payload{Schema: extension.SchemaOperatorTask, Data: []byte(`{"title":"Look"}`)}}, "create-"+binding)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return made.Work.ID
+}
+
+// latest is the Work's latest run, or the daemon's when id is "".
+func (d waitDrill) latest(id string) client.Run {
+	q := url.Values{"sort": {"-created"}, "limit": {"1"}}
+	if id != "" {
+		q.Set("work_id", id)
+	}
+	page, err := d.c.Runs(context.Background(), q)
+	if err != nil || len(page.Items) == 0 {
+		return client.Run{}
+	}
+	return page.Items[0]
+}
+
+// exists says whether a script has made the file name in WAIT_DIR.
+func (d waitDrill) exists(name string) bool {
+	_, err := os.Stat(filepath.Join(d.root, name))
+	return err == nil
+}
+
+// touch makes the file name in WAIT_DIR, for a script to find.
+func (d waitDrill) touch(name string) {
+	d.t.Helper()
+	if err := os.WriteFile(filepath.Join(d.root, name), nil, 0o600); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// inputBetweenTurns accepts input for the Work while its turn runs, and
+// drains the daemon so that the input doesn't start the next turn until
+// EndDrain.
+func (d waitDrill) inputBetweenTurns(id string) {
+	d.t.Helper()
 	ctx := context.Background()
+	if _, err := d.c.BeginDrain(ctx, "the test looks between turns"); err != nil {
+		d.t.Fatal(err)
+	}
+	if _, err := d.c.SubmitEvent(ctx, client.EventRequest{ScopeID: "tasks", WorkID: id, Type: "drill.more", DeliveryID: "more"}, "more"); err != nil {
+		d.t.Fatal(err)
+	}
+}
 
-	run := func(e cli.Env, args ...string) (waitEnded, int) {
-		t.Helper()
-		env := map[string]string{"HOME": d.root, "OPEN_CONDUIT_DATA_DIR": d.state}
-		e.Getenv, e.Cwd = func(k string) string { return env[k] }, d.root
-		var out, errOut bytes.Buffer
-		code := cli.RunOperator("test", "abc", append([]string{"work"}, args...), e, &out, &errOut)
-		var ended waitEnded
-		if err := json.Unmarshal(out.Bytes(), &ended); err != nil {
-			t.Fatalf("work %v exited %d: %v: %s%s", args, code, err, out.String(), errOut.String())
-		}
-		return ended, code
-	}
-	// inProgress polls the Work for ten seconds on a clock of its own, and
-	// expects the wait to time out with the Work ready.
-	inProgress := func(why, id string) {
-		t.Helper()
-		now := time.Now()
-		ended, code := run(cli.Env{Now: func() time.Time { return now }, Sleep: func(d time.Duration) { now = now.Add(d) }}, "wait", id, "--timeout", "10s")
-		if code != 3 || ended.Result != "timed_out" || ended.Work.State != "ready" {
-			t.Fatalf("%s: the wait exited %d with %+v, want 3 with the Work ready", why, code, ended)
-		}
-	}
-	create := func(binding string) string {
-		t.Helper()
-		made, err := d.c.CreateWork(ctx, client.WorkRequest{ScopeID: "tasks", Kind: extension.KindOperatorTask, Binding: binding,
-			Context: &client.Payload{Schema: extension.SchemaOperatorTask, Data: []byte(`{"title":"Look"}`)}}, "create-"+binding)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return made.Work.ID
-	}
-	latest := func(id string) client.Run {
-		page, err := d.c.Runs(ctx, url.Values{"work_id": {id}, "sort": {"-created"}, "limit": {"1"}})
-		if err != nil || len(page.Items) == 0 {
-			return client.Run{}
-		}
-		return page.Items[0]
-	}
+// TestDaemonWorkWaitHandedBack (#1786): against the composed daemon, a wait
+// ends when a run hands its Work back, whether it made the Work or came to it
+// later. Work in the same state (ready) because its retry isn't due yet, or
+// because input arrived while the run that handed back was going, is still
+// in progress.
+func TestDaemonWorkWaitHandedBack(t *testing.T) {
+	const handBack = `os outcome handoff --summary "over to you" --request-id done >/dev/null`
+	d := newWaitDrill(t, map[string]string{
+		"back":  handBack,
+		"fails": "exit 1",
+		// The first turn hands back once the test lets it, and the next one,
+		// which the input that came meanwhile starts, completes.
+		"twice": `if [ -e "$WAIT_DIR/started" ]; then exec os outcome completed --summary read --request-id read >/dev/null; fi
+: > "$WAIT_DIR/started"
+while [ ! -e "$WAIT_DIR/go" ]; do sleep 0.05; done
+` + handBack,
+	})
 
-	ended, code := run(cli.Env{}, "create", "--scope", "tasks", "--binding", "back", "--title", "Look", "--wait", "--timeout", "1m")
+	ended, code := d.run(cli.Env{}, "create", "--scope", "tasks", "--binding", "back", "--title", "Look", "--wait", "--timeout", "1m")
 	if code != 4 || ended.Result != "handed_back" || ended.LatestRun == nil || ended.LatestRun.Outcome.Summary != "over to you" {
 		t.Fatalf("work create --wait exited %d with %+v, want 4, handed back", code, ended)
 	}
@@ -106,38 +158,87 @@ while [ ! -e "$WAIT_DIR/go" ]; do sleep 0.05; done
 		code int
 		args []string
 	}{{4, nil}, {0, []string{"--accept-handoff"}}} {
-		if again, code := run(cli.Env{}, append([]string{"wait", ended.Work.ID, "--timeout", "1m"}, c.args...)...); code != c.code || again.Result != "handed_back" {
+		if again, code := d.run(cli.Env{}, append([]string{"wait", ended.Work.ID, "--timeout", "1m"}, c.args...)...); code != c.code || again.Result != "handed_back" {
 			t.Errorf("work wait %v exited %d with %+v, want %d, handed back", c.args, code, again, c.code)
 		}
 	}
-	if ended, code = run(cli.Env{}, "create", "--scope", "tasks", "--binding", "back", "--title", "Look again", "--wait", "--timeout", "1m", "--accept-handoff"); code != 0 || ended.Result != "handed_back" {
+	if ended, code = d.run(cli.Env{}, "create", "--scope", "tasks", "--binding", "back", "--title", "Look again", "--wait", "--timeout", "1m", "--accept-handoff"); code != 0 || ended.Result != "handed_back" {
 		t.Errorf("work create --wait --accept-handoff exited %d with %+v, want 0, handed back", code, ended)
 	}
 
-	failing := create("fails")
-	d.until("the first attempt to fail", 30*time.Second, func() bool { return latest(failing).State == "failed" })
-	inProgress("a retry is due in an hour", failing)
+	failing := d.create("fails")
+	d.until("the first attempt to fail", 30*time.Second, func() bool { return d.latest(failing).State == "failed" })
+	d.inProgress("a retry is due in an hour", failing)
 
-	// A drain keeps the input that came during the first turn from starting
-	// the next, for as long as the wait looks.
-	twice := create("twice")
-	d.until("the first turn", 30*time.Second, func() bool { _, err := os.Stat(filepath.Join(d.root, "started")); return err == nil })
-	if _, err := d.c.BeginDrain(ctx, "the test looks between turns"); err != nil {
+	twice := d.create("twice")
+	d.until("the first turn", 30*time.Second, func() bool { return d.exists("started") })
+	d.inputBetweenTurns(twice)
+	d.touch("go")
+	d.until("the first turn handed back", 30*time.Second, func() bool { o := d.latest(twice).Outcome; return o != nil && o.Kind == "handoff" })
+	d.inProgress("input arrived during the turn", twice)
+	if _, err := d.c.EndDrain(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.c.SubmitEvent(ctx, client.EventRequest{ScopeID: "tasks", WorkID: twice, Type: "drill.more", DeliveryID: "more"}, "more"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(d.root, "go"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	d.until("the first turn handed back", 30*time.Second, func() bool { o := latest(twice).Outcome; return o != nil && o.Kind == "handoff" })
-	inProgress("input arrived during the turn", twice)
-	if _, err := d.c.EndDrain(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if ended, code = run(cli.Env{}, "wait", twice, "--timeout", "1m"); code != 0 || ended.Result != "completed" || ended.LatestRun.Attempt != 2 {
+	if ended, code = d.run(cli.Env{}, "wait", twice, "--timeout", "1m"); code != 0 || ended.Result != "completed" || ended.LatestRun.Attempt != 2 {
 		t.Errorf("the wait past the first turn exited %d with %+v, want 0, completed by the second", code, ended)
+	}
+}
+
+// TestDaemonWorkWaitCancelledRun (#1794): against the composed daemon, a wait
+// ends when an operator cancels the Work's run, which nothing but an
+// operator's retry follows, whether the wait made the Work or came to it
+// later. An interrupted turn's run is cancelled too, but input queued for the
+// Work starts the next one, so it is still in progress.
+func TestDaemonWorkWaitCancelledRun(t *testing.T) {
+	// A turn runs until it is stopped, unless the test lets it complete.
+	const script = `if [ -e "$WAIT_DIR/go" ]; then exec os outcome completed --summary done --request-id done >/dev/null; fi
+: > "$WAIT_DIR/$OC_WAIT_NAME"
+exec sleep 300`
+	d := newWaitDrill(t, map[string]string{"cancelled": "OC_WAIT_NAME=cancelled; " + script, "interrupted": "OC_WAIT_NAME=interrupted; " + script})
+
+	// The wait's first pause between polls, on a clock of its own, is where the
+	// operator cancels the run it is waiting for.
+	var stopped string
+	now := time.Now()
+	cancelling := cli.Env{Now: func() time.Time { return now }, Sleep: func(pause time.Duration) {
+		now = now.Add(pause)
+		if stopped != "" {
+			return
+		}
+		d.until("the run to cancel", 30*time.Second, func() bool { return d.exists("cancelled") })
+		stopped = d.latest("").ID
+		if out, errOut, code := d.operate(cli.Env{}, "executions", "cancel", stopped, "--reason", "try it"); code != 0 {
+			t.Fatalf("executions cancel exited %d: %s%s", code, out.String(), errOut.String())
+		}
+	}}
+	ended, code := d.run(cancelling, "create", "--scope", "tasks", "--binding", "cancelled", "--title", "Look", "--wait", "--timeout", "1m")
+	if code != 1 || ended.Result != "failed" || ended.Work.State != "ready" || ended.LatestRun == nil || ended.LatestRun.ID != stopped || ended.LatestRun.State != "cancelled" {
+		t.Fatalf("work create --wait exited %d with %+v, want 1 with the Work ready and run %s cancelled", code, ended, stopped)
+	}
+	if again, code := d.run(cli.Env{}, "wait", ended.Work.ID, "--timeout", "1m"); code != 1 || again.Result != "failed" {
+		t.Errorf("work wait exited %d with %+v, want 1, failed", code, again)
+	}
+
+	interrupted := d.create("interrupted")
+	d.until("the turn to interrupt", 30*time.Second, func() bool { return d.exists("interrupted") })
+	d.inputBetweenTurns(interrupted)
+	if out, errOut, code := d.operate(cli.Env{}, "work", "interrupt", interrupted, "--reason", "read this"); code != 0 {
+		t.Fatalf("work interrupt exited %d: %s%s", code, out.String(), errOut.String())
+	}
+	d.until("the turn interrupted", 30*time.Second, func() bool { return d.latest(interrupted).State == "cancelled" })
+	d.inProgress("input is queued for the turn after the interrupted one", interrupted)
+
+	d.touch("go")
+	if _, err := d.c.EndDrain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if out, errOut, code := d.operate(cli.Env{}, "work", "retry", ended.Work.ID, "--reason", "again"); code != 0 {
+		t.Fatalf("work retry exited %d: %s%s", code, out.String(), errOut.String())
+	}
+	for _, id := range []string{interrupted, ended.Work.ID} {
+		if ended, code := d.run(cli.Env{}, "wait", id, "--timeout", "1m"); code != 0 || ended.Result != "completed" || ended.LatestRun.Attempt != 2 {
+			t.Errorf("the wait past the stopped run exited %d with %+v, want 0, completed by the second", code, ended)
+		}
 	}
 }
 

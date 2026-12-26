@@ -122,6 +122,18 @@ func failedRun(retry *client.RetryStatus) *client.Run {
 	return &client.Run{Execution: client.Execution{ID: "x1", State: "failed", Outcome: &client.Outcome{Kind: "failed"}}, Retry: retry}
 }
 
+// cancelledRun is a run that was stopped before it ended: by an operator who
+// cancelled it, which leaves a blocked retry, or by the Event interrupt, which
+// leaves none (TestDaemonWorkWaitCancelledRun and, for a time limit,
+// TestProductionTurnLimitEndsAResumableTurn).
+func cancelledRun(retry *client.RetryStatus, interrupt string) *client.Run {
+	r := &client.Run{Execution: client.Execution{ID: "x1", State: "cancelled"}, Retry: retry}
+	if interrupt != "" {
+		r.InterruptEventID, r.Interrupt = "e2", &client.Trigger{ID: "e2", Type: interrupt}
+	}
+	return r
+}
+
 func TestWorkWaitExitCodes(t *testing.T) {
 	running := waitStep{work: "running", run: &client.Run{Execution: client.Execution{ID: "x1", State: "running"}}}
 	retryDue := waitStep{work: "ready", inputs: 1, run: failedRun(&client.RetryStatus{FailureCount: 1, Blocked: true, EligibleAt: "2026-12-04T09:01:00Z"})}
@@ -135,6 +147,10 @@ func TestWorkWaitExitCodes(t *testing.T) {
 	limited.run.LaunchState = "usage_limit"
 	unanswered := waitStep{work: "ready", run: failedRun(nil)}
 	unanswered.run.LaunchState = "outage"
+	operatorCancelled := waitStep{work: "ready", inputs: 1, run: cancelledRun(&client.RetryStatus{Blocked: true, BlockedReason: "operator_cancelled"}, "")}
+	retried := waitStep{work: "ready", inputs: 1, run: cancelledRun(&client.RetryStatus{}, "")}
+	interrupted := waitStep{work: "ready", inputs: 1, run: cancelledRun(nil, "core.manual.interrupt")}
+	timeLimit := waitStep{work: "ready", inputs: 1, run: cancelledRun(nil, "core.execution.timeout")}
 	cases := []struct {
 		name   string
 		steps  []waitStep
@@ -148,7 +164,11 @@ func TestWorkWaitExitCodes(t *testing.T) {
 		{"cancelled", []waitStep{running, {work: "cancelled"}}, nil, 2, 2, "cancelled"},
 		{"retry due keeps waiting", []waitStep{retryDue, running, {work: "completed"}}, nil, 0, 3, "completed"},
 		{"retries exhausted", []waitStep{retryDue, {work: "ready", run: failedRun(&client.RetryStatus{FailureCount: 3, Blocked: true, Exhausted: true})}}, nil, 1, 2, "failed"},
-		{"retry blocked with none due", []waitStep{{work: "ready", run: failedRun(&client.RetryStatus{FailureCount: 1, Blocked: true, BlockedReason: "operator_cancelled"})}}, nil, 1, 1, "failed"},
+		{"retry blocked with none due", []waitStep{{work: "ready", run: failedRun(&client.RetryStatus{FailureCount: 1, Blocked: true, BlockedReason: "causal_rejection"})}}, nil, 1, 1, "failed"},
+		{"run cancelled by an operator", []waitStep{running, operatorCancelled}, nil, 1, 2, "failed"},
+		{"cancelled run retried keeps waiting", []waitStep{retried, running, {work: "completed"}}, []string{"--fail-fast"}, 0, 3, "completed"},
+		{"interrupted turn keeps waiting", []waitStep{interrupted, running, {work: "completed"}}, []string{"--fail-fast"}, 0, 3, "completed"},
+		{"turn at its time limit keeps waiting", []waitStep{timeLimit, running, {work: "completed"}}, []string{"--fail-fast"}, 0, 3, "completed"},
 		{"fail fast", []waitStep{running, retryDue}, []string{"--fail-fast"}, 1, 2, "failed"},
 		{"a usage limit is no failure", []waitStep{limited, running, {work: "completed"}}, []string{"--fail-fast"}, 0, 3, "completed"},
 		{"an outage is no failure", []waitStep{unanswered, running, {work: "completed"}}, []string{"--fail-fast"}, 0, 3, "completed"},
