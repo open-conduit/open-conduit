@@ -93,13 +93,13 @@ type ProjectorOptions struct {
 	// neither.
 	Retry RetryFunc
 	// Hold is what keeps a conversation's Work from starting
-	// (inproc.Host.Hold), so Work waiting for a usage limit to lift is
-	// shown so and, with failure_replies and Pending, told in its thread;
-	// nil tells neither.
+	// (inproc.Host.Hold), so Work waiting for a usage limit to lift or for
+	// a runner is shown so and, with failure_replies and Pending, told in its
+	// thread; nil tells neither.
 	Hold HoldFunc
 	// Pending is a conversation's input that no attempt has read
 	// (inproc.Host.Pending), which says whether the run going on took a
-	// person's message in, and whether one waits for a usage limit; nil
+	// person's message in, and whether one waits on a hold; nil
 	// takes it that the run did, and tells nobody they wait.
 	Pending PendingFunc
 }
@@ -116,7 +116,7 @@ type Projector struct {
 	// is offered or requested on Work, as codes the pass reports.
 	mu      sync.Mutex
 	refused map[string]bool
-	// holds is each live Work's usage-limit hold, as limited last read it.
+	// holds is each live Work's hold, as held last read it.
 	holds map[domain.ID]heldAt
 	// offNoted: progress is off, and nothing says since when it was on.
 	offNoted bool

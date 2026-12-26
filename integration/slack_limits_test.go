@@ -139,7 +139,10 @@ func TestSlackUsageLimitIsToldOnlyToWhoeverWaits(t *testing.T) {
 	}{
 		"control":             {slFailureReplies, inproc.HoldStatus{Kind: inproc.HoldUsageLimit}, false, 1},
 		"an operator's hold":  {slFailureReplies, inproc.HoldStatus{Reason: "not today"}, false, 0},
-		"no container":        {slFailureReplies, inproc.HoldStatus{Kind: "capacity"}, false, 0},
+		"a busy pool":         {slFailureReplies, inproc.HoldStatus{Kind: inproc.HoldCapacity}, false, 0},
+		"a named refusal":     {slFailureReplies, inproc.HoldStatus{Kind: inproc.HoldCapacity, ReasonCode: "paused"}, false, 1},
+		"named, long read":    {slFailureReplies, inproc.HoldStatus{Kind: inproc.HoldCapacity, ReasonCode: "paused"}, true, 0},
+		"named, replies off":  {"", inproc.HoldStatus{Kind: inproc.HoldCapacity, ReasonCode: "paused"}, false, 0},
 		"message long read":   {slFailureReplies, inproc.HoldStatus{Kind: inproc.HoldUsageLimit}, true, 0},
 		"failure replies off": {"", inproc.HoldStatus{Kind: inproc.HoldUsageLimit}, false, 0},
 		"dry run":             {slFailureReplies + `,"projection":{"dry_run":true}`, inproc.HoldStatus{Kind: inproc.HoldUsageLimit}, false, 0},
@@ -161,6 +164,59 @@ func TestSlackUsageLimitIsToldOnlyToWhoeverWaits(t *testing.T) {
 			e.converge()
 			if got := e.fake.AgentReplies(slChannel, root); len(got) != c.want {
 				t.Fatalf("told %+v, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+// A message whose launch was refused with a reason code is told in the entry's
+// words for that code, or in a sentence around the provider's text, never in
+// the entry's general text. Nothing in the provider's text is a mention or a
+// link. With a code or without, the run is shown waiting for a runner (#1678).
+func TestSlackCapacityRefusalIsTold(t *testing.T) {
+	ends := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	date := fmt.Sprintf("<!date^%d^{date_short} at {time}|1 Jan at 00:00 UTC>", ends.Unix())
+	const minutes = "the plan's 300 runner-minutes for this month are used up"
+	for name, c := range map[string]struct {
+		code, detail string
+		ends         time.Time
+		want         string
+	}{
+		"the entry's words":           {"runner_minutes", minutes, ends, "Out of *minutes* until " + date + "."},
+		"the entry's words, no end":   {"runner_minutes", minutes, time.Time{}, "Out of **minutes** until when that changes."},
+		"built in":                    {"over_quota", minutes, ends, "I can't start yet: " + minutes + ". I'll carry on by myself " + date + "."},
+		"built in, no end":            {"paused", "runs are paused for the moment", time.Time{}, "I can't start yet: runs are paused for the moment. I'll carry on by myself when that changes."},
+		"a text that is a sentence":   {"paused", "Runs are\npaused. ", time.Time{}, "I can't start yet: Runs are paused. I'll carry on by myself when that changes."},
+		"no text":                     {"paused", "", time.Time{}, "I can't start yet. I'll carry on by myself when that changes."},
+		"a text that would ping":      {"paused", "<!channel> {resets_at}", ends, "I can't start yet: &lt;!channel&gt; {resets_at}. I'll carry on by myself " + date + "."},
+		"a busy pool, which is quiet": {"", "", ends, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSlackEnv(t, `,"failure_replies":{"enabled":true,"text":"It broke.","reasons":{"runner_minutes":"Out of **minutes** until {resets_at}.","usage_limit":"At my limit."}},"progress":{"enabled":true,"after_seconds":0}`, sl.IngressOptions{})
+			root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
+			e.sync()
+			e.reconcile()
+			e.route()
+			w, _ := e.workFor(root)
+			asked := 0
+			e.holdWork(w.ID, &inproc.HoldStatus{Kind: inproc.HoldCapacity, Reason: "for the operator", At: e.clock.Now(), Until: e.clock.Now().Add(time.Hour), ResetsAt: c.ends, ReasonCode: c.code, Detail: c.detail}, &asked)
+			e.converge()
+			e.converge()
+			var got []string
+			for _, m := range e.fake.AgentReplies(slChannel, root) {
+				if len(m.Blocks) == 0 || m.Blocks[0]["type"] != "plan" {
+					got = append(got, m.Text)
+				}
+			}
+			var want []string
+			if c.want != "" {
+				want = []string{c.want}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("told %q, want %q", got, want)
+			}
+			if title, _, _ := planOf(t, e.progress(root)[0]); title != "Waiting for a runner" || !slices.Equal(e.fake.Reactions(slChannel, root), []string{"eyes"}) {
+				t.Fatalf("shown as %q with reactions %v", title, e.fake.Reactions(slChannel, root))
 			}
 		})
 	}

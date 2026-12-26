@@ -12,10 +12,13 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// Work whose account is at its usage limit (issue #1404). The runtime holds
-// it, whether its run met the limit or never started, and it goes on by itself
-// once that lifts. The person whose message waits is told once, with the entry's
-// failure reply for usage_limit, and the progress message says it is waiting.
+// Work the runtime holds and carries on with by itself: its account is at its
+// usage limit (issue #1404), whether its run met the limit or never started, or
+// its launch was refused for want of a runner (issue #1678). The person whose
+// message waits is told once, and the progress message says what it waits for.
+// A limit is told with the entry's failure reply for usage_limit. A refusal is
+// told only when it named a reason code, with the entry's reply for that code
+// or a built-in one: a pool that is only busy clears in minutes.
 
 // HoldFunc is what keeps a Work from starting (inproc.Host.Hold).
 type HoldFunc func(ctx context.Context, work domain.ID) (inproc.HoldStatus, bool, error)
@@ -36,9 +39,10 @@ type heldAt struct {
 	hold     *inproc.HoldStatus
 }
 
-// limited is w's usage-limit hold, nil when it has none. A hold's start and
-// end each change the Work, so the host is asked once for each revision.
-func (p *Projector) limited(ctx context.Context, w domain.Work) (*inproc.HoldStatus, error) {
+// held is w's hold for a usage limit or for capacity, nil when it has neither.
+// A hold's start and end each change the Work, so the host is asked once for
+// each revision.
+func (p *Projector) held(ctx context.Context, w domain.Work) (*inproc.HoldStatus, error) {
 	if p.o.Hold == nil || w.State.Terminal() || w.State == domain.WorkRunning {
 		return nil, nil
 	}
@@ -53,7 +57,7 @@ func (p *Projector) limited(ctx context.Context, w domain.Work) (*inproc.HoldSta
 		return nil, err
 	}
 	known = heldAt{revision: w.Revision}
-	if held && h.Kind == inproc.HoldUsageLimit {
+	if held && (h.Kind == inproc.HoldUsageLimit || h.Kind == inproc.HoldCapacity) {
 		known.hold = &h
 	}
 	p.mu.Lock()
@@ -65,11 +69,16 @@ func (p *Projector) limited(ctx context.Context, w domain.Work) (*inproc.HoldSta
 	return known.hold, nil
 }
 
-// limitIntents derives the reply for each of works held at a usage limit, for
-// the latest person's message in its thread while it waits to be read. It has
-// the ID a failed run's reply for that message would, so whichever is told
-// first is the only one.
-func (p *Projector) limitIntents(ctx context.Context, works []domain.Work) ([]Intent, error) {
+// told reports whether the person whose message waits on h hears of it.
+func told(h inproc.HoldStatus) bool {
+	return h.Kind == inproc.HoldUsageLimit || h.ReasonCode != ""
+}
+
+// holdIntents derives the reply for each of works whose hold is told, for the
+// latest person's message in its thread while it waits to be read. It has the
+// ID a failed run's reply for that message would, so whichever is told first is
+// the only one.
+func (p *Projector) holdIntents(ctx context.Context, works []domain.Work) ([]Intent, error) {
 	if p.o.Hold == nil || p.o.Pending == nil {
 		return nil, nil
 	}
@@ -78,18 +87,18 @@ func (p *Projector) limitIntents(ctx context.Context, works []domain.Work) ([]In
 		if _, _, ok := p.Thread(w); !ok || string(w.ScopeID) != p.Settings().Scope || w.State != domain.WorkReady {
 			continue
 		}
-		hold, err := p.limited(ctx, w)
+		hold, err := p.held(ctx, w)
 		if err != nil {
 			p.hostRefused("hold", err)
 			continue
 		}
-		if hold == nil || p.o.Now().Sub(hold.At) > failureWindow {
+		if hold == nil || !told(*hold) || p.o.Now().Sub(hold.At) > failureWindow {
 			continue
 		}
 		var in *Intent
 		if err := p.transact(ctx, func(tx storage.Tx) error {
 			var err error
-			in, err = p.limitIntent(tx, w, *hold)
+			in, err = p.holdIntent(tx, w, *hold)
 			return err
 		}); err != nil {
 			return nil, err
@@ -113,9 +122,9 @@ func (p *Projector) limitIntents(ctx context.Context, works []domain.Work) ([]In
 	return out, nil
 }
 
-// limitIntent is the reply for w's latest person's message, nil when nobody
+// holdIntent is the reply for w's latest person's message, nil when nobody
 // wrote or it is already told.
-func (p *Projector) limitIntent(tx storage.Tx, w domain.Work, hold inproc.HoldStatus) (*Intent, error) {
+func (p *Projector) holdIntent(tx storage.Tx, w domain.Work, hold inproc.HoldStatus) (*Intent, error) {
 	last, err := latestAttempt(tx, w.ID)
 	if err != nil {
 		return nil, err
@@ -133,29 +142,61 @@ func (p *Projector) limitIntent(tx storage.Tx, w domain.Work, hold inproc.HoldSt
 		return nil, err
 	}
 	return &Intent{ID: id, Work: w.ID, Execution: last.ID, Channel: channel, Thread: thread,
-		Text: p.failureText(reasonUsageLimit, hold.ResetsAt), Durable: true, Binding: last.ExecutorBinding}, nil
+		Text: p.holdText(hold), Durable: true, Binding: last.ExecutorBinding}, nil
 }
 
-// resetsAtToken in a failure reply's text is when a usage limit resets.
+// resetsAtToken in a failure reply's text is when what the message waits for
+// ends: a usage limit's reset, or the end of what a launch was refused for.
 const resetsAtToken = "{resets_at}"
 
 // failureText is the entry's reply for a failure's reason, with the reset in
-// it when its text asks for one. A text with a time in it is in Slack's own
-// syntax, which shows it in each reader's time zone. The token isn't one of
-// Slack's _pretty ones: they show "Today" with a capital wherever they stand,
-// and the operator's text may have the reset in the middle of a sentence.
+// it when its text asks for one.
 func (p *Projector) failureText(reason string, resets time.Time) string {
-	text := p.Settings().FailureReply(reason)
+	return p.withReset(p.Settings().FailureReply(reason), resets, "when the limit resets")
+}
+
+// holdText is the reply for a message that waits on h. A refusal's code with no
+// words of the entry's gets a sentence of our own around the refusal's text,
+// never the entry's general text: nothing went wrong.
+func (p *Projector) holdText(h inproc.HoldStatus) string {
+	if h.Kind == inproc.HoldUsageLimit {
+		return p.failureText(reasonUsageLimit, h.ResetsAt)
+	}
+	const unknown = "when that changes"
+	if text, ok := p.Settings().FailureTexts[h.ReasonCode]; ok {
+		return p.withReset(text, h.ResetsAt, unknown)
+	}
+	why, when := "", unknown
+	if d := strings.TrimRight(strings.Join(strings.Fields(h.Detail), " "), ". "); d != "" {
+		// The provider's plain text: nothing in it is a mention or a link.
+		why = ": " + escape(d)
+	}
+	if !h.ResetsAt.IsZero() {
+		when = dateToken(h.ResetsAt)
+	}
+	return "I can't start yet" + why + ". I'll carry on by myself " + when + "."
+}
+
+// withReset is text with resets, or unknown when that isn't known, where it
+// asks for it. A text with a time in it is in Slack's own syntax.
+func (p *Projector) withReset(text string, resets time.Time, unknown string) string {
 	if !strings.Contains(text, resetsAtToken) {
 		return text
 	}
 	if resets.IsZero() {
-		return strings.ReplaceAll(text, resetsAtToken, "when the limit resets")
+		return strings.ReplaceAll(text, resetsAtToken, unknown)
 	}
 	if p.Settings().Projection.Format != FormatMrkdwn {
 		text = toMrkdwn(text)
 	}
-	return strings.ReplaceAll(text, resetsAtToken, fmt.Sprintf("<!date^%d^{date_short} at {time}|%s>", resets.Unix(), resets.UTC().Format("2 Jan at 15:04 UTC")))
+	return strings.ReplaceAll(text, resetsAtToken, dateToken(resets))
+}
+
+// dateToken is t in Slack's own syntax, which shows it in each reader's time
+// zone. It isn't one of Slack's _pretty ones: they show "Today" with a capital
+// wherever they stand, and a text may have the time in the middle of a sentence.
+func dateToken(t time.Time) string {
+	return fmt.Sprintf("<!date^%d^{date_short} at {time}|%s>", t.Unix(), t.UTC().Format("2 Jan at 15:04 UTC"))
 }
 
 // ownSyntax reports whether in is a failure reply in Slack's own syntax
