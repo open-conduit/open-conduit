@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,6 +132,9 @@ printf '{"state":"review","summary":"turn %s","handoff":"note","report":""}' "$n
 	}
 	if in, err := e.TakenIn(ctx, r.Execution.ID); err != nil || len(in) != 0 {
 		t.Fatalf("taken in before a turn was given it: %v %v", in, err)
+	}
+	if out, err := e.Live(ctx, r.Execution.ID, 0); !errors.Is(err, extension.ErrNotLive) {
+		t.Fatalf("shown from files the run can write: %+v %v", out, err)
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)

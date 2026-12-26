@@ -66,7 +66,7 @@ func TestTurnOutputPublishedLater(t *testing.T) {
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("a cut-off wait gave %+v, %v", res, err)
 			}
-		} else if err != nil || data(t, res).Status != "review" || res.OutputError != "the transcript could not be stored: the artifact store failed" {
+		} else if err != nil || data(t, res).Status != "review" || res.OutputError != "the activity, the transcript, the conversation could not be stored: the artifact store failed" {
 			t.Fatalf("%v, outcome %+v, output error %q", err, res.Outcome, res.OutputError)
 		}
 		art.down.Store(0)
@@ -78,7 +78,7 @@ func TestTurnOutputPublishedLater(t *testing.T) {
 			t.Fatal(err)
 		}
 		d := data(t, res)
-		if d.Status != "review" || res.OutputError != "" || len(res.Artifacts) != 1 || !strings.Contains(string(f.art.data[d.Transcript]), "turn.completed") {
+		if d.Status != "review" || res.OutputError != "" || len(res.Artifacts) != 3 || !strings.Contains(string(f.art.data[d.Transcript]), "turn.completed") {
 			t.Fatalf("recovered result %+v, data %s", res, res.Outcome.Data.Data)
 		}
 	}

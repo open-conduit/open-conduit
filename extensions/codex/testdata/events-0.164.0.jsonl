@@ -1,0 +1,55 @@
+{"type":"thread.started","thread_id":"01a2b46a-b9b0-7640-996a-95b28b856f81"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"**Looking around**\n\nI should look at the folder."}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"I'll look at the folder first.\n\nThen **answer**."}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc 'sleep 1; echo hello; ls'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc 'sleep 1; echo hello; ls'","aggregated_output":"hello\na.txt\nb.txt\n","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_3","type":"command_execution","command":"/bin/zsh -lc 'echo bad >&2; exit 3'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_3","type":"command_execution","command":"/bin/zsh -lc 'echo bad >&2; exit 3'","aggregated_output":"bad\n","exit_code":3,"status":"failed"}}
+{"type":"item.started","item":{"id":"item_4","type":"file_change","changes":[{"path":"/work/a.txt","kind":"add"},{"path":"/work/b.txt","kind":"add"}],"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_4","type":"file_change","changes":[{"path":"/work/a.txt","kind":"add"},{"path":"/work/b.txt","kind":"add"}],"status":"completed"}}
+{"type":"item.started","item":{"id":"item_5","type":"file_change","changes":[{"path":"/work/a.txt","kind":"update"}],"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_5","type":"file_change","changes":[{"path":"/work/a.txt","kind":"update"}],"status":"completed"}}
+{"type":"item.started","item":{"id":"item_6","type":"web_search","id":"it_5_0","query":"","action":{"type":"other"}}}
+{"type":"item.completed","item":{"id":"item_6","type":"web_search","id":"it_5_0","query":"open conduit","action":{"type":"search","query":"open conduit"}}}
+{"type":"item.started","item":{"id":"item_7","type":"mcp_tool_call","server":"open-conduit","tool":"call","arguments":{"operation":"github.issue.comment","input":{"body":"Working on this."}},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_7","type":"mcp_tool_call","server":"open-conduit","tool":"call","arguments":{"operation":"github.issue.comment","input":{"body":"Working on this."}},"result":{"content":[{"type":"text","text":"{\"state\":\"posted\",\"number\":12}"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_8","type":"mcp_tool_call","server":"open-conduit","tool":"call","arguments":{"operation":"bad"},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_8","type":"mcp_tool_call","server":"open-conduit","tool":"call","arguments":{"operation":"bad"},"result":{"content":[{"type":"text","text":"the operation was refused"}],"structured_content":null},"error":null,"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_9","type":"agent_message","text":"It is empty."}}
+{"type":"item.completed","item":{"id":"item_10","type":"agent_message","text":"{\"state\": \"done\", \"summary\": \"looked\", \"handoff\": \"\", \"report\": \"\"}"}}
+{"type":"turn.completed","usage":{"input_tokens":3600,"cached_input_tokens":80,"cache_write_input_tokens":0,"output_tokens":40,"reasoning_output_tokens":8}}
+{"type":"thread.started","thread_id":"01a2b46a-b9b0-7640-996a-95b28b856f81"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Posted."}}
+{"type":"turn.completed","usage":{"input_tokens":3700,"cached_input_tokens":90,"cache_write_input_tokens":0,"output_tokens":45,"reasoning_output_tokens":9}}
+{"type":"thread.started","thread_id":"01a2b467-6ff3-7bd2-8210-774ea8d71709"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_0","type":"todo_list","items":[{"text":"look","completed":false},{"text":"answer","completed":false}]}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'echo hi'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'echo hi'","aggregated_output":"hi\n","exit_code":0,"status":"completed"}}
+{"type":"item.updated","item":{"id":"item_0","type":"todo_list","items":[{"text":"look","completed":true},{"text":"answer","completed":false}]}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"Done."}}
+{"type":"item.completed","item":{"id":"item_0","type":"todo_list","items":[{"text":"look","completed":true},{"text":"answer","completed":false}]}}
+{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":40,"cache_write_input_tokens":0,"output_tokens":20,"reasoning_output_tokens":4}}
+{"type":"thread.started","thread_id":"01a2b466-f86e-78a1-9475-32e662b716d1"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Model metadata for `made-up` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"01a2b466-f86e-78a1-9475-32e662b716d1","receiver_thread_ids":[],"prompt":"SUBTASK read the folder","agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"01a2b466-f86e-78a1-9475-32e662b716d1","receiver_thread_ids":["01a2b466-fb44-7741-8338-4d4a19403e43"],"prompt":"SUBTASK read the folder","agents_states":{"01a2b466-fb44-7741-8338-4d4a19403e43":{"status":"pending_init","message":null}},"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"collab_tool_call","tool":"wait","sender_thread_id":"01a2b466-f86e-78a1-9475-32e662b716d1","receiver_thread_ids":["01a2b466-fb44-7741-8338-4d4a19403e43"],"prompt":null,"agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"collab_tool_call","tool":"wait","sender_thread_id":"01a2b466-f86e-78a1-9475-32e662b716d1","receiver_thread_ids":["01a2b466-fb44-7741-8338-4d4a19403e43"],"prompt":null,"agents_states":{"01a2b466-fb44-7741-8338-4d4a19403e43":{"status":"completed","message":"Nothing in it."}},"status":"completed"}}
+{"type":"item.started","item":{"id":"item_3","type":"collab_tool_call","tool":"send_input","sender_thread_id":"01a2b466-f86e-78a1-9475-32e662b716d1","receiver_thread_ids":["01a2b466-fb44-7741-8338-4d4a19403e43"],"prompt":"SUBTASK read it again","agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_3","type":"collab_tool_call","tool":"send_input","sender_thread_id":"01a2b466-f86e-78a1-9475-32e662b716d1","receiver_thread_ids":["01a2b466-fb44-7741-8338-4d4a19403e43"],"prompt":"SUBTASK read it again","agents_states":{"01a2b466-fb44-7741-8338-4d4a19403e43":{"status":"completed","message":"Nothing in it."}},"status":"completed"}}
+{"type":"item.started","item":{"id":"item_4","type":"collab_tool_call","tool":"close_agent","sender_thread_id":"01a2b466-f86e-78a1-9475-32e662b716d1","receiver_thread_ids":["01a2b466-fb44-7741-8338-4d4a19403e43"],"prompt":null,"agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_4","type":"collab_tool_call","tool":"close_agent","sender_thread_id":"01a2b466-f86e-78a1-9475-32e662b716d1","receiver_thread_ids":["01a2b466-fb44-7741-8338-4d4a19403e43"],"prompt":null,"agents_states":{"01a2b466-fb44-7741-8338-4d4a19403e43":{"status":"running","message":null}},"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"Done."}}
+{"type":"turn.completed","usage":{"input_tokens":2800,"cached_input_tokens":70,"cache_write_input_tokens":0,"output_tokens":35,"reasoning_output_tokens":7}}
+{"type":"thread.started","thread_id":"01a2b467-3d6d-7a32-9cd4-c310216ca25b"}
+{"type":"turn.started"}
+{"type":"error","message":"{\"error\": {\"message\": \"The model refused this request.\", \"type\": \"invalid_request_error\"}}"}
+{"type":"turn.failed","error":{"message":"{\"error\": {\"message\": \"The model refused this request.\", \"type\": \"invalid_request_error\"}}"}}
+{"type":"thread.started","thread_id":"01a2b467-483f-7db2-9688-cd49f3b2604f"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Starting."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'echo one; sleep 60'","aggregated_output":"","exit_code":null,"status":"in_progress"}}

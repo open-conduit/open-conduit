@@ -94,7 +94,7 @@ type Options struct {
 	// Store holds the Works' threads and handoff notes, in the executor's
 	// own KV namespace (Name): a Work carries on from them on any host.
 	Store storage.Store
-	// Artifacts receives each segment's transcript and log. Optional.
+	// Artifacts receives each segment's output (publishOutput). Optional.
 	Artifacts storage.Artifacts
 	// PublishRetry is how long a failing artifact store is tried again for
 	// before a result is given without what it could not take (default
@@ -1181,6 +1181,7 @@ var _ interface {
 	extension.StopExecutor
 	extension.ForgetExecutor
 	extension.IntakeExecutor
+	extension.LiveExecutor
 } = (*Executor)(nil)
 
 // unavailable is the workspace_unavailable summary: the provider's reason in

@@ -393,7 +393,9 @@ type resultFields struct {
 	// follow-up turn took in.
 	Injected       *injected `json:"injected,omitempty"`
 	TimeoutSeconds int64     `json:"timeout_seconds,omitempty"`
+	Activity       string    `json:"activity,omitempty"`
 	Transcript     string    `json:"transcript,omitempty"`
+	Conversation   string    `json:"conversation,omitempty"`
 	Log            string    `json:"log,omitempty"`
 	ArtifactError  string    `json:"artifact_error,omitempty"`
 	// Workspace describes the resource the segment ran in, if any.
@@ -598,7 +600,7 @@ const presetFile = "preset.json"
 // whether the turn took them in.
 const inputsFile = "inputs.json"
 
-// finalize records the Work's thread, publishes the transcript and log and
+// finalize records the Work's thread, publishes the segment's output and
 // durably records the result exactly once across instances; a later Recover
 // returns this identical result, unless output it lost can be published by
 // then (republish). When ctx ends first nothing is recorded, so a later
@@ -688,7 +690,7 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 		}
 		result.Usage = u
 	}
-	f.Transcript, f.Log, f.ArtifactError = output.Transcript, output.Log, output.ArtifactError
+	f.Activity, f.Transcript, f.Conversation, f.Log, f.ArtifactError = output.Activity, output.Transcript, output.Conversation, output.Log, output.ArtifactError
 	result.Artifacts, result.OutputError = artifacts, output.ArtifactError
 	var ws workspaceRecord
 	if readJSON(filepath.Join(rn.records, "workspace.json"), &ws) == nil && ws.Ref != "" {
@@ -711,21 +713,40 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 	return result, err
 }
 
-// publishOutput publishes the segment's transcript and log, but for those f
-// names already, whose refs are in had, and returns every ref in order. f
-// gets their IDs, and in ArtifactError what the store would not take. The
-// only error is ctx's, once it has ended.
+// publishOutput publishes the segment's rendered activity, codex's events, the
+// conversation in them and its stderr, but for those f names already, whose refs
+// are in had, and returns every ref in order: the activity first, so an
+// operator's log view shows it. f gets their IDs, and in ArtifactError what the
+// store would not take. The only error is ctx's, once it has ended.
 func (e *Executor) publishOutput(ctx context.Context, rn *run, f *resultFields, had []domain.ArtifactRef) ([]domain.ArtifactRef, error) {
 	store := &storage.Publisher{Artifacts: e.o.Artifacts, Retry: e.o.PublishRetry}
+	said := sync.OnceValue(func() string { return string(rn.conversation()) })
+	text := func(render func() string) func() (io.ReadCloser, error) {
+		return func() (io.ReadCloser, error) {
+			if s := render(); s != "" {
+				return io.NopCloser(strings.NewReader(s)), nil
+			}
+			return nil, os.ErrNotExist
+		}
+	}
+	file := func(name string) func() (io.ReadCloser, error) {
+		return func() (io.ReadCloser, error) { return openRegular(filepath.Join(rn.records, name)) }
+	}
 	var out []domain.ArtifactRef
 	for _, a := range []struct {
-		name, file, media string
-		id                *string
-	}{{"the transcript", eventsFile, TranscriptMediaType, &f.Transcript}, {"the log", errFile, LogMediaType, &f.Log}} {
+		name, media string
+		id          *string
+		open        func() (io.ReadCloser, error)
+	}{
+		{"the activity", modelprovider.ActivityMediaType, &f.Activity, text(func() string { return modelprovider.RenderActivity(said()) })},
+		{"the transcript", TranscriptMediaType, &f.Transcript, file(eventsFile)},
+		{"the conversation", extension.ConversationMediaType, &f.Conversation, text(said)},
+		{"the log", LogMediaType, &f.Log, file(errFile)},
+	} {
 		ref, ok := refOf(had, *a.id)
 		if !ok {
 			var err error
-			if ref, err = store.Publish(ctx, a.name, a.media, func() (io.ReadCloser, error) { return openRegular(filepath.Join(rn.records, a.file)) }); err != nil {
+			if ref, err = store.Publish(ctx, a.name, a.media, a.open); err != nil {
 				*a.id = ""
 				continue
 			}

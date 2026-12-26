@@ -85,7 +85,7 @@ A provider's refusal carries `detail` and `remedy`, by the rules the [Chat Compl
 With `structured: false`, a turn completes with Codex's last message as its summary.
 
 Usage is what the turn itself added, not the thread's running total.
-Codex's events and stderr are run artifacts, and `artifact_error` says when the store [would not take one](../shell-executor/#output-the-store-wont-take).
+What the agent said and did, Codex's own events and its stderr are run artifacts, and `artifact_error` says when the store [would not take one](../shell-executor/#output-the-store-wont-take).
 
 ## Private continuity
 
