@@ -306,3 +306,33 @@ func TestTrySaysTheAgentHandedBack(t *testing.T) {
 		}
 	}
 }
+
+// A run an operator cancels, from the browser say, isn't the agent failing
+// (#1794): try says who stopped it and how to start it again, not to check
+// that the agent is signed in. An interrupted turn's Work carries on, so try
+// says nothing of it.
+func TestTrySaysTheRunWasCancelled(t *testing.T) {
+	stands := func(last *client.Run) (string, bool) {
+		t.Helper()
+		c, err := client.New((&waitDaemon{t: t, steps: []waitStep{{work: "ready", inputs: 1}}}).serve(), "token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		w := &follower{trial: &trial{o: &operator{out: &out}, commandPrefix: "open-conduit --data-dir /d"}, c: c, work: "w1", begun: time.Now(), turn: "x1#0"}
+		if err := w.stands(context.Background(), *last); err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), w.failed
+	}
+	said, failed := stands(cancelledRun(&client.RetryStatus{Blocked: true, BlockedReason: "operator_cancelled"}, ""))
+	if !strings.Contains(said, "An operator cancelled the run after") || !strings.Contains(said, "open-conduit --data-dir /d work retry w1\n") || !strings.Contains(said, "The daemon is still running") {
+		t.Errorf("a cancelled run: %q, want who stopped it, how to start it again and what to do next", said)
+	}
+	if failed || strings.Contains(said, "failed") || strings.Contains(said, "signed in") {
+		t.Errorf("a cancelled run counts as the agent failing (%v): %q", failed, said)
+	}
+	if said, failed = stands(cancelledRun(nil, "core.manual.interrupt")); said != "" || failed {
+		t.Errorf("an interrupted turn: failed %v, %q, want nothing said", failed, said)
+	}
+}
