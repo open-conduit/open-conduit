@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -42,7 +43,10 @@ func (t *Tools) watchChecks(ctx context.Context, work domain.ID, plan extension.
 		if d.Filter.Schema != SchemaFilter || json.Unmarshal(d.Filter.Data, &f) != nil || f.Kind != "pr_checks" {
 			continue
 		}
-		watched = append(watched, watchedChecks{Repo: f.Repo, Number: f.Number, Head: f.Head})
+		// A hold subscribes twice, for what is recorded and for what comes.
+		if w := (watchedChecks{Repo: f.Repo, Number: f.Number, Head: f.Head}); !slices.Contains(watched, w) {
+			watched = append(watched, w)
+		}
 	}
 	return t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
 		if len(watched) == 0 {

@@ -226,6 +226,11 @@ type Hold struct {
 	Conds  []Cond     `json:"conds,omitempty"`
 	Until  *time.Time `json:"until,omitempty"`
 	Cancel bool       `json:"cancel,omitempty"`
+
+	// On a hold read from its issue (Tools.latestHold): the comment its marker
+	// is in, 0 for the issue's body, and when that was last edited.
+	comment int64
+	edited  time.Time
 }
 
 // Spec is the hold in the words a marker carries: `runAt: 2026-10-25T09:00Z`

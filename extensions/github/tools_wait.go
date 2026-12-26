@@ -31,13 +31,13 @@ var waitInputTypes = []string{TypeDependencyMet, TypeCommentHuman, TypeIssueClos
 
 // dependencyFilter is the opaque filter of a translated dependency.
 type dependencyFilter struct {
-	Kind   string `json:"kind"` // pr, pr_comment, pr_push, pr_checks, issue, turn, peer or unscheduled
+	Kind   string `json:"kind"` // pr, pr_comment, pr_push, pr_checks, issue, turn, job, peer or unscheduled
 	Repo   string `json:"repo"`
 	Number int    `json:"number"`
 	State  string `json:"state,omitempty"`
 	// Work is the waiting Work: a peer or pr_comment wait never meets its
 	// own comments, nor a turn wait its own turns. Head is the PR's head
-	// commit when a pr_push wait began.
+	// commit when a pr_push or pr_checks wait began, or its hold was set.
 	Work string `json:"work,omitempty"`
 	Head string `json:"head,omitempty"`
 	// Named are the logins the waiting Work's route names, whose comments
@@ -50,6 +50,12 @@ type dependencyFilter struct {
 	// refusal saw the agent busy), and a PR's merge or close counts only from
 	// it on (when the PR was last opened, normalizer.endsFrom).
 	Since *time.Time `json:"since,omitempty"`
+	// Past marks a hold's count of what is already recorded, from Since (when
+	// the hold was set) on: resolvedCond.countFrom. A PR's recorded versions
+	// don't say when they were pushed, so of those only Pushed counts, the
+	// head a push since then has given the PR ("" for none).
+	Past   bool   `json:"past,omitempty"`
+	Pushed string `json:"pushed,omitempty"`
 	// Item is the busy agent (busyItem) such a turn wait is on.
 	Item string `json:"item,omitempty"`
 }
@@ -105,6 +111,9 @@ func (f dependencyFilter) overtakes(e domain.Event, p PullPayload) bool {
 	if e.Type == TypePullMerged || e.Type == TypePullClosed {
 		return !f.stale(e)
 	}
+	if f.Past {
+		return f.Pushed != "" && p.HeadSHA == f.Pushed
+	}
 	return p.HeadSHA != "" && p.HeadSHA != f.Head
 }
 
@@ -128,7 +137,8 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 		// A result for the waited head, or what overtakes it.
 		if e.Data.Schema == SchemaChecks {
 			var p ChecksPayload
-			return json.Unmarshal(e.Data.Data, &p) == nil && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo) && p.SHA == f.Head
+			return json.Unmarshal(e.Data.Data, &p) == nil && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo) && p.SHA == f.Head &&
+				(!f.Past || !f.stale(e))
 		}
 		p, ok := f.pull(e)
 		return ok && f.overtakes(e, p)
@@ -140,7 +150,7 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 		if e.Data.Schema != SchemaComment || e.Revises || json.Unmarshal(e.Data.Data, &p) != nil || p.Kind == KindIssue || p.Number != f.Number || !strings.EqualFold(p.Repo, f.Repo) {
 			return false
 		}
-		return p.heard(e.Type, f.Named) && (p.Agent == nil || p.Agent.Work == "" || !p.wroteBy(domain.ID(f.Work)))
+		return p.heard(e.Type, f.Named) && (p.Agent == nil || p.Agent.Work == "" || !p.wroteBy(domain.ID(f.Work))) && !f.stale(e)
 	case "issue":
 		var p IssuePayload
 		return e.Data.Schema == SchemaIssue && json.Unmarshal(e.Data.Data, &p) == nil && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo)
@@ -151,6 +161,9 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 		var p domain.TurnEnded
 		return e.Type == domain.TypeTurnEnded && e.Data.Schema == domain.SchemaTurnEnded && json.Unmarshal(e.Data.Data, &p) == nil && p.Status == f.State &&
 			(f.Work == "" || p.Work != f.Work) && !f.stale(e)
+	case "job":
+		// The dependency's key and types already say which job's runs.
+		return !f.stale(e)
 	case "peer":
 		// A new comment by an agent on another Work.
 		var p CommentPayload
@@ -185,6 +198,32 @@ type resolvedCond struct {
 // deps are every dependency the condition registers.
 func (r resolvedCond) deps() []extension.Dependency {
 	return append([]extension.Dependency{r.dep}, r.more...)
+}
+
+// countFrom has a condition that waits for the next time something happens
+// also count what is recorded of it from set on, when its hold was set. The
+// hold may register long after that: GitHub couldn't be read, or an older
+// version of its issue woke it (#1557). pushed is as on dependencyFilter.
+//
+// It adds to what counts from now on rather than replacing it, since set is
+// GitHub's time and a turn or a job's run is timed by this host's clock: one
+// that ends once the hold has registered counts whatever the two clocks say.
+func (r *resolvedCond) countFrom(set time.Time, pushed string) {
+	for _, d := range r.deps() {
+		if !d.FromNow {
+			continue
+		}
+		f := dependencyFilter{Kind: "job"} // the one kind that needs no filter from now on
+		if d.Filter.Schema != "" {
+			_ = json.Unmarshal(d.Filter.Data, &f)
+		}
+		if f.Since == nil || f.Since.Before(set) {
+			f.Since = &set
+		}
+		f.Past, f.Pushed = true, pushed
+		d.ID, d.FromNow, d.Filter = d.ID+"/since", false, filterPayload(f)
+		r.more = append(r.more, d)
+	}
 }
 
 // target finds the sources of the scope a condition names: its own when
@@ -333,7 +372,7 @@ func (t *Tools) mayRead(b *bound, c Cond, target domain.ID) error {
 // resolveJob translates `job:<name>`: the next run of the job ending, in any
 // way, is a dependency on the job's own key (the next run, not an
 // earlier one).
-func (t *Tools) resolveJob(ctx context.Context, b *bound, c Cond) (resolvedCond, error) {
+func (t *Tools) resolveJob(ctx context.Context, b *bound, c Cond, set *time.Time) (resolvedCond, error) {
 	r := resolvedCond{cond: c}
 	if t.o.Jobs == nil {
 		return r, refuse("jobs_unavailable", "%s: no scheduled jobs are configured here; wait until a time instead", c)
@@ -351,13 +390,20 @@ func (t *Tools) resolveJob(ctx context.Context, b *bound, c Cond) (resolvedCond,
 	}
 	r.dep.ID, r.dep.Label, r.dep.AliasType = c.String(), c.String(), TypeDependencyMet
 	r.dep.SourceKey, r.dep.Types, r.dep.FromNow = key, types, true
+	if set != nil {
+		r.countFrom(*set, "")
+	}
 	return r, nil
 }
 
-func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond, error) {
+// resolveCond translates one condition. set is when the hold it is in was set
+// (heldSince), from when what it waits for counts. It is nil for an agent's
+// wait, which counts from the call that asks for it.
+func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Time) (resolvedCond, error) {
 	if c.Kind == CondJob {
-		return t.resolveJob(ctx, b, c)
+		return t.resolveJob(ctx, b, c, set)
 	}
+	pushed := ""
 	r := resolvedCond{cond: c}
 	issueSrc, codeSrc, scope, err := t.target(ctx, b, c)
 	if err != nil {
@@ -392,6 +438,19 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 				return r, err
 			}
 		}
+		// A hold is on the head the PR had when it was set, and on the PR being
+		// open then: it may have been pushed to, merged or closed since.
+		head, ended := p.Head.SHA, p.State != "open"
+		if set != nil && (c.On == "pushed" || c.On == "checks") {
+			at := firstTime(p.MergedAt, p.ClosedAt)
+			ended = ended && at.Before(*set)
+			if head, err = codeSrc.Client.headAt(ctx, repo, p, *set); err != nil {
+				return r, err
+			}
+			if head != p.Head.SHA {
+				pushed = p.Head.SHA
+			}
+		}
 		switch c.On {
 		case "merged", "closed":
 			if p.State != "open" {
@@ -404,18 +463,18 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 			r.dep.Types, r.dep.FromNow = []string{TypeCommentHuman, TypeCommentAgent, TypeCommentBot}, true
 			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_comment", Repo: repo, Number: c.Number(), Work: string(b.work.ID), Named: b.named})
 		case "pushed":
-			if p.State != "open" {
+			if ended {
 				return r, refuse("invalid_condition", "%s: PR #%d is already %s, so it won't get new pushes", c, c.Number(), pullState(p))
 			}
 			// The PR merging or closing ends the wait too, so it never
 			// outlives what it waits for.
 			r.dep.Types, r.dep.FromNow = []string{TypePullOpen, TypePullMerged, TypePullClosed}, true
-			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_push", Repo: repo, Number: c.Number(), Head: p.Head.SHA, Since: since})
+			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_push", Repo: repo, Number: c.Number(), Head: head, Since: since})
 		case "checks":
 			// The checks on the head as the wait begins finishing; a new push
 			// or the PR merging or closing first ends the wait too, so it
 			// never outlives what it waits for.
-			if p.State != "open" {
+			if ended {
 				return r, refuse("invalid_condition", "%s: PR #%d is already %s, so its checks won't run", c, c.Number(), pullState(p))
 			}
 			n.exact = true
@@ -436,8 +495,8 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 				}
 			}
 			r.dep.Types = []string{TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing, TypePullOpen, TypePullMerged, TypePullClosed}
-			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_checks", Repo: repo, Number: c.Number(), Head: p.Head.SHA, Since: since})
-			if finished {
+			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_checks", Repo: repo, Number: c.Number(), Head: head, Since: since})
+			if finished && pushed == "" {
 				// Finished on this head: its result, in history, meets it
 				// (a hold keeps it; an agent's wait is refused as met).
 				// Earlier heads' pushes in history must not.
@@ -508,6 +567,9 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 				return r, err
 			}
 		}
+	}
+	if set != nil {
+		r.countFrom(*set, pushed)
 	}
 	return r, nil
 }
@@ -784,7 +846,7 @@ func (t *Tools) keepHeld(ctx context.Context, b *bound, h *Hold, resolved []reso
 			continue
 		}
 		have[c.String()] = true
-		r, err := t.resolveCond(ctx, b, c)
+		r, err := t.resolveCond(ctx, b, c, nil)
 		var op *extension.OperationError
 		if errors.As(err, &op) {
 			continue
@@ -828,6 +890,7 @@ func (t *Tools) latestHold(ctx context.Context, b *bound) (h *Hold, cancelled, u
 	_, nth := splitClaim(b.key)
 	again := nth > 1
 	if h, ok := HoldIn(i.Body); ok && !again {
+		h.edited = i.UpdatedAt
 		found = &h
 	}
 	comments, err := b.issue.Client.IssueComments(ctx, repo, b.number, time.Time{})
@@ -849,6 +912,7 @@ func (t *Tools) latestHold(ctx context.Context, b *bound) (h *Hold, cancelled, u
 			setters[who] = may
 		}
 		if may {
+			h.comment, h.edited = c.ID, firstTime(c.UpdatedAt, c.CreatedAt)
 			found = &h
 		}
 	}
@@ -856,6 +920,70 @@ func (t *Tools) latestHold(ctx context.Context, b *bound) (h *Hold, cancelled, u
 		return nil, true, unscheduled, nil
 	}
 	return found, false, unscheduled, nil
+}
+
+// heldSince is when the hold latestHold read was set: when its issue was
+// opened, or its marker last changed. GitHub says only when an issue or a
+// comment was last edited, whatever the edit was, so the versions recorded here
+// say when the marker changed. An issue's versions all carry the time it was
+// opened, so a marker edited into its body is timed by when that version was
+// received.
+func (t *Tools) heldSince(ctx context.Context, b *bound, h *Hold) (set time.Time, err error) {
+	var opened time.Time
+	err = storage.View(ctx, t.o.Store, t.o.Now(), func(tx storage.Tx) error {
+		opened, set = time.Time{}, time.Time{}
+		events, err := tx.CorrelationEvents(newsKey(b.key), 0, 0)
+		if err != nil {
+			return err
+		}
+		held := false
+		for _, a := range events {
+			e, at, body := a.Event, a.Event.OccurredAt, ""
+			switch {
+			case e.Type == TypeIssueOpen && e.Data.Schema == SchemaIssue:
+				var p IssuePayload
+				if json.Unmarshal(e.Data.Data, &p) != nil {
+					continue
+				}
+				if opened.IsZero() {
+					opened = at
+				} else {
+					at = e.ReceivedAt
+				}
+				if h.comment != 0 {
+					continue
+				}
+				body = p.Body
+			case h.comment != 0 && e.Data.Schema == SchemaComment:
+				var p CommentPayload
+				if json.Unmarshal(e.Data.Data, &p) != nil || p.Kind != KindIssue || p.ID != h.comment {
+					continue
+				}
+				body = p.Body
+			default:
+				continue
+			}
+			marker, ok := HoldIn(body)
+			ok = ok && marker.Spec() == h.Spec()
+			if ok && !held {
+				set = at
+			}
+			held = ok
+		}
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	// The marker can't have changed after the last edit, which is all there is
+	// to go by when the version it is in hasn't been recorded yet.
+	if set.IsZero() || h.edited.Before(set) {
+		set = h.edited
+	}
+	if set.Before(opened) {
+		set = opened
+	}
+	return set, nil
 }
 
 // predates reports whether a comment is from before the Work: another Work
@@ -1017,7 +1145,9 @@ func (t *Tools) holdStatus(ctx context.Context, b *bound, data json.RawMessage) 
 //
 // GitHub failing for now never ends a hold or costs it a condition: the plan
 // waits for the rest, and until GitHub is to be asked again. That is a wait and
-// not a failed attempt, so an outage of any length spends no retry.
+// not a failed attempt, so an outage of any length spends no retry. Nor does it
+// lose what happens meanwhile: what a hold waits for counts from when it was
+// set (heldSince), however late it registers.
 //
 // When the issue was just seen without its scheduled label and GitHub shows the
 // label on, what was seen is out of date, or GitHub's answer is: its API can be
@@ -1048,8 +1178,14 @@ func (t *Tools) holdPlan(ctx context.Context, b *bound, data json.RawMessage) (e
 		}
 	}
 	plan := extension.WaitPlan{Wait: extension.WaitRequest{Match: domain.EventMatch{Types: []string{TypeDependencyMet}}, Timeout: h.Until, Description: h.WaitDescription()}}
+	var set time.Time
+	if len(h.Conds) > 0 {
+		if set, err = t.heldSince(ctx, b, h); err != nil {
+			return extension.WaitPlan{}, err
+		}
+	}
 	for _, c := range h.Conds {
-		r, err := t.resolveCond(ctx, b, c)
+		r, err := t.resolveCond(ctx, b, c, &set)
 		if err == nil {
 			plan.Dependencies = append(plan.Dependencies, r.deps()...)
 			continue
