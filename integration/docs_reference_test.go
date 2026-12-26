@@ -172,34 +172,41 @@ func run(t *testing.T, args ...string) string {
 	return strings.TrimRight(out.String()+errOut.String(), "\n")
 }
 
+// setups are what `open-conduit init` lists: the bundled packages' setups, by
+// type.
+func setups(t *testing.T) []extension.SetupInfo {
+	t.Helper()
+	releaseLayout(t)
+	var out []extension.SetupInfo
+	for _, s := range bootstrap.ExtensionOps("test", "docs", nil).Setups(filepath.Join(t.TempDir(), "config.json"), t.TempDir()) {
+		out = append(out, s.SetupInfo())
+	}
+	slices.SortFunc(out, func(a, b extension.SetupInfo) int { return strings.Compare(a.Type, b.Type) })
+	if len(out) == 0 {
+		t.Fatal("no bundled package offers a setup")
+	}
+	return out
+}
+
 func cliReference(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
 	b.WriteString(frontmatter("Command line", "Every open-conduit command and flag, as the CLI's own help prints them."))
-	fmt.Fprintf(&b, generatedNote, "the CLI's help (`open-conduit --help` and `open-conduit COMMAND --help`)")
-	usage, connection, footer := "", "", ""
-	full := run(t, "--help")
-	for _, line := range strings.Split(full, "\n") {
-		if strings.HasPrefix(line, "Usage:") {
-			usage = line
-		}
+	fmt.Fprintf(&b, generatedNote, "the CLI's help (`open-conduit help flags` and `open-conduit COMMAND --help`)")
+	// Every command's help ends with the same notes: say them once.
+	_, footer, _ := strings.Cut(run(t, "work", "--help"), "\nLists print")
+	if footer == "" {
+		t.Fatal("the help's closing notes have moved: cliReference finds them by their first words")
 	}
-	i := strings.Index(full, "\nLists print")
-	if i >= 0 {
-		footer = strings.TrimSpace(full[i:])
-	}
-	if j := strings.Index(full, "\nConnection:"); j >= 0 && i > j {
-		connection = strings.TrimSpace(full[j:i])
-	}
-	b.WriteString("\nEvery command takes the global flags before it, and `--help` after it:\n\n```text\n" + usage + "\n```\n\n")
-	b.WriteString("Each global flag falls back to the environment:\n\n```text\n" + connection + "\n```\n\n")
+	footer = "Lists print" + footer
+	b.WriteString("\nEvery command takes the global flags before it, and `--help` after it:\n\n```text\n" + run(t, "help", "flags") + "\n```\n\n")
 	b.WriteString("```text\n" + footer + "\n```\n")
 	for _, g := range cli.HelpGroups() {
 		fmt.Fprintf(&b, "\n## %s\n", g.Title)
 		for _, cmd := range g.Commands {
 			text := strings.TrimSuffix(run(t, cmd, "--help"), footer)
 			if first, rest, ok := strings.Cut(text, "\n"); ok && strings.HasPrefix(first, "Usage of open-conduit ") {
-				// The shared help's entries, indented for the global help.
+				// The shared help's entries, indented under its first line.
 				lines := strings.Split(strings.Trim(rest, "\n"), "\n")
 				for i, l := range lines {
 					lines[i] = strings.TrimPrefix(l, "  ")
@@ -207,6 +214,11 @@ func cliReference(t *testing.T) string {
 				text = strings.Join(lines, "\n")
 			}
 			fmt.Fprintf(&b, "\n### `open-conduit %s`\n\n```text\n%s\n```\n", cmd, strings.Trim(text, "\n"))
+			if cmd == "init" {
+				for _, s := range setups(t) {
+					fmt.Fprintf(&b, "\n#### `open-conduit init %s`\n\n```text\n%s\n```\n", s.Type, run(t, "init", s.Type, "--help"))
+				}
+			}
 		}
 	}
 	return b.String()

@@ -406,7 +406,7 @@ An extension can answer another's named wait target, such as `job:<name>`, throu
 ## Setup hook
 
 The optional `extension.Setup` hook lets an extension own its setup.
-`SetupInfo` names a type, and `Setup(ctx, SetupHost, args)` returns connections plus one Scope.
+`SetupInfo` names a type and says what each of its flags does, and `Setup(ctx, SetupHost, args)` returns connections plus one Scope.
 `open-conduit init <type>` hosts it with prompts, a browser opener, the secret store, a helper-command runner, offline validation and the merge, and never interprets service details ([operator setup](../operator-setup/#extension-owned-setup)).
 
 ## Required lifecycle telemetry

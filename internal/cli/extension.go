@@ -171,22 +171,27 @@ type ExtensionOps struct {
 
 const extensionHelp = `Usage: open-conduit extension COMMAND [--config PATH]
   new NAME [--lang go|ts] [--dir DIR] [--module PATH] [--replace DIR] [--json]
-                                start a package repository in DIR (default ./NAME) whose make check passes first time:
-                                one operation, NAME.hello, its tests, a Makefile, CI, a playbook and a README;
-                                it requires this release of open-conduit (Go) or @open-conduit/sdk (--lang ts);
-                                --replace builds against a checkout instead
+                                start a package repository in DIR (default ./NAME) whose make check
+                                passes first time: one operation, NAME.hello, its tests, a Makefile,
+                                CI, a playbook and a README; it requires this release of
+                                open-conduit (Go) or @open-conduit/sdk (--lang ts); --replace builds
+                                against a checkout instead
   list [--json]                 installed packages (in <config dir>/extensions)
   inspect DIR [--json]          check a package directory offline
   check DIR [--json] [--allow NAME,…]
-                                lint a package without starting it: manifest, compatibility with this binary,
-                                the operations its playbooks name, certification.json; says what to change for each problem
+                                lint a package without starting it: manifest, compatibility with
+                                this binary, the operations its playbooks name, certification.json;
+                                says what to change for each problem
   install SOURCE | update SOURCE [--sha256 HEX] [--signature PATH|URL]
-                                install a package, or replace an installed one (the old release is kept for rollback);
-                                SOURCE is a package directory, or a release .tar.gz as a path or URL (plain http needs --sha256);
-                                under settings.extension_trust, a trusted publisher must have signed the archive
-                                (its bundle is SOURCE.sigstore.json unless --signature names it) or its digest be pinned
+                                install a package, or replace an installed one (the old release is
+                                kept for rollback); SOURCE is a package directory, or a release
+                                .tar.gz as a path or URL (plain http needs --sha256); under
+                                settings.extension_trust, a trusted publisher must have signed the
+                                archive (its bundle is SOURCE.sigstore.json unless --signature names
+                                it) or its digest be pinned
   rollback NAME                 swap back the release the last update replaced
-  remove NAME [--force]         remove a package (refused while the config uses its types; its state is kept)
+  remove NAME [--force]         remove a package (refused while the config uses its types; its state
+                                is kept)
   certify DIR [--json] [--report FILE]   run the conformance runner on a package
 Changes take effect at the next open-conduit serve.
 `

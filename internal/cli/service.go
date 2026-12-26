@@ -90,8 +90,9 @@ if the daemon exits with an error.
 install takes the same flags as serve (for example --webhook-addr 127.0.0.1:8787
 --tunnel cloudflared) and the global --data-dir and --socket, and records the
 config path, the state directory and a PATH that finds claude or codex, git and
-gh (and keeps the installer's own, where a tunnel's tool is found). Run it again to change the flags or after installing a tool the
-daemon needs. Output goes to <state>/logs/service.log.
+gh (and keeps the installer's own, where a tunnel's tool is found). Run it again
+to change the flags or after installing a tool the daemon needs. Output goes to
+<state>/logs/service.log. --no-start installs it without starting it.
 `
 
 func (o *operator) service(args []string) int {

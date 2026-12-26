@@ -344,6 +344,7 @@ var typescriptWire = map[string]any{
 	"SetupLookPathParams":                   protocol.SetupLookPathParams{},
 	"SetupCommandParams":                    protocol.SetupCommandParams{},
 	"SetupDecl":                             protocol.SetupDecl{},
+	"SetupFlag":                             protocol.SetupFlag{},
 	"Timer":                                 protocol.Timer{},
 	"RecurrenceNextParams":                  protocol.RecurrenceNextParams{},
 	"RecurrenceNextResult":                  protocol.RecurrenceNextResult{},

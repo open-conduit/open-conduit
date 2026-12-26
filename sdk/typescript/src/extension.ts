@@ -1856,6 +1856,7 @@ export class Extension {
       type: spec.type,
       summary: spec.summary,
       ...(spec.usage ? { usage: spec.usage } : {}),
+      ...(spec.flags?.length ? { flags: spec.flags } : {}),
       ...(spec.firstRun ? { first_run: true } : {}),
     };
     return this;

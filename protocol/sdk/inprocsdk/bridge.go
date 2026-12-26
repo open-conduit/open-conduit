@@ -229,8 +229,7 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 	}
 	if s, ok := b.x.(inproc.SetupFlower); ok && p.Setup == nil {
 		if flow := s.SetupFlow(); flow != nil {
-			info := flow.SetupInfo()
-			p.Setup = &protocol.SetupDecl{Type: info.Type, Summary: info.Summary, Usage: info.Usage, FirstRun: info.FirstRun}
+			p.Setup = protocol.DeclareSetup(flow.SetupInfo())
 		}
 	}
 	if s, ok := b.x.(extension.SetupProbes); ok && len(p.Probes) == 0 {

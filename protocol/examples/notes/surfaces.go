@@ -295,7 +295,8 @@ func annotateNote(ctx context.Context, h *sdk.Host, w domain.Work) ([]protocol.A
 type Setup struct{}
 
 func (Setup) SetupInfo() extension.SetupInfo {
-	return extension.SetupInfo{Type: Name, Summary: "add a scope watching a note service file", Usage: "[--service FILE]"}
+	return extension.SetupInfo{Type: Name, Summary: "add a scope watching a note service file", Usage: "[--service FILE]",
+		Flags: []extension.SetupFlag{{Name: "service", Value: "FILE", Summary: "the note service file to watch; left out, init asks for it"}}}
 }
 
 func (Setup) Setup(_ context.Context, host extension.SetupHost, args []string) (extension.SetupResult, error) {

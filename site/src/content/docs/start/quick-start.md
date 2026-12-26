@@ -219,7 +219,7 @@ Try `--trace comment` too: a comment on an issue that nobody is working on start
 
 ## Useful to know
 
-- `init TYPE` adds one scope to the config and never replaces an existing scope without `--force`. `--dry-run` prints the result instead of saving it, `open-conduit init` lists the setups, and `open-conduit init --help` lists every flag.
+- `init TYPE` adds one scope to the config and never replaces an existing scope without `--force`. `--dry-run` prints the result instead of saving it, `open-conduit init` lists the setups, and `open-conduit init TYPE --help` explains a setup's flags.
 - A running daemon keeps the config it last applied, so follow each change to the file with `open-conduit config apply`.
 - `open-conduit serve` runs the same daemon in the foreground, which is handy for watching its output. `serve --dry-run` makes no external writes and runs agents as cheap stubs, a safe way to watch a new setup before it touches anything.
 - The [glossary](/open-conduit/start/glossary/) has the terms the rest of the docs use.

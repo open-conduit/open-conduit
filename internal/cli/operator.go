@@ -167,15 +167,29 @@ func RunOperator(version, commit string, args []string, env Env, out, errOut io.
 		fmt.Fprint(out, operatorHelp)
 		return 0
 	} else if err != nil {
-		return usageError(errOut, "invalid global flag")
+		fmt.Fprintln(errOut, "open-conduit: invalid global flag; open-conduit help flags lists them")
+		return 2
 	}
 	rest := global.Args()
 	if *showVersion && len(rest) == 0 {
 		rest = []string{"version"}
 	}
-	if len(rest) == 0 || rest[0] == "help" || rest[0] == "--help" || rest[0] == "-h" {
+	if len(rest) == 0 {
 		fmt.Fprint(out, operatorHelp)
 		return 0
+	}
+	// help alone is the first screen, help flags the flags before a command,
+	// and help COMMAND what COMMAND --help prints.
+	if rest[0] == "help" {
+		switch {
+		case len(rest) == 1 || strings.HasPrefix(rest[1], "-"):
+			fmt.Fprint(out, operatorHelp)
+			return 0
+		case rest[1] == "flags":
+			fmt.Fprint(out, globalHelp)
+			return 0
+		}
+		rest = append(rest[1:len(rest):len(rest)], "--help")
 	}
 	if *showVersion || rest[0] == "version" || rest[0] == "--version" {
 		fmt.Fprintf(out, "open-conduit %s (%s)\n", version, commit)
@@ -184,8 +198,7 @@ func RunOperator(version, commit string, args []string, env Env, out, errOut io.
 	commands := map[string]func([]string) int{"health": o.health, "plan-usage": o.planUsage, "quiescence": o.quiescence, "drain": o.drain, "portability": o.portability, "scopes": o.scopes, "work": o.work, "events": o.events, "executions": o.executions, "waits": o.waits, "artifacts": o.artifacts, "config": o.config, "auth": o.auth, "runs": o.runs, "doctor": o.doctor, "tui": o.tui, "web": o.web, "serve": o.serve, "claim": o.claim, "actions": o.actions, "init": o.init, "secret": o.secret, "adapters": o.adapters, "route": o.route, "backup": o.backup, "state": o.state, "extension": o.extension, "dev": o.dev, "service": o.service, "container": o.container, "upgrade": o.selfUpgrade, "profile": o.profileCmd}
 	cmd, ok := commands[rest[0]]
 	if !ok {
-		// Do not echo arguments: a mistaken invocation could contain credentials.
-		return usageError(errOut, "unknown command")
+		return unknownCommand(errOut, rest[0])
 	}
 	// Help never needs the daemon, whichever command asks for it.
 	if helpRequested(rest[1:]) {

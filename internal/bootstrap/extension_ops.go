@@ -203,7 +203,9 @@ func extensionSetups(configPath, stateDir, version string) []extension.Setup {
 	var out []extension.Setup
 	for _, f := range found {
 		if d := f.Manifest.Provides.Setup; d != nil {
-			out = append(out, packageSetup{f: f, configPath: configPath, stateDir: stateDir, version: version, info: extension.SetupInfo{Type: d.Type, Summary: d.Summary + " (package " + f.Manifest.Name + " " + f.Manifest.Version + ")", Usage: d.Usage, FirstRun: d.FirstRun}})
+			info := d.Info()
+			info.Summary += " (package " + f.Manifest.Name + " " + f.Manifest.Version + ")"
+			out = append(out, packageSetup{f: f, configPath: configPath, stateDir: stateDir, version: version, info: info})
 		}
 	}
 	return out

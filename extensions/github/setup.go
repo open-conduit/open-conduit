@@ -241,45 +241,60 @@ type Setup struct{}
 
 func (Setup) SetupInfo() extension.SetupInfo {
 	return extension.SetupInfo{Type: Type, Summary: "add a scope that works a GitHub repository's issues",
-		Usage: "[--repo OWNER/NAME] [--scope ID] [--checkout DIR | --no-workspace] [--token REF | --broker URL --broker-id ID --broker-key REF] [--connection ID] [--holds] [--require LABEL] [--executor claude-code|codex]"}
+		Usage: setupSynopsis, Flags: extension.SetupFlags(new(setupFlags).set(), setupSynopsis)}
+}
+
+const setupSynopsis = "[--repo OWNER/NAME] [--require LABEL] [--checkout DIR | --no-workspace] [--executor claude-code|codex] [--holds] [--scope ID] [--token REF | --broker URL --broker-id ID --broker-key REF] [--connection ID]"
+
+// setupFlags are init github's flags as given.
+type setupFlags struct {
+	repo, require, checkout, executor, scope, token, broker, brokerID, brokerKey, connection string
+	noWorkspace, holds                                                                       bool
+}
+
+// set is the FlagSet that reads f, with each flag's help.
+func (f *setupFlags) set() *flag.FlagSet {
+	fs := flag.NewFlagSet("init github", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&f.repo, "repo", "", "work the issues of `OWNER/NAME`; left out, of the GitHub checkout you run this in")
+	fs.StringVar(&f.require, "require", "", "start an agent only on issues labelled `LABEL`, such as agent; left out, on every open issue the repository's owner, members or collaborators opened")
+	fs.StringVar(&f.checkout, "checkout", "", "work each issue in a worktree of its own, made from your clone in `DIR`; left out, from the current directory when it is a clone of the repository")
+	fs.BoolVar(&f.noWorkspace, "no-workspace", false, "use no clone: agents get the GitHub tools and an empty directory")
+	fs.StringVar(&f.executor, "executor", AgentExecutors[0], "have `AGENT` do the work: claude-code or codex")
+	fs.BoolVar(&f.holds, "holds", false, "let an issue labelled scheduled wait for the time, pull request or issue it names before an agent starts on it")
+	fs.StringVar(&f.scope, "scope", "", "the `ID` to give the scope this adds; left out, it is the repository's name")
+	fs.StringVar(&f.token, "token", "", "where to read the GitHub token, never the token itself: a `REF` such as env:GITHUB_TOKEN or keyring:NAME; left out, it is the gh CLI's login")
+	fs.StringVar(&f.broker, "broker", "", "sign in as a GitHub App whose key is held by the broker at `URL`, instead of with --token")
+	fs.StringVar(&f.brokerID, "broker-id", "", "with --broker, the `ID` the broker knows this daemon by")
+	fs.StringVar(&f.brokerKey, "broker-key", "", "with --broker, where to read the private key registered with it: a `REF`, as for --token")
+	fs.StringVar(&f.connection, "connection", "", "the `ID` of the GitHub connection to add, or to use if the config has it; left out, it is github")
+	return fs
 }
 
 func usage(msg string) error { return fmt.Errorf("%w: %s", extension.ErrSetupUsage, msg) }
 
 func (Setup) Setup(_ context.Context, host extension.SetupHost, args []string) (extension.SetupResult, error) {
-	fs := flag.NewFlagSet("init github", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	repo := fs.String("repo", "", "")
-	scope := fs.String("scope", "", "")
-	checkoutFlag := fs.String("checkout", "", "")
-	token := fs.String("token", "", "")
-	connection := fs.String("connection", "", "")
-	noWorkspace := fs.Bool("no-workspace", false, "")
-	holds := fs.Bool("holds", false, "")
-	require := fs.String("require", "", "")
-	executor := fs.String("executor", AgentExecutors[0], "")
-	broker := fs.String("broker", "", "")
-	brokerID := fs.String("broker-id", "", "")
-	brokerKey := fs.String("broker-key", "", "")
+	var f setupFlags
+	fs := f.set()
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		if errors.Is(err, flag.ErrHelp) {
-			return extension.SetupResult{}, usage("init github " + Setup{}.SetupInfo().Usage)
+			return extension.SetupResult{}, usage("init github " + setupSynopsis)
 		}
 		return extension.SetupResult{}, usage("invalid init github flags")
 	}
-	if !slices.Contains(AgentExecutors, *executor) {
+	if !slices.Contains(AgentExecutors, f.executor) {
 		return extension.SetupResult{}, usage("--executor is claude-code or codex")
 	}
-	g := GitHubScope{Repo: *repo, Scope: *scope, Connection: *connection, Token: *token, Holds: *holds, Require: strings.TrimSpace(*require), Executor: *executor,
-		Broker: strings.TrimRight(*broker, "/"), BrokerID: *brokerID, BrokerKey: *brokerKey}
+	g := GitHubScope{Repo: f.repo, Scope: f.scope, Connection: f.connection, Token: f.token, Holds: f.holds, Require: strings.TrimSpace(f.require), Executor: f.executor,
+		Broker: strings.TrimRight(f.broker, "/"), BrokerID: f.brokerID, BrokerKey: f.brokerKey}
 	if len(g.Require) > 100 || strings.ContainsAny(g.Require, ",\r\n") {
 		return extension.SetupResult{}, usage("--require takes one label name")
 	}
-	checkout := *checkoutFlag
+	checkout := f.checkout
 	if checkout != "" && !strings.HasPrefix(checkout, "/") {
 		checkout = strings.TrimSuffix(host.Cwd(), "/") + "/" + checkout
 	}
-	if checkout == "" && !*noWorkspace {
+	if checkout == "" && !f.noWorkspace {
 		// Found git: the current directory, when it is a GitHub checkout.
 		if found, ok := GitHubRepo(host.Cwd()); ok && (g.Repo == "" || strings.EqualFold(found, g.Repo)) {
 			checkout = host.Cwd()
@@ -290,7 +305,7 @@ func (Setup) Setup(_ context.Context, host extension.SetupHost, args []string) (
 	} else if checkout != "" && g.Repo == "" {
 		g.Repo, _ = GitHubRepo(checkout)
 	}
-	if *noWorkspace {
+	if f.noWorkspace {
 		checkout = ""
 	}
 	g.Checkout = checkout

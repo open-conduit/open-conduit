@@ -2,6 +2,7 @@ package tracker
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"regexp"
 	"strings"
@@ -171,6 +172,28 @@ func (g ScopeSpec) Result() (extension.SetupResult, error) {
 			"open-conduit doctor --check-secrets  check the credential privately and " + g.Type + " access",
 			"open-conduit tui                   watch it work"},
 	}, nil
+}
+
+// SharedFlags are the flags init linear and init jira share, as given.
+type SharedFlags struct {
+	Checkout, Scope, Token, Connection                                string
+	Bitbucket, BitbucketUsername, BitbucketToken, BitbucketConnection string
+	NoWorkspace                                                       bool
+}
+
+// Add defines f's flags on fs, with their help: connection is the default
+// connection ID, service the tracker's name and scope what the scope's ID
+// comes from.
+func (f *SharedFlags) Add(fs *flag.FlagSet, connection, service, scope string) {
+	fs.StringVar(&f.Checkout, "checkout", "", "work each issue in a worktree of its own, made from your clone in `DIR`")
+	fs.BoolVar(&f.NoWorkspace, "no-workspace", false, "use no clone: agents get the tracker's tools and an empty directory, as they do without --checkout")
+	fs.StringVar(&f.Scope, "scope", "", "the `ID` to give the scope this adds; left out, it is "+scope)
+	fs.StringVar(&f.Token, "token", "", "where to read the "+service+" token, never the token itself: a `REF` such as env:NAME or keyring:NAME; left out, init asks for the token and stores it")
+	fs.StringVar(&f.Connection, "connection", "", "the `ID` of the "+service+" connection to add, or to use if the config has it; left out, it is "+connection)
+	fs.StringVar(&f.Bitbucket, "bitbucket", "", "have agents open pull requests on the Bitbucket Cloud repository `WORKSPACE/SLUG`; without it they can't open any")
+	fs.StringVar(&f.BitbucketUsername, "bitbucket-username", "", "with --bitbucket, the `EMAIL` of the account its API token belongs to; left out, the token is an access token")
+	fs.StringVar(&f.BitbucketToken, "bitbucket-token", "", "with --bitbucket, where to read its token: a `REF`, as for --token")
+	fs.StringVar(&f.BitbucketConnection, "bitbucket-connection", "", "with --bitbucket, the `ID` of its connection; left out, it is bitbucket")
 }
 
 // SetupUsage wraps an invalid-argument refusal for the host.

@@ -53,8 +53,10 @@ var (
 
 func (Setup) SetupInfo() extension.SetupInfo {
 	return extension.SetupInfo{Type: Type, Summary: "add a workspace-free scope whose agent works Slack threads",
-		Usage: "[--scope ID] [--name APP] [--channel C…] [--start all|mention] [--receiver socket|http] [--public-url URL] [--bot-token REF (--app-token REF | --signing-secret REF) --team T…] [--via slack-cli] [--no-open] [--connection ID] [--dir FOLDER]"}
+		Usage: setupSynopsis, Flags: extension.SetupFlags(new(setupFlags).set(), setupSynopsis)}
 }
+
+const setupSynopsis = "[--channel C…] [--start all|mention] [--dir FOLDER] [--name APP] [--scope ID] [--receiver socket|http] [--public-url URL] [--bot-token REF (--app-token REF | --signing-secret REF) --team T…] [--via slack-cli] [--no-open] [--connection ID]"
 
 func setupUsage(msg string) error { return fmt.Errorf("%w: %s", extension.ErrSetupUsage, msg) }
 
@@ -80,6 +82,29 @@ type setupFlags struct {
 	// and publicURL is the URL that reaches the webhook listener.
 	receiver, signingRef, publicURL string
 	noOpen                          bool
+}
+
+// set is the FlagSet that reads f, with each flag's help.
+func (f *setupFlags) set() *flag.FlagSet {
+	fs := flag.NewFlagSet("init slack", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&f.channel, "channel", "", "watch the channel with the ID `C…` (or G…), not its name; left out, init offers the channels the app is in")
+	fs.StringVar(&f.start, "start", StartAll, "`WHICH` new threads start an agent: all, or mention for only those that mention the app")
+	fs.StringVar(&f.dir, "dir", "", "the `FOLDER` agents run in, as it is, with its CLAUDE.md and files; left out, init asks, and with none each conversation gets a private folder")
+	fs.StringVar(&f.name, "name", "Open Conduit", "what to call the Slack `APP`, up to 35 characters")
+	fs.StringVar(&f.scope, "scope", "slack", "the `ID` to give the scope this adds")
+	fs.StringVar(&f.receiver, "receiver", ReceiverSocket, "`HOW` Slack's events arrive: socket, over a connection the daemon opens, or http, posted to its webhook listener")
+	fs.StringVar(&f.publicURL, "public-url", "", "with --receiver http, the https `URL` Slack reaches the webhook listener at; left out, it is the config's settings.webhooks.public_url")
+	fs.StringVar(&f.botRef, "bot-token", "", "where to read the app's bot token, never the token itself: a `REF` such as env:NAME or keyring:NAME, given with --team and --channel; left out, init creates the app with you and asks for its tokens")
+	fs.StringVar(&f.appRef, "app-token", "", "with --bot-token, where to read the app-level token (xapp-…): a `REF`")
+	fs.StringVar(&f.signingRef, "signing-secret", "", "with --bot-token and --receiver http, where to read the app's signing secret, instead of --app-token: a `REF`")
+	fs.StringVar(&f.team, "team", "", "with --bot-token, the workspace's ID, `T…`")
+	fs.StringVar(&f.via, "via", "", "create the app with `slack-cli`, the slack command, instead of on Slack's page in the browser")
+	fs.BoolVar(&f.noOpen, "no-open", false, "print the page to open instead of opening the browser")
+	fs.StringVar(&f.connection, "connection", Type, "the `ID` of the Slack connection to add, or to use if the config has it")
+	fs.StringVar(&f.apiURL, "api-url", "", "call Slack's API at `URL` instead of slack.com, for a proxy or a test")
+	fs.StringVar(&f.botUser, "bot-user", "", "with --bot-token, the app's bot user `ID` (U…), which --start mention needs; without --bot-token, init reads it from Slack")
+	return fs
 }
 
 // http reports whether the app receives over HTTP (--receiver http).
@@ -114,26 +139,9 @@ func storedPublicURL(host extension.SetupHost) string {
 
 func (Setup) Setup(ctx context.Context, host extension.SetupHost, args []string) (extension.SetupResult, error) {
 	var f setupFlags
-	fs := flag.NewFlagSet("init slack", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.StringVar(&f.scope, "scope", "slack", "")
-	fs.StringVar(&f.name, "name", "Open Conduit", "")
-	fs.StringVar(&f.connection, "connection", Type, "")
-	fs.StringVar(&f.channel, "channel", "", "")
-	fs.StringVar(&f.start, "start", StartAll, "")
-	fs.StringVar(&f.apiURL, "api-url", "", "")
-	fs.StringVar(&f.botRef, "bot-token", "", "")
-	fs.StringVar(&f.appRef, "app-token", "", "")
-	fs.StringVar(&f.team, "team", "", "")
-	fs.StringVar(&f.botUser, "bot-user", "", "")
-	fs.StringVar(&f.via, "via", "", "")
-	fs.BoolVar(&f.noOpen, "no-open", false, "")
-	fs.StringVar(&f.dir, "dir", "", "")
-	fs.StringVar(&f.receiver, "receiver", ReceiverSocket, "")
-	fs.StringVar(&f.signingRef, "signing-secret", "", "")
-	fs.StringVar(&f.publicURL, "public-url", "", "")
+	fs := f.set()
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		return extension.SetupResult{}, setupUsage("init slack " + Setup{}.SetupInfo().Usage)
+		return extension.SetupResult{}, setupUsage("init slack " + setupSynopsis)
 	}
 	if f.receiver != ReceiverSocket && f.receiver != ReceiverHTTP {
 		return extension.SetupResult{}, setupUsage("--receiver is socket or http")
