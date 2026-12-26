@@ -169,6 +169,11 @@ func (p *endpoint) complete(ctx context.Context, messages []Message, tools []Too
 		if rctx.Err() != nil {
 			return reply{}, &requestError{Reason: failTimeout, Detail: fmt.Sprintf("no reply within %s", p.timeout)}
 		}
+		if resp != nil {
+			// The client has both only when it stops following redirects, so
+			// the endpoint answered.
+			return reply{}, &requestError{Reason: failRequest, Status: resp.StatusCode, Detail: "the endpoint redirects without end"}
+		}
 		return reply{}, &requestError{Reason: failProvider, Detail: "the endpoint could not be reached"}
 	}
 	defer resp.Body.Close()
@@ -208,7 +213,9 @@ func (p *endpoint) statusError(resp *http.Response, data []byte) error {
 
 // classify is the reason for a refusal with an HTTP code, whether it came as
 // the response's status or in an error in a 200 body (0 when that names
-// none), so a provider's refusal reads the same either way.
+// none, or only a word such as "model_not_found"), so a provider's refusal
+// reads the same either way. One with no HTTP code is a refusal like any other:
+// the provider answered, so it is no outage to wait out.
 func classify(code int, detail string) string {
 	switch {
 	case code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests && contextLimit(detail):
@@ -218,9 +225,6 @@ func classify(code int, detail string) string {
 	}
 	if reason := modelprovider.Classify(code, detail); reason != "" {
 		return reason
-	}
-	if code == 0 {
-		return failProvider
 	}
 	return failRequest
 }

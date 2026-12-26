@@ -525,7 +525,9 @@ func TestFailuresClassified(t *testing.T) {
 		{"credit named on a 401", answer{status: 401, body: `{"error":{"message":"insufficient credit balance"}}`}, "no_credit", false, true},
 		{"credit named on a 401 in a 200", answer{body: `{"error":{"code":401,"message":"insufficient credit balance"}}`}, "no_credit", false, true},
 		{"model in a 200", answer{body: `{"error":{"code":404,"message":"no such model"}}`}, "not_found", false, true},
-		{"no code in a 200", answer{body: `{"error":{"message":"upstream failed"}}`}, "provider_unavailable", false, false},
+		{"no code in a 200", answer{body: `{"error":{"message":"upstream failed"}}`}, "request_refused", false, false},
+		{"a word for a code in a 200", answer{body: `{"error":{"code":"model_not_found","message":"No such model"}}`}, "request_refused", false, false},
+		{"server error in a 200", answer{body: `{"error":{"code":502,"message":"upstream failed"}}`}, "provider_unavailable", false, false},
 		{"error in a 200", answer{body: `{"error":{"code":429,"message":"upstream rate limited"}}`}, "rate_limit", false, false},
 		{"rate limit", answer{status: 429, body: `slow down`}, "rate_limit", false, false},
 		{"rate limit with retry-after", answer{status: 429, header: map[string]string{"Retry-After": "2"}, body: `slow down`}, "rate_limit", true, false},
@@ -573,6 +575,20 @@ func TestProviderOutOfReach(t *testing.T) {
 				t.Fatal("it said the provider answered")
 			}
 		})
+	}
+}
+
+// TestRedirectsWithoutEnd: an endpoint that only redirects has answered, so it
+// is no outage.
+func TestRedirectsWithoutEnd(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, r.URL.Path, http.StatusPermanentRedirect)
+	}))
+	defer srv.Close()
+	h := newHarness(t)
+	res := h.run(h.request(map[string]any{"base_url": srv.URL + "/v1"}))
+	if d := resultData(t, res); res.Outcome.Kind != domain.OutcomeFailed || d["reason"] != "request_refused" || res.Outage != nil {
+		t.Fatalf("%+v outage %+v %v", res.Outcome, res.Outage, d)
 	}
 }
 

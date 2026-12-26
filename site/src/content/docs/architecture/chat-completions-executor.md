@@ -63,7 +63,7 @@ The next attempt is told so and can check, because the host doesn't replay a req
 | No reply within `timeout_seconds` | `timeout` | yes |
 | Not a Chat Completions object | `malformed_reply` | yes |
 | A refusal naming the context length | `context_limit` | yes, on a fresh conversation from the last note |
-| Any other `4xx` | `request_refused` | yes |
+| Any other `4xx`, or an error in a `200` reply that carries no HTTP code | `request_refused` | yes |
 | `401` or `403` | `auth` | no: the key is wrong |
 | `404` | `not_found` | no: the model or address is wrong |
 | `402`, or a refusal naming quota, credit, billing or a spend limit set on the account | `no_credit` | no, except when it came as a `429`, since some providers word a per-minute quota that way |
