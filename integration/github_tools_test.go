@@ -69,6 +69,9 @@ type toolsEnv struct {
 	// toolStore, when set before compose, is the store the tools read in
 	// place of store: over the protocol, as in the extension's own process.
 	toolStore storage.Store
+	// delay, when set, is why ready Work hasn't started, as the daemon's last
+	// pass of starts found it (inproc.Host.StartDelay).
+	delay func(domain.ID) (inproc.StartDelay, bool)
 }
 
 var agentOps = append([]string{extension.ReadContext, extension.Emit, extension.Wait, extension.DeclareOutcome}, gh.Operations()...)
@@ -224,11 +227,17 @@ func (e *toolsEnv) compose() {
 			return err
 		})
 	}
+	startDelay := func(_ context.Context, work domain.ID) (d inproc.StartDelay, delayed bool, err error) {
+		if e.delay != nil {
+			d, delayed = e.delay(work)
+		}
+		return d, delayed, nil
+	}
 	toolStore := e.toolStore
 	if toolStore == nil {
 		toolStore = e.store
 	}
-	if e.tools, err = gh.NewTools(gh.ToolsOptions{Store: toolStore, Now: e.clock.Now, Jobs: e.jobs, WaitProgress: progress, Pending: hostPending(e.store, e.clock.Now), Writers: e.writers, MayRead: mayRead, MayFile: mayFile, Own: own, Artifacts: e.files, Accounts: e.holds, Sources: func() []gh.Source {
+	if e.tools, err = gh.NewTools(gh.ToolsOptions{Store: toolStore, Now: e.clock.Now, Jobs: e.jobs, WaitProgress: progress, Pending: hostPending(e.store, e.clock.Now), Retry: hostRetry(e.store, e.clock.Now), Hold: hostHold(e.store, e.clock.Now), StartDelay: startDelay, Writers: e.writers, MayRead: mayRead, MayFile: mayFile, Own: own, Artifacts: e.files, Accounts: e.holds, Sources: func() []gh.Source {
 		return append([]gh.Source{{Settings: e.settings, Connection: "github", Client: e.client, Projector: e.projector}}, e.extra...)
 	}}); err != nil {
 		t.Fatal(err)

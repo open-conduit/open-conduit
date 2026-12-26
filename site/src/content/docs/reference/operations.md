@@ -555,7 +555,7 @@ Take an issue off the backlog, so it is worked unless something else still keeps
 
 #### `github.issue.view`
 
-Read this Work's issue, or another by number, with every comment on it; a long thread comes in parts, its newest comments first.
+Read this Work's issue, or another by number, with every comment on it, and why its agent hasn't started if it hasn't; a long thread comes in parts, its newest comments first.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |

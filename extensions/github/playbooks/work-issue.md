@@ -95,7 +95,7 @@ Open Conduit sets the issue's status labels from `state`; never change those you
 
 ## Other agents
 
-Other issues may be worked by other agents at the same time. Read one with `github.issue.view` and its `number`, and its PRs with `github.pr.view`. To build on another issue's work, wait for its PR (`github.wait` with `pr:<n>:merged`).
+Other issues may be worked by other agents at the same time. Read one with `github.issue.view` and its `number`, and its PRs with `github.pr.view`. An issue whose agent hasn't started yet has a `not_started` in the view: `held` says what it waits for, `queued` that nothing holds it and it starts by itself when its turn comes (it isn't stuck, whatever its labels say), and `blocked` that it won't start until someone acts. To build on another issue's work, wait for its PR (`github.wait` with `pr:<n>:merged`).
 
 Each agent hears only about its own issue and PRs. To reach the agent working another issue, comment on that issue with `github.issue.comment` and its `number`, and reply to another agent on its issue, not yours. Your comment wakes that agent if it has parked with `github.wait`, but it doesn't start an issue that is still held before its first turn; only what it was opened to wait for does. Comments from other agents arrive as events like the owner's.
 
