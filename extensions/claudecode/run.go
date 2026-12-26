@@ -1088,6 +1088,7 @@ func (rn *run) askReply() bool {
 
 // load restores a segment from its files: the daemon's process record, or the
 // PID the wrapper itself wrote, or a scan for the nonce when neither exists.
+// An error says the process couldn't be looked for, not that there is none.
 func (rn *run) load(procs processTable) error {
 	if rn.pid != 0 {
 		return nil

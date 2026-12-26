@@ -30,9 +30,10 @@ func TestRunLiveAcrossTheUpgradeSettles(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	// launch starts a command as the older version did.
-	launch := func(id domain.ID, nonce, script string) (extension.RunRequest, domain.Payload, string) {
+	launch := func(id domain.ID, script string) (extension.RunRequest, domain.Payload, string) {
 		t.Helper()
 		base := filepath.Join(state, "runs", executionKey(id))
+		nonce := testNonce(t)
 		dir := filepath.Join(base, nonce)
 		if err := recordExecution(base, id); err != nil {
 			t.Fatal(err)
@@ -70,7 +71,7 @@ func TestRunLiveAcrossTheUpgradeSettles(t *testing.T) {
 		return r, domain.Payload{Schema: RecoverySchema, Data: data}, dir
 	}
 
-	r, saved, dir := launch("exec-old", "0123456789abcdef0123456789abcdef", `while :; do for f in "$OS_INBOX"/*.json; do [ -e "$f" ] && break 2; done; sleep 0.02; done
+	r, saved, dir := launch("exec-old", `while :; do for f in "$OS_INBOX"/*.json; do [ -e "$f" ] && break 2; done; sleep 0.02; done
 d=${f##*-}; : > "$OS_INBOX/consumed/${d%.json}"; echo done`)
 	h, err := e.Recover(ctx, r, saved)
 	if err != nil {
@@ -90,7 +91,7 @@ d=${f##*-}; : > "$OS_INBOX/consumed/${d%.json}"; echo done`)
 		t.Fatal("the result isn't with the run's own records")
 	}
 
-	r, _, dir = launch("exec-old-stopped", "fedcba9876543210fedcba9876543210", "sleep 60")
+	r, _, dir = launch("exec-old-stopped", "sleep 60")
 	if err := e.Stop(ctx, r.Execution.ID, 2); err != nil {
 		t.Fatal(err)
 	}

@@ -38,6 +38,10 @@ func readProcess(pid int) (procInfo, bool, error) {
 	if fields[0] == "Z" || fields[0] == "X" {
 		return procInfo{}, false, nil
 	}
+	ppid, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return procInfo{}, false, err
+	}
 	pgid, err := strconv.Atoi(fields[2])
 	if err != nil {
 		return procInfo{}, false, err
@@ -48,7 +52,7 @@ func readProcess(pid int) (procInfo, bool, error) {
 	} else if err != nil {
 		return procInfo{}, false, err
 	}
-	return procInfo{PID: pid, PGID: pgid, Args: strings.TrimSpace(string(bytes.ReplaceAll(cmdline, []byte{0}, []byte{' '}))), Bare: len(cmdline) == 0}, true, nil
+	return procInfo{PID: pid, PPID: ppid, PGID: pgid, Args: strings.TrimSpace(string(bytes.ReplaceAll(cmdline, []byte{0}, []byte{' '}))), Bare: len(cmdline) == 0}, true, nil
 }
 
 // procGone reports whether a /proc read failed because the process is gone:
@@ -58,20 +62,31 @@ func procGone(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 }
 
-func scanProcesses() ([]procInfo, error) {
+// scanProcesses lists every process. With an error, the list may leave some
+// out.
+func scanProcesses() ([]procInfo, error) { return scanWith(readProcess) }
+
+func scanWith(read func(pid int) (procInfo, bool, error)) ([]procInfo, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, err
 	}
 	var out []procInfo
+	var unread error
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil {
 			continue
 		}
-		if p, ok, err := readProcess(pid); err == nil && ok {
+		p, ok, err := read(pid)
+		switch {
+		case errors.Is(err, os.ErrPermission):
+			// Another user's (hidepid), so not one this executor started.
+		case err != nil:
+			unread = err
+		case ok:
 			out = append(out, p)
 		}
 	}
-	return out, nil
+	return out, unread
 }

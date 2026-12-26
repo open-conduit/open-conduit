@@ -88,9 +88,10 @@ printf '{"state":"review","summary":"turn %s","handoff":"note","report":""}' "$n
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	// launch starts a segment as the older version did.
-	launch := func(id domain.ID, nonce string) (extension.RunRequest, domain.Payload, string) {
+	launch := func(id domain.ID) (extension.RunRequest, domain.Payload, string) {
 		t.Helper()
 		base := filepath.Join(state, "runs", executionKey(id))
+		nonce := testNonce(t)
 		dir := filepath.Join(base, nonce)
 		must := func(err error) {
 			t.Helper()
@@ -120,7 +121,7 @@ printf '{"state":"review","summary":"turn %s","handoff":"note","report":""}' "$n
 		return r, domain.Payload{Schema: RecoverySchema, Data: data}, dir
 	}
 
-	r, saved, dir := launch("exec-old", "0123456789abcdef0123456789abcdef")
+	r, saved, dir := launch("exec-old")
 	h, err := e.Recover(ctx, r, saved)
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +152,7 @@ printf '{"state":"review","summary":"turn %s","handoff":"note","report":""}' "$n
 	if err := os.Remove(gate); err != nil {
 		t.Fatal(err)
 	}
-	r, _, dir = launch("exec-old-stopped", "fedcba9876543210fedcba9876543210")
+	r, _, dir = launch("exec-old-stopped")
 	if err := e.Stop(ctx, r.Execution.ID, 2); err != nil {
 		t.Fatal(err)
 	}

@@ -51,8 +51,12 @@ func (x *Extension) SetProbeBudget(d time.Duration) { x.probeBudget = d }
 // with the segment's records in its run directory, held under epoch 1. stdin
 // is the file claude reads. It gives the run directory and what recovery is
 // handed.
-func (e *Executor) LaunchOlder(work domain.Work, id domain.ID, nonce, stdin string, env []string, argv ...string) (string, domain.Payload, error) {
+func (e *Executor) LaunchOlder(work domain.Work, id domain.ID, stdin string, env []string, argv ...string) (string, domain.Payload, error) {
 	fail := func(err error) (string, domain.Payload, error) { return "", domain.Payload{}, err }
+	nonce, err := newNonce()
+	if err != nil {
+		return fail(err)
+	}
 	base := filepath.Join(e.o.StateDir, "runs", hashKey(string(id)))
 	dir := filepath.Join(base, nonce)
 	if err := recordExecution(base, id); err != nil {

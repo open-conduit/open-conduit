@@ -37,7 +37,7 @@ func stopBeforeCommand(t *testing.T, script string) (ran bool, exit string) {
 	root, now := t.TempDir(), time.Now()
 	e, err := New(Options{StateDir: filepath.Join(root, "state"), Store: &kvStore{kv: map[string][]byte{}}, Now: func() time.Time { return now }})
 	must(err)
-	rn := e.segment("exec-early", "0123456789abcdef0123456789abcdef")
+	rn := e.segment("exec-early", testNonce(t))
 	rn.epoch = 1
 	must(recordExecution(filepath.Dir(rn.dir), rn.id))
 	must(rn.makeSegment())

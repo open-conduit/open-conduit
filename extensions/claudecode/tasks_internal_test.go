@@ -130,6 +130,17 @@ func TestTaskNotYetIdentifiedIsNotLost(t *testing.T) {
 	if err := e.stopTask(task, TaskStopped); !errors.Is(err, errUnidentified) {
 		t.Errorf("stopTask: %v", err)
 	}
+	// Nor is one whose PID can't be read (#1648).
+	pid := filepath.Join(e.taskDir(task.ID), "pid")
+	if err := errors.Join(os.Rename(pid, pid+".away"), os.Mkdir(pid, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if ended, signaled := e.observeTask(task, now, false); ended != nil || signaled {
+		t.Errorf("with its PID unreadable, the sweep ended the task (%+v) or signaled it (%t)", ended, signaled)
+	}
+	if err := errors.Join(os.Remove(pid), os.Rename(pid+".away", pid)); err != nil {
+		t.Fatal(err)
+	}
 	// Gone is still lost.
 	e.procs.read = func(int) (procInfo, bool, error) { return procInfo{}, false, nil }
 	if err := os.Remove(filepath.Join(e.taskDir(task.ID), "stop.json")); err != nil {

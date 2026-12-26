@@ -568,8 +568,10 @@ func (e *Executor) stopTask(t taskRecord, reason string) error {
 // says only that it couldn't be told, not that the task is gone.
 func (e *Executor) taskLeader(t taskRecord) (int, bool, error) {
 	b, err := os.ReadFile(filepath.Join(e.taskDir(t.ID), "pid"))
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return 0, false, nil
+	} else if err != nil {
+		return 0, false, err
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil || pid <= 1 {
