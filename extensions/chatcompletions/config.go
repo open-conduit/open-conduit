@@ -1,11 +1,10 @@
 package chatcompletions
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"net/textproto"
 	"net/url"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/protocol"
 )
@@ -97,89 +97,94 @@ var (
 	operationName = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*(\.\*)?$`)
 )
 
-func configError(msg string) error { return fmt.Errorf("%w: %s", ErrConfig, msg) }
+// refuse is ce as the executor's refusal of a binding config, nil when it holds
+// nothing: ErrConfig, with the diagnostics that say which field is wrong and
+// why. They are all of it that a person is shown.
+func refuse(ce *extension.ConfigError) error { return ce.RefusedAs(ErrConfig) }
 
-// ParseConfig strictly decodes, validates and defaults a binding config.
+// ParseConfig strictly decodes, validates and defaults a binding config. Its
+// refusal is ErrConfig and an *extension.ConfigError naming every field that is
+// wrong.
 func ParseConfig(data []byte) (Config, error) {
 	var c Config
-	if len(bytes.TrimSpace(data)) == 0 {
-		data = []byte("{}")
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return Config{}, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&c); err != nil {
-		return Config{}, configError("malformed config or unknown field")
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return Config{}, configError("trailing data after config object")
-	}
-	for _, s := range append(append([]string{c.BaseURL, c.Model, c.APIKeySecret, c.Playbook, c.PluginDir, c.Args}, c.Operations...), c.Models...) {
+	ce := &extension.ConfigError{}
+	nul := func(path, s string) {
 		if strings.ContainsRune(s, 0) {
-			return Config{}, configError("strings must not contain NUL")
+			ce.Add(path, "invalid_string", "strings must not contain NUL")
 		}
 	}
-	u, err := url.Parse(c.BaseURL)
-	if c.BaseURL == "" || err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return Config{}, configError("base_url must be an http or https URL with a host and no credentials, query or fragment")
+	for _, f := range [][2]string{{"/model", c.Model}, {"/api_key_secret", c.APIKeySecret}, {"/plugin_dir", c.PluginDir}, {"/args", c.Args}} {
+		nul(f[0], f[1])
+	}
+	if u, err := url.Parse(c.BaseURL); c.BaseURL == "" || err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		ce.Add("/base_url", "invalid_base_url", "base_url must be an http or https URL with a host and no credentials, query or fragment")
 	}
 	c.BaseURL = strings.TrimRight(c.BaseURL, "/")
 	if strings.TrimSpace(c.Model) == "" {
-		return Config{}, configError("model is required")
+		ce.Add("/model", "model_required", "model is required")
 	}
-	for _, m := range c.Models {
+	for i, m := range c.Models {
+		nul(extension.ConfigPointer("models", i), m)
 		if strings.TrimSpace(m) == "" {
-			return Config{}, configError("models must be model names")
+			ce.Add(extension.ConfigPointer("models", i), "invalid_model", "models must be model names")
 		}
 	}
-	for name, value := range c.Headers {
-		canonical := textproto.CanonicalMIMEHeaderKey(name)
-		if name == "" || strings.ContainsAny(name, " \t\r\n:") || strings.ContainsAny(value, "\r\n\x00") {
-			return Config{}, configError("headers must be valid header names and single-line values")
-		}
-		if slices.Contains(executorHeaders, canonical) || credentialHeader.MatchString(name) {
-			return Config{}, configError("headers may not set the executor's own headers or carry credentials (authorization, cookie, key, token or secret headers); use api_key_secret")
+	for _, name := range slices.Sorted(maps.Keys(c.Headers)) {
+		path := extension.ConfigPointer("headers", name)
+		if name == "" || strings.ContainsAny(name, " \t\r\n:") || strings.ContainsAny(c.Headers[name], "\r\n\x00") {
+			ce.Add(path, "invalid_header", "headers must be valid header names and single-line values")
+		} else if slices.Contains(executorHeaders, textproto.CanonicalMIMEHeaderKey(name)) || credentialHeader.MatchString(name) {
+			ce.Add(path, "reserved_header", "headers may not set the executor's own headers or carry credentials (authorization, cookie, key, token or secret headers); use api_key_secret")
 		}
 	}
 	if c.Playbook != "" && c.Playbook != "-" && !playbookName.MatchString(c.Playbook) {
-		return Config{}, configError("playbook must be a skill name")
+		ce.Add("/playbook", "invalid_playbook", "playbook must be a skill name (lower-case letters, digits and dashes), or - for none")
 	}
 	if c.PluginDir != "" && (!filepath.IsAbs(c.PluginDir) || filepath.Clean(c.PluginDir) != c.PluginDir) {
-		return Config{}, configError("plugin_dir must be a clean absolute path")
+		ce.Add("/plugin_dir", "invalid_path", "plugin_dir must be a clean absolute path")
 	}
 	if c.Args == "" {
 		c.Args = "{number}"
 	}
-	if c.Asks, err = c.Asks.Resolve(); err != nil {
-		return Config{}, configError(err.Error())
+	if asks, err := c.Asks.Resolve(); err != nil {
+		ce.Add("/asks", "invalid_asks", err.Error())
+	} else {
+		c.Asks = asks
 	}
-	for _, op := range c.Operations {
+	for i, op := range c.Operations {
 		if !operationName.MatchString(op) {
-			return Config{}, configError("operations must be operation names or namespaces as name.*")
+			ce.Add(extension.ConfigPointer("operations", i), "invalid_operation", "operations must be operation names or namespaces as name.*")
 		}
 	}
 	if c.MaxRounds == 0 {
 		c.MaxRounds = DefaultMaxRounds
 	}
 	if c.MaxRounds < 1 || c.MaxRounds > maxRounds {
-		return Config{}, configError("max_rounds must be between 1 and 500")
+		ce.Add("/max_rounds", "out_of_range", "max_rounds must be between 1 and 500")
 	}
 	if c.TimeoutSeconds == 0 {
 		c.TimeoutSeconds = DefaultTimeoutSeconds
 	}
 	if c.TimeoutSeconds < 1 || c.TimeoutSeconds > maxTimeoutSeconds {
-		return Config{}, configError("timeout_seconds must be between 1 and 3600")
+		ce.Add("/timeout_seconds", "out_of_range", "timeout_seconds must be between 1 and 3600")
 	}
 	if c.HandoffTokens == nil {
 		n := DefaultHandoffTokens
 		c.HandoffTokens = &n
 	}
 	if *c.HandoffTokens < 0 {
-		return Config{}, configError("handoff_tokens must not be negative")
+		ce.Add("/handoff_tokens", "out_of_range", "handoff_tokens must not be negative; 0 turns it off")
 	}
-	for k := range c.Request {
+	for _, k := range slices.Sorted(maps.Keys(c.Request)) {
 		if slices.Contains(reservedRequest, k) {
-			return Config{}, configError("request may not set " + strings.Join(reservedRequest, ", "))
+			ce.Add(extension.ConfigPointer("request", k), "reserved_request_field", "request may not set "+strings.Join(reservedRequest, ", "))
 		}
+	}
+	if err := refuse(ce); err != nil {
+		return Config{}, err
 	}
 	return c, nil
 }
@@ -192,7 +197,7 @@ func ValidateConfig(raw json.RawMessage, secretNames []string) error {
 		return err
 	}
 	if c.APIKeySecret != "" && !slices.Contains(secretNames, c.APIKeySecret) {
-		return configError("api_key_secret names a secret the binding does not select")
+		return refuse(extension.Invalid("/api_key_secret", "secret_not_selected", "api_key_secret names a secret the binding does not select; add it to the binding's secret_names"))
 	}
 	return nil
 }
