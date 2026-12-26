@@ -1,5 +1,5 @@
 // Needs you: what is blocked on a person.
-import { RowText, StartWork, StateTabs } from "./list.tsx";
+import { Retry, RowText, StartWork, StateTabs } from "./list.tsx";
 import { usePage } from "./page.ts";
 import {
   actionKey,
@@ -15,7 +15,7 @@ import {
   Sheet,
 } from "./parts.tsx";
 import type { Needs, Row } from "./types.ts";
-import { clock, long } from "./words.ts";
+import { clock, long, unreadWork } from "./words.ts";
 
 export function NeedsYou({ needs }: { needs: Needs }) {
   const { view } = usePage();
@@ -95,7 +95,15 @@ export function NeedsYou({ needs }: { needs: Needs }) {
             </div>
           </Sheet>
         ))}
-        {blocked === 0 && (
+        {needs.unread && (
+          <Sheet>
+            <div className="empty-box">
+              <h2>{unreadWork("open")}</h2>
+              <Retry />
+            </div>
+          </Sheet>
+        )}
+        {blocked === 0 && !needs.unread && (
           <Sheet>
             <div className="empty-box">
               <Mark kind="completed" size={18} />

@@ -447,6 +447,9 @@ type needsView struct {
 	Held      []heldItem     `json:"held"`
 	Watch     []workRow      `json:"watch"`
 	Receipts  []receiptItem  `json:"receipts"`
+	// Unread is that the open Work couldn't all be read, so more may be
+	// blocked on a person than is listed.
+	Unread bool `json:"unread,omitempty"`
 	// Tabs are the Work list's, when Needs you is one of them (needsTab).
 	Tabs []tabView `json:"tabs,omitempty"`
 	// Start offers Start Work, as the list does, when it is one of its tabs.

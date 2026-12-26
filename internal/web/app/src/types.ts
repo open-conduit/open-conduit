@@ -143,6 +143,8 @@ export interface Failure {
 }
 
 export interface Needs {
+  /** Open Work couldn't all be read, so more may be blocked than is listed. */
+  unread?: boolean;
   /** The Work list's tabs, when this page is one of them. */
   tabs?: Tab[];
   /** Offers Start Work, as the list does, when it is one of its tabs. */
