@@ -735,13 +735,15 @@ work wait ID [--timeout D] [--cancel-on-timeout] [--accept-handoff] [--fail-fast
                            8 credential refused, 9 not found, 10 other error, 64 usage (never
                            renumbered)
 
-                           A retry that is due, or a wait on an event, is still in progress; a
-                           failed attempt ends it with 1 once its retries are exhausted or
-                           blocked, or at once with --fail-fast. So does a run an operator
-                           cancels, as the Work stays open but only a retry starts it again; 2 is
-                           for the Work itself being cancelled. Handed back is the latest run's
-                           outcome handoff with the Work ready and no input for it to read, so
-                           nothing runs until more arrives; --accept-handoff exits 0 for it.
+                           A retry that is due, input to read, or a wait on an event is still in
+                           progress; a failed attempt ends it with 1 once its retries are
+                           exhausted or blocked, or at once with --fail-fast. So does a run an
+                           operator cancels, as the Work stays open but only a retry starts it
+                           again; 2 is for the Work itself being cancelled. Work left ready with
+                           no input to read and no retry due ends it too, as nothing runs until
+                           more arrives: with 4 when its latest run handed back (0 with
+                           --accept-handoff), 1 when that was interrupted or failed, and 0 when
+                           it completed, as a scheduled job's does.
                            --timeout (e.g. 30m) exits 3, and --cancel-on-timeout cancels the Work
                            first. An unreachable daemon is ridden out for 2m before exiting 7
 work cancel|retry|hold|release ID [--revision N] [--reason TEXT] [--key K]

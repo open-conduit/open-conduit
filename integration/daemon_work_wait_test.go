@@ -28,10 +28,11 @@ type waitEnded struct {
 
 // waitDrill is a composed daemon with a shell binding for each script, whose
 // failures are retried after an hour. A script finds the drill's root, for
-// files that say how far it is, in WAIT_DIR.
+// files that say how far it is, in WAIT_DIR. Each of jobs is a scheduled job,
+// whose Work is standing, that runs the script of its name once at the start.
 type waitDrill struct{ *drill }
 
-func newWaitDrill(t *testing.T, scripts map[string]string) waitDrill {
+func newWaitDrill(t *testing.T, scripts map[string]string, jobs ...string) waitDrill {
 	t.Helper()
 	d := waitDrill{newDrill(t)}
 	ops := []string{"read_context", "declare_outcome"}
@@ -40,10 +41,19 @@ func newWaitDrill(t *testing.T, scripts map[string]string) waitDrill {
 		bindings = append(bindings, map[string]any{"name": name, "executor": "shell", "requires": map[string]any{"toolbelt": "cli"}, "operations": ops, "secret_names": []any{},
 			"config": map[string]any{"command": script, "env": map[string]string{"WAIT_DIR": d.root}}})
 	}
-	cfg, _ := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{"retry_delays_seconds": []int{3600}}, "connections": []any{},
-		"scopes": []any{map[string]any{"id": "tasks", "name": "Tasks",
-			"authorization": map[string]any{"connections": []any{}, "operations": ops, "read_scopes": []any{}},
-			"bindings":      bindings, "routes": []any{}, "secret_refs": map[string]any{}}}})
+	scope := map[string]any{"id": "tasks", "name": "Tasks",
+		"authorization": map[string]any{"connections": []any{}, "operations": ops, "read_scopes": []any{}},
+		"bindings":      bindings, "secret_refs": map[string]any{}}
+	routes, timed := []any{}, []any{}
+	for _, job := range jobs {
+		routes = append(routes, map[string]any{"name": job, "handler": "schedule", "binding": job, "active_policy": "queue", "config": map[string]any{"jobs": []string{job}}})
+		timed = append(timed, map[string]any{"name": job, "every_minutes": 60})
+	}
+	if scope["routes"] = routes; len(jobs) > 0 {
+		scope["extensions"] = []any{map[string]any{"name": "jobs", "type": "schedule", "secret_names": []string{},
+			"config": map[string]any{"namespace": "schedule/tasks", "scope": "tasks", "jobs": timed}}}
+	}
+	cfg, _ := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{"retry_delays_seconds": []int{3600}}, "connections": []any{}, "scopes": []any{scope}})
 	if err := os.WriteFile(d.config, cfg, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -238,6 +248,58 @@ exec sleep 300`
 	for _, id := range []string{interrupted, ended.Work.ID} {
 		if ended, code := d.run(cli.Env{}, "wait", id, "--timeout", "1m"); code != 0 || ended.Result != "completed" || ended.LatestRun.Attempt != 2 {
 			t.Errorf("the wait past the stopped run exited %d with %+v, want 0, completed by the second", code, ended)
+		}
+	}
+}
+
+// TestDaemonWorkWaitNothingQueued (#1798): against the composed daemon, a wait
+// ends when the Work's latest run is over and there is nothing to start
+// another one, however that run ended: an interrupted turn, or a run of
+// standing Work, which arms no retry when it fails and isn't completed when it
+// completes. Input for the Work puts it in progress again.
+func TestDaemonWorkWaitNothingQueued(t *testing.T) {
+	// The first turn does as it is told, and the next one completes.
+	first := func(name, then string) string {
+		return `if [ -e "$WAIT_DIR/` + name + `" ]; then exec os outcome completed --summary done --request-id done >/dev/null; fi
+: > "$WAIT_DIR/` + name + `"
+` + then
+	}
+	d := newWaitDrill(t, map[string]string{"interrupted": first("interrupted", "exec sleep 300"), "job": first("job", "exit 1")}, "job")
+
+	d.until("the job's run to fail", 30*time.Second, func() bool { return d.latest("").State == "failed" })
+	job := d.latest("").WorkID
+
+	// The wait's first pause between polls, on a clock of its own, is where the
+	// operator interrupts the turn it is waiting for.
+	var stopped string
+	now := time.Now()
+	interrupting := cli.Env{Now: func() time.Time { return now }, Sleep: func(pause time.Duration) {
+		now = now.Add(pause)
+		if stopped != "" {
+			return
+		}
+		d.until("the turn to interrupt", 30*time.Second, func() bool { return d.exists("interrupted") })
+		run := d.latest("")
+		stopped = run.ID
+		if out, errOut, code := d.operate(cli.Env{}, "work", "interrupt", run.WorkID, "--reason", "stop"); code != 0 {
+			t.Fatalf("work interrupt exited %d: %s%s", code, out.String(), errOut.String())
+		}
+		d.until("the turn interrupted", 30*time.Second, func() bool { return d.latest(run.WorkID).State == "cancelled" })
+	}}
+	ended, code := d.run(interrupting, "create", "--scope", "tasks", "--binding", "interrupted", "--title", "Look", "--wait", "--timeout", "1m")
+	if code != 1 || ended.Result != "failed" || ended.Work.State != "ready" || ended.LatestRun == nil || ended.LatestRun.ID != stopped || ended.LatestRun.State != "cancelled" || ended.LatestRun.InterruptEventID == "" {
+		t.Errorf("work create --wait exited %d with %+v, want 1 with the Work ready and run %s interrupted", code, ended, stopped)
+	}
+
+	for _, c := range []struct{ name, id, state, after string }{{"interrupted", ended.Work.ID, "cancelled", "completed"}, {"failed standing", job, "failed", "ready"}} {
+		if again, code := d.run(cli.Env{}, "wait", c.id, "--timeout", "1m", "--accept-handoff"); code != 1 || again.Result != "failed" || again.Work.State != "ready" || again.LatestRun.State != c.state {
+			t.Errorf("the wait on %s Work exited %d with %+v, want 1, failed", c.name, code, again)
+		}
+		if _, err := d.c.SubmitEvent(context.Background(), client.EventRequest{ScopeID: "tasks", WorkID: c.id, Type: "drill.more", DeliveryID: "more-" + c.state}, "more-"+c.state); err != nil {
+			t.Fatal(err)
+		}
+		if again, code := d.run(cli.Env{}, "wait", c.id, "--timeout", "1m"); code != 0 || again.Result != "completed" || again.Work.State != c.after || again.LatestRun.Attempt != 2 {
+			t.Errorf("the wait on %s Work given more input exited %d with %+v, want 0, completed by the second run with the Work %s", c.name, code, again, c.after)
 		}
 	}
 }
