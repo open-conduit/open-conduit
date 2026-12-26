@@ -581,6 +581,7 @@ func TestOutageIsInTheHistory(t *testing.T) {
 	r.run(one)
 	said := func(w domain.ID) (out []string) {
 		r.read(func(tx storage.Tx) error {
+			out = nil
 			events, err := tx.WorkEvents(w, 0, 100)
 			for _, a := range events {
 				if a.Event.Type != domain.EventOutageHeld && a.Event.Type != domain.EventOutageReleased {
