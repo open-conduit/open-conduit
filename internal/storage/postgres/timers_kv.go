@@ -177,8 +177,8 @@ func (t *transaction) List(ns, prefix string) ([]storage.Entry, error) {
 		return nil, storage.ErrInvalid
 	}
 	query, a := "SELECT key,value FROM kv WHERE namespace=$1 AND key>=$2", []any{ns, []byte(prefix)}
-	if end, ok := prefixEnd([]byte(prefix)); ok {
-		query, a = query+" AND key<$3", append(a, end)
+	if end, ok := storage.PrefixEnd(prefix); ok {
+		query, a = query+" AND key<$3", append(a, []byte(end))
 	}
 	out := []storage.Entry{}
 	err := t.each(query+" ORDER BY key", a, func(rows *sql.Rows) error {
@@ -196,17 +196,4 @@ func (t *transaction) List(ns, prefix string) ([]storage.Entry, error) {
 		return nil, err
 	}
 	return out, nil
-}
-
-// prefixEnd is the least byte string greater than every one that begins
-// with prefix, and false when there is none (prefix is empty or all 0xff).
-func prefixEnd(prefix []byte) ([]byte, bool) {
-	end := append([]byte(nil), prefix...)
-	for i := len(end) - 1; i >= 0; i-- {
-		if end[i] < 0xff {
-			end[i]++
-			return end[:i+1], true
-		}
-	}
-	return nil, false
 }

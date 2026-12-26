@@ -28,7 +28,9 @@ import (
 // waits for it, on state the size of a long-lived daemon's (#1191): Events of
 // 8 KB up to OC_LOAD_MB (1,700), with archiving, retention, compaction, a
 // backup, new dependencies on the whole history, live Work with OC_LOAD_ATTEMPTS
-// (480) finished attempts between them, webhook deliveries, toolbelt calls (git's sign-in included) and finishing runs all at once for
+// (480) finished attempts between them, scans of a source with
+// OC_LOAD_ITEMS (3,000) items and 97,000 records of what it brought before,
+// webhook deliveries, toolbelt calls (git's sign-in included) and finishing runs all at once for
 // OC_LOAD_SECONDS (40). It fails when a write holds the database for a second,
 // a call isn't answered in ten, or a finished run takes five to end. It is a
 // measurement of its host, so it runs by hand: make load-writer.
@@ -172,6 +174,33 @@ func TestLoadWriter(t *testing.T) {
 	loop("webhook delivery", 20*time.Millisecond, func(i int) error {
 		return d.Accept(routingEvent(f, fmt.Sprintf("hook-%d", i), &hook))
 	})
+	items := loadInt(t, "OC_LOAD_ITEMS", 3000)
+	source := extension.Source{Namespace: publishSource.Namespace, ScopeID: "routing-scope"}
+	seedLedger(t, filepath.Join(dir, "conduit.db"), source, 97000)
+	ingress, err := runtime.NewIngress(store, f.Clock.Now, runtime.IngressOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := newFixtureIngress()
+	registerIngress(t, ingress, "scanned", source, listed)
+	// One page a call. The first scan finds every item new, and each one
+	// after it finds a tenth of them changed.
+	generation, complete := 0, true
+	loop("scan page", 0, func(int) error {
+		if complete {
+			list := itemsAt("v0", items)
+			for i := range list {
+				if n := generation - (generation+i)%10; n > 0 {
+					list[i] = strings.TrimSuffix(list[i], "0") + strconv.Itoa(n)
+				}
+			}
+			pagesOf(listed, fmt.Sprintf("scan-%d", generation), 100, list)
+			generation++
+		}
+		result, err := ingress.Reconcile(ctx, "scanned")
+		complete = result.Complete
+		return err
+	})
 	loop("finished run", window/(finishing+1), func(i int) error {
 		if i >= len(runs) {
 			return nil
@@ -251,6 +280,21 @@ func seedLog(t *testing.T, store storage.Store, path string, now time.Time, mb i
 		}
 	}
 	t.Logf("seeded %d Events in %s", total, time.Since(began))
+}
+
+// seedLedger gives a source n records of the identities it claimed, as one
+// scanned for weeks has.
+func seedLedger(t *testing.T, path string, source extension.Source, n int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=synchronous(OFF)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO kv(namespace,key,value)
+		SELECT ?, iif(i%2, 'identity/', 'delivery/')||printf('%064d',i), CAST(printf('%0300d',i) AS BLOB) FROM n`, n, "core.ingress."+runtime.Identity(source.Namespace)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // seedAttempts gives the live Work n finished attempts between them, each

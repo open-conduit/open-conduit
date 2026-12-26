@@ -265,6 +265,18 @@ type ingressState struct {
 	// refused.
 	FailingSince time.Time `json:",omitzero"`
 	Refusals     uint32    `json:",omitempty"`
+	// Staged counts the items the current generation has staged, and
+	// StagedBytes their size. A generation begun before they were kept
+	// counts from there, so it may outgrow its limits by what it had.
+	Staged      int `json:",omitempty"`
+	StagedBytes int `json:",omitempty"`
+	// Read is set once the current generation's last page is staged. What is
+	// left of it is to publish, without asking the provider again.
+	Read bool `json:",omitempty"`
+	// Discard is the last generation, by its scan's ID, while any of its
+	// staging is still to be deleted. No generation begins until it is gone,
+	// since a provider may use a scan's ID again.
+	Discard string `json:",omitempty"`
 	// Unread counts the items the current generation's provider could not
 	// read (Snapshot.Unread), and FirstUnread is the first of them.
 	Unread      int                   `json:",omitempty"`

@@ -154,12 +154,17 @@ func (t *transaction) Delete(ns, key string) error {
 	_, err := t.exec("DELETE FROM kv WHERE namespace=? AND key=?", ns, key)
 	return err
 }
+
+// List reads the keys from prefix up to the first key past every key that
+// begins with it, a range of the primary key, so it costs what it returns and
+// not the size of the namespace (#1383).
 func (t *transaction) List(ns, prefix string) ([]storage.Entry, error) {
 	if ns == "" || !t.live {
 		return nil, storage.ErrInvalid
 	}
 	out := []storage.Entry{}
-	rows, err := t.query("SELECT key,value FROM kv WHERE namespace=? AND substr(CAST(key AS BLOB),1,length(CAST(? AS BLOB)))=CAST(? AS BLOB) ORDER BY key", ns, prefix, prefix)
+	query, args := kvList(ns, prefix)
+	rows, err := t.query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -173,4 +178,13 @@ func (t *transaction) List(ns, prefix string) ([]storage.Entry, error) {
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// kvList is List's query. The key column compares as bytes (BINARY).
+func kvList(ns, prefix string) (string, []any) {
+	query, args := "SELECT key,value FROM kv WHERE namespace=? AND key>=?", []any{ns, prefix}
+	if end, ok := storage.PrefixEnd(prefix); ok {
+		query, args = query+" AND key<?", append(args, end)
+	}
+	return query + " ORDER BY key", args
 }

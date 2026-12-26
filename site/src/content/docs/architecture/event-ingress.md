@@ -91,8 +91,10 @@ The mark doesn't say which is newer: a late webhook can bring the original after
 Reconcile reads a source page by page, and compares the whole result with what was last known.
 
 - **Changes are published together.**
-  Pages are staged, and only the last one publishes the changes, the new snapshot and the checkpoint, in one transaction.
-  A crash keeps the pages already committed and never publishes half a comparison.
+  Pages are staged, and nothing is published until the last one is in.
+  The changes are then checked, and published in the order of their items, with what is absent after them and the checkpoint last.
+  A scan with many changes takes several transactions, so that other writes get their turn in between.
+  A crash keeps the pages already committed, and publishing that it cuts short is carried on from there without reading the source again, so a comparison is never left half published.
 - **One reader at a time.**
   A page is accepted only from the holder of the scan's lease, so a stale answer is discarded.
 - **Absence needs a complete read.**

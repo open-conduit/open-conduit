@@ -351,6 +351,20 @@ type Entry struct {
 	Value []byte
 }
 
+// PrefixEnd is the least key greater than every one that begins with prefix,
+// compared as bytes, so a backend's List can read a range of its index. There
+// is none, and ok is false, when prefix is empty or all 0xff.
+func PrefixEnd(prefix string) (end string, ok bool) {
+	b := []byte(prefix)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xff {
+			b[i]++
+			return string(b[:i+1]), true
+		}
+	}
+	return "", false
+}
+
 // Artifacts do not participate in coordination transactions. See contract
 // docs, and ArtifactStore for a backend's whole artifact store.
 type ArtifactRef = domain.ArtifactRef
