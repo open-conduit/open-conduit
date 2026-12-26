@@ -153,7 +153,7 @@ func TestContainerForwardDelivery(t *testing.T) {
 			t.Fatalf("delivered %+v to an exited container", p.got)
 		}
 	})
-	t.Run("a_failed_delivery_on_recovery_leaves_the_run_unadopted", func(t *testing.T) {
+	t.Run("a_failed_delivery_on_recovery_leaves_the_run_to_be_adopted_later", func(t *testing.T) {
 		h, p := newContainerHost(t), newProvider()
 		if err := launchDelivering(t, h, p, served("10.0.0.5", "4711")); err != nil {
 			t.Fatal(err)
@@ -162,8 +162,15 @@ func TestContainerForwardDelivery(t *testing.T) {
 		pin := h.pins[0]
 		p.fail = errors.New("the machine is unreachable")
 		b := extension.BindContainer(deliveringBinding(h, p, 1, "host-a-instance", &pin, served("10.0.0.5", "5822")))
-		if _, err := b.Adopt(ctx, true); !errors.Is(err, extension.ErrNotAdoptable) {
-			t.Fatalf("adopt: %v, want not adoptable", err)
+		if _, err := b.Adopt(ctx, true); !extension.AdoptionUnavailable(err) {
+			t.Fatalf("adopt: %v, want ErrAdoptionUnavailable", err)
+		}
+		if _, err := b.Reattach(ctx, h.run); !extension.AdoptionUnavailable(err) {
+			t.Fatalf("reattach: %v, want ErrAdoptionUnavailable", err)
+		}
+		p.fail = nil
+		if _, err := b.Adopt(ctx, true); err != nil {
+			t.Fatalf("adopt once the machine is back: %v", err)
 		}
 	})
 	t.Run("a_successor_delivers_its_forward_before_it_reattaches", func(t *testing.T) {

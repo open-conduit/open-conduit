@@ -2218,6 +2218,9 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 	if err != nil && !recovering && errors.As(err, &busy) && busy.Executor {
 		return attempt, errors.Join(ErrExecutorCapacity, s.holdForCapacity(ctx, attempt.Lease, busy))
 	}
+	if recovering && extension.AdoptionUnavailable(err) {
+		return attempt, s.deferAdoption(ctx, attempt.Lease, undecided(attempt.Request.Context), err)
+	}
 	if err != nil {
 		failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureExecutor, "executor operation failed")}
 		commitErr := s.fail(ctx, attempt.Lease, failure, false, err)

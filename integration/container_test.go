@@ -820,7 +820,7 @@ func TestDockerRecover(t *testing.T) {
 			t.Fatal(err, out)
 		}
 		w.wait(t)
-		if _, err := l.binding(l.grant(""), "rc-gone", &pin, nil).Adopt(ctx, false); !errors.Is(err, extension.ErrNotAdoptable) || errors.Is(err, extension.ErrContainerUnconfirmed) {
+		if _, err := l.binding(l.grant(""), "rc-gone", &pin, nil).Adopt(ctx, false); !errors.Is(err, extension.ErrNotAdoptable) || extension.AdoptionUnavailable(err) || errors.Is(err, extension.ErrContainerUnconfirmed) {
 			t.Fatalf("adopt %v, want ErrNotAdoptable, confirmed", err)
 		}
 		if err := extension.StopContainer(ctx, l.provider, &pin, l.records, time.Second); err != nil {
@@ -833,8 +833,8 @@ func TestDockerRecover(t *testing.T) {
 		defer func() { _ = syscall.Kill(-w.cmd.Process.Pid, syscall.SIGTERM); w.wait(t) }()
 		other := pin
 		other.Daemon = "another-daemon"
-		if _, err := l.binding(l.grant(""), "rc-other", &other, nil).Adopt(ctx, true); !errors.Is(err, extension.ErrContainerUnconfirmed) {
-			t.Fatalf("adopt %v, want unconfirmed", err)
+		if _, err := l.binding(l.grant(""), "rc-other", &other, nil).Adopt(ctx, true); !errors.Is(err, extension.ErrContainerUnconfirmed) || !errors.Is(err, extension.ErrNotAdoptable) {
+			t.Fatalf("adopt %v, want ErrNotAdoptable, unconfirmed", err)
 		}
 		if err := extension.StopContainer(ctx, l.provider, &other, l.records, time.Second); !errors.Is(err, extension.ErrContainerUnconfirmed) {
 			t.Fatalf("stop %v, want unconfirmed", err)
@@ -846,8 +846,8 @@ func TestDockerRecover(t *testing.T) {
 		defer func() { _ = syscall.Kill(-w.cmd.Process.Pid, syscall.SIGTERM); w.wait(t) }()
 		lost := pin
 		lost.ID = "open-conduit-no-such-context/" + dockerID(pin.ID)
-		if _, err := l.binding(l.grant(""), "rc-unreach", &lost, nil).Adopt(ctx, true); !errors.Is(err, extension.ErrContainerUnconfirmed) {
-			t.Fatalf("adopt %v, want unconfirmed", err)
+		if _, err := l.binding(l.grant(""), "rc-unreach", &lost, nil).Adopt(ctx, true); !errors.Is(err, extension.ErrContainerUnconfirmed) || !extension.AdoptionUnavailable(err) {
+			t.Fatalf("adopt %v, want ErrAdoptionUnavailable, unconfirmed", err)
 		}
 		if err := extension.StopContainer(ctx, l.provider, &lost, l.records, time.Second); !errors.Is(err, extension.ErrContainerUnconfirmed) {
 			t.Fatalf("stop %v, want unconfirmed", err)

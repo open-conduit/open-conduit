@@ -108,6 +108,36 @@ func TestRestartKeepsARunItCannotLookUpFor(t *testing.T) {
 	}
 }
 
+// TestRestartKeepsARunItsExecutorCannotDecide (#1549): the same daemon, with
+// every lookup made and an executor whose container provider doesn't answer.
+func TestRestartKeepsARunItsExecutorCannotDecide(t *testing.T) {
+	ctx := context.Background()
+	x := newAdoptingDaemon(t, ctx, 12*time.Millisecond, time.Hour)
+	x.down.Store(false)
+	for try := 1; try <= 2; try++ {
+		x.executor.OnRecover = func(context.Context, extension.RunRequest, domain.Payload) (extension.RunHandle, error) {
+			return nil, errors.Join(extension.ErrAdoptionUnavailable, errors.New("docker is slow"))
+		}
+		x.pollPass(ctx, x.c)
+		x.wg.Wait()
+		if state := x.state(t); state.Result != nil || state.Adoption == nil || state.Adoption.Tries != try {
+			t.Fatalf("try %d: attempt %+v, want it running and still to be adopted", try, state)
+		}
+		if code := x.reportedCode("poll", string(x.run.ExecutionID)); code != domain.FailureExecutor {
+			t.Fatalf("diagnostic %q, want what was missing", code)
+		}
+	}
+	x.executor.OnRecover = nil
+	x.pollPass(ctx, x.c)
+	x.wg.Wait()
+	if state := x.state(t); state.Result == nil || state.Result.Outcome.Kind != domain.OutcomeCompleted {
+		t.Fatalf("attempt %+v, want the run's own result", state)
+	}
+	if runs, recoveries, _, _ := x.executor.Counts(); runs != 1 || recoveries != 3 || len(x.executor.stopped()) != 0 {
+		t.Fatalf("%d runs, %d recoveries and stops %v, want one, three and none", runs, recoveries, x.executor.stopped())
+	}
+}
+
 // TestARunEndedBeforeItsAdoptionIsStopped: the host's hold on a run it is
 // waiting to adopt still ends with the attempt, and the run, which has been
 // going all along, is stopped then. A daemon that stops while it waits

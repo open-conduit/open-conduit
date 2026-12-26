@@ -16,6 +16,7 @@ export const Code = {
   LeaseLost: "lease_lost",
   CausalLimit: "causal_limit",
   NotAdoptable: "not_adoptable",
+  AdoptionUnavailable: "adoption_unavailable",
   NotAccepting: "not_accepting",
   NothingToAttach: "nothing_to_attach",
   NotLive: "not_live",

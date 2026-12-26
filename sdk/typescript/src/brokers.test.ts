@@ -210,6 +210,7 @@ describe("executor brokers", () => {
     );
     let exited = true;
     let reattach = true;
+    let refusal: string = Code.NotAdoptable;
     const h = await testHost(ext, {
       container: {
         launch: (_needs, launch) => ({
@@ -218,7 +219,7 @@ describe("executor brokers", () => {
         }),
         adopt: (alive) => (exited ? { exited: !alive, exitCode: 3 } : {}),
         reattach: (dir) => {
-          if (!reattach) throw new ProtocolError(Code.NotAdoptable);
+          if (!reattach) throw new ProtocolError(refusal);
           return { argv: ["docker", "attach", "c1", dir], replays: true };
         },
       },
@@ -238,12 +239,15 @@ describe("executor brokers", () => {
       ["docker", "attach", "c1", "/run/1"],
       true,
     ]);
-    // Negative control: a container the provider can't reattach to isn't adopted.
+    // Negative control: a container the provider can't reattach to isn't
+    // adopted, and one it couldn't ask about is left to be asked about again.
     reattach = false;
-    await assert.rejects(
-      x.recover(request, state, () => {}),
-      (err) => err instanceof ProtocolError && err.code === Code.NotAdoptable,
-    );
+    for (refusal of [Code.NotAdoptable, Code.AdoptionUnavailable]) {
+      await assert.rejects(
+        x.recover(request, state, () => {}),
+        (err) => err instanceof ProtocolError && err.code === refusal,
+      );
+    }
   });
 });
 

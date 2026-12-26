@@ -151,6 +151,7 @@ What would reverse the decision: a need for very high-throughput streaming, or a
 | `lease_lost` | The lease a `kv.commit` names is not held. |
 | `causal_limit` | The causal chain is over its depth or rate bound. |
 | `not_adoptable` | `executor.recover` found nothing to adopt. |
+| `adoption_unavailable` | `executor.recover`, or a sandbox or container asked about the run, couldn't tell yet, with the reason. The attempt stays running and is recovered again. |
 | `not_accepting` | `executor.inject` definitely didn't deliver the input. |
 | `nothing_to_attach` | `executor.attach` has nothing yet. |
 | `not_live` | `executor.live`: the attempt isn't running. |
@@ -481,9 +482,9 @@ What a crash means depends on the call:
 | `route.samples` | That handler's samples are left out of the list, which the operator can ask for again. |
 | `operation.call` / `.wait` / `.emit` | The toolbelt caller gets a retryable internal error. The retry carries the same `request_id`, which the handler must be idempotent on ([below](#operation-handlers-and-request-ids)). A declared wait or emission either committed or did not. |
 | In-transaction method | The transaction aborts and is retried after restart. |
-| `executor.*` | The extension's crash is not the execution's failure. After restart the host calls `executor.recover` with the persisted recovery metadata, as after a daemon restart. `not_adoptable` leads to `executor.stop`, confirmation that the attempt stopped, and retry policy. Old per-execution tokens stay fenced by lease epoch. |
+| `executor.*` | The extension's crash is not the execution's failure. After restart the host calls `executor.recover` with the persisted recovery metadata, as after a daemon restart. `not_adoptable` leads to `executor.stop`, confirmation that the attempt stopped, and retry policy; after `adoption_unavailable` the host asks again. Old per-execution tokens stay fenced by lease epoch. |
 | `provider.*` | Acquisition is idempotent per owner and mode, and `provider.reconcile` repairs the rest. |
-| `sandbox_provider.*` | Fails closed: the launch or adoption is refused as `sandbox_unavailable` and nothing runs. A plan is pure, so the executor's next attempt plans again. |
+| `sandbox_provider.*` | Fails closed: the launch is refused as `sandbox_unavailable` and nothing runs, and an adoption is `adoption_unavailable`, so nothing is adopted until the package answers. A plan is pure, so the executor's next attempt plans again. |
 | `container_provider.*` | Fails closed: a plan, create, forward or place is refused as `sandbox_unavailable` and nothing runs, and a site command that can't be run is `site_unavailable`; an inspect or list that fails is an error, never "gone" or an empty list, so the host confirms nothing stopped and removes nothing, and retries on its next pass. |
 | `tunnel.run` | The run ends: the host clears the public URL, records the stop and starts the run again after a growing wait, once the package is back. A `tunnel.url` quoting a run the host no longer holds is refused (`conflict`). |
 | `backup_destination.*` | The upload fails and nothing of it becomes visible. The host reports the destination and ships the newest bundle again after its retry delay; a fetch fails and publishes nothing. |
@@ -1120,7 +1121,7 @@ For a type not declared with it the host calls nothing.
     Reconcile stops a running container of an execution that is over before it collects it.
   - The provider brings back only what the run was granted to write, with what a normal end leaves out left out.
     A container collected already, by its wrapper or by an earlier call, changes nothing, and one with nothing to collect answers `{}`.
-  - Any error keeps the container: the adoption is refused (`not_adoptable`, so the attempt fails rather than ending with the run's exit), the removal fails and keeps the workspace, and the next launch, removal or reconcile pass collects it again.
+  - Any error keeps the container: the adoption waits (`adoption_unavailable`, so the attempt doesn't end with the run's exit), the removal fails and keeps the workspace, and the next launch, removal or reconcile pass collects it again.
   - Before a launch, the host also collects the stopped containers of the Work's other executions (its `dev.open-conduit.work` label, from a host-wide `container_provider.list`), and refuses the launch while one fails, so a retry never runs in the workspace beside work still to come back.
     Doctor's `resources` check warns `container_uncollected` until one does.
 - **`reattach`**: containers outlive the wrapper that started them ([reattach](../sandboxes/#reattach)).

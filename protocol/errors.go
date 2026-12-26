@@ -65,12 +65,13 @@ var sentinels = []struct {
 	{CodeCancelled, context.Canceled},
 }
 
-// confinement are the sandbox and container refusals, whose messages cross
-// with them.
+// confinement are the sandbox and container refusals, and a recovery neither
+// could decide, whose messages cross with them.
 var confinement = []struct {
 	code string
 	err  error
 }{
+	{CodeAdoptionUnknown, extension.ErrAdoptionUnavailable},
 	{CodeSandboxDenied, extension.ErrSandboxDenied},
 	{CodeSandboxUnavailable, extension.ErrSandboxUnavailable},
 	{CodeContainerRunning, extension.ErrContainerRunning},
@@ -123,7 +124,19 @@ func Errorf(code, message string) error { return &Error{Code: code, Message: mes
 // no detail, which stays in the sender's own log.
 func Encode(err error) *Error {
 	var pe *Error
-	if errors.As(err, &pe) {
+	authored := errors.As(err, &pe)
+	// Before an authored error: what is said of the run usually wraps one, the
+	// provider's own failure, which isn't an answer about the run. An executor
+	// that refuses the run in spite of it has refused.
+	if errors.Is(err, extension.ErrAdoptionUnavailable) {
+		if !extension.AdoptionUnavailable(err) {
+			return &Error{Code: CodeNotAdoptable, Message: CodeNotAdoptable}
+		}
+		if !authored || pe.Code != CodeAdoptionUnknown {
+			return &Error{Code: CodeAdoptionUnknown, Message: err.Error()}
+		}
+	}
+	if authored {
 		return pe
 	}
 	// A config refusal's diagnostics are fixed text the owner authored

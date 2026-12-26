@@ -100,11 +100,25 @@ func TestKVLayoutTransitions(t *testing.T) {
 
 func TestErrorCodesRoundTrip(t *testing.T) {
 	reset := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
-	for _, err := range []error{extension.ErrInvalid, extension.ErrUnsupported, extension.ErrUnauthorized, extension.ErrUndeclared, storage.ErrNotFound, storage.ErrConflict, extension.ErrNotAdoptable, extension.ErrNotAccepting, extension.ErrNothingToAttach, extension.ErrNotLive, extension.ErrResourceSetup, extension.ErrResourceNotFound, extension.ErrResourceExhausted, extension.ErrResourceVersion, extension.ErrNoContinuity, extension.ErrSandboxDenied, extension.ErrSandboxUnavailable, extension.ErrContainerRunning, extension.ErrContainerUnconfirmed, extension.ErrSiteUnavailable, extension.ErrSiteGone} {
+	for _, err := range []error{extension.ErrInvalid, extension.ErrUnsupported, extension.ErrUnauthorized, extension.ErrUndeclared, storage.ErrNotFound, storage.ErrConflict, extension.ErrNotAdoptable, extension.ErrAdoptionUnavailable, extension.ErrNotAccepting, extension.ErrNothingToAttach, extension.ErrNotLive, extension.ErrResourceSetup, extension.ErrResourceNotFound, extension.ErrResourceExhausted, extension.ErrResourceVersion, extension.ErrNoContinuity, extension.ErrSandboxDenied, extension.ErrSandboxUnavailable, extension.ErrContainerRunning, extension.ErrContainerUnconfirmed, extension.ErrSiteUnavailable, extension.ErrSiteGone} {
 		e := protocol.Encode(errors.Join(errors.New("context"), err))
 		if got := protocol.Decode(e.Code, e.Message, e.ResetAt); !errors.Is(got, err) {
 			t.Errorf("%v crossed as %v", err, got)
 		}
+	}
+	// What couldn't be told of a run crosses as that whatever the provider's
+	// own error was, with its reason, and again from the executor it was told
+	// to. An executor that refuses the run in spite of it has refused.
+	unanswered := protocol.Encode(errors.Join(extension.ErrAdoptionUnavailable, extension.ErrContainerUnconfirmed, protocol.Errorf(protocol.CodeInternal, "docker info: no answer")))
+	told := protocol.DecodeError(*unanswered)
+	if unanswered.Code != protocol.CodeAdoptionUnknown || !extension.AdoptionUnavailable(told) || !strings.Contains(told.Error(), "docker info: no answer") {
+		t.Errorf("a provider that didn't answer crossed as %+v, decoded %v", unanswered, told)
+	}
+	if again := protocol.Encode(fmt.Errorf("recover: %w", told)); again.Code != protocol.CodeAdoptionUnknown || again.Message != unanswered.Message {
+		t.Errorf("the executor passed it on as %+v", again)
+	}
+	if refused := protocol.Encode(errors.Join(extension.ErrNotAdoptable, told)); refused.Code != protocol.CodeNotAdoptable || !errors.Is(protocol.DecodeError(*refused), extension.ErrNotAdoptable) {
+		t.Errorf("an executor that refused the run crossed as %+v", refused)
 	}
 	// A pool's "not now" keeps its reason and time, and never reads as a
 	// retryable executor limit.

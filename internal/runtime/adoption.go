@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -13,15 +14,17 @@ import (
 // executor is handed (the toolbelt's token and endpoint, secrets, resources,
 // the sandbox, the container), then the executor finds the process. Only the
 // executor's answer says anything about the process, so a lookup that fails
-// ends nothing: the attempt stays running with what was missing recorded
-// (PendingAdoption), and recovery claims it again. The turn's deadline still
-// stands, which ends one that can never be looked up.
+// ends nothing, and neither does an executor that couldn't tell
+// (extension.ErrAdoptionUnavailable): the attempt stays running with what was
+// missing recorded (PendingAdoption), and recovery claims it again. The turn's
+// deadline still stands, which ends one that can never be decided.
 
 // PendingAdoption is why a running attempt that is being recovered isn't
 // adopted yet.
 type PendingAdoption struct {
-	// Missing is what couldn't be looked up at the latest try, as the reason
-	// a launch without it fails for (domain.FailureSecret, say).
+	// Missing is what couldn't be looked up, or what the executor couldn't ask,
+	// at the latest try, as the reason a launch without it fails for
+	// (domain.FailureSecret, say).
 	Missing string
 	// Since is when the first try failed, and Tries how many have.
 	Since time.Time
@@ -29,8 +32,8 @@ type PendingAdoption struct {
 }
 
 // ErrAdoptionPending is a recovery that couldn't look up what adopting the
-// run takes. The attempt is still running, under the lease the recovery
-// claimed.
+// run takes, or whose executor couldn't tell. The attempt is still running,
+// under the lease the recovery claimed.
 var ErrAdoptionPending = errors.New("the run can't be adopted yet")
 
 // AdoptionPendingError is ErrAdoptionPending with what was missing. The host
@@ -60,8 +63,21 @@ func adoptionDelay(n int, lease time.Duration) time.Duration {
 	return min(d, lease)
 }
 
-// deferAdoption records that the recovery holding ref couldn't look up
-// missing, and leaves the attempt running. A recovery that has lost its
+// undecided is what a recovery is short of when its executor couldn't tell
+// whether the run can be adopted: what the executor asks to prove the run, the
+// container or sandbox it was launched in, or else the executor itself.
+func undecided(c extension.ExecutionContext) string {
+	switch {
+	case c.Container != nil:
+		return domain.FailureContainer
+	case c.Sandbox != nil:
+		return domain.FailureSandbox
+	}
+	return domain.FailureExecutor
+}
+
+// deferAdoption records that the recovery holding ref is short of missing, and
+// leaves the attempt running. A recovery that has lost its
 // lease, or whose host is stopping, records nothing.
 func (s *Scheduler) deferAdoption(ctx context.Context, ref domain.LeaseRef, missing string, cause error) error {
 	tries := 1

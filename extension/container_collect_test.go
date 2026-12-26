@@ -115,8 +115,8 @@ func TestContainerCollect(t *testing.T) {
 		h, f, pin := exited(t)
 		f.collectErr = errors.New("remote unreachable")
 		exit, err := h.bind(f, cfg, pin).Adopt(ctx, false)
-		if !errors.Is(err, extension.ErrNotAdoptable) || !errors.Is(err, extension.ErrContainerUncollected) || exit.Exited {
-			t.Errorf("adopt with a failed collect: %+v %v, want not adopted and uncollected", exit, err)
+		if !extension.AdoptionUnavailable(err) || !errors.Is(err, extension.ErrContainerUncollected) || exit.Exited {
+			t.Errorf("adopt with a failed collect: %+v %v, want not adopted yet and uncollected", exit, err)
 		}
 		if err := extension.RemoveContainers(ctx, f, owner); !errors.Is(err, extension.ErrContainerUncollected) {
 			t.Errorf("remove with a failed collect: %v", err)
@@ -134,8 +134,11 @@ func TestContainerCollect(t *testing.T) {
 		if len(f.removed) != 0 || f.containers["c1"] == nil || len(h.pins) != 0 {
 			t.Errorf("removed %v, pinned %v: the uncollected container must stay and nothing launch", f.removed, h.pins)
 		}
-		// Once it can be collected, it is, and goes.
+		// Once it can be collected, its exit stands, and it goes.
 		f.collectErr = nil
+		if exit, err := h.bind(f, cfg, pin).Adopt(ctx, false); err != nil || !exit.Exited {
+			t.Errorf("adopt once collectable: %+v %v", exit, err)
+		}
 		if err := extension.RemoveContainers(ctx, f, owner); err != nil || f.containers["c1"] != nil {
 			t.Errorf("remove once collectable: %v", err)
 		}
@@ -160,8 +163,8 @@ type notCollecting struct{ *collectingContainers }
 
 func (notCollecting) Collecting() bool { return false }
 
-// TestRetryWaitsBehindAnUncollectedContainer (#725 review): a recovery
-// whose collect failed fails its attempt, and the retry is another
+// TestRetryWaitsBehindAnUncollectedContainer (#725 review): an attempt
+// whose collect failed until its turn's limit fails, and the retry is another
 // execution of the same Work, in the same workspace. Its launch collects
 // what the earlier execution left first and is refused while that fails,
 // so the earlier run's work never arrives over the retry's.

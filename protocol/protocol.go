@@ -64,6 +64,7 @@ const (
 	CodeLeaseLost          = "lease_lost"                   // kv.commit: the lease the batch names is not held (storage.ErrLeaseLost)
 	CodeCausalLimit        = "causal_limit"                 // chain depth or rate bound (runtime causal limits)
 	CodeNotAdoptable       = "not_adoptable"                // executor.recover found nothing to adopt (extension.ErrNotAdoptable)
+	CodeAdoptionUnknown    = "adoption_unavailable"         // executor.recover, or what it asked about the run, couldn't tell yet (extension.ErrAdoptionUnavailable)
 	CodeNotAccepting       = "not_accepting"                // executor.inject definitely not delivered (extension.ErrNotAccepting)
 	CodeNothingToAttach    = "nothing_to_attach"            // executor.attach has nothing yet (extension.ErrNothingToAttach)
 	CodeNotLive            = "not_live"                     // executor.live: no segment of the execution is running (extension.ErrNotLive)

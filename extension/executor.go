@@ -292,9 +292,31 @@ type Executor interface {
 	Capabilities() domain.Capabilities
 	Run(context.Context, RunRequest) (RunHandle, error)
 	// Recover must never launch replacement work. It returns the existing handle,
-	// a finished result via that handle, or ErrNotAdoptable.
+	// a finished result via that handle, or ErrNotAdoptable. When it couldn't
+	// find out (AdoptionError), it returns ErrAdoptionUnavailable with the run
+	// and its state as they were, and is asked again with a later lease.
 	Recover(context.Context, RunRequest, domain.Payload) (RunHandle, error)
 }
+
+// AdoptionUnavailable reports whether err leaves a recovered run undecided:
+// it is ErrAdoptionUnavailable, and nothing in it refuses the run.
+func AdoptionUnavailable(err error) bool {
+	return errors.Is(err, ErrAdoptionUnavailable) && !errors.Is(err, ErrNotAdoptable)
+}
+
+// AdoptionError is what an executor's Recover returns once the brokers it
+// asked about a segment answered errs and none of them adopted it: the first
+// that leaves the run undecided, as it is, and otherwise ErrNotAdoptable with
+// all of them.
+func AdoptionError(errs ...error) error {
+	for _, err := range errs {
+		if AdoptionUnavailable(err) {
+			return err
+		}
+	}
+	return errors.Join(append([]error{ErrNotAdoptable}, errs...)...)
+}
+
 type InterruptExecutor interface {
 	Interrupt(context.Context, domain.ID) error
 }
