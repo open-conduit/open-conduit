@@ -141,12 +141,12 @@ func (c *JSONClient) Raw(ctx context.Context, method, url string, in any) (Respo
 			if ctx.Err() != nil {
 				return Response{}, ctx.Err()
 			}
-			return Response{}, errors.New("tracker: service unreachable")
+			return Response{}, ErrUnreachable
 		}
 		data, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
 		resp.Body.Close()
 		if err != nil {
-			return Response{}, errors.New("tracker: response unreadable")
+			return Response{}, &AnswerError{Reason: "it broke off"}
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
 			if c.OnUnauthorized != nil {
@@ -155,7 +155,7 @@ func (c *JSONClient) Raw(ctx context.Context, method, url string, in any) (Respo
 			if attempt == 0 {
 				continue
 			}
-			return Response{}, ErrCredential
+			return Response{}, ErrCredentialRefused
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			until := c.now().Add(time.Minute)
@@ -190,7 +190,7 @@ func (c *JSONClient) Do(ctx context.Context, method, url string, in, out any) (h
 	}
 	if out != nil && len(bytes.TrimSpace(resp.Body)) > 0 {
 		if err := json.Unmarshal(resp.Body, out); err != nil {
-			return resp.Header, errors.New("tracker: response is not the expected JSON")
+			return resp.Header, &AnswerError{Reason: "it is not the expected JSON"}
 		}
 	}
 	return resp.Header, nil

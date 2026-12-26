@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/open-conduit/open-conduit/extensions/jira"
 	"github.com/open-conduit/open-conduit/extensions/jira/jiratest"
 	"github.com/open-conduit/open-conduit/extensions/tracker"
+	"github.com/open-conduit/open-conduit/protocol"
 )
 
 const entry = `{"namespace":"jira/acme/proj","scope":"proj","projects":["PROJ"],"webhook_secret":"hook","fields":["customfield_10010"],"transitions":{"claimed":"In Progress","review":"In Review"}}`
@@ -450,4 +453,59 @@ func TestIngressConformance(t *testing.T) {
 		}
 		return conformance.IngressFixture{Ingress: in, Source: src, Delivery: d, Canonical: snap.Observations[0], OneShotType: "jira.delivery"}
 	})
+}
+
+// A failed scan and a failed delivery say what happened, under a code of their
+// own, so the host records it: never the credential, nor what the service sent
+// beyond its own message.
+func TestFailedScanSaysWhy(t *testing.T) {
+	const token = "jira-s3cret"
+	var status int
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, strings.ReplaceAll(body, "CREDENTIAL", token+" "+r.Header.Get("Authorization")))
+	}))
+	defer srv.Close()
+	conn, err := jira.ParseConnection([]byte(`{"base_url":"` + srv.URL + `","email":"me@example.com"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := jira.ParseExtension([]byte(entry), []string{"hook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := jira.NewClient(conn, s, func(context.Context, string) (string, error) { return token, nil }, jira.ClientOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := tracker.NewIngress(s.Settings, c, nil, tracker.IngressOptions{})
+	src := extension.Source{Namespace: "jira/acme/proj", ScopeID: "proj"}
+	delivery := extension.Delivery{ID: "d1", ContentType: tracker.DeliveryContentType("jira"), Body: []byte(`{"id":"d1","event":"updated","issues":["PROJ-1"]}`)}
+	for _, tc := range []struct {
+		name          string
+		status        int
+		body          string
+		code, message string
+	}{
+		{"a refused token", 401, `{"errorMessages":["bad token CREDENTIAL"]}`, "credential_rejected", "jira refused the connection's credential; it may be wrong, expired or revoked"},
+		{"no permission", 403, `{"errorMessages":["You cannot browse this project."],"trace":"CREDENTIAL"}`, "http_403", "jira answered HTTP 403: You cannot browse this project."},
+		{"a proxy's error page", 502, `<html>proxy error CREDENTIAL</html>`, "http_502", "jira answered HTTP 502"},
+		{"a page that isn't JSON", 200, `<html>proxy error CREDENTIAL</html>`, "bad_answer", "jira gave an answer that could not be used: it is not the expected JSON"},
+		{"unreachable", 0, "", "unreachable", "jira could not be reached"},
+	} {
+		if status, body = tc.status, tc.body; status == 0 {
+			srv.Close()
+		}
+		_, scan := in.Reconcile(context.Background(), extension.Scan{Source: src})
+		_, push := in.Push(context.Background(), src, delivery)
+		for call, err := range map[string]error{"scan": scan, "delivery": push} {
+			if e := protocol.Encode(err); !e.Own || e.Code != tc.code || e.Message != tc.message {
+				t.Errorf("%s: a failed %s crossed as %+v (%v), want %s: %s", tc.name, call, e, err, tc.code, tc.message)
+			}
+		}
+		if tc.code == "credential_rejected" && !errors.Is(scan, tracker.ErrCredential) {
+			t.Errorf("%s: the cause is lost: %v", tc.name, scan)
+		}
+	}
 }

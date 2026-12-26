@@ -109,8 +109,16 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any, out a
 			} `json:"extensions"`
 		} `json:"errors"`
 	}
-	if json.Unmarshal(resp.Body, &res) != nil && (resp.Status < 200 || resp.Status > 299) {
-		return &tracker.StatusError{Status: resp.Status}
+	if err := json.Unmarshal(resp.Body, &res); err != nil {
+		if resp.Status < 200 || resp.Status > 299 {
+			return &tracker.StatusError{Status: resp.Status}
+		}
+		// A page that isn't JSON, a proxy's say, would otherwise read as an
+		// answer with nothing in it: a listing of no issues.
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return &tracker.AnswerError{Reason: "it is not the expected JSON"}
+		}
 	}
 	// An answer with some data did part of what was asked, so its errors
 	// don't say a mutation was refused.
@@ -137,7 +145,7 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any, out a
 			return &tracker.RateLimitError{Until: until}
 		case "AUTHENTICATION_ERROR":
 			c.cred.Invalidate()
-			return tracker.ErrCredential
+			return tracker.ErrCredentialRefused
 		}
 		definite = definite || e.Extensions.UserError || refusals[strings.ToLower(e.Extensions.Type)]
 		access = access || accessRefusals[strings.ToLower(e.Extensions.Type)]
@@ -153,7 +161,10 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any, out a
 		if definite && !partial {
 			return &tracker.RefusedError{Message: tracker.Reason(reasons...), Access: access}
 		}
-		return errors.New("linear: the query was refused")
+		if resp.Status >= 500 || resp.Status == http.StatusRequestTimeout {
+			return &tracker.StatusError{Status: resp.Status}
+		}
+		return &tracker.AnswerError{Reason: "it reports errors of its own"}
 	}
 	if resp.Status < 200 || resp.Status > 299 {
 		return &tracker.StatusError{Status: resp.Status}
@@ -162,7 +173,7 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any, out a
 		return nil
 	}
 	if err := json.Unmarshal(res.Data, out); err != nil {
-		return errors.New("linear: unexpected answer")
+		return &tracker.AnswerError{Reason: "it is not the expected JSON"}
 	}
 	return nil
 }

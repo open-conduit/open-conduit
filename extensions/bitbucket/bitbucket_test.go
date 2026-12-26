@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/open-conduit/open-conduit/extensions/bitbucket"
 	"github.com/open-conduit/open-conduit/extensions/bitbucket/bitbuckettest"
 	"github.com/open-conduit/open-conduit/extensions/tracker"
+	"github.com/open-conduit/open-conduit/protocol"
 )
 
 const entry = `{"namespace":"bitbucket/acme/app","scope":"proj","repo":"acme/app","tracker":{"namespace":"jira/acme/proj","keys":["PROJ"]},"webhook_secret":"hook"}`
@@ -413,6 +415,63 @@ func TestGenerationFromWorks(t *testing.T) {
 	}{{50, ""}, {100, "reopen-100"}, {299, "reopen-100"}, {300, "reopen-300"}, {900, "reopen-300"}} {
 		if got := bitbucket.GenerationFromWorks(works, "proj", ns, "PROJ-7", time.Unix(c.at, 0)); got != c.want {
 			t.Errorf("at %d: %q, want %q", c.at, got, c.want)
+		}
+	}
+}
+
+// A failed scan and a failed delivery say what happened, under a code of their
+// own, so the host records it: never the credential, nor what the service sent
+// beyond its own message.
+func TestFailedScanSaysWhy(t *testing.T) {
+	const token = "bb-s3cret"
+	var status int
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, strings.ReplaceAll(body, "CREDENTIAL", token+" "+r.Header.Get("Authorization")))
+	}))
+	defer srv.Close()
+	conn, err := bitbucket.ParseConnection([]byte(`{"api_url":"` + srv.URL + `/2.0","username":"me@example.com"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := bitbucket.ParseExtension([]byte(entry), []string{"hook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := bitbucket.NewClient(conn, func(context.Context, string) (string, error) { return token, nil }, bitbucket.ClientOptions{})
+	in := bitbucket.NewIngress(s, c, nil, bitbucket.IngressOptions{})
+	src := extension.Source{Namespace: "bitbucket/acme/app", ScopeID: "proj"}
+	h, raw := signed("repo:commit_status_updated", map[string]any{"commit_status": map[string]any{"commit": map[string]any{"hash": "aaa1111abc"}}})
+	delivery, err := bitbucket.VerifyDelivery(s, "s3cret", h, raw, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name          string
+		status        int
+		body          string
+		code, message string
+	}{
+		{"a refused token", 401, `{"error":{"message":"bad token CREDENTIAL"}}`, "credential_rejected", "bitbucket refused the connection's credential; it may be wrong, expired or revoked"},
+		{"no permission", 403, `{"error":{"message":"Your token lacks a scope."},"trace":"CREDENTIAL"}`, "http_403", "bitbucket answered HTTP 403: Your token lacks a scope."},
+		{"no such repository", 404, `{"error":{"message":"CREDENTIAL"}}`, "not_found", "bitbucket has nothing where this entry looks, or this connection cannot see it"},
+		{"a proxy's error page", 502, `<html>proxy error CREDENTIAL</html>`, "http_502", "bitbucket answered HTTP 502"},
+		{"a page that isn't JSON", 200, `<html>proxy error CREDENTIAL</html>`, "bad_answer", "bitbucket gave an answer that could not be used: it is not the expected JSON"},
+		{"unreachable", 0, "", "unreachable", "bitbucket could not be reached"},
+	} {
+		if status, body = tc.status, tc.body; status == 0 {
+			srv.Close()
+		}
+		_, scan := in.Reconcile(context.Background(), extension.Scan{Source: src})
+		_, push := in.Push(context.Background(), src, delivery)
+		for call, err := range map[string]error{"scan": scan, "delivery": push} {
+			if e := protocol.Encode(err); !e.Own || e.Code != tc.code || e.Message != tc.message {
+				t.Errorf("%s: a failed %s crossed as %+v (%v), want %s: %s", tc.name, call, e, err, tc.code, tc.message)
+			}
+		}
+		if tc.code == "credential_rejected" && !errors.Is(scan, tracker.ErrCredential) {
+			t.Errorf("%s: the cause is lost: %v", tc.name, scan)
 		}
 	}
 }

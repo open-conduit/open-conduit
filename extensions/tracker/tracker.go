@@ -203,6 +203,11 @@ type Service interface {
 var (
 	// ErrCredential means a credential could not be resolved or was refused.
 	ErrCredential = errors.New("tracker credential unavailable")
+	// ErrCredentialRefused is the ErrCredential of a credential the service
+	// turned down.
+	ErrCredentialRefused = fmt.Errorf("%w: the service refused it", ErrCredential)
+	// ErrUnreachable means no answer came from the service.
+	ErrUnreachable = errors.New("tracker service unreachable")
 	// ErrNotFound means the item is gone (or the connection cannot see it).
 	ErrNotFound = errors.New("tracker item not found")
 	// ErrSignature means a webhook delivery failed verification; its body is
@@ -227,6 +232,12 @@ func (e *StatusError) Error() string {
 	}
 	return fmt.Sprintf("tracker service answered %d: %s", e.Status, e.Message)
 }
+
+// AnswerError is an answer that came but can't be used. Reason says why in the
+// kit's or Service's own fixed words, never the answer's.
+type AnswerError struct{ Reason string }
+
+func (e *AnswerError) Error() string { return "tracker service answer unusable: " + e.Reason }
 
 // RefusedError is a service's definite refusal of a request that no HTTP
 // status tells (a GraphQL error on a 200 answer).
@@ -369,6 +380,7 @@ func ErrorCode(err error) string {
 	var s *StatusError
 	var limit *RateLimitError
 	var refused *RefusedError
+	var answer *AnswerError
 	switch {
 	case err == nil:
 		return ""
@@ -382,6 +394,10 @@ func ErrorCode(err error) string {
 		return fmt.Sprintf("http_%d", s.Status)
 	case errors.As(err, &refused):
 		return "refused"
+	case errors.Is(err, ErrUnreachable):
+		return "unreachable"
+	case errors.As(err, &answer):
+		return "bad_answer"
 	case errors.Is(err, ErrIntentConflict):
 		return "intent_conflict"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):

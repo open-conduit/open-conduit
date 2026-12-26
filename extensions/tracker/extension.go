@@ -634,7 +634,7 @@ func VerifyItem(check *inproc.CheckResult, ns, who string, err error) string {
 		code = "credential_rejected"
 	case "rate_limited":
 		code = "rate_limited"
-	case "not_found":
+	case "not_found", "unreachable":
 		code = "unreachable"
 	}
 	Raise(check, inproc.CheckFail, code)

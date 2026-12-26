@@ -423,6 +423,11 @@ func (n *normalizer) checks(p rawPR, statuses []rawStatus, key domain.Correlatio
 // statuses it reports back from the API, so push yields the same
 // observations reconcile would, plus the one-shot raw delivery Event.
 func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.Delivery) (extension.PushResult, error) {
+	out, err := g.push(ctx, src, d)
+	return out, tracker.Authored(Type, err)
+}
+
+func (g *Ingress) push(ctx context.Context, src extension.Source, d extension.Delivery) (extension.PushResult, error) {
 	var out extension.PushResult
 	if err := g.checkSource(src); err != nil {
 		return out, err
@@ -536,6 +541,11 @@ func splitCursor(s string) (int, string, bool) {
 // with its comments and its head's statuses. Complete certifies the listing
 // was read to its end; failures return errors so no absence is inferred.
 func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension.Snapshot, error) {
+	out, err := g.reconcile(ctx, scan)
+	return out, tracker.Authored(Type, err)
+}
+
+func (g *Ingress) reconcile(ctx context.Context, scan extension.Scan) (extension.Snapshot, error) {
 	if err := g.checkSource(scan.Source); err != nil {
 		return extension.Snapshot{}, err
 	}

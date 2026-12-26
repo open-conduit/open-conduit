@@ -316,6 +316,11 @@ func (g *Ingress) missedClose(ctx context.Context, o extension.Observation, sinc
 // (closes): a scan under way may have read the issue while it was closed, and
 // would tell its Work a second time.
 func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.Delivery) (extension.PushResult, error) {
+	out, err := g.push(ctx, src, d)
+	return out, Authored(g.s.Type, err)
+}
+
+func (g *Ingress) push(ctx context.Context, src extension.Source, d extension.Delivery) (extension.PushResult, error) {
 	var out extension.PushResult
 	if err := g.checkSource(src); err != nil {
 		return out, err
@@ -531,7 +536,7 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 		err = p.list(ctx, start, c)
 	}
 	if err != nil {
-		return extension.Snapshot{}, err
+		return extension.Snapshot{}, Authored(g.s.Type, err)
 	}
 	g.mu.Lock()
 	if g.memoID == scanID {

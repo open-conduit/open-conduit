@@ -293,3 +293,44 @@ func TestDaemonTrackersAndPostHog(t *testing.T) {
 		return len(comments) == 2 && len(works("eng")) == 2
 	})
 }
+
+// TestDaemonSaysWhyATrackerScanFailed drives the composed daemon with a token
+// each service refuses: doctor gives the reason from the failed scan alone,
+// without being asked to check the secrets, and never shows a token.
+func TestDaemonSaysWhyATrackerScanFailed(t *testing.T) {
+	lf := lineartest.New("lin_api_t", "ENG")
+	defer lf.Close()
+	jf := jiratest.New("me@example.com", "jt")
+	defer jf.Close()
+	bf := bitbuckettest.New("acme/app", "me@example.com", "bt")
+	defer bf.Close()
+	ph := newPostHogFake()
+	defer ph.srv.Close()
+	for _, name := range []string{"LINEAR_TOKEN", "JIRA_TOKEN", "BB_TOKEN", "POSTHOG_KEY"} {
+		t.Setenv("OC_TEST_"+name, "made-up-s3cret")
+	}
+	d := newDrill(t)
+	if err := os.WriteFile(d.config, trackersDaemonConfig(lf.URL(), jf.Server.URL, bf.URL(), ph.srv.URL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.start("")
+	var report []byte
+	d.until("doctor saying why each scan failed", 30*time.Second, func() bool {
+		r, err := d.c.Doctor(context.Background(), false)
+		if err != nil {
+			return false
+		}
+		if report, err = json.Marshal(r); err != nil {
+			t.Fatal(err)
+		}
+		for _, typ := range []string{"linear", "jira", "bitbucket"} {
+			if !strings.Contains(string(report), "provider_failed: provider/credential_rejected: "+typ+" refused the connection's credential") {
+				return false
+			}
+		}
+		return true
+	})
+	if strings.Contains(string(report), "s3cret") {
+		t.Fatalf("doctor shows a token: %s", report)
+	}
+}
