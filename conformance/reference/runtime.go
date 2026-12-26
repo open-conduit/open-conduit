@@ -467,9 +467,9 @@ func (r *Runtime) wake(tx storage.Tx, id domain.ID) error {
 	}
 	for _, a := range events {
 		// A match that only attached the Event (DeliverNone) made it no input.
-		// Nor is one whose Work and key disagree (failed), one whose route has
-		// yet to answer, or one the route then refused.
-		if a.Disposition == extension.DispositionAttach || a.Disposition == "failed" || a.Disposition == storage.DispositionUnanswered || a.Disposition == extension.DispositionUnmatched && a.RoutedWorkID != "" {
+		// Nor is one whose Work and key disagree (failed), or one whose route has
+		// yet to answer.
+		if a.Disposition == extension.DispositionAttach || a.Disposition == "failed" || a.Disposition == storage.DispositionUnanswered {
 			continue
 		}
 		if matches(w, a) || waking[a.Event.ID] && a.Sequence > w.AfterSequence || timer.ID != "" && a.Event.ID == timer.Event.ID {

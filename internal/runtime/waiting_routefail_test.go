@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -34,9 +35,9 @@ func failsFor(times map[domain.ID]int) func(domain.ID) error {
 
 const always = 1 << 30
 
-// lateWork is Work on the key "thread" whose route refuses "refused/" Events,
-// only attaches "attached/" ones, wakes the Work for "person/" ones and passes
-// the rest on, once it has stopped failing.
+// lateWork is Work on the key "thread" whose route skips "skipped/" Events, only
+// attaches "attached/" ones, wakes the Work for "person/" ones and passes the
+// rest on, once it has stopped failing (lateRoute).
 type lateWork struct {
 	t      *testing.T
 	f      conformance.RuntimeFixture
@@ -50,7 +51,11 @@ const lateWorkID domain.ID = "work/thread"
 
 func newLateWork(t *testing.T, fails func(domain.ID) error) *lateWork {
 	t.Helper()
-	f, _ := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+	return startLateWork(t, "reopen", routingOptions(lateRoute(t, fails), "queue"))
+}
+
+func lateRoute(t *testing.T, fails func(domain.ID) error) extension.RouteHandler {
+	return routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
 		id := string(in.Event.Event.ID)
 		if err := fails(in.Event.Event.ID); err != nil {
 			return extension.RouteDecision{}, err
@@ -60,7 +65,7 @@ func newLateWork(t *testing.T, fails func(domain.ID) error) *lateWork {
 		}
 		d, err := routingDecision(in)
 		switch {
-		case strings.HasPrefix(id, "refused/"):
+		case strings.HasPrefix(id, "skipped/"):
 			return extension.Skip("not for this work"), nil
 		case strings.HasPrefix(id, "attached/"):
 			d.Deliver = extension.DeliverNone
@@ -68,7 +73,12 @@ func newLateWork(t *testing.T, fails func(domain.ID) error) *lateWork {
 			d.Wake = true
 		}
 		return d, err
-	}), "queue"))
+	})
+}
+
+func startLateWork(t *testing.T, mode string, o conformance.RuntimeOptions) *lateWork {
+	t.Helper()
+	f, _ := schedulerFixture(t, mode, o)
 	w := &lateWork{t: t, f: f, driver: f.Driver.(*schedulerDriver), key: domain.CorrelationKey{Source: "fixture/account", ExternalID: "thread"}}
 	seedSchedulerWork(t, f, "thread")
 	w.start()
@@ -94,11 +104,24 @@ func (w *lateWork) start() (inputs []domain.ID) {
 // park ends the turn waiting for types from now on, for an hour when timeout.
 func (w *lateWork) park(timeout bool, types ...string) domain.ID {
 	w.t.Helper()
+	return w.parkAfter(w.latest(), timeout, types...)
+}
+
+// latest is the sequence of the last Event accepted.
+func (w *lateWork) latest() (seq uint64) {
+	w.t.Helper()
+	w.read(func(tx storage.Tx) (err error) { seq, err = tx.LatestSequence(); return err })
+	return seq
+}
+
+// parkAfter is park for a turn that saw nothing accepted after seq.
+func (w *lateWork) parkAfter(seq uint64, timeout bool, types ...string) domain.ID {
+	w.t.Helper()
 	w.waits++
-	wait := domain.Wait{ID: domain.ID("wait/" + string(rune('0'+w.waits))), Match: domain.EventMatch{Keys: []domain.CorrelationKey{w.key}, Types: types}}
-	w.read(func(tx storage.Tx) (err error) {
-		if wait.AfterSequence, err = tx.LatestSequence(); err != nil || !timeout {
-			return err
+	wait := domain.Wait{ID: domain.ID("wait/" + string(rune('0'+w.waits))), AfterSequence: seq, Match: domain.EventMatch{Keys: []domain.CorrelationKey{w.key}, Types: types}}
+	w.read(func(tx storage.Tx) error {
+		if !timeout {
+			return nil
 		}
 		x, err := tx.Execution(w.lease.ExecutionID)
 		if err != nil {
@@ -208,7 +231,8 @@ func TestAWaitIsJudgedOnAnEventOnceItsRouteAnswers(t *testing.T) {
 		id, typ, disposition string
 		wakes, input         bool
 	}{
-		{"refused/1", "fixture.applied", extension.DispositionUnmatched, false, false},
+		{"skipped/1", "fixture.applied", "wake", true, true},
+		{"skipped/2", "fixture.changed", extension.DispositionUnmatched, false, false},
 		{"attached/1", "fixture.applied", extension.DispositionAttach, false, false},
 		{"accepted/1", "fixture.applied", "wake", true, true},
 		{"person/1", "fixture.changed", "wake", true, true},
@@ -259,7 +283,7 @@ func TestAWaitIsJudgedOnAnEventOnceItsRouteAnswers(t *testing.T) {
 				t.Fatalf("the Work is to read %v, want %v", got, reads)
 			}
 			rec, err := w.driver.Router.Decision(context.Background(), id)
-			if refused := tc.disposition == extension.DispositionUnmatched; refused && (err != nil || rec.WorkID != lateWorkID || len(rec.Refusals) != 1 || rec.Refusals[0].Reason != "not for this work") {
+			if unmatched := tc.disposition == extension.DispositionUnmatched; unmatched && (err != nil || rec.WorkID != lateWorkID || len(rec.Refusals) != 1 || rec.Refusals[0].Reason != "not for this work") {
 				t.Fatalf("the record doesn't say why: %+v %v", rec, err)
 			}
 			if !tc.wakes {
@@ -271,6 +295,98 @@ func TestAWaitIsJudgedOnAnEventOnceItsRouteAnswers(t *testing.T) {
 			}
 			w.wokenBy(w.park(false, "fixture.applied"), "")
 		})
+	}
+}
+
+// A route's failure may delay what happens to an Event, never change it: each
+// answer comes to the same whichever of the routes failed first, if any. So an
+// Event every route skips ends the Wait that matches it, once, as it does when
+// they all answer first time.
+func TestARouteFailureDelaysAnEventAndNeverChangesIt(t *testing.T) {
+	for _, tc := range []struct {
+		id, typ      string
+		wakes, input bool
+	}{
+		{"skipped/1", "fixture.applied", true, true},
+		{"skipped/1", "fixture.changed", false, false},
+		{"attached/1", "fixture.applied", false, false},
+		{"accepted/1", "fixture.applied", true, true},
+		{"accepted/1", "fixture.changed", false, true},
+		{"person/1", "fixture.changed", true, true},
+	} {
+		for _, failing := range [][]string{nil, {"other"}, {"default"}, {"other", "default"}} {
+			// The Event arrives while the Work waits, or during the turn
+			// that then does without having seen it.
+			for _, during := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s %s, failing %v, during a turn %v", tc.id, tc.typ, failing, during), func(t *testing.T) {
+					id := domain.ID(tc.id)
+					left := map[string]int{}
+					for _, name := range failing {
+						left[name] = 1
+					}
+					route := func(name string, h extension.RouteHandler) conformance.RuntimeRoute {
+						return conformance.RuntimeRoute{Route: domain.Route{Name: name, ActivePolicy: "queue"}, Handler: routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+							if in.Event.Event.ID == id && left[name] > 0 {
+								left[name]--
+								return extension.RouteDecision{}, errRouteBusy
+							}
+							return h.Match(context.Background(), in)
+						})}
+					}
+					skips := routingHandlerFunc(func(extension.RouteInput) (extension.RouteDecision, error) {
+						return extension.Skip("another route's"), nil
+					})
+					w := startLateWork(t, "open", conformance.RuntimeOptions{Routes: []conformance.RuntimeRoute{route("other", skips), route("default", lateRoute(t, failsFor(nil)))}})
+					answered := func() bool {
+						t.Helper()
+						err := w.driver.Route(id)
+						if err != nil && !errors.Is(err, errRouteBusy) {
+							t.Fatal(err)
+						}
+						return err == nil
+					}
+					var wait domain.ID
+					var done bool
+					if seen := w.latest(); during {
+						w.accept(tc.id, tc.typ)
+						done = answered()
+						wait = w.parkAfter(seen, false, "fixture.applied")
+					} else {
+						wait = w.park(false, "fixture.applied")
+						w.accept(tc.id, tc.typ)
+						done = answered()
+					}
+					failures := 0
+					for ; !done; done = answered() {
+						failures++
+						w.wokenBy(wait, "")
+						w.unanswered(id)
+						w.f.Clock.Advance(time.Minute)
+					}
+					if failures != len(failing) {
+						t.Fatalf("control: the routes failed %d times, want %d", failures, len(failing))
+					}
+					want, reads := domain.ID(""), []domain.ID(nil)
+					if tc.wakes {
+						want = id
+					}
+					if tc.input {
+						reads = []domain.ID{id}
+					}
+					w.wokenBy(wait, want)
+					if got := w.queued(); !slices.Equal(got, reads) {
+						t.Fatalf("the Work is to read %v, want %v", got, reads)
+					}
+					if !tc.wakes {
+						return
+					}
+					if got := w.start(); !slices.Equal(got, reads) {
+						t.Fatalf("the woken turn reads %v, want %v", got, reads)
+					}
+					w.wokenBy(w.park(false, "fixture.applied"), "") // once
+				})
+			}
+		}
 	}
 }
 
@@ -347,57 +463,87 @@ func TestAnUnansweredEventHoldsNoWakeUp(t *testing.T) {
 
 // An answer that comes once something else has woken the Work is routed by
 // where the Work is by then, and a Wait it begins later still takes what no turn
-// has read, though that is from before its boundary.
+// has read, though that is from before its boundary. One no route takes is input
+// only if the Wait it came for would have taken it: that Wait has ended, but the
+// Work asked for it. A later Wait that matches it doesn't make it input, as it
+// wouldn't have had the routes answered at once.
 func TestALateRouteAnswerReachesWorkThatMovedOn(t *testing.T) {
 	for _, tc := range []struct {
-		name, id, typ string
-		parkFirst     bool
-		wakes         bool
+		name, id, typ, next string
+		wakes, input        bool
 	}{
-		{"during a turn, matching the next wait", "accepted/1", "fixture.applied", false, true},
-		{"during a turn, from a person", "person/1", "fixture.changed", false, true},
-		{"during a turn, context", "accepted/1", "fixture.changed", false, false},
-		{"during a turn, refused", "refused/1", "fixture.applied", false, false},
-		{"in the next wait, matching it", "accepted/1", "fixture.applied", true, true},
-		{"in the next wait, from a person", "person/1", "fixture.changed", true, true},
-		{"in the next wait, context", "accepted/1", "fixture.changed", true, false},
-		{"in the next wait, refused", "refused/1", "fixture.applied", true, false},
+		{"matching the next wait", "accepted/1", "fixture.applied", "fixture.applied", true, true},
+		{"from a person", "person/1", "fixture.changed", "fixture.applied", true, true},
+		{"context", "accepted/1", "fixture.changed", "fixture.applied", false, true},
+		{"attached", "attached/1", "fixture.applied", "fixture.applied", false, false},
+		{"skipped, matching both waits", "skipped/1", "fixture.applied", "fixture.applied", true, true},
+		{"skipped, matching the wait that ended", "skipped/1", "fixture.applied", "fixture.ready", false, true},
+		{"skipped, matching the next wait alone", "skipped/1", "fixture.changed", "fixture.changed", false, false},
+		{"skipped, matching neither", "skipped/1", "fixture.changed", "fixture.applied", false, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			id := domain.ID(tc.id)
-			w := newLateWork(t, failsFor(map[domain.ID]int{id: 1}))
-			first := w.park(false, "fixture.applied")
-			w.accept(tc.id, tc.typ)
-			w.fail(id, 1)
-			w.accept("accepted/9", "fixture.applied")
-			requireRoute(t, w.driver, "accepted/9")
-			w.wokenBy(first, "accepted/9")
-			if got := w.start(); !slices.Equal(got, []domain.ID{"accepted/9"}) {
-				t.Fatalf("the turn reads %v", got)
-			}
-			w.f.Clock.Advance(10 * time.Second) // past the backoff, within the lease
-			var next domain.ID
-			if tc.parkFirst {
-				next = w.park(false, "fixture.applied")
-				w.wokenBy(next, "")
-				requireRoute(t, w.driver, id)
-			} else {
-				requireRoute(t, w.driver, id)
-				next = w.park(false, "fixture.applied")
-			}
-			want := domain.ID("")
-			if tc.wakes {
-				want = id
-			}
-			w.wokenBy(next, want)
-			input := !strings.HasPrefix(tc.id, "refused/")
-			if got := w.queued(); slices.Contains(got, id) != input {
-				t.Fatalf("queued %v", got)
-			}
-			if !w.history(id) {
-				t.Fatal("it left the Work's history")
-			}
-		})
+		for _, parkFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, answered in the next wait %v", tc.name, parkFirst), func(t *testing.T) {
+				id := domain.ID(tc.id)
+				w := newLateWork(t, failsFor(map[domain.ID]int{id: 1}))
+				first := w.park(false, "fixture.applied")
+				w.accept(tc.id, tc.typ)
+				w.fail(id, 1)
+				w.accept("accepted/9", "fixture.applied")
+				requireRoute(t, w.driver, "accepted/9")
+				w.wokenBy(first, "accepted/9")
+				if got := w.start(); !slices.Equal(got, []domain.ID{"accepted/9"}) {
+					t.Fatalf("the turn reads %v", got)
+				}
+				w.f.Clock.Advance(10 * time.Second) // past the backoff, within the lease
+				var next domain.ID
+				if parkFirst {
+					next = w.park(false, tc.next)
+					w.wokenBy(next, "")
+					requireRoute(t, w.driver, id)
+				} else {
+					requireRoute(t, w.driver, id)
+					next = w.park(false, tc.next)
+				}
+				want := domain.ID("")
+				if tc.wakes {
+					want = id
+				}
+				w.wokenBy(next, want)
+				if got := w.queued(); slices.Contains(got, id) != tc.input {
+					t.Fatalf("queued %v", got)
+				}
+				if !w.history(id) {
+					t.Fatal("it left the Work's history")
+				}
+				if parkFirst {
+					return // the Wait took it in, which its disposition says
+				}
+				if rec, err := w.driver.Router.Decision(t.Context(), id); err != nil || (rec.Reason == runtime.ReasonAwaited) != (tc.input && strings.HasPrefix(tc.id, "skipped/")) {
+					t.Fatalf("recorded as %+v, %v", rec, err)
+				}
+			})
+		}
+	}
+}
+
+// A Wait that had ended when an Event arrived never asked for it, so an Event no
+// route takes is not made input by one it matches.
+func TestAnEventIsNotInputForAWaitThatHadEnded(t *testing.T) {
+	const id domain.ID = "skipped/1"
+	w := newLateWork(t, failsFor(map[domain.ID]int{id: 1}))
+	first := w.park(false, "fixture.applied")
+	w.accept("accepted/9", "fixture.applied")
+	requireRoute(t, w.driver, "accepted/9")
+	w.wokenBy(first, "accepted/9")
+	w.start()
+	next := w.park(false, "fixture.ready")
+	w.accept(string(id), "fixture.applied")
+	w.fail(id, 1)
+	w.f.Clock.Advance(time.Minute)
+	requireRoute(t, w.driver, id)
+	w.wokenBy(next, "")
+	if a := w.event(id); a.Disposition != extension.DispositionUnmatched || slices.Contains(w.queued(), id) || !w.history(id) {
+		t.Fatalf("decided as %+v, queued %v", a, w.queued())
 	}
 }
 
@@ -496,7 +642,7 @@ func TestAChildsLateReportReachesALaterWait(t *testing.T) {
 // Work that finishes while an Event for it is unanswered is not completed ahead
 // of the answer: what the route accepts, the Work still reads.
 func TestWorkIsNotCompletedAheadOfAnUnansweredEvent(t *testing.T) {
-	for id, want := range map[domain.ID]domain.WorkState{"accepted/1": domain.WorkReady, "refused/1": domain.WorkCompleted} {
+	for id, want := range map[domain.ID]domain.WorkState{"accepted/1": domain.WorkReady, "skipped/1": domain.WorkCompleted} {
 		t.Run(string(id), func(t *testing.T) {
 			w := newLateWork(t, failsFor(map[domain.ID]int{id: 1}))
 			w.park(false, "fixture.applied")

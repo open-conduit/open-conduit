@@ -86,6 +86,11 @@ const MaxRefusalReason = 500
 // Event and it was queued for the Work it named (addressedBindingInTx).
 const ReasonAddressed = "addressed"
 
+// ReasonAwaited is a RouteRecord's reason when no route took an Event, one of
+// them having failed on it first, and it was queued for the Work because a Wait
+// of the Work's would have taken it at the time (awaitedInTx).
+const ReasonAwaited = "awaited"
+
 // ReasonRetryRenewed is a RouteRecord's reason when the Event was queued for
 // Work whose automatic retries were spent and gave it a fresh retry budget
 // (extension.RouteDecision.Renew).
@@ -307,8 +312,10 @@ type routeSnapshot struct {
 	scopes []domain.Scope
 	work   *domain.Work
 	routes []domain.Route
-	// addressed is the binding an operator Event naming this Work is input
-	// on when no route takes it (addressedBindingInTx), or "".
+	// addressed is the binding the Event is this Work's input on when no
+	// route takes it, or "": an operator Event names the Work
+	// (addressedBindingInTx), or a Wait of the Work's would have taken it
+	// before a route failed on it (awaitedInTx).
 	addressed string
 }
 
@@ -329,7 +336,13 @@ func snapshot(tx storage.Tx, id domain.ID) (s routeSnapshot, err error) {
 	} else if !errors.Is(e, storage.ErrNotFound) {
 		return s, e
 	}
-	s.addressed, err = addressedBindingInTx(tx, s.event.Event, s.work)
+	if s.addressed, err = addressedBindingInTx(tx, s.event.Event, s.work); err != nil || s.addressed != "" || s.work == nil {
+		return
+	}
+	if awaited, e := awaitedInTx(tx, *s.work, s.event); e != nil || !awaited {
+		return s, e
+	}
+	s.addressed, err = workBindingInTx(tx, *s.work)
 	return
 }
 
@@ -615,7 +628,7 @@ type routePlan struct {
 	// evaluated (terminalPlan).
 	failure string
 	// addressed says no route took the Event and it is its Work's input
-	// because the operator addressed it there; selected then names no
+	// all the same (routeSnapshot.addressed); selected then names no
 	// route, only the Work's binding.
 	addressed bool
 }
@@ -1361,6 +1374,9 @@ func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.
 		}
 		if p.addressed {
 			rec.Reason = ReasonAddressed
+			if !addressedEvent(p.event.Event) {
+				rec.Reason = ReasonAwaited
+			}
 		}
 		if rec.Policy != "drop" {
 			input := QueuedInput{EventID: p.event.Event.ID, Sequence: p.event.Sequence, Binding: route.Binding, Wake: p.decision.Wake, Late: setAside(p.event), Finishing: p.decision.Finishing, Topic: topicKey(p.event.Event.Source, p.decision.Topic)}

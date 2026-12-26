@@ -869,19 +869,54 @@ func heardAnyway(meta waitMetadata, a domain.AcceptedEvent) bool {
 }
 
 // notInput reports whether a has been decided to be no input of its Work's, so
-// that no Wait is judged on it: a route only attached its keys (DeliverNone) or
-// refused it once it could answer, an operator skipped it, or routing gave up on
-// it. Giving up says nothing of news no route could have refused.
+// that no Wait is judged on it: a route only attached its keys (DeliverNone), an
+// operator skipped it, or routing gave up on it. Giving up says nothing of news
+// no route could have refused. That no route took it (extension.Skip) keeps it
+// from no Wait.
 func notInput(meta waitMetadata, a domain.AcceptedEvent) bool {
 	switch a.Disposition {
 	case extension.DispositionAttach, DispositionSkipped:
 		return true
-	case extension.DispositionUnmatched:
-		return a.RoutedWorkID != ""
 	case DispositionFailed:
 		return !heardAnyway(meta, a)
 	}
 	return false
+}
+
+// awaitedInTx reports whether a Wait of work's would have taken a, an Event set
+// aside, had its routes answered at once and none taken it: one a matches that
+// was open when a arrived, or began before any turn had seen a. A Wait that has
+// ended since counts too. What the Work was waiting for is still news to it when
+// something else woke it first, because a route's failure may delay what happens
+// to an Event and never change it.
+func awaitedInTx(tx storage.Tx, work domain.Work, a domain.AcceptedEvent) (bool, error) {
+	if !setAside(a) || work.State.Terminal() {
+		return false, nil
+	}
+	inherited, err := inheritedKeysInTx(tx, work)
+	if err != nil {
+		return false, err
+	}
+	waits, err := tx.ListWaits(work.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, w := range waits {
+		if !waitMatches(w, asSuccessorInput(inherited, work, a)) {
+			continue
+		}
+		if w.State != domain.WaitWoken {
+			return true, nil
+		}
+		by, err := tx.Event(w.WakeEventID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return false, err
+		}
+		if err == nil && by.Sequence > a.Sequence {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // answerDueInTx reports whether a's route has failed and has yet to answer.
@@ -2043,10 +2078,9 @@ type waitAnswer struct {
 //
 // Without an answer from its routes it is left for them (answer.failed), unless
 // it is news that wakes the Wait whatever they say (heardAnyway). The answer that
-// follows a failure decides it alone: what no route takes stays in the Work's
-// history and never wakes it, though it matches the wait. What one accepts is
-// matched against the wait wherever the wait's scan has got to
-// (QueuedInput.Late).
+// follows a failure is judged as a first one is, wherever the wait's scan has got
+// to (QueuedInput.Late), except that what is recorded as no input stays in the
+// Work's history, where it has been since the failure.
 func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.ID, answer waitAnswer) (bool, error) {
 	a, err := tx.Event(id)
 	if err != nil {
@@ -2087,8 +2121,8 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 		return false, err
 	}
 	late = late || setAside(a)
-	if late && answer.skip != nil && !anyway {
-		return true, settleRefusedInTx(tx, *answer.skip, work.ID)
+	if late && answer.skip != nil && !matches {
+		return true, settleUnmatchedInTx(tx, *answer.skip, work.ID)
 	}
 	input := QueuedInput{EventID: a.Event.ID, Sequence: a.Sequence, Binding: meta.Binding, Wake: answer.wake, Late: late}
 	queued := queueKey(work.ID, a.Sequence)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1257,9 +1258,11 @@ func runtimeWake(factory RuntimeFactory) error {
 
 // runtimeLateAnswer: while its route fails, for a reason that passes, an Event
 // for waiting Work wakes nothing, though the Wait matches it, and holds up
-// neither later input nor the Wait's timeout. The route's answer then decides
-// it: refused, it is in the Work's history alone; accepted, it wakes the Work
-// when the Wait matches it or the route says so.
+// neither later input nor the Wait's timeout. The failure delays what happens to
+// the Event and never changes it. So once the route answers, an Event the Wait
+// matches wakes the Work whether the route takes it or skips it, and one the
+// route only attaches, or skips though the Wait never asked for it, is in the
+// Work's history alone.
 func runtimeLateAnswer(factory RuntimeFactory) error {
 	const late = domain.ID("late")
 	for _, c := range []struct {
@@ -1267,7 +1270,9 @@ func runtimeLateAnswer(factory RuntimeFactory) error {
 		want        domain.ID
 	}{
 		{"accepted", "fixture.changed", late},
-		{"refused", "fixture.changed", ""},
+		{"skipped", "fixture.changed", late},
+		{"skipped unasked", "fixture.person", ""},
+		{"attached", "fixture.changed", ""},
 		{"wakes", "fixture.person", late},
 		{"matching", "fixture.changed", "matching"},
 		{"timeout", "fixture.changed", "timeout-event"},
@@ -1283,11 +1288,14 @@ func runtimeLateAnswer(factory RuntimeFactory) error {
 				failed = true
 				return extension.RouteDecision{}, errors.New("fixture: the route is restarting")
 			}
-			if c.answer == "refused" {
+			if strings.HasPrefix(c.answer, "skipped") {
 				return extension.Skip("not for this work"), nil
 			}
 			d, err := base.Match(context.Background(), in)
 			d.Wake = c.answer == "wakes"
+			if c.answer == "attached" {
+				d.Deliver = extension.DeliverNone
+			}
 			return d, err
 		})
 		f, ref, err := runtimeSeed(factory, RuntimeOptions{Routes: routes})

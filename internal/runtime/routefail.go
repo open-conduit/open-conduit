@@ -357,10 +357,10 @@ func (r *Router) deadLetterInTx(tx storage.Tx, a domain.AcceptedEvent, f RouteFa
 	return tx.MarkRouted(a.Event.ID, work, DispositionFailed)
 }
 
-// settleRefusedInTx records rec about an Event of waiting Work's that its
-// routes refused once they could answer. It stays in the Work's history, where
-// it has been since they failed, and is not its input.
-func settleRefusedInTx(tx storage.Tx, rec RouteRecord, work domain.ID) error {
+// settleUnmatchedInTx records rec about an Event for waiting Work that no route
+// took once they could all answer, and that no Wait asked for. It stays in the
+// Work's history, where it has been since a route failed, and is not its input.
+func settleUnmatchedInTx(tx storage.Tx, rec RouteRecord, work domain.ID) error {
 	rec.WorkID = work
 	if err := putJSON(tx, routeNamespace, identity(string(rec.EventID)), rec); err != nil {
 		return err
