@@ -89,7 +89,7 @@ A delivery is acknowledged only once it is committed, and none was refused:
 - Reads took a median of 4 to 6 ms, and at most 7.3 ms at the 99th percentile.
 - A write waited a median of 2.8 ms for the writer (longest 29 ms) and held it for 0.6 ms (longest 14 ms).
 
-`make load-writer` runs archiving, retention, compaction, a backup, deliveries, toolbelt calls and finishing runs at once on a large database, and fails if one write holds the database for a second.
+`make load-writer` runs archiving, retention, compaction, a backup, deliveries, a source's scans, toolbelt calls and finishing runs at once on a large database, and fails if one write holds the database for a second.
 On a busy 8-CPU Mac (load average about 30) in December 2026, with a 1.7 GB database, the longest:
 
 - hold of the writer was 0.50 s
@@ -249,7 +249,7 @@ Run them on a quiet host, by hand.
 | `make load-ingress` | webhook deliveries at fixed rates | `OC_LOAD_RATES`, `OC_LOAD_DELIVERIES` |
 | `make load-scheduler` | each step from an Event to a launched attempt | `OC_LOAD_RATES`, `OC_LOAD_EVENTS`, `OC_LOAD_HISTORY` |
 | `make load-contention` | reads and deliveries together, then SQLite benchmarks | `OC_LOAD_DURATION` |
-| `make load-writer` | the longest holds of the writer on a large database | `OC_LOAD_MB`, `OC_LOAD_SECONDS`, `OC_LOAD_ATTEMPTS` |
+| `make load-writer` | the longest holds of the writer on a large database | `OC_LOAD_MB`, `OC_LOAD_SECONDS`, `OC_LOAD_ATTEMPTS`, `OC_LOAD_ITEMS` |
 | `make load-recovery` | a crash and an outage's backlog | `OC_RECOVERY_EVENTS`, `OC_RECOVERY_WORK`, `OC_RECOVERY_TIMERS`, `OC_RECOVERY_RUNNING` |
 | `make load-idle` | start-up, idle CPU and memory | `OC_LOAD_HISTORY`, `OC_LOAD_DURATION` |
 | `make load-soak` | full load over time | `OC_SOAK_DURATION`, `OC_SOAK_INTERVAL` |
