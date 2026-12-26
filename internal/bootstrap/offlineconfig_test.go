@@ -14,8 +14,10 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/internal/cli"
 	"github.com/open-conduit/open-conduit/internal/config"
+	"github.com/open-conduit/open-conduit/internal/extproc"
 	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
+	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -345,5 +347,46 @@ func TestOfflineConfigCreatesNoState(t *testing.T) {
 	}
 	if _, err := ApplyStoredConfig(ctx, state, cli.StoreLocation{}, doc, cli.OfflineApply{}); !errors.Is(err, errNoStoredConfig) {
 		t.Fatalf("publishing before the first start: %v", err)
+	}
+}
+
+// A daemon that refuses its config has started packages to validate it. A
+// service manager starts it again and again, so each start must take its
+// validation processes and their directories with it.
+func TestStoppingRemovesValidationProcesses(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	installPackage(t, configPath, "alpha", "alpha-x")
+	dir := filepath.Join(extensionsRoot(configPath), "alpha")
+	raw, err := os.ReadFile(filepath.Join(dir, protocol.ManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m protocol.Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	left := func() int {
+		t.Helper()
+		entries, err := os.ReadDir(tmp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+	d := upgradeDaemon(t.TempDir(), utcNow())
+	v := &offlinePackage{f: extproc.Found{Dir: dir, Manifest: m}}
+	d.external.catalogue = []*installed{{m: m, d: d, dir: dir, offline: v}}
+	if _, err := v.remote(); err == nil || left() != 1 {
+		t.Fatalf("the package was not started to validate: %v, %d left", err, left())
+	}
+	d.stopRunning(func(context.Context) {})
+	if n := left(); n != 0 {
+		t.Fatalf("stopping left %d validation directories", n)
+	}
+	// A request the daemon is still answering can't start it again.
+	if _, err := v.remote(); !errors.Is(err, errNoPackage) || left() != 0 {
+		t.Fatalf("started again after stopping: %v, %d left", err, left())
 	}
 }
