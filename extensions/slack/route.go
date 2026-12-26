@@ -122,7 +122,9 @@ func (s Settings) invites(p MessagePayload) bool {
 //     unmarked app messages and other bots' messages never are, so a reply
 //     cannot start an event loop. The Work's own replies are kept in its
 //     history (DeliverNone).
-//   - Deletions are recorded but are not input.
+//   - Deletions are recorded but are not input. Nor is a message that comes
+//     again only because a file of it was deleted (MessagePayload.lostFile): it
+//     starts nothing and is kept in the Work's history (DeliverNone).
 //   - What was written before a conversation joined its thread is kept in
 //     its history (DeliverNone), however late it is found (predates).
 //
@@ -197,6 +199,14 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 	}
 	if json.Unmarshal(e.Data.Data, &p) != nil {
 		return extension.Skip("the message data is unreadable"), nil
+	}
+	if e.Revises && p.lostFile() {
+		const reason = "a message already seen, which has only lost a file"
+		if in.Work == nil {
+			return extension.Skip(reason), nil
+		}
+		// Not a skip, which the Wait of Work that is parked would take.
+		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: reason}, nil
 	}
 	if in.Work == nil {
 		if !s.Starts(e, p) {

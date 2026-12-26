@@ -192,6 +192,57 @@ func TestAFilesDetailsAreNotInItsEvent(t *testing.T) {
 	}
 }
 
+// A file Slack can't find is said to be so, to an agent handed its message and to
+// one that asks for it, and is never offered. The files beside it still are.
+func TestAFileSlackCannotFind(t *testing.T) {
+	// As conversations.replies gave it in a real workspace (issue #1601).
+	var gone SharedFile
+	if err := json.Unmarshal([]byte(`{"id":"F0GONE","file_access":"file_not_found","created":0,"timestamp":0,"user":"UALICE","filetype":"pdf"}`), &gone); err != nil {
+		t.Fatal(err)
+	}
+	c := fileClient(t, "https://slack.com/api")
+	for _, lacks := range []bool{false, true} {
+		if u := new(Tools).whyUnread(c, gone, lacks); u == nil || u.code != "file_not_found" || !strings.Contains(u.why, "Slack no longer has it") || !strings.Contains(u.why, "may have been deleted") {
+			t.Errorf("lacks the scope %v: %+v", lacks, u)
+		}
+	}
+	other := SharedFile{File: File{ID: "F2", Name: "b.png"}}
+	deleted := SharedFile{File: File{ID: "F3"}, Mode: modeDeleted}
+	// A push from a shared channel names no file either, and says how to ask.
+	unnamed := SharedFile{File: File{ID: "F4"}, Mode: "file_access", Access: "check_file_info"}
+	for _, tc := range []struct {
+		name          string
+		files         []SharedFile
+		asked         bool
+		says, saysNot []string
+	}{
+		{"alone", []SharedFile{gone}, false, []string{"(Files: a file Slack can't find)", "Slack no longer has the file, or the app can't see it: it may have been deleted", "ask for it again"}, []string{OpFile, "no name given", "You see only"}},
+		{"beside another", []SharedFile{gone, other}, true, []string{"b.png", `"file_id": "F2"`, "You see only the file's name", "Slack no longer has one of the files"}, []string{"F0GONE"}},
+		{"two of them", []SharedFile{gone, deleted}, false, []string{"Slack no longer has 2 of the files", "ask for them again"}, []string{OpFile}},
+		{"only unnamed", []SharedFile{unnamed}, true, []string{`"file_id": "F4"`, "a file with no name given"}, []string{"no longer has"}},
+	} {
+		o, err := normalize(Settings{Namespace: "slack/T1", Team: "T1"}, "C1", Message{User: "UALICE", TS: "1790856000.000100", Text: "Look", Files: tc.files}, origin{}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		asked := false
+		text, ok := renderEvent(o.Event, func() string { asked = true; return "" })
+		if !ok || asked != tc.asked {
+			t.Errorf("%s: rendered %v, asked what the app may read %v", tc.name, ok, asked)
+		}
+		for _, want := range tc.says {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: %q isn't in\n%s", tc.name, want, text)
+			}
+		}
+		for _, not := range tc.saysNot {
+			if strings.Contains(text, not) {
+				t.Errorf("%s: %q is in\n%s", tc.name, not, text)
+			}
+		}
+	}
+}
+
 // A message handed to an agent says that its files can't be read, and why,
 // once Slack says the app lacks the scope; and gives their calls otherwise,
 // also when Slack can't say.

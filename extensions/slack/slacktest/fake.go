@@ -127,8 +127,8 @@ func (s *Server) FileContent(id string) ([]byte, bool) {
 
 // Attach attaches a file to the message ts as its author would, and returns
 // the file's ID. Its content is served at its private URL to a token with
-// files:read; any other request is sent to sign in, which is a guess at what
-// Slack does (issue #1601).
+// files:read; any other request is sent to sign in at the workspace's own
+// address, as Slack was seen to do (issue #1601).
 func (s *Server) Attach(channel, ts, name, mimetype string, content []byte) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -145,12 +145,32 @@ func (s *Server) AttachFile(channel, ts string, f slack.SharedFile) {
 	s.attach(channel, ts, f)
 }
 
+// DeleteFile deletes a file of the message ts, which stays, and leaves what
+// Slack was seen to leave (issue #1601): the file's ID and that it isn't found,
+// on a message that is no longer a file_share and isn't marked as edited.
+func (s *Server) DeleteFile(channel, ts, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.files, id)
+	m := s.find(channel, ts)
+	if m == nil {
+		return
+	}
+	m.Subtype = ""
+	m.Files = append([]slack.SharedFile(nil), m.Files...)
+	for i, f := range m.Files {
+		if f.ID == id {
+			m.Files[i] = slack.SharedFile{File: slack.File{ID: id}, Access: "file_not_found"}
+		}
+	}
+}
+
 // Downloads counts the times a file's content was served.
 func (s *Server) Downloads(id string) int { s.mu.Lock(); defer s.mu.Unlock(); return s.downloads[id] }
 
 func (s *Server) attach(channel, ts string, f slack.SharedFile) {
 	if m := s.find(channel, ts); m != nil {
-		m.Files = append(m.Files, f)
+		m.Subtype, m.Files = "file_share", append(m.Files, f)
 	}
 }
 

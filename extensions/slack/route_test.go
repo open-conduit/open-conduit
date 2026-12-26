@@ -607,6 +607,52 @@ func TestRouteSucceedsAFinishedPoster(t *testing.T) {
 	}
 }
 
+// A message that comes again only because a file of it was deleted is nobody's
+// question: it starts nothing, isn't input and renews nothing. One first seen
+// without its file is a message like any other, and so is an edited one, since
+// the edit may be what is new.
+func TestRouteALostFileIsNotNews(t *testing.T) {
+	sc := scopeWith(t, `,"post":[{"binding":"nightly","channels":["`+chanA+`"],"follow_up":{}}]`)
+	written := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	ts := slack.TS(written)
+	root := slack.MessagePayload{TS: ts, User: alice, Text: "What does this say?", Files: []slack.File{{ID: "F1", NotFound: true}}}
+	reply := root
+	reply.TS, reply.Thread = slack.TS(written.Add(time.Minute)), ts
+	kept := reply
+	kept.Files = []slack.File{{ID: "F1", Name: "a.pdf"}}
+	edited := reply
+	edited.Edited = slack.TS(written.Add(2 * time.Minute))
+	conversation := &domain.Work{ID: "conv", Kind: slack.WorkKind, State: domain.WorkWaiting, Display: &domain.WorkDisplay{Title: "x"}}
+	finished := &domain.Work{ID: "job", Kind: "schedule.job", State: domain.WorkCompleted, CorrelationKeys: []domain.CorrelationKey{
+		{Source: ns, ExternalID: slack.ThreadKey(chanA, ts)}, {Source: ns, ExternalID: slack.PostedKey(chanA, ts, "nightly")}}}
+	for _, c := range []struct {
+		name    string
+		p       slack.MessagePayload
+		revises bool
+		work    *domain.Work
+		input   bool
+	}{
+		{"first seen, in no thread", root, false, nil, true},
+		{"seen before, in no thread", root, true, nil, false},
+		{"first seen, in a conversation", reply, false, conversation, true},
+		{"seen before, in a conversation", reply, true, conversation, false},
+		{"seen before, with its file", kept, true, conversation, true},
+		{"seen before, and edited", edited, true, conversation, true},
+		{"first seen, after the job finished", reply, false, finished, true},
+		{"seen before, after the job finished", reply, true, finished, false},
+	} {
+		e := event(t, slack.TypeMessageHuman, c.p, written.Add(3*time.Minute))
+		e.Event.Revises = c.revises
+		d := match(t, sc, e, c.work)
+		if input := d.Match && d.Deliver != extension.DeliverNone; input != c.input {
+			t.Errorf("%s: %+v, want input %v", c.name, d, c.input)
+		}
+		if !c.input && (d.Successor || d.Renew || d.Match != (c.work != nil)) {
+			t.Errorf("%s: %+v, want it only in the Work's history", c.name, d)
+		}
+	}
+}
+
 // A person's message renews a Work's spent retries only when the entry
 // would let that person start it: anyone in a watched channel, a sender
 // direct_messages admits, and in a post's thread, one whose binding opted in

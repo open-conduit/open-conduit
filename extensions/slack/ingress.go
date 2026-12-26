@@ -392,7 +392,7 @@ func (g *Ingress) learnForeign(ctx, reading context.Context, channel string, o e
 	switch {
 	case recorded && (s.EarlierStopped.IsZero() || !written.After(s.EarlierStopped) || !last.IsZero() && !s.covers(last)):
 		return nil // refused whatever was posted since
-	case !recorded && p.Root && p.Edited == "":
+	case !recorded && p.Root && p.Edited == "" && !p.lostFile():
 		return nil // it begins the thread, so nobody has replied yet
 	}
 	unowned, err := g.o.Unowned(ctx, channel, []string{p.Thread})

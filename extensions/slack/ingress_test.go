@@ -247,6 +247,44 @@ func TestPushAndReconcileShareIdentity(t *testing.T) {
 	}
 }
 
+// notFoundFile is the whole of a deleted file as conversations.replies gave it in
+// a real workspace on 26 December 2026 (issue #1601), its two IDs replaced.
+const notFoundFile = `{"id":"F0GONE","file_access":"file_not_found","created":0,"timestamp":0,"user":"UALICE","filetype":"pdf"}`
+
+// Deleting a file changes its message without marking it as edited. It is a new
+// version of the same item, the same one pushed or scanned, whose Event says
+// that Slack can't find the file.
+func TestAMessagesDeletedFile(t *testing.T) {
+	f := newFixture(t, "", slack.IngressOptions{})
+	root := f.fake.Post(chanA, alice, "What does this say?")
+	file := f.fake.Attach(chanA, root, "a.pdf", "application/pdf", []byte("%PDF-1.7"))
+	f.sync()
+	before := byItem(f.scan())[item(chanA, root, root)]
+	f.fake.DeleteFile(chanA, root, file)
+	f.sync()
+	pushed := f.push(f.fake.ChangedEvent(chanA, root))
+	if len(pushed.Observations) != 1 {
+		t.Fatalf("push: %+v", pushed)
+	}
+	o := pushed.Observations[0]
+	sameIdentity(t, "a deleted file", o, byItem(f.scan())[item(chanA, root, root)])
+	if o.ID != before.ID || o.Version == before.Version {
+		t.Fatalf("%s@%s after %s@%s", o.ID, o.Version, before.ID, before.Version)
+	}
+	if p := payload(t, o); p.Edited != "" || p.Text != "What does this say?" || len(p.Files) != 1 || p.Files[0] != (slack.File{ID: file, NotFound: true}) {
+		t.Fatalf("payload: %+v", p)
+	}
+	// What the fake leaves is what Slack does, as far as it is read.
+	var real slack.SharedFile
+	if err := json.Unmarshal([]byte(notFoundFile), &real); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := f.fake.Message(chanA, root)
+	if real.ID = file; m.Subtype != "" || m.Edited != nil || len(m.Files) != 1 || m.Files[0] != real {
+		t.Fatalf("the fake leaves %+v, Slack %+v", m, real)
+	}
+}
+
 func TestEditsDeletionsAndIgnoredSubtypes(t *testing.T) {
 	f := newFixture(t, "", slack.IngressOptions{})
 	root := f.fake.Post(chanA, alice, "question")

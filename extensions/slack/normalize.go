@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -196,6 +197,14 @@ type MessagePayload struct {
 	// entry's. It is left out for everyone else, so an ordinary message is
 	// the observation it was before entries had admit.
 	External bool `json:"external,omitempty"`
+}
+
+// lostFile reports whether Slack can't find a file the message carried, and the
+// author hasn't edited the message. Deleting a file changes its message without
+// marking it as edited (issue #1601), so such a message may be an old one. An
+// edited one can't be told from an edit.
+func (p MessagePayload) lostFile() bool {
+	return p.Edited == "" && slices.ContainsFunc(p.Files, func(f File) bool { return f.NotFound })
 }
 
 // RemovedPayload is the SchemaRemoved payload.
@@ -389,7 +398,7 @@ func normalize(s Settings, channel string, m Message, from origin, received time
 			if i >= 20 {
 				break
 			}
-			p.Files = append(p.Files, f.File)
+			p.Files = append(p.Files, f.inEvent())
 		}
 		if m.Edited != nil && tsPattern.MatchString(m.Edited.TS) {
 			p.Edited = m.Edited.TS

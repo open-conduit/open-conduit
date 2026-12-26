@@ -51,6 +51,12 @@ func DescribeEvent(work domain.Work, e domain.Event, name func(user string) stri
 		if e.Data.Schema != SchemaMessage || json.Unmarshal(e.Data.Data, &p) != nil || p.Deleted {
 			return d, false
 		}
+		if e.Revises && p.lostFile() {
+			// Nobody wrote this: the message came before, with its file.
+			d.Summary = "Slack can no longer find a file of a message in the thread"
+			d.Links = threadLinks(p.Team, p.Channel, p.Thread, p.TS)
+			return d, true
+		}
 		d.Summary = "replied in the thread"
 		if p.Root {
 			d.Summary = "wrote in Slack"

@@ -346,11 +346,15 @@ type Metadata struct {
 	EventPayload json.RawMessage `json:"event_payload,omitempty"`
 }
 
-// File is a shared file's identity, all that a message's Event keeps of it
-// (SharedFile is the file as Slack gives it).
+// File is all that a message's Event keeps of a shared file (SharedFile is the
+// file as Slack gives it).
 type File struct {
 	ID   string `json:"id"`
 	Name string `json:"name,omitempty"`
+	// NotFound is that Slack can't find the file, as once it is deleted. It is
+	// left out for any other, whose message stays the observation it was before
+	// this was kept.
+	NotFound bool `json:"not_found,omitempty"`
 }
 
 // Message is a Slack message as the Web API and the Events API present it.

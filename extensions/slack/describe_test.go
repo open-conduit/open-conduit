@@ -1,6 +1,7 @@
 package slack_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,16 @@ func TestDescribeEventSaysWhoWroteWhat(t *testing.T) {
 	if d.Speaker != extension.SpeakerPerson || d.Author != "Alice" || d.Summary != "wrote in Slack" || len(d.Links) != 1 ||
 		d.Text != "@Alice asked: is a < b? See [the doc](https://example.com/x) and https://example.com/y" {
 		t.Errorf("a person's message: %+v", d)
+	}
+	for _, revises := range []bool{false, true} {
+		p := msg
+		p.Files = []slack.File{{ID: "F1", NotFound: true}}
+		lost := event(t, slack.TypeMessageHuman, p, at).Event
+		lost.Revises = revises
+		d, ok := slack.DescribeEvent(work, lost, names, func(slack.MessagePayload) domain.ID { return "" })
+		if !ok || d.Validate() != nil || (d.Author == "") != revises || strings.Contains(d.Summary, "no longer find a file") != revises || strings.Contains(d.Text, "File: a file Slack can't find") == revises {
+			t.Errorf("a message without its file, seen before %v: %+v %v", revises, d, d.Validate())
+		}
 	}
 	own := describe(slack.TypeMessageAgent, func(p *slack.MessagePayload) {
 		p.TS, p.Root, p.Agent = "1.1", false, &slack.Agent{Work: "w1", Intent: "i"}
