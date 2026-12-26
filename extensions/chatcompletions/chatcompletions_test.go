@@ -171,6 +171,9 @@ func (b *fakeToolbelt) ToolbeltCall(ctx context.Context, c client.ToolCall) (cli
 		return client.ToolResult{}, err
 	}
 	switch c.Operation {
+	case "notes.undescribed":
+		// Escaped, as the host's answer is.
+		return client.ToolResult{Output: &client.Payload{Schema: "out.v1", Data: json.RawMessage(`{"z":"\u003cb\u003e \u0026 \\u003c","a":12345678901234567890}`)}}, nil
 	case "setup.ask":
 		// A package's wait operation: its result parks the run.
 		return client.ToolResult{Output: &client.Payload{Schema: "setup.v1", Data: json.RawMessage(`{"asked":true}`)}, Wait: &client.Wait{ID: "wait/2", Description: "an answer to: which repo?"}}, nil
@@ -371,6 +374,20 @@ func TestToolLoop(t *testing.T) {
 	}
 	if belt[1].Operation != "declare_outcome" || string(belt[1].Input) != `{"kind":"handoff","summary":"looked it up"}` {
 		t.Fatalf("declare: %+v", belt[1])
+	}
+}
+
+// TestToolResultReadsPlainly: the model reads <, > and & in a result as
+// themselves, though the host's answer escapes them, and the rest of the
+// result as it was sent.
+func TestToolResultReadsPlainly(t *testing.T) {
+	h := newHarness(t,
+		calls([3]string{"c1", "notes_undescribed", `{}`}),
+		calls([3]string{"c2", "declare_outcome", `{"kind":"completed","summary":"ok"}`}))
+	h.run(h.request(nil))
+	messages := h.ep.requests()[1].Messages
+	if got := messages[len(messages)-1]["content"]; got != `{"z":"<b> & \\u003c","a":12345678901234567890}` {
+		t.Fatalf("the model reads %s", got)
 	}
 }
 

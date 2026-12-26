@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/open-conduit/open-conduit/client"
 )
 
 // How long a reply may be. A client shows an agent only so much of one, so a
@@ -33,7 +35,7 @@ func replyRoom(out map[string]any, notes []string) int {
 func jsonSize(v any, depth int) int {
 	prefix := strings.Repeat("  ", depth)
 	b, _ := json.MarshalIndent(v, prefix, "  ")
-	return len(prefix) + len(b) + len(",\n")
+	return len(prefix) + len(client.PlainJSON(b)) + len(",\n")
 }
 
 // textSize is what s takes of a reply within a JSON string.
@@ -56,12 +58,13 @@ func fitText(s string, room int) int {
 	return len(s)
 }
 
-// runeSize is what a character takes as JSON, which escapes some.
+// runeSize is what a character takes as JSON, which escapes some. Not <, >
+// and &: every client shows an agent those as themselves (client.PlainJSON).
 func runeSize(r rune) int {
 	switch {
 	case r == '\n', r == '\r', r == '\t', r == '"', r == '\\':
 		return 2
-	case r < ' ', r == '<', r == '>', r == '&', r == '\u2028', r == '\u2029', r == utf8.RuneError:
+	case r < ' ', r == '\u2028', r == '\u2029', r == utf8.RuneError:
 		return 6
 	}
 	return utf8.RuneLen(r)

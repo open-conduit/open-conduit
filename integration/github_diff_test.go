@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/extension"
 	gh "github.com/open-conduit/open-conduit/extensions/github"
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
@@ -172,8 +173,8 @@ func TestGitHubDiffPagesALargePR(t *testing.T) {
 			t.Fatalf("page %d asked GitHub %v", pages, asked)
 		}
 		shown, err := json.MarshalIndent(map[string]any{"schema": gh.SchemaTool, "data": out}, "", "  ")
-		if err != nil || len(shown) > clientResultLimit {
-			t.Fatalf("page %d has %d characters, %v", pages, len(shown), err)
+		if n := len(client.PlainJSON(shown)); err != nil || n > clientResultLimit {
+			t.Fatalf("page %d has %d characters, %v", pages, n, err)
 		}
 		if out["total_files"] != float64(250) {
 			t.Fatalf("total: %v", out["total_files"])

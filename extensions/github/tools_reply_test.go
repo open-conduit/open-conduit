@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/client"
 	gh "github.com/open-conduit/open-conduit/extensions/github"
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
 )
@@ -18,15 +19,15 @@ import (
 const clientShows = 40_000
 
 // shown fails the test when an agent isn't shown the whole of a reply, which
-// it gets as indented JSON.
+// it gets as indented JSON with <, > and & as themselves.
 func shown(t *testing.T, out map[string]any) {
 	t.Helper()
 	text, err := json.MarshalIndent(map[string]any{"schema": gh.SchemaTool, "data": out}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(text) > clientShows {
-		t.Fatalf("a reply of %d bytes, of which an agent is shown %d", len(text), clientShows)
+	if n := len(client.PlainJSON(text)); n > clientShows {
+		t.Fatalf("a reply of %d bytes, of which an agent is shown %d", n, clientShows)
 	}
 }
 
@@ -67,8 +68,8 @@ func TestPagesFitWhatAnAgentIsShown(t *testing.T) {
 	}
 	add("web/page.tsx", long...)
 	// As long as a line is shown, and each byte of it escaped to six.
-	brackets := strings.Repeat("<", 1999)
-	add("web/brackets.txt", brackets, brackets, brackets, brackets, brackets)
+	colours := strings.Repeat("\x1b", 1999)
+	add("web/colours.txt", colours, colours, colours, colours, colours)
 	for i := range 300 {
 		changes = append(changes, githubtest.File{Path: fmt.Sprintf("web/img/%03d.png", i), Status: "added"})
 	}

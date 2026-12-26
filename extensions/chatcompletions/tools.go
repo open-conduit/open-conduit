@@ -317,7 +317,7 @@ func call(ctx context.Context, tb Toolbelt, ts toolset, tc ToolCall, key string)
 		}
 	}
 	text, _ := json.Marshal(shown)
-	return string(text), out
+	return string(client.PlainJSON(text)), out
 }
 
 // toolError is what the model reads of a refused or failed call.
