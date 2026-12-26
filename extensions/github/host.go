@@ -482,6 +482,15 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		// writes report dry_run.
 		settings.Projection.DryRun = true
 	}
+	projector, err := NewProjector(ProjectorOptions{Store: h.Store, Client: client, Settings: settings, Now: x.now, Writers: x.clients, Scope: scope, Act: h.Act, Retry: h.Retry, Hold: h.Hold,
+		Wake: func() { x.wakeTask("projection") }})
+	if err != nil {
+		return err
+	}
+	// Before approvalsSince, whose record says the entry isn't new.
+	if err := projector.begin(ctx); err != nil {
+		return codeError("github_state_unavailable")
+	}
 	since, err := approvalsSince(ctx, h.Store, x.now(), settings.Namespace)
 	if err != nil {
 		return codeError("github_state_unavailable")
@@ -501,11 +510,6 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 			t.showChecks(ctx, checks)
 		}
 	}, Memo: x.sharedMemo, Store: h.Store, Accounts: x.holds})
-	projector, err := NewProjector(ProjectorOptions{Store: h.Store, Client: client, Settings: settings, Now: x.now, Writers: x.clients, Scope: scope, Act: h.Act, Retry: h.Retry, Hold: h.Hold,
-		Wake: func() { x.wakeTask("projection") }})
-	if err != nil {
-		return err
-	}
 	if err := forgetCommenters(ctx, h.Store, x.now(), settings.Namespace); err != nil {
 		return codeError("github_state_unavailable")
 	}

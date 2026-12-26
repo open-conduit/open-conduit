@@ -1054,7 +1054,7 @@ func (p *Projector) Quiet(ctx context.Context) (quiet bool, next time.Time, err 
 			return err
 		}
 		var cur ackCursor
-		if _, err = p.get(tx, "ack/cursor", &cur); err != nil || len(cur.Unanswered) > 0 {
+		if _, err = p.get(tx, ackKey, &cur); err != nil || len(cur.Unanswered) > 0 {
 			return err
 		}
 		for after := cur.After; ; {
@@ -1160,6 +1160,9 @@ func (p *Projector) state(ctx context.Context, intent string) (string, error) {
 // delivered dispositions hand an Event to its Work as input.
 var delivered = map[string]bool{"queue": true, "inject": true, "interrupt": true, "wake": true, "wait_context": true}
 
+// ackKey keys the ackCursor.
+const ackKey = "ack/cursor"
+
 type ackCursor struct {
 	After uint64 `json:"after"`
 	// Unanswered are the comments up to After whose route has failed and has
@@ -1170,6 +1173,29 @@ type ackCursor struct {
 // ackPage is how many comments, of any repository, acknowledge reads at once.
 const ackPage = 200
 
+// begin starts the acknowledgements of an entry the daemon has never had at
+// the end of the log. Nothing accepts a comment of its repository before the
+// entry is registered, so with this done first, every one comes after it.
+// An entry that was here before goes on from its cursor, also after it was
+// taken out and put back. One from an earlier version that never finished a
+// pass has no cursor and may have comments waiting, so it reads from the
+// beginning.
+func (p *Projector) begin(ctx context.Context) error {
+	return p.transact(ctx, func(tx storage.Tx) error {
+		if found, err := p.get(tx, ackKey, &ackCursor{}); err != nil || found {
+			return err
+		}
+		if had, err := registeredBefore(tx, p.o.Settings.Namespace); err != nil || had {
+			return err
+		}
+		latest, err := tx.LatestSequence()
+		if err != nil {
+			return err
+		}
+		return p.put(tx, ackKey, ackCursor{After: latest})
+	})
+}
+
 // acknowledge reacts +1 to human comments the router delivered to Work, the
 // "heard" signal, to at most limit of the repository's comments a pass.
 // Reactions are idempotent at GitHub, so a lost cursor update only repeats a
@@ -1177,15 +1203,15 @@ const ackPage = 200
 // set aside until its route answers, which it comes back to.
 //
 // It reads comments alone, and passes over other repositories' in the same
-// pass, so a repository added to a daemon with a long history, whose cursor
-// starts at the beginning, has its first comment answered as soon as any.
+// pass. A new entry's cursor starts at the end of the log (begin), so a
+// repository added to a daemon with a long history is sent none of it.
 func (p *Projector) acknowledge(ctx context.Context, limit int) (int, error) {
 	var cur, saved ackCursor
 	var page []domain.AcceptedEvent
 	var head uint64
 	if err := p.transact(ctx, func(tx storage.Tx) error {
 		cur, page = ackCursor{}, nil
-		if _, err := p.get(tx, "ack/cursor", &cur); err != nil {
+		if _, err := p.get(tx, ackKey, &cur); err != nil {
 			return err
 		}
 		saved = cur
@@ -1351,7 +1377,7 @@ func parseCommand(body string) (action, input string, ok bool) {
 }
 
 func (p *Projector) saveCursor(ctx context.Context, cur ackCursor) error {
-	return p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, "ack/cursor", cur) })
+	return p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, ackKey, cur) })
 }
 
 func errorCode(err error) string {

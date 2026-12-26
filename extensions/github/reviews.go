@@ -140,6 +140,16 @@ func approvalsSince(ctx context.Context, store storage.Store, now time.Time, nam
 	return since, err
 }
 
+// registeredBefore reports whether the entry with namespace has been
+// registered at any time: every registration leaves approvalsSince's record.
+func registeredBefore(tx storage.Tx, namespace string) (bool, error) {
+	_, err := tx.Get(approvalNamespace, url.PathEscape(namespace))
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // metBy is the Event that met a wait, from the TypeDependencyMet Event that
 // ended it, "" for any other Event.
 func metBy(met domain.Event) domain.ID {

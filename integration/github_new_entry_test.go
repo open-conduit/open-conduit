@@ -2,6 +2,9 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,10 +12,12 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extension/inproc"
 	gh "github.com/open-conduit/open-conduit/extensions/github"
 	githubext "github.com/open-conduit/open-conduit/extensions/github/pkg"
 	"github.com/open-conduit/open-conduit/internal/extproc"
 	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/sdk"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -169,4 +174,196 @@ func TestGitHubAcknowledgesANewRepositoryOverALongLog(t *testing.T) {
 		t.Errorf("after a restart: reactions %v and %v", fk.Reactions(before), fk.Reactions(during))
 	}
 	cheap("the passes after")
+}
+
+// githubProcess is the GitHub extension as its process has it: the store is
+// the host's, reached through the protocol, and sent counts the Events that
+// come through it.
+type githubProcess struct {
+	e    *ghEnv
+	x    *gh.Extension
+	sent sentEvents
+}
+
+// githubProcess starts one with nothing configured.
+func (e *ghEnv) githubProcess() *githubProcess {
+	e.t.Helper()
+	p := &githubProcess{e: e, x: gh.New(), sent: sentEvents{}}
+	svc, err := extproc.NewService(githubext.Manifest(), extproc.Deps{Store: e.store, Now: e.clock.Now, Scopes: func() []domain.ID { return []domain.ID{ghScope} }})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := p.x.Start(context.Background(), inproc.Host{Store: storage.Retry(sdk.NewStore(pipeHandler(e.t, p.sent.count(svc.Handle))), storage.DefaultRetry), Now: e.clock.Now,
+		Secrets: func(_ context.Context, _ domain.ID, _ string, names []string) (map[string]string, error) {
+			return map[string]string{names[0]: map[string]string{"token": "tok", "hook": ghSecret}[names[0]]}, nil
+		},
+		Act: func(ctx context.Context, r extension.ActRequest) (extension.ActResult, error) { return e.act(ctx, r) }}); err != nil {
+		e.t.Fatal(err)
+	}
+	return p
+}
+
+// configure makes the config's entries those of repos.
+func (p *githubProcess) configure(repos ...string) {
+	var entries []protocol.ConfigEntry
+	for _, repo := range repos {
+		entries = append(entries, protocol.ConfigEntry{ScopeID: ghScope, Type: gh.Type, Name: strings.ReplaceAll(repo, "/", "-"), Secrets: []string{"hook"},
+			Config:     json.RawMessage(strings.ReplaceAll(ghExtensionConfig(), ghRepo, repo)),
+			Connection: &protocol.ConnectionEntry{ID: "github", Type: gh.Type, Config: json.RawMessage(`{"api_url":"` + p.e.fake.URL + `"}`), Secrets: []string{"token"}}})
+	}
+	p.x.Configure(context.Background(), protocol.ConfigureParams{Generation: "1", Entries: entries})
+}
+
+// pass runs the projection task once.
+func (p *githubProcess) pass() {
+	p.e.t.Helper()
+	for _, task := range p.x.Tasks() {
+		if task.Name == "projection" {
+			if _, err := task.Plan(context.Background()); err != nil {
+				p.e.t.Fatal(err)
+			}
+		}
+	}
+}
+
+// othersComments records n routed comments people made in repo, another
+// repository of the daemon's.
+func (e *ghEnv) othersComments(repo, name string, n int) {
+	e.t.Helper()
+	now := e.clock.Now()
+	e.read(func(tx storage.Tx) error {
+		for i := range n {
+			id := name + "-" + strconv.Itoa(i)
+			if _, _, err := runtime.AcceptInTx(tx, ghScope, domain.Event{ID: domain.ID(id), Type: gh.TypeCommentHuman, Source: "github/github.com/" + repo, DeliveryID: id, OccurredAt: now, ReceivedAt: now}); err != nil {
+				return err
+			}
+			if err := tx.MarkRouted(domain.ID(id), "", "test"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// answers has e's host take "/answer approve" and counts those it took.
+func (e *ghEnv) answers() *int {
+	acts := new(int)
+	e.act = func(_ context.Context, r extension.ActRequest) (extension.ActResult, error) {
+		if r.Action != "answer" || r.Input != "approve" {
+			return extension.ActResult{}, &extension.OperationError{Code: extension.CodeNoAction, Message: "nothing here"}
+		}
+		*acts++
+		return extension.ActResult{Added: true}, nil
+	}
+	return acts
+}
+
+// A repository added to a daemon that has thousands of another's comments is
+// sent none of them, and misses none of its own, whenever they come (#1764).
+func TestAddingAGitHubRepositoryReadsNoCommentsOfTheOthers(t *testing.T) {
+	const history, page = 5000, 200
+	e := newGitHubEnv(t)
+	fk := e.fake
+	e.othersComments("octo/first", "old", history)
+	acts := e.answers()
+	n := fk.OpenIssue("Deploy", "", ghAlice)
+	comments := 0
+	comment := func(body string) int64 {
+		t.Helper()
+		comments++
+		c := fk.AddComment(n, ghAlice, body)
+		if code := e.deliver("issue_comment", "c-"+strconv.Itoa(comments), fk.CommentHook("created", c)); code != http.StatusAccepted {
+			t.Fatalf("comment %q: %d", body, code)
+		}
+		return c
+	}
+	heard := func(when string, want int, ids ...int64) {
+		t.Helper()
+		for _, id := range ids {
+			if got := fk.Reactions(id)["+1"]; got != want {
+				t.Errorf("%s: %d reactions on comment %d, want %d", when, got, id, want)
+			}
+		}
+	}
+
+	p := e.githubProcess()
+	p.configure("octo/first")
+	p.pass()
+	clear(p.sent)
+	p.configure("octo/first", ghRepo)
+	e.reconcile()
+	e.route()
+	plain, answer := comment("please"), comment("/answer approve")
+	e.route()
+	p.pass()
+	heard("between the repository being added and its first pass", 1, plain, answer)
+	if *acts != 1 {
+		t.Errorf("the first pass took %d answers, want 1", *acts)
+	}
+	if p.sent.total() > page {
+		t.Errorf("adding a repository sent the extension %d events, want at most %d: %v", p.sent.total(), page, p.sent)
+	}
+
+	// One the router hasn't reached holds the cursor, across a restart too.
+	unrouted := comment("not routed yet")
+	e.othersComments("octo/first", "later", 1)
+	p.pass()
+	heard("before it was routed", 0, unrouted)
+	during := fk.AddComment(n, ghAlice, "are you there?") // while the daemon is stopped
+	e.reopen()
+	p = e.githubProcess()
+	p.configure("octo/first", ghRepo)
+	p.pass()
+	heard("before it was routed, after a restart", 0, unrouted)
+	e.clock.Add(time.Hour)
+	e.reconcile()
+	e.route()
+	p.pass()
+	heard("once the daemon was back", 1, unrouted, during)
+
+	// Taken out with a comment waiting, and put back.
+	waiting := comment("one more")
+	e.route()
+	p.configure("octo/first")
+	p.pass()
+	e.othersComments("octo/first", "meanwhile", 10)
+	heard("while the repository was out", 0, waiting)
+	p.configure("octo/first", ghRepo)
+	after := comment("and now?")
+	e.route()
+	p.pass()
+	heard("once the repository was back", 1, waiting, after)
+}
+
+// An entry from before new ones began at the end of the log goes on from
+// where it was: from its cursor, or from the beginning when it had yet to
+// finish a pass (#1764).
+func TestAnUpgradedGitHubEntryKeepsItsPlace(t *testing.T) {
+	for name, passed := range map[string]bool{"with a cursor": true, "before its first pass": false} {
+		t.Run(name, func(t *testing.T) {
+			e := newGitHubEnv(t)
+			e.answers()
+			n := e.fake.OpenIssue("Deploy", "", ghAlice)
+			e.reconcile()
+			e.route()
+			// What an earlier version left when it registered the entry.
+			e.read(func(tx storage.Tx) error {
+				return tx.Put("github.approvals", url.PathEscape(ghNS), []byte(`"2026-12-25T00:00:00Z"`))
+			})
+			if passed {
+				e.converge()
+			}
+			c := e.fake.AddComment(n, ghAlice, "please")
+			e.deliver("issue_comment", "c-1", e.fake.CommentHook("created", c))
+			e.route()
+			e.othersComments("octo/first", "others", 10)
+			e.reopen()
+			p := e.githubProcess()
+			p.configure(ghRepo)
+			p.pass()
+			if e.fake.Reactions(c)["+1"] != 1 {
+				t.Error("a comment from before the upgrade was never acknowledged")
+			}
+		})
+	}
 }
