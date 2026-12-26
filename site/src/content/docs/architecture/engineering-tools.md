@@ -303,6 +303,8 @@ To enable holds, add a `github-hold` route ahead of the scope's `github` route, 
   Open Conduit never puts the label back on held Work.
 - **The time can be moved** by editing the marker in the issue's body or posting a new one in a comment.
   It is read when the old time comes.
+  Editing the conditions doesn't change what the issue is waiting for: it still starts when an original condition is met.
+  New conditions count only once the old time comes, and only if the edit moves or removes that time as well.
 - **Only trusted markers count**: the issue's body, and comments by people `admit.authors` admits or by Open Conduit's own connection.
   Otherwise any commenter could release or move a hold.
 - **A hold nobody can meet doesn't hold for ever.**
