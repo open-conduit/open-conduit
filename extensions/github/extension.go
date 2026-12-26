@@ -230,13 +230,14 @@ func (x *Extension) registrations(ctx context.Context) View {
 }
 
 // Checks are `github` (registration, rate-limit, reconcile and projection
-// state per entry, with no service calls), the configuration checks
+// state per entry, with no service calls), `github_allowance` (what is used of
+// GitHub's hourly allowances, with none either), the configuration checks
 // `github_capability`, `git_bot` and `github_access` (doctor.go, offline
 // too) and, under
 // check_secrets, `github_auth` (each entry's credentials and those of the
 // connections its scope's bindings name, by reading its repository).
 func (x *Extension) Checks() []inproc.Check {
-	return []inproc.Check{{Run: x.check}, {Offline: true, Run: capabilityCheck}, {Offline: true, Run: gitBotCheck}, {Offline: true, Run: accessCheck}, {Deep: true, Run: x.authCheck}}
+	return []inproc.Check{{Run: x.check}, {Run: x.allowanceCheck}, {Offline: true, Run: capabilityCheck}, {Offline: true, Run: gitBotCheck}, {Offline: true, Run: accessCheck}, {Deep: true, Run: x.authCheck}}
 }
 
 func rank(status string) int {

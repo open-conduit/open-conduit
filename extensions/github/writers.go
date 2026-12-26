@@ -39,6 +39,8 @@ type Writers struct {
 	// http is what a client goes out over when no entry's client is given
 	// (UseHTTP).
 	http *http.Client
+	// budgets are what such a client's calls count against (New).
+	budgets *Budgets
 }
 
 type writerClient struct {
@@ -94,7 +96,7 @@ func (w *Writers) Client(scope domain.ID, id string, entry *Client) (*Client, er
 	if entry != nil && !strings.EqualFold(cfg.APIURL, entry.api) {
 		return nil, ErrWriter
 	}
-	opts := ClientOptions{Now: w.now, HTTP: w.http}
+	opts := ClientOptions{Now: w.now, HTTP: w.http, Budgets: w.budgets, Connection: id}
 	if entry != nil {
 		opts.HTTP, opts.Budgets = entry.base, entry.tr.budgets
 	}

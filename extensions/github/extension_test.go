@@ -26,7 +26,7 @@ func doctorChecks(t *testing.T, x *gh.Extension) (ordinary, deep func(context.Co
 		switch {
 		case c.Deep:
 			deep = f
-		case !c.Offline:
+		case !c.Offline && ordinary == nil:
 			ordinary = f
 		}
 	}

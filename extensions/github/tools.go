@@ -272,6 +272,7 @@ func (t *Tools) Registration() extension.Registration {
 	type handler = func(context.Context, *bound, json.RawMessage) (any, error)
 	wrap := func(bind func(context.Context, extension.Authority) (*bound, error), f handler) func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
 		return func(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
+			ctx = spendFor(ctx, forAgents)
 			b, err := bind(ctx, a)
 			if err != nil {
 				return domain.Payload{}, err

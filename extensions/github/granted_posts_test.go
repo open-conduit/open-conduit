@@ -71,6 +71,13 @@ func (t *kvTx) Work(id domain.ID) (domain.Work, error) {
 	return t.s.work, nil
 }
 
+func (t *kvTx) WorkByCorrelation(k domain.CorrelationKey) (domain.Work, error) {
+	if !slices.Contains(t.s.work.CorrelationKeys, k) {
+		return domain.Work{}, storage.ErrNotFound
+	}
+	return t.s.work, nil
+}
+
 func (t *kvTx) Scope(domain.ID) (domain.Scope, error) { return domain.Scope{}, storage.ErrNotFound }
 
 func (t *kvTx) Get(ns, key string) ([]byte, error) {

@@ -134,6 +134,7 @@ func New() *Extension {
 	x := NewExtension(nil)
 	x.own = &registry{entries: map[string]*entry{}, failed: map[string]string{}, hooks: map[string]*hook{}, recoveries: map[string]*recovery{}, grants: map[grant]*grantPass{}, codes: map[string]string{},
 		unmatched: map[string]*unmatched{}, memos: map[string]*sharedMemo{}, budgets: NewBudgets()}
+	x.clients.budgets = x.own.budgets
 	return x
 }
 
@@ -464,7 +465,7 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		return codeError("github_connection_invalid")
 	}
 	scope := domain.ID(e.ScopeID)
-	client, err := NewClient(cfg, x.secrets(scope, e.Connection.ID), ClientOptions{Now: x.now, Budgets: x.own.budgets})
+	client, err := NewClient(cfg, x.secrets(scope, e.Connection.ID), ClientOptions{Now: x.now, Budgets: x.own.budgets, Connection: e.Connection.ID})
 	if err != nil {
 		return err
 	}
@@ -986,6 +987,7 @@ type projecting struct {
 // pass reached, so a pass its deadline cuts short never starves the later
 // ones; one the deadline interrupted keeps its last code.
 func (x *Extension) project(ctx context.Context) error {
+	ctx = spendFor(ctx, forPosts)
 	var all []projecting
 	for _, e := range x.list() {
 		converge := e.projector.Converge
@@ -1071,6 +1073,7 @@ func projectionCode(err error) string {
 // has GitHub send again what it couldn't deliver to the entries' own hooks. A
 // dry run (daemon or entry) only reports what it would do.
 func (x *Extension) manageHooks(ctx context.Context) error {
+	ctx = spendFor(ctx, forHooks)
 	r := x.own
 	r.mu.Lock()
 	public := r.public
