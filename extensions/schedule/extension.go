@@ -30,10 +30,8 @@ import (
 // only through event → route → Work → Execution.
 
 const (
-	deliveriesNS  = "schedule.deliveries"
-	deliveriesKey = "cursor"
-	ensureGap     = time.Minute
-	passLimit     = 100
+	ensureGap = time.Minute
+	passLimit = 100
 )
 
 // The code-host delivery Events a job's `on.events` selects: the raw
@@ -72,6 +70,7 @@ type Extension struct {
 
 	mu         sync.Mutex
 	entries    []Entry // the last configure's, enabled scopes' and disabled ones'
+	configured bool    // whether a configure has carried a generation
 	public     string
 	sources    map[string]*source // by namespace, the enabled entries'
 	lastEnsure time.Time
@@ -157,7 +156,8 @@ func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 }
 
 // Configure takes the generation's entries, makes the registered sources the
-// enabled ones', and reconciles the timers with them at once.
+// enabled ones', and reconciles the timers and the jobs' places in the event
+// log with them at once.
 func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	var entries []Entry
 	add := func(es []protocol.ConfigEntry, enabled bool) {
@@ -176,9 +176,13 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	add(p.Disabled, false)
 	x.mu.Lock()
 	x.entries, x.public = entries, p.PublicURL
+	// A daemon that is starting configures its packages before it has a
+	// generation: no entries then doesn't mean the jobs are gone.
+	x.configured = p.Generation != "" || len(entries) > 0
 	x.registerLocked()
 	x.mu.Unlock()
 	x.ensure(ctx, true)
+	x.place(ctx)
 }
 
 // registerLocked keeps the registration of each enabled entry named as
@@ -453,22 +457,43 @@ func storageCode(err error) string {
 	return "storage_failed"
 }
 
+// place records where the jobs that take deliveries start, and forgets the
+// ones that are gone. A failure is reported, and the deliveries task, which
+// reconciles them too, tries again.
+func (x *Extension) place(ctx context.Context) {
+	if x.h.Store == nil {
+		return
+	}
+	err := x.h.Store.Transact(ctx, storage.Guard{Now: x.now()}, func(tx storage.Tx) error {
+		entries, ok := x.generation()
+		if !ok {
+			return nil
+		}
+		latest, err := tx.LatestSequence()
+		if err != nil {
+			return err
+		}
+		stored, at, err := placesInTx(tx, entries, latest)
+		if err != nil {
+			return err
+		}
+		return at.put(tx, stored)
+	})
+	if err != nil {
+		x.report("deliveries", storageCode(err))
+	}
+}
+
+// generation is the current generation's entries, false before the first.
+func (x *Extension) generation() ([]Entry, bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return append([]Entry(nil), x.entries...), x.configured
+}
+
 // translate turns code-host deliveries into job triggers.
 func (x *Extension) translate(ctx context.Context) (int, error) {
-	entries := map[domain.ID][]Settings{}
-	active := false
-	for _, e := range x.snapshot() {
-		if !e.Enabled {
-			continue
-		}
-		for _, j := range e.Settings.Jobs {
-			if j.On != nil && len(j.On.Events) > 0 {
-				active = true
-			}
-		}
-		entries[e.Scope] = append(entries[e.Scope], e.Settings)
-	}
-	examined, codes, err := x.translateDeliveries(ctx, entries, active, passLimit)
+	examined, codes, err := x.translateDeliveries(ctx, passLimit)
 	code := strings.Join(codes, ",")
 	if err != nil && ctx.Err() == nil {
 		code = storageCode(err)
@@ -478,33 +503,51 @@ func (x *Extension) translate(ctx context.Context) (int, error) {
 }
 
 // translateDeliveries reads accepted code-host deliveries after a durable
-// cursor and, for each job in the delivery's scope whose `on` selects it,
-// accepts a derived schedule.event trigger (parent: the delivery), all in
-// one transaction with the cursor. Replaying a delivery yields the same
-// trigger identity, so a crash repeats nothing. When no job takes events
-// the cursor still advances, so enabling one later does not replay old
-// deliveries.
-func (x *Extension) translateDeliveries(ctx context.Context, entries map[domain.ID][]Settings, active bool, limit int) (int, []string, error) {
+// cursor and, for each job in the delivery's scope whose `on` selects it and
+// that was there when it arrived (places), accepts a derived schedule.event
+// trigger (parent: the delivery), all in one transaction with the cursor.
+// Replaying a delivery yields the same trigger identity, so a crash repeats
+// nothing.
+func (x *Extension) translateDeliveries(ctx context.Context, limit int) (int, []string, error) {
 	var examined int
 	var codes []string
 	now := x.now()
 	err := x.h.Store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
 		examined, codes = 0, nil
-		var cursor uint64
-		if raw, err := tx.Get(deliveriesNS, deliveriesKey); err == nil {
-			if json.Unmarshal(raw, &cursor) != nil {
-				cursor = 0
+		// Read here, so a pass that an apply overtakes and that runs again
+		// doesn't bring back a job the apply removed.
+		all, ok := x.generation()
+		if !ok {
+			return nil
+		}
+		entries := map[domain.ID][]Settings{}
+		active, hidden := false, false
+		for _, e := range all {
+			takes := slices.ContainsFunc(e.Settings.Jobs, Job.takesDeliveries)
+			if !e.Enabled {
+				hidden = hidden || takes
+				continue
 			}
-		} else if !errors.Is(err, storage.ErrNotFound) {
+			active = active || takes
+			entries[e.Scope] = append(entries[e.Scope], e.Settings)
+		}
+		// Read before the Events, so the end of the log is no later than
+		// what the page after it has seen.
+		latest, err := tx.LatestSequence()
+		if err != nil {
 			return err
 		}
-		events, err := tx.Events(cursor, limit)
+		stored, at, err := placesInTx(tx, all, latest)
+		if err != nil {
+			return err
+		}
+		events, err := tx.Events(at.cursor, limit)
 		if err != nil {
 			return err
 		}
 		for _, a := range events {
 			examined++
-			cursor = a.Sequence
+			at.cursor = a.Sequence
 			if !active || a.Event.Type != typeDelivery {
 				continue
 			}
@@ -520,7 +563,7 @@ func (x *Extension) translateDeliveries(ctx context.Context, entries map[domain.
 				Truncated: len(p.Files) >= maxDeliveryFiles || p.Commits >= maxPushCommits}
 			for _, s := range entries[scope] {
 				for _, j := range s.Jobs {
-					if !j.Matches(delivery) {
+					if !j.Matches(delivery) || a.Sequence <= at.starts[startKey(scope, s.Namespace, j.Name)] {
 						continue
 					}
 					if other, err := workElsewhere(tx, scope, s.Namespace, j.Name); err != nil {
@@ -541,8 +584,15 @@ func (x *Extension) translateDeliveries(ctx context.Context, entries map[domain.
 				}
 			}
 		}
-		raw, _ := json.Marshal(cursor)
-		return tx.Put(deliveriesNS, deliveriesKey, raw)
+		// The host shows only the Events of enabled scopes with an entry, so
+		// the last one seen can be far behind the log's end. Going on from the
+		// end keeps an entry added in a busy scope from paging through that
+		// scope's past. A disabled scope's Events are not shown and may be
+		// waiting, so they hold the cursor back.
+		if examined < limit && !hidden {
+			at.cursor = max(at.cursor, latest)
+		}
+		return at.put(tx, stored)
 	})
 	return examined, codes, err
 }
