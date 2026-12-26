@@ -50,7 +50,7 @@ func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
 // backstop for processes that escaped its process group.
 func killWithin(path string) {
 	roots := map[int]bool{}
-	for _, pid := range pgrep(path + string(filepath.Separator)) {
+	for _, pid := range naming(path) {
 		roots[pid] = true
 	}
 	for _, pid := range cwdWithin(path) {
@@ -83,6 +83,11 @@ func killWithin(path string) {
 		}
 	}
 }
+
+// naming lists processes whose command line has the path in it, or one below
+// it. The path alone counts: git making the workspace names it so, and runs
+// elsewhere.
+func naming(path string) []int { return pgrep(path + "(/| |$)") }
 
 func pgrep(pattern string) []int {
 	out, _ := exec.Command("pgrep", "-f", pattern).Output()
@@ -195,7 +200,7 @@ func inUse(path string) bool {
 	for pid := os.Getpid(); pid > 1 && !spared[pid]; pid = parents[pid] {
 		spared[pid] = true
 	}
-	for _, pid := range append(pgrep(path+string(filepath.Separator)), cwdWithin(path)...) {
+	for _, pid := range append(naming(path), cwdWithin(path)...) {
 		if !spared[pid] && pid > 1 {
 			return true
 		}

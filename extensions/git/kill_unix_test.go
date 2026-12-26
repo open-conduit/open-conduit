@@ -13,7 +13,9 @@ import (
 )
 
 // A process run from inside the workspace by a global binary names no path in
-// its command line, and what it starts may move elsewhere: both have to go.
+// its command line, and what it starts may move elsewhere: both have to go. So
+// does one that runs elsewhere and is given the workspace's path, as git that is
+// still making it for a daemon that was killed.
 func TestKillWithinFindsProcessesByWorkingDirectory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wt")
 	_ = os.MkdirAll(filepath.Join(path, "sub"), 0o755)
@@ -22,7 +24,9 @@ func TestKillWithinFindsProcessesByWorkingDirectory(t *testing.T) {
 	other.Dir = outside
 	parent := exec.Command("sh", "-c", `(cd / && exec sleep 61) & echo $! > child.pid; wait`)
 	parent.Dir = filepath.Join(path, "sub")
-	for _, c := range []*exec.Cmd{other, parent} {
+	making := exec.Command("sh", "-c", "sleep 62; :", "making", path)
+	making.Dir = outside
+	for _, c := range []*exec.Cmd{other, parent, making} {
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -46,6 +50,9 @@ func TestKillWithinFindsProcessesByWorkingDirectory(t *testing.T) {
 	}
 	if alive(child) {
 		t.Error("its child, which had moved out of the workspace, survived")
+	}
+	if alive(making.Process.Pid) {
+		t.Error("a process given the workspace's path survived")
 	}
 	if !alive(other.Process.Pid) {
 		t.Error("a process outside the workspace was killed")

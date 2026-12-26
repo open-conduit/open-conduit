@@ -37,7 +37,11 @@ import (
 
 // Lease states.
 const (
-	stateAcquiring     = "acquiring"
+	stateAcquiring = "acquiring"
+	// statePreparing is a workspace that is whole, but that no run was given
+	// yet: its files are being copied in and its setup run. The next
+	// acquisition reuses it and runs setup again.
+	statePreparing     = "preparing"
 	stateActive        = "active"
 	stateSetupFailed   = "setup_failed"
 	stateRetained      = "retained"
@@ -45,6 +49,12 @@ const (
 	// stateSetAside is a workspace moved out of its lease's way (setAside),
 	// which no lease holds and nothing removes.
 	stateSetAside = "set_aside"
+)
+
+// Why what is at a lease's path may not be whole (lease.Partial).
+const (
+	partialMaking   = "making"
+	partialRemoving = "removing"
 )
 
 // Options configure one provider registration.
@@ -163,13 +173,27 @@ type lease struct {
 	RetainSeconds int64    `json:"retain_seconds"`
 	// moved is set by load on a lease whose workspace came with a moved
 	// state directory. It isn't stored: saving records the new Path.
-	moved    bool
+	moved bool
+	// Partial says that what is at Path may not be whole. It is saved before
+	// a workspace is made (partialMaking) and before one on the host is
+	// removed (partialRemoving), and cleared once one is made, so a daemon
+	// that ends partway leaves it set. No run is given such a workspace
+	// (whole). No run ever had one that was being made, so it is cleared.
+	// Reconcile finishes a removal, whose commits were saved, but an
+	// acquisition that comes first sets what is left aside.
+	Partial string `json:"partial,omitempty"`
+	// Unused says no run was given the workspace since it was made, as when
+	// its setup was cut off. The acquisition that hands it over then says it
+	// was made (extension.Resource.Created), or a run would never hear that it
+	// stands in for one that was lost.
+	Unused   bool   `json:"unused,omitempty"`
 	Code     string `json:"code,omitempty"`
 	Attempts int    `json:"cleanup_attempts,omitempty"`
 	// NextAttempt is when a site lease whose cleanup failed is tried
 	// again (siteBackoff), and RetentionOver that the workspace goes whatever
-	// it holds when its removal is tried again: its retention ended, or a
-	// clone's commits were saved. A run that goes on in it clears it.
+	// it holds when its removal is tried again, since its retention ended. A
+	// run that goes on in it clears it. On the host, a daemon from before
+	// Partial said with it that a clone's commits were saved.
 	NextAttempt   time.Time `json:"next_attempt,omitempty"`
 	RetentionOver bool      `json:"retention_over,omitempty"`
 	// Checked is what a site lease's workspace held when it was last
@@ -187,6 +211,44 @@ type lease struct {
 	RetainUntil time.Time  `json:"retain_until,omitempty"`
 }
 
+// whole reports whether the ledger says that what is at the lease's path was
+// finished and hasn't begun to be removed. Looking there can't say so: git
+// finds a repository in half a clone. What it can't vouch for isn't whole: a
+// daemon from before Partial left a lease acquiring while it made the
+// workspace, though also while it took one over, and cleanup_failed, with no
+// holder, when it couldn't clear one it had given up making.
+func (l lease) whole() bool {
+	switch {
+	case l.Partial != "", l.State == stateAcquiring:
+		return false
+	case l.State == stateCleanupFailed:
+		return len(l.Holders) > 0 && (l.Site != "" || !l.RetentionOver)
+	}
+	return true
+}
+
+// making records that a workspace is about to be made at the lease's path, and
+// made that it is whole.
+func (p *Provider) making(l *lease) error {
+	l.State, l.Partial = stateAcquiring, partialMaking
+	return p.save(l)
+}
+
+func (p *Provider) made(l *lease) error {
+	l.State, l.Partial, l.Unused = statePreparing, "", true
+	return p.save(l)
+}
+
+// removing records that the workspace is about to be removed. A directory no
+// lease holds (sweepOrphan) has no record, and none is made.
+func (p *Provider) removing(l *lease) error {
+	if l.Partial != "" || l.State == "" {
+		return nil
+	}
+	l.Partial = partialRemoving
+	return p.save(l)
+}
+
 // workspace is Resource.Data (WorkspaceSchema).
 type workspace struct {
 	Mode     string `json:"mode"`
@@ -201,10 +263,11 @@ type workspace struct {
 	// Seeded says a clone at a site started from the copy its store keeps
 	// (storeUse).
 	Seeded bool `json:"seeded,omitempty"`
-	// created says this acquisition made it (extension.Resource.Created),
-	// and snapshot is the version it holds (Provider.snapshot). latest is
+	// created says this acquisition made it, and unused that an earlier one
+	// did, for no run (lease.Unused): extension.Resource.Created is either.
+	// snapshot is the version it holds (Provider.snapshot). latest is
 	// the newest upstream, when the acquisition fetched and so knows it.
-	created          bool
+	created, unused  bool
 	snapshot, latest string
 	Sync
 }
@@ -452,7 +515,7 @@ const remadeNote = "Files you hadn't committed are gone, and so are commits you 
 func resource(l lease, w workspace) extension.Resource {
 	w.Mode, w.Dir, w.Remote, w.Base, w.Branch = l.Mode, l.Path, l.Remote, l.Base, l.Branch
 	data, _ := json.Marshal(w)
-	res := extension.Resource{Kind: "workspace", Created: w.created, RemadeNote: remadeNote, Snapshot: w.snapshot, Latest: w.latest, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
+	res := extension.Resource{Kind: "workspace", Created: w.created || w.unused, RemadeNote: remadeNote, Snapshot: w.snapshot, Latest: w.latest, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
 	// The host-side needs make directories in the clone, which for one at
 	// a site would put them on the host.
 	if l.Site != "" {
@@ -622,7 +685,7 @@ func (p *Provider) fresh(ctx context.Context, cfg Config, checkout string, a ext
 		return extension.Resource{}, err
 	}
 	if reuse {
-		w.Reused = true
+		w.Reused, w.unused = true, l.Unused
 		logf(log, "reusing %s", l.Path)
 	} else {
 		if err = p.makeWay(ctx, ref, extension.ResourceFresh, checkout, ok, l, log); err != nil {
@@ -630,10 +693,13 @@ func (p *Provider) fresh(ctx context.Context, cfg Config, checkout string, a ext
 		}
 		l = newLease(ref, extension.ResourceFresh, cfg, checkout, a.Owner)
 		l.Path = filepath.Join(p.o.StateDir, "workspaces", ref)
-		if err = p.save(&l); err != nil {
+		if err = p.making(&l); err != nil {
 			return extension.Resource{}, err
 		}
-		if err = p.createFresh(ctx, cfg, checkout, a.Request.Version, &l); err != nil {
+		if err = p.createFresh(ctx, cfg, checkout, a.Request.Version, &l); err == nil {
+			err = p.made(&l)
+		}
+		if err != nil {
 			p.abandon(ctx, &l, log, err)
 			return extension.Resource{}, err
 		}
@@ -687,7 +753,7 @@ func (p *Provider) work(ctx context.Context, cfg Config, checkout, mode string, 
 		return extension.Resource{}, err
 	}
 	if reuse {
-		w.Reused = true
+		w.Reused, w.unused = true, l.Unused
 		if branch != l.Branch {
 			logf(log, "keeping the existing branch %s (requested %s)", l.Branch, branch)
 		}
@@ -701,6 +767,9 @@ func (p *Provider) work(ctx context.Context, cfg Config, checkout, mode string, 
 		l = newLease(ref, mode, cfg, checkout, a.Owner)
 		l.Holders, l.CreatedAt, l.Branch = holders, created, branch
 		l.Path = filepath.Join(p.o.StateDir, "workspaces", ref)
+		// Another Work's workspace is moved here whole, with what its agent
+		// left in it, so it is never recorded as one being made.
+		l.State = statePreparing
 		if err = p.save(&l); err != nil {
 			return extension.Resource{}, err
 		}
@@ -715,10 +784,16 @@ func (p *Provider) work(ctx context.Context, cfg Config, checkout, mode string, 
 			return extension.Resource{}, err
 		}
 		if !took {
+			if err = p.making(&l); err != nil {
+				return extension.Resource{}, err
+			}
 			if mode == ModeClone {
 				err = p.createClone(ctx, cfg, checkout, a.Request.Version, &l, log)
 			} else {
 				err = p.createWork(ctx, cfg, checkout, a.Request.Version, &l, log)
+			}
+			if err == nil {
+				err = p.made(&l)
 			}
 		}
 		if err != nil {
@@ -766,7 +841,7 @@ func (p *Provider) takeOver(ctx context.Context, cfg Config, checkout string, l 
 func (p *Provider) takeOverFrom(ctx context.Context, cfg Config, checkout, ref string, l *lease, log io.Writer) (bool, error) {
 	defer p.lock(ref)()
 	x, ok, err := p.load(ref)
-	if err != nil || !ok || x.Path == "" || !p.owned(x.Path) {
+	if err != nil || !ok || x.Path == "" || x.Partial != "" || !p.owned(x.Path) {
 		return false, err
 	}
 	if ok, err := p.valid(ctx, x.Mode, checkout, x.Path); err != nil || !ok {
@@ -918,15 +993,18 @@ func (p *Provider) prepare(ctx context.Context, cfg Config, l *lease, w workspac
 		// Setup didn't run, so it didn't fail: the next attempt runs it.
 		return extension.Resource{}, err
 	}
+	if err != nil && ctx.Err() != nil {
+		return extension.Resource{}, setupCutOff(ctx)
+	}
 	if err != nil {
 		logf(log, "%s; the workspace is kept for inspection", err)
-		l.State, l.Code = stateSetupFailed, "setup_failed"
+		l.State, l.Code, l.Unused = stateSetupFailed, "setup_failed", false
 		if serr := p.save(l); serr != nil {
 			return extension.Resource{}, serr
 		}
 		return resource(*l, w), fmt.Errorf("%w: %s", extension.ErrResourceSetup, err)
 	}
-	l.State, l.Code = stateActive, ""
+	l.State, l.Code, l.Unused = stateActive, "", false
 	if err = p.save(l); err != nil {
 		return extension.Resource{}, err
 	}
@@ -947,11 +1025,14 @@ func (p *Provider) valid(ctx context.Context, mode, checkout, path string) (bool
 // so it is never reused as if it were whole, and drops the lease. No run ever
 // had it (makeWay left nothing at its path), so there is nothing to save. The
 // cleanup goes on when ctx has ended. If it fails the lease is recorded as
-// cleanup_failed for Reconcile.
+// cleanup_failed for Reconcile. If this daemon ends before it is done, the
+// lease still says the workspace was being made (Partial), so what is left goes
+// at the next acquisition or pass.
 func (p *Provider) abandon(ctx context.Context, l *lease, log io.Writer, cause error) {
 	logf(log, "%s", cause)
 	ctx, cancel := afterwards(ctx)
 	defer cancel()
+	l.Partial = partialMaking // Also when that it was made couldn't be saved.
 	if err := p.removeWorkspace(ctx, l, false); err != nil {
 		l.State, l.Code = stateCleanupFailed, "cleanup_failed"
 		_ = p.save(l)
@@ -974,8 +1055,9 @@ func (p *Provider) owned(path string) bool {
 // the checkout's record of a worktree. With save, what was committed there is
 // kept: a worktree's branches are the checkout's, and commits that would go
 // with the workspace, on a clone's branches or a detached HEAD, are first
-// saved into the checkout (saveClone, saveDetached). Once a clone's are, l
-// says so (RetentionOver), for the caller to save if the removal then fails.
+// saved into the checkout (saveClone, saveDetached). The lease then says the
+// workspace is being removed (removing), so a removal that is tried again
+// doesn't look for them in what is left.
 func (p *Provider) removeWorkspace(ctx context.Context, l *lease, save bool) error {
 	if l.Path == "" || !p.owned(l.Path) {
 		return nil // Shared leases (the main checkout) are never removed.
@@ -988,6 +1070,7 @@ func (p *Provider) removeWorkspace(ctx context.Context, l *lease, save bool) err
 		p.stopWithin(l.Path)
 	}
 	defer p.lock("repo:" + l.Checkout)()
+	save = save && l.Partial == ""
 	if isClone(*l) {
 		if !there {
 			return nil
@@ -996,7 +1079,9 @@ func (p *Provider) removeWorkspace(ctx context.Context, l *lease, save bool) err
 			if err := p.saveClone(ctx, *l); err != nil {
 				return err
 			}
-			l.RetentionOver = true
+		}
+		if err := p.removing(l); err != nil {
+			return err
 		}
 		return os.RemoveAll(l.Path)
 	}
@@ -1006,6 +1091,9 @@ func (p *Provider) removeWorkspace(ctx context.Context, l *lease, save bool) err
 		}
 	}
 	if there {
+		if err := p.removing(l); err != nil {
+			return err
+		}
 		_, _ = p.git(ctx, l.Checkout, "worktree", "remove", "--force", l.Path)
 		if err := os.RemoveAll(l.Path); err != nil {
 			return err
@@ -1023,7 +1111,7 @@ func (p *Provider) removeWorkspace(ctx context.Context, l *lease, save bool) err
 // out: a work or clone lease is its Work's, any other its execution's.
 func (l lease) usableBy(o extension.ResourceOwner) bool {
 	return l.Owner.ScopeID == o.ScopeID && l.Owner.WorkID == o.WorkID && (perWork(l.Mode) || l.Owner.ExecutionID == o.ExecutionID) &&
-		(l.State == stateActive || l.State == stateSetupFailed)
+		l.Partial == "" && (l.State == stateActive || l.State == stateSetupFailed)
 }
 
 // Lookup returns an existing lease owned by the caller without creating,
@@ -1124,7 +1212,7 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 	}
 	// A moved workspace that can't be reattached may hold the only copy of
 	// its work, so nothing here removes it: an operator decides.
-	if l.moved {
+	if l.moved && l.Partial == "" {
 		if ok, err := p.reattach(ctx, l.Checkout, &l); err != nil {
 			return err
 		} else if !ok {
@@ -1153,8 +1241,7 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 				return p.retainNotOwn(&l, broken.why, retain)
 			}
 			// It was kept, and reported as this, for its retention time.
-			l.RetentionOver = true
-			err = p.removeWorkspace(ctx, &l, true)
+			err = p.removeWorkspace(ctx, &l, false)
 		}
 		if err != nil {
 			l.State, l.Code = stateCleanupFailed, "cleanup_failed"
@@ -1164,6 +1251,12 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 		}
 		report.Removed++
 		return p.drop(l.Ref)
+	}
+	// An acquisition holds the lease's lock while it makes a workspace, so one
+	// still being made was cut off, as was a removal. Neither is of use to
+	// anyone, whatever its owner does. One that failed is retried below.
+	if l.Partial != "" && l.State != stateCleanupFailed {
+		return remove()
 	}
 	if l.Site != "" {
 		status = askedOnce(status)
@@ -1218,7 +1311,7 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 		switch {
 		case !st.Known:
 			return p.retainChecked(ctx, &l, "owner_unknown", retain, report)
-		case st.WorkDone && st.WorkSucceeded && l.State != stateAcquiring:
+		case st.WorkDone && st.WorkSucceeded && l.State != stateAcquiring && l.State != statePreparing:
 			report.Released++
 			return remove()
 		case st.WorkDone:

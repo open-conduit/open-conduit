@@ -233,6 +233,7 @@ With a `checkout`, the provider ignores the site and makes the workspace on the 
   Otherwise the branch starts at `base_branch` (default: the remote's `HEAD`, else `main`), with its upstream set to its own name, since the sandbox keeps the clone's config read-only.
   The remote's default branch isn't kept as a local branch.
   `.git/hooks` and `.git/info` are made, so the sandbox can protect them.
+  It is made beside its path and moved there once whole, since a site may go on with a command after the daemon has gone.
   A clone that fails is removed at the site and its lease dropped.
 - **A large repository.**
   A clone has the whole history, which takes minutes for a repository of a few gigabytes.
@@ -295,7 +296,7 @@ With a `checkout`, the provider ignores the site and makes the workspace on the 
 
 The provider keeps a private ledger (`leases/<ref>.json`) and its workspaces (`workspaces/<ref>`) under `<state>/resources/git`.
 A ref is deterministic: a hash of the mode and Scope with the execution, or with the Work for `work` and `clone`.
-A lease goes `acquiring → active | setup_failed → retained → (removed) | cleanup_failed`.
+A lease goes `acquiring → preparing → active | setup_failed → retained → (removed) | cleanup_failed`.
 Environment values are never stored in it.
 Per-lease and per-repository locks serialise concurrent users and git's worktree registration.
 
@@ -304,7 +305,7 @@ Per-lease and per-repository locks serialise concurrent users and git's worktree
   A crash before the process starts leaves an attempt that can't be adopted, so core fails it, the host confirms the stop, and `Reconcile` sees a finished, failed owner.
 - **Daemon restart.**
   A live process is adopted without relaunch and keeps running in its workspace.
-  Nothing is removed while the owner is not done, and `Lookup` and re-`Acquire` return the existing lease.
+  No workspace a run was given is removed while the owner is not done, and `Lookup` and re-`Acquire` return the existing lease.
 - **Release.**
   Shared leases are dropped when their execution is done, and the checkout is never removed.
   A fresh workspace is removed when its execution succeeded (completed, waiting or handoff).
@@ -332,7 +333,8 @@ A workspace may hold the only copy of an agent's work, so a git command that fai
   Only its own answer (the exit code that means no, or its message that there is no repository there) counts as one.
   Without one, a check that decides whether to reuse, make, take over or remove a workspace fails.
   The acquisition returns an error to be tried again and leaves the workspace as it was, and a removal becomes `cleanup_failed` and is retried.
-- **Making a workspace never deletes what is at its path.**
+- **Making a workspace never deletes what a run may have worked in.**
+  Only one the ledger says [was still being made](#disk-safety-and-the-spare-workspace-sweep) is cleared.
   When git does say a lease's directory isn't its workspace any more, and the directory holds anything, it is moved whole to `moved/<ref>-<time>` in the provider's state directory, with what the lease said about it (its Work, branch and checkout) in `moved/<ref>-<time>.json`.
   The acquisition's log says where.
   Doctor's `resources` check lists each as `set_aside`, and the portability report includes them.
@@ -380,7 +382,16 @@ The defaults are 90% and 10 GiB, and `disk_full_percent: 100` turns the check of
 **A half-made workspace is never reused as if it were whole.**
 When creation fails partway, the provider stops anything running in the directory, clears it and drops the lease.
 If that cleanup itself fails, the lease becomes `cleanup_failed` and `Reconcile` retries it.
-A partial directory left by a crash is [set aside](#when-git-doesnt-answer) before the next creation at that path.
+Git can find a repository in half a clone, so the ledger says what is unfinished, and is written before the work it describes.
+When the daemon ends partway, the next pass or acquisition acts on that:
+
+- A workspace that was still being made is cleared, whatever is in it, and the next acquisition makes a new one.
+  No run ever had it.
+- One that was being removed is removed by the next pass.
+  An acquisition that comes first [sets it aside](#when-git-doesnt-answer).
+- One that was whole, with its setup cut off, is reused, and setup runs again from the start.
+
+A directory the ledger can't vouch for, such as one left by a daemon from before it said this, is set aside before the next creation at that path.
 
 **The sweep** covers spare workspaces that owner-driven release doesn't reach.
 It runs every `--sweep-interval` (default 6h).

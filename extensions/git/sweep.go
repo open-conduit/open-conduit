@@ -94,7 +94,8 @@ func (p *Provider) Unsaved(ctx context.Context) ([]extension.ResourceUnsaved, er
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
-		if l.Mode == extension.ResourceShared {
+		// What was being made or removed holds nothing that isn't elsewhere.
+		if l.Mode == extension.ResourceShared || l.Partial != "" {
 			continue
 		}
 		item := extension.ResourceUnsaved{Ref: l.Ref, Mode: l.Mode, Path: l.Path, Site: l.Site}
@@ -130,9 +131,9 @@ func (p *Provider) sweepLease(ctx context.Context, ref string, status extension.
 	if err != nil || !ok {
 		return err
 	}
-	// Acquiring and failed-cleanup leases are Reconcile's; shared checkouts
-	// are never removed.
-	if l.Mode == extension.ResourceShared || l.State == stateAcquiring || l.State == stateCleanupFailed || !p.owned(l.Path) || !exists(l.Path) {
+	// Leases no run was given yet and those of a cleanup that failed or was
+	// cut off are Reconcile's; shared checkouts are never removed.
+	if l.Mode == extension.ResourceShared || l.State == stateAcquiring || l.State == statePreparing || l.State == stateCleanupFailed || l.Partial != "" || !p.owned(l.Path) || !exists(l.Path) {
 		return nil
 	}
 	st, err := status(ctx, l.Owner)

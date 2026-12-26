@@ -3,6 +3,7 @@ package git
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -80,18 +81,19 @@ fi
 // Scripts run as `sh -c <script> open-conduit <args>`.
 const (
 	// siteScriptCreate <dir> <url> <remote> <branch> <base> <filter>
-	// <version> <seeded>: a clone of url at dir on branch, which follows remote's branch
-	// of that name when it has one and otherwise starts at base (the remote's
-	// HEAD, else main, when empty), or at the commit version when that isn't
-	// empty (exit 6 when the remote no longer has it). With filter, the clone leaves out what it
-	// names (Config.CloneFilter), and the checkout fetches what it needs of
+	// <version> <seeded> <to>: a clone of url, made at dir and moved to to once
+	// it is whole. It is on branch, which follows remote's branch of that name
+	// when it has one and otherwise starts at base (the remote's HEAD, else
+	// main, when empty), or at the commit version when that isn't empty (exit 6
+	// when the remote no longer has it). With filter, the clone leaves out what
+	// it names (Config.CloneFilter), and the checkout fetches what it needs of
 	// that in one go; a server that can't filter sends everything. With
 	// seeded, dir already has much of the repository (siteScriptTake), and
 	// the rest is fetched into it, which leaves it as a clone would. A
 	// checkout then must have every file: git says nothing went wrong when it
 	// can't read one from a damaged pack. It prints the base it used.
 	siteScriptCreate = `set -eu
-dir=$1 url=$2 remote=$3 branch=$4 base=$5 filter=$6 version=$7 seeded=$8
+dir=$1 url=$2 remote=$3 branch=$4 base=$5 filter=$6 version=$7 seeded=$8 to=$9
 if [ -n "$seeded" ]; then
 	cd -- "$dir"
 	git remote add "$remote" "$url"
@@ -136,6 +138,12 @@ if [ -n "$seeded" ] && [ -n "$(git ls-files --deleted | head -n 1)" ]; then
 fi
 if [ -n "$initial" ] && [ "$initial" != "$branch" ]; then git branch -q -D "$initial" 2>/dev/null || true; fi
 mkdir -p .git/hooks .git/info
+cd /
+if [ -e "$to" ] || [ -L "$to" ]; then
+	echo "something else was put where the clone goes" >&2
+	exit 4
+fi
+mv -- "$dir" "$to"
 printf '%s\n' "$base"
 `
 	// siteScriptInfo <dir> <remote> <base>: whether dir is still a clone of
@@ -234,8 +242,13 @@ fi
 rmdir -- "$1" 2>/dev/null && exit 0
 [ ! -e "$2" ] && mv -- "$1" "$2" && echo moved
 `
-	// siteScriptRemove <dir>: the workspace gone.
-	siteScriptRemove = `rm -rf -- "$1"`
+	// siteScriptRemove <dir>: the workspace gone, with what was left of any
+	// being made or removed there (partialAt). It is moved first, so that one
+	// cut off never leaves part of a workspace at dir.
+	siteScriptRemove = `dir=$1
+if [ -e "$dir" ] || [ -L "$dir" ]; then mv -- "$dir" "$dir` + partialAt + `$$" || exit; fi
+rm -rf -- "$dir"` + partialAt + `*
+`
 	// siteScriptDisk <path>: the size and free space, in KiB, of the
 	// filesystem path (or its nearest parent that exists) is on.
 	siteScriptDisk = `p=$1
@@ -250,8 +263,9 @@ for f; do
 	if [ -f "$dir/$f" ] && [ ! -L "$dir/$f" ]; then printf '%s\0%s\n' "$f" "$(git hash-object --no-filters -- "$dir/$f")"; fi
 done
 `
-	// siteScriptSetup <dir> <command>: setup, in dir.
-	siteScriptSetup = `cd -- "$1" && exec /bin/sh -c "$2"`
+	// siteScriptSetup <dir> <command>: setup, in dir. No earlier success holds
+	// until it is done again (runSetup).
+	siteScriptSetup = `cd -- "$1" && rm -f .git/` + setupStamp + ` && exec /bin/sh -c "$2"`
 	// siteScriptStamp <dir> <sum>: the setup stamp written.
 	siteScriptStamp = `printf '%s\n' "$2" > "$1/.git/` + setupStamp + `"`
 	// siteScriptRead <dir> <file>: a regular file within dir (exit 1 when
@@ -260,6 +274,13 @@ done
 [ -f "$f" ] && [ ! -L "$f" ] || exit 1
 cat -- "$f"`
 )
+
+// partialAt comes between a workspace's path at a site and a name of its own,
+// in the path it is made at and the one it is removed from. A site may go on
+// with a command after the daemon that gave it has ended, and git removes what is
+// at the path it was cloning to when it then fails. That must never be the path
+// a later run works at.
+const partialAt = ".partial."
 
 // UseSites gives the provider the host's site resolver
 // (extension.ResourceSiteUser), through which Reconcile reaches the
@@ -428,7 +449,7 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 	}
 	var w workspace
 	var info siteInfo
-	if ok && l.Site == site.ID() && l.Path != "" {
+	if ok && l.Site == site.ID() && l.Path != "" && l.whole() {
 		if info, err = p.info(ctx, site, l); err != nil {
 			return extension.Resource{}, err
 		}
@@ -446,7 +467,7 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 		}
 	}
 	if info.valid {
-		w.Reused = true
+		w.Reused, w.unused = true, l.Unused
 		if branch != l.Branch {
 			logf(log, "keeping the existing branch %s (requested %s)", l.Branch, branch)
 		}
@@ -462,13 +483,19 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 		if ok && l.Site != "" && l.Site != site.ID() {
 			p.leaveAt(ctx, l, log)
 		}
+		if ok && l.Site == site.ID() && l.Partial != "" {
+			if err = p.clearAtSite(ctx, site, l, log); err != nil {
+				return extension.Resource{}, err
+			}
+		}
 		if err = p.setAsideAt(ctx, cfg, site, ref, a.Owner, ok && l.Site == site.ID(), l, log); err != nil {
 			return extension.Resource{}, err
 		}
 		l = newLease(ref, ModeClone, cfg, "", a.Owner)
 		l.Repository, l.Site, l.Branch = cfg.Repository, site.ID(), branch
 		l.Path = filepath.Join(p.o.StateDir, "workspaces", ref)
-		if err = p.save(&l); err != nil {
+		l.Checked = &siteCheck{} // Until a run has it, nothing goes with it.
+		if err = p.making(&l); err != nil {
 			return extension.Resource{}, err
 		}
 		step(a.Request, cloningStep)
@@ -484,6 +511,11 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 			p.abandonAtSite(ctx, site, &l, log, cause)
 			return extension.Resource{}, cause
 		}
+		l.forgetLook()
+		if err = p.made(&l); err != nil {
+			p.abandonAtSite(ctx, site, &l, log, err)
+			return extension.Resource{}, err
+		}
 		// What git just cloned is the newest there is.
 		w.created, w.latest = true, info.upstream
 	}
@@ -497,6 +529,9 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 	}
 	ran, setupErr := p.setupAtSite(ctx, cfg, site, l.Path, a.Request)
 	w.SetupRan = ran
+	if setupErr != nil && ctx.Err() != nil {
+		return extension.Resource{}, setupCutOff(ctx)
+	}
 	if ran && setupErr == nil {
 		if info, err := p.info(ctx, site, l); err == nil && info.valid {
 			w.Head, w.snapshot = info.head, info.snapshot
@@ -506,13 +541,13 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 	res.Files = p.readAtSite(ctx, site, l.Path, a.Request.Files)
 	if setupErr != nil {
 		logf(log, "%s; the workspace is kept for inspection", setupErr)
-		l.State, l.Code = stateSetupFailed, "setup_failed"
+		l.State, l.Code, l.Unused = stateSetupFailed, "setup_failed", false
 		if err := p.save(&l); err != nil {
 			return extension.Resource{}, err
 		}
 		return res, fmt.Errorf("%w: %s", extension.ErrResourceSetup, setupErr)
 	}
-	l.State, l.Code = stateActive, ""
+	l.State, l.Code, l.Unused = stateActive, "", false
 	if err := p.save(&l); err != nil {
 		return extension.Resource{}, err
 	}
@@ -593,11 +628,12 @@ func (p *Provider) createAtSite(ctx context.Context, cfg Config, site extension.
 	if err := p.roomAtSite(ctx, cfg, site, kept, l); err != nil {
 		return false, err
 	}
+	dir := l.Path + partialAt + rand.Text()
 	create := func(seeded string) (string, error) {
-		return siteRun(ctx, site, siteTimeout, nil, siteScriptCreate, l.Path, cfg.Repository, cfg.Remote, l.Branch, cfg.BaseBranch, cfg.CloneFilter, version, seeded)
+		return siteRun(ctx, site, siteTimeout, nil, siteScriptCreate, dir, cfg.Repository, cfg.Remote, l.Branch, cfg.BaseBranch, cfg.CloneFilter, version, seeded, l.Path)
 	}
 	var out string
-	if seeded = kept.seed(ctx, l.Path); seeded {
+	if seeded = kept.seed(ctx, dir); seeded {
 		out, err = create("seeded")
 		if code := exitCode(err); code != 0 && code != 6 {
 			// The copy may be what is wrong, so it goes.
@@ -746,15 +782,33 @@ func (p *Provider) readAtSite(ctx context.Context, site extension.Site, path str
 // recorded as cleanup_failed for Reconcile.
 func (p *Provider) abandonAtSite(ctx context.Context, site extension.Site, l *lease, log io.Writer, cause error) {
 	logf(log, "%s", cause)
+	ctx, cancel := afterwards(ctx)
+	defer cancel()
 	if _, err := siteRun(ctx, site, siteTimeout, nil, siteScriptRemove, l.Path); err != nil && !errors.Is(err, extension.ErrSiteGone) {
 		// No run ever had it, so nothing of anyone's goes with it.
-		l.Checked = &siteCheck{}
+		l.Partial, l.Checked = partialMaking, &siteCheck{}
 		l.State, l.Code = stateCleanupFailed, "cleanup_failed"
 		_ = p.save(l)
 		logf(log, "couldn't clear the unfinished workspace; it will be removed later")
 		return
 	}
 	_ = p.drop(l.Ref)
+}
+
+// clearAtSite removes what an acquisition that was cut off was making at a
+// site, as makeWay does on the host. What can't be removed there is left to be
+// set aside. An error means the site couldn't be reached.
+func (p *Provider) clearAtSite(ctx context.Context, site extension.Site, l lease, log io.Writer) error {
+	_, err := siteRun(ctx, site, siteTimeout, nil, siteScriptRemove, l.Path)
+	switch {
+	case err == nil:
+		logf(log, "cleared the workspace an earlier try left unfinished at %s", site.ID())
+	case exitCode(err) != 0:
+		logf(log, "couldn't clear the workspace an earlier try left unfinished, so it is set aside: %s", err)
+	default:
+		return err
+	}
+	return nil
 }
 
 // leaveAt deals with the workspace a lease had at another site before
@@ -812,6 +866,13 @@ func (p *Provider) takeBack(ctx context.Context, site extension.Site, ref string
 	if err != nil || !ok || l.Site != site.ID() {
 		return lease{}, siteInfo{}, err
 	}
+	if l.Partial != "" {
+		// It was still being made when the Work moved on.
+		if err := p.clearAtSite(ctx, site, l, log); err != nil {
+			return lease{}, siteInfo{}, err
+		}
+		return lease{}, siteInfo{}, p.drop(left)
+	}
 	info, err := p.info(ctx, site, l)
 	if err != nil {
 		return lease{}, siteInfo{}, err
@@ -821,7 +882,7 @@ func (p *Provider) takeBack(ctx context.Context, site extension.Site, ref string
 	}
 	l.forgetLook()
 	l.Leaving = false
-	l.Ref, l.State, l.Code, l.Attempts, l.NextAttempt, l.RetentionOver, l.RetainUntil = ref, stateAcquiring, "", 0, time.Time{}, false, time.Time{}
+	l.Ref, l.State, l.Code, l.Attempts, l.NextAttempt, l.RetentionOver, l.RetainUntil = ref, statePreparing, "", 0, time.Time{}, false, time.Time{}
 	if err := p.save(&l); err != nil {
 		return lease{}, siteInfo{}, err
 	}
@@ -855,14 +916,14 @@ func siteBackoff(n int) time.Duration {
 
 // removeAtSite removes a lease's workspace at its site. Unless force, one
 // with uncommitted paths or unpushed commits stays, and kept says why. What
-// it held is kept on l (Checked).
+// it held is kept on l (Checked). One that was still being made goes unseen.
 func (p *Provider) removeAtSite(ctx context.Context, l *lease, force bool) (string, error) {
 	if !p.owned(l.Path) {
 		return "", nil
 	}
 	var site extension.Site
 	var err error
-	if force {
+	if force || l.Partial != "" {
 		if site, err = p.resolve(ctx, l.Site); err != nil {
 			return "", err
 		}
@@ -871,10 +932,7 @@ func (p *Provider) removeAtSite(ctx context.Context, l *lease, force bool) (stri
 		if site, info, err = p.look(ctx, l); err != nil {
 			return "", err
 		}
-		if !info.valid && !info.unreadable {
-			// Nothing is there any more.
-			return "", nil
-		}
+		// With nothing there any more, part of one may still be beside it.
 		if kept := info.kept(); kept != "" {
 			return kept, nil
 		}

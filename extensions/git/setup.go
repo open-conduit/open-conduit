@@ -175,6 +175,12 @@ func (p *Provider) runSetup(ctx context.Context, r extension.ResourceRequest, cf
 	if old, err := os.ReadFile(stamp); err == nil && strings.TrimSpace(string(old)) == sum {
 		return false, nil
 	}
+	// Until it is done again, no earlier success holds: setup that is cut off
+	// or fails leaves the workspace part way, whatever its inputs then go back
+	// to.
+	if err := os.Remove(stamp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("couldn't clear the setup stamp: %w", err)
+	}
 	logf(log, "running setup")
 	step(r, "running setup")
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.SetupTimeoutSeconds)*time.Second)
@@ -193,6 +199,13 @@ func (p *Provider) runSetup(ctx context.Context, r extension.ResourceRequest, cf
 		return true, fmt.Errorf("setup command failed: %s", firstLine(err.Error()))
 	}
 	return true, os.WriteFile(stamp, []byte(sum+"\n"), 0o644)
+}
+
+// setupCutOff is the error of an acquisition that ended while its setup ran, as
+// when the daemon stops. Setup didn't fail, so the lease isn't setup_failed: the
+// workspace stays, and the next acquisition runs setup again from the start.
+func setupCutOff(ctx context.Context) error {
+	return fmt.Errorf("setup was cut off: %w", ctx.Err())
 }
 
 // setupEnv is the provider's environment and the acquisition's HostEnv
