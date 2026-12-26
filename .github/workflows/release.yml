@@ -42,6 +42,10 @@ jobs:
   release:
     needs: verify
     runs-on: ubuntu-latest
+    # Lists each release as a deployment. The environment is open to main
+    # alone, so a dry run, which may be of a branch and deploys nothing, names
+    # none: an empty name is no environment.
+    environment: ${{ !inputs.dry_run && 'release' || '' }}
     permissions:
       contents: write
       # The container images: ghcr.io/open-conduit/open-conduit-gateway and the
