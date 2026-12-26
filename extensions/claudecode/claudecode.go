@@ -257,7 +257,8 @@ func (e *Executor) Resume(ctx context.Context, r extension.RunRequest, state dom
 
 // Recover adopts a verified live segment or returns its finished result. It
 // never launches a process; unknown, dead or unverifiable metadata returns
-// ErrNotAdoptable.
+// ErrNotAdoptable, and a sandbox or container that couldn't be asked about
+// the segment ErrAdoptionUnavailable.
 func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state domain.Payload) (extension.RunHandle, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -340,10 +341,10 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 				if rerr == nil {
 					return h, nil
 				}
-				return nil, errors.Join(extension.ErrNotAdoptable, err, rerr)
+				return nil, extension.AdoptionError(err, rerr)
 			}
 			if err != nil || !exit.Exited {
-				return nil, errors.Join(extension.ErrNotAdoptable, err)
+				return nil, extension.AdoptionError(err)
 			}
 			if err := writeFile(filepath.Join(rn.records, "exit"), []byte(strconv.Itoa(exit.ExitCode)+"\n")); err != nil {
 				return nil, err
@@ -357,7 +358,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 	// (ErrNotAccepting).
 	if r.Context.Container != nil {
 		if _, err := r.Context.Container.Adopt(ctx, true); err != nil {
-			return nil, errors.Join(extension.ErrNotAdoptable, err)
+			return nil, extension.AdoptionError(err)
 		}
 	} else if err := extension.AdoptSandboxed(ctx, r.Context.Sandbox, rn.pid); err != nil {
 		return nil, err
@@ -450,7 +451,7 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 	defer errLog.Close()
 	plan, err := r.Context.Container.Reattach(ctx, dir)
 	if err != nil {
-		return failed(errors.Join(extension.ErrNotAdoptable, err))
+		return failed(extension.AdoptionError(err))
 	}
 	if plan.Replays {
 		_ = out.Truncate(0)

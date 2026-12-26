@@ -63,7 +63,7 @@ Each has a `record_id`, which is the same when a record is sent again.
 | `work.created`, `work.transitioned` | Work, and its change of state. |
 | `execution.queued`, `.started`, `.resumed`, `.recovered` | An attempt created, then given to an executor. |
 | `execution.launch_phase`, `.launched` | Each step of a launch with its outcome and duration, and the launch itself. |
-| `execution.adoption_pending` | A recovery couldn't adopt a running process, with what was missing (`adoption.missing`) and how many tries have failed. |
+| `execution.adoption_pending` | A running process couldn't be adopted yet, by a recovery or after its extension restarted, with what was missing (`adoption.missing`) and how many tries have failed. |
 | `execution.parked`, `.completed`, `.failed`, `.waiting`, `.handoff`, `.cancelled` | How a turn ended, with its duration, trigger and usage. |
 | `execution.stop_confirmed` | The process is known to have stopped. |
 | `execution.retention_expired`, `.artifacts_dropped` | Content expired, or a result named content that had already gone. |

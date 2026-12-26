@@ -3,6 +3,7 @@ package extension_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,6 +208,28 @@ func TestContainerReattach(t *testing.T) {
 				}
 				if tc.wantNone && len(p.asked) != 0 {
 					t.Errorf("the provider was asked to reattach: %+v", p.asked)
+				}
+			})
+		}
+	})
+	// A provider that couldn't answer, or says it couldn't reattach just then,
+	// decides nothing: the same reattach is good once it can.
+	t.Run("a_provider_that_cant_tell_decides_nothing", func(t *testing.T) {
+		for name, fail := range map[string]func(*reattaching, error){
+			"inspect":  func(p *reattaching, err error) { p.inspectErr = err },
+			"reattach": func(p *reattaching, err error) { p.refuse = err },
+		} {
+			t.Run(name, func(t *testing.T) {
+				a, p := newContainerHost(t), &reattaching{fakeContainers: newFakeContainers(), record: record}
+				b, bh, _ := successor(t, p, launchedIn(t, a, p))
+				run := filepath.Join(bh.runRoot, "k", "n")
+				fail(p, fmt.Errorf("%w: the machine is unreachable", extension.ErrAdoptionUnavailable))
+				if _, err := b.Reattach(ctx, run); !extension.AdoptionUnavailable(err) {
+					t.Fatalf("reattach: %v, want ErrAdoptionUnavailable", err)
+				}
+				fail(p, nil)
+				if _, err := b.Reattach(ctx, run); err != nil {
+					t.Fatalf("reattach once the provider answers: %v", err)
 				}
 			})
 		}

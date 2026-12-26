@@ -1,9 +1,11 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -152,6 +154,101 @@ func TestALostBundleIsReplacedWithinTheStartGrace(t *testing.T) {
 			if want := taken.Add(h.d.o.BackupInterval); !h.d.backups.next.Equal(want) || h.d.backups.deferred {
 				t.Fatalf("next backup %v, want %v", h.d.backups.next, want)
 			}
+		})
+	}
+}
+
+// wantLost checks the time doctor gives for the lost bundle.
+func (h *ephemeralHost) wantLost(when string, taken time.Time) {
+	h.t.Helper()
+	c := h.doctor()
+	if c.Code != "ship_failed" || len(c.Items) != 1 || !strings.Contains(c.Items[0], " "+taken.Format(time.RFC3339)+" was lost with the backup directory") {
+		h.t.Fatalf("doctor %s: %+v, want the bundle of %v lost", when, c, taken)
+	}
+}
+
+// A failed upload puts the shipment off to its retry. Doctor and the log still
+// date the lost bundle by when it was taken, whatever starts come after, until
+// a shipment lands.
+func TestALostBundleIsDatedByWhenItWasTaken(t *testing.T) {
+	h := newEphemeralHost(t)
+	var log bytes.Buffer
+	h.d.log = slog.New(slog.NewTextHandler(&log, nil))
+	taken := h.now
+	h.loseBundle()
+	h.wantLost("after the loss", taken)
+	if want := "bundle_taken=" + taken.Format("2006-01-02T15:04:05.000Z"); !strings.Contains(log.String(), want) {
+		t.Fatalf("the log doesn't say %s:\n%s", want, log.String())
+	}
+	h.restartEmpty(time.Minute)
+	h.wantLost("after another start", taken)
+	h.restartEmpty(backupRetry)
+	h.wantLost("after a start past the failed upload's retry", taken)
+
+	// The bundle that makes up for it is lost the same way: the destination
+	// has been behind since the first.
+	second := h.now
+	log.Reset()
+	h.loseBundle()
+	h.wantLost("after a second loss", taken)
+	if want := "bundle_taken=" + second.Format("2006-01-02T15:04:05.000Z"); !strings.Contains(log.String(), want) {
+		t.Fatalf("the log doesn't say %s:\n%s", want, log.String())
+	}
+
+	h.restartEmpty(backupStartGrace)
+	third := h.now
+	h.pass()
+	h.want("after the grace", third)
+	h.restartEmpty(time.Minute)
+	if c := h.doctor(); c.Code != "not_yet_shipped" {
+		t.Fatalf("doctor once a shipment landed: %+v", c)
+	}
+}
+
+// A shipment a retry put off keeps its bundle's time across a start that still
+// has the bundle.
+func TestAnOwedBundleKeepsItsTimeAcrossAStart(t *testing.T) {
+	h := newEphemeralHost(t)
+	taken := h.now
+	h.m.failPut = func(string) error { return errors.New("bucket refused") }
+	h.pass()
+	h.start(time.Minute, h.d.o.BackupDir)
+	h.restartEmpty(time.Minute)
+	h.wantLost("after the loss", taken)
+}
+
+// Versions before the bundle's time was stored kept only when the shipment was
+// next due, and copied that for a loss.
+func TestAnOlderShipmentRecordIsDatedByTheLastBackup(t *testing.T) {
+	for name, record := range map[string]func(taken time.Time) string{
+		"owed, never tried": func(taken time.Time) string {
+			return `{"next_due":"` + taken.Format(time.RFC3339) + `"}`
+		},
+		"owed, waiting for a retry": func(taken time.Time) string {
+			return `{"next_due":"` + taken.Add(backupRetry).Format(time.RFC3339) + `"}`
+		},
+		"lost after a failed upload": func(taken time.Time) string {
+			return `{"next_due":"0001-01-01T00:00:00Z","lost":"` + taken.Add(backupRetry).Format(time.RFC3339) + `"}`
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newEphemeralHost(t)
+			taken := h.now
+			h.m.failPut = func(string) error { return errors.New("bucket refused") }
+			h.pass()
+			if err := h.d.coord.Transact(context.Background(), storage.Guard{Now: h.now}, func(tx storage.Tx) error {
+				return tx.Put(dutyNamespace, dutyShipment, []byte(record(taken)))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			h.restartEmpty(time.Minute)
+			h.wantLost("after the upgrade", taken)
+			h.restartEmpty(backupStartGrace)
+			h.wantLost("after another start", taken)
+			// A bundle that fails too stores the time anew.
+			h.pass()
+			h.restartEmpty(time.Minute)
+			h.wantLost("after a second loss", taken)
 		})
 	}
 }

@@ -238,7 +238,7 @@ The `Host` client (`ctx.host`) makes every call the Go SDK's does, under the sam
   `run` saves its continuity state with `persistRecovery`, then launches, then returns.
   `recover` adopts an attempt without launching anything, and saves the same state again.
   The signal given to a handle's `wait` aborts when the host stops observing, which doesn't end the attempt, and the host may wait again.
-  Throw `Code.NotAdoptable` when there is nothing to adopt, `Code.NotAccepting` from `inject` only when the Event was definitely not delivered, `Code.NotLive` from `live` and `Code.NothingToAttach` from `attach`.
+  Throw `Code.NotAdoptable` when there is nothing to adopt, `Code.AdoptionUnavailable` when you can't tell yet (let one a broker throws through), `Code.NotAccepting` from `inject` only when the Event was definitely not delivered, `Code.NotLive` from `live` and `Code.NothingToAttach` from `attach`.
   If a sandbox or container broker refuses a launch, an adoption or a reattach, nothing may run.
   The SDK refuses an invalid result as `invalid`, and a named usage unit can't be one the host counts itself.
   What `folderConfig` throws refuses the binding as `invalid`, without its text.

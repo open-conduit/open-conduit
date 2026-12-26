@@ -468,12 +468,14 @@ func TestContainerRecover(t *testing.T) {
 			t.Fatalf("stop: %v, want gone confirmed as not running", err)
 		}
 	})
-	t.Run("daemon_unreachable_blocks_replacement", func(t *testing.T) {
+	t.Run("daemon_unreachable_blocks_replacement_and_decides_nothing", func(t *testing.T) {
 		h, f := newContainerHost(t), newFakeContainers()
 		pin := launched(t, h, f)
 		f.inspectErr = errors.New("cannot connect")
-		if _, err := h.bind(f, cfg, pin).Adopt(ctx, true); !errors.Is(err, extension.ErrNotAdoptable) {
-			t.Fatalf("adopt: %v, want ErrNotAdoptable", err)
+		for _, alive := range []bool{true, false} {
+			if _, err := h.bind(f, cfg, pin).Adopt(ctx, alive); !extension.AdoptionUnavailable(err) || !errors.Is(err, extension.ErrContainerUnconfirmed) {
+				t.Fatalf("adopt: %v, want ErrAdoptionUnavailable, unconfirmed", err)
+			}
 		}
 		if err := extension.StopContainer(ctx, f, pin, h.records, time.Second); !errors.Is(err, extension.ErrContainerUnconfirmed) {
 			t.Fatalf("stop: %v, want ErrContainerUnconfirmed", err)
@@ -484,8 +486,8 @@ func TestContainerRecover(t *testing.T) {
 		pin := launched(t, h, f)
 		f.daemon = "daemon-2"
 		delete(f.containers, "c1")
-		if _, err := h.bind(f, cfg, pin).Adopt(ctx, false); !errors.Is(err, extension.ErrNotAdoptable) {
-			t.Fatalf("adopt: %v, want ErrNotAdoptable", err)
+		if _, err := h.bind(f, cfg, pin).Adopt(ctx, false); !errors.Is(err, extension.ErrNotAdoptable) || extension.AdoptionUnavailable(err) {
+			t.Fatalf("adopt: %v, want ErrNotAdoptable: another daemon will never know the container", err)
 		}
 		if err := extension.StopContainer(ctx, f, pin, h.records, time.Second); !errors.Is(err, extension.ErrContainerUnconfirmed) {
 			t.Fatalf("stop: %v, want ErrContainerUnconfirmed: gone from another daemon proves nothing", err)

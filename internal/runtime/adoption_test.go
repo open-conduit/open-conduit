@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -61,6 +62,25 @@ var lookups = map[string]func(o *runtime.SchedulerOptions, down func() bool){
 	},
 }
 
+// adoptions are the ways an adoption can stay undecided: one of the lookups
+// fails, or, with asks, they all work and the executor can't tell what to make
+// of a run it launched in a container, in a sandbox or in neither (#1549).
+type adoption struct {
+	missing string
+	asks    bool
+}
+
+func adoptions() map[string]adoption {
+	all := map[string]adoption{}
+	for missing := range lookups {
+		all[missing] = adoption{missing: missing}
+	}
+	for _, missing := range []string{domain.FailureContainer, domain.FailureSandbox, domain.FailureExecutor} {
+		all["executor can't tell/"+missing] = adoption{missing: missing, asks: true}
+	}
+	return all
+}
+
 // adoptionFixture is a scheduler whose step named by missing fails while down
 // says so, a turn limit of ten minutes, and the clock and timers to run it by.
 type adoptionFixture struct {
@@ -70,6 +90,45 @@ type adoptionFixture struct {
 	timers   *runtime.Timers
 	down     bool
 }
+
+// newUndecidedFixture is the adoptionFixture of one of adoptions. The
+// executor's Recover is recovers, once it can tell.
+func newUndecidedFixture(t *testing.T, a adoption, recovers func(context.Context, extension.RunRequest, domain.Payload) (extension.RunHandle, error)) *adoptionFixture {
+	t.Helper()
+	if !a.asks {
+		f := newAdoptionFixture(t, a.missing)
+		f.executor.OnRecover = recovers
+		return f
+	}
+	f := newAdoptionFixture(t, domain.FailureSecret)
+	f.options.Secrets = nil
+	switch a.missing {
+	case domain.FailureContainer:
+		f.options.Container = func(_ context.Context, _ runtime.AttemptState, r extension.ResourceBroker, _ map[string]string, _ func(extension.ContainerPin) error) (runtime.ContainerBinding, error) {
+			return runtime.ContainerBinding{Broker: pinningContainers{}, Resources: r}, nil
+		}
+	case domain.FailureSandbox:
+		f.options.Sandbox = func(_ context.Context, _ runtime.AttemptState, r extension.ResourceBroker, _ func(extension.SandboxPlan) error) (extension.SandboxBroker, extension.ResourceBroker, error) {
+			return idleSandbox{}, r, nil
+		}
+	}
+	f.executor.OnRecover = func(ctx context.Context, r extension.RunRequest, state domain.Payload) (extension.RunHandle, error) {
+		if f.down {
+			return nil, fmt.Errorf("%w: docker is slow", extension.ErrAdoptionUnavailable)
+		}
+		return recovers(ctx, r, state)
+	}
+	return f
+}
+
+// idleSandbox stands for a binding's sandbox, which the fixture's executor
+// doesn't ask.
+type idleSandbox struct{}
+
+func (idleSandbox) Plan(context.Context, extension.SandboxNeeds, extension.SandboxLaunch) (extension.SandboxPlan, error) {
+	return extension.SandboxPlan{}, extension.ErrSandboxUnavailable
+}
+func (idleSandbox) Adopt(context.Context, int) error { return nil }
 
 func newAdoptionFixture(t *testing.T, missing string) *adoptionFixture {
 	t.Helper()
@@ -115,39 +174,40 @@ func (a *adoptionFixture) leaseCheck(t *testing.T) runtime.Check {
 	return runtime.Check{}
 }
 
-// TestRecoveryLooksUpAgain (#1425): a lookup that fails while a run is being
-// recovered says nothing about the run, so the attempt stays running and the
+// TestRecoveryLooksUpAgain (#1425, #1549): a lookup that fails while a run is
+// being recovered, or an executor that can't tell, says nothing about the run,
+// so the attempt stays running and the
 // next recovery adopts the same process, or takes the result of one that had
 // finished. No retry is spent, nothing is stopped, and doctor names what was
 // missing until then.
 func TestRecoveryLooksUpAgain(t *testing.T) {
-	for missing := range lookups {
+	for of, a := range adoptions() {
+		missing := a.missing
 		for _, finished := range []bool{false, true} {
-			name := missing + "/working"
+			name := of + "/working"
 			if finished {
-				name = missing + "/finished"
+				name = of + "/finished"
 			}
 			t.Run(name, func(t *testing.T) {
 				ctx := context.Background()
-				f := newAdoptionFixture(t, missing)
+				working := make(chan struct{})
+				if finished {
+					close(working)
+				}
+				f := newUndecidedFixture(t, a, func(_ context.Context, r extension.RunRequest, state domain.Payload) (extension.RunHandle, error) {
+					return &schedulerHandle{WaitFn: func(context.Context) (extension.Result, error) {
+						<-working
+						return extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted, Summary: "done while the daemon was away"}}, nil
+					}}, r.PersistRecovery(state)
+				})
 				work := seedSchedulerWork(t, f.RuntimeFixture, "kept")
 				first, err := newTestScheduler(t, f.RuntimeFixture, f.options).Start(ctx, work)
 				if err != nil {
 					t.Fatal(err)
 				}
 				id := first.Lease.ExecutionID
-				working := make(chan struct{})
-				if finished {
-					close(working)
-				}
-				f.executor.OnRecover = func(_ context.Context, r extension.RunRequest, state domain.Payload) (extension.RunHandle, error) {
-					return &schedulerHandle{WaitFn: func(context.Context) (extension.Result, error) {
-						<-working
-						return extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted, Summary: "done while the daemon was away"}}, nil
-					}}, r.PersistRecovery(state)
-				}
 
-				// The next daemon recovers it, and one lookup fails.
+				// The next daemon recovers it, and can't decide.
 				s := newTestScheduler(t, f.RuntimeFixture, f.options)
 				f.Clock.Advance(time.Minute)
 				f.down = true
@@ -185,8 +245,12 @@ func TestRecoveryLooksUpAgain(t *testing.T) {
 				if err = s.Observe(ctx, launched[0]); err != nil {
 					t.Fatal(err)
 				}
-				if runs, recoveries, _, _ := f.executor.Counts(); runs != 1 || recoveries != 1 {
-					t.Fatalf("%d runs and %d recoveries, want one of each", runs, recoveries)
+				asked := 1
+				if a.asks {
+					asked = 2
+				}
+				if runs, recoveries, _, _ := f.executor.Counts(); runs != 1 || recoveries != asked {
+					t.Fatalf("%d runs and %d recoveries, want one and %d", runs, recoveries, asked)
 				}
 				routingRead(t, f.RuntimeFixture, func(tx storage.Tx) error {
 					xs, err := tx.ListExecutions(work)
@@ -243,15 +307,15 @@ func TestLaunchStillFailsOnALookup(t *testing.T) {
 // the lease when the limit falls or has let it go, so timing the attempt out
 // has to recover it too.
 func TestRecoveryEndsAtTheTurnsLimit(t *testing.T) {
-	for missing := range lookups {
+	for of, a := range adoptions() {
 		for _, held := range []bool{false, true} {
-			name := missing + "/lease let go"
+			name := of + "/lease let go"
 			if held {
-				name = missing + "/lease held"
+				name = of + "/lease held"
 			}
 			t.Run(name, func(t *testing.T) {
 				ctx := context.Background()
-				f := newAdoptionFixture(t, missing)
+				f := newUndecidedFixture(t, a, nil)
 				work := seedSchedulerWork(t, f.RuntimeFixture, "gone")
 				s := newTestScheduler(t, f.RuntimeFixture, f.options)
 				first, err := s.Start(ctx, work)
@@ -303,12 +367,166 @@ func TestRecoveryEndsAtTheTurnsLimit(t *testing.T) {
 				if poll, _, _ = f.recover(t, s); len(poll.Stops) != 1 || poll.Stops[0].ExecutionID != id || poll.Stops[0].Epoch != state.Epoch {
 					t.Fatalf("stops %+v, want the host told to stop %s", poll.Stops, id)
 				}
-				if runs, recoveries, _, _ := f.executor.Counts(); runs != 1 || recoveries != 0 {
-					t.Fatalf("%d runs and %d recoveries, want the executor asked for neither again", runs, recoveries)
+				asked := 0
+				if a.asks {
+					asked = len(waits)
+				}
+				if runs, recoveries, _, _ := f.executor.Counts(); runs != 1 || recoveries != asked {
+					t.Fatalf("%d runs and %d recoveries, want one and %d", runs, recoveries, asked)
 				}
 			})
 		}
 	}
+}
+
+// TestARunItsHandleLostIsRecovered (#1549): a handle whose extension restarted
+// under the run, and couldn't tell whether it can be adopted again, ends
+// nothing. The attempt waits as one a recovery couldn't adopt does, on record
+// and named by doctor, and the next recovery adopts the same run. The recovery
+// is a segment of its own however many tries it takes, each time the run is
+// lost. The negative case: a handle that says the run is gone ends the attempt.
+func TestARunItsHandleLostIsRecovered(t *testing.T) {
+	for _, missing := range []string{domain.FailureContainer, domain.FailureSandbox, domain.FailureExecutor} {
+		t.Run(missing, func(t *testing.T) {
+			ctx := context.Background()
+			lost, waits := fmt.Errorf("%w: docker is slow", extension.ErrAdoptionUnavailable), 0
+			handle := &schedulerHandle{WaitFn: func(context.Context) (extension.Result, error) {
+				if waits++; waits <= 2 {
+					return extension.Result{}, lost
+				}
+				return extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted, Summary: "carried on"}}, nil
+			}}
+			f := newUndecidedFixture(t, adoption{missing: missing, asks: true}, func(_ context.Context, r extension.RunRequest, state domain.Payload) (extension.RunHandle, error) {
+				return handle, r.PersistRecovery(state)
+			})
+			f.executor.OnRun = func(_ context.Context, r extension.RunRequest) (extension.RunHandle, error) {
+				return handle, r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)})
+			}
+			s := newTestScheduler(t, f.RuntimeFixture, f.options)
+			held, err := s.Start(ctx, seedSchedulerWork(t, f.RuntimeFixture, "lost"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := held.Lease.ExecutionID
+			// pending checks what is on record after a try, then lets the lease go.
+			pending := func(err error, tries, segments int, after time.Duration) {
+				t.Helper()
+				var p *runtime.AdoptionPendingError
+				if !errors.As(err, &p) || p.Missing != missing || p.RetryAfter != after {
+					t.Fatalf("%v, want the adoption pending on %s for %s", err, missing, after)
+				}
+				state, err := s.InspectAttempt(ctx, id)
+				if err != nil || state.Result != nil || state.Adoption == nil || state.Adoption.Missing != missing || state.Adoption.Tries != tries || len(state.Segments) != segments {
+					t.Fatalf("attempt %+v (%v), want it unended after %d tries in %d segments", state, err, tries, segments)
+				}
+				if c := f.leaseCheck(t); c.Code != "adoption_pending" || len(c.Items) != 1 || !strings.Contains(c.Items[0], missing) {
+					t.Fatalf("doctor %+v, want the attempt and %s", c, missing)
+				}
+				if err = s.Release(ctx, held.Lease); err != nil {
+					t.Fatal(err)
+				}
+			}
+			recovered := func() error {
+				t.Helper()
+				_, launched, errs := f.recover(t, s)
+				if len(errs) != 1 || launched[0].Lease.ExecutionID != id {
+					t.Fatalf("recovered %+v (%v), want the same attempt", launched, errs)
+				}
+				held = launched[0]
+				return errs[0]
+			}
+			segments := 1
+			for range 2 {
+				pending(s.Observe(ctx, held), 1, segments, 5*time.Second)
+				segments++
+				f.down = true
+				pending(recovered(), 2, segments, 10*time.Second)
+				pending(recovered(), 3, segments, 20*time.Second)
+				f.down = false
+				if err = recovered(); err != nil {
+					t.Fatal(err)
+				}
+				if state, err := s.InspectAttempt(ctx, id); err != nil || state.LaunchState != "running" || state.Adoption != nil || len(state.Segments) != segments {
+					t.Fatalf("attempt %+v (%v), want it running in %d segments", state, err, segments)
+				}
+			}
+			if err = s.Observe(ctx, held); err != nil {
+				t.Fatal(err)
+			}
+			if state, err := s.InspectAttempt(ctx, id); err != nil || state.Result == nil || state.Result.Outcome.Summary != "carried on" {
+				t.Fatalf("attempt %+v (%v), want the run's own result", state, err)
+			}
+			if runs, _, _, _ := f.executor.Counts(); runs != 1 {
+				t.Fatalf("%d runs, want the one", runs)
+			}
+		})
+	}
+	t.Run("gone", func(t *testing.T) {
+		f := newAdoptionFixture(t, domain.FailureSecret)
+		s := newTestScheduler(t, f.RuntimeFixture, f.options)
+		a, err := s.Start(context.Background(), seedSchedulerWork(t, f.RuntimeFixture, "gone"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Handle = &schedulerHandle{Err: errors.Join(extension.ErrNotAdoptable, extension.ErrAdoptionUnavailable)}
+		if err = s.Observe(context.Background(), a); err == nil || errors.Is(err, runtime.ErrAdoptionPending) {
+			t.Fatalf("%v, want the attempt ended", err)
+		}
+		if state, err := s.InspectAttempt(context.Background(), a.Lease.ExecutionID); err != nil || state.Result == nil || state.Adoption != nil {
+			t.Fatalf("attempt %+v (%v), want it failed", state, err)
+		}
+	})
+}
+
+// TestARefusedAdoptionEndsTheAttempt: the negative case. An executor that
+// refuses the run ends the attempt at once and leaves it to be stopped, as
+// does one that wraps what it couldn't tell in a refusal, and only a recovery
+// is asked again: a launch that fails so has failed.
+func TestARefusedAdoptionEndsTheAttempt(t *testing.T) {
+	ended := func(t *testing.T, f *adoptionFixture, s *runtime.Scheduler, id domain.ID, err error) {
+		t.Helper()
+		if err == nil || errors.Is(err, runtime.ErrAdoptionPending) {
+			t.Fatalf("%v, want the attempt ended", err)
+		}
+		state, err := s.InspectAttempt(context.Background(), id)
+		if err != nil || state.Result == nil || !strings.Contains(string(state.Result.Outcome.Data.Data), domain.FailureExecutor) || state.Excluded || state.Adoption != nil {
+			t.Fatalf("attempt %+v (%v), want it failed and still to be stopped", state, err)
+		}
+		if retry, err := s.RetryStatus(context.Background(), "work/refused"); err != nil || retry.FailureCount != 1 {
+			t.Fatalf("retry %+v (%v), want one failure counted", retry, err)
+		}
+	}
+	for name, refusal := range map[string]error{
+		"refused":                       extension.ErrNotAdoptable,
+		"refused for want of an answer": errors.Join(extension.ErrNotAdoptable, extension.ErrAdoptionUnavailable),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newUndecidedFixture(t, adoption{missing: domain.FailureContainer, asks: true},
+				func(context.Context, extension.RunRequest, domain.Payload) (extension.RunHandle, error) {
+					return nil, refusal
+				})
+			s := newTestScheduler(t, f.RuntimeFixture, f.options)
+			first, err := s.Start(context.Background(), seedSchedulerWork(t, f.RuntimeFixture, "refused"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Clock.Advance(time.Minute)
+			_, _, errs := f.recover(t, s)
+			if len(errs) != 1 {
+				t.Fatalf("recoveries %v, want one", errs)
+			}
+			ended(t, f, s, first.Lease.ExecutionID, errs[0])
+		})
+	}
+	t.Run("launch", func(t *testing.T) {
+		f := newAdoptionFixture(t, domain.FailureSecret)
+		f.executor.OnRun = func(context.Context, extension.RunRequest) (extension.RunHandle, error) {
+			return nil, extension.ErrAdoptionUnavailable
+		}
+		s := newTestScheduler(t, f.RuntimeFixture, f.options)
+		a, err := s.Start(context.Background(), seedSchedulerWork(t, f.RuntimeFixture, "refused"))
+		ended(t, f, s, a.Lease.ExecutionID, err)
+	})
 }
 
 // TestAnAgentThatCannotBeAdoptedCarriesOnAfterItsLimit: an executor that can

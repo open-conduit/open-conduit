@@ -207,8 +207,8 @@ func (d *daemon) backupCheck(context.Context) runtime.Check {
 	for _, c := range configured {
 		r, ok := b.shipped[c]
 		switch {
-		case !ok && !b.lostShipment.IsZero():
-			failed = append(failed, c+": the bundle owed to it since "+b.lostShipment.UTC().Format(time.RFC3339)+" was lost with the backup directory; the next scheduled bundle is shipped instead")
+		case !ok && !b.lostTaken.IsZero():
+			failed = append(failed, c+": the bundle taken at "+b.lostTaken.UTC().Format(time.RFC3339)+" was lost with the backup directory; the next scheduled bundle is shipped instead")
 		case !ok:
 			waiting = append(waiting, c)
 		case r.problem != "":
@@ -500,20 +500,24 @@ func (d *daemon) shipBundle(ctx context.Context, name string) {
 		}
 	}
 	now := d.now()
-	names, _, _ := scheduledBundles(d.o.BackupDir)
+	newest := name
+	if names, _, _ := scheduledBundles(d.o.BackupDir); len(names) > 0 {
+		newest = names[len(names)-1]
+	}
 	b.mu.Lock()
 	b.settle(name, results)
 	if !failed {
-		b.lostShipment = time.Time{}
+		b.lostTaken = time.Time{}
 	}
 	switch {
-	case len(names) > 0 && names[len(names)-1] != name:
+	case newest != name:
 		b.shipDue = now
 	case failed:
 		b.shipDue = now.Add(min(backupRetry, d.o.BackupInterval))
 	default:
 		b.shipDue = time.Time{}
 	}
+	b.shipTaken, _ = bundleTime(newest)
 	b.mu.Unlock()
 	// Not ctx: an upload that a shutdown cut short still records its retry.
 	d.storeShipDue(context.WithoutCancel(ctx))

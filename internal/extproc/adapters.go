@@ -996,8 +996,10 @@ type remoteHandle struct {
 // the execution with executor.recover and the last metadata persisted
 // through this run (never by reattaching to the old process), under the
 // same lease-fenced persistence, so a superseded observer is fenced by the
-// scheduler. ErrNotAdoptable, or a crash before anything was persisted, is
-// returned for the scheduler's stop-and-retry policy.
+// scheduler. When the restarted extension can't tell whether the run can be
+// adopted, that is returned too (ErrAdoptionUnavailable), for the scheduler to
+// record and recover the run again. ErrNotAdoptable, or a crash before
+// anything was persisted, is returned for its stop-and-retry policy.
 func (h *remoteHandle) Wait(ctx context.Context) (extension.Result, error) {
 	fail := func(err error) (extension.Result, error) {
 		if ctx.Err() == nil {

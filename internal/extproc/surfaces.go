@@ -769,8 +769,14 @@ func (p *remoteSandbox) Plan(ctx context.Context, owner extension.ResourceOwner,
 	return out.Extension(), nil
 }
 
+// Adopt's failure is a refusal, unless the package said it couldn't tell or
+// went before it answered.
 func (p *remoteSandbox) Adopt(ctx context.Context, plan extension.SandboxPlan, parent, root int) error {
-	if err := p.r.p.Call(ctx, "sandbox_provider.adopt", protocol.SandboxProviderAdoptParams{Type: p.typ, Plan: protocol.FromSandboxPlan(plan), Parent: parent, Root: root}, nil); err != nil {
+	err := p.r.p.Call(ctx, "sandbox_provider.adopt", protocol.SandboxProviderAdoptParams{Type: p.typ, Plan: protocol.FromSandboxPlan(plan), Parent: parent, Root: root}, nil)
+	if errors.Is(err, protocol.ErrTransport) {
+		return errors.Join(extension.ErrAdoptionUnavailable, sandboxErr(err))
+	}
+	if err != nil {
 		return sandboxErr(err)
 	}
 	return nil
