@@ -2,11 +2,16 @@ package bootstrap
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,5 +169,127 @@ func TestAReleaseEndsTheStopAStartKeepsTo(t *testing.T) {
 	}
 	if out, err = LastStopIn(ctx, at); err != nil || out.ReleasedAt == nil || out.StartedAfter != nil {
 		t.Fatalf("last stop after the release: %+v, %v", out, err)
+	}
+}
+
+// recordStop records a stop while quiescent of the daemon that last started
+// on the state at location, which has exited, and returns its instance.
+func recordStop(t *testing.T, backend storage.Backend, location string) string {
+	t.Helper()
+	ctx := context.Background()
+	db, err := backend.Open(ctx, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var started startMarker
+	if err = db.Transact(ctx, storage.Guard{Now: time.Now()}, func(tx storage.Tx) error {
+		raw, err := tx.Get(stopNamespace, startKey)
+		if err != nil {
+			return err
+		}
+		if err = json.Unmarshal(raw, &started); err != nil {
+			return err
+		}
+		if raw, err = json.Marshal(management.QuiescenceStopRecord{StoppedAt: started.At.Add(time.Second), Instance: started.Instance}); err != nil {
+			return err
+		}
+		return tx.Put(stopNamespace, stopKey, raw)
+	}); err != nil {
+		t.Fatalf("recording the stop: %v", err)
+	}
+	return started.Instance
+}
+
+// A daemon that stopped while quiescent on shared state at an older format
+// is woken by a newer binary: `quiescence release` refuses to raise the
+// format and names the start that releases the stop, and that start keeps a
+// bundle, raises the format, records the release and runs. Any other start
+// parks and changes nothing, one that names another stop included, so the
+// flag left in place releases no later stop.
+func TestAStartReleasesTheStopItNamesOnOlderState(t *testing.T) {
+	root, err := os.MkdirTemp("", "oc-release-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	ctx := context.Background()
+	location := filepath.Join(root, "shared.db")
+	backend := sharedSQLite{sqlite.Backend}
+	end := func(d *servedDaemon) {
+		t.Helper()
+		d.cancel()
+		if err := <-d.done; err != nil {
+			t.Fatalf("a daemon's clean stop: %v\n%s", err, d.log.text())
+		}
+	}
+	start := func(release string) *servedDaemon {
+		return serveShared(t, root, "a", location, nil, func(o *Options) { o.AfterStop, o.ReleaseStop = AfterStopPark, release })
+	}
+	parks := func(release string) {
+		t.Helper()
+		log := &signalWriter{want: "has not been released; parking", seen: make(chan struct{})}
+		d := serveShared(t, root, "a", location, nil, func(o *Options) { o.AfterStop, o.ReleaseStop, o.Log = AfterStopPark, release, log })
+		d.log = log
+		await(t, d, log.seen, "a start told to release "+fmt.Sprintf("%q", release)+" parking")
+		end(d)
+	}
+
+	first := start("")
+	await(t, first, first.ready, "the first daemon serving")
+	end(first)
+	stopped := recordStop(t, backend, location)
+	db, err := sql.Open("sqlite", location+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	older := sqlite.RecordFormat - 1
+	if _, err := db.Exec(`UPDATE metadata SET value=? WHERE key='record_format'`, fmt.Sprint(older)); err != nil {
+		t.Fatal(err)
+	}
+	// untouched fails unless the state is as the older binary left it.
+	untouched := func(after string) {
+		t.Helper()
+		var format uint32
+		if err := db.QueryRow(`SELECT CAST(value AS INTEGER) FROM metadata WHERE key='record_format'`).Scan(&format); err != nil {
+			t.Fatal(err)
+		}
+		if names, _ := upgradeBundles(filepath.Join(first.state, "backups")); format != older || len(names) != 0 {
+			t.Fatalf("%s left format %d (was %d) and bundles %v", after, format, older, names)
+		}
+	}
+
+	if out, err := ReleaseStop(ctx, first.state); !errors.Is(err, storage.ErrInvalid) || !strings.Contains(err.Error(), "--release-stop "+stopped) || out.ReleasedAt != nil {
+		t.Fatalf("release on an older format: %+v, %v", out, err)
+	}
+	untouched("a refused release")
+	parks("")
+	untouched("a start with no --release-stop")
+	parks("open-conduit/another/1/00")
+	untouched("a start naming another stop")
+
+	second := start(stopped)
+	await(t, second, second.ready, "the start told to release the stop serving")
+	var format uint32
+	if err := db.QueryRow(`SELECT CAST(value AS INTEGER) FROM metadata WHERE key='record_format'`).Scan(&format); err != nil || format != sqlite.RecordFormat {
+		t.Fatalf("format %d after the start, want %d: %v", format, sqlite.RecordFormat, err)
+	}
+	if names, _ := upgradeBundles(filepath.Join(second.state, "backups")); len(names) != 1 {
+		t.Fatalf("pre-upgrade bundles %v", names)
+	}
+	end(second)
+	out, err := LastStop(ctx, second.state)
+	if err != nil || out.Stop == nil || out.Stop.Instance != stopped || out.ReleasedAt == nil || out.StartedAfter == nil || out.StartedAfter.Before(*out.ReleasedAt) {
+		t.Fatalf("last stop after the start that released it: %+v, %v", out, err)
+	}
+
+	// The flag is still in the deployment when that daemon stops too.
+	if again := recordStop(t, backend, location); again == stopped {
+		t.Fatalf("two starts share the instance %s", again)
+	}
+	parks(stopped)
+	if out, err = LastStop(ctx, second.state); err != nil || out.ReleasedAt != nil || out.StartedAfter != nil {
+		t.Fatalf("the later stop: %+v, %v", out, err)
 	}
 }

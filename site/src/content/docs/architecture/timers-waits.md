@@ -139,6 +139,19 @@ To wake the daemon at T:
 On the probe listener (`--probe-addr`), a parked daemon is alive (`/livez` answers `200`) and not ready (`/readyz` answers `503 parked`), and `/stopped` serves the record of its stop.
 Point the manager's health check at `/livez`, or it will replace the parked copy.
 
+#### Upgrading a parked daemon
+
+A new version may write a newer record format, and only a start raises the stored one, because it keeps a bundle of the state first and waits for a live holder.
+Until one has, the new version's `quiescence release` is refused and exits 1.
+On shared state, such as PostgreSQL, a start that parks doesn't raise it either.
+
+So release the stop as part of the start: roll out the new version with `--release-stop INSTANCE` beside `--after-stop park`.
+`INSTANCE` is the stop's `instance`, which `quiescence last-stop`, `/stopped` and the refusal all give.
+That start raises the format, records the release and runs.
+
+The flag names one stop, so it can stay in the deployment: the daemon still parks after its next one.
+It works at the same format too, so a waker can use it in place of `quiescence release` every time.
+
 #### Reading the last stop
 
 The record is in the store, so a waker can read it with the daemon stopped or parked.
@@ -166,12 +179,13 @@ A change that would break a reader of it takes a new version:
 | `state_dir` | the state directory it was read through; absent when read from the store alone |
 | `stop` | the latest stop while quiescent, or `null` when there has been none: `stopped_at`, `instance`, `until` (T; absent when nothing is due), `next` (the obligation behind T), `obligations` (`duty`, `due`, `latest`) and `package_tasks` (`task`, `every_seconds`) |
 | `started_after` | the time of the latest start, when one came after the stop; absent otherwise |
-| `released_at` | when an operator released the stop (`quiescence release`), if one has; absent otherwise |
+| `released_at` | when an operator released the stop (`quiescence release` or `serve --release-stop`), if one has; absent otherwise |
 | `no_state` | `true` when the location holds no state at all yet (no daemon has opened it), so `stop` is `null`; absent otherwise |
 
 Both commands print the document whenever they could read the store, and print nothing to stdout when they fail (the store unreachable, the password refused), with the reason on stderr and exit 1.
 `last-stop` exits 0 only when there is a stop and no start since, and 1 with the document otherwise.
 `release` prints the same document, with `released_at` set when it released the stop, and exits 0 whenever the next start will run: once the stop is released, and when there is nothing to release (no state, no stop, or a start since).
 So a waker runs `release` before each start and goes ahead on exit 0, and retries or alerts on anything else.
+When it fails because an upgrade raises the record format, [release the stop as part of the start](#upgrading-a-parked-daemon) instead.
 A `no_state` it didn't expect usually means the location names the wrong store.
 The store's own layout (`core.host.stop`) is not part of the contract: read the document, not the store.

@@ -548,6 +548,9 @@ Under an orchestrator:
                                    of everything and park, for a manager that restarts any process
                                    that exits; a start parks too until open-conduit quiescence
                                    release
+  --release-stop INSTANCE          release that instance's stop as part of this start, and run
+                                   instead of parking, as after an upgrade that quiescence release
+                                   refuses; it names one stop, so it releases no later one
 
 Backups:
   --backup-interval 24h            take an online backup this often; 0 turns them off

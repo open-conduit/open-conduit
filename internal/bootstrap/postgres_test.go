@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -17,10 +16,8 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/internal/cli"
-	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/storage/postgres"
 	"github.com/open-conduit/open-conduit/internal/storage/postgres/postgrestest"
-	"github.com/open-conduit/open-conduit/storage"
 )
 
 // postgresLocation names an absent schema on the server
@@ -151,7 +148,6 @@ func TestAParkedStartOnPostgresTakesNoLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(root) })
-	ctx := context.Background()
 
 	first := serveBackend(t, root, "a", postgres.Name, location, nil)
 	await(t, first, first.ready, "the first daemon serving")
@@ -159,29 +155,7 @@ func TestAParkedStartOnPostgresTakesNoLease(t *testing.T) {
 	if err := <-first.done; err != nil {
 		t.Fatalf("the first daemon's clean stop: %v\n%s", err, first.log.text())
 	}
-	// The first daemon's stop while quiescent, after its own start.
-	db, err := postgres.Backend.Open(ctx, location)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = db.Transact(ctx, storage.Guard{Now: time.Now()}, func(tx storage.Tx) error {
-		raw, err := tx.Get(stopNamespace, startKey)
-		if err != nil {
-			return err
-		}
-		var started startMarker
-		if err := json.Unmarshal(raw, &started); err != nil {
-			return err
-		}
-		if raw, err = json.Marshal(management.QuiescenceStopRecord{StoppedAt: started.At.Add(time.Second), Instance: started.Instance}); err != nil {
-			return err
-		}
-		return tx.Put(stopNamespace, stopKey, raw)
-	})
-	_ = db.Close()
-	if err != nil {
-		t.Fatalf("recording the stop: %v", err)
-	}
+	recordStop(t, postgres.Backend, location)
 	lease := func() string {
 		t.Helper()
 		conn, err := sql.Open("pgx", location)
