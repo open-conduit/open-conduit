@@ -255,7 +255,7 @@ type ContainerForwarder interface {
 // (ForwardMaterial.Files) and the token at the run's token file. It never
 // goes in argv, the environment, ContainerCreated.Record or anything else
 // the host pins or records. An error fails the launch, or leaves the
-// recovered segment unadopted to be retried.
+// recovered segment to be adopted on a later try (ErrAdoptionUnavailable).
 type ContainerForwardDeliverer interface {
 	DeliverForward(ctx context.Context, ref ContainerRef, m ForwardMaterial) error
 }
@@ -475,7 +475,9 @@ type ContainerBroker interface {
 	// its wrapper alive (alive), the segment is adopted as it runs. With
 	// the wrapper dead, an exited container's exit is returned as the
 	// segment's result, once its output is collected (ContainerCollector).
-	// Anything else, a collect that fails among it, is ErrNotAdoptable.
+	// Anything else is ErrNotAdoptable, but for a provider that couldn't
+	// answer, collect or deliver the forward: that says nothing against the
+	// run, and is ErrAdoptionUnavailable.
 	Adopt(ctx context.Context, alive bool) (ContainerExit, error)
 	// Reattach gives a recovered segment whose wrapper is gone a new one
 	// for its pinned container, when the provider can reattach
@@ -489,7 +491,7 @@ type ContainerBroker interface {
 	// executor adds that to the copy it has (ContainerReattacher). The
 	// container must be the one pinned, and running or exited but not
 	// removed. Anything else is ErrNotAdoptable, and the segment is
-	// stopped and retried as before.
+	// stopped and retried as before, or ErrAdoptionUnavailable as Adopt's.
 	Reattach(ctx context.Context, run string) (SandboxPlan, error)
 }
 

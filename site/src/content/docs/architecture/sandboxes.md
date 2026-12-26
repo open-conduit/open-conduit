@@ -53,6 +53,7 @@ Core knows nothing about sandboxes.
 An executor plans its launch before it runs it, and proves a live segment before it adopts it.
 Nothing else in it is about sandboxes.
 A failed plan ends the segment as `sandbox_denied` or `sandbox_unavailable` with no process, and a failed proof is `ErrNotAdoptable`.
+A proof the provider couldn't attempt, because it didn't answer, is `ErrAdoptionUnavailable`: the run is left going and [asked about again](../runtime-semantics/).
 
 The executor's wrapper, its pid stamp and its exit file stay on the host side, and only the command it runs is wrapped.
 That command is still in the executor's process group, so `Stop`, `Interrupt` and `Inject` work unchanged.
@@ -149,7 +150,7 @@ srt proves that:
 - on Linux, a process under it is in mount, network, pid and user namespaces that all differ from the host's.
 
 A root that has exited, or a wrapper that runs nothing yet, leaves nothing running outside a sandbox and is adopted.
-Anything else is `ErrNotAdoptable`, never adoption.
+Anything else is `ErrNotAdoptable`, never adoption, except a process table that can't be read, which is `ErrAdoptionUnavailable`.
 On macOS the proof is the ancestry and the start time: Seatbelt is applied before the command runs and is inherited by everything it starts.
 
 ## The filesystem policy survives symlinks, aliases and mounts
@@ -721,10 +722,14 @@ When it started isn't compared with the pin's time: one is by the container daem
 | Wrapper | Container | Recovery | The host's stop |
 | --- | --- | --- | --- |
 | alive | the pinned one | adopted | |
-| dead | exited | its exit code returned as the result, once its output is collected; `ErrNotAdoptable` when the collect fails, so the attempt fails rather than ending with the run's exit, and the container stays to be collected | confirmed |
+| dead | exited | its exit code returned as the result, once its output is collected; `ErrAdoptionUnavailable` when the collect fails, so the attempt never ends with the run's exit and its work left behind, and the container stays to be collected | confirmed |
 | dead | running | `ErrNotAdoptable` | stops it before a retry; its output is collected before the container is removed |
 | either | gone, on the same reachable daemon | `ErrNotAdoptable` | confirmed not running, so replacement may go ahead |
-| either | daemon unreachable, or another daemon's ID | `ErrNotAdoptable` | can't confirm, so replacement stays blocked |
+| either | daemon unreachable | `ErrAdoptionUnavailable` | can't confirm, so replacement stays blocked |
+| either | another daemon's ID | `ErrNotAdoptable` | can't confirm, so replacement stays blocked |
+
+`ErrAdoptionUnavailable` leaves the attempt running, and the host recovers it again until the turn's time limit.
+So does a [toolbelt forward](#the-toolbelt-forward) that couldn't be delivered to the run.
 
 A container still running without its wrapper is stopped and its attempt retried unless its provider can [reattach](#reattach) to it.
 
@@ -761,6 +766,7 @@ Which host launched it is decided by an identity each daemon keeps in its own st
 Once a new one attaches, an earlier wrapper still alive (its host cut off rather than gone) neither signals, stops nor collects it.
 
 Whatever can't be proved, or a provider that refuses or can't reattach, is `ErrNotAdoptable`, and the segment is stopped and retried.
+A provider that couldn't answer is `ErrAdoptionUnavailable`, as in [recovery](#recover); one that says so of the reattach itself must have changed nothing.
 The phase is `container reattach` in the segment's launch.
 The [shell](../shell-executor/), [Claude Code](../claude-code-executor/) and [Codex](../codex-executor/) executors reattach.
 A segment whose run directory isn't on this host is given one at the same key.

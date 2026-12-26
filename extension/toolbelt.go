@@ -21,6 +21,13 @@ var (
 	ErrUndeclared   = errors.New("undeclared operation or event")
 	ErrConflict     = errors.New("registration conflict")
 	ErrNotAdoptable = errors.New("execution cannot be adopted")
+	// ErrAdoptionUnavailable is a recovered run nobody could decide about:
+	// what proves it (its container's provider, say) couldn't answer or do its
+	// part just then, and nothing was found against the run. The host leaves
+	// the attempt running and recovers it again, until the turn's time limit.
+	// An error that is ErrNotAdoptable as well is a refusal
+	// (AdoptionUnavailable).
+	ErrAdoptionUnavailable = errors.New("can't tell yet whether the execution can be adopted")
 	// ErrAuthorityReleased refuses a call made with a genuine token after
 	// its execution gave up authority for the segment by declaring a wait
 	// (directly, through an operation that waits, or a gate that parked

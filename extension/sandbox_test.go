@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,7 @@ type fakeSandbox struct {
 		parent, root int
 		called       bool
 	}
+	adoptErr error
 }
 
 func (f *fakeSandbox) Plan(_ context.Context, _ extension.ResourceOwner, p extension.SandboxPolicy, n extension.SandboxNeeds, l extension.SandboxLaunch) (extension.SandboxPlan, error) {
@@ -42,7 +44,7 @@ func (f *fakeSandbox) Plan(_ context.Context, _ extension.ResourceOwner, p exten
 
 func (f *fakeSandbox) Adopt(_ context.Context, plan extension.SandboxPlan, parent, root int) error {
 	f.adopt.plan, f.adopt.parent, f.adopt.root, f.adopt.called = plan, parent, root, true
-	return nil
+	return f.adoptErr
 }
 
 // fakePolicy is the effective policy a fake plan carries.
@@ -230,6 +232,16 @@ func TestBindSandboxAdopt(t *testing.T) {
 	if err := extension.AdoptSandboxed(context.Background(), h.bind(f, ""), 77); !errors.Is(err, extension.ErrNotAdoptable) {
 		t.Errorf("adopt an unsandboxed segment: %v, want ErrNotAdoptable", err)
 	}
+	// A provider that couldn't look decides nothing, one that refuses does.
+	f.adoptErr = fmt.Errorf("%w: no process table", extension.ErrAdoptionUnavailable)
+	if err := extension.AdoptSandboxed(context.Background(), h.bind(f, p.Digest), 77); !extension.AdoptionUnavailable(err) {
+		t.Errorf("adopt with a provider that couldn't look: %v, want ErrAdoptionUnavailable", err)
+	}
+	f.adoptErr = errors.New("a process runs outside")
+	if err := extension.AdoptSandboxed(context.Background(), h.bind(f, p.Digest), 77); !errors.Is(err, extension.ErrNotAdoptable) {
+		t.Errorf("adopt a run the provider refuses: %v, want ErrNotAdoptable", err)
+	}
+	f.adoptErr = nil
 	// Another plan's digest.
 	if err := extension.AdoptSandboxed(context.Background(), h.bind(f, "sha256:other"), 77); !errors.Is(err, extension.ErrNotAdoptable) {
 		t.Errorf("adopt under another digest: %v, want ErrNotAdoptable", err)

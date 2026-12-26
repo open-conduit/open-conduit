@@ -151,7 +151,8 @@ type SandboxPlan struct {
 // root is the sandbox root's pid, recorded as it started, and parent the
 // executor's wrapper that runs it. root is 0 when the root never started or
 // has exited. Anything it can't prove is an error, and the segment is not
-// adopted.
+// adopted; a check it couldn't make at all, which says nothing about the
+// boundary, is ErrAdoptionUnavailable, and is made again.
 type SandboxProvider interface {
 	Plan(ctx context.Context, owner ResourceOwner, policy SandboxPolicy, needs SandboxNeeds, launch SandboxLaunch) (SandboxPlan, error)
 	Adopt(ctx context.Context, plan SandboxPlan, parent, root int) error
@@ -200,13 +201,14 @@ func WrapLaunch(ctx context.Context, b SandboxBroker, needs SandboxNeeds, l Sand
 
 // AdoptSandboxed is the call an executor's Recover makes before adopting a
 // live segment: with a broker, the wrapper with pid parent must still run
-// inside the segment's sandbox, or the segment is ErrNotAdoptable.
+// inside the segment's sandbox, or the segment is ErrNotAdoptable
+// (ErrAdoptionUnavailable when the provider couldn't tell).
 func AdoptSandboxed(ctx context.Context, b SandboxBroker, parent int) error {
 	if b == nil {
 		return nil
 	}
 	if err := b.Adopt(ctx, parent); err != nil {
-		return errors.Join(ErrNotAdoptable, err)
+		return AdoptionError(err)
 	}
 	return nil
 }

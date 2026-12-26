@@ -855,7 +855,7 @@ func (c *BoundContainer) Adopt(ctx context.Context, alive bool) (ContainerExit, 
 	}
 	st, err := b.Provider.Inspect(ctx, ContainerRef{ID: pin.ID})
 	if err != nil {
-		return ContainerExit{}, errors.Join(ErrNotAdoptable, ErrContainerUnconfirmed, err)
+		return ContainerExit{}, errors.Join(ErrAdoptionUnavailable, ErrContainerUnconfirmed, err)
 	}
 	if err := c.provePinned(st); err != nil {
 		return ContainerExit{}, errors.Join(ErrNotAdoptable, err)
@@ -866,7 +866,7 @@ func (c *BoundContainer) Adopt(ctx context.Context, alive bool) (ContainerExit, 
 		// host serves now.
 		if st.Running {
 			if err := c.deliverForward(ctx, st.Ref); err != nil {
-				return ContainerExit{}, errors.Join(ErrNotAdoptable, err)
+				return ContainerExit{}, errors.Join(ErrAdoptionUnavailable, err)
 			}
 		}
 		return ContainerExit{}, nil
@@ -876,11 +876,11 @@ func (c *BoundContainer) Adopt(ctx context.Context, alive bool) (ContainerExit, 
 		return ContainerExit{}, fmt.Errorf("%w: the container runs without its wrapper", ErrNotAdoptable)
 	}
 	// The run's output comes back before its exit stands for the
-	// segment's: one that can't be collected is not adopted, so the
+	// segment's: one that can't be collected is not adopted yet, so the
 	// attempt is never settled as if the run had ended cleanly with its
 	// work left behind, and the container stays to be collected again.
 	if err := CollectContainer(ctx, b.Provider, st.Ref); err != nil {
-		return ContainerExit{}, errors.Join(ErrNotAdoptable, err)
+		return ContainerExit{}, errors.Join(ErrAdoptionUnavailable, err)
 	}
 	return ContainerExit{Exited: true, ExitCode: st.ExitCode, Interrupted: c.interrupted(*pin)}, nil
 }
@@ -915,7 +915,7 @@ func (c *BoundContainer) Reattach(ctx context.Context, run string) (SandboxPlan,
 	}
 	st, err := b.Provider.Inspect(ctx, ContainerRef{ID: pin.ID})
 	if err != nil {
-		return SandboxPlan{}, errors.Join(ErrNotAdoptable, ErrContainerUnconfirmed, err)
+		return SandboxPlan{}, errors.Join(ErrAdoptionUnavailable, ErrContainerUnconfirmed, err)
 	}
 	if err := c.provePinned(st); err != nil {
 		return SandboxPlan{}, errors.Join(ErrNotAdoptable, err)
@@ -924,7 +924,7 @@ func (c *BoundContainer) Reattach(ctx context.Context, run string) (SandboxPlan,
 	// it was launched with, before a wrapper of this host's acts for it.
 	if st.Running {
 		if err := c.deliverForward(ctx, ContainerRef{ID: pin.ID, Labels: st.Ref.Labels}); err != nil {
-			return SandboxPlan{}, errors.Join(ErrNotAdoptable, err)
+			return SandboxPlan{}, errors.Join(ErrAdoptionUnavailable, err)
 		}
 	}
 	if err := os.MkdirAll(b.Records, 0o700); err != nil {
@@ -948,7 +948,7 @@ func (c *BoundContainer) Reattach(ctx context.Context, run string) (SandboxPlan,
 	}
 	end(err)
 	if err != nil {
-		return SandboxPlan{}, errors.Join(ErrNotAdoptable, err)
+		return SandboxPlan{}, AdoptionError(err)
 	}
 	// What the host checks of the segment's run (its TERM marker) is in
 	// this host's run directory from now on.

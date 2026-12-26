@@ -274,6 +274,9 @@ Recovery claims the attempt with a higher epoch, records that recovery is in pro
 - **Unknown, dead or unverifiable metadata returns `ErrNotAdoptable`.**
   Core records the attempt as failed under the new fence and applies retry policy.
   "Unverifiable" doesn't show that a process stopped, so exclusion or a confirmed stop is still needed before a replacement launches.
+- **An executor that couldn't tell returns `ErrAdoptionUnavailable`**, and nothing is decided.
+  The attempt stays running and is recovered again after a growing wait, until its deadline, as when the host can't look up what adopting it takes.
+  An error that is `ErrNotAdoptable` as well is a refusal.
 - **A crash during recovery** repeats recovery of the same attempt after expiry, with another epoch.
   Stale results, tool calls, emissions and renewals fail even if owner names or process IDs are reused.
 

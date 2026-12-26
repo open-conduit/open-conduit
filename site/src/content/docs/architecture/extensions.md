@@ -189,6 +189,9 @@ It adopts an existing detached attempt, or returns its already finished result t
 
 - Unknown, dead or unverifiable metadata returns `ErrNotAdoptable`.
   Core then decides on retry or failure, and new attempts use `Run`.
+- When it couldn't find out, because the container's provider didn't answer, say, it returns `ErrAdoptionUnavailable` and changes nothing.
+  Core leaves the attempt running and calls `Recover` again.
+  `AdoptionError` makes the right one of the two from what a sandbox or container broker answered.
 - It **never launches a replacement**, and core never interprets the metadata.
 - The executor must replace the old process credentials with the new token before allowing further mutations.
   Old credentials stay fenced even if an old process lives.

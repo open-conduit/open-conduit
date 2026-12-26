@@ -324,7 +324,8 @@ export interface ContainerExitStatus {
  * The run's container, bound by the host to the binding's provider and
  * policy (extension.ContainerBroker). Any error means nothing may run; an
  * adopt or reattach that can't prove the pinned container throws
- * Code.NotAdoptable.
+ * Code.NotAdoptable, or Code.AdoptionUnavailable when its provider couldn't
+ * answer.
  */
 export interface ContainerBroker {
   /** Creates the launch's container and answers the wrapper's argv and env, with signals term. */
@@ -481,7 +482,8 @@ export const MaxKnownBatch = 256;
 /**
  * An executor (extension.Executor and its optional controls), which a
  * binding names. Errors the host acts on are ProtocolErrors: recover
- * throws Code.NotAdoptable when it has nothing to adopt, inject
+ * throws Code.NotAdoptable when it has nothing to adopt and
+ * Code.AdoptionUnavailable when it can't tell yet, inject
  * Code.NotAccepting when the Event was definitely not delivered (any
  * other error is ambiguous, and the host retries), live Code.NotLive,
  * attach Code.NothingToAttach and continuity.show Code.NoContinuity.
@@ -550,7 +552,9 @@ export interface ExecutorSpec<S extends Type<unknown>> {
   /**
    * Adopts an attempt from its continuity state, never launching a
    * replacement: its live run, or its finished result. Throws
-   * Code.NotAdoptable when the state names nothing it holds.
+   * Code.NotAdoptable when the state names nothing it holds, which ends the
+   * attempt. Code.AdoptionUnavailable, such as a broker throws, leaves the run
+   * going, and the host asks again until the turn's time limit.
    */
   recover(
     r: AttemptRequest<Infer<S>>,

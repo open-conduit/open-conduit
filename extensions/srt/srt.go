@@ -512,7 +512,7 @@ func (p *Provider) Adopt(_ context.Context, plan extension.SandboxPlan, parent, 
 	}
 	procs, err := processes()
 	if err != nil {
-		return err
+		return errors.Join(extension.ErrAdoptionUnavailable, err)
 	}
 	byPID := map[int]process{}
 	for _, pr := range procs {
