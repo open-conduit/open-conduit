@@ -682,13 +682,6 @@ drain status               whether it is
 drain end                  start attempts again
 ```
 
-### `open-conduit portability`
-
-```text
-portability                what is tied to this machine, before a move; exits 1 unless nothing is
-                           and it is drained
-```
-
 ### `open-conduit doctor`
 
 ```text
@@ -702,6 +695,14 @@ doctor [--check-secrets] [--json]
 ```text
 plan-usage [--json]        how much of each Claude or ChatGPT plan your agents run on is used, and
                            when it resets, as the last turn on it was told
+```
+
+### `open-conduit spend`
+
+```text
+spend [--days N | --months N] [--json]
+                           tokens and cost by model, then by day (the last 30) or month, with what
+                           a plan's turns would have cost kept apart from what a key's did
 ```
 
 ### `open-conduit scopes`
@@ -989,6 +990,13 @@ Signatures and config (verify, restore, fetch and prune):
 ```text
 state check [--json]       (daemon stopped) diagnose the state directory: permissions, schema,
                            integrity, artifacts, drain status
+```
+
+### `open-conduit portability`
+
+```text
+portability                what is tied to this machine, before a move; exits 1 unless nothing is
+                           and it is drained
 ```
 
 ### `open-conduit extension`

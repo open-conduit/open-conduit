@@ -2372,6 +2372,50 @@ a.token {
     margin-left: -14px;
   }
 }
+.spend-table {
+  min-width: min(100%, 760px);
+  font-variant-numeric: tabular-nums;
+}
+.spend-table .num {
+  text-align: right;
+  white-space: nowrap;
+}
+.spend-table tbody th {
+  vertical-align: top;
+  padding-top: 5px;
+  color: var(--ink);
+}
+.spend-table .is-total td {
+  font-weight: 600;
+}
+.spend-notes {
+  margin: 12px 0 0;
+}
+.spend .section-rule {
+  margin-top: 26px;
+}
+@media (max-width: 720px) {
+  .spend-table {
+    min-width: 0;
+  }
+  .spend-table thead {
+    left: 0;
+  }
+  .spend-table tbody th {
+    display: block;
+    padding: 0 0 4px;
+    border: 0;
+  }
+  .stack-table.spend-table td {
+    grid-template-columns: 132px minmax(0, 1fr);
+  }
+  .spend-table .num {
+    text-align: left;
+  }
+  .stack-table.spend-table .is-none {
+    display: none;
+  }
+}
 .xpanel-links {
   display: flex;
   gap: 14px;

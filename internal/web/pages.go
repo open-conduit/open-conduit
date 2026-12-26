@@ -73,6 +73,8 @@ func (p *page) Here() string {
 		return "Work"
 	case "attention":
 		return "Needs you"
+	case "spend":
+		return "Spend"
 	case "config":
 		return "Configuration"
 	case "admin":
@@ -87,7 +89,7 @@ func (p *page) Here() string {
 }
 
 // pageNames are the page templates; each is parsed with the shared ones.
-var pageNames = []string{"terminal", "fresh", "view", "config", "page", "output", "confirm", "update", "admin", "start", "status"}
+var pageNames = []string{"terminal", "fresh", "view", "config", "page", "output", "confirm", "update", "admin", "start", "status", "spend"}
 
 // shared are the templates every page can use.
 var shared = []string{"templates/layout.html", "templates/panels.html", "templates/conversation.html", "templates/actions.html"}

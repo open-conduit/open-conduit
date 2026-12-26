@@ -10,6 +10,8 @@ import (
 	"unicode"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/internal/cli/spend"
 )
 
 // dur is a duration as the prototype writes it: "42s", "7m" ("7m 12s"
@@ -169,12 +171,22 @@ func (s *Server) readTitles(ctx context.Context) map[string]string {
 	return out
 }
 
-// money is a cost in dollars.
-func money(n float64) string {
-	if n < 0.01 {
-		return "<$0.01"
+// onPlan says that a turn ran on a plan, so nobody was charged its cost.
+func onPlan(u *client.Usage) bool {
+	return u.Attribution[extension.AttributionBilling] == extension.BillingPlan
+}
+
+// costWords is what some turns cost, with what those on a plan would have cost
+// at API prices apart, "" when none gave a cost.
+func costWords(cost, plan spend.Money) string {
+	var out []string
+	if cost.Reported {
+		out = append(out, cost.String())
 	}
-	return fmt.Sprintf("$%.2f", n)
+	if plan.Reported {
+		out = append(out, plan.String()+" at API prices, on a plan")
+	}
+	return strings.Join(out, " and ")
 }
 
 // kTok is a token count: "812", "14k", "1.2M".

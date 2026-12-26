@@ -11,9 +11,9 @@ import (
 // the top itself (Options.BarScript): the layout gives its script an element
 // to fill, which says where the person is and how much needs them, and the
 // view's own bar stays until the script marks the element ready. The view
-// then folds its internals away: there is no status bar, and Configuration,
-// the admin pages and what the status bar said are one group with its own
-// tabs. What a script can rely on is in the team guide.
+// then folds its internals away: there is no status bar, and Spend,
+// Configuration, the admin pages and what the status bar said are one group with
+// its own tabs. What a script can rely on is in the team guide.
 
 // checkBarScript accepts a path on the view's own origin only: the pages'
 // Content-Security-Policy runs no script from anywhere else.
@@ -32,7 +32,7 @@ func (p *page) Section() string {
 		return "work"
 	case strings.HasPrefix(p.Nav, "page:"):
 		return "page"
-	case p.Nav == "" && p.Tab != "":
+	case p.Nav == "" && p.Tab != "", p.Nav == "spend":
 		return "admin"
 	}
 	return p.Nav
@@ -67,6 +67,7 @@ func (p *page) PagesJSON() (string, error) {
 type groupTab struct{ ID, Label, Href string }
 
 var groupTabs = []groupTab{
+	{"spend", "Spend", "/spend"},
 	{"config", "Configuration", "/config"},
 	{"secrets", "Secrets", "/secrets"},
 	{"operators", "Operators", "/operators"},

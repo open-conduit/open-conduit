@@ -42,6 +42,10 @@ var routeQuery = map[string][]queryParam{
 	"work/*/continuity": {{"tail", "The most bytes of each output to return, from the end: a positive byte count up to 4 MiB (64 KiB by default)."}},
 	"runs/*/live":       {{"tail", "The most bytes of each output to return, from the end: a positive byte count up to 4 MiB (64 KiB by default)."}},
 	"doctor":            {{"check_secrets", "`true` resolves every secret reference the config makes, and needs admin."}},
+	"usage": {
+		{"from", "The first UTC day, `YYYY-MM-DD` (29 days before `to` by default). At most a year before `to`."},
+		{"to", "The last UTC day, `YYYY-MM-DD` (today by default)."},
+	},
 	"audit": {
 		{"after", "The sequence to read after (0, the default, reads from the start)."},
 		{"limit", "1 to 1000 records (1000 by default)."},

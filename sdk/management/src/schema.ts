@@ -991,6 +991,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/usage": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** GET /v1/usage */
+    get: operations["usage"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/waits": {
     parameters: {
       query?: never;
@@ -2532,6 +2549,9 @@ export interface components {
       type: string;
     };
     Usage: {
+      attribution?: {
+        [key: string]: string;
+      };
       /** Format: int64 */
       cached_tokens?: number;
       cost?: number;
@@ -2543,6 +2563,25 @@ export interface components {
       units?: {
         [key: string]: number;
       };
+    };
+    UsageDay: {
+      amounts: {
+        [key: string]: number;
+      };
+      attribution?: {
+        [key: string]: string;
+      };
+      binding?: string;
+      day: string;
+      executor?: string;
+      scope_id: string;
+      turns: number;
+    };
+    UsageReport: {
+      behind?: boolean;
+      days: components["schemas"]["UsageDay"][];
+      from: string;
+      to: string;
     };
     ValidateConfigRequest: {
       /** @description Any JSON value. */
@@ -4711,6 +4750,40 @@ export interface operations {
         content: {
           "application/json": {
             data: components["schemas"]["RefreshedSecret"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  usage: {
+    parameters: {
+      query?: {
+        /** @description The first UTC day, `YYYY-MM-DD` (29 days before `to` by default). At most a year before `to`. */
+        from?: string;
+        /** @description The last UTC day, `YYYY-MM-DD` (today by default). */
+        to?: string;
+      };
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["UsageReport"];
           };
         };
       };

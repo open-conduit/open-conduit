@@ -308,6 +308,27 @@ type PlanWindow struct {
 	LengthSeconds int64    `json:"length_seconds,omitempty"`
 }
 
+// UsageReport is GET /v1/usage: what the turns that ended from one UTC day to
+// another used. Behind says that older turns are still being counted.
+type UsageReport struct {
+	From   string     `json:"from"`
+	To     string     `json:"to"`
+	Behind bool       `json:"behind,omitempty"`
+	Days   []UsageDay `json:"days"`
+}
+
+// UsageDay is one day's use by one binding, for one attribution: the executor's
+// own description of what did the work, such as its model and how it is billed.
+type UsageDay struct {
+	Day         string             `json:"day"`
+	ScopeID     string             `json:"scope_id"`
+	Binding     string             `json:"binding,omitempty"`
+	Executor    string             `json:"executor,omitempty"`
+	Attribution map[string]string  `json:"attribution,omitempty"`
+	Turns       int                `json:"turns"`
+	Amounts     map[string]float64 `json:"amounts"`
+}
+
 // Quiescence is GET /v1/quiescence: whether the daemon has anything in
 // flight and, if not, when it next has something to do (Until; absent when
 // nothing is due).
@@ -829,6 +850,12 @@ func (c *Client) Capacity(ctx context.Context) (out Capacity, err error) {
 }
 func (c *Client) PlanUsage(ctx context.Context) (out PlanUsage, err error) {
 	err = c.Do(ctx, "GET", "plan-usage", nil, nil, "", &out)
+	return
+}
+
+// Usage is what was used from one UTC day to another, YYYY-MM-DD.
+func (c *Client) Usage(ctx context.Context, from, to string) (out UsageReport, err error) {
+	err = c.Do(ctx, "GET", "usage", url.Values{"from": {from}, "to": {to}}, nil, "", &out)
 	return
 }
 func (c *Client) Quiescence(ctx context.Context) (out Quiescence, err error) {
@@ -2439,6 +2466,9 @@ type Usage struct {
 	Currency     string   `json:"currency,omitempty"`
 	// Units are the amounts in named units the executor reported.
 	Units map[string]float64 `json:"units,omitempty"`
+	// Attribution is the executor's own description of what did the work, such
+	// as its model and how it is billed.
+	Attribution map[string]string `json:"attribution,omitempty"`
 }
 type RetryStatus struct {
 	FailureCount  int    `json:"failure_count"`

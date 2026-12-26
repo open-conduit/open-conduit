@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/internal/cli/spend"
 )
 
 // workData is what a Work's page is built from.
@@ -63,9 +64,23 @@ type facts struct {
 	Policy     string
 	PolicyText string
 	Generation string
-	Cost       float64
-	Currency   string
+	// Cost is what the turns cost, and Plan what those on a plan would have
+	// cost at API prices.
+	Cost, Plan spend.Money
 	Reported   int
+}
+
+// add counts what a turn cost, if it said.
+func (f *facts) add(u *client.Usage) {
+	if u == nil || u.Cost == nil {
+		return
+	}
+	sum := &f.Cost
+	if onPlan(u) {
+		sum = &f.Plan
+	}
+	sum.USD, sum.Reported = sum.USD+*u.Cost, true
+	f.Reported++
 }
 
 // workPage is a Work's page: /work?id=…&turn=N, with ?tab=events for its
@@ -246,11 +261,7 @@ func factsOf(v workView, cfg client.Config, ok bool) facts {
 	}
 	f.PolicyText = policyWords(f.Policy)
 	for _, t := range v.Turns {
-		if u := t.Usage; u != nil && u.Cost != nil {
-			f.Cost += *u.Cost
-			f.Reported++
-			f.Currency = u.Currency
-		}
+		f.add(t.Usage)
 	}
 	return f
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/internal/cli/spend"
 )
 
 // detailView is a Work's page: what it is, what it waits for, and its
@@ -267,9 +268,7 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 	}
 	f := factsOf(w, d.Config, d.ConfigOK)
 	v.Facts = factsView{ScopeName: v.ScopeName, Route: f.Route, Handler: f.Handler, Policy: f.Policy, PolicyText: f.PolicyText, Generation: f.Generation, Binding: w.Binding, Executor: w.Executor, Reported: f.Reported}
-	if f.Reported > 0 {
-		v.Facts.Cost = money(f.Cost)
-	}
+	v.Facts.Cost = costWords(f.Cost, f.Plan)
 	return v
 }
 
@@ -421,7 +420,11 @@ func turnOf(t turnInfo, now time.Time) turnView {
 	}
 	if u := t.Usage; u != nil {
 		if u.Cost != nil {
-			v.Cost = money(*u.Cost)
+			cost, plan := spend.Money{USD: *u.Cost, Reported: true}, spend.Money{}
+			if onPlan(u) {
+				cost, plan = plan, cost
+			}
+			v.Cost = costWords(cost, plan)
 		}
 		if u.OutputTokens != nil {
 			v.Tokens = kTok(*u.OutputTokens) + " out"

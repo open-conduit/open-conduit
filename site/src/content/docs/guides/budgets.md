@@ -55,9 +55,15 @@ Any other unit is what the executor reports. What counts as a cost is up to each
 
 A budget on a unit no executor reports never fills.
 
+## See what was spent
+
+`open-conduit spend` shows the tokens and cost of your agents' turns by model, then for each of the last 30 days. `--months 12` shows months instead, and `--json` gives a row for each day, scope, binding and model. The web view's **Spend** page shows the same. Days are in UTC.
+
+A cost is the agent's own figure, not your provider's bill. **Pay as you go** is what turns on an API key cost. **Plan, at API prices** is what turns on a Claude or ChatGPT plan would have cost with a key. Nobody is charged that, so the two are never added together. Codex gives tokens and no cost. Turns that ran before you upgraded to a version with this command are under **Not known which**.
+
 ## On a Claude or ChatGPT plan
 
-When your agents sign in with a plan rather than an API key, watch how much of the plan is used, not dollars. Nobody charges you the `usd` a turn reports: it is what the same turn would have cost at API prices. What stops your agents is the plan's own limit, which you share with them if you use the plan too. `open-conduit plan-usage` shows the percentage used of each limit and when it resets. The figures come from the last turn that ended on the account, so check how long ago that was. An account whose provider gives no figures, such as an API key, isn't listed. Nothing is held as a limit gets near; at the limit, Work [waits until it lifts](../../architecture/execution-scheduling/#usage-limits).
+When your agents sign in with a plan rather than an API key, watch how much of the plan is used, not dollars. Nobody charges you the `usd` a turn reports: it is what the same turn would have cost at API prices, and a `usd` budget counts it all the same. What stops your agents is the plan's own limit, which you share with them if you use the plan too. `open-conduit plan-usage` shows the percentage used of each limit and when it resets. The figures come from the last turn that ended on the account, so check how long ago that was. An account whose provider gives no figures, such as an API key, isn't listed. Nothing is held as a limit gets near; at the limit, Work [waits until it lifts](../../architecture/execution-scheduling/#usage-limits).
 
 ## When a budget is used up
 

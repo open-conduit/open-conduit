@@ -169,6 +169,7 @@
 {{define "nav-links"}}
       <a href="/" class="nav-item{{if eq .Nav "runs"}} is-on{{end}}"{{if eq .Nav "runs"}} aria-current="page"{{end}} title="g then r">Work</a>
       <a href="/attention" class="nav-item{{if eq .Nav "attention"}} is-on{{end}}"{{if eq .Nav "attention"}} aria-current="page"{{end}} title="g then a">Needs you{{with .NeedsYou}}<span class="nav-count" aria-label="{{.}} items">{{.}}</span>{{end}}</a>
+      <a href="/spend" class="nav-item{{if eq .Nav "spend"}} is-on{{end}}"{{if eq .Nav "spend"}} aria-current="page"{{end}}>Spend</a>
       <a href="/config" class="nav-item{{if eq .Nav "config"}} is-on{{end}}"{{if eq .Nav "config"}} aria-current="page"{{end}} title="g then c">Configuration</a>
       <a href="/secrets" class="nav-item{{if eq .Nav "admin"}} is-on{{end}}"{{if eq .Nav "admin"}} aria-current="page"{{end}}>Admin</a>
       {{- range .Pages}}{{$on := eq $.Nav (print "page:" .ID)}}

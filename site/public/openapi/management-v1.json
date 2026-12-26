@@ -4193,6 +4193,12 @@
       },
       "Usage": {
         "properties": {
+          "attribution": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "cached_tokens": {
             "format": "int64",
             "type": "integer"
@@ -4218,6 +4224,69 @@
             "type": "object"
           }
         },
+        "type": "object"
+      },
+      "UsageDay": {
+        "properties": {
+          "amounts": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "attribution": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "binding": {
+            "type": "string"
+          },
+          "day": {
+            "type": "string"
+          },
+          "executor": {
+            "type": "string"
+          },
+          "scope_id": {
+            "type": "string"
+          },
+          "turns": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "amounts",
+          "day",
+          "scope_id",
+          "turns"
+        ],
+        "type": "object"
+      },
+      "UsageReport": {
+        "properties": {
+          "behind": {
+            "type": "boolean"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/UsageDay"
+            },
+            "type": "array"
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "days",
+          "from",
+          "to"
+        ],
         "type": "object"
       },
       "ValidateConfigRequest": {
@@ -8304,6 +8373,70 @@
         "x-open-conduit-mutation": true,
         "x-open-conduit-role": "admin",
         "x-open-conduit-target": "daemon"
+      }
+    },
+    "/v1/usage": {
+      "get": {
+        "operationId": "usage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          },
+          {
+            "description": "The first UTC day, `YYYY-MM-DD` (29 days before `to` by default). At most a year before `to`.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The last UTC day, `YYYY-MM-DD` (today by default).",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/UsageReport"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "GET /v1/usage",
+        "tags": [
+          "usage"
+        ],
+        "x-open-conduit-mutation": false,
+        "x-open-conduit-role": "view",
+        "x-open-conduit-target": "list"
       }
     },
     "/v1/waits": {

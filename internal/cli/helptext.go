@@ -241,10 +241,6 @@ var helpGroups = []helpGroup{
   drain status               whether it is
   drain end                  start attempts again
 `},
-		{"portability", "what a move would break", `
-  portability                what is tied to this machine, before a move; exits 1 unless nothing is
-                             and it is drained
-`},
 		{"doctor", "check the whole setup", `
   doctor [--check-secrets] [--json]
                              check the config, its bindings, the agent CLIs and the daemon;
@@ -253,6 +249,11 @@ var helpGroups = []helpGroup{
 		{"plan-usage", "how much plan is left", `
   plan-usage [--json]        how much of each Claude or ChatGPT plan your agents run on is used, and
                              when it resets, as the last turn on it was told
+`},
+		{"spend", "tokens and cost by model", `
+  spend [--days N | --months N] [--json]
+                             tokens and cost by model, then by day (the last 30) or month, with what
+                             a plan's turns would have cost kept apart from what a key's did
 `},
 		{"scopes", "list the scopes", `
   scopes list [--parent-id ID] [--enabled true|false]
@@ -502,6 +503,10 @@ var helpGroups = []helpGroup{
 		{"state", "check the stored state", `
   state check [--json]       (daemon stopped) diagnose the state directory: permissions, schema,
                              integrity, artifacts, drain status
+`},
+		{"portability", "what a move would break", `
+  portability                what is tied to this machine, before a move; exits 1 unless nothing is
+                             and it is drained
 `},
 		{"extension", "manage packages", ``},
 		{"dev", "try a package you write", ``},
