@@ -2,7 +2,7 @@ package domain
 
 import "encoding/json"
 
-// A Work waits on its source for news of its item (an issue, a thread). A
+// A Work waits on its source for news of the item it was made for. A
 // source whose entry moved to another scope gives that scope its news, and
 // Work never changes scope, so the runtime ends the Work the move left behind.
 const (

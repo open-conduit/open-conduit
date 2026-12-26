@@ -23,8 +23,8 @@ import (
 // and the entry says so where the item is.
 //
 // Only Work that came from the source is ended. Work another source started
-// that also hears from this one (a thread whose agent opened a pull request)
-// still has its own item, and goes on.
+// that also hears from this one, because its agent follows an item here too,
+// still has the item it was made for, and goes on.
 
 // WorkLeftBehind is unfinished Work whose source belongs to another scope.
 type WorkLeftBehind struct {
