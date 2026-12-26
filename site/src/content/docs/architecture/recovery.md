@@ -404,7 +404,7 @@ Only what is in a shared store moves with the lease.
 | Policy file, installed packages, config file, `secrets.json`, keychain entries and `cmd:` programs | **You provide them on each host.** A daemon whose policy differs from the recorded one, or that can't validate the stored config, [doesn't serve](../domain-storage/#instance-lease) |
 | Operator token | **Made again** on each host. Named operators are in the store and keep working |
 | Local bundles | **Lost with the host** unless shipped to a [destination](../backup-bundles/#backup-destinations) |
-| Local processes and run directories | **Lost.** Their attempts are fenced and retried |
+| Local processes and run directories | **Lost.** Their attempts are fenced and retried, while an old holder that is still alive [may go on running them](#an-old-holder-that-is-still-alive) |
 | A run off the host, such as over [SSH](../sandboxes/#the-ssh-provider) | **Carries on** if its provider can [reattach](../sandboxes/#reattach) and the successor can prove the run alive (shell, Claude Code and Codex). One whose workspace was on the old host, or that is behind an egress gateway, is retried |
 | A containerised agent's session | **Shared only if the artifact store is,** as of its last ended turn. Otherwise the next turn starts from the handoff note |
 | A coding agent's session outside a container | **Lost.** The next turn starts from the handoff note |
@@ -413,6 +413,19 @@ Only what is in a shared store moves with the lease.
 A holder cut off from the server in the middle of a transaction would keep the lock its successor needs, so the server ends such a session after ten seconds.
 A successor waits at most that, plus the lease, before it writes.
 
+### An old holder that is still alive
+
+A holder that is paused or cut off from the server doesn't know it was superseded, so its local runs carry on.
+The successor can't see or stop them, and retries their Work.
+**Until the old holder reaches the server again, two agents can be working on the same Work.**
+
+Once it learns it was superseded, the old holder stops its local runs, logs each one, and exits.
+It logs an error for a run it can't show has stopped, and you should stop that process yourself.
+It leaves a run that the successor can [reattach](../sandboxes/#reattach) to alone.
+
+A failed renewal alone stops nothing, because the server may only be down.
+To end the overlap sooner, stop the old host, or its daemon and the runs it started.
+
 ### What the drills prove
 
 `make test-postgres` runs two real daemons over one schema, each with its own state directory and its own network path to the server:
@@ -420,12 +433,15 @@ A successor waits at most that, plus the lease, before it writes.
 - **A killed holder.**
   The standby takes over once the lease has expired, and the attempt fails and retries under it.
 - **A paused or partitioned holder.**
-  The standby takes over, and the old holder, once back, finds it was fenced, stops and changes nothing.
+  The standby takes over and retries the attempt.
+  The old holder, once back, finds it was fenced, stops its agent and then itself, and changes nothing.
+  Only the successor's agent is left.
 - **An upgrade from the previous release.**
   The newer binary waits, takes over and carries on.
   If it raised the format, the previous release is then refused the state.
 
 Other drills, on a SQLite stand-in for shared state and a fake remote, prove that a shell, Claude Code or Codex run off the host carries on under the successor, and that one it can't prove alive is retried.
+An old holder that was only paused leaves such a run alone.
 They also prove that a Claude Code session resumes when the artifact store is shared.
 
 ### What hasn't been proved

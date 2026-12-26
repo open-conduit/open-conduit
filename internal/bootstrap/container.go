@@ -317,7 +317,11 @@ func (d *daemon) bindContainer(ctx context.Context, state runtime.AttemptState, 
 		WorkHome:    workHome,
 		Pin: func(c extension.ContainerPin) error {
 			c.Provider = desc.Provider
-			return pin(c)
+			if err := pin(c); err != nil {
+				return err
+			}
+			d.hosted.confined(state.ExecutionID, func(g *runtime.Segment) { g.Container = &c })
+			return nil
 		},
 		Pinned: pinned,
 		Now:    d.now,

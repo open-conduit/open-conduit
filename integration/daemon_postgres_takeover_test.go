@@ -183,13 +183,13 @@ type pgTakeover struct {
 	holderPath, standbyPath *pgProxy
 }
 
-func newPostgresTakeover(t *testing.T) *pgTakeover {
+func newPostgresTakeover(t *testing.T, event string) *pgTakeover {
 	t.Helper()
 	dsn := pgDSN(t)
 	schema := pgSchema(t, dsn)
 	d := newDrill(t)
 	paths := map[string]*pgProxy{"a": newPGProxy(t, dsn.Host), "b": newPGProxy(t, dsn.Host)}
-	f := newTakeoverWith(t, d, func(name string) *instanceDaemon {
+	f := newTakeoverWith(t, d, event, func(name string) *instanceDaemon {
 		return startInstanceOn(t, d, name, "postgres", pgLocation(dsn, paths[name].addr(), schema, "drill-"+name))
 	}, func() (*sql.DB, string) {
 		db, err := sql.Open("pgx", pgLocation(dsn, dsn.Host, schema, "drill-reader"))
@@ -282,11 +282,13 @@ func (f *pgTakeover) resume(t *testing.T, i *instanceDaemon) {
 }
 
 // superseded is the end of a drill whose holder can't reach the server and
-// a successor has taken over: with the successor stopped and nothing of
-// either's left open on the server, the holder is let back (by back), and it
-// must stop as superseded and change no row. The successor then serves on.
+// a successor has taken over: with an agent of each running, the successor
+// stopped and nothing of either's left open on the server, the holder is let
+// back (by back), and it must stop as superseded, its agent with it, and
+// change no row. The successor then serves on, and its agent is the only one.
 func (f *pgTakeover) superseded(t *testing.T, back func()) {
 	t.Helper()
+	f.awaitTwoAgents(t)
 	f.stop(t, f.standby)
 	f.quiet(t)
 	before := f.digest(t)
@@ -303,14 +305,14 @@ func (f *pgTakeover) superseded(t *testing.T, back func()) {
 		t.Fatalf("the superseded holder changed the state:\nbefore %s\nafter  %s", before, after)
 	}
 	f.resume(t, f.standby)
-	waitFor(t, "the successor serving again", f.standby.serving)
+	f.oneAgent(t)
 }
 
 // The holder is killed with no release. The standby waits out the lease on
 // the server's clock, fences the holder's Execution lease, and the attempt
 // fails and retries under it.
 func TestPostgresTakeoverFromKilledHolder(t *testing.T) {
-	f := newPostgresTakeover(t)
+	f := newPostgresTakeover(t, "drill.slow")
 	if err := f.holder.cmd.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +344,7 @@ func TestPostgresTakeoverFromKilledHolder(t *testing.T) {
 // so the holder's locks don't hold the successor up. Woken, the holder stops
 // and commits nothing.
 func TestPostgresPausedHolderCommitsNothing(t *testing.T) {
-	f := newPostgresTakeover(t)
+	f := newPostgresTakeover(t, "drill.held")
 	f.stop(t, f.holder)
 	f.awaitTakeover(t)
 	f.superseded(t, func() { f.resume(t, f.holder) })
@@ -353,7 +355,7 @@ func TestPostgresPausedHolderCommitsNothing(t *testing.T) {
 // server's clock. When the partition heals, the holder finds it was fenced,
 // stops, and commits nothing, whatever it had in flight.
 func TestPostgresPartitionedHolderIsFenced(t *testing.T) {
-	f := newPostgresTakeover(t)
+	f := newPostgresTakeover(t, "drill.held")
 	f.holderPath.partition()
 	f.awaitTakeover(t)
 	f.superseded(t, f.holderPath.heal)
@@ -389,7 +391,7 @@ func TestPostgresUpgradeFromPreviousRelease(t *testing.T) {
 	d := newDrill(t)
 	paths := map[string]*pgProxy{"a": newPGProxy(t, dsn.Host), "b": newPGProxy(t, dsn.Host), "c": newPGProxy(t, dsn.Host)}
 	location := func(name string) string { return pgLocation(dsn, paths[name].addr(), schema, "drill-"+name) }
-	f := newTakeoverWith(t, d, func(name string) *instanceDaemon {
+	f := newTakeoverWith(t, d, "drill.slow", func(name string) *instanceDaemon {
 		if name == "a" {
 			return startInstanceOf(t, previous, d, name, "postgres", location(name))
 		}
