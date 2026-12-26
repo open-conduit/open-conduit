@@ -50,8 +50,9 @@ type Work struct {
 	UpdatedAt string   `json:"updated_at"`
 	// Hold, Inputs and Annotations are present on GET /work/{id} only.
 	Hold *Hold `json:"hold,omitempty"`
-	// Inputs counts the routed input queued for the Work's next turn; nil
-	// when the daemon did not say. Ready Work with none is idle, waiting for
+	// Inputs counts the input for the Work that no run has read, whether
+	// queued for its next turn or accepted and about to be; nil when the
+	// daemon did not say. Ready Work with none is idle, waiting for
 	// its next event rather than for a slot.
 	Inputs      *int         `json:"inputs,omitempty"`
 	Annotations []Annotation `json:"annotations,omitempty"`

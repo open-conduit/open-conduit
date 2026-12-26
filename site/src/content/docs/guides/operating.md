@@ -126,7 +126,7 @@ open-conduit work wait ID --timeout 30m      # the same, for Work that already e
 | 1 | failed: the Work failed, or its latest attempt failed and its retries are exhausted or blocked with none due (`--fail-fast`: the first failed attempt) |
 | 2 | cancelled |
 | 3 | `--timeout` passed first (`--cancel-on-timeout` cancels the Work before exiting) |
-| 4 | handed back: the latest run's outcome is `handoff` and the Work is waiting |
+| 4 | handed back: the latest run's outcome is `handoff` and the Work is `ready` with no input to read, so nothing runs until more arrives |
 | 5 | the daemon refused the request or config as invalid |
 | 6 | conflict (a stale revision, an idempotency key reused for another request) |
 | 7 | daemon unavailable (an unreachable daemon is ridden out for two minutes first) |
@@ -135,7 +135,7 @@ open-conduit work wait ID --timeout 30m      # the same, for Work that already e
 | 10 | any other error |
 | 64 | usage |
 
-The codes are never renumbered. A Work that is ready with a retry due, or waiting on an event, is still in progress, so the wait goes on.
+The codes are never renumbered. A Work that is ready with a retry due or input to read, or waiting on an event, is still in progress, so the wait goes on.
 
 ## Archive old Events
 

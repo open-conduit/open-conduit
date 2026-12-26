@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/extension"
@@ -283,5 +284,25 @@ func TestTurnAnswer(t *testing.T) {
 	}
 	if got := turnAnswer(client.Run{}); got != "" {
 		t.Errorf("a run without an outcome: %q", got)
+	}
+}
+
+// A turn that hands back ends the task as far as try can tell (#1786), unless
+// the agent has more to read, which starts its next turn.
+func TestTrySaysTheAgentHandedBack(t *testing.T) {
+	back := client.Run{Execution: client.Execution{ID: "x1", State: "handoff", Outcome: &client.Outcome{Kind: "handoff", Summary: "Which bees?"}}}
+	for inputs, want := range map[int]bool{0: true, 1: false} {
+		c, err := client.New((&waitDaemon{t: t, steps: []waitStep{{work: "ready", inputs: inputs}}}).serve(), "token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		w := &follower{trial: &trial{o: &operator{out: &out}}, c: c, work: "w1", begun: time.Now(), turn: "x1#0"}
+		if err := w.stands(context.Background(), back); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(out.String(), "The agent handed back after") && strings.Contains(out.String(), "Which bees?"); got != want {
+			t.Errorf("with %d to read, try says it handed back: %v, want %v: %q", inputs, got, want, out.String())
+		}
 	}
 }
