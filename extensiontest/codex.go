@@ -182,8 +182,14 @@ func fakeCodexMain(dir string, args []string, stdin io.Reader, stdout, stderr io
 				return fail(err)
 			}
 		}
-		for range rec.Results {
-			_ = out.Encode(map[string]any{"type": "item.completed", "item": map[string]any{"type": "mcp_tool_call"}})
+		for i, r := range rec.Results {
+			item := map[string]any{"id": fmt.Sprintf("item_%d", i), "type": "mcp_tool_call", "server": "open-conduit", "tool": "call", "arguments": turn.Calls[i], "status": "in_progress"}
+			_ = out.Encode(map[string]any{"type": "item.started", "item": item})
+			item["result"], item["status"] = map[string]any{"content": []any{map[string]string{"type": "text", "text": r.Text}}}, "completed"
+			if r.IsError {
+				item["status"] = "failed"
+			}
+			_ = out.Encode(map[string]any{"type": "item.completed", "item": item})
 		}
 	} else if len(turn.Calls) > 0 {
 		return fail(errors.New("the turn makes toolbelt calls but codex was given no open-conduit MCP server"))

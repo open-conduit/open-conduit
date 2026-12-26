@@ -104,4 +104,4 @@ An agent on Codex works an issue in the same turns: it starts on the issue, ends
 - **Plainer messages.** The agent gets each event's type, author, title, link and text, but not the reply hints Claude Code gets, such as which operation answers an inline review comment. It finds those with the GitHub tools itself.
 - **Usage limits** name a reset time only when Codex has written one in its session file. The Work is held until then, or tried every 30 minutes when there is none, and carries on in the same thread. On Claude Code the reset nearly always comes with the limit.
 
-Each turn's Codex events are kept with the run as its transcript artifact, and Codex's own error output as its log.
+`open-conduit runs log ID` shows what the agent said and did, and `--follow` shows it as it happens. `--transcript` prints Codex's own events instead.

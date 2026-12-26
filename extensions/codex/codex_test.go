@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/codex"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -238,11 +240,12 @@ func run(t *testing.T, e *codex.Executor, r extension.RunRequest) extension.Resu
 }
 
 type fields struct {
-	Status, Reason, Kind, Transcript, Log string
-	Turns                                 int
-	ToolCalls                             int `json:"tool_calls"`
-	Limited                               bool
-	Injected                              *struct{ Accepted, Consumed int }
+	Status, Reason, Kind, Log          string
+	Activity, Transcript, Conversation string
+	Turns                              int
+	ToolCalls                          int `json:"tool_calls"`
+	Limited                            bool
+	Injected                           *struct{ Accepted, Consumed int }
 }
 
 func data(t *testing.T, res extension.Result) fields {
@@ -615,6 +618,69 @@ func waitFile(path string) error {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return fmt.Errorf("%s never appeared", path)
+}
+
+// TestLiveOutput: a running turn shows what its agent has said and done so far,
+// in the order its artifacts will have, and is not live once it ends. The log
+// that is kept goes on from the one that was shown.
+func TestLiveOutput(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	barrier := filepath.Join(f.fake, "go")
+	const says = `{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Looking."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"make","aggregated_output":"","exit_code":null,"status":"in_progress"}}`
+	e := f.executor()
+	if _, err := e.Live(context.Background(), "exec-l", 0); !errors.Is(err, extension.ErrNotLive) {
+		t.Fatalf("live before launch: %v", err)
+	}
+	handle, err := e.Run(context.Background(), request("work-l", "exec-l", f.config(nil, map[string]string{"FAKE_BARRIER": barrier, "FAKE_SAYS": says})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFile(filepath.Join(f.fake, "started-1")); err != nil {
+		t.Fatal(err)
+	}
+	const said = "session started\nassistant: Looking.\n  tool command_execution {\"command\":\"make\"}\n"
+	out, err := e.Live(context.Background(), "exec-l", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shape []string
+	for _, o := range out {
+		shape = append(shape, o.Name+" "+o.MediaType)
+		if o.Size != int64(len(o.Content)) {
+			t.Errorf("%s: %d bytes of %d", o.Name, len(o.Content), o.Size)
+		}
+	}
+	if want := []string{"activity " + modelprovider.ActivityMediaType, "transcript " + codex.TranscriptMediaType, "conversation " + extension.ConversationMediaType, "stderr " + codex.LogMediaType}; !slices.Equal(shape, want) {
+		t.Fatalf("live outputs %q, want %q", shape, want)
+	}
+	if string(out[0].Content) != said || !strings.Contains(string(out[1].Content), `"type":"thread.started"`) || !strings.Contains(string(out[2].Content), `"text":"Looking."`) {
+		t.Fatalf("live activity %q, transcript %q, conversation %q", out[0].Content, out[1].Content, out[2].Content)
+	}
+	if tail, err := e.Live(context.Background(), "exec-l", 5); err != nil || string(tail[0].Content) != "ke\"}\n" || tail[1].Size != out[1].Size || len(tail[1].Content) != 5 || len(tail[2].Content) != 5 {
+		t.Fatalf("tailed %+v %v", tail, err)
+	}
+	if err := os.WriteFile(barrier, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := handle.Wait(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := data(t, res)
+	if len(res.Artifacts) != 3 || res.Artifacts[0].ID != d.Activity || res.Artifacts[1].ID != d.Transcript || res.Artifacts[2].ID != d.Conversation || res.Artifacts[2].MediaType != extension.ConversationMediaType {
+		t.Fatalf("artifacts %+v for %s", res.Artifacts, res.Outcome.Data.Data)
+	}
+	if log := string(f.art.data[d.Activity]); !strings.HasPrefix(log, said) || !strings.HasSuffix(log, "assistant: done\n  tool status {\"state\":\"review\",\"summary\":\"turn 1\",\"handoff\":\"note 1\"}\n  result \nturn ended (success)\n") {
+		t.Fatalf("the kept log:\n%s", log)
+	}
+	if raw := string(f.art.data[d.Transcript]); !strings.HasPrefix(raw, `{"type":"thread.started"`) || !strings.Contains(raw, `"type":"turn.completed"`) {
+		t.Fatalf("the kept transcript:\n%s", raw)
+	}
+	if _, err := e.Live(context.Background(), "exec-l", 0); !errors.Is(err, extension.ErrNotLive) {
+		t.Fatalf("live after the turn: %v", err)
+	}
 }
 
 // TestTurnsOnTheWorksThread: a Work's first turn starts a thread on the

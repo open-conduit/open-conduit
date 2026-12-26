@@ -170,7 +170,7 @@ A daemon dry run sends nothing.
   It shows the decision recorded at the time and predicts nothing.
 - **`open-conduit config edit [--file F]`** is a full-screen editor that lists each integration's fields.
   Secret references stay references, shown redacted, and only a document that validates is saved.
-- **`runs log`, and the TUI's log view (`l`)**, show a Claude Code or Antigravity turn's activity, also while it runs (`--follow`).
+- **`runs log`, and the TUI's log view (`l`)**, show a Claude Code, Codex or Antigravity turn's activity, also while it runs (`--follow`).
   In the TUI, `t` switches to the raw transcript and stderr.
 
 ## Limitations

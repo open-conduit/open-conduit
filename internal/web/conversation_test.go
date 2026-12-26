@@ -261,6 +261,7 @@ func TestActivityReadsThePublishedConversation(t *testing.T) {
 		`{"type":"assistant","message":{"content":[{"type":"text","text":"On it."}]}}`,
 		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"1","name":"run_command","input":{"CommandLine":"make check","Wait":5}}]}}`,
 		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"2","name":"write_file","input":{"Content":"x","Path":"a.go"}}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"3","name":"file_change","input":{"changes":["add b.go","update c.go"]}}]}}`,
 		`{"type":"result","subtype":"error","result":"quota reached"}`,
 	}, "\n")
 	f.live["exe_3"] = client.LiveRun{RunID: "exe_3", Outputs: []client.LiveOutput{
@@ -271,12 +272,12 @@ func TestActivityReadsThePublishedConversation(t *testing.T) {
 	f.content["art_raw"], f.content["art_said"] = raw, said
 	for run, live := range map[string]bool{"exe_3": true, "exe_2": false} {
 		a := activityAt(t, h, s, "/run/activity?run="+run)
-		for _, want := range []string{`class="c-msg from-agent"`, "On it.", `<span class="c-act-label mono">make check</span>`, `<span class="c-act-label mono">a.go</span>`, "Turn ended (error): quota reached"} {
+		for _, want := range []string{`class="c-msg from-agent"`, "On it.", `<span class="c-act-label mono">make check</span>`, `<span class="c-act-label mono">a.go</span>`, `<span class="c-act-label mono">add b.go, update c.go</span>`, "Turn ended (error): quota reached"} {
 			if !strings.Contains(a.HTML, want) {
 				t.Errorf("%s: activity lacks %q:\n%s", run, want, a.HTML)
 			}
 		}
-		if a.Live != live || a.Tools != 2 {
+		if a.Live != live || a.Tools != 3 {
 			t.Errorf("%s: live %v, %d tool calls", run, a.Live, a.Tools)
 		}
 		if out, err := s.fetchOutput(t.Context(), run, pickTranscript, LogTail); err != nil || out.Text != raw {
