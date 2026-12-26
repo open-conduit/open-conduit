@@ -119,10 +119,10 @@ func eachRow(ctx context.Context, tx *sql.Tx, query string, args []any, fn func(
 }
 
 func (t *transaction) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execution, error) {
-	if !q.Order.Valid() {
+	if !q.Valid() {
 		return nil, storage.ErrInvalid
 	}
-	if q.WorkID != "" {
+	if q.WorkID != "" && !q.ByAttemptAlone() {
 		return storage.ScanExecutions(t, q)
 	}
 	if scopes, every := q.Scopes(); !every && len(scopes) == 0 {
@@ -131,16 +131,41 @@ func (t *transaction) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execut
 	query, a := queryExecutions(q)
 	// Planned for the values asked for: few attempts are in some states and
 	// scopes and most in others, and a plan kept for any value could walk
-	// every attempt to find that none is running.
+	// every attempt to find that none is running, or sort all of a Work's
+	// to find its latest.
 	return list[domain.Execution](t, query, append([]any{pgx.QueryExecModeExec}, a...)...)
 }
 
-// queryExecutions is QueryExecutions's statement for q, which names no Work
-// and may select some attempts, with its arguments. It reads a page of each
+// attemptPage is QueryExecutions's statement for q, which pages one Work's
+// attempts by number, with its arguments: a range of the key that keeps them
+// unique, so it reads the attempts it returns alone.
+func attemptPage(q storage.ExecutionQuery) (string, args) {
+	var a args
+	query := "SELECT record FROM executions WHERE work_id=" + a.add(string(q.WorkID))
+	past, order := ">", ""
+	if q.Order.Descending() {
+		past, order = "<", " DESC"
+	}
+	if q.After != nil {
+		query += " AND attempt" + past + a.add(int64(q.After.Attempt))
+	}
+	query += " ORDER BY attempt" + order
+	if q.Limit > 0 {
+		query += " LIMIT " + a.add(int64(q.Limit))
+	}
+	return query, a
+}
+
+// queryExecutions is QueryExecutions's statement for q, with its arguments. q
+// may select some attempts, and names a Work only to page its attempts by
+// number (attemptPage). For any other q it reads a page of each
 // scope and state q names from their index and merges them, so a page costs
 // a page of each, not every attempt in them, and reads the records of the
 // attempts it returns alone.
 func queryExecutions(q storage.ExecutionQuery) (string, args) {
+	if q.ByAttemptAlone() {
+		return attemptPage(q)
+	}
 	var a args
 	order := func(table string) string {
 		if q.Order.Descending() {

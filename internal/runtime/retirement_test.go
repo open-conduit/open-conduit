@@ -24,6 +24,9 @@ func (t retirementTx) LiveWorks() ([]domain.Work, error) { return t.works, nil }
 func (t retirementTx) ListExecutions(id domain.ID) ([]domain.Execution, error) {
 	return t.executions[id], nil
 }
+func (t retirementTx) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execution, error) {
+	return storage.ScanExecutions(t, q)
+}
 func (t retirementTx) LiveExecutions() (out []domain.Execution, _ error) {
 	for _, xs := range t.executions {
 		for _, x := range xs {
@@ -76,7 +79,7 @@ func retirable(id domain.ID, sequence uint64) domain.AcceptedEvent {
 func TestRetirementGuardKeepsWhatTheLiveSystemDecidesWith(t *testing.T) {
 	tx := retirementTx{
 		works:      []domain.Work{{ID: "live", State: domain.WorkWaiting}},
-		executions: map[domain.ID][]domain.Execution{"live": {{ID: "attempt", WorkID: "live", TriggerID: "trigger"}}},
+		executions: map[domain.ID][]domain.Execution{"live": {{ID: "attempt", WorkID: "live", Attempt: 1, TriggerID: "trigger"}}},
 		waits:      map[domain.ID][]domain.Wait{"live": {{ID: "wait", WorkID: "live", State: domain.WaitActive, AfterSequence: 50}, {ID: "over", WorkID: "live", State: domain.WaitWoken, AfterSequence: 1}}},
 		kv: map[string]map[string][]byte{
 			attemptNamespace:      {identity("attempt"): mustJSON(t, AttemptState{InputEventIDs: []domain.ID{"input"}, WakeEventID: "wake"})},
@@ -129,10 +132,17 @@ func TestRetirementGuardKeepsWhatTheLiveSystemDecidesWith(t *testing.T) {
 	}
 }
 
-// attemptReads counts the attempt records read.
+// attemptReads counts the attempts whose state is read, and the attempts
+// themselves.
 type attemptReads struct {
 	retirementTx
-	attempts *int
+	attempts, records *int
+}
+
+func (t attemptReads) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execution, error) {
+	xs, err := t.retirementTx.QueryExecutions(q)
+	*t.records += len(xs)
+	return xs, err
 }
 
 func (t attemptReads) Get(ns, key string) ([]byte, error) {
@@ -150,7 +160,7 @@ func TestRetirementGuardIsBroughtUpToDate(t *testing.T) {
 	ended := func(work domain.ID, n int) (xs []domain.Execution) {
 		for i := range n {
 			id := string(work) + "/" + strconv.Itoa(i)
-			xs = append(xs, domain.Execution{ID: domain.ID(id), WorkID: work, State: domain.ExecutionHandoff, TriggerID: domain.ID("trigger-" + id)})
+			xs = append(xs, domain.Execution{ID: domain.ID(id), WorkID: work, Attempt: uint32(i + 1), State: domain.ExecutionHandoff, TriggerID: domain.ID("trigger-" + id)})
 		}
 		return xs
 	}
@@ -161,13 +171,13 @@ func TestRetirementGuardIsBroughtUpToDate(t *testing.T) {
 		works: []domain.Work{{ID: "idle", State: domain.WorkWaiting, Revision: 9}, {ID: "busy", State: domain.WorkRunning, Revision: 4}},
 		executions: map[domain.ID][]domain.Execution{
 			"idle": ended("idle", 200),
-			"busy": append(ended("busy", 100), domain.Execution{ID: "running", WorkID: "busy", State: domain.ExecutionRunning}),
+			"busy": append(ended("busy", 100), domain.Execution{ID: "running", WorkID: "busy", Attempt: 101, State: domain.ExecutionRunning}),
 		},
 		waits: map[domain.ID][]domain.Wait{},
 		kv:    map[string]map[string][]byte{attemptNamespace: {identity("idle/7"): state("old-input"), identity("running"): state("first-input")}},
 	}
-	reads := 0
-	g, err := NewRetirementGuardInTx(attemptReads{tx, &reads})
+	reads, records := 0, 0
+	g, err := NewRetirementGuardInTx(attemptReads{tx, &reads, &records})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,12 +199,15 @@ func TestRetirementGuardIsBroughtUpToDate(t *testing.T) {
 	// which ends; and a Wait is made.
 	tx.kv[attemptNamespace][identity("running")] = state("second-input")
 	tx.works[0].Revision++
-	tx.executions["idle"] = append(tx.executions["idle"], domain.Execution{ID: "late", WorkID: "idle", State: domain.ExecutionHandoff, TriggerID: "late-trigger"})
+	tx.executions["idle"] = append(tx.executions["idle"], domain.Execution{ID: "late", WorkID: "idle", Attempt: 201, State: domain.ExecutionHandoff, TriggerID: "late-trigger"})
 	tx.kv[attemptNamespace][identity("late")] = state("late-input")
 	tx.waits["idle"] = []domain.Wait{{ID: "wait", WorkID: "idle", State: domain.WaitActive, AfterSequence: 50}}
-	reads = 0
-	if err = g.renewInTx(attemptReads{tx, &reads}); err != nil {
+	reads, records = 0, 0
+	if err = g.renewInTx(attemptReads{tx, &reads, &records}); err != nil {
 		t.Fatal(err)
+	}
+	if records != 1 {
+		t.Errorf("read the records of %d attempts, want only the new one's: the rest had ended", records)
 	}
 	if reads != 2 {
 		t.Errorf("read %d attempts, want the one running and the new one", reads)

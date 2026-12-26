@@ -192,6 +192,28 @@ func WithCommitFailure() Option { return func(h *Host) { h.failCommits = true } 
 // a test bounding what an extension reads has a negative control.
 func WithUnqueriedWorks() Option { return func(h *Host) { h.unqueried = true } }
 
+// WithUnpagedExecutions makes state.executions answer every attempt of the
+// Work in one response whatever it is asked for, as a host that predates its
+// pages does, so a test bounding what an extension reads has a negative
+// control.
+func WithUnpagedExecutions() Option { return func(h *Host) { h.unpaged = true } }
+
+// seededAttempts is the storage read a page of the seeded attempts is made
+// from.
+type seededAttempts struct{ xs []domain.Execution }
+
+func (s seededAttempts) ListExecutions(work domain.ID) (out []domain.Execution, _ error) {
+	for _, x := range s.xs {
+		if x.WorkID == work {
+			out = append(out, x)
+		}
+	}
+	return out, nil
+}
+func (seededAttempts) Work(domain.ID) (domain.Work, error) {
+	return domain.Work{}, storage.ErrNotFound
+}
+
 // WithKVVersion sets the KV layout the host has recorded for the
 // extension, so Configure asks it to migrate from that version (default:
 // the manifest's kv_version, so no migration runs).
@@ -256,6 +278,7 @@ type Host struct {
 	worksRead    int
 	attemptsRead int
 	unqueried    bool
+	unpaged      bool
 	tunnels      map[string]chan<- string
 	seeds        []func() // run once every option is applied (the clock is set)
 }
@@ -1565,6 +1588,16 @@ func (h *Host) stateLocked(method string, p protocol.StateParams) (any, error) {
 		}
 		if work == nil || !h.allowedLocked(work.ScopeID) {
 			return nil, notFound
+		}
+		if p.Paged && !h.unpaged {
+			page, err := p.ExecutionsPage(work.ID, func(q storage.ExecutionQuery) ([]domain.Execution, error) {
+				return storage.ScanExecutions(seededAttempts{h.executions}, q)
+			})
+			if err != nil {
+				return nil, protocol.Errorf(protocol.CodeInvalid, "malformed executions query")
+			}
+			h.attemptsRead += len(page.Executions)
+			return page, nil
 		}
 		list := []protocol.Execution{}
 		for _, x := range h.executions {

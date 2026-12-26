@@ -40,21 +40,6 @@ func sourceFamily(s string) string {
 // workSource is a Work's source family: that of storage.WorkSource.
 func workSource(w domain.Work) string { return sourceFamily(storage.WorkSource(w)) }
 
-// latestExecution is Work's latest attempt, if it has one.
-func latestExecution(tx storage.Tx, work domain.ID) (domain.Execution, bool, error) {
-	xs, err := tx.ListExecutions(work)
-	if err != nil || len(xs) == 0 {
-		return domain.Execution{}, false, err
-	}
-	last := xs[0]
-	for _, x := range xs[1:] {
-		if x.Attempt > last.Attempt {
-			last = x
-		}
-	}
-	return last, true, nil
-}
-
 // workFilter is GET /work's query, parsed.
 type workFilter struct {
 	q listQuery
@@ -122,7 +107,7 @@ func (f workFilter) matches(tx storage.Tx, w domain.Work, names scopeNames) (boo
 	if !f.cheap(w) || len(f.words) == 0 {
 		return f.cheap(w), nil
 	}
-	x, ok, err := latestExecution(tx, w.ID)
+	x, ok, err := storage.LatestAttempt(tx, w.ID)
 	if err != nil {
 		return false, err
 	}
@@ -186,12 +171,11 @@ func runsOf(tx storage.Tx, items []wireWorkWith, works map[string]domain.Work) (
 	}
 	for _, it := range items {
 		id := it.ID
-		xs, err := tx.ListExecutions(domain.ID(id))
+		xs, err := tx.QueryExecutions(storage.ExecutionQuery{WorkID: domain.ID(id), Order: storage.ExecutionAttemptDesc, Limit: maxListedRuns})
 		if err != nil {
 			return nil, err
 		}
-		sort.Slice(xs, func(i, j int) bool { return xs[i].Attempt < xs[j].Attempt })
-		xs = xs[max(0, len(xs)-maxListedRuns):]
+		slices.Reverse(xs)
 		runs := make([]wireRun, 0, len(xs))
 		for _, x := range xs {
 			r, err := runtime.RunOfInTx(tx, x, byID)

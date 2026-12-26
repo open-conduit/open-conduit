@@ -349,26 +349,19 @@ func priorRefusalsInTx(tx storage.Tx, x domain.Execution, state AttemptState) (i
 	if state.WaitID != "" {
 		return state.CapacityRefusals, state.CapacityRetryAt, nil
 	}
-	xs, err := tx.ListExecutions(x.WorkID)
-	if err != nil {
+	before := storage.KeyOf(x)
+	xs, err := tx.QueryExecutions(storage.ExecutionQuery{WorkID: x.WorkID, Order: storage.ExecutionAttemptDesc, After: &before, Limit: 1})
+	if err != nil || len(xs) == 0 {
 		return 0, nil, err
 	}
-	for _, other := range xs {
-		if other.Attempt+1 != x.Attempt {
-			continue
-		}
-		prior, err := attemptState(tx, other.ID)
-		if errors.Is(err, storage.ErrNotFound) {
-			return 0, nil, nil
-		}
-		if err != nil {
-			return 0, nil, err
-		}
-		if prior.LaunchState == capacityLaunchState {
-			return prior.CapacityRefusals, prior.CapacityRetryAt, nil
-		}
+	prior, err := attemptState(tx, xs[0].ID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return 0, nil, nil
 	}
-	return 0, nil, nil
+	if err != nil || prior.LaunchState != capacityLaunchState {
+		return 0, nil, err
+	}
+	return prior.CapacityRefusals, prior.CapacityRetryAt, nil
 }
 
 // capacityTimerID is the Timer that ends work's capacity hold.

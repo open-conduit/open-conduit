@@ -61,17 +61,11 @@ func settledInTx(tx storage.Tx, s settlement) (w domain.Work, due, complete bool
 	if w.State != domain.WorkReady {
 		return w, true, false, nil
 	}
-	xs, err := tx.ListExecutions(w.ID)
+	latest, err := latestAttemptInTx(tx, w.ID)
 	if err != nil {
 		return w, false, false, err
 	}
-	var latest domain.Execution
-	for _, x := range xs {
-		if x.Attempt > latest.Attempt {
-			latest = x
-		}
-	}
-	if latest.ID != s.ExecutionID {
+	if latest == nil || latest.ID != s.ExecutionID {
 		return w, true, false, nil
 	}
 	pending, err := pendingInputs(tx, w.ID)

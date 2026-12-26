@@ -425,19 +425,25 @@ type rebound struct {
 	After   uint32
 }
 
-// latestAttemptInTx is the Work's attempt with the highest number, or nil.
+// latestAttemptInTx is the Work's attempt with the highest number, or nil. It
+// is one read, however many attempts there are: a scheduled job's Work has one
+// for every time it ever ran.
 func latestAttemptInTx(tx storage.Tx, work domain.ID) (*domain.Execution, error) {
-	xs, err := tx.ListExecutions(work)
-	if err != nil {
+	x, ok, err := storage.LatestAttempt(tx, work)
+	if err != nil || !ok {
 		return nil, err
 	}
-	var latest *domain.Execution
-	for i := range xs {
-		if latest == nil || xs[i].Attempt > latest.Attempt {
-			latest = &xs[i]
-		}
+	return &x, nil
+}
+
+// unfinishedAttemptInTx is the Work's attempt that hasn't finished, or nil. A
+// Work has one at most, its latest (storage.LatestAttempt).
+func unfinishedAttemptInTx(tx storage.Tx, work domain.ID) (*domain.Execution, error) {
+	x, err := latestAttemptInTx(tx, work)
+	if err != nil || x == nil || x.State.Terminal() {
+		return nil, err
 	}
-	return latest, nil
+	return x, nil
 }
 
 // addressedBindingInTx is the binding on which an operator Event that names
@@ -1477,16 +1483,10 @@ func (r *Router) policyInTx(tx storage.Tx, route domain.Route, w domain.Work, sc
 	if policy != "inject" && policy != "interrupt" {
 		return policy, reason, nil, nil
 	}
-	xs, err := tx.ListExecutions(w.ID)
-	if err != nil {
+	if target, err = unfinishedAttemptInTx(tx, w.ID); err != nil {
 		return "", "", nil, err
 	}
-	for i := range xs {
-		if xs[i].State == domain.ExecutionRunning {
-			target = &xs[i]
-		}
-	}
-	if target == nil {
+	if target == nil || target.State != domain.ExecutionRunning {
 		return "", "", nil, storage.ErrConflict
 	}
 	pinned, pinErr := attemptState(tx, target.ID)

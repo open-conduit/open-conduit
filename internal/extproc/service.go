@@ -951,6 +951,17 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			if !readable(w) {
 				return notFound
 			}
+			if p.Paged {
+				page, err := p.ExecutionsPage(w.ID, tx.QueryExecutions)
+				if errors.Is(err, storage.ErrInvalid) {
+					return invalid("malformed executions query")
+				}
+				out = page
+				return err
+			}
+			// A caller that predates pages gets every attempt, or is
+			// refused when they don't fit one message: never some of them
+			// as though they were all.
 			xs, err := tx.ListExecutions(w.ID)
 			if err != nil {
 				return err

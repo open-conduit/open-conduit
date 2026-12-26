@@ -104,26 +104,41 @@ func (t *transaction) UnroutedInput(target storage.InputTarget, after, before ui
 		return nil, storage.ErrInvalid
 	}
 	var attempts []string
+	many := false
 	if target.Work != "" {
-		var err error
-		if attempts, err = t.strings("SELECT id FROM executions WHERE work_id=? ORDER BY id", string(target.Work)); err != nil {
-			return nil, err
+		// Attempts are numbered from 1, so the last one's number says how
+		// many there are.
+		var last sql.NullInt64
+		if err := t.queryRow("SELECT max(attempt) FROM executions WHERE work_id=?", string(target.Work)).Scan(&last); err != nil {
+			return nil, mapError(err)
+		}
+		if many = last.Int64 > namedAttempts; !many {
+			var err error
+			if attempts, err = t.strings("SELECT id FROM executions WHERE work_id=? ORDER BY id", string(target.Work)); err != nil {
+				return nil, err
+			}
 		}
 	}
-	query, args := unroutedInput(target, attempts, after, before)
+	query, args := unroutedInput(target, attempts, many, after, before)
 	if query == "" {
 		return []domain.AcceptedEvent{}, nil
 	}
 	return list[domain.AcceptedEvent](t, query, args...)
 }
 
+// namedAttempts is the most attempts UnroutedInput names one by one. A Work
+// that has had more, such as a scheduled job's, may have had more than one
+// statement takes as arguments (32,766), so for it the unrouted events that
+// name any attempt are read instead, and each asked whose attempt it names.
+const namedAttempts = 500
+
 // unroutedInput is UnroutedInput's query: a union of index searches, one
 // for the events naming the Work, one for those naming its attempts and one
 // per key, so each reads only its own entries of the unrouted backlog. The
 // attempts are given as values: SQLite searches an expression index only
-// for values, never for another table's column. Empty when nothing can
-// match.
-func unroutedInput(target storage.InputTarget, attempts []string, after, before uint64) (string, []any) {
+// for values, never for another table's column. many says there are too many
+// to name (namedAttempts). Empty when nothing can match.
+func unroutedInput(target storage.InputTarget, attempts []string, many bool, after, before uint64) (string, []any) {
 	if after > 1<<63-1 {
 		return "", nil
 	}
@@ -140,9 +155,17 @@ func unroutedInput(target storage.InputTarget, attempts []string, after, before 
 		arms = append(arms, "SELECT sequence FROM events WHERE "+eventWork+"=?"+bound)
 		args = append(args, string(target.Work), after, before)
 	}
-	for chunk := range slices.Chunk(attempts, 500) {
-		arms = append(arms, "SELECT sequence FROM events WHERE "+eventExecution+" IN ("+strings.Repeat("?,", len(chunk)-1)+"?)"+bound)
-		for _, id := range chunk {
+	if many {
+		// The + leaves the sequence to be checked, not searched by, so the
+		// search is of the events naming an attempt. An attempt has a record
+		// too, so the event's is named in full where both are in scope.
+		named := strings.Replace(eventExecution, "CAST(record", "CAST(events.record", 1)
+		arms = append(arms, "SELECT sequence FROM events WHERE "+eventExecution+">'' AND "+unrouted+" AND +sequence>? AND +sequence<? AND (SELECT work_id FROM executions WHERE id="+named+")=?")
+		args = append(args, after, before, string(target.Work))
+	}
+	if len(attempts) > 0 {
+		arms = append(arms, "SELECT sequence FROM events WHERE "+eventExecution+" IN ("+strings.Repeat("?,", len(attempts)-1)+"?)"+bound)
+		for _, id := range attempts {
 			args = append(args, id)
 		}
 		args = append(args, after, before)
@@ -765,20 +788,13 @@ func (t *transaction) PutExecution(x domain.Execution, expected domain.Revision)
 		if x.State != domain.ExecutionPending || x.Lease != (domain.Lease{}) {
 			return storage.ErrInvalid
 		}
-		xs, err := t.ListExecutions(x.WorkID)
+		// Only the latest can be unfinished: each began once the one before
+		// it had finished, and one_active_attempt holds the table to it.
+		latest, found, err := storage.LatestAttempt(t, x.WorkID)
 		if err != nil {
 			return err
 		}
-		var latest uint32
-		for _, other := range xs {
-			if !other.State.Terminal() {
-				return storage.ErrConflict
-			}
-			if other.Attempt > latest {
-				latest = other.Attempt
-			}
-		}
-		if latest == ^uint32(0) || x.Attempt != latest+1 {
+		if found && !latest.State.Terminal() || latest.Attempt == ^uint32(0) || x.Attempt != latest.Attempt+1 {
 			return storage.ErrConflict
 		}
 	} else {
@@ -883,14 +899,11 @@ func (t *transaction) Claim(id domain.ID, owner string, ttl time.Duration) (doma
 	if x.Lease.Owner != "" && t.now.Before(x.Lease.ExpiresAt) {
 		return fail(storage.ErrClaimed)
 	}
-	xs, err := t.ListExecutions(x.WorkID)
-	if err != nil {
+	// x isn't finished, and only a Work's latest attempt can be so.
+	if latest, _, err := storage.LatestAttempt(t, x.WorkID); err != nil {
 		return fail(err)
-	}
-	for _, other := range xs {
-		if other.ID != id && !other.State.Terminal() {
-			return fail(storage.ErrClaimed)
-		}
+	} else if latest.ID != id {
+		return fail(storage.ErrClaimed)
 	}
 	if w.State != domain.WorkRunning {
 		if !domain.WorkTransition(w.State, domain.WorkRunning) {

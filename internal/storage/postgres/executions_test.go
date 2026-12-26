@@ -129,6 +129,24 @@ func TestExecutionQueriesReadOnlyTheirPage(t *testing.T) {
 			}
 		}
 	}
+	// One Work's attempts by number are a range of the key that keeps them
+	// unique: its latest is one row, however many it has had (#1700).
+	raw(t, location, `INSERT INTO works SELECT 'job', 'small', NULL, 'ready', 'test.job', 'test', '', 0, 0, '{}'`,
+		`INSERT INTO executions(id,work_id,attempt,active,record,scope_id,state,created_at) SELECT 'job/'||i,'job',i,false,convert_to('{}','UTF8'),'small','completed',i FROM generate_series(1,5000) i`, "ANALYZE executions")
+	for _, q := range []struct {
+		q    storage.ExecutionQuery
+		rows int
+	}{
+		{storage.ExecutionQuery{Order: storage.ExecutionAttemptDesc, Limit: 1}, 1},
+		{storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: 4997}}, 3},
+		{storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: 2500}, Limit: 20}, 20},
+	} {
+		q.q.WorkID = "job"
+		if rows, n, plan := read(q.q); rows != q.rows || n > q.rows {
+			t.Errorf("%+v returned %d rows and read %d, want %d and no other\n%s", q.q, rows, n, q.rows, plan)
+		}
+	}
+	raw(t, location, "DELETE FROM executions WHERE work_id='job'")
 	raw(t, location, "DROP INDEX executions_created, executions_state_created, executions_scope_created, executions_scope_state_created")
 	for _, q := range queries {
 		q.q.Limit = limit

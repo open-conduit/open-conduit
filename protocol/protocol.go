@@ -117,6 +117,11 @@ const (
 	// MaxKVPageBytes is about how much of a message one kv.list page's
 	// entries take up once encoded. A page always holds at least one entry.
 	MaxKVPageBytes = MaxMessageBytes / 2
+	// MaxExecutionsPage and MaxExecutionsPageBytes are the most attempts one
+	// paged state.executions answer holds, and about how much of a message
+	// they take up. A page always holds at least one attempt.
+	MaxExecutionsPage      = 1000
+	MaxExecutionsPageBytes = MaxMessageBytes / 2
 	// MaxChunkBytes bounds the raw bytes of one artifact.write chunk.
 	MaxChunkBytes = 256 << 10
 	// MaxInflight bounds requests one side serves concurrently; beyond it

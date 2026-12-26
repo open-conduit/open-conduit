@@ -473,14 +473,10 @@ func (c *Control) RetryWork(ctx context.Context, workID domain.ID, expected doma
 			}
 			return e
 		}
-		xs, e := tx.ListExecutions(w.ID)
-		if e != nil {
+		if x, e := unfinishedAttemptInTx(tx, w.ID); e != nil {
 			return e
-		}
-		for _, x := range xs {
-			if !x.State.Terminal() {
-				return ErrNotEligible
-			}
+		} else if x != nil {
+			return ErrNotEligible
 		}
 		pending, e := PendingInputsInTx(tx, w.ID)
 		if e != nil {

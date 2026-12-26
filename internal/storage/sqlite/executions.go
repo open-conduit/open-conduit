@@ -49,10 +49,10 @@ func indexedFields(row string) string {
 }
 
 func (t *transaction) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execution, error) {
-	if !q.Order.Valid() {
+	if !q.Valid() {
 		return nil, storage.ErrInvalid
 	}
-	if q.WorkID != "" {
+	if q.WorkID != "" && !q.ByAttemptAlone() {
 		return storage.ScanExecutions(t, q)
 	}
 	if scopes, every := q.Scopes(); !every && len(scopes) == 0 {
@@ -66,12 +66,35 @@ func (t *transaction) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execut
 // most 500.
 const maxMerged = 100
 
-// queryExecutions is QueryExecutions's statement for q, which names no Work
-// and may select some attempts, with its arguments. It reads a page of each
+// attemptPage is QueryExecutions's statement for q, which pages one Work's
+// attempts by number, with its arguments: a range of the key that keeps them
+// unique, so it reads the attempts it returns alone.
+func attemptPage(q storage.ExecutionQuery) (string, []any) {
+	query, args := "SELECT record FROM executions WHERE work_id=?", []any{string(q.WorkID)}
+	past, order := ">", ""
+	if q.Order.Descending() {
+		past, order = "<", " DESC"
+	}
+	if q.After != nil {
+		query, args = query+" AND attempt"+past+"?", append(args, int64(q.After.Attempt))
+	}
+	query += " ORDER BY attempt" + order
+	if q.Limit > 0 {
+		query, args = query+" LIMIT ?", append(args, q.Limit)
+	}
+	return query, args
+}
+
+// queryExecutions is QueryExecutions's statement for q, with its arguments. q
+// may select some attempts, and names a Work only to page its attempts by
+// number (attemptPage). For any other q it reads a page of each
 // scope and state q names from their index and merges them, so a page costs
 // a page of each, not every attempt in them, and reads the records of the
 // attempts it returns alone.
 func queryExecutions(q storage.ExecutionQuery) (string, []any) {
+	if q.ByAttemptAlone() {
+		return attemptPage(q)
+	}
 	order, limit := " ORDER BY created_at, execution_id", ""
 	if q.Order.Descending() {
 		order = " ORDER BY created_at DESC, execution_id"

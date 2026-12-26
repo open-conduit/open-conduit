@@ -314,7 +314,7 @@ func TestCatalogueCoversThePublicContract(t *testing.T) {
 	// Storage: the namespaced KV and the read views extensions use. Writes
 	// to core records (AcceptEvent, PutWork, leases, timers) are never
 	// exposed; they go through event.accept, timer.arm and work.cancel.
-	for _, m := range []string{"Get", "Put", "Delete", "List", "Work", "ListWorks", "LiveWorks", "QueryWorks", "WorkByCorrelation", "ListExecutions", "Execution", "Event", "EventByDelivery", "Events", "WorkEvents", "ScopeEvents", "TypeEvents", "CorrelationEvents", "QueryEvents", "ListScopes", "Scope", "ListTimers"} {
+	for _, m := range []string{"Get", "Put", "Delete", "List", "Work", "ListWorks", "LiveWorks", "QueryWorks", "WorkByCorrelation", "ListExecutions", "QueryExecutions", "Execution", "Event", "EventByDelivery", "Events", "WorkEvents", "ScopeEvents", "TypeEvents", "CorrelationEvents", "QueryEvents", "ListScopes", "Scope", "ListTimers"} {
 		if _, ok := reflect.TypeFor[storage.Tx]().MethodByName(m); !ok || !carried["storage.Tx."+m] {
 			t.Errorf("storage.Tx.%s is not carried", m)
 		}

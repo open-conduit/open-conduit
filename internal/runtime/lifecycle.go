@@ -139,20 +139,18 @@ func cancelWorkInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain
 				}
 			}
 		}
-		xs, err := tx.ListExecutions(id)
+		x, err := unfinishedAttemptInTx(tx, id)
 		if err != nil {
 			return err
 		}
-		for _, x := range xs {
-			if !x.State.Terminal() {
-				x.State = domain.ExecutionCancelled
-				x.Outcome = nil
-				if err = tx.PutExecution(x, x.Revision); err != nil {
-					return err
-				}
-				if err = stageFinishedInTx(tx, x.ID); err != nil {
-					return err
-				}
+		if x != nil {
+			x.State = domain.ExecutionCancelled
+			x.Outcome = nil
+			if err = tx.PutExecution(*x, x.Revision); err != nil {
+				return err
+			}
+			if err = stageFinishedInTx(tx, x.ID); err != nil {
+				return err
 			}
 		}
 		timers, err := tx.ListTimers()

@@ -1,11 +1,13 @@
 package protocol
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"time"
@@ -662,6 +664,14 @@ type StateSequenceResult struct {
 // does an empty list: only nil asks for every scope it has. A host that
 // predates one of these ignores it and sends more, so here too a reader keeps
 // only what it asked for (storage.EventQuery.Matches).
+//
+// With Paged, state.executions answers an ExecutionsPage of the Work's
+// attempts by number: at most Limit of them (zero is all) after the one
+// numbered After (zero is none), in Order, a storage.ExecutionOrder by
+// attempt ("" is first to last). Without it, as a caller that predates pages
+// asks, the answer is an array of every attempt, refused when they don't fit
+// one message. A host that predates it answers that array to either, which
+// ExecutionsPage reads as every attempt.
 type StateParams struct {
 	ID      string `json:"id,omitempty"`
 	ScopeID string `json:"scope_id,omitempty"`
@@ -683,6 +693,95 @@ type StateParams struct {
 
 	Type   string   `json:"type,omitempty"`
 	Scopes []string `json:"scopes,omitzero"`
+
+	Paged bool `json:"paged,omitempty"`
+}
+
+// ExecutionsPage is what state.executions answers a caller that asks for
+// pages. Next, when set, says that the page stopped short of what was asked
+// for (MaxExecutionsPage, MaxExecutionsPageBytes), and is the After of the
+// next.
+type ExecutionsPage struct {
+	Executions []Execution `json:"executions"`
+	Next       uint32      `json:"next,omitempty"`
+}
+
+// UnmarshalJSON also reads the bare array of every attempt that a host from
+// before pages answers, whatever it was asked for: in no order, with those
+// up to After among them, and with no Next.
+func (p *ExecutionsPage) UnmarshalJSON(raw []byte) error {
+	*p = ExecutionsPage{}
+	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+		return json.Unmarshal(raw, &p.Executions)
+	}
+	type page ExecutionsPage
+	return json.Unmarshal(raw, (*page)(p))
+}
+
+// ExecutionsParams is the paged state.executions request for q, a query for
+// one Work's attempts by number and by nothing else
+// (storage.ExecutionQuery.ByAttemptAlone).
+func ExecutionsParams(q storage.ExecutionQuery) StateParams {
+	p := StateParams{ID: string(q.WorkID), Paged: true, Limit: max(q.Limit, 0), Order: string(q.Order)}
+	if q.After != nil {
+		p.After = uint64(q.After.Attempt)
+	}
+	return p
+}
+
+// executionsRead is the most attempts ExecutionsPage reads at a time, so a
+// page of long ones doesn't read many it has no room for.
+const executionsRead = 100
+
+// ExecutionsPage is the answer to p, a paged state.executions request for
+// work's attempts, from read (storage.Tx.QueryExecutions). It reads the
+// attempts it answers and at most executionsRead more. An order that isn't by
+// attempt, or a negative limit, is invalid.
+func (p StateParams) ExecutionsPage(work domain.ID, read func(storage.ExecutionQuery) ([]domain.Execution, error)) (ExecutionsPage, error) {
+	page := ExecutionsPage{Executions: []Execution{}}
+	q := storage.ExecutionQuery{WorkID: work, Order: storage.ExecutionOrder(p.Order)}
+	if q.Order == "" {
+		q.Order = storage.ExecutionAttempt
+	}
+	if !q.ByAttemptAlone() || p.Limit < 0 {
+		return page, storage.ErrInvalid
+	}
+	if p.After > 0 {
+		q.After = &storage.ExecutionKey{Attempt: uint32(min(p.After, math.MaxUint32))}
+	}
+	most := MaxExecutionsPage
+	if p.Limit > 0 && p.Limit <= most {
+		most = p.Limit
+	}
+	size := 0
+	for len(page.Executions) < most {
+		q.Limit = min(executionsRead, most-len(page.Executions))
+		xs, err := read(q)
+		if err != nil {
+			return page, err
+		}
+		for _, x := range xs {
+			wire := FromExecution(x)
+			b, err := json.Marshal(wire)
+			if err != nil {
+				return page, err
+			}
+			if size += len(b) + 1; size > MaxExecutionsPageBytes && len(page.Executions) > 0 {
+				page.Next = page.Executions[len(page.Executions)-1].Attempt
+				return page, nil
+			}
+			page.Executions = append(page.Executions, wire)
+		}
+		if len(xs) < q.Limit {
+			return page, nil
+		}
+		last := storage.KeyOf(xs[len(xs)-1])
+		q.After = &last
+	}
+	if most != p.Limit {
+		page.Next = page.Executions[len(page.Executions)-1].Attempt
+	}
+	return page, nil
 }
 
 // MaxWorksPage is the most Work one state.works page holds. A Limit of

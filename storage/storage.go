@@ -242,7 +242,8 @@ type Tx interface {
 	// QueryExecutions lists the attempts q selects (ExecutionQuery), in
 	// q.Order, after q.After, at most q.Limit. Its cost follows the
 	// attempts it returns, read through indexes, not the history retained;
-	// with q.WorkID, it follows that Work's attempts. ScanExecutions gives
+	// with q.WorkID, it follows that Work's attempts, unless q pages them
+	// by attempt and by nothing else (ByAttemptAlone). ScanExecutions gives
 	// its meaning.
 	QueryExecutions(q ExecutionQuery) ([]domain.Execution, error)
 	// LiveExecutions lists every attempt that has not finished (State not

@@ -791,15 +791,13 @@ func (s *Scheduler) RecheckLimits(ctx context.Context) ([]domain.ID, error) {
 // about instead. It is false when no start could be made.
 func (s *Scheduler) nextStartInTx(tx storage.Tx, w domain.Work, binding string) (AttemptState, bool, error) {
 	if binding == "" {
-		xs, err := tx.ListExecutions(w.ID)
+		x, err := unfinishedAttemptInTx(tx, w.ID)
 		if err != nil {
 			return AttemptState{}, false, err
 		}
-		for _, x := range xs {
-			if x.State == domain.ExecutionParked {
-				state, err := attemptState(tx, x.ID)
-				return state, err == nil, err
-			}
+		if x != nil && x.State == domain.ExecutionParked {
+			state, err := attemptState(tx, x.ID)
+			return state, err == nil, err
 		}
 		if binding, err = workBindingInTx(tx, w); err != nil || binding == "" {
 			return AttemptState{}, false, err
