@@ -160,28 +160,10 @@ const (
 // ReplyText is the Config.Reply that makes a turn's final text its reply.
 const ReplyText = "text"
 
-// invalidConfig is the executor's refusal of a binding config: ErrConfig,
-// with the diagnostics (extension.ConfigError) that say which field is
-// wrong and why. Messages never echo configured values.
-type invalidConfig struct{ *extension.ConfigError }
-
-func (e invalidConfig) Error() string {
-	msgs := make([]string, len(e.Diagnostics))
-	for i, d := range e.Diagnostics {
-		msgs[i] = d.Message
-	}
-	return ErrConfig.Error() + ": " + strings.Join(msgs, "; ")
-}
-
-func (e invalidConfig) Unwrap() []error { return []error{ErrConfig, e.ConfigError} }
-
-// refuse is ce as the executor's refusal, nil when it holds nothing.
-func refuse(ce *extension.ConfigError) error {
-	if ce.Err() == nil {
-		return nil
-	}
-	return invalidConfig{ce}
-}
+// refuse is ce as the executor's refusal of a binding config, nil when it holds
+// nothing: ErrConfig, with the diagnostics that say which field is wrong and
+// why. They are all of it that a person is shown.
+func refuse(ce *extension.ConfigError) error { return ce.RefusedAs(ErrConfig) }
 
 // reserved reports toolbelt protocol variables no configured layer may set.
 func reserved(name string) bool { return strings.HasPrefix(strings.ToUpper(name), "OS_") }
@@ -591,7 +573,7 @@ func (e *Executor) FolderConfig(raw json.RawMessage, folder string, resource boo
 	fields := map[string]json.RawMessage{}
 	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
 		if err := json.Unmarshal(raw, &fields); err != nil {
-			return nil, invalidConfig{extension.Invalid("", "malformed_config", "config must be one JSON object")}
+			return nil, refuse(extension.Invalid("", "malformed_config", "config must be one JSON object"))
 		}
 	}
 	for _, key := range []string{"dir", "plugin_dir"} {

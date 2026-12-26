@@ -103,7 +103,10 @@ type Config struct {
 // configured values.
 var ErrConfig = errors.New("invalid git resource config")
 
-func configError(msg string) error { return fmt.Errorf("%w: %s", ErrConfig, msg) }
+// refuse is ce as the provider's refusal of a resource config, nil when it holds
+// nothing: ErrConfig, with the diagnostics that say which field is wrong and
+// why. They are all of it that a person is shown.
+func refuse(ce *extension.ConfigError) error { return ce.RefusedAs(ErrConfig) }
 
 var (
 	remoteName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
@@ -115,76 +118,92 @@ var (
 	cloneFilter = regexp.MustCompile(`^(blob:none|blob:limit=[0-9]{1,12}[kmg]?|tree:0)$`)
 )
 
-// ParseConfig strictly decodes, validates and defaults a resource config.
+// ParseConfig strictly decodes, validates and defaults a resource config. Its
+// refusal is ErrConfig and an *extension.ConfigError naming every field that is
+// wrong.
 func ParseConfig(data []byte) (Config, error) {
 	var c Config
-	if len(bytes.TrimSpace(data)) == 0 {
-		return c, configError("config object required")
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return Config{}, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
-	if err := strictDecode(data, &c); err != nil {
-		return Config{}, configError("malformed config or unknown field")
+	ce := &extension.ConfigError{}
+	switch c.Mode {
+	case "", extension.ResourceShared, extension.ResourceWork, extension.ResourceFresh, ModeClone:
+	default:
+		ce.Add("/mode", "unknown_mode", "mode must be shared, work, fresh or clone")
 	}
 	switch {
 	case c.Checkout != "" && c.Repository != "":
-		return Config{}, configError("name a checkout or a repository, not both")
+		ce.Add("/repository", "checkout_conflict", "name a checkout or a repository, not both")
 	case c.Repository != "":
 		if !validRepository(c.Repository) {
-			return Config{}, configError("repository must be a URL or scp-style address, without credentials")
+			ce.Add("/repository", "invalid_repository", "repository must be a URL or scp-style address, without credentials")
 		}
-		if c.Mode == "" {
+		switch c.Mode {
+		case "":
 			c.Mode = ModeClone
-		} else if c.Mode != ModeClone {
-			return Config{}, configError("a repository is cloned where the run executes, so its mode is clone")
+		case extension.ResourceShared, extension.ResourceWork, extension.ResourceFresh:
+			ce.Add("/mode", "repository_mode", "a repository is cloned where the run executes, so its mode is clone")
 		}
-		if len(c.Copy) > 0 || c.DotEnv {
-			return Config{}, configError("copy and dotenv read the checkout, and a repository config has none")
+		if len(c.Copy) > 0 {
+			ce.Add("/copy", "needs_checkout", "copy reads the checkout, and a repository config has none")
 		}
-	case c.Checkout == "" || strings.ContainsRune(c.Checkout, 0):
-		return Config{}, configError("checkout or repository is required")
+		if c.DotEnv {
+			ce.Add("/dotenv", "needs_checkout", "dotenv reads the checkout, and a repository config has none")
+		}
+	case c.Checkout == "":
+		ce.Add("", "checkout_required", "checkout or repository is required")
+	}
+	if strings.ContainsRune(c.Checkout, 0) {
+		ce.Add("/checkout", "invalid_string", "strings must not contain NUL")
 	}
 	if c.CloneFilter != "" {
 		if c.Repository == "" {
-			return Config{}, configError("clone_filter is for a repository's clone; a checkout is cloned from the disk")
-		}
-		if !cloneFilter.MatchString(c.CloneFilter) {
-			return Config{}, configError("clone_filter must be blob:none, blob:limit=<size> or tree:0")
+			ce.Add("/clone_filter", "needs_repository", "clone_filter is for a repository's clone; a checkout is cloned from the disk")
+		} else if !cloneFilter.MatchString(c.CloneFilter) {
+			ce.Add("/clone_filter", "invalid_clone_filter", "clone_filter must be blob:none, blob:limit=<size> or tree:0")
 		}
 	}
-	switch c.Mode {
-	case "":
+	if c.Mode == "" {
 		c.Mode = extension.ResourceShared
-	case extension.ResourceShared, extension.ResourceWork, extension.ResourceFresh, ModeClone:
-	default:
-		return Config{}, configError("mode must be shared, work, fresh or clone")
 	}
 	if c.Remote == "" {
 		c.Remote = defaultRemote
 	} else if !remoteName.MatchString(c.Remote) || strings.Contains(c.Remote, "..") {
-		return Config{}, configError("remote must be a plain remote name")
+		ce.Add("/remote", "invalid_remote", "remote must be a plain remote name")
 	}
 	if c.BaseBranch != "" && !validRef(c.BaseBranch) {
-		return Config{}, configError("base_branch must be a valid branch name")
+		ce.Add("/base_branch", "invalid_branch", "base_branch must be a valid branch name")
 	}
 	if c.BranchTemplate == "" {
 		c.BranchTemplate = defaultBranchTemplate
 	} else if !validRef(strings.NewReplacer("{work}", "w", "{scope}", "s").Replace(c.BranchTemplate)) {
-		return Config{}, configError("branch_template must be a valid branch name using only {work} and {scope}")
+		ce.Add("/branch_template", "invalid_branch", "branch_template must be a valid branch name using only {work} and {scope}")
 	}
-	for _, list := range [][]string{c.Copy, c.SetupWhen} {
-		for _, name := range list {
-			if !relativeFile(name) {
-				return Config{}, configError("copy and setup_when entries must be clean relative paths inside the checkout")
+	for _, f := range []struct {
+		name  string
+		files []string
+	}{{"copy", c.Copy}, {"setup_when", c.SetupWhen}} {
+		for i, file := range f.files {
+			if !relativeFile(file) {
+				ce.Add(extension.ConfigPointer(f.name, i), "invalid_path", f.name+" entries must be clean relative paths inside the checkout")
 			}
 		}
 	}
 	if strings.ContainsRune(c.Setup, 0) {
-		return Config{}, configError("setup must not contain NUL")
+		ce.Add("/setup", "invalid_string", "strings must not contain NUL")
 	}
-	if c.SetupTimeoutSeconds < 0 || c.SetupTimeoutSeconds > maxSeconds || c.RetainFailedSeconds < 0 || c.RetainFailedSeconds > maxSeconds {
-		return Config{}, configError("timeouts must be between 0 and 31536000 seconds")
+	if c.SetupTimeoutSeconds < 0 || c.SetupTimeoutSeconds > maxSeconds {
+		ce.Add("/setup_timeout_seconds", "out_of_range", "setup_timeout_seconds must be between 0 and 31536000")
+	}
+	if c.RetainFailedSeconds < 0 || c.RetainFailedSeconds > maxSeconds {
+		ce.Add("/retain_failed_seconds", "out_of_range", "retain_failed_seconds must be between 0 and 31536000")
 	}
 	if c.DiskFullPercent < 0 || c.DiskFullPercent > 100 {
-		return Config{}, configError("disk_full_percent must be between 0 and 100")
+		ce.Add("/disk_full_percent", "out_of_range", "disk_full_percent must be between 0 and 100")
+	}
+	if err := refuse(ce); err != nil {
+		return Config{}, err
 	}
 	if c.DiskFullPercent == 0 {
 		c.DiskFullPercent = defaultDiskFull

@@ -161,7 +161,7 @@ func Build(o Options) *sdk.Extension {
 			return checkConnectionSecrets(p.SecretNames)
 		case protocol.ValidateBackupDestination:
 			if _, err := ParseS3Config(p.Config); err != nil {
-				return extension.Invalid("/config", "invalid_s3_destination", err.Error())
+				return extension.Invalid("", "invalid_s3_destination", err.Error())
 			}
 		case protocol.ValidateExtension:
 			if len(p.SecretNames) > 0 {

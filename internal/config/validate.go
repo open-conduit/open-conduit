@@ -1034,7 +1034,7 @@ func (v *validator) tunnel(t *Tunnel) {
 	if !ok {
 		v.fail(p+"/provider", "unknown_registration", "no installed or bundled package provides this tunnel type; install one, or use public_url for a static URL"+registeredNames(v.reg.Tunnels, t.Provider))
 	} else if check != nil {
-		v.refused(p+"/config", "invalid_config", check(t.Config))
+		v.owned(p+"/config", check(t.Config), fmt.Sprintf("tunnel %s rejected this config; correct it against the tunnel's documented config", t.Provider))
 	}
 }
 
@@ -1047,7 +1047,7 @@ func (v *validator) backupDestinations(list []BackupDestination) {
 		if !ok {
 			v.fail(p+"/type", "unknown_registration", "no installed or bundled package provides this backup destination type"+registeredNames(v.reg.BackupDestinations, d.Type))
 		} else if check != nil {
-			v.refused(p+"/config", "invalid_config", check(d.Config))
+			v.owned(p+"/config", check(d.Config), fmt.Sprintf("backup destination %s rejected this config; correct it against the destination's documented config", d.Type))
 		}
 	}
 }
@@ -1078,7 +1078,7 @@ func (v *validator) sandboxed(p string, b Binding) {
 		if !ok {
 			v.fail(p+"/sandbox/provider", "unknown_registration", "sandbox provider is not registered; use a registered provider"+registeredNames(v.reg.Sandboxes, b.Sandbox.Provider))
 		} else if check != nil {
-			v.refused(p+"/sandbox/config", "invalid_config", check(b.Sandbox.Config))
+			v.owned(p+"/sandbox/config", check(b.Sandbox.Config), fmt.Sprintf("sandbox provider %s rejected this config; correct it against the provider's documented config", b.Sandbox.Provider))
 		}
 	}
 	if owner, ok := v.reg.Executors[b.Executor].(SandboxChecker); ok && b.Container == nil {
@@ -1140,7 +1140,7 @@ func (v *validator) contained(p string, b Binding) {
 	if !ok {
 		v.fail(p+"/container/provider", "unknown_registration", "container provider is not registered; use a registered provider"+registeredNames(v.reg.Containers, b.Container.Provider))
 	} else if check != nil {
-		v.refused(p+"/container/config", "invalid_config", check(b.Container.Config))
+		v.owned(p+"/container/config", check(b.Container.Config), fmt.Sprintf("container provider %s rejected this config; correct it against the provider's documented config", b.Container.Provider))
 	}
 	v.containerConnection(p, b)
 	if b.Sandbox == nil {
@@ -1222,7 +1222,7 @@ func (v *validator) entrySandbox(p string, x Extension, t ExtensionType) {
 		if !ok {
 			v.fail(p+"/sandbox/provider", "unknown_registration", "sandbox provider is not registered; use a registered provider"+registeredNames(v.reg.Sandboxes, x.Sandbox.Provider))
 		} else if check != nil {
-			v.refused(p+"/sandbox/config", "invalid_config", check(x.Sandbox.Config))
+			v.owned(p+"/sandbox/config", check(x.Sandbox.Config), fmt.Sprintf("sandbox provider %s rejected this config; correct it against the provider's documented config", x.Sandbox.Provider))
 		}
 	}
 }

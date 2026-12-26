@@ -11,6 +11,7 @@ import (
 type decoded struct {
 	Name  string            `json:"name"`
 	Every int               `json:"every_minutes,omitempty"`
+	Keep  uint64            `json:"keep_bytes,omitempty"`
 	Jobs  []decodedJob      `json:"jobs"`
 	Env   map[string]string `json:"env,omitempty"`
 	On    *struct {
@@ -36,6 +37,8 @@ func TestDecodeConfig(t *testing.T) {
 		{`{"jobs":[{"cron":"x"},{"crom":"x"}]}`, "/jobs/1/crom", "unknown_field"},
 		{`{"every_minutes":"5"}`, "/every_minutes", "invalid_type"},
 		{`{"every_minutes":1.5}`, "/every_minutes", "invalid_type"},
+		{`{"keep_bytes":-1}`, "/keep_bytes", "invalid_type"},
+		{`{"keep_bytes":"5"}`, "/keep_bytes", "invalid_type"},
 		{`{"env":{"a/b":1}}`, "/env/a~1b", "invalid_type"},
 		{`{"on":{"webhook":"yes"}}`, "/on/webhook", "invalid_type"},
 		{`{"jobs":{}}`, "/jobs", "invalid_type"},
@@ -50,8 +53,26 @@ func TestDecodeConfig(t *testing.T) {
 		}
 	}
 	ds := extension.ConfigDiagnostics(extension.DecodeConfig([]byte(`{"nme":"a"}`), &decoded{}))
-	if len(ds) != 1 || !strings.Contains(ds[0].Message, "name, every_minutes, jobs, env, on") {
+	if len(ds) != 1 || !strings.Contains(ds[0].Message, "name, every_minutes, keep_bytes, jobs, env, on") {
 		t.Errorf("unknown field doesn't list the allowed ones: %+v", ds)
+	}
+}
+
+// TestRefusedAs: an owner's refusal is the owner's own error and still carries
+// the diagnostics the host shows, and nothing wrong is no refusal.
+func TestRefusedAs(t *testing.T) {
+	kind := errors.New("invalid acme config")
+	if err := (&extension.ConfigError{}).RefusedAs(kind); err != nil {
+		t.Fatalf("nothing wrong refused: %v", err)
+	}
+	ce := extension.Invalid("/mode", "unknown_mode", "mode must be a or b")
+	ce.Add("/dir", "invalid_path", "dir must be absolute")
+	err := ce.RefusedAs(kind)
+	if !errors.Is(err, kind) || !errors.Is(err, extension.ErrInvalid) || err.Error() != "invalid acme config: mode must be a or b; dir must be absolute" {
+		t.Fatalf("refusal: %v", err)
+	}
+	if ds := extension.ConfigDiagnostics(err); len(ds) != 2 || ds[0].Path != "/mode" || ds[1].Path != "/dir" {
+		t.Fatalf("diagnostics: %+v", ds)
 	}
 }
 

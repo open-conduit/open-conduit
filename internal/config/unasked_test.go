@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -72,6 +73,13 @@ func TestUnaskedExtension(t *testing.T) {
 		{"sandbox", "scopes/0/bindings/0/sandbox/config", "invalid_config", sandboxed, func(r *Registry, err error) { r.Sandboxes["srt"] = object(err) }},
 		{"container", "scopes/0/bindings/0/container/config", "invalid_config", encode(t, contained), func(r *Registry, err error) { r.Containers["docker"] = object(err) }},
 		{"tunnel", "settings/webhooks/tunnel/config", "invalid_config", settings("webhooks", map[string]any{"addr": "127.0.0.1:0", "tunnel": map[string]any{"provider": "ngrok", "config": map[string]any{}}}), func(r *Registry, err error) { r.Tunnels["ngrok"] = object(err) }},
+		{"backup destination", "settings/backup/destinations/0/config", "invalid_config", settings("backup", map[string]any{"destinations": []any{map[string]any{"name": "offsite", "type": "s3", "config": map[string]any{}}}}), func(r *Registry, err error) {
+			r.BackupDestinations = map[string]func(json.RawMessage) error{"s3": object(err)}
+		}},
+		{"entry sandbox", "scopes/0/extensions/0/sandbox/config", "invalid_config", sandboxConfig(`{"name":"crm","type":"either","config":{},"secret_names":[],"sandbox":{"provider":"srt","config":{}}}`), func(r *Registry, err error) {
+			r.Extensions["either"] = ExtensionType{Owner: "bridge", Sandbox: "optional"}
+			r.Sandboxes["srt"] = object(err)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			validate := func(err error) error {
@@ -101,6 +109,19 @@ func TestUnaskedExtension(t *testing.T) {
 				} else if want.unasked != nil && ve.Diagnostics[at].Message != (&UnaskedError{Extension: "acme"}).Error() {
 					t.Errorf("message %q", ve.Diagnostics[at].Message)
 				}
+			}
+			if tc.refused != "invalid_config" {
+				return // the check's one reason, about the object, is its message
+			}
+			// Whichever kind of extension owns the config, its own diagnostics
+			// are shown at their fields and nothing else of its error is
+			// (#1797), least of all when it gives none.
+			why := Diagnostic{tc.path + "/mode", "unknown_mode", "mode must be a or b"}
+			if got := diagnostics(t, validate(errors.Join(errors.New("inner"), extension.Invalid("/mode", why.Code, why.Message)))); !slices.Contains(got, why) || strings.Contains(fmt.Sprint(got), "inner") {
+				t.Errorf("the owner's diagnostics: %+v", got)
+			}
+			if got := diagnostics(t, validate(errors.New("inner"))); strings.Contains(fmt.Sprint(got), "inner") {
+				t.Errorf("a plain error's text is shown: %+v", got)
 			}
 		})
 	}

@@ -17,7 +17,8 @@ import (
 
 // Config diagnostics (issue #576). An owner that refuses a config object
 // it owns (an extension entry's, a connection's, a route handler's, an
-// executor binding's or a resource provider's config) may say what is
+// executor binding's, or a resource, sandbox, container, tunnel or backup
+// destination provider's config) may say what is
 // wrong with it by returning a *ConfigError. The host passes each
 // diagnostic through to `config validate`, `config check` and the
 // management API, at the field's full path in the document, with the
@@ -85,6 +86,31 @@ func (e *ConfigError) Err() error {
 	}
 	return e
 }
+
+// RefusedAs is e as an owner's own refusal, nil when e holds nothing: it is
+// both kind, the error the owner's callers test for, and e, so the host still
+// shows each diagnostic. Its text is kind's, then each message.
+func (e *ConfigError) RefusedAs(kind error) error {
+	if e.Err() == nil {
+		return nil
+	}
+	return configRefusal{e, kind}
+}
+
+type configRefusal struct {
+	*ConfigError
+	kind error
+}
+
+func (r configRefusal) Error() string {
+	msgs := make([]string, len(r.Diagnostics))
+	for i, d := range r.Diagnostics {
+		msgs[i] = d.Message
+	}
+	return r.kind.Error() + ": " + strings.Join(msgs, "; ")
+}
+
+func (r configRefusal) Unwrap() []error { return []error{r.kind, r.ConfigError} }
 
 func (e *ConfigError) Error() string {
 	parts := make([]string, len(e.Diagnostics))
@@ -289,15 +315,23 @@ func walkConfig(ce *ConfigError, path string, v any, t reflect.Type) {
 		if _, ok := v.(bool); !ok {
 			ce.Add(path, "invalid_type", "must be true or false")
 		}
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		n, ok := v.(json.Number)
 		if !ok {
 			ce.Add(path, "invalid_type", "must be a whole number")
 			return
 		}
-		if _, err := strconv.ParseInt(string(n), 10, 64); err != nil {
+		if _, err := strconv.ParseInt(string(n), 10, t.Bits()); err != nil {
 			ce.Add(path, "invalid_type", "must be a whole number")
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		n, ok := v.(json.Number)
+		if !ok {
+			ce.Add(path, "invalid_type", "must be a whole number, 0 or more")
+			return
+		}
+		if _, err := strconv.ParseUint(string(n), 10, t.Bits()); err != nil {
+			ce.Add(path, "invalid_type", "must be a whole number, 0 or more")
 		}
 	case reflect.Float32, reflect.Float64:
 		if _, ok := v.(json.Number); !ok {

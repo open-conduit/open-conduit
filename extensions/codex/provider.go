@@ -1,10 +1,13 @@
 package codex
 
 import (
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // Provider is a model provider other than Codex's default for a binding's
@@ -46,47 +49,47 @@ const (
 	errEndpoint = "provider.base_url must be the API's base (such as https://openrouter.ai/api/v1), not an endpoint under it"
 )
 
-// checkProvider reports what is wrong with c's provider, "" when nothing.
-func (c Config) checkProvider() string {
+// checkProvider adds what is wrong with c's provider to ce.
+func (c Config) checkProvider(ce *extension.ConfigError) {
 	p := c.Provider
 	if p == nil {
-		return ""
+		return
 	}
 	for _, s := range []string{p.ID, p.BaseURL, p.APIKeySecret, p.WireAPI} {
 		if strings.ContainsRune(s, 0) {
-			return "strings must not contain NUL"
+			ce.Add("/provider", "invalid_string", "strings must not contain NUL")
+			return
 		}
 	}
 	switch {
 	case !providerID.MatchString(p.ID):
-		return "provider.id must be lower-case letters, digits, dashes and underscores"
+		ce.Add("/provider/id", "invalid_provider_id", "provider.id must be lower-case letters, digits, dashes and underscores")
 	case slices.Contains(builtinProviders, p.ID):
-		return "provider.id must not be one Codex builds in (" + strings.Join(builtinProviders, ", ") + "), which its config can't replace; choose another id"
-	case p.WireAPI == "chat":
-		return errChatWire
-	case p.WireAPI != "" && p.WireAPI != wireResponses:
-		return "provider.wire_api must be responses, or left out"
+		ce.Add("/provider/id", "builtin_provider", "provider.id must not be one Codex builds in ("+strings.Join(builtinProviders, ", ")+"), which its config can't replace; choose another id")
+	}
+	switch p.WireAPI {
+	case "", wireResponses:
+	case "chat":
+		ce.Add("/provider/wire_api", "unsupported_wire_api", errChatWire)
+	default:
+		ce.Add("/provider/wire_api", "unsupported_wire_api", "provider.wire_api must be responses, or left out")
 	}
 	u, err := url.Parse(p.BaseURL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
-		return "provider.base_url must be an absolute http or https URL with a host, and no credentials, query or fragment"
-	}
-	path := strings.TrimRight(u.Path, "/")
-	switch {
-	case strings.HasSuffix(path, "/chat/completions"):
-		return errChatWire
-	case strings.HasSuffix(path, "/responses"):
-		return errEndpoint
+		ce.Add("/provider/base_url", "invalid_base_url", "provider.base_url must be an absolute http or https URL with a host, and no credentials, query or fragment")
+	} else if path := strings.TrimRight(u.Path, "/"); strings.HasSuffix(path, "/chat/completions") {
+		ce.Add("/provider/base_url", "unsupported_wire_api", errChatWire)
+	} else if strings.HasSuffix(path, "/responses") {
+		ce.Add("/provider/base_url", "invalid_base_url", errEndpoint)
 	}
 	if _, ok := c.Env[providerKeyVar]; ok {
-		return "provider sets " + providerKeyVar + " itself; remove it from env"
+		ce.Add(extension.ConfigPointer("env", providerKeyVar), "provider_env", "provider sets "+providerKeyVar+" itself; remove it from env")
 	}
-	for secret, name := range c.SecretEnv {
-		if name == providerKeyVar || secret == p.APIKeySecret {
-			return "provider.api_key_secret is passed to Codex itself; don't map it in secret_env"
+	for _, secret := range slices.Sorted(maps.Keys(c.SecretEnv)) {
+		if c.SecretEnv[secret] == providerKeyVar || secret == p.APIKeySecret {
+			ce.Add(extension.ConfigPointer("secret_env", secret), "provider_env", "provider.api_key_secret is passed to Codex itself; don't map it in secret_env")
 		}
 	}
-	return ""
 }
 
 // providerKey reports whether a selected secret is the provider's key,
