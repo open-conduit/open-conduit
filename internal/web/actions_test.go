@@ -198,13 +198,15 @@ func TestControlsSendRevisionKeyReasonAndChoices(t *testing.T) {
 	}
 	post("/work/hold", url.Values{"reason": {"Waiting on a product decision"}})
 	post("/work/cancel", url.Values{"reason": {"  "}})
+	post("/work/retry", url.Values{})
 	post("/work/wake", url.Values{"type": {"github.check_suite.completed"}})
 	post("/work/rebind", url.Values{"binding": {"agent-opus"}})
-	want := "hold wrk_1@7,cancel wrk_1@7,wake:github.check_suite.completed wrk_1@7 github/issue/12,rebind:agent-opus wrk_1@7"
+	want := "hold wrk_1@7,cancel wrk_1@7,retry wrk_1@7,wake:github.check_suite.completed wrk_1@7 github/issue/12,rebind:agent-opus wrk_1@7"
 	if strings.Join(f.controls, ",") != want {
 		t.Fatalf("controls: %v", f.controls)
 	}
-	if strings.Join(f.reasons, "|") != "Waiting on a product decision|Cancelled from the web view" {
+	// The agent reads a retry's reason, so none is made up for it (#1725).
+	if strings.Join(f.reasons, "|") != "Waiting on a product decision|Cancelled from the web view|" {
 		t.Fatalf("reasons: %q", f.reasons)
 	}
 	// A wake without a type is refused before it reaches the daemon.
@@ -215,7 +217,7 @@ func TestControlsSendRevisionKeyReasonAndChoices(t *testing.T) {
 	}
 	// Each change is this session's receipt, newest first, with its call.
 	rs := s.receipts.list(testNonce(s))
-	if len(rs) != 4 || rs[0].Call != "POST /v1/work/wrk_1/rebind" || rs[0].Event != "evt_rebind:agent-opus" || rs[3].Summary != "Hold · “Waiting on a product decision”" {
+	if len(rs) != 5 || rs[0].Call != "POST /v1/work/wrk_1/rebind" || rs[0].Event != "evt_rebind:agent-opus" || rs[4].Summary != "Hold · “Waiting on a product decision”" {
 		t.Fatalf("receipts: %+v", rs)
 	}
 }

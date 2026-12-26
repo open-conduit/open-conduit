@@ -20,6 +20,7 @@ type controlSource struct {
 	work         client.Work
 	waits        []client.Wait
 	calls        []string
+	retryReasons []string
 	scopeActions map[string][]client.Action
 	workActions  []client.Action
 	panels       []client.Panel
@@ -40,7 +41,8 @@ func (c *controlSource) CancelExecution(_ context.Context, id, rev, _, _ string)
 func (c *controlSource) CancelWork(_ context.Context, id, rev, _, _ string) (client.ControlResult, error) {
 	return c.rec("cancel-work", id, rev)
 }
-func (c *controlSource) RetryWork(_ context.Context, id, rev, _, _ string) (client.ControlResult, error) {
+func (c *controlSource) RetryWork(_ context.Context, id, rev, reason, _ string) (client.ControlResult, error) {
+	c.retryReasons = append(c.retryReasons, reason)
 	return c.rec("retry", id, rev)
 }
 func (c *controlSource) HoldWork(_ context.Context, id, rev, reason, _ string) (client.ControlResult, error) {
@@ -191,6 +193,10 @@ func TestOperatorControls(t *testing.T) {
 	m, _ = press(m, "R")
 	m, cmd = press(m, "y")
 	m = drain(t, m, cmd)
+	// The agent reads a retry's reason, so none is made up for it (#1725).
+	if len(src.retryReasons) != 1 || src.retryReasons[0] != "" {
+		t.Fatalf("retry reasons: %q", src.retryReasons)
+	}
 	// H asks for a reason and records it; enter alone records the default.
 	// Held Work is released without asking. Each is at the Work's revision.
 	m, cmd = press(m, "H")

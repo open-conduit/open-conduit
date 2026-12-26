@@ -580,14 +580,33 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 			return s.end(rn, out, th)
 		}
 		var fresh []domain.Event
+		ranAgain := false
+		// told are the reasons for running the Work again that the
+		// conversation has. The turn carries on where it was, so a person who
+		// gave none, or one it has, has nothing to add (#1725).
+		told := map[string]bool{"": true}
 		for _, in := range inputs(r) {
-			if !slices.Contains(th.Presented, in.ID) {
-				fresh = append(fresh, in)
+			seen := slices.Contains(th.Presented, in.ID)
+			if !seen {
 				th.Presented = append(th.Presented, in.ID)
 			}
+			if reason, ok := extension.RetryReason(in); ok {
+				ranAgain = ranAgain || !seen
+				if told[reason] {
+					continue
+				}
+				told[reason] = true
+			}
+			if !seen {
+				fresh = append(fresh, in)
+			}
 		}
-		if len(fresh) > 0 {
+		switch last := th.Messages[len(th.Messages)-1]; {
+		case len(fresh) > 0:
 			th.Messages = append(th.Messages, Message{Role: "user", Content: interjection(fresh)})
+		case ranAgain && last.Role == "assistant":
+			// The model spoke last, so it needs something to answer.
+			th.Messages = append(th.Messages, Message{Role: "user", Content: extension.RanAgain})
 		}
 		if err := save(); err != nil {
 			return notSaved()
