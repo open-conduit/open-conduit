@@ -25,6 +25,15 @@ import (
 // which were, whoever asked. A delivery sent again keeps its GUID, so one
 // that had arrived after all is a duplicate here and adds nothing.
 //
+// The list has the newest first, and the oldest are the first GitHub forgets.
+// So a hook is read all the way back to where the last read began, over as
+// many passes as that takes, and what failed is then sent again oldest first.
+// How far that has got is stored after each pass: a daemon may be stopped
+// between two of them.
+//
+// GitHub can list the failures alone (status=failure), but that leaves out
+// the repeats that got through, and any code outside 400 to 599.
+//
 // Only a repository's webhook is read. The one webhook of an App or an
 // organisation (a connection's) has a list of its own, which nothing here
 // asks for.
@@ -36,13 +45,14 @@ const (
 	// listed once it ends, so one that timed out can turn up behind others
 	// that began after it.
 	redeliverOverlap = time.Minute
-	// deliveryPages bounds one read, of 100 tries each.
+	// deliveryPages bounds what one pass reads of a hook, 100 tries a page.
+	// GitHub lets a token read about 500 of these a minute.
 	deliveryPages = 10
 	// deliveriesKept is how long GitHub keeps a try and can repeat it.
 	deliveriesKept = 72 * time.Hour
 	// At most redeliverBatch are asked for in one pass over every hook, and
 	// passes are redeliverPace apart, so that making up for a long outage
-	// stays well within what GitHub lets a token write in a minute.
+	// stays well within what GitHub lets a token read and write in a minute.
 	redeliverBatch = 30
 	redeliverPace  = time.Minute
 	// redeliverTries is how often a request GitHub fails to answer is made
@@ -97,17 +107,21 @@ func (t hookTry) final() bool {
 func (t hookTry) answered() bool { return t.through() || t.final() }
 
 // lostTries are the tries, of those given newest first, whose event never got
-// through and hasn't been sent again, oldest first.
-func lostTries(tries []hookTry) []hookTry {
+// through and hasn't been sent again, oldest first. again has the GUIDs sent
+// again among newer tries than these, and gains those among these.
+func lostTries(tries []hookTry, again map[string]bool) []hookTry {
 	done := map[string]bool{}
 	for _, t := range tries {
-		if t.Again || t.through() || t.final() || t.Event == "ping" {
+		if t.Again {
+			again[t.GUID] = true
+		}
+		if t.through() || t.final() || t.Event == "ping" {
 			done[t.GUID] = true
 		}
 	}
 	var lost []hookTry
 	for _, t := range slices.Backward(tries) {
-		if !done[t.GUID] {
+		if !done[t.GUID] && !again[t.GUID] {
 			done[t.GUID] = true
 			lost = append(lost, t)
 		}
@@ -115,36 +129,56 @@ func lostTries(tries []hookTry) []hookTry {
 	return lost
 }
 
-// hookTries reads the tries to deliver to a hook since then, newest first.
-// all is false when there were more than deliveryPages hold.
-func (c *Client) hookTries(ctx context.Context, repo, hook string, since time.Time) (tries []hookTry, all bool, err error) {
+// hookTries reads the tries to deliver to a hook since then, newest first,
+// from cursor on ("" for the newest) and at most deliveryPages of them. next
+// is the cursor to go on from, "" once there are no more. A page GitHub
+// doesn't give ends the read there, and is the first of the next one, whose
+// error it is if GitHub still doesn't.
+func (c *Client) hookTries(ctx context.Context, repo, hook, cursor string, since time.Time) (tries []hookTry, next string, err error) {
 	path := repoPath(repo, "/hooks/%s/deliveries?per_page=100", url.PathEscape(hook))
-	cursor := ""
-	for range deliveryPages {
+	for n := range deliveryPages {
+		at := path
+		if cursor != "" {
+			at += "&cursor=" + url.QueryEscape(cursor)
+		}
 		var page []hookTry
-		res, err := c.call(ctx, false, repo, http.MethodGet, path+cursor, nil, &page)
+		res, err := c.call(ctx, false, repo, http.MethodGet, at, nil, &page)
+		if err != nil && n > 0 {
+			return tries, cursor, nil
+		}
 		if err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 		for _, t := range page {
 			if t.At.Before(since) {
-				return tries, true, nil
+				return tries, "", nil
 			}
 			tries = append(tries, t)
 		}
-		next := nextLink.FindStringSubmatch(res.Header.Get("Link"))
-		if next == nil {
-			return tries, true, nil
+		link := nextLink.FindStringSubmatch(res.Header.Get("Link"))
+		if link == nil {
+			return tries, "", nil
 		}
 		// Only the cursor is taken from the link, so the token goes nowhere
 		// but the connection's own API.
-		u, err := url.Parse(next[1])
+		u, err := url.Parse(link[1])
 		if err != nil || u.Query().Get("cursor") == "" {
-			return nil, false, fmt.Errorf("%w: the next page of a hook's deliveries", errUnreadable)
+			return nil, "", fmt.Errorf("%w: the next page of a hook's deliveries", errUnreadable)
 		}
-		cursor = "&cursor=" + url.QueryEscape(u.Query().Get("cursor"))
+		cursor = u.Query().Get("cursor")
 	}
-	return tries, false, nil
+	return tries, cursor, nil
+}
+
+// newestTry is the latest try to deliver to a hook, the zero one when GitHub
+// has none.
+func (c *Client) newestTry(ctx context.Context, repo, hook string) (hookTry, error) {
+	var page []hookTry
+	_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/hooks/%s/deliveries?per_page=1", url.PathEscape(hook)), nil, &page)
+	if err != nil || len(page) == 0 {
+		return hookTry{}, err
+	}
+	return page[0], nil
 }
 
 // redeliver has GitHub make a try again. It needs hook administration, as
@@ -174,18 +208,25 @@ func (c *Client) hookAt(ctx context.Context, repo, url string) (string, error) {
 // registry's lock, for doctor to read.
 type recovery struct {
 	hook string // its ID, "" while it isn't known
-	// since is where the next read begins, by GitHub's clock, and saved what
-	// the store has of it. The store learns of it once everything before it
-	// has been sent again, so a restart part way goes over the rest.
-	since, saved time.Time
-	// lost are to be sent again, oldest first. asked are the GUIDs that have
-	// been, and when, for as long as GitHub's list might not show it yet.
-	lost  []hookTry
+	// since is where a read ends, by GitHub's clock: what failed before it is
+	// in found or has been dealt with. back is the read under way, nil for
+	// none.
+	since time.Time
+	back  *readBack
+	// found are to be sent again once back has ended: what each pass of it
+	// found, oldest first, the newest pass first.
+	found [][]hookTry
+	// The store has rows passes of found, those before stale as they are
+	// here. unsaved says it is behind in anything.
+	rows, stale int
+	unsaved     bool
+	// asked are the GUIDs that have been sent again, and when, for as long as
+	// GitHub's list might not show it yet.
 	asked map[string]time.Time
 	// tested says the hook has been sent a ping, since its newest try failed.
 	tested bool
-	// next is when to read the hook, and timed that the task is to run by
-	// then rather than whenever it next does.
+	// next is when to go on with the hook, reading or sending again, and timed
+	// that the task is to run by then rather than whenever it next does.
 	next  time.Time
 	timed bool
 	// refused counts the requests to repeat a try refused in a row, and
@@ -196,6 +237,54 @@ type recovery struct {
 	code string
 	sent int
 	last time.Time
+}
+
+// readBack is a read of a hook's tries that hasn't got back to
+// recovery.since yet.
+type readBack struct {
+	// Until is what since becomes when it does, and Reached the oldest try it
+	// has read.
+	Until   time.Time `json:"until"`
+	Reached time.Time `json:"reached"`
+	Cursor  string    `json:"cursor"`
+	// Again are the GUIDs sent again among the tries it has read.
+	Again map[string]bool `json:"again,omitempty"`
+}
+
+// sending reports whether there are deliveries to send again now.
+func (rec *recovery) sending() bool {
+	return rec.hook != "" && rec.back == nil && len(rec.found) > 0
+}
+
+// left counts the deliveries found and not yet sent again.
+func (rec *recovery) left() (n int) {
+	for _, pass := range rec.found {
+		n += len(pass)
+	}
+	return n
+}
+
+// oldest is the first to be sent again. There is one while rec is sending.
+func (rec *recovery) oldest() *hookTry { return &rec.found[len(rec.found)-1][0] }
+
+// drop takes the oldest off, if there is one.
+func (rec *recovery) drop() {
+	last := len(rec.found) - 1
+	if last < 0 {
+		return
+	}
+	if rec.found[last] = rec.found[last][1:]; len(rec.found[last]) == 0 {
+		rec.found = rec.found[:last]
+	}
+	rec.stale, rec.unsaved = min(rec.stale, last), true
+}
+
+// rest leaves the hook until it is next looked at as a matter of course.
+func (rec *recovery) rest(now time.Time, managed bool) {
+	rec.next, rec.timed = now.Add(hookCheckEvery), true
+	if !managed {
+		rec.next, rec.timed = now.Add(ownHookEvery), false
+	}
 }
 
 // recoverDeliveries looks for what GitHub couldn't deliver to each entry's own
@@ -223,108 +312,163 @@ func (x *Extension) recoverDeliveries(ctx context.Context, public string) {
 			r.mu.Unlock()
 			continue
 		}
-		if ctx.Err() == nil && len(rec.lost) == 0 && !x.now().Before(rec.next) {
-			if at := e.client.spareFrom(ctx, s.Repo); !at.IsZero() {
-				r.mu.Lock()
-				rec.next = at // GitHub keeps them for longer than any limit lasts
-				r.mu.Unlock()
-				continue
-			}
+		if ctx.Err() != nil || x.now().Before(rec.next) || x.spared(ctx, e, rec) {
+			continue
+		}
+		if !rec.sending() {
 			x.findLost(ctx, e, rec, public+"/"+e.name)
 		}
 	}
 	x.sendAgain(ctx)
 }
 
-// findLost reads the tries made to an entry's hook since the last read, and
-// notes those to be made again. An event is sent again only once, so while the
-// newest try failed, and the URL may still reach nobody, a ping tells first.
+// spared leaves a hook for later while little of the allowance is left:
+// GitHub keeps its deliveries for longer than any limit lasts.
+func (x *Extension) spared(ctx context.Context, e *entry, rec *recovery) bool {
+	at := e.client.spareFrom(ctx, e.ingress.Settings().Repo)
+	if at.IsZero() {
+		return false
+	}
+	x.own.mu.Lock()
+	rec.next = at
+	x.own.mu.Unlock()
+	return true
+}
+
+// findLost makes one pass of reading the tries made to an entry's hook since
+// the last read began, and notes those to be made again.
 func (x *Extension) findLost(ctx context.Context, e *entry, rec *recovery, target string) {
 	r, s := x.own, e.ingress.Settings()
-	ctx, cancel := context.WithTimeout(ctx, hookCallTimeout)
+	cx, cancel := context.WithTimeout(ctx, hookCallTimeout)
 	defer cancel()
-	hook, tries, all, err := x.readTries(ctx, e, rec, target)
-	var lost []hookTry
-	for _, t := range lostTries(tries) {
-		if _, on := rec.asked[t.GUID]; !on {
-			lost = append(lost, t)
-		}
-	}
-	unsure := err == nil && len(lost) > 0 && !tries[0].answered()
-	ping := unsure && !rec.tested
-	if ping {
-		err = e.client.PingWebhook(ctx, s.Repo, hook)
+	err := x.openRecovery(cx, e, rec, target)
+	if err == nil && rec.hook != "" && !rec.sending() {
+		err = x.readOn(cx, e, rec)
 	}
 	if err != nil {
-		x.log().Warn("github deliveries that failed not looked for", "name", e.name, "code", CallCode(err))
-	} else if !all && !unsure && hook != "" {
-		x.log().Warn("github deliveries that failed before those read aren't sent again: there are too many", "name", e.name, "read", len(tries))
+		x.recoveryFailed(e, rec, err)
+		return
 	}
 	now := x.now()
 	r.mu.Lock()
-	rec.tested, rec.code = ping && err == nil, ""
-	rec.next, rec.timed = now.Add(hookCheckEvery), true
-	if !s.ManageWebhook {
-		rec.next, rec.timed = now.Add(ownHookEvery), false
-	}
+	rec.code = ""
 	switch {
-	case err != nil:
-		rec.code = CallCode(err)
-		if IsStatus(err, http.StatusNotFound) && rec.hook != "" && !s.ManageWebhook {
-			// Gone, perhaps for another: the next read finds which.
-			rec.hook, rec.next, rec.timed = "", now.Add(hookPingWait), true
-		} else if rec.code == codeHookDenied {
-			rec.next, rec.timed = now.Add(ownHookEvery), false
-		}
-	case hook == "":
+	case rec.hook == "":
 		rec.code = codeHookNotFound
+		rec.rest(now, s.ManageWebhook)
+	case rec.back != nil:
+		rec.next, rec.timed = now.Add(redeliverPace), true
+	case rec.sending():
+		rec.next, rec.timed = now, true
 	default:
-		rec.hook = hook
-		switch {
-		case ping:
-			rec.next, rec.timed = now.Add(hookPingWait), true
-		case !unsure:
-			rec.lost = lost
-			if len(tries) > 0 {
-				if at := tries[0].At.Add(-redeliverOverlap); at.After(rec.since) {
-					rec.since = at
-				}
-			}
-		}
-		for guid, at := range rec.asked {
-			if now.Sub(at) > time.Hour {
-				delete(rec.asked, guid)
-			}
+		rec.rest(now, s.ManageWebhook)
+	}
+	for guid, at := range rec.asked {
+		if now.Sub(at) > time.Hour {
+			delete(rec.asked, guid)
 		}
 	}
 	r.mu.Unlock()
 	x.saveRecovery(ctx, e, rec)
 }
 
-// readTries reads the tries made to an entry's hook since the last read,
-// finding the hook by its URL when it isn't known.
-func (x *Extension) readTries(ctx context.Context, e *entry, rec *recovery, target string) (hook string, tries []hookTry, all bool, err error) {
-	s := e.ingress.Settings()
-	if hook = rec.hook; hook == "" {
-		if hook, err = e.client.hookAt(ctx, s.Repo, target); err != nil || hook == "" {
-			return hook, nil, false, err
-		}
+// recoveryFailed notes that GitHub or the store failed to answer for an
+// entry's hook, and when to ask again.
+func (x *Extension) recoveryFailed(e *entry, rec *recovery, err error) {
+	managed := e.ingress.Settings().ManageWebhook
+	x.log().Warn("github deliveries that failed not looked for", "name", e.name, "code", CallCode(err))
+	now := x.now()
+	x.own.mu.Lock()
+	defer x.own.mu.Unlock()
+	rec.code = CallCode(err)
+	rec.rest(now, managed)
+	switch {
+	case IsStatus(err, http.StatusNotFound) && rec.hook != "" && !managed:
+		// Gone, perhaps for another: the next read finds which.
+		rec.hook, rec.next, rec.timed = "", now.Add(hookPingWait), true
+	case rec.code == codeHookDenied:
+		rec.next, rec.timed = now.Add(ownHookEvery), false
+	case rec.back != nil || rec.sending():
+		rec.next, rec.timed = now.Add(hookCheckEvery), true
 	}
-	if rec.since.IsZero() || rec.hook != hook {
-		since, saved, err := x.loadRecovery(ctx, s.Namespace, hook)
-		if err != nil {
-			return hook, nil, false, err
-		}
-		x.own.mu.Lock()
-		rec.since, rec.saved, rec.asked = since, saved, map[string]time.Time{}
-		x.own.mu.Unlock()
-	}
-	tries, all, err = e.client.hookTries(ctx, s.Repo, hook, rec.since)
-	return hook, tries, all, err
 }
 
-// sendAgain asks GitHub for the deliveries noted as lost, redeliverBatch at a
-// time.
+// openRecovery finds an entry's hook by its URL when it isn't known, and takes
+// up what the store has of it. rec.hook stays "" when there is no such hook.
+func (x *Extension) openRecovery(ctx context.Context, e *entry, rec *recovery, target string) error {
+	s, hook := e.ingress.Settings(), rec.hook
+	if hook == "" {
+		var err error
+		if hook, err = e.client.hookAt(ctx, s.Repo, target); err != nil || hook == "" {
+			return err
+		}
+	}
+	if !rec.since.IsZero() && rec.hook == hook {
+		return nil
+	}
+	return x.loadRecovery(ctx, rec, s.Namespace, hook)
+}
+
+// readOn reads on from where the last pass got to, or from the newest try, and
+// notes what never got through. since moves only once everything after it has
+// been read.
+func (x *Extension) readOn(ctx context.Context, e *entry, rec *recovery) error {
+	cursor := ""
+	if rec.back != nil {
+		cursor = rec.back.Cursor
+	}
+	tries, next, err := e.client.hookTries(ctx, e.ingress.Settings().Repo, rec.hook, cursor, rec.since)
+	refused := cursor != "" && (IsStatus(err, http.StatusBadRequest) || IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusUnprocessableEntity))
+	if refused {
+		// Were GitHub to refuse every place, nothing older than one pass would
+		// ever be read, and only this would say so.
+		x.log().Warn("github refused the place reached in reading deliveries back: older ones aren't read yet, and the next read begins again from the newest", "name", e.name, "reached", rec.back.Reached, "error", err.Error())
+	}
+	r := x.own
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if refused {
+		// GitHub no longer has the delivery the cursor names. What was found
+		// is sent again, and as since hasn't moved, the next read goes over it
+		// all from the newest: it finds the rest, and that these were sent.
+		rec.back, rec.unsaved = nil, true
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rec.back == nil {
+		if len(tries) == 0 {
+			return nil
+		}
+		rec.back = &readBack{Until: tries[0].At.Add(-redeliverOverlap), Again: map[string]bool{}}
+	}
+	lost := slices.DeleteFunc(lostTries(tries, rec.back.Again), func(t hookTry) bool {
+		_, on := rec.asked[t.GUID]
+		return on
+	})
+	if len(lost) > 0 {
+		rec.found, rec.unsaved = append(rec.found, lost), true
+	}
+	if next != "" {
+		rec.back.Cursor, rec.unsaved = next, true
+		if len(tries) > 0 {
+			rec.back.Reached = tries[len(tries)-1].At
+		}
+		return nil
+	}
+	if rec.back.Until.After(rec.since) {
+		rec.since, rec.unsaved = rec.back.Until, true
+	}
+	if cursor != "" {
+		rec.unsaved = true
+	}
+	rec.back = nil
+	return nil
+}
+
+// sendAgain asks GitHub for the deliveries found to have failed,
+// redeliverBatch at a time.
 func (x *Extension) sendAgain(ctx context.Context) {
 	r := x.own
 	r.mu.Lock()
@@ -335,44 +479,21 @@ func (x *Extension) sendAgain(ctx context.Context) {
 	}
 	left := redeliverBatch
 	for _, e := range x.list() {
-		ns := e.ingress.Settings().Namespace
+		s := e.ingress.Settings()
 		r.mu.Lock()
-		rec := r.recoveries[ns]
+		rec := r.recoveries[s.Namespace]
 		r.mu.Unlock()
-		if rec == nil || len(rec.lost) == 0 {
+		if rec == nil || !rec.sending() || left == 0 || ctx.Err() != nil || x.now().Before(rec.next) {
 			continue
 		}
-		var sent []string
-		for left > 0 && len(rec.lost) > 0 && ctx.Err() == nil {
-			t := rec.lost[0]
-			if x.now().Sub(t.At) < deliveriesKept {
-				left--
-				cx, cancel := context.WithTimeout(ctx, hookCallTimeout)
-				err := e.client.redeliver(cx, e.ingress.Settings().Repo, rec.hook, t.ID)
-				cancel()
-				if !x.settled(rec, err) {
-					break
-				}
-				if err == nil {
-					sent = append(sent, t.GUID)
-				} else {
-					x.log().Warn("github won't send a delivery again", "name", e.name, "delivery", t.GUID, "error", err.Error())
-				}
-			}
-			r.mu.Lock()
-			if len(rec.lost) > 0 {
-				rec.lost = rec.lost[1:]
-			}
-			r.mu.Unlock()
+		x.dropExpired(e, rec)
+		if rec.sending() && x.reaches(ctx, e, rec) {
+			left -= x.sendOldest(ctx, e, rec, left)
 		}
-		if len(sent) > 0 {
+		if now := x.now(); !rec.sending() && !now.Before(rec.next) {
 			r.mu.Lock()
-			for _, guid := range sent {
-				rec.asked[guid] = x.now()
-			}
-			rec.sent, rec.last = rec.sent+len(sent), x.now()
+			rec.rest(now, s.ManageWebhook)
 			r.mu.Unlock()
-			x.log().Info("github sends again deliveries that didn't get through", "name", e.name, "count", len(sent), "left", len(rec.lost), "deliveries", strings.Join(sent, ","))
 		}
 		x.saveRecovery(ctx, e, rec)
 	}
@@ -383,8 +504,89 @@ func (x *Extension) sendAgain(ctx context.Context) {
 	}
 }
 
-// settled takes GitHub's answer to a request to repeat the first of
-// rec.lost, and reports whether it is done with. One GitHub couldn't answer
+// dropExpired lets go of what GitHub can't send again any more.
+func (x *Extension) dropExpired(e *entry, rec *recovery) {
+	var gone []hookTry
+	x.own.mu.Lock()
+	for rec.sending() && x.now().Sub(rec.oldest().At) >= deliveriesKept {
+		gone = append(gone, *rec.oldest())
+		rec.drop()
+	}
+	x.own.mu.Unlock()
+	if n := len(gone); n > 0 {
+		x.log().Warn("github deliveries that failed are lost: GitHub can't send one again after three days", "name", e.name, "count", n, "first", gone[0].At, "last", gone[n-1].At)
+	}
+}
+
+// reaches reports whether the hook's URL reaches the daemon, by its newest
+// try. An event is sent again only once, so while that one failed a ping tells
+// first.
+func (x *Extension) reaches(ctx context.Context, e *entry, rec *recovery) bool {
+	s := e.ingress.Settings()
+	ctx, cancel := context.WithTimeout(ctx, hookCallTimeout)
+	defer cancel()
+	newest, err := e.client.newestTry(ctx, s.Repo, rec.hook)
+	ok := err == nil && newest.answered()
+	ping := err == nil && !ok && !rec.tested
+	if ping {
+		err = e.client.PingWebhook(ctx, s.Repo, rec.hook)
+	}
+	if err != nil {
+		x.recoveryFailed(e, rec, err)
+	}
+	now := x.now()
+	x.own.mu.Lock()
+	defer x.own.mu.Unlock()
+	rec.tested = ping && err == nil
+	switch {
+	case err != nil:
+	case ping:
+		rec.next, rec.timed = now.Add(hookPingWait), true
+	case !ok:
+		rec.rest(now, s.ManageWebhook)
+	default:
+		rec.code = ""
+	}
+	return ok
+}
+
+// sendOldest asks for up to most of rec's deliveries, and returns how many it
+// asked for.
+func (x *Extension) sendOldest(ctx context.Context, e *entry, rec *recovery, most int) (asked int) {
+	r := x.own
+	var sent []string
+	for asked < most && rec.sending() && ctx.Err() == nil {
+		t := *rec.oldest()
+		asked++
+		cx, cancel := context.WithTimeout(ctx, hookCallTimeout)
+		err := e.client.redeliver(cx, e.ingress.Settings().Repo, rec.hook, t.ID)
+		cancel()
+		if !x.settled(rec, err) {
+			break
+		}
+		if err == nil {
+			sent = append(sent, t.GUID)
+		} else {
+			x.log().Warn("github won't send a delivery again", "name", e.name, "delivery", t.GUID, "error", err.Error())
+		}
+		r.mu.Lock()
+		rec.drop()
+		r.mu.Unlock()
+	}
+	if len(sent) > 0 {
+		r.mu.Lock()
+		for _, guid := range sent {
+			rec.asked[guid] = x.now()
+		}
+		rec.sent, rec.last = rec.sent+len(sent), x.now()
+		r.mu.Unlock()
+		x.log().Info("github sends again deliveries that didn't get through", "name", e.name, "count", len(sent), "left", rec.left(), "deliveries", strings.Join(sent, ","))
+	}
+	return asked
+}
+
+// settled takes GitHub's answer to a request to repeat the oldest of what rec
+// found, and reports whether it is done with. One GitHub couldn't answer
 // is asked for again on a later pass. Refusals in a row are of the token, not
 // of any one delivery, so they end the lot.
 func (x *Extension) settled(rec *recovery, err error) bool {
@@ -403,12 +605,14 @@ func (x *Extension) settled(rec *recovery, err error) bool {
 		rec.code = CallCode(err)
 		return false
 	case !errors.As(err, &status) || status.Status >= 500:
-		rec.lost[0].asked++
-		return rec.lost[0].asked >= redeliverTries
+		t := rec.oldest()
+		t.asked++
+		return t.asked >= redeliverTries
 	}
 	if CallCode(err) == codeHookDenied {
 		if rec.refused++; rec.refused >= redeliverTries {
-			rec.refused, rec.barred, rec.lost = 0, true, nil
+			rec.refused, rec.barred = 0, true
+			rec.found, rec.stale, rec.unsaved = nil, 0, true
 			rec.next, rec.timed = x.now().Add(ownHookEvery), false
 		}
 	}
@@ -418,76 +622,122 @@ func (x *Extension) settled(rec *recovery, err error) bool {
 // recoveryNamespace is the durable KV namespace of each entry's recoveryMark.
 const recoveryNamespace = "github.redeliveries"
 
-// recoveryMark is how far one hook's deliveries have been made up for.
+// recoveryMark is how far one hook's deliveries have been made up for. What it
+// found and hasn't sent again is beside it, a row for each pass that read it
+// (foundKey), so that a batch sent rewrites one pass and not a whole outage.
 type recoveryMark struct {
 	Hook  string    `json:"hook"`
 	Since time.Time `json:"since"`
+	Back  *readBack `json:"back,omitempty"`
+	Found int       `json:"found,omitempty"`
 }
 
-// loadRecovery is where to begin reading an entry's hook: where it had got to,
-// so that nothing sent while the daemon was stopped is passed over, or
-// redeliverBack ago for a hook never read. saved is what the store has, zero
-// for that one.
-func (x *Extension) loadRecovery(ctx context.Context, namespace, hook string) (since, saved time.Time, err error) {
-	since = x.now().Add(-redeliverBack).UTC()
-	store := x.svc().Store
-	if store == nil {
-		return since, saved, nil
-	}
-	err = storage.View(ctx, store, x.now(), func(tx storage.Tx) error {
-		data, err := tx.Get(recoveryNamespace, url.PathEscape(namespace))
-		if errors.Is(err, storage.ErrNotFound) {
+// foundKey is the key of the nth pass of recovery.found under a mark's.
+func foundKey(mark string, n int) string { return mark + "/" + strconv.Itoa(n) }
+
+// loadRecovery has rec go on with an entry's hook from where the store says it
+// had got to, so that nothing sent while the daemon was stopped is passed over,
+// or from redeliverBack ago for a hook never read.
+func (x *Extension) loadRecovery(ctx context.Context, rec *recovery, namespace, hook string) error {
+	var m recoveryMark
+	var found [][]hookTry
+	if store := x.svc().Store; store != nil {
+		err := storage.View(ctx, store, x.now(), func(tx storage.Tx) error {
+			m, found = recoveryMark{}, nil
+			key := url.PathEscape(namespace)
+			data, err := tx.Get(recoveryNamespace, key)
+			if errors.Is(err, storage.ErrNotFound) {
+				return nil
+			}
+			if err == nil {
+				err = json.Unmarshal(data, &m)
+			}
+			if err != nil || m.Hook != hook {
+				return err
+			}
+			found = make([][]hookTry, m.Found)
+			for n := range found {
+				if data, err = tx.Get(recoveryNamespace, foundKey(key, n)); err == nil {
+					err = json.Unmarshal(data, &found[n])
+				}
+				if err != nil {
+					return err
+				}
+			}
 			return nil
+		})
+		if err != nil {
+			return err
 		}
-		var m recoveryMark
-		if err == nil {
-			err = json.Unmarshal(data, &m)
-		}
-		if err == nil && m.Hook == hook {
-			since, saved = m.Since, m.Since
-		}
-		return err
-	})
-	return since, saved, err
+	}
+	rows := m.Found // another hook's are cleared at the next save
+	if m.Hook != hook {
+		m = recoveryMark{Since: x.now().Add(-redeliverBack).UTC()}
+	}
+	if m.Back != nil && m.Back.Again == nil {
+		m.Back.Again = map[string]bool{}
+	}
+	x.own.mu.Lock()
+	defer x.own.mu.Unlock()
+	rec.hook, rec.since, rec.back, rec.asked = hook, m.Since, m.Back, map[string]time.Time{}
+	rec.found, rec.rows, rec.stale, rec.unsaved = found, rows, len(found), false
+	return nil
 }
 
-// saveRecovery stores how far rec has got once nothing before it is left to
-// send. One the store can't take now is stored at the next read.
+// saveRecovery stores how far rec has got. The pass it follows may have asked
+// GitHub for deliveries, so a daemon being stopped stores it too. What the
+// store can't take now goes in with the next pass.
 func (x *Extension) saveRecovery(ctx context.Context, e *entry, rec *recovery) {
 	store := x.svc().Store
-	if store == nil || len(rec.lost) > 0 || rec.hook == "" || rec.since.Equal(rec.saved) {
+	if store == nil || !rec.unsaved || rec.hook == "" {
 		return
 	}
-	data, err := json.Marshal(recoveryMark{Hook: rec.hook, Since: rec.since})
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hookCallTimeout)
+	defer cancel()
+	err := store.Transact(ctx, storage.Guard{Now: x.now()}, func(tx storage.Tx) error {
+		key := url.PathEscape(e.ingress.Settings().Namespace)
+		put := func(key string, v any) error {
+			data, err := json.Marshal(v)
+			if err != nil {
+				return err
+			}
+			return tx.Put(recoveryNamespace, key, data)
+		}
+		for n := rec.stale; n < len(rec.found); n++ {
+			if err := put(foundKey(key, n), rec.found[n]); err != nil {
+				return err
+			}
+		}
+		for n := len(rec.found); n < rec.rows; n++ {
+			if err := tx.Delete(recoveryNamespace, foundKey(key, n)); err != nil {
+				return err
+			}
+		}
+		return put(key, recoveryMark{Hook: rec.hook, Since: rec.since, Back: rec.back, Found: len(rec.found)})
+	})
 	if err == nil {
-		err = store.Transact(ctx, storage.Guard{Now: x.now()}, func(tx storage.Tx) error {
-			return tx.Put(recoveryNamespace, url.PathEscape(e.ingress.Settings().Namespace), data)
-		})
-	}
-	if err == nil {
-		rec.saved = rec.since
+		rec.rows, rec.stale, rec.unsaved = len(rec.found), len(rec.found), false
 	}
 }
 
 // recoveryDue is when the webhooks task is next needed for lost deliveries, if
 // anything names a time.
 func (x *Extension) recoveryDue() (due time.Time, any bool) {
-	sooner := func(t time.Time) {
-		if !any || t.Before(due) {
-			due, any = t, true
-		}
-	}
 	entries := x.list()
 	r := x.own
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, e := range entries {
-		switch rec := r.recoveries[e.ingress.Settings().Namespace]; {
-		case rec == nil:
-		case len(rec.lost) > 0:
-			sooner(r.resend)
-		case rec.timed:
-			sooner(rec.next)
+		rec := r.recoveries[e.ingress.Settings().Namespace]
+		if rec == nil || !rec.timed {
+			continue
+		}
+		at := rec.next
+		if rec.sending() && r.resend.After(at) {
+			at = r.resend
+		}
+		if !any || at.Before(due) {
+			due, any = at, true
 		}
 	}
 	return due, any
@@ -528,7 +778,10 @@ func (r *registry) recoveryItem(e *entry) string {
 	if rec.sent > 0 {
 		items = append(items, fmt.Sprintf("%d failed deliveries sent again, the last at %s", rec.sent, rec.last.UTC().Format(time.RFC3339)))
 	}
-	if n := len(rec.lost); n > 0 {
+	if rec.back != nil {
+		items = append(items, "still looking for failed deliveries from before "+rec.back.Reached.UTC().Format(time.RFC3339))
+	}
+	if n := rec.left(); n > 0 {
 		items = append(items, fmt.Sprintf("%d failed deliveries still to send again", n))
 	}
 	return strings.Join(items, "; ")
