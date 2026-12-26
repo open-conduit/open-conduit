@@ -9,12 +9,6 @@ import (
 	gh "github.com/open-conduit/open-conduit/extensions/github"
 )
 
-// pass moves GitHub's clock and the host's on together.
-func (e *toolsEnv) pass(d time.Duration) {
-	e.fake.Advance(d)
-	e.clock.Add(d)
-}
-
 // ends has the agent on issue n, whose Work is w, take a turn that ends in
 // status.
 func (e *toolsEnv) ends(n int, w domain.ID, status string) {
