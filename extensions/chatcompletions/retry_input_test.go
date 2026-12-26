@@ -117,3 +117,65 @@ func TestRunAgainIsToldInWords(t *testing.T) {
 		t.Errorf("a turn the model spoke last in was sent %q", got)
 	}
 }
+
+// due is the host trying the Work again by itself.
+func due(id string) domain.Event {
+	e := event(id, extension.TypeRetryDue, `{"WorkID":"work-c","FailedExecutionID":"exec-failed"}`)
+	e.Source = extension.RetrySource
+	return e
+}
+
+// TestAutomaticRetryIsToldInWords (#1757): a turn that carries on after its
+// requests failed is sent on as it was, however often the host tried it again.
+// One that has nothing else to say gets one plain sentence, and what a turn is
+// told of a time limit stays.
+func TestAutomaticRetryIsToldInWords(t *testing.T) {
+	users := func(h *harness) (all []string) {
+		t.Helper()
+		sent := h.ep.requests()
+		for _, m := range sent[len(sent)-1].Messages {
+			if m["role"] == "user" {
+				all = append(all, fmt.Sprint(m["content"]))
+			}
+		}
+		if s := strings.Join(all, "\n"); strings.Contains(s, "core.retry") || strings.Contains(s, "FailedExecutionID") || strings.Contains(s, "exec-failed") {
+			t.Errorf("the model was handed the raw event: %q", all)
+		}
+		return all
+	}
+	last := func(h *harness) string {
+		t.Helper()
+		all := users(h)
+		return all[len(all)-1]
+	}
+	asked := event("asked", "drill.start", `{"text":"use the staging bucket"}`)
+
+	overloaded := answer{status: 503, body: `{"error":{"message":"overloaded"}}`}
+	h := newHarness(t, overloaded, overloaded, calls(completes), calls(completes), calls(completes))
+	h.run(h.request(nil, asked))
+	h.run(h.request(nil, asked, due("d1")))
+	if res := h.run(h.request(nil, asked, due("d2"))); res.Outcome.Kind != domain.OutcomeCompleted {
+		t.Fatalf("the last run: %+v", res.Outcome)
+	}
+	if got, want := users(h), "## Already waiting\n\n"+chatcompletions.RenderEvents([]domain.Event{asked}); len(got) != 1 || !strings.HasSuffix(got[0], want) {
+		t.Errorf("a turn tried again twice was sent %q, want only the task", got)
+	}
+	h.run(h.request(nil, due("d3")))
+	if got := last(h); !strings.HasSuffix(got, "## Since your last turn\n\n"+extension.TriedAgain) {
+		t.Errorf("a next turn was sent %q", got)
+	}
+	limit := event("limit", domain.TypeExecutionTimeout, `{"TimeoutSeconds":3600}`)
+	h.run(h.request(nil, limit, due("d4")))
+	if got, want := last(h), chatcompletions.RenderEvents([]domain.Event{limit}); !strings.Contains(want, "time limit of 1 hour") || !strings.HasSuffix(got, "## Since your last turn\n\n"+want) {
+		t.Errorf("a turn after a time limit was sent %q", got)
+	}
+
+	h = newHarness(t, text("I think it's fine"), text("still fine"), calls(completes))
+	if res := h.run(h.request(nil, asked)); res.Outcome.Kind != domain.OutcomeFailed {
+		t.Fatalf("a turn that never ended itself: %+v", res.Outcome)
+	}
+	h.run(h.request(nil, asked, due("d1")))
+	if got := last(h); got != extension.TriedAgain {
+		t.Errorf("a turn the model spoke last in was sent %q", got)
+	}
+}

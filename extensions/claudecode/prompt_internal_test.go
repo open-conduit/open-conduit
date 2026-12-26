@@ -51,7 +51,7 @@ func TestRenderTurnLimit(t *testing.T) {
 	if !strings.HasPrefix(got, "### Your last turn ended at its time limit") || !strings.Contains(got, "time limit of 1 hour") || !strings.Contains(got, "If your toolbelt lists `"+OpTaskStart+"`") {
 		t.Fatalf("turn limit rendered as %q", got)
 	}
-	if other := RenderEvents([]domain.Event{{Type: "core.retry.due"}}); strings.Contains(other, "time limit") {
+	if other := RenderEvents([]domain.Event{{Type: "chat.message"}}); strings.Contains(other, "time limit") {
 		t.Fatalf("another Event rendered as a turn limit: %q", other)
 	}
 }
@@ -109,14 +109,18 @@ func TestRenderInputFailed(t *testing.T) {
 }
 
 // The renderer the daemon runs with, which asks the extension that owns an
-// Event first, tells a person's retries in words too (#1725).
+// Event first, tells retries in words too (#1725, #1757).
 func TestRenderViaTellsRetriesInWords(t *testing.T) {
 	own := func(_ context.Context, e domain.Event) (string, bool) { return "owned", e.Type == "github.comment" }
 	again := domain.Event{Type: extension.TypeManualRetry, Source: extension.ManualSource, Data: domain.Payload{Data: []byte(`{"reason":"","expected_revision":7}`)}}
 	if got := renderVia(own, []domain.Event{again, again}); got != extension.RanAgain {
 		t.Errorf("retries alone rendered as %q", got)
 	}
-	if got := renderVia(own, []domain.Event{{Type: "github.comment"}, again, {Type: "core.retry.due"}}); got != "owned\n\n### core.retry.due" {
+	due := domain.Event{Type: extension.TypeRetryDue, Source: extension.RetrySource, Data: domain.Payload{Data: []byte(`{"WorkID":"w","FailedExecutionID":"x"}`)}}
+	if got := renderVia(own, []domain.Event{due}); got != extension.TriedAgain {
+		t.Errorf("an automatic retry alone rendered as %q", got)
+	}
+	if got := renderVia(own, []domain.Event{{Type: "github.comment"}, again, due, {Type: "chat.message"}}); got != "owned\n\n### chat.message" {
 		t.Errorf("a retry beside news rendered as %q", got)
 	}
 }

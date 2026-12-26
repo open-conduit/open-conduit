@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -156,12 +157,12 @@ func TestConversationTheCLINoLongerHas(t *testing.T) {
 			// The home it is kept in isn't one the fake writes files in.
 			run(t, f.executor(), request("work-g", "exec-g-1", f.config(nil, env), asked))
 			home := f.config(nil, map[string]string{"HOME": filepath.Join(f.fake, "home")})
-			res := run(t, f.executor(), request("work-g", "exec-g-2", home, domain.Event{ID: "retry", Type: "core.retry.due"}))
+			res := run(t, f.executor(), request("work-g", "exec-g-2", home, domain.Event{ID: "retry", Type: extension.TypeRetryDue, Source: extension.RetrySource}))
 			if res.Outcome.Kind != domain.OutcomeFailed || resumes(f.read("call-2")) != "conversation-1" || !strings.Contains(res.Outcome.Summary, "not found") || res.Permanent {
 				t.Fatalf("resuming a conversation the CLI lost: %+v\n%s", res.Outcome, f.read("call-2"))
 			}
 			f.set("conversation", "conversation-2")
-			res = run(t, f.executor(), request("work-g", "exec-g-3", home, domain.Event{ID: "retry-2", Type: "core.retry.due"}))
+			res = run(t, f.executor(), request("work-g", "exec-g-3", home, domain.Event{ID: "retry-2", Type: extension.TypeRetryDue, Source: extension.RetrySource}))
 			in := f.read("stdin-3")
 			if res.Outcome.Kind != domain.OutcomeHandoff || resumes(f.read("call-3")) != "" || strings.Contains(in, "note 1") != noted || strings.Contains(in, "please fix") == noted {
 				t.Fatalf("the turn after: %+v, told:\n%s", res.Outcome, in)

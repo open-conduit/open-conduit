@@ -250,7 +250,7 @@ func repairRetryInTx(tx storage.Tx, now time.Time, work domain.ID) (*RepairedEve
 		if err != nil {
 			return nil, err
 		}
-		event = domain.Event{ID: manualAgainEventID(key), Type: retryDueType, Source: "core.retry", DeliveryID: "due/" + key, OccurredAt: now, ReceivedAt: now, CausationID: manual.Event.ID, WorkID: work, Data: domain.Payload{Schema: "core.retry.due.v1", Data: data}}
+		event = domain.Event{ID: manualAgainEventID(key), Type: retryDueType, Source: extension.RetrySource, DeliveryID: "due/" + key, OccurredAt: now, ReceivedAt: now, CausationID: manual.Event.ID, WorkID: work, Data: domain.Payload{Schema: "core.retry.due.v1", Data: data}}
 		state.FailureCount, state.Exhausted, state.BlockedReason = 0, false, ""
 	}
 	if lost == nil {

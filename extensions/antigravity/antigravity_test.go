@@ -981,7 +981,7 @@ func TestRenderTurnLimit(t *testing.T) {
 	if got := antigravity.RenderEvents([]domain.Event{e}); !strings.HasPrefix(got, "### Your last turn ended at its time limit") || !strings.Contains(got, "30 minutes") {
 		t.Fatalf("turn limit rendered as %q", got)
 	}
-	if got := antigravity.RenderEvents([]domain.Event{{Type: "core.retry.due"}}); strings.Contains(got, "time limit") {
+	if got := antigravity.RenderEvents([]domain.Event{{Type: "chat.message"}}); strings.Contains(got, "time limit") {
 		t.Fatalf("another Event rendered as a turn limit: %q", got)
 	}
 }
@@ -998,7 +998,7 @@ func TestRenderUnknownPayload(t *testing.T) {
 	if got := antigravity.RenderEvents([]domain.Event{kept}); got != "### chat.message\n\n{\"body\":{\"md\":\"hi\"},\"line\":12}" {
 		t.Fatalf("common fields the heading can't word rendered as %q", got)
 	}
-	if got := antigravity.RenderEvents([]domain.Event{{Type: "core.retry.due"}}); got != "### core.retry.due" {
+	if got := antigravity.RenderEvents([]domain.Event{{Type: "chat.message"}}); got != "### chat.message" {
 		t.Fatalf("an empty payload rendered as %q", got)
 	}
 }

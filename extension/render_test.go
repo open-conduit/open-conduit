@@ -140,7 +140,7 @@ func TestRenderUnknownPayload(t *testing.T) {
 	if !strings.Contains(long, "(clipped: the payload has 3014 bytes)") || len(long) > 2200 {
 		t.Fatalf("a long payload rendered with %d bytes: %q", len(long), long[len(long)-80:])
 	}
-	if got := extension.RenderEvent(domain.Event{Type: "core.retry.due"}); got != "### core.retry.due" {
+	if got := extension.RenderEvent(domain.Event{Type: "chat.message"}); got != "### chat.message" {
 		t.Fatalf("an empty payload rendered as %q", got)
 	}
 }

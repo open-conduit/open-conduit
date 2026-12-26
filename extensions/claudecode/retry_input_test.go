@@ -151,6 +151,49 @@ func TestRunAgainIsToldInWords(t *testing.T) {
 	}
 }
 
+// TestAutomaticRetryIsToldInWords (#1757): an agent whose Work the host tried
+// again by itself reads no more of it than one sentence, and that only when it
+// has no other input. What it is told of the turn before stays: that it was cut
+// off, or that it reached its time limit.
+func TestAutomaticRetryIsToldInWords(t *testing.T) {
+	due := func(id string) domain.Event {
+		return domain.Event{ID: domain.ID(id), Type: extension.TypeRetryDue, Source: extension.RetrySource, Data: domain.Payload{Schema: "core.retry.due.v1", Data: []byte(`{"WorkID":"work/r","FailedExecutionID":"exec-failed"}`)}}
+	}
+	h := newHarness(t)
+	e := h.executor()
+	first, _ := h.request("work/r", "exec-r1", 1, map[string]any{"binary": filepath.Join(h.root, "no-claude")})
+	if res := h.run(e, first); res.Outcome.Kind != domain.OutcomeFailed {
+		t.Fatalf("the first run: %+v", res.Outcome)
+	}
+	asked := first.Inputs[0]
+	turn := func(execution, mode string, inputs ...domain.Event) string {
+		t.Helper()
+		h.mode(mode)
+		r, _ := h.request("work/r", execution, 1, nil, inputs...)
+		h.run(e, r)
+		prompts := h.prompts()
+		got := prompts[len(prompts)-1]
+		if strings.Contains(got, "core.retry") || strings.Contains(got, "FailedExecutionID") || strings.Contains(got, "exec-failed") {
+			t.Errorf("%s was handed the raw event:\n%s", execution, got)
+		}
+		return got
+	}
+	const cutOff = "## Your last turn was cut off"
+	if got, want := turn("exec-r2", "error", asked, due("d1")), claudecode.RenderEvents([]domain.Event{asked}); !strings.HasSuffix(got, "## Already waiting\n\n"+want) {
+		t.Errorf("a retry of a turn that never began:\n%s", got)
+	}
+	if got := turn("exec-r3", "review", due("d2")); !strings.Contains(got, cutOff) || !strings.HasSuffix(got, "## Already waiting\n\n"+extension.TriedAgain) {
+		t.Errorf("a retry of a turn that was cut off:\n%s", got)
+	}
+	if got := turn("exec-r4", "review", due("d3")); strings.Contains(got, cutOff) || !strings.HasSuffix(got, "## Since your last turn\n\n"+extension.TriedAgain) {
+		t.Errorf("a retry with nothing else to say:\n%s", got)
+	}
+	limit := domain.Event{ID: "limit", Type: domain.TypeExecutionTimeout, Data: domain.Payload{Data: []byte(`{"TimeoutSeconds":3600}`)}}
+	if got, want := turn("exec-r5", "review", limit, due("d4")), claudecode.RenderEvents([]domain.Event{limit}); !strings.Contains(want, "time limit of 1 hour") || !strings.HasSuffix(got, "## Since your last turn\n\n"+want) {
+		t.Errorf("a retry after a turn that reached its time limit:\n%s", got)
+	}
+}
+
 // TestTranscriptsAreReadOutsideTheStore: a store transaction holds up every
 // other Work's writes, and the agent decides how long its files take to read.
 // With the transcripts out of reach during each transaction, the next turn

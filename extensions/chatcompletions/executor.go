@@ -579,19 +579,22 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		if out, done := e.finishCalls(ctx, tb, ts, th, r.Work.ID, true, s, save); done {
 			return s.end(rn, out, th)
 		}
-		var fresh []domain.Event
-		ranAgain := false
+		var fresh, retries []domain.Event
 		// told are the reasons for running the Work again that the
-		// conversation has. The turn carries on where it was, so a person who
-		// gave none, or one it has, has nothing to add (#1725).
+		// conversation has. The turn carries on where it was, so a retry of the
+		// host's own, or of a person who gave no reason or one it has, has
+		// nothing to add (#1725, #1757).
 		told := map[string]bool{"": true}
 		for _, in := range inputs(r) {
 			seen := slices.Contains(th.Presented, in.ID)
 			if !seen {
 				th.Presented = append(th.Presented, in.ID)
 			}
-			if reason, ok := extension.RetryReason(in); ok {
-				ranAgain = ranAgain || !seen
+			if extension.RetryNote(in) != "" {
+				if !seen {
+					retries = append(retries, in)
+				}
+				reason, _ := extension.RetryReason(in)
 				if told[reason] {
 					continue
 				}
@@ -604,9 +607,9 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		switch last := th.Messages[len(th.Messages)-1]; {
 		case len(fresh) > 0:
 			th.Messages = append(th.Messages, Message{Role: "user", Content: interjection(fresh)})
-		case ranAgain && last.Role == "assistant":
+		case len(retries) > 0 && last.Role == "assistant":
 			// The model spoke last, so it needs something to answer.
-			th.Messages = append(th.Messages, Message{Role: "user", Content: extension.RanAgain})
+			th.Messages = append(th.Messages, Message{Role: "user", Content: extension.RetryNote(retries...)})
 		}
 		if err := save(); err != nil {
 			return notSaved()

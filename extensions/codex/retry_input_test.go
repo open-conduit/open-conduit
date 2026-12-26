@@ -123,6 +123,51 @@ func TestRunAgainIsToldInWords(t *testing.T) {
 	}
 }
 
+// TestAutomaticRetryIsToldInWords (#1757): an agent whose Work the host tried
+// again by itself reads no more of it than one sentence, and that only when it
+// has no other input. What it is told of the turn before stays: that it was cut
+// off, or that it reached its time limit.
+func TestAutomaticRetryIsToldInWords(t *testing.T) {
+	due := func(id string) domain.Event {
+		return domain.Event{ID: domain.ID(id), Type: extension.TypeRetryDue, Source: extension.RetrySource, Data: domain.Payload{Schema: "core.retry.due.v1", Data: []byte(`{"WorkID":"work-r","FailedExecutionID":"exec-failed"}`)}}
+	}
+	f := newFixture(t)
+	env := map[string]string{"CODEX_HOME": filepath.Join(f.fake, "home"), "FAKE_ROLLOUT": `{"type":"event_msg","payload":{}}`}
+	ok := f.config(nil, env)
+	env["FAKE_FAIL"] = "stream closed"
+	fails := f.config(nil, env)
+	e := f.executor()
+	asked := domain.Event{ID: "asked", Type: "github.comment.human", Data: domain.Payload{Data: json.RawMessage(`{"author":"alice","body":"please fix"}`)}}
+	if res := run(t, e, request("work-r", "exec-r1", f.config(map[string]any{"binary": "/no/such/codex"}, nil), asked)); res.Outcome.Kind != domain.OutcomeFailed {
+		t.Fatalf("the first run: %+v", res.Outcome)
+	}
+	turns := 0
+	turn := func(execution string, config domain.Payload, inputs ...domain.Event) string {
+		t.Helper()
+		run(t, e, request("work-r", execution, config, inputs...))
+		turns++
+		got := strings.TrimSpace(f.read("stdin-" + strconv.Itoa(turns)))
+		if strings.Contains(got, "core.retry") || strings.Contains(got, "FailedExecutionID") || strings.Contains(got, "exec-failed") {
+			t.Errorf("%s was handed the raw event:\n%s", execution, got)
+		}
+		return got
+	}
+	const cutOff = "## Your last turn was cut off"
+	if got, want := turn("exec-r2", fails, asked, due("d1")), codex.RenderEvents([]domain.Event{asked}); !strings.HasSuffix(got, "## Already waiting\n\n"+want) {
+		t.Errorf("a retry of a turn that never began:\n%s", got)
+	}
+	if got := turn("exec-r3", ok, due("d2")); !strings.Contains(got, cutOff) || !strings.HasSuffix(got, "## Since your last turn\n\n"+extension.TriedAgain) {
+		t.Errorf("a retry of a turn that was cut off:\n%s", got)
+	}
+	if got := turn("exec-r4", ok, due("d3")); strings.Contains(got, cutOff) || !strings.HasSuffix(got, "## Since your last turn\n\n"+extension.TriedAgain) {
+		t.Errorf("a retry with nothing else to say:\n%s", got)
+	}
+	limit := domain.Event{ID: "limit", Type: domain.TypeExecutionTimeout, Data: domain.Payload{Data: []byte(`{"TimeoutSeconds":3600}`)}}
+	if got, want := turn("exec-r5", ok, limit, due("d4")), codex.RenderEvents([]domain.Event{limit}); !strings.Contains(want, "time limit of 1 hour") || !strings.HasSuffix(got, "## Since your last turn\n\n"+want) {
+		t.Errorf("a retry after a turn that reached its time limit:\n%s", got)
+	}
+}
+
 // TestResumedTurnThatDiesUnsavedIsToldAgain (#1572): a turn on the Work's own
 // thread that dies before codex has saved its message took nothing in, though
 // codex said that it started, and the thread is still the Work's to resume.

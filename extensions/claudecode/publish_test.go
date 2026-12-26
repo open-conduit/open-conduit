@@ -114,7 +114,7 @@ func TestFreshSessionIsShownWhatAFailedTurnTookIn(t *testing.T) {
 	h.mode("review")
 	last := func(execution string) string {
 		t.Helper()
-		retry, _ := h.request("work/k", execution, 1, cfg, domain.Event{ID: domain.ID("due-" + execution), Type: "core.retry.due"})
+		retry, _ := h.request("work/k", execution, 1, cfg, domain.Event{ID: domain.ID("due-" + execution), Type: extension.TypeRetryDue, Source: extension.RetrySource})
 		retry.Execution.Attempt = 2
 		h.run(e, retry)
 		p := h.prompts()

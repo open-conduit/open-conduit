@@ -20,9 +20,35 @@ type ManualRetry struct {
 	Reason string `json:"reason"`
 }
 
+// TypeRetryDue is the Event of the host trying Work again by itself, once the
+// wait after a failed run is over. Its source is RetrySource, which no
+// extension or execution can emit from. The run it starts is given it as input.
+const (
+	TypeRetryDue = "core.retry.due"
+	RetrySource  = "core.retry"
+)
+
 // RanAgain tells an agent that a person ran its Work again. Only a Work whose
 // last run failed or was cancelled can be.
 const RanAgain = "Someone ran this again after its last run failed or was stopped."
+
+// TriedAgain tells an agent that the host tried its Work again by itself.
+const TriedAgain = "This was tried again automatically after its last run failed."
+
+// RetryNote tells an agent of the retries among events in one plain sentence,
+// "" when there are none. A person's is told rather than the host's own.
+func RetryNote(events ...domain.Event) string {
+	note := ""
+	for _, e := range events {
+		if _, ok := RetryReason(e); ok {
+			return RanAgain
+		}
+		if e.Type == TypeRetryDue && e.Source == RetrySource {
+			note = TriedAgain
+		}
+	}
+	return note
+}
 
 // RetryReason is why a person ran the Work again, "" when they didn't say. ok
 // is false when e isn't their doing so.
@@ -36,11 +62,11 @@ func RetryReason(e domain.Event) (reason string, ok bool) {
 }
 
 // RenderInputs is the Events a turn is given, in Markdown: each as render has
-// it, but for a person's retries, which are the platform's business and not news
-// of the task. An agent handed one as an Event writes about it in its answer
-// (#1725). However many there are, they are told once, with each reason given,
-// where the last one that has a reason came. Without a reason they are told only
-// when there is nothing else to say.
+// it, but for retries, a person's or the host's own, which are the platform's
+// business and not news of the task. An agent handed one as an Event writes about
+// it in its answer (#1725, #1757). However many there are, they are told once,
+// with each reason a person gave, where the last one that has a reason came.
+// Without a reason they are told only when there is nothing else to say.
 func RenderInputs(events []domain.Event, render func(domain.Event) string) string {
 	var reasons []string
 	last := -1
@@ -54,14 +80,14 @@ func RenderInputs(events []domain.Event, render func(domain.Event) string) strin
 	}
 	parts := make([]string, 0, len(events))
 	for i, e := range events {
-		if _, ok := RetryReason(e); !ok {
+		if RetryNote(e) == "" {
 			parts = append(parts, render(e))
 		} else if i == last {
 			parts = append(parts, "### "+strings.TrimSuffix(RanAgain, ".")+", and said why\n\n"+strings.Join(reasons, "\n\n"))
 		}
 	}
-	if len(parts) == 0 && len(events) > 0 {
-		return RanAgain
+	if len(parts) == 0 {
+		return RetryNote(events...)
 	}
 	return strings.Join(parts, "\n\n")
 }
