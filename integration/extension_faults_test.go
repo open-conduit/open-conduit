@@ -678,7 +678,12 @@ func TestExtensionFailureNamesTheLogThatExplainsIt(t *testing.T) {
 	if strings.Contains(err.Error(), o.LogDir) {
 		t.Fatalf("the error's text gives the host's paths: %v", err)
 	}
-	// Written before the answer was, so it is there by now.
+	// The extension writes the reason before it answers, but the host copies
+	// it to the log through a pipe, so the answer may come first. Close waits
+	// for the last of it.
+	if err := r.Process().Close(); err != nil {
+		t.Fatal(err)
+	}
 	raw, err := os.ReadFile(kept.Log)
 	if err != nil {
 		t.Fatal(err)
