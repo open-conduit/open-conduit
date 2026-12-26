@@ -150,8 +150,10 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[prEditInput]()},
 		{Name: OpPRReview, Summary: "Submit one review of a PR: approve, request changes or comment, with optional inline comments.",
 			Input: extension.InputSchema[prReviewInput]()},
-		{Name: OpPRMerge, Summary: "Merge a PR at the head you read, once nobody on it is still working and GitHub will merge it under the repository's own rules; otherwise refused with GitHub's reason.",
+		{Name: OpPRMerge, Summary: "Merge a PR at the head you read, once nobody on it is still working and GitHub's own rules allow it, else refused with its reason; a base branch with a merge queue queues it (state queued).",
 			Input: extension.InputSchema[prMergeInput]()},
+		{Name: OpPRDequeue, Summary: "Take a PR out of its base branch's merge queue, so GitHub doesn't merge it; it stays open.",
+			Input: extension.InputSchema[prDequeueInput]()},
 		{Name: OpPRUpdateBranch, Summary: "Bring a PR's branch up to date with its base, from the head you read, while no agent on it is working.",
 			Input: extension.InputSchema[prUpdateBranchInput]()},
 		{Name: OpWorkflowRun, Summary: "Start a workflow the repository's entry allows on a branch, with inputs; a retried call starts no second run.",
@@ -349,6 +351,7 @@ func (t *Tools) Registration() extension.Registration {
 			// Landing work binds any Work: the rules are checked here,
 			// whoever asks.
 			{Name: OpPRMerge, Handler: pr(t.prMerge)},
+			{Name: OpPRDequeue, Handler: pr(t.prDequeue)},
 			{Name: OpPRUpdateBranch, Handler: pr(t.prUpdateBranch)},
 			{Name: OpWorkflowRun, Handler: pr(t.workflowRun)},
 			{Name: OpUpload, Handler: h(t.upload)},
@@ -1373,6 +1376,11 @@ func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any
 	if in.Next == "" {
 		if about["changes"], err = viewedFiles(ctx, c, repo, p, hint); err != nil {
 			return nil, err
+		}
+		if p.State == "open" {
+			if q := queueView(ctx, c, repo, p); q != nil {
+				about["merge_queue"] = q
+			}
 		}
 	}
 	admits, err := t.speakers(ctx, b, src)

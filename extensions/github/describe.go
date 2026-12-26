@@ -128,6 +128,16 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 		}
 		d.Summary = extension.Clip(fmt.Sprintf("PR #%d has conflicts with %s", p.Number, p.BaseRef), extension.MaxEventSummary)
 		d.Links = linkTo(fmt.Sprintf("PR #%d", p.Number), p.URL)
+	case TypePullDequeued:
+		var p DequeuedPayload
+		if e.Data.Schema != SchemaDequeued || json.Unmarshal(e.Data.Data, &p) != nil {
+			return d, false
+		}
+		d.Summary = fmt.Sprintf("PR #%d left the merge queue without merging", p.Number)
+		if why := (queueRemoval{Reason: p.Reason}).why(); why != "" {
+			d.Summary = extension.Clip(d.Summary+": "+why, extension.MaxEventSummary)
+		}
+		d.Links = linkTo(fmt.Sprintf("PR #%d", p.Number), p.URL)
 	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
 		var p CommentPayload
 		if e.Data.Schema != SchemaComment || json.Unmarshal(e.Data.Data, &p) != nil {

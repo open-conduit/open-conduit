@@ -566,6 +566,15 @@ Open a PR from this issue's branch, linked to the issue so its merge closes it u
 | `repo` | string |  | the repository (owner/name) to open the PR in; defaults to this Work's own, else this project's only one |
 | `title` | string | yes | the PR's title; must not be empty |
 
+#### `github.pr.dequeue`
+
+Take a PR out of its base branch's merge queue, so GitHub doesn't merge it; it stays open.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `number` | integer | yes | the PR to take out of the merge queue |
+| `repo` | string |  | the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one |
+
 #### `github.pr.diff`
 
 Read what a PR changes, or what changed since a commit: each file's patch, its lines numbered as github.pr.review takes them, a page at a time.
@@ -602,12 +611,12 @@ List the PRs of this Work's issue, or the PRs this Work opened when it has no is
 
 #### `github.pr.merge`
 
-Merge a PR at the head you read, once nobody on it is still working and GitHub will merge it under the repository's own rules; otherwise refused with GitHub's reason.
+Merge a PR at the head you read, once nobody on it is still working and GitHub's own rules allow it, else refused with its reason; a base branch with a merge queue queues it (state queued).
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `head` | string | yes | the head commit you read the PR at (github.pr.view's head); it merges only at that commit |
-| `method` | string |  | squash (the default), merge or rebase |
+| `method` | string |  | squash (the default), merge or rebase; no effect where the base branch has a merge queue, which merges by its own |
 | `number` | integer | yes | the PR to merge |
 | `repo` | string |  | the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one |
 

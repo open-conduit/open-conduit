@@ -55,16 +55,26 @@ func approvalsSince(ctx context.Context, store storage.Store, now time.Time, nam
 	return since, err
 }
 
-// reviewThatMet is the review that met a wait, from the TypeDependencyMet
-// Event that ended it, or nil when something else did.
-func reviewThatMet(tx storage.Tx, met domain.Event) (*CommentPayload, error) {
+// metBy is the Event that met a wait, from the TypeDependencyMet Event that
+// ended it, "" for any other Event.
+func metBy(met domain.Event) domain.ID {
 	var alias struct {
 		Event domain.ID `json:"event"`
 	}
-	if met.Type != TypeDependencyMet || json.Unmarshal(met.Data.Data, &alias) != nil || alias.Event == "" {
+	if met.Type != TypeDependencyMet || json.Unmarshal(met.Data.Data, &alias) != nil {
+		return ""
+	}
+	return alias.Event
+}
+
+// reviewThatMet is the review that met a wait, from the TypeDependencyMet
+// Event that ended it, or nil when something else did.
+func reviewThatMet(tx storage.Tx, met domain.Event) (*CommentPayload, error) {
+	id := metBy(met)
+	if id == "" {
 		return nil, nil
 	}
-	source, err := tx.Event(alias.Event)
+	source, err := tx.Event(id)
 	if err != nil {
 		return nil, err
 	}

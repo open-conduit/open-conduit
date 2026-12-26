@@ -132,6 +132,9 @@ type Ingress struct {
 	// branches remembers whether a commit is on a branch (checkRef).
 	branches map[string]bool
 	refused  *refusals
+	// queues is what scans last read of the merge queue, by page of the
+	// open PRs' listing (leftQueue).
+	queues map[int]queueRead
 }
 
 var _ extension.Ingress = (*Ingress)(nil)
@@ -153,7 +156,7 @@ func NewIngress(s Settings, c *Client, now func() time.Time, o IngressOptions) *
 	if o.MaxRepeats <= 0 {
 		o.MaxRepeats = 3
 	}
-	return &Ingress{s: s, c: c, now: now, o: o, answered: map[string]int{}, branches: map[string]bool{}, refused: newRefusals(now)}
+	return &Ingress{s: s, c: c, now: now, o: o, answered: map[string]int{}, branches: map[string]bool{}, refused: newRefusals(now), queues: map[int]queueRead{}}
 }
 
 // Settings returns the bound extension settings.
@@ -344,6 +347,15 @@ func (g *Ingress) pushObservations(ctx context.Context, n *normalizer, event str
 		}
 		if ok {
 			obs = append(obs, c)
+		}
+		if p.Action == "dequeued" {
+			d, ok, err := n.dequeued(ctx, *p.PullRequest)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				obs = append(obs, d)
+			}
 		}
 		return obs, nil
 	case "pull_request_review":
@@ -928,6 +940,12 @@ func (g *Ingress) pullsPage(ctx context.Context, n *normalizer, c cursor, horizo
 	if err != nil {
 		return nil, 0, false, 0, err
 	}
+	var left map[int]queueRemoval
+	if c.phase == phaseOpenPulls {
+		if left, err = g.leftQueue(ctx, n, c.page, items); err != nil && !n.skip("pulls/queue", err) {
+			return nil, 0, false, 0, err
+		}
+	}
 	var out []extension.Observation
 	i := c.offset
 	for ; i < len(items); i++ {
@@ -975,6 +993,17 @@ func (g *Ingress) pullsPage(ctx context.Context, n *normalizer, c cursor, horizo
 			return nil, 0, false, 0, err
 		}
 		out = append(out, conflicts...)
+		// One from before the horizon was news then, or was before anyone
+		// here was told of the queue.
+		if l, ok := left[p.Number]; ok && !l.At.Before(horizon) {
+			o, err := n.dequeuedObservation(ctx, p, l)
+			if err != nil && !n.skip(item+"/queue", err) {
+				return nil, 0, false, 0, err
+			}
+			if err == nil {
+				out = append(out, o)
+			}
+		}
 	}
 	return out, len(items), more, i, nil
 }

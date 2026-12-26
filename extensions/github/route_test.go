@@ -220,7 +220,7 @@ func TestRouteInputSelection(t *testing.T) {
 		t.Fatal("review with body not delivered")
 	}
 	for typ, want := range map[string]bool{
-		gh.TypeIssueClosed: true, gh.TypePullMerged: true, gh.TypePullClosed: true, gh.TypePullConflicts: true, gh.TypeChecksPassed: true, gh.TypeChecksFailed: true,
+		gh.TypeIssueClosed: true, gh.TypePullMerged: true, gh.TypePullClosed: true, gh.TypePullConflicts: true, gh.TypePullDequeued: true, gh.TypeChecksPassed: true, gh.TypeChecksFailed: true,
 		gh.TypeIssueOpen: false, gh.TypePullOpen: false, gh.TypeChecksPending: false, gh.TypeDelivery: false,
 	} {
 		if got := match(t, scope, event(typ, "issue/5", "", struct{}{}), work).Match; got != want {
@@ -258,6 +258,7 @@ func TestRouteMarksFinishingNews(t *testing.T) {
 		{"no checks", gh.TypeChecksNone, struct{}{}, false, false},
 		{"checks missing", gh.TypeChecksMissing, struct{}{}, false, false},
 		{"conflicts", gh.TypePullConflicts, struct{}{}, false, false},
+		{"left the merge queue", gh.TypePullDequeued, struct{}{}, false, false},
 		{"merged", gh.TypePullMerged, struct{}{}, false, false},
 	} {
 		for _, on := range []struct {
@@ -515,6 +516,7 @@ func TestRouteClaimsPullRequests(t *testing.T) {
 		"checks failed":      {gh.TypeChecksFailed, pull, true},
 		"checks pending":     {gh.TypeChecksPending, pull, false},
 		"conflicts":          {gh.TypePullConflicts, pull, true},
+		"left the queue":     {gh.TypePullDequeued, pull, true},
 	} {
 		if got := in(tc.typ, tc.p); got != tc.want {
 			t.Fatalf("%s: match=%v want %v", name, got, tc.want)

@@ -75,6 +75,11 @@ type Pull struct {
 	// Behind is how many of its base branch's commits the head lacks, as
 	// the compare endpoint reports it (0: up to date).
 	Behind int
+	// QueuedAt is when the PR joined its base branch's merge queue, nil
+	// while it isn't in it; LeftQueue is each time it left, oldest first
+	// (queue.go).
+	QueuedAt  *time.Time
+	LeftQueue []QueueRemoval
 }
 
 // File is one changed file of a PR or a comparison. No Patch leaves it out,
@@ -509,6 +514,11 @@ type Server struct {
 	protection, rulesets map[string][]string
 	// mergeRules are what each base branch demands of a merge.
 	mergeRules map[string]MergeRules
+	// mergeQueues are the branches with a merge queue; refuseQueue makes
+	// joining and leaving one FORBIDDEN, and noQueues is a GitHub from
+	// before there were any (queue.go).
+	mergeQueues           map[string]bool
+	refuseQueue, noQueues bool
 	// reviewRules are what each branch requires of a PR's reviews
 	// (SetReviewRules); repoFiles are the repository's files by path
 	// (SetFile); secrets are its Actions secrets, repository's and
@@ -1897,7 +1907,12 @@ func (s *Server) PullHook(action string, n int) []byte {
 	pr := s.hookItem(s.pullJSON(n))
 	pr["merged"] = s.pulls[n].MergedAt != nil
 	pr["mergeable"] = s.pulls[n].Mergeable
-	return mustJSON(map[string]any{"action": action, "repository": s.repository(), "pull_request": pr, "number": n})
+	hook := map[string]any{"action": action, "repository": s.repository(), "pull_request": pr, "number": n}
+	if action == "dequeued" {
+		// GitHub documents that a reason is sent, but none of its values.
+		hook["reason"] = "UNDOCUMENTED"
+	}
+	return mustJSON(hook)
 }
 
 // ReviewHook is a `pull_request_review` delivery body (lowercase state, and
@@ -2338,7 +2353,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 	}
 	if r.Method != http.MethodGet {
-		s.writes = append(s.writes, Write{Method: r.Method, Path: r.URL.Path, Token: token, Body: body})
+		if !graphqlQuery(r, body) {
+			s.writes = append(s.writes, Write{Method: r.Method, Path: r.URL.Path, Token: token, Body: body})
+		}
 		for i, x := range s.refuseNext {
 			if x.path != r.URL.Path {
 				continue
@@ -2861,6 +2878,9 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		case req.SHA != "" && req.SHA != p.HeadSHA:
 			return http.StatusConflict, map[string]any{"message": "Head branch was modified. Review and try the merge again."}
 		}
+		if msg := s.queueOnly(p); msg != "" && !s.mergeRules[p.BaseRef].Bypass {
+			return http.StatusMethodNotAllowed, map[string]any{"message": msg}
+		}
 		if methods := s.mergeRules[p.BaseRef].Methods; req.MergeMethod != "" && len(methods) > 0 && !slices.Contains(methods, req.MergeMethod) {
 			return http.StatusMethodNotAllowed, map[string]any{"message": map[string]string{"merge": "Merge commits", "squash": "Squash merges", "rebase": "Rebase merges"}[req.MergeMethod] + " are not allowed on this repository."}
 		}
@@ -3328,8 +3348,18 @@ func (s *Server) threadRoot(id int64) int64 {
 	return id
 }
 
+// graphqlQuery reports whether a request is a GraphQL query, which is posted
+// like a mutation but changes nothing.
+func graphqlQuery(r *http.Request, body json.RawMessage) bool {
+	var req struct {
+		Query string `json:"query"`
+	}
+	return r.URL.Path == "/graphql" && json.Unmarshal(body, &req) == nil && strings.HasPrefix(strings.TrimSpace(req.Query), "query")
+}
+
 // graphql answers the GraphQL calls the extension makes: a PR's review
-// threads, a page at a time, resolveReviewThread, and the draft mutations
+// threads, a page at a time, resolveReviewThread, the merge queue's
+// (queueGraphQL), and the draft mutations
 // markPullRequestReadyForReview and convertPullRequestToDraft. Errors come back as
 // GitHub sends them, in a 200's errors.
 func (s *Server) graphql(token string, body json.RawMessage) (int, any) {
@@ -3344,6 +3374,12 @@ func (s *Server) graphql(token string, body json.RawMessage) (int, any) {
 		return http.StatusOK, map[string]any{"data": nil, "errors": []map[string]any{{"type": kind, "message": msg}}}
 	}
 	str := func(k string) string { v, _ := req.Variables[k].(string); return v }
+	if data, kind, msg, ok := s.queueGraphQL(req.Query, req.Variables); ok {
+		if msg != "" {
+			return fail(kind, msg)
+		}
+		return http.StatusOK, map[string]any{"data": data}
+	}
 	switch {
 	case strings.Contains(req.Query, "resolveReviewThread"):
 		root, err := strconv.ParseInt(strings.TrimPrefix(str("thread"), "PRRT_"), 10, 64)

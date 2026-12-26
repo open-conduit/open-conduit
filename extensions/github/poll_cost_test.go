@@ -28,7 +28,8 @@ func (f *fixture) hourAtAMinute(t *testing.T) (requests, counted int) {
 // nothing of the 5,000 requests an hour a token has, however many pull
 // requests are open and whatever the token may not read (#1350). The three
 // listings of recent changes are paid for once, when the hour they ask from
-// moves on, and a refusal once every 15 minutes.
+// moves on, and a refusal once every 15 minutes. So is the merge queue, which
+// only GraphQL tells of, and GraphQL never answers 304.
 func TestReadingAnIdleRepositoryEachMinuteCostsNextToNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
@@ -38,10 +39,10 @@ func TestReadingAnIdleRepositoryEachMinuteCostsNextToNothing(t *testing.T) {
 	}{
 		// The 30 more read the comment's issue, until the comment is an hour old.
 		{name: "no pull requests", requests: 60*6 + 30, counted: 3},
-		{name: "ten pull requests", pulls: 10, requests: 60 * 49, counted: 3},
-		{name: "ten, rulesets refused", pulls: 10, refuse: func(s *githubtest.Server) { s.RefuseRequiredChecks(false, true) }, requests: 60*48 + 4, counted: 3 + 4},
-		{name: "ten, check runs refused", pulls: 10, refuse: func(s *githubtest.Server) { s.RefuseCheckRuns(true) }, requests: 60*47 + 4, counted: 3 + 4},
-		{name: "ten, check and workflow runs refused", pulls: 10, refuse: func(s *githubtest.Server) { s.RefuseCheckRuns(false) }, requests: 60*37 + 8, counted: 3 + 8},
+		{name: "ten pull requests", pulls: 10, requests: 60*49 + 4, counted: 3 + 4},
+		{name: "ten, rulesets refused", pulls: 10, refuse: func(s *githubtest.Server) { s.RefuseRequiredChecks(false, true) }, requests: 60*48 + 4 + 4, counted: 3 + 4 + 4},
+		{name: "ten, check runs refused", pulls: 10, refuse: func(s *githubtest.Server) { s.RefuseCheckRuns(true) }, requests: 60*47 + 4 + 4, counted: 3 + 4 + 4},
+		{name: "ten, check and workflow runs refused", pulls: 10, refuse: func(s *githubtest.Server) { s.RefuseCheckRuns(false) }, requests: 60*37 + 8 + 4, counted: 3 + 8 + 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "")

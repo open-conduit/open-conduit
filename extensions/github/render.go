@@ -61,6 +61,16 @@ func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 			return "", false
 		}
 		return fmt.Sprintf("### PR #%d has conflicts with %s at %s\nIt can't merge until they're resolved.", c.Number, oneLine(c.BaseRef), short(c.HeadSHA)), true
+	case TypePullDequeued:
+		var p DequeuedPayload
+		if e.Data.Schema != SchemaDequeued || json.Unmarshal(e.Data.Data, &p) != nil {
+			return "", false
+		}
+		why := "GitHub gave no reason."
+		if r := (queueRemoval{Reason: p.Reason}).why(); r != "" {
+			why = "GitHub's reason: " + r + "."
+		}
+		return fmt.Sprintf("### PR #%d left the merge queue without merging\n%s", p.Number, why), true
 	case TypePullOpen:
 		var p PullPayload
 		if e.Data.Schema != SchemaPull || json.Unmarshal(e.Data.Data, &p) != nil {

@@ -95,8 +95,11 @@ var opPermissions = map[string][]Permission{
 	OpPRReply:   {{"pull_requests", "write"}},
 	OpPRReview:  {{"pull_requests", "write"}},
 	OpPRResolve: {{"pull_requests", "write"}, {"contents", "write"}},
-	// Merging and updating a branch write the repository's contents.
+	// Merging and updating a branch write the repository's contents. GitHub
+	// doesn't document what its merge queue needs; an App with these two has
+	// been seen to use it (cncf/prow-github-actions#166).
 	OpPRMerge:        {{"pull_requests", "write"}, {"contents", "write"}},
+	OpPRDequeue:      {{"pull_requests", "write"}, {"contents", "write"}},
 	OpPRUpdateBranch: {{"pull_requests", "write"}, {"contents", "write"}},
 	OpWorkflowRun:    {{"actions", "write"}},
 	// Taking an issue off the backlog edits its labels.
