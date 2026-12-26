@@ -54,6 +54,8 @@ type backupState struct {
 	// shipDue is when the newest bundle is next offered to the destinations;
 	// zero when no shipment is owed.
 	shipDue time.Time
+	// shipTaken is when the bundle shipDue is for was taken.
+	shipTaken time.Time
 	// storingDue is held from reading shipDue until it is stored.
 	storingDue sync.Mutex
 	// shipping is the bundle a shipment has in flight, which pruning leaves
@@ -62,11 +64,12 @@ type backupState struct {
 	shipping string
 	// shipStall replaces shipStallLimit (tests).
 	shipStall time.Duration
-	// lostShipment is when a shipment was owed for a bundle the backup
-	// directory no longer had at a start; zero when none was lost. It is
+	// lostTaken is when a bundle still owed to the destinations, which the
+	// backup directory no longer had at a start, was taken: the first, when
+	// more were lost since a shipment landed; zero when none was. It is
 	// stored with the shipment's schedule, so doctor says so for each
 	// destination, across restarts, until a shipment lands everywhere.
-	lostShipment time.Time
+	lostTaken time.Time
 	// shipped is each destination's latest outcome since the daemon started.
 	shipped map[string]shipResult
 	// targets replaces the configured destinations (tests).
@@ -150,7 +153,7 @@ func (d *daemon) startBackups(name string, db storage.Database) error {
 		next = d.now()
 	}
 	d.backups.next = next
-	lost, err := d.planShipment(ctx, len(times) > 0)
+	lost, err := d.planShipment(ctx, times, r.LastRun)
 	if err != nil {
 		return err
 	}
@@ -173,24 +176,27 @@ func (d *daemon) startBackups(name string, db storage.Database) error {
 // that stopped mid-upload owes its newest bundle, and a retry still backing
 // off keeps its time. One whose backup directory was lost meanwhile has no
 // bundle to ship: it says so and owes nothing, and lost tells the caller to
-// bring the next bundle forward, then store the shipment as dropped.
-func (d *daemon) planShipment(ctx context.Context, hasBundle bool) (lost bool, err error) {
+// bring the next bundle forward, then store the shipment as dropped. times are
+// those of the bundles there, oldest first, and lastBackup is when the last
+// backup finished.
+func (d *daemon) planShipment(ctx context.Context, times []time.Time, lastBackup time.Time) (lost bool, err error) {
 	r, err := d.loadDuty(ctx, dutyShipment, time.Time{}, min(backupRetry, d.o.BackupInterval))
 	if err != nil {
 		return false, err
 	}
-	d.backups.lostShipment = r.Lost
-	if !hasBundle {
+	taken, lostTaken := r.bundleTimes(lastBackup, d.now())
+	d.backups.lostTaken = lostTaken
+	if len(times) == 0 {
 		//duty:backup_shipment
 		if lost = !r.NextDue.IsZero(); lost {
-			d.log.Warn("owed backup shipment dropped: its bundle is gone from the backup directory, so a new one is due now", "backup_dir", d.o.BackupDir, "owed_since", r.NextDue)
-			if d.backups.lostShipment.IsZero() {
-				d.backups.lostShipment = r.NextDue
+			d.log.Warn("owed backup shipment dropped: its bundle is gone from the backup directory, so a new one is due now", "backup_dir", d.o.BackupDir, "bundle_taken", taken)
+			if lostTaken.IsZero() {
+				d.backups.lostTaken = taken
 			}
 		}
 		return lost, nil
 	}
-	d.backups.shipDue = d.now()
+	d.backups.shipDue, d.backups.shipTaken = d.now(), times[len(times)-1]
 	//duty:backup_shipment
 	if r.NextDue.After(d.now()) {
 		d.backups.shipDue = r.NextDue
@@ -199,19 +205,49 @@ func (d *daemon) planShipment(ctx context.Context, hasBundle bool) (lost bool, e
 	return false, nil
 }
 
-// storeShipDue records when a shipment is next owed (zero: none is), so a
-// failed upload's retry survives a restart and shows in the quiescence answer,
-// and when a shipment was lost with the backup directory, which owes nothing
-// but stays in doctor's answer until a shipment lands. A new bundle and the
-// shipment of it that ends at once both store it, so one goes at a time: a
-// time read before the shipment ended, stored after, would be owed for good.
+// bundleTimes are when the bundle a shipment is owed for, and the one lost,
+// were taken; zero for none. A record from before those were stored has only
+// when the shipment was next due, which a failed upload or a restart moved
+// past the bundle. The bundle was taken before the last backup finished, and
+// before now, so the earliest of the three is the nearest to it.
+func (r dutyRecord) bundleTimes(lastBackup, now time.Time) (owed, lost time.Time) {
+	older := func(due time.Time) time.Time {
+		if due.IsZero() {
+			return due
+		}
+		for _, t := range []time.Time{lastBackup, now} {
+			if !t.IsZero() && t.Before(due) {
+				due = t
+			}
+		}
+		return due
+	}
+	if owed = r.Taken; owed.IsZero() {
+		owed = older(r.NextDue)
+	}
+	if lost = r.LostTaken; lost.IsZero() {
+		lost = older(r.Lost)
+	}
+	return owed, lost
+}
+
+// storeShipDue records when a shipment is next owed (zero: none is) and when
+// its bundle was taken, so a failed upload's retry survives a restart and shows
+// in the quiescence answer. It also records when a bundle lost with the backup
+// directory was taken, which owes nothing but stays in doctor's answer until a
+// shipment lands. A new bundle and the shipment of it that ends at once both
+// store it, so one goes at a time: a time read before the shipment ended,
+// stored after, would be owed for good.
 func (d *daemon) storeShipDue(ctx context.Context) {
 	d.backups.storingDue.Lock()
 	defer d.backups.storingDue.Unlock()
 	d.backups.mu.Lock()
-	due, lost := d.backups.shipDue, d.backups.lostShipment
+	r := dutyRecord{NextDue: d.backups.shipDue, LostTaken: d.backups.lostTaken}
+	if !r.NextDue.IsZero() {
+		r.Taken = d.backups.shipTaken
+	}
 	d.backups.mu.Unlock()
-	d.setDuty(ctx, dutyShipment, dutyRecord{NextDue: due, Lost: lost})
+	d.setDuty(ctx, dutyShipment, r)
 }
 
 // planBackup records the backup's due time. One already overdue at a start
@@ -342,6 +378,7 @@ func (d *daemon) backupNow(ctx context.Context, now time.Time) error {
 	// delays or fails the backup.
 	d.backups.mu.Lock()
 	d.backups.shipDue = d.now()
+	d.backups.shipTaken, _ = bundleTime(name)
 	d.backups.record(name).published = true
 	d.backups.mu.Unlock()
 	d.storeShipDue(ctx)
