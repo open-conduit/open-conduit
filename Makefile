@@ -37,7 +37,7 @@ $(RACE_TARGETS): export GOFLAGS := $(strip $(GOFLAGS) $(RACE_GOFLAGS))
 RACE_EXIT = $(if $(findstring atexit_sleep_ms=,$(GORACE)),$(GORACE),$(strip $(GORACE) atexit_sleep_ms=50))
 $(RACE_TARGETS): export GORACE := $(RACE_EXIT)
 
-.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-unit-packages test-unit-runtime test-rerun test-integration integration-durations boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static checked-test main-report-test cross-build smoke smoke-run drill drill-replication test-postgres test-postgres-store test-postgres-daemon test-postgres-drills load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-pages-check ts-packages require-node
+.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-unit-packages test-unit-runtime test-rerun test-integration integration-durations boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static checked-test main-report-test cross-build smoke smoke-run drill drill-replication test-postgres test-postgres-store test-postgres-daemon test-postgres-drills load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-scale load-scale-postgres load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-pages-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -364,6 +364,16 @@ load-idle:
 	$(GO) test -tags loadtest -timeout $(LOAD_TIMEOUT) -count=1 -v -run '^TestLoadIdle$$' ./integration
 load-soak:
 	$(GO) test -tags loadtest -timeout $(LOAD_TIMEOUT) -count=1 -v -run '^TestLoadSoak$$' ./integration
+# #1704 what a release has to pass (release.yml's scale job): the daemon on a
+# store of half a million Events, each step with a limit. OC_SCALE_PERCENT
+# makes a part of that store, for working on the check itself. The time limit
+# is the job's, so that a check that hangs says where.
+SCALE_TIMEOUT ?= 28m
+load-scale:
+	$(GO) test -tags loadtest -timeout $(SCALE_TIMEOUT) -count=1 -v -run '^TestLoadScale$$' ./integration
+load-scale-postgres: LOAD_TIMEOUT = $(SCALE_TIMEOUT)
+load-scale-postgres:
+	$(call load_postgres_run,TestLoadScale,OC_LOAD_BACKEND=postgres)
 # #955 many daemons, each with a standby, in schemas of their own on one
 # PostgreSQL server: a throwaway container, as for test-postgres, whose CPU
 # the scenario reads. OC_LOAD_DAEMONS sizes the runs and OC_LOAD_BUSY_RATE
