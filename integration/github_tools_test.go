@@ -66,6 +66,9 @@ type toolsEnv struct {
 	configs *management.ConfigService
 	// limits, when set before compose, changes the scheduler's options.
 	limits func(*runtime.SchedulerOptions)
+	// toolStore, when set before compose, is the store the tools read in
+	// place of store: over the protocol, as in the extension's own process.
+	toolStore storage.Store
 }
 
 var agentOps = append([]string{extension.ReadContext, extension.Emit, extension.Wait, extension.DeclareOutcome}, gh.Operations()...)
@@ -221,7 +224,11 @@ func (e *toolsEnv) compose() {
 			return err
 		})
 	}
-	if e.tools, err = gh.NewTools(gh.ToolsOptions{Store: e.store, Now: e.clock.Now, Jobs: e.jobs, WaitProgress: progress, Pending: hostPending(e.store, e.clock.Now), Writers: e.writers, MayRead: mayRead, MayFile: mayFile, Own: own, Artifacts: e.files, Accounts: e.holds, Sources: func() []gh.Source {
+	toolStore := e.toolStore
+	if toolStore == nil {
+		toolStore = e.store
+	}
+	if e.tools, err = gh.NewTools(gh.ToolsOptions{Store: toolStore, Now: e.clock.Now, Jobs: e.jobs, WaitProgress: progress, Pending: hostPending(e.store, e.clock.Now), Writers: e.writers, MayRead: mayRead, MayFile: mayFile, Own: own, Artifacts: e.files, Accounts: e.holds, Sources: func() []gh.Source {
 		return append([]gh.Source{{Settings: e.settings, Connection: "github", Client: e.client, Projector: e.projector}}, e.extra...)
 	}}); err != nil {
 		t.Fatal(err)

@@ -1627,6 +1627,9 @@ func (h *Host) stateLocked(method string, p protocol.StateParams) (any, error) {
 			if method == "state.work_events" && a.Event.WorkID != domain.ID(p.ID) && a.RoutedWorkID != domain.ID(p.ID) {
 				continue
 			}
+			if k := p.Correlation; method == "state.events" && k != nil && (a.Event.CorrelationKey == nil || *a.Event.CorrelationKey != domain.CorrelationKey{Source: k.Source, ExternalID: k.ExternalID}) {
+				continue
+			}
 			// The host shows the extension that one of its Work ended because
 			// its source moved, whichever scope the Work is in.
 			moved := method == "state.work_events" && a.Event.Type == domain.TypeSourceMoved

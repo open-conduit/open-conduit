@@ -150,15 +150,18 @@ func TestExtensionStateReadsAcrossTheArchiveInScope(t *testing.T) {
 		raw, _ := json.Marshal(p)
 		return s.Handle(ctx, method, raw)
 	}
-	out, err := call("state.events", protocol.StateParams{})
-	if err != nil {
-		t.Fatal(err)
+	// history-foreign carries the same key.
+	for _, p := range []protocol.StateParams{{}, {Correlation: &protocol.Key{Source: "test", ExternalID: "thread"}}} {
+		out, err := call("state.events", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list := out.([]protocol.AcceptedEvent)
+		if len(list) != 2 || list[0].Event.ID != "history-root" || list[0].Retired || len(list[0].Event.Data.Data) == 0 || list[1].Event.ID != "history-child" {
+			t.Fatalf("state.events with key %v: %+v", p.Correlation, list)
+		}
 	}
-	list := out.([]protocol.AcceptedEvent)
-	if len(list) != 2 || list[0].Event.ID != "history-root" || list[0].Retired || len(list[0].Event.Data.Data) == 0 || list[1].Event.ID != "history-child" {
-		t.Fatalf("state.events: %+v", list)
-	}
-	out, err = call("state.event", protocol.StateParams{ID: "history-root"})
+	out, err := call("state.event", protocol.StateParams{ID: "history-root"})
 	if err != nil || out.(protocol.AcceptedEvent).Retired {
 		t.Fatalf("state.event: %+v %v", out, err)
 	}

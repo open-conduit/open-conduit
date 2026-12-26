@@ -294,6 +294,31 @@ func TestStoreWorkEventsReadsOnlyTheWorksEvents(t *testing.T) {
 	}
 }
 
+// So does one key's, through state.events with the key (#1688).
+func TestStoreCorrelationEventsReadsOnlyTheKeysEvents(t *testing.T) {
+	var events []domain.Event
+	for i := range 2500 {
+		events = append(events, domain.Event{ID: domain.ID(fmt.Sprintf("e-%d", i)), Type: "acme.thing.changed", Source: "acme", DeliveryID: fmt.Sprint(i),
+			CorrelationKey: &domain.CorrelationKey{Source: "acme", ExternalID: fmt.Sprint(i % 1250)}})
+	}
+	var got []domain.ID
+	h := sdktest.New(t, task(func(ctx context.Context, h *sdk.Host) error {
+		return sdk.NewStore(h).Transact(ctx, storage.Guard{}, func(tx storage.Tx) error {
+			list, err := tx.CorrelationEvents(domain.CorrelationKey{Source: "acme", ExternalID: "10"}, 0, 0)
+			for _, a := range list {
+				got = append(got, a.Event.ID)
+			}
+			return err
+		})
+	}), sdktest.WithEvents("eng", events...))
+	if err := h.RunTask(context.Background(), "acme-sync"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []domain.ID{"e-10", "e-1260"}; !slices.Equal(got, want) || h.EventsRead() != len(want) {
+		t.Fatalf("read %v, %d events sent, want %v", got, h.EventsRead(), want)
+	}
+}
+
 // storeReads reads through sdk.Store over 2,500 finished Work in s1 with
 // three live among them: the live Work, the Work changed since a time in
 // updated order, one Work by its key, one attempt by ID and the facets of

@@ -101,6 +101,16 @@ func (h EventHistory) TypeEvents(ctx context.Context, tx Tx, eventType string, s
 	})
 }
 
+// CorrelationEvents is Tx.CorrelationEvents across the live log and the
+// archive.
+func (h EventHistory) CorrelationEvents(ctx context.Context, tx Tx, key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	return h.merged(tx, after, limit, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
+		return tx.CorrelationEvents(key, after, limit)
+	}, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
+		return h.Archive.CorrelationEvents(ctx, key, after, limit)
+	})
+}
+
 // QueryEvents is Tx.QueryEvents across the live log and the archive.
 func (h EventHistory) QueryEvents(ctx context.Context, tx Tx, q EventQuery) ([]domain.AcceptedEvent, error) {
 	current, err := tx.QueryEvents(q)

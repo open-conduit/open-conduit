@@ -652,9 +652,10 @@ type StateSequenceResult struct {
 // ScopeID and the fields after it select the Work state.works lists, as
 // storage.WorkQuery does (WorksParams, Query): the host reads them through
 // its indexes, so a page costs the Work it selects, not every Work ever
-// made. Correlation selects the one Work that owns a key. A host that
-// predates a field ignores it and lists more, never less, so a reader
-// keeps only what its query matches (storage.SelectWorks).
+// made. Correlation selects the one Work that owns a key, and in
+// state.events the Events carrying it. A host that predates a field ignores
+// it and lists more, never less, so a reader keeps only what its query
+// matches (storage.SelectWorks).
 type StateParams struct {
 	ID      string `json:"id,omitempty"`
 	ScopeID string `json:"scope_id,omitempty"`

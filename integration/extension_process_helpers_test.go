@@ -244,9 +244,15 @@ func awaitRestart(t *testing.T, r *extproc.Remote, gen uint64) {
 // process).
 func pipeHost(t *testing.T, svc *extproc.Service) *sdk.Host {
 	t.Helper()
+	return pipeHandler(t, svc.Handle)
+}
+
+// pipeHandler is pipeHost over a host that answers with handle.
+func pipeHandler(t *testing.T, handle jsonrpc.Handler) *sdk.Host {
+	t.Helper()
 	hr, ew := io.Pipe()
 	er, hw := io.Pipe()
-	host := jsonrpc.NewConn(hr, hw, svc.Handle, jsonrpc.Options{})
+	host := jsonrpc.NewConn(hr, hw, handle, jsonrpc.Options{})
 	ext := jsonrpc.NewConn(er, ew, func(context.Context, string, json.RawMessage) (any, error) {
 		return nil, protocol.Errorf(protocol.CodeMethodNotFound, "none")
 	}, jsonrpc.Options{})

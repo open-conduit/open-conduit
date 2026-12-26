@@ -1010,11 +1010,16 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			// The allowed scopes' events from storage's scope index, with
 			// those whose scope isn't recorded yet ("") resolved one by
 			// one, so a page costs the extension's own events, not the log.
+			// With a correlation, that key's events from its index instead,
+			// kept to the same scopes.
 			scopes := []domain.ID{""}
 			for id := range allowed {
 				scopes = append(scopes, id)
 			}
 			list, err := scopedEvents(tx, func(_ domain.Event, scope domain.ID) bool { return allowed[scope] }, p, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
+				if k := p.Correlation; k != nil {
+					return s.deps.History.CorrelationEvents(ctx, tx, domain.CorrelationKey{Source: k.Source, ExternalID: k.ExternalID}, after, limit)
+				}
 				return s.deps.History.ScopeEvents(ctx, tx, scopes, after, limit)
 			})
 			if err != nil {
@@ -1232,11 +1237,11 @@ func (s *Service) works(tx storage.Tx, allowed map[domain.ID]bool, q storage.Wor
 	return page, nil
 }
 
-// scopedEvents is one page of read (ScopeEvents or WorkEvents) after p.After,
-// at most p.Limit (1000) of the events allowed in their scope. It filters
-// before the limit: it reads a batch at a time until the page is full or
-// read runs out, so a page comes back short only at the end, however many
-// other scopes' events sit between the extension's own.
+// scopedEvents is one page of read (ScopeEvents, CorrelationEvents or
+// WorkEvents) after p.After, at most p.Limit (1000) of the events allowed in
+// their scope. It filters before the limit: it reads a batch at a time until
+// the page is full or read runs out, so a page comes back short only at the
+// end, however many other scopes' events sit between the extension's own.
 func scopedEvents(tx storage.Tx, allowed func(e domain.Event, scope domain.ID) bool, p protocol.StateParams, read func(after uint64, limit int) ([]domain.AcceptedEvent, error)) ([]protocol.AcceptedEvent, error) {
 	limit := p.Limit
 	if limit <= 0 || limit > 1000 {
