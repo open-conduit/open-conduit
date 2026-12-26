@@ -144,21 +144,11 @@ func (u *usage) tokens() Tokens {
 
 // agyEvent is one line of --output-format stream-json, or a driver's own.
 type agyEvent struct {
-	Event        string `json:"event"`
-	Conversation string `json:"conversation_id"`
-	Step         *struct {
-		Conversation string `json:"conversation_id"`
-		Index        int    `json:"step_index"`
-		State        string `json:"state"`
-		Type         string `json:"step_type"`
-		Tool         string `json:"tool_name"`
-		Text         string `json:"text_delta"`
-		Usage        *usage `json:"usage"`
-		Info         *struct {
-			Parameters json.RawMessage `json:"parameters"`
-		} `json:"tool_info"`
-	} `json:"step_update"`
-	Result *struct {
+	Event        string          `json:"event"`
+	Conversation string          `json:"conversation_id"`
+	Init         json.RawMessage `json:"init"`
+	Step         *agyStep        `json:"step_update"`
+	Result       *struct {
 		Status     string          `json:"status"`
 		Response   string          `json:"response"`
 		Error      string          `json:"error"`
@@ -171,6 +161,25 @@ type agyEvent struct {
 	// Inputs are what a driver's own event is about (takenEvent,
 	// consumedEvent).
 	Inputs []string `json:"inputs"`
+}
+
+// agyStep is one step of a conversation, as it starts, grows or ends. What only
+// a person reads of it (activity.go) is kept raw, so that a form it isn't
+// expected in loses nothing else of the event.
+type agyStep struct {
+	Conversation string `json:"conversation_id"`
+	Index        int    `json:"step_index"`
+	State        string `json:"state"`
+	Type         string `json:"step_type"`
+	Tool         string `json:"tool_name"`
+	Text         string `json:"text_delta"`
+	Usage        *usage `json:"usage"`
+	Info         *struct {
+		Parameters json.RawMessage `json:"parameters"`
+		Output     json.RawMessage `json:"output"`
+		Error      json.RawMessage `json:"error"`
+	} `json:"tool_info"`
+	Started json.RawMessage `json:"subagent_info"`
 }
 
 // fromModel reports whether the event shows that the model has answered: it

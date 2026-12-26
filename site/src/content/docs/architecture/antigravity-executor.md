@@ -76,7 +76,7 @@ A provider's refusal carries `detail` and `remedy`, by the rules the [Chat Compl
 With `structured: false`, a turn completes with the agent's last message as its summary.
 
 Usage is what the turn itself added, not the conversation's running total.
-The CLI's events and stderr are run artifacts, and `artifact_error` says when the store [would not take one](../shell-executor/#output-the-store-wont-take).
+What the agent said and did, the CLI's own events and its stderr are run artifacts, and `artifact_error` says when the store [would not take one](../shell-executor/#output-the-store-wont-take).
 
 ## Private continuity
 

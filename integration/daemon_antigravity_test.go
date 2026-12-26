@@ -13,6 +13,7 @@ import (
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/extensiontest"
 	"github.com/open-conduit/open-conduit/internal/bootstrap"
+	"github.com/open-conduit/open-conduit/internal/cli/runview"
 )
 
 // TestDaemonAntigravityExecution runs the composed daemon with the
@@ -91,7 +92,26 @@ func TestDaemonAntigravityExecution(t *testing.T) {
 		t.Fatalf("turn 1 launch: %+v", first)
 	}
 
-	// Mid-turn: the Event is injected into the running segment's inbox.
+	// Mid-turn: the log shows what the agent has done so far, and the transcript
+	// what the CLI wrote.
+	const called = `  tool mcp__open-conduit__call {"operation":"read_context","request_id":"ctx-1"}` + "\n  result {"
+	var run string
+	d.Until("the call in the live log", extensiontest.Deadline, func() bool {
+		execs, err := c.Executions(context.Background(), url.Values{"work_id": {work().ID}})
+		if err != nil || len(execs.Items) != 1 {
+			return false
+		}
+		run = execs.Items[0].ID
+		live, err := c.RunLive(context.Background(), run, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log, _ := runview.LiveLog(live.Outputs)
+		raw, _ := runview.LiveTranscript(live.Outputs)
+		return strings.HasPrefix(live.Outputs[log].Content, "session started\n"+called) && strings.HasPrefix(live.Outputs[raw].Content, `{"event":"init"`)
+	})
+
+	// The Event is injected into the running segment's inbox.
 	submit("drill.more", "d2")
 	d.Until("the injected event in the segment's inbox", extensiontest.Deadline, func() bool { return inboxHasEvent(d.StateDir()) })
 	if err := os.WriteFile(barrier, nil, 0o600); err != nil {
@@ -105,6 +125,33 @@ func TestDaemonAntigravityExecution(t *testing.T) {
 		t.Fatalf("follow-up input: %s", second.Input)
 	}
 	d.Until("the Work handed back", extensiontest.Deadline, func() bool { return work().State == "ready" })
+
+	// Once it has ended, the log is the readable one and the transcript the raw.
+	d.Until("the ended turn's output", extensiontest.Deadline, func() bool {
+		r, err := c.Run(context.Background(), run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log, _ := runview.LogArtifact(r)
+		raw, ok := runview.TranscriptArtifact(r)
+		if !ok {
+			return false
+		}
+		read := func(id string) string {
+			var b strings.Builder
+			if err := c.ArtifactContent(context.Background(), id, "", &b); err != nil {
+				t.Fatal(err)
+			}
+			return b.String()
+		}
+		if got := read(log.ID); !strings.Contains(got, called) || !strings.HasSuffix(got, "turn ended (success)\n") {
+			t.Fatalf("the ended turn's log:\n%s", got)
+		}
+		if got := read(raw.ID); !strings.HasPrefix(got, `{"event":"init"`) {
+			t.Fatalf("the ended turn's transcript:\n%s", got)
+		}
+		return true
+	})
 
 	// The next Event is attempt 2, resuming the conversation; it finishes.
 	submit("drill.final", "d3")

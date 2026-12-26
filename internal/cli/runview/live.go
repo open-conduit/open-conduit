@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // Running reports a run whose attempt has not ended, so its output is live
@@ -28,6 +29,18 @@ func TranscriptArtifact(r client.Run) (client.Artifact, bool) {
 	return client.Artifact{}, false
 }
 
+// ConversationArtifact selects the artifact a page can show as a chat: the one
+// published as that (extension.ConversationMediaType), else the transcript,
+// which may be in the same form.
+func ConversationArtifact(r client.Run) (client.Artifact, bool) {
+	for _, a := range r.Artifacts {
+		if a.MediaType == extension.ConversationMediaType {
+			return a, true
+		}
+	}
+	return TranscriptArtifact(r)
+}
+
 // LiveLog selects a running run's log the way LogArtifact selects a
 // finished one's: the first text output, else the first.
 func LiveLog(outs []client.LiveOutput) (int, bool) {
@@ -47,4 +60,15 @@ func LiveTranscript(outs []client.LiveOutput) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// LiveConversation selects a running run's output the way ConversationArtifact
+// selects a finished one's.
+func LiveConversation(outs []client.LiveOutput) (int, bool) {
+	for i, o := range outs {
+		if o.MediaType == extension.ConversationMediaType {
+			return i, true
+		}
+	}
+	return LiveTranscript(outs)
 }

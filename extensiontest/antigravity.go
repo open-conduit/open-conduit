@@ -156,8 +156,14 @@ func fakeAntigravityMain(dir string, args []string, stdin io.Reader, stdout, std
 				return fail(err)
 			}
 		}
-		for range rec.Results {
-			step("tool", map[string]any{"tool_name": "mcp_open-conduit_call"})
+		for i, r := range rec.Results {
+			info := map[string]any{"name": "mcp_open-conduit_call", "parameters": turn.Calls[i], "output": r.Text}
+			state := "DONE"
+			if r.IsError {
+				delete(info, "output")
+				state, info["error"] = "ERROR", map[string]string{"type": "TOOL_ERROR", "message": r.Text}
+			}
+			step("tool", map[string]any{"state": state, "tool_name": "mcp_open-conduit_call", "tool_info": info})
 		}
 	} else if len(turn.Calls) > 0 {
 		return fail(errors.New("the turn makes toolbelt calls but agy was given no open-conduit MCP server"))

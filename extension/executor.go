@@ -723,6 +723,27 @@ type LiveOutput struct {
 	Content         []byte
 }
 
+// ConversationMediaType is the media type of an output, live or an artifact,
+// that says what an agent said and did in the form the web view shows as a
+// chat. An executor whose agent's own transcript is in another form publishes
+// this beside it, after it. Without one the view reads the transcript, which it
+// can show only if that is in this form too.
+//
+// It is JSON lines, each a line of the conversation and final once written:
+//
+//	{"type":"system","subtype":"init","model":M}
+//	{"type":"assistant","message":{"content":[{"type":"text","text":T}]}}
+//	{"type":"assistant","message":{"content":[{"type":"tool_use","id":ID,"name":N,"input":{…}}]}}
+//	{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":ID,"content":T,"is_error":false}]}}
+//	{"type":"result","subtype":"success"}
+//
+// A user line with text is something the agent was told. A tool of an MCP server
+// is named mcp__<server>__<tool>. Another subtype of result is a word for how a
+// turn failed, with the reason in "result". Any line may have a "timestamp"
+// (RFC 3339), and one about an agent that a call started names the call in
+// "parent_tool_use_id". A reader skips what it doesn't know.
+const ConversationMediaType = "application/vnd.open-conduit.conversation+jsonl"
+
 // ErrNotLive is the definitive "not running here" answer of Live.
 var ErrNotLive = errors.New("execution is not running")
 

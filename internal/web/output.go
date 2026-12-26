@@ -13,10 +13,12 @@ import (
 	"github.com/open-conduit/open-conduit/internal/cli/runview"
 )
 
-// Output picks: the log, the transcript, or the output at an index.
+// Output picks: the log, the transcript, what the activity view reads, or the
+// output at an index.
 const (
-	pickLog        = -1
-	pickTranscript = -2
+	pickLog          = -1
+	pickTranscript   = -2
+	pickConversation = -3
 )
 
 // output is one of a run's outputs as shown: its live output while it runs,
@@ -34,14 +36,24 @@ type output struct {
 	Artifact string `json:"-"`
 }
 
-func pick(n, want, log, transcript int, hasTranscript bool) (int, error) {
-	switch {
-	case want == pickTranscript && !hasTranscript:
-		return 0, fmt.Errorf("run has no transcript")
-	case want == pickTranscript:
-		return transcript, nil
-	case want == pickLog:
+// found is where an output is among a run's, and whether there is one.
+type found struct {
+	at int
+	ok bool
+}
+
+func pick(n, want, log int, transcript, conversation found) (int, error) {
+	switch want {
+	case pickLog:
 		return log, nil
+	case pickConversation:
+		transcript = conversation
+		fallthrough
+	case pickTranscript:
+		if !transcript.ok {
+			return 0, fmt.Errorf("run has no transcript")
+		}
+		return transcript.at, nil
 	}
 	return want % n, nil
 }
@@ -73,8 +85,10 @@ func (s *Server) fetchOutput(ctx context.Context, id string, want int, tail int6
 		return output{Title: id + " (running)", Live: true}, nil
 	default:
 		log, _ := runview.LiveLog(live.Outputs)
-		transcript, has := runview.LiveTranscript(live.Outputs)
-		i, err := pick(len(live.Outputs), want, log, transcript, has)
+		var transcript, conversation found
+		transcript.at, transcript.ok = runview.LiveTranscript(live.Outputs)
+		conversation.at, conversation.ok = runview.LiveConversation(live.Outputs)
+		i, err := pick(len(live.Outputs), want, log, transcript, conversation)
 		if err != nil {
 			return output{}, err
 		}
@@ -94,16 +108,20 @@ func (s *Server) artifactOutput(ctx context.Context, run client.Run, want int, t
 	if len(run.Artifacts) == 0 {
 		return output{}, fmt.Errorf("run has no artifacts")
 	}
-	logIdx, transcript, has := 0, 0, false
+	logIdx := 0
+	var transcript, conversation found
 	for i, a := range run.Artifacts {
 		if l, ok := runview.LogArtifact(run); ok && l.ID == a.ID {
 			logIdx = i
 		}
 		if t, ok := runview.TranscriptArtifact(run); ok && t.ID == a.ID {
-			transcript, has = i, true
+			transcript = found{i, true}
+		}
+		if c, ok := runview.ConversationArtifact(run); ok && c.ID == a.ID {
+			conversation = found{i, true}
 		}
 	}
-	i, err := pick(len(run.Artifacts), want, logIdx, transcript, has)
+	i, err := pick(len(run.Artifacts), want, logIdx, transcript, conversation)
 	if err != nil {
 		return output{}, err
 	}

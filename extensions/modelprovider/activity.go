@@ -1,4 +1,4 @@
-package claudecode
+package modelprovider
 
 import (
 	"encoding/json"
@@ -7,10 +7,10 @@ import (
 )
 
 // ActivityMediaType is the rendered activity artifact (the activity view of a
-// transcript): the turn's stream-json output as readable lines, so an
-// operator view shows what the agent said and did without parsing the
-// transcript itself. The executor owns the transcript format, so it renders
-// it; the TUI and `runs log` only display artifacts.
+// transcript): the turn as readable lines, so an operator view shows what the
+// agent said and did without parsing the transcript itself. The executor owns
+// the transcript format, so it renders it; the TUI and `runs log` only display
+// artifacts.
 const ActivityMediaType = "text/plain; charset=utf-8"
 
 const (
@@ -25,20 +25,24 @@ func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return strings.TrimSpace(truncate(s, n)) + " …"
+	for n > 0 && s[n]&0xC0 == 0x80 {
+		n--
+	}
+	return strings.TrimSpace(s[:n]) + " …"
 }
 
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// RenderActivity renders stream-json output (one JSON message per line) as
-// the turn's activity: the agent's text, each tool call with a short input,
-// each tool result's start, and the turn's end. Lines it cannot read are
-// skipped; the transcript artifact keeps everything.
-func RenderActivity(stdout string) string {
+// RenderActivity renders a conversation (extension.ConversationMediaType, which
+// Claude Code's stream-json output already is) as the turn's activity: the
+// agent's text, each tool call with a short input, each tool result's start, and
+// the turn's end. Lines it cannot read are skipped; the transcript artifact
+// keeps everything.
+func RenderActivity(conversation string) string {
 	var b strings.Builder
-	for _, line := range strings.Split(stdout, "\n") {
+	for _, line := range strings.Split(conversation, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] != '{' {
 			continue
@@ -113,11 +117,17 @@ func RenderActivity(stdout string) string {
 			if m.IsError {
 				end += ", error"
 			}
-			end += fmt.Sprintf(", %d model turns", m.NumTurns)
+			if m.NumTurns > 0 {
+				end += fmt.Sprintf(", %d model turns", m.NumTurns)
+			}
 			if m.TotalCostUSD != nil {
 				end += fmt.Sprintf(", $%.4f session cost", *m.TotalCostUSD)
 			}
-			fmt.Fprintln(&b, end+")")
+			end += ")"
+			if why, _ := m.Result.(string); m.Subtype != "success" && why != "" {
+				end += ": " + clip(oneLine(why), activityResult)
+			}
+			fmt.Fprintln(&b, end)
 		}
 	}
 	return b.String()

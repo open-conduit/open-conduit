@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // transcript is a turn in the stream-json shape: a prompt, a reply, a tool
@@ -246,6 +247,41 @@ func TestTurnTranscriptRendersAsAChat(t *testing.T) {
 	}
 	if len(a.Filters) != 2 || a.Filters[0].ID != "messages" || a.Filters[1].ID != "system" {
 		t.Errorf("filters %+v", a.Filters)
+	}
+}
+
+// TestActivityReadsThePublishedConversation: an executor whose transcript is in
+// a form of its own publishes the conversation beside it. The activity view
+// reads that, live and ended, while the transcript stays the raw one.
+func TestActivityReadsThePublishedConversation(t *testing.T) {
+	f, s, h := setup(t)
+	const raw = `{"event":"step_update"}`
+	said := strings.Join([]string{
+		`{"type":"system","subtype":"init"}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"On it."}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"1","name":"run_command","input":{"CommandLine":"make check","Wait":5}}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"2","name":"write_file","input":{"Content":"x","Path":"a.go"}}]}}`,
+		`{"type":"result","subtype":"error","result":"quota reached"}`,
+	}, "\n")
+	f.live["exe_3"] = client.LiveRun{RunID: "exe_3", Outputs: []client.LiveOutput{
+		{Name: "activity", MediaType: "text/plain", Content: "said"},
+		{Name: "transcript", MediaType: "application/x-ndjson", Content: raw},
+		{Name: "conversation", MediaType: extension.ConversationMediaType, Content: said}}}
+	f.runs[1].Artifacts = []client.Artifact{{ID: "art_log", MediaType: "text/plain", Size: 1}, {ID: "art_raw", MediaType: "application/x-ndjson", Size: 1}, {ID: "art_said", MediaType: extension.ConversationMediaType, Size: 1}}
+	f.content["art_raw"], f.content["art_said"] = raw, said
+	for run, live := range map[string]bool{"exe_3": true, "exe_2": false} {
+		a := activityAt(t, h, s, "/run/activity?run="+run)
+		for _, want := range []string{`class="c-msg from-agent"`, "On it.", `<span class="c-act-label mono">make check</span>`, `<span class="c-act-label mono">a.go</span>`, "Turn ended (error): quota reached"} {
+			if !strings.Contains(a.HTML, want) {
+				t.Errorf("%s: activity lacks %q:\n%s", run, want, a.HTML)
+			}
+		}
+		if a.Live != live || a.Tools != 2 {
+			t.Errorf("%s: live %v, %d tool calls", run, a.Live, a.Tools)
+		}
+		if out, err := s.fetchOutput(t.Context(), run, pickTranscript, LogTail); err != nil || out.Text != raw {
+			t.Errorf("%s: transcript %q, %v", run, out.Text, err)
+		}
 	}
 }
 

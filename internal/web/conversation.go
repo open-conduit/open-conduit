@@ -31,9 +31,9 @@ const (
 
 // A conversation is a turn's transcript as a chat: what the agent was told,
 // what it said and the tools it called with what they returned. It reads
-// any transcript of JSON lines in the shape of the Messages API (a line per
-// message, with a type of user or assistant and the message's content
-// blocks), so it is keyed on the format, not on the executor that wrote it.
+// extension.ConversationMediaType, and any transcript of JSON lines that is in
+// that form already (the Messages API's), so it is keyed on the format, not on
+// the executor that wrote it.
 type conversation struct {
 	Entries []entry
 	// Trimmed is how many bytes of the transcript's start are not shown.
@@ -72,7 +72,8 @@ type field struct {
 }
 
 // The headline is the input field that says most about the call, so the
-// call reads at a glance without opening it.
+// call reads at a glance without opening it. Tools differ in how they write a
+// name (path, Path), and one with none of these is told by its first text.
 var headlineKeys = []string{"command", "file_path", "path", "notebook_path", "pattern", "url", "query", "operation", "skill", "subject", "description", "prompt"}
 
 type line struct {
@@ -88,6 +89,7 @@ type line struct {
 	NumTurns   int      `json:"num_turns"`
 	DurationMS int64    `json:"duration_ms"`
 	Cost       *float64 `json:"total_cost_usd"`
+	Result     any      `json:"result"`
 }
 
 type block struct {
@@ -234,6 +236,10 @@ func ending(l line) string {
 		s += " with an error"
 	}
 	var parts []string
+	if why, _ := l.Result.(string); l.Subtype != "success" && why != "" {
+		why, _ = clip(oneLine(why), clipLine)
+		parts = append(parts, why)
+	}
 	if l.NumTurns > 0 {
 		parts = append(parts, plural(l.NumTurns, "model call"))
 	}
@@ -270,10 +276,13 @@ func toolUse(b block) *toolCall {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	values := map[string]string{}
+	values, first := map[string]string{}, ""
 	for _, k := range keys {
 		v := value(in[k])
-		values[k] = v
+		values[strings.ToLower(k)] = v
+		if first == "" && in[k][0] == '"' {
+			first = v
+		}
 		t.Input = append(t.Input, field{Key: k, Value: v, Block: strings.Contains(v, "\n") || len(v) > 80})
 	}
 	for _, k := range headlineKeys {
@@ -282,9 +291,10 @@ func toolUse(b block) *toolCall {
 			if k != "description" && values["description"] != "" {
 				t.Note, _ = clip(oneLine(values["description"]), clipLine)
 			}
-			break
+			return t
 		}
 	}
+	t.Headline, _ = clip(oneLine(first), clipLine)
 	return t
 }
 

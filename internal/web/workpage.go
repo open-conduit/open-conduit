@@ -49,13 +49,13 @@ func (s *Server) activityOf(ctx context.Context, run client.Run, n int) activity
 		a.Live = false
 		run.Segments, run.Artifacts = segs[n-1:n], segs[n-1].Artifacts
 		a.Lost = run.OutputError()
-		out, err = s.artifactOutput(ctx, run, pickTranscript, TranscriptTail)
+		out, err = s.artifactOutput(ctx, run, pickConversation, TranscriptTail)
 	} else {
 		if len(segs) > 1 {
 			run.Segments = segs[len(segs)-1:]
 		}
 		a.Lost = run.OutputError()
-		out, err = s.fetchOutput(ctx, run.ID, pickTranscript, TranscriptTail)
+		out, err = s.fetchOutput(ctx, run.ID, pickConversation, TranscriptTail)
 	}
 	if err != nil {
 		a.Missing = errText(err)
