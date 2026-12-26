@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -289,23 +290,32 @@ func TestLabelsTransitionAndReopens(t *testing.T) {
 	if err := c.EditLabels(ctx, "PROJ-1", []string{"has space"}, nil); !errors.Is(err, jira.ErrLabelSpace) {
 		t.Fatalf("space: %v", err)
 	}
-	if err := c.Transition(ctx, "PROJ-1", "in review"); err != nil {
+	var lands []string
+	record := func(status string) error { lands = append(lands, status); return nil }
+	if err := c.Transition(ctx, "PROJ-1", "in review", record); err != nil {
 		t.Fatal(err)
 	}
 	labels, status, _ := f.Snapshot("PROJ-1")
 	if strings.Join(labels, ",") != "ready-for-review,web" || status != "In Review" {
 		t.Fatalf("%v %s", labels, status)
 	}
-	if err := c.Transition(ctx, "PROJ-1", "Move to Done"); err != nil {
+	unrecorded := errors.New("not recorded")
+	if err := c.Transition(ctx, "PROJ-1", "Done", func(string) error { return unrecorded }); !errors.Is(err, unrecorded) || f.Calls["transition"] != 1 {
+		t.Fatalf("a move that couldn't be recorded: %v", err)
+	}
+	if err := c.Transition(ctx, "PROJ-1", "Move to Done", record); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Transition(ctx, "PROJ-1", "Nowhere"); !errors.Is(err, jira.ErrNoTransition) {
+	if err := c.Transition(ctx, "PROJ-1", "Nowhere", record); !errors.Is(err, jira.ErrNoTransition) {
 		t.Fatalf("no transition: %v", err)
+	}
+	if !slices.Equal(lands, []string{"In Review", "Done"}) {
+		t.Fatalf("recorded %v, want the status each move led to", lands)
 	}
 	now = now.Add(time.Hour)
 	f.Move("PROJ-1", "To Do")
 	h, err := c.History(ctx, "PROJ-1")
-	if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].Equal(now) {
+	if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].At.Equal(now) || h.Reopens[0].Status != "To Do" {
 		t.Fatalf("reopens: %+v %v", h, err)
 	}
 }
@@ -330,7 +340,7 @@ func TestHistoryReadsALongChangelog(t *testing.T) {
 	check := func() {
 		t.Helper()
 		h, err := c.History(context.Background(), "PROJ-1")
-		if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].Equal(reopened) || strings.Join(h.PreviousKeys, ",") != "OLD-9" {
+		if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].At.Equal(reopened) || h.Reopens[0].Status != "To Do" || strings.Join(h.PreviousKeys, ",") != "OLD-9" {
 			t.Fatalf("history: %+v %v", h, err)
 		}
 	}

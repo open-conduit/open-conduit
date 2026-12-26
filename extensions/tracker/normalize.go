@@ -202,26 +202,37 @@ type normalizer struct {
 	svc      Service
 	t        Types
 	received time.Time
-	read     map[string]History // by current key
+	read     map[string]lifecycle // by current key
 	// owned says which of an issue's external IDs a Work owns ("" for none).
 	owned func(ctx context.Context, ids []string) (string, error)
-	names map[string]string
+	// projections are the projector's records of the issue with these keys.
+	projections func(ctx context.Context, keys []string) ([]projectionState, error)
+	names       map[string]string
 }
 
 func newNormalizer(s Settings, svc Service, received time.Time, owned func(context.Context, []string) (string, error)) *normalizer {
-	return &normalizer{s: s, svc: svc, t: TypesOf(s.Type), received: received, read: map[string]History{}, owned: owned, names: map[string]string{}}
+	return &normalizer{s: s, svc: svc, t: TypesOf(s.Type), received: received, read: map[string]lifecycle{}, owned: owned, names: map[string]string{}}
 }
 
-func (n *normalizer) history(ctx context.Context, key string) (History, error) {
-	if h, ok := n.read[key]; ok {
-		return h, nil
+func (n *normalizer) history(ctx context.Context, key string) (lifecycle, error) {
+	if l, ok := n.read[key]; ok {
+		return l, nil
 	}
 	h, err := n.svc.History(ctx, key)
 	if err != nil {
-		return History{}, err
+		return lifecycle{}, err
 	}
-	n.read[key] = h
-	return h, nil
+	// Read after the history: the projector records a reopening before it
+	// makes it, so any that the history shows is on record by now.
+	var records []projectionState
+	if n.projections != nil {
+		if records, err = n.projections(ctx, append([]string{key}, h.PreviousKeys...)); err != nil {
+			return lifecycle{}, err
+		}
+	}
+	l := newLifecycle(h, records)
+	n.read[key] = l
+	return l, nil
 }
 
 // name is the key an issue generation is identified by. That is its current
@@ -229,8 +240,8 @@ func (n *normalizer) history(ctx context.Context, key string) (History, error) {
 // one: the generation then keeps that key, so what happens to the issue
 // still reaches its Work, and nothing already observed is observed again
 // under a new name.
-func (n *normalizer) name(ctx context.Context, key string, h History, gen string) (string, error) {
-	if len(h.PreviousKeys) == 0 || n.owned == nil {
+func (n *normalizer) name(ctx context.Context, key string, h lifecycle, gen string) (string, error) {
+	if len(h.previousKeys) == 0 || n.owned == nil {
 		return key, nil
 	}
 	memo := IssueKey(key, gen)
@@ -238,7 +249,7 @@ func (n *normalizer) name(ctx context.Context, key string, h History, gen string
 		return name, nil
 	}
 	ids := []string{memo}
-	for _, k := range h.PreviousKeys {
+	for _, k := range h.previousKeys {
 		if ValidKey(k) {
 			ids = append(ids, IssueKey(strings.ToUpper(k), gen))
 		}
@@ -326,7 +337,8 @@ func (n *normalizer) issueObservation(ctx context.Context, i Issue) (extension.O
 	if err != nil {
 		return extension.Observation{}, err
 	}
-	gen, prevGen, since := generation(h.Reopens, time.Unix(1<<40, 0))
+	forever := time.Unix(1<<40, 0)
+	gen, prevGen, since := generation(h.reopens, forever)
 	name, err := n.name(ctx, i.Key, h, gen)
 	if err != nil {
 		return extension.Observation{}, err
@@ -358,6 +370,11 @@ func (n *normalizer) issueObservation(ctx context.Context, i Issue) (extension.O
 	if since.After(occurred) {
 		occurred = since
 	}
+	// A reopening of the projector's own starts no generation, but the close
+	// after it is another one, which the issue's Work has yet to hear of.
+	if own := h.lastOwn(forever); own.After(occurred) {
+		occurred = own
+	}
 	key := domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(name, gen)}
 	return n.observation("issue/"+name, typ, key, occurred, n.t.SchemaIssue, p)
 }
@@ -368,7 +385,7 @@ func (n *normalizer) issueObservation(ctx context.Context, i Issue) (extension.O
 // the reopened issue's. So every reading of it is the same observation too,
 // however the issue changes. It is an item of its own, beside the issue's
 // current state.
-func (n *normalizer) endedObservation(ctx context.Context, i Issue, h History, e endedGeneration) (extension.Observation, error) {
+func (n *normalizer) endedObservation(ctx context.Context, i Issue, h lifecycle, e endedGeneration) (extension.Observation, error) {
 	name, err := n.name(ctx, i.Key, h, e.gen)
 	if err != nil {
 		return extension.Observation{}, err
@@ -407,7 +424,7 @@ func (n *normalizer) commentObservation(ctx context.Context, issue string, c Com
 	if err != nil {
 		return extension.Observation{}, err
 	}
-	gen, _, _ := generation(h.Reopens, created)
+	gen, _, _ := generation(h.reopens, created)
 	name, err := n.name(ctx, issue, h, gen)
 	if err != nil {
 		return extension.Observation{}, err

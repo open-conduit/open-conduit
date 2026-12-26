@@ -59,7 +59,7 @@ func NewProjector(o ProjectorOptions) (*Projector, error) {
 	if o.SearchDelay <= 0 {
 		o.SearchDelay = 30 * time.Second
 	}
-	p := &Projector{o: o, ns: o.Settings.Type + ".projection." + digest(o.Settings.Namespace)[:16]}
+	p := &Projector{o: o, ns: projectionNamespace(o.Settings)}
 	p.outbox = &Outbox{Store: o.Store, Namespace: p.ns, Now: o.Now, SearchDelay: o.SearchDelay, DryRun: o.Settings.Projection.DryRun, AfterPost: o.AfterPost, Overtaken: p.overtaken}
 	return p, nil
 }
@@ -79,12 +79,18 @@ type projectionState struct {
 	// anyone else's. It is recorded before the move, so that one whose
 	// answer is lost is still known.
 	Moved *move `json:"moved,omitempty"`
+	// Reopened is each time the projector reopened the issue, whichever Work
+	// it was for, and Reopening a move that may have, until it is settled.
+	Reopened  []time.Time `json:"reopened,omitempty"`
+	Reopening *reopening  `json:"reopening,omitempty"`
 }
 
-// move is a workflow status an issue was moved to for a Work.
+// move is a workflow status an issue was moved to for a Work. Target is what
+// the entry's transitions called it, which in Jira may be a transition's name.
 type move struct {
 	Work   domain.ID `json:"work"`
 	Status string    `json:"status"`
+	Target string    `json:"target,omitempty"`
 }
 
 func sameStatus(a, b string) bool {
@@ -468,7 +474,7 @@ func projectionDigest(labels []string, state string) string {
 // counts as closed: there is nothing left to project. moved is whether a
 // transition was made.
 func (p *Projector) converge(ctx context.Context, key string, item projected, st projectionState) (next projectionState, moved bool, err error) {
-	next.Work = item.work.ID
+	next = projectionState{Work: item.work.ID, Moved: st.Moved, Reopened: st.Reopened, Reopening: st.Reopening}
 	issue, err := p.o.Service.Issue(ctx, item.issue)
 	if errors.Is(err, ErrNotFound) {
 		next.Applied, next.Closed = projectionDigest(p.project(item, true)), true
@@ -480,8 +486,15 @@ func (p *Projector) converge(ctx context.Context, key string, item projected, st
 	next.Closed = !issue.Open
 	desired, state := p.project(item, next.Closed)
 	next.Applied = projectionDigest(desired, state)
-	if st.Moved != nil && st.Moved.Work == item.work.ID && sameStatus(st.Moved.Status, issue.Status) {
-		next.Moved = st.Moved
+	if next.Reopening != nil {
+		h, err := p.o.Service.History(ctx, item.issue)
+		if err != nil {
+			return next, false, err
+		}
+		next.settle(issue, h.Reopens, p.o.Now().UTC())
+	}
+	if next.Moved != nil && (next.Moved.Work != item.work.ID || !sameStatus(next.Moved.Status, issue.Status)) {
+		next.Moved = nil
 	}
 	l := p.o.Settings.Labels
 	managed := append([]string{l.Claimed}, l.Statuses()...)
@@ -504,7 +517,7 @@ func (p *Projector) converge(ctx context.Context, key string, item projected, st
 		}
 	}
 	target := p.o.Settings.Transitions[state]
-	if target == "" || sameStatus(issue.Status, target) {
+	if target == "" || sameStatus(issue.Status, target) || next.Moved != nil && next.Moved.Target == target {
 		return next, false, nil
 	}
 	if next.Closed && (next.Moved == nil || item.work.State.Terminal() || item.stopped) {
@@ -514,12 +527,35 @@ func (p *Projector) converge(ctx context.Context, key string, item projected, st
 		// on only while its Work is still going.
 		return next, false, nil
 	}
-	next.Moved = &move{Work: item.work.ID, Status: target}
-	st.Moved = next.Moved
-	if err := p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, key, st) }); err != nil {
+	var after time.Time
+	if next.Closed {
+		h, err := p.o.Service.History(ctx, item.issue)
+		if err != nil {
+			return next, false, err
+		}
+		for _, r := range h.Reopens {
+			if r.At.After(after) {
+				after = r.At.UTC()
+			}
+		}
+	}
+	if err := p.o.Service.Transition(ctx, item.issue, target, func(status string) error {
+		moved = true
+		if next.Closed {
+			next.Reopening = &reopening{After: after, Status: status, From: next.Moved, Made: p.o.Now().UTC()}
+		}
+		next.Moved = &move{Work: item.work.ID, Status: status, Target: target}
+		st.Moved, st.Reopened, st.Reopening = next.Moved, next.Reopened, next.Reopening
+		return p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, key, st) })
+	}); err != nil {
 		return next, false, err
 	}
-	return next, true, p.o.Service.Transition(ctx, item.issue, target)
+	if next.Reopening != nil {
+		made := *next.Reopening
+		made.From = nil
+		next.Reopening = &made
+	}
+	return next, moved, nil
 }
 
 // Converge runs one bounded projection pass: labels and workflow statuses,
@@ -556,7 +592,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			unsettled[item.work.ID] = true
 			continue
 		}
-		key := "issue/" + item.issue
+		key := projectionKey(item.issue)
 		var st projectionState
 		superseded := false
 		if err := p.transact(ctx, func(tx storage.Tx) error {
@@ -594,7 +630,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 		// it stays on the watch list until then.
 		watch := !item.work.State.Terminal() || item.work.State == domain.WorkCompleted && !st.Closed
 		verifyDue := watch && p.o.Now().Sub(st.VerifiedAt) >= p.o.Settings.VerifyInterval
-		if st.Applied == want && st.Work == item.work.ID && !verifyDue {
+		if st.Applied == want && st.Work == item.work.ID && !verifyDue && st.Reopening == nil {
 			continue
 		}
 		budget--
@@ -612,6 +648,9 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 		res.Labeled++
 		if moved {
 			res.Transitioned++
+		}
+		if next.Reopening != nil {
+			unsettled[item.work.ID] = true
 		}
 		next.VerifiedAt = p.o.Now().UTC()
 		if moved && item.work.State == domain.WorkCompleted {

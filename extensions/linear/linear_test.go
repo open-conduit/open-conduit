@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -262,18 +263,27 @@ func TestEditLabelsAndTransition(t *testing.T) {
 	if strings.Join(labels, ",") != "ready-for-review,web" || state != "Todo" {
 		t.Fatalf("labels %v state %s", labels, state)
 	}
-	if err := c.Transition(ctx, "ENG-1", "in review"); err != nil {
+	var lands []string
+	record := func(status string) error { lands = append(lands, status); return nil }
+	if err := c.Transition(ctx, "ENG-1", "in review", record); err != nil {
 		t.Fatal(err)
 	}
 	updates := f.Calls["issueUpdate"]
-	if err := c.Transition(ctx, "ENG-1", "In Review"); err != nil || f.Calls["issueUpdate"] != updates {
+	if err := c.Transition(ctx, "ENG-1", "In Review", record); err != nil || f.Calls["issueUpdate"] != updates {
 		t.Fatalf("already there is a no-op: %v %d", err, f.Calls["issueUpdate"])
 	}
 	if _, state, _ = f.Snapshot("ENG-1"); state != "In Review" {
 		t.Fatalf("state %s", state)
 	}
-	if err := c.Transition(ctx, "ENG-1", "Nowhere"); !errors.Is(err, linear.ErrNoState) {
+	if err := c.Transition(ctx, "ENG-1", "Nowhere", record); !errors.Is(err, linear.ErrNoState) {
 		t.Fatalf("unknown state: %v", err)
+	}
+	if !slices.Equal(lands, []string{"In Review"}) {
+		t.Fatalf("recorded %v, want only the move that was made", lands)
+	}
+	unrecorded := errors.New("not recorded")
+	if err := c.Transition(ctx, "ENG-1", "Done", func(string) error { return unrecorded }); !errors.Is(err, unrecorded) || f.Calls["issueUpdate"] != updates {
+		t.Fatalf("a move that couldn't be recorded: %v", err)
 	}
 }
 
@@ -386,7 +396,7 @@ func TestHistoryReadsEveryPage(t *testing.T) {
 	}
 	c, _ := newClient(t, f, entry, "k")
 	h, err := c.History(context.Background(), "ENG-1")
-	if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].Equal(reopened) || strings.Join(h.PreviousKeys, ",") != "OPS-9" || f.Calls["history"] != 3 {
+	if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].At.Equal(reopened) || h.Reopens[0].Status != "Todo" || strings.Join(h.PreviousKeys, ",") != "OPS-9" || f.Calls["history"] != 3 {
 		t.Fatalf("history: %+v %v (%d pages)", h, err, f.Calls["history"])
 	}
 }

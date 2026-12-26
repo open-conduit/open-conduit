@@ -212,7 +212,7 @@ func (f *Fake) changelogJSON(changes []Change) []any {
 			hs = append(hs, map[string]any{"created": h.At.Format(jiraTime), "items": []any{map[string]any{"field": "Key", "from": nil, "fromString": h.From, "to": nil, "toString": h.To}}})
 			continue
 		}
-		items := []any{map[string]any{"field": "status", "from": h.From, "to": h.To}}
+		items := []any{map[string]any{"field": "status", "from": h.From, "fromString": f.status(h.From).Name, "to": h.To, "toString": f.status(h.To).Name}}
 		// Entering a done-category status sets the resolution; leaving one clears it.
 		switch from, to := f.status(h.From).Category == "done", f.status(h.To).Category == "done"; {
 		case !from && to:

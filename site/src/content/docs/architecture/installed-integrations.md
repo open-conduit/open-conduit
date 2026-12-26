@@ -46,6 +46,7 @@ An agent's mark in an outside person's comment is ignored.
 **Issues that move or reopen:**
 
 - **A reopened issue is a new generation**, with Work of its own.
+  One that the entry's own `transitions` closed and then reopened isn't: the Work that has it keeps it.
   A comment belongs to the generation current when it was written.
 - **An issue moved to another team or project stays with the Work that owns it**, and none of its comments is delivered twice.
   One moved outside the entry's teams or projects is followed until that Work ends.

@@ -130,11 +130,17 @@ type CommentRef struct {
 
 // History is what identifies an issue over time.
 type History struct {
-	// Reopens is every time the issue left a closed state.
-	Reopens []time.Time
+	// Reopens is every time the issue left a closed status, oldest first.
+	Reopens []Reopen
 	// PreviousKeys are the keys the issue had before it was moved to
 	// another team or project. The service still finds it by each of them.
 	PreviousKeys []string
+}
+
+// Reopen is one time an issue left a closed status, and the status it went to.
+type Reopen struct {
+	At     time.Time
+	Status string
 }
 
 // Service is one tracker account bound to one entry's issues. It performs
@@ -168,7 +174,9 @@ type Service interface {
 	EditLabels(ctx context.Context, key string, add, remove []string) error
 	// Transition moves the issue to the named workflow status (a status or
 	// transition name configured by the operator). Already there is a no-op.
-	Transition(ctx context.Context, key, status string) error
+	// Just before it makes the move it calls record with the status the issue
+	// will then have, and an error from record stops it.
+	Transition(ctx context.Context, key, status string, record func(status string) error) error
 	// PostComment posts a comment carrying the mark.
 	PostComment(ctx context.Context, key, body string, m Mark) (Posted, error)
 	// CreateIssue opens an issue with its labels already on.

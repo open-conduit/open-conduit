@@ -58,8 +58,8 @@ type Client struct {
 
 	account tracker.AccountMemo
 
-	mu         sync.Mutex
-	categories map[string]string // status id -> category key
+	mu       sync.Mutex
+	statuses map[string]rawStatus // by id
 }
 
 var _ tracker.Service = (*Client)(nil)
@@ -300,6 +300,7 @@ type rawItem struct {
 	From       string `json:"from"`
 	FromString string `json:"fromString"`
 	To         string `json:"to"`
+	ToString   string `json:"toString"`
 }
 
 const issueFields = "summary,labels,status,created,updated,description,reporter,assignee,project,issuetype,priority,components,fixVersions,parent,resolution"
@@ -501,10 +502,10 @@ func (c *Client) LeftOut(ctx context.Context, i tracker.Issue) (string, error) {
 	return "", nil
 }
 
-// statusCategories maps each status id to its category key, read once.
-func (c *Client) statusCategories(ctx context.Context) (map[string]string, error) {
+// siteStatuses are the site's statuses by id, read once.
+func (c *Client) siteStatuses(ctx context.Context) (map[string]rawStatus, error) {
 	c.mu.Lock()
-	cached := c.categories
+	cached := c.statuses
 	c.mu.Unlock()
 	if cached != nil {
 		return cached, nil
@@ -513,12 +514,12 @@ func (c *Client) statusCategories(ctx context.Context) (map[string]string, error
 	if err := c.do(ctx, http.MethodGet, "rest/api/2/status", nil, &all); err != nil {
 		return nil, err
 	}
-	m := map[string]string{}
+	m := map[string]rawStatus{}
 	for _, s := range all {
-		m[s.ID] = s.StatusCategory.Key
+		m[s.ID] = s
 	}
 	c.mu.Lock()
-	c.categories = m
+	c.statuses = m
 	c.mu.Unlock()
 	return m, nil
 }
@@ -535,25 +536,35 @@ func (c *Client) History(ctx context.Context, key string) (tracker.History, erro
 	if len(histories) == 0 {
 		return out, nil
 	}
-	cats, catErr := c.statusCategories(ctx)
+	statuses, statusErr := c.siteStatuses(ctx)
+	closed := func(id string) bool { return statuses[id].StatusCategory.Key == "done" }
 	for _, h := range histories {
-		at := parseTime(h.Created)
+		at, to := parseTime(h.Created), ""
+		for _, it := range h.Changes {
+			if it.Field == "status" {
+				// By its id where that can be told: the issue itself gives the
+				// status's name now, and the changelog the one it had then.
+				if to = statuses[it.To].Name; to == "" {
+					to = it.ToString
+				}
+			}
+		}
 		for _, it := range h.Changes {
 			reopen := false
 			switch {
 			case strings.EqualFold(it.Field, "key") && it.FromString != "":
 				out.PreviousKeys = append(out.PreviousKeys, strings.ToUpper(it.FromString))
-			case catErr == nil && it.Field == "status":
-				reopen = cats[it.From] == "done" && cats[it.To] != "done"
-			case catErr != nil && it.Field == "resolution":
+			case statusErr == nil && it.Field == "status":
+				reopen = closed(it.From) && !closed(it.To)
+			case statusErr != nil && it.Field == "resolution":
 				reopen = it.From != "" && it.To == ""
 			}
 			if reopen && !at.IsZero() {
-				out.Reopens = append(out.Reopens, at)
+				out.Reopens = append(out.Reopens, tracker.Reopen{At: at, Status: to})
 			}
 		}
 	}
-	sort.Slice(out.Reopens, func(i, j int) bool { return out.Reopens[i].Before(out.Reopens[j]) })
+	sort.Slice(out.Reopens, func(i, j int) bool { return out.Reopens[i].At.Before(out.Reopens[j].At) })
 	return out, nil
 }
 
@@ -742,7 +753,7 @@ var ErrNoTransition = errors.New("jira: no transition to that status from here")
 
 // Transition moves the issue to the named status (by the transition's target
 // status first, else by the transition's own name).
-func (c *Client) Transition(ctx context.Context, key, status string) error {
+func (c *Client) Transition(ctx context.Context, key, status string, record func(string) error) error {
 	if status == "" || c.dryRun {
 		return nil
 	}
@@ -759,23 +770,26 @@ func (c *Client) Transition(ctx context.Context, key, status string) error {
 	if err := c.do(ctx, http.MethodGet, path, nil, &res); err != nil {
 		return err
 	}
-	id := ""
+	id, lands := "", ""
 	for _, tr := range res.Transitions {
 		if strings.EqualFold(tr.To.Name, status) {
-			id = tr.ID
+			id, lands = tr.ID, tr.To.Name
 			break
 		}
 	}
 	if id == "" {
 		for _, tr := range res.Transitions {
 			if strings.EqualFold(tr.Name, status) {
-				id = tr.ID
+				id, lands = tr.ID, tr.To.Name
 				break
 			}
 		}
 	}
 	if id == "" {
 		return ErrNoTransition
+	}
+	if err := record(lands); err != nil {
+		return err
 	}
 	return c.do(ctx, http.MethodPost, path, map[string]any{"transition": map[string]string{"id": id}}, nil)
 }

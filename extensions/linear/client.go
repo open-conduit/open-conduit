@@ -508,7 +508,7 @@ func (c *Client) Issue(ctx context.Context, key string) (tracker.Issue, error) {
 // state, and the identifiers it had in other teams.
 func (c *Client) History(ctx context.Context, key string) (tracker.History, error) {
 	q := `query($id: String!, $after: String) { issue(id: $id) { previousIdentifiers
-		history(first: 100, after: $after) { nodes { createdAt fromState { type } toState { type } } pageInfo { hasNextPage endCursor } } } }`
+		history(first: 100, after: $after) { nodes { createdAt fromState { type } toState { name type } } pageInfo { hasNextPage endCursor } } } }`
 	var out tracker.History
 	var after any
 	for n := 0; n < 50; n++ {
@@ -534,11 +534,11 @@ func (c *Client) History(ctx context.Context, key string) (tracker.History, erro
 		out.PreviousKeys = r.Issue.PreviousIdentifiers
 		for _, h := range r.Issue.History.Nodes {
 			if h.FromState != nil && h.ToState != nil && closedType(h.FromState.Type) && !closedType(h.ToState.Type) {
-				out.Reopens = append(out.Reopens, h.CreatedAt.UTC())
+				out.Reopens = append(out.Reopens, tracker.Reopen{At: h.CreatedAt.UTC(), Status: h.ToState.Name})
 			}
 		}
 		if !r.Issue.History.PageInfo.HasNextPage {
-			sort.Slice(out.Reopens, func(i, j int) bool { return out.Reopens[i].Before(out.Reopens[j]) })
+			sort.Slice(out.Reopens, func(i, j int) bool { return out.Reopens[i].At.Before(out.Reopens[j].At) })
 			return out, nil
 		}
 		if r.Issue.History.PageInfo.EndCursor == "" {
@@ -910,7 +910,7 @@ func (c *Client) workflowStates(ctx context.Context, team string) (map[string]ra
 var ErrNoState = errors.New("linear: the team has no such workflow state")
 
 // Transition moves the issue to the named workflow state of its team.
-func (c *Client) Transition(ctx context.Context, key, status string) error {
+func (c *Client) Transition(ctx context.Context, key, status string, record func(string) error) error {
 	if status == "" || c.dryRun {
 		return nil
 	}
@@ -930,6 +930,9 @@ func (c *Client) Transition(ctx context.Context, key, status string) error {
 	}
 	if issue.State != nil && issue.State.ID == target.ID {
 		return nil
+	}
+	if err := record(target.Name); err != nil {
+		return err
 	}
 	q := `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`
 	return c.query(ctx, q, map[string]any{"id": issue.ID, "input": map[string]any{"stateId": target.ID}}, nil)
