@@ -336,6 +336,10 @@ Each time the daemon then removes one of that provider's containers, it tries th
 - A try refused before its time neither lengthens the delay nor moves the time later.
 - The time still stands, for room that comes free where the daemon can't see it.
 
+A provider can also give a reason code and when the cause ends, such as a month's quota used up.
+The hold keeps both, whole: the launch is still tried at least hourly, since something else may lift the cause sooner.
+An extension that reads the hold can tell the person who asked, as [Slack does](../slack-extension/#replies-for-failed-runs).
+
 The Work's history records `core.capacity.held` and `core.capacity.released`.
 
 The provider decides where a launch runs and when to scale.

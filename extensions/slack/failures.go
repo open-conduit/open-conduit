@@ -141,7 +141,7 @@ func (p *Projector) failedMessage(tx storage.Tx, w domain.Work, x domain.Executi
 // answered for is not looked at again; one whose post is unfinished is
 // finished from its record (Durable), so a later failure for another reason
 // doesn't change it. A run that declared a reply of its own spoke for
-// itself. Work held at a usage limit is told the same way (limitIntents).
+// itself. Work held for something it waits out is told the same way (holdIntents).
 func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]Intent, error) {
 	if !p.Settings().FailureReplies || p.Settings().Projection.DryRun {
 		return nil, nil
@@ -193,7 +193,7 @@ func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]
 	if err != nil {
 		return nil, err
 	}
-	out, err := p.limitIntents(ctx, works)
+	out, err := p.holdIntents(ctx, works)
 	if err != nil {
 		return nil, err
 	}

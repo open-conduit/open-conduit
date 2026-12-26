@@ -42,6 +42,9 @@ type Hold struct {
 	Kind string `json:"kind,omitempty"`
 	// Limit is what a usage-limit hold waits for.
 	Limit *LimitHold `json:"limit,omitempty"`
+	// Capacity is what a capacity hold waits for; nil on one an earlier
+	// version placed.
+	Capacity *CapacityHold `json:"capacity,omitempty"`
 	// Holder is the registration whose start gate placed a gate hold.
 	Holder string `json:"holder,omitempty"`
 	// Provider is, for a capacity hold, the type of the container provider

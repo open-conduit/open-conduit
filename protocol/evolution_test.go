@@ -123,11 +123,12 @@ func TestErrorCodesRoundTrip(t *testing.T) {
 	// A pool's "not now" keeps its reason and time, and never reads as a
 	// retryable executor limit.
 	// Which provider refused is the host's to say, so it never crosses.
-	pool := protocol.Encode(&extension.NoCapacityError{Reason: "all nodes full", RetryAt: &reset, InUse: true, Provider: "claimed"})
+	ends := reset.AddDate(0, 1, 0)
+	pool := protocol.Encode(&extension.NoCapacityError{Reason: "all nodes full", RetryAt: &reset, InUse: true, ReasonCode: "runner_minutes", EndsAt: &ends, Provider: "claimed"})
 	var refusal *extension.NoCapacityError
 	got := protocol.DecodeError(*pool)
 	var limit extension.RetryHintProvider
-	if pool.Code != protocol.CodeNoCapacity || !errors.As(got, &refusal) || refusal.Reason != "all nodes full" || refusal.RetryAt == nil || !refusal.RetryAt.Equal(reset) || !refusal.InUse || refusal.Provider != "" || errors.As(got, &limit) {
+	if pool.Code != protocol.CodeNoCapacity || !errors.As(got, &refusal) || refusal.Reason != "all nodes full" || refusal.RetryAt == nil || !refusal.RetryAt.Equal(reset) || !refusal.InUse || refusal.ReasonCode != "runner_minutes" || refusal.EndsAt == nil || !refusal.EndsAt.Equal(ends) || refusal.Provider != "" || errors.As(got, &limit) {
 		t.Errorf("a pool's refusal crossed as %+v, decoded %v", pool, got)
 	}
 	// A capacity refusal keeps the provider's advice across the boundary.

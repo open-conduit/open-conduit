@@ -472,3 +472,47 @@ func TestRefusedResumeNamesWhatRefusedIt(t *testing.T) {
 func (*fullPool) Reattach(context.Context, string) (extension.SandboxPlan, error) {
 	return extension.SandboxPlan{}, extension.ErrNotAdoptable
 }
+
+// TestCapacityHoldKeepsWhyAndUntilWhen (#1678): a hold keeps the code a
+// refusal named, its text and when the cause ends, however far off, though the
+// launch is tried again within the hour. A code that isn't one is left out
+// with the text it vouched for, and a refusal that names none is held as ever.
+func TestCapacityHoldKeepsWhyAndUntilWhen(t *testing.T) {
+	const text = "the plan's 300 runner-minutes for this month are used up"
+	f, executor := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+	s := newTestScheduler(t, f, schedulerDefaultOptions(f, executor))
+	now := f.Clock.Now()
+	month, hour, past := now.Add(5*24*time.Hour), now.Add(time.Hour), now.Add(-time.Minute)
+	for name, c := range map[string]struct {
+		refusal extension.NoCapacityError
+		want    runtime.CapacityHold
+	}{
+		"a quota":           {extension.NoCapacityError{Reason: text, ReasonCode: "runner_minutes", RetryAt: &month, EndsAt: &month}, runtime.CapacityHold{ReasonCode: "runner_minutes", Detail: text, RetryAt: hour, EndsAt: &month}},
+		"no known end":      {extension.NoCapacityError{Reason: "runs are paused", ReasonCode: "paused", RetryAt: &hour}, runtime.CapacityHold{ReasonCode: "paused", Detail: "runs are paused", RetryAt: hour}},
+		"an end gone by":    {extension.NoCapacityError{Reason: text, ReasonCode: "runner_minutes", RetryAt: &hour, EndsAt: &past}, runtime.CapacityHold{ReasonCode: "runner_minutes", Detail: text, RetryAt: hour}},
+		"not a code":        {extension.NoCapacityError{Reason: text, ReasonCode: "Runner minutes!", RetryAt: &hour}, runtime.CapacityHold{RetryAt: hour}},
+		"an older provider": {extension.NoCapacityError{Reason: text, RetryAt: &hour}, runtime.CapacityHold{RetryAt: hour}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := seedSchedulerWork(t, f, strings.ReplaceAll(name, " ", "-"))
+			refuse(t, s, work, c.refusal)
+			var h runtime.Hold
+			routingRead(t, f, func(tx storage.Tx) error {
+				var err error
+				h, _, err = runtime.HoldInTx(tx, work)
+				return err
+			})
+			got, _ := json.Marshal(h.Capacity)
+			if want, _ := json.Marshal(c.want); string(got) != string(want) {
+				t.Fatalf("held with %s, want %s", got, want)
+			}
+			if want := "Waiting for container capacity: " + c.refusal.Reason + ". Trying again at " + hour.UTC().Format(time.RFC3339) + "; release the hold to try now."; h.Reason != want {
+				t.Fatalf("reason %q, want %q", h.Reason, want)
+			}
+			n := capacityNotices(t, f, work)[domain.EventCapacityHeld]
+			if len(n) != 1 || n[0].ReasonCode != c.want.ReasonCode || (n[0].EndsAt == nil) != (c.want.EndsAt == nil) {
+				t.Fatalf("the history says %+v", n)
+			}
+		})
+	}
+}

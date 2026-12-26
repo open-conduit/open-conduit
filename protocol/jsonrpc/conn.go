@@ -72,6 +72,10 @@ type errData struct {
 	ResetAt *time.Time `json:"reset_at,omitempty"`
 	// InUse is a capacity refusal's (protocol.Error.InUse).
 	InUse bool `json:"in_use,omitempty"`
+	// ReasonCode and EndsAt are a capacity refusal's too
+	// (protocol.Error.ReasonCode).
+	ReasonCode string     `json:"reason_code,omitempty"`
+	EndsAt     *time.Time `json:"ends_at,omitempty"`
 	// Diagnostics are a config refusal's (protocol.Error.Diagnostics).
 	Diagnostics []protocol.ConfigDiagnostic `json:"diagnostics,omitempty"`
 }
@@ -381,7 +385,7 @@ func encodeError(err error, cancelled bool) *wireError {
 	case e.Code == protocol.CodeInternal:
 		code = codeInternal
 	}
-	return &wireError{Code: code, Message: e.Message, Data: &errData{Code: e.Code, Own: e.Own, ResetAt: e.ResetAt, InUse: e.InUse, Diagnostics: e.Diagnostics}}
+	return &wireError{Code: code, Message: e.Message, Data: &errData{Code: e.Code, Own: e.Own, ResetAt: e.ResetAt, InUse: e.InUse, ReasonCode: e.ReasonCode, EndsAt: e.EndsAt, Diagnostics: e.Diagnostics}}
 }
 
 // Call sends a request and decodes its result into out (which may be nil).
@@ -468,7 +472,7 @@ func decodeError(e *wireError) error {
 	case e.Code == codeCancelled:
 		return context.Canceled
 	case e.Data != nil && e.Data.Code != "":
-		return protocol.DecodeError(protocol.Error{Code: e.Data.Code, Message: e.Message, Own: e.Data.Own, ResetAt: e.Data.ResetAt, InUse: e.Data.InUse, Diagnostics: e.Data.Diagnostics})
+		return protocol.DecodeError(protocol.Error{Code: e.Data.Code, Message: e.Message, Own: e.Data.Own, ResetAt: e.Data.ResetAt, InUse: e.Data.InUse, ReasonCode: e.Data.ReasonCode, EndsAt: e.Data.EndsAt, Diagnostics: e.Data.Diagnostics})
 	case e.Code == codeMethodNotFound:
 		return protocol.Errorf(protocol.CodeMethodNotFound, e.Message)
 	case e.Code == codeInvalidParams || e.Code == codeInvalidRequest || e.Code == codeParse:

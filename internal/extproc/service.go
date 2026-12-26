@@ -1190,6 +1190,10 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 				if h.Limit != nil {
 					status.Until, status.ResetsAt = &h.Limit.Until, h.Limit.ResetsAt
 				}
+				if c := h.Capacity; c != nil {
+					status.Until, status.ResetsAt = &c.RetryAt, c.EndsAt
+					status.ReasonCode, status.Detail = c.ReasonCode, c.Detail
+				}
 			}
 			out = status
 		case "state.timers":

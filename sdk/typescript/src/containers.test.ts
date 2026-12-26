@@ -572,6 +572,8 @@ test("a refusal crosses with its code and words, and anything else as internal",
   let refusal: ProtocolError = new NoCapacityError("every machine is busy", {
     resetAt: "2030-01-01T00:00:00Z",
     inUse: true,
+    reasonCode: "runner_minutes",
+    endsAt: "2030-02-01T00:00:00Z",
   });
   const failing = extension("f", { version: "0.1.0" }).containerProvider("f", {
     plan: () => {
@@ -601,14 +603,20 @@ test("a refusal crosses with its code and words, and anything else as internal",
       err.code === Code.NoCapacity &&
       err.detail === "every machine is busy" &&
       err.resetAt === "2030-01-01T00:00:00Z" &&
-      err.inUse,
+      err.inUse &&
+      err.reasonCode === "runner_minutes" &&
+      err.endsAt === "2030-02-01T00:00:00Z",
   );
-  // One that doesn't say containers in use are why never reads as if it did.
+  // One that says nothing more than its reason never reads as if it did.
   refusal = new ProtocolError(Code.NoCapacity, "the quota is used up");
   await assert.rejects(
     fp.create({ image, data: {} }, {}),
     (err: NoCapacityError) =>
-      err instanceof NoCapacityError && err.resetAt === undefined && !err.inUse,
+      err instanceof NoCapacityError &&
+      err.resetAt === undefined &&
+      !err.inUse &&
+      err.reasonCode === undefined &&
+      err.endsAt === undefined,
   );
   // A capability the type doesn't declare isn't served.
   await assert.rejects(

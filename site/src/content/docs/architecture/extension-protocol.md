@@ -166,7 +166,7 @@ What would reverse the decision: a need for very high-throughput streaming, or a
 | `container_unconfirmed` | The container's state couldn't be confirmed, with the reason. |
 | `site_unavailable` | A command couldn't be run at a placement, with the reason. |
 | `site_gone` | The placement's machine is gone for good, with the reason. It also counts as `site_unavailable`. |
-| `no_capacity` | A container provider has no room now, with the reason and `data.reset_at` for when to ask again. The host holds the Work and spends no retry. `data.in_use` says the host's containers there are why, so the host asks again [as soon as it removes one](../execution-scheduling/#container-capacity). Leave it out for a reason a removal doesn't fix, such as a quota used up. |
+| `no_capacity` | A container provider has no room now, with the reason and `data.reset_at` for when to ask again. The host holds the Work and spends no retry. `data.in_use` says the host's containers there are why, so the host asks again [as soon as it removes one](../execution-scheduling/#container-capacity). Leave it out for a reason a removal doesn't fix, such as a quota used up. For a cause worth telling the person who asked, `data.reason_code` is the provider's own word for it and `data.ends_at` when it ends, if known, however far off. The code is a lower-case word (then digits, `-` or `_` too, at most 64 characters); the host keeps no list of codes and ignores one of another form. Naming a code also says that the message is fit to show to that person, so a pool that is only busy names none. |
 | `retry_after` | A retryable executor limit, with optional `data.reset_at`. It is the only code that crosses as a retry hint. Every other code is a plain refusal, so an executor's `not_adoptable` never delays its retry. |
 
 The protocol also has its own codes: `unsupported_protocol_version`, `method_not_found`, `unreadable_schema`, `kv_downgrade`, `reentrant_call`, `overloaded`, `cancelled`, `shutting_down` and `internal`.
@@ -651,7 +651,9 @@ The extension never supplies that identity.
 - **`state.retry`** is what the runtime will do about a Work's latest failed attempt, for a Work in the extension's scopes or of its own kinds: `execution_id`, `failures`, `blocked`, `exhausted` and `eligible_at`, or `null` when its latest attempt didn't fail.
 - **`state.hold`** is what keeps a Work from starting though it has input, for a Work in the extension's scopes or of its own kinds, or `null` when nothing does.
   `kind` is what placed it (`usage_limit`, `budget`, `gate`, `admission`, `capacity`, or none for a person's), with `reason` and `at`.
-  `until` is when the Work is tried by itself, and `resets_at` a usage limit's reset, when the provider gave one.
+  `until` is when the Work is tried by itself, and `resets_at` a usage limit's reset, or when the cause of a capacity refusal ends, when the provider gave one.
+  For a capacity refusal that named a code, `reason_code` is that code and `detail` the provider's message, which is fit to show to the person who asked.
+  `reason` is for an operator.
 - **Archived Events.**
   Once a daemon has an [event archive](../domain-storage/#event-archive), `state.event`, `state.events`, `state.delivery` and `state.work_events` answer archived Events too, whole and under the same scope limits, and a cursor pages across the live log and the archive without a gap.
   They are slower over archived ranges.

@@ -350,17 +350,26 @@ type RetryStatus struct {
 // limit.
 const HoldUsageLimit = "usage_limit"
 
+// HoldCapacity is the Kind of a hold on Work whose launch was refused for want
+// of room.
+const HoldCapacity = "capacity"
+
 // HoldStatus is what keeps a Work from starting (Host.Hold).
 type HoldStatus struct {
 	// Kind is what placed the hold: HoldUsageLimit, "budget", "gate",
-	// "admission" or "capacity", or "" for a person's.
+	// "admission" or HoldCapacity, or "" for a person's.
 	Kind   string
 	Reason string
 	At     time.Time
 	// Until is when the host tries the Work by itself; zero when something
 	// else has to end the hold. ResetsAt is, for a usage limit, the reset the
-	// provider gave; zero when it gave none.
+	// provider gave, and for capacity when the cause ends; zero when neither
+	// is known.
 	Until, ResetsAt time.Time
+	// ReasonCode is, for capacity, the refusal's own word for why
+	// (extension.NoCapacityError.ReasonCode), and Detail its text, fit to show
+	// to the person who asked; "" for a refusal that named no code.
+	ReasonCode, Detail string
 }
 
 // ConfigBase is the configuration a proposal starts from: the committed

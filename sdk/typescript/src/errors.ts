@@ -87,17 +87,35 @@ export class ProtocolError extends Error {
  * there is no room, so removing one may make some: the host then tries the
  * Work that has waited longest as soon as it removes one. Leave it out for
  * a reason a removal doesn't fix, such as a quota used up.
+ *
+ * reasonCode is the provider's own word for why, for a reason worth telling
+ * the person who asked: a lower-case word, then digits, "-" or "_" too, at
+ * most 64 characters, or the host ignores it. Naming one says that the reason
+ * is fit to show to that person. A pool that is only busy names none. endsAt
+ * is when the cause ends, however far off; resetAt stays when to ask again.
  */
 export class NoCapacityError extends ProtocolError {
   readonly inUse: boolean;
+  readonly reasonCode: string | undefined;
+  readonly endsAt: string | undefined;
   constructor(
     reason = "",
-    { resetAt, inUse = false }: { resetAt?: string; inUse?: boolean } = {},
+    { resetAt, inUse = false, reasonCode, endsAt }: NoCapacityOptions = {},
   ) {
     super(Code.NoCapacity, reason, resetAt);
     this.name = "NoCapacityError";
     this.inUse = inUse;
+    this.reasonCode = reasonCode;
+    this.endsAt = endsAt;
   }
+}
+
+/** What a NoCapacityError may say besides its reason. */
+export interface NoCapacityOptions {
+  resetAt?: string | undefined;
+  inUse?: boolean | undefined;
+  reasonCode?: string | undefined;
+  endsAt?: string | undefined;
 }
 
 /**
@@ -223,22 +241,20 @@ export class TransportError extends Error {
 /**
  * Decode returns the error for an authored error received from the host.
  * own says the code is the sender's own (an OperationError's), even when it
- * is spelled like one of the protocol's (protocol.Error.Own).
+ * is spelled like one of the protocol's (protocol.Error.Own). capacity is what
+ * a no_capacity error carries besides its message and resetAt.
  */
 export function decode(
   code: string,
   message: string,
   resetAt?: string,
   diagnostics: ConfigDiagnostic[] = [],
-  inUse = false,
+  capacity: Omit<NoCapacityOptions, "resetAt"> = {},
   own = false,
 ): Error {
   if (own) return new OperationError(code, message);
   if (code === Code.NoCapacity)
-    return new NoCapacityError(
-      message,
-      resetAt === undefined ? { inUse } : { resetAt, inUse },
-    );
+    return new NoCapacityError(message, { ...capacity, resetAt });
   return isProtocolCode(code)
     ? new ProtocolError(
         code,
@@ -249,6 +265,19 @@ export function decode(
     : new OperationError(code, message);
 }
 
+/** What a capacity refusal carries besides its reason and resetAt. */
+function capacityOf(err: NoCapacityError): {
+  inUse?: boolean;
+  reasonCode?: string;
+  endsAt?: string;
+} {
+  return {
+    ...(err.inUse ? { inUse: true } : {}),
+    ...(err.reasonCode ? { reasonCode: err.reasonCode } : {}),
+    ...(err.endsAt ? { endsAt: err.endsAt } : {}),
+  };
+}
+
 /** The code and message an error crosses the wire with. */
 export function encode(err: unknown): {
   code: string;
@@ -256,6 +285,8 @@ export function encode(err: unknown): {
   own?: boolean;
   resetAt?: string;
   inUse?: boolean;
+  reasonCode?: string;
+  endsAt?: string;
   diagnostics?: ConfigDiagnostic[];
 } {
   if (err instanceof ConfigError && err.diagnostics.length > 0)
@@ -270,7 +301,7 @@ export function encode(err: unknown): {
       code: err.code,
       message,
       ...(err.resetAt === undefined ? {} : { resetAt: err.resetAt }),
-      ...(err instanceof NoCapacityError && err.inUse ? { inUse: true } : {}),
+      ...(err instanceof NoCapacityError ? capacityOf(err) : {}),
     };
   }
   if (err instanceof OperationError)

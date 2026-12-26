@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -168,9 +169,9 @@ type runView struct {
 	// syncReaction, that it isn't tried again soon (Projector.stands).
 	failure *failedRun
 	failed  bool
-	// limited, set by syncReaction, is that the Work waits for a usage limit
-	// to lift (Projector.limited).
-	limited bool
+	// held, set by syncReaction, is the hold the Work waits out, for a usage
+	// limit or for capacity (Projector.held).
+	held *inproc.HoldStatus
 	// idle: the Work is ready, but with nothing to start on: its latest
 	// attempt handed back and has read everything.
 	idle bool
@@ -764,7 +765,9 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 		pl.title, pl.live, pl.reaction = "Stopped", false, reactStopped
 	case w.State == domain.WorkRunning:
 		pl.title = "Working"
-	case v.limited:
+	case v.held != nil && v.held.Kind == inproc.HoldCapacity:
+		pl.title = "Waiting for a runner"
+	case v.held != nil:
 		pl.title = "Waiting for a usage limit to lift"
 	case v.failed:
 		// Not over: a retry or the person's next message starts it again.
@@ -1047,11 +1050,9 @@ func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
 		}
 		v.failed = failed && !v.work.State.Terminal()
 		rec.Failed = failed
-		hold, err := p.limited(ctx, v.work)
-		if err != nil {
+		if v.held, err = p.held(ctx, v.work); err != nil {
 			p.hostRefused("hold", err)
 		}
-		v.limited = hold != nil
 	}
 	pl := v.plan(waits)
 	switch {

@@ -236,7 +236,9 @@ type FailureRepliesConfig struct {
 	Text string `json:"text,omitempty"`
 	// Reasons is the reply by the failure's reason code
 	// (domain.FailureReason): the host's, such as secret_unavailable, or
-	// the executor's own, such as chat-completions' auth and no_credit.
+	// the executor's own, such as chat-completions' auth and no_credit. A
+	// message that waits is told by usage_limit, or by the code a container
+	// provider refused its launch with.
 	Reasons map[string]string `json:"reasons,omitempty"`
 }
 

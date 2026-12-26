@@ -819,7 +819,7 @@ func (b *Bridge) host(h *sdk.Host) inproc.Host {
 			if err != nil || r == nil {
 				return inproc.HoldStatus{}, false, err
 			}
-			out := inproc.HoldStatus{Kind: r.Kind, Reason: r.Reason, At: r.At}
+			out := inproc.HoldStatus{Kind: r.Kind, Reason: r.Reason, At: r.At, ReasonCode: r.ReasonCode, Detail: r.Detail}
 			if r.Until != nil {
 				out.Until = *r.Until
 			}

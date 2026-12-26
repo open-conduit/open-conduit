@@ -1,7 +1,8 @@
 // Command onepool-extension is a third-party container provider for tests: a
 // pool of one place, taken by Create and freed by Remove. A second launch is
-// refused because the place is in use, and told to come back in an hour. Its
-// "containers" are processes of the host.
+// refused because the place is in use, and told to come back in an hour. While
+// the file its refuse setting names exists, every launch is refused with what
+// the file says. Its "containers" are processes of the host.
 package main
 
 import (
@@ -20,8 +21,9 @@ import (
 )
 
 type launch struct {
-	Argv []string `json:"argv"`
-	Env  []string `json:"env"`
+	Argv   []string `json:"argv"`
+	Env    []string `json:"env"`
+	Refuse string   `json:"refuse"`
 }
 
 type pool struct {
@@ -36,7 +38,15 @@ func (*pool) Plan(_ context.Context, _ extension.ResourceOwner, policy extension
 	if err != nil {
 		return extension.ContainerPlan{}, fmt.Errorf("%w: %v", extension.ErrSandboxUnavailable, err)
 	}
-	data, err := json.Marshal(launch{l.Argv, l.Env})
+	var settings struct {
+		Refuse string `json:"refuse"`
+	}
+	if len(c.Provider) > 0 {
+		if err = json.Unmarshal(c.Provider, &settings); err != nil {
+			return extension.ContainerPlan{}, fmt.Errorf("%w: %v", extension.ErrSandboxUnavailable, err)
+		}
+	}
+	data, err := json.Marshal(launch{l.Argv, l.Env, settings.Refuse})
 	return extension.ContainerPlan{Image: c.Image, Summary: "onepool", Data: domain.Payload{Schema: "onepool.plan.v1", Data: data}}, err
 }
 
@@ -44,6 +54,13 @@ func (p *pool) Create(_ context.Context, plan extension.ContainerPlan, labels ma
 	var l launch
 	if err := json.Unmarshal(plan.Data.Data, &l); err != nil {
 		return extension.ContainerCreated{}, err
+	}
+	if raw, err := os.ReadFile(l.Refuse); err == nil {
+		var refusal extension.NoCapacityError
+		if err = json.Unmarshal(raw, &refusal); err != nil {
+			return extension.ContainerCreated{}, err
+		}
+		return extension.ContainerCreated{}, &refusal
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -26,6 +26,11 @@ import (
 // again. An operator's release tries again at once, and the Timer then finds
 // the hold gone and does nothing.
 //
+// The hold keeps why and until when, as the refusal gave them
+// (Hold.Capacity, #1678). The end of the cause is never cut to the next try's
+// time: trying at least hourly finds a cause lifted early, and a person who
+// waits wants the whole time.
+//
 // When the provider said its containers in use were why, the hold names it
 // (Hold.Provider), and the host ends the hold of the Work that has waited
 // longest as soon as it removes one (WakeCapacity, #1294). The Timer stays
@@ -102,12 +107,42 @@ func capacityNoun(executor bool) string {
 	return "container"
 }
 
+// CapacityHold is what a capacity hold waits for.
+type CapacityHold struct {
+	// ReasonCode is the refusal's own word for why and Detail its text, which
+	// the code says is fit to show to the person who asked. A refusal that
+	// named no code has neither.
+	ReasonCode string `json:"reason_code,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	// RetryAt is when the launch is next tried, and EndsAt when the cause
+	// ends, nil when the refusal didn't say.
+	RetryAt time.Time  `json:"retry_at"`
+	EndsAt  *time.Time `json:"ends_at,omitempty"`
+}
+
+// capacityHold is what the hold for refusal keeps. A code that isn't one is
+// left out, and its text with it. An end that has passed says nothing about a
+// cause that still stands.
+func capacityHold(refusal *extension.NoCapacityError, detail string, now, retryAt time.Time) *CapacityHold {
+	h := &CapacityHold{RetryAt: retryAt}
+	if domain.ValidTurnStatus(refusal.ReasonCode) {
+		h.ReasonCode, h.Detail = refusal.ReasonCode, detail
+	}
+	if refusal.EndsAt != nil && refusal.EndsAt.After(now) {
+		ends := refusal.EndsAt.UTC()
+		h.EndsAt = &ends
+	}
+	return h
+}
+
 // CapacityNotice is the data of a core.capacity.* Event.
 type CapacityNotice struct {
-	Reason    string     `json:"reason"`
-	Execution domain.ID  `json:"execution,omitempty"`
-	Refusals  int        `json:"refusals,omitempty"`
-	RetryAt   *time.Time `json:"retry_at,omitempty"`
+	Reason     string     `json:"reason"`
+	Execution  domain.ID  `json:"execution,omitempty"`
+	Refusals   int        `json:"refusals,omitempty"`
+	RetryAt    *time.Time `json:"retry_at,omitempty"`
+	ReasonCode string     `json:"reason_code,omitempty"`
+	EndsAt     *time.Time `json:"ends_at,omitempty"`
 }
 
 // capacityDelay is how long to hold after the n-th refusal in a row: the
@@ -318,11 +353,12 @@ func (s *Scheduler) holdForCapacity(ctx context.Context, ref domain.LeaseRef, re
 		if detail != "" {
 			reason = "Waiting for " + noun + " capacity: " + detail + ". Trying again at " + retryAt.Format(time.RFC3339) + "; release the hold to try now."
 		}
-		event, err := capacityEventInTx(tx, now, w, domain.EventCapacityHeld, CapacityNotice{Reason: reason, Execution: x.ID, Refusals: refusals, RetryAt: &retryAt})
+		waits := capacityHold(refusal, detail, now, retryAt)
+		event, err := capacityEventInTx(tx, now, w, domain.EventCapacityHeld, CapacityNotice{Reason: reason, Execution: x.ID, Refusals: refusals, RetryAt: &retryAt, ReasonCode: waits.ReasonCode, EndsAt: waits.EndsAt})
 		if err != nil {
 			return err
 		}
-		hold := Hold{EventID: event, Reason: reason, At: now.UTC(), Kind: HoldKindCapacity}
+		hold := Hold{EventID: event, Reason: reason, At: now.UTC(), Kind: HoldKindCapacity, Capacity: waits}
 		if refusal.InUse {
 			hold.Provider = refusal.Provider
 		}

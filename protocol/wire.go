@@ -361,13 +361,20 @@ type RetryStatus struct {
 // Work whose account is at its usage limit, budget, gate, admission or
 // capacity, or "" for a person's. With Until, the Work is tried by itself
 // then; without, something else has to end the hold. ResetsAt is, for a usage
-// limit, the reset the provider gave.
+// limit, the reset the provider gave, and for capacity when the cause ends, if
+// who refused the launch said.
+//
+// ReasonCode is, for capacity, that refusal's own word for why, and Detail its
+// text, which is fit to show to the person who asked (Reason is for an
+// operator). A refusal that named no code has neither.
 type HoldStatus struct {
-	Kind     string     `json:"kind,omitempty"`
-	Reason   string     `json:"reason,omitempty"`
-	At       time.Time  `json:"at"`
-	Until    *time.Time `json:"until,omitempty"`
-	ResetsAt *time.Time `json:"resets_at,omitempty"`
+	Kind       string     `json:"kind,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	At         time.Time  `json:"at"`
+	Until      *time.Time `json:"until,omitempty"`
+	ResetsAt   *time.Time `json:"resets_at,omitempty"`
+	ReasonCode string     `json:"reason_code,omitempty"`
+	Detail     string     `json:"detail,omitempty"`
 }
 
 // Wait is a Work's Wait, as state.waits returns it.
