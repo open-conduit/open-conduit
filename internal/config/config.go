@@ -691,18 +691,20 @@ func SubmittedSource(name string) string { return "submitted:" + name }
 // strictly: duplicate keys, unknown fields, explicit null, bad types and
 // unsupported versions all fail with *ValidationError. A scope may carry the
 // source folder a stored generation recorded for it.
-func Parse(data []byte) (*Document, error) { return parse(data, false) }
+func Parse(data []byte) (*Document, error) { return parse(data, false, true) }
 
 // ParseFile decodes a config file as an operator wrote it: it may list
 // includes, and its scopes may not claim a source.
-func ParseFile(data []byte) (*Document, error) { return parse(data, true) }
+func ParseFile(data []byte) (*Document, error) { return parse(data, true, false) }
 
-func parse(data []byte, file bool) (*Document, error) {
+// parse decodes a document that may list folders to include (file) and whose
+// scopes may carry a source (sourced).
+func parse(data []byte, file, sourced bool) (*Document, error) {
 	root, diags := decode(data)
 	if root == nil {
 		return nil, invalid(diags)
 	}
-	c := &checker{diags: diags, file: file}
+	c := &checker{diags: diags, file: file, sourced: sourced}
 	doc := c.document(root)
 	if len(c.diags) > 0 {
 		return nil, invalid(c.diags)
@@ -1198,10 +1200,10 @@ func (c *checker) scope(n *node, path string) ScopeConfig {
 	case c.fragment:
 		// A folder's scopes select secret names their parent provides; the
 		// references (and any cmd: they run) stay in the config file.
-	case c.file:
-		optional = append(optional, "secret_refs")
-	default:
+	case c.sourced:
 		optional = append(optional, "secret_refs", "source")
+	default:
+		optional = append(optional, "secret_refs")
 	}
 	if !c.object(n, path, []string{"id", "name"}, optional...) {
 		return out

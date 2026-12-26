@@ -313,8 +313,8 @@ No generation is split across scopes, bindings or ingress ownership.
 - A crash before publication keeps the old generation.
   After it, restart restores the committed generation or, when that no longer validates against the running release, publishes the config file over it if the file validates.
 - On [shared state](../domain-storage/#instance-lease) the daemon never does that by itself, because a generation that doesn't validate may mean only that this host lacks a package the others have, and the file is one host's.
-  It refuses to serve and leaves the generation in place, until the host has what it names or `serve --adopt-config GENERATION` names that generation.
-  That replacement is in the audit ledger as `core.config.adopted`.
+  It refuses to serve and leaves the generation in place, until the host has what it names, an operator [publishes another offline](../recovery/#a-stored-config-the-daemon-refuses), or `serve --adopt-config GENERATION` names that generation.
+  Either replacement is in the audit ledger, as `core.config.applied_offline` or `core.config.adopted`.
 - A failed publication can't acknowledge success.
 - Nonsecret normalised snapshots and references are retained while Work, attempts or decisions need them.
   Resolved secrets are never persisted.

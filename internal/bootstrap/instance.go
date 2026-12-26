@@ -349,16 +349,23 @@ func openHeld(ctx context.Context, stateDir string, ttl time.Duration, prepare f
 			return c, nil, err
 		}
 	}
+	db, err = c.hold(ctx, db, func() (string, error) { return instanceOwner(stateDir) }, ttl, wait)
+	return c, db, err
+}
+
+// hold takes c's instance lease on the open db when its location is shared,
+// and closes db if it can't.
+func (c coordination) hold(ctx context.Context, db storage.Database, owner func() (string, error), ttl time.Duration, wait func(context.Context, error) error) (storage.Database, error) {
 	if !c.shared() {
-		return c, db, nil
+		return db, nil
 	}
-	owner, err := instanceOwner(stateDir)
+	name, err := owner()
 	if err != nil {
-		return c, nil, errors.Join(err, db.Close())
+		return nil, errors.Join(err, db.Close())
 	}
-	held, err := holdInstance(ctx, db, owner, ttl, wait)
+	held, err := holdInstance(ctx, db, name, ttl, wait)
 	if err != nil {
-		return c, nil, errors.Join(err, db.Close())
+		return nil, errors.Join(err, db.Close())
 	}
-	return c, held, nil
+	return held, nil
 }

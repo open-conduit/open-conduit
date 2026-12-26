@@ -339,6 +339,37 @@ type StateOps struct {
 	// under --after-stop park runs instead of parking.
 	ReleaseStop   func(ctx context.Context, stateDir string) (LastStop, error)
 	ReleaseStopIn func(ctx context.Context, at StoreLocation) (LastStop, error)
+	// ExportConfig reads the stored config generation, and ApplyConfig
+	// publishes a document over it, with no daemon serving the state. Each
+	// takes the store from at when it names a location, else from stateDir.
+	ExportConfig func(ctx context.Context, stateDir string, at StoreLocation) (StoredConfig, error)
+	ApplyConfig  func(ctx context.Context, stateDir string, at StoreLocation, data []byte, o OfflineApply) (OfflineApplied, error)
+}
+
+// StoredConfig is the stored config generation as a document to edit.
+type StoredConfig struct {
+	Generation string
+	Text       []byte
+}
+
+// OfflineApply is what `config apply --offline` checks a document against.
+type OfflineApply struct {
+	// ConfigPath is the daemon's config file: the packages installed beside
+	// it validate the document, and its relative includes resolve there.
+	ConfigPath string
+	// PolicyPath is the daemon's policy (OPEN_CONDUIT_POLICY).
+	PolicyPath string
+	// Generation, when set, is the only stored generation it may replace.
+	Generation string
+}
+
+// OfflineApplied is the generation an offline apply published, or, with
+// Problems, why the document doesn't validate, in which case nothing changed.
+type OfflineApplied struct {
+	Generation         string        `json:"generation"`
+	Hash               string        `json:"hash"`
+	ReplacedGeneration string        `json:"replaced_generation"`
+	Problems           []ConfigEntry `json:"-"`
 }
 
 // StoreLocation names coordination storage without a state directory: its

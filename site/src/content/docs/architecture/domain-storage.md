@@ -602,7 +602,8 @@ A successor may only lack a package the others have.
 A daemon that can't validate the stored generation doesn't serve, and changes nothing.
 Install what it names, which means installing a package on the standbys before a config that uses it.
 A package that is installed but refused is reported as refused and not as missing, because the fix is on this host.
-To replace the config for every host on purpose, start with `serve --adopt-config GENERATION`, which is audited as `core.config.adopted`.
+To change the config for every host on purpose, [edit the stored one with no daemon running](../recovery/#a-stored-config-the-daemon-refuses), or replace it with this host's config file by starting with `serve --adopt-config GENERATION`.
+The first is audited as `core.config.applied_offline` and the second as `core.config.adopted`.
 
 **Policy is never lowered unnoticed.**
 The policy file is on each host, so the holder records the digest of the policy it enforces.

@@ -439,6 +439,40 @@ They also prove that a Claude Code session resumes when the artifact store is sh
 - **Upgrades that skip releases.**
   The takeover drill covers the previous release only.
 
+## A stored config the daemon refuses
+
+A daemon starts on the config generation its state holds.
+When that no longer validates, because a newer release is stricter or a package it uses isn't on this host, a daemon on [shared state](../domain-storage/#instance-lease) doesn't serve.
+One on SQLite publishes its config file instead, and doesn't serve if it can't.
+If installing the package isn't the answer, change the stored config with the daemon stopped:
+
+```sh
+open-conduit service stop
+open-conduit config export --offline stored.json                  # the stored generation, whole
+# edit stored.json: remove or correct what the daemon's error names
+open-conduit config apply --offline stored.json --generation 7    # the generation the error names
+open-conduit service start
+```
+
+- **The export holds every scope,** including those that came from an included folder or a submitted include, so it can be edited on a host that has neither.
+  It holds secret references, never values, and is written owner-only.
+- **The apply follows the rules of any apply.**
+  The whole document validates or nothing changes, a scope with open Work can't be dropped, and the audit ledger records it as `core.config.applied_offline` with the generation it replaced.
+- **It takes a config file too.**
+  A submitted include that the file gives no scopes for keeps its stored ones, so remove the include as well to drop them.
+- **It checks against this host:** the packages installed beside the daemon's config file (`--config`), and the policy `OPEN_CONDUIT_POLICY` names.
+  Shared state records the policy it last ran under, and the apply refuses any other.
+- **It refuses while another daemon holds the state.**
+  After a crash on another host, wait for the 30-second lease to run out.
+- **It doesn't write the config file.**
+  Once the daemon serves, `config export` writes the new generation to a file.
+
+With no state directory to hand, name the store: `--database-location LOC --database-backend postgres`, with the [password flags](/open-conduit/guides/postgres/#short-lived-passwords) a restore takes.
+That counts as [a takeover](#taking-over-on-another-host), so attempts the last holder left running are retried.
+
+Straight after an upgrade, the apply may say that an older binary wrote the database.
+That binary still serves the config, so start it, correct the config with `config apply`, and then upgrade.
+
 ## SQLite migration recovery
 
 A schema migration is one transaction, so a failed one leaves the database as it was.
