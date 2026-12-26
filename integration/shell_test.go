@@ -170,9 +170,7 @@ func shellState(t *testing.T, cfg string) (string, string) {
 	t.Cleanup(func() {
 		// A run still waiting ends as this goes, and its wrapper may write
 		// that into a folder being removed.
-		for i := 0; i < 100 && os.RemoveAll(state) != nil; i++ {
-			time.Sleep(10 * time.Millisecond)
-		}
+		eventually(time.Second, func() bool { return os.RemoveAll(state) == nil })
 	})
 	bin := filepath.Join(state, "bin")
 	self := builtToolbelt()
