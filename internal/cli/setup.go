@@ -587,6 +587,7 @@ func (o *operator) localConfig(args []string) (int, bool) {
 		if !o.validate(path, data) {
 			return 1, true
 		}
+		o.checkEnds(path, data)
 		fmt.Fprintln(o.out, "valid")
 		return 0, true
 	case "get":
@@ -630,6 +631,33 @@ func (o *operator) localConfig(args []string) (int, bool) {
 		return o.emit(nil, err), true
 	}
 	return o.saveConfig(path, root.bytes()), true
+}
+
+// checkEnds prints the unfinished Work that applying the valid config at path
+// would end, as config apply does: the running daemon's, or a stopped one's from
+// its state. The config is valid either way, so not being able to tell is only
+// said.
+func (o *operator) checkEnds(path string, data []byte) {
+	cx, cancel := ctx()
+	defer cancel()
+	var ends []client.EndedWork
+	c, _, err := o.client()
+	if err == nil {
+		var v client.ConfigValidation
+		v, err = c.ValidateConfig(cx, data)
+		ends = v.EndsWork
+	}
+	if _, down := daemonDown(err); down && o.localDaemon() {
+		if o.env.State == nil || o.env.State.EndsWork == nil {
+			return
+		}
+		ends, err = o.env.State.EndsWork(cx, o.stateDir(), path, data)
+	}
+	if err != nil {
+		fmt.Fprintf(o.errOut, "open-conduit: could not tell which unfinished Work applying this config would end: %s\n", said(err))
+	} else if len(ends) > 0 {
+		o.sayEnds("Applying this config", ends)
+	}
 }
 
 // saveConfig validates an edited config and saves it, or leaves the file

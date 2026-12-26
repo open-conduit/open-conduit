@@ -108,3 +108,45 @@ func TestConfigOffline(t *testing.T) {
 		}
 	}
 }
+
+// config check lists the Work an apply would end from a stopped daemon's state,
+// and is still a pass when it can't tell. The state here says nothing about a
+// daemon named some other way.
+func TestConfigCheckListsEndedWork(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	var ends []client.EndedWork
+	var failure error
+	run := func(args ...string) (string, string, int) {
+		asked = 0
+		var out, errOut bytes.Buffer
+		e := Env{Getenv: func(k string) string {
+			return map[string]string{"HOME": root, "OPEN_CONDUIT_CONFIG": "config.json"}[k]
+		}, Cwd: root, State: &StateOps{EndsWork: func(_ context.Context, dir, path string, data []byte) ([]client.EndedWork, error) {
+			asked++
+			if dir != filepath.Join(root, ".local", "state", "open-conduit") || path != filepath.Join(root, "config.json") || string(data) != "{}" {
+				t.Errorf("asked of %s, %s, %s", dir, path, data)
+			}
+			return ends, failure
+		}}}
+		code := RunOperator("test", "abc", args, e, &out, &errOut)
+		return out.String(), errOut.String(), code
+	}
+	if out, msg, code := run("config", "check"); code != 0 || out != "valid\n" || msg != "" || asked != 1 {
+		t.Fatalf("nothing ends: %d %q %q, asked %d times", code, out, msg, asked)
+	}
+	ends = []client.EndedWork{{WorkID: "work/1", ScopeID: "old", Source: "pagerduty"}}
+	if out, msg, code := run("config", "check"); code != 0 || out != "valid\n" || !strings.Contains(msg, "Applying this config ends 1 unfinished Work") || !strings.Contains(msg, "work/1 in scope old (from pagerduty)") {
+		t.Fatalf("one Work ends: %d %q %q", code, out, msg)
+	}
+	ends, failure = nil, errors.New("held")
+	if out, msg, code := run("config", "check"); code != 0 || out != "valid\n" || !strings.Contains(msg, "could not tell which unfinished Work applying this config would end: held") {
+		t.Fatalf("it can't tell: %d %q %q", code, out, msg)
+	}
+	if out, msg, code := run("--socket", "elsewhere.sock", "config", "check"); code != 0 || out != "valid\n" || !strings.Contains(msg, "could not tell") || asked != 0 {
+		t.Fatalf("another daemon that is down: %d %q %q, asked %d times", code, out, msg, asked)
+	}
+}

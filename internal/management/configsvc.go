@@ -356,6 +356,36 @@ func PublishOffline(ctx context.Context, store storage.Store, now func() time.Ti
 	return c.publishStopped(ctx, data, inc, stored, record, ending)
 }
 
+// EndsOffline is Ends for a daemon that isn't running: what publishing data
+// over the generation in store would end. store is only read. data and path are
+// as PublishOffline takes them.
+func EndsOffline(ctx context.Context, store storage.Viewer, now func() time.Time, registry config.Registry, path string, data []byte) (*config.Snapshot, []runtime.WorkLeftBehind, error) {
+	var normalized []byte
+	if err := store.View(ctx, func(tx storage.Tx) error {
+		var err error
+		_, normalized, err = StoredGenerationIn(tx)
+		return err
+	}); err != nil {
+		return nil, nil, err
+	}
+	c := &ConfigService{store: readStore{store}, now: now, registry: registry, path: path}
+	inc := c.includes(normalized)
+	inc.Sourced = true
+	snapshot, err := config.ValidateFile(data, registry, inc)
+	if err != nil {
+		return nil, nil, err
+	}
+	ends, err := c.Ends(ctx, snapshot)
+	return snapshot, ends, err
+}
+
+// readStore is a store opened only to be read.
+type readStore struct{ storage.Viewer }
+
+func (readStore) Transact(context.Context, storage.Guard, func(storage.Tx) error) error {
+	return storage.ErrReadOnly
+}
+
 // publishStopped validates data and publishes it over stored, with record in
 // the same transaction naming both generations. ending, when given, is told
 // first of the Work it will end, if any (Ends).

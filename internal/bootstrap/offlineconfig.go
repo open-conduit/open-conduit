@@ -172,13 +172,7 @@ func ApplyStoredConfig(ctx context.Context, stateDir string, at cli.StoreLocatio
 	var refused error
 	diags, _, err := checkUnderPolicy(policy, o.ConfigPath, "", data, func(reg config.Registry) (*config.Snapshot, error) {
 		var err error
-		snapshot, err = management.PublishOffline(ctx, db, now, reg, o.ConfigPath, data, generation, normalized, instance, func(ends []runtime.WorkLeftBehind) {
-			out := make([]client.EndedWork, len(ends))
-			for i, w := range ends {
-				out[i] = client.EndedWork{WorkID: string(w.WorkID), ScopeID: string(w.ScopeID), Source: w.Source}
-			}
-			ending(out)
-		})
+		snapshot, err = management.PublishOffline(ctx, db, now, reg, o.ConfigPath, data, generation, normalized, instance, func(ends []runtime.WorkLeftBehind) { ending(endedWork(ends)) })
 		var invalid *config.ValidationError
 		if err != nil && !errors.As(err, &invalid) {
 			refused = err // A refusal, not a diagnostic: say it as it is.
@@ -198,6 +192,50 @@ func ApplyStoredConfig(ctx context.Context, stateDir string, at cli.StoreLocatio
 		return out, nil
 	}
 	return cli.OfflineApplied{Generation: strconv.FormatUint(generation+1, 10), Hash: snapshot.Hash, ReplacedGeneration: replaced}, nil
+}
+
+// EndsWork lists the unfinished Work that applying data, the config file at
+// configPath, would end in the state of a daemon that isn't running. It changes
+// nothing, and a directory with no state in it has no Work to end.
+func EndsWork(ctx context.Context, stateDir, configPath string, data []byte) ([]client.EndedWork, error) {
+	c, err := coordinationOf(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	if present, err := c.backend.Present(ctx, c.location); err != nil || !present {
+		return nil, err
+	}
+	s, err := offlineStoreAt(ctx, stateDir, cli.StoreLocation{})
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	db, err := s.backend.Inspect(ctx, s.location)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	var ends []runtime.WorkLeftBehind
+	diags, _, err := checkAgainstPackages(configPath, "", data, func(reg config.Registry) (*config.Snapshot, error) {
+		snapshot, left, err := management.EndsOffline(ctx, db, func() time.Time { return time.Now().UTC() }, reg, configPath, data)
+		ends = left
+		return snapshot, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(diags) > 0 {
+		return nil, &config.ValidationError{Diagnostics: diags}
+	}
+	return endedWork(ends), nil
+}
+
+func endedWork(ends []runtime.WorkLeftBehind) []client.EndedWork {
+	out := make([]client.EndedWork, len(ends))
+	for i, w := range ends {
+		out[i] = client.EndedWork{WorkID: string(w.WorkID), ScopeID: string(w.ScopeID), Source: w.Source}
+	}
+	return out
 }
 
 // refuseOlder refuses state an older binary wrote, which opening would raise

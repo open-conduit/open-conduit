@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -354,31 +355,60 @@ func foreseesDefaultNamespace(t *testing.T, offline bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	foreseen := map[string]string{}
+	var foreseen []string
 	for _, w := range v.EndsWork {
 		if w.ScopeID != "old" || w.Source != "pagerduty" {
 			t.Fatalf("foreseen %+v", w)
 		}
-		foreseen[w.WorkID] = "ready"
+		foreseen = append(foreseen, w.WorkID)
 	}
-	if before := states(); !maps.Equal(foreseen, before) {
+	// By ID: an incident's agent may have started another turn since.
+	slices.Sort(foreseen)
+	if before := slices.Sorted(maps.Keys(states())); !slices.Equal(foreseen, before) {
 		t.Fatalf("the checked config foresees %v, want %v", foreseen, before)
+	}
+	// config check says the same of a file, with the daemon running or not.
+	checked := func(config []byte) string {
+		t.Helper()
+		// Beside the config file, where the daemon's packages are found.
+		file := filepath.Join(filepath.Dir(d.config), "checked.json")
+		if err := os.WriteFile(file, config, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "check", "--file", file).CombinedOutput()
+		if err != nil || !strings.HasSuffix(string(out), "valid\n") {
+			t.Fatalf("config check: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	lists := func(out, lead string) {
+		t.Helper()
+		if !strings.Contains(out, fmt.Sprintf("%s ends %d unfinished Work", lead, len(foreseen))) {
+			t.Fatalf("not told that it ends %d Work:\n%s", len(foreseen), out)
+		}
+		for _, id := range foreseen {
+			if !strings.Contains(out, id+" in scope old (from pagerduty)") {
+				t.Fatalf("%s is left out:\n%s", id, out)
+			}
+		}
 	}
 	if offline {
 		d.stop()
+	}
+	if out := checked(conf("old")); out != "valid\n" {
+		t.Fatalf("checking a config that moves nothing: %s", out)
+	}
+	lists(checked(next), "Applying this config")
+	if offline {
 		file := filepath.Join(d.root, "next.json")
 		if err := os.WriteFile(file, next, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "apply", "--offline", file, "--generation", current.Generation, "--config", d.config).CombinedOutput()
-		if err != nil || !strings.Contains(string(out), fmt.Sprintf("This apply ends %d unfinished Work", len(foreseen))) {
+		if err != nil {
 			t.Fatalf("config apply --offline: %v\n%s", err, out)
 		}
-		for id := range foreseen {
-			if !strings.Contains(string(out), id+" in scope old (from pagerduty)") {
-				t.Fatalf("config apply --offline leaves out %s:\n%s", id, out)
-			}
-		}
+		lists(string(out), "This apply")
 		d.start("")
 	} else if _, err = d.c.ApplyConfigText(ctx, next, v.CandidateHash, current.Generation, "move"); err != nil {
 		t.Fatal(err)
