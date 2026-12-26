@@ -252,7 +252,10 @@ func TestClaudeCodeTasksEndWithTheirWork(t *testing.T) {
 		if err := waitForFile(gate + ".started"); err != nil {
 			t.Fatal(err)
 		}
-		in, _ := json.Marshal(map[string]string{"command": "sh " + script + " 1"})
+		// The task is the script itself. Linux's sh -c would keep a shell over
+		// it, which a stop ends at once, so the task's end could be recorded
+		// before the script's own trap had said that it was stopped.
+		in, _ := json.Marshal(map[string]string{"command": "exec sh " + script + " 1"})
 		out, err := begin(ctx, extension.Authority{ScopeID: extensionScope, WorkID: work, ExecutionID: id, Lease: lease, TriggerID: "trigger-" + id}, domain.Payload{Data: in})
 		if err != nil {
 			t.Fatal(err)
