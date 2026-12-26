@@ -96,6 +96,7 @@ A running daemon publishes a bundle of its own state on a schedule, while runs g
   The daemon logs each bundle's size as it publishes it.
 - **The schedule survives a restart,** even if the backup directory starts empty.
   A backup already overdue at a start waits for the daemon's first request, for up to ten minutes.
+  If a bundle still owed to a [destination](../backup-bundles/#backup-destinations) was lost with the directory, the next backup is due at once, after the same wait.
 - **A failed backup is tried again 15 minutes later,** and raises the `backup` diagnostic.
 
 To take a bundle now, ask the daemon with `POST /v1/backups` and follow it with `GET /v1/backups/{bundle}` ([HTTP API](../../reference/http-api/#requests-that-change-something)).
