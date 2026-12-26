@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -51,6 +52,7 @@ type Server struct {
 	channels   map[string][]*slack.Message
 	calls      map[string]int
 	limits     map[string][2]int // method -> {retry-after seconds, remaining 429s}
+	onePage    map[string]int    // method -> messages in its last answer (OnePage)
 	postMode   string
 	// updateMode is the next chat.update's fault (FailNextUpdate).
 	updateMode string
@@ -252,7 +254,7 @@ func (s *Server) Press(channel, thread, ts, user, actionID, value string) []byte
 // New starts a fake workspace accepting the given bot tokens.
 func New(team string, tokens ...string) *Server {
 	s := &Server{Team: team, now: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), tokens: map[string]bool{}, botUser: "UBOT", botID: "BAPP",
-		channels: map[string][]*slack.Message{}, calls: map[string]int{}, limits: map[string][2]int{}, appTokens: map[string]bool{}, acks: map[string]bool{}}
+		channels: map[string][]*slack.Message{}, calls: map[string]int{}, limits: map[string][2]int{}, onePage: map[string]int{}, appTokens: map[string]bool{}, acks: map[string]bool{}}
 	for _, t := range tokens {
 		s.tokens[t] = true
 	}
@@ -381,6 +383,15 @@ func (s *Server) AddToken(t string) { s.mu.Lock(); s.tokens[t] = true; s.mu.Unlo
 func (s *Server) RateLimit(method string, retryAfter, n int) {
 	s.mu.Lock()
 	s.limits[method] = [2]int{retryAfter, n}
+	s.mu.Unlock()
+}
+
+// OnePage answers the next call to a method that lists messages with at most n
+// of them, and every later call with HTTP 429, as somebody meets the limit of
+// one request a minute partway through a listing.
+func (s *Server) OnePage(method string, n int) {
+	s.mu.Lock()
+	s.onePage[method] = n
 	s.mu.Unlock()
 }
 
@@ -651,6 +662,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", strconv.Itoa(l[0]))
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
+	}
+	if n := s.onePage[method]; n > 0 {
+		_ = r.ParseForm()
+		r.Form.Set("limit", strconv.Itoa(n))
+		delete(s.onePage, method)
+		s.limits[method] = [2]int{60, math.MaxInt}
 	}
 	if method == "apps.connections.open" {
 		answer := s.openConnection(r)

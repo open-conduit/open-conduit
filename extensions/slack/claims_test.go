@@ -1,8 +1,10 @@
 package slack_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/url"
 	"slices"
@@ -162,10 +164,11 @@ func TestRouteClaimsAnEarlierDaemonsThreadOnceItHasStopped(t *testing.T) {
 	}
 }
 
-// A pushed message that may claim an earlier daemon's thread has the thread
-// read before it is passed on, so the route goes by the replies in it now: the
-// record may be from a version that kept no times, or older than a reply since.
-func TestPushReadsAnEarlierDaemonsThreadBeforeItIsClaimed(t *testing.T) {
+// A pushed message that may claim a thread partway through has the thread read
+// before it is passed on, so the route goes by the replies in it now: no scan
+// may have read it, and the record may be from a version that kept no times, or
+// older than a reply since.
+func TestPushReadsAThreadBeforeItIsClaimed(t *testing.T) {
 	stopped := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
 	replied := stopped.Add(-time.Hour)
 	set := `,"start":"mention","earlier_daemon_stopped_at":"` + stopped.Format(time.RFC3339) + `"`
@@ -174,13 +177,16 @@ func TestPushReadsAnEarlierDaemonsThreadBeforeItIsClaimed(t *testing.T) {
 		reads int // of the thread
 		names int // of its author's name
 		marks slack.Marks
+		taken int // the messages passed on
+		log   string
 		err   error
 	}
 	budget := time.Duration(0) // the default
 	push := func(t *testing.T, extra string, last time.Time, recorded, owned bool, text string, at time.Time, before func(*fixture, string)) result {
 		t.Helper()
 		var got result
-		f := newFixture(t, extra, slack.IngressOptions{PushBudget: budget,
+		var log bytes.Buffer
+		f := newFixture(t, extra, slack.IngressOptions{PushBudget: budget, Log: slog.New(slog.NewTextHandler(&log, nil)),
 			Recorded: func(string, string) (time.Time, bool) { return last, recorded },
 			Unowned: func(_ context.Context, _ string, threads []string) (map[string]bool, error) {
 				return map[string]bool{threads[0]: !owned}, nil
@@ -189,7 +195,7 @@ func TestPushReadsAnEarlierDaemonsThreadBeforeItIsClaimed(t *testing.T) {
 				for _, marks := range marked {
 					got.marks = marks
 				}
-				return nil, nil
+				return slices.Collect(maps.Keys(marked)), nil
 			},
 		})
 		f.fake.SetClock(stopped.Add(-2 * time.Hour))
@@ -207,7 +213,8 @@ func TestPushReadsAnEarlierDaemonsThreadBeforeItIsClaimed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, got.err = f.in.Push(context.Background(), src, v.Delivery)
+		res, err := f.in.Push(context.Background(), src, v.Delivery)
+		got.taken, got.err, got.log = len(res.Observations), err, log.String()
 		got.reads, got.names = f.fake.Calls("conversations.replies"), f.fake.Calls("users.info")
 		return got
 	}
@@ -215,6 +222,15 @@ func TestPushReadsAnEarlierDaemonsThreadBeforeItIsClaimed(t *testing.T) {
 	for name, last := range map[string]time.Time{"a time it knows": replied, "no time": {}} {
 		if got := push(t, set, last, true, false, mention, since, nil); got.err != nil || got.reads != 1 || got.names != 1 || !got.marks["w-gone"].Equal(replied) {
 			t.Fatalf("recorded with %s: %+v, want the reply at %v read once", name, got, replied)
+		}
+	}
+	// One no scan has read is read whatever the setting, and the reply recorded.
+	const unset = `,"start":"mention"`
+	for name, extra := range map[string]string{"without the setting": unset, "with it": set} {
+		for when, at := range map[string]time.Time{"since": since, "before it stopped": stopped.Add(-time.Minute)} {
+			if got := push(t, extra, time.Time{}, false, false, mention, at, nil); got.err != nil || got.reads != 1 || got.taken != 1 || !got.marks["w-gone"].Equal(replied) || got.log != "" {
+				t.Fatalf("not recorded, %s, asked %s: %+v, want the reply at %v read once", name, when, got, replied)
+			}
 		}
 	}
 	another := func(f *fixture, root string) {
@@ -227,11 +243,12 @@ func TestPushReadsAnEarlierDaemonsThreadBeforeItIsClaimed(t *testing.T) {
 	// Nothing is read for a message that couldn't claim the thread, whatever
 	// was posted in it.
 	for name, got := range map[string]result{
-		"without the setting":     push(t, `,"start":"mention"`, replied, true, false, mention, since, nil),
-		"no earlier daemon's":     push(t, set, time.Time{}, false, false, mention, since, nil),
+		"without the setting":     push(t, unset, replied, true, false, mention, since, nil),
 		"claimed already":         push(t, set, replied, true, true, mention, since, nil),
+		"claimed, not recorded":   push(t, unset, time.Time{}, false, true, mention, since, nil),
 		"known to be replied in":  push(t, set, stopped.Add(time.Second), true, false, mention, since, nil),
 		"not asking":              push(t, set, replied, true, false, "thanks all", since, nil),
+		"not asking or recorded":  push(t, unset, time.Time{}, false, false, "thanks all", since, nil),
 		"written to the last one": push(t, set, time.Time{}, true, false, mention, stopped.Add(-time.Minute), nil),
 	} {
 		if got.err != nil || got.reads != 0 || got.marks != nil {
@@ -249,6 +266,20 @@ func TestPushReadsAnEarlierDaemonsThreadBeforeItIsClaimed(t *testing.T) {
 	if got := push(t, set, replied, true, false, mention, since, limited); got.err != nil {
 		t.Errorf("rate limited with a time recorded: %v", got.err)
 	}
+	// So is one in a thread nothing is recorded of, which is most often between
+	// people, and the log says so.
+	const unknown = "without knowing whether another daemon replied"
+	if got := push(t, unset, time.Time{}, false, false, mention, since, limited); got.err != nil || got.taken != 1 || !strings.Contains(got.log, unknown) || !strings.Contains(got.log, "code=rate_limited") {
+		t.Errorf("rate limited with nothing recorded: %+v, want it passed on and logged", got)
+	}
+	// The part Slack did return counts, but doesn't date the latest reply.
+	part := func(f *fixture, _ string) { f.fake.OnePage("conversations.replies", 2) }
+	if got := push(t, unset, time.Time{}, false, false, mention, since, part); got.err != nil || got.reads != 2 || !got.marks["w-gone"].Equal(replied) || got.log != "" {
+		t.Errorf("rate limited partway with nothing recorded: %+v, want the reply at %v", got, replied)
+	}
+	if got := push(t, set, time.Time{}, true, false, mention, since, part); !errors.As(got.err, &limit) || got.marks != nil {
+		t.Errorf("rate limited partway with no time recorded: %+v, want the delivery refused", got)
+	}
 	gone := func(f *fixture, root string) { f.fake.RefuseReads(chanA, root, "thread_not_found") }
 	if got := push(t, set, time.Time{}, true, false, mention, since, gone); got.err != nil {
 		t.Errorf("a thread Slack won't return: %v", got.err)
@@ -262,6 +293,36 @@ func TestPushReadsAnEarlierDaemonsThreadBeforeItIsClaimed(t *testing.T) {
 	}
 	if got := push(t, set, time.Time{}, true, false, mention, since, nil); !errors.Is(got.err, context.DeadlineExceeded) || got.reads != 0 {
 		t.Errorf("out of time with no time recorded: %+v, want the delivery refused", got)
+	}
+	if got := push(t, unset, time.Time{}, false, false, mention, since, nil); got.err != nil || got.taken != 1 || got.reads != 0 {
+		t.Errorf("out of time with nothing recorded: %+v, want it passed on with nothing asked", got)
+	}
+}
+
+// A new thread's first message costs no read, since nobody can have replied. An
+// edit of it can come after somebody has.
+func TestPushReadsAThreadForItsFirstMessageOnlyOnceEdited(t *testing.T) {
+	var found []string
+	f := newFixture(t, "", slack.IngressOptions{
+		Recorded: func(string, string) (time.Time, bool) { return time.Time{}, false },
+		Unowned: func(_ context.Context, _ string, threads []string) (map[string]bool, error) {
+			return map[string]bool{threads[0]: true}, nil
+		},
+		Foreign: func(_ context.Context, _ string, marked map[string]slack.Marks) ([]string, error) {
+			found = slices.AppendSeq(found, maps.Keys(marked))
+			return found, nil
+		},
+	})
+	root := f.fake.Post(chanA, alice, "question")
+	f.sync()
+	if f.push(f.fake.MessageEvent(chanA, root)); f.fake.Calls("conversations.replies") != 0 {
+		t.Fatal("the thread was read for the message that begins it")
+	}
+	f.fake.AppReply(chanA, root, botUser, "B0APP", "answer", slack.Marker("w-elsewhere", "x", "i1"))
+	f.fake.Edit(chanA, root, "another question")
+	f.sync()
+	if f.push(f.fake.ChangedEvent(chanA, root)); !slices.Equal(found, []string{root}) {
+		t.Fatalf("found %v for an edit of a message another daemon answered, want %s", found, root)
 	}
 }
 

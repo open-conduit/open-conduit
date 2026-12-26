@@ -235,6 +235,8 @@ Two rules prevent that, for threads no Work here owns:
   If a message was refused there (421) in the five minutes before, the start point is when that message was written, so it starts a conversation once it is delivered again or a scan finds it.
 - **A thread with a reply by Work this daemon has no record of isn't claimed**, whatever `claim_from` says, because another daemon owned it and may still run.
   Reconcile finds these and records them before it passes the thread on.
+  Before a pushed message can join a thread that no Work here owns, the extension reads the thread from Slack, usually in one `conversations.replies` call.
+  If Slack can't answer in time, because of a rate limit for example, the message is taken anyway and the log says so. Both daemons could then answer in that thread.
   Only [`earlier_daemon_stopped_at`](#when-the-old-state-is-gone) lifts this, for a daemon that is gone for good.
 
 A start point is recorded before the entry takes any message.

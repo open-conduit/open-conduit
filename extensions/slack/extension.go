@@ -395,7 +395,7 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		connection: conn, shared: slices.Contains(e.Connection.Secrets, SecretSigning)}
 	s.ingress = NewIngress(settings, client, x.now, IngressOptions{ActiveThreads: x.activeThreads(settings),
 		StartPoint: func(channel string) (time.Time, bool) { return settings.StartPoint(x.book, channel) },
-		Unowned:    x.unowned(settings), Foreign: x.foreign(s.settings), Posted: x.posted,
+		Unowned:    x.unowned(settings), Foreign: x.foreign(s.settings), Posted: x.posted, Log: x.h.Log,
 		Recorded: func(channel, thread string) (time.Time, bool) {
 			return x.book.Foreign(settings.Namespace, channel, thread)
 		}})
@@ -573,7 +573,7 @@ func (x *Extension) foreign(entry *liveSettings) func(context.Context, string, m
 // unclaimable are how many of a channel's threads no Work here owns stay
 // unclaimed for replies by Work this daemon has no record of: refused as
 // things stand, and undated when earlier_daemon_stopped_at is set
-// but the record doesn't say when they were posted (Ingress.renewForeign).
+// but the record doesn't say when they were posted (Ingress.learnForeign).
 func (x *Extension) unclaimable(ctx context.Context, s Settings, channel string) (refused, undated int) {
 	threads := x.book.ForeignThreads(s.Namespace, channel)
 	maps.DeleteFunc(threads, func(_ string, last time.Time) bool { return s.covers(last) })

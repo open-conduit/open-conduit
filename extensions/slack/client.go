@@ -448,14 +448,14 @@ var ErrThreadTooLong = errors.New("slack thread exceeds the bounded read")
 
 // Thread reads a whole thread up to latest (inclusive), following cursors.
 // It returns the number of API calls made. An unfinished read is an error,
-// never a short success.
+// never a short success; the messages beside it are those read before it.
 func (c *Client) Thread(ctx context.Context, channel, thread, oldest, latest string) ([]Message, int, error) {
 	var out []Message
 	cursor := ""
 	for calls := 1; calls <= maxThreadPages; calls++ {
 		page, next, err := c.Replies(ctx, channel, thread, oldest, latest, cursor, 200)
 		if err != nil {
-			return nil, calls, err
+			return out, calls, err
 		}
 		out = append(out, page...)
 		if next == "" {
@@ -463,7 +463,7 @@ func (c *Client) Thread(ctx context.Context, channel, thread, oldest, latest str
 		}
 		cursor = next
 	}
-	return nil, maxThreadPages, ErrThreadTooLong
+	return out, maxThreadPages, ErrThreadTooLong
 }
 
 // Post is chat.postMessage into a thread with metadata.
