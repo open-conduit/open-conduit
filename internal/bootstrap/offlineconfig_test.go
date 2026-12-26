@@ -155,22 +155,22 @@ func TestOfflineConfigReplacesWhatTheDaemonRefuses(t *testing.T) {
 				}
 				o := cli.OfflineApply{ConfigPath: own, Generation: "2"}
 				// Unedited, it is refused as the daemon refuses it.
-				got, err := ApplyStoredConfig(ctx, dir, at, stored.Text, o)
+				got, err := ApplyStoredConfig(ctx, dir, at, stored.Text, o, nil)
 				if err != nil || len(got.Problems) != 2 || got.Problems[0].Path != "scopes/1/extensions/0/type" {
 					t.Fatalf("the unedited document: %+v %v", got, err)
 				}
 				// As with any apply, a scope with open Work can't be dropped.
-				if _, err = ApplyStoredConfig(ctx, dir, at, []byte(`{"version":1,"settings":{},"connections":[],"scopes":[{"id":"eng","name":"eng"}]}`), o); !errors.Is(err, management.ErrScopeInUse) || !strings.Contains(err.Error(), "open-web") {
+				if _, err = ApplyStoredConfig(ctx, dir, at, []byte(`{"version":1,"settings":{},"connections":[],"scopes":[{"id":"eng","name":"eng"}]}`), o, nil); !errors.Is(err, management.ErrScopeInUse) || !strings.Contains(err.Error(), "open-web") {
 					t.Fatalf("dropping a scope with open Work: %v", err)
 				}
 				edited := withoutNotes(t, stored.Text)
-				if _, err = ApplyStoredConfig(ctx, dir, at, edited, cli.OfflineApply{ConfigPath: own, Generation: "1"}); !errors.Is(err, management.ErrGenerationConflict) {
+				if _, err = ApplyStoredConfig(ctx, dir, at, edited, cli.OfflineApply{ConfigPath: own, Generation: "1"}, nil); !errors.Is(err, management.ErrGenerationConflict) {
 					t.Fatalf("naming another generation: %v", err)
 				}
 				if n := storedNumber(t, path); n != 2 {
 					t.Fatalf("a refused apply left generation %d", n)
 				}
-				if got, err = ApplyStoredConfig(ctx, dir, at, edited, o); err != nil || got.Generation != "3" || got.ReplacedGeneration != "2" || got.Hash == "" {
+				if got, err = ApplyStoredConfig(ctx, dir, at, edited, o, nil); err != nil || got.Generation != "3" || got.ReplacedGeneration != "2" || got.Hash == "" {
 					t.Fatalf("published %+v %v", got, err)
 				}
 
@@ -225,7 +225,7 @@ func TestOfflineConfigRefusesALiveHolder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: reading beside a holder: %v", name, err)
 		}
-		if _, err := ApplyStoredConfig(ctx, state, from, withoutNotes(t, stored.Text), cli.OfflineApply{ConfigPath: own}); !errors.Is(err, storage.ErrInstanceHeld) {
+		if _, err := ApplyStoredConfig(ctx, state, from, withoutNotes(t, stored.Text), cli.OfflineApply{ConfigPath: own}, nil); !errors.Is(err, storage.ErrInstanceHeld) {
 			t.Fatalf("%s: publishing under a live holder: %v", name, err)
 		}
 	}
@@ -243,7 +243,7 @@ func TestOfflineConfigRefusesALiveHolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ApplyStoredConfig(ctx, state, at, withoutNotes(t, stored.Text), cli.OfflineApply{ConfigPath: own}); err != nil || got.Generation != "3" {
+	if got, err := ApplyStoredConfig(ctx, state, at, withoutNotes(t, stored.Text), cli.OfflineApply{ConfigPath: own}, nil); err != nil || got.Generation != "3" {
 		t.Fatalf("after a crashed holder's lease expired: %+v %v", got, err)
 	}
 	// A directory a daemon owns is refused whatever its store says.
@@ -286,18 +286,18 @@ func TestOfflineConfigIsCheckedUnderTheRecordedPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	edited := withoutNotes(t, stored.Text)
-	if _, err := ApplyStoredConfig(ctx, state, cli.StoreLocation{}, edited, cli.OfflineApply{ConfigPath: own}); err == nil || !strings.Contains(err.Error(), "OPEN_CONDUIT_POLICY") || !strings.Contains(err.Error(), policyPath) {
+	if _, err := ApplyStoredConfig(ctx, state, cli.StoreLocation{}, edited, cli.OfflineApply{ConfigPath: own}, nil); err == nil || !strings.Contains(err.Error(), "OPEN_CONDUIT_POLICY") || !strings.Contains(err.Error(), policyPath) {
 		t.Fatalf("without the policy: %v", err)
 	}
 	o := cli.OfflineApply{ConfigPath: own, PolicyPath: policyPath}
 	denied := []byte(strings.Replace(string(edited), `"id":"ops"`, `"id":"ops","secret_refs":{"key":"env:KEY"}`, 1))
-	if got, err := ApplyStoredConfig(ctx, state, cli.StoreLocation{}, denied, o); err != nil || len(got.Problems) != 1 || got.Problems[0].Code != config.PolicyDenied {
+	if got, err := ApplyStoredConfig(ctx, state, cli.StoreLocation{}, denied, o, nil); err != nil || len(got.Problems) != 1 || got.Problems[0].Code != config.PolicyDenied {
 		t.Fatalf("what the policy denies: %+v %v", got, err)
 	}
 	if n := storedNumber(t, path); n != 2 {
 		t.Fatalf("a refused apply left generation %d", n)
 	}
-	if got, err := ApplyStoredConfig(ctx, state, cli.StoreLocation{}, edited, o); err != nil || got.Generation != "3" {
+	if got, err := ApplyStoredConfig(ctx, state, cli.StoreLocation{}, edited, o, nil); err != nil || got.Generation != "3" {
 		t.Fatalf("under the recorded policy: %+v %v", got, err)
 	}
 }
@@ -317,7 +317,7 @@ func TestOfflineConfigLeavesOlderStateAtItsFormat(t *testing.T) {
 	if err != nil || stored.Generation != "2" {
 		t.Fatalf("reading older state: %+v %v", stored, err)
 	}
-	if _, err := ApplyStoredConfig(ctx, state, cli.StoreLocation{}, withoutNotes(t, stored.Text), cli.OfflineApply{ConfigPath: own}); err == nil || !strings.Contains(err.Error(), "older binary") {
+	if _, err := ApplyStoredConfig(ctx, state, cli.StoreLocation{}, withoutNotes(t, stored.Text), cli.OfflineApply{ConfigPath: own}, nil); err == nil || !strings.Contains(err.Error(), "older binary") {
 		t.Fatalf("publishing over older state: %v", err)
 	}
 	if after := storedFormat(t, path); after != before || storedNumber(t, path) != 2 {
@@ -334,7 +334,7 @@ func TestOfflineConfigCreatesNoState(t *testing.T) {
 	if _, err := ExportStoredConfig(ctx, "", at); err == nil {
 		t.Fatal("exported from no state")
 	}
-	if _, err := ApplyStoredConfig(ctx, "", at, doc, cli.OfflineApply{}); err == nil {
+	if _, err := ApplyStoredConfig(ctx, "", at, doc, cli.OfflineApply{}, nil); err == nil {
 		t.Fatal("published to no state")
 	}
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
@@ -345,7 +345,7 @@ func TestOfflineConfigCreatesNoState(t *testing.T) {
 	if _, err := ExportStoredConfig(ctx, state, cli.StoreLocation{}); !errors.Is(err, errNoStoredConfig) {
 		t.Fatalf("exporting before the first start: %v", err)
 	}
-	if _, err := ApplyStoredConfig(ctx, state, cli.StoreLocation{}, doc, cli.OfflineApply{}); !errors.Is(err, errNoStoredConfig) {
+	if _, err := ApplyStoredConfig(ctx, state, cli.StoreLocation{}, doc, cli.OfflineApply{}, nil); !errors.Is(err, errNoStoredConfig) {
 		t.Fatalf("publishing before the first start: %v", err)
 	}
 }

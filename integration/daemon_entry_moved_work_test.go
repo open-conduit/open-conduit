@@ -279,6 +279,14 @@ func TestDaemonMovedEntryEndsWorkThatWaits(t *testing.T) {
 // which source the entry reads. The checked config names each Work the apply
 // then ends, and no other.
 func TestDaemonForeseesAMovedEntrysDefaultNamespace(t *testing.T) {
+	for _, offline := range []bool{false, true} {
+		t.Run(map[bool]string{false: "applied through the daemon", true: "applied with no daemon"}[offline], func(t *testing.T) {
+			foreseesDefaultNamespace(t, offline)
+		})
+	}
+}
+
+func foreseesDefaultNamespace(t *testing.T, offline bool) {
 	fake := pagerdutytest.New()
 	defer fake.Close()
 	pagerduty.SeedFixture(fake)
@@ -356,7 +364,23 @@ func TestDaemonForeseesAMovedEntrysDefaultNamespace(t *testing.T) {
 	if before := states(); !maps.Equal(foreseen, before) {
 		t.Fatalf("the checked config foresees %v, want %v", foreseen, before)
 	}
-	if _, err = d.c.ApplyConfigText(ctx, next, v.CandidateHash, current.Generation, "move"); err != nil {
+	if offline {
+		d.stop()
+		file := filepath.Join(d.root, "next.json")
+		if err := os.WriteFile(file, next, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "apply", "--offline", file, "--generation", current.Generation, "--config", d.config).CombinedOutput()
+		if err != nil || !strings.Contains(string(out), fmt.Sprintf("This apply ends %d unfinished Work", len(foreseen))) {
+			t.Fatalf("config apply --offline: %v\n%s", err, out)
+		}
+		for id := range foreseen {
+			if !strings.Contains(string(out), id+" in scope old (from pagerduty)") {
+				t.Fatalf("config apply --offline leaves out %s:\n%s", id, out)
+			}
+		}
+		d.start("")
+	} else if _, err = d.c.ApplyConfigText(ctx, next, v.CandidateHash, current.Generation, "move"); err != nil {
 		t.Fatal(err)
 	}
 	d.until("the old scope's Work to end", 30*time.Second, func() bool { return all("cancelled") })

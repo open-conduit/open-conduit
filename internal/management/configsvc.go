@@ -326,7 +326,7 @@ func PublishStartConfig(ctx context.Context, store storage.Store, now func() tim
 		return nil, err
 	}
 	c := &ConfigService{store: store, now: now, registry: registry, path: path, history: map[uint64]*config.Snapshot{}}
-	return c.publishStopped(ctx, data, c.includes(nil), stored, domain.AuditRecord{Actor: "system:restore", Action: "core.config.start_config"})
+	return c.publishStopped(ctx, data, c.includes(nil), stored, domain.AuditRecord{Actor: "system:restore", Action: "core.config.start_config"}, nil)
 }
 
 // AuditActionConfigOffline is the audit Action of an operator replacing the
@@ -343,7 +343,9 @@ const AuditActionConfigOffline = "core.config.applied_offline"
 // (config.Includes.Sourced), which needs none of the folders its scopes came
 // from. path is the daemon's config file: relative includes resolve beside it,
 // and it is neither read nor written. instance names who holds the store.
-func PublishOffline(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, data []byte, stored uint64, normalized []byte, instance string) (*config.Snapshot, error) {
+// ending is told before it publishes of the Work the next daemon will end
+// because of it, if any (ConfigService.Ends).
+func PublishOffline(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, data []byte, stored uint64, normalized []byte, instance string, ending func([]runtime.WorkLeftBehind)) (*config.Snapshot, error) {
 	c := &ConfigService{store: store, now: now, registry: registry, path: path, history: map[uint64]*config.Snapshot{}}
 	inc := c.includes(normalized)
 	inc.Sourced = true
@@ -351,15 +353,25 @@ func PublishOffline(ctx context.Context, store storage.Store, now func() time.Ti
 	if instance != "" {
 		record.Detail = map[string]string{"instance": instance}
 	}
-	return c.publishStopped(ctx, data, inc, stored, record)
+	return c.publishStopped(ctx, data, inc, stored, record, ending)
 }
 
 // publishStopped validates data and publishes it over stored, with record in
-// the same transaction naming both generations.
-func (c *ConfigService) publishStopped(ctx context.Context, data []byte, inc config.Includes, stored uint64, record domain.AuditRecord) (*config.Snapshot, error) {
+// the same transaction naming both generations. ending, when given, is told
+// first of the Work it will end, if any (Ends).
+func (c *ConfigService) publishStopped(ctx context.Context, data []byte, inc config.Includes, stored uint64, record domain.AuditRecord, ending func([]runtime.WorkLeftBehind)) (*config.Snapshot, error) {
 	snapshot, err := config.ValidateFile(data, c.registry, inc)
 	if err != nil {
 		return nil, err
+	}
+	if ending != nil {
+		ends, err := c.Ends(ctx, snapshot)
+		if err != nil {
+			return nil, err
+		}
+		if len(ends) > 0 {
+			ending(ends)
+		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

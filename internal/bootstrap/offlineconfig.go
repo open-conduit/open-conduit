@@ -12,9 +12,11 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/internal/cli"
 	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/management"
+	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -120,8 +122,9 @@ func ExportStoredConfig(ctx context.Context, stateDir string, at cli.StoreLocati
 // ApplyStoredConfig publishes data over the stored generation, holding the
 // state as a daemon would, so it refuses while one has it. It is checked
 // against the packages installed beside o.ConfigPath, and a document that
-// doesn't validate comes back with its problems and changes nothing.
-func ApplyStoredConfig(ctx context.Context, stateDir string, at cli.StoreLocation, data []byte, o cli.OfflineApply) (cli.OfflineApplied, error) {
+// doesn't validate comes back with its problems and changes nothing. ending is
+// told before it publishes of the unfinished Work that will end, if any.
+func ApplyStoredConfig(ctx context.Context, stateDir string, at cli.StoreLocation, data []byte, o cli.OfflineApply, ending func([]client.EndedWork)) (cli.OfflineApplied, error) {
 	policy, err := config.LoadPolicy(o.PolicyPath)
 	if err != nil {
 		return cli.OfflineApplied{}, fmt.Errorf("policy %s: %w", o.PolicyPath, err)
@@ -169,7 +172,13 @@ func ApplyStoredConfig(ctx context.Context, stateDir string, at cli.StoreLocatio
 	var refused error
 	diags, _, err := checkUnderPolicy(policy, o.ConfigPath, "", data, func(reg config.Registry) (*config.Snapshot, error) {
 		var err error
-		snapshot, err = management.PublishOffline(ctx, db, now, reg, o.ConfigPath, data, generation, normalized, instance)
+		snapshot, err = management.PublishOffline(ctx, db, now, reg, o.ConfigPath, data, generation, normalized, instance, func(ends []runtime.WorkLeftBehind) {
+			out := make([]client.EndedWork, len(ends))
+			for i, w := range ends {
+				out[i] = client.EndedWork{WorkID: string(w.WorkID), ScopeID: string(w.ScopeID), Source: w.Source}
+			}
+			ending(out)
+		})
 		var invalid *config.ValidationError
 		if err != nil && !errors.As(err, &invalid) {
 			refused = err // A refusal, not a diagnostic: say it as it is.

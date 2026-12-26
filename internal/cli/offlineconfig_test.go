@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/open-conduit/open-conduit/client"
 )
 
 // config export and apply take the state from the data directory or a store's
@@ -24,6 +26,7 @@ func TestConfigOffline(t *testing.T) {
 	var calls []call
 	var failure error
 	var problems []ConfigEntry
+	var ends []client.EndedWork
 	run := func(args ...string) (string, string, int) {
 		calls = nil
 		var out, errOut bytes.Buffer
@@ -34,7 +37,10 @@ func TestConfigOffline(t *testing.T) {
 				calls = append(calls, call{op: "export", dir: dir, at: at})
 				return StoredConfig{Generation: "7", Text: []byte("{}\n")}, failure
 			},
-			ApplyConfig: func(_ context.Context, dir string, at StoreLocation, data []byte, o OfflineApply) (OfflineApplied, error) {
+			ApplyConfig: func(_ context.Context, dir string, at StoreLocation, data []byte, o OfflineApply, ending func([]client.EndedWork)) (OfflineApplied, error) {
+				if len(ends) > 0 {
+					ending(ends)
+				}
 				calls = append(calls, call{"apply", dir, at, string(data), o})
 				return OfflineApplied{Generation: "8", Hash: "h", ReplacedGeneration: "7", Problems: problems}, failure
 			},
@@ -65,6 +71,13 @@ func TestConfigOffline(t *testing.T) {
 	if _, _, code := run("config", "apply", "stored.json", "--offline"); code != 0 || calls[0].o.ConfigPath != filepath.Join(root, "config.json") {
 		t.Fatalf("apply with the default config path: %d %+v", code, calls)
 	}
+
+	// What the apply ends is said even when the publish then fails.
+	ends, failure = []client.EndedWork{{WorkID: "work/1", ScopeID: "old", Source: "pagerduty"}}, errors.New("held")
+	if _, msg, code := run("config", "apply", "--offline", "stored.json"); code != 1 || !strings.Contains(msg, "This apply ends 1 unfinished Work") || !strings.Contains(msg, "work/1 in scope old (from pagerduty)") || strings.Index(msg, "work/1") > strings.Index(msg, "held") {
+		t.Fatalf("an apply that ends Work: %d %q", code, msg)
+	}
+	ends, failure = nil, nil
 
 	problems = []ConfigEntry{{Path: "scopes/1/type", Code: "unknown_registration", Message: "not registered"}}
 	if out, msg, code := run("config", "apply", "--offline", "stored.json"); code != 1 || out != "" || !strings.Contains(msg, "scopes/1/type  unknown_registration  not registered") || !strings.Contains(msg, "unchanged") {
