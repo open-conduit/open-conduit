@@ -74,6 +74,21 @@ type projectionState struct {
 	// Closed is the issue's state when the projection was last applied: a
 	// completed Work's issue is verified until it closes.
 	Closed bool `json:"closed,omitempty"`
+	// Moved is the projector's last move of the issue, while the issue is
+	// still where that put it. It tells a close the projector made from
+	// anyone else's. It is recorded before the move, so that one whose
+	// answer is lost is still known.
+	Moved *move `json:"moved,omitempty"`
+}
+
+// move is a workflow status an issue was moved to for a Work.
+type move struct {
+	Work   domain.ID `json:"work"`
+	Status string    `json:"status"`
+}
+
+func sameStatus(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
 }
 
 // Intent is one non-re-derivable comment. ID must be stable across retries
@@ -448,20 +463,26 @@ func projectionDigest(labels []string, state string) string {
 }
 
 // converge applies one issue's managed labels and workflow status against
-// what the tracker shows. It returns the digest it projected, whether the
-// issue is closed (a deleted issue counts as closed: there is nothing left
-// to project) and whether a transition was made.
-func (p *Projector) converge(ctx context.Context, item projected) (applied string, closed, moved bool, err error) {
+// what the tracker shows. st is the record the last pass left under key, and
+// next is the one to replace it, all but when it was verified. A deleted issue
+// counts as closed: there is nothing left to project. moved is whether a
+// transition was made.
+func (p *Projector) converge(ctx context.Context, key string, item projected, st projectionState) (next projectionState, moved bool, err error) {
+	next.Work = item.work.ID
 	issue, err := p.o.Service.Issue(ctx, item.issue)
 	if errors.Is(err, ErrNotFound) {
-		return projectionDigest(p.project(item, true)), true, false, nil
+		next.Applied, next.Closed = projectionDigest(p.project(item, true)), true
+		return next, false, nil
 	}
 	if err != nil {
-		return "", false, false, err
+		return next, false, err
 	}
-	closed = !issue.Open
-	desired, state := p.project(item, closed)
-	applied = projectionDigest(desired, state)
+	next.Closed = !issue.Open
+	desired, state := p.project(item, next.Closed)
+	next.Applied = projectionDigest(desired, state)
+	if st.Moved != nil && st.Moved.Work == item.work.ID && sameStatus(st.Moved.Status, issue.Status) {
+		next.Moved = st.Moved
+	}
 	l := p.o.Settings.Labels
 	managed := append([]string{l.Claimed}, l.Statuses()...)
 	var add, remove []string
@@ -475,23 +496,30 @@ func (p *Projector) converge(ctx context.Context, item projected) (applied strin
 		}
 	}
 	if p.o.Settings.Projection.DryRun {
-		return applied, closed, false, nil
+		return next, false, nil
 	}
 	if len(add) > 0 || len(remove) > 0 {
 		if err := p.o.Service.EditLabels(ctx, item.issue, add, remove); err != nil {
-			return "", false, false, err
+			return next, false, err
 		}
 	}
 	target := p.o.Settings.Transitions[state]
-	if target == "" || strings.EqualFold(strings.TrimSpace(issue.Status), target) {
-		return applied, closed, false, nil
+	if target == "" || sameStatus(issue.Status, target) {
+		return next, false, nil
 	}
-	if closed && (item.work.State.Terminal() || item.stopped) {
-		// A closed issue is never moved back by a terminal owner, nor by one
-		// that stopped, perhaps while it took in the close.
-		return applied, closed, false, nil
+	if next.Closed && (next.Moved == nil || item.work.State.Terminal() || item.stopped) {
+		// An issue someone else closed stays as they left it, whatever its
+		// agent says while it takes that in: moving it would reopen it, which
+		// also starts new Work on it. One the projector closed itself is moved
+		// on only while its Work is still going.
+		return next, false, nil
 	}
-	return applied, closed, true, p.o.Service.Transition(ctx, item.issue, target)
+	next.Moved = &move{Work: item.work.ID, Status: target}
+	st.Moved = next.Moved
+	if err := p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, key, st) }); err != nil {
+		return next, false, err
+	}
+	return next, true, p.o.Service.Transition(ctx, item.issue, target)
 }
 
 // Converge runs one bounded projection pass: labels and workflow statuses,
@@ -570,7 +598,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			continue
 		}
 		budget--
-		applied, closed, moved, err := p.converge(ctx, item)
+		next, moved, err := p.converge(ctx, key, item, st)
 		if err != nil {
 			unsettled[item.work.ID] = true
 			if stop := fail("labels", err); stop != nil {
@@ -585,17 +613,17 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 		if moved {
 			res.Transitioned++
 		}
-		verified := p.o.Now().UTC()
+		next.VerifiedAt = p.o.Now().UTC()
 		if moved && item.work.State == domain.WorkCompleted {
 			// The transition may have closed the issue: read it again on the
 			// next pass rather than at verify_seconds.
-			verified = time.Time{}
+			next.VerifiedAt = time.Time{}
 		}
 		if err := p.transact(ctx, func(tx storage.Tx) error {
-			if err := p.put(tx, key, projectionState{Work: item.work.ID, Applied: applied, VerifiedAt: verified, Closed: closed}); err != nil {
+			if err := p.put(tx, key, next); err != nil {
 				return err
 			}
-			return p.watch(tx, item.work, closed)
+			return p.watch(tx, item.work, next.Closed)
 		}); err != nil {
 			return res, err
 		}

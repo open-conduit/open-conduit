@@ -272,7 +272,7 @@ func (n *normalizer) observation(item, typ string, key domain.CorrelationKey, oc
 
 func (n *normalizer) managedStatus(status string) bool {
 	for _, s := range n.s.Transitions {
-		if strings.EqualFold(strings.TrimSpace(s), strings.TrimSpace(status)) {
+		if sameStatus(s, status) {
 			return true
 		}
 	}

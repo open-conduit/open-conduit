@@ -102,7 +102,7 @@ type Fake struct {
 // New starts a fake site with standard statuses.
 func New(email, token string) *Fake {
 	f := &Fake{Email: email, Token: token, Now: time.Now, Issues: map[string]*Issue{}, Webhooks: map[string]map[string]any{}, Calls: map[string]int{},
-		Statuses: []Status{{"1", "To Do", "new"}, {"3", "In Progress", "indeterminate"}, {"4", "In Review", "indeterminate"}, {"10", "Done", "done"}}}
+		Statuses: []Status{{"1", "To Do", "new"}, {"3", "In Progress", "indeterminate"}, {"4", "In Review", "indeterminate"}, {"10", "Done", "done"}, {"11", "Canceled", "done"}}}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	return f
 }
