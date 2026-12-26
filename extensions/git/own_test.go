@@ -275,3 +275,21 @@ func TestCloneLayoutIsCheckedAlikeAtASite(t *testing.T) {
 		})
 	}
 }
+
+// A clone whose directory is gone is made again, not left for every run of the
+// Work to fail on.
+func TestCloneThatIsGoneIsMadeAgain(t *testing.T) {
+	f := newFixture(t)
+	c := cfg(map[string]any{"mode": "clone"})
+	r, err := f.acquire(owner("w", "x"), c, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(r.Dir); err != nil {
+		t.Fatal(err)
+	}
+	again, err := f.acquire(owner("w", "x2"), c, "", nil)
+	if err != nil || !again.Created || again.Dir != r.Dir || read(t, filepath.Join(r.Dir, "a.txt")) != "v1" {
+		t.Fatalf("made again: %+v, %v", again, err)
+	}
+}

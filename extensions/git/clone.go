@@ -152,7 +152,11 @@ func withoutUserinfo(url string) string { return credentialURL.ReplaceAllString(
 // of its work tree, and a repository of its own (notOwn). An error means that
 // couldn't be found out.
 func (p *Provider) validClone(ctx context.Context, path string) (bool, error) {
-	// First, as git gives no answer where .git is a file that leads nowhere.
+	// Both are asked before git, which gives no answer where there is no
+	// directory, or where .git is a file that leads nowhere.
+	if there, err := present(path); err != nil || !there {
+		return false, err
+	}
 	if why, err := notOwn(path); err != nil || why != "" {
 		return false, err
 	}
