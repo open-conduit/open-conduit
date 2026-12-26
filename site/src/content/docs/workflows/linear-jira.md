@@ -6,7 +6,7 @@ description: Claim Linear or Jira issues, work each with Claude Code, and open p
 Open Conduit works Linear and Jira issues the way it works GitHub ones: it claims each open issue, starts an agent on it, follows the issue's comments and status, and resumes the agent when there is news. With GitHub or Bitbucket Cloud as the code host, the agent works on its own branch, opens a pull request and hears its checks, comments and merge.
 
 :::caution
-The Linear, Jira and Bitbucket integrations are tested against fakes of each service, not real accounts, and so are Linear and Jira issues with pull requests on GitHub. Expect rough edges, and [tell us](../../reference/help/) what you hit.
+Linear issues with pull requests on GitHub have been worked on real accounts, but without Linear's webhooks. Those, and everything with Jira or Bitbucket, are tested against fakes of each service, not real accounts. Expect rough edges, and [tell us](../../reference/help/) what you hit.
 :::
 
 ## Set it up

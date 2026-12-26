@@ -32,7 +32,7 @@ open-conduit config set /scopes/eng/bindings/agent/executor '"codex"'
 open-conduit config check
 ```
 
-`--github` is where the agent opens its pull requests, with your `gh` login. Jira works the same way with `init jira` ([Linear and Jira](/open-conduit/workflows/linear-jira/)). Neither has been tried on real accounts yet, only against fakes of each service.
+`--github` is where the agent opens its pull requests, with your `gh` login. Jira works the same way with `init jira` ([Linear and Jira](/open-conduit/workflows/linear-jira/)), but hasn't been tried on a real account yet, only against a fake of Jira.
 
 ## Where each setting goes
 
