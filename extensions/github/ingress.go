@@ -619,9 +619,10 @@ func (g *Ingress) horizon(start time.Time, checkpoint string) time.Time {
 // updated first, stopping at the first updated before the horizon and
 // observing those that closed within it, then repository conversation and
 // inline comments updated within the horizon. With an issue it gives the closes
-// the issue's Work missed (closes). So its cost follows the
-// repository's open items and recent activity, not its history. Older closed
-// items and comments age out as generic absence, which carries no meaning.
+// that the issue's Work, or a wait on it, missed (closes). So its cost follows
+// the repository's open items and recent activity, not its history. Older
+// closed items and comments age out as generic absence, which carries no
+// meaning.
 // GitHub has no snapshot token: Complete certifies that every listing was
 // read to its end within this generation; failed reads return errors so no
 // false absence is inferred. One item that can't be read is named in the
@@ -863,9 +864,9 @@ func (g *Ingress) issuesPage(ctx context.Context, n *normalizer, c cursor, horiz
 }
 
 // closes observes the close of each generation of an issue before the one o
-// observes whose Work missed it: the issue was closed and reopened since the
-// last scan, and no delivery told of the close in between. It reads nothing
-// from GitHub that observing the issue didn't.
+// observes that its Work, or a wait on it, missed: the issue was closed and
+// reopened since the last scan, and no delivery told of the close in between.
+// It reads nothing from GitHub that observing the issue didn't.
 func (g *Ingress) closes(ctx context.Context, n *normalizer, i rawIssue, o extension.Observation) ([]extension.Observation, error) {
 	_, current, ok := ParseIssueKey(o.Event.CorrelationKey.ExternalID)
 	if g.o.Store == nil || !ok || current == "" {
@@ -902,6 +903,10 @@ func (g *Ingress) closes(ctx context.Context, n *normalizer, i rawIssue, o exten
 // itself has, so a scan goes on listing it until the Work finishes and it never
 // reads as gone.
 //
+// Without such Work, it reports whether a wait is on that close
+// (closeAwaitedInTx), until the wait ends. With it, what has told the Work has
+// met the wait too, and telling the wait again would tell the Work twice.
+//
 // Work claimed by hand after the issue was reopened didn't miss a close. A
 // claim is of the current generation (toClaim), but those of earlier versions
 // were all of the first. Any other Work made since then did miss it: a delivery
@@ -911,10 +916,11 @@ func (g *Ingress) missedClose(ctx context.Context, closed domain.Event, reopened
 	err := storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
 		missed = false
 		w, err := holderInTx(tx, *closed.CorrelationKey)
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil
+		if errors.Is(err, storage.ErrNotFound) || err == nil && w.State.Terminal() {
+			missed, err = closeAwaitedInTx(tx, *closed.CorrelationKey)
+			return err
 		}
-		if err != nil || w.State.Terminal() {
+		if err != nil {
 			return err
 		}
 		// Indexed by Work in the store and over the protocol. A read by key is
