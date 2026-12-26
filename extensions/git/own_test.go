@@ -42,6 +42,47 @@ var notOwnLayouts = map[string]struct {
 	"a linked object directory": {"link among its objects", func(t *testing.T, dir, other string) {
 		link(t, filepath.Join(other, ".git", "objects", "pack"), filepath.Join(dir, ".git", "objects", "zz"))
 	}},
+	// Refused on every disk, though only one that ignores letter case takes
+	// them for the names git asks for.
+	"a commondir file in another case": {"commondir", func(t *testing.T, dir, other string) {
+		write(t, dir, ".git/CommonDir", filepath.Join(other, ".git")+"\n")
+	}},
+	"alternates in another case": {"alternates", func(t *testing.T, dir, other string) {
+		write(t, dir, ".git/objects/info/Alternates", filepath.Join(other, ".git", "objects")+"\n")
+	}},
+	"alternates in a directory in another case": {"alternates", func(t *testing.T, dir, other string) {
+		if err := os.RemoveAll(filepath.Join(dir, ".git", "objects", "info")); err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, ".git/objects/INFO/alternates", filepath.Join(other, ".git", "objects")+"\n")
+	}},
+	"a linked branch": {"link among its refs", func(t *testing.T, dir, other string) {
+		link(t, filepath.Join(other, ".git", "refs", "heads", "main"), filepath.Join(dir, ".git", "refs", "heads", "theirs"))
+	}},
+	"linked refs": {"link among its refs", func(t *testing.T, dir, other string) {
+		refs := filepath.Join(dir, ".git", "refs")
+		rename(t, refs, refs+"-gone")
+		link(t, filepath.Join(other, ".git", "refs"), refs)
+	}},
+	"a link in a reftable": {"link among its refs", func(t *testing.T, dir, other string) {
+		if err := os.Mkdir(filepath.Join(dir, ".git", "reftable"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link(t, filepath.Join(other, ".git", "HEAD"), filepath.Join(dir, ".git", "reftable", "tables.list"))
+	}},
+	"a linked packed-refs": {"link for its packed-refs", func(t *testing.T, dir, other string) {
+		runGit(t, other, "pack-refs", "--all")
+		_ = os.Remove(filepath.Join(dir, ".git", "packed-refs"))
+		link(t, filepath.Join(other, ".git", "packed-refs"), filepath.Join(dir, ".git", "packed-refs"))
+	}},
+	"a linked HEAD": {"link for its HEAD", func(t *testing.T, dir, other string) {
+		rename(t, filepath.Join(dir, ".git", "HEAD"), filepath.Join(dir, ".git", "HEAD-gone"))
+		link(t, filepath.Join(other, ".git", "HEAD"), filepath.Join(dir, ".git", "HEAD"))
+	}},
+	"a link in the clone's place": {"it is a link", func(t *testing.T, dir, other string) {
+		rename(t, dir, dir+"-gone")
+		link(t, other, dir)
+	}},
 }
 
 func rename(t *testing.T, from, to string) {

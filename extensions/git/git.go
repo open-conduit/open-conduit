@@ -80,11 +80,44 @@ func (p *Provider) git(ctx context.Context, dir string, args ...string) (string,
 // gitBy is git that, with a grace, doesn't wait longer than that once ctx has
 // ended: a transport git started may outlive it and hold its output open.
 func (p *Provider) gitBy(ctx context.Context, grace time.Duration, dir string, args ...string) (string, error) {
+	cmd, err := p.gitCommand(ctx, dir, args...)
+	if err != nil {
+		return "", err
+	}
+	cmd.WaitDelay = grace
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// A fetch from a path is between two directories here.
+		if (args[0] == "fetch" || args[0] == "ls-remote") && !slices.ContainsFunc(args, filepath.IsAbs) {
+			noteUnanswered(ctx, string(out))
+		}
+		return "", newGitError(ctx, args[0], string(out), err, cmd.Env)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// gitCheck is git for a command whose output, which may be large, says nothing
+// that its success doesn't.
+func (p *Provider) gitCheck(ctx context.Context, dir string, args ...string) error {
+	cmd, err := p.gitCommand(ctx, dir, args...)
+	if err != nil {
+		return err
+	}
+	var said strings.Builder
+	cmd.Stderr = &said
+	if err := cmd.Run(); err != nil {
+		return newGitError(ctx, args[0], said.String(), err, cmd.Env)
+	}
+	return nil
+}
+
+// gitCommand is one git command in dir, distrusted in a clone.
+func (p *Provider) gitCommand(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
 	pre, env := []string{"-C", dir}, p.gitEnv(ctx)
 	if p.inClone(dir) {
 		over, err := p.distrust(ctx, dir)
 		if err != nil {
-			return "", fmt.Errorf("git %s: %w", args[0], err)
+			return nil, fmt.Errorf("git %s: %w", args[0], err)
 		}
 		transports := noTransport
 		if args[0] == "fetch" {
@@ -98,16 +131,8 @@ func (p *Provider) gitBy(ctx context.Context, grace time.Duration, dir string, a
 		}
 	}
 	cmd := exec.CommandContext(ctx, p.o.Git, append(pre, args...)...)
-	cmd.Env, cmd.WaitDelay = env, grace
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		// A fetch from a path is between two directories here.
-		if (args[0] == "fetch" || args[0] == "ls-remote") && !slices.ContainsFunc(args, filepath.IsAbs) {
-			noteUnanswered(ctx, string(out))
-		}
-		return "", newGitError(ctx, args[0], string(out), err, env)
-	}
-	return strings.TrimSpace(string(out)), nil
+	cmd.Env = env
+	return cmd, nil
 }
 
 // gitError is a git command that didn't succeed. A check that decides to
@@ -116,6 +141,8 @@ func (p *Provider) gitBy(ctx context.Context, grace time.Duration, dir string, a
 // which says nothing about what was asked.
 type gitError struct {
 	msg string
+	// said is all that git wrote, as it wrote it, for damaged to read.
+	said string
 	// code is git's exit code, -1 when it gave none of its own.
 	code int
 	// cause is what kept git from answering, nil when it answered.
@@ -127,7 +154,7 @@ func newGitError(ctx context.Context, name, out string, err error, env []string)
 	if msg == "" {
 		msg = err.Error()
 	}
-	e := &gitError{msg: fmt.Sprintf("git %s: %s%s", name, msg, authHint(msg, env)), code: -1, cause: err}
+	e := &gitError{msg: fmt.Sprintf("git %s: %s%s", name, msg, authHint(msg, env)), said: out, code: -1, cause: err}
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
@@ -145,6 +172,12 @@ func (e *gitError) Unwrap() error { return e.cause }
 func answered(err error) bool {
 	var e *gitError
 	return errors.As(err, &e) && e.code >= 0
+}
+
+// gitSilent reports whether err is git giving no answer.
+func gitSilent(err error) bool {
+	var e *gitError
+	return errors.As(err, &e) && e.code < 0
 }
 
 // saysNo reports whether git answered a yes-or-no question with the exit

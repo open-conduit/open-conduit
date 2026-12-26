@@ -1062,11 +1062,13 @@ func (p *Provider) removeWorkspace(ctx context.Context, l *lease, save bool) err
 	if l.Path == "" || !p.owned(l.Path) {
 		return nil // Shared leases (the main checkout) are never removed.
 	}
-	there, err := present(l.Path)
-	if err != nil {
+	info, err := os.Lstat(l.Path)
+	if unlessMissing(err) != nil {
 		return err
 	}
-	if there {
+	there := err == nil
+	// What runs where a link leads isn't the workspace's.
+	if there && info.IsDir() {
 		p.stopWithin(l.Path)
 	}
 	defer p.lock("repo:" + l.Checkout)()
@@ -1236,9 +1238,9 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 			return p.reconcileAtSite(ctx, &l, retain, report)
 		}
 		err := p.removeWorkspace(ctx, &l, true)
-		if broken := (*notOwnError)(nil); errors.As(err, &broken) {
-			if l.State != stateRetained || l.Code != keptNotOwn {
-				return p.retainNotOwn(&l, broken.why, retain)
+		if lost := (*unsavableError)(nil); errors.As(err, &lost) {
+			if l.State != stateRetained || l.Code != lost.code {
+				return p.retainUnsavable(&l, lost, retain)
 			}
 			// It was kept, and reported as this, for its retention time.
 			err = p.removeWorkspace(ctx, &l, false)

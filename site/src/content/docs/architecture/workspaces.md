@@ -106,7 +106,8 @@ A `clone` workspace is a repository of its own, so a sandbox can be given the wh
   A new branch's upstream is set when the clone is made, because in a sandbox the clone's config is read-only.
   The checkout's other local branches are not copied.
 - **A clone must still be a repository of its own to be reused or saved.**
-  Its `.git` must be a directory, with no `commondir` file, no alternates and no link among its objects.
+  It and its `.git` must be directories, not links, and `.git` must have no `commondir` file, no alternates, no link among its objects or refs, and no link for its `HEAD` or `packed-refs`.
+  Letter case makes no difference: `objects/INFO/Alternates` counts as alternates.
   - The next acquire [sets aside](#when-git-doesnt-answer) one that isn't, and makes a new clone.
   - Once its Work is over, it is kept for `retain_failed_seconds` as `not_own_repository`, then removed without saving its commits.
     Doctor's `resources` check lists it, and the git extension's log says where it is and what is wrong.
@@ -121,7 +122,14 @@ A `clone` workspace is a repository of its own, so a sandbox can be given the wh
 
   A branch or `HEAD` whose commits the checkout already has adds nothing.
   Commits that only a tag, a stash or the reflog has are not saved.
-  If saving fails, or git can't say whether there are such commits, the removal fails and is retried as `cleanup_failed`.
+  What happens when some can't be saved depends on why:
+  - **Git says they are missing or damaged in the clone.**
+    Every branch it can read is saved.
+    The clone is kept for `retain_failed_seconds` as `unreadable`, tried once more, then removed.
+    Doctor's `resources` check lists it, and the git extension's log says which Work it was and what git couldn't read.
+  - **Anything else is in the way**, such as a branch in the checkout, a full disk, a file git isn't allowed to open, or a clone in a format this git doesn't know.
+    The removal fails and is retried as `cleanup_failed`, so the clone stays until someone puts that right.
+
   The sweep removes an orphaned clone (no lease) only when it has nothing unpushed on any branch.
 - **Host-side git never runs the clone's config.**
   A sandboxed agent can write its clone's config, so every git command the provider runs in a clone turns off everything in it that starts a program: the fsmonitor, hooks, automatic gc and maintenance, filter drivers (included files' too), and every transport, so git never fetches objects the clone lacks.
@@ -316,7 +324,7 @@ Per-lease and per-repository locks serialise concurrent users and git's worktree
   Removal first stops stray processes whose command line names the workspace or whose working directory is inside it, with their descendants.
   It spares the daemon and its ancestors, and is the backstop for anything that escaped the execution's process group.
   It deletes only inside the provider's root.
-  A clone is deleted once its [commits are saved](#clone-workspaces), or its retention as `not_own_repository` is over.
+  A clone is deleted once its [commits are saved](#clone-workspaces), or its retention as `not_own_repository` or `unreadable` is over.
   A worktree's branches are the checkout's and stay, and commits only its detached `HEAD` has are first kept on the checkout's branch `detached-<ref>`.
 - **Failed cleanup.**
   A failed removal becomes `cleanup_failed`, is reported by doctor's `resources` check (`warn`), and is retried on every pass, including after a restart.
