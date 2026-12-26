@@ -143,6 +143,56 @@ func TestRouteAdmissionMatchAndInput(t *testing.T) {
 	}
 }
 
+// A claim of an issue whose Work has finished starts Work that succeeds it,
+// under a key of its own. It names the issue by the key its news carries, and
+// starts nothing while the Work that has it is alive.
+func TestRouteManualClaimAfterFinishedWork(t *testing.T) {
+	const ns = "linear/eng"
+	r := Route{Type: "linear"}
+	scope := scopeWith(t, "linear", `{"namespace":"`+ns+`","scope":"eng","teams":["ENG"]}`)
+	claim := func(external string, w *domain.Work) extension.RouteDecision {
+		t.Helper()
+		e := event(t, TypesOf("linear").ClaimRequested, "", nil, external)
+		e.Event.Source = ManualSource
+		d, err := r.Match(context.Background(), extension.RouteInput{Event: e, Scope: scope, Work: w})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	for _, tc := range []struct{ news, had, next string }{
+		{"issue/ENG-7", "issue/ENG-7", "issue/ENG-7/claim/2"},
+		{"issue/ENG-7", "issue/ENG-7/claim/2", "issue/ENG-7/claim/3"},
+		{"issue/ENG-7/generation/reopen-1", "issue/ENG-7/generation/reopen-1", "issue/ENG-7/generation/reopen-1/claim/2"},
+		{"issue/ENG-7/generation/reopen-1", "issue/ENG-7/generation/reopen-1/claim/9", "issue/ENG-7/generation/reopen-1/claim/10"},
+	} {
+		if d := claim(tc.news, nil); !d.Match || d.Successor || d.Kind != "linear.issue" {
+			t.Fatalf("a claim of %s, which had no Work: %+v", tc.news, d)
+		}
+		w := domain.Work{ID: "w1", Kind: "linear.issue", CorrelationKeys: []domain.CorrelationKey{{Source: ns, ExternalID: tc.had}}, Display: &domain.WorkDisplay{Title: "Header wobbles", Ref: "ENG-7"}}
+		for _, w.State = range []domain.WorkState{domain.WorkCancelled, domain.WorkFailed, domain.WorkCompleted} {
+			d := claim(tc.news, &w)
+			if !d.Match || !d.Successor || d.Kind != "linear.issue" || d.Deliver != extension.DeliverRoute || !slices.Equal(d.AttachKeys, []domain.CorrelationKey{{Source: ns, ExternalID: tc.next}}) {
+				t.Fatalf("claim of %s after %s Work on %s: %+v", tc.news, w.State, tc.had, d)
+			}
+			if d.Display == nil || d.Display.Title != "Header wobbles" {
+				t.Fatalf("the new Work is shown as %+v", d.Display)
+			}
+		}
+		for _, w.State = range []domain.WorkState{domain.WorkReady, domain.WorkRunning, domain.WorkWaiting} {
+			if d := claim(tc.news, &w); d.Match || !strings.Contains(d.Reason, "w1") || !strings.Contains(d.Reason, string(w.State)) {
+				t.Fatalf("claim of %s while Work is %s: %+v", tc.news, w.State, d)
+			}
+		}
+	}
+	// No news carries these, so Work on them would hear nothing.
+	for _, bad := range []string{"issue/ENG-7/claim/2", "issue/ENG-7/claim/1", "issue/ENG-7/generation/reopen-1/claim/2", "issue/7", "ENG-7"} {
+		if d := claim(bad, nil); d.Match {
+			t.Errorf("a claim of %s matched", bad)
+		}
+	}
+}
+
 func TestGenerationAndKeys(t *testing.T) {
 	t1 := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
 	t2 := t1.Add(24 * time.Hour)
@@ -167,7 +217,12 @@ func TestGenerationAndKeys(t *testing.T) {
 	if k, g, ok := ParseIssueKey(IssueKey("ENG-12", generationOf(t1))); !ok || k != "ENG-12" || g != generationOf(t1) {
 		t.Fatal(k, g, ok)
 	}
-	for _, bad := range []string{"issue/12", "issue/ENG-1/generation/x", "pr/ENG-1"} {
+	for id, want := range map[string]string{"issue/ENG-1/claim/2": "", "issue/ENG-1/generation/reopen-9/claim/3": "reopen-9"} {
+		if k, g, ok := ParseIssueKey(id); !ok || k != "ENG-1" || g != want {
+			t.Errorf("%s is %q %q %v", id, k, g, ok)
+		}
+	}
+	for _, bad := range []string{"issue/12", "issue/ENG-1/generation/x", "issue/ENG-1/claim/x", "issue/ENG-1/claim/2/generation/reopen-9", "pr/ENG-1"} {
 		if _, _, ok := ParseIssueKey(bad); ok {
 			t.Errorf("%s parsed", bad)
 		}

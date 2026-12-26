@@ -98,7 +98,7 @@ func parkTurn(t *testing.T, store storage.Store, router *runtime.Router, now fun
 	if err := store.Transact(ctx, storage.Guard{Now: now()}, func(tx storage.Tx) error { var err error; seen, err = tx.LatestSequence(); return err }); err != nil {
 		t.Fatal(err)
 	}
-	if err := scheduler.Wait(ctx, attempt.Lease, domain.Wait{ID: "wait/1", AfterSequence: seen, Match: domain.EventMatch{Keys: work.CorrelationKeys, Types: types}}, true); err != nil {
+	if err := scheduler.Wait(ctx, attempt.Lease, domain.Wait{ID: "wait/" + work.ID, AfterSequence: seen, Match: domain.EventMatch{Keys: work.CorrelationKeys, Types: types}}, true); err != nil {
 		t.Fatal(err)
 	}
 	return attempt.Lease.ExecutionID

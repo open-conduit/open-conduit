@@ -163,14 +163,15 @@ func (g *Ingress) normalizer(received time.Time) *normalizer {
 	return n
 }
 
-// owned is the external ID among ids a Work owns: one a live Work owns
-// before one a finished Work does, else the earliest in ids; "" for none.
+// owned is the external ID among ids a Work has: one whose news a live Work
+// hears (holderInTx) before one of finished Work, else the earliest in ids;
+// "" for none.
 func (g *Ingress) owned(ctx context.Context, ids []string) (string, error) {
 	found := ""
 	err := storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
 		found = ""
 		for _, id := range ids {
-			w, err := tx.WorkByCorrelation(domain.CorrelationKey{Source: g.s.Namespace, ExternalID: id})
+			w, err := holderInTx(tx, domain.CorrelationKey{Source: g.s.Namespace, ExternalID: id})
 			if errors.Is(err, storage.ErrNotFound) {
 				continue
 			}
@@ -262,7 +263,7 @@ func (g *Ingress) forLiveWork(ctx context.Context, o extension.Observation) (boo
 	}
 	live := false
 	err := storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
-		w, err := tx.WorkByCorrelation(*o.Event.CorrelationKey)
+		w, err := holderInTx(tx, *o.Event.CorrelationKey)
 		if errors.Is(err, storage.ErrNotFound) {
 			live = false
 			return nil
@@ -277,13 +278,13 @@ func (g *Ingress) forLiveWork(ctx context.Context, o extension.Observation) (boo
 // o closes and nobody has told it so. It is still true once o itself has, so a
 // scan goes on listing o until the Work finishes and it never reads as gone.
 //
-// Work made after the issue was reopened didn't miss a close: an operator's
-// claim names an issue by its key alone, which is its first generation's.
+// Work made after the issue was reopened didn't miss a close: an operator may
+// still claim the issue by an earlier generation's key.
 func (g *Ingress) missedClose(ctx context.Context, o extension.Observation, reopened time.Time) (bool, error) {
 	missed := false
 	err := storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
 		missed = false
-		w, err := tx.WorkByCorrelation(*o.Event.CorrelationKey)
+		w, err := holderInTx(tx, *o.Event.CorrelationKey)
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil
 		}
