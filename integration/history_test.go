@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/conformance"
@@ -278,7 +278,7 @@ func TestUnifiedHistoryMixedExecutors(t *testing.T) {
 	m := tui.New(c, time.Hour)
 	batch := m.Init()().(tea.BatchMsg)
 	model, _ := m.Update(batch[0]())
-	view := model.View()
+	view := model.View().Content
 	for _, id := range []domain.ID{agentRun, jobRun1, jobRun2, shellRun} {
 		r := byID[string(id)]
 		if !strings.Contains(view, r.Executor) || !strings.Contains(view, r.WorkKind) {
@@ -287,7 +287,7 @@ func TestUnifiedHistoryMixedExecutors(t *testing.T) {
 	}
 	// List every turn (g), then select the first job attempt (the list is
 	// newest first).
-	model, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("g")})
+	model, _ = model.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
 	runs, _ := tui.FetchRuns(c, "")
 	target := -1
 	for i, r := range runs {
@@ -296,19 +296,19 @@ func TestUnifiedHistoryMixedExecutors(t *testing.T) {
 		}
 	}
 	for i := 0; i < target; i++ {
-		model, _ = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+		model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	}
-	model, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, cmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model, _ = model.Update(cmd())
-	view = model.View()
+	view = model.View().Content
 	for _, want := range []string{"Run " + string(jobRun1), "job exit 2", "Attempts for this work", "core.retry.due", "job ok"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("detail view lacks %q:\n%s", want, view)
 		}
 	}
-	model, cmd = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	model, cmd = model.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	model, _ = model.Update(cmd())
-	if view = model.View(); !strings.Contains(view, "log of "+string(jobRun1)+" triggered by operator.job") {
+	if view = model.View().Content; !strings.Contains(view, "log of "+string(jobRun1)+" triggered by operator.job") {
 		t.Fatalf("log view:\n%s", view)
 	}
 

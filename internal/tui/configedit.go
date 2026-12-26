@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/open-conduit/open-conduit/internal/cli"
 )
@@ -90,32 +90,34 @@ func (m EditModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil
-	case tea.KeyMsg:
+	case tea.PasteMsg:
+		if m.mode != browseEdit {
+			m.input += pasted(msg)
+		}
+	case tea.KeyPressMsg:
 		if m.mode != browseEdit {
 			return m.typed(msg)
 		}
-		return m.browse(msg.String())
+		return m.browse(keyName(msg))
 	}
 	return m, nil
 }
 
-func (m EditModel) typed(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.Type {
-	case tea.KeyEsc, tea.KeyCtrlC:
+func (m EditModel) typed(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if msg.Text != "" {
+		m.input += msg.Text
+		return m, nil
+	}
+	switch keyName(msg) {
+	case "esc", "ctrl+c":
 		m.mode, m.input, m.notice = browseEdit, "", "cancelled"
 		return m, nil
-	case tea.KeyBackspace:
+	case "backspace":
 		if r := []rune(m.input); len(r) > 0 {
 			m.input = string(r[:len(r)-1])
 		}
 		return m, nil
-	case tea.KeySpace:
-		m.input += " "
-		return m, nil
-	case tea.KeyRunes:
-		m.input += string(msg.Runes)
-		return m, nil
-	case tea.KeyEnter:
+	case "enter":
 	default:
 		return m, nil
 	}
@@ -307,7 +309,9 @@ func (m EditModel) schemaLines(e cli.DocEntry) []string {
 	return out
 }
 
-func (m EditModel) View() string {
+func (m EditModel) View() tea.View { return screen(m.render(), m.height) }
+
+func (m EditModel) render() string {
 	var b strings.Builder
 	state := ""
 	if m.dirty {
@@ -360,7 +364,7 @@ func (m EditModel) View() string {
 
 // EditConfig runs the editor on the terminal and reports whether it saved.
 func EditConfig(req cli.EditRequest, in io.Reader, out io.Writer) (bool, error) {
-	p := tea.NewProgram(NewEditor(req), tea.WithInput(in), tea.WithOutput(out), tea.WithAltScreen())
+	p := tea.NewProgram(NewEditor(req), tea.WithInput(in), tea.WithOutput(out))
 	final, err := p.Run()
 	if err != nil {
 		return false, err

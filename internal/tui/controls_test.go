@@ -8,7 +8,8 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/open-conduit/open-conduit/client"
 )
@@ -111,7 +112,7 @@ func (f *fakeAttach) SetStderr(io.Writer) {}
 func press(m tea.Model, keys string) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	for _, k := range keys {
-		m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{k}})
+		m, cmd = m.Update(tea.KeyPressMsg{Code: k, Text: string(k)})
 	}
 	return m, cmd
 }
@@ -162,14 +163,15 @@ func TestOperatorControls(t *testing.T) {
 			{Fields: []client.PanelField{{Name: "for", Value: "operator"}}, Links: []client.PanelLink{{Label: "Thread", URL: "https://example.com/t"}}, Actions: []client.Action{{Provider: "human", ID: "answer", Label: "Answer the question", Prompt: "answer"}}},
 		}}}}
 	var m tea.Model = New(src, time.Hour)
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 200, Height: 60})
 	m = drain(t, m, m.(Model).fetch())
-	if !strings.Contains(m.View(), "c scope actions") {
-		t.Fatalf("control keys not offered:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "c scope actions") {
+		t.Fatalf("control keys not offered:\n%s", m.View().Content)
 	}
 	// x asks before cancelling the live attempt at its revision.
 	m, _ = press(m, "x")
-	if !strings.Contains(m.View(), "cancel execution r1? y/n") {
-		t.Fatalf("no confirmation:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "cancel execution r1? y/n") {
+		t.Fatalf("no confirmation:\n%s", m.View().Content)
 	}
 	m, cmd := press(m, "n")
 	if cmd != nil || len(src.calls) != 0 {
@@ -178,13 +180,13 @@ func TestOperatorControls(t *testing.T) {
 	m, _ = press(m, "x")
 	m, cmd = press(m, "y")
 	m = drain(t, m, cmd)
-	if len(src.calls) != 1 || src.calls[0] != "cancel-execution r1 4" || !strings.Contains(m.View(), "accepted (event manual/cancel-execution)") {
-		t.Fatalf("cancel: %v\n%s", src.calls, m.View())
+	if len(src.calls) != 1 || src.calls[0] != "cancel-execution r1 4" || !strings.Contains(m.View().Content, "accepted (event manual/cancel-execution)") {
+		t.Fatalf("cancel: %v\n%s", src.calls, m.View().Content)
 	}
 	// R asks before retrying, since a retry starts a new turn.
 	m, cmd = press(m, "R")
-	if cmd != nil || len(src.calls) != 1 || !strings.Contains(m.View(), "run or retry work w-github.issue (starts a new turn)? y/n") {
-		t.Fatalf("R did not ask: %v\n%s", src.calls, m.View())
+	if cmd != nil || len(src.calls) != 1 || !strings.Contains(m.View().Content, "run or retry work w-github.issue (starts a new turn)? y/n") {
+		t.Fatalf("R did not ask: %v\n%s", src.calls, m.View().Content)
 	}
 	m, _ = press(m, "n")
 	if len(src.calls) != 1 {
@@ -201,11 +203,11 @@ func TestOperatorControls(t *testing.T) {
 	// Held Work is released without asking. Each is at the Work's revision.
 	m, cmd = press(m, "H")
 	m = settle(t, m, cmd)
-	if !strings.Contains(m.View(), "hold work w-github.issue, reason (optional): ") {
-		t.Fatalf("H did not ask for a reason:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "hold work w-github.issue, reason (optional): ") {
+		t.Fatalf("H did not ask for a reason:\n%s", m.View().Content)
 	}
 	m, _ = press(m, "needs a decision")
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = settle(t, m, cmd)
 	if src.work.Hold == nil || src.work.Hold.Reason != "needs a decision" {
 		t.Fatalf("hold reason: %+v", src.work.Hold)
@@ -214,7 +216,7 @@ func TestOperatorControls(t *testing.T) {
 	m = settle(t, m, cmd)
 	m, cmd = press(m, "H")
 	m = settle(t, m, cmd)
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = settle(t, m, cmd)
 	if src.work.Hold == nil || src.work.Hold.Reason != "operator (tui)" {
 		t.Fatalf("default hold reason: %+v", src.work.Hold)
@@ -226,23 +228,23 @@ func TestOperatorControls(t *testing.T) {
 	// the input, and enter invokes it by name.
 	m, cmd = press(m, "c")
 	m = drain(t, m, cmd)
-	if !strings.Contains(m.View(), "1 eng: Claim an issue by hand") {
-		t.Fatalf("menu:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "1 eng: Claim an issue by hand") {
+		t.Fatalf("menu:\n%s", m.View().Content)
 	}
 	m, _ = press(m, "1")
 	m, _ = press(m, "12")
-	if !strings.Contains(m.View(), "Claim an issue by hand (eng) issue number: 12") {
-		t.Fatalf("prompt:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "Claim an issue by hand (eng) issue number: 12") {
+		t.Fatalf("prompt:\n%s", m.View().Content)
 	}
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = drain(t, m, cmd)
-	if src.calls[len(src.calls)-1] != "action eng github/eng/r claim 12" || !strings.Contains(m.View(), "claim done (event action/claim)") {
-		t.Fatalf("claim: %v\n%s", src.calls, m.View())
+	if src.calls[len(src.calls)-1] != "action eng github/eng/r claim 12" || !strings.Contains(m.View().Content, "claim done (event action/claim)") {
+		t.Fatalf("claim: %v\n%s", src.calls, m.View().Content)
 	}
 	// Detail shows extension context as data: keys, annotations, waits.
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = drain(t, m, cmd)
-	view := m.View()
+	view := ansi.Strip(m.View().Content)
 	for _, want := range []string{"Run r1", "issue/12", "https://github.com/o/r/issues/12", "wait wait-1", "github.pull_request.merged",
 		// The panel renders as text, its button as the number that picks it.
 		"The agent asks", "  Ship tonight?\n  The migration is ready.", "  1   yes\n  10  not yet\n", "for                operator", "Thread  https://example.com/t", "  2 Answer the question\n"} {
@@ -263,10 +265,10 @@ func TestOperatorControls(t *testing.T) {
 	}
 	m, _ = press(m, "2")
 	m, _ = press(m, "refuse")
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = drain(t, m, cmd)
-	if !strings.Contains(m.View(), "not_allowed: you are not the one asked") {
-		t.Fatalf("refusal not shown:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "not_allowed: you are not the one asked") {
+		t.Fatalf("refusal not shown:\n%s", m.View().Content)
 	}
 	if _, cmd = press(m, "a"); cmd == nil {
 		t.Fatal("a must attach")
@@ -278,8 +280,8 @@ func TestOperatorControls(t *testing.T) {
 			t.Fatal("q quit from the detail")
 		}
 	}
-	if !strings.Contains(m.View(), "Open Conduit runs") {
-		t.Fatalf("q did not go back:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "Open Conduit runs") {
+		t.Fatalf("q did not go back:\n%s", m.View().Content)
 	}
 }
 
@@ -296,9 +298,9 @@ func TestStuckEventControls(t *testing.T) {
 		}}
 	var m tea.Model = New(src, time.Hour)
 	m = drain(t, m, m.(Model).fetch())
-	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = drain(t, m, cmd)
-	view := m.View()
+	view := m.View().Content
 	for _, want := range []string{"S skip event", "E route again", "Events routing is stuck on", "evt-failed failed: handler_panic after 1 attempt(s)", "evt-stuck unrouted: handler_timeout after 2 attempt(s)"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("detail lacks %q:\n%s", want, view)
@@ -308,8 +310,8 @@ func TestStuckEventControls(t *testing.T) {
 		t.Fatalf("a routed event is listed as stuck:\n%s", view)
 	}
 	m, _ = press(m, "S")
-	if !strings.Contains(m.View(), "skip event evt-stuck?") {
-		t.Fatalf("no confirmation:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "skip event evt-stuck?") {
+		t.Fatalf("no confirmation:\n%s", m.View().Content)
 	}
 	m, cmd = press(m, "y")
 	m = drain(t, m, cmd)
@@ -327,12 +329,12 @@ func TestInterruptKey(t *testing.T) {
 	src := &controlSource{fakeSource: fakeSource{runs: []client.Run{live}}, work: client.Work{ID: "w-github.issue", State: "running", Revision: "9"}}
 	var m tea.Model = New(src, time.Hour)
 	m = drain(t, m, m.(Model).fetch())
-	if !strings.Contains(m.View(), "i interrupt") {
-		t.Fatalf("interrupt not offered:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "i interrupt") {
+		t.Fatalf("interrupt not offered:\n%s", m.View().Content)
 	}
 	m, _ = press(m, "i")
-	if !strings.Contains(m.View(), "interrupt the running turn of w-github.issue? its queued input starts the next turn y/n") {
-		t.Fatalf("no confirmation:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "interrupt the running turn of w-github.issue? its queued input starts the next turn y/n") {
+		t.Fatalf("no confirmation:\n%s", m.View().Content)
 	}
 	m, cmd := press(m, "n")
 	if cmd != nil || len(src.calls) != 0 {
@@ -342,21 +344,21 @@ func TestInterruptKey(t *testing.T) {
 	m, cmd = press(m, "y")
 	m = drain(t, m, cmd)
 	if len(src.calls) != 1 || src.calls[0] != "interrupt w-github.issue 9" {
-		t.Fatalf("interrupt: %v\n%s", src.calls, m.View())
+		t.Fatalf("interrupt: %v\n%s", src.calls, m.View().Content)
 	}
 
 	done := &controlSource{fakeSource: fakeSource{runs: []client.Run{run("r2", "completed", "github.issue", 1, "1")}}, work: client.Work{ID: "w-github.issue", State: "ready", Revision: "3"}}
 	m = New(done, time.Hour)
 	m = drain(t, m, m.(Model).fetch())
-	if m, cmd = press(m, "i"); cmd != nil || len(done.calls) != 0 || !strings.Contains(m.View(), "only a running turn can be interrupted") {
-		t.Fatalf("interrupt of a finished turn: %v\n%s", done.calls, m.View())
+	if m, cmd = press(m, "i"); cmd != nil || len(done.calls) != 0 || !strings.Contains(m.View().Content, "only a running turn can be interrupted") {
+		t.Fatalf("interrupt of a finished turn: %v\n%s", done.calls, m.View().Content)
 	}
 }
 
 func TestNoControlsWithoutASource(t *testing.T) {
 	var m tea.Model = New(&fakeSource{runs: []client.Run{run("r1", "running", "job", 1, "1")}}, time.Hour)
 	m = drain(t, m, m.(Model).fetch())
-	if strings.Contains(m.View(), "c scope actions") {
+	if strings.Contains(m.View().Content, "c scope actions") {
 		t.Fatal("controls offered by a read-only source")
 	}
 	if _, cmd := press(m, "x"); cmd != nil {
@@ -390,13 +392,13 @@ func TestListGroupsTurnsByWork(t *testing.T) {
 		"w-slack.thread": {ID: "w-slack.thread", CorrelationKeys: []client.Key{{Source: "slack", ExternalID: "thread/C1/17"}}},
 	}}
 	var m tea.Model = New(src, time.Hour)
-	m, _ = m.Update(tea.WindowSizeMsg{Width: 200, Height: 20})
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
 	for range 2 {
 		var cmd tea.Cmd
 		m, cmd = m.Update(m.(Model).fetch()())
 		m = drain(t, m, cmd)
 	}
-	view := m.View()
+	view := m.View().Content
 	if src.looks != 2 {
 		t.Fatalf("each Work is looked up once, got %d", src.looks)
 	}
@@ -411,14 +413,14 @@ func TestListGroupsTurnsByWork(t *testing.T) {
 	// g lists every turn, each placed among its Work's turns, and keeps the
 	// selection on the same Work.
 	m, _ = press(m, "g")
-	view = m.View()
+	view = m.View().Content
 	if strings.Count(view, "open-conduit#1") != 2 || !strings.Contains(view, "1/2") || !strings.Contains(view, "2/2") || !strings.Contains(view, "every turn") {
 		t.Fatalf("every turn:\n%s", view)
 	}
-	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = drain(t, m, cmd)
-	if !strings.Contains(m.View(), "Run r2") {
-		t.Fatalf("selection moved:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "Run r2") {
+		t.Fatalf("selection moved:\n%s", m.View().Content)
 	}
 }
 

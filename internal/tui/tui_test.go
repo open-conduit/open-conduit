@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/open-conduit/open-conduit/client"
 )
@@ -83,48 +83,48 @@ func TestModelFilterDetailLogAndErrors(t *testing.T) {
 	var m tea.Model = New(src, time.Hour)
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 20})
 	m = exec(t, m, m.(Model).fetch())
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "3 run(s)") || strings.Index(view, "t.chat") > strings.Index(view, "t.job") {
 		t.Fatalf("newest first list:\n%s", view)
 	}
 	// f cycles to the running filter and refetches with it.
-	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("f")})
+	m, cmd := m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
 	m = exec(t, m, cmd)
-	if q := src.queries[len(src.queries)-1]; q.Get("state") != "running" || !strings.Contains(m.View(), "1 run(s)") {
+	if q := src.queries[len(src.queries)-1]; q.Get("state") != "running" || !strings.Contains(m.View().Content, "1 run(s)") {
 		t.Fatalf("filter query %v", q)
 	}
 	for range Filters[1:] {
-		m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("f")})
+		m, cmd = m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
 		m = exec(t, m, cmd)
 	}
 	// Detail lists every attempt of the Work through the same row renderer.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = exec(t, m, cmd)
-	if view = m.View(); !strings.Contains(view, "Run r2") || strings.Count(view, "t.job") < 3 {
+	if view = m.View().Content; !strings.Contains(view, "Run r2") || strings.Count(view, "t.job") < 3 {
 		t.Fatalf("detail:\n%s", view)
 	}
 	// The log opens at its tail and scrolls.
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	m = exec(t, m, cmd)
-	if view = m.View(); !strings.Contains(view, "line 99") || strings.Contains(view, "line 10\n") {
+	if view = m.View().Content; !strings.Contains(view, "line 99") || strings.Contains(view, "line 10\n") {
 		t.Fatalf("log tail:\n%s", view)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
-	if !strings.Contains(m.View(), "line 70") {
-		t.Fatalf("scroll:\n%s", m.View())
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	if !strings.Contains(m.View().Content, "line 70") {
+		t.Fatalf("scroll:\n%s", m.View().Content)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if !strings.Contains(m.View(), "Run r2") {
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !strings.Contains(m.View().Content, "Run r2") {
 		t.Fatal("esc from log returns to detail")
 	}
 	src.fail = errors.New("management unavailable")
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = exec(t, m, cmd)
-	if !strings.Contains(m.View(), "error: management unavailable") {
-		t.Fatalf("error not shown:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "error: management unavailable") {
+		t.Fatalf("error not shown:\n%s", m.View().Content)
 	}
-	if _, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")}); cmd == nil {
+	if _, cmd = m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"}); cmd == nil {
 		t.Fatal("q must quit")
 	}
 }
@@ -135,10 +135,10 @@ func TestExpiredLogIsReportedNotFetched(t *testing.T) {
 	src := &fakeSource{runs: []client.Run{r}, content: "must not be read"}
 	var m tea.Model = New(src, time.Hour)
 	m = exec(t, m, m.(Model).fetch())
-	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	m, cmd := m.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	m = exec(t, m, cmd)
-	if !strings.Contains(m.View(), "expired under the retention policy") {
-		t.Fatalf("expired log:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "expired under the retention policy") {
+		t.Fatalf("expired log:\n%s", m.View().Content)
 	}
 }
 
@@ -160,34 +160,34 @@ func TestJobAndTurnShareTheView(t *testing.T) {
 	var m tea.Model = New(src, time.Hour)
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 160, Height: 30})
 	m = exec(t, m, m.(Model).fetch())
-	view := m.View()
+	view := m.View().Content
 	for _, want := range []string{"shell", "claude-code", "schedule.job", "github.issue", "schedule.event"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("list lacks %q:\n%s", want, view)
 		}
 	}
 	// The newest (the turn) is first; the job's detail is one row down.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = exec(t, m, cmd)
-	view = m.View()
+	view = m.View().Content
 	for _, want := range []string{"Run job-1", "schedule.event from schedule/demo", "failed: exit status 1", "workspace", "/tmp/ws/fresh-1 (fresh worktree at origin/main 1a2b3c4)"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("job detail lacks %q:\n%s", want, view)
 		}
 	}
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	m = exec(t, m, cmd)
-	if !strings.Contains(m.View(), "failed: 401") {
-		t.Fatalf("job log:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "failed: 401") {
+		t.Fatalf("job log:\n%s", m.View().Content)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = exec(t, m, cmd)
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = exec(t, m, cmd)
-	if view = m.View(); !strings.Contains(view, "Run turn-1") || !strings.Contains(view, "cost 0.0123 USD") || strings.Contains(view, "workspace") {
+	if view = m.View().Content; !strings.Contains(view, "Run turn-1") || !strings.Contains(view, "cost 0.0123 USD") || strings.Contains(view, "workspace") {
 		t.Fatalf("turn detail:\n%s", view)
 	}
 }
@@ -208,12 +208,12 @@ func TestRunningRunLogFollows(t *testing.T) {
 	setLive("session started\nassistant: reading the issue\n")
 	var m tea.Model = New(src, time.Hour)
 	m = exec(t, m, m.(Model).fetch())
-	if !strings.Contains(m.View(), "t transcript") {
-		t.Fatalf("list footer lacks t:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "t transcript") {
+		t.Fatalf("list footer lacks t:\n%s", m.View().Content)
 	}
 	m, cmd := press(m, "l")
 	m = exec(t, m, cmd)
-	if v := m.View(); !strings.Contains(v, "assistant: reading the issue") || !strings.Contains(v, "following") {
+	if v := m.View().Content; !strings.Contains(v, "assistant: reading the issue") || !strings.Contains(v, "following") {
 		t.Fatalf("live log:\n%s", v)
 	}
 	// A tick refetches while the view follows.
@@ -222,12 +222,12 @@ func TestRunningRunLogFollows(t *testing.T) {
 	}
 	setLive("session started\nassistant: reading the issue\n  tool Bash ls\n")
 	m = exec(t, m, m.(Model).refreshLog())
-	if !strings.Contains(m.View(), "tool Bash ls") {
-		t.Fatalf("followed log:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "tool Bash ls") {
+		t.Fatalf("followed log:\n%s", m.View().Content)
 	}
 	m, cmd = press(m, "t")
 	m = exec(t, m, cmd)
-	if v := m.View(); !strings.Contains(v, `{"type":"system"}`) || !strings.Contains(v, "r1 transcript") {
+	if v := m.View().Content; !strings.Contains(v, `{"type":"system"}`) || !strings.Contains(v, "r1 transcript") {
 		t.Fatalf("live transcript:\n%s", v)
 	}
 	// The turn ends: the view settles on the published transcript.
@@ -236,7 +236,7 @@ func TestRunningRunLogFollows(t *testing.T) {
 	src.runs[0].Artifacts = []client.Artifact{{ID: "act", MediaType: "text/plain; charset=utf-8", Size: 5}, {ID: "tr", MediaType: "application/x-ndjson", Size: 5}}
 	src.contents = map[string]string{"act": "final activity", "tr": "final transcript"}
 	m = exec(t, m, m.(Model).refreshLog())
-	if v := m.View(); !strings.Contains(v, "final transcript") || strings.Contains(v, "following") {
+	if v := m.View().Content; !strings.Contains(v, "final transcript") || strings.Contains(v, "following") {
 		t.Fatalf("ended log:\n%s", v)
 	}
 	if _, cmd = m.Update(tickMsg{}); cmd == nil {
@@ -255,35 +255,35 @@ func TestTranscriptKey(t *testing.T) {
 	src := &fakeSource{runs: []client.Run{turn, job}, contents: map[string]string{"act": "activity", "tr": "transcript lines", "err": "stderr"}}
 	var m tea.Model = New(src, time.Hour)
 	m = exec(t, m, m.(Model).fetch())
-	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = exec(t, m, cmd)
-	if !strings.Contains(m.View(), "t transcript") {
-		t.Fatalf("detail footer lacks t:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "t transcript") {
+		t.Fatalf("detail footer lacks t:\n%s", m.View().Content)
 	}
 	m, cmd = press(m, "t")
 	m = exec(t, m, cmd)
-	if !strings.Contains(m.View(), "transcript lines") {
-		t.Fatalf("transcript:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "transcript lines") {
+		t.Fatalf("transcript:\n%s", m.View().Content)
 	}
 	// t in the log view steps on to stderr, then wraps to the activity.
 	m, cmd = press(m, "t")
 	m = exec(t, m, cmd)
-	if !strings.Contains(m.View(), "stderr") {
-		t.Fatalf("next output:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "stderr") {
+		t.Fatalf("next output:\n%s", m.View().Content)
 	}
 	m, cmd = press(m, "t")
 	m = exec(t, m, cmd)
-	if !strings.Contains(m.View(), "activity") {
-		t.Fatalf("wrapped output:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "activity") {
+		t.Fatalf("wrapped output:\n%s", m.View().Content)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = exec(t, m, cmd)
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m, cmd = press(m, "t")
 	m = exec(t, m, cmd)
-	if !strings.Contains(m.View(), "run has no transcript") {
-		t.Fatalf("job transcript:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "run has no transcript") {
+		t.Fatalf("job transcript:\n%s", m.View().Content)
 	}
 }
 
@@ -292,9 +292,9 @@ func TestShownTextIsPlain(t *testing.T) {
 	src := &fakeSource{runs: []client.Run{run("r1", "completed", "job", 1, "1")}, content: "one\x1b]52;c;cHduZWQ=\x07\x1b[2J two\n"}
 	var m tea.Model = New(src, time.Hour)
 	m = exec(t, m, m.(Model).fetch())
-	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	m, cmd := m.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	m = exec(t, m, cmd)
-	if view := m.View(); !strings.Contains(view, "one two") || strings.Contains(view, "\x1b]52") || strings.Contains(view, "\x1b[2J") {
+	if view := m.View().Content; !strings.Contains(view, "one two") || strings.Contains(view, "\x1b]52") || strings.Contains(view, "\x1b[2J") {
 		t.Fatalf("log: %q", view)
 	}
 	panel := PanelText([]client.Panel{{Title: "T\x1b[2J", Sections: []client.PanelSection{{Text: "a\x1b]0;x\x07b", Table: &client.PanelTable{Columns: []string{"c"}, Rows: [][]string{{"\x1b[2Jv"}}}}}}}, nil)
