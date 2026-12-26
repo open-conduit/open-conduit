@@ -200,6 +200,24 @@ func (d takesInUnanswered) Route(id domain.ID) error {
 	}))
 }
 
+// decidesOutOfTurn is a runtime that decides an Event no Work owns the key of
+// without the earlier ones on that key.
+type decidesOutOfTurn struct {
+	conformance.RuntimeDriver
+	store storage.Store
+	now   func() time.Time
+}
+
+func (d decidesOutOfTurn) Route(id domain.ID) error {
+	err := d.RuntimeDriver.Route(id)
+	if id != "second" || !errors.Is(err, storage.ErrConflict) {
+		return err
+	}
+	return d.store.Transact(context.Background(), storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+		return tx.MarkRouted(id, "", extension.DispositionUnmatched)
+	})
+}
+
 // attachesSkipped is a runtime that keeps an Event no route takes from a Wait
 // that matches it, as one a route only attached is kept.
 type attachesSkipped struct{ extension.RouteHandler }
@@ -350,6 +368,10 @@ func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 		{"failed_route_is_asked_again", "after a failed route (skipped): the wait is active", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return attachesSkipped{h} })},
 		{"failed_route_is_asked_again", `after a failed route (attached): the wait is woken by "late"`, nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return deliverAlways{h} })},
 		{"failed_route_is_asked_again", "a failed route held later input", func(d conformance.RuntimeDriver) conformance.RuntimeDriver { return holdsForFailedRoute{d} }, nil, nil},
+		{"event_before_its_work_waits_its_turn", "decided before the one ahead of it", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
+			return decidesOutOfTurn{d, f.Store, f.Clock.Now}
+		}, nil},
+		{"event_before_its_work_waits_its_turn", `decided as "queue"`, nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return deliverAlways{h} })},
 		{"unrouted_event_holds_wait", "judged an event before it was routed", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
 			return judgesUnrouted{d, f.Store, f.Clock.Now}
 		}, nil},

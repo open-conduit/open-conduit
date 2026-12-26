@@ -92,6 +92,7 @@ func RuntimeCases() []RuntimeCase {
 		{"input_renews_spent_retries", runtimeRenew},
 		{"input_wakes_any_wait", runtimeWake},
 		{"failed_route_is_asked_again", runtimeLateAnswer},
+		{"event_before_its_work_waits_its_turn", runtimeBeforeWork},
 		{"attached_event_wakes_no_wait", runtimeAttachedWait},
 		{"unrouted_event_holds_wait", runtimeUnroutedWait},
 		{"causal_depth_rate_replay_and_clock", runtimeChains},
@@ -1364,6 +1365,74 @@ func runtimeLateAnswer(factory RuntimeFactory) error {
 		}
 	}
 	return nil
+}
+
+// runtimeBeforeWork: an Event on a key no Work owns yet isn't decided while an
+// earlier one on that key is unrouted, since that one may start the Work it is
+// for. So when that one's route fails at first, what the route then says of the
+// later Event, seeing the Work, is what counts: here that it is only attached,
+// and it ends no Wait.
+func runtimeBeforeWork(factory RuntimeFactory) error {
+	const second = domain.ID("second")
+	routes := runtimeRoutes("queue")
+	base := routes[0].Handler
+	failed := false
+	routes[0].Handler = routeFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+		if in.Event.Event.ID == "trigger" && !failed {
+			failed = true
+			return extension.RouteDecision{}, errors.New("fixture: the route is restarting")
+		}
+		if in.Event.Event.ID == second && in.Work == nil {
+			return extension.Skip("starts nothing"), nil
+		}
+		d, err := base.Match(context.Background(), in)
+		if in.Event.Event.ID == second {
+			d.Deliver = extension.DeliverNone
+		}
+		return d, err
+	})
+	f := factory(RuntimeOptions{Routes: routes})
+	for _, id := range []domain.ID{"trigger", second} {
+		if err := f.Driver.Accept(runtimeEvent(f, string(id), &runtimeKey)); err != nil {
+			return err
+		}
+	}
+	if err := f.Driver.Route("trigger"); err == nil {
+		return fmt.Errorf("a failed route was not reported")
+	}
+	if err := f.Driver.Route(second); err == nil {
+		return fmt.Errorf("an event was decided before the one ahead of it on its key")
+	}
+	f.Clock.Advance(time.Minute)
+	for _, id := range []domain.ID{"trigger", second} {
+		if err := f.Driver.Route(id); err != nil {
+			return err
+		}
+	}
+	ref, err := f.Driver.Start(runtimeWork)
+	if err != nil {
+		return err
+	}
+	if err := runtimeWait(f, ref, false, 1, false); err != nil {
+		return err
+	}
+	if err := f.Driver.Wake("wait"); err != nil {
+		return err
+	}
+	return RuntimeRead(f, func(tx storage.Tx) error {
+		a, err := tx.Event(second)
+		if err != nil {
+			return err
+		}
+		w, err := tx.Wait("wait")
+		if err != nil {
+			return err
+		}
+		if a.Disposition != extension.DispositionAttach || a.RoutedWorkID != runtimeWork || w.State != domain.WaitActive {
+			return fmt.Errorf("an event from before its work was decided as %q for %q, and the wait is %s by %q", a.Disposition, a.RoutedWorkID, w.State, w.WakeEventID)
+		}
+		return nil
+	})
 }
 
 // runtimeAttachedWait: an Event a route only attached (DeliverNone) never

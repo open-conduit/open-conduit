@@ -694,6 +694,9 @@ func wakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id, decidin
 			return "", err
 		}
 	}
+	if err = askAgainInTx(tx, now, wait, work, inherited, all); err != nil {
+		return "", err
+	}
 	winner, err := waitWinnerInTx(tx, wait, meta, work, inherited, all)
 	if err != nil {
 		return "", err
@@ -878,9 +881,16 @@ func heardAnyway(meta waitMetadata, a domain.AcceptedEvent) bool {
 // ends with the news of that instead (domain.TypeInputFailed). An earlier release
 // gave up without telling the Work: a Wait then still hears what no route could
 // have refused, or it would wait for good. That no route took it (extension.Skip)
-// keeps it from no Wait.
-func notInputInTx(tx storage.Tx, meta waitMetadata, a domain.AcceptedEvent) (bool, error) {
+// keeps it from no Wait of the Work the routes were asked about it for. They
+// haven't decided it for any other: not for one that has come to own its key
+// since, nor for the successor of the Work it was routed to.
+func notInputInTx(tx storage.Tx, meta waitMetadata, work domain.ID, a domain.AcceptedEvent) (bool, error) {
+	if a.Routed && a.RoutedWorkID != "" && a.RoutedWorkID != work {
+		return true, nil
+	}
 	switch a.Disposition {
+	case extension.DispositionUnmatched:
+		return decidedUnownedInTx(tx, a)
 	case extension.DispositionAttach, DispositionSkipped:
 		return true, nil
 	case DispositionFailed:
@@ -894,6 +904,44 @@ func notInputInTx(tx storage.Tx, meta waitMetadata, a domain.AcceptedEvent) (boo
 		return true, err
 	}
 	return false, nil
+}
+
+// decidedUnownedInTx reports whether a was recorded as unmatched while no Work
+// owned its key (RouteRecord.Unowned).
+func decidedUnownedInTx(tx storage.Tx, a domain.AcceptedEvent) (bool, error) {
+	if !a.Routed || a.Disposition != extension.DispositionUnmatched || a.RoutedWorkID != "" {
+		return false, nil
+	}
+	rec, _, err := RouteDecisionInTx(tx, a.Event.ID)
+	return rec.Unowned, err
+}
+
+// askAgainInTx has the routes asked again about each of all that wait would take
+// and that was decided before work owned its key, as when the key is attached
+// during a turn, after its news has begun to arrive. Routing is final, so the
+// Event is accepted again as a copy, once, and the Wait is judged on that when
+// the routes have decided it for work. What no Wait asks for stays history.
+func askAgainInTx(tx storage.Tx, now time.Time, wait domain.Wait, work domain.Work, inherited []domain.CorrelationKey, all []domain.AcceptedEvent) error {
+	const key = "unowned"
+	for _, a := range all {
+		if !waitMatches(wait, asSuccessorInput(inherited, work, a)) {
+			continue
+		}
+		unowned, err := decidedUnownedInTx(tx, a)
+		if err != nil {
+			return err
+		}
+		if !unowned {
+			continue
+		}
+		if _, err = tx.Event(copyID(a.Event.ID, key)); errors.Is(err, storage.ErrNotFound) {
+			_, err = acceptCopyInTx(tx, now, a, key)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // awaitedInTx reports whether a Wait of work's would have taken a, an Event set
@@ -1302,7 +1350,7 @@ func waitMatchInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work doma
 		if !waitMatches(wait, asSuccessorInput(inherited, work, a)) && !timeoutMatches(meta, a) {
 			continue
 		}
-		if not, er := notInputInTx(tx, meta, a); er != nil {
+		if not, er := notInputInTx(tx, meta, work.ID, a); er != nil {
 			return domain.AcceptedEvent{}, er
 		} else if not {
 			continue

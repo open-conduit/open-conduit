@@ -13,12 +13,15 @@ Routing never launches or controls an executor itself; the [scheduler](../execut
   Routes are tried from the root Scope down, and a child Scope can override a named route.
 - **Input is taken in the order it was accepted.**
   Each Work's input is ordered, and different Work is routed independently, so a slow handler holds up only its own.
+  An Event on a key no Work owns yet waits until the earlier ones on that key are routed, because one of them may start the Work it is for.
 - **A decision commits with its effects.**
   What a handler saw is checked again when its decision is written, and a change in between makes the router decide again.
   Routing an Event twice has no further effect.
 - **Work keeps its Scope and its keys.**
   A route can add correlation keys to Work, but a key never moves from one Work to another.
   Earlier input waiting on a new key joins the Work in order.
+  An Event routed before the Work owned its key was never decided for that Work, so no Wait takes it.
+  If a Wait asks for it, a copy is accepted and routed instead.
 - **Every decision is on record.**
   An Event no route takes keeps each route's reason for declining it, which `open-conduit events get` shows.
 
