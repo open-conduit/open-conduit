@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,8 +101,23 @@ func TestLookGivesUpOnASilentRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 	asked, release := filepath.Join(f.dir, "asked"), filepath.Join(f.dir, "release")
-	writeProgram(t, filepath.Join(f.dir, "silent"), "#!/bin/sh\ntrap '' TERM\ntouch "+asked+"\nwhile [ ! -e "+release+" ]; do sleep 0.05; done\n")
-	t.Cleanup(func() { write(t, f.dir, "release", "") })
+	// The look leaves the transport running, so the test has to see it out: the
+	// folder release is in goes as soon as the cleanup returns. A test binary
+	// that dies runs no cleanup, so the script also ends without its process.
+	writeProgram(t, filepath.Join(f.dir, "silent"), fmt.Sprintf("#!/bin/sh\ntrap '' TERM\ntouch %s\nwhile [ ! -e %s ] && kill -0 %d 2>/dev/null; do sleep 0.05; done\n", asked, release, os.Getpid()))
+	t.Cleanup(func() {
+		write(t, f.dir, "release", "")
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			left := pgrep(f.dir + string(filepath.Separator))
+			if len(left) == 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("the silent remote is still running: %v", left)
+				return
+			}
+		}
+	})
 	runGit(t, f.root, "config", "remote.origin.uploadpack", filepath.Join(f.dir, "silent"))
 	f.provider.lookBound = func(ctx context.Context) (context.Context, context.CancelFunc) {
 		ctx, cancel := context.WithCancel(ctx)
