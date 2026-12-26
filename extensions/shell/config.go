@@ -1,11 +1,10 @@
 package shell
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -43,48 +42,55 @@ func reserved(name string) bool { return strings.HasPrefix(strings.ToUpper(name)
 // echo configured values.
 var ErrConfig = errors.New("invalid shell binding config")
 
-func configError(msg string) error { return fmt.Errorf("%w: %s", ErrConfig, msg) }
+// refuse is ce as the executor's refusal of a binding config, nil when it holds
+// nothing: ErrConfig, with the diagnostics that say which field is wrong and
+// why. They are all of it that a person is shown.
+func refuse(ce *extension.ConfigError) error { return ce.RefusedAs(ErrConfig) }
 
-// ParseConfig strictly decodes and validates a binding config object.
+// ParseConfig strictly decodes and validates a binding config object. Its
+// refusal is ErrConfig and an *extension.ConfigError naming every field that is
+// wrong.
 func ParseConfig(data []byte) (Config, error) {
 	var c Config
-	if len(bytes.TrimSpace(data)) == 0 {
-		return c, configError("config object required")
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return Config{}, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&c); err != nil {
-		return Config{}, configError("malformed config or unknown field")
+	ce := &extension.ConfigError{}
+	switch {
+	case c.Command == "" && len(c.Argv) == 0:
+		ce.Add("", "command_required", "exactly one of command or argv is required")
+	case c.Command != "" && len(c.Argv) > 0:
+		ce.Add("/argv", "command_conflict", "exactly one of command or argv is required; remove one")
+	case len(c.Argv) > 0 && c.Argv[0] == "":
+		ce.Add("/argv/0", "program_required", "argv[0] must name a program")
 	}
-	if _, err := d.Token(); err != io.EOF {
-		return Config{}, configError("trailing data after config object")
-	}
-	if (c.Command == "") == (len(c.Argv) == 0) {
-		return Config{}, configError("exactly one of command or argv is required")
-	}
-	if len(c.Argv) > 0 && c.Argv[0] == "" {
-		return Config{}, configError("argv[0] must name a program")
-	}
-	for _, s := range append([]string{c.Command, c.Dir}, c.Argv...) {
+	nul := func(path, s string) {
 		if strings.ContainsRune(s, 0) {
-			return Config{}, configError("strings must not contain NUL")
+			ce.Add(path, "invalid_string", "strings must not contain NUL")
 		}
 	}
-	if c.Dir != "" && (!filepath.IsAbs(c.Dir) || filepath.Clean(c.Dir) != c.Dir) {
-		return Config{}, configError("dir must be a clean absolute path")
+	nul("/command", c.Command)
+	for i, a := range c.Argv {
+		nul(extension.ConfigPointer("argv", i), a)
 	}
-	for name, value := range c.Env {
-		if !envName.MatchString(name) || reserved(name) || strings.ContainsRune(value, 0) {
-			return Config{}, configError("env names must be valid, non-reserved (OS_*) variables")
+	if nul("/dir", c.Dir); c.Dir != "" && (!filepath.IsAbs(c.Dir) || filepath.Clean(c.Dir) != c.Dir) {
+		ce.Add("/dir", "invalid_path", "dir must be a clean absolute path")
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Env)) {
+		if !envName.MatchString(name) || reserved(name) || strings.ContainsRune(c.Env[name], 0) {
+			ce.Add(extension.ConfigPointer("env", name), "invalid_env_name", "env names must be valid, non-reserved (OS_*) variables")
 		}
 	}
-	for secret, name := range c.SecretEnv {
-		if secret == "" || !envName.MatchString(name) || reserved(name) {
-			return Config{}, configError("secret_env must map secret names to valid, non-reserved (OS_*) variables")
+	for _, secret := range slices.Sorted(maps.Keys(c.SecretEnv)) {
+		if name := c.SecretEnv[secret]; secret == "" || !envName.MatchString(name) || reserved(name) {
+			ce.Add(extension.ConfigPointer("secret_env", secret), "invalid_env_name", "secret_env must map secret names to valid, non-reserved (OS_*) variables")
 		}
 	}
 	if c.TimeoutSeconds < 0 || c.TimeoutSeconds > maxTimeoutSeconds {
-		return Config{}, configError("timeout_seconds must be between 0 and 31536000")
+		ce.Add("/timeout_seconds", "out_of_range", "timeout_seconds must be between 0 and 31536000")
+	}
+	if err := refuse(ce); err != nil {
+		return Config{}, err
 	}
 	return c, nil
 }
@@ -114,17 +120,18 @@ func (e *Executor) ValidateConfig(raw json.RawMessage, secretNames []string) err
 	if err != nil {
 		return err
 	}
-	for secret := range c.SecretEnv {
+	ce := &extension.ConfigError{}
+	for _, secret := range slices.Sorted(maps.Keys(c.SecretEnv)) {
 		if !slices.Contains(secretNames, secret) {
-			return configError("secret_env names a secret the binding does not select")
+			ce.Add(extension.ConfigPointer("secret_env", secret), "secret_not_selected", "secret_env names a secret the binding does not select; add it to the binding's secret_names or remove it here")
 		}
 	}
 	for _, secret := range secretNames {
 		if reserved(c.secretVariable(secret)) {
-			return configError("a selected secret maps to a reserved OS_* variable; set secret_env")
+			ce.Add("/secret_env", "reserved_env", "a selected secret maps to a reserved OS_* variable; set secret_env")
 		}
 	}
-	return nil
+	return refuse(ce)
 }
 
 // Settings lists the binding config fields safe to show an operator
