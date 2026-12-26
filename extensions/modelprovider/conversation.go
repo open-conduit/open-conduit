@@ -29,6 +29,7 @@ type conversationMessage struct {
 type conversationBlock struct {
 	Type      string `json:"type"`
 	Text      string `json:"text,omitempty"`
+	Thinking  string `json:"thinking,omitempty"`
 	ID        string `json:"id,omitempty"`
 	Name      string `json:"name,omitempty"`
 	Input     any    `json:"input,omitempty"`
@@ -49,6 +50,14 @@ func (c *Conversation) Said(parent, text string) {
 	}
 }
 
+// Thought is reasoning of the agent's that its CLI tells. The log leaves it out
+// (RenderActivity).
+func (c *Conversation) Thought(parent, text string) {
+	if text = strings.TrimSpace(text); text != "" {
+		c.block("assistant", parent, conversationBlock{Type: "thinking", Thinking: text})
+	}
+}
+
 // Called is a tool call the agent made with input, its arguments. A log shows
 // only their start, so what says most about the call goes first.
 func (c *Conversation) Called(parent, id, name string, input any) {
@@ -65,6 +74,27 @@ func Arguments(raw json.RawMessage) any {
 		return map[string]any{}
 	}
 	return v
+}
+
+// ServerCall is the name and input to give Called for a call of an MCP server's
+// tool: the name as extension.ConversationMediaType has it, and the input with
+// the operation first when it is the toolbelt's `call`.
+func ServerCall(server, tool string, arguments json.RawMessage) (name string, input any) {
+	name, input = "mcp__"+server+"__"+tool, Arguments(arguments)
+	m, _ := input.(map[string]any)
+	if tool != "call" || m["operation"] == nil {
+		return name, input
+	}
+	for k := range m {
+		if k != "operation" && k != "input" && k != "request_id" {
+			return name, input // Another server's tool of that name.
+		}
+	}
+	return name, struct {
+		Operation any `json:"operation"`
+		Input     any `json:"input,omitempty"`
+		RequestID any `json:"request_id,omitempty"`
+	}{m["operation"], m["input"], m["request_id"]}
 }
 
 // Returned is what call id gave, or why it failed.

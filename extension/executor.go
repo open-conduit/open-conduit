@@ -733,6 +733,7 @@ type LiveOutput struct {
 //
 //	{"type":"system","subtype":"init","model":M}
 //	{"type":"assistant","message":{"content":[{"type":"text","text":T}]}}
+//	{"type":"assistant","message":{"content":[{"type":"thinking","thinking":T}]}}
 //	{"type":"assistant","message":{"content":[{"type":"tool_use","id":ID,"name":N,"input":{…}}]}}
 //	{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":ID,"content":T,"is_error":false}]}}
 //	{"type":"result","subtype":"success"}

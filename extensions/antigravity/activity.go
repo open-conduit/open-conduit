@@ -120,8 +120,7 @@ func conversationOf(events io.Reader) []byte {
 	return c.Bytes()
 }
 
-// call is the tool a step calls and its arguments. The toolbelt's are named as
-// extension.ConversationMediaType names an MCP server's.
+// call is the tool a step calls and its arguments.
 func (s *agyStep) call() (string, any) {
 	if agents := s.subagents(); len(agents) == 1 {
 		return s.Tool, agents[0]
@@ -135,15 +134,7 @@ func (s *agyStep) call() (string, any) {
 	if !ok {
 		return s.Tool, modelprovider.Arguments(s.Info.Parameters)
 	}
-	name, in := "mcp__"+mcpServer+"__"+tool, modelprovider.Arguments(args)
-	if m, _ := in.(map[string]any); tool == "call" && m != nil {
-		return name, struct {
-			Operation any `json:"operation"`
-			Input     any `json:"input,omitempty"`
-			RequestID any `json:"request_id,omitempty"`
-		}{m["operation"], m["input"], m["request_id"]}
-	}
-	return name, in
+	return modelprovider.ServerCall(mcpServer, tool, args)
 }
 
 // returned is what a step that ended gave, and why it failed if it did.
