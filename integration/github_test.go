@@ -70,6 +70,8 @@ type ghEnv struct {
 	// act is the host's Act for the projector (inproc.Host.Act); nil
 	// leaves comments that ask for an action as ordinary comments.
 	act func(context.Context, extension.ActRequest) (extension.ActResult, error)
+	// afterPost runs once a comment is posted and before that is recorded.
+	afterPost func(intent string)
 	// extConfig replaces ghExtensionConfig() as the entry the ingress,
 	// projector and tools read, when set before open.
 	extConfig string
@@ -143,6 +145,7 @@ func (e *ghEnv) open() {
 		return json.RawMessage(`{"api_url":"` + e.fake.URL + `"}`), func(context.Context, string) (string, error) { return token, nil }, true
 	}, e.clock.Now)
 	if e.projector, err = gh.NewProjector(gh.ProjectorOptions{Store: store, Client: e.client, Settings: e.settings, Now: e.clock.Now, SearchDelay: 30 * time.Second, Writers: e.writers, Scope: ghScope,
+		Retry: hostRetry(store, e.clock.Now), Hold: hostHold(store, e.clock.Now), AfterPost: e.afterPost,
 		Act: func(ctx context.Context, r extension.ActRequest) (extension.ActResult, error) {
 			if e.act == nil {
 				return extension.ActResult{}, &extension.OperationError{Code: extension.CodeNoAction, Message: "nothing here"}

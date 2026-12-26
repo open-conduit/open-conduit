@@ -58,7 +58,17 @@ If the agent keeps failing until its retries run out (a refused model key, say),
 
 With holds on, an issue carrying the `scheduled` label waits for whatever its marker names (a time, a PR merging) before its agent starts. To start a held issue early, take the `scheduled` label off it: the agent starts at once, and Open Conduit doesn't put the label back.
 
-The issue's status labels follow the state the agent reports at the end of each turn.
+The issue's status labels follow the state the agent reports at the end of each turn. `agent-needs-help` is there when the agent asked for help, and also when its run failed and nothing will try it again.
+
+### When the agent stops for good
+
+When a run fails and nothing is due to try it again, the issue gets `agent-needs-help` beside `agent-in-progress`, and one comment:
+
+> I stopped before I finished this, and I won't try again by myself. Someone who runs me can see why. To have me try again, comment here.
+
+It never says what failed, since the repository may be public; the Work's page in the web view does. The last sentence is left out where a comment wouldn't start the agent again. A pull request with an agent of its own gets the comment, and no label.
+
+To use words of your own, set the entry's `failure_comment`, for example `{"text": "I'm stuck. Ask in #web."}`, which replaces the whole comment. `{"disabled": true}` leaves the label and no comment.
 
 ## Example config
 

@@ -293,6 +293,9 @@ type ExtensionConfig struct {
 	BranchPattern    *string    `json:"branch_pattern,omitempty"`
 	PreviewPattern   *string    `json:"preview_pattern,omitempty"`
 	Projection       Projection `json:"projection,omitempty"`
+	// FailureComment is what the entry says on an issue or PR whose agent
+	// failed and won't try again.
+	FailureComment FailureComment `json:"failure_comment,omitempty"`
 	// WebhookSecret names a selected scope secret used to verify deliveries.
 	WebhookSecret string `json:"webhook_secret,omitempty"`
 	// ManageWebhook lets the host create or re-point the repository's
@@ -362,6 +365,7 @@ type Settings struct {
 	Reconcile       time.Duration
 	Branch, Preview *regexp.Regexp
 	Projection      Projection
+	FailureComment  FailureComment
 	VerifyInterval  time.Duration
 	WebhookSecret   string
 	ManageWebhook   bool
@@ -414,7 +418,7 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 		return s, errors.New("github extension: repo must be owner/name")
 	}
 	s = Settings{Namespace: c.Namespace, Scope: c.Scope, Repo: c.Repo, TrackerRepo: c.Repo, TrackerNS: c.Namespace, TrackIssues: true,
-		Labels: DefaultLabels(), ClosedHorizon: time.Hour, Projection: c.Projection, WebhookSecret: c.WebhookSecret, ManageWebhook: c.ManageWebhook,
+		Labels: DefaultLabels(), ClosedHorizon: time.Hour, Projection: c.Projection, FailureComment: c.FailureComment, WebhookSecret: c.WebhookSecret, ManageWebhook: c.ManageWebhook,
 		TrackPulls: c.TrackPullRequests, AckIssues: c.AcknowledgeIssues, Authors: DefaultAdmitAuthors}
 	if c.Admit != nil {
 		s.Forks = c.Admit.Forks
@@ -496,6 +500,9 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 			return s, errors.New("github extension: projection.verify_seconds must be 10-86400")
 		}
 		s.VerifyInterval = time.Duration(c.Projection.VerifySeconds) * time.Second
+	}
+	if err := c.FailureComment.validate(); err != nil {
+		return s, fmt.Errorf("github extension: %w", err)
 	}
 	if c.BaseBranch != "" {
 		if strings.ContainsAny(c.BaseBranch, " \t\r\n~^:?*[\\") || len(c.BaseBranch) > 255 {

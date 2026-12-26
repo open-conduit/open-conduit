@@ -300,7 +300,7 @@ func (x *Extension) add(e protocol.ConfigEntry, ns string) error {
 	if err != nil {
 		return err
 	}
-	projector, err := NewProjector(ProjectorOptions{Store: x.h.Store, Service: service, Settings: settings, Now: x.now})
+	projector, err := NewProjector(ProjectorOptions{Store: x.h.Store, Service: service, Settings: settings, Now: x.now, Retry: x.h.Retry, Hold: x.h.Hold})
 	if err != nil {
 		return err
 	}

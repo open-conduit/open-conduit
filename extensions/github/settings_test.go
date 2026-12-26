@@ -3,6 +3,7 @@ package github
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -23,6 +24,12 @@ func TestExtensionSettings(t *testing.T) {
 	for _, bad := range []string{`"../release.yml"`, `"release"`, `""`, `"a/b.yml"`} {
 		if _, err := ParseExtension(json.RawMessage(`{"namespace":"github/o/r","scope":"eng","repo":"o/r","workflows":[`+bad+`]}`), nil); err == nil {
 			t.Fatalf("workflows %s accepted", bad)
+		}
+	}
+	for text, ok := range map[string]bool{"Ask in #web.": true, "": true, "  ": false, strings.Repeat("é", maxFailureText): true, strings.Repeat("é", maxFailureText+1): false} {
+		data, _ := json.Marshal(map[string]any{"namespace": "github/o/r", "scope": "eng", "repo": "o/r", "failure_comment": FailureComment{Text: text}})
+		if s, err := ParseExtension(data, nil); (err == nil) != ok || ok && s.FailureComment.Text != text {
+			t.Fatalf("failure_comment of %d bytes: %+v %v", len(text), s.FailureComment, err)
 		}
 	}
 	if ExtensionSettings(json.RawMessage(`{"repo":1}`)) != nil {

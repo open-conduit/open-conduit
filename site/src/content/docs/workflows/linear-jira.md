@@ -59,8 +59,10 @@ To split a team's or project's issues between scopes, give each scope's route a 
 
 1. The agent starts on a newly claimed issue, does the work, pushes and opens a pull request when there is a code host, and ends its turn.
 2. A comment on the issue, the pull request's checks finishing, a review comment or the merge resumes it. A comment that arrives while it works is injected into the running session. Only the people whose issues would be picked up are heard. Anyone else's comment stays in the Work's history, and the agent sees it, marked as not admitted, the next time it reads the issue.
-3. The issue's labels follow the state the agent reports at the end of each turn: `ready-for-review`, `agent-needs-help` or `might-be-done`.
+3. The issue's labels follow the state the agent reports at the end of each turn: `ready-for-review`, `agent-needs-help` or `might-be-done`. An issue also gets `agent-needs-help` when its agent's run failed and nothing will try it again.
 4. To move the issue through your workflow as well, set the entry's `transitions`, mapping each state (`claimed`, `building`, `review`, `help`, `done`, `finished`) to the status to move it to, for example `{"claimed": "In Progress", "review": "In Review"}`. A state you leave out leaves the status alone.
+
+When a run fails and nothing is due to try it again, the issue moves to the status `transitions` gives for `help`, if any, and gets one comment: "I stopped before I finished this, and I won't try again by myself. Someone who runs me can see why." It never says what failed. Fix the cause and [retry the Work](../../guides/operating/); a comment on the issue doesn't start it again. To use words of your own, set the entry's `failure_comment`, for example `{"text": "I'm stuck. Ask in #web."}`. `{"disabled": true}` leaves no comment.
 
 An agent can park its issue until a time comes with the toolbelt's `wait`. Waiting on another issue or pull request, and holding a new issue until something happens, are GitHub-only for now.
 

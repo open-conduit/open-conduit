@@ -15,6 +15,7 @@ func EntryFields(k AuthorKinds) []protocol.FieldDecl {
 		{Name: "closed_horizon_hours", Help: "how long closed issues stay observed", Default: "168"},
 		{Name: "reconcile_seconds", Help: "this entry's reconcile interval, up to closed_horizon_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer"},
 		{Name: "projection", Help: "disabled, verify_seconds (default 900), dry_run"},
+		{Name: "failure_comment", Help: `the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none`},
 		{Name: "webhook_secret", Help: "names a selected scope secret that verifies deliveries"},
 		{Name: "manage_webhook", Help: "create or re-point the service webhook at the listener's public URL (needs admin)"},
 	}

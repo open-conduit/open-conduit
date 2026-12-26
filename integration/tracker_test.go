@@ -233,6 +233,8 @@ type trEnv struct {
 	bb        *bitbuckettest.Fake
 	bbSource  bb.Source
 	bbIngress *bb.Ingress
+	// afterPost runs once a comment is posted and before that is recorded.
+	afterPost func(intent string)
 }
 
 func newTrackerEnv(t *testing.T, make func(*testing.T, *ghClock) *trackerFake, withBitbucket bool) *trEnv {
@@ -286,7 +288,8 @@ func (e *trEnv) open() {
 	}
 	e.service = e.f.service(e.clock.Now)
 	e.adapter = tracker.NewIngress(e.f.settings, e.service, e.clock.Now, tracker.IngressOptions{BatchUnits: 3, Store: store})
-	if e.projector, err = tracker.NewProjector(tracker.ProjectorOptions{Store: store, Service: e.service, Settings: e.f.settings, Now: e.clock.Now}); err != nil {
+	if e.projector, err = tracker.NewProjector(tracker.ProjectorOptions{Store: store, Service: e.service, Settings: e.f.settings, Now: e.clock.Now,
+		Retry: hostRetry(store, e.clock.Now), Hold: hostHold(store, e.clock.Now), AfterPost: e.afterPost}); err != nil {
 		t.Fatal(err)
 	}
 	if e.bb != nil {

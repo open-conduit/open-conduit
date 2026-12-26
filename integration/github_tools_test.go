@@ -3074,6 +3074,34 @@ func hostPending(store storage.Store, now func() time.Time) func(context.Context
 	}
 }
 
+// hostRetry is what follows a Work's failed attempt, as the host serves it
+// (inproc.Host.Retry, state.retry).
+func hostRetry(store storage.Store, now func() time.Time) func(context.Context, domain.ID) (inproc.RetryStatus, bool, error) {
+	return func(ctx context.Context, work domain.ID) (out inproc.RetryStatus, failed bool, err error) {
+		err = storage.View(ctx, store, now(), func(tx storage.Tx) error {
+			var st runtime.RetryState
+			st, failed, err = runtime.RetryStateInTx(tx, work)
+			out = inproc.RetryStatus{Execution: st.FailedExecutionID, Failures: st.FailureCount, Blocked: st.Blocked, Exhausted: st.Exhausted, EligibleAt: st.EligibleAt}
+			return err
+		})
+		return out, failed, err
+	}
+}
+
+// hostHold is what keeps a Work from starting, as the host serves it
+// (inproc.Host.Hold, state.hold).
+func hostHold(store storage.Store, now func() time.Time) func(context.Context, domain.ID) (inproc.HoldStatus, bool, error) {
+	return func(ctx context.Context, work domain.ID) (out inproc.HoldStatus, held bool, err error) {
+		err = storage.View(ctx, store, now(), func(tx storage.Tx) error {
+			var h runtime.Hold
+			h, held, err = runtime.HoldInTx(tx, work)
+			out = inproc.HoldStatus{Kind: h.Kind, Reason: h.Reason, At: h.At}
+			return err
+		})
+		return out, held, err
+	}
+}
+
 // What an agent posts in a dry run isn't kept for later: once the dry run is
 // over, no pass posts what its caller was told wasn't posted.
 func TestGitHubDryRunPostsNothingLater(t *testing.T) {

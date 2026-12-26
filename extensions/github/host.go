@@ -501,7 +501,7 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 			t.showChecks(ctx, checks)
 		}
 	}, Memo: x.sharedMemo, Store: h.Store, Accounts: x.holds})
-	projector, err := NewProjector(ProjectorOptions{Store: h.Store, Client: client, Settings: settings, Now: x.now, Writers: x.clients, Scope: scope, Act: h.Act,
+	projector, err := NewProjector(ProjectorOptions{Store: h.Store, Client: client, Settings: settings, Now: x.now, Writers: x.clients, Scope: scope, Act: h.Act, Retry: h.Retry, Hold: h.Hold,
 		Wake: func() { x.wakeTask("projection") }})
 	if err != nil {
 		return err
