@@ -251,6 +251,7 @@ The core checks include:
 | `non_rederivable` | Deliveries that can't be recovered if they are lost. |
 | `config` | Whether the file matches the active generation. |
 | `grants` | Bindings that lack operations their playbook uses ([toolsets](../toolbelt-management/#toolsets)). |
+| `sandboxes` | Sandbox policies their provider says should change ([doctor](../operator-setup/#doctor)). |
 | `bindings`, `connections` | Whether each has a registered executor or type that fits it. |
 | `pinned_executors` | Attempts whose executor or configuration generation is no longer installed. |
 | `secrets` | Whether each secret resolves, only with `--check-secrets`. |
@@ -268,7 +269,7 @@ Work that is only waiting its turn isn't listed there.
 
 Extensions add checks of their own ([operator setup](../operator-setup/#doctor)).
 
-**With no daemon running**, doctor runs what it can: the configuration, `grants` and the extensions' offline checks.
+**With no daemon running**, doctor runs what it can: the configuration, `grants`, `sandboxes` and the extensions' offline checks.
 It names the checks it skipped.
 
 ### Model credentials

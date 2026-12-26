@@ -334,6 +334,19 @@ func (x *installed) providerTypes(reg *config.Registry) {
 			v = func(json.RawMessage, []string) error { return nil }
 		}
 		reg.Sandboxes[s.Type] = func(raw json.RawMessage) error { return v(raw, nil) }
+		if x.asked() {
+			if reg.SandboxWarnings == nil {
+				reg.SandboxWarnings = map[string]func(json.RawMessage) ([]string, error){}
+			}
+			reg.SandboxWarnings[s.Type] = func(raw json.RawMessage) ([]string, error) {
+				r, err := x.ask()
+				if err != nil {
+					return nil, err
+				}
+				warnings, err := r.SandboxWarnings(s.Type)(raw)
+				return warnings, x.unasked(err)
+			}
+		}
 	}
 	if len(x.m.Provides.Tunnels) > 0 && reg.Tunnels == nil {
 		reg.Tunnels = map[string]func(json.RawMessage) error{}

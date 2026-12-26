@@ -158,6 +158,17 @@ On macOS the proof is the ancestry and the start time: Seatbelt is applied befor
 - **Canonical paths.**
   The host and the provider resolve the symbolic links in every path's longest existing prefix before granting or checking it.
   Every path srt receives is marked literal, so a directory name never reads as a pattern.
+- **Write grants are real paths.**
+  A grant is the directory the policy names, for every launch, so srt refuses a launch (`sandbox_unavailable`) when a `write` entry is a symbolic link, or is reached through one inside another `write` entry or the run directory.
+  The run could replace such a link, and the next launch would follow it.
+  A link above every entry, such as macOS's `/tmp` and `/var`, is followed.
+  The refusal names the link and the real path to put in the policy.
+  What a path leads to is the machine's, not the config's, so the config stays valid: `config check` and doctor's `sandboxes` check warn instead.
+- **Granted directories stay in place.**
+  A run may change anything inside a granted directory, but can't move, remove or replace the directory itself.
+  On Linux each is a mount.
+  On macOS the plan denies writing one name in each (`.open-conduit-kept-in-place`), because srt keeps every directory above a denied path where it is.
+  That covers directories that exist at launch: a run may be the first to make one that doesn't.
 - **Aliases.**
   On Linux the host adds every bind mount of a protected path to the denies.
   Seatbelt and bubblewrap resolve symlinks, `..` and, on macOS, case variants on case-insensitive APFS to the real path.
@@ -195,7 +206,7 @@ On macOS they run on a push to `main` and before a release, not on a pull reques
 
 | Field | Meaning |
 | --- | --- |
-| `write` | Paths the process may write and read. The run directory is always writable. |
+| `write` | Paths the process may write and read, as [real paths](#the-filesystem-policy-survives-symlinks-aliases-and-mounts). The run directory is always writable. |
 | `read.deny`, `read.allow` | Paths it may not read (srt reads broadly by default), on top of the [default denies](#default-denies), and exceptions beneath them. `read.allow` naming a default deny exactly lifts it. |
 | `network.allow` | Host names or `*.domain` it may reach through srt's proxy. Everything else is refused before it is resolved. |
 | `sockets` | Unix sockets it may connect to. Listing a hidden socket ([default denies](#default-denies)) lifts it. |

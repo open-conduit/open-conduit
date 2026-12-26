@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -443,6 +444,165 @@ func TestPlanHoldsPaths(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestPlanRefusesALinkedWrite: a write entry that is a symbolic link, or is
+// reached through one the run could replace, is refused by name with the path
+// to use instead, and that path is granted. A link above every entry is
+// followed, as macOS's /tmp and /var must be.
+func TestPlanRefusesALinkedWrite(t *testing.T) {
+	l := newLab(t, "")
+	root := filepath.Dir(l.state)
+	at := func(p string) string { return filepath.Join(root, p) }
+	for _, d := range []string{"granted", "real/deep", "state/ws/kept"} {
+		if err := os.MkdirAll(at(d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{"link": "real", "granted/in": "../real", "state/ws/cache": "kept"} {
+		if err := os.Symlink(to, at(link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := func(entries ...string) (settings, error) {
+		write, _ := json.Marshal(append([]string{"{workspace}"}, entries...))
+		_, err := l.provider("darwin").Plan(context.Background(), extension.ResourceOwner{}, l.policy(strings.Replace(policy, `["{workspace}"]`, string(write), 1)), l.needs(), l.launch())
+		var s settings
+		if err == nil {
+			raw, _ := os.ReadFile(filepath.Join(l.records, "srt.json"))
+			_ = json.Unmarshal(raw, &s)
+		}
+		return s, err
+	}
+	for _, c := range []struct {
+		name  string
+		write []string
+		// link is the one the refusal names, and use the path it says to put
+		// in the policy, which leads to real.
+		link, use, real string
+	}{
+		{"a link", []string{at("link")}, at("link"), at("real"), at("real")},
+		{"through a link in another entry", []string{at("granted"), at("granted/in/deep")}, at("granted/in"), at("real/deep"), at("real/deep")},
+		{"a link in the workspace", []string{"{workspace}/cache"}, at("state/ws/cache"), "{workspace}/kept", at("state/ws/kept")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := plan(c.write...)
+			if !errors.Is(err, extension.ErrSandboxUnavailable) || !strings.Contains(err.Error(), "symbolic link "+c.link+";") || !strings.Contains(err.Error(), "put the real path, "+c.use+",") {
+				t.Fatalf("%v, want sandbox_unavailable that names %s and says to use %s", err, c.link, c.use)
+			}
+			s, err := plan(append(c.write[:len(c.write)-1:len(c.write)-1], c.use)...)
+			if err != nil || !has(paths(s.Filesystem.AllowWrite), c.real) {
+				t.Errorf("with the real path: %v, granted %q", err, paths(s.Filesystem.AllowWrite))
+			}
+		})
+	}
+	t.Run("a link above every entry", func(t *testing.T) {
+		s, err := plan(at("link/deep"))
+		if err != nil || !has(paths(s.Filesystem.AllowWrite), at("real/deep")) {
+			t.Errorf("%v, granted %q", err, paths(s.Filesystem.AllowWrite))
+		}
+	})
+}
+
+// TestPlanKeepsGrantsInPlace: on macOS the plan denies one name in each granted
+// directory, which has srt keep the directory where it is. A grant nothing is at
+// yet has none, since the run may be the one to make it, and nor does a file;
+// on Linux, where the same deny would make the name, no grant does.
+func TestPlanKeepsGrantsInPlace(t *testing.T) {
+	l := newLab(t, "")
+	root := filepath.Dir(l.state)
+	dir, file, absent := filepath.Join(root, "dir"), filepath.Join(root, "file"), filepath.Join(root, "absent")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pol := strings.Replace(policy, `["{workspace}"]`, `["{workspace}","`+dir+`","`+file+`","`+absent+`"]`, 1)
+	for goos, kept := range map[string][]string{"darwin": {l.ws, dir, l.run}, "linux": nil} {
+		p := srt.New(srt.Options{Binary: l.bin, GOOS: goos, LookPath: func(s string) (string, error) {
+			if s == l.bin {
+				return l.bin, nil
+			}
+			return "/bin/sh", nil
+		}})
+		if _, err := p.Plan(context.Background(), extension.ResourceOwner{}, l.policy(pol), l.needs(), l.launch()); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(l.records, "srt.json"))
+		var s settings
+		_ = json.Unmarshal(raw, &s)
+		var got []string
+		for _, d := range paths(s.Filesystem.DenyWrite) {
+			if filepath.Base(d) == ".open-conduit-kept-in-place" {
+				got = append(got, filepath.Dir(d))
+			}
+		}
+		if !slices.Equal(got, kept) {
+			t.Errorf("%s keeps %q in place, want %q", goos, got, kept)
+		}
+	}
+}
+
+// TestConfigWarnings: before a run, a write entry that every launch will refuse
+// is named by its place in the list, with the path to put there. One that starts
+// with a placeholder can't be told, and a policy that is refused warns of
+// nothing.
+func TestConfigWarnings(t *testing.T) {
+	// A short root, so that a warning has room for both paths.
+	root, err := os.MkdirTemp("/tmp", "ocsw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root, _ = filepath.EvalSymlinks(root)
+	t.Setenv("HOME", root)
+	at := func(p string) string { return filepath.Join(root, p) }
+	long := strings.Repeat("d", 160)
+	for _, d := range []string{"real/deep", long} {
+		if err := os.MkdirAll(at(d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{"link": "real", "loop": "loop", "real/in": "deep", long + "-link": long} {
+		if err := os.Symlink(to, at(link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	warnings := func(write ...string) []string {
+		raw, _ := json.Marshal(map[string]any{"write": write})
+		return srt.New(srt.Options{}).ConfigWarnings(raw)
+	}
+	for _, c := range []struct {
+		write []string
+		at    string
+		says  []string
+	}{
+		{[]string{"{workspace}", at("link")}, "write/1 ", []string{at("real") + " ", at("link") + ")"}},
+		{[]string{at(long + "-link")}, "write/0 ", []string{at(long)}},
+		{[]string{"~/link"}, "write/0 ", []string{at("real") + " "}},
+		{[]string{"{workspace}/x", at("real"), at("real/in")}, "write/2 ", []string{at("real/deep") + " "}},
+		{[]string{at("loop")}, "write/0 ", []string{"can't be checked"}},
+	} {
+		got := warnings(c.write...)
+		if len(got) != 1 || !strings.HasPrefix(got[0], c.at) {
+			t.Errorf("%q warns %q, want one about %s", c.write, got, c.at)
+			continue
+		}
+		if len(got[0]) > 300 {
+			t.Errorf("%q warns with %d characters, more than are shown: %q", c.write, len(got[0]), got[0])
+		}
+		for _, s := range c.says {
+			if !strings.Contains(got[0], s) {
+				t.Errorf("%q warns %q, want it to say %q", c.write, got[0], s)
+			}
+		}
+	}
+	for _, write := range [][]string{{"{workspace}", at("real"), at("link/deep"), at("absent")}, {"relative", at("link")}} {
+		if got := warnings(write...); len(got) != 0 {
+			t.Errorf("%q warns %q, want nothing", write, got)
+		}
+	}
 }
 
 // TestPlanTerminalAndLoopback: on macOS a process that needs terminals, or to

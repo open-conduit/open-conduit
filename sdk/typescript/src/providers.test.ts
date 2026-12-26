@@ -1125,6 +1125,38 @@ function referenceSandbox(
   };
 }
 
+test("a sandbox's warnings cross when asked for, and never refuse a policy", async () => {
+  const warned = async (type: string, config: unknown, warnings = true) => {
+    const h = await testHost(
+      extension("cage", { version: "0" })
+        .sandboxProvider("warned", {
+          ...referenceSandbox(),
+          warnings: (c) =>
+            c.write.flatMap((w, i) =>
+              w === "/link" ? [`write/${i} is a symbolic link`] : [],
+            ),
+        })
+        .sandboxProvider("broken", {
+          ...referenceSandbox(),
+          warnings: () => Promise.reject(new Error("ENOENT")),
+        })
+        .sandboxProvider("plain", referenceSandbox()),
+    );
+    return h.call("validate", { kind: "sandbox", type, config, warnings });
+  };
+  assert.deepEqual(await warned("warned", { write: ["/tmp", "/link"] }), {
+    warnings: ["write/1 is a symbolic link"],
+  });
+  assert.deepEqual(await warned("warned", { write: ["/tmp"] }), {});
+  assert.deepEqual(await warned("plain", { write: ["/link"] }), {});
+  await assert.rejects(warned("warned", { write: ["/link", "relative"] }));
+  // Asked only whether the policy is valid, as when a daemon loads its config,
+  // it never looks for warnings, so failing to can't refuse the policy.
+  assert.deepEqual(await warned("warned", { write: ["/link"] }, false), {});
+  assert.deepEqual(await warned("broken", { write: ["/tmp"] }, false), {});
+  await assert.rejects(warned("broken", { write: ["/tmp"] }));
+});
+
 const sandboxFixture = {
   policy: { config: { write: ["/tmp/out"] }, paths: { workspace: "/ws/1" } },
   needs: { write: ["/ws/1/build", "/tmp/out"] },

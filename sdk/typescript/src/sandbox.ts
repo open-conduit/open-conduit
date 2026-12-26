@@ -106,6 +106,15 @@ export interface SandboxProviderSpec<S extends Type<unknown>> {
    * reported only as invalid.
    */
   validate?: (config: Infer<S>) => void | Promise<void>;
+  /**
+   * What should change in a policy that is valid, such as one every launch on
+   * this machine would refuse (extension.ConfigWarner). config check and doctor
+   * show each sentence. It may name a path found on this machine, but never
+   * echoes a config value, which could be a secret. Only those two ask, so it
+   * may read the disk: a policy is never refused because this threw or was
+   * slow, and doctor then says the policy wasn't checked.
+   */
+  warnings?: (config: Infer<S>) => string[] | Promise<string[]>;
   plan: (
     r: SandboxPlanRequest<Infer<S>>,
     ctx: SandboxContext,
@@ -115,7 +124,11 @@ export interface SandboxProviderSpec<S extends Type<unknown>> {
 
 /** @internal */
 export interface SandboxHandler {
-  validate: (config: unknown) => Promise<void>;
+  /** Refuses a policy that isn't valid, and answers its warnings when asked for them. */
+  validate: (
+    config: unknown,
+    warnings: boolean,
+  ) => Promise<{ warnings?: string[] }>;
   serve: (
     method: string,
     raw: unknown,
@@ -131,7 +144,7 @@ export function sandboxHandler<S extends Type<unknown>>(
 ): SandboxHandler {
   const schema = spec.config;
   return {
-    validate: async (raw) => {
+    validate: async (raw, asked) => {
       const c = raw ?? {};
       if (schema !== undefined && !matches(schema, c)) {
         const diagnostics = diagnose(schema, c);
@@ -144,6 +157,9 @@ export function sandboxHandler<S extends Type<unknown>>(
         if (err instanceof ConfigError) throw err;
         throw new ProtocolError(Code.Invalid, "invalid sandbox config");
       }
+      if (!asked) return {};
+      const warnings = (await spec.warnings?.(c as Infer<S>)) ?? [];
+      return warnings.length > 0 ? { warnings } : {};
     },
     serve: async (method, raw, ctx) => {
       switch (method) {

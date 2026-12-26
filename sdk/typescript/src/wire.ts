@@ -396,6 +396,8 @@ export const ValidateParams = t.object(
     resource: t.optional(t.boolean()),
     // For kind sources only: the entry as configure would send it.
     entry: t.optional(ConfigEntry),
+    // For kind sandbox only: asks what should change in a valid policy as well.
+    warnings: t.optional(t.boolean()),
   },
   open,
 );

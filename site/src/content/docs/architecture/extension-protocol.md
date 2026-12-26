@@ -875,7 +875,8 @@ Some kinds ask for more, and only of a declaration that says it answers:
 | `executor_probe` | `executors[].version_probe` | the command that shows the executor's program is installed and which version it is, with the variables it runs with in a container | `{probe: {argv, env}}`, or no `probe` | A failed call gives no probe. |
 | `executor_needs` | `executors[].launch_needs` | what every confined launch of an executor `config` needs | `{needs}`, or none | A failed call gives none, so nothing is refused that the launch itself wouldn't check. |
 | `executor_folder` | `executors[].folder_config` | the binding's executor `config` adapted to an included folder | `{config}` | `invalid_config`: a binding is never stored unadapted. |
-| `connection`, `resource`, `sandbox`, `container`, `tunnel`, `backup_destination`, `verifier` | the type | whether that type's config is valid | | The object is refused. |
+| `sandbox` | `sandboxes[]` | whether a sandbox policy is valid | with `warnings: true` in the call, optionally `{warnings}`, sentences about a valid policy that should change | The binding or entry is refused. A failed call for warnings refuses nothing. |
+| `connection`, `resource`, `container`, `tunnel`, `backup_destination`, `verifier` | the type | whether that type's config is valid | | The object is refused. |
 
 A `binding` refusal's message names the rule and never echoes a config value.
 A handler gets the executor's `capabilities` so it can accept an executor for what it runs, such as `no_process`, rather than by name.
@@ -889,6 +890,9 @@ The `resource_sandbox` check is asked only for a binding that declares a sandbox
   A binding a scope inherits unchanged warns once.
   At most eight are shown, each on one line and capped at 300 characters.
   They need no manifest declaration.
+  A sandbox provider's cover extension entries too, and doctor's `sandboxes` check asks for them again, so they can say what is wrong on this machine, such as a path every launch would refuse.
+  They may name a path found there, but never echo the config.
+  The host asks for them in a call of their own (`warnings: true`), so one that is slow or fails never has a valid policy refused; doctor then says the policy wasn't checked.
 - **Modes.**
   The executor's mode feeds the sandbox check and the mode warning: `config check` warns when the resource names a mode the executor's request overrides ([workspaces](../workspaces/#modes-from-the-real-github-needs)).
 - **Playbooks.**
