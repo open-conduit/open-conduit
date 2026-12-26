@@ -82,6 +82,7 @@ import {
   type Event,
   EventAcceptParams,
   ExecutorKnownParams,
+  ExecutionAnsweredParams,
   PersistRecoveryParams,
   OwnerStatusParams,
   type Payload,
@@ -583,6 +584,7 @@ export class TestHost {
     string,
     {
       persist: Persist | undefined;
+      answered: (() => void) | undefined;
       err: unknown;
       confine: { sandbox: boolean; container: boolean };
     }
@@ -1813,8 +1815,8 @@ export class TestHost {
     );
     return testExecutor(name, {
       call: (method, p, signal) => this.#conn.call(method, p, signal),
-      open: (run, persist, confine) => {
-        const r = { persist, err: undefined as unknown, confine };
+      open: (run, persist, answered, confine) => {
+        const r = { persist, answered, err: undefined as unknown, confine };
         this.#runs.set(run, r);
         return { persistErr: () => r.err };
       },
@@ -2855,6 +2857,13 @@ export class TestHost {
           run.err = err;
           throw new ProtocolError(Code.Conflict, "persistence refused");
         }
+        return {};
+      }
+      case "execution.answered": {
+        const run = this.#runs.get(params(ExecutionAnsweredParams, raw).run_id);
+        if (run === undefined)
+          throw new ProtocolError(Code.Conflict, "unknown run");
+        run.answered?.();
         return {};
       }
       case "executor.known": {

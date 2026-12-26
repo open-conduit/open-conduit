@@ -266,6 +266,7 @@ export {
   OperationError,
   ProtocolError,
   NoCapacityError,
+  OutageError,
   ConfigError,
   CredentialRefusal,
   SecretRefusal,

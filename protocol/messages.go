@@ -477,6 +477,12 @@ type PersistRecoveryParams struct {
 	RunID string  `json:"run_id"`
 	State Payload `json:"state"`
 }
+
+// ExecutionAnsweredParams says the service a run's account is with has
+// answered (extension.RunRequest.Answered).
+type ExecutionAnsweredParams struct {
+	RunID string `json:"run_id"`
+}
 type ResourceAcquireParams struct {
 	RunID  string  `json:"run_id"`
 	Mode   string  `json:"mode,omitempty"`

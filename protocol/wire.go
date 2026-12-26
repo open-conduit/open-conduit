@@ -358,15 +358,18 @@ type RetryStatus struct {
 
 // HoldStatus is what keeps a Work from starting, as state.hold returns it
 // (null for Work nothing holds). Kind is what placed the hold: usage_limit for
-// Work whose account is at its usage limit, budget, gate, admission or
-// capacity, or "" for a person's. With Until, the Work is tried by itself
-// then; without, something else has to end the hold. ResetsAt is, for a usage
+// Work whose account is at its usage limit, outage for Work that a service it
+// can't run without didn't answer, budget, gate, admission or capacity, or ""
+// for a person's. With Until, the Work is tried by itself then (for an outage,
+// it or other Work held for it, and past while one is trying); without,
+// something else has to end the hold. ResetsAt is, for a usage
 // limit, the reset the provider gave, and for capacity when the cause ends, if
 // who refused the launch said.
 //
 // ReasonCode is, for capacity, that refusal's own word for why, and Detail its
 // text, which is fit to show to the person who asked (Reason is for an
-// operator). A refusal that named no code has neither.
+// operator). A refusal that named no code has neither. An outage's are
+// provider_unavailable and which service isn't answering.
 type HoldStatus struct {
 	Kind       string     `json:"kind,omitempty"`
 	Reason     string     `json:"reason,omitempty"`
@@ -919,8 +922,9 @@ type ExecutionContext struct {
 }
 
 // RunRequest is extension.RunRequest without its callbacks: PersistRecovery
-// is execution.persist_recovery and the resource broker is resource.*, both
-// addressed by the run ID the host assigns to this call.
+// is execution.persist_recovery, Answered is execution.answered and the
+// resource broker is resource.*, all addressed by the run ID the host assigns
+// to this call.
 type RunRequest struct {
 	Work      Work             `json:"work"`
 	Execution Execution        `json:"execution"`
@@ -934,7 +938,7 @@ func FromRunRequest(r extension.RunRequest) RunRequest {
 }
 
 // Extension returns the request without callbacks; the receiving side
-// installs PersistRecovery and Resources.
+// installs PersistRecovery, Answered and Resources.
 func (r RunRequest) Extension() extension.RunRequest {
 	return extension.RunRequest{Work: r.Work.Domain(), Execution: r.Execution.Domain(), Trigger: r.Trigger.Domain(), Inputs: ToEvents(r.Inputs), Context: extension.ExecutionContext{Config: r.Context.Config.Domain(), Secrets: r.Context.Secrets, ContainerHome: r.Context.ContainerHome, ToolbeltEndpoint: r.Context.ToolbeltEndpoint, ToolbeltToken: r.Context.ToolbeltToken, ToolbeltTokenFile: r.Context.ToolbeltTokenFile, ToolbeltDir: r.Context.ToolbeltDir, PlaybookDir: r.Context.PlaybookDir, Env: r.Context.Env, HostEnv: r.Context.HostEnv}}
 }
@@ -972,6 +976,7 @@ type Result struct {
 	RetryAfter     bool             `json:"retry_after,omitempty"`
 	RetryResetAt   *time.Time       `json:"retry_reset_at,omitempty"`
 	Limit          *UsageLimit      `json:"limit,omitempty"`
+	Outage         *Outage          `json:"outage,omitempty"`
 	Plan           *PlanUsage       `json:"plan,omitempty"`
 	Permanent      bool             `json:"permanent,omitempty"`
 	ConsumedInputs []string         `json:"consumed_inputs,omitempty"`
@@ -983,6 +988,12 @@ type Result struct {
 type UsageLimit struct {
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
 	Class    string     `json:"class,omitempty"`
+}
+
+// Outage says the service a failed turn's account is with didn't answer
+// (extension.Outage).
+type Outage struct {
+	Service string `json:"service,omitempty"`
 }
 
 // PlanUsage is how much of its account's plan a turn was told is used
@@ -1037,6 +1048,9 @@ func FromResult(r extension.Result) Result {
 	if r.Limit != nil {
 		out.Limit = &UsageLimit{ResetsAt: r.Limit.ResetsAt, Class: r.Limit.Class}
 	}
+	if r.Outage != nil {
+		out.Outage = &Outage{Service: r.Outage.Service}
+	}
 	out.Plan = fromPlanUsage(r.Plan)
 	out.Permanent = r.Permanent
 	for _, id := range r.ConsumedInputs {
@@ -1054,6 +1068,9 @@ func (r Result) Extension() extension.Result {
 	}
 	if r.Limit != nil {
 		out.Limit = &extension.UsageLimit{ResetsAt: r.Limit.ResetsAt, Class: r.Limit.Class}
+	}
+	if r.Outage != nil {
+		out.Outage = &extension.Outage{Service: r.Outage.Service}
 	}
 	out.Plan = r.Plan.extension()
 	out.Permanent = r.Permanent

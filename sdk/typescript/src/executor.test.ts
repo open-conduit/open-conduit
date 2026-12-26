@@ -444,6 +444,61 @@ describe("executor", () => {
     );
   });
 
+  it("carries an outage on a failure only", () => {
+    const away: ExecutorResult = {
+      outcome: { kind: "failed" },
+      outage: { service: "Anthropic" },
+    };
+    assert.equal(invalidResult(away), "");
+    const wire = wireResult(away);
+    assert.deepEqual(wire.outage, { service: "Anthropic" });
+    assert.deepEqual(fromWireResult(wire).outage, { service: "Anthropic" });
+    const unnamed = wireResult({ ...away, outage: {} });
+    assert.deepEqual(unnamed.outage, {});
+    assert.deepEqual(fromWireResult(unnamed).outage, {});
+    for (const bad of [
+      { permanent: true },
+      { limit: {} },
+      { outcome: { kind: "completed" as const } },
+      { outage: { service: "a\nb" } },
+    ])
+      assert.notEqual(invalidResult({ ...away, ...bad }), "");
+  });
+
+  it("tells the host its account's service answered", async () => {
+    const ext = extension("acme", { version: "0" }).executor("acme", {
+      capabilities: { toolbelt: "none" },
+      run: async (r) => {
+        await r.persistRecovery({ schema: "acme.v1", data: {} });
+        await r.answered();
+        return { wait: async () => ({ outcome: { kind: "completed" } }) };
+      },
+      recover: async () => {
+        throw new ProtocolError(Code.NotAdoptable);
+      },
+    });
+    const h = await testHost(ext);
+    after(() => h.close());
+    let answers = 0;
+    const x = h.executor("acme");
+    const run = await x.run(
+      auto("e"),
+      () => {},
+      () => answers++,
+    );
+    assert.equal(answers, 1);
+    assert.equal((await run.wait()).outcome.kind, "completed");
+    // A host that refuses the call costs the turn nothing.
+    const refused = await x.run(
+      auto("e2"),
+      () => {},
+      () => {
+        throw new ProtocolError(Code.MethodNotFound, "execution.answered");
+      },
+    );
+    assert.equal((await refused.wait()).outcome.kind, "completed");
+  });
+
   it("refuses a control the manifest doesn't declare without calling", async () => {
     const h = await testHost(reference().ext);
     after(() => h.close());

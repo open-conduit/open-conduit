@@ -100,7 +100,7 @@ func TestKVLayoutTransitions(t *testing.T) {
 
 func TestErrorCodesRoundTrip(t *testing.T) {
 	reset := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
-	for _, err := range []error{extension.ErrInvalid, extension.ErrUnsupported, extension.ErrUnauthorized, extension.ErrUndeclared, storage.ErrNotFound, storage.ErrConflict, extension.ErrNotAdoptable, extension.ErrAdoptionUnavailable, extension.ErrNotAccepting, extension.ErrNothingToAttach, extension.ErrNotLive, extension.ErrResourceSetup, extension.ErrResourceNotFound, extension.ErrResourceExhausted, extension.ErrResourceVersion, extension.ErrNoContinuity, extension.ErrSandboxDenied, extension.ErrSandboxUnavailable, extension.ErrContainerRunning, extension.ErrContainerUnconfirmed, extension.ErrSiteUnavailable, extension.ErrSiteGone} {
+	for _, err := range []error{extension.ErrInvalid, extension.ErrUnsupported, extension.ErrUnauthorized, extension.ErrUndeclared, storage.ErrNotFound, storage.ErrConflict, extension.ErrNotAdoptable, extension.ErrAdoptionUnavailable, extension.ErrNotAccepting, extension.ErrNothingToAttach, extension.ErrNotLive, extension.ErrResourceSetup, extension.ErrResourceNotFound, extension.ErrResourceExhausted, extension.ErrResourceVersion, extension.ErrOutage, extension.ErrNoContinuity, extension.ErrSandboxDenied, extension.ErrSandboxUnavailable, extension.ErrContainerRunning, extension.ErrContainerUnconfirmed, extension.ErrSiteUnavailable, extension.ErrSiteGone} {
 		e := protocol.Encode(errors.Join(errors.New("context"), err))
 		if got := protocol.Decode(e.Code, e.Message, e.ResetAt); !errors.Is(got, err) {
 			t.Errorf("%v crossed as %v", err, got)
@@ -130,6 +130,12 @@ func TestErrorCodesRoundTrip(t *testing.T) {
 	var limit extension.RetryHintProvider
 	if pool.Code != protocol.CodeNoCapacity || !errors.As(got, &refusal) || refusal.Reason != "all nodes full" || refusal.RetryAt == nil || !refusal.RetryAt.Equal(reset) || !refusal.InUse || refusal.ReasonCode != "runner_minutes" || refusal.EndsAt == nil || !refusal.EndsAt.Equal(ends) || refusal.Provider != "" || errors.As(got, &limit) {
 		t.Errorf("a pool's refusal crossed as %+v, decoded %v", pool, got)
+	}
+	// So does an outage which service it was, however it was wrapped.
+	away := protocol.Encode(fmt.Errorf("fetch main: %w", &extension.OutageError{Service: "github.com", Reason: "HTTP 503"}))
+	var outage *extension.OutageError
+	if got := protocol.DecodeError(*away); away.Code != protocol.CodeServiceUnavailable || !errors.As(got, &outage) || *outage != (extension.OutageError{Service: "github.com", Reason: "HTTP 503"}) || !errors.Is(got, extension.ErrOutage) {
+		t.Errorf("an outage crossed as %+v, decoded %v", away, got)
 	}
 	// A capacity refusal keeps the provider's advice across the boundary.
 	full := protocol.Encode(fmt.Errorf("%w: not enough disk space; free space, then retry", extension.ErrResourceExhausted))

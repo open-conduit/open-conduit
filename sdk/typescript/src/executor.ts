@@ -159,6 +159,15 @@ export interface ExecutorResult {
    */
   limit?: { resetsAt?: Date | string; class?: string };
   /**
+   * A failed outcome because the service the turn's account is with didn't
+   * answer: it couldn't be reached, cut the connection off, or said the fault
+   * was its own (an HTTP 408 or 5xx). `service` is what a sentence calls it.
+   * Open Conduit holds the Work, spending no retry, and tries again, one Work
+   * of the account (`account`) at a time, until the service answers or has been
+   * away for a day. What the agent's own commands and calls met is never one.
+   */
+  outage?: { service?: string };
+  /**
    * How much of its account's plan the turn was told is used, on any outcome.
    * Open Conduit keeps the latest for each account (`account`) and shows it
    * with its age. Leave it out when the provider said nothing: that is never
@@ -363,6 +372,13 @@ export interface AttemptRequest<C = unknown> {
    * after run returned, to save newer state.
    */
   persistRecovery(state: Payload): Promise<void>;
+  /**
+   * Says that the service the attempt's account is with has answered this
+   * turn, so that Work held because it didn't (a result's `outage`) goes on
+   * now rather than when the turn ends. Call it at the first answer. It never
+   * rejects, and calling it again changes nothing.
+   */
+  answered(): Promise<void>;
   /** The binding's resource provider, when it declares one. */
   resources?: ResourceBroker;
   /** The binding's process sandbox, when it names one (capability sandbox). */
@@ -704,6 +720,12 @@ export function invalidResult(r: ExecutorResult): string {
   if (r.limit !== undefined && (!failed || r.permanent))
     return "a usage limit on anything but a failure that can be tried again";
   if (!shown(r.limit?.class ?? "")) return "usage limit class";
+  if (
+    r.outage !== undefined &&
+    (!failed || r.permanent || r.limit !== undefined)
+  )
+    return "an outage on anything but a failure that can be tried again";
+  if (!shown(r.outage?.service ?? "")) return "outage service";
   const seen = new Set<string>();
   for (const id of r.consumedInputs ?? []) {
     if (typeof id !== "string" || id === "" || seen.has(id))
@@ -816,6 +838,8 @@ export function wireResult(r: ExecutorResult): Result {
       ...(r.limit.class ? { class: r.limit.class } : {}),
     };
   }
+  if (r.outage !== undefined)
+    out.outage = r.outage.service ? { service: r.outage.service } : {};
   if (r.plan !== undefined) {
     const plan = wirePlan(r.plan);
     if (plan) out.plan = plan;
@@ -856,6 +880,8 @@ export function fromWireResult(r: Result): ExecutorResult {
       ...(r.limit.resets_at ? { resetsAt: r.limit.resets_at } : {}),
       ...(r.limit.class ? { class: r.limit.class } : {}),
     };
+  if (r.outage)
+    out.outage = r.outage.service ? { service: r.outage.service } : {};
   if (r.plan)
     out.plan = {
       readAt: r.plan.read_at,
@@ -1030,7 +1056,7 @@ function containerBroker(host: Host, run: string): ContainerBroker {
 
 const done = (v: unknown) => v ?? {};
 
-// persist_recovery answers an empty object.
+// persist_recovery and answered answer an empty object.
 const anything = t.any();
 
 /** The handler of one declared executor, refusing a spec whose capabilities its handlers don't back. */
@@ -1139,6 +1165,13 @@ export function executorHandler<S extends Type<unknown>>(
           { run_id: run, state },
           anything,
         );
+      },
+      answered: async () => {
+        // A host from before the method refuses it, and learns the same from
+        // the result.
+        await ctx.host
+          .call("execution.answered", { run_id: run }, anything)
+          .catch(() => undefined);
       },
       ...(req.context.resources ? { resources: broker(ctx.host, run) } : {}),
       ...(req.context.sandbox && c.sandbox

@@ -115,7 +115,7 @@ var Methods = []Method{
 
 	// Executors.
 	{Name: "executor.run", Direction: HostToExtension, Provides: "executors", Contract: []string{"extension.Executor.Run", "extension.RunRequest", "extension.ExecutionContext"}},
-	{Name: "executor.wait", Direction: HostToExtension, Lane: LaneHeld, Provides: "executors", Contract: []string{"extension.RunHandle.Wait", "extension.Result", "extension.UsageLimit", "extension.PlanUsage", "extension.RetryHintProvider"}},
+	{Name: "executor.wait", Direction: HostToExtension, Lane: LaneHeld, Provides: "executors", Contract: []string{"extension.RunHandle.Wait", "extension.Result", "extension.UsageLimit", "extension.Outage", "extension.PlanUsage", "extension.RetryHintProvider"}},
 	{Name: "executor.recover", Direction: HostToExtension, Lane: LaneControl, Provides: "executors", Contract: []string{"extension.Executor.Recover"}},
 	{Name: "executor.resume", Direction: HostToExtension, Provides: "executors.resume", Contract: []string{"extension.ResumeExecutor.Resume"}},
 	{Name: "executor.interrupt", Direction: HostToExtension, Lane: LaneControl, Provides: "executors.interrupt", Contract: []string{"extension.InterruptExecutor.Interrupt"}},
@@ -133,6 +133,7 @@ var Methods = []Method{
 	{Name: "executor.continuity", Direction: HostToExtension, Provides: "executors.continuity", Contract: []string{"extension.ContinuityExecutor.Continuity"}},
 	{Name: "executor.clear_continuity", Direction: HostToExtension, Provides: "executors.continuity", Contract: []string{"extension.ContinuityExecutor.ClearContinuity"}},
 	{Name: "execution.persist_recovery", Direction: ExtensionToHost, Provides: "executors", Contract: []string{"extension.RunRequest.PersistRecovery"}},
+	{Name: "execution.answered", Direction: ExtensionToHost, Provides: "executors", Contract: []string{"extension.RunRequest.Answered"}},
 
 	// Resources: the broker an executor sees, and providers.
 	{Name: "resource.acquire", Direction: ExtensionToHost, Provides: "executors.workspace", Contract: []string{"extension.ResourceBroker.Acquire"}},
@@ -143,7 +144,7 @@ var Methods = []Method{
 	{Name: "container.adopt", Direction: ExtensionToHost, Provides: "executors.container", Contract: []string{"extension.ContainerBroker.Adopt"}},
 	{Name: "container.reattach", Direction: ExtensionToHost, Provides: "executors.container", Contract: []string{"extension.ContainerBroker.Reattach"}},
 	{Name: "resource.lookup", Direction: ExtensionToHost, Provides: "executors.workspace", Contract: []string{"extension.ResourceBroker.Lookup"}},
-	{Name: "provider.acquire", Direction: HostToExtension, Provides: "resources", Contract: []string{"extension.ResourceProvider.Acquire"}},
+	{Name: "provider.acquire", Direction: HostToExtension, Provides: "resources", Contract: []string{"extension.ResourceProvider.Acquire", "extension.OutageError"}},
 	{Name: "provider.lookup", Direction: HostToExtension, Provides: "resources", Contract: []string{"extension.ResourceProvider.Lookup"}},
 	{Name: "provider.refresh", Direction: HostToExtension, Provides: "resources.refresh", Contract: []string{"extension.ResourceRefresher.Refresh", "extension.ResourceRefresh", "extension.ResourceVersion"}},
 	{Name: "provider.read", Direction: HostToExtension, Provides: "resources.read", Contract: []string{"extension.ResourceReader.ReadResource", "extension.ResourceRead"}},

@@ -850,6 +850,11 @@ func (s *Server) executor(ctx context.Context, method string, raw json.RawMessag
 			// metadata after Run returned (adoption under a new lease).
 			return s.conn.Call(context.Background(), "execution.persist_recovery", protocol.PersistRecoveryParams{RunID: run, State: protocol.FromPayload(state)}, nil)
 		}
+		r.Answered = func() {
+			// A host from before the method refuses it, and learns the same
+			// from the result.
+			_ = s.conn.Call(context.Background(), "execution.answered", protocol.ExecutionAnsweredParams{RunID: run}, nil)
+		}
 		if p.Request.Context.Resources {
 			r.Context.Resources = &broker{conn: s.conn, run: run}
 		}

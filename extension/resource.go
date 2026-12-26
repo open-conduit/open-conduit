@@ -484,7 +484,10 @@ type ResourceUnsavedReporter interface {
 // Acquire is idempotent per owner and mode: acquiring again (a resumed segment
 // or a retried launch) returns the same lease and never duplicates the
 // resource. A provider durably records a lease before creating anything, so a
-// crash at any point leaves a lease Reconcile can find. Lookup returns an
+// crash at any point leaves a lease Reconcile can find. When a service it can't
+// do without didn't answer (a Git host that is down), it leaves nothing and
+// refuses with an OutageError, so the Work waits for the service instead of
+// spending its retries. Lookup returns an
 // existing lease owned by the caller and never creates one. Reconcile releases
 // leases whose owners finished, applies retention, retries failed cleanup and
 // must be safe to call repeatedly and after restart.

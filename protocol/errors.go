@@ -30,6 +30,9 @@ type Error struct {
 	// (extension.NoCapacityError's).
 	ReasonCode string
 	EndsAt     *time.Time
+	// Service is carried by CodeServiceUnavailable
+	// (extension.OutageError.Service).
+	Service string
 	// Diagnostics are carried by a CodeInvalid answer to validate: the
 	// owner's own reasons for refusing a config object
 	// (extension.ConfigError), which the host passes through.
@@ -167,6 +170,14 @@ func Encode(err error) *Error {
 		}
 		return out
 	}
+	if errors.Is(err, extension.ErrOutage) {
+		out := &Error{Code: CodeServiceUnavailable, Message: CodeServiceUnavailable}
+		var outage *extension.OutageError
+		if errors.As(err, &outage) {
+			out.Message, out.Service = outage.Reason, outage.Service
+		}
+		return out
+	}
 	var hint extension.RetryHintProvider
 	if errors.As(err, &hint) {
 		return &Error{Code: CodeRetryAfter, Message: "retryable executor limit", ResetAt: hint.RetryHint().ResetAt}
@@ -229,6 +240,8 @@ func DecodeError(e Error) error {
 		return RetryAfter{&Error{Code: e.Code, Message: e.Message, ResetAt: e.ResetAt}}
 	case e.Code == CodeNoCapacity:
 		return &extension.NoCapacityError{Reason: e.Message, RetryAt: e.ResetAt, InUse: e.InUse, ReasonCode: e.ReasonCode, EndsAt: e.EndsAt}
+	case e.Code == CodeServiceUnavailable:
+		return &extension.OutageError{Service: e.Service, Reason: e.Message}
 	case Known(e.Code):
 		return &Error{Code: e.Code, Message: e.Message}
 	}
@@ -238,7 +251,7 @@ func DecodeError(e Error) error {
 // Known reports whether code is one of the protocol's own codes.
 func Known(code string) bool {
 	switch code {
-	case CodeMethodNotFound, CodeCausalLimit, CodeNoCapacity, CodeRetryAfter, CodeReentrant, CodeOverloaded, CodeShuttingDown, CodeInternal, CodeSchema, CodeKVDowngrade:
+	case CodeMethodNotFound, CodeCausalLimit, CodeNoCapacity, CodeServiceUnavailable, CodeRetryAfter, CodeReentrant, CodeOverloaded, CodeShuttingDown, CodeInternal, CodeSchema, CodeKVDowngrade:
 		return true
 	}
 	// A code that carries a public error is always the protocol's: read as an
