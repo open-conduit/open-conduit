@@ -73,7 +73,7 @@ type Registry struct {
 	Sandboxes map[string]func(json.RawMessage) error
 	// SandboxWarnings optionally ask a provider what should change in a
 	// policy it accepts (SandboxWarnings). An error is a provider that gave
-	// no answer.
+	// no answer (UnaskedError) or failed.
 	SandboxWarnings map[string]func(json.RawMessage) ([]string, error)
 	// Containers are the registered container providers, each with a
 	// check of its own part of a binding's container config. The config's

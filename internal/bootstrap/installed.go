@@ -343,7 +343,8 @@ func (x *installed) providerTypes(reg *config.Registry) {
 				if err != nil {
 					return nil, err
 				}
-				return r.SandboxWarnings(s.Type)(raw)
+				warnings, err := r.SandboxWarnings(s.Type)(raw)
+				return warnings, x.unasked(err)
 			}
 		}
 	}

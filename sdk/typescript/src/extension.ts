@@ -2601,7 +2601,11 @@ export class Server {
           return r === undefined ? {} : r.validate(p);
         }
         if (p.kind === "sandbox")
-          return (await served.sandboxes.get(p.type)?.validate(p.config)) ?? {};
+          return (
+            (await served.sandboxes
+              .get(p.type)
+              ?.validate(p.config, p.warnings ?? false)) ?? {}
+          );
         if (p.kind === "tunnel")
           await served.tunnels.get(p.type)?.validate(p.config);
         if (p.kind === "backup_destination")

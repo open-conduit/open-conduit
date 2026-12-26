@@ -145,20 +145,38 @@ func (warningSandbox) ConfigWarnings(json.RawMessage) []string {
 	return []string{"write/0 is a symbolic link"}
 }
 
+// brokenSandbox can't say what it would warn of.
+type brokenSandbox struct{ extension.SandboxProvider }
+
+func (brokenSandbox) ConfigWarnings(json.RawMessage) []string { panic("no such path") }
+
 // TestSandboxConfigWarnings: validate with kind sandbox answers a provider's
-// ConfigWarner warnings as an executor's are, and one without the interface
-// gives none (the negative control).
+// ConfigWarner warnings when it is asked for them, and one without the interface
+// gives none (the negative control). Asked only whether a policy is valid, it
+// never looks for any, so one that fails to can't have the policy refused.
 func TestSandboxConfigWarnings(t *testing.T) {
 	host, _, _ := serve(t, &sdk.Extension{Manifest: manifest(),
-		Sandboxes: map[string]extension.SandboxProvider{"warned": warningSandbox{}, "plain": struct{ extension.SandboxProvider }{}}})
+		Sandboxes: map[string]extension.SandboxProvider{"warned": warningSandbox{}, "plain": struct{ extension.SandboxProvider }{}, "broken": brokenSandbox{}}})
 	ctx := context.Background()
 	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	for typ, want := range map[string][]string{"warned": {"write/0 is a symbolic link"}, "plain": nil} {
+	for _, c := range []struct {
+		typ   string
+		asked bool
+		want  []string
+		fails bool
+	}{
+		{"warned", true, []string{"write/0 is a symbolic link"}, false},
+		{"plain", true, nil, false},
+		{"broken", true, nil, true},
+		{"warned", false, nil, false},
+		{"broken", false, nil, false},
+	} {
 		var out protocol.ValidateResult
-		if err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateSandbox, Type: typ, Config: json.RawMessage(`{}`)}, &out); err != nil || !slices.Equal(out.Warnings, want) {
-			t.Errorf("%s warned %q (%v), want %q", typ, out.Warnings, err, want)
+		err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateSandbox, Type: c.typ, Config: json.RawMessage(`{}`), Warnings: c.asked}, &out)
+		if (err != nil) != c.fails || !slices.Equal(out.Warnings, c.want) {
+			t.Errorf("%s, asked for warnings %v: %q (%v), want %q", c.typ, c.asked, out.Warnings, err, c.want)
 		}
 	}
 }

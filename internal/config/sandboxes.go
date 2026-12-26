@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 )
@@ -12,20 +13,24 @@ import (
 // extension entry that has the policy. One a scope inherits unchanged is
 // reported once, at the scope that declares it. Disabled scopes are left out.
 //
-// unasked are the providers that gave no answer, each asked only once: nothing
-// is known of their policies.
-func SandboxWarnings(s *Snapshot, reg Registry) (warnings, unasked []string) {
+// unchecked are the providers that couldn't say of every policy of theirs. One
+// that gives no answer at all is not asked again.
+func SandboxWarnings(s *Snapshot, reg Registry) (warnings, unchecked []string) {
 	if s == nil {
 		return nil, nil
 	}
+	silent := map[string]bool{}
 	ask := func(at string, box *Sandbox) {
 		warn := reg.SandboxWarnings[box.Provider]
-		if warn == nil || slices.Contains(unasked, box.Provider) {
+		if warn == nil || silent[box.Provider] {
 			return
 		}
 		found, err := warn(box.Config)
 		if err != nil {
-			unasked = append(unasked, box.Provider)
+			silent[box.Provider] = errors.As(err, new(*UnaskedError))
+			if !slices.Contains(unchecked, box.Provider) {
+				unchecked = append(unchecked, box.Provider)
+			}
 			return
 		}
 		for _, w := range found {
@@ -52,7 +57,7 @@ func SandboxWarnings(s *Snapshot, reg Registry) (warnings, unasked []string) {
 			}
 		}
 	}
-	return warnings, unasked
+	return warnings, unchecked
 }
 
 func sameSandbox(a, b *Sandbox) bool {

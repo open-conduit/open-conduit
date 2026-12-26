@@ -140,13 +140,20 @@ type ValidateParams struct {
 	Resource bool   `json:"resource,omitempty"`
 	// Entry is, for kind sources only, the entry as configure would send it.
 	Entry *ConfigEntry `json:"entry,omitempty"`
+	// Warnings, for kind sandbox only, asks what should change in a valid
+	// policy as well (ValidateResult.Warnings). The answer can depend on the
+	// machine and take reading its disk, so without it a provider looks at the
+	// policy alone: a daemon validates every policy when it loads its config,
+	// and must not refuse one because a warning failed or was slow.
+	Warnings bool `json:"warnings,omitempty"`
 }
 
 // ValidateResult is the answer to validate: empty for a check, the mode
 // for kinds resource_mode and executor_mode, the playbook for kind
 // executor_playbook, the probe for kind executor_probe, the needs for kind
 // executor_needs, the adapted config for kind executor_folder, and for
-// kinds executor and sandbox the
+// kind executor, and for kind sandbox when they are asked for
+// (ValidateParams.Warnings), the
 // warnings config check shows about a valid config (extension.ConfigWarner),
 // which never echo config values.
 // For kinds extension and route, Describe optionally says what a valid

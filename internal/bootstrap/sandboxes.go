@@ -12,15 +12,15 @@ import (
 // (config.SandboxWarnings): what each provider says should change in a policy
 // it accepts, such as one that every launch on this machine would refuse.
 func sandboxesCheck(s *config.Snapshot, reg config.Registry) runtime.Check {
-	warnings, unasked := config.SandboxWarnings(s, reg)
-	unchecked := "policies not checked, because their provider isn't running or didn't answer: " + strings.Join(unasked, ", ")
+	warnings, unsaid := config.SandboxWarnings(s, reg)
+	unchecked := "policies not checked, because their provider isn't running, failed or didn't answer: " + strings.Join(unsaid, ", ")
 	switch {
 	case len(warnings) > 0:
-		if len(unasked) > 0 {
+		if len(unsaid) > 0 {
 			warnings = append(warnings, unchecked)
 		}
 		return runtime.Check{Name: "sandboxes", Status: runtime.CheckWarn, Code: "policy_warnings", Detail: "sandbox policies to change; each says how", Items: warnings}
-	case len(unasked) > 0:
+	case len(unsaid) > 0:
 		return runtime.Check{Name: "sandboxes", Status: runtime.CheckWarn, Code: "unchecked", Detail: unchecked}
 	}
 	return runtime.Check{Name: "sandboxes", Status: runtime.CheckOK, Code: "ok", Detail: "no sandbox policy needs a change"}

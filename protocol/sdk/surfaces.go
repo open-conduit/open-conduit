@@ -53,7 +53,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if w, ok := s.ext.Executors[p.Type].(extension.ConfigWarner); ok && p.Kind == protocol.ValidateExecutor {
 			return protocol.ValidateResult{Warnings: w.ConfigWarnings(p.Config)}, nil
 		}
-		if w, ok := s.ext.Sandboxes[p.Type].(extension.ConfigWarner); ok && p.Kind == protocol.ValidateSandbox {
+		if w, ok := s.ext.Sandboxes[p.Type].(extension.ConfigWarner); ok && p.Kind == protocol.ValidateSandbox && p.Warnings {
 			return protocol.ValidateResult{Warnings: w.ConfigWarnings(p.Config)}, nil
 		}
 		var out protocol.ValidateResult
