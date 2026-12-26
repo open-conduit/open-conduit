@@ -2389,8 +2389,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	data := mustJSON(out)
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodGet {
-		sum := sha256.Sum256(data)
-		etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+		// GitHub's tag covers who asks too, so a new token's is another one for
+		// the same answer.
+		sum := sha256.Sum256(append([]byte(r.Header.Get("Accept")+":"+r.Header.Get("Authorization")+":"), data...))
+		etag := `W/"` + hex.EncodeToString(sum[:]) + `"`
 		w.Header().Set("ETag", etag)
 		if r.Header.Get("If-None-Match") == etag {
 			s.notMod++

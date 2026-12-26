@@ -1,11 +1,17 @@
 package github_test
 
 import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	gh "github.com/open-conduit/open-conduit/extensions/github"
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
 )
 
@@ -62,6 +68,58 @@ func TestReadingAnIdleRepositoryEachMinuteCostsNextToNothing(t *testing.T) {
 				t.Fatalf("%d requests in an hour, %d counted; want %d and %d", requests, counted, tc.requests, tc.counted)
 			}
 		})
+	}
+}
+
+// An App's second pass over a repository where nothing changed is answered 304
+// throughout, and so is one with the next token, whose ETags are all different.
+func TestAnAppsNextTokenPaysForNoListingAgain(t *testing.T) {
+	f := newFixture(t, `,"track_pull_requests":true`)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.fake.AddApp("42", &key.PublicKey)
+	f.fake.Advance(30 * time.Minute) // to f.now, which tokens expire by
+	f.fake.SetTokenTTL(20 * time.Minute)
+	cfg, err := gh.ParseConnection([]byte(`{"api_url":"` + f.fake.URL + `","auth":"app","app_id":"42"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	clock := func() time.Time { return f.now }
+	client, err := gh.NewClient(cfg, func(context.Context, string) (string, error) { return keyPEM, nil }, gh.ClientOptions{Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.in = gh.NewIngress(f.in.Settings(), client, clock, gh.IngressOptions{BatchUnits: 1000, PageBudget: time.Minute})
+	f.fake.AddComment(f.fake.OpenIssue("Header", "", alice), alice, "hello")
+	for i := range 10 {
+		sha := "sha" + strconv.Itoa(i)
+		f.fake.AddReview(f.fake.OpenPull("Fix "+strconv.Itoa(i), "", "agent/issue-1", sha, alice), alice, "COMMENTED", "nice")
+		f.fake.SetCheck(sha, "build", "completed", "success")
+	}
+	f.scan(t)
+	for _, tokens := range []int{1, 2} {
+		if tokens == 2 {
+			f.now = f.now.Add(20 * time.Minute) // within the hour the listings ask from
+			f.fake.Advance(20 * time.Minute)
+		}
+		made, free := len(f.fake.Requests()), f.fake.NotModified()
+		f.scan(t)
+		var reads []string
+		for _, r := range f.fake.Requests()[made:] {
+			// Signing in isn't a listing.
+			if strings.HasPrefix(r, "GET ") && !strings.HasSuffix(r, "/installation") {
+				reads = append(reads, r)
+			}
+		}
+		if got := f.fake.InstallationTokensIssued(); got != tokens {
+			t.Fatalf("%d tokens minted, want %d", got, tokens)
+		}
+		if free = f.fake.NotModified() - free; len(reads) < 40 || free != len(reads) {
+			t.Errorf("with token %d, %d of %d reads were answered 304:\n%s", tokens, free, len(reads), strings.Join(reads, "\n"))
+		}
 	}
 }
 

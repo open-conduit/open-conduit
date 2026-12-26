@@ -227,13 +227,13 @@ func TestEachClientBringsRoomInTheCache(t *testing.T) {
 	b := NewBudgets()
 	one, two := newTransport(nil, "api.github.com", nil, b), newTransport(nil, "api.github.com", nil, b)
 	fill := func() int {
-		for i := range 3 * cacheSize {
-			b.kept.store(&cached{key: strconv.Itoa(i)})
+		for i := range 3 * 8 {
+			b.kept.store(weighing(strconv.Itoa(i), clientRoom/8))
 		}
-		return b.kept.order.Len()
+		return b.kept.bytes
 	}
-	if n := fill(); n != 2*cacheSize {
-		t.Fatalf("two clients keep %d answers", n)
+	if n := fill(); n != 2*clientRoom {
+		t.Fatalf("two clients keep %d bytes", n)
 	}
 	runtime.KeepAlive(two)
 	two = nil
@@ -247,8 +247,8 @@ func TestEachClientBringsRoomInTheCache(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	if n := fill(); n != cacheSize {
-		t.Fatalf("one client keeps %d answers", n)
+	if n := fill(); n != clientRoom {
+		t.Fatalf("one client keeps %d bytes", n)
 	}
 	runtime.KeepAlive(one)
 }
