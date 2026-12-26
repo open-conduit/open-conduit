@@ -3,7 +3,6 @@ package schedule
 import (
 	"encoding/json"
 	"errors"
-	"sort"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -84,6 +83,9 @@ func EndedRunsInTx(tx storage.Tx, now time.Time, limit int) ([]Ended, error) {
 func endedRunsInTx(tx storage.Tx, works []domain.Work, now time.Time, limit int) ([]Ended, error) {
 	var out []Ended
 	for _, w := range works {
+		if len(out) >= limit {
+			return out, nil
+		}
 		if w.Kind != WorkKind {
 			continue
 		}
@@ -106,20 +108,15 @@ func endedRunsInTx(tx storage.Tx, works []domain.Work, now time.Time, limit int)
 		} else if !errors.Is(err, storage.ErrNotFound) {
 			return nil, err
 		}
-		xs, err := tx.ListExecutions(w.ID)
+		// Only the runs after the checkpoint: the job's Work keeps every run
+		// it ever had, and announced ones are of no use here.
+		xs, err := tx.QueryExecutions(storage.ExecutionQuery{WorkID: w.ID, Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: last}, Limit: limit - len(out)})
 		if err != nil {
 			return nil, err
 		}
-		sort.Slice(xs, func(i, j int) bool { return xs[i].Attempt < xs[j].Attempt })
 		for _, x := range xs {
-			if x.Attempt <= last {
-				continue
-			}
 			if !x.State.Terminal() {
 				break
-			}
-			if len(out) >= limit {
-				return out, nil
 			}
 			e := Ended{Scope: w.ScopeID, Parent: x.TriggerID, Work: w.ID, Attempt: x.Attempt}
 			if typ, ok := runType(x.State); ok {

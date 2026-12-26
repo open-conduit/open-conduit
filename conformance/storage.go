@@ -110,6 +110,7 @@ func StorageCases() []StorageCase {
 		{"unrouted_input_follows_work_attempts_and_keys", unroutedInput},
 		{"work_queries_select_order_page_and_count", workQueries},
 		{"execution_queries_select_order_and_page", executionQueries},
+		{"attempts_page_by_number", attemptPages},
 		{"view_reads_committed_state_alongside_writes", viewAlongsideWrites},
 		{"finished_attempt_takes_its_stopped_turns_artifacts", finishedArtifacts},
 		{"referenced_artifacts_follow_attempts", referencedArtifacts},
@@ -2989,6 +2990,97 @@ func workQueries(s storage.Store) error {
 			}
 			if g := fmt.Sprintf("%d %v %v %v", f.Count, f.ScopeIDs, f.Sources, f.Executors); g != q.want {
 				return fmt.Errorf("work facets %s: got %q, want %q", q.label, g, q.want)
+			}
+		}
+		return nil
+	})
+}
+
+// attemptPages checks QueryExecutions in the orders by attempt: one Work's
+// attempts by number, whatever order they were created in or their IDs come
+// in, either way, from a cursor and up to a limit, narrowed as in any order;
+// that such a query must name its Work; and that LatestAttempt follows a
+// transaction's own writes.
+func attemptPages(s storage.Store) error {
+	c := NewClock()
+	t0 := c.Now()
+	if err := seed(s, c); err != nil {
+		return err
+	}
+	latest := func(tx storage.Tx, want domain.ID, label string) error {
+		x, ok, err := storage.LatestAttempt(tx, "a")
+		if err != nil || x.ID != want || ok != (want != "") {
+			return fmt.Errorf("the latest attempt %s: got %q %v (%v), want %q", label, x.ID, ok, err, want)
+		}
+		return nil
+	}
+	// Twelve attempts of a, so that a/10 comes before a/2 as text, each
+	// created before the one it follows: the clock steps back.
+	const attempts = 12
+	for n := uint32(1); n <= attempts; n++ {
+		if err := s.Transact(context.Background(), storage.Guard{Now: t0.Add(time.Hour - time.Duration(n)*time.Minute)}, func(tx storage.Tx) error {
+			if n == 1 {
+				for _, id := range []domain.ID{"a", "b"} {
+					if err := tx.PutWork(domain.Work{ID: id, Kind: "test.objective", ScopeID: "scope", State: domain.WorkReady}, 0); err != nil {
+						return err
+					}
+				}
+				if err := latest(tx, "", "before the first"); err != nil {
+					return err
+				}
+				if err := tx.PutExecution(domain.Execution{ID: "b/1", WorkID: "b", ExecutorBinding: "run", Attempt: 1, State: domain.ExecutionPending, TriggerID: "trigger"}, 0); err != nil {
+					return err
+				}
+			}
+			x := domain.Execution{ID: domain.ID(fmt.Sprintf("a/%d", n)), WorkID: "a", ExecutorBinding: "run", Attempt: n, State: domain.ExecutionPending, TriggerID: "trigger"}
+			if err := tx.PutExecution(x, 0); err != nil {
+				return err
+			}
+			if err := latest(tx, x.ID, "in the transaction that wrote it"); err != nil || n == attempts {
+				return err
+			}
+			x.State = domain.ExecutionCancelled
+			return tx.PutExecution(x, 1)
+		}); err != nil {
+			return err
+		}
+	}
+	return transact(s, c, func(tx storage.Tx) error {
+		up, down := storage.ExecutionAttempt, storage.ExecutionAttemptDesc
+		after := func(n uint32) *storage.ExecutionKey { return &storage.ExecutionKey{Attempt: n} }
+		pending := []domain.ExecutionState{domain.ExecutionPending}
+		for _, q := range []struct {
+			q           storage.ExecutionQuery
+			want, label string
+		}{
+			{storage.ExecutionQuery{WorkID: "a", Order: up}, "1 2 3 4 5 6 7 8 9 10 11 12", "first to last"},
+			{storage.ExecutionQuery{WorkID: "a", Order: down}, "12 11 10 9 8 7 6 5 4 3 2 1", "last to first"},
+			{storage.ExecutionQuery{WorkID: "a", Order: down, Limit: 1}, "12", "the latest"},
+			{storage.ExecutionQuery{WorkID: "a", Order: up, After: after(9)}, "10 11 12", "after one"},
+			{storage.ExecutionQuery{WorkID: "a", Order: up, After: after(9), Limit: 2}, "10 11", "a page after one"},
+			{storage.ExecutionQuery{WorkID: "a", Order: down, After: after(3)}, "2 1", "after one, last to first"},
+			{storage.ExecutionQuery{WorkID: "a", Order: up, After: after(0), Limit: 1}, "1", "after none"},
+			{storage.ExecutionQuery{WorkID: "a", Order: up, After: after(12)}, "", "after the last"},
+			{storage.ExecutionQuery{WorkID: "a", Order: up, States: pending}, "12", "of a state"},
+			{storage.ExecutionQuery{WorkID: "a", Order: up, ScopeID: "other"}, "", "of another scope"},
+			{storage.ExecutionQuery{WorkID: "a", Order: up, Within: []domain.ID{"scope"}, Limit: 2}, "1 2", "within its scope"},
+			{storage.ExecutionQuery{WorkID: "missing", Order: down}, "", "of a Work that isn't there"},
+		} {
+			xs, err := tx.QueryExecutions(q.q)
+			var got []string
+			for _, x := range xs {
+				if x.WorkID != q.q.WorkID {
+					return fmt.Errorf("attempts by number, %s: one of %s", q.label, x.WorkID)
+				}
+				got = append(got, fmt.Sprint(x.Attempt))
+			}
+			if g := strings.Join(got, " "); err != nil || g != q.want {
+				return fmt.Errorf("attempts by number, %s: got %q (%v), want %q", q.label, g, err, q.want)
+			}
+		}
+		for _, order := range []storage.ExecutionOrder{up, down} {
+			if _, err := tx.QueryExecutions(storage.ExecutionQuery{Order: order, Limit: 1}); !errors.Is(err, storage.ErrInvalid) {
+				return fmt.Errorf("attempts by number of no Work: %v, want %v", err, storage.ErrInvalid)
 			}
 		}
 		return nil

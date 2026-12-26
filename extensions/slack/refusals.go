@@ -67,17 +67,19 @@ func (p *Projector) tellRefused(tx storage.Tx, r slackRefusal, id string, work, 
 		return nil
 	}
 	if cause == "" {
-		xs, err := tx.ListExecutions(work)
+		var from domain.Execution
+		var err error
+		if execution == "" {
+			from, err = latestAttempt(tx, work)
+		} else if from, err = tx.Execution(execution); errors.Is(err, storage.ErrNotFound) {
+			err = nil
+		}
 		if err != nil {
 			return err
 		}
-		var from domain.Execution
-		for _, x := range xs {
-			if x.ID == execution || execution == "" && x.Attempt >= from.Attempt {
-				from = x
-			}
+		if from.WorkID == work {
+			cause = from.TriggerID
 		}
-		cause = from.TriggerID
 	}
 	scope := domain.ID(p.Settings().Scope)
 	if cause != "" {

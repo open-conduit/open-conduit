@@ -422,6 +422,81 @@ func TestStoreWorkReadsFollowWhatTheySelect(t *testing.T) {
 	}
 }
 
+// sdk.Store pages one Work's attempts by number through state.executions, so
+// the host sends those asked for, however many the Work has had, and every one
+// of more than fit a message when all are (#1700). A host that predates the
+// pages sends them all whatever it is asked, and gets the same answers: it is
+// the negative control, and fails the bound.
+func TestStorePagesAttempts(t *testing.T) {
+	const attempts = 2500
+	numbers := func(from, to uint32) (out []uint32) {
+		for n := from; n <= to; n++ {
+			out = append(out, n)
+		}
+		return out
+	}
+	latest := storage.ExecutionQuery{Order: storage.ExecutionAttemptDesc, Limit: 1}
+	for _, c := range []struct {
+		name string
+		q    storage.ExecutionQuery
+		want []uint32
+	}{
+		{"the latest", latest, []uint32{attempts}},
+		{"those after one", storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: attempts - 3}}, numbers(attempts-2, attempts)},
+		{"a page after one", storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: 7}, Limit: 5}, numbers(8, 12)},
+		{"none after the last", storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: attempts}}, nil},
+		{"none before the first", storage.ExecutionQuery{Order: storage.ExecutionAttemptDesc, After: &storage.ExecutionKey{}}, nil},
+		{"more than a page of the host's", storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: 10}, Limit: 1200}, numbers(11, 1210)},
+		{"every one", storage.ExecutionQuery{Order: storage.ExecutionAttempt}, numbers(1, attempts)},
+	} {
+		for _, unpaged := range []bool{false, true} {
+			var got []uint32
+			var listed int
+			opts := []sdktest.Option{sdktest.WithScopes(domain.Scope{ID: "s1"}), sdktest.WithWorks(domain.Work{ID: "job", Kind: "acme.job", ScopeID: "s1", State: domain.WorkReady}, domain.Work{ID: "other", Kind: "acme.job", ScopeID: "s1", State: domain.WorkReady}),
+				sdktest.WithExecutions(domain.Execution{ID: "other/1", WorkID: "other", Attempt: 1, State: domain.ExecutionPending})}
+			for n := uint32(1); n <= attempts; n++ {
+				opts = append(opts, sdktest.WithExecutions(domain.Execution{ID: domain.ID(fmt.Sprintf("job/%d", n)), WorkID: "job", Attempt: n, State: domain.ExecutionCompleted}))
+			}
+			if unpaged {
+				opts = append(opts, sdktest.WithUnpagedExecutions())
+			}
+			q := c.q
+			q.WorkID = "job"
+			h := sdktest.New(t, task(func(ctx context.Context, h *sdk.Host) error {
+				return sdk.NewStore(h).Transact(ctx, storage.Guard{}, func(tx storage.Tx) error {
+					xs, err := tx.QueryExecutions(q)
+					for _, x := range xs {
+						got = append(got, x.Attempt)
+					}
+					if err != nil || len(c.want) < attempts {
+						return err
+					}
+					all, err := tx.ListExecutions("job")
+					listed = len(all)
+					return err
+				})
+			}), opts...)
+			if err := h.RunTask(context.Background(), "acme-sync"); err != nil {
+				t.Fatalf("%s, unpaged %v: %v", c.name, unpaged, err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("%s, unpaged %v: got %d attempts %v, want %d", c.name, unpaged, len(got), got, len(c.want))
+			}
+			if len(c.want) == attempts {
+				if listed != attempts {
+					t.Errorf("unpaged %v: ListExecutions listed %d attempts, want all %d", unpaged, listed, attempts)
+				}
+				continue
+			}
+			if read := h.RecordsRead(); !unpaged && read != len(c.want) {
+				t.Errorf("%s: the host sent %d attempts, want the %d asked for", c.name, read, len(c.want))
+			} else if unpaged && read < attempts && c.name != "none before the first" {
+				t.Errorf("negative control: %s: a host without pages sent only %d attempts; the bound catches nothing", c.name, read)
+			}
+		}
+	}
+}
+
 // The protocol carries no filter for a key and those beneath it, so sdk.Store
 // selects by one itself, over what the host sends: the Work owning it, however
 // far into a long list, and the newest of one Work's Events that carry it.

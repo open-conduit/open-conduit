@@ -67,8 +67,8 @@ func (t runReadsTx) ListWorks() ([]domain.Work, error) {
 
 // seededRun is what a run in the history is told apart by.
 type seededRun struct {
-	id, scope, kind, state string
-	at                     time.Time
+	id, work, scope, kind, state string
+	at                           time.Time
 }
 
 // seedRuns gives s a history of 600 runs, ten made at each instant, all
@@ -117,7 +117,7 @@ func seedRuns(t *testing.T, s storage.Store, now time.Time) []seededRun {
 							return err
 						}
 					}
-					runs = append(runs, seededRun{string(x.ID), string(w.ScopeID), w.Kind, string(x.State), at})
+					runs = append(runs, seededRun{string(x.ID), string(w.ID), string(w.ScopeID), w.Kind, string(x.State), at})
 				}
 				return nil
 			})
@@ -218,6 +218,10 @@ func runPagesReadOnlyTheirRuns(t *testing.T, on storage.Store) {
 				{list: "executions"},
 				{list: "executions", filter: "state=pending"},
 				{list: "executions", filter: "scope_id=team-b&state=cancelled"},
+				// One Work's list reads that Work's runs, every one of which
+				// it goes on to list.
+				{list: "executions", filter: "work_id=work/07", unindexed: true},
+				{list: "runs", filter: "work_id=work/07&sort=-created", unindexed: true},
 			} {
 				q, err := url.ParseQuery(f.filter)
 				if err != nil {
@@ -231,6 +235,9 @@ func runPagesReadOnlyTheirRuns(t *testing.T, on storage.Store) {
 				for n := 1; n <= 2; n++ {
 					readRuns, readWorks = 0, 0
 					_, next := page(reader.c, f.list, q)
+					if scan && q.Has("work_id") {
+						break // Its own runs are all there is to read either way.
+					}
 					if over := readRuns > limit+1 || readWorks > limit+1; over && !scan && !f.unindexed {
 						t.Errorf("%s: page %d read %d runs and %d Work, want at most %d of each", name, n, readRuns, readWorks, limit+1)
 					} else if !over && scan {
@@ -260,7 +267,7 @@ func runPagesReadOnlyTheirRuns(t *testing.T, on storage.Store) {
 				is := func(name, value string) bool { return !q.Has(name) || q.Get(name) == value }
 				var want []seededRun
 				for _, r := range history {
-					if slices.Contains(reader.sees, r.scope) && is("scope_id", r.scope) && is("state", r.state) && is("work_kind", r.kind) {
+					if slices.Contains(reader.sees, r.scope) && is("scope_id", r.scope) && is("state", r.state) && is("work_kind", r.kind) && is("work_id", r.work) {
 						want = append(want, r)
 					}
 				}

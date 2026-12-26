@@ -132,17 +132,11 @@ func (c *Control) controlEvent(ctx context.Context, tx storage.Tx, w domain.Work
 // noLiveAttempt refuses Work with a pending or running attempt; parked
 // attempts are allowed only when allowParked.
 func noLiveAttempt(tx storage.Tx, work domain.ID, allowParked bool) error {
-	xs, err := tx.ListExecutions(work)
-	if err != nil {
+	x, err := unfinishedAttemptInTx(tx, work)
+	if err != nil || x == nil || allowParked && x.State == domain.ExecutionParked {
 		return err
 	}
-	for _, x := range xs {
-		if x.State.Terminal() || allowParked && x.State == domain.ExecutionParked {
-			continue
-		}
-		return ErrNotEligible
-	}
-	return nil
+	return ErrNotEligible
 }
 
 // Rebind changes the binding of ready Work's queued input (and of its retry
@@ -249,16 +243,13 @@ func (c *Control) Rebind(ctx context.Context, workID domain.ID, expected domain.
 // from in a new one. Its wait is over already, or the Work wouldn't be ready,
 // and what ended that is queued.
 func retireParkedInTx(tx storage.Tx, work, moved domain.ID) error {
-	xs, err := tx.ListExecutions(work)
+	x, err := unfinishedAttemptInTx(tx, work)
 	if err != nil {
 		return err
 	}
-	for _, x := range xs {
-		if x.State != domain.ExecutionParked {
-			continue
-		}
+	if x != nil && x.State == domain.ExecutionParked {
 		x.State, x.Outcome = domain.ExecutionCancelled, nil
-		if err = tx.PutExecution(x, x.Revision); err != nil {
+		if err = tx.PutExecution(*x, x.Revision); err != nil {
 			return err
 		}
 		state, err := attemptState(tx, x.ID)
@@ -750,17 +741,11 @@ func (c *Control) InterruptWork(ctx context.Context, workID domain.ID, expected 
 		if w.State != domain.WorkRunning {
 			return storage.ErrConflict
 		}
-		xs, e := tx.ListExecutions(w.ID)
+		target, e := unfinishedAttemptInTx(tx, w.ID)
 		if e != nil {
 			return e
 		}
-		var target *domain.Execution
-		for i := range xs {
-			if xs[i].State == domain.ExecutionRunning {
-				target = &xs[i]
-			}
-		}
-		if target == nil {
+		if target == nil || target.State != domain.ExecutionRunning {
 			return storage.ErrConflict
 		}
 		attempt, e := attemptState(tx, target.ID)

@@ -631,6 +631,11 @@ The extension never supplies that identity.
   `order` (`created`, `-created`, `updated`, `-updated`), `cursor` (`{at, id}`, the last Work's position in that order) and `limit` (at most 1000; none asks for every Work selected) page it.
   `correlation` (`{source, external_id}`) reads the one Work owning that key.
   A host that predates a field ignores it and lists more, so keep only what your query matches.
+- **`state.executions`** (`id` the Work) with `paged` answers `{executions, next}`: the Work's attempts by number, those after the one numbered `after`, in `order` (`attempt`, or `-attempt` for the latest first), at most `limit` of them.
+  A Work that runs on a schedule has an attempt for every run it ever had, so ask only for those you need.
+  `next` is there only when the page stopped short of what you asked for, at 1000 attempts or about 8 MiB; send it back as `after`.
+  Without `paged`, the answer is an array of every attempt, refused as `invalid` when they pass the message bound.
+  A host that predates pages answers that array whatever it is asked, so keep only the attempts you asked for.
 - **`state.execution`** (`id` the attempt) and **`state.delivery`** (`source`, `delivery_id`) read one attempt and one Event.
   An attempt of Work outside the extension's reach, or an Event of another scope, is not found.
 - **`state.waits`** is a Work's Waits, in the extension's scopes.

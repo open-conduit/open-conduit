@@ -696,20 +696,13 @@ func (t *transaction) PutExecution(x domain.Execution, expected domain.Revision)
 		if x.State != domain.ExecutionPending || x.Lease != (domain.Lease{}) {
 			return storage.ErrInvalid
 		}
-		xs, err := t.ListExecutions(x.WorkID)
+		// Only the latest can be unfinished: each began once the one before
+		// it had finished, and one_active_attempt holds the table to it.
+		latest, found, err := storage.LatestAttempt(t, x.WorkID)
 		if err != nil {
 			return err
 		}
-		var latest uint32
-		for _, other := range xs {
-			if !other.State.Terminal() {
-				return storage.ErrConflict
-			}
-			if other.Attempt > latest {
-				latest = other.Attempt
-			}
-		}
-		if latest == ^uint32(0) || x.Attempt != latest+1 {
+		if found && !latest.State.Terminal() || latest.Attempt == ^uint32(0) || x.Attempt != latest.Attempt+1 {
 			return storage.ErrConflict
 		}
 	} else {
@@ -832,14 +825,11 @@ func (t *transaction) Claim(id domain.ID, owner string, ttl time.Duration) (doma
 	if x.Lease.Owner != "" && t.now.Before(x.Lease.ExpiresAt) {
 		return fail(storage.ErrClaimed)
 	}
-	xs, err := t.ListExecutions(x.WorkID)
-	if err != nil {
+	// x isn't finished, and only a Work's latest attempt can be so.
+	if latest, _, err := storage.LatestAttempt(t, x.WorkID); err != nil {
 		return fail(err)
-	}
-	for _, other := range xs {
-		if other.ID != id && !other.State.Terminal() {
-			return fail(storage.ErrClaimed)
-		}
+	} else if latest.ID != id {
+		return fail(storage.ErrClaimed)
 	}
 	if w.State != domain.WorkRunning {
 		if !domain.WorkTransition(w.State, domain.WorkRunning) {

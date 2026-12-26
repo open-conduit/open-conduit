@@ -90,17 +90,14 @@ func (t *Tools) record(ctx context.Context, a extension.Authority, raw domain.Pa
 	var binding string
 	var scope domain.Scope
 	if err := t.store.Transact(ctx, storage.Guard{Now: t.now()}, func(tx storage.Tx) error {
-		// The caller's own Work's executions: one read, in process or over
-		// the wire, where a lookup by execution alone lists every Work's.
-		xs, err := tx.ListExecutions(a.WorkID)
+		x, err := tx.Execution(a.ExecutionID)
 		if err != nil {
 			return err
 		}
-		i := slices.IndexFunc(xs, func(x domain.Execution) bool { return x.ID == a.ExecutionID })
-		if i < 0 {
+		if x.WorkID != a.WorkID {
 			return storage.ErrNotFound
 		}
-		binding = xs[i].ExecutorBinding
+		binding = x.ExecutorBinding
 		scope, err = tx.Scope(a.ScopeID)
 		return err
 	}); err != nil {

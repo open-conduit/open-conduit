@@ -117,8 +117,15 @@ func TestUnroutedReadsSearchIndexes(t *testing.T) {
 	keys := []domain.CorrelationKey{{Source: "github", ExternalID: "1"}, {Source: "slack", ExternalID: "2"}}
 	for _, target := range []storage.InputTarget{{Work: "w", Keys: keys}, {Work: "w"}, {Keys: keys[:1]}} {
 		for _, bounds := range [][2]uint64{{0, 0}, {10, 500}} {
-			query, args := unroutedInput(target, []string{"x1", "x2"}, bounds[0], bounds[1])
+			query, args := unroutedInput(target, []string{"x1", "x2"}, false, bounds[0], bounds[1])
 			check(fmt.Sprintf("UnroutedInput %+v %v", target, bounds), query, args)
+			// A Work with too many attempts to name has the unrouted events
+			// that name one read instead.
+			if target.Work == "" {
+				continue
+			}
+			query, args = unroutedInput(target, nil, true, bounds[0], bounds[1])
+			check(fmt.Sprintf("UnroutedInput of many attempts %+v %v", target, bounds), query, args)
 		}
 	}
 	query, args := unroutedOfType([]string{"core.retry.due", domain.TypeExecutionTimeout})

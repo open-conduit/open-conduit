@@ -110,18 +110,27 @@ func (s *Scheduler) takesTurn(tx storage.Tx, scope domain.ID, binding string) (b
 }
 
 // hadTurnInTx reports whether Work has had an attempt other than a job's. It
-// reads the attempts only of Work whose latest one was a job.
+// reads the attempts only of Work whose latest one was a job, from the first
+// until it finds one that wasn't.
 func (s *Scheduler) hadTurnInTx(tx storage.Tx, w domain.Work) (bool, error) {
 	if w.LatestExecutor == "" || s.pool(w.LatestExecutor) == GlobalPool {
 		return w.LatestExecutor != "", nil
 	}
-	xs, err := tx.ListExecutions(w.ID)
-	for _, x := range xs {
-		if s.pool(x.Executor) == GlobalPool {
-			return true, err
+	q := storage.ExecutionQuery{WorkID: w.ID, Order: storage.ExecutionAttempt, Limit: 20}
+	for {
+		xs, err := tx.QueryExecutions(q)
+		if err != nil {
+			return false, err
 		}
+		if slices.ContainsFunc(xs, func(x domain.Execution) bool { return s.pool(x.Executor) == GlobalPool }) {
+			return true, nil
+		}
+		if len(xs) < q.Limit {
+			return false, nil
+		}
+		last := storage.KeyOf(xs[len(xs)-1])
+		q.After = &last
 	}
-	return false, err
 }
 
 // finishFirstWaitsInTx reports whether finish first can make Work wait: it is

@@ -680,9 +680,12 @@ func (h holdsValidText) QueryExecutions(q ExecutionQuery) ([]domain.Execution, e
 	if q.After != nil && !validIDs(q.After.ID) {
 		return nil, ErrInvalid
 	}
+	if !q.Valid() {
+		return nil, ErrInvalid
+	}
 	states, within := only(q.States), only(q.Within)
 	if !validIDs(q.WorkID, q.ScopeID) || len(q.States) > 0 && len(states) == 0 {
-		return h.Tx.QueryExecutions(ExecutionQuery{Order: q.Order, Within: []domain.ID{}})
+		return h.Tx.QueryExecutions(ExecutionQuery{Within: []domain.ID{}})
 	}
 	q.States, q.Within = states, within
 	return h.Tx.QueryExecutions(q)

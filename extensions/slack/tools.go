@@ -198,23 +198,17 @@ func failed(what, binding string, st IntentState) error {
 	return refuse("slack_refused", "Slack refused the %s (%s)", what, st.Code)
 }
 
-// caller is the calling attempt's Work and stored Execution. The Execution
-// is read within its own Work's: one read, where a lookup by execution alone
-// lists every Work's.
+// caller is the calling attempt's Work and stored Execution.
 func caller(tx storage.Tx, a extension.Authority) (domain.Work, domain.Execution, error) {
 	w, err := tx.Work(a.WorkID)
 	if err != nil || w.ScopeID != a.ScopeID {
 		return w, domain.Execution{}, extension.ErrUnauthorized
 	}
-	xs, err := tx.ListExecutions(a.WorkID)
-	if err != nil {
+	x, err := tx.Execution(a.ExecutionID)
+	if err != nil || x.WorkID != a.WorkID {
 		return w, domain.Execution{}, extension.ErrUnauthorized
 	}
-	i := slices.IndexFunc(xs, func(x domain.Execution) bool { return x.ID == a.ExecutionID })
-	if i < 0 {
-		return w, domain.Execution{}, extension.ErrUnauthorized
-	}
-	return w, xs[i], nil
+	return w, x, nil
 }
 
 // bound is the thread a call acts in, resolved from durable state: at first

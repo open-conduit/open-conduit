@@ -28,6 +28,12 @@ const retentionDoneNamespace = "core.retention.done"
 // Work again.
 const retentionCountedNamespace = "core.retention.counted"
 
+// retentionThroughNamespace holds, for a Work that isn't done, the number of
+// the attempt up to which every one has a ledger entry. A sweep reads only
+// those after it, so sweeping live Work costs the attempts it keeps and not
+// every attempt it ever had.
+const retentionThroughNamespace = "core.retention.through"
+
 // retentionPendingNamespace lists the ledger entries whose content is not
 // yet fully released, keyed like the ledger, so a sweep reads those and not
 // every expiration ever made. retentionIndexKey in retentionIndexNamespace
@@ -722,24 +728,39 @@ func (s *Scheduler) expireAttempts(ctx context.Context, limit int) (expired []do
 			} else if e != nil && !errors.Is(e, storage.ErrNotFound) {
 				return e
 			}
-			attempts, e := tx.ListExecutions(work)
+			// Every attempt up to through has a ledger entry, so only those
+			// after it are read: live Work is read every sweep, and a
+			// scheduled job's has an attempt for every time it ever ran.
+			var through uint32
+			if e := getJSON(tx, retentionThroughNamespace, retentionKey(work), &through); e != nil && !errors.Is(e, storage.ErrNotFound) {
+				return e
+			}
+			before := through
+			attempts, e := tx.QueryExecutions(storage.ExecutionQuery{WorkID: work, Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: through}})
 			if e != nil {
 				return e
 			}
-			if len(attempts) == 0 {
+			if len(attempts) == 0 && through == 0 {
 				if e := hold(w, false); e != nil {
 					return e
 				}
 				continue
 			}
-			sort.Slice(attempts, func(i, j int) bool { return attempts[i].Attempt > attempts[j].Attempt })
 			// A Work whose newest attempt is still live has not finished.
-			finished := attempts[0].State.Terminal() && finishedAge
+			finished := finishedAge && (len(attempts) == 0 || attempts[len(attempts)-1].State.Terminal())
+			// expiredTo moves through past x, which has a ledger entry, unless
+			// one before it has none.
+			expiredTo := func(x domain.Execution) {
+				if x.Attempt == through+1 {
+					through = x.Attempt
+				}
+			}
 			// allExpired stays true while every attempt has a ledger entry,
 			// countSettled while every attempt beyond kept has one.
 			allExpired, countSettled := finished, true
 			for i, x := range attempts {
-				if i < kept && !finished {
+				newer := len(attempts) - 1 - i
+				if newer < kept && !finished {
 					allExpired = false
 					continue
 				}
@@ -748,10 +769,11 @@ func (s *Scheduler) expireAttempts(ctx context.Context, limit int) (expired []do
 					continue
 				}
 				reason := RetentionCount
-				if i < kept {
+				if newer < kept {
 					reason = RetentionFinished
 				}
 				if _, e := tx.Get(retentionNamespace, retentionKey(x.ID)); e == nil {
+					expiredTo(x)
 					continue
 				} else if !errors.Is(e, storage.ErrNotFound) {
 					return e
@@ -772,6 +794,17 @@ func (s *Scheduler) expireAttempts(ctx context.Context, limit int) (expired []do
 					return e
 				}
 				expired = append(expired, x.ID)
+				expiredTo(x)
+			}
+			if allExpired {
+				// The done marker says it from here on.
+				if e := tx.Delete(retentionThroughNamespace, retentionKey(work)); e != nil {
+					return e
+				}
+			} else if through != before {
+				if e := putJSON(tx, retentionThroughNamespace, retentionKey(work), through); e != nil {
+					return e
+				}
 			}
 			counted := w.State.Terminal() && !finished && countSettled
 			switch {

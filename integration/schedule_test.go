@@ -90,7 +90,8 @@ type scEnv struct {
 	entry    string
 	enabled  bool
 	x        *jobExecutor
-	store    *sqlite.Store
+	store    storage.Store
+	close    func() error
 	ingress  *runtime.Ingress
 	router   *runtime.Router
 	sched    *runtime.Scheduler
@@ -103,6 +104,14 @@ type scEnv struct {
 	policy   *runtime.WorkKindPolicy
 	routes   []domain.Route
 	bindings []domain.Binding
+	// on opens the store instead of SQLite at path, and wrap wraps it.
+	on   func() (closingStore, error)
+	wrap func(storage.Store) storage.Store
+}
+
+type closingStore interface {
+	storage.Store
+	Close() error
 }
 
 func scEntry(jobs string) string {
@@ -125,12 +134,20 @@ func (e *scEnv) settings() (sc.Settings, bool) {
 
 func (e *scEnv) open() {
 	t := e.t
-	store, err := sqlite.Open(context.Background(), e.path)
+	open := e.on
+	if open == nil {
+		open = func() (closingStore, error) { return sqlite.Open(context.Background(), e.path) }
+	}
+	db, err := open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.store = store
-	t.Cleanup(func() { _ = store.Close() })
+	var store storage.Store = db
+	if e.wrap != nil {
+		store = e.wrap(store)
+	}
+	e.store, e.close = store, db.Close
+	t.Cleanup(func() { _ = db.Close() })
 	if e.ingress, err = runtime.NewIngress(store, e.clock.Now, runtime.IngressOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +182,7 @@ func (e *scEnv) register() {
 // reopen is a daemon restart: every component is rebuilt over the same file.
 // In-memory observation handles are lost, as they are in a crash.
 func (e *scEnv) reopen() {
-	_ = e.store.Close()
+	_ = e.close()
 	e.attempts = map[domain.ID]runtime.Attempt{}
 	e.open()
 	e.register()

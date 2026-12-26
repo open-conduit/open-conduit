@@ -271,16 +271,14 @@ func (t *Tools) trigger(ctx context.Context, b *bound) (domain.ID, error) {
 	var id domain.ID
 	err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
 		id = ""
-		xs, err := tx.ListExecutions(b.work.ID)
-		if err != nil {
-			return err
+		x, err := tx.Execution(b.a.ExecutionID)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
 		}
-		for _, x := range xs {
-			if x.ID == b.a.ExecutionID {
-				id = x.TriggerID
-			}
+		if err == nil && x.WorkID == b.work.ID {
+			id = x.TriggerID
 		}
-		return nil
+		return err
 	})
 	return id, err
 }

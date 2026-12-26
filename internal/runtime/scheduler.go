@@ -1698,16 +1698,14 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 			}
 			scopeRevisions = append(scopeRevisions, scope)
 		}
-		xs, e := tx.ListExecutions(id)
+		latest, e := latestAttemptInTx(tx, id)
 		if e != nil {
 			return e
 		}
-		for _, x := range xs {
-			if x.State == domain.ExecutionParked {
-				parked = x.ID
-			}
+		if latest != nil && latest.State == domain.ExecutionParked {
+			parked = latest.ID
 		}
-		if e = s.checkAdmittedInTx(tx, ready, len(xs)); e != nil {
+		if e = s.checkAdmittedInTx(tx, ready, latest != nil); e != nil {
 			return e
 		}
 		if limits, e = limitsStandInTx(tx, s.now()); e != nil {
@@ -1716,7 +1714,7 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 		if e = getJSON(tx, limitPassNamespace, identity(string(id)), &limitPass); e != nil && !errors.Is(e, storage.ErrNotFound) {
 			return e
 		}
-		if len(xs) == 0 && s.options.Toolbelt != nil && s.options.Toolbelt.StartGated() {
+		if latest == nil && s.options.Toolbelt != nil && s.options.Toolbelt.StartGated() {
 			// Held Work is not asked again; settled Work is not asked.
 			if e = heldInTx(tx, id); e != nil {
 				return e
@@ -1889,15 +1887,13 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 		}
 		executionID := parked
 		if executionID == "" {
-			xs, e := tx.ListExecutions(id)
+			last, e := latestAttemptInTx(tx, id)
 			if e != nil {
 				return e
 			}
 			var latest uint32
-			for _, x := range xs {
-				if x.Attempt > latest {
-					latest = x.Attempt
-				}
+			if last != nil {
+				latest = last.Attempt
 			}
 			if latest == ^uint32(0) {
 				return storage.ErrInvalid

@@ -8,25 +8,40 @@ import (
 )
 
 // ExecutionOrder is the order QueryExecutions lists attempts in: by
-// CreatedAt, oldest or latest first. Attempts created at one instant are in
-// ID order either way.
+// CreatedAt, oldest or latest first, or one Work's by Attempt, first or
+// latest first. Attempts created at one instant are in ID order either way.
 type ExecutionOrder string
 
 const (
 	ExecutionCreated     ExecutionOrder = "created"
 	ExecutionCreatedDesc ExecutionOrder = "-created"
+	// ExecutionAttempt and ExecutionAttemptDesc order one Work's attempts
+	// by number, so a query in them names its WorkID. A page of them costs
+	// the page, however many attempts the Work has had.
+	ExecutionAttempt     ExecutionOrder = "attempt"
+	ExecutionAttemptDesc ExecutionOrder = "-attempt"
 )
 
 // Valid says whether o is one of the orders; "" is ExecutionCreated.
 func (o ExecutionOrder) Valid() bool {
-	return o == "" || o == ExecutionCreated || o == ExecutionCreatedDesc
+	return o == "" || o == ExecutionCreated || o == ExecutionCreatedDesc || o.ByAttempt()
+}
+
+// ByAttempt says whether o orders one Work's attempts by number.
+func (o ExecutionOrder) ByAttempt() bool {
+	return o == ExecutionAttempt || o == ExecutionAttemptDesc
 }
 
 // Descending says whether o lists the latest first.
-func (o ExecutionOrder) Descending() bool { return o == ExecutionCreatedDesc }
+func (o ExecutionOrder) Descending() bool {
+	return o == ExecutionCreatedDesc || o == ExecutionAttemptDesc
+}
 
 // Before says whether a comes before b in o.
 func (o ExecutionOrder) Before(a, b ExecutionKey) bool {
+	if o.ByAttempt() {
+		return a.Attempt != b.Attempt && a.Attempt < b.Attempt != o.Descending()
+	}
 	x, y := a.At.UnixNano(), b.At.UnixNano()
 	if x != y {
 		return x < y != o.Descending()
@@ -35,14 +50,18 @@ func (o ExecutionOrder) Before(a, b ExecutionKey) bool {
 }
 
 // ExecutionKey is an attempt's position in an ExecutionOrder: its CreatedAt,
-// to the nanosecond, then its ID.
+// to the nanosecond, then its ID; or, in an order by attempt, its Attempt
+// alone.
 type ExecutionKey struct {
-	At time.Time
-	ID domain.ID
+	At      time.Time
+	ID      domain.ID
+	Attempt uint32
 }
 
-// KeyOf is x's position in either order.
-func KeyOf(x domain.Execution) ExecutionKey { return ExecutionKey{At: x.CreatedAt, ID: x.ID} }
+// KeyOf is x's position in any order.
+func KeyOf(x domain.Execution) ExecutionKey {
+	return ExecutionKey{At: x.CreatedAt, ID: x.ID, Attempt: x.Attempt}
+}
 
 // ExecutionQuery selects attempts by what storage indexes, as WorkQuery
 // selects Work. Each field left zero selects every attempt, and those given
@@ -58,10 +77,38 @@ type ExecutionQuery struct {
 	// it bounds ScopeID rather than replacing it.
 	Within []domain.ID
 	// Order, After and Limit page the attempts: those in Order strictly
-	// after After, at most Limit of them (zero is all).
+	// after After, at most Limit of them (zero is all). An order by attempt
+	// needs WorkID.
 	Order ExecutionOrder
 	After *ExecutionKey
 	Limit int
+}
+
+// Valid says whether q's Order is one that q can be answered in.
+func (q ExecutionQuery) Valid() bool {
+	return q.Order.Valid() && (q.WorkID != "" || !q.Order.ByAttempt())
+}
+
+// ByAttemptAlone says whether q selects by nothing but its Work and pages by
+// attempt, so storage answers it from the attempts' own key.
+func (q ExecutionQuery) ByAttemptAlone() bool {
+	return q.WorkID != "" && q.Order.ByAttempt() && len(q.States) == 0 && q.ScopeID == "" && q.Within == nil
+}
+
+// LatestAttempt is work's attempt with the highest number; ok is false before
+// its first. A Work starts an attempt only once every earlier one has
+// finished, so this is also the only one that can be unfinished.
+func LatestAttempt(tx interface {
+	QueryExecutions(ExecutionQuery) ([]domain.Execution, error)
+}, work domain.ID) (x domain.Execution, ok bool, err error) {
+	if work == "" {
+		return x, false, nil
+	}
+	xs, err := tx.QueryExecutions(ExecutionQuery{WorkID: work, Order: ExecutionAttemptDesc, Limit: 1})
+	if err != nil || len(xs) == 0 {
+		return x, false, err
+	}
+	return xs[0], true, nil
 }
 
 // Scopes is the scopes q's attempts may be in, sorted, each once: ScopeID
@@ -88,7 +135,7 @@ func ScanExecutions(tx interface {
 	ListExecutions(domain.ID) ([]domain.Execution, error)
 	Work(domain.ID) (domain.Work, error)
 }, q ExecutionQuery) ([]domain.Execution, error) {
-	if !q.Order.Valid() {
+	if !q.Valid() {
 		return nil, ErrInvalid
 	}
 	xs, err := tx.ListExecutions(q.WorkID)

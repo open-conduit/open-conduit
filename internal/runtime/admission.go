@@ -71,8 +71,8 @@ func admitInTx(tx storage.Tx, now time.Time, work, event domain.ID) error {
 
 // checkAdmittedInTx refuses the first attempt of Work admission has not
 // let in. Work that has had an attempt is past admission.
-func (s *Scheduler) checkAdmittedInTx(tx storage.Tx, w domain.Work, attempts int) error {
-	if attempts > 0 || !s.subjectToAdmission(w) {
+func (s *Scheduler) checkAdmittedInTx(tx storage.Tx, w domain.Work, attempted bool) error {
+	if attempted || !s.subjectToAdmission(w) {
 		return nil
 	}
 	ok, err := admittedInTx(tx, w.ID)
@@ -237,11 +237,11 @@ func (s *Scheduler) planAdmission(tx storage.Tx) (p admissionPlan, err error) {
 		default:
 			// Work that has had an attempt was admitted before admission
 			// was enforced; it is recorded once and counted.
-			xs, err := tx.ListExecutions(w.ID)
+			latest, err := latestAttemptInTx(tx, w.ID)
 			if err != nil {
 				return p, err
 			}
-			if len(xs) > 0 {
+			if latest != nil {
 				p.legacy = append(p.legacy, w.ID)
 				if err = count(w); err != nil {
 					return p, err

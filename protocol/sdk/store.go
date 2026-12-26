@@ -419,19 +419,22 @@ func (t *storeTx) ListExecutions(work domain.ID) ([]domain.Execution, error) {
 		}
 		return all, nil
 	}
-	var out []protocol.Execution
-	if err := t.h.Call(t.ctx, "state.executions", protocol.StateParams{ID: string(work)}, &out); err != nil {
+	xs, err := t.h.Attempts(t.ctx, storage.ExecutionQuery{WorkID: work, Order: storage.ExecutionAttempt})
+	if err != nil {
 		return nil, err
 	}
-	xs := make([]domain.Execution, len(out))
-	for i, x := range out {
-		xs[i] = x.Domain()
-	}
+	sort.Slice(xs, func(i, j int) bool { return xs[i].ID < xs[j].ID })
 	return xs, nil
 }
 
-// QueryExecutions is answered from ListExecutions, as LiveExecutions is.
+// QueryExecutions pages one Work's attempts by number through
+// state.executions, which the host serves from its index: the cost follows
+// the attempts it returns. Any other query is answered from ListExecutions,
+// as LiveExecutions is.
 func (t *storeTx) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execution, error) {
+	if q.ByAttemptAlone() {
+		return t.h.Attempts(t.ctx, q)
+	}
 	return storage.ScanExecutions(t, q)
 }
 

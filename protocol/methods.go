@@ -190,7 +190,7 @@ var Methods = []Method{
 	{Name: "kv.commit", Direction: ExtensionToHost, Contract: []string{"storage.Tx.Put", "storage.Tx.Delete", "storage.Store.Transact", "inproc.Host.AcceptInTx", "inproc.Host.AcceptDerivedInTx"}},
 	{Name: "state.work", Direction: ExtensionToHost, Contract: []string{"storage.Tx.Work"}},
 	{Name: "state.works", Direction: ExtensionToHost, Contract: []string{"storage.Tx.ListWorks", "storage.Tx.LiveWorks", "storage.Tx.QueryWorks", "storage.Tx.WorkByCorrelation"}},
-	{Name: "state.executions", Direction: ExtensionToHost, Contract: []string{"storage.Tx.ListExecutions"}},
+	{Name: "state.executions", Direction: ExtensionToHost, Contract: []string{"storage.Tx.ListExecutions", "storage.Tx.QueryExecutions"}},
 	{Name: "state.execution", Direction: ExtensionToHost, Contract: []string{"storage.Tx.Execution"}},
 	{Name: "state.event", Direction: ExtensionToHost, Contract: []string{"storage.Tx.Event"}},
 	{Name: "state.delivery", Direction: ExtensionToHost, Contract: []string{"storage.Tx.EventByDelivery"}},

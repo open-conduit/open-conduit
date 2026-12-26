@@ -39,17 +39,8 @@ type asker struct {
 
 // latestAttempt is w's latest attempt (the zero Execution before one).
 func latestAttempt(tx storage.Tx, w domain.ID) (domain.Execution, error) {
-	xs, err := tx.ListExecutions(w)
-	if err != nil {
-		return domain.Execution{}, err
-	}
-	var latest domain.Execution
-	for _, x := range xs {
-		if x.Attempt >= latest.Attempt {
-			latest = x
-		}
-	}
-	return latest, nil
+	x, _, err := storage.LatestAttempt(tx, w)
+	return x, err
 }
 
 // who names the agent asking: its binding's Slack identity, else its

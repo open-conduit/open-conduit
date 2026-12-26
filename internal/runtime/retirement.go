@@ -41,16 +41,17 @@ type RetirementGuard struct {
 	scanned              uint64
 	bounded              bool
 	// read is the revision each live Work had when its attempts were read,
-	// and ended the attempts read once they had finished.
+	// and ended the number of its latest attempt read once finished: every
+	// earlier one had finished too.
 	read  map[domain.ID]domain.Revision
-	ended map[domain.ID]bool
+	ended map[domain.ID]uint32
 }
 
 // NewRetirementGuardInTx reads what the live system still needs. Its cost
 // follows the live Work and all their attempts, the active subscriptions and
 // the once-only emissions, not retained history.
 func NewRetirementGuardInTx(tx storage.Tx) (*RetirementGuard, error) {
-	g := &RetirementGuard{live: map[domain.ID]bool{}, attempts: map[domain.ID]bool{}, once: map[domain.ID]bool{}, read: map[domain.ID]domain.Revision{}, ended: map[domain.ID]bool{}}
+	g := &RetirementGuard{live: map[domain.ID]bool{}, attempts: map[domain.ID]bool{}, once: map[domain.ID]bool{}, read: map[domain.ID]domain.Revision{}, ended: map[domain.ID]uint32{}}
 	return g, g.renewInTx(tx)
 }
 
@@ -70,18 +71,17 @@ func (g *RetirementGuard) renewInTx(tx storage.Tx) error {
 		if at, ok := g.read[w.ID]; ok && at == w.Revision {
 			continue
 		}
-		xs, err := tx.ListExecutions(w.ID)
+		xs, err := tx.QueryExecutions(storage.ExecutionQuery{WorkID: w.ID, Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: g.ended[w.ID]}})
 		if err != nil {
 			return err
 		}
 		for _, x := range xs {
-			if g.ended[x.ID] {
-				continue
-			}
 			if err = g.attemptInTx(tx, x); err != nil {
 				return err
 			}
-			g.ended[x.ID] = x.State.Terminal()
+			if x.State.Terminal() {
+				g.ended[w.ID] = x.Attempt
+			}
 		}
 		g.read[w.ID] = w.Revision
 	}

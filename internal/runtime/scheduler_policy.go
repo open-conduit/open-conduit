@@ -503,14 +503,10 @@ func (s *Scheduler) ProcessRetry(ctx context.Context, eventID domain.ID) error {
 			}
 			return ErrNotEligible
 		}
-		xs, err := tx.ListExecutions(work.ID)
-		if err != nil {
+		if x, err := unfinishedAttemptInTx(tx, work.ID); err != nil {
 			return err
-		}
-		for _, x := range xs {
-			if !x.State.Terminal() {
-				return unmet()
-			}
+		} else if x != nil {
+			return unmet()
 		}
 		waits, err := tx.ListWaits(work.ID)
 		if err != nil {

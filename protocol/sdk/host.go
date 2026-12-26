@@ -1,6 +1,7 @@
 package sdk
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -340,6 +341,55 @@ func (h *Host) QueryWorks(ctx context.Context, q storage.WorkQuery, correlation 
 		k := q.Order.Key(sel[len(sel)-1])
 		q.After = &k
 	}
+}
+
+// Attempts lists the attempts q selects, one Work's by number and by nothing
+// else (storage.ExecutionQuery.ByAttemptAlone), through state.executions, a
+// page at a time: the host reads and sends only those after q.After, at most
+// q.Limit (zero is all), however many the Work has had. A host that predates
+// pages sends every attempt, of which these are kept.
+func (h *Host) Attempts(ctx context.Context, q storage.ExecutionQuery) ([]domain.Execution, error) {
+	if !q.ByAttemptAlone() {
+		return nil, storage.ErrInvalid
+	}
+	all := []domain.Execution{}
+	if q.After != nil && q.After.Attempt == 0 && q.Order.Descending() {
+		return all, nil // Nothing is below the first; the wire's 0 is no cursor.
+	}
+	after := q.After
+	for {
+		p := protocol.ExecutionsParams(q)
+		if q.Limit > 0 {
+			p.Limit = q.Limit - len(all)
+		}
+		var out protocol.ExecutionsPage
+		if err := h.conn.Call(ctx, "state.executions", p, &out); err != nil {
+			return nil, err
+		}
+		for _, x := range out.Executions {
+			if d := x.Domain(); after == nil || q.Order.Before(*after, storage.KeyOf(d)) {
+				all = append(all, d)
+			}
+		}
+		if out.Next == 0 || q.Limit > 0 && len(all) >= q.Limit {
+			break
+		}
+		next := storage.ExecutionKey{Attempt: out.Next}
+		if q.After != nil && !q.Order.Before(*q.After, next) {
+			return nil, errors.New("state.executions: the host's pages don't advance")
+		}
+		q.After = &next
+	}
+	slices.SortFunc(all, func(a, b domain.Execution) int {
+		if q.Order.Descending() {
+			a, b = b, a
+		}
+		return cmp.Compare(a.Attempt, b.Attempt)
+	})
+	if q.Limit > 0 && len(all) > q.Limit {
+		all = all[:q.Limit]
+	}
+	return all, nil
 }
 
 // Execution reads one attempt by its ID (state.execution). An attempt of

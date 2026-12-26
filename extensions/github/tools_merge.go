@@ -433,22 +433,18 @@ func (t *Tools) stillWorking(ctx context.Context, w domain.Work) (why, status st
 			return err
 		}
 		wait = activeWait(waits)
-		xs, err := tx.ListExecutions(w.ID)
-		if err != nil {
+		x, ok, err := storage.LatestAttempt(tx, w.ID)
+		if err != nil || !ok {
 			return err
 		}
-		for i := range xs {
-			// A pending or running attempt is mid-turn. A parked one has
-			// ended its turn on a wait (a resumable binding keeps the
-			// attempt to resume it) and carries that turn's outcome, so it
-			// is judged by its declaration like an attempt that has ended.
-			if xs[i].State == domain.ExecutionPending || xs[i].State == domain.ExecutionRunning {
-				return errWorking
-			}
-			if latest == nil || xs[i].Attempt > latest.Attempt {
-				latest = &xs[i]
-			}
+		// A pending or running attempt is mid-turn. A parked one has
+		// ended its turn on a wait (a resumable binding keeps the
+		// attempt to resume it) and carries that turn's outcome, so it
+		// is judged by its declaration like an attempt that has ended.
+		if x.State == domain.ExecutionPending || x.State == domain.ExecutionRunning {
+			return errWorking
 		}
+		latest = &x
 		return nil
 	})
 	if errors.Is(err, errWorking) {

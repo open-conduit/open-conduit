@@ -77,25 +77,22 @@ func (s *Server) workExecutor(ctx context.Context, work domain.ID) (string, erro
 		if _, err := tx.Work(work); err != nil {
 			return err
 		}
-		xs, err := tx.ListExecutions(work)
-		if err != nil {
-			return err
-		}
-		var latest uint32
-		for _, x := range xs {
-			if x.Attempt < latest {
-				continue
-			}
-			st, err := runtime.AttemptStateInTx(tx, x.ID)
-			if errors.Is(err, storage.ErrNotFound) {
-				continue
-			}
-			if err != nil {
+		// The latest attempt with a state recorded: nearly always the
+		// latest there is.
+		q := storage.ExecutionQuery{WorkID: work, Order: storage.ExecutionAttemptDesc, Limit: 1}
+		for {
+			xs, err := tx.QueryExecutions(q)
+			if err != nil || len(xs) == 0 {
 				return err
 			}
-			latest, executor = x.Attempt, st.Executor
+			st, err := runtime.AttemptStateInTx(tx, xs[0].ID)
+			if !errors.Is(err, storage.ErrNotFound) {
+				executor = st.Executor
+				return err
+			}
+			before := storage.KeyOf(xs[0])
+			q.After = &before
 		}
-		return nil
 	})
 	if err == nil && executor == "" {
 		err = ErrNoContinuity

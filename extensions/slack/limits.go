@@ -116,15 +116,9 @@ func (p *Projector) limitIntents(ctx context.Context, works []domain.Work) ([]In
 // limitIntent is the reply for w's latest person's message, nil when nobody
 // wrote or it is already told.
 func (p *Projector) limitIntent(tx storage.Tx, w domain.Work, hold inproc.HoldStatus) (*Intent, error) {
-	xs, err := tx.ListExecutions(w.ID)
+	last, err := latestAttempt(tx, w.ID)
 	if err != nil {
 		return nil, err
-	}
-	var last domain.Execution
-	for _, x := range xs {
-		if x.Attempt >= last.Attempt {
-			last = x
-		}
 	}
 	channel, thread, _, err := p.threadFor(tx, w, last)
 	if err != nil {

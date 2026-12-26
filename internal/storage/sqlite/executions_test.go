@@ -125,6 +125,69 @@ func TestExecutionQueriesReadOnlyTheirPage(t *testing.T) {
 	}
 }
 
+// TestAttemptPagesReadOnlyTheirPage: paging one Work's attempts by number
+// visits the attempts it returns and no other of the Work's, however many it
+// has had: its latest is one row (#1700). Without the key they are read
+// through, the same statements visit every attempt, which is the control.
+func TestAttemptPagesReadOnlyTheirPage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conduit.db")
+	s, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		`INSERT INTO scopes VALUES ('s',NULL,'{}')`,
+		`INSERT INTO works VALUES ('job','s',NULL,CAST('{}' AS BLOB))`,
+		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+			INSERT INTO executions SELECT 'job/attempt/'||i, 'job', i, 0, CAST(json_object('ID','job/attempt/'||i,'WorkID','job','Attempt',i,'State','completed','CreatedAt','2026-01-01T00:00:00Z') AS BLOB) FROM n`,
+	} {
+		if _, err = db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := func(n uint32) *storage.ExecutionKey { return &storage.ExecutionKey{Attempt: n} }
+	for _, q := range []struct {
+		q    storage.ExecutionQuery
+		rows int
+	}{
+		{storage.ExecutionQuery{Order: storage.ExecutionAttemptDesc, Limit: 1}, 1},
+		{storage.ExecutionQuery{Order: storage.ExecutionAttempt, Limit: 20}, 20},
+		{storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: after(4997)}, 3},
+		{storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: after(2500), Limit: 20}, 20},
+		{storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: after(5000)}, 0},
+	} {
+		q.q.WorkID = "job"
+		query, args := queryExecutions(q.q)
+		visit := func(query string) (rows, seen int) {
+			t.Helper()
+			indexRowsSeen = 0
+			found, err := db.Query(query, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer found.Close()
+			for found.Next() {
+				rows++
+			}
+			return rows, indexRowsSeen
+		}
+		counted := strings.Replace(query, "WHERE ", "WHERE seen(attempt) AND ", 1)
+		if rows, seen := visit(counted); rows != q.rows || seen > q.rows+1 {
+			t.Errorf("%+v returned %d rows and visited %d, want %d and no other", q.q, rows, seen, q.rows)
+		}
+		unindexed := strings.Replace(strings.Replace(counted, "FROM executions", "FROM executions NOT INDEXED", 1), "seen(attempt)", "seen(attempt)=1", 1)
+		if _, seen := visit(unindexed); seen < 5000 {
+			t.Errorf("control: without the key %+v visited %d rows, want every one", q.q, seen)
+		}
+	}
+}
+
 // TestExecutionIndexCoversEarlierAndForeignWrites: opening a store from
 // before the index fills it from the attempts recorded, and its triggers
 // keep it current for writes that never went through this binary's code (an
