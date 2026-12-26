@@ -184,11 +184,12 @@ func (d *decoder) value(path string) (*node, error) {
 }
 
 // checker reports schema-class diagnostics. Null nodes were already reported.
-// file checks a config file as written (includes, no scope sources);
-// fragment checks an included folder's scopes (no secret references).
+// file checks a document that may include folders, sourced one whose scopes
+// may carry a source, and fragment an included folder's scopes (no secret
+// references).
 type checker struct {
-	diags          []Diagnostic
-	file, fragment bool
+	diags                   []Diagnostic
+	file, sourced, fragment bool
 }
 
 func (c *checker) fail(path, code, msg string) {

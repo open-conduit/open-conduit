@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -114,7 +115,13 @@ func RefuseStoredConfig(generation uint64, normalized []byte, cause error, refus
 	if len(names) > 0 {
 		needs = "; it uses " + strings.Join(names, ", ") + ", which this host doesn't have"
 	}
-	return fmt.Errorf("%w: generation %d doesn't validate here%s: %w; install what it needs on this host, or replace it for every host with this host's config file using --adopt-config %d", ErrStoredConfigRefused, generation, needs, cause, generation)
+	return fmt.Errorf("%w: generation %d doesn't validate here%s: %w; install what it needs on this host, or change it for every host: %s, or start with --adopt-config %d to replace it with this host's config file", ErrStoredConfigRefused, generation, needs, cause, editStored(generation), generation)
+}
+
+// editStored tells an operator how to change a stored generation no daemon
+// will serve.
+func editStored(generation uint64) string {
+	return fmt.Sprintf("write it out with open-conduit config export --offline FILE, edit it and publish it with open-conduit config apply --offline FILE --generation %d", generation)
 }
 
 // policyRefusal is a stored generation the daemon's policy doesn't allow.
@@ -282,7 +289,7 @@ func StoredGenerationIn(tx storage.Tx) (uint64, []byte, error) {
 // record, when given, writes an audit record in the publishing transaction.
 func (c *ConfigService) adopt(ctx context.Context, stored uint64, normalized []byte, cause error, record Recorder) (*ConfigService, error) {
 	fail := func(err error) (*ConfigService, error) {
-		return nil, fmt.Errorf("stored generation %d no longer validates (%w); fix %s and restart to adopt it instead: %v", stored, cause, c.path, err)
+		return nil, fmt.Errorf("stored generation %d no longer validates (%w); fix %s and restart to adopt it instead (%v), or change the stored one: %s", stored, cause, c.path, err, editStored(stored))
 	}
 	data, err := config.ReadFile(c.path)
 	if err != nil {
@@ -314,19 +321,54 @@ func PublishStartConfig(ctx context.Context, store storage.Store, now func() tim
 	if err != nil {
 		return nil, err
 	}
-	c := &ConfigService{store: store, now: now, registry: registry, path: path, history: map[uint64]*config.Snapshot{}}
-	snapshot, err := config.ValidateFile(data, registry, c.includes(nil))
+	stored, _, err := StoredGeneration(ctx, store, now)
 	if err != nil {
 		return nil, err
 	}
-	stored, _, err := StoredGeneration(ctx, store, now)
+	c := &ConfigService{store: store, now: now, registry: registry, path: path, history: map[uint64]*config.Snapshot{}}
+	return c.publishStopped(ctx, data, c.includes(nil), stored, domain.AuditRecord{Actor: "system:restore", Action: "core.config.start_config"})
+}
+
+// AuditActionConfigOffline is the audit Action of an operator replacing the
+// stored generation with no daemon serving it.
+const AuditActionConfigOffline = "core.config.applied_offline"
+
+// PublishOffline makes data the next generation of a store no daemon serves,
+// in place of stored, whose document is normalized. It follows the rules of
+// any apply: the whole of it validates or nothing changes, a scope with open
+// Work can't be dropped, and the ledger records it. A generation published
+// since stored was read is ErrGenerationConflict.
+//
+// data is a config file, or the stored document as an operator edited it
+// (config.Includes.Sourced), which needs none of the folders its scopes came
+// from. path is the daemon's config file: relative includes resolve beside it,
+// and it is neither read nor written. instance names who holds the store.
+func PublishOffline(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, data []byte, stored uint64, normalized []byte, instance string) (*config.Snapshot, error) {
+	c := &ConfigService{store: store, now: now, registry: registry, path: path, history: map[uint64]*config.Snapshot{}}
+	inc := c.includes(normalized)
+	inc.Sourced = true
+	record := domain.AuditRecord{Actor: "system:offline", Action: AuditActionConfigOffline, Target: "config/generation"}
+	if instance != "" {
+		record.Detail = map[string]string{"instance": instance}
+	}
+	return c.publishStopped(ctx, data, inc, stored, record)
+}
+
+// publishStopped validates data and publishes it over stored, with record in
+// the same transaction naming both generations.
+func (c *ConfigService) publishStopped(ctx context.Context, data []byte, inc config.Includes, stored uint64, record domain.AuditRecord) (*config.Snapshot, error) {
+	snapshot, err := config.ValidateFile(data, c.registry, inc)
 	if err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	err = c.publishLocked(ctx, snapshot, stored, func(tx storage.Tx, generation uint64, hash string) error {
-		_, err := tx.AppendAudit(domain.AuditRecord{Actor: "system:restore", Action: "core.config.start_config", Outcome: domain.AuditOK, Detail: map[string]string{"replaced_generation": u64(stored), "generation": u64(generation), "hash": hash}})
+		r := record
+		r.Outcome = domain.AuditOK
+		r.Detail = map[string]string{"replaced_generation": u64(stored), "generation": u64(generation), "hash": hash}
+		maps.Copy(r.Detail, record.Detail)
+		_, err := tx.AppendAudit(r)
 		return err
 	})
 	if err != nil {

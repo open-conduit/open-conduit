@@ -69,6 +69,14 @@ config apply FILE [--generation N] [--key K]   make FILE the running daemon's ne
 config export [FILE]       write the running generation as a config file, secret references as references
                            (needs the daemon and the admin role; FILE defaults to the daemon's config file, - prints it;
                            never replaces a file)
+config export --offline FILE | config apply --offline FILE [--generation N] [--config PATH]
+      [--database-location LOC [--database-backend NAME] [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]]
+                           (daemon stopped) change a stored generation the daemon refuses to serve: export writes it
+                           out whole, with every included scope in it (FILE - prints it); edit it, and apply publishes it,
+                           or a config file, as the next generation, under the rules of any apply. A submitted include
+                           FILE gives no scopes for keeps its stored ones. FILE is checked against the packages beside
+                           the daemon's config file (--config) and the policy OPEN_CONDUIT_POLICY names. With
+                           --database-location, from the store alone, with no state directory
 ```
 
 ### `open-conduit profile`

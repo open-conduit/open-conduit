@@ -2,6 +2,8 @@ package config
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -232,5 +234,65 @@ func TestSubmittedIncludeAllowsOnlyWhatTheFileSays(t *testing.T) {
 		return err
 	}())), "invalid_value") {
 		t.Fatal("a folder include took executors")
+	}
+}
+
+// TestSourcedTakesAStoredDocument: a stored generation's own document
+// validates back to itself where its folder is gone, its included scopes can
+// be edited in it, and one that says nothing of an include's scopes keeps the
+// stored ones, as a config file does.
+func TestSourcedTakesAStoredDocument(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "site")
+	writeFragment(t, folder, strings.Replace(fragment, `"id":"web","name":"web"`, `"id":"site","name":"site"`, 1), 0o644)
+	file := []byte(strings.Replace(string(delegated("teams")), `"includes":[`, `"includes":[{"path":`+quote(folder)+`,"parent":"home"},`, 1))
+	composed := mustFile(t, file, nil)
+	applied, err := ApplyFragment(composed.Normalized, "web", []byte(fragment), includeRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	reg, inc := includeRegistry(), Includes{Previous: applied.Normalized, Sourced: true}
+	same, err := ValidateFile(applied.Normalized, reg, inc)
+	if err != nil || same.Hash != applied.Hash {
+		t.Fatalf("the stored document did not validate back to itself: %v", err)
+	}
+	if site, _ := same.Scope("site"); !site.Enabled || site.Source != folder {
+		t.Fatalf("a scope whose folder is gone: %+v", site)
+	}
+	// The control: a config file may not claim a source.
+	if _, err := ValidateFile(applied.Normalized, reg, Includes{Previous: applied.Normalized}); !slices.Contains(codes(diagnostics(t, err)), "unknown_field") {
+		t.Fatalf("a config file with sources: %v", err)
+	}
+
+	renamed := []byte(strings.ReplaceAll(string(applied.Normalized), `"name":"web","parent":"teams","routes"`, `"name":"renamed","parent":"teams","routes"`))
+	edited, err := ValidateFile(renamed, reg, inc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if web, ok := edited.Scope("web"); !ok || web.Name != "renamed" {
+		t.Fatalf("an edited submitted scope: %+v", web)
+	}
+
+	// A config file keeps the include's scopes, and one that fails says whose
+	// they are, since the document doesn't show them.
+	kept, err := ValidateFile(delegated("teams"), reg, inc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if web, ok := kept.Scope("web"); !ok || web.Name != "web" {
+		t.Fatalf("a config file's submitted scope: %+v", web)
+	}
+	lacking := includeRegistry()
+	delete(lacking.Executors, "folder_agent")
+	_, err = ValidateFile(delegated("teams"), lacking, inc)
+	if d := diagnostics(t, err); len(d) == 0 || !strings.HasPrefix(d[0].Path, "includes/0/scopes/0/") || !strings.Contains(d[0].Message, "remove the include to drop them") {
+		t.Fatalf("a kept scope that fails: %+v", d)
+	}
+
+	under := []byte(strings.Replace(string(applied.Normalized), `"scopes":[`, `"scopes":[{"id":"own","name":"own","parent":"web"},`, 1))
+	if _, err := ValidateFile(under, reg, inc); !strings.Contains(err.Error(), "cannot sit under an included") {
+		t.Fatalf("a scope of the file under an included one: %v", err)
 	}
 }
