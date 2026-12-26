@@ -57,7 +57,9 @@ func (h *hostedRuns) ended(id domain.ID, epoch uint64) {
 }
 
 // Reconcile forgets the attempts that holding says have no process left
-// (Scheduler.Holding): those whose stop was confirmed, however it was.
+// (Scheduler.Holding): those whose stop was confirmed, however it was, while
+// this daemon held the state. What a successor confirmed is an error there, so
+// its runs stay for stopHosted.
 func (h *hostedRuns) Reconcile(holding func([]domain.ID) (map[domain.ID]bool, error)) error {
 	all := h.all()
 	if len(all) == 0 {

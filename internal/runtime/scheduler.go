@@ -963,9 +963,14 @@ func (s *Scheduler) InspectAttempt(ctx context.Context, id domain.ID) (state Att
 // until the stop is confirmed the process can still call its toolbelt; those
 // calls should reach the host and be refused there, on the record. An
 // unknown execution, or one that never had an attempt, holds nothing.
+//
+// The host lets go of what holds nothing, so that is only said from a guarded
+// transaction. A View also reads what a successor wrote, and a successor on
+// another host confirms a stop because it finds nothing of the run there. A
+// superseded daemon gets storage.ErrInstanceFenced instead.
 func (s *Scheduler) Holding(ctx context.Context, ids []domain.ID) (map[domain.ID]bool, error) {
 	var out map[domain.ID]bool
-	err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
+	read := func(tx storage.Tx) error {
 		out = map[domain.ID]bool{}
 		for _, id := range ids {
 			x, err := tx.Execution(id)
@@ -989,8 +994,17 @@ func (s *Scheduler) Holding(ctx context.Context, ids []domain.ID) (map[domain.ID
 			out[id] = !state.Excluded
 		}
 		return nil
-	})
-	return out, err
+	}
+	if err := storage.View(ctx, s.store, s.now(), read); err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(ids, func(id domain.ID) bool { return !out[id] }) {
+		return out, nil
+	}
+	if err := s.transact(ctx, nil, read); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // OpenWorks reports which of works are there and haven't ended.
