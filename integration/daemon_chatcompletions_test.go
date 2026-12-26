@@ -34,7 +34,7 @@ type chatRequest struct {
 // tools are listed from the grant (the notes package's operation and the
 // granted builtins); a call goes through the toolbelt to the package; wait
 // parks the Work; the wake resumes the conversation with the history
-// replayed; a 503 naming a time seconds away ends that attempt with a retry
+// replayed; a 429 naming a time seconds away ends that attempt with a retry
 // hint; and the retry, which the runtime makes seconds after that time,
 // carries the turn on to its declared outcome.
 func TestDaemonChatCompletionsExecution(t *testing.T) {
@@ -51,7 +51,7 @@ func TestDaemonChatCompletionsExecution(t *testing.T) {
 	replies := []string{
 		toolCalls(`{"id":"c1","type":"function","function":{"name":"notes_lookup","arguments":"{\"id\":\"missing\"}"}}`),
 		toolCalls(`{"id":"c2","type":"function","function":{"name":"wait","arguments":"{\"match\":{\"types\":[\"drill.more\"],\"keys\":[{\"source\":\"drill\",\"external_id\":\"one\"}]},\"description\":\"more from drill\"}"}}`),
-		"503",
+		"429",
 		toolCalls(`{"id":"c3","type":"function","function":{"name":"declare_outcome","arguments":"{\"kind\":\"completed\",\"summary\":\"all done\"}"}}`),
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,10 +76,10 @@ func TestDaemonChatCompletionsExecution(t *testing.T) {
 			reply, replies = replies[0], replies[1:]
 		}
 		mu.Unlock()
-		if reply == "503" {
+		if reply == "429" {
 			w.Header().Set("Retry-After", "2")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = io.WriteString(w, `{"error":{"message":"overloaded"}}`)
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":{"message":"slow down"}}`)
 			return
 		}
 		_, _ = io.WriteString(w, reply)
@@ -159,7 +159,7 @@ func TestDaemonChatCompletionsExecution(t *testing.T) {
 		}
 		return false
 	})
-	if refused.Outcome == nil || refused.Outcome.Data == nil || !strings.Contains(string(refused.Outcome.Data.Data), `"reason":"provider_unavailable"`) || refused.Retry.FailureCount != 1 {
+	if refused.Outcome == nil || refused.Outcome.Data == nil || !strings.Contains(string(refused.Outcome.Data.Data), `"reason":"rate_limit"`) || refused.Retry.FailureCount != 1 {
 		t.Fatalf("the refused attempt: %+v %+v", refused.Outcome, refused.Retry)
 	}
 	if at, err := time.Parse(time.RFC3339, refused.Retry.EligibleAt); err != nil || time.Until(at) > 10*time.Second {
@@ -193,7 +193,7 @@ func TestDaemonChatCompletionsExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var retried503, completed bool
+	var retriedLimit, completed bool
 	for _, r := range runs.Items {
 		if r.Outcome == nil || r.Outcome.Data == nil {
 			continue
@@ -203,10 +203,10 @@ func TestDaemonChatCompletionsExecution(t *testing.T) {
 			Rounds []any  `json:"rounds"`
 		}
 		_ = json.Unmarshal(r.Outcome.Data.Data, &data)
-		retried503 = retried503 || r.Outcome.Kind == "failed" && data.Reason == "provider_unavailable"
+		retriedLimit = retriedLimit || r.Outcome.Kind == "failed" && data.Reason == "rate_limit"
 		completed = completed || r.Outcome.Kind == "completed" && data.Reason == "declared" && len(data.Rounds) == 1 && r.Usage != nil && r.Usage.InputTokens != nil
 	}
-	if !retried503 || !completed {
+	if !retriedLimit || !completed {
 		raw, _ := json.Marshal(runs.Items)
 		t.Fatalf("runs: %s", raw)
 	}
