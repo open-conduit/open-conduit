@@ -301,6 +301,7 @@ func siteResult(ctx context.Context, site extension.Site, timeout time.Duration,
 		return extension.SiteResult{}, err
 	}
 	if res.ExitCode != 0 {
+		noteUnanswered(ctx, string(res.Stderr))
 		msg := firstLine(redact(string(res.Stderr)))
 		if msg == "" {
 			msg = "exit status " + strconv.Itoa(res.ExitCode)

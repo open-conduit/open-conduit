@@ -364,9 +364,17 @@ func (p *Provider) checkout(ctx context.Context, cfg Config) (string, error) {
 // Acquire returns the owner's lease for the requested mode, creating the
 // workspace only when none exists. See extension.ResourceProvider.
 func (p *Provider) Acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
-	res, err := p.acquire(ctx, a)
-	return res, authored(err)
+	ctx, log := withOutageLog(withHostEnv(ctx, a.HostEnv))
+	cfg, err := ParseConfig(a.Config.Data)
+	if err != nil {
+		return extension.Resource{}, errors.Join(extension.ErrInvalid, err)
+	}
+	res, err := p.acquire(ctx, cfg, a)
+	return res, authored(p.asOutage(ctx, cfg, log, err))
 }
+
+// ownCause are the errors that say themselves why an acquisition failed.
+var ownCause = []error{extension.ErrResourceSetup, extension.ErrResourceExhausted, extension.ErrResourceVersion, extension.ErrInvalid, extension.ErrUnsupported, extension.ErrSiteUnavailable, extension.ErrOutage, context.Canceled, context.DeadlineExceeded}
 
 // authored is err as an acquisition's caller is given it. What git said, its
 // credentials taken out, is the reason: unauthored it would cross from this
@@ -378,7 +386,7 @@ func authored(err error) error {
 	if !errors.As(err, &git) && !errors.As(err, &site) {
 		return err
 	}
-	for _, known := range []error{extension.ErrResourceSetup, extension.ErrResourceExhausted, extension.ErrResourceVersion, extension.ErrInvalid, extension.ErrUnsupported, extension.ErrSiteUnavailable, context.Canceled, context.DeadlineExceeded} {
+	for _, known := range ownCause {
 		if errors.Is(err, known) {
 			return err
 		}
@@ -386,12 +394,7 @@ func authored(err error) error {
 	return &extension.OperationError{Code: "workspace_failed", Message: firstLine(redact(err.Error()))}
 }
 
-func (p *Provider) acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
-	ctx = withHostEnv(ctx, a.HostEnv)
-	cfg, err := ParseConfig(a.Config.Data)
-	if err != nil {
-		return extension.Resource{}, errors.Join(extension.ErrInvalid, err)
-	}
+func (p *Provider) acquire(ctx context.Context, cfg Config, a extension.ResourceAcquisition) (extension.Resource, error) {
 	mode := a.Request.Mode
 	if mode == "" {
 		mode = cfg.Mode
