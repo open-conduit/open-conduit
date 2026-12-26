@@ -25,7 +25,8 @@ import (
 // stopNamespace holds the record of the latest stop while quiescent, under
 // stopKey.
 // startKey holds a startMarker, written as each start opens the store.
-// releaseKey holds a stopRelease, written by `quiescence release`.
+// releaseKey holds a stopRelease, written by `quiescence release` or by a
+// start told to release the stop (Options.ReleaseStop).
 const (
 	stopNamespace = "core.host.stop"
 	stopKey       = "latest"
@@ -39,6 +40,15 @@ type stopRelease struct {
 	At        time.Time `json:"at"`
 	StoppedAt time.Time `json:"stopped_at"`
 	Instance  string    `json:"instance"`
+}
+
+// releaseInTx records the release of stop.
+func releaseInTx(tx storage.Tx, stop *management.QuiescenceStopRecord, at time.Time) error {
+	raw, err := json.Marshal(stopRelease{At: at, StoppedAt: stop.StoppedAt, Instance: stop.Instance})
+	if err != nil {
+		return err
+	}
+	return tx.Put(stopNamespace, releaseKey, raw)
 }
 
 // releasedInTx is when stop was released, if it was.
@@ -94,6 +104,47 @@ func stopHeldInPlace(ctx context.Context, stateDir string) (*management.Quiescen
 		return e
 	})
 	return held, err
+}
+
+// parksOn reports whether this start parks on held, the stop it found still
+// held, and readies the daemon to park if so. It goes on to run when there is
+// none, or when it is the one Options.ReleaseStop names: an instance stops
+// once, so its name is one stop's.
+func (d *daemon) parksOn(held *management.QuiescenceStopRecord) bool {
+	if held == nil || d.o.ReleaseStop != "" && held.Instance == d.o.ReleaseStop {
+		return false
+	}
+	d.lastStop.Store(held)
+	about := []any{"stopped_at", held.StoppedAt.Format(time.RFC3339), "instance", held.Instance}
+	if d.o.ReleaseStop != "" {
+		about = append(about, "release_stop", d.o.ReleaseStop)
+	}
+	d.log.Info("the last stop while quiescent has not been released; parking", about...)
+	return true
+}
+
+// parksOnceOpen is parksOn for a start whose store is open, which releases
+// the stop it was told to. The open has raised an older store's format by
+// then, which is why a start can release a stop that `quiescence release`
+// can't (releaseAt).
+func (d *daemon) parksOnceOpen(ctx context.Context, store storage.Store) (bool, error) {
+	var held *management.QuiescenceStopRecord
+	if err := storage.View(ctx, store, d.now(), func(tx storage.Tx) error {
+		var e error
+		held, e = stopStillHeld(tx)
+		return e
+	}); err != nil {
+		return false, fmt.Errorf("reading the last stop while quiescent: %w", err)
+	}
+	if held == nil || d.parksOn(held) {
+		return held != nil, nil
+	}
+	now := d.now().UTC()
+	if err := store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error { return releaseInTx(tx, held, now) }); err != nil {
+		return false, fmt.Errorf("releasing the last stop while quiescent: %w", err)
+	}
+	d.log.Info("released the last stop while quiescent", "stopped_at", held.StoppedAt.Format(time.RFC3339), "instance", held.Instance)
+	return false, nil
 }
 
 // startMarker is the latest start: written before the start can change
@@ -280,7 +331,8 @@ const (
 	// store, so a start under it that finds the stop neither started nor
 	// released since parks too, holding nothing: a manager that replaces
 	// any copy that exits, for any reason, starts nothing until an
-	// operator releases the stop (`quiescence release`).
+	// operator releases the stop (`quiescence release`, or a start that
+	// names it in Options.ReleaseStop).
 	AfterStopPark = "park"
 )
 

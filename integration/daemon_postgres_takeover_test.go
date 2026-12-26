@@ -5,12 +5,15 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -459,4 +462,118 @@ func TestPostgresUpgradeFromPreviousRelease(t *testing.T) {
 		t.Fatal("the previous release changed the record format")
 	}
 	waitFor(t, "this binary serving on", f.standby.serving)
+}
+
+// A daemon on the previous release that stopped while quiescent and parked
+// is upgraded in place on shared PostgreSQL, whose record format this binary
+// raises. Its `quiescence release` won't raise it and names the start that
+// does. Started without --release-stop it parks and changes nothing; started
+// with the flag, it raises the format, records the release and serves.
+func TestPostgresUpgradeOfAParkedDaemon(t *testing.T) {
+	previous := previousRelease(t)
+	dsn := pgDSN(t)
+	schema := pgSchema(t, dsn)
+	d := newDrill(t)
+	location := pgLocation(dsn, dsn.Host, schema, "drill-parked")
+	park := []string{"--after-stop", "park"}
+	parked := func(i *instanceDaemon) {
+		t.Helper()
+		waitFor(t, "the daemon parked", func() bool {
+			if !strings.Contains(i.log(), "probe listener serving") {
+				return false
+			}
+			_, body := i.probe("/readyz")
+			return body == "parked"
+		})
+	}
+	end := func(i *instanceDaemon) {
+		t.Helper()
+		if err := i.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		<-i.exited
+		if !i.cmd.ProcessState.Success() {
+			t.Fatalf("the ended daemon's exit: %v\n%s", i.cmd.ProcessState, i.log())
+		}
+	}
+
+	old := startInstanceOf(t, previous, d, "a", "postgres", location, park...)
+	waitFor(t, "the previous release serving", old.serving)
+	var stop client.QuiescenceStop
+	waitFor(t, "the previous release stopping while quiescent", func() bool {
+		var err error
+		stop, err = old.c.StopIfQuiescent(context.Background())
+		return err == nil && stop.Stopped
+	})
+	parked(old)
+	end(old)
+
+	db, err := sql.Open("pgx", location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	format := func() string {
+		t.Helper()
+		var v string
+		if err := db.QueryRow(`SELECT value FROM metadata WHERE key='record_format'`).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	current := strconv.FormatUint(uint64(postgres.RecordFormat), 10)
+	before := format()
+	// With no raise since the previous release, mark its state as the format
+	// before, so the upgrade is always one that raises it.
+	if before == current {
+		before = strconv.FormatUint(uint64(postgres.RecordFormat-1), 10)
+		if _, err := db.Exec(`UPDATE metadata SET value=$1 WHERE key='record_format'`, before); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// quiescence runs this binary's `quiescence last-stop` or `release` with
+	// the store's location alone, as a waker with no state directory does.
+	quiescence := func(action string) (doc struct {
+		Stop         *client.QuiescenceStopRecord `json:"stop"`
+		StartedAfter *time.Time                   `json:"started_after"`
+		ReleasedAt   *time.Time                   `json:"released_at"`
+	}, failure string) {
+		t.Helper()
+		cmd := exec.Command(daemonBinary(t), "quiescence", action, "--database-backend", "postgres", "--database-location", location)
+		cmd.Env = append(cmd.Environ(), "HOME="+t.TempDir())
+		var errOut strings.Builder
+		cmd.Stderr = &errOut
+		raw, _ := cmd.Output()
+		if len(raw) == 0 {
+			return doc, errOut.String()
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("quiescence %s: %v: %s", action, err, raw)
+		}
+		return doc, ""
+	}
+	flag := "--release-stop " + stop.Record.Instance
+	if _, failure := quiescence("release"); !strings.Contains(failure, flag) {
+		t.Fatalf("the refused release doesn't name %q: %s", flag, failure)
+	}
+
+	held := startInstanceOn(t, d, "a", "postgres", location, park...)
+	parked(held)
+	end(held)
+	if doc, failure := quiescence("last-stop"); failure != "" || doc.Stop == nil || doc.Stop.Instance != stop.Record.Instance || doc.ReleasedAt != nil || doc.StartedAfter != nil {
+		t.Fatalf("last stop after a start that parked: %+v %s", doc, failure)
+	}
+	if got := format(); got != before {
+		t.Fatalf("a start that parked changed the record format from %s to %s", before, got)
+	}
+
+	woken := startInstanceOn(t, d, "a", "postgres", location, append(park, strings.Fields(flag)...)...)
+	waitFor(t, "this binary serving", woken.serving)
+	waitFor(t, "this binary ready", func() bool { code, _ := woken.probe("/readyz"); return code == http.StatusOK })
+	if got := format(); got != current {
+		t.Fatalf("the record format is %s after the start, want %s", got, current)
+	}
+	if doc, failure := quiescence("last-stop"); failure != "" || doc.Stop == nil || doc.Stop.Instance != stop.Record.Instance || doc.ReleasedAt == nil || doc.StartedAfter == nil {
+		t.Fatalf("last stop after the start that released it: %+v %s", doc, failure)
+	}
 }

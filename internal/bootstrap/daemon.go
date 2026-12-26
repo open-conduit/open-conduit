@@ -132,6 +132,11 @@ type Options struct {
 	// of everything and parks until it is ended, for a service manager that
 	// restarts a process whatever its exit status (quiescestop.go).
 	AfterStop string
+	// ReleaseStop is the instance whose stop while quiescent this start
+	// releases under AfterStopPark, running instead of parking on it. It
+	// names one stop, so left in a deployment's arguments it releases no
+	// later one.
+	ReleaseStop string
 	// Ended, when set, is called once the daemon has stopped serving,
 	// before it parks or returns: whatever the caller runs beside it (the
 	// web view) ends with it.
@@ -550,9 +555,7 @@ func Serve(ctx context.Context, o Options) (err error) {
 			}
 			d.log.Warn("could not read the last stop while quiescent in place; reading it once the state is open", "error", e)
 		}
-		if held != nil {
-			d.lastStop.Store(held)
-			d.log.Info("the last stop while quiescent has not been released; parking", "stopped_at", held.StoppedAt.Format(time.RFC3339))
+		if d.parksOn(held) {
 			return nil
 		}
 	}
@@ -597,18 +600,8 @@ func Serve(ctx context.Context, o Options) (err error) {
 	// only here, and a start that waited as a standby may have taken over
 	// from a holder that stopped while quiescent in the meantime.
 	if o.AfterStop == AfterStopPark {
-		var held *management.QuiescenceStopRecord
-		if err = storage.View(ctx, store, d.now(), func(tx storage.Tx) error {
-			var e error
-			held, e = stopStillHeld(tx)
+		if parks, e := d.parksOnceOpen(ctx, store); e != nil || parks {
 			return e
-		}); err != nil {
-			return fmt.Errorf("reading the last stop while quiescent: %w", err)
-		}
-		if held != nil {
-			d.lastStop.Store(held)
-			d.log.Info("the last stop while quiescent has not been released; parking", "stopped_at", held.StoppedAt.Format(time.RFC3339))
-			return nil
 		}
 	}
 	if held, ok := store.(*heldDatabase); ok {

@@ -546,8 +546,10 @@ func ReleaseStopIn(ctx context.Context, at cli.StoreLocation) (cli.LastStop, err
 // to release, which is no error: a start parks only on a stop, so the next
 // start runs either way, and the document says which it was. It writes only
 // to state at the versions this binary writes, so it never raises a store's
-// format, and a store a running daemon holds refuses it (ErrInstanceFenced):
-// a running daemon has nothing to release.
+// format: only a start does, which keeps a bundle first and waits for a live
+// holder, so the refusal names the start that releases the stop too. A store
+// a running daemon holds refuses it (ErrInstanceFenced): a running daemon has
+// nothing to release.
 func releaseAt(ctx context.Context, backend storage.Backend, location string) (cli.LastStop, error) {
 	out, err := lastStopAt(ctx, backend, location)
 	if err != nil || out.Stop == nil || out.StartedAfter != nil || out.ReleasedAt != nil {
@@ -559,7 +561,7 @@ func releaseAt(ctx context.Context, backend storage.Backend, location string) (c
 	}
 	if prior != nil {
 		_ = prior.Close()
-		return out, fmt.Errorf("the store is at an older format than this binary writes; release it with the daemon's own version: %w", storage.ErrInvalid)
+		return out, fmt.Errorf("the store is at an older format than this binary writes, and only a start raises it; to release the stop as part of that start, run serve --after-stop park --release-stop %s: %w", out.Stop.Instance, storage.ErrInvalid)
 	}
 	db, err := backend.Open(ctx, location)
 	if err != nil {
@@ -575,11 +577,7 @@ func releaseAt(ctx context.Context, backend storage.Backend, location string) (c
 		if stop == nil || stop.Instance != out.Stop.Instance || !stop.StoppedAt.Equal(out.Stop.StoppedAt) {
 			return fmt.Errorf("the last stop changed while it was being released: %w", storage.ErrConflict)
 		}
-		raw, e := json.Marshal(stopRelease{At: now, StoppedAt: stop.StoppedAt, Instance: stop.Instance})
-		if e != nil {
-			return e
-		}
-		return tx.Put(stopNamespace, releaseKey, raw)
+		return releaseInTx(tx, stop, now)
 	})
 	if err != nil {
 		return out, err

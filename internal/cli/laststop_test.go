@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,5 +73,24 @@ func TestLastStopAndReleaseOutcomes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// serve --release-stop names the stop a start under --after-stop park
+// releases. Under any other start nothing parks, so it is refused there.
+func TestServeTakesTheStopToRelease(t *testing.T) {
+	parse := func(args ...string) (ServeRequest, int, string) {
+		var errOut bytes.Buffer
+		o := &operator{errOut: &errOut, env: Env{Cwd: t.TempDir(), Getenv: func(string) string { return "" }}}
+		r, code := o.parseServe(args)
+		return r, code, errOut.String()
+	}
+	if r, code, msg := parse("--after-stop", "park", "--release-stop", "open-conduit/a"); code >= 0 || r.AfterStop != "park" || r.ReleaseStop != "open-conduit/a" {
+		t.Fatalf("parsed %q as %+v, exit %d: %s", "--release-stop open-conduit/a", r, code, msg)
+	}
+	for _, args := range [][]string{{"--release-stop", "open-conduit/a"}, {"--after-stop", "exit", "--release-stop", "open-conduit/a"}} {
+		if _, code, msg := parse(args...); code != 2 || !strings.Contains(msg, "--after-stop park") {
+			t.Fatalf("%v: exit %d: %s", args, code, msg)
+		}
 	}
 }

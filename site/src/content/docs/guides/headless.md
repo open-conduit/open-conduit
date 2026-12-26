@@ -16,7 +16,7 @@ Each release publishes an image of the daemon, `ghcr.io/open-conduit/open-condui
 | Volume | `/home/conduit`, the user's home. It holds the state (`~/.local/state/open-conduit`), the config directory (`~/.config/open-conduit`, with any packages you install) and Claude Code's own config directory (`~/.claude`, where its sessions are kept). |
 | Entry point | `open-conduit serve --no-updates` with whatever flags you pass. A first argument that isn't a flag runs that command instead, with the mounted config installed first, as in `docker run … ghcr.io/open-conduit/open-conduit config check`. |
 
-`--no-updates` turns off the web view's update page and anything else that would install a release from inside the container. To upgrade, roll out the next image tag. The daemon in the old container stops, and the new one adopts its state.
+`--no-updates` turns off the web view's update page and anything else that would install a release from inside the container. To upgrade, roll out the next image tag. The daemon in the old container stops, and the new one adopts its state. If the old one was parked (`--after-stop park`), the new one parks too, so add `--release-stop` to [wake it as you upgrade](/open-conduit/architecture/timers-waits/#upgrading-a-parked-daemon).
 
 The image doesn't include Codex, other agents' CLIs or your repositories' toolchains. Build your own image `FROM` this one and add them:
 

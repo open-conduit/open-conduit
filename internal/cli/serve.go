@@ -55,7 +55,10 @@ type ServeRequest struct {
 	// (--after-stop): exit 0 ("exit", the default) or let go of everything
 	// and park until the process is ended ("park"), for a service manager
 	// that restarts a process whatever its exit status.
-	AfterStop        string
+	AfterStop string
+	// ReleaseStop is --release-stop: the instance whose stop while
+	// quiescent this start releases, running instead of parking on it.
+	ReleaseStop      string
 	NoTunnel, DryRun bool
 	// NoTelemetry turns off the anonymous usage reports: --no-telemetry,
 	// or OPEN_CONDUIT_NO_TELEMETRY or DO_NOT_TRACK set in the environment.
@@ -236,7 +239,7 @@ func (o *operator) parseServe(args []string) (ServeRequest, int) {
 // parseServeFlags is parseServe with the parsed flags, their paths resolved,
 // for service install.
 func (o *operator) parseServeFlags(args []string) (ServeRequest, *flags, int) {
-	fs := newFlags("serve", append(slices.Clone(servePathFlags), "accept-policy", "adopt-config", "restore-database-location", "restore-archive", "restore-archive-location", "restore-database-password-command", "restore-archive-password-command", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-trust-key", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "web-subject-header", "web-name", "web-portal-url", "web-portal-label", "web-theme-domain", "web-bar-script", "probe-addr", "after-stop")...)
+	fs := newFlags("serve", append(slices.Clone(servePathFlags), "accept-policy", "adopt-config", "restore-database-location", "restore-archive", "restore-archive-location", "restore-database-password-command", "restore-archive-password-command", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-trust-key", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "web-subject-header", "web-name", "web-portal-url", "web-portal-label", "web-theme-domain", "web-bar-script", "probe-addr", "after-stop", "release-stop")...)
 	restoreArtifactsArgs := fs.repeated("restore-artifacts-arg")
 	restoreDatabasePasswordArgs := fs.repeated("restore-database-password-arg")
 	restoreArchivePasswordArgs := fs.repeated("restore-archive-password-arg")
@@ -277,6 +280,9 @@ func (o *operator) parseServeFlags(args []string) (ServeRequest, *flags, int) {
 	default:
 		return ServeRequest{}, nil, usageError(o.errOut, "--after-stop is exit or park")
 	}
+	if fs.get("release-stop") != "" && fs.get("after-stop") != "park" {
+		return ServeRequest{}, nil, usageError(o.errOut, "--release-stop goes with --after-stop park: no other start parks on a stop")
+	}
 	kind, rawConfig := fs.get("tunnel"), fs.get("tunnel-config")
 	var tunnelConfig json.RawMessage
 	switch {
@@ -296,7 +302,7 @@ func (o *operator) parseServeFlags(args []string) (ServeRequest, *flags, int) {
 		tunnelConfig = json.RawMessage(rawConfig)
 	}
 	r := ServeRequest{StateDir: o.stateDir(), ConfigPath: fs.get("config"), Socket: o.abs(o.socket), ToolbeltDir: fs.get("toolbelt-dir"), LifecycleLog: fs.get("lifecycle-log"), PollInterval: *poll, LeaseDuration: *lease, RetentionInterval: *retention, SweepInterval: *sweep, CallTimeout: *call,
-		WebhookAddr: fs.get("webhook-addr"), TunnelKind: kind, TunnelConfig: tunnelConfig, PublicURL: fs.get("public-url"), ProbeAddr: fs.get("probe-addr"), AfterStop: fs.get("after-stop"), NoTunnel: *noTunnel, DryRun: *dryRun}
+		WebhookAddr: fs.get("webhook-addr"), TunnelKind: kind, TunnelConfig: tunnelConfig, PublicURL: fs.get("public-url"), ProbeAddr: fs.get("probe-addr"), AfterStop: fs.get("after-stop"), ReleaseStop: fs.get("release-stop"), NoTunnel: *noTunnel, DryRun: *dryRun}
 	if *usage {
 		fmt.Fprintln(o.errOut, `open-conduit: --claude-usage is retired and does nothing: set "usage": true in a claude-code binding's config`)
 	}
