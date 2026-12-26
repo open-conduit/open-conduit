@@ -1359,6 +1359,11 @@ func (d *daemon) extensionCheck(context.Context) runtime.Check {
 		if n := x.r.SchemaSkips(); n > 0 {
 			item += fmt.Sprintf(", %d unreadable payload(s) skipped", n)
 		}
+		// Since the daemon started: an extension that reads far more Events
+		// than it has news of is going through the log.
+		if n := x.r.Service().EventsSent(); n > 0 {
+			item += fmt.Sprintf(", %d event(s) sent", n)
+		}
 		env, pending := grantItem(p.PassedEnv(), d.packagePassEnv(m.Name), p.Options().Environ)
 		item += env
 		if n, ok := retiringFor[m.Name]; ok {

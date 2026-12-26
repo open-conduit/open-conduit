@@ -209,12 +209,18 @@ func drillRoot() string {
 func newDrill(t *testing.T) *drill {
 	t.Helper()
 	daemonBinary(t)
+	return newDrillOf(t, "")
+}
+
+// newDrillOf is a drill of the daemon at bin, "" for the drills' own build.
+func newDrillOf(t *testing.T, bin string) *drill {
+	t.Helper()
 	root, err := os.MkdirTemp(drillRoot(), "oc-drill-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(root) })
-	d := &drill{t: t, root: root, state: filepath.Join(root, "state"), config: filepath.Join(root, "config.json")}
+	d := &drill{t: t, root: root, bin: bin, state: filepath.Join(root, "state"), config: filepath.Join(root, "config.json")}
 	if err = os.WriteFile(d.config, drillConfig(root, map[string]any{"retry_delays_seconds": []int{1, 1}}), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -260,13 +266,22 @@ func newDrill(t *testing.T) *drill {
 // the management API answers.
 func (d *drill) start(fault string) {
 	d.t.Helper()
+	d.spawn(fault, "--poll-interval", "50ms", "--lease-duration", drillLease.String())
+	d.until("daemon ready", 20*time.Second, d.answers)
+}
+
+// spawn launches the daemon with flags and the drill's extra ones, and
+// returns without waiting for it.
+func (d *drill) spawn(fault string, flags ...string) {
+	d.t.Helper()
 	d.starts++
 	fmt.Fprintf(d.log, "--- start %d fault=%q\n", d.starts, fault)
 	bin := d.bin
 	if bin == "" {
 		bin = daemonBinary(d.t)
 	}
-	cmd := exec.Command(bin, append([]string{"--data-dir", d.state, "serve", "--config", d.config, "--poll-interval", "50ms", "--lease-duration", drillLease.String()}, d.extra...)...)
+	args := append([]string{"--data-dir", d.state, "serve", "--config", d.config}, flags...)
+	cmd := exec.Command(bin, append(args, d.extra...)...)
 	cmd.Env = d.env(fault)
 	cmd.Stdout, cmd.Stderr = d.log, d.log
 	if err := cmd.Start(); err != nil {
@@ -274,19 +289,22 @@ func (d *drill) start(fault string) {
 	}
 	d.cmd, d.exited = cmd, make(chan struct{})
 	go func(exited chan struct{}) { _ = cmd.Wait(); close(exited) }(d.exited)
-	d.until("daemon ready", 20*time.Second, func() bool {
-		if d.c == nil {
-			f, err := client.ReadTokenFile(filepath.Join(d.state, "private", "operator.token"))
-			if err != nil {
-				return false
-			}
-			if d.c, err = client.New("unix://"+filepath.Join(d.state, "management.sock"), f.Token); err != nil {
-				return false
-			}
+}
+
+// answers says whether the daemon's management API does, with the operator
+// token the daemon wrote at its first start.
+func (d *drill) answers() bool {
+	if d.c == nil {
+		f, err := client.ReadTokenFile(filepath.Join(d.state, "private", "operator.token"))
+		if err != nil {
+			return false
 		}
-		_, err := d.c.Health(context.Background())
-		return err == nil
-	})
+		if d.c, err = client.New("unix://"+filepath.Join(d.state, "management.sock"), f.Token); err != nil {
+			return false
+		}
+	}
+	_, err := d.c.Health(context.Background())
+	return err == nil
 }
 
 // killed waits for the armed fault to SIGKILL the daemon.

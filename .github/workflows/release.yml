@@ -1,7 +1,9 @@
 # Cuts a release by hand: Actions → release → Run workflow. It releases the
 # commit main was at when the run started. The checks come first (ci.yml,
 # the same jobs a push to main runs): whichever of them have not already
-# passed on that commit's files run now (scripts/checked.py). What merges in
+# passed on that commit's files run now (scripts/checked.py). Beside them,
+# the scale job takes the commit's daemon through what an operator does on
+# the day they upgrade, on a store of half a million events. What merges in
 # the meantime waits for the next release. scripts/release.sh then has
 # semantic-release read the Conventional Commits since the last tag, pick the
 # next version and tag the commit (main is protected, so nothing is committed
@@ -30,17 +32,53 @@ on:
         description: Only print the next version and its notes (works on a branch too)
         type: boolean
         default: false
+      despite_scale:
+        description: Release even though the scale check failed, when this release is what repairs it
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency: release
 jobs:
   verify:
     uses: ./.github/workflows/ci.yml
+  # 10.2.0 passed every check above, and then couldn't set up one wait on a
+  # daemon with 600,000 events (#1688). So a release is tried first on a store
+  # that size, with the extensions in processes of their own
+  # (integration/load_scale_test.go says what it does and the most each step
+  # may take). It is too slow for a pull request, and once a release is
+  # enough. The state goes on the runner's disk, as an operator's does: the Go
+  # action makes /tmp memory. The table of what each step took is in the log
+  # and the run's summary, passed or not.
+  scale:
+    name: scale (${{ matrix.database }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - database: sqlite
+            target: load-scale
+          - database: postgres
+            target: load-scale-postgres
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/go
+        with:
+          cache: release
+      - run: OC_LOAD_REPORT="$GITHUB_STEP_SUMMARY" make ${{ matrix.target }}
+        env:
+          OC_DRILL_ROOT: /var/tmp
   # Keep this job on a GitHub-hosted runner. npm refuses trusted publishing
   # and provenance from any other, and it does so after the tag is
   # pushed (scripts/publish-sdk.sh).
   release:
-    needs: verify
+    needs: [verify, scale]
+    # Both have to pass, except that despite_scale lets a release out that
+    # scale failed: without it, a fault that only a release repairs would
+    # stop its own repair. Nothing lets one out that verify failed.
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (needs.scale.result == 'success' || inputs.despite_scale) }}
     runs-on: ubuntu-latest
     # Lists each release as a deployment. The environment is open to main
     # alone, so a dry run, which may be of a branch and deploys nothing, names
@@ -55,6 +93,12 @@ jobs:
       # signing of checksums.txt (.goreleaser.yaml's signs).
       id-token: write
     steps:
+      - name: Say that this goes out although scale didn't pass
+        if: needs.scale.result != 'success'
+        run: |
+          said="The scale check didn't pass (${{ needs.scale.result }}), and despite_scale was set, so this run goes on to release all the same."
+          echo "::warning::$said"
+          echo "**$said**" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0

@@ -227,7 +227,7 @@ func TestSDKStoreEventReadsCostWhatTheyReturn(t *testing.T) {
 		{"a key and a type", protocol.StateParams{Correlation: &protocol.Key{Source: key.Source, ExternalID: key.ExternalID}, Type: "test.note"}, 0},
 		{"no scopes", protocol.StateParams{Scopes: []string{}}, 0},
 	} {
-		n := 0
+		n, counted := 0, svc.EventsSent()
 		for {
 			var got []protocol.AcceptedEvent
 			if err := host.Call(ctx, "state.events", c.p, &got); err != nil {
@@ -245,6 +245,9 @@ func TestSDKStoreEventReadsCostWhatTheyReturn(t *testing.T) {
 		}
 		if n != c.want {
 			t.Errorf("%s: the host sent %d events, want %d", c.name, n, c.want)
+		}
+		if got := svc.EventsSent() - counted; got != int64(n) {
+			t.Errorf("%s: the host counted %d events sent, and sent %d", c.name, got, n)
 		}
 	}
 }
