@@ -44,7 +44,7 @@ while IFS= read -r line; do
   [ "$n" -ge "$want" ] && break
 done
 if [ -n "$FAKE_BARRIER" ]; then
-  while [ ! -e "$FAKE_BARRIER" ]; do sleep 0.02; done
+  while [ ! -e "$FAKE_BARRIER" ]; do [ -e "$0" ] || exit 1; sleep 0.02; done
 fi
 echo '{"type":"user","timestamp":"2026-11-03T10:00:00Z"}' >> "$t/$session.jsonl"
 printf '{"type":"result","subtype":"success","is_error":false,"result":"certified","session_id":"%s","num_turns":1,"total_cost_usd":0,"structured_output":{"state":"review","summary":"certified","handoff":"none"}}\n' "$session"

@@ -27,9 +27,9 @@ var confined = map[string]func(*extension.RunRequest){
 func tidyConfig(t *testing.T, gate, tidy string) string {
 	t.Helper()
 	cfg, err := json.Marshal(map[string]string{"command": `RUN=$(dirname "$OS_INPUT_FILE"); echo started
-while :; do for f in "$OS_INBOX"/*.json; do [ -e "$f" ] && break 2; done; sleep 0.02; done
+` + waitsForInput + `
 d=${f##*-}; : > "$OS_INBOX/consumed/${d%.json}"
-while [ ! -e '` + gate + `' ]; do sleep 0.02; done
+` + waitsFor(gate) + `
 ` + tidy + `
 echo ended`})
 	if err != nil {
@@ -190,7 +190,7 @@ func TestLinksInTheRunDirectoryLeadNowhere(t *testing.T) {
 	gate := filepath.Join(stateDir(t), "go")
 	e := newExecutor(t, stateDir(t), nil, "PATH=/usr/bin:/bin")
 	cfg, _ := json.Marshal(map[string]string{"command": `rm -rf "$OS_INBOX"; ln -s '` + outside + `/inbox' "$OS_INBOX"; echo linked > '` + gate + `.linked'
-while [ ! -e '` + gate + `' ]; do sleep 0.02; done; [ ! -L "$OS_INBOX" ] && ls "$OS_INBOX" | grep -q json`})
+` + waitsFor(gate) + `; [ ! -L "$OS_INBOX" ] && ls "$OS_INBOX" | grep -q json`})
 	r, _ := request("exec-inbox-link", 1, string(cfg))
 	r.PersistRecovery = func(domain.Payload) error { return nil }
 	h, err := e.Run(context.Background(), r)

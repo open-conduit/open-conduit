@@ -131,7 +131,7 @@ func TestSandboxOutputHeldOpen(t *testing.T) {
 	l := newSandboxLab(t, "shell")
 	var saved domain.Payload
 	h := started(t)(l.shell(t).Run(context.Background(), l.shellRequest("exec", `perl -MPOSIX -e 'fork and exit; setsid; open F, ">left"; print F $$; close F; sleep 60'
-while [ ! -s ./left ]; do sleep 0.02; done; echo done`, l.binding(sandboxPolicy, "", srt.Options{}), &saved)))
+while [ ! -s ./left ]; do [ -d "$PWD" ] || exit 1; sleep 0.02; done; echo done`, l.binding(sandboxPolicy, "", srt.Options{}), &saved)))
 	t.Cleanup(func() {
 		if pid, err := strconv.Atoi(readString(filepath.Join(l.ws, "left"))); err == nil && runtime.GOOS == "darwin" {
 			_ = syscall.Kill(pid, syscall.SIGKILL)

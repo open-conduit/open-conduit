@@ -66,7 +66,7 @@ func TestSweepStateKeepsLiveSegment(t *testing.T) {
 	dir := stateDir(t)
 	e := newExecutor(t, dir, nil)
 	gate := filepath.Join(stateDir(t), "go")
-	r, _ := request("exec-sweep-live", 1, `{"command":"while [ ! -e '`+gate+`' ]; do sleep 0.02; done"}`)
+	r, _ := request("exec-sweep-live", 1, `{"command":"`+waitsFor(gate)+`"}`)
 	r.PersistRecovery = func(domain.Payload) error { return nil }
 	h, err := e.Run(context.Background(), r)
 	if err != nil {

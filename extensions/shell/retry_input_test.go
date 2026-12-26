@@ -37,7 +37,7 @@ func TestRetryIsGivenWhatAFailedCommandRead(t *testing.T) {
 // command that succeeded is consumed.
 func TestFailedCommandConsumesNothing(t *testing.T) {
 	for _, status := range []string{"0", "3"} {
-		cfg, _ := json.Marshal(map[string]string{"command": `while :; do for f in "$OS_INBOX"/*.json; do [ -e "$f" ] && break 2; done; sleep 0.02; done
+		cfg, _ := json.Marshal(map[string]string{"command": waitsForInput + `
 d=${f##*-}; : > "$OS_INBOX/consumed/${d%.json}"; exit ` + status})
 		e := newExecutor(t, stateDir(t), &memoryArtifacts{data: map[string][]byte{}}, "PATH=/usr/bin:/bin")
 		r, _ := request("exec-"+status, 1, string(cfg))

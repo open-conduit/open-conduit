@@ -75,9 +75,25 @@ func stateDir(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Cleanup(func() {
+		// A run still waiting ends as this goes, and its wrapper may write
+		// that into a folder being removed.
+		for i := 0; i < 100 && os.RemoveAll(dir) != nil; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	return dir
 }
+
+// waitsFor is a command that waits for path to exist. A run is detached, so a
+// test that ends without making path leaves it waiting: it ends once the
+// folder path goes in is gone.
+func waitsFor(path string) string {
+	return "while [ ! -e '" + path + "' ]; do [ -d '" + filepath.Dir(path) + "' ] || exit 1; sleep 0.02; done"
+}
+
+// waitsForInput is waitsFor for an Event injected into the run, left in $f.
+const waitsForInput = `while :; do for f in "$OS_INBOX"/*.json; do [ -e "$f" ] && break 2; done; [ -d "$OS_INBOX" ] || exit 1; sleep 0.02; done`
 
 func newExecutor(t *testing.T, dir string, art storage.Artifacts, environ ...string) *shell.Executor {
 	t.Helper()
@@ -184,7 +200,7 @@ func TestSharedStateSweeperConformance(t *testing.T) {
 func TestSharedInjectConformance(t *testing.T) {
 	dir := stateDir(t)
 	gate := filepath.Join(stateDir(t), "go")
-	script := `while [ ! -e '` + gate + `' ]; do sleep 0.02; done; for f in "$OS_INBOX"/*.json; do [ -e "$f" ] || continue; d=${f##*-}; d=${d%.json}; : > "$OS_INBOX/consumed/$d"; done`
+	script := waitsFor(gate) + `; for f in "$OS_INBOX"/*.json; do [ -e "$f" ] || continue; d=${f##*-}; d=${d%.json}; : > "$OS_INBOX/consumed/$d"; done`
 	cfg, _ := json.Marshal(map[string]string{"command": script})
 	r, _ := request("exec-inject-conformance", 1, string(cfg))
 	conformance.RunInjectExecutor(t, func() conformance.InjectFixture {
@@ -393,7 +409,7 @@ func TestAdoptionAcrossInstances(t *testing.T) {
 	art := &memoryArtifacts{data: map[string][]byte{}}
 	first := newExecutor(t, dir, art)
 	release, launches := filepath.Join(dir, "release"), filepath.Join(dir, "launches")
-	r, saved := request("exec-adopt", 1, `{"command":"echo launch >> `+launches+`; while [ ! -e `+release+` ]; do sleep 0.02; done; cat \"$OS_TOKEN_FILE\" > \"$OS_OUTPUT_DIR/token.txt\""}`)
+	r, saved := request("exec-adopt", 1, `{"command":"echo launch >> `+launches+`; `+waitsFor(release)+`; cat \"$OS_TOKEN_FILE\" > \"$OS_OUTPUT_DIR/token.txt\""}`)
 	r.Context.ToolbeltEndpoint, r.Context.ToolbeltToken = "unix:///tmp/x.sock", "old-token"
 	if _, err := first.Run(context.Background(), r); err != nil {
 		t.Fatal(err)

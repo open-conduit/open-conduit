@@ -45,9 +45,10 @@ func Manifest() protocol.Manifest {
 
 // Certification is the package's certification.json: a static fixture.
 // The executor case finishes at once; the inject case waits for the
-// runner's finish file, then acknowledges everything in its inbox.
+// runner's finish file (or its folder's removal, when the case failed),
+// then acknowledges everything in its inbox.
 func Certification() protocol.CertificationFile {
-	script := `while [ ! -e '{tmp}/inject-go' ]; do sleep 0.02; done; for f in "$OS_INBOX"/*.json; do [ -e "$f" ] || continue; d=${f##*-}; d=${d%.json}; : > "$OS_INBOX/consumed/$d"; done`
+	script := `while [ ! -e '{tmp}/inject-go' ]; do [ -d '{tmp}' ] || exit 1; sleep 0.02; done; for f in "$OS_INBOX"/*.json; do [ -e "$f" ] || continue; d=${f##*-}; d=${d%.json}; : > "$OS_INBOX/consumed/$d"; done`
 	run, _ := json.Marshal(map[string]string{"command": "printf certified"})
 	inject, _ := json.Marshal(map[string]string{"command": script})
 	return protocol.CertificationFile{Fixture: &protocol.Fixture{
