@@ -243,6 +243,9 @@ On the same laptop and code, with the server sharing its CPUs:
 
 The load targets drive the real daemon with fakes.
 Run them on a quiet host, by hand.
+Every release, and every dry run of one, runs two of them first: `make load-scale` and `make load-scale-postgres`.
+They take the daemon through an upgrade's first day on a store of 500,000 Events, and the release stops if a step goes over its limit.
+Each step's time, and the most memory used, are in the release run's summary.
 
 | Target | Measures | Sized by |
 | --- | --- | --- |
@@ -253,6 +256,7 @@ Run them on a quiet host, by hand.
 | `make load-recovery` | a crash and an outage's backlog | `OC_RECOVERY_EVENTS`, `OC_RECOVERY_WORK`, `OC_RECOVERY_TIMERS`, `OC_RECOVERY_RUNNING` |
 | `make load-idle` | start-up, idle CPU and memory | `OC_LOAD_HISTORY`, `OC_LOAD_DURATION` |
 | `make load-soak` | full load over time | `OC_SOAK_DURATION`, `OC_SOAK_INTERVAL` |
+| `make load-scale`, `make load-scale-postgres` | what an operator does on the day of an upgrade, on a large store, each step with a limit | `OC_SCALE_PERCENT` |
 | `make load-on-postgres` | ingress, scheduler and recovery on PostgreSQL | as those, and `LOAD_POSTGRES_SCENARIOS` |
 | `make load-postgres` | many daemons on one PostgreSQL server | `OC_LOAD_DAEMONS`, `OC_LOAD_DURATION`, `OC_LOAD_SETTLE`, `OC_LOAD_BUSY_RATE` |
 | `make bench-history` | regular work against retained history | `OC_HISTORY_SIZES` |
@@ -274,7 +278,8 @@ The page reads behind the web view have no target: run `go test -run '^$' -bench
 ## What has not been measured
 
 - **Regressions.**
-  Only the extension-call budget runs in CI, because a shared runner's timings are too noisy for the rest.
+  On a pull request, only the extension-call budget runs, because a shared runner's timings are too noisy for the rest.
+  A release also has the scale check above, whose limits are several times what a step takes, so it finds a step that has stopped scaling and not one that is a little slower.
 - **Current code on the load host.**
   Its figures predate later changes to idle passes, start order and housekeeping.
 - **Another quiet host.**
