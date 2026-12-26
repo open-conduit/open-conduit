@@ -280,6 +280,9 @@ func (g *Ingress) normalizer(ctx context.Context, m *memo, received time.Time) (
 	n.held = func(ctx context.Context, key domain.CorrelationKey) (bool, error) {
 		return keyHeld(ctx, g.o.Store, g.now(), key)
 	}
+	n.closes = func(ctx context.Context, item string) ([]int64, bool, error) {
+		return reviewCloses(ctx, g.o.Store, g.now(), g.s.Namespace, item)
+	}
 	n.accepted = func(ctx context.Context, deliveries []string) (found string, err error) {
 		err = storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
 			found = ""

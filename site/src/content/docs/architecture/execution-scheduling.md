@@ -268,9 +268,10 @@ There is no default: without it, `limits.concurrency` is the most that ever runs
   The Work's last attempt handed back, and every unread input it has is news that asks for no more work.
   The route that queues the input says so (`RouteDecision.Finishing`), because only an extension knows what its events mean.
   The `github` route says it of an approving review, and of passing checks for the agent that opened the pull request.
+  An approval also settles the replies its reviewer had already closed: each in a thread they opened, wrote in before approving and which was resolved when the approval was first seen (`RouteDecision.Settles`).
   The `bitbucket` route says it of passing checks.
 - **What it isn't.**
-  New Work, a review that asks for changes, failed checks, an ordinary comment, a retry, or an approval that came with an inline comment.
+  New Work, a review that asks for changes, failed checks, an ordinary comment, a retry, or an approval that came with a new inline comment or a reply in a thread still open.
   These wait for the ordinary limit, however many finishing slots are free.
 - **The most that runs** is the two settings together, however many turns have only to finish.
   A finishing turn counts towards `limits.concurrency` like any other, so nothing else starts until fewer than that are running.

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,6 +72,28 @@ func (p CommentPayload) bareReview() bool {
 func (p CommentPayload) approves() bool {
 	return p.Kind == KindReview && strings.EqualFold(p.State, "APPROVED")
 }
+
+// topic names the point an inline reply is about, for an approval to settle
+// (closed); "" for any other comment, which asks for something of its own.
+func (p CommentPayload) topic() string {
+	if p.Kind != KindReviewComment || p.InReplyTo == 0 {
+		return ""
+	}
+	return replyTopic(p.ID)
+}
+
+// closed is the topics of the replies an approval closes.
+func (p CommentPayload) closed() (topics []string) {
+	if !p.approves() {
+		return nil
+	}
+	for _, id := range p.Closes {
+		topics = append(topics, replyTopic(id))
+	}
+	return topics
+}
+
+func replyTopic(id int64) string { return "reply/" + strconv.FormatInt(id, 10) }
 
 // standing is what an account is to a repository, as admission reads it
 // (Settings.authorRefusal).

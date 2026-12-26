@@ -1821,6 +1821,9 @@ export type RouteInput = Infer<typeof RouteInput>;
  * binding the Work runs on. wake wakes waiting Work whatever it waits for.
  * finishing says the Event asks for no more work, so its turn may use one of
  * the scope's finishing slots; never set it for input that may ask for changes.
+ * topic names what the Event is about, and settles the topics this Event says
+ * need no more work: the Work's input on one of them is then finishing too,
+ * whichever of the two Events comes first.
  */
 export const RouteDecision = t.object(
   {
@@ -1837,6 +1840,8 @@ export const RouteDecision = t.object(
     renew: t.optional(t.boolean()),
     wake: t.optional(t.boolean()),
     finishing: t.optional(t.boolean()),
+    topic: t.optional(t.string()),
+    settles: t.optional(t.array(t.string())),
   },
   open,
 );

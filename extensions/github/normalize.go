@@ -180,6 +180,10 @@ type CommentPayload struct {
 	InReplyTo  int64     `json:"in_reply_to,omitempty"`
 	CommitID   string    `json:"commit_id,omitempty"`
 	Agent      *Agent    `json:"agent,omitempty"`
+	// Closes are the inline replies with which the author of an approving
+	// review had closed points of their own when the review was first
+	// observed (closedReplies).
+	Closes []int64 `json:"closes,omitempty"`
 	// Standing is what the author was to the entry when it first observed
 	// the comment. It is absent from a comment accepted before it was
 	// recorded.
@@ -519,6 +523,10 @@ type normalizer struct {
 	// accepted is the first of some deliveries the host has accepted, ""
 	// for none; nil when that can't be told (acceptedStanding).
 	accepted func(ctx context.Context, deliveries []string) (string, error)
+	// closes is what a review's Event says it closes (CommentPayload.Closes)
+	// and whether the review, an item ID, was observed before; nil when that
+	// can't be told, and then no review closes anything.
+	closes func(ctx context.Context, item string) (replies []int64, observed bool, err error)
 	// approvalsSince is the earliest an approval with no text is observed
 	// from (approvalsSince), zero for any.
 	approvalsSince time.Time
@@ -1241,6 +1249,17 @@ func (n *normalizer) commentObservation(ctx context.Context, kind string, number
 	if updated.IsZero() {
 		return extension.Observation{}, fmt.Errorf("%w: comment without timestamps", errUnreadable)
 	}
+	// Threads are resolved and reopened later without the review changing,
+	// so what it closes is read once, or each scan would make it a new
+	// version (#408).
+	mayClose := false
+	if p.approves() && n.closes != nil {
+		replies, observed, err := n.closes(ctx, item)
+		if err != nil {
+			return extension.Observation{}, err
+		}
+		p.Closes, mayClose = replies, !observed
+	}
 	as := func(at Standing, edited bool) (extension.Observation, error) {
 		v := p
 		v.Standing, v.Edited = at, p.Edited || edited
@@ -1252,6 +1271,9 @@ func (n *normalizer) commentObservation(ctx context.Context, kind string, number
 	}
 	if err != nil {
 		return extension.Observation{}, err
+	}
+	if mayClose && !accepted {
+		p.Closes = n.closedReplies(ctx, number, c)
 	}
 	return as(at, false)
 }
