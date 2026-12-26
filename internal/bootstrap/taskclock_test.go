@@ -229,6 +229,131 @@ func TestAChangeRunsTasksAgain(t *testing.T) {
 	}
 }
 
+// Only a running extension's tasks have a pass to run them, so a change leaves
+// a daemon owing nothing for one that isn't running, whether it stopped before
+// the change or by it, and after a restart, which reads its wait back (#1718).
+// Added back, it still runs on the configuration it comes back to.
+func TestAStoppedExtensionsTasksOweNothing(t *testing.T) {
+	ctx := context.Background()
+	f := quietFixture(t)
+	x := clockPackage()
+	d := clockDaemon(t, f)
+	d.dutyRan(ctx, dutyRetention, f.Clock.Now().Add(d.o.RetentionInterval))
+	var calls atomic.Int64
+	tasks := countingTask(&calls, func() protocol.TaskRunResult {
+		return protocol.TaskRunResult{Wake: &protocol.TaskWake{Families: []string{"fixture.changed"}}}
+	})
+	owes := func(when string, want int) {
+		t.Helper()
+		q, err := d.quiescence(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		woken := 0
+		for _, r := range q.Reasons {
+			if r.Code == "package_task_woken" {
+				woken = r.Count
+			}
+		}
+		if woken != want || q.Quiescent != (want == 0) {
+			t.Fatalf("%s: quiescent %t for %+v, want %d woken", when, q.Quiescent, q.Reasons, want)
+		}
+	}
+	ran := func(when string, want int64) {
+		t.Helper()
+		before := calls.Load()
+		taskPass(d, x, tasks)
+		taskPass(d, x, tasks)
+		if got := calls.Load() - before; got != want {
+			t.Fatalf("%s: ran %d times, want %d", when, got, want)
+		}
+	}
+	d.external.packages = []*installed{x}
+	ran("first run, and one with a baseline", 2)
+	owes("settled", 0)
+	d.wakePackageTasks()
+	owes("a change while it runs", 1)
+	ran("a change while it runs", 1)
+	owes("run on the change", 0)
+
+	d.wakePackageTasks()
+	d.external.packages = nil
+	owes("stopped by the change", 0)
+	d.wakePackageTasks()
+	owes("a later change", 0)
+	d.external.packages = []*installed{x}
+	owes("added back", 1)
+	ran("added back", 1)
+	owes("run once added back", 0)
+
+	d.external.packages = nil
+	d = clockDaemon(t, f)
+	d.runPackageTasks(ctx)
+	owes("restarted without it", 0)
+	d.wakePackageTasks()
+	owes("a change after the restart", 0)
+	d.external.packages = []*installed{x}
+	d.wakePackageTasks()
+	ran("added back after the restart", 1)
+	owes("run once added back after the restart", 0)
+
+	// A new version of it may have dropped the task.
+	upgraded := clockPackage()
+	upgraded.m.Provides.Tasks = nil
+	d.external.packages = []*installed{upgraded}
+	d.wakePackageTasks()
+	owes("a change once it has no such task", 0)
+}
+
+// What a task's wait names may happen while its extension isn't running, or
+// the daemon isn't. The wait stands, so the task runs once it is added back.
+func TestAnExtensionAddedBackMissesNothingItWaitedFor(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		happened bool
+		want     int64
+	}{{"an Event it waited for", true, 1}, {"nothing", false, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := quietFixture(t)
+			x := clockPackage()
+			d := clockDaemon(t, f)
+			var calls atomic.Int64
+			tasks := countingTask(&calls, func() protocol.TaskRunResult {
+				return protocol.TaskRunResult{Wake: &protocol.TaskWake{Families: []string{"fixture.changed"}}}
+			})
+			taskPass(d, x, tasks)
+			taskPass(d, x, tasks)
+			settled := calls.Load()
+
+			// Restarted without it: no pass sees the package.
+			d = clockDaemon(t, f)
+			d.runPackageTasks(context.Background())
+			d.wakePackageTasks()
+			if tc.happened {
+				runtimetest.RequireAccept(t, f, "trigger/clock", &quietKey)
+				if err := f.Store.Transact(context.Background(), storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
+					scopes, err := tx.ListScopes()
+					if err != nil || len(scopes) == 0 {
+						return err
+					}
+					return tx.SetEventScope("trigger/clock", scopes[0].ID)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d.runPackageTasks(context.Background())
+
+			// Started with it, so no change marks it: the wait alone tells.
+			d = clockDaemon(t, f)
+			taskPass(d, x, tasks)
+			taskPass(d, x, tasks)
+			if got := calls.Load() - settled; got != tc.want {
+				t.Fatalf("ran %d times once added back, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestIdleComposedTasksMakeNoCalls serves the real GitHub, Slack and schedule
 // packages over the protocol: once settled, an idle minute on the host's fake
 // clock calls none of their tasks, each has a next due time, and none is an

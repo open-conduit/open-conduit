@@ -391,9 +391,14 @@ func (d *daemon) passesInProgress() []runtime.QuiescenceReason {
 	}
 	c := &d.external.clock
 	c.mu.Lock()
-	for _, on := range c.woken {
-		if on {
-			woken++
+	// Only a running package's tasks have a pass to run them. A mark on any
+	// other, whose package stopped or whose new version dropped it, stands for
+	// when it is back, and is nothing this process has yet to do.
+	for _, x := range d.external.packages {
+		for _, t := range x.m.Provides.Tasks {
+			if c.woken[x.Name()+"/"+t.Name] {
+				woken++
+			}
 		}
 	}
 	c.mu.Unlock()
