@@ -3,10 +3,13 @@
 package shell
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"syscall"
 	"testing"
 )
 
@@ -39,5 +42,26 @@ func TestProcGoneAfterReapBetweenOpenAndRead(t *testing.T) {
 	}
 	if _, err := os.ReadFile("/proc/0/stat"); !procGone(err) {
 		t.Fatalf("missing /proc entry: %v is not reported gone", err)
+	}
+}
+
+// TestScanSaysWhenItLeftOneOut (#1648): a scan that couldn't read a process
+// says so, unless the process is another user's, which the kernel may hide.
+func TestScanSaysWhenItLeftOneOut(t *testing.T) {
+	own := os.Getpid()
+	for _, c := range []struct{ fails, want error }{
+		{syscall.EMFILE, syscall.EMFILE},
+		{syscall.EACCES, nil},
+		{syscall.EPERM, nil},
+	} {
+		list, err := scanWith(func(pid int) (procInfo, bool, error) {
+			if pid == own {
+				return procInfo{}, false, &os.PathError{Op: "open", Path: "/proc", Err: c.fails}
+			}
+			return procInfo{PID: pid}, true, nil
+		})
+		if !errors.Is(err, c.want) || slices.ContainsFunc(list, func(p procInfo) bool { return p.PID == own }) {
+			t.Errorf("%v: %d processes, %v; want %v", c.fails, len(list), err, c.want)
+		}
 	}
 }

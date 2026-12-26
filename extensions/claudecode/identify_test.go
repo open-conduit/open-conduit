@@ -17,10 +17,15 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// TestInspectLooksAgain: a group leader that shows no command line is looked
-// at again until it shows one or is gone, and is an error if it never does.
+// TestInspectLooksAgain: a group leader that shows no command line, or still
+// that of this process, which started it, is looked at again until it shows
+// its own or is gone, and is an error if it never does.
 func TestInspectLooksAgain(t *testing.T) {
 	bare, named := procInfo{PID: 7, PGID: 7, Bare: true}, procInfo{PID: 7, PGID: 7, Args: "sh"}
+	ours := procInfo{PID: 7, PPID: os.Getpid(), PGID: 7, Args: ownArgs}
+	if p, ok, err := readProcess(os.Getpid()); err != nil || !ok || p.Args != ownArgs || p.PPID != os.Getppid() {
+		t.Fatalf("this process shows %+v, %t, %v; want parent %d, %q", p, ok, err, os.Getppid(), ownArgs)
+	}
 	for name, c := range map[string]struct {
 		looks []procInfo // the last stands for every later look; no PID is gone
 		ok    bool
@@ -32,6 +37,9 @@ func TestInspectLooksAgain(t *testing.T) {
 		"never shows it":      {[]procInfo{bare}, false, errUnidentified, 12},
 		"does not lead":       {[]procInfo{{PID: 7, PGID: 3, Bare: true}}, true, nil, 0},
 		"shows an empty one":  {[]procInfo{{PID: 7, PGID: 7}}, true, nil, 0},
+		"shows ours at first": {[]procInfo{ours, ours, bare, named}, true, nil, 3},
+		"only ever ours":      {[]procInfo{ours}, false, errUnidentified, 12},
+		"another copy of us":  {[]procInfo{{PID: 7, PPID: 1, PGID: 7, Args: ownArgs}}, true, nil, 0},
 		"shown on first look": {[]procInfo{named}, true, nil, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -76,6 +84,36 @@ func bareFor(pid, n int) processTable {
 	return table
 }
 
+// testNonce is a nonce no other process carries, as a launch's is. A test
+// that starts a process must not write one in: whatever else runs these tests
+// on the machine starts processes with it too, and a scan finds those.
+func testNonce(t *testing.T) string {
+	t.Helper()
+	nonce, err := newNonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return nonce
+}
+
+// heldSegment makes a segment with a lease and no process recorded, and gives
+// its execution's directory and its own.
+func heldSegment(t *testing.T, e *Executor, id domain.ID, nonce string) (base, dir string) {
+	t.Helper()
+	base = filepath.Join(e.o.StateDir, "runs", hashKey(string(id)))
+	dir = filepath.Join(base, nonce)
+	if err := recordExecution(base, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLease(dir, 1); err != nil {
+		t.Fatal(err)
+	}
+	return base, dir
+}
+
 // TestSegmentNotYetIdentifiedIsNotGone (#1318): while a segment's live process
 // shows no command line, nothing takes it for gone: its state is kept, and a
 // stop says it couldn't be delivered. Once it shows one, both work.
@@ -94,18 +132,9 @@ func TestSegmentNotYetIdentifiedIsNotGone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			const id, nonce = domain.ID("exec-bare"), "0123456789abcdef0123456789abcdef"
-			base := filepath.Join(state, "runs", hashKey(string(id)))
-			dir := filepath.Join(base, nonce)
-			if err := recordExecution(base, id); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := writeLease(dir, 1); err != nil {
-				t.Fatal(err)
-			}
+			const id = domain.ID("exec-bare")
+			nonce := testNonce(t)
+			base, dir := heldSegment(t, e, id, nonce)
 
 			cmd := exec.Command("/bin/sh", "-c", "echo up; read line", marker+nonce)
 			detach(cmd)
@@ -170,6 +199,58 @@ func TestSegmentNotYetIdentifiedIsNotGone(t *testing.T) {
 			<-ended
 			if err := e.Forget(ctx, id); err != nil || exists(base) {
 				t.Fatalf("Forget once it ended: %v", err)
+			}
+		})
+	}
+}
+
+// TestForgetWhenTheLookFails (#1648): a look at the host's processes that
+// fails, or that may have left some out, doesn't make a segment's process
+// gone, so its state is kept. Only a whole one without it does.
+func TestForgetWhenTheLookFails(t *testing.T) {
+	const id = domain.ID("exec-unseen")
+	failed := errors.New("no process table")
+	nonce := testNonce(t)
+	own := procInfo{PID: 4242, PGID: 4242, Args: "/bin/sh -c wrapper " + marker + nonce}
+	other := procInfo{PID: 4243, PGID: 4243, Args: "/bin/sh"}
+	for name, c := range map[string]struct {
+		list []procInfo
+		err  error
+		want error
+	}{
+		"failed":                {nil, failed, failed},
+		"left some out":         {[]procInfo{other}, failed, failed},
+		"found, with some left": {[]procInfo{other, own}, failed, ErrLiveSegment},
+		"whole, and without it": {[]procInfo{other}, nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := t.TempDir()
+			if err := os.Chmod(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			e, err := New(Options{StateDir: state, Store: struct{ storage.Store }{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			base, dir := heldSegment(t, e, id, nonce)
+			e.procs.scan = func() ([]procInfo, error) { return c.list, c.err }
+			e.procs.read = func(pid int) (procInfo, bool, error) { return own, pid == own.PID, nil }
+			ctx := context.Background()
+			if err := e.Forget(ctx, id); !errors.Is(err, c.want) {
+				t.Errorf("Forget: %v, want %v", err, c.want)
+			}
+			if c.want == nil {
+				if exists(base) {
+					t.Fatal("the state of a segment that is gone was kept")
+				}
+				return
+			}
+			report, err := e.SweepState(ctx, func(context.Context, []domain.ID) (map[domain.ID]bool, error) { return nil, nil })
+			if err != nil || len(report.Removed) != 0 || len(report.Kept) != 1 || report.Kept[0].Execution != id {
+				t.Errorf("SweepState: %+v, %v", report, err)
+			}
+			if !exists(filepath.Join(dir, "lease")) {
+				t.Fatal("the segment's state was removed")
 			}
 		})
 	}

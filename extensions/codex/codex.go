@@ -1100,10 +1100,10 @@ func (e *Executor) Forget(ctx context.Context, id domain.ID) error {
 		if _, ok, _ := readResult(rn.records); ok {
 			continue
 		}
-		if err := rn.load(e.procs); errors.Is(err, errUnidentified) {
-			return err // It may be this segment's process.
-		} else if err != nil {
-			continue // Unreadable metadata names no process to protect.
+		// Its process alone matters here, so records that can't be read don't
+		// stand in the way of looking for one.
+		if err := rn.locate(e.procs); err != nil {
+			return err // It may still run.
 		}
 		if alive, err := e.leaderAlive(rn); err != nil {
 			return err

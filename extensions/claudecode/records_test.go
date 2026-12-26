@@ -128,7 +128,7 @@ func TestTurnLiveAcrossTheUpgradeSettles(t *testing.T) {
 	}
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + h.root, "CLAUDE_CONFIG_DIR=" + h.config, "FAKE_DIR=" + h.fake}
 	r, _ := h.request("work/older", "exec-older", 2, nil)
-	dir, saved, err := e.LaunchOlder(r.Work, r.Execution.ID, "0123456789abcdef0123456789abcdef", stdin, env, h.binary, "-p", "--session-id", "older")
+	dir, saved, err := e.LaunchOlder(r.Work, r.Execution.ID, stdin, env, h.binary, "-p", "--session-id", "older")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestTurnLiveAcrossTheUpgradeSettles(t *testing.T) {
 	}
 
 	r, _ = h.request("work/older-stopped", "exec-older-stopped", 2, nil)
-	dir, _, err = e.LaunchOlder(r.Work, r.Execution.ID, "fedcba9876543210fedcba9876543210", stdin, env, "/bin/sleep", "60")
+	dir, _, err = e.LaunchOlder(r.Work, r.Execution.ID, stdin, env, "/bin/sleep", "60")
 	if err != nil {
 		t.Fatal(err)
 	}

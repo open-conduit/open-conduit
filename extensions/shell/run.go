@@ -59,8 +59,8 @@ type stopRecord struct {
 	At     time.Time `json:"at"`
 }
 
-// load restores a segment from its files: the daemon's process record, or the
-// PID the wrapper itself wrote, or a scan for the nonce when neither exists.
+// load restores a segment from its files: its deadline, and its process
+// (locate).
 func (rn *run) load(procs processTable) error {
 	var in intent
 	if err := readJSON(filepath.Join(rn.records, "intent.json"), &in); err == nil {
@@ -71,6 +71,13 @@ func (rn *run) load(procs processTable) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	return rn.locate(procs)
+}
+
+// locate finds the segment's process: the one the daemon recorded, or the PID
+// the wrapper itself wrote, or a scan for the nonce when neither exists. An
+// error says it couldn't be looked for, not that there is none.
+func (rn *run) locate(procs processTable) error {
 	if rn.pid != 0 {
 		return nil
 	}
