@@ -22,8 +22,8 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/internal/cli/runview"
@@ -494,8 +494,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.fetchDetail(m.detail.ID, m.detail.WorkID), m.fetchWork(m.detail.WorkID))
 		}
 		return m, m.fetch()
-	case tea.KeyMsg:
-		return m.key(msg.String())
+	case tea.PasteMsg:
+		if m.ask != nil {
+			a := *m.ask
+			a.text += pasted(msg)
+			m.ask = &a
+		}
+	case tea.KeyPressMsg:
+		return m.key(keyName(msg))
 	}
 	return m, nil
 }
@@ -688,7 +694,9 @@ func errText(err error) string {
 	return err.Error()
 }
 
-func (m Model) View() string {
+func (m Model) View() tea.View { return screen(m.render(), m.height) }
+
+func (m Model) render() string {
 	now := m.now()
 	var b strings.Builder
 	switch m.mode {
@@ -765,7 +773,7 @@ func (m Model) View() string {
 
 // Run starts the interactive view on the terminal.
 func Run(src Source, in io.Reader, out io.Writer) error {
-	p := tea.NewProgram(New(src, 2*time.Second), tea.WithInput(in), tea.WithOutput(out), tea.WithAltScreen())
+	p := tea.NewProgram(New(src, 2*time.Second), tea.WithInput(in), tea.WithOutput(out))
 	_, err := p.Run()
 	return err
 }

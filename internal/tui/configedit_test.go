@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/internal/cli"
@@ -22,16 +22,16 @@ const editDoc = `{
 
 func editKeys(m tea.Model, keys ...string) tea.Model {
 	for _, k := range keys {
-		var msg tea.KeyMsg
+		var msg tea.KeyPressMsg
 		switch k {
 		case "enter":
-			msg = tea.KeyMsg{Type: tea.KeyEnter}
+			msg = tea.KeyPressMsg{Code: tea.KeyEnter}
 		case "esc":
-			msg = tea.KeyMsg{Type: tea.KeyEsc}
+			msg = tea.KeyPressMsg{Code: tea.KeyEsc}
 		case "backspace":
-			msg = tea.KeyMsg{Type: tea.KeyBackspace}
+			msg = tea.KeyPressMsg{Code: tea.KeyBackspace}
 		default:
-			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+			msg = tea.KeyPressMsg{Code: tea.KeyExtended, Text: k}
 		}
 		m, _ = m.Update(msg)
 	}
@@ -74,7 +74,7 @@ func TestConfigEditor(t *testing.T) {
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	// The entry's documented fields show, marking those present.
 	m = moveTo(t, m, "/scopes/0/extensions/0/config/teams")
-	view := m.View()
+	view := m.View().Content
 	for _, want := range []string{"Linear entry config", "✓ teams (required) — team keys", "  states (default unstarted, started)"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view lacks %q:\n%s", want, view)
@@ -89,8 +89,8 @@ func TestConfigEditor(t *testing.T) {
 	m = editKeys(m, "a", "states", "enter", `["Backlog"]`, "enter")
 	// Secret refs are redacted and must stay references.
 	m = moveTo(t, m, "/connections/0/secret_refs/token")
-	if !strings.Contains(m.View(), `token: "[redacted]"`) || strings.Contains(m.View(), "keyring:linear-token") {
-		t.Fatalf("secret reference shown:\n%s", m.View())
+	if !strings.Contains(m.View().Content, `token: "[redacted]"`) || strings.Contains(m.View().Content, "keyring:linear-token") {
+		t.Fatalf("secret reference shown:\n%s", m.View().Content)
 	}
 	m = editKeys(m, "e", `"plain-secret"`, "enter")
 	if em := m.(EditModel); len(em.errs) == 0 || em.mode != valueEdit {
@@ -100,8 +100,8 @@ func TestConfigEditor(t *testing.T) {
 	// An invalid document is never saved.
 	invalid = true
 	m = editKeys(m, "s")
-	if saved != nil || !strings.Contains(m.View(), "/scopes/0  invalid  bad") {
-		t.Fatalf("invalid save:\n%s", m.View())
+	if saved != nil || !strings.Contains(m.View().Content, "/scopes/0  invalid  bad") {
+		t.Fatalf("invalid save:\n%s", m.View().Content)
 	}
 	// Quit asks once when there are unsaved changes.
 	m = editKeys(m, "q")
