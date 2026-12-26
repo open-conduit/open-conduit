@@ -378,6 +378,9 @@ func (c *Control) CancelExecution(ctx context.Context, executionID domain.ID, ex
 			if e = tx.PutWait(wait, wait.Revision); e != nil {
 				return e
 			}
+			if e = recordWaitCancelledInTx(tx, wait.ID, accepted.Sequence); e != nil {
+				return e
+			}
 			if wait.TimeoutTimerID != "" {
 				if timer, er := tx.Timer(wait.TimeoutTimerID); er == nil {
 					if e = tx.DeleteTimer(timer.ID, timer.Revision); e != nil {

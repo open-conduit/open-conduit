@@ -29,6 +29,20 @@ func PutLegacyAttemptState(tx storage.Tx, execution, work domain.ID, executor st
 	return putAttemptState(tx, AttemptState{ExecutionID: execution, WorkID: work, Executor: executor})
 }
 
+// TakeInUnanswered leaves Event id as a release before #1686 did when its route
+// failed while work waited: the Work's input already, with the failure on
+// record.
+func TakeInUnanswered(tx storage.Tx, work, id domain.ID, now time.Time) error {
+	a, err := tx.Event(id)
+	if err != nil {
+		return err
+	}
+	if err = queueWaitInput(tx, work, a, dispositionWaitContext, QueuedInput{Binding: "fixture"}); err != nil {
+		return err
+	}
+	return putJSON(tx, routeFailureNamespace, routeFailureKey(id), RouteFailure{EventID: id, WorkID: work, Route: "default", Code: RouteHandlerFailed, Attempts: 1, First: now, Last: now, Next: now})
+}
+
 // UsageRoutableInTx exposes the depth check routing applies to usage records.
 func UsageRoutableInTx(tx storage.Tx, id domain.ID, limits CausalLimits) (bool, error) {
 	return usageRoutableInTx(tx, id, limits)

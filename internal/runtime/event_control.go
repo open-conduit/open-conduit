@@ -134,6 +134,21 @@ func retrySkippedInTx(tx storage.Tx, due domain.Event) error {
 	return putJSON(tx, retryNamespace, identity(string(due.WorkID)), state)
 }
 
+// acceptCopyInTx accepts routed Event a again, as a copy to be routed like any
+// new input: the same envelope under an ID made from key.
+func acceptCopyInTx(tx storage.Tx, now time.Time, a domain.AcceptedEvent, key string) (domain.AcceptedEvent, error) {
+	scope, err := eventScopeInTx(tx, a)
+	if err != nil {
+		return domain.AcceptedEvent{}, err
+	}
+	copied := a.Event
+	copied.ID = domain.ID("reroute/" + identity(string(a.Event.ID), key))
+	copied.DeliveryID = "reroute/" + identity(string(a.Event.ID), key)
+	copied.ReceivedAt = now
+	accepted, _, err := AcceptInTx(tx, scope, copied)
+	return accepted, err
+}
+
 // RerouteEvent routes an Event again. One still unrouted has its failures
 // forgotten, so the next routing pass tries it at once; one routing gave up
 // on or that was skipped is accepted again as a copy (the same envelope
@@ -170,15 +185,7 @@ func (c *Control) RerouteEvent(ctx context.Context, event domain.ID, reason, key
 				return e
 			}
 		case a.Disposition == DispositionFailed || a.Disposition == DispositionSkipped:
-			scope, e := eventScopeInTx(tx, a)
-			if e != nil {
-				return e
-			}
-			copied := a.Event
-			copied.ID = domain.ID("reroute/" + identity(string(event), key))
-			copied.DeliveryID = "reroute/" + identity(string(event), key)
-			copied.ReceivedAt = c.now()
-			accepted, _, e := AcceptInTx(tx, scope, copied)
+			accepted, e := acceptCopyInTx(tx, c.now(), a, key)
 			if e != nil {
 				return e
 			}

@@ -64,7 +64,10 @@ func read(ctx context.Context, a extension.Authority, in ReadInput, now func() t
 		if err != nil {
 			return err
 		}
-		mine = found.Event.Type == TypeDelivery && (found.RoutedWorkID == w.ID || found.Event.WorkID == w.ID)
+		// One whose route has yet to answer, or that no route took, may be in
+		// the Work's history without being its input.
+		given := found.Routed && found.Disposition != extension.DispositionUnmatched && found.RoutedWorkID == w.ID
+		mine = found.Event.Type == TypeDelivery && (given || found.Event.WorkID == w.ID)
 		return nil
 	})
 	if err != nil {

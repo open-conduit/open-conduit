@@ -120,7 +120,9 @@ type Event struct {
 // ScopeID is the Scope the runtime accepted the Event into, recorded once
 // (storage.Tx.SetEventScope) and fixed from then on. It is empty until
 // recorded: for an Event storage accepted on its own, or one accepted before
-// scopes were recorded and not yet backfilled. Retired marks the tombstone of
+// scopes were recorded and not yet backfilled. An Event not Routed is no Work's
+// input yet, though RoutedWorkID may name the Work it is set aside for until its
+// route answers (storage.Tx.SetAside). Retired marks the tombstone of
 // an Event moved out of the live log (storage.Tx.RetireEvent): its envelope
 // and routing metadata without its payload.
 type AcceptedEvent struct {

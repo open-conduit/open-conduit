@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1004,7 +1005,7 @@ func (p *Projector) Quiet(ctx context.Context) (quiet bool, next time.Time, err 
 			return err
 		}
 		var cur ackCursor
-		if _, err = p.get(tx, "ack/cursor", &cur); err != nil {
+		if _, err = p.get(tx, "ack/cursor", &cur); err != nil || len(cur.Unanswered) > 0 {
 			return err
 		}
 		for after := cur.After; ; {
@@ -1112,78 +1113,105 @@ var delivered = map[string]bool{"queue": true, "inject": true, "interrupt": true
 
 type ackCursor struct {
 	After uint64 `json:"after"`
+	// Unanswered are the comments up to After whose route has failed and has
+	// yet to answer, which hold up no other.
+	Unanswered []domain.ID `json:"unanswered,omitempty"`
 }
 
 // acknowledge reacts +1 to human comments the router delivered to Work, the
 // "heard" signal. Reactions are idempotent at GitHub, so a lost cursor
-// update only repeats a no-op. It never passes an unrouted comment.
+// update only repeats a no-op. It never passes an unrouted comment, except one
+// set aside until its route answers, which it comes back to.
 func (p *Projector) acknowledge(ctx context.Context, limit int) (int, error) {
 	var cur ackCursor
 	var batch []domain.AcceptedEvent
 	err := p.transact(ctx, func(tx storage.Tx) error {
-		cur = ackCursor{}
+		cur, batch = ackCursor{}, nil
 		if _, err := p.get(tx, "ack/cursor", &cur); err != nil {
 			return err
 		}
-		var err error
-		batch, err = tx.Events(cur.After, limit)
+		waited := cur.Unanswered
+		cur.Unanswered = nil
+		for _, id := range waited {
+			a, err := tx.Event(id)
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			batch, cur.Unanswered = append(batch, a), append(cur.Unanswered, id)
+		}
+		events, err := tx.Events(cur.After, limit)
+		batch = append(batch, events...)
 		return err
 	})
 	if err != nil {
 		return 0, err
 	}
 	reacted := 0
-	next := cur.After
 	for _, a := range batch {
-		e := a.Event
-		if e.Source != p.o.Settings.Namespace || e.Type != TypeCommentHuman {
-			next = a.Sequence
-			continue
-		}
-		if !a.Routed {
-			break
-		}
-		var c CommentPayload
-		if a.RoutedWorkID == "" || e.Revises || json.Unmarshal(e.Data.Data, &c) != nil || c.ID == 0 {
-			next = a.Sequence
-			continue
-		}
-		reaction := ""
-		var err error
-		if !c.Edited {
-			// An edited comment asks for no action: someone other than its
-			// author may have edited it, and the author would be the caller.
-			reaction, err = p.command(ctx, a.RoutedWorkID, c)
-		}
-		if err != nil {
-			// The host could not take the answer now; ask again next pass.
-			if saveErr := p.saveCursor(ctx, next); saveErr != nil {
-				return reacted, saveErr
+		if a.Event.Source == p.o.Settings.Namespace && a.Event.Type == TypeCommentHuman && !a.Routed {
+			if a.Disposition != storage.DispositionUnanswered {
+				break
 			}
-			return reacted, err
-		}
-		if reaction == "" && delivered[a.Disposition] {
-			reaction = "+1"
-		}
-		if reaction != "" && !p.o.Settings.Projection.DryRun {
-			err := p.o.Client.React(ctx, p.o.Settings.Repo, c.Kind, c.ID, reaction)
-			var limitErr *RateLimitError
-			if errors.As(err, &limitErr) || errors.Is(err, ErrCredential) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if !slices.Contains(cur.Unanswered, a.Event.ID) {
+				cur.Unanswered = append(cur.Unanswered, a.Event.ID)
+			}
+		} else {
+			done, err := p.react(ctx, a)
+			if err != nil {
 				// Retry this comment later; never skip it for a transient cause.
-				if saveErr := p.saveCursor(ctx, next); saveErr != nil {
+				if saveErr := p.saveCursor(ctx, cur); saveErr != nil {
 					return reacted, saveErr
 				}
 				return reacted, err
 			}
-			// A permanent refusal (deleted comment, locked conversation) is
-			// skipped: the acknowledgement is a courtesy, not durable state.
-			if err == nil && c.Kind != KindReview {
+			if done {
 				reacted++
 			}
+			cur.Unanswered = slices.DeleteFunc(cur.Unanswered, func(id domain.ID) bool { return id == a.Event.ID })
 		}
-		next = a.Sequence
+		cur.After = max(cur.After, a.Sequence)
 	}
-	return reacted, p.saveCursor(ctx, next)
+	return reacted, p.saveCursor(ctx, cur)
+}
+
+// react acknowledges a when it is a comment a route has decided, and reports
+// whether it did. An error is transient: the host or GitHub could not take it
+// now.
+func (p *Projector) react(ctx context.Context, a domain.AcceptedEvent) (bool, error) {
+	e := a.Event
+	if e.Source != p.o.Settings.Namespace || e.Type != TypeCommentHuman {
+		return false, nil
+	}
+	var c CommentPayload
+	if a.RoutedWorkID == "" || a.Disposition == extension.DispositionUnmatched || e.Revises || json.Unmarshal(e.Data.Data, &c) != nil || c.ID == 0 {
+		return false, nil
+	}
+	reaction := ""
+	if !c.Edited {
+		// An edited comment asks for no action: someone other than its
+		// author may have edited it, and the author would be the caller.
+		var err error
+		if reaction, err = p.command(ctx, a.RoutedWorkID, c); err != nil {
+			return false, err
+		}
+	}
+	if reaction == "" && delivered[a.Disposition] {
+		reaction = "+1"
+	}
+	if reaction == "" || p.o.Settings.Projection.DryRun {
+		return false, nil
+	}
+	err := p.o.Client.React(ctx, p.o.Settings.Repo, c.Kind, c.ID, reaction)
+	var limitErr *RateLimitError
+	if errors.As(err, &limitErr) || errors.Is(err, ErrCredential) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false, err
+	}
+	// A permanent refusal (deleted comment, locked conversation) is
+	// skipped: the acknowledgement is a courtesy, not durable state.
+	return err == nil && c.Kind != KindReview, nil
 }
 
 // command answers a comment that asks for an action on its Work: a first
@@ -1230,8 +1258,8 @@ func parseCommand(body string) (action, input string, ok bool) {
 	return m[1], strings.TrimSpace(m[2]), true
 }
 
-func (p *Projector) saveCursor(ctx context.Context, after uint64) error {
-	return p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, "ack/cursor", ackCursor{After: after}) })
+func (p *Projector) saveCursor(ctx context.Context, cur ackCursor) error {
+	return p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, "ack/cursor", cur) })
 }
 
 func errorCode(err error) string {

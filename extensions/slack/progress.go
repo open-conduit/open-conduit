@@ -685,7 +685,7 @@ func (p *Projector) messagesSince(tx storage.Tx, w domain.Work, channel, thread 
 		for _, a := range page {
 			after = a.Sequence
 			e := a.Event
-			if e.Type != TypeMessageHuman || e.Source != p.Settings().Namespace || !a.Routed || a.RoutedWorkID != w.ID || a.Disposition == extension.DispositionAttach || e.Data.Schema != SchemaMessage {
+			if e.Type != TypeMessageHuman || e.Source != p.Settings().Namespace || !a.Routed || a.RoutedWorkID != w.ID || a.Disposition == extension.DispositionAttach || a.Disposition == extension.DispositionUnmatched || e.Data.Schema != SchemaMessage {
 				continue
 			}
 			var pl MessagePayload

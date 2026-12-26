@@ -49,7 +49,7 @@ func TestReadOnlyRefusesEveryWrite(t *testing.T) {
 			t.Errorf("%s is a read, but ReadOnly does not hand it on", m.Name)
 		}
 	}
-	if refused != 19 {
-		t.Errorf("refused %d writes, want 19", refused)
+	if refused != 20 {
+		t.Errorf("refused %d writes, want 20", refused)
 	}
 }

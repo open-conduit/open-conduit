@@ -48,9 +48,16 @@ An Event for a route whose package failed to start is kept until the package run
 
 An Event routing gives up on is recorded as `failed` in its Work's history, and the Work takes its later input.
 
-Waiting Work takes the input in at once instead, so a failing route never delays what its Wait is for.
-The route is still asked again on the terms above, and if it then says the input wakes the Work, the Work wakes.
-Input whose route is given up on stays the Work's context.
+While Work is waiting, a failing route holds up nothing else.
+The Event is recorded as `unanswered` in the Work's history, and later input, the Wait's timeout and its dependencies carry on without it.
+It wakes nothing until every route has answered, on the terms above, because only the routes say whether it is input.
+The failure delays what happens to the Event and never changes it:
+
+- An Event a route accepts is then matched against the Wait the Work is in, even one that began after the Event arrived.
+- An Event no route takes still ends a Wait it matches. If something else ended that Wait meanwhile, the Event is the Work's next input. One that no Wait asked for stays in the history.
+- An Event a route only attaches stays in the history and wakes nothing, even if the Wait matches it.
+
+News of the Work's own children and resources is the exception: no route can refuse it, so it wakes a Wait that matches it at once.
 
 `open-conduit doctor` warns about Events that stay unrouted.
 To act on one:

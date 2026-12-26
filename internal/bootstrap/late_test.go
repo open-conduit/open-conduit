@@ -69,9 +69,9 @@ func TestAFailedRouteIsLoggedWithItsWorkAndWhy(t *testing.T) {
 	}
 }
 
-// TestARouteThatFailedWaitingWorkIsAskedAgain: the daemon asks again about
-// input a Wait took in while its route was failing, with no new Event to
-// prompt it, and the answer wakes the Work. The log says which route failed,
+// TestARouteThatFailedWaitingWorkIsAskedAgain: the daemon asks again about an
+// Event for waiting Work whose route failed, with no new Event to prompt it, and
+// the answer wakes the Work. The log says which route failed,
 // for which Work and why, once for as long as it fails (#1393).
 func TestARouteThatFailedWaitingWorkIsAskedAgain(t *testing.T) {
 	for _, tc := range []struct {
@@ -81,7 +81,7 @@ func TestARouteThatFailedWaitingWorkIsAskedAgain(t *testing.T) {
 		last     string
 	}{
 		{name: "answers", failures: 2, woken: true},
-		{name: "never answers", failures: 1 << 30, last: `level=WARN msg="route given up on for input its waiting work took in" event=person work=work/quiet route=default code=handler_failed attempts=5 error="protocol: overloaded: too many requests in flight"`},
+		{name: "never answers", failures: 1 << 30, last: `level=WARN msg="event routed as failed" event=person work=work/quiet route=default code=handler_failed attempts=5 error="protocol: overloaded: too many requests in flight"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			failures := tc.failures

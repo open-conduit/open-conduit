@@ -417,7 +417,7 @@ func (t *transaction) MarkRouted(id, work domain.ID, disposition string) error {
 			return storage.ErrNotFound
 		}
 		for _, other := range t.data.Events {
-			if other.Sequence < a.Sequence && t.targets(other.Event, work) && !other.Routed {
+			if other.Sequence < a.Sequence && t.targets(other.Event, work) && !other.Routed && other.RoutedWorkID == "" {
 				return storage.ErrConflict
 			}
 		}
@@ -425,6 +425,24 @@ func (t *transaction) MarkRouted(id, work domain.ID, disposition string) error {
 	a.Routed = true
 	a.RoutedWorkID = work
 	a.Disposition = disposition
+	t.data.Events[id] = a
+	return nil
+}
+func (t *transaction) SetAside(id, work domain.ID) error {
+	a, err := t.Event(id)
+	if err != nil {
+		return err
+	}
+	if work == "" {
+		return storage.ErrInvalid
+	}
+	if a.Routed {
+		return storage.ErrConflict
+	}
+	if _, ok := t.data.Works[work]; !ok {
+		return storage.ErrNotFound
+	}
+	a.RoutedWorkID, a.Disposition = work, storage.DispositionUnanswered
 	t.data.Events[id] = a
 	return nil
 }

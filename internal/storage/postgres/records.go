@@ -317,11 +317,12 @@ func (t *transaction) MarkRouted(id, work domain.ID, disposition string) error {
 			return err
 		}
 		// Only an earlier unrouted input for this Work blocks the mark: one
-		// naming it, or one naming no Work whose key it owns.
+		// naming it, or one naming no Work whose key it owns. An unrouted
+		// one recorded against a Work is set aside (SetAside).
 		var blocked bool
-		if err = t.queryRow(`SELECT EXISTS(SELECT 1 FROM events WHERE work_id=$1 AND NOT routed AND sequence<$2) OR `+
+		if err = t.queryRow(`SELECT EXISTS(SELECT 1 FROM events WHERE work_id=$1 AND NOT routed AND sequence<$2 AND routed_work_id='') OR `+
 			`EXISTS(SELECT 1 FROM events e JOIN correlations c ON c.source=e.key_source AND c.external_id=e.key_id `+
-			`WHERE c.work_id=$1 AND NOT e.routed AND e.sequence<$2 AND e.work_id='')`, string(work), int64(a.Sequence)).Scan(&blocked); err != nil {
+			`WHERE c.work_id=$1 AND NOT e.routed AND e.sequence<$2 AND e.work_id='' AND e.routed_work_id='')`, string(work), int64(a.Sequence)).Scan(&blocked); err != nil {
 			return err
 		}
 		if blocked {
@@ -331,6 +332,24 @@ func (t *transaction) MarkRouted(id, work domain.ID, disposition string) error {
 	a.Routed = true
 	a.RoutedWorkID = work
 	a.Disposition = disposition
+	return t.writeEvent(a, false)
+}
+
+func (t *transaction) SetAside(id, work domain.ID) error {
+	a, err := t.Event(id)
+	if err != nil {
+		return err
+	}
+	if work == "" {
+		return storage.ErrInvalid
+	}
+	if a.Routed {
+		return storage.ErrConflict
+	}
+	if _, err = t.Work(work); err != nil {
+		return err
+	}
+	a.RoutedWorkID, a.Disposition = work, storage.DispositionUnanswered
 	return t.writeEvent(a, false)
 }
 

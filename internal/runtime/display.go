@@ -6,6 +6,7 @@ import (
 	"reflect"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -36,18 +37,16 @@ func (r *Router) displayOnly(ctx context.Context, s routeSnapshot) *domain.WorkD
 }
 
 // waitingDecision is what the routes' plan p (or their error) says about
-// s.event for its waiting Work: the display they give it, or nil, and the
-// record of their skipping it when no route matched, or nil. An error skips
-// nothing, so the input is the wait's to take in, and the routes are asked
-// again (askAgain).
-func (r *Router) waitingDecision(s routeSnapshot, p routePlan, err error) (*domain.WorkDisplay, *RouteRecord) {
-	if s.work == nil || s.work.State.Terminal() || err != nil {
-		return nil, nil
+// s.event for its waiting Work: the display they give it, or nil, and what they
+// answer about the input itself.
+func (r *Router) waitingDecision(s routeSnapshot, p routePlan, err error) (*domain.WorkDisplay, waitAnswer) {
+	if err != nil {
+		return nil, waitAnswer{failed: err}
 	}
 	if p.selected == nil {
-		return nil, &RouteRecord{EventID: s.event.Event.ID, Generation: r.options.Generation, Policy: "unmatched", Reason: "no_match"}
+		return nil, waitAnswer{skip: &RouteRecord{EventID: s.event.Event.ID, Generation: r.options.Generation, Policy: extension.DispositionUnmatched, Reason: "no_match", Refusals: p.refusals}}
 	}
-	return p.decision.Display, nil
+	return p.decision.Display, waitAnswer{wake: p.decision.Wake}
 }
 
 // putDisplayInTx stores d on the Work seen as was, unless something changed
