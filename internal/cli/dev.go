@@ -29,6 +29,9 @@ type DevRequest struct {
 	WebAddr string
 	// Watch is how often Dir is checked for changes (500ms when zero).
 	Watch time.Duration
+	// NoTelemetry is set when dev's environment, which its daemon inherits,
+	// turns the usage reports off.
+	NoTelemetry bool
 	// Out receives what dev reports: the URLs, each rebuild, the stop.
 	Out io.Writer
 }
@@ -68,7 +71,7 @@ func (o *operator) dev(args []string) int {
 	if err != nil || len(pos) > 1 || *watch <= 0 {
 		return usageError(o.errOut, "expected dev [DIR] [--secret NAME=VALUE]... [--entry TYPE=JSON]... [--agent PATH] [--web-addr ADDR]")
 	}
-	r := DevRequest{Dir: o.abs("."), Agent: f.get("agent"), WebAddr: f.get("web-addr"), Watch: *watch, Out: o.out}
+	r := DevRequest{Dir: o.abs("."), Agent: f.get("agent"), WebAddr: f.get("web-addr"), Watch: *watch, NoTelemetry: o.usageOptOut(), Out: o.out}
 	if len(pos) == 1 {
 		r.Dir = o.abs(pos[0])
 	}

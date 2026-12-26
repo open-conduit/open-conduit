@@ -358,7 +358,7 @@ func (o *operator) parseServeFlags(args []string) (ServeRequest, *flags, int) {
 	if r.Restore == "" && (len(r.RestoreTrustKeys) > 0 || r.RestoreAcceptUnsigned) {
 		return ServeRequest{}, nil, usageError(o.errOut, "--restore-trust-key and --restore-accept-unsigned go with --restore BUNDLE")
 	}
-	r.NoTelemetry = *noTelemetry || optedOut(o.env.Getenv("OPEN_CONDUIT_NO_TELEMETRY")) || optedOut(o.env.Getenv("DO_NOT_TRACK"))
+	r.NoTelemetry = *noTelemetry || o.usageOptOut()
 	if r.ConfigPath == "" {
 		r.ConfigPath = o.abs(o.env.Getenv("OPEN_CONDUIT_CONFIG"))
 	}
@@ -381,6 +381,11 @@ func (o *operator) parseServeFlags(args []string) (ServeRequest, *flags, int) {
 		r.AdoptConfig = n
 	}
 	return r, fs, -1
+}
+
+// usageOptOut reports whether the environment turns the usage reports off.
+func (o *operator) usageOptOut() bool {
+	return optedOut(o.env.Getenv("OPEN_CONDUIT_NO_TELEMETRY")) || optedOut(o.env.Getenv("DO_NOT_TRACK"))
 }
 
 // optedOut reads an opt-out variable: set to anything but "", "0" or

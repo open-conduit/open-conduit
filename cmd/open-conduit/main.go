@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -130,6 +131,9 @@ func main() {
 	env.OwnershipCheck = func(ctx context.Context, stateDir string) (client.Check, bool) {
 		c, ok := bootstrap.OwnershipCheck(ctx, stateDir)
 		return clientCheck(c), ok
+	}
+	env.UsageNotice = func(w io.Writer, stateDir string, off bool) error {
+		return bootstrap.UsageNotice(w, bootstrap.Options{Version: version, StateDir: stateDir, NoTelemetry: off})
 	}
 	env.Service = cli.SystemServiceHost()
 	env.Updater = updater

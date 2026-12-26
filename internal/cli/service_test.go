@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -456,4 +457,51 @@ func TestServiceInstallKeepsWhatTheShellMeant(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Nobody reads a background service's output, so install announces the usage
+// reports itself, before it starts the daemon that sends them.
+func TestServiceInstallShowsTheUsageNoticeBeforeItStarts(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		env  map[string]string
+		args []string
+		off  bool
+	}{
+		{"on", nil, nil, false},
+		{"flag", nil, []string{"--no-telemetry"}, true},
+		{"variable", map[string]string{"DO_NOT_TRACK": "1"}, nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			fake := &fakeServiceManager{}
+			host := &ServiceHost{GOOS: "linux", Executable: "/opt/oc/open-conduit", Run: fake.run, Answers: func() bool { return true },
+				LookPath: func(string) (string, error) { return "", errors.New("not found") }, Sleep: func(time.Duration) {}}
+			asked := 0
+			var out, errOut bytes.Buffer
+			e := Env{Cwd: home, Service: host,
+				Getenv: func(k string) string {
+					if k == "HOME" {
+						return home
+					}
+					return c.env[k]
+				},
+				UsageNotice: func(w io.Writer, stateDir string, off bool) error {
+					asked++
+					if want := filepath.Join(home, "state"); stateDir != want || off != c.off || fake.running {
+						t.Errorf("asked for %s with reports off %v and the daemon running %v; want %s, %v and false", stateDir, off, fake.running, want, c.off)
+					}
+					_, err := io.WriteString(w, "THE NOTICE\n")
+					return err
+				}}
+			args := append([]string{"--data-dir", filepath.Join(home, "state"), "service", "install"}, c.args...)
+			if code := RunOperator("1.2.3", "abc", args, e, &out, &errOut); code != 0 {
+				t.Fatalf("install: %d %s", code, errOut.String())
+			}
+			_, after, shown := strings.Cut(out.String(), "THE NOTICE\n")
+			if asked != 1 || !shown || !strings.HasPrefix(after, "started; follow it with") {
+				t.Fatalf("asked %d times; printed:\n%s", asked, out.String())
+			}
+		})
+	}
 }

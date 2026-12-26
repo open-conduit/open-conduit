@@ -223,6 +223,13 @@ func (o *operator) serviceInstall(h *ServiceHost, args []string) int {
 	for _, m := range missing {
 		fmt.Fprintf(o.out, "  warning: %s is not on PATH; install it and run service install again\n", m)
 	}
+	// Nobody reads a background service's output, so its first start is
+	// announced here, before it can send anything.
+	if o.env.UsageNotice != nil {
+		if err := o.env.UsageNotice(o.out, r.StateDir, r.NoTelemetry); err != nil {
+			fmt.Fprintf(o.errOut, "open-conduit: service install: recording that the usage notice was shown: %s\n", err)
+		}
+	}
 	if noStart {
 		fmt.Fprintln(o.out, "start it with open-conduit service start")
 		return 0

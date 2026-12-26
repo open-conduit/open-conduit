@@ -59,6 +59,8 @@ open-conduit doctor --check-secrets
 
 `service install` returns once the daemon is running, and ends with a line that starts `started; follow it with tail -f`. The daemon starts again whenever you log in ([more about the service](/open-conduit/guides/background-service/)). **On Linux it stops when you log out**, so on a server you reach over SSH, run `sudo loginctl enable-linger "$USER"` once to keep it running.
 
+The daemon sends anonymous usage reports by default; `service install` says what they hold and how to turn them off, and [Usage telemetry](/open-conduit/reference/telemetry/) has the full list.
+
 `doctor` checks your GitHub login, the repository and the agent's CLI, and says how to fix what it finds. Its last line should be:
 
 ```text
