@@ -51,6 +51,8 @@ type fake struct {
 	// before the Work list's runs and query (#544).
 	old    bool
 	noRuns bool
+	// refuse are the list calls, as calls records them, the daemon fails.
+	refuse map[string]bool
 	// runtimeReads counts WorkRuntime reads (holds runs them concurrently).
 	runtimeReads atomic.Int32
 	invoked      []invoked

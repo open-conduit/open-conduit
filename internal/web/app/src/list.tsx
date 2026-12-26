@@ -13,7 +13,7 @@ import {
   openFor,
 } from "./parts.tsx";
 import type { List, Row, Tab } from "./types.ts";
-import { count, long, missed, share, tally } from "./words.ts";
+import { count, long, missed, share, tally, unreadWork } from "./words.ts";
 
 export function WorkList({ list }: { list: List }) {
   const { view, busy } = usePage();
@@ -208,7 +208,13 @@ function Tabs({
           on={t.on}
           className={`tab${t.on ? " is-on" : ""}`}
         >
-          {t.label} <span>{t.n.toLocaleString("en-GB")}</span>
+          {t.label}
+          {!t.unread && (
+            <>
+              {" "}
+              <span>{t.n.toLocaleString("en-GB")}</span>
+            </>
+          )}
         </Go>
       ))}
     </nav>
@@ -329,7 +335,31 @@ export function RowText({ row }: { row: Row }) {
   );
 }
 
+/** Reads the page again now, as the person asked. */
+function Retry() {
+  const { go } = usePage();
+  return (
+    <button
+      type="button"
+      className="btn"
+      onClick={() => go(location.pathname + location.search, true)}
+    >
+      Try again
+    </button>
+  );
+}
+
 function Empty({ list }: { list: List }) {
+  // What is said of the rest of the Work leaves out what couldn't be read,
+  // so it says that too.
+  const unread = unreadWork(list.unread);
+  if (list.empty === "unread")
+    return (
+      <div className="empty-box">
+        <h2>{unread}</h2>
+        <Retry />
+      </div>
+    );
   if (list.empty === "nowork")
     return (
       <div className="empty-box">
@@ -362,16 +392,24 @@ function Empty({ list }: { list: List }) {
             ? "Nothing has finished"
             : `Nothing is ${state}`}
         </h2>
-        {list.faceted > 0 && <p>{tally(open, list.closed)}</p>}
-        {open === 0 && finished ? (
-          <Go href={finished.href} className="btn">
-            Show finished
-          </Go>
-        ) : (
-          <Go href={list.all} className="btn">
-            Show every state
-          </Go>
+        {(list.faceted > 0 || unread) && (
+          <p>
+            {tally(open, list.closed)} {unread && `${unread}.`}
+          </p>
         )}
+        <div className="row-gap">
+          {unread && <Retry />}
+          {list.faceted > 0 &&
+            (open === 0 && finished ? (
+              <Go href={finished.href} className="btn">
+                Show finished
+              </Go>
+            ) : (
+              <Go href={list.all} className="btn">
+                Show every state
+              </Go>
+            ))}
+        </div>
       </div>
     );
   }
@@ -379,11 +417,15 @@ function Empty({ list }: { list: List }) {
     <div className="empty-box">
       <h2>Nothing matches</h2>
       <p>
-        {list.faceted === 0
-          ? "The filters exclude everything."
-          : `${count(list.faceted, "Work item")} ${list.faceted === 1 ? "matches" : "match"} the filters, but ${missed(list.faceted, state)}.`}
+        {list.faceted > 0
+          ? `${count(list.faceted, "Work item")} ${list.faceted === 1 ? "matches" : "match"} the filters, but ${missed(list.faceted, state)}.`
+          : unread
+            ? `No ${list.unread === "finished" ? "open" : "finished"} Work matches the filters.`
+            : "The filters exclude everything."}{" "}
+        {unread && `${unread}.`}
       </p>
       <div className="row-gap">
+        {unread && <Retry />}
         <Go href={list.clear} className="btn">
           Clear filters
         </Go>

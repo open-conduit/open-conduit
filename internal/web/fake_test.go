@@ -51,6 +51,9 @@ func (f *fake) works(q url.Values, with bool) client.Page[client.Work] {
 }
 func (f *fake) Works(_ context.Context, q url.Values) (client.Page[client.Work], error) {
 	f.record("works " + q.Get("state"))
+	if f.refuse["works "+q.Get("state")] {
+		return client.Page[client.Work]{}, errUnreadable
+	}
 	if f.old && strings.Contains(q.Get("state"), ",") {
 		return client.Page[client.Work]{}, &client.Error{Status: 400, Code: "invalid_filter"}
 	}
@@ -236,6 +239,9 @@ func (f *fake) query(q url.Values, runs, with bool) client.Page[client.Work] {
 
 func (f *fake) WorksWithRuns(_ context.Context, q url.Values, actions bool) (client.Page[client.Work], error) {
 	f.record("works+runs " + q.Get("state"))
+	if f.refuse["works+runs "+q.Get("state")] {
+		return client.Page[client.Work]{}, errUnreadable
+	}
 	if f.old || f.noRuns {
 		return client.Page[client.Work]{}, &client.Error{Status: 400, Code: "invalid_filter"}
 	}
@@ -244,6 +250,9 @@ func (f *fake) WorksWithRuns(_ context.Context, q url.Values, actions bool) (cli
 
 func (f *fake) WorkFacets(_ context.Context, q url.Values) (client.WorkFacets, error) {
 	f.record("facets " + q.Get("state"))
+	if f.refuse["facets "+q.Get("state")] {
+		return client.WorkFacets{}, errUnreadable
+	}
 	if f.old || f.noRuns {
 		return client.WorkFacets{}, &client.Error{Status: 400, Code: "invalid_filter"}
 	}

@@ -494,6 +494,9 @@ type world struct {
 	Works  []workView
 	Scopes []client.Scope
 	Errs   []string
+	// Unread is that the open Work couldn't all be read, so what Works
+	// lacks may still be there.
+	Unread bool
 }
 
 // fetchCap bounds how many records of each list the view reads.
@@ -536,6 +539,7 @@ func (s *Server) world(ctx context.Context) world {
 		waits  []client.Wait
 		scopes []client.Scope
 		errs   []string
+		unread bool
 	)
 	keep := func(err error) {
 		if err != nil {
@@ -549,6 +553,7 @@ func (s *Server) world(ctx context.Context) world {
 		defer wg.Done()
 		var err error
 		openW, err = s.openWork(ctx)
+		unread = err != nil
 		keep(err)
 	}()
 	go func() {
@@ -570,7 +575,7 @@ func (s *Server) world(ctx context.Context) world {
 		waitOf[waits[i].WorkID] = &waits[i]
 	}
 	now := s.opts.Now()
-	out := world{Scopes: scopes, Errs: errs}
+	out := world{Scopes: scopes, Errs: errs, Unread: unread}
 	for _, w := range openW {
 		out.Works = append(out.Works, newWork(w, w.Runs, waitOf[w.ID], now))
 	}

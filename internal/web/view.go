@@ -370,8 +370,12 @@ type listView struct {
 	More   string `json:"more,omitempty"`
 	Shown  int    `json:"shown"`
 	Closed int    `json:"closed"`
-	// Empty says why nothing is listed: nowork, calm, nostate or nomatch.
-	Empty   string `json:"empty,omitempty"`
+	// Empty says why nothing is listed: unread, nowork, calm, nostate or
+	// nomatch.
+	Empty string `json:"empty,omitempty"`
+	// Unread is the Work that couldn't be read, which Faceted and Closed
+	// leave out: open, finished or all.
+	Unread  string `json:"unread,omitempty"`
 	Faceted int    `json:"faceted"`
 	State   string `json:"state"`
 	// Start offers Start Work.
@@ -383,6 +387,8 @@ type tabView struct {
 	Href  string `json:"href"`
 	N     int    `json:"n"`
 	On    bool   `json:"on,omitempty"`
+	// Unread is that N isn't known: the Work it counts couldn't be read.
+	Unread bool `json:"unread,omitempty"`
 }
 
 type groupView struct {
@@ -393,7 +399,7 @@ type groupView struct {
 }
 
 func (c railCell) tab() tabView {
-	return tabView{Label: c.Label, Href: c.Href, N: c.N, On: c.On}
+	return tabView{Label: c.Label, Href: c.Href, N: c.N, On: c.On, Unread: c.Unread}
 }
 
 // tabs are the Work list's, which need none of its rows.
@@ -410,7 +416,7 @@ func (m rowMaker) list(d runsData) *listView {
 	for i := range filters {
 		filters[i].Opts = orEmpty(filters[i].Opts)
 	}
-	v := &listView{Query: d.Query.Q, Filters: filters, Tokens: d.Tokens, Clear: d.ClearHref, All: d.AllHref, More: d.MoreHref, Shown: d.Shown, Closed: d.Closed, Empty: d.Empty, Faceted: d.Faceted, State: d.GroupLabel, Start: d.Start, Groups: []groupView{}}
+	v := &listView{Query: d.Query.Q, Filters: filters, Tokens: d.Tokens, Clear: d.ClearHref, All: d.AllHref, More: d.MoreHref, Shown: d.Shown, Closed: d.Closed, Empty: d.Empty, Unread: d.Unread, Faceted: d.Faceted, State: d.GroupLabel, Start: d.Start, Groups: []groupView{}}
 	v.Tabs = d.tabs()
 	if d.Query.G == "waiting" && len(d.Sub) > 1 {
 		v.Waiting = append(v.Waiting, d.SubAny.tab())

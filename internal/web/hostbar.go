@@ -93,7 +93,7 @@ func needsTab(tabs []tabView, n int, on bool) []tabView {
 	for i := range tabs {
 		switch {
 		case tabs[i].Label == railGroups[0].Label:
-			tabs[i] = tabView{Label: tabs[i].Label, Href: "/attention", N: n, On: on || tabs[i].On}
+			tabs[i] = tabView{Label: tabs[i].Label, Href: "/attention", N: n, On: on || tabs[i].On, Unread: tabs[i].Unread}
 		case on:
 			tabs[i].On = false
 		}

@@ -158,6 +158,75 @@ func TestRunsEmpty(t *testing.T) {
 	}
 }
 
+// A read that failed is not an empty one: the list says which Work couldn't be
+// read, and never that there is none, that it hasn't finished or how much of
+// it there is (#1521).
+func TestRunsUnread(t *testing.T) {
+	const (
+		openRows = "works+runs " + openStates
+		facets   = "facets " + closedStates
+		rows     = "works+runs " + closedStates
+		count    = "works " + closedStates
+	)
+	finished := []string{facets, rows, count}
+	for _, c := range []struct {
+		name, target  string
+		work          []string
+		refuse        []string
+		empty, unread string
+	}{
+		{"finished Work, on Open", "/", []string{"w_done"}, finished, "nostate", "finished"},
+		{"on Finished", "/?g=closed", []string{"w_done"}, finished, "unread", "finished"},
+		{"on All", "/?g=all", []string{"w_done"}, finished, "unread", "finished"},
+		{"on Running", "/?g=running", []string{"w_done"}, finished, "nostate", "finished"},
+		{"on Needs you", "/?g=attention", []string{"w_done"}, finished, "calm", "finished"},
+		{"on Open, filtered", "/?scope=scope_a", []string{"w_done"}, finished, "nomatch", "finished"},
+		{"on Finished, filtered", "/?g=closed&scope=scope_a", []string{"w_done"}, finished, "unread", "finished"},
+		{"on All, beside open Work", "/?g=all", []string{"w_ready", "w_done"}, finished, "", "finished"},
+
+		// One of the two reads of finished Work fails.
+		{"only its rows, on Finished", "/?g=closed", []string{"w_done"}, []string{rows}, "unread", "finished"},
+		{"only its rows, on Open", "/", []string{"w_done"}, []string{rows}, "nostate", ""},
+		{"only its facets, on Finished", "/?g=closed", []string{"w_done"}, []string{facets}, "", ""},
+		{"only its facets, on Open", "/", []string{"w_done"}, []string{facets}, "nostate", "finished"},
+		{"only its facets, filtered to it", "/?scope=scope_a", []string{"w_done"}, []string{facets}, "nomatch", ""},
+		{"only its facets, filtered to nothing", "/?g=closed&q=zzz", []string{"w_done"}, []string{facets}, "nomatch", ""},
+		{"only its count, filtered", "/?scope=scope_a", []string{"w_done"}, []string{count}, "nomatch", "finished"},
+
+		{"open Work, on Open", "/", []string{"w_ready"}, []string{openRows}, "unread", "open"},
+		{"open Work, on Finished", "/?g=closed", []string{"w_ready"}, []string{openRows}, "nostate", "open"},
+		{"all Work, on Open", "/", []string{"w_ready", "w_done"}, append([]string{openRows}, finished...), "unread", "all"},
+
+		{"no Work, on Open", "/", nil, nil, "nowork", ""},
+		{"no Work, on Finished", "/?g=closed", nil, nil, "nowork", ""},
+		{"no Work, on All", "/?g=all", nil, nil, "nowork", ""},
+		{"no Work, its facets unread, on Finished", "/?g=closed", nil, []string{facets}, "nowork", ""},
+	} {
+		f, s, h := runsFake(t)
+		all := f.work
+		f.work, f.runs, f.refuse = map[string]client.Work{}, nil, map[string]bool{}
+		for _, id := range c.work {
+			f.work[id] = all[id]
+		}
+		for _, call := range c.refuse {
+			f.refuse[call] = true
+		}
+		v := viewAt(t, h, s, c.target)
+		if v.List.Empty != c.empty || v.List.Unread != c.unread {
+			t.Errorf("%s: empty %q with %q unread, want %q with %q", c.name, v.List.Empty, v.List.Unread, c.empty, c.unread)
+		}
+		if c.unread != "" && v.Error == "" {
+			t.Errorf("%s: no error", c.name)
+		}
+		for _, tab := range v.List.Tabs {
+			want := c.unread == "all" || c.unread == "finished" && tab.Label == "Finished" || c.unread == "open" && tab.Label != "Finished"
+			if tab.Unread != want {
+				t.Errorf("%s: tab %s says unread %v, want %v", c.name, tab.Label, tab.Unread, want)
+			}
+		}
+	}
+}
+
 func TestHoldable(t *testing.T) {
 	wd := runsWorld()
 	want := map[string]bool{"1": true, "2": false, "3": true, "4": true, "5": true, "6": false, "7": false}

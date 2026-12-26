@@ -66,6 +66,18 @@ export function tally(open: number, finished: number): string {
   return parts.length ? `${parts.join(" and ")}.` : "";
 }
 
+/** Which Work could not be read, by the list's word for it, if any. */
+export function unreadWork(which?: string): string {
+  if (!which) return "";
+  const what =
+    which === "open"
+      ? "Open Work"
+      : which === "finished"
+        ? "Finished Work"
+        : "Work";
+  return `${what} could not be read`;
+}
+
 /** That none of n Work items is in a state, named as the list's tabs are. */
 export function missed(n: number, state: string): string {
   const one = n === 1;
