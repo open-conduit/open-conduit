@@ -400,7 +400,6 @@ func TestARouteFailureDelaysAnEventAndNeverChangesIt(t *testing.T) {
 // What no route decides wakes the Wait as ever while an earlier Event it
 // matches is unanswered, and that Event is no part of the turn.
 func TestAnUnansweredEventHoldsNoWakeUp(t *testing.T) {
-	const id domain.ID = "accepted/1"
 	for name, wake := range map[string]func(t *testing.T, w *lateWork, wait domain.ID) domain.ID{
 		"timeout": func(t *testing.T, w *lateWork, wait domain.ID) domain.ID {
 			w.f.Clock.Advance(2 * time.Hour)
@@ -441,12 +440,22 @@ func TestAnUnansweredEventHoldsNoWakeUp(t *testing.T) {
 	} {
 		// The route fails while the Work waits, or during the turn that
 		// then does.
-		for _, running := range []bool{false, true} {
-			t.Run(name, func(t *testing.T) {
+		for _, tc := range []struct {
+			id      domain.ID
+			typ     string
+			running bool
+		}{
+			{"accepted/1", "fixture.applied", false},
+			{"accepted/1", "fixture.applied", true},
+			{"child-reported", domain.TypeChildReported, false},
+			{"child-reported", domain.TypeChildReported, true},
+		} {
+			id := tc.id
+			t.Run(fmt.Sprintf("%s, %s failing in a turn %v", name, id, tc.running), func(t *testing.T) {
 				w := newLateWork(t, failsFor(map[domain.ID]int{id: always}))
 				var wait domain.ID
-				if running {
-					w.accept(string(id), "fixture.applied")
+				if tc.running {
+					w.accept(string(id), tc.typ)
 					w.fail(id, 1)
 					if a := w.event(id); a.Disposition != "" {
 						t.Fatalf("control: running Work reads its input in order: %+v", a)
@@ -454,7 +463,7 @@ func TestAnUnansweredEventHoldsNoWakeUp(t *testing.T) {
 					wait = w.park(true, "fixture.applied", "fixture.alias")
 				} else {
 					wait = w.park(true, "fixture.applied", "fixture.alias")
-					w.accept(string(id), "fixture.applied")
+					w.accept(string(id), tc.typ)
 					w.fail(id, 1)
 				}
 				w.wokenBy(wait, "")
@@ -715,25 +724,29 @@ func TestAChildsEndWakesItsParentThoughARouteFails(t *testing.T) {
 	}
 }
 
-// News of a child that was set aside, as no Wait was for it then, still reaches
-// a later Wait that is.
+// News of a child whose route failed when no Wait was for it, as the Work waited
+// for something else or during its turn, still reaches a later Wait that is.
 func TestAChildsLateReportReachesALaterWait(t *testing.T) {
-	w := newLateWork(t, failsFor(map[domain.ID]int{"child-reported": 1}))
-	w.park(false, "fixture.applied")
-	e := routingEvent(w.f, "child-reported", &w.key)
-	e.Type, e.Source, e.WorkID = domain.TypeChildReported, domain.LineageSource, lateWorkID
-	if err := w.driver.Accept(e); err != nil {
-		t.Fatal(err)
+	for _, running := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failing in a turn %v", running), func(t *testing.T) {
+			w := newLateWork(t, failsFor(map[domain.ID]int{"child-reported": 1}))
+			if !running {
+				w.park(false, "fixture.applied")
+			}
+			w.accept("child-reported", domain.TypeChildReported)
+			w.fail("child-reported", 1)
+			if !running {
+				w.accept("accepted/1", "fixture.applied")
+				requireRoute(t, w.driver, "accepted/1")
+				w.start()
+			}
+			wait := w.park(false, domain.TypeChildReported)
+			w.wokenBy(wait, "")
+			w.f.Clock.Advance(time.Minute)
+			requireRoute(t, w.driver, "child-reported")
+			w.wokenBy(wait, "child-reported")
+		})
 	}
-	w.fail("child-reported", 1)
-	w.accept("accepted/1", "fixture.applied")
-	requireRoute(t, w.driver, "accepted/1")
-	w.start()
-	wait := w.park(false, domain.TypeChildReported)
-	w.wokenBy(wait, "")
-	w.f.Clock.Advance(time.Minute)
-	requireRoute(t, w.driver, "child-reported")
-	w.wokenBy(wait, "child-reported")
 }
 
 // Work that finishes while an Event for it is unanswered is not completed ahead
