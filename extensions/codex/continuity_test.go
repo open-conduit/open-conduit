@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -199,7 +200,7 @@ func TestThreadCodexNeverSavedIsLeft(t *testing.T) {
 				}
 			}
 			f.putRecord("work-u", c.record)
-			inputs := []domain.Event{{ID: "retry", Type: "core.retry.due"}}
+			inputs := []domain.Event{{ID: "retry", Type: extension.TypeRetryDue, Source: extension.RetrySource}}
 			if c.given {
 				inputs = append(inputs, asked)
 			}

@@ -139,7 +139,7 @@ func TestNewThreadIsShownWhatAFailedTurnTookIn(t *testing.T) {
 	lose()
 	r.Context.Config = f.config(nil, map[string]string{"HOME": home})
 	r.Execution.ID, r.Execution.Attempt = "exec-k2", 2
-	r.Inputs = []domain.Event{{ID: "due", Type: "core.retry.due"}}
+	r.Inputs = []domain.Event{{ID: "due", Type: extension.TypeRetryDue, Source: extension.RetrySource}}
 	run(t, f.executor(), r)
 	if in := f.read("stdin-3"); resumes(f.read("call-3")) != "" || strings.Count(in, "also the footer") != 1 || strings.Count(in, "please fix") != 1 {
 		t.Fatalf("the new thread's prompt:\n%s", in)

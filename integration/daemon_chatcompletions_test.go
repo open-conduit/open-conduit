@@ -183,9 +183,9 @@ func TestDaemonChatCompletionsExecution(t *testing.T) {
 	if len(woken) != len(first[1].messages)+3 || !strings.Contains(since, "## Since your last turn") || !strings.Contains(since, "drill.more") {
 		t.Fatalf("the wake did not replay the conversation: %d messages after %d, last %q", len(woken), len(first[1].messages), since)
 	}
-	// The retry carries the same conversation on: what the wake showed is
-	// not shown again, and the one new input, the retry, is.
-	if len(retried) != len(woken)+1 || !strings.Contains(fmt.Sprint(retried[len(retried)-1]["content"]), "core.retry.due") || strings.Count(fmt.Sprint(retried), "drill.more") != strings.Count(fmt.Sprint(woken), "drill.more") {
+	// The retry carries the same conversation on: what the wake showed is not
+	// shown again, and the one new input, the retry, is no news to the model.
+	if fmt.Sprint(retried) != fmt.Sprint(woken) {
 		t.Fatalf("the retry changed the conversation: %d messages, then %d: %v", len(woken), len(retried), retried[len(retried)-1])
 	}
 
