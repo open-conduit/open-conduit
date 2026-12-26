@@ -13,7 +13,7 @@ import {
   pointer,
 } from "./errors.ts";
 import { extension, type Extension } from "./extension.ts";
-import { type EventsQuery, text } from "./host.ts";
+import { type EventsQuery, type Host, text } from "./host.ts";
 import { Conn, type Handler } from "./jsonrpc.ts";
 import { type Infer, type Type, matches, t } from "./schema.ts";
 import {
@@ -475,6 +475,7 @@ test("Work is read by query, a page at a time, not as every Work ever made", asy
     scope_id: "s1",
     states: ["ready", "running", "waiting"],
     order: "updated",
+    paged: true,
   };
   assert.deepEqual(asked, [
     { ...query, limit: 1000 },
@@ -596,7 +597,93 @@ test("a Work's events are read with state.work_events, not a scan of the log", a
   assert.deepEqual(out, {
     output: { schema: "acme.history.v1", data: { ids: ["e2"], none: 0 } },
   });
-  assert.deepEqual(asked, [{ id: "w1", after: 3, limit: 10 }]);
+  assert.deepEqual(asked, [{ id: "w1", after: 3, limit: 10, paged: true }]);
+  end();
+});
+
+test("a page cut short by its size is not the end", async () => {
+  // Three rows to a page, whatever is asked for, as when they are large.
+  const cut = 3;
+  let stuck = false;
+  const log = Array.from({ length: 10 }, (_, i) => ({
+    event: { id: `e${i + 1}`, type: "acme.thing", work_id: "w1" },
+    sequence: i + 1,
+    routed: true,
+    scope_id: "s1",
+  }));
+  const works = Array.from({ length: 10 }, (_, i) => ({
+    id: `w${i}`,
+    kind: "acme.job",
+    scope_id: "s1",
+    state: "running",
+    correlation_keys: null,
+    context: { schema: "acme.v1", data: {} },
+    revision: 1,
+    created_at: "2026-11-20T10:00:00Z",
+    updated_at: `2026-11-20T10:00:00.${String(9 - i).padStart(9, "0")}Z`,
+  }));
+  const hostHandler: Handler = async (method, params) => {
+    const p = decode(StateParams, params);
+    assert.equal(p.paged, true);
+    const most = Math.min(cut, p.limit ?? cut);
+    if (method === "state.works") {
+      const from = stuck ? 0 : works.findIndex((w) => w.id === p.cursor?.id);
+      const page = works.slice(from + 1, from + 1 + most);
+      const last = page[page.length - 1];
+      return page.length < most || last === undefined
+        ? { works: page }
+        : { works: page, next: { at: last.updated_at, id: last.id } };
+    }
+    const page = log
+      .filter((e) => e.sequence > (stuck ? 0 : (p.after ?? 0)))
+      .slice(0, most);
+    return page.length < most
+      ? { events: page }
+      : { events: page, next: page[page.length - 1]?.sequence };
+  };
+  const reads: Record<string, (h: Host) => Promise<string[]>> = {
+    events: async (h) => (await h.events()).map((e) => e.event.id ?? ""),
+    "events up to a limit": async (h) =>
+      (await h.events(1, 5)).map((e) => e.event.id ?? ""),
+    "events of a type": async (h) =>
+      (await h.events({ type: "acme.thing" })).map((e) => e.event.id ?? ""),
+    "a Work's events": async (h) =>
+      (await h.workEvents("w1")).map((e) => e.event.id ?? ""),
+    works: async (h) =>
+      (await h.queryWorks({ order: "-updated" })).map((w) => w.id),
+    "works up to a limit": async (h) =>
+      (await h.queryWorks({ order: "-updated", limit: 5 })).map((w) => w.id),
+  };
+  const ext = extension("acme", { version: "1.0.0" }).operation("acme.read", {
+    input: t.object({ read: t.string() }),
+    handler: async ({ read }, { host }) => ({ ids: await reads[read]!(host) }),
+  });
+  const { host, end } = await ready(ext, hostHandler);
+  const read = (name: string) =>
+    host.call("operation.call", {
+      operation: "acme.read",
+      authority,
+      input: { data: { read: name } },
+    });
+  const all = log.map((e) => e.event.id);
+  const every = works.map((w) => w.id);
+  for (const [name, ids] of Object.entries({
+    events: all,
+    "events up to a limit": all.slice(1, 6),
+    "events of a type": all,
+    "a Work's events": all,
+    works: every,
+    "works up to a limit": every.slice(0, 5),
+  }))
+    assert.deepEqual(
+      await read(name),
+      { output: { schema: "acme.read.v1", data: { ids } } },
+      name,
+    );
+  // A host that answers the same page again is refused, not asked for ever.
+  stuck = true;
+  for (const name of ["events", "events of a type", "a Work's events", "works"])
+    await assert.rejects(read(name), /don't advance|internal/, name);
   end();
 });
 

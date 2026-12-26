@@ -617,7 +617,13 @@ The extension never supplies that identity.
 
 - **`state.sequence`** answers `{sequence}`, the latest accepted Event's sequence in the whole log: a cursor for `state.events`.
   It says nothing of what is in the log.
-- **`state.events`** filters by scope before it applies its limit (at most 1000), so a page comes back short only at the end of the log.
+- **Pages of Events and Work.**
+  With `paged`, `state.events` and `state.work_events` answer `{events, next}` and `state.works` answers `{works, next}`.
+  A page stops at `limit`, at 1000 rows or at about 8 MiB (`MaxStatePageBytes`), whichever comes first, and always holds at least one row when there is one.
+  `next` is there whenever there may be more: send it back as `after`, or as `cursor` to `state.works`. Without it, the page is the last, however short or long it is.
+  Without `paged`, the answer is an array of the rows, short of its limit only at the end, and refused as `invalid` when they pass the message bound.
+  A host that predates these pages answers that array whatever it is asked, so go on after a full one.
+- **`state.events`** filters by scope before it applies its limit, so the Events of other scopes never make a page short.
   Each event that it and `state.event` return carries `scope_id`, the scope it was accepted into.
   `correlation` (`{source, external_id}`), `type` and `scopes` narrow it to the Events carrying that key, of that type and accepted into one of those scopes, at the cost of those rather than of the log.
   A scope that isn't the extension's own selects nothing.
@@ -628,7 +634,7 @@ The extension never supplies that identity.
   The entry that has the source now can then say so where the Work's item is.
 - **`state.works`** is a query.
   `states`, `scope_id`, `kind`, `parent_id`, `sources`, `executor` and `updated_since` select Work.
-  `order` (`created`, `-created`, `updated`, `-updated`), `cursor` (`{at, id}`, the last Work's position in that order) and `limit` (at most 1000; none asks for every Work selected) page it.
+  `order` (`created`, `-created`, `updated`, `-updated`), `cursor` (`{at, id}`, the last Work's position in that order) and `limit` (at most 1000; none asks for every Work selected, or with `paged` for as many as a page holds) page it.
   `correlation` (`{source, external_id}`) reads the one Work owning that key.
   A host that predates a field ignores it and lists more, so keep only what your query matches.
 - **`state.executions`** (`id` the Work) with `paged` answers `{executions, next}`: the Work's attempts by number, those after the one numbered `after`, in `order` (`attempt`, or `-attempt` for the latest first), at most `limit` of them.

@@ -590,6 +590,83 @@ test("state.works caps a page at MaxWorksPage", async (t) => {
   assert.equal(out.ids.length, 1000);
 });
 
+test("a page of events or works is bounded by its size, as the host's is", async (test) => {
+  const mib = 1 << 20;
+  // The fourth is larger than a page, so it has one to itself.
+  const sizes = [...Array(3).fill(mib), 9 * mib, ...Array(9).fill(mib)];
+  const text = (i: number) => "x".repeat(sizes[i]);
+  const ids = sizes.map((_, i) => `r${String(i).padStart(2, "0")}`);
+  const pages = [
+    ids.slice(0, 3),
+    ids.slice(3, 4),
+    ids.slice(4, 11),
+    ids.slice(11),
+  ];
+  const id = (r: { id?: string; event?: unknown }) =>
+    r.id ?? (r.event as { delivery_id: string }).delivery_id;
+  const host = await testHost(
+    extension("reader", { version: "0.1.0" }).operation("reader.read", {
+      input: t.object({ method: t.string(), rows: t.string() }),
+      handler: async ({ method, rows }, { host }) => {
+        const query = method === "state.work_events" ? { id: "r00" } : {};
+        const pages: string[][] = [];
+        for (let from = {}; ;) {
+          const page = await host.call(
+            method,
+            { ...query, ...from, paged: true },
+            t.record(t.any()),
+          );
+          pages.push((page[rows] as { id?: string }[]).map(id));
+          if (page.next === undefined) break;
+          from =
+            method === "state.works"
+              ? { cursor: page.next }
+              : { after: page.next };
+        }
+        // A caller that predates pages is refused, never sent some of them.
+        const unpaged = await host.call(method, query, t.any()).then(
+          () => "answered",
+          (e: unknown) => (e instanceof ProtocolError ? e.code : String(e)),
+        );
+        const read =
+          method === "state.works"
+            ? await host.works()
+            : method === "state.events"
+              ? await host.events()
+              : await host.workEvents("r00");
+        return { pages, unpaged, read: read.map(id) };
+      },
+    }),
+    {
+      scopes: ["s1"],
+      events: ids.map((id, i) => ({
+        scopeId: "s1",
+        event: {
+          type: "desk.opened",
+          source: "desk",
+          delivery_id: id,
+          work_id: "r00",
+          data: { schema: "desk.v1", data: { text: text(i) } },
+        },
+      })),
+      works: ids.map((id, i) =>
+        work(id, { context: { schema: "desk.v1", data: { text: text(i) } } }),
+      ),
+    },
+  );
+  test.after(() => host.close());
+  for (const [method, rows] of [
+    ["state.events", "events"],
+    ["state.work_events", "events"],
+    ["state.works", "works"],
+  ])
+    assert.deepEqual(
+      (await host.operation("reader.read", { method, rows })).output,
+      { pages, unpaged: Code.Invalid, read: ids },
+      method,
+    );
+});
+
 test("a malformed works query is refused, as the host refuses it", async (t) => {
   const host = await configured({ works: [work("w1")] });
   t.after(() => host.close());

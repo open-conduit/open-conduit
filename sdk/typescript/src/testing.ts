@@ -154,6 +154,7 @@ import {
   ChoiceListResult,
   type DeliveryAddress,
   type Work,
+  type WorksPage,
   type ActionTarget,
   type Annotation,
   type ConnectionEntry,
@@ -2787,28 +2788,33 @@ export class TestHost {
         const p = params(StateParams, raw);
         const limit =
           p.limit && p.limit > 0 && p.limit <= 1000 ? p.limit : 1000;
-        if (method === "state.work_events" && !p.id) return [];
-        return this.#events
-          .filter(
-            (e) =>
-              e.accepted.sequence > (p.after ?? 0) &&
-              this.#scopes.has(e.scopeId) &&
-              (method === "state.events"
-                ? (!p.type || e.accepted.event.type === p.type) &&
-                  (!p.scopes || p.scopes.includes(e.scopeId)) &&
-                  (!p.correlation ||
-                    (e.accepted.event.correlation_key?.source ===
-                      p.correlation.source &&
-                      e.accepted.event.correlation_key.external_id ===
-                        p.correlation.external_id))
-                : e.accepted.event.work_id === p.id ||
-                  e.accepted.routed_work_id === p.id),
-          )
-          .slice(0, limit)
-          .map((e) => ({ ...e.accepted, scope_id: e.scopeId }));
+        const selected =
+          method === "state.work_events" && !p.id
+            ? []
+            : this.#events
+                .filter(
+                  (e) =>
+                    e.accepted.sequence > (p.after ?? 0) &&
+                    this.#scopes.has(e.scopeId) &&
+                    (method === "state.events"
+                      ? (!p.type || e.accepted.event.type === p.type) &&
+                        (!p.scopes || p.scopes.includes(e.scopeId)) &&
+                        (!p.correlation ||
+                          (e.accepted.event.correlation_key?.source ===
+                            p.correlation.source &&
+                            e.accepted.event.correlation_key.external_id ===
+                              p.correlation.external_id))
+                      : e.accepted.event.work_id === p.id ||
+                        e.accepted.routed_work_id === p.id),
+                )
+                .slice(0, limit)
+                .map((e) => ({ ...e.accepted, scope_id: e.scopeId }));
+        if (!p.paged) return selected;
+        const { rows, last } = fill(selected, limit);
+        return { events: rows, ...(last ? { next: last.sequence } : {}) };
       }
       case "state.works":
-        return this.#queryWorks(params(StateParams, raw));
+        return this.#worksAnswer(params(StateParams, raw));
       case "state.retry": {
         const p = params(StateParams, raw);
         const w = this.#works.find(
@@ -3337,6 +3343,15 @@ export class TestHost {
     };
   }
 
+  #worksAnswer(p: StateParams): Work[] | WorksPage {
+    if (!p.paged) return this.#queryWorks(p);
+    const limit = p.limit ? Math.min(p.limit, MaxWorksPage) : MaxWorksPage;
+    const { rows, last } = fill(this.#queryWorks({ ...p, limit }), limit);
+    if (!last) return { works: rows };
+    const at = p.order?.endsWith("updated") ? last.updated_at : last.created_at;
+    return { works: rows, next: { at, id: last.id } };
+  }
+
   /** state.works as the host answers it (StateParams.Query, storage.SelectWorks). */
   #queryWorks(p: StateParams): Work[] {
     if (p.scope_id && !this.#scopes.has(p.scope_id))
@@ -3617,6 +3632,23 @@ const workStates = [
 
 /** About what one kv.list page's entries take up (protocol.MaxKVPageBytes). */
 const MaxKVPageBytes = 8 << 20;
+
+/** About what the Events or Work of one page take up (protocol.MaxStatePageBytes). */
+const MaxStatePageBytes = 8 << 20;
+
+/**
+ * The page that a state read's rows, at most limit of them, fill, always with
+ * one at least, and its last when there may be more after it.
+ */
+function fill<T>(rows: T[], limit: number): { rows: T[]; last?: T } {
+  let size = 0;
+  for (const [i, row] of rows.entries()) {
+    size += Buffer.byteLength(JSON.stringify(row)) + 1;
+    if (i > 0 && size > MaxStatePageBytes)
+      return { rows: rows.slice(0, i), last: rows[i - 1]! };
+  }
+  return rows.length < limit ? { rows } : { rows, last: rows[limit - 1]! };
+}
 
 /** The most Work one state.works page holds (protocol.MaxWorksPage). */
 const MaxWorksPage = 1000;

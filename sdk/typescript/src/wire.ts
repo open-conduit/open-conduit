@@ -588,10 +588,31 @@ export const StateParams = t.object(
     delivery_id: t.optional(t.string()),
     type: t.optional(t.string()),
     scopes: t.optional(t.array(t.string())),
+    paged: t.optional(t.boolean()),
   },
   open,
 );
 export type StateParams = Infer<typeof StateParams>;
+
+/** A page of Events: next, when set, is the after of the next one. */
+export const EventsPage = t.object(
+  {
+    events: t.nullable(t.array(AcceptedEvent)),
+    next: t.optional(t.integer()),
+  },
+  open,
+);
+export type EventsPage = Infer<typeof EventsPage>;
+
+/** A page of Work: next, when set, is the cursor of the next one. */
+export const WorksPage = t.object(
+  {
+    works: t.nullable(t.array(Work)),
+    next: t.optional(WorkCursor),
+  },
+  open,
+);
+export type WorksPage = Infer<typeof WorksPage>;
 
 export const EventAcceptParams = t.object(
   {

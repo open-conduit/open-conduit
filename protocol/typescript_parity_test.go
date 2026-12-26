@@ -61,6 +61,8 @@ var typescriptWire = map[string]any{
 	"KVCommitParams":                        protocol.KVCommitParams{},
 	"StateParams":                           protocol.StateParams{},
 	"WorkCursor":                            protocol.WorkCursor{},
+	"EventsPage":                            protocol.EventsPage{},
+	"WorksPage":                             protocol.WorksPage{},
 	"EventAcceptParams":                     protocol.EventAcceptParams{},
 	"EventAcceptResult":                     protocol.EventAcceptResult{},
 	"SecretResolveParams":                   protocol.SecretResolveParams{},
@@ -387,7 +389,7 @@ var typescriptWire = map[string]any{
 
 // Messages the SDK decodes (the host sends them); the rest it only sends.
 var typescriptInbound = map[string]bool{
-	"Payload": true, "Key": true, "Event": true, "AcceptedEvent": true, "DisplayLink": true, "Display": true, "Work": true, "PendingInput": true, "RetryStatus": true,
+	"Payload": true, "Key": true, "Event": true, "AcceptedEvent": true, "DisplayLink": true, "Display": true, "Work": true, "WorkCursor": true, "EventsPage": true, "WorksPage": true, "PendingInput": true, "RetryStatus": true,
 	"LeaseRef": true, "Authority": true, "HostInfo": true, "InitializeParams": true, "ConnectionEntry": true, "ConfigEntry": true, "ScopeConnections": true, "BindingResource": true,
 	"KVState": true, "ConfigureParams": true, "ValidateParams": true, "OperationParams": true, "TaskRunParams": true,
 	"CheckRunParams": true, "KVEntry": true, "KVGetResult": true, "KVListResult": true, "EventAcceptResult": true,
