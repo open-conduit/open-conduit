@@ -125,7 +125,8 @@ func (s *Server) FileContent(id string) ([]byte, bool) {
 
 // Attach attaches a file to the message ts as its author would, and returns
 // the file's ID. Its content is served at its private URL to a token with
-// files:read; any other request is sent to sign in, as Slack does.
+// files:read; any other request is sent to sign in, which is a guess at what
+// Slack does (issue #1601).
 func (s *Server) Attach(channel, ts, name, mimetype string, content []byte) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
