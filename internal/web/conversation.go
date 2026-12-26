@@ -73,7 +73,8 @@ type field struct {
 
 // The headline is the input field that says most about the call, so the
 // call reads at a glance without opening it. Tools differ in how they write a
-// name (path, Path), and one with none of these is told by its first text.
+// name (path, Path), and one with none of these is told by its first text, or
+// list of texts.
 var headlineKeys = []string{"command", "file_path", "path", "notebook_path", "pattern", "url", "query", "operation", "skill", "subject", "description", "prompt"}
 
 type line struct {
@@ -280,8 +281,11 @@ func toolUse(b block) *toolCall {
 	for _, k := range keys {
 		v := value(in[k])
 		values[strings.ToLower(k)] = v
+		var list []string
 		if first == "" && in[k][0] == '"' {
 			first = v
+		} else if first == "" && json.Unmarshal(in[k], &list) == nil {
+			first = strings.Join(list, ", ")
 		}
 		t.Input = append(t.Input, field{Key: k, Value: v, Block: strings.Contains(v, "\n") || len(v) > 80})
 	}
