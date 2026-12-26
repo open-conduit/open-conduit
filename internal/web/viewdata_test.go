@@ -139,6 +139,15 @@ func example(t *testing.T) (*fake, *Server) {
 	stopped := done(turn("w-limit", 1, "failed", "github.issue.assigned", seg(50*m-2*time.Second, 20*m)), "failed", "You've hit your session limit")
 	stopped.LaunchState = "usage_limit"
 	f.runs = append(f.runs, stopped)
+	// Its account's service isn't answering.
+	unanswered := work("w-outage", "ready", "Round the shipping estimate up", "#228", 14*m)
+	next := exampleNow.Add(9 * m)
+	unanswered.Hold = &client.Hold{EventID: "ev-outage", Kind: client.HoldOutage, At: at(6 * m), Until: next.Format(time.RFC3339), Account: "claude-plan",
+		Reason: "Waiting for Anthropic to answer. Next try at " + next.Format("15:04") + "."}
+	f.work["w-outage"] = unanswered
+	cut := done(turn("w-outage", 1, "failed", "github.issue.assigned", seg(14*m-2*time.Second, 6*m)), "failed", "API Error: 529 Overloaded")
+	cut.LaunchState = "outage"
+	f.runs = append(f.runs, cut)
 	work("w-launch", "running", "Cache the product images", "#223", 2*m)
 	launching := turn("w-launch", 1, "running", "github.issue.assigned", client.RunSegment{StartedAt: at(m), Launch: []client.LaunchPhase{{Name: "executor", StartedAt: at(m)}, {Name: "workspace", StartedAt: at(m)}, {Name: "workspace", Step: "cloning the repository", StartedAt: at(m - 2*time.Second)}}})
 	launching.LaunchState = "launching"
@@ -225,7 +234,7 @@ func example(t *testing.T) (*fake, *Server) {
 func TestViewData(t *testing.T) {
 	for name, target := range map[string]string{
 		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
-		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "limited": "/work?id=w-limit", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "answered": "/work?id=w-answer", "missing": "/work?id=w-none", "nomatch": "/?q=nothing", "allfinished": "/", "finishedunread": "/?g=closed",
+		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "limited": "/work?id=w-limit", "outage": "/work?id=w-outage", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "answered": "/work?id=w-answer", "missing": "/work?id=w-none", "nomatch": "/?q=nothing", "allfinished": "/", "finishedunread": "/?g=closed",
 	} {
 		f, s := example(t)
 		if name == "finishedunread" {

@@ -79,9 +79,11 @@ type holdView struct {
 	At     int64  `json:"at"`
 	// Limit says the Work's account is at its usage limit, so the hold ends
 	// by itself; Resets is when the provider said that lifts, if it did, and
-	// CarryOn moves the Work to a binding on another account.
+	// CarryOn moves the Work to a binding on another account. Next is set for
+	// an outage, which also ends by itself: when the service is next tried.
 	Limit   bool       `json:"limit,omitempty"`
 	Resets  int64      `json:"resets,omitempty"`
+	Next    int64      `json:"next,omitempty"`
 	Account string     `json:"account,omitempty"`
 	CarryOn []menuItem `json:"carry_on,omitempty"`
 }
@@ -120,14 +122,14 @@ type stretch struct {
 	Result string `json:"result,omitempty"`
 	// Refused is that it came to nothing and is tried again: it never
 	// started, for want of a runner (client.Run.NoCapacity), or it stopped
-	// at its account's usage limit (client.Run.UsageLimited).
+	// at its account's usage limit or for an outage (client.Run.CarriesOn).
 	Refused bool `json:"refused,omitempty"`
 	// Followed says what became of a run that failed or was refused.
 	Followed string `json:"followed,omitempty"`
-	// event is the Event that woke it, when one is known, and limited that a
-	// usage limit stopped it.
-	event   string
-	limited bool
+	// event is the Event that woke it, when one is known, and until what a
+	// refused run waits for, in words that follow "when".
+	event string
+	until string
 	// worded is that Result is the agent's words, not another JSON value,
 	// and lead the summary to show above it, when that adds something.
 	worded bool
@@ -223,7 +225,10 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 	}
 	if h := w.Hold; h != nil {
 		v.Hold = &holdView{Reason: h.Reason, At: millis(parseTime(h.At))}
-		if h.Kind == client.HoldUsageLimit {
+		switch h.Kind {
+		case client.HoldOutage:
+			v.Hold.Next, v.Hold.Account = millis(parseTime(h.Until)), h.Account
+		case client.HoldUsageLimit:
 			v.Hold.Limit, v.Hold.Resets, v.Hold.Account = true, millis(parseTime(h.ResetsAt)), h.Account
 			for _, b := range h.CarryOn {
 				v.Hold.CarryOn = append(v.Hold.CarryOn, menuItem{Label: "Carry on with " + b, Href: carryOnHref(w, b, m.back)})
@@ -363,10 +368,14 @@ func (m rowMaker) stretches(t turnInfo, types map[string]string, waits []client.
 	switch {
 	case t.Live():
 	case t.NoCapacity():
-		last.Refused, last.Summary = true, "No runner was free, so it waited for one."
+		last.Refused, last.until = true, "a runner is free"
+		last.Summary = "No runner was free, so it waited for one."
 	case t.UsageLimited():
-		last.Refused, last.limited = true, true
+		last.Refused, last.until = true, "the usage limit lifts"
 		last.Summary = "Stopped at the account's usage limit. It carries on once that lifts."
+	case t.Unanswered():
+		last.Refused, last.until = true, "the service answers"
+		last.Summary = "Stopped: a service it needs didn't answer. It carries on once that does."
 	case t.TurnTimeLimit():
 		last.Summary = "Stopped at its time limit. The next run carries on."
 	case t.Outcome != nil:

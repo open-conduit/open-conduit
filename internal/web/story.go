@@ -197,7 +197,7 @@ func cameOf(story []storyItem, runs []stretch) cameView {
 	latest := true
 	for _, s := range slices.Backward(runs) {
 		// A failure that a later run got past is no outcome, and nor is a
-		// run that never started or a usage limit stopped.
+		// run that never started or that a usage limit or an outage stopped.
 		if s.B == 0 || s.Refused || s.Tone == "fail" && !latest {
 			continue
 		}
@@ -250,8 +250,8 @@ func (m rowMaker) ask(w workView, story []storyItem, runs []stretch) (*askView, 
 }
 
 // followed says whether a run that failed mattered: what the next one to
-// start did. One refused, by want of a runner or a usage limit, says when it
-// was tried again.
+// start did. One refused, by want of a runner, a usage limit or an outage, says
+// when it was tried again.
 func followed(runs []stretch) {
 	for i := range runs {
 		if runs[i].Tone != "fail" && !runs[i].Refused || i+1 == len(runs) {
@@ -270,10 +270,8 @@ func followed(runs []stretch) {
 		switch {
 		case runs[i].Refused:
 			runs[i].Followed = "It was tried again " + after + " later."
-		case next.limited:
-			runs[i].Followed = "It is to be tried again when the usage limit lifts."
 		case next.Refused:
-			runs[i].Followed = "It is to be tried again when a runner is free."
+			runs[i].Followed = "It is to be tried again when " + next.until + "."
 		case next.B == 0:
 			runs[i].Followed = "It was tried again " + after + " later and is running now."
 		case next.Tone == "fail":

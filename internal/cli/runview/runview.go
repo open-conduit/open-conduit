@@ -102,6 +102,9 @@ func Outcome(r client.Run) string {
 	if r.UsageLimited() {
 		return UsageLimited
 	}
+	if r.Unanswered() {
+		return Unanswered
+	}
 	if r.Outcome.Summary == "" {
 		return r.Outcome.Kind
 	}
@@ -119,6 +122,10 @@ const NoCapacity = "never started: no runner was free"
 // UsageLimited is the outcome of a run its account's usage limit stopped and
 // whose Work is held until that lifts (client.Run.UsageLimited).
 const UsageLimited = "stopped at the account's usage limit"
+
+// Unanswered is the outcome of a run that a service it needs didn't answer and
+// whose Work is held until it does (client.Run.Unanswered).
+const Unanswered = "stopped: a service it needs didn't answer"
 
 // TriggerText renders the trigger type, preferring the resumed segment's.
 func TriggerText(r client.Run) string {

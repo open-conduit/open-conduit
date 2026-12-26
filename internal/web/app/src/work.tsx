@@ -36,7 +36,7 @@ import {
   ago,
   clock,
   count,
-  limitReason,
+  heldReason,
   long,
   spell,
   startingOn,
@@ -206,9 +206,9 @@ function Now({ work, now }: { work: Detail; now: number }) {
         </div>
       </>
     );
-  } else if (work.hold?.limit) {
+  } else if (work.hold?.limit || work.hold?.next) {
     const { account, carry_on = [] } = work.hold;
-    title = `Held: ${limitReason(work.hold, now)}`;
+    title = `Held: ${heldReason(work.hold, now)}`;
     body = (
       <>
         <p className="muted">

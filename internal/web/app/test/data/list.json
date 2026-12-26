@@ -9,7 +9,7 @@
       {
         "label": "Open",
         "href": "/",
-        "n": 12,
+        "n": 13,
         "on": true
       },
       {
@@ -40,7 +40,7 @@
       {
         "label": "Held",
         "href": "/?g=held",
-        "n": 2
+        "n": 3
       },
       {
         "label": "Finished",
@@ -859,8 +859,73 @@
       {
         "key": "held",
         "label": "Held",
-        "n": 2,
+        "n": 3,
         "rows": [
+          {
+            "asked": "1.1",
+            "id": "w-outage",
+            "title": "Round the shipping estimate up",
+            "ref": "#228",
+            "scope": "shop",
+            "scope_name": "Shop",
+            "requester": "Priya",
+            "group": "held",
+            "kind": "held",
+            "label": "Held",
+            "line": "Waiting for Anthropic to answer. Next try at 12:09.",
+            "since": 1793188440000,
+            "life": {
+              "start": 1793187960000,
+              "end": 0,
+              "ran": 478000,
+              "spans": [
+                {
+                  "turn": 1,
+                  "segment": 1,
+                  "a": 1793187962000,
+                  "b": 1793188440000,
+                  "tone": "muted"
+                }
+              ]
+            },
+            "menu": [
+              {
+                "label": "Run again",
+                "note": "Only Work that failed or was cancelled by an operator can be retried"
+              },
+              {
+                "label": "Release hold",
+                "href": "/work/confirm?action=release\u0026back=%2F\u0026id=w-outage"
+              },
+              {
+                "label": "Send a wake event…",
+                "note": "Only waiting Work has a wait to wake"
+              },
+              {
+                "label": "Attach to session",
+                "href": "/work/confirm?action=attach\u0026back=%2F\u0026id=w-outage"
+              },
+              {
+                "label": "Interrupt this turn",
+                "note": "No turn is running"
+              },
+              {
+                "label": "Cancel this turn",
+                "note": "No turn is running or parked",
+                "destructive": true
+              },
+              {
+                "label": "Cancel Work",
+                "href": "/work/confirm?action=cancel-work\u0026back=%2F\u0026id=w-outage",
+                "destructive": true
+              }
+            ],
+            "primary": {
+              "label": "Release hold",
+              "href": "/work/confirm?action=release\u0026back=%2F\u0026id=w-outage"
+            },
+            "held": true
+          },
           {
             "asked": "1.1",
             "id": "w-limit",
@@ -985,11 +1050,11 @@
         ]
       }
     ],
-    "open_for": 1489500000,
-    "ran": 19222000,
+    "open_for": 1490340000,
+    "ran": 19700000,
     "shown": 0,
     "closed": 3,
-    "faceted": 15,
+    "faceted": 16,
     "state": "open",
     "start": false
   }

@@ -148,15 +148,18 @@ type wireHold struct {
 	Reason  string `json:"reason,omitempty"`
 	At      string `json:"at"`
 	// Kind is what placed a hold no person did: "budget", "gate",
-	// "admission", "capacity", or "usage_limit" for Work whose account is at
-	// its usage limit.
+	// "admission", "capacity", "usage_limit" for Work whose account is at its
+	// usage limit, or "outage" for Work that a service it can't run without
+	// didn't answer.
 	Kind string `json:"kind,omitempty"`
-	// Until is when Work held at a usage limit is next tried by itself, and
-	// ResetsAt the reset the provider gave, absent when it gave none.
+	// Until is when Work held at a usage limit is next tried by itself, or,
+	// for an outage, when one of the Work held for it is, past while one is
+	// trying. ResetsAt is the reset a limit's provider gave, absent when it
+	// gave none.
 	Until    string `json:"until,omitempty"`
 	ResetsAt string `json:"resets_at,omitempty"`
-	// Account names what the Work signs in with that is at its limit: a
-	// secret's name, or "Claude login".
+	// Account names what the Work signs in with that is at its limit, or
+	// whose service isn't answering: a secret's name, or "Claude login".
 	Account string `json:"account,omitempty"`
 	// CarryOn are the scope's enabled bindings on another account, which the
 	// Work could be moved to and run on now.
@@ -170,6 +173,9 @@ func toHold(h runtime.Hold) *wireHold {
 		if l.ResetsAt != nil {
 			out.ResetsAt = ts(*l.ResetsAt)
 		}
+	}
+	if o := h.Outage; o != nil {
+		out.Until, out.Account = ts(o.Until), o.Account
 	}
 	return out
 }
