@@ -971,7 +971,8 @@ type transaction struct {
 	// looked holds the transaction's lookups, each until a statement
 	// writes a table it read (lookup).
 	looked map[string]looked
-	// keepLookups and noLookups are the store's (Store.keepLookups).
+	// keepLookups and noLookups are the store's (Store.keepLookups), and an
+	// import keeps none (importing).
 	keepLookups, noLookups bool
 }
 

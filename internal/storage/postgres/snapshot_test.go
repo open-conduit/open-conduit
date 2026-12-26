@@ -390,6 +390,105 @@ func TestSnapshotOutlastsTheIdleLimit(t *testing.T) {
 	}
 }
 
+// importSource is the importer and a dump of a small state for it. The dump
+// calls before with each record's number, from 0, as it is about to give it
+// the second time it is read, which an import does inside its transaction.
+func importSource(t *testing.T, before func(record int)) (storage.Importer, storage.Dump) {
+	t.Helper()
+	ctx := context.Background()
+	s, err := postgres.Open(ctx, freshLocation(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Transact(ctx, storage.Guard{Now: snapshotNow}, func(tx storage.Tx) error { return tx.Put("test.idle", "k", []byte("v")) }); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(t.TempDir(), "snapshot")
+	if err := s.Snapshot(ctx, snapshot, func(storage.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	from, to, err := storage.Converter(postgres.Name, postgres.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	return to, func(emit func(storage.Record) error) error {
+		reads++
+		record := 0
+		return from.Dump(ctx, snapshot, snapshotNow, func(r storage.Record) error {
+			if reads == 2 {
+				before(record)
+			}
+			record++
+			return emit(r)
+		})
+	}
+}
+
+// An import's source is read inside its transaction, and may give nothing for
+// longer than the idle limit: SQLite's verifies and copies its whole snapshot
+// before the first record. The server must not take that for a host cut off,
+// or no large state moves here.
+func TestImportOutlastsTheIdleLimit(t *testing.T) {
+	testDSN(t)
+	const limit = time.Second
+	silences := 0
+	to, dump := importSource(t, func(record int) {
+		if record < 2 {
+			silences++
+			time.Sleep(limit * 3 / 2)
+		}
+	})
+	defer postgres.SetIdleTimeout(limit)()
+	if err := to.Import(context.Background(), freshLocation(t), snapshotNow, dump); err != nil {
+		t.Fatalf("an import whose source was silent past the limit: %v", err)
+	}
+	if silences != 2 {
+		t.Fatalf("the source was silent %d times, want before the first record and before the second", silences)
+	}
+}
+
+// An import whose host is cut off is still ended by the server, so the lock
+// it holds on its schema doesn't keep a second try at it waiting. The link
+// stalls once the source is silent, and stays so until the second try is
+// through.
+func TestImportCutOffIsEndedByTheServer(t *testing.T) {
+	dsn := testDSN(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	location := freshLocation(t)
+	link := newStallingLink(t, dsn)
+	silent, release := make(chan struct{}), make(chan struct{})
+	to, dump := importSource(t, func(record int) {
+		if record == 1 {
+			close(silent)
+			<-release
+		}
+	})
+	_, again := importSource(t, func(int) {})
+	defer postgres.SetIdleTimeout(time.Second)()
+	cut := make(chan error, 1)
+	go func() {
+		cut <- to.Import(ctx, link.through(t, location, "cut-off-"+schemaOf(t, location)), snapshotNow, dump)
+	}()
+	select {
+	case <-silent:
+	case err := <-cut:
+		t.Fatalf("the import ended before its second record: %v", err)
+	}
+	link.stallAt("SELECT 1")
+	second := to.Import(ctx, location, snapshotNow, again)
+	link.resume()
+	close(release)
+	if err := <-cut; !errors.Is(err, storage.ErrTransient) {
+		t.Errorf("the import cut off: %v, want %v", err, storage.ErrTransient)
+	}
+	if second != nil {
+		t.Errorf("a second try at the schema of an import cut off: %v", second)
+	}
+}
+
 // The integrity check reads every table in one transaction and checks the
 // rows as it reads them, so its session sits idle on the server while the
 // check works through rows the server has finished sending: for longer than
