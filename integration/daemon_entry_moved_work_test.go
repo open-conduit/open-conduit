@@ -1,16 +1,22 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/domain"
+	gh "github.com/open-conduit/open-conduit/extensions/github"
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
 )
 
@@ -99,4 +105,168 @@ func TestDaemonMovedEntryWithWorkedItems(t *testing.T) {
 	fake.ReopenIssue(worked)
 	reconcile("new")
 	d.until("the reopened issue's Work in the new scope", 30*time.Second, func() bool { return completed("new") == 2 })
+}
+
+// TestDaemonMovedEntryEndsWorkThatWaits moves a GitHub entry to another scope
+// while its old one has an agent waiting on a PR. The checked config says the
+// apply will end that Work, and the apply does, with the reason on the Work
+// and on the issue. What then happens to the PR, pushed or scanned, reaches
+// nobody in the old scope; a new issue is the new scope's, and so is the old
+// one once it is reopened (#1408).
+func TestDaemonMovedEntryEndsWorkThatWaits(t *testing.T) {
+	fake := githubtest.New("octo/widgets", "tok")
+	defer fake.Close()
+	t.Setenv("OC_TEST_GITHUB_TOKEN", "tok")
+	t.Setenv("OC_TEST_HOOK_SECRET", "hook-secret")
+	alice := githubtest.User{Login: "alice", Type: "User"}
+	issue := fake.OpenIssue("Fix the header", "", alice, "agent-ready")
+	// The agent hands back and waits, as one that opened a PR does.
+	waits := func(ids ...string) []byte {
+		out := bytes.ReplaceAll(scopeRemovedConfig(fake.URL, ids...), []byte("os outcome completed"), []byte("os outcome handoff"))
+		return bytes.ReplaceAll(out, []byte(`\"done\"`), []byte(`\"building\"`))
+	}
+	d := newDrill(t)
+	if err := os.WriteFile(d.config, waits("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.extra = []string{"--webhook-addr", "127.0.0.1:0"}
+	d.start("")
+	ctx := context.Background()
+	works := func(scope string) []client.Work {
+		page, err := d.c.Works(ctx, url.Values{"scope_id": {scope}, "limit": {"200"}})
+		if err != nil {
+			return nil
+		}
+		return page.Items
+	}
+	var addr string
+	d.until("webhooks listening", 30*time.Second, func() bool {
+		r, err := d.c.Doctor(ctx, false)
+		if err != nil {
+			return false
+		}
+		m := listenerAddr.FindStringSubmatch(check(r, "webhooks").Detail)
+		if m != nil {
+			addr = m[1]
+		}
+		return m != nil
+	})
+	deliveries := 0
+	post := func(event string, body []byte) {
+		t.Helper()
+		deliveries++
+		req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/github/github", bytes.NewReader(body))
+		req.Header = githubtest.Sign("hook-secret", event, fmt.Sprint("moved-", deliveries), body)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusAccepted {
+			t.Fatalf("%s delivery: %d", event, res.StatusCode)
+		}
+	}
+	scans := 0
+	reconcile := func() {
+		t.Helper()
+		s, err := d.c.Scope(ctx, "new")
+		if err != nil {
+			t.Fatal(err)
+		}
+		scans++
+		if _, err := d.c.ReconcileScope(ctx, "new", s.Revision, fmt.Sprint("moved-scan-", scans)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	labelled := func(want ...string) bool { return equal(fake.Labels(issue), want...) }
+	d.until("the agent to hand back and wait", 30*time.Second, func() bool {
+		w := works("old")
+		return len(w) == 1 && w[0].State == "ready" && labelled("agent-in-progress", "agent-ready")
+	})
+	waiting := works("old")[0]
+	const sha = "abc1234def"
+	pr := fake.OpenPull("Fix the header", fmt.Sprintf("Closes #%d", issue), "agent/issue-1", sha, alice)
+	post("pull_request", fake.PullHook("opened", pr))
+
+	next := waits("old=", "new=old")
+	for text, want := range map[string]int{string(waits("old")): 0, string(next): 1} {
+		v, err := d.c.ValidateConfig(ctx, json.RawMessage(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(v.EndsWork) != want || want == 1 && v.EndsWork[0] != (client.EndedWork{WorkID: waiting.ID, ScopeID: "old", Source: "github/old/widgets"}) {
+			t.Fatalf("a checked config that ends %d Work says %+v", want, v.EndsWork)
+		}
+	}
+	if w := works("old"); len(w) != 1 || w[0].State != "ready" {
+		t.Fatalf("checking a config changed the Work: %+v", w)
+	}
+	file := filepath.Join(d.root, "next.json")
+	if err := os.WriteFile(file, next, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "apply", file).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "This apply ends 1 unfinished Work") || !strings.Contains(string(out), waiting.ID+" in scope old (from github/old/widgets)") {
+		t.Fatalf("config apply: %v\n%s", err, out)
+	}
+	d.until("the old scope's Work to end", 30*time.Second, func() bool {
+		w := works("old")
+		return len(w) == 1 && w[0].State == "cancelled"
+	})
+	told := func() (notices int) {
+		for _, c := range fake.Comments(issue) {
+			if strings.Contains(c.Body, gh.MovedNotice) {
+				notices++
+			}
+		}
+		return notices
+	}
+	d.until("the issue to say so and lose the agent's label", 30*time.Second, func() bool { return told() == 1 && labelled("agent-ready") })
+	var why string
+	for _, e := range gateEvents(d.c, url.Values{"scope_id": {"old"}}) {
+		if e.Type == domain.TypeSourceMoved && e.WorkID == waiting.ID {
+			why = string(e.Data.Data)
+		}
+	}
+	if !strings.Contains(why, "moved to another scope") {
+		t.Fatalf("the ended Work's history says %q", why)
+	}
+
+	// The news the Work was waiting for: a review comment, a failed check and
+	// the merge, each delivered and then scanned.
+	before := len(gateEvents(d.c, url.Values{"scope_id": {"old"}}))
+	comment := fake.AddComment(pr, alice, "Use the new colour")
+	post("issue_comment", fake.CommentHook("created", comment))
+	fake.SetCheck(sha, "ci", "completed", "failure")
+	post("check_run", fake.CheckRunHook(sha, pr))
+	fake.MergePull(pr)
+	post("pull_request", fake.PullHook("closed", pr))
+	fresh := fake.OpenIssue("After the move", "", alice, "agent-ready")
+	reconcile()
+	d.until("the new issue's Work in the new scope", 30*time.Second, func() bool {
+		w := works("new")
+		return len(w) == 1 && w[0].State == "ready" && equal(fake.Labels(fresh), "agent-in-progress", "agent-ready")
+	})
+	fake.CloseIssue(issue, "completed")
+	fake.ReopenIssue(issue)
+	reconcile()
+	d.until("the reopened issue's Work in the new scope", 30*time.Second, func() bool {
+		return len(works("new")) == 2 && labelled("agent-in-progress", "agent-ready")
+	})
+	if got := gateEvents(d.c, url.Values{"scope_id": {"old"}}); len(got) != before {
+		t.Fatalf("the old scope got %d Events after the move: %+v", len(got)-before, got)
+	}
+	if w := works("old"); len(w) != 1 || w[0].State != "cancelled" {
+		t.Fatalf("the old scope's Work after the move: %+v", w)
+	}
+	if n := told(); n != 1 {
+		t.Fatalf("the issue was told %d times", n)
+	}
+	r, err := d.c.Doctor(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := check(r, "reconcile_lag"); c.Status != "ok" || strings.Contains(strings.Join(c.Items, " "), "(1 unfinished)") {
+		t.Fatalf("doctor after the move: %+v", c)
+	}
 }

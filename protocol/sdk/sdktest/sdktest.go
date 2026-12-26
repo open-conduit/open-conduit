@@ -1627,7 +1627,10 @@ func (h *Host) stateLocked(method string, p protocol.StateParams) (any, error) {
 			if method == "state.work_events" && a.Event.WorkID != domain.ID(p.ID) && a.RoutedWorkID != domain.ID(p.ID) {
 				continue
 			}
-			if scope := h.causal[a.Event.ID].scope; a.Sequence > p.After && h.allowedLocked(scope) {
+			// The host shows the extension that one of its Work ended because
+			// its source moved, whichever scope the Work is in.
+			moved := method == "state.work_events" && a.Event.Type == domain.TypeSourceMoved
+			if scope := h.causal[a.Event.ID].scope; a.Sequence > p.After && (h.allowedLocked(scope) || moved) {
 				out := protocol.FromAccepted(a)
 				out.ScopeID = string(scope)
 				list = append(list, out)

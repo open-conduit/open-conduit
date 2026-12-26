@@ -648,6 +648,11 @@ func replyDeclaration(x domain.Execution) (ReplyDeclaration, bool) {
 	return d, true
 }
 
+// MovedNotice is posted once in the thread of a conversation that ended
+// because its entry moved to another scope.
+const MovedNotice = "I've had to stop here: this Slack workspace moved to another project in Open Conduit, and my work can't move with it. " +
+	"I won't see replies in this thread. To carry on, start a new one."
+
 // worksCursor keys the projector's change cursor: the since of its next
 // read of Work for outcome replies (storage.LiveOrChanged).
 const worksCursor = "works/cursor"
@@ -666,7 +671,9 @@ type outcomePass struct {
 // outcomeIntents re-derives replies declared by durable outcomes, from the
 // Work of the scope that is live or changed since the change cursor, not
 // every Work ever made: a finished Work's replies are derived until they
-// are delivered, and the cursor passes it then (saveWorksCursor).
+// are delivered, and the cursor passes it then (saveWorksCursor). Work the
+// entry left behind when it moved to this scope is read with it, and its
+// thread is told (MovedNotice).
 func (p *Projector) outcomeIntents(ctx context.Context) ([]Intent, outcomePass, error) {
 	var out []Intent
 	var read outcomePass
@@ -680,12 +687,24 @@ func (p *Projector) outcomeIntents(ctx context.Context) ([]Intent, outcomePass, 
 		if err != nil {
 			return err
 		}
+		ended, err := storage.EndedByMove(tx, p.Settings().Namespace, cur.Since)
+		if err != nil {
+			return err
+		}
+		moved := map[domain.ID]bool{}
+		for _, w := range ended {
+			moved[w.ID] = true
+			if string(w.ScopeID) != p.Settings().Scope {
+				works = append(works, w)
+			}
+		}
 		read = outcomePass{works: works, since: cur.Since}
 		for _, w := range works {
-			if string(w.ScopeID) != p.Settings().Scope {
+			if string(w.ScopeID) != p.Settings().Scope && !moved[w.ID] {
 				continue
 			}
-			if _, _, ok := p.Thread(w); !ok {
+			channel, thread, ok := p.Thread(w)
+			if !ok {
 				continue
 			}
 			xs, err := tx.ListExecutions(w.ID)
@@ -693,6 +712,13 @@ func (p *Projector) outcomeIntents(ctx context.Context) ([]Intent, outcomePass, 
 				return err
 			}
 			sort.Slice(xs, func(i, j int) bool { return xs[i].Attempt < xs[j].Attempt })
+			if moved[w.ID] {
+				in := Intent{ID: "moved/" + string(w.ID), Work: w.ID, Channel: channel, Thread: thread, Text: MovedNotice}
+				if len(xs) > 0 {
+					in.Binding = xs[len(xs)-1].ExecutorBinding
+				}
+				out = append(out, in)
+			}
 			for _, x := range xs {
 				if d, ok := replyDeclaration(x); ok {
 					id := "outcome/" + string(x.ID)

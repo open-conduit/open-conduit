@@ -990,6 +990,12 @@ func (o *operator) config(args []string) int {
 		if err != nil {
 			return o.emit(nil, err)
 		}
+		if n := len(v.EndsWork); n > 0 {
+			fmt.Fprintf(o.errOut, "This apply ends %d unfinished Work, because it moves the entry each came from to another scope:\n", n)
+			for _, w := range v.EndsWork {
+				fmt.Fprintf(o.errOut, "  %s in scope %s (from %s)\n", w.WorkID, w.ScopeID, w.Source)
+			}
+		}
 		return o.emit(c.ApplyConfigText(cx, data, v.CandidateHash, generation, f.key()))
 	}
 	return usageError(o.errOut, configUsage)

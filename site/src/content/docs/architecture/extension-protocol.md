@@ -620,6 +620,8 @@ The extension never supplies that identity.
   Each event that it and `state.event` return carries `scope_id`, the scope it was accepted into.
 - **`state.work_events`** (`id` the Work, with `after` and `limit` as for `state.events`) is one Work's Events, those naming it and those routed to it, filtered by scope the same way.
   A Work outside the extension's scopes, or none, reads as an empty page, never not found.
+  Of Work of its own kinds outside them, it reads only `core.work.source_moved`, which says the host ended the Work because the source it came from [moved to another scope](../event-ingress/#registration-canonical-identities-and-push).
+  The entry that has the source now can then say so where the Work's item is.
 - **`state.works`** is a query.
   `states`, `scope_id`, `kind`, `parent_id`, `sources`, `executor` and `updated_since` select Work.
   `order` (`created`, `-created`, `updated`, `-updated`), `cursor` (`{at, id}`, the last Work's position in that order) and `limit` (at most 1000; none asks for every Work selected) page it.

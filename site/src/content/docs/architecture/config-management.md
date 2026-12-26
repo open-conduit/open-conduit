@@ -287,6 +287,7 @@ Package processes aren't confined at all, so the policy can only admit or refuse
 
 **Applying.**
 `config validate` is free of side effects and returns normalised, redacted diagnostics and a candidate hash.
+It also lists, as `ends_work`, the unfinished Work the apply would end because it [moves an entry to another scope](../event-ingress/#registration-canonical-identities-and-push).
 `POST /config/apply` requires the current generation and the candidate hash.
 `open-conduit config apply FILE` reads the current generation itself, unless `--generation N` asks to apply only over N.
 

@@ -1014,7 +1014,7 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			for id := range allowed {
 				scopes = append(scopes, id)
 			}
-			list, err := scopedEvents(tx, allowed, p, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
+			list, err := scopedEvents(tx, func(_ domain.Event, scope domain.ID) bool { return allowed[scope] }, p, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
 				return s.deps.History.ScopeEvents(ctx, tx, scopes, after, limit)
 			})
 			if err != nil {
@@ -1023,9 +1023,12 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			out = list
 		case "state.work_events":
 			// One Work's events from the store's index, so the read follows
-			// the Work's own events rather than the retained log. No Work
-			// is looked up: an unknown or foreign Work's page is empty,
-			// never an existence oracle.
+			// the Work's own events rather than the retained log. An
+			// unknown or foreign Work's page is empty, never an existence
+			// oracle. Of Work of its own kinds in a scope
+			// it isn't configured for, it reads that the host ended the Work
+			// because its source moved: the entry that has the source now
+			// is the only one left to say so.
 			list := []protocol.AcceptedEvent{}
 			if p.ID != "" {
 				scopes := allowed
@@ -1033,8 +1036,14 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 					scopes = maps.Clone(allowed)
 					scopes[served] = true
 				}
-				var err error
-				list, err = scopedEvents(tx, scopes, p, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
+				w, err := tx.Work(domain.ID(p.ID))
+				if err != nil && !errors.Is(err, storage.ErrNotFound) {
+					return err
+				}
+				own := err == nil && s.ownKind(w.Kind)
+				list, err = scopedEvents(tx, func(e domain.Event, scope domain.ID) bool {
+					return scopes[scope] || own && scope == w.ScopeID && e.Type == domain.TypeSourceMoved
+				}, p, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
 					return s.deps.History.WorkEvents(ctx, tx, domain.ID(p.ID), after, limit)
 				})
 				if err != nil {
@@ -1224,11 +1233,11 @@ func (s *Service) works(tx storage.Tx, allowed map[domain.ID]bool, q storage.Wor
 }
 
 // scopedEvents is one page of read (ScopeEvents or WorkEvents) after p.After,
-// at most p.Limit (1000) of the allowed scopes' events. It filters by scope
+// at most p.Limit (1000) of the events allowed in their scope. It filters
 // before the limit: it reads a batch at a time until the page is full or
 // read runs out, so a page comes back short only at the end, however many
 // other scopes' events sit between the extension's own.
-func scopedEvents(tx storage.Tx, allowed map[domain.ID]bool, p protocol.StateParams, read func(after uint64, limit int) ([]domain.AcceptedEvent, error)) ([]protocol.AcceptedEvent, error) {
+func scopedEvents(tx storage.Tx, allowed func(e domain.Event, scope domain.ID) bool, p protocol.StateParams, read func(after uint64, limit int) ([]domain.AcceptedEvent, error)) ([]protocol.AcceptedEvent, error) {
 	limit := p.Limit
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
@@ -1243,7 +1252,7 @@ func scopedEvents(tx storage.Tx, allowed map[domain.ID]bool, p protocol.StatePar
 			if len(list) == limit {
 				break
 			}
-			if scope, err := runtime.EventScopeInTx(tx, a); err == nil && allowed[scope] {
+			if scope, err := runtime.EventScopeInTx(tx, a); err == nil && allowed(a.Event, scope) {
 				event := protocol.FromAccepted(a)
 				event.ScopeID = string(scope)
 				list = append(list, event)

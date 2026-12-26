@@ -80,6 +80,7 @@ box stays out of them, so typing never holds back what the agent says. */}}
           </form>
           {{- end}}
         </div>
+        {{- if and .Apply .Ends}}<p class="small">Applying ends {{.Ends}} unfinished Work, because the changes move the entry each came from to another scope.</p>{{end}}
         {{- if .Apply}}<p class="quiet small">Apply validates the approved changes again and makes them the next generation, but only if the configuration hasn't changed since they were based on it.</p>{{end}}
         {{- end}}
         {{- if and .Ready (not .Apply)}}<p class="quiet small">The approved changes are ready. An admin applies them.</p>{{end}}

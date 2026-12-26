@@ -285,7 +285,7 @@ Work's lifecycle never reads them.
 The new Work succeeds the old one under a key of its own, `issue/N/claim/2`, then `/claim/3` and on, and the issue's news goes to it.
 Conditions the issue was waiting for before the claim don't count for it.
 A reopened issue is claimed in its current generation, and Work left from an earlier one must end first.
-An issue whose Work ended in another scope, before its entry moved, is refused: that scope keeps its news until it is reopened.
+An issue whose Work ended in another scope, before its entry moved or because it did, is refused: that scope keeps its news until it is reopened.
 
 ### Pull request Work
 

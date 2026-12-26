@@ -27,6 +27,7 @@ type movingSource struct {
 	source  extension.Source
 	entry   string
 	left    []runtime.IngressLeftOut
+	ended   []runtime.WorkLeftBehind
 	records *auditObserver
 	scans   int
 }
@@ -40,8 +41,9 @@ func newMovingSource(t *testing.T) *movingSource {
 		t.Fatal(err)
 	}
 	m.ingress, err = runtime.NewIngress(m.db, m.clock.Now, runtime.IngressOptions{
-		Declared: func() map[string]string { return map[string]string{m.entry: m.source.Namespace} },
-		LeftOut:  func(l runtime.IngressLeftOut) { m.left = append(m.left, l) },
+		Declared:   func() map[string]string { return map[string]string{m.entry: m.source.Namespace} },
+		LeftOut:    func(l runtime.IngressLeftOut) { m.left = append(m.left, l) },
+		LeftBehind: func(w runtime.WorkLeftBehind) { m.ended = append(m.ended, w) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -103,10 +105,31 @@ func accepted(events []domain.AcceptedEvent) string {
 	return strings.Join(out, " ")
 }
 
-// work gives an item unfinished Work in scope_a.
+// work gives an item unfinished Work of its own in scope_a, as a route of
+// the source's makes it.
 func (m *movingSource) work(item string) {
 	m.t.Helper()
 	m.put(domain.Work{ID: domain.ID("work/" + item), ScopeID: "scope_a", Kind: "fixture.work", State: domain.WorkReady, CorrelationKeys: []domain.CorrelationKey{{Source: m.source.Namespace, ExternalID: item}}})
+}
+
+// linked gives an item to unfinished Work in scope_a that came from another
+// source, as a thread whose agent opened a pull request has one. The move
+// doesn't end it: its own item is still heard.
+func (m *movingSource) linked(item string) {
+	m.t.Helper()
+	m.put(domain.Work{ID: domain.ID("work/" + item), ScopeID: "scope_a", Kind: "fixture.work", State: domain.WorkReady, CorrelationKeys: []domain.CorrelationKey{{Source: "chat", ExternalID: item}, {Source: m.source.Namespace, ExternalID: item}}})
+}
+
+func (m *movingSource) state(item string) domain.WorkState {
+	m.t.Helper()
+	var w domain.Work
+	if err := storage.View(context.Background(), m.db, m.clock.Now(), func(tx storage.Tx) (err error) {
+		w, err = tx.Work(domain.ID("work/" + item))
+		return err
+	}); err != nil {
+		m.t.Fatal(err)
+	}
+	return w.State
 }
 
 func (m *movingSource) finish(item string) {
@@ -159,7 +182,7 @@ func TestIngressMovedEntryLeavesOutItemsOfTheOldScopesWork(t *testing.T) {
 	m.want("baseline", m.scan("done@1", "going@1", "idle@1"), "done@1 going@1 idle@1")
 	m.work("done")
 	m.finish("done")
-	m.work("going")
+	m.linked("going")
 	m.move("scope_b")
 
 	m.want("nothing changed but a new item", m.scan("done@1", "going@1", "idle@1", "new@1"), "new@1")
@@ -210,8 +233,8 @@ func TestIngressMovedEntryLeavesOutItemsOfTheOldScopesWork(t *testing.T) {
 func TestIngressEntryMovedBackDeliversWhatWasLeftOut(t *testing.T) {
 	m := newMovingSource(t)
 	m.scan("changed@1", "gone@1", "finished@1")
-	m.work("changed")
-	m.work("gone")
+	m.linked("changed")
+	m.linked("gone")
 	m.work("finished")
 	m.finish("finished")
 	m.move("scope_b")
@@ -249,7 +272,7 @@ func TestIngressMovedEntryKeepsEventsPushedBeforeTheMove(t *testing.T) {
 			t.Fatalf("push before the move: %q %v", got, err)
 		}
 	}
-	m.work("owned")
+	m.linked("owned")
 	before := len(ingressEvents(t, m.db))
 	m.move("scope_b")
 	m.scan("unowned@1", "owned@1")
@@ -294,7 +317,7 @@ func TestIngressMovedEntryKeepsEventsPushedBeforeTheMove(t *testing.T) {
 func TestIngressPushLeavesOutItemsOfAnotherScopesWork(t *testing.T) {
 	m := newMovingSource(t)
 	m.scan("theirs@1")
-	m.work("theirs")
+	m.linked("theirs")
 	m.move("scope_b")
 	got, err := m.push("theirs@2", "ours@1")
 	if err != nil {
@@ -334,5 +357,110 @@ func TestIngressContradictoryItemStillRefusesItsPage(t *testing.T) {
 	}
 	if n := len(ingressEvents(t, m.db)); n != 0 {
 		t.Fatalf("%d Events from a refused page", n)
+	}
+}
+
+// A source that moves can't take its Work along, and the Work would wait for
+// ever on an item only the new scope hears of. So the move ends it and says
+// why on it, and an apply can say beforehand which Work that will be (#1408).
+func TestIngressMovedEntryEndsTheWorkItLeavesBehind(t *testing.T) {
+	m := newMovingSource(t)
+	m.scan("waiting@1", "done@1", "thread@1")
+	m.work("waiting")
+	m.work("done")
+	m.finish("done")
+	m.linked("thread")
+	m.work("unheard") // keyed by hand to an item its scope never heard of
+	foresee := func(scope domain.ID) []runtime.WorkLeftBehind {
+		t.Helper()
+		got, err := runtime.WouldLeaveBehind(context.Background(), m.db, m.clock.Now(), []extension.Source{{Namespace: m.source.Namespace, ScopeID: scope}, {Namespace: "fixture/unknown", ScopeID: scope}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	want := []runtime.WorkLeftBehind{{WorkID: "work/waiting", ScopeID: "scope_a", Source: m.source.Namespace}}
+	if got := foresee("scope_a"); len(got) != 0 {
+		t.Fatalf("staying where it is would end %+v", got)
+	}
+	if got := foresee("scope_b"); !reflect.DeepEqual(got, want) || m.state("waiting") != domain.WorkReady {
+		t.Fatalf("moving would end %+v, want %+v, with the Work still %s", got, want, m.state("waiting"))
+	}
+
+	m.move("scope_b")
+	if !reflect.DeepEqual(m.ended, want) {
+		t.Fatalf("the move ended %+v, want %+v", m.ended, want)
+	}
+	for item, state := range map[string]domain.WorkState{"waiting": domain.WorkCancelled, "done": domain.WorkCancelled, "thread": domain.WorkReady, "unheard": domain.WorkReady} {
+		if got := m.state(item); got != state {
+			t.Errorf("%s's Work is %s after the move, want %s", item, got, state)
+		}
+	}
+	record := func(item string) (reasons []string) {
+		t.Helper()
+		for _, a := range ingressEvents(t, m.db) {
+			if said, ok := domain.SourceMovedOf(a.Event); ok && a.Event.WorkID == domain.ID("work/"+item) {
+				if a.ScopeID != "scope_a" || !a.Routed || said.Source != m.source.Namespace {
+					t.Errorf("the record of %s: %+v", item, a)
+				}
+				reasons = append(reasons, said.Reason)
+			}
+		}
+		return reasons
+	}
+	if got := record("waiting"); len(got) != 1 || !strings.Contains(got[0], "moved to another scope") {
+		t.Fatalf("the ended Work says %q", got)
+	}
+	if got := record("done"); len(got) != 0 {
+		t.Fatalf("Work that had finished says %q", got)
+	}
+
+	// Neither a scan nor a delivery gives the old scope anything after that.
+	before := len(ingressEvents(t, m.db))
+	m.want("a scan after the move", m.scan("waiting@2", "done@2", "thread@1", "new@1"), "new@1")
+	if got, err := m.push("waiting@3", "done@3", "new@2"); err != nil || got != "new@2" {
+		t.Fatalf("a delivery after the move: %q %v", got, err)
+	}
+	for _, a := range ingressEvents(t, m.db)[before:] {
+		if a.ScopeID != "scope_b" || !strings.HasPrefix(a.Event.DeliveryID, "new/") {
+			t.Errorf("accepted after the move: %+v", a)
+		}
+	}
+
+	// A host that only left the Work out may have moved the entry before. The
+	// next start ends that Work too, and once.
+	m.ended = nil
+	m.scan("waiting@3", "done@3", "thread@1", "new@2")
+	m.finish("thread")
+	m.work("early")
+	if err := m.db.Transact(context.Background(), storage.Guard{Now: m.clock.Now()}, func(tx storage.Tx) error {
+		_, _, err := runtime.AcceptInTx(tx, "scope_a", m.item("early@1").Event)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.move("scope_b")
+	m.move("scope_b")
+	if len(m.ended) != 1 || m.ended[0].WorkID != "work/early" || m.state("early") != domain.WorkCancelled {
+		t.Fatalf("a restart after an earlier move ended %+v; the Work is %s", m.ended, m.state("early"))
+	}
+	if got := foresee("scope_b"); len(got) != 0 {
+		t.Fatalf("still to end after that: %+v", got)
+	}
+}
+
+// A push-only source's Work follows no item that could be read again, and a
+// job's Work stands for the job for good, so a move ends neither.
+func TestIngressMovedPushOnlyEntryEndsNoWork(t *testing.T) {
+	m := newMovingSource(t)
+	m.scan("job@1")
+	m.work("job")
+	m.ingress.Unregister(m.entry)
+	m.entry, m.source.ScopeID = "tracker/scope_b/items", "scope_b"
+	if err := m.ingress.Register(context.Background(), m.entry, m.source, pushOnlyIngress(), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.ended) != 0 || m.state("job") != domain.WorkReady {
+		t.Fatalf("the move ended %+v; the Work is %s", m.ended, m.state("job"))
 	}
 }

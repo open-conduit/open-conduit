@@ -402,6 +402,37 @@ func (c *ConfigService) ValidateCommitted(data []byte) (*config.Snapshot, error)
 	return c.validate(data, c.registry, true)
 }
 
+// Ends lists the unfinished Work that applying s would end, because s moves
+// the entry it came from to another scope (runtime.WouldLeaveBehind). An entry
+// says which source it reads in its config's namespace, as an ingress entry
+// says its scope there; one that doesn't isn't foreseen.
+func (c *ConfigService) Ends(ctx context.Context, s *config.Snapshot) ([]runtime.WorkLeftBehind, error) {
+	scopes := map[string][]domain.ID{}
+	for _, id := range s.Order {
+		scope := s.Scopes[id]
+		if scope == nil || !scope.Enabled {
+			continue
+		}
+		for _, x := range scope.Extensions {
+			var entry struct {
+				Namespace string `json:"namespace"`
+			}
+			if c.registry.Extensions[x.Type].Ingress && json.Unmarshal(x.Config, &entry) == nil && entry.Namespace != "" {
+				scopes[entry.Namespace] = append(scopes[entry.Namespace], id)
+			}
+		}
+	}
+	var sources []extension.Source
+	for namespace, in := range scopes {
+		// A namespace two entries declare stays with the one that has it.
+		if len(in) == 1 {
+			sources = append(sources, extension.Source{Namespace: namespace, ScopeID: in[0]})
+		}
+	}
+	slices.SortFunc(sources, func(a, b extension.Source) int { return strings.Compare(a.Namespace, b.Namespace) })
+	return runtime.WouldLeaveBehind(ctx, c.store, c.now(), sources)
+}
+
 func (c *ConfigService) validate(data []byte, registry config.Registry, committedOnly bool) (*config.Snapshot, error) {
 	var previous []byte
 	if current, _ := c.Current(); current != nil {

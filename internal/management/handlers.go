@@ -1310,7 +1310,27 @@ func (s *Server) validateConfig(c *call, in *wireValidateConfigRequest) (int, *w
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, &wireValidatedConfig{Valid: true, CandidateHash: snapshot.FileHash, Config: snapshot.Redacted()}, nil
+	ends, err := s.endsWork(c, snapshot)
+	if err != nil {
+		return 0, nil, err
+	}
+	return 200, &wireValidatedConfig{Valid: true, CandidateHash: snapshot.FileHash, Config: snapshot.Redacted(), EndsWork: ends}, nil
+}
+
+// endsWork is the unfinished Work applying snapshot would end, of the scopes
+// the caller sees.
+func (s *Server) endsWork(c *call, snapshot *config.Snapshot) ([]wireEndedWork, error) {
+	ends, err := s.o.Config.Ends(c.ctx, snapshot)
+	if err != nil {
+		return nil, err
+	}
+	var out []wireEndedWork
+	for _, w := range ends {
+		if c.sees(w.ScopeID) {
+			out = append(out, wireEndedWork{WorkID: string(w.WorkID), ScopeID: string(w.ScopeID), Source: w.Source})
+		}
+	}
+	return out, nil
 }
 
 // applyConfig applies config, or config_text: the file's text as a JSON
@@ -1493,6 +1513,12 @@ func (s *Server) configCandidate(c *call) (int, *wireConfigCandidate, error) {
 		out.Ready = true
 		if c.who.may(RoleAdmin) {
 			out.ConfigText, out.CandidateHash = string(cand.Text), cand.Hash
+			// One that no longer validates is refused when it is applied.
+			if snapshot, err := s.o.Config.Validate(cand.Text); err == nil {
+				if out.EndsWork, err = s.endsWork(c, snapshot); err != nil {
+					return 0, nil, err
+				}
+			}
 		}
 	}
 	return 200, &out, nil

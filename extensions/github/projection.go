@@ -523,6 +523,26 @@ type projected struct {
 	// queued is Work the core holds for admission: it owns the issue but
 	// no agent has it yet.
 	queued bool
+	// moved is Work the runtime ended because this entry came from its
+	// scope (storage.EndedByMove). It may be in another scope than the
+	// entry, which alone can still say so on the issue.
+	moved bool
+	// pull is a PR's own Work, which has no labels: number is the PR's.
+	pull bool
+}
+
+// labels are the managed labels the item's Work projects. An issue whose
+// Work the entry's move ended has no agent, so it keeps none, except the
+// scheduled label of one still held: it says what the issue waits for, which
+// stands for whoever claims the issue next.
+func (p *Projector) labels(item projected) []string {
+	if item.moved {
+		if item.held {
+			return []string{p.o.Settings.Labels.Scheduled}
+		}
+		return nil
+	}
+	return p.desired(item.work, item.latest, item.held, item.queued)
 }
 
 // declaration is an execution's declared turn (domain.TurnSchema): the
@@ -605,7 +625,8 @@ type pass struct {
 
 // snapshot reads the Work of the projector's scope that is live or changed
 // since its cursor, not every Work ever made: finished Work is projected
-// once it settles, and the cursor only passes it then (saveWorksCursor).
+// once it settles, and the cursor only passes it then (saveWorksCursor). Work
+// the entry left behind when it moved here is read with it.
 func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 	var out pass
 	err := p.transact(ctx, func(tx storage.Tx) error {
@@ -618,10 +639,25 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 		if err != nil {
 			return err
 		}
+		ended, err := storage.EndedByMove(tx, p.o.Settings.Namespace, cur.Since)
+		if err != nil {
+			return err
+		}
+		moved := map[domain.ID]bool{}
+		for _, w := range ended {
+			moved[w.ID] = true
+			if string(w.ScopeID) != p.o.Settings.Scope {
+				works = append(works, w)
+			}
+		}
 		out.works, out.since = works, cur.Since
 		byIssue := map[int]projected{}
 		for _, w := range works {
-			if string(w.ScopeID) != p.o.Settings.Scope {
+			if string(w.ScopeID) != p.o.Settings.Scope && !moved[w.ID] {
+				continue
+			}
+			if n, ok := ownPull(w, p.o.Settings.Namespace); ok && moved[w.ID] {
+				out.items = append(out.items, projected{work: w, number: n, moved: true, pull: true, intents: []Intent{movedIntent(w.ID, n, MovedPullNotice)}})
 				continue
 			}
 			number := 0
@@ -642,7 +678,7 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 				return err
 			}
 			sort.Slice(xs, func(i, j int) bool { return xs[i].Attempt < xs[j].Attempt })
-			item := projected{work: w, number: number, held: w.Kind == WorkKindHeld}
+			item := projected{work: w, number: number, held: w.Kind == WorkKindHeld, moved: moved[w.ID]}
 			for i := range xs {
 				x := xs[i]
 				if item.held {
@@ -666,6 +702,9 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 				if item.queued, err = storage.HeldForAdmission(tx, w.ID); err != nil {
 					return err
 				}
+			}
+			if item.moved {
+				item.intents = append(item.intents, movedIntent(w.ID, number, MovedNotice))
 			}
 			prev, ok := byIssue[number]
 			switch {
@@ -719,15 +758,15 @@ func labelDigest(labels []string) string {
 // returning the labels it projected and whether the issue is closed (a
 // deleted issue counts as closed: there is nothing left to project).
 func (p *Projector) converge(ctx context.Context, item projected) ([]string, bool, error) {
+	desired := p.labels(item)
 	issue, err := p.o.Client.Issue(ctx, p.o.Settings.Repo, item.number)
 	if IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusGone) {
-		return p.desired(item.work, item.latest, item.held, item.queued), true, nil
+		return desired, true, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
 	closed := issue.State == "closed"
-	desired := p.desired(item.work, item.latest, item.held, item.queued)
 	l := p.o.Settings.Labels
 	managed := append([]string{l.Claimed, l.Scheduled}, l.Statuses()...)
 	var current []string
@@ -778,6 +817,9 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 	budget := limit
 	if p.o.Settings.TrackIssues {
 		for _, item := range items {
+			if item.pull {
+				continue
+			}
 			if budget <= 0 {
 				unsettled[item.work.ID] = true
 				continue
@@ -808,7 +850,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			if superseded {
 				continue
 			}
-			want := labelDigest(p.desired(item.work, item.latest, item.held, item.queued))
+			want := labelDigest(p.labels(item))
 			// Terminal Work is settled: its labels are applied once.
 			verifyDue := !item.work.State.Terminal() && p.o.Now().Sub(st.VerifiedAt) >= p.o.Settings.VerifyInterval
 			if st.Applied == want && st.Work == item.work.ID && !verifyDue {
@@ -1026,6 +1068,33 @@ const FinishedNotice = "The agent's work on this issue has finished, so nothing 
 
 func finishedIntent(item projected) Intent {
 	return Intent{ID: "finished/" + string(item.work.ID), Work: item.work.ID, Number: item.number, Body: FinishedNotice, Durable: true, Derived: true}
+}
+
+// MovedNotice is posted once on an issue, and MovedPullNotice on a PR with
+// Work of its own, when the repository's entry moved to another scope and so
+// ended the Work.
+const (
+	MovedNotice = "The agent working on this issue has stopped: this repository moved to another project in Open Conduit, and an agent's work can't move with it. " +
+		"A comment here won't reach an agent. To have one pick the issue up in the new project, close and reopen it."
+	MovedPullNotice = "The agent working on this pull request has stopped: this repository moved to another project in Open Conduit, and an agent's work can't move with it. " +
+		"A comment here won't reach an agent."
+)
+
+func movedIntent(work domain.ID, number int, notice string) Intent {
+	return Intent{ID: "moved/" + string(work), Work: work, Number: number, Body: notice, Derived: true}
+}
+
+// ownPull is the PR w is the own Work of, in the entry with namespace.
+func ownPull(w domain.Work, namespace string) (number int, ok bool) {
+	if w.Kind != WorkKindPull {
+		return 0, false
+	}
+	for _, k := range w.CorrelationKeys {
+		if n, ok := ParsePullRequestKey(k.ExternalID); ok && k.Source == namespace {
+			return n, true
+		}
+	}
+	return 0, false
 }
 
 func (p *Projector) state(ctx context.Context, intent string) (string, error) {
