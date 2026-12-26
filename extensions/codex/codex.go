@@ -755,7 +755,7 @@ func (c Config) bindingVars(vars, secrets map[string]string) error {
 			name = providerKeyVar
 		}
 		if reserved(name) || strings.ContainsRune(value, 0) {
-			return configError("secret maps to a reserved variable")
+			return refuse(extension.Invalid("/secret_env", "reserved_env", "a selected secret maps to a reserved variable or holds NUL"))
 		}
 		vars[name] = value
 	}

@@ -1,11 +1,10 @@
 package codex
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -116,30 +115,36 @@ var (
 	forbiddenKeys = []string{"sandbox_mode", "approval_policy", "model"}
 )
 
-func configError(msg string) error { return fmt.Errorf("%w: %s", ErrConfig, msg) }
+// errReservedArg refuses one of extra_args that sets what the executor does.
+const errReservedArg = "extra_args may not set the session, output, sandbox, approvals, model or toolbelt"
+
+// refuse is ce as the executor's refusal of a binding config, nil when it holds
+// nothing: ErrConfig, with the diagnostics that say which field is wrong and
+// why. They are all of it that a person is shown.
+func refuse(ce *extension.ConfigError) error { return ce.RefusedAs(ErrConfig) }
 
 // reserved names no earlier environment layer may set.
 func reserved(name string) bool { return strings.HasPrefix(strings.ToUpper(name), "OS_") }
 
-// ParseConfig strictly decodes, validates and defaults a binding config.
+// ParseConfig strictly decodes, validates and defaults a binding config. Its
+// refusal is ErrConfig and an *extension.ConfigError naming every field that is
+// wrong.
 func ParseConfig(data []byte) (Config, error) {
 	var c Config
-	if len(bytes.TrimSpace(data)) == 0 {
-		data = []byte("{}")
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return Config{}, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&c); err != nil {
-		return Config{}, configError("malformed config or unknown field")
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return Config{}, configError("trailing data after config object")
-	}
-	strs := append(append([]string{c.Binary, c.Model, c.Sandbox, c.Playbook, c.PluginDir, c.Args, c.Branch, c.WorkspaceMode, c.Dir}, c.ExtraArgs...), c.PassEnv...)
-	for _, s := range strs {
+	ce := &extension.ConfigError{}
+	nul := func(path, s string) {
 		if strings.ContainsRune(s, 0) {
-			return Config{}, configError("strings must not contain NUL")
+			ce.Add(path, "invalid_string", "strings must not contain NUL")
 		}
+	}
+	for _, f := range [][2]string{{"/binary", c.Binary}, {"/model", c.Model}, {"/args", c.Args}, {"/branch", c.Branch}, {"/workspace_mode", c.WorkspaceMode}, {"/dir", c.Dir}, {"/plugin_dir", c.PluginDir}} {
+		nul(f[0], f[1])
+	}
+	for i, a := range c.ExtraArgs {
+		nul(extension.ConfigPointer("extra_args", i), a)
 	}
 	if c.Binary == "" {
 		c.Binary = "codex"
@@ -148,13 +153,13 @@ func ParseConfig(data []byte) (Config, error) {
 		c.Sandbox = "danger-full-access"
 	}
 	if !slices.Contains(sandboxes, c.Sandbox) {
-		return Config{}, configError("sandbox must be read-only, workspace-write or danger-full-access")
+		ce.Add("/sandbox", "unknown_sandbox", "sandbox must be read-only, workspace-write or danger-full-access")
 	}
-	asks, err := c.Asks.Resolve()
-	if err != nil {
-		return Config{}, configError(err.Error())
+	if asks, err := c.Asks.Resolve(); err != nil {
+		ce.Add("/asks", "invalid_asks", err.Error())
+	} else {
+		c.Asks = asks
 	}
-	c.Asks = asks
 	if c.Args == "" {
 		c.Args = "{number}"
 	}
@@ -163,11 +168,11 @@ func ParseConfig(data []byte) (Config, error) {
 		c.Structured = &t
 	}
 	if c.Playbook != "" && c.Playbook != "-" && !regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`).MatchString(c.Playbook) {
-		return Config{}, configError("playbook must be a skill name")
+		ce.Add("/playbook", "invalid_playbook", "playbook must be a skill name (lower-case letters, digits and dashes), or - for none")
 	}
-	for _, p := range []string{c.Dir, c.PluginDir} {
-		if p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p) {
-			return Config{}, configError("dir and plugin_dir must be clean absolute paths")
+	for _, f := range [][2]string{{"dir", c.Dir}, {"plugin_dir", c.PluginDir}} {
+		if p := f[1]; p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p) {
+			ce.Add("/"+f[0], "invalid_path", f[0]+" must be a clean absolute path")
 		}
 	}
 	if c.HandoffMinutes == nil {
@@ -175,14 +180,14 @@ func ParseConfig(data []byte) (Config, error) {
 		c.HandoffMinutes = &n
 	}
 	if *c.HandoffMinutes < 0 || *c.HandoffMinutes > 7*24*60 {
-		return Config{}, configError("handoff_minutes must be between 0 and 10080")
+		ce.Add("/handoff_minutes", "out_of_range", "handoff_minutes must be between 0 and 10080")
 	}
 	switch c.ColdTurns {
 	case "":
 		c.ColdTurns = ColdHandoff
 	case ColdHandoff, ColdResume:
 	default:
-		return Config{}, configError("cold_turns must be handoff or resume")
+		ce.Add("/cold_turns", "unknown_cold_turns", "cold_turns must be handoff or resume")
 	}
 	if c.HandoffTokens == nil {
 		n := DefaultHandoffTokens
@@ -192,63 +197,59 @@ func ParseConfig(data []byte) (Config, error) {
 		n := DefaultAutoCompactTokens
 		c.AutoCompactTokens = &n
 	}
-	if *c.HandoffTokens < 0 || *c.AutoCompactTokens < 0 {
-		return Config{}, configError("handoff_tokens and auto_compact_tokens must not be negative")
+	if *c.HandoffTokens < 0 {
+		ce.Add("/handoff_tokens", "out_of_range", "handoff_tokens must not be negative; 0 turns it off")
 	}
-	if !extraArgsAllowed(c.ExtraArgs, nil) {
-		return Config{}, configError("extra_args may not set the session, output, sandbox, approvals, model or toolbelt")
+	if *c.AutoCompactTokens < 0 {
+		ce.Add("/auto_compact_tokens", "out_of_range", "auto_compact_tokens must not be negative; 0 leaves Codex's own")
 	}
-	var conflict string
-	extraArgsAllowed(c.ExtraArgs, func(key, value string) bool {
-		conflict = c.overrideConflict(key, value)
-		return conflict == ""
-	})
-	if conflict != "" {
-		return Config{}, configError(conflict)
-	}
-	for name, value := range c.Env {
-		if !envName.MatchString(name) || reserved(name) || strings.ContainsRune(value, 0) {
-			return Config{}, configError("env names must be valid, non-reserved (OS_*) variables")
+	c.checkExtraArgs(ce)
+	for _, name := range slices.Sorted(maps.Keys(c.Env)) {
+		if !envName.MatchString(name) || reserved(name) || strings.ContainsRune(c.Env[name], 0) {
+			ce.Add(extension.ConfigPointer("env", name), "invalid_env_name", "env names must be valid, non-reserved (OS_*) variables")
 		}
 	}
-	for _, name := range c.PassEnv {
+	for i, name := range c.PassEnv {
 		if !envName.MatchString(name) || reserved(name) {
-			return Config{}, configError("pass_env names must be valid, non-reserved (OS_*) variables")
+			ce.Add(extension.ConfigPointer("pass_env", i), "invalid_env_name", "pass_env names must be valid, non-reserved (OS_*) variables")
 		}
 	}
-	for secret, name := range c.SecretEnv {
-		if secret == "" || !envName.MatchString(name) || reserved(name) {
-			return Config{}, configError("secret_env must map secret names to valid, non-reserved (OS_*) variables")
+	for _, secret := range slices.Sorted(maps.Keys(c.SecretEnv)) {
+		if name := c.SecretEnv[secret]; secret == "" || !envName.MatchString(name) || reserved(name) {
+			ce.Add(extension.ConfigPointer("secret_env", secret), "invalid_env_name", "secret_env must map secret names to valid, non-reserved (OS_*) variables")
 		}
 	}
 	if c.TimeoutSeconds < 0 || c.TimeoutSeconds > maxTimeoutSeconds {
-		return Config{}, configError("timeout_seconds must be between 0 and 31536000")
+		ce.Add("/timeout_seconds", "out_of_range", "timeout_seconds must be between 0 and 31536000")
 	}
-	if msg := c.checkProvider(); msg != "" {
-		return Config{}, configError(msg)
+	c.checkProvider(ce)
+	if err := refuse(ce); err != nil {
+		return Config{}, err
 	}
 	return c, nil
 }
 
-// extraArgsAllowed reports whether extra_args leave the session, output,
-// sandbox, approval policy, model and toolbelt server as the executor
-// sets them, as flags or as -c/--config overrides, and whether also, which
-// is given each override's key and value, allows each.
-func extraArgsAllowed(args []string, also func(key, value string) bool) bool {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
+// checkExtraArgs adds to ce each of extra_args that sets, as a flag or as a
+// -c/--config override, what the executor sets itself: the session, output,
+// sandbox, approval policy, model and toolbelt server, and the provider's
+// overrides (overrideConflict).
+func (c Config) checkExtraArgs(ce *extension.ConfigError) {
+	for i := 0; i < len(c.ExtraArgs); i++ {
+		a, path := c.ExtraArgs[i], extension.ConfigPointer("extra_args", i)
 		flag, _, _ := strings.Cut(a, "=")
 		if slices.Contains(forbidden, flag) || a == "resume" {
-			return false
+			ce.Add(path, "reserved_argument", errReservedArg)
+			continue
 		}
 		var override string
 		switch {
 		case a == "-c" || a == "--config":
-			if i+1 == len(args) {
-				return false
+			if i+1 == len(c.ExtraArgs) {
+				ce.Add(path, "missing_value", "-c and --config must be followed by the key=value they set")
+				continue
 			}
 			i++
-			override = args[i]
+			override, path = c.ExtraArgs[i], extension.ConfigPointer("extra_args", i)
 		case strings.HasPrefix(a, "--config="):
 			override = strings.TrimPrefix(a, "--config=")
 		case strings.HasPrefix(a, "-c"):
@@ -259,13 +260,11 @@ func extraArgsAllowed(args []string, also func(key, value string) bool) bool {
 		key, value, _ := strings.Cut(override, "=")
 		key = strings.NewReplacer(" ", "", "\t", "", `"`, "", "'", "").Replace(key)
 		if slices.Contains(forbiddenKeys, key) || key == "mcp_servers" || key == "mcp_servers."+mcpServer || strings.HasPrefix(key, "mcp_servers."+mcpServer+".") {
-			return false
-		}
-		if also != nil && !also(key, value) {
-			return false
+			ce.Add(path, "reserved_argument", errReservedArg)
+		} else if msg := c.overrideConflict(key, value); msg != "" {
+			ce.Add(path, "provider_conflict", msg)
 		}
 	}
-	return true
 }
 
 // secretVariable is the environment name for one selected secret.
@@ -293,23 +292,24 @@ func ValidateConfig(raw json.RawMessage, secretNames []string) error {
 	if err != nil {
 		return err
 	}
-	for secret := range c.SecretEnv {
+	ce := &extension.ConfigError{}
+	for _, secret := range slices.Sorted(maps.Keys(c.SecretEnv)) {
 		if !slices.Contains(secretNames, secret) {
-			return configError("secret_env names a secret the binding does not select")
+			ce.Add(extension.ConfigPointer("secret_env", secret), "secret_not_selected", "secret_env names a secret the binding does not select; add it to the binding's secret_names or remove it here")
 		}
 	}
 	if c.Provider != nil && c.Provider.APIKeySecret != "" && !slices.Contains(secretNames, c.Provider.APIKeySecret) {
-		return configError("provider.api_key_secret names a secret the binding does not select")
+		ce.Add("/provider/api_key_secret", "secret_not_selected", "provider.api_key_secret names a secret the binding does not select; add it to the binding's secret_names")
 	}
 	for _, secret := range secretNames {
 		if c.providerKey(secret) {
 			continue
 		}
 		if reserved(c.secretVariable(secret)) {
-			return configError("a selected secret maps to a reserved OS_* variable; set secret_env")
+			ce.Add("/secret_env", "reserved_env", "a selected secret maps to a reserved OS_* variable; set secret_env")
 		}
 	}
-	return nil
+	return refuse(ce)
 }
 
 // ConfigWarnings are what the executor warns an operator about in a valid
