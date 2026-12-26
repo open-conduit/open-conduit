@@ -460,6 +460,7 @@ type offlinePackage struct {
 
 	mu      sync.Mutex
 	started bool
+	stopped bool // by stop: it never starts again
 	r       *extproc.Remote
 	last    *extproc.Remote
 	dir     string
@@ -471,6 +472,9 @@ type offlinePackage struct {
 func (p *offlinePackage) remote() (*extproc.Remote, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.stopped {
+		return nil, errNoPackage
+	}
 	if !p.started {
 		p.started = true
 		p.start()
@@ -529,6 +533,15 @@ func (p *offlinePackage) close() {
 	if dir != "" {
 		_ = os.RemoveAll(dir)
 	}
+}
+
+// stop is close for a daemon that is stopping: a request still being answered
+// can't start the package again after it.
+func (p *offlinePackage) stop() {
+	p.mu.Lock()
+	p.stopped = true
+	p.mu.Unlock()
+	p.close()
 }
 
 // openExtensions discovers and admits the packages into the catalogue. It

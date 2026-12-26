@@ -938,7 +938,7 @@ func (o *operator) artifacts(args []string) int {
 }
 
 func (o *operator) config(args []string) int {
-	const configUsage = "expected config check|path|show|get|set|unset|include|edit (local file) or config validate|apply FILE|export [FILE] (running daemon)"
+	const configUsage = "expected config check|path|show|get|set|unset|include|edit (local file), config validate|apply FILE|export [FILE] (running daemon) or config export|apply --offline FILE (daemon stopped)"
 	if len(args) == 0 {
 		return usageError(o.errOut, configUsage)
 	}
@@ -947,6 +947,9 @@ func (o *operator) config(args []string) int {
 	}
 	if code, ok := o.localConfig(args); ok {
 		return code
+	}
+	if offline, rest := cutOffline(args); offline {
+		return o.offlineConfig(args[0], rest)
 	}
 	if args[0] == "export" {
 		return o.exportConfig(args[1:])

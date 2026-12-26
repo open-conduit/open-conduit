@@ -30,6 +30,11 @@ type Includes struct {
 	// for a caller who may not choose what the daemon reads. Any other is
 	// refused alike, whether or not it is there.
 	CommittedOnly bool
+	// Sourced also takes a stored generation's own document: a scope may
+	// carry the source it came from, and stays as given. A submitted include
+	// the document gives scopes for has those, and any other keeps
+	// Previous's, as with a config file.
+	Sourced bool
 }
 
 // committed reports whether doc has scopes from folder.
@@ -57,11 +62,27 @@ func ValidateFile(data []byte, reg Registry, inc Includes) (*Snapshot, error) {
 	var invalidErr *ValidationError
 	if errors.As(err, &invalidErr) {
 		for i, d := range invalidErr.Diagnostics {
-			invalidErr.Diagnostics[i].Path = remap(d.Path, origins)
+			path := remap(d.Path, origins)
+			if inc.Sourced && path != d.Path && strings.HasPrefix(scopeAt(doc, d.Path).Source, SubmittedSource("")) {
+				// Whoever removed this scope would look for it in vain.
+				invalidErr.Diagnostics[i].Message += "; the document has no scopes for this include, so it keeps the stored ones: give it scopes, or remove the include to drop them"
+			}
+			invalidErr.Diagnostics[i].Path = path
 		}
 		return nil, invalid(invalidErr.Diagnostics, invalidErr.Unasked...)
 	}
 	return s, err
+}
+
+// scopeAt is the composed scope a diagnostic's path is in, the zero scope for
+// a path outside them.
+func scopeAt(doc *Document, path string) ScopeConfig {
+	rest, _ := strings.CutPrefix(path, "scopes/")
+	index, _, _ := strings.Cut(rest, "/")
+	if k, err := strconv.Atoi(index); err == nil && k >= 0 && k < len(doc.Scopes) {
+		return doc.Scopes[k]
+	}
+	return ScopeConfig{}
 }
 
 // Compose parses a config file and replaces its includes with their
@@ -77,12 +98,12 @@ func Compose(data []byte, reg Registry, inc Includes) (*Document, error) {
 }
 
 func compose(data []byte, reg Registry, inc Includes) (*Document, []string, error) {
-	doc, err := ParseFile(data)
+	doc, err := parse(data, true, inc.Sourced)
 	if err != nil {
 		return nil, nil, err
 	}
 	origins := make([]string, len(doc.Scopes))
-	if len(doc.Includes) == 0 {
+	if len(doc.Includes) == 0 && !inc.Sourced {
 		return doc, origins, nil
 	}
 	var previous *Document
@@ -90,12 +111,17 @@ func compose(data []byte, reg Registry, inc Includes) (*Document, []string, erro
 		previous, _ = Parse(inc.Previous)
 	}
 	own, owned := map[string]bool{}, len(doc.Scopes)
+	seen, included, names := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	given := map[string]bool{} // the sources the document has scopes from
 	for _, sc := range doc.Scopes {
-		own[sc.ID] = true
+		if sc.Source == "" {
+			own[sc.ID] = true
+		} else {
+			included[sc.ID], given[sc.Source] = true, true
+		}
 	}
 	c := &checker{fragment: true}
 	var down unasked
-	seen, included, names := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var submitted []ScopeConfig
 	var submittedOrigins []string
 	for i, in := range doc.Includes {
@@ -111,7 +137,7 @@ func compose(data []byte, reg Registry, inc Includes) (*Document, []string, erro
 			if !own[in.Parent] {
 				c.fail(p+"/parent", "unknown_scope", "parent must be a scope defined in the config file itself")
 			}
-			if previous != nil {
+			if previous != nil && !given[SubmittedSource(in.Name)] {
 				for j, sc := range submittedScopes(previous, in) {
 					submitted = append(submitted, sc)
 					submittedOrigins = append(submittedOrigins, ptr(p+"/scopes", j))
@@ -182,7 +208,7 @@ func compose(data []byte, reg Registry, inc Includes) (*Document, []string, erro
 	doc.Scopes = append(doc.Scopes, submitted...)
 	origins = append(origins, submittedOrigins...)
 	for i, sc := range doc.Scopes[:owned] {
-		if included[sc.Parent] && !own[sc.Parent] {
+		if sc.Source == "" && included[sc.Parent] && !own[sc.Parent] {
 			c.fail(ptr("scopes", i)+"/parent", "invalid_value", "a scope of the config file cannot sit under an included folder's scope; choose a parent in the config file")
 		}
 	}
