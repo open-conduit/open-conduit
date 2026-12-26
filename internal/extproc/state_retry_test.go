@@ -130,3 +130,50 @@ func TestStateHoldReadsTheHoldInScope(t *testing.T) {
 		t.Fatalf("another scope's Work: %v, want not_found", err)
 	}
 }
+
+// state.start_delay answers why ready Work hasn't started and whether it only
+// waits its turn, null for Work nothing is known to keep back and for held
+// Work, which state.hold answers, and not another scope's (#1707).
+func TestStateStartDelayReadsWhyInScope(t *testing.T) {
+	held := sha256.Sum256([]byte("4:held"))
+	hold, _ := json.Marshal(runtime.Hold{EventID: "h1", Reason: "later", At: time.Unix(0, 0)})
+	work := func(id, scope domain.ID) domain.Work {
+		return domain.Work{ID: id, ScopeID: scope, State: domain.WorkReady}
+	}
+	deps := Deps{Now: time.Now, Scopes: func() []domain.ID { return []domain.ID{"eng"} }, Store: retryStore{
+		works: map[domain.ID]domain.Work{"queued": work("queued", "eng"), "off": work("off", "eng"), "next": work("next", "eng"), "held": work("held", "eng"), "foreign": work("foreign", "other")},
+		rows:  map[string][]byte{hex.EncodeToString(held[:]): hold},
+	}, StartDelay: func(_ context.Context, w domain.Work) (string, bool, error) {
+		switch w.ID {
+		case "off":
+			return "scope_inactive", false, nil
+		case "next":
+			return "", false, nil
+		}
+		return "capacity_scope", true, nil
+	}}
+	m := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "acme", Version: "1.0.0", Command: []string{"./acme"}}
+	ask := func(deps Deps, id string) (string, error) {
+		t.Helper()
+		s, err := NewService(m, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(protocol.StateParams{ID: id})
+		out, err := s.Handle(context.Background(), "state.start_delay", raw)
+		got, _ := json.Marshal(out)
+		return string(got), err
+	}
+	for id, want := range map[string]string{"queued": `{"code":"capacity_scope","queued":true}`, "off": `{"code":"scope_inactive"}`, "next": `null`, "held": `null`} {
+		if got, err := ask(deps, id); err != nil || got != want {
+			t.Errorf("%s: %s %v, want %s", id, got, err, want)
+		}
+	}
+	if _, err := ask(deps, "foreign"); protocol.ErrorCode(err) != protocol.CodeNotFound {
+		t.Fatalf("another scope's Work: %v, want not_found", err)
+	}
+	deps.StartDelay = nil
+	if _, err := ask(deps, "queued"); protocol.ErrorCode(err) != protocol.CodeUnsupported {
+		t.Fatalf("a host that can't say: %v, want unsupported", err)
+	}
+}

@@ -491,6 +491,18 @@ func (h *Host) Hold(ctx context.Context, work domain.ID) (*protocol.HoldStatus, 
 	return out, nil
 }
 
+// StartDelay is why the host hasn't started work that is ready though nothing
+// holds it (state.start_delay), nil when nothing is known to keep it back. A
+// Work outside the extension's scopes, and not of its own kinds, is refused as
+// not found.
+func (h *Host) StartDelay(ctx context.Context, work domain.ID) (*protocol.StartDelay, error) {
+	var out *protocol.StartDelay
+	if err := h.conn.Call(ctx, "state.start_delay", protocol.StateParams{ID: string(work)}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // WaitProgress sets the progress line of work's active Wait ("3 of 7 checks
 // finished"), which one of the extension's own operations declared; ""
 // clears it. Another's Wait is refused as unauthorized, and Work with no

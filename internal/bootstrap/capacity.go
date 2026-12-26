@@ -223,37 +223,62 @@ func (d *daemon) capacityPools(ctx context.Context) ([]management.Pool, error) {
 	return out, nil
 }
 
+// queuedCode reports whether a start kept back with code only waits its turn:
+// it is made by itself once there is room, with nothing for anyone to change.
+func queuedCode(code string) bool {
+	if _, ok := poolOfCode(code); ok {
+		return true
+	}
+	switch code {
+	case finishFirstCode, "container_capacity", "executor_capacity":
+		return true
+	}
+	return false
+}
+
+// startDelay is why ready Work hasn't started: its scope isn't enabled, or what
+// held its last start back, as a diagnostic code. text says it to an operator,
+// "" when the code is all there is to say. No code: nothing is known to keep
+// the Work back.
+func (d *daemon) startDelay(ctx context.Context, w domain.Work) (code, text string, err error) {
+	if w.State != domain.WorkReady {
+		return "", "", nil
+	}
+	scope := runtime.ScopeActive
+	if err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) (e error) { scope, e = runtime.ScopeHoldingInTx(tx, w); return e }); err != nil {
+		return "", "", err
+	}
+	if scope != runtime.ScopeActive {
+		return errorCode(runtime.ErrScopeInactive), scope.Waiting(), nil
+	}
+	if n := d.waitingBehind()[w.ID]; n > 0 {
+		return finishFirstCode, behindText(n), nil
+	}
+	code = d.reportedCode("start", string(w.ID))
+	switch code {
+	case noToolbeltCode:
+		return code, "its binding requires a toolbelt and the daemon has none to give: " + d.noOS, nil
+	case runtime.DiagnosticExtensionNotRunning:
+		return code, d.reportedDetail("start", string(w.ID)), nil
+	}
+	pool, ok := poolOfCode(code)
+	if !ok {
+		return code, "", nil
+	}
+	reading, err := d.current.Load().scheduler.ReadCapacity(ctx, w.ID)
+	if err != nil || !reading.Ready(w.ID) {
+		return "", "", err
+	}
+	return code, waitText(reading, w.ID, pool), nil
+}
+
 // capacityAnnotation says what ready Work waits for now: its scope to be
 // enabled or, when a limit, its scope's started Work, a missing toolbelt or an
 // extension that isn't running held its last start back, that.
 func (d *daemon) capacityAnnotation(ctx context.Context, w domain.Work) []management.Annotation {
-	if w.State != domain.WorkReady {
+	_, text, err := d.startDelay(ctx, w)
+	if err != nil || text == "" {
 		return nil
 	}
-	scope := runtime.ScopeActive
-	if err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) (e error) { scope, e = runtime.ScopeHoldingInTx(tx, w); return e }); err != nil {
-		return nil
-	}
-	if scope != runtime.ScopeActive {
-		return []management.Annotation{{Source: capacitySource, Name: "waiting", Value: scope.Waiting()}}
-	}
-	if n := d.waitingBehind()[w.ID]; n > 0 {
-		return []management.Annotation{{Source: capacitySource, Name: "waiting", Value: behindText(n)}}
-	}
-	code := d.reportedCode("start", string(w.ID))
-	if code == noToolbeltCode {
-		return []management.Annotation{{Source: capacitySource, Name: "waiting", Value: "its binding requires a toolbelt and the daemon has none to give: " + d.noOS}}
-	}
-	if code == runtime.DiagnosticExtensionNotRunning {
-		return []management.Annotation{{Source: capacitySource, Name: "waiting", Value: d.reportedDetail("start", string(w.ID))}}
-	}
-	pool, ok := poolOfCode(code)
-	if !ok {
-		return nil
-	}
-	reading, err := d.current.Load().scheduler.ReadCapacity(ctx, w.ID)
-	if err != nil || !reading.Ready(w.ID) {
-		return nil
-	}
-	return []management.Annotation{{Source: capacitySource, Name: "waiting", Value: waitText(reading, w.ID, pool)}}
+	return []management.Annotation{{Source: capacitySource, Name: "waiting", Value: text}}
 }

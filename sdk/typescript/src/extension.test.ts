@@ -715,6 +715,45 @@ test("what follows a Work's failure is read with state.retry", async () => {
   end();
 });
 
+test("why a Work hasn't started is read with state.start_delay", async () => {
+  const hostHandler: Handler = async (method, params) => {
+    if (method !== "state.start_delay")
+      throw new ProtocolError(Code.MethodNotFound, method);
+    const { id } = decode(StateParams, params);
+    return id === "queued"
+      ? { code: "capacity_scope", queued: true }
+      : id === "off"
+        ? { code: "scope_inactive" }
+        : null;
+  };
+  const ext = extension("acme", { version: "1.0.0" }).operation("acme.delay", {
+    input: t.object({}),
+    handler: async (_, { host }) => {
+      const queued = await host.startDelay("queued");
+      const off = await host.startDelay("off");
+      const next = await host.startDelay("next");
+      return {
+        queued: queued?.queued ?? false,
+        off: `${off?.code} ${off?.queued ?? false}`,
+        next: next === null,
+      };
+    },
+  });
+  const { host, end } = await ready(ext, hostHandler);
+  const out = await host.call("operation.call", {
+    operation: "acme.delay",
+    authority,
+    input: { data: {} },
+  });
+  assert.deepEqual(out, {
+    output: {
+      schema: "acme.delay.v1",
+      data: { queued: true, off: "scope_inactive false", next: true },
+    },
+  });
+  end();
+});
+
 test("what holds a Work is read with state.hold", async () => {
   const hostHandler: Handler = async (method, params) => {
     if (method !== "state.hold")

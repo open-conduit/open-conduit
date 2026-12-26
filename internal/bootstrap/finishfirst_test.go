@@ -120,6 +120,9 @@ func TestFinishFirstStartsStartedWorkFirst(t *testing.T) {
 		if len(notes) != 1 || notes[0].Name != "waiting" || notes[0].Value != said {
 			t.Fatalf("the Work says %+v", notes)
 		}
+		if code, _, err := x.d.startDelay(x.d.ctx, x.work(fresh)); err != nil || code != finishFirstCode || !queuedCode(code) {
+			t.Fatalf("the Work's start delay is %q (%v)", code, err)
+		}
 		check := x.d.capacityCheck(x.d.ctx)
 		if !slices.Contains(check.Items, string(fresh)+": "+said) || !strings.Contains(check.Detail, "1 new Work waiting for started Work to catch up") {
 			t.Fatalf("doctor says %+v", check)

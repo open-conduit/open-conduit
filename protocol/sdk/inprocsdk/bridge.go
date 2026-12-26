@@ -17,7 +17,7 @@
 // whose services are the host's methods: the store is sdk.Store (the
 // extension's own KV and scoped state reads), secrets go through
 // secret.resolve (a binding's, with its binding), deliveries through ingress.deliver, and Authorize,
-// WaitTarget, WaitProgress, Pending, Retry, Hold, Render, Act, Actions, SettleHold and Capture
+// WaitTarget, WaitProgress, Pending, Retry, Hold, StartDelay, Render, Act, Actions, SettleHold and Capture
 // through their methods. In-transaction acceptance returns the Event from
 // the transaction as a kv.commit Emission, which the host accepts with the
 // transaction's writes (services.go); timers go through timer.arm and
@@ -827,6 +827,13 @@ func (b *Bridge) host(h *sdk.Host) inproc.Host {
 				out.ResetsAt = *r.ResetsAt
 			}
 			return out, true, nil
+		},
+		StartDelay: func(ctx context.Context, work domain.ID) (inproc.StartDelay, bool, error) {
+			r, err := h.StartDelay(ctx, work)
+			if err != nil || r == nil {
+				return inproc.StartDelay{}, false, err
+			}
+			return inproc.StartDelay{Code: r.Code, Queued: r.Queued}, true, nil
 		},
 		SettleHold: h.SettleHold,
 		Act:        h.Act,

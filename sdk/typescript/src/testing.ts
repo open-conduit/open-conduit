@@ -123,6 +123,7 @@ import {
   type ResourceOwner,
   type HoldStatus,
   type RetryStatus,
+  type StartDelay,
   type Route,
   RouteDecision,
   type RouteInput,
@@ -232,6 +233,8 @@ export interface TestHostOptions {
   retries?: Record<string, RetryStatus>;
   /** What keeps a Work from starting, by Work ID. */
   holds?: Record<string, HoldStatus>;
+  /** Why ready Work that nothing holds hasn't started, by Work ID. */
+  startDelays?: Record<string, StartDelay>;
   /** The attempts' leases that are held: a kv.commit naming another is lease_lost. */
   leases?: LeaseRef[];
   /** Drop a kv.commit's lease unread, as a host that predates it does. */
@@ -2834,6 +2837,15 @@ export class TestHost {
         if (w === undefined)
           throw new ProtocolError(Code.NotFound, "not found");
         return this.#o.holds?.[w.id] ?? null;
+      }
+      case "state.start_delay": {
+        const p = params(StateParams, raw);
+        const w = this.#works.find(
+          (x) => x.id === p.id && this.#scopes.has(x.scope_id),
+        );
+        if (w === undefined)
+          throw new ProtocolError(Code.NotFound, "not found");
+        return this.#o.startDelays?.[w.id] ?? null;
       }
       case "state.pending": {
         const p = params(StateParams, raw);
