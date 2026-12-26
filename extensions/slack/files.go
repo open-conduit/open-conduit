@@ -67,7 +67,7 @@ const (
 var errNotTheFile = errors.New("slack did not serve the file")
 
 // servesFiles reports whether u is on a host that serves this workspace's
-// files: Slack's file host, or the origin the Web API is called on. Only
+// files: Slack's file hosts, or the origin the Web API is called on. Only
 // these are sent the token. An app chooses the URL of a file it keeps outside
 // Slack, so a file's URL alone doesn't say it is Slack's.
 func (c *Client) servesFiles(u *url.URL) bool {
@@ -75,11 +75,44 @@ func (c *Client) servesFiles(u *url.URL) bool {
 	if err != nil || u.User != nil {
 		return false
 	}
+	return fileHost(u, api) || sameOrigin(u, api)
+}
+
+// fileHost reports whether u is on one of Slack's own file hosts, for api's
+// Slack. files-origin is where files sends a request it can't decide itself.
+func fileHost(u, api *url.URL) bool {
 	host, apiHost := strings.ToLower(u.Host), strings.ToLower(api.Host)
-	if u.Scheme == "https" && (host == "files.slack.com" || host == "files."+apiHost) {
-		return true
+	return u.Scheme == "https" && u.User == nil &&
+		slices.Contains([]string{"files.slack.com", "files-origin.slack.com", "files." + apiHost, "files-origin." + apiHost}, host)
+}
+
+func sameOrigin(a, b *url.URL) bool { return a.Scheme == b.Scheme && strings.EqualFold(a.Host, b.Host) }
+
+// signedFileHost is where Slack sends some downloads on to, with a signature
+// in the URL in place of the token.
+const signedFileHost = "slack-files.com"
+
+// followFile is a download's redirect rule. Slack doesn't document its
+// redirects. A request without a valid token was seen to go from files to
+// files-origin (issue #1601), and others report the same for files the token
+// may read: files-origin then wants the token again, which net/http drops
+// between hosts, and signedFileHost wants none. A redirect anywhere else isn't
+// followed: it is to a sign-in page, which could pass for a text file.
+func (c *Client) followFile(token string) func(*http.Request, []*http.Request) error {
+	return func(next *http.Request, via []*http.Request) error {
+		api, err := url.Parse(c.api)
+		switch u := next.URL; {
+		case err != nil || len(via) >= 5:
+			return http.ErrUseLastResponse
+		case fileHost(u, api) || sameOrigin(u, via[0].URL):
+			next.Header.Set("Authorization", "Bearer "+token)
+		case u.Scheme == "https" && strings.EqualFold(u.Host, signedFileHost):
+			next.Header.Del("Authorization")
+		default:
+			return http.ErrUseLastResponse
+		}
+		return nil
 	}
-	return u.Scheme == api.Scheme && host == apiHost
 }
 
 // fileURL is where Slack serves f's content, nil when it doesn't.
@@ -116,12 +149,7 @@ func (c *Client) Download(ctx context.Context, f SharedFile) (io.ReadCloser, err
 	req.Header.Set("Authorization", "Bearer "+token)
 	client := *c.http
 	client.Timeout = 0
-	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if first := via[0].URL; len(via) >= 5 || next.URL.Scheme != first.Scheme || next.URL.Host != first.Host {
-			return http.ErrUseLastResponse // the token goes nowhere else
-		}
-		return nil
-	}
+	client.CheckRedirect = c.followFile(token)
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, err

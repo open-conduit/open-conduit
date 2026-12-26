@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,9 @@ func TestOnlySlackIsAskedForFiles(t *testing.T) {
 		{"https://slack.com/api", "https://files.slack.com/files-pri/T1-F1/shot.png", true},
 		{"https://slack-gov.com/api", "https://files.slack-gov.com/files-pri/T1-F1/shot.png", true},
 		{"http://127.0.0.1:8080/api", "http://127.0.0.1:8080/files-pri/F1", true},
+		{"https://slack.com/api", "https://files-origin.slack.com/files-pri/T1-F1/shot.png", true},
 		{"https://slack.com/api", "http://files.slack.com/files-pri/T1-F1/shot.png", false},
+		{"https://slack.com/api", "https://slack-files.com/files-pri/T1-F1/shot.png", false},
 		{"https://slack.com/api", "https://files.slack.com.example.com/shot.png", false},
 		{"https://slack.com/api", "https://files.slack.com@example.com/shot.png", false},
 		{"https://slack.com/api", "https://user@files.slack.com/shot.png", false},
@@ -102,6 +105,70 @@ func TestDownloadTakesOnlyTheFile(t *testing.T) {
 	}
 	if asked != 0 {
 		t.Errorf("another host was asked %d times", asked)
+	}
+}
+
+type roundTrip func(*http.Request) *http.Response
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
+
+// Slack sends some downloads on from its file host: to its origin host, which
+// wants the token again, or to a signed URL, which is given none. A redirect
+// to sign in, or to anywhere else, is a refusal, and is never requested.
+func TestDownloadFollowsSlacksFileHosts(t *testing.T) {
+	const (
+		start  = "https://files.slack.com/files-pri/T1-F1/a.log"
+		origin = "https://files-origin.slack.com/files-pri/T1-F1/a.log"
+		signed = "https://slack-files.com/files-pri-safe/T1-F1/a.log?c=signature"
+		signIn = "https://team.slack.com/?redir=%2Ffiles-pri%2FT1-F1%2Fa.log"
+		token  = "Bearer xoxb-test"
+	)
+	for _, tc := range []struct {
+		name string
+		// hops are the redirects Slack answers with, before the file.
+		hops []string
+		// auth is the Authorization each request made carries.
+		auth    []string
+		refused bool
+	}{
+		{"served at once", nil, []string{token}, false},
+		{"by the origin host", []string{origin}, []string{token, token}, false},
+		{"by a signed URL", []string{signed}, []string{token, ""}, false},
+		{"by a signed URL from the origin host", []string{origin, signed}, []string{token, token, ""}, false},
+		{"sign in", []string{signIn}, []string{token}, true},
+		{"sign in, from the origin host", []string{origin, signIn}, []string{token, token}, true},
+		{"sign in on the API's host", []string{"https://slack.com/signin"}, []string{token}, true},
+		{"another host", []string{"https://files.example.com/a.log"}, []string{token}, true},
+		{"a host under Slack's file host", []string{"https://cdn.files.slack.com/a.log"}, []string{token}, true},
+		{"the origin host in the clear", []string{"http://files-origin.slack.com/a.log"}, []string{token}, true},
+		{"a signed URL in the clear", []string{"http://slack-files.com/a.log?c=signature"}, []string{token}, true},
+		{"in a loop", []string{origin, start, origin, start, origin, start}, []string{token, token, token, token, token}, true},
+	} {
+		var auth []string
+		c := fileClient(t, "https://slack.com/api")
+		c.http = &http.Client{Transport: roundTrip(func(r *http.Request) *http.Response {
+			n := len(auth)
+			auth = append(auth, r.Header.Get("Authorization"))
+			res := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader("a line")), Request: r}
+			if n < len(tc.hops) {
+				res.StatusCode, res.Body = http.StatusFound, http.NoBody
+				res.Header = http.Header{"Location": {tc.hops[n]}, "Content-Type": {"text/html; charset=utf-8"}}
+			}
+			return res
+		})}
+		body, err := c.Download(context.Background(), SharedFile{File: File{ID: "F1"}, Mimetype: "text/plain", URLPrivate: start})
+		if tc.refused != errors.Is(err, errNotTheFile) || !tc.refused && err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if err == nil {
+			if got, err := io.ReadAll(body); err != nil || string(got) != "a line" {
+				t.Errorf("%s: read %q %v", tc.name, got, err)
+			}
+			body.Close()
+		}
+		if !slices.Equal(auth, tc.auth) {
+			t.Errorf("%s: requests carried %q, not %q", tc.name, auth, tc.auth)
+		}
 	}
 }
 
