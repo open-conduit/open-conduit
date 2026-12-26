@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/internal/artifacts"
+	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -132,7 +133,7 @@ func BenchmarkUpgradeBundle(b *testing.B) {
 		if err := d.preserveBeforeUpgrade(context.Background()); err != nil {
 			b.Fatal(err, log.String())
 		}
-		b.Logf("bundle kept in %s, %d bytes", time.Since(began).Round(time.Millisecond), treeSize(d.o.BackupDir))
+		b.Logf("bundle kept in %s, %d bytes", time.Since(began).Round(time.Millisecond), localfs.TreeSize(d.o.BackupDir))
 		b.StopTimer()
 		if err := os.RemoveAll(d.o.BackupDir); err != nil {
 			b.Fatal(err)

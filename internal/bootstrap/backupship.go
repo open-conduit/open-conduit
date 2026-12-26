@@ -19,6 +19,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/backup"
 	"github.com/open-conduit/open-conduit/internal/cli"
 	"github.com/open-conduit/open-conduit/internal/config"
+	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/protocol"
@@ -617,11 +618,12 @@ func fetchBundle(ctx context.Context, v extension.BackupDestination, t extension
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return cli.BackupInfo{}, err
 	}
-	stage, err := os.MkdirTemp(parent, ".conduit-snapshot-")
+	scratch, err := localfs.NewScratch(parent, localfs.StageScratch)
 	if err != nil {
 		return cli.BackupInfo{}, err
 	}
-	defer os.RemoveAll(stage)
+	defer scratch.Remove()
+	stage := scratch.Path
 	files, err := v.Files(ctx, t, bundle)
 	if err != nil {
 		return cli.BackupInfo{}, err
@@ -679,6 +681,9 @@ func fetchBundle(ctx context.Context, v extension.BackupDestination, t extension
 	if err != nil {
 		return info, err
 	}
+	if err := scratch.Unmark(); err != nil {
+		return info, err
+	}
 	if err := os.Rename(stage, destination); err != nil {
 		return info, err
 	}
@@ -701,15 +706,15 @@ func fetchPart(ctx context.Context, v extension.BackupDestination, t extension.B
 	if i < 0 || files[i].Size < 0 {
 		return fmt.Errorf("backup: %s is missing at the destination, so this bundle can't be restored from it", part.Name)
 	}
-	stage, err := os.MkdirTemp(parent, ".conduit-snapshot-")
+	scratch, err := localfs.NewScratch(parent, localfs.StageScratch)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
-	if err := fetchFile(ctx, v, t, part.Name, files[i], stage); err != nil {
+	defer scratch.Remove()
+	if err := fetchFile(ctx, v, t, part.Name, files[i], scratch.Path); err != nil {
 		return err
 	}
-	return backup.AdoptPart(ctx, parent, part.Name, stage)
+	return backup.AdoptPart(ctx, parent, part.Name, scratch)
 }
 
 // fetchablePath is a path a bundle holds: its manifest, signature, database

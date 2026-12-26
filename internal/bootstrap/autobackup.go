@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/internal/backup"
+	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -373,7 +374,7 @@ func (d *daemon) backupNow(ctx context.Context, now time.Time) error {
 	if err := backup.CreateScheduled(ctx, destination, d.signingKey(ctx), d.backups.name, d.backups.db, d.artifacts, d.eventArchive(), d.o.Version+" ("+d.o.Commit+")", ledger); err != nil {
 		return err
 	}
-	d.log.Info("backup published", "path", destination, "bytes", treeSize(destination))
+	d.log.Info("backup published", "path", destination, "bytes", localfs.TreeSize(destination))
 	// The shipment runs on its own (scheduleBackup), so a destination never
 	// delays or fails the backup.
 	d.backups.mu.Lock()
@@ -446,18 +447,4 @@ func (d *daemon) signingKeyFrom(ctx context.Context, ref string) ed25519.Private
 	}
 	d.clear("backup_signing", "")
 	return key
-}
-
-// treeSize is the total size of the regular files under root, for the log.
-func treeSize(root string) int64 {
-	var total int64
-	_ = filepath.WalkDir(root, func(_ string, e os.DirEntry, err error) error {
-		if err == nil && e.Type().IsRegular() {
-			if info, err := e.Info(); err == nil {
-				total += info.Size()
-			}
-		}
-		return nil
-	})
-	return total
 }

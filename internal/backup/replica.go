@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/internal/artifacts"
+	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -242,11 +243,12 @@ func bringBackEvents(ctx context.Context, retired []domain.AcceptedEvent, from, 
 		}
 		return nil
 	}
-	private, err := os.MkdirTemp(filepath.Dir(stage), ".conduit-snapshot-")
+	scratch, err := localfs.NewScratch(filepath.Dir(stage), localfs.StageScratch)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(private)
+	defer scratch.Remove()
+	private := scratch.Path
 	if err := copyTree(ctx, from, private); err != nil {
 		return fmt.Errorf("backup: the event archive copy at %s: %w", from, err)
 	}
@@ -313,7 +315,7 @@ func copyTree(ctx context.Context, from, to string) error {
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(out, in)
+		_, err = io.Copy(out, localfs.ContextReader(ctx, in))
 		return errors.Join(err, out.Close())
 	})
 }

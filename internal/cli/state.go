@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -301,6 +302,11 @@ type KeyPair struct {
 // state directory's exclusive daemon lock, so it refuses to run while a
 // daemon owns the directory.
 type StateOps struct {
+	// Leftovers finds the copies of the state that killed commands left in
+	// the temporary directory, and ClearLeftovers removes those there and in
+	// each of beside, but for any a running command holds.
+	Leftovers      func() ([]Leftover, error)
+	ClearLeftovers func(beside ...string) ([]Leftover, error)
 	// Keygen makes a signing key's private and public text forms.
 	Keygen  func() (private, public string, err error)
 	Backup  func(ctx context.Context, stateDir, destination, build string, o BackupOptions) (BackupInfo, error)
@@ -401,10 +407,6 @@ type LastStop struct {
 	NoState    bool       `json:"no_state,omitempty"`
 }
 
-func offlineCtx() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), 30*time.Minute)
-}
-
 // backup implements `backup create|verify|restore`.
 func (o *operator) backup(args []string) int {
 	if o.env.State == nil {
@@ -434,7 +436,18 @@ func (o *operator) backup(args []string) int {
 		}
 		return usageError(o.errOut, "expected one path")
 	}
-	cx, cancel := offlineCtx()
+	// Where the command writes, and so where one like it that was killed left
+	// what it had written. An in-place restore clears its own directory.
+	var beside []string
+	switch to := f.get("to"); {
+	case args[0] == "create":
+		beside = append(beside, filepath.Dir(o.abs(pos[0])))
+	case args[0] == "fetch":
+		beside = append(beside, filepath.Dir(o.abs(pos[2])))
+	case to != "":
+		beside = append(beside, filepath.Dir(o.abs(to)))
+	}
+	cx, cancel := o.offline(beside...)
 	defer cancel()
 	trust := splitKeys(f.get("trust-key"))
 	databasePassword := passwordSource(f.get("database-password-command"), o.abs(f.get("database-password-file")), *databasePasswordArgs)
@@ -575,7 +588,7 @@ func (o *operator) state(args []string) int {
 	if len(args) > 2 || len(args) == 2 && !asJSON {
 		return usageError(o.errOut, "expected state check [--json]")
 	}
-	cx, cancel := offlineCtx()
+	cx, cancel := o.offline()
 	defer cancel()
 	r, err := o.env.State.Check(cx, o.stateDir())
 	if err != nil {
@@ -604,7 +617,7 @@ func (o *operator) recoverOperator() int {
 	if o.env.State == nil {
 		return usageError(o.errOut, "offline state commands are not available in this binary")
 	}
-	cx, cancel := offlineCtx()
+	cx, cancel := o.offline()
 	defer cancel()
 	path := o.tokenPath()
 	if err := o.env.State.RecoverOperator(cx, o.stateDir(), path); err != nil {

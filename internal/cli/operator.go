@@ -129,6 +129,8 @@ type operator struct {
 	caFile, clientCert, clientKey string
 	build                         string
 	version                       string
+	// stopped is the signal that ended an offline command (offline).
+	stopped func() (stopSignal, bool)
 }
 
 func usageError(errOut io.Writer, msg string) int {
@@ -348,6 +350,14 @@ func said(err error) string {
 
 func (o *operator) emit(v any, err error) int {
 	if err != nil {
+		if by, code := o.stoppedCode(); code != 0 {
+			why := ": " + said(err)
+			if err == context.Canceled || err == error(by) {
+				why = "" // Only the signal again.
+			}
+			fmt.Fprintf(o.errOut, "open-conduit: %s before it finished%s\n", by, why)
+			return code
+		}
 		fmt.Fprintf(o.errOut, "open-conduit: %s\n", said(err))
 		return 1
 	}
@@ -570,7 +580,7 @@ func (o *operator) lastStop(release bool, args []string, usage string) int {
 	if at.Location == "" && (at.Backend != "" || at.Password != nil) {
 		return usageError(o.errOut, "--database-backend and the password flags go with --database-location")
 	}
-	cx, cancel := offlineCtx()
+	cx, cancel := o.offline()
 	defer cancel()
 	var r LastStop
 	var err error
