@@ -203,7 +203,7 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 	} else {
 		checks = append(checks, Check{Name: "retention", Status: CheckOK, Code: "current", Detail: "no pending retention releases"})
 	}
-	checks = append(checks, routingCheck(ctx, store, now, o.UnroutedAge, limit), waitsCheck(ctx, store, now, limit))
+	checks = append(checks, routingCheck(ctx, store, now, o.UnroutedAge, limit), failedRoutesCheck(ctx, store, now, limit), waitsCheck(ctx, store, now, limit))
 	if len(overBudget) > 0 {
 		checks = append(checks, Check{Name: "budgets", Status: CheckWarn, Code: "over_budget", Detail: fmt.Sprintf("%d Work held over budget; raise the limit or release the hold", len(overBudget)), Items: limit(overBudget)})
 	} else {
@@ -533,4 +533,75 @@ func routingCheck(ctx context.Context, store storage.Store, now time.Time, age t
 		return Check{Name: "routing", Status: CheckWarn, Code: "unrouted_events", Detail: fmt.Sprintf("%d event(s) unrouted for over %s hold their Work; open-conduit events skip ID lets it move on", len(stuck), age), Items: limit(stuck)}
 	}
 	return Check{Name: "routing", Status: CheckOK, Code: "current", Detail: "no event has been waiting to be routed"}
+}
+
+// failedRoutesFor is how long doctor names an Event routing gave up on. Nothing
+// says that an operator has seen one and is content to leave it, and Work can
+// stay open for months.
+const failedRoutesFor = 7 * 24 * time.Hour
+
+// failedRoutesCheck warns about Events routing gave up on in the last
+// failedRoutesFor for Work that is still open: the Work was told of each
+// (domain.TypeInputFailed) and never given it. One sent again is left out.
+func failedRoutesCheck(ctx context.Context, store storage.Store, now time.Time, limit func([]string) []string) Check {
+	const name = "failed_routes"
+	var failed []string
+	err := storage.View(ctx, store, now, func(tx storage.Tx) error {
+		failed = nil
+		told, err := tx.TypeEvents(domain.TypeInputFailed, nil, 0, 0)
+		if err != nil || len(told) == 0 {
+			return err
+		}
+		rerouted, err := reroutedInTx(tx)
+		if err != nil {
+			return err
+		}
+		for _, a := range told {
+			f, ok := domain.InputFailedOf(a.Event)
+			event := a.Event.CausationID
+			if !ok || rerouted[event] || now.Sub(a.Event.ReceivedAt) > failedRoutesFor {
+				continue
+			}
+			w, err := tx.Work(a.Event.WorkID)
+			if errors.Is(err, storage.ErrNotFound) || err == nil && w.State.Terminal() {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			var rec RouteRecord
+			if err := getJSON(tx, routeNamespace, identity(string(event)), &rec); err != nil && !errors.Is(err, storage.ErrNotFound) {
+				return err
+			}
+			item := fmt.Sprintf("%s (%s) for %s: route %s failed %d time(s), last %s", event, f.Type, w.ID, rec.Route, rec.Attempts, f.Reason)
+			if rec.Error != "" {
+				item += ": " + rec.Error
+			}
+			failed = append(failed, item)
+		}
+		return nil
+	})
+	if err != nil {
+		return Check{Name: name, Status: CheckFail, Code: "storage_unavailable", Detail: "failed routes could not be read"}
+	}
+	if len(failed) > 0 {
+		return Check{Name: name, Status: CheckWarn, Code: "events_given_up_on", Detail: fmt.Sprintf("%d event(s) never reached the Work they were for, as their route failed; each Work was told so. Once the route is fixed, open-conduit events reroute ID sends one again", len(failed)), Items: limit(failed)}
+	}
+	return Check{Name: name, Status: CheckOK, Code: "clear", Detail: "no open Work has missed an event because its route failed"}
+}
+
+// reroutedInTx is the routed Events an operator has sent again.
+func reroutedInTx(tx storage.Tx) (map[domain.ID]bool, error) {
+	controls, err := tx.TypeEvents(rerouteEventType, nil, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[domain.ID]bool, len(controls))
+	for _, a := range controls {
+		var p eventControlPayload
+		if a.Event.Source == ManualSource && json.Unmarshal(a.Event.Data.Data, &p) == nil && p.RoutedAs != "" {
+			out[p.EventID] = true
+		}
+	}
+	return out, nil
 }

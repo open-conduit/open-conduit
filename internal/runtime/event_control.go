@@ -149,6 +149,9 @@ func acceptCopyInTx(tx storage.Tx, now time.Time, a domain.AcceptedEvent, key st
 	return accepted, err
 }
 
+// rerouteEventType records an operator's reroute (RerouteEvent).
+const rerouteEventType = "core.manual.reroute_event"
+
 // RerouteEvent routes an Event again. One still unrouted has its failures
 // forgotten, so the next routing pass tries it at once; one routing gave up
 // on or that was skipped is accepted again as a copy (the same envelope
@@ -197,7 +200,7 @@ func (c *Control) RerouteEvent(ctx context.Context, event domain.ID, reason, key
 		if routed != event {
 			payload.RoutedAs = routed
 		}
-		control, _, e = c.eventControlInTx(ctx, tx, a, delivery, "core.manual.reroute_event", payload)
+		control, _, e = c.eventControlInTx(ctx, tx, a, delivery, rerouteEventType, payload)
 		return e
 	})
 	return

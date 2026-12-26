@@ -354,7 +354,49 @@ func (r *Router) deadLetterInTx(tx storage.Tx, a domain.AcceptedEvent, f RouteFa
 	if e := tx.Delete(routeFailureNamespace, routeFailureKey(a.Event.ID)); e != nil {
 		return e
 	}
-	return tx.MarkRouted(a.Event.ID, work, DispositionFailed)
+	if e := tx.MarkRouted(a.Event.ID, work, DispositionFailed); e != nil || work == "" || w.State.Terminal() {
+		return e
+	}
+	return tellFailedInTx(tx, r.now(), w, a, f.Code)
+}
+
+// inputFailedID is the domain.TypeInputFailed Event that tells a Work that event
+// was given up on.
+func inputFailedID(event domain.ID) domain.ID {
+	return domain.ID("input-failed/" + identity(string(event)))
+}
+
+// tellFailedInTx tells Work w that a, an Event for it, was given up on for the
+// reason code. The Work never gets a, as no route said that it may, but it must
+// know that something didn't reach it: it may be waiting for just that. Like a
+// child's end, it is a fact, recorded whatever the causal limits say. No route is
+// asked about it (Router.evaluate), so it can't fail as a did, and it carries no
+// key, so only a Wait that a matches takes it (waitWinnerInTx).
+func tellFailedInTx(tx storage.Tx, now time.Time, w domain.Work, a domain.AcceptedEvent, code string) error {
+	data, err := json.Marshal(domain.InputFailed{Type: a.Event.Type, Sequence: a.Sequence, Reason: code})
+	if err != nil {
+		return err
+	}
+	id := inputFailedID(a.Event.ID)
+	_, _, err = AcceptInTx(tx, w.ScopeID, domain.Event{ID: id, Type: domain.TypeInputFailed, Source: domain.LineageSource, DeliveryID: string(id),
+		WorkID: w.ID, CausationID: a.Event.ID, OccurredAt: now, ReceivedAt: now, Data: domain.Payload{Schema: domain.SchemaInputFailed, Data: data}})
+	return err
+}
+
+// toldFailed reports whether e tells its Work of an Event that was given up on.
+func toldFailed(e domain.Event) bool {
+	_, ok := domain.InputFailedOf(e)
+	return ok
+}
+
+// awaitedAsInTx is the Event a Wait is judged by when a is the Work's input: for
+// news that an Event was given up on, that Event, since a Wait for it can't be met
+// any other way, else a itself.
+func awaitedAsInTx(tx storage.Tx, a domain.AcceptedEvent) (domain.AcceptedEvent, error) {
+	if !toldFailed(a.Event) {
+		return a, nil
+	}
+	return tx.Event(a.Event.CausationID)
 }
 
 // settleUnmatchedInTx records rec about an Event for waiting Work that no route

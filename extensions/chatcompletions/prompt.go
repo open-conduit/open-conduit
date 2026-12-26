@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // How a turn starts: a Work's first, one more on the events since the
@@ -100,6 +101,9 @@ func RenderEvents(events []domain.Event) string {
 func renderEvent(e domain.Event) string {
 	if e.Type == domain.TypeExecutionTimeout {
 		return renderTurnLimit(e)
+	}
+	if note := extension.InputFailedNote(e); note != "" {
+		return note
 	}
 	var m map[string]any
 	_ = json.Unmarshal(e.Data.Data, &m)

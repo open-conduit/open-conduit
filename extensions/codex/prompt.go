@@ -201,6 +201,10 @@ func renderEvent(e domain.Event) string {
 		if note := extension.SettledNote(e); note != "" {
 			return note
 		}
+	case domain.TypeInputFailed:
+		if note := extension.InputFailedNote(e); note != "" {
+			return note
+		}
 	}
 	var m map[string]any
 	_ = json.Unmarshal(e.Data.Data, &m)

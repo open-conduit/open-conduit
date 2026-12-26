@@ -690,7 +690,7 @@ func wakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id, decidin
 	// The scan passes these by, so the mark is what later says they were
 	// never judged.
 	for i := range all {
-		if all[i], err = setAsideFailedInTx(tx, meta, work.ID, all[i]); err != nil {
+		if all[i], err = setAsideFailedInTx(tx, wait, meta, work.ID, all[i]); err != nil {
 			return "", err
 		}
 	}
@@ -748,7 +748,7 @@ func wakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id, decidin
 	}
 	var earlier []domain.AcceptedEvent
 	for _, a := range unrouted {
-		if a, err = setAsideFailedInTx(tx, meta, work.ID, a); err != nil {
+		if a, err = setAsideFailedInTx(tx, wait, meta, work.ID, a); err != nil {
 			return "", err
 		}
 		if setAside(a) || a.Sequence <= wait.AfterSequence {
@@ -872,19 +872,28 @@ func heardAnyway(meta waitMetadata, a domain.AcceptedEvent) bool {
 	return timeoutMatches(meta, a) || a.Event.Source == subscriptionSource || a.Event.Source == domain.LineageSource && addressedEvent(a.Event)
 }
 
-// notInput reports whether a has been decided to be no input of its Work's, so
-// that no Wait is judged on it: a route only attached its keys (DeliverNone), an
-// operator skipped it, or routing gave up on it. Giving up says nothing of news
-// no route could have refused. That no route took it (extension.Skip) keeps it
-// from no Wait.
-func notInput(meta waitMetadata, a domain.AcceptedEvent) bool {
+// notInputInTx reports whether a has been decided to be no input of its Work's,
+// so that no Wait is judged on it: a route only attached its keys (DeliverNone),
+// an operator skipped it, or routing gave up on it. A Wait for one given up on
+// ends with the news of that instead (domain.TypeInputFailed). An earlier release
+// gave up without telling the Work: a Wait then still hears what no route could
+// have refused, or it would wait for good. That no route took it (extension.Skip)
+// keeps it from no Wait.
+func notInputInTx(tx storage.Tx, meta waitMetadata, a domain.AcceptedEvent) (bool, error) {
 	switch a.Disposition {
 	case extension.DispositionAttach, DispositionSkipped:
-		return true
+		return true, nil
 	case DispositionFailed:
-		return !heardAnyway(meta, a)
+		if !heardAnyway(meta, a) {
+			return true, nil
+		}
+		_, err := tx.Event(inputFailedID(a.Event.ID))
+		if errors.Is(err, storage.ErrNotFound) {
+			return false, nil
+		}
+		return true, err
 	}
-	return false
+	return false, nil
 }
 
 // awaitedInTx reports whether a Wait of work's would have taken a, an Event set
@@ -949,10 +958,12 @@ func recordWaitCancelledInTx(tx storage.Tx, wait domain.ID, by uint64) error {
 }
 
 // answerDueInTx reports whether a's route has failed and has yet to answer.
-// Only the answer says whether a is input, so until then no Wait is judged on
-// it and it joins no turn's input.
-func answerDueInTx(tx storage.Tx, meta waitMetadata, a domain.AcceptedEvent) (bool, error) {
-	if a.Routed || heardAnyway(meta, a) || SchedulerEvent(a.Event) {
+// Only the answer says whether a is input, so until then wait isn't judged on
+// it and it joins no turn's input. News wait hears anyway needs no answer, but
+// wait hears none from before its boundary: that is due one as any other Event
+// is, or it would hold up what wait is for and then not wake it.
+func answerDueInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, a domain.AcceptedEvent) (bool, error) {
+	if a.Routed || a.Sequence > wait.AfterSequence && heardAnyway(meta, a) || SchedulerEvent(a.Event) {
 		return false, nil
 	}
 	if setAside(a) {
@@ -962,13 +973,13 @@ func answerDueInTx(tx storage.Tx, meta waitMetadata, a domain.AcceptedEvent) (bo
 	return failing, err
 }
 
-// setAsideFailedInTx sets a aside when it is input to waiting Work work whose
-// route has failed and has yet to answer, and returns it as it then is.
-func setAsideFailedInTx(tx storage.Tx, meta waitMetadata, work domain.ID, a domain.AcceptedEvent) (domain.AcceptedEvent, error) {
+// setAsideFailedInTx sets a aside when it is input to Work work, parked on wait,
+// whose route has failed and has yet to answer, and returns it as it then is.
+func setAsideFailedInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work domain.ID, a domain.AcceptedEvent) (domain.AcceptedEvent, error) {
 	if setAside(a) {
 		return a, nil
 	}
-	due, err := answerDueInTx(tx, meta, a)
+	due, err := answerDueInTx(tx, wait, meta, a)
 	if err != nil || !due {
 		return a, err
 	}
@@ -1247,8 +1258,8 @@ func advanceWaitScanInTx(tx storage.Tx, id domain.ID, meta *waitMetadata, throug
 // waitWinnerInTx picks, without writing, the first input that wakes wait, in
 // acceptance order: a candidate that matches it, its timeout, queued input
 // whose route wakes the Work from any Wait, or queued input that matches it
-// and whose route answered late (QueuedInput.Late). It is empty when there is
-// none.
+// and whose route answered late, or that says one it matches was given up on
+// (QueuedInput.Late). It is empty when there is none.
 func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work domain.Work, inherited []domain.CorrelationKey, all []domain.AcceptedEvent) (domain.AcceptedEvent, error) {
 	matched, err := waitMatchInTx(tx, wait, meta, work, inherited, all)
 	if err != nil {
@@ -1267,6 +1278,9 @@ func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work dom
 		if !wakes && in.Late {
 			a, err := tx.Event(in.EventID)
 			if err != nil {
+				return domain.AcceptedEvent{}, err
+			}
+			if a, err = awaitedAsInTx(tx, a); err != nil {
 				return domain.AcceptedEvent{}, err
 			}
 			wakes = waitSelects(wait, asSuccessorInput(inherited, work, a))
@@ -1288,10 +1302,12 @@ func waitMatchInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work doma
 		if !waitMatches(wait, asSuccessorInput(inherited, work, a)) && !timeoutMatches(meta, a) {
 			continue
 		}
-		if notInput(meta, a) {
+		if not, er := notInputInTx(tx, meta, a); er != nil {
+			return domain.AcceptedEvent{}, er
+		} else if not {
 			continue
 		}
-		if due, er := answerDueInTx(tx, meta, a); er != nil {
+		if due, er := answerDueInTx(tx, wait, meta, a); er != nil {
 			return domain.AcceptedEvent{}, er
 		} else if due {
 			continue
@@ -2140,16 +2156,20 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 	if err != nil {
 		return false, err
 	}
-	matches := waitMatches(active, asSuccessorInput(inherited, work, a)) || timeoutMatches(meta, a)
+	asked, err := awaitedAsInTx(tx, a)
+	if err != nil {
+		return false, err
+	}
+	matches := waitMatches(active, asSuccessorInput(inherited, work, a)) || timeoutMatches(meta, a) || toldFailed(a.Event) && waitSelects(active, asSuccessorInput(inherited, work, asked))
 	anyway := matches && heardAnyway(meta, a)
 	if answer.failed != nil && !anyway {
 		return false, answer.failed
 	}
-	late, err := answerDueInTx(tx, meta, a)
+	late, err := answerDueInTx(tx, active, meta, a)
 	if err != nil {
 		return false, err
 	}
-	late = late || setAside(a)
+	late = late || setAside(a) || toldFailed(a.Event)
 	if late && answer.skip != nil && !matches {
 		return true, settleUnmatchedInTx(tx, *answer.skip, work.ID)
 	}
@@ -2197,7 +2217,7 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 		return false, err
 	}
 	for _, prior := range all {
-		if prior, err = setAsideFailedInTx(tx, meta, work.ID, prior); err != nil {
+		if prior, err = setAsideFailedInTx(tx, active, meta, work.ID, prior); err != nil {
 			return false, err
 		}
 		if setAside(prior) {

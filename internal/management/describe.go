@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -165,6 +166,12 @@ func hostDescription(e domain.Event, w domain.Work) (extension.EventDescription,
 			return d, false
 		}
 		d.Summary, d.Text = "Ended: what it came from moved to another scope", extension.ClipText(m.Reason, extension.MaxEventText)
+	case e.Type == domain.TypeInputFailed:
+		f, ok := domain.InputFailedOf(e)
+		if !ok {
+			return d, false
+		}
+		d.Summary, d.Text = "An event didn't reach this Work", fmt.Sprintf("%s (event %d) was given up on, as its route failed: %s", f.Type, f.Sequence, f.Reason)
 	default:
 		return d, false
 	}

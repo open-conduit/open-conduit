@@ -141,6 +141,10 @@ func renderEvent(e domain.Event) string {
 		if note := extension.SettledNote(e); note != "" {
 			return note
 		}
+	case domain.TypeInputFailed:
+		if note := extension.InputFailedNote(e); note != "" {
+			return note
+		}
 	case domain.TypeChildEnded:
 		return renderChildEnded(e)
 	case domain.TypeChildReported:
