@@ -20,6 +20,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/claudecode"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
 func TestSharedExecutorConformance(t *testing.T) {
@@ -1249,7 +1250,7 @@ func TestLiveOutput(t *testing.T) {
 	if len(out) != 3 || out[0].Name != "activity" || out[1].Name != "transcript" || out[2].Name != "stderr" {
 		t.Fatalf("live outputs %+v", out)
 	}
-	if !strings.Contains(string(out[0].Content), "session started") || out[0].MediaType != claudecode.ActivityMediaType {
+	if !strings.Contains(string(out[0].Content), "session started") || out[0].MediaType != modelprovider.ActivityMediaType {
 		t.Fatalf("live activity %q", out[0].Content)
 	}
 	if !strings.Contains(string(out[1].Content), `"subtype":"init"`) || out[1].MediaType != claudecode.TranscriptMediaType || out[1].Size != int64(len(out[1].Content)) {
@@ -1263,7 +1264,7 @@ func TestLiveOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := h.wait(handle)
-	if len(res.Artifacts) != 2 || res.Artifacts[0].MediaType != claudecode.ActivityMediaType || res.Artifacts[1].MediaType != claudecode.TranscriptMediaType {
+	if len(res.Artifacts) != 2 || res.Artifacts[0].MediaType != modelprovider.ActivityMediaType || res.Artifacts[1].MediaType != claudecode.TranscriptMediaType {
 		t.Fatalf("final artifacts %+v", res.Artifacts)
 	}
 	if _, err := e.Live(context.Background(), "exec-l", 0); !errors.Is(err, extension.ErrNotLive) {

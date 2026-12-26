@@ -1,4 +1,4 @@
-package claudecode
+package modelprovider
 
 import (
 	"strings"

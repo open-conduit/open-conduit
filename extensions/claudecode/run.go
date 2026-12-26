@@ -1539,7 +1539,7 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *extension.
 func (e *Executor) publishOutput(ctx context.Context, rn *run, f *resultFields, had []domain.ArtifactRef) ([]domain.ArtifactRef, error) {
 	store := &storage.Publisher{Artifacts: e.o.Artifacts, Retry: e.o.PublishRetry}
 	activity := func() (io.ReadCloser, error) {
-		text := RenderActivity(readText(filepath.Join(rn.records, "out.jsonl")))
+		text := modelprovider.RenderActivity(readText(filepath.Join(rn.records, "out.jsonl")))
 		if text == "" {
 			return nil, os.ErrNotExist
 		}
@@ -1554,7 +1554,7 @@ func (e *Executor) publishOutput(ctx context.Context, rn *run, f *resultFields, 
 		id          *string
 		open        func() (io.ReadCloser, error)
 	}{
-		{"the activity", ActivityMediaType, &f.Activity, activity},
+		{"the activity", modelprovider.ActivityMediaType, &f.Activity, activity},
 		{"the transcript", TranscriptMediaType, &f.Transcript, file("out.jsonl")},
 		{"the log", LogMediaType, &f.Log, file("err.log")},
 	} {
