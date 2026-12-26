@@ -105,6 +105,7 @@ var (
 	_ inproc.Checker    = (*Extension)(nil)
 	_ inproc.Playbooker = (*Extension)(nil)
 	_ inproc.Renderer   = (*Extension)(nil)
+	_ inproc.Actor      = (*Extension)(nil)
 
 	_ extension.AddressProvider = (*Extension)(nil)
 )
@@ -316,6 +317,22 @@ func (x *Extension) toolSources() []Source {
 		out = append(out, Source{Settings: s.settings, Service: s.service, Projector: s.projector})
 	}
 	return out
+}
+
+// Actions is the scope's one provider, for every entry there together: a host
+// that runs this as a package reaches a scope's actions through one, and only
+// the issue's key says which entry a claim is for.
+func (x *Extension) Actions(scope domain.ID) map[string]extension.ActionProvider {
+	a := Actions{Store: x.h.Store}
+	for _, s := range x.list() {
+		if s.scope == scope {
+			a.Entries = append(a.Entries, s.ingress)
+		}
+	}
+	if len(a.Entries) == 0 {
+		return nil
+	}
+	return map[string]extension.ActionProvider{x.k.Type: a}
 }
 
 func (x *Extension) Sources() []inproc.Source {

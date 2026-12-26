@@ -74,11 +74,20 @@ func runClaim(t *testing.T, scopes []string, offers map[string][]client.Action, 
 }
 
 // TestClaimWithoutScope: `claim 12` needs no scope while only one offers a
-// claim. With several, the number alone could be any one's issue, so nothing
-// is claimed and the error names them.
+// claim of such an item, and `claim ENG-12` none while only one tracker reads
+// that team. With several, the item alone could be any one's, so nothing is
+// claimed and the error names them.
 func TestClaimWithoutScope(t *testing.T) {
 	claim := func(provider string) client.Action { return client.Action{Provider: provider, ID: ClaimAction} }
 	other := client.Action{Provider: "human", ID: "answer"}
+	numbers := func(provider string) client.Action {
+		return client.Action{Provider: provider, ID: ClaimAction, Prompt: "issue number", Pattern: "#?[0-9]+"}
+	}
+	keys := func(provider, teams string) client.Action {
+		return client.Action{Provider: provider, ID: ClaimAction, Prompt: "issue key", Pattern: "(?i:" + teams + ")-[0-9]+"}
+	}
+	mixed := map[string][]client.Action{"web": {numbers("github")}, "eng": {keys("linear", "ENG")}, "ops": {keys("linear", "OPS|SRE")}}
+	shared := map[string][]client.Action{"web": {numbers("github"), keys("linear", "ENG")}}
 	one := map[string][]client.Action{"web": {other, claim("github/web/web")}, "support": {other}}
 	two := map[string][]client.Action{"web": {claim("github/web/web")}, "api": {claim("github/api/api")}}
 	for _, c := range []struct {
@@ -95,6 +104,14 @@ func TestClaimWithoutScope(t *testing.T) {
 		{name: "several, one named", scopes: []string{"api", "web"}, offers: two, args: []string{"web#12"}, claims: "web claim 12"},
 		{name: "several, one with the entry", scopes: []string{"api", "web"}, offers: two, args: []string{"12", "--entry", "web"}, claims: "web claim 12"},
 		{name: "none", scopes: []string{"support"}, offers: one, args: []string{"12"}, errs: []string{"no enabled scope", "offers a claim"}},
+		{name: "a number beside keys", scopes: []string{"eng", "ops", "web"}, offers: mixed, args: []string{"12"}, claims: "web claim 12"},
+		{name: "a key beside numbers", scopes: []string{"eng", "ops", "web"}, offers: mixed, args: []string{"ENG-12"}, claims: "eng claim ENG-12"},
+		{name: "a key of another team", scopes: []string{"eng", "ops", "web"}, offers: mixed, args: []string{"sre-12"}, claims: "ops claim sre-12"},
+		{name: "a key of nobody's team", scopes: []string{"eng", "ops", "web"}, offers: mixed, args: []string{"HR-12"}, errs: []string{"no scope's claim takes HR-12", "web: issue number", "eng: issue key"}},
+		{name: "a key the only scope doesn't take", scopes: []string{"eng"}, offers: mixed, args: []string{"HR-12"}, claims: "eng claim HR-12"},
+		{name: "a number, two trackers in a scope", scopes: []string{"web"}, offers: shared, args: []string{"#12"}, claims: "web claim 12"},
+		{name: "a key, two trackers in a scope", scopes: []string{"web"}, offers: shared, args: []string{"web#ENG-12"}, claims: "web claim ENG-12"},
+		{name: "neither's, two trackers in a scope", scopes: []string{"web"}, offers: shared, args: []string{"HR-12"}, errs: []string{"several claim actions", "github: issue number", "linear: issue key", "--entry"}},
 		{name: "none with the entry", scopes: []string{"web"}, offers: one, args: []string{"12", "--entry", "api"}, errs: []string{"offers a claim from api"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

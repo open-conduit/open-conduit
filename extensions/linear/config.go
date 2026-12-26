@@ -99,6 +99,7 @@ func ParseExtension(data []byte, secretNames []string) (Settings, error) {
 	if err != nil {
 		return s, errors.New("linear extension: teams must list Linear team keys (ENG)")
 	}
+	common.Keys = teams
 	s = Settings{Settings: common, Teams: teams, States: []string{"unstarted", "started"}}
 	if len(c.States) > 0 {
 		s.States = nil

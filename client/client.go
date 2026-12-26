@@ -1315,6 +1315,9 @@ type Action struct {
 	Label    string   `json:"label"`
 	Prompt   string   `json:"prompt,omitempty"`
 	Choices  []string `json:"choices,omitempty"`
+	// Pattern, when set, is a regular expression (RE2) the whole of any
+	// input the action takes matches.
+	Pattern string `json:"pattern,omitempty"`
 	// Awaited: the Work waits for a person to take this action, rather
 	// than offering one they may take at any time.
 	Awaited bool `json:"awaited,omitempty"`

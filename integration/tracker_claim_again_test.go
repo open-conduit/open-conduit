@@ -3,8 +3,11 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,29 +26,68 @@ func eachTracker(t *testing.T, withBitbucket bool, run func(t *testing.T, e *trE
 	}
 }
 
-// claim sends an operator's claim of the issue whose news carries external.
-func (e *trEnv) claim(id, external string) {
+// scope is the entry's scope as it is stored.
+func (e *trEnv) scope() (s domain.Scope) {
 	e.t.Helper()
-	e.clock.Add(time.Minute)
-	if _, _, err := e.ingress.Accept(context.Background(), domain.ID(e.f.scope), domain.Event{ID: domain.ID(id), DeliveryID: id, Source: tracker.ManualSource,
-		Type: e.f.typ + tracker.SuffixClaimRequested, OccurredAt: e.clock.Now(), ReceivedAt: e.clock.Now(),
-		CorrelationKey: &domain.CorrelationKey{Source: e.f.ns, ExternalID: external}}); err != nil {
-		e.t.Fatal(err)
-	}
-	e.route()
+	e.read(func(tx storage.Tx) error { var err error; s, err = tx.Scope(domain.ID(e.f.scope)); return err })
+	return s
 }
 
-// claimAgain claims external by hand and returns the Work that owns key, which
+// claim invokes the claim action on issue as the operator does, and routes
+// what it accepts.
+func (e *trEnv) claim(issue string) (string, error) {
+	e.t.Helper()
+	e.clock.Add(time.Minute)
+	_, _, message, err := e.control().Act(context.Background(), e.f.typ, e.actions(),
+		extension.ActionCall{Target: extension.ActionTarget{Scope: e.scope()}, Action: tracker.ActionClaim, Input: issue, Caller: extension.LocalOperator}, "claim-"+strconv.FormatInt(e.clock.Now().Unix(), 10))
+	e.route()
+	return message, err
+}
+
+// claims counts the claims accepted.
+func (e *trEnv) claims() (n int) {
+	e.t.Helper()
+	e.read(func(tx storage.Tx) error {
+		events, err := tx.Events(0, 0)
+		n = 0
+		for _, a := range events {
+			if a.Event.Type == e.f.typ+tracker.SuffixClaimRequested {
+				n++
+			}
+		}
+		return err
+	})
+	return n
+}
+
+// refused claims issue by hand while w has it: the operator is told w's name
+// and state, and nothing is accepted or changed.
+func (e *trEnv) refused(issue string, w domain.Work) {
+	e.t.Helper()
+	state, works, claims, queued := e.state(w.ID), e.works(), e.claims(), e.queued(w.ID)
+	_, err := e.claim(issue)
+	var oe *extension.OperationError
+	if !errors.As(err, &oe) || oe.Code != "already_claimed" || !strings.Contains(oe.Message, string(w.ID)) || !strings.Contains(oe.Message, "("+string(state)+")") {
+		e.t.Fatalf("a claim of %s while Work %s is %s: %v", issue, w.ID, state, err)
+	}
+	if e.state(w.ID) != state || e.works() != works || e.claims() != claims || !slices.Equal(e.queued(w.ID), queued) {
+		e.t.Fatalf("a refused claim of %s changed something: Work is %s with %v, %d Works, %d claims", issue, e.state(w.ID), e.queued(w.ID), e.works(), e.claims())
+	}
+}
+
+// claimAgain claims issue by hand and returns the Work that owns key, which
 // must be new and start with nothing but the claim.
-func (e *trEnv) claimAgain(external, key string) domain.Work {
+func (e *trEnv) claimAgain(issue, key string) domain.Work {
 	e.t.Helper()
 	if _, ok := e.workFor(key); ok {
 		e.t.Fatalf("%s has Work before the claim", key)
 	}
-	e.claim("claim/"+key, external)
+	if said, err := e.claim(issue); err != nil || said != "claimed "+strings.ToUpper(issue) {
+		e.t.Fatalf("the claim of %s: %q %v", issue, said, err)
+	}
 	w, ok := e.workFor(key)
 	if !ok || w.State != domain.WorkReady || w.Kind != tracker.WorkKind(e.f.typ) {
-		e.t.Fatalf("the claim of %s started no Work on %s: %+v", external, key, w)
+		e.t.Fatalf("the claim of %s started no Work on %s: %+v", issue, key, w)
 	}
 	if got := e.queued(w.ID); !slices.Equal(got, []string{e.f.typ + tracker.SuffixClaimRequested}) {
 		e.t.Fatalf("the new Work starts with %v", got)
@@ -53,8 +95,8 @@ func (e *trEnv) claimAgain(external, key string) domain.Work {
 	return w
 }
 
-// cancelWork cancels Work as an operator does.
-func (e *trEnv) cancelWork(id domain.ID) domain.Work {
+// control is what serves an operator.
+func (e *trEnv) control() *runtime.Control {
 	e.t.Helper()
 	scheduler, err := runtime.NewScheduler(e.store, e.clock.Now, e.router, runtime.SchedulerOptions{Owner: "test", LeaseDuration: time.Hour, Generation: "1",
 		Executors: map[string]extension.Executor{"fixture": &schedulerExecutor{Caps: domain.Capabilities{Resume: true}}}})
@@ -65,7 +107,13 @@ func (e *trEnv) cancelWork(id domain.ID) domain.Work {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if _, err := control.CancelWork(context.Background(), id, e.byID(id).Revision, "went the wrong way", "cancel/"+string(id)); err != nil {
+	return control
+}
+
+// cancelWork cancels Work as an operator does.
+func (e *trEnv) cancelWork(id domain.ID) domain.Work {
+	e.t.Helper()
+	if _, err := e.control().CancelWork(context.Background(), id, e.byID(id).Revision, "went the wrong way", "cancel/"+string(id)); err != nil {
 		e.t.Fatal(err)
 	}
 	w := e.byID(id)
@@ -82,8 +130,8 @@ func (e *trEnv) byID(id domain.ID) (w domain.Work) {
 }
 
 // An issue whose Work was cancelled is claimed again by hand, and again each
-// time that Work ends: cancelled, failed or completed. While any Work on it is alive
-// a claim starts nothing. The new Work has the issue to itself: its news, its
+// time that Work ends: cancelled, failed or completed. While any Work on it is
+// alive a claim is refused, naming it. The new Work has the issue to itself: its news, its
 // labels and its branch, and nothing the cancelled Work was waiting for.
 func TestTrackerIssueClaimedAgainAfterItsWorkEnds(t *testing.T) {
 	eachTracker(t, false, func(t *testing.T, e *trEnv) {
@@ -95,27 +143,19 @@ func TestTrackerIssueClaimedAgainAfterItsWorkEnds(t *testing.T) {
 		if !ok {
 			t.Fatal("no Work")
 		}
-		refusedFor := func(w domain.Work, id string) {
-			t.Helper()
-			state, before, queued := e.state(w.ID), e.works(), e.queued(w.ID)
-			e.claim(id, key)
-			if got := e.state(w.ID); got != state || e.works() != before || !slices.Equal(e.queued(w.ID), queued) {
-				t.Fatalf("a claim while Work was %s: it is %s, with %v, and there are %d Works", state, got, e.queued(w.ID), e.works())
-			}
-		}
-		refusedFor(first, "ready")
+		e.refused(f.key1, first)
 		parkTurn(t, e.store, e.router, e.clock.Now, first, human)
 		if got := e.state(first.ID); got != domain.WorkWaiting {
 			t.Fatalf("not parked: %s", got)
 		}
-		refusedFor(first, "waiting")
+		e.refused(f.key1, first)
 
 		ended := e.cancelWork(first.ID)
-		second := e.claimAgain(key, key+"/claim/2")
+		second := e.claimAgain(strings.ToLower(f.key1), key+"/claim/2")
 		if second.ID == first.ID || second.Route != "issues" || second.Display == nil || second.Display.Title != "Header wobbles" {
 			t.Fatalf("the new Work: %+v", second)
 		}
-		refusedFor(second, "second")
+		e.refused(f.key1, second)
 		x := parkTurn(t, e.store, e.router, e.clock.Now, second, human)
 		if ctx := e.tool(second, x, ".context", nil); ctx["issue"] != f.key1 || ctx["branch"] != "agent/issue/"+f.key1 {
 			t.Fatalf("context: %v", ctx)
@@ -141,12 +181,12 @@ func TestTrackerIssueClaimedAgainAfterItsWorkEnds(t *testing.T) {
 		}
 
 		e.cancelWork(second.ID)
-		third := e.claimAgain(key, key+"/claim/3")
+		third := e.claimAgain(f.key1, key+"/claim/3")
 		x = e.startAttempt(third.ID)
-		refusedFor(third, "running")
+		e.refused(f.key1, third)
 		e.finishAttempt(x, domain.WorkFailed, nil)
-		e.handBack(e.claimAgain(key, key+"/claim/4"), domain.WorkCompleted)
-		last := e.claimAgain(key, key+"/claim/5")
+		e.handBack(e.claimAgain(f.key1, key+"/claim/4"), domain.WorkCompleted)
+		last := e.claimAgain(f.key1, key+"/claim/5")
 		e.handBack(last, domain.WorkReady)
 		e.clock.Add(time.Minute)
 		f.move(f.key1, f.done)
@@ -155,6 +195,59 @@ func TestTrackerIssueClaimedAgainAfterItsWorkEnds(t *testing.T) {
 			t.Fatalf("the last of %d Works has %v queued, want the close", e.works(), got)
 		}
 	})
+}
+
+// Work from before an issue was reopened has it all the same while it is alive,
+// whether or not the reopened issue started Work of its own: a claim is refused,
+// naming that Work, until it has ended. So it is once the issue has moved to a
+// new key, by either key while the entry reads both.
+func TestTrackerClaimRefusedWhileWorkFromBeforeAReopeningIsAlive(t *testing.T) {
+	linearBoth := func(t *testing.T, clock *ghClock) *trackerFake { return linearFakeWith(t, clock, `["ENG","OPS"]`) }
+	jiraBoth := func(t *testing.T, clock *ghClock) *trackerFake {
+		return jiraFakeWith(t, clock, `{"claimed":"In Progress"}`, false, `["PROJ","OPS"]`)
+	}
+	for name, fake := range map[string]func(*testing.T, *ghClock) *trackerFake{"linear": linearBoth, "jira": jiraBoth} {
+		t.Run(name, func(t *testing.T) {
+			e := newTrackerEnv(t, fake, false)
+			f := e.f
+			f.addIssue(f.key1, "Header wobbles", f.open)
+			e.sync()
+			first, ok := e.workFor("issue/" + f.key1)
+			if !ok {
+				t.Fatal("no Work")
+			}
+			e.handBack(first, domain.WorkReady)
+			generation := e.reopenIssue(f.key1)
+			e.refused(f.key1, first) // before any scan has seen the reopening
+			if err := e.service.EditLabels(context.Background(), f.key1, []string{"backlog"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			e.sync()
+			if _, ok := e.workFor(generation); ok || e.works() != 1 {
+				t.Fatalf("the reopened issue has Work: %v, of %d", ok, e.works())
+			}
+			e.refused(f.key1, first)
+			e.handBack(first, domain.WorkWaiting)
+			e.refused(f.key1, first)
+
+			const moved = "OPS-70"
+			e.clock.Add(time.Minute)
+			f.relocate(f.key1, moved)
+			e.refused(f.key1, first)
+			e.refused(moved, first)
+
+			e.cancelWork(first.ID)
+			key := tracker.IssueKey(moved, generation[strings.LastIndex(generation, "/")+1:])
+			w := e.claimAgain(moved, key)
+			e.refused(f.key1, w)
+			e.handBack(w, domain.WorkReady)
+			f.comment(moved, "Ada", "Still broken.")
+			e.sync()
+			if got := e.queued(w.ID); !slices.Equal(got, []string{f.typ + ".comment.human"}) {
+				t.Fatalf("the claimed Work has %v queued, want the comment", got)
+			}
+		})
+	}
 }
 
 // A reopened issue is claimed on the key its news carries: once its Work has
@@ -177,7 +270,7 @@ func TestTrackerReopenedIssueClaimedInItsGeneration(t *testing.T) {
 			t.Fatalf("the reopened issue's Work has the branch %s", got)
 		}
 		e.cancelWork(reopened.ID)
-		for _, w := range []domain.Work{e.claimAgain(generation, generation+"/claim/2"), e.claimAgain(unowned, unowned)} {
+		for _, w := range []domain.Work{e.claimAgain(f.key1, generation+"/claim/2"), e.claimAgain(f.key2, unowned)} {
 			e.handBack(w, domain.WorkReady)
 			key, _, _ := tracker.ParseIssueKey(w.CorrelationKeys[0].ExternalID)
 			if got := tracker.Branch(w); got != "agent/issue/"+key {
@@ -207,7 +300,7 @@ func TestTrackerFollowsAnIssueClaimedAgain(t *testing.T) {
 				t.Fatalf("%s has no Work", key)
 			}
 			e.cancelWork(first.ID)
-			w := e.claimAgain("issue/"+key, "issue/"+key+"/claim/2")
+			w := e.claimAgain(key, "issue/"+key+"/claim/2")
 			e.handBack(w, domain.WorkReady)
 			return w
 		}
@@ -247,16 +340,14 @@ func TestTrackerFollowsAnIssueClaimedAgain(t *testing.T) {
 			t.Fatalf("queued %v, want the comment the webhook told of", got)
 		}
 
-		// Claimed by its new key and then by its first again, it is the last
-		// Work's under whichever key that has.
+		// It is this Work's until that ends, and then nobody's here.
+		e.refused(f.key2, w)
 		e.cancelWork(w.ID)
-		e.cancelWork(e.claimAgain("issue/"+moved, "issue/"+moved).ID)
-		w = e.claimAgain("issue/"+f.key2, "issue/"+f.key2+"/claim/3")
-		e.handBack(w, domain.WorkReady)
-		f.comment(moved, "Ada", "Once more.")
-		e.sync()
-		if got := e.queued(w.ID); !slices.Equal(got, []string{human}) {
-			t.Fatalf("queued %v, want the comment on the issue claimed under two keys", got)
+		for _, key := range []string{f.key2, moved} {
+			var oe *extension.OperationError
+			if _, err := e.claim(key); !errors.As(err, &oe) || oe.Code != "not_claimable" || !strings.Contains(oe.Message, moved) {
+				t.Fatalf("a claim of %s, which the entry no longer reads: %v", key, err)
+			}
 		}
 	})
 }
@@ -293,7 +384,7 @@ func TestTrackerIssueClaimedAgainKeepsItsPullRequest(t *testing.T) {
 			t.Fatalf("pr create: %v", out)
 		}
 		e.cancelWork(first.ID)
-		w := e.claimAgain(key, key+"/claim/2")
+		w := e.claimAgain(f.key1, key+"/claim/2")
 		if out := call(w, bb.OpContext, map[string]any{}); out["issue"] != f.key1 || out["branch"] != "agent/issue/"+f.key1 {
 			t.Fatalf("context: %v", out)
 		}

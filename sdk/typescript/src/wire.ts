@@ -3771,6 +3771,8 @@ export const Action = t.object(
     label: t.string(),
     prompt: t.optional(t.string()),
     choices: t.optional(t.array(t.string())),
+    // A regular expression (RE2) the whole of any input the action takes matches, so a person who names an action and not its provider reaches the one that takes what they gave. act still checks the input.
+    pattern: t.optional(t.string()),
     detail: t.optional(t.string()),
     // The Work waits for a person to take this action.
     awaited: t.optional(t.boolean()),

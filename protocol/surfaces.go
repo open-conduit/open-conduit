@@ -1095,7 +1095,10 @@ type Action struct {
 	Label   string   `json:"label"`
 	Prompt  string   `json:"prompt,omitempty"`
 	Choices []string `json:"choices,omitempty"`
-	Detail  string   `json:"detail,omitempty"`
+	// Pattern: what every input the action takes matches
+	// (extension.Action.Pattern).
+	Pattern string `json:"pattern,omitempty"`
+	Detail  string `json:"detail,omitempty"`
 	// Awaited: the Work waits for a person to take this action
 	// (extension.Action.Awaited).
 	Awaited bool `json:"awaited,omitempty"`
@@ -1109,12 +1112,12 @@ type Action struct {
 
 // FromAction is a on the wire.
 func FromAction(a extension.Action) Action {
-	return Action{ID: a.ID, Label: a.Label, Prompt: a.Prompt, Choices: a.Choices, Detail: a.Detail, Awaited: a.Awaited, Secret: a.Secret, Opening: a.Opening}
+	return Action{ID: a.ID, Label: a.Label, Prompt: a.Prompt, Choices: a.Choices, Pattern: a.Pattern, Detail: a.Detail, Awaited: a.Awaited, Secret: a.Secret, Opening: a.Opening}
 }
 
 // Extension is a as the contract's.
 func (a Action) Extension() extension.Action {
-	return extension.Action{ID: a.ID, Label: a.Label, Prompt: a.Prompt, Choices: a.Choices, Detail: a.Detail, Awaited: a.Awaited, Secret: a.Secret, Opening: a.Opening}
+	return extension.Action{ID: a.ID, Label: a.Label, Prompt: a.Prompt, Choices: a.Choices, Pattern: a.Pattern, Detail: a.Detail, Awaited: a.Awaited, Secret: a.Secret, Opening: a.Opening}
 }
 
 // Request is one request a person is asked to decide (extension.Request).

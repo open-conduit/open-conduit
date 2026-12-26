@@ -1441,6 +1441,8 @@ export interface components {
       id: string;
       label: string;
       opening?: string;
+      /** @description A regular expression (RE2) the whole of any input the action takes matches. An action without one may take any input. */
+      pattern?: string;
       prompt?: string;
       provider: string;
       secret?: string;

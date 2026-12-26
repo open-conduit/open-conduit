@@ -194,8 +194,8 @@ An extension can also list the requests Work is waiting on, with who may answer 
 [Human decisions](../../workflows/human-decisions/) covers the questions and approvals the `human` extension asks this way.
 
 **Claiming by hand.**
-`open-conduit claim [SCOPE#]N [--entry NAME]` starts Work for a GitHub issue whatever its labels.
-SCOPE may be left out when only one enabled scope the caller may operate offers a claim; with several, the error names them and nothing is claimed.
+`open-conduit claim [SCOPE#]ITEM [--entry NAME]` starts Work for a GitHub issue (`12`) or a Linear or Jira one (`ENG-12`) whatever its labels.
+SCOPE may be left out when only one enabled scope the caller may operate offers a claim that takes such an item; with several, the error names them and nothing is claimed.
 Only an operator may, and an issue is refused while Work on it is still alive.
 Once that Work has ended, the issue can be claimed again.
 

@@ -18,13 +18,16 @@ Bitbucket uses parts of it.
 An open issue by an author the entry admits, with no skip label, a required label if you configured any, and no claimed label unless it was reopened.
 In Linear it must also be in one of the entry's `states`.
 A route's `match` narrows this by labels, status, team and other attributes.
-`<type>.claim.requested`, from an operator, overrides the policy.
-It names the issue by the key its news carries: `issue/ENG-12`, or `issue/ENG-12/generation/reopen-…` once it has been reopened.
 
-**A claim by hand starts an issue again** once its Work has ended, whether it was cancelled, failed or completed.
+**A claim by hand overrides the policy.**
+`open-conduit claim ENG-12` starts Work for the issue whatever its labels, status and author, as long as it is in one of the entry's teams or projects.
+Only the claim action does: a `<type>.claim.requested` Event posted any other way claims nothing.
+
+**It starts an issue again** once its Work has ended, whether it was cancelled, failed or completed.
 The new Work succeeds the old one under a key of its own, `issue/ENG-12/claim/2`, then `/claim/3` and on.
 It hears the issue's news and, with the setup `init` writes, works on the same branch.
-While Work on that key is alive a claim starts nothing, and the route trace names the Work.
+While any Work on the issue is alive a claim is refused, naming that Work, even if it is from before the issue was reopened or moved.
+An issue whose Work ended in another scope is refused too: that scope keeps its news until it is reopened.
 
 **Whom an entry admits.**
 The team's own people, and the kinds of outside author `admit.authors` names.

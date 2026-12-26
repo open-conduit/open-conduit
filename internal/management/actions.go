@@ -28,6 +28,7 @@ type wireAction struct {
 	Label    string   `json:"label"`
 	Prompt   string   `json:"prompt,omitempty"`
 	Choices  []string `json:"choices,omitempty"`
+	Pattern  string   `json:"pattern,omitempty" doc:"A regular expression (RE2) the whole of any input the action takes matches. An action without one may take any input."`
 	Awaited  bool     `json:"awaited,omitempty"`
 	Secret   string   `json:"secret,omitempty"`
 	Opening  string   `json:"opening,omitempty"`
@@ -73,7 +74,7 @@ func wellFormed(name string, actions []extension.Action) []wireAction {
 		if a.Secret != "" && (a.Prompt == "" || a.Opening != "" || len(a.Choices) > 0 || !config.ValidSecretName(a.Secret)) {
 			continue
 		}
-		out = append(out, wireAction{Provider: name, ID: a.ID, Label: a.Label, Prompt: a.Prompt, Choices: choices(a), Awaited: a.Awaited, Secret: a.Secret, Opening: a.Opening})
+		out = append(out, wireAction{Provider: name, ID: a.ID, Label: a.Label, Prompt: a.Prompt, Choices: choices(a), Pattern: pattern(a), Awaited: a.Awaited, Secret: a.Secret, Opening: a.Opening})
 	}
 	return out
 }
@@ -90,6 +91,18 @@ func choices(a extension.Action) []string {
 		}
 	}
 	return a.Choices
+}
+
+// pattern is a's well-formed pattern: none unless it has a Prompt and the
+// pattern is short enough and compiles.
+func pattern(a extension.Action) string {
+	if a.Prompt == "" || len(a.Pattern) > extension.MaxActionPattern {
+		return ""
+	}
+	if _, err := regexp.Compile(a.Pattern); err != nil {
+		return ""
+	}
+	return a.Pattern
 }
 
 func (s *Server) listScopeActions(c *call) (int, *wireActions, error) { return s.listActions(c, false) }

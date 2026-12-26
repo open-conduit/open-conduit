@@ -132,14 +132,21 @@ func TestRouteAdmissionMatchAndInput(t *testing.T) {
 	if d, ok := DescribeEvent("linear", mine, event(t, tt.IssueOpen, tt.SchemaIssue, IssuePayload{Key: "ENG-1", Title: "Fix it", Author: "Ada", URL: "https://linear.app/x"}, "issue/ENG-1").Event, posted); !ok || d.Validate() != nil || d.Author != "Ada" || d.Summary != "opened ENG-1" || d.Text != "Fix it" || len(d.Links) != 1 {
 		t.Fatalf("issue described %+v", d)
 	}
-	// A manual claim overrides labels but only an operator makes one.
-	claim := event(t, tt.ClaimRequested, "", nil, "issue/ENG-1")
-	if d := match(claim, nil, domain.Route{}); d.Match {
-		t.Fatal("a claim not from an operator")
+	// A claim by hand overrides labels and match, and only the claim action
+	// makes one.
+	claim := event(t, tt.ClaimRequested, tt.SchemaIssue, IssuePayload{Key: "ENG-1", Title: "Fix it", State: "open", Labels: []string{"backlog"}}, "issue/ENG-1")
+	for _, source := range []string{"linear/eng", extension.ManualSource, "execution/x"} {
+		claim.Event.Source = source
+		if d := match(claim, nil, domain.Route{}); d.Match {
+			t.Fatalf("a claim from %s", source)
+		}
 	}
-	claim.Event.Source = ManualSource
-	if d := match(claim, nil, low); !d.Match || d.Kind != "linear.issue" {
-		t.Fatalf("manual claim: %+v", d)
+	claim.Event.Source = extension.ActionSource
+	if d := match(claim, nil, low); !d.Match || d.Kind != "linear.issue" || d.Display == nil || d.Display.Title != "Fix it" {
+		t.Fatalf("claim by hand: %+v", d)
+	}
+	if text, ok := RenderEvent("linear", claim.Event); !ok || !strings.Contains(text, "claimed ENG-1 for you") || strings.Contains(text, "Fix it") {
+		t.Fatalf("the agent is told %q", text)
 	}
 }
 
@@ -152,8 +159,9 @@ func TestRouteManualClaimAfterFinishedWork(t *testing.T) {
 	scope := scopeWith(t, "linear", `{"namespace":"`+ns+`","scope":"eng","teams":["ENG"]}`)
 	claim := func(external string, w *domain.Work) extension.RouteDecision {
 		t.Helper()
-		e := event(t, TypesOf("linear").ClaimRequested, "", nil, external)
-		e.Event.Source = ManualSource
+		tt := TypesOf("linear")
+		e := event(t, tt.ClaimRequested, tt.SchemaIssue, IssuePayload{Key: "ENG-7", Title: "Header still wobbles", State: "open"}, external)
+		e.Event.Source = extension.ActionSource
 		d, err := r.Match(context.Background(), extension.RouteInput{Event: e, Scope: scope, Work: w})
 		if err != nil {
 			t.Fatal(err)
@@ -178,7 +186,7 @@ func TestRouteManualClaimAfterFinishedWork(t *testing.T) {
 			if got := extension.ItemOf(domain.Work{CorrelationKeys: d.AttachKeys, Context: d.Context}); got != "issue/ENG-7" {
 				t.Fatalf("the new Work on %s is on %q", tc.next, got)
 			}
-			if d.Display == nil || d.Display.Title != "Header wobbles" {
+			if d.Display == nil || d.Display.Title != "Header still wobbles" || d.Display.Ref != "ENG-7" {
 				t.Fatalf("the new Work is shown as %+v", d.Display)
 			}
 		}

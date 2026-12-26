@@ -9,9 +9,6 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 )
 
-// ManualSource is the core source of operator-submitted Events.
-const ManualSource = "core.manual"
-
 // WorkKind is the kind of Work claimed for an issue generation of a tracker.
 func WorkKind(typ string) string { return typ + ".issue" }
 
@@ -131,11 +128,12 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 	}
 	source := e.Source
 	if e.Type == t.ClaimRequested {
-		// Only an operator claims by hand. The key is the one the issue's news
-		// carries, its current generation included, so the Work hears it; a
-		// later claim's own key (claimKey) is none.
-		if e.Source != ManualSource || e.CorrelationKey == nil {
-			return extension.Skip("a claim comes only from an operator"), nil
+		// Only the claim action (Actions) claims by hand: it has checked what
+		// this can't see. The key is the one the issue's news carries, its
+		// current generation included, so the Work hears it; a later claim's own
+		// key (claimKey) is none.
+		if e.Source != extension.ActionSource || e.CorrelationKey == nil {
+			return extension.Skip("a claim comes only from the claim action"), nil
 		}
 		if key, generation, ok := ParseIssueKey(e.CorrelationKey.ExternalID); !ok || IssueKey(key, generation) != e.CorrelationKey.ExternalID {
 			return extension.Skip("a claim names an issue key"), nil
@@ -230,11 +228,15 @@ func (r Route) display(p IssuePayload) *domain.WorkDisplay {
 		return nil
 	}
 	if extension.DisplayURL(p.URL) {
-		name := r.Type
-		if name != "" {
-			name = strings.ToUpper(name[:1]) + name[1:]
-		}
-		d.Links = []domain.Link{{Label: extension.Clip(strings.TrimSpace(name+" "+p.Key), extension.MaxDisplayLinkLabel), URL: p.URL}}
+		d.Links = []domain.Link{{Label: extension.Clip(strings.TrimSpace(serviceName(r.Type)+" "+p.Key), extension.MaxDisplayLinkLabel), URL: p.URL}}
 	}
 	return d
+}
+
+// serviceName is a tracker type as people write it ("Linear").
+func serviceName(typ string) string {
+	if typ == "" {
+		return ""
+	}
+	return strings.ToUpper(typ[:1]) + typ[1:]
 }

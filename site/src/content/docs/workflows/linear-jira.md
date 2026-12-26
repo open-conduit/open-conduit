@@ -49,7 +49,9 @@ To work other people's issues too, name their kinds in the entry's `admit`, for 
 | Jira | `atlassian` | `customer`, `app` |
 | Linear | `member` | `guest`, `external`, `app` |
 
-`["*"]` admits everyone. What outsiders write is untrusted text, so run the binding in a [sandbox or container](../../guides/sandboxes/); `open-conduit doctor --check-secrets` warns when it has neither. Claiming an issue by hand starts it whoever wrote it. The route trace says why an issue wasn't picked up.
+`["*"]` admits everyone. What outsiders write is untrusted text, so run the binding in a [sandbox or container](../../guides/sandboxes/); `open-conduit doctor --check-secrets` warns when it has neither. The route trace says why an issue wasn't picked up.
+
+To start one that wasn't, or start one again after its work ended, claim it by hand: `open-conduit claim ENG-12`. That skips the checks on its labels, its status and who wrote it, so read an outsider's issue before you claim it.
 
 To split a team's or project's issues between scopes, give each scope's route a `match` on labels, status, title, team, project, priority, assignee, components or Jira custom fields (`fields` on the entry names the custom fields routes can match). Keep the matches from overlapping.
 

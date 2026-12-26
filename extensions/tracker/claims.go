@@ -1,6 +1,7 @@
 package tracker
 
 import (
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strconv"
@@ -85,12 +86,17 @@ func (r Route) onIssue(key domain.CorrelationKey) domain.Payload {
 }
 
 // claim is the decision on an operator's claim of the issue generation the
-// Event names. It overrides labels and match, and starts Work only when none
-// alive has the issue: it never feeds Work that does. A claim says nothing of
-// the issue but its key, so Work that succeeds another is shown as that was.
+// Event names, which carries the issue as it was then. It overrides labels and
+// match, and starts Work only when none alive has that generation: it never
+// feeds Work that does. Actions refuses a claim while Work on another does.
 func (r Route) claim(in extension.RouteInput) extension.RouteDecision {
-	item := *in.Event.Event.CorrelationKey
-	d := extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), Reason: "claimed by hand", Context: r.onIssue(item)}
+	e := in.Event.Event
+	item := *e.CorrelationKey
+	var p IssuePayload
+	if e.Data.Schema != TypesOf(r.Type).SchemaIssue || json.Unmarshal(e.Data.Data, &p) != nil {
+		return extension.Skip("the issue data is unreadable")
+	}
+	d := extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), Reason: "claimed by hand", Display: r.display(p), Context: r.onIssue(item)}
 	if in.Work == nil {
 		return d
 	}
@@ -100,7 +106,6 @@ func (r Route) claim(in extension.RouteInput) extension.RouteDecision {
 	d.Successor = true
 	d.AttachKeys = []domain.CorrelationKey{claimKey(item, max(claimOf(*in.Work, item), 1)+1)}
 	d.Context = r.onIssue(d.AttachKeys[0])
-	d.Display = in.Work.Display
 	d.Reason += "; the Work that had it is " + string(in.Work.State)
 	return d
 }

@@ -46,6 +46,7 @@ func (p Package) base() protocol.Manifest {
 	for _, f := range tracker.Families(typ) {
 		pr.Families = append(pr.Families, protocol.Family{Type: f.Type, ReDerivable: f.ReDerivable, Loss: f.Loss})
 	}
+	pr.Families = append(pr.Families, protocol.Family{Type: t.ClaimRequested, Loss: "An operator's claim by hand, which the extension's claim action produces; nothing upstream re-derives it."})
 	for _, s := range []string{t.SchemaIssue, t.SchemaComment, t.SchemaDelivery, typ + ".tool.v1"} {
 		name, _, _ := protocol.ParseSchemaID(s)
 		pr.Schemas = append(pr.Schemas, protocol.SchemaDecl{Name: name, Versions: []int{1}})
