@@ -42,13 +42,15 @@ type Call struct {
 // State is the attempt's outcome (completed, failed, handoff, or waiting
 // after a wait call); for FakeClaude it is the structured status the turn
 // ends with (whatever the binding's status enum allows). Handoff is the
-// note that status leaves the next session, for the fake agents.
+// note that status leaves the next session and Result its answer to whoever
+// asked for the Work, for the fake agents.
 type Turn struct {
 	Calls   []Call `json:"calls,omitempty"`
 	Barrier string `json:"barrier,omitempty"`
 	State   string `json:"state"`
 	Summary string `json:"summary,omitempty"`
 	Handoff string `json:"handoff,omitempty"`
+	Result  string `json:"result,omitempty"`
 }
 
 // Result is what one call returned through the toolbelt: the result's text
@@ -196,8 +198,12 @@ func fakeMain(dir string, args []string, stdin io.Reader, stdout, stderr io.Writ
 	if handoff == "" {
 		handoff = "none"
 	}
+	status := map[string]any{"state": turn.State, "summary": summary, "handoff": handoff}
+	if turn.Result != "" {
+		status["result"] = turn.Result
+	}
 	_ = out.Encode(map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": "ok", "session_id": session, "num_turns": 1, "total_cost_usd": 0,
-		"structured_output": map[string]any{"state": turn.State, "summary": summary, "handoff": handoff}})
+		"structured_output": status})
 	return 0
 }
 

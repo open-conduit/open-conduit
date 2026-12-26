@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -60,12 +61,36 @@ var StatusSchema = map[string]any{
 	"additionalProperties": false,
 }
 
+// statusSchema is the schema of a turn of Work asker asked for: StatusSchema,
+// with a result when somebody is owed one.
+func statusSchema(asker modelprovider.Asker) map[string]any {
+	if asker == modelprovider.AskedByNobody {
+		return StatusSchema
+	}
+	schema, fields := maps.Clone(StatusSchema), maps.Clone(StatusSchema["properties"].(map[string]any))
+	describe := func(name, description string) {
+		fields[name] = map[string]any{"type": "string", "description": description}
+	}
+	if asker == modelprovider.AskedByPerson {
+		describe("summary", modelprovider.PersonSummary)
+		describe("report", modelprovider.PersonReport)
+		describe("result", modelprovider.PersonResult)
+	} else {
+		describe("result", "Your answer to the agent that asked for this work, in full, in Markdown. "+
+			"It is all that agent receives (not your summary or your final text), so give it with the state finished once you have answered. Empty until then.")
+	}
+	schema["properties"], schema["required"] = fields, append(slices.Clone(StatusSchema["required"].([]string)), "result")
+	return schema
+}
+
 // Status is a structured turn's end.
 type Status struct {
 	State   string `json:"state"`
 	Summary string `json:"summary"`
 	Handoff string `json:"handoff,omitempty"`
 	Report  string `json:"report,omitempty"`
+	// Result is the turn's answer to whoever asked for the Work.
+	Result string `json:"result,omitempty"`
 }
 
 // Tokens are token counts: a segment's, summed over its turns, or a

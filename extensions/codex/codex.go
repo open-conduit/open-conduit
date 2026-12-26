@@ -224,6 +224,9 @@ type turnRecord struct {
 	Message      string `json:"message,omitempty"`
 	Structured   bool   `json:"structured"`
 	StatusSchema string `json:"status_schema,omitempty"`
+	// Asked says another Work or a person asked for the Work, so an
+	// unstructured turn's last message is its result.
+	Asked bool `json:"asked,omitempty"`
 	// Asks is the binding's Config.Asks at launch.
 	Asks modelprovider.Asks `json:"asks,omitempty"`
 	// Unanswered are the calls of an earlier turn this one is told of.
@@ -469,7 +472,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	}
 	spec := segmentSpec{Binary: cfg.Binary, Thread: thread}
 	if *cfg.Structured {
-		schema, _ := json.Marshal(StatusSchema)
+		schema, _ := json.Marshal(statusSchema(modelprovider.AskerOf(r.Work)))
 		spec.Schema = string(schema)
 	}
 	if spec.Args, err = e.codexArgs(cfg, r, dir, contained); err != nil {
@@ -478,7 +481,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	if err = writeJSON(filepath.Join(rn.records, specFile), spec); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Message: messageDigest(message), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true, StartedAt: in.StartedAt}
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Message: messageDigest(message), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asked: modelprovider.AskerOf(r.Work) != modelprovider.AskedByNobody, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true, StartedAt: in.StartedAt}
 	if err = writeJSON(filepath.Join(rn.records, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}

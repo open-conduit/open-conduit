@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"os/exec"
@@ -26,8 +28,8 @@ import (
 // TestTry runs `open-conduit try` as someone who has only installed it and
 // Claude Code would, with a scripted agent as the claude on PATH. The agent
 // does the task in the folder named, waits and carries on once a message
-// comes, and the command prints each turn and the wait between. The Work is
-// what Start Work makes. Everything the command makes is in one directory,
+// comes, and the command prints each turn, the wait between and the agent's
+// answer, which is on the task's page too. The Work is what Start Work makes. Everything the command makes is in one directory,
 // gone with every process when it is interrupted, and the config, state and
 // socket the person already has are left as they were.
 func TestTry(t *testing.T) {
@@ -50,7 +52,7 @@ func TestTry(t *testing.T) {
 	claude, err := extensiontest.FakeClaude(filepath.Join(dir, "agent"),
 		extensiontest.Turn{Calls: []extensiontest.Call{{Operation: "wait", RequestID: "wait",
 			Input: map[string]any{"match": map[string]any{"types": []string{extension.TypeOperatorMessage}}, "description": "word from the keeper"}}}, State: "building"},
-		extensiontest.Turn{State: "finished", Summary: "counted the bees"})
+		extensiontest.Turn{State: "finished", Summary: "counted the bees", Result: "Two **bees**.\n\nBoth asleep."})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,11 +98,35 @@ func TestTry(t *testing.T) {
 	if got := out.await("Done after"); !strings.HasSuffix(got, "counted the bees") {
 		t.Errorf("the end: %q", got)
 	}
+	// The answer itself follows, here and on the task's page (#1766).
+	out.await("Two **bees**.")
+	out.await("Both asleep.")
 	page := out.await("/work?id=")
 	if !strings.HasSuffix(page, url.QueryEscape(work.ID)) {
 		t.Errorf("the task's page: %q, want one for %s", page, work.ID)
 	}
 	out.await("Ctrl-C stops the daemon and removes " + root)
+	jar, _ := cookiejar.New(nil)
+	browser := &http.Client{Jar: jar, Timeout: 10 * time.Second}
+	signIn := regexp.MustCompile(`http://127\.0\.0\.1:\d+/login\?\S+`).FindString(strings.Join(out.seen, "\n"))
+	if resp, err := browser.Get(signIn); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("sign in at %q: %v %v", signIn, resp, err)
+	}
+	origin, _, _ := strings.Cut(signIn, "/login?")
+	resp, err := browser.Get(origin + "/work?id=" + url.QueryEscape(work.ID) + "&format=json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown struct {
+		Work struct {
+			Came struct{ Summary, Body string }
+		}
+	}
+	err = json.NewDecoder(resp.Body).Decode(&shown)
+	resp.Body.Close()
+	if came := shown.Work.Came; err != nil || came.Summary != "counted the bees" || !strings.Contains(came.Body, "Two <strong>bees</strong>.") || !strings.Contains(came.Body, "Both asleep.") {
+		t.Errorf("what came of it on the task's page: %+v %v", came, err)
+	}
 
 	// The agent ran in the folder, with the login the person keeps elsewhere.
 	real, err := filepath.EvalSymlinks(folder)

@@ -3,6 +3,7 @@ package claudecode
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"sort"
@@ -22,8 +23,9 @@ type Status struct {
 	Summary string `json:"summary"`
 	Handoff string `json:"handoff,omitempty"`
 	Report  string `json:"report,omitempty"`
-	// Result is the answer the turn hands back to the agent that asked for
-	// the Work (core.turn.v1 result); empty for Work nobody asked for.
+	// Result is the answer the turn hands back to whoever asked for the Work,
+	// an agent or a person (core.turn.v1 result); empty for Work nobody asked
+	// for.
 	Result string `json:"result,omitempty"`
 }
 
@@ -69,6 +71,21 @@ var StatusSchema = map[string]any{
 	},
 	"required":             []string{"state", "summary"},
 	"additionalProperties": false,
+}
+
+// statusSchema is the schema of a turn of Work asker asked for. When that is a
+// person, it asks for their answer; for any other Work it is StatusSchema.
+func statusSchema(asker modelprovider.Asker) map[string]any {
+	if asker != modelprovider.AskedByPerson {
+		return StatusSchema
+	}
+	schema, fields := maps.Clone(StatusSchema), maps.Clone(StatusSchema["properties"].(map[string]any))
+	for name, description := range map[string]string{"summary": modelprovider.PersonSummary, "report": modelprovider.PersonReport, "result": modelprovider.PersonResult} {
+		fields[name] = map[string]any{"type": "string", "description": description}
+	}
+	schema["description"] = "How this turn ends. The person who started this work by hand reads the result; the rest is for Open Conduit and the run's history."
+	schema["properties"], schema["required"] = fields, []string{"state", "summary", "result"}
+	return schema
 }
 
 // Tokens are a turn's token counts.

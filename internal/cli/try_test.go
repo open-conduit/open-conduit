@@ -262,3 +262,26 @@ func TestWorkCreateTask(t *testing.T) {
 		}
 	}
 }
+
+// What a turn hands back to the person is its result, whatever JSON value it
+// is, else its report. Only a turn's own schema has a result to give.
+func TestTurnAnswer(t *testing.T) {
+	for name, c := range map[string]struct{ schema, data, want string }{
+		"a result":              {"core.turn.v1", `{"result":" Two bees.\n\nBoth asleep. "}`, "Two bees.\n\nBoth asleep."},
+		"a result and a report": {"core.turn.v1", `{"result":"Two bees.","report":"How I counted."}`, "Two bees."},
+		"a report":              {"core.turn.v1", `{"report":" How I counted. "}`, "How I counted."},
+		"an empty result":       {"core.turn.v1", `{"result":" ","report":"How I counted."}`, "How I counted."},
+		"an object":             {"core.turn.v1", `{"result":{"bees":2,"of":"a \u003c b"}}`, "{\n  \"bees\": 2,\n  \"of\": \"a < b\"\n}"},
+		"another schema's":      {"acme.result.v1", `{"result":"Not a turn's.","report":"How I counted."}`, "How I counted."},
+		"neither":               {"core.turn.v1", `{"status":"done"}`, ""},
+		"no object":             {"core.turn.v1", `[1]`, ""},
+	} {
+		run := client.Run{Execution: client.Execution{Outcome: &client.Outcome{Kind: "completed", Data: &client.Payload{Schema: c.schema, Data: []byte(c.data)}}}}
+		if got := turnAnswer(run); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+	if got := turnAnswer(client.Run{}); got != "" {
+		t.Errorf("a run without an outcome: %q", got)
+	}
+}
