@@ -381,7 +381,11 @@ type ResourceOwnerStatus struct {
 	// the provider's last sure chance to look at what it has there. A
 	// provider that keeps resources at sites settles or inspects the
 	// owner's now, so it can say what was lost if the site is then
-	// ErrSiteGone. The host doesn't wait for more than this one pass.
+	// ErrSiteGone. One it could neither settle nor look at it reports
+	// (ResourceReport.Unsettled), and the host keeps the container for
+	// another pass, for as long as a limit of its own allows. A machine can
+	// take several passes to go, each saying this, and answer the first
+	// alone: a look that fails says nothing against an earlier one.
 	SiteLeaving bool
 }
 
@@ -412,15 +416,27 @@ type ResourceLoss struct {
 	Reason, Summary string
 }
 
+// ResourceUnsettled is a resource at a site that is leaving
+// (ResourceOwnerStatus.SiteLeaving) that a pass could neither settle nor look
+// at, so what goes with the site isn't known: whose it is, and why, in one
+// line for a person with no credential in it. The host logs it.
+type ResourceUnsettled struct {
+	Owner     ResourceOwner
+	Ref, Site string
+	Cause     string
+}
+
 // ResourceReport summarizes one reconcile pass. Lost is what the pass found
 // gone with its site, each loss reported once. Gone are the IDs of sites
 // that answered ErrSiteGone and that the provider keeps nothing at any
-// more, so the host can forget it gave them.
+// more, so the host can forget it gave them. Unsettled is what the pass
+// couldn't look at before its site goes, said on every pass that couldn't.
 type ResourceReport struct {
 	Active, Released, Removed, Retained int
 	Attention                           []ResourceLeaseReport
 	Lost                                []ResourceLoss
 	Gone                                []string
+	Unsettled                           []ResourceUnsettled
 }
 
 // ResourceSpare is one spare resource a sweep found: why it was spare

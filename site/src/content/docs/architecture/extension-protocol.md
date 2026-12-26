@@ -998,7 +998,7 @@ An extension type declares this with `"operations": true`, and its entries' conf
     The host runs it only at a site it gave that resource type in an acquisition, when a binding of an enabled scope still pairs the type with the site's container provider and that provider places launches, with no toolbelt.
   - A `type` the package doesn't declare with `sites` is refused as `unauthorized`, a `call` no acquisition holds as `conflict`, a site the host can't run at as `site_unavailable`, and one gone for good as `site_gone`.
     A command that ran and failed is its exit code, not an error.
-  - `provider.owner_status` answers `site_leaving` while the owner's container at a site is about to be removed, and the `provider.reconcile` result carries `lost` and `gone` ([a site that goes for good](../workspaces/#a-site-that-goes-for-good)).
+  - `provider.owner_status` answers `site_leaving` while the owner's container at a site is about to be removed, and the `provider.reconcile` result carries `lost`, `gone` and `unsettled` ([a site that goes for good](../workspaces/#a-site-that-goes-for-good)).
     With either, a pass that failed for some leases answers them with `failed: true` rather than an error, since a loss is said only once.
     The host records a loss only from the provider it gave that run at that site.
   - Config check refuses (`site_required`) a binding whose resource can only be made at a site and whose container provider doesn't declare `containers[].place`.

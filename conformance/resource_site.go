@@ -32,15 +32,18 @@ type ResourceSiteFixture struct {
 	Kept func(extension.ResourceOwner) bool
 }
 
-// mortalSite is a site that can go for good.
+// mortalSite is a site that can go for good, and not answer before it does.
 type mortalSite struct {
 	extension.Site
-	gone atomic.Bool
+	gone, down atomic.Bool
 }
 
 func (s *mortalSite) Run(ctx context.Context, cmd extension.SiteCommand) (extension.SiteResult, error) {
 	if s.gone.Load() {
 		return extension.SiteResult{}, extension.ErrSiteGone
+	}
+	if s.down.Load() {
+		return extension.SiteResult{}, extension.ErrSiteUnavailable
 	}
 	return s.Site.Run(ctx, cmd)
 }
@@ -54,10 +57,17 @@ func (s *mortalSite) Run(ctx context.Context, cmd extension.SiteCommand) (extens
 // nothing to do. Work that was only there is kept or reported lost, once,
 // against its owner, and a resource that was seen to hold none isn't. The
 // site is reported gone, so the host can forget it.
+//
+// A leaving site may not answer. A provider that has seen nothing of its
+// resource there says so on each such pass (ResourceReport.Unsettled), so
+// the host asks again before the machine goes; one that saw it on an earlier
+// pass doesn't, and what it saw then stands.
 func CheckResourceSiteGone(f ResourceSiteFixture) error {
 	type step struct {
 		status extension.ResourceOwnerStatus
 		gone   bool // the site goes before this pass
+		down   bool // the site doesn't answer during it
+		unseen bool // so the resource has to be reported unsettled
 	}
 	running := extension.ResourceOwnerStatus{Known: true}
 	leaving := extension.ResourceOwnerStatus{Known: true, ExecutionDone: true, ExecutionSucceeded: true, SiteLeaving: true}
@@ -72,11 +82,16 @@ func CheckResourceSiteGone(f ResourceSiteFixture) error {
 		silent  bool // the provider could see there was nothing to lose
 		steps   []step
 	}{
-		{"nothing unsaved, and the machine goes between turns", false, true, []step{{running, false}, {leaving, false}, {idle, true}, {succeeded, true}}},
-		{"unsaved work, and the machine goes between turns", true, false, []step{{running, false}, {leaving, false}, {idle, true}, {succeeded, true}}},
-		{"unsaved work in a failed run's machine", true, false, []step{{running, false}, {failedLeaving, false}, {failed, true}}},
-		{"unsaved work in a completed run's machine, gone unannounced", true, false, []step{{running, false}, {succeeded, true}}},
-		{"unsaved work in a failed run's machine, gone unannounced", true, false, []step{{running, false}, {failed, true}}},
+		{"nothing unsaved, and the machine goes between turns", false, true, []step{{status: running}, {status: leaving}, {status: idle, gone: true}, {status: succeeded, gone: true}}},
+		{"unsaved work, and the machine goes between turns", true, false, []step{{status: running}, {status: leaving}, {status: idle, gone: true}, {status: succeeded, gone: true}}},
+		{"unsaved work in a failed run's machine", true, false, []step{{status: running}, {status: failedLeaving}, {status: failed, gone: true}}},
+		{"unsaved work in a completed run's machine, gone unannounced", true, false, []step{{status: running}, {status: succeeded, gone: true}}},
+		{"unsaved work in a failed run's machine, gone unannounced", true, false, []step{{status: running}, {status: failed, gone: true}}},
+		{"nothing unsaved, in a machine that answers the second look", false, true, []step{{status: running}, {status: leaving, down: true, unseen: true}, {status: leaving}, {status: idle, gone: true}, {status: succeeded, gone: true}}},
+		{"nothing unsaved, in a machine that stops answering as it goes", false, true, []step{{status: running}, {status: leaving}, {status: leaving, down: true}, {status: idle, gone: true}, {status: succeeded, gone: true}}},
+		{"nothing unsaved, in a failed run's machine that stops answering as it goes", false, true, []step{{status: running}, {status: failedLeaving}, {status: failedLeaving, down: true}, {status: failed, gone: true}}},
+		{"unsaved work in a machine that stops answering as it goes", true, false, []step{{status: running}, {status: leaving}, {status: leaving, down: true}, {status: idle, gone: true}, {status: succeeded, gone: true}}},
+		{"unsaved work in a machine that never answers", true, false, []step{{status: running}, {status: leaving, down: true, unseen: true}, {status: leaving, down: true, unseen: true}, {status: idle, gone: true}, {status: succeeded, gone: true}}},
 	} {
 		if err := func() error {
 			ctx := context.Background()
@@ -115,9 +130,18 @@ func CheckResourceSiteGone(f ResourceSiteFixture) error {
 			}
 			for i, s := range c.steps {
 				site.gone.Store(s.gone)
+				site.down.Store(s.down)
 				report, err := pass(s.status)
 				if err != nil {
 					return fmt.Errorf("pass %d failed: %v", i+1, err)
+				}
+				switch unsettled := report.Unsettled; {
+				case !s.unseen && len(unsettled) != 0:
+					return fmt.Errorf("pass %d reported %+v unsettled, which had been seen", i+1, unsettled)
+				case s.unseen && len(unsettled) != 1:
+					return fmt.Errorf("pass %d couldn't look at a resource whose site is leaving and reported %d unsettled, want it", i+1, len(unsettled))
+				case s.unseen && (unsettled[0].Owner != owner || unsettled[0].Ref != res.Ref || unsettled[0].Site != site.ID() || unsettled[0].Cause == ""):
+					return fmt.Errorf("the unsettled %+v doesn't name its owner, resource, site and cause", unsettled[0])
 				}
 				if s.gone && len(report.Attention) != 0 {
 					return fmt.Errorf("pass %d left %+v needing attention once the site was gone", i+1, report.Attention)

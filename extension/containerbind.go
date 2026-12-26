@@ -1261,8 +1261,9 @@ func ReconcileHostContainers(ctx context.Context, p ContainerProvider, hosts Con
 // when set, once with the executions whose containers it is about to
 // remove, after stopping those still running and before removing any. The
 // host lets resource providers settle what they have at the containers'
-// sites then, because removing one may destroy its machine.
-func ReconcileLeavingContainers(ctx context.Context, p ContainerProvider, hosts ContainerHosts, keep func([]domain.ID) (map[domain.ID]ContainerKeep, error), leaving func([]domain.ID)) (int, error) {
+// sites then, because removing one may destroy its machine. The containers
+// of the executions leaving returns stay, stopped, for a later pass.
+func ReconcileLeavingContainers(ctx context.Context, p ContainerProvider, hosts ContainerHosts, keep func([]domain.ID) (map[domain.ID]ContainerKeep, error), leaving func([]domain.ID) []domain.ID) (int, error) {
 	listed, err := p.List(ctx, ResourceOwner{})
 	if err != nil {
 		return 0, err
@@ -1316,10 +1317,14 @@ func ReconcileLeavingContainers(ctx context.Context, p ContainerProvider, hosts 
 			executions = append(executions, id)
 		}
 	}
+	var held []domain.ID
 	if leaving != nil && len(going) > 0 {
-		leaving(executions)
+		held = leaving(executions)
 	}
 	for _, ref := range going {
+		if slices.Contains(held, domain.ID(ref.Labels[ContainerLabelExecution])) {
+			continue
+		}
 		if err := RemoveContainer(ctx, p, ref); err != nil {
 			errs = append(errs, err)
 			continue

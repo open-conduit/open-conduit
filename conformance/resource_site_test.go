@@ -22,6 +22,7 @@ func (scratchSite) Run(context.Context, extension.SiteCommand) (extension.SiteRe
 type memLease struct {
 	owner     extension.ResourceOwner
 	unsaved   bool
+	seen      bool
 	seenClean bool
 	settled   bool
 }
@@ -33,6 +34,7 @@ type memSiteResources struct {
 	leases map[string]*memLease
 
 	retriesForEver, losesSilently, repeats, cries, hidesSite bool
+	hidesFailure, forgetsLook, asksForSeen                   bool
 }
 
 func (m *memSiteResources) UseSites(s extension.SiteResolver)    { m.sites = s }
@@ -69,11 +71,18 @@ func (m *memSiteResources) Reconcile(ctx context.Context, status extension.Resou
 				if !l.seenClean && !m.losesSilently || m.cries {
 					report.Lost = append(report.Lost, extension.ResourceLoss{Owner: l.owner, Ref: ref, Site: "pool/m1", Reason: extension.LossUnchecked})
 				}
+			} else if err != nil && st.SiteLeaving {
+				if m.forgetsLook {
+					l.seen, l.seenClean = false, false
+				}
+				if (!l.seen || m.asksForSeen) && !m.hidesFailure {
+					report.Unsettled = append(report.Unsettled, extension.ResourceUnsettled{Owner: l.owner, Ref: ref, Site: "pool/m1", Cause: err.Error()})
+				}
 			} else if err != nil {
 				report.Attention = append(report.Attention, extension.ResourceLeaseReport{Ref: ref, Code: "cleanup_failed"})
 				return report, err
 			} else if st.SiteLeaving {
-				l.seenClean = !l.unsaved
+				l.seen, l.seenClean = true, !l.unsaved
 			}
 		}
 		if st.WorkDone && l.settled {
@@ -102,6 +111,9 @@ func TestCheckResourceSiteGone(t *testing.T) {
 		"a loss is reported on every pass":           {repeats: true},
 		"a clean workspace is reported lost":         {cries: true},
 		"the gone site is never named":               {hidesSite: true},
+		"a look that failed isn't reported":          {hidesFailure: true},
+		"a failed look forgets the one before it":    {forgetsLook: true},
+		"another pass is asked for what was seen":    {asksForSeen: true},
 	} {
 		if err := check(broken); err == nil {
 			t.Errorf("%s: the suite passed a provider that breaks the contract", name)

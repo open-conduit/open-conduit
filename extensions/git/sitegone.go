@@ -17,7 +17,10 @@ import (
 // site's own word (extension.ErrSiteGone), and reports what went that no
 // remote had. To know that, it looks at the workspace when the host says
 // the site is about to go (extension.ResourceOwnerStatus.SiteLeaving) and
-// when it starts to retain one, and keeps what it saw on the lease.
+// when it starts to retain one, and keeps what it saw on the lease. The host
+// says so on every pass until the site has gone, which can take several, and
+// a machine that is going stops answering: what was seen stands until a run
+// goes on there (forgetLook), whatever a later look fails to see (#1613).
 
 // siteCheck is what a workspace at a site held when it was looked at:
 // nothing a remote lacks when Kept is empty.
@@ -30,26 +33,49 @@ type siteCheck struct {
 // siteScriptProbe does nothing: it only asks whether the site is there.
 const siteScriptProbe = `:`
 
-// check looks at a lease's workspace at its site and keeps what it saw on
-// the lease, for the caller to save. An error is the site's.
+// maxCheckCause bounds why a look failed, as the lease keeps it.
+const maxCheckCause = 200
+
+// check looks at a lease's workspace at its site, within one lease's time
+// in Reconcile. An error is the site's.
 func (p *Provider) check(ctx context.Context, l *lease) error {
 	ctx, cancel := p.boundReconcile(ctx)
 	defer cancel()
-	site, err := p.resolve(ctx, l.Site)
-	if err != nil {
-		return err
-	}
-	info, err := p.info(ctx, site, *l)
-	if err != nil {
-		return err
-	}
-	l.Checked = checked(info)
-	return nil
+	_, _, err := p.look(ctx, l)
+	return err
 }
 
-// checked is what info saw. A workspace that isn't there holds nothing.
-func checked(info siteInfo) *siteCheck {
-	return &siteCheck{Kept: info.kept(), Dirty: info.dirty, Unpushed: info.unpushed}
+// look reads a lease's workspace at its site, and keeps what it saw on the
+// lease, or why it couldn't, for the caller to save. One that fails leaves
+// what an earlier one saw.
+func (p *Provider) look(ctx context.Context, l *lease) (extension.Site, siteInfo, error) {
+	site, err := p.resolve(ctx, l.Site)
+	var info siteInfo
+	if err == nil {
+		info, err = p.info(ctx, site, *l)
+	}
+	switch {
+	case err == nil:
+		// A workspace that isn't there holds nothing.
+		l.Checked, l.CheckFailed = &siteCheck{Kept: info.kept(), Dirty: info.dirty, Unpushed: info.unpushed}, ""
+	case !errors.Is(err, extension.ErrSiteGone):
+		// Joined errors are a line each, and the first says only that the
+		// site is unavailable.
+		l.CheckFailed = extension.Clip(strings.ReplaceAll(redact(err.Error()), "\n", ": "), maxCheckCause)
+	}
+	return site, info, err
+}
+
+// forgetLook drops what was seen of a workspace a run goes on in: it says
+// nothing of what that run does there.
+func (l *lease) forgetLook() { l.Checked, l.CheckFailed = nil, "" }
+
+// unsettled reports a lease whose workspace has never been seen since its
+// run ended, at a site that is about to go, so the host may wait for another
+// look before it lets the site go.
+func (p *Provider) unsettled(l *lease, report *extension.ResourceReport) error {
+	report.Unsettled = append(report.Unsettled, extension.ResourceUnsettled{Owner: l.Owner, Ref: l.Ref, Site: l.Site, Cause: l.CheckFailed})
+	return p.save(l)
 }
 
 // probe asks whether a lease's site is still there.
@@ -72,10 +98,18 @@ func (p *Provider) probe(ctx context.Context, l lease) error {
 func (p *Provider) settleSite(ctx context.Context, l *lease, status extension.ResourceStatusFunc, report *extension.ResourceReport) (bool, error) {
 	st, err := status(ctx, l.Owner)
 	if l.State == stateCleanupFailed {
+		if err != nil || !st.SiteLeaving {
+			return false, nil
+		}
 		// Retried as a cleanup, which finds the site gone if it is: now,
-		// while the site is about to go.
-		if err == nil && st.SiteLeaving {
-			l.NextAttempt = time.Time{}
+		// while the site is about to go. One whose retention is over goes
+		// whatever it holds, so nothing has to be seen of it.
+		l.NextAttempt = time.Time{}
+		if l.Checked == nil && !l.RetentionOver {
+			if err := p.check(ctx, l); err != nil && !errors.Is(err, extension.ErrSiteGone) {
+				report.Attention = append(report.Attention, extension.ResourceLeaseReport{Ref: l.Ref, Mode: l.Mode, State: l.State, Code: l.Code})
+				return true, p.unsettled(l, report)
+			}
 		}
 		return false, nil
 	}
@@ -96,13 +130,24 @@ func (p *Provider) settleSite(ctx context.Context, l *lease, status extension.Re
 	}
 	switch {
 	case st.SiteLeaving:
-		l.Checked, l.Attempts, l.NextAttempt = nil, 0, time.Time{}
-		if err := p.check(ctx, l); errors.Is(err, extension.ErrSiteGone) {
+		l.Leaving, l.Attempts, l.NextAttempt = true, 0, time.Time{}
+		err := p.check(ctx, l)
+		if errors.Is(err, extension.ErrSiteGone) {
 			return true, p.siteGone(l, goesOn, report)
 		}
-		// One that couldn't be looked at is unchecked, should it go.
-		l.Leaving = true
-		return false, p.save(l)
+		if err == nil {
+			return false, p.save(l)
+		}
+		// Nothing else could be done at a site that doesn't answer, so the
+		// pass is over for a lease that would need it.
+		over := l.State != stateRetained
+		if over {
+			report.Active++
+		}
+		if l.Checked != nil {
+			return over, p.save(l) // Seen before the site stopped answering.
+		}
+		return over, p.unsettled(l, report)
 	case l.Leaving && !p.o.Now().Before(l.NextAttempt):
 		err := p.probe(ctx, *l)
 		if errors.Is(err, extension.ErrSiteGone) {
@@ -173,7 +218,11 @@ func (l *lease) lost() (reason, summary string) {
 	c := l.Checked
 	switch {
 	case c == nil:
-		return extension.LossUnchecked, "the clone on " + where + " before it could be checked: anything not pushed is lost"
+		why := ""
+		if l.CheckFailed != "" {
+			why = " (" + l.CheckFailed + ")"
+		}
+		return extension.LossUnchecked, "the clone on " + where + " before it could be checked" + why + ": anything not pushed is lost"
 	case c.Kept == "":
 		return "", ""
 	case c.Kept == keptUnreadable:

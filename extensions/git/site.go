@@ -448,7 +448,8 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 		logf(log, "reusing %s on %s at %s", l.Path, l.Branch, site.ID())
 		l.Owner = a.Owner
 		// What it holds is the run's to change from here.
-		l.Checked, l.Leaving, l.SiteGone, l.Attempts, l.NextAttempt = nil, false, false, 0, time.Time{}
+		l.forgetLook()
+		l.Leaving, l.SiteGone, l.Attempts, l.NextAttempt = false, false, 0, time.Time{}
 		if err = p.repointAtSite(ctx, cfg, site, &l, log); err != nil {
 			return extension.Resource{}, err
 		}
@@ -813,7 +814,8 @@ func (p *Provider) takeBack(ctx context.Context, site extension.Site, ref string
 	if !info.valid {
 		return lease{}, siteInfo{}, p.drop(left)
 	}
-	l.Checked, l.Leaving = nil, false
+	l.forgetLook()
+	l.Leaving = false
 	l.Ref, l.State, l.Code, l.Attempts, l.NextAttempt, l.RetentionOver, l.RetainUntil = ref, stateAcquiring, "", 0, time.Time{}, false, time.Time{}
 	if err := p.save(&l); err != nil {
 		return lease{}, siteInfo{}, err
@@ -853,16 +855,17 @@ func (p *Provider) removeAtSite(ctx context.Context, l *lease, force bool) (stri
 	if !p.owned(l.Path) {
 		return "", nil
 	}
-	site, err := p.resolve(ctx, l.Site)
-	if err != nil {
-		return "", err
-	}
-	if !force {
-		info, err := p.info(ctx, site, *l)
-		if err != nil {
+	var site extension.Site
+	var err error
+	if force {
+		if site, err = p.resolve(ctx, l.Site); err != nil {
 			return "", err
 		}
-		l.Checked = checked(info)
+	} else {
+		var info siteInfo
+		if site, info, err = p.look(ctx, l); err != nil {
+			return "", err
+		}
 		if !info.valid && !info.unreadable {
 			// Nothing is there any more.
 			return "", nil

@@ -183,3 +183,60 @@ func TestStuckCleanupSettles(t *testing.T) {
 		t.Fatalf("leases left: %+v", all)
 	}
 }
+
+// What a look saw stands until a run goes on in the clone: carrying on in
+// it, which acquires nothing, may leave work there that no look has seen.
+func TestLookIsForgottenOnceARunGoesOn(t *testing.T) {
+	f := newSiteFixture(t)
+	o := owner("W1", "x1")
+	r, err := f.acquireAt("ssh/one", o, repoCfg(f.origin, nil), extension.ResourceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := f.sites["ssh/one"]
+	f.set("x1", extension.ResourceOwnerStatus{Known: true, SiteLeaving: true})
+	f.pass(t)
+	if l, _, _ := f.provider.load(r.Ref); l.Checked == nil || l.Checked.Kept != "" {
+		t.Fatalf("the look saw %+v, want a clean clone", l.Checked)
+	}
+	f.set("x1", extension.ResourceOwnerStatus{Known: true})
+	if _, err := f.provider.Lookup(context.Background(), o, r.Ref); err != nil {
+		t.Fatal(err)
+	}
+	write(t, r.Dir, "edit.txt", "x")
+	site.setDown(true)
+	f.set("x1", extension.ResourceOwnerStatus{Known: true, SiteLeaving: true})
+	if report := f.pass(t); len(report.Unsettled) != 1 || report.Unsettled[0].Owner != o || report.Unsettled[0].Site != "ssh/one" {
+		t.Fatalf("a clone no look has seen since is settled: %+v", report)
+	}
+	site.setGone()
+	if report := f.pass(t); len(report.Lost) != 1 || report.Lost[0].Reason != extension.LossUnchecked {
+		t.Fatalf("report %+v, want a loss nothing had checked", report)
+	}
+}
+
+// A clone whose cleanup had already failed is reported unsettled too while
+// its leaving site doesn't answer, and goes once the site does.
+func TestFailedCleanupAtALeavingSite(t *testing.T) {
+	f := newSiteFixture(t)
+	r, err := f.acquireAt("ssh/one", owner("W1", "x1"), repoCfg(f.origin, nil), extension.ResourceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := f.sites["ssh/one"]
+	done := extension.ResourceOwnerStatus{Known: true, ExecutionDone: true, ExecutionSucceeded: true, WorkDone: true, WorkSucceeded: true}
+	f.set("x1", done)
+	site.setDown(true)
+	if _, err := f.provider.Reconcile(context.Background(), f.status1); !errors.Is(err, extension.ErrSiteUnavailable) {
+		t.Fatalf("a cleanup at a site that doesn't answer: %v", err)
+	}
+	done.SiteLeaving = true
+	f.set("x1", done)
+	if report := f.pass(t); len(report.Unsettled) != 1 || report.Unsettled[0].Cause != "site unavailable" || len(report.Attention) != 1 {
+		t.Fatalf("while it doesn't answer: %+v", report)
+	}
+	site.setDown(false)
+	if report := f.pass(t); len(report.Unsettled)+len(report.Lost)+len(report.Attention) != 0 || report.Removed != 1 || exists(r.Dir) {
+		t.Fatalf("once it answers: %+v", report)
+	}
+}

@@ -54,6 +54,10 @@ type containerState struct {
 	// couldn't collect among it), for doctor; nil when it did it all.
 	mu     sync.Mutex
 	failed error
+	// held are the ended runs whose container a pass kept, or let go, with
+	// a workspace nothing could look at (settleSites), by container
+	// provider; under mu.
+	held map[string]map[domain.ID]siteHold
 }
 
 // reconcileFailed is what the last container reconcile pass couldn't do.
@@ -524,6 +528,7 @@ func (d *daemon) reconcileContainersPass(ctx context.Context) {
 	hosts := d.containerHosts()
 	d.containers.freed.recount()
 	for _, name := range names {
+		asked := false
 		removed, err := extension.ReconcileLeavingContainers(ctx, providers[name], hosts, func(ids []domain.ID) (map[domain.ID]extension.ContainerKeep, error) {
 			var keep map[domain.ID]extension.ContainerKeep
 			err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
@@ -541,7 +546,13 @@ func (d *daemon) reconcileContainersPass(ctx context.Context) {
 				return nil
 			})
 			return keep, err
-		}, func(ids []domain.ID) { d.settleSites(ctx, ids) })
+		}, func(ids []domain.ID) []domain.ID {
+			asked = true
+			return d.settleSites(ctx, name, ids)
+		})
+		if !asked && err == nil {
+			d.containers.setHeld(name, nil) // Nothing of the provider's is leaving.
+		}
 		if removed > 0 {
 			d.log.Info("removed what ended or parked runs left in containers", "provider", name, "removed", removed)
 		}
@@ -564,44 +575,6 @@ func (d *daemon) reconcileContainersPass(ctx context.Context) {
 		return
 	}
 	d.clear("containers", "")
-}
-
-// settleSites gives resource providers a reconcile pass before the
-// containers of ids are removed, when any of them had its workspace at a
-// site: removing the container may destroy the machine, and the workspace
-// with it. The provider removes what can go and looks at what can't, so
-// what the machine takes with it is known. The removal doesn't wait for
-// more than that one pass: a site that can't be reached would otherwise
-// hold its machine for ever.
-func (d *daemon) settleSites(ctx context.Context, ids []domain.ID) {
-	c := d.current.Load()
-	if c == nil || len(d.resources.providers.all()) == 0 {
-		return
-	}
-	leaving := map[domain.ID]bool{}
-	err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
-		clear(leaving)
-		for _, id := range ids {
-			state, err := runtime.AttemptStateInTx(tx, id)
-			if errors.Is(err, storage.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if state.AtSite() {
-				leaving[id] = true
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		d.log.Warn("couldn't tell which containers had a workspace at a site", "error", err.Error())
-		return
-	}
-	if len(leaving) > 0 {
-		d.reconcileProviders(ctx, c, leaving)
-	}
 }
 
 // containersKept is how much of an execution's containers reconcile

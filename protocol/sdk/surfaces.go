@@ -238,7 +238,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, notFound(method)
 		}
 		rep, err := prov.Reconcile(ctx, s.ownerStatus(p.Reconcile))
-		if err != nil && len(rep.Lost)+len(rep.Gone) == 0 {
+		if err != nil && len(rep.Lost)+len(rep.Gone)+len(rep.Unsettled) == 0 {
 			return nil, err
 		}
 		out := protocol.FromReport(rep)

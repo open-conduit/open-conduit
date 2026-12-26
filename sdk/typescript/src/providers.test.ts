@@ -1004,6 +1004,7 @@ test("reconcile and sweep read owner status from the host while they run", async
           },
         ],
         gone: ["pool/m1"],
+        unsettled: [{ owner, ref: "r2", site: "pool/m2", cause: "no answer" }],
         // The pass failed for another lease; the loss crosses all the same.
         failed: true,
       }),
@@ -1034,6 +1035,7 @@ test("reconcile and sweep read owner status from the host while they run", async
       },
     ],
     gone: ["pool/m1"],
+    unsettled: [{ owner, ref: "r2", site: "pool/m2", cause: "no answer" }],
     failed: true,
   });
 });

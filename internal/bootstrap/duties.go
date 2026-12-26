@@ -360,6 +360,8 @@ func (d *daemon) passesInProgress() []runtime.QuiescenceReason {
 	d.resources.mu.Lock()
 	add("workspace_sweep_in_progress", d.resources.sweeping)
 	d.resources.mu.Unlock()
+	// A stopped daemon would leave the container's machine running.
+	add("container_removal_owed", d.containers.holding(d.now()))
 	// Work another process is doing for this one: what it finds commits
 	// after the answer, so it is in flight until it ends.
 	count := func(code string, n int) {

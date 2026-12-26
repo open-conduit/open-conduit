@@ -103,6 +103,7 @@ export type {
   LeaseAttention,
   ResourceInstances,
   ResourceLossReport,
+  ResourceUnsettledReport,
   ReconcileReport,
   ResourceAcquisition,
   ResourceContext,

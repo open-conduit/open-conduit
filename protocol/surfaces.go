@@ -577,12 +577,22 @@ type ResourceReport struct {
 	Removed   int                   `json:"removed"`
 	Retained  int                   `json:"retained"`
 	Attention []ResourceLeaseReport `json:"attention,omitempty"`
-	// Lost and Gone are extension.ResourceReport's.
-	Lost []ResourceLoss `json:"lost,omitempty"`
-	Gone []string       `json:"gone,omitempty"`
+	// Lost, Gone and Unsettled are extension.ResourceReport's.
+	Lost      []ResourceLoss      `json:"lost,omitempty"`
+	Gone      []string            `json:"gone,omitempty"`
+	Unsettled []ResourceUnsettled `json:"unsettled,omitempty"`
 	// Failed says the pass also failed for some leases. What it lost is
 	// said only once, so the report crosses with the failure.
 	Failed bool `json:"failed,omitempty"`
+}
+
+// ResourceUnsettled is a resource a pass couldn't look at before its site
+// goes (extension.ResourceUnsettled).
+type ResourceUnsettled struct {
+	Owner ResourceOwner `json:"owner"`
+	Ref   string        `json:"ref"`
+	Site  string        `json:"site"`
+	Cause string        `json:"cause"`
 }
 
 // ResourceLoss is work that went with a resource's site
@@ -601,6 +611,9 @@ func FromReport(r extension.ResourceReport) ResourceReport {
 	for _, l := range r.Lost {
 		out.Lost = append(out.Lost, ResourceLoss{Owner: FromOwner(l.Owner), Ref: l.Ref, Mode: l.Mode, Site: l.Site, Reason: l.Reason, Summary: l.Summary})
 	}
+	for _, u := range r.Unsettled {
+		out.Unsettled = append(out.Unsettled, ResourceUnsettled{Owner: FromOwner(u.Owner), Ref: u.Ref, Site: u.Site, Cause: u.Cause})
+	}
 	for _, a := range r.Attention {
 		out.Attention = append(out.Attention, ResourceLeaseReport{Ref: a.Ref, Mode: a.Mode, State: a.State, Code: a.Code, RetainUntil: a.RetainUntil})
 	}
@@ -610,6 +623,9 @@ func (r ResourceReport) Extension() extension.ResourceReport {
 	out := extension.ResourceReport{Active: r.Active, Released: r.Released, Removed: r.Removed, Retained: r.Retained, Gone: r.Gone}
 	for _, l := range r.Lost {
 		out.Lost = append(out.Lost, extension.ResourceLoss{Owner: l.Owner.Extension(), Ref: l.Ref, Mode: l.Mode, Site: l.Site, Reason: l.Reason, Summary: l.Summary})
+	}
+	for _, u := range r.Unsettled {
+		out.Unsettled = append(out.Unsettled, extension.ResourceUnsettled{Owner: u.Owner.Extension(), Ref: u.Ref, Site: u.Site, Cause: u.Cause})
 	}
 	for _, a := range r.Attention {
 		out.Attention = append(out.Attention, extension.ResourceLeaseReport{Ref: a.Ref, Mode: a.Mode, State: a.State, Code: a.Code, RetainUntil: a.RetainUntil})
