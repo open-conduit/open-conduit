@@ -35,8 +35,9 @@ var (
 	ErrSandboxUnavailable = errors.New("sandbox unavailable")
 )
 
-// SandboxNeeds are paths, hosts and sockets a process needs. Paths are
-// absolute. Where they overlap, the most specific path decides.
+// SandboxNeeds are what a process needs: paths, hosts, sockets, terminals and
+// loopback. Paths are absolute. Where they overlap, the most specific path
+// decides.
 //
 //   - Read must be readable and Write writable under the policy (a Write
 //     need is readable too). Beneath a Deny they are the exceptions to it.
@@ -44,15 +45,22 @@ var (
 //     (a workspace's own .git/config).
 //   - Deny is neither readable nor writable, whatever the policy grants.
 //   - Hosts are outbound hosts (host or host:port), Sockets unix sockets.
+//   - Terminal is to open a pseudo-terminal, as a process does that runs its
+//     commands in one, and Loopback to listen on a loopback port of its own and
+//     connect to it. A provider refuses either where its sandbox keeps it from
+//     the process and the policy doesn't grant it: the process would fail to
+//     start, or carry on with every command failing.
 type SandboxNeeds struct {
 	Read, Write, ReadOnly, Deny []string
 	Hosts, Sockets              []string
+	Terminal, Loopback          bool
 }
 
 // Merge returns n with o's needs added.
 func (n SandboxNeeds) Merge(o SandboxNeeds) SandboxNeeds {
 	cat := func(a, b []string) []string { return append(append([]string(nil), a...), b...) }
-	return SandboxNeeds{Read: cat(n.Read, o.Read), Write: cat(n.Write, o.Write), ReadOnly: cat(n.ReadOnly, o.ReadOnly), Deny: cat(n.Deny, o.Deny), Hosts: cat(n.Hosts, o.Hosts), Sockets: cat(n.Sockets, o.Sockets)}
+	return SandboxNeeds{Read: cat(n.Read, o.Read), Write: cat(n.Write, o.Write), ReadOnly: cat(n.ReadOnly, o.ReadOnly), Deny: cat(n.Deny, o.Deny), Hosts: cat(n.Hosts, o.Hosts), Sockets: cat(n.Sockets, o.Sockets),
+		Terminal: n.Terminal || o.Terminal, Loopback: n.Loopback || o.Loopback}
 }
 
 // SandboxLaunch is the launch an executor would make: the argv its /bin/sh
