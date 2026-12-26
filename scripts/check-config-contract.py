@@ -105,7 +105,17 @@ def check(config):
             available = connections if category == 'connections' else scopes if category == 'read_scopes' else OPERATIONS
             if not set(requested) <= set(available):
                 fail(path + '/authorization/' + category, 'unknown_reference')
-        for key, value in scope.get('limits', {}).items():
+        limits = dict(scope.get('limits', {}))
+        # finishing_slots go with the concurrency beside them, and the two
+        # together with what the parent allows.
+        slots = limits.pop('finishing_slots', 0)
+        if 'concurrency' in limits:
+            if limits['concurrency'] <= result['limits']['concurrency'] < limits['concurrency'] + slots - result.get('finishing_slots', 0):
+                fail(path + '/limits/finishing_slots', 'limit_widening')
+            result['finishing_slots'] = slots
+        elif slots:
+            fail(path + '/limits/finishing_slots', 'missing_field')
+        for key, value in limits.items():
             if result['limits'][key] is not None and value > result['limits'][key]:
                 fail(path + '/limits/' + key, 'limit_widening')
             result['limits'][key] = value
@@ -250,6 +260,8 @@ def main():
         ('duplicate_name', lambda c: c['scopes'][0]['routes'].append(copy.deepcopy(c['scopes'][0]['routes'][0]))),
         ('authority_widening', lambda c: c['scopes'][1].update(authorization={'connections': [], 'operations': ['emit', 'wait'], 'read_scopes': []})),
         ('limit_widening', lambda c: c['scopes'][1].update(limits={'concurrency': 5})),
+        ('limit_widening', lambda c: c['scopes'][1].update(limits={'concurrency': 4, 'finishing_slots': 1})),
+        ('missing_field', lambda c: c['scopes'][1].update(limits={'finishing_slots': 1})),
         ('missing_binding', lambda c: c['scopes'][1]['bindings'].append({'name': 'run', 'disabled': True})),
         ('unsupported_policy', lambda c: c['scopes'][1]['routes'][0].pop('unsupported_fallback')),
         ('unknown_secret', lambda c: c['scopes'][1]['bindings'][0].update(secret_names=['temporary'])),

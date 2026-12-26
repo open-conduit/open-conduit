@@ -27,6 +27,8 @@ type invoked struct {
 }
 
 type fake struct {
+	// aheadOf is what a release says it passes.
+	aheadOf int
 	// recordScopes records every scope list, with the subject it was for.
 	recordScopes bool
 	runs         []client.Run
@@ -227,7 +229,9 @@ func (f *fake) InterruptWork(_ context.Context, id, rev, reason, _ string) (clie
 }
 func (f *fake) ReleaseWork(_ context.Context, id, rev, reason, _ string) (client.ControlResult, error) {
 	f.reasons = append(f.reasons, reason)
-	return f.control("release", id, rev)
+	res, err := f.control("release", id, rev)
+	res.AheadOf = f.aheadOf
+	return res, err
 }
 func (f *fake) Actions(_ context.Context, t client.ActionTarget) ([]client.Action, error) {
 	return f.actions[t.WorkID+t.ScopeID], nil

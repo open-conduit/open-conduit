@@ -3224,6 +3224,24 @@
         ],
         "type": "object"
       },
+      "Release": {
+        "properties": {
+          "ahead_of": {
+            "type": "integer"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "work_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "work_id"
+        ],
+        "type": "object"
+      },
       "RemovedIssuer": {
         "properties": {
           "id": {
@@ -9692,7 +9710,7 @@
                 "schema": {
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/WorkControl"
+                      "$ref": "#/components/schemas/Release"
                     }
                   },
                   "required": [

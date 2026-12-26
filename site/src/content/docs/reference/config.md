@@ -116,6 +116,7 @@ Each entry of `scopes`.
 | --- | --- | --- | --- | --- |
 | `admission_limit` | integer |  |  | Most open Work admitted in this scope and its descendants at once, at most the parent's when the parent or settings sets one. |
 | `concurrency` | integer |  |  | Most attempts running in this scope at once, at most the parent's. |
+| `finishing_slots` | integer |  |  | How many more turns than concurrency may run in this scope when they only have to finish started Work, such as an agent reading that its pull request was approved or passed its checks. No default: unset, concurrency is the most that ever runs. Needs concurrency beside it, and the two together may be at most what the parent (or settings.concurrency) allows, which still holds for every turn. |
 
 ## authorization
 

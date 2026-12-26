@@ -2274,6 +2274,11 @@ export interface components {
       name: string;
       refreshed: boolean;
     };
+    Release: {
+      ahead_of?: number;
+      event_id: string;
+      work_id: string;
+    };
     RemovedIssuer: {
       id: string;
     };
@@ -5448,7 +5453,7 @@ export interface operations {
         };
         content: {
           "application/json": {
-            data: components["schemas"]["WorkControl"];
+            data: components["schemas"]["Release"];
           };
         };
       };

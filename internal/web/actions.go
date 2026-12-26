@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -485,6 +486,9 @@ func (s *Server) workControl(w http.ResponseWriter, r *http.Request) {
 		rc.Summary, text = "Release hold", "Released "+label+"."
 		if work.Hold == nil {
 			rc.Summary, text = "Start without waiting for started Work", label+" no longer waits for started Work."
+			if n := res.AheadOf; n > 0 {
+				text = fmt.Sprintf("%s starts ahead of %d started Work waiting for a slot.", label, n)
+			}
 		}
 	case "cancel":
 		rc.Summary, text = "Cancel Work · “"+reasonText+"”", "Cancelled "+label+"."

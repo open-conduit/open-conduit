@@ -166,6 +166,10 @@ type EffectiveScope struct {
 	Name                        string
 	Enabled                     bool
 	Concurrency, AdmissionLimit int
+	// FinishingSlots is how many more turns than Concurrency the scope lets
+	// run to finish started Work: its own or, when it sets no concurrency,
+	// its parent's.
+	FinishingSlots int
 	// FinishFirst is the scope's own finish_first or an ancestor's.
 	FinishFirst   bool
 	Authorization Authorization
@@ -259,6 +263,8 @@ func (s slots[T]) active() []T {
 type effective struct {
 	enabled     bool
 	concurrency int
+	// finishing is the finishing slots that go with concurrency.
+	finishing   int
 	admission   int
 	finishFirst bool
 	auth        Authorization
@@ -480,7 +486,7 @@ func (v *validator) resolve(id string) *effective {
 		e.auth.Isolation = IsolationRequired
 	}
 	if parent != nil {
-		e = &effective{parent.enabled, parent.concurrency, parent.admission, parent.finishFirst, parent.auth, parent.isolationScope, maps.Clone(parent.refs),
+		e = &effective{parent.enabled, parent.concurrency, parent.finishing, parent.admission, parent.finishFirst, parent.auth, parent.isolationScope, maps.Clone(parent.refs),
 			parent.bindings.clone(), parent.routes.clone(), parent.extensions.clone(), nil, nil}
 	}
 	e.enabled = e.enabled && sc.Enabled
@@ -526,8 +532,12 @@ func (v *validator) resolve(id string) *effective {
 	if l := sc.Limits.Concurrency; l > 0 {
 		if l > e.concurrency {
 			v.fail(path+"/limits/concurrency", "limit_widening", "scope limits may only narrow ancestors")
+		} else if most := e.concurrency + e.finishing; l+sc.Limits.FinishingSlots > most {
+			v.fail(path+"/limits/finishing_slots", "limit_widening", fmt.Sprintf("concurrency and finishing_slots together may be at most %d, what the parent (or settings.concurrency) allows", most))
 		}
-		e.concurrency = min(l, e.concurrency)
+		e.concurrency, e.finishing = min(l, e.concurrency), sc.Limits.FinishingSlots
+	} else if sc.Limits.FinishingSlots > 0 {
+		v.fail(path+"/limits/finishing_slots", "missing_field", "finishing_slots adds to the scope's own concurrency; set limits.concurrency beside it")
 	}
 	// admission_limit has no default: unset (zero) is no cap, and a scope
 	// may set one where no ancestor does.
@@ -1480,7 +1490,7 @@ func (v *validator) snapshot() *Snapshot {
 		id := domain.ID(sc.ID)
 		s.Order = append(s.Order, id)
 		s.Scopes[id] = &EffectiveScope{ID: id, ParentID: domain.ID(sc.Parent), Name: sc.Name, Enabled: e.enabled,
-			Concurrency: e.concurrency, AdmissionLimit: e.admission, FinishFirst: e.finishFirst, Authorization: e.auth, IsolationScope: domain.ID(e.isolationScope),
+			Concurrency: e.concurrency, FinishingSlots: e.finishing, AdmissionLimit: e.admission, FinishFirst: e.finishFirst, Authorization: e.auth, IsolationScope: domain.ID(e.isolationScope),
 			Bindings: e.activeBindings(), Routes: e.routes.active(), Extensions: e.extensions.active(), SecretRefs: e.refs, Source: sc.Source,
 			EntryOperations: slices.Clone(e.entryOps)}
 	}
@@ -1787,6 +1797,7 @@ type ScopeMetadata struct {
 	Enabled bool `json:"enabled"`
 	Limits  struct {
 		Concurrency    int `json:"concurrency"`
+		FinishingSlots int `json:"finishing_slots,omitempty"`
 		AdmissionLimit int `json:"admission_limit"`
 	} `json:"limits"`
 	FinishFirst   bool                   `json:"finish_first,omitempty"`
@@ -1803,7 +1814,7 @@ func (s *Snapshot) DomainScopes() []domain.Scope {
 		e := s.Scopes[id]
 		meta := ScopeMetadata{Enabled: e.Enabled, FinishFirst: e.FinishFirst, Authorization: e.Authorization,
 			Bindings: map[string]bindingMeta{}, Routes: map[string]routeMeta{}, Extensions: slices.Clone(e.Extensions)}
-		meta.Limits.Concurrency, meta.Limits.AdmissionLimit = e.Concurrency, e.AdmissionLimit
+		meta.Limits.Concurrency, meta.Limits.FinishingSlots, meta.Limits.AdmissionLimit = e.Concurrency, e.FinishingSlots, e.AdmissionLimit
 		if meta.Extensions == nil {
 			meta.Extensions = []Extension{}
 		}

@@ -278,6 +278,33 @@ func TestOwnCommentIsHistory(t *testing.T) {
 	}
 }
 
+// Only passing checks are finishing news (RouteDecision.Finishing): anything
+// else for the issue's agent may ask for more work.
+func TestRouteMarksFinishingNews(t *testing.T) {
+	meta, _ := json.Marshal(map[string]any{"extensions": []map[string]any{{"type": "bitbucket", "config": json.RawMessage(entry)}}})
+	scope := domain.Scope{ID: "proj", Config: domain.Payload{Data: meta}}
+	key := domain.CorrelationKey{Source: "jira/acme/proj", ExternalID: "issue/PROJ-7"}
+	for _, tc := range []struct {
+		typ       string
+		finishing bool
+	}{
+		{bitbucket.TypeChecksPassed, true},
+		{bitbucket.TypeChecksFailed, false},
+		{bitbucket.TypePullMerged, false},
+		{bitbucket.TypePullClosed, false},
+		{bitbucket.TypeCommentHuman, false},
+		{bitbucket.TypeCommentAgent, false},
+	} {
+		data, _ := json.Marshal(bitbucket.CommentPayload{Author: "alice", Body: "Rename it."})
+		e := domain.Event{Type: tc.typ, Source: "bitbucket/acme/app", CorrelationKey: &key, Data: domain.Payload{Data: data}}
+		d, err := bitbucket.Route{}.Match(context.Background(), extension.RouteInput{Event: domain.AcceptedEvent{Event: e}, Scope: scope,
+			Work: &domain.Work{ID: "w1", CorrelationKeys: []domain.CorrelationKey{key}}})
+		if err != nil || !d.Match || d.Finishing != tc.finishing {
+			t.Errorf("%s: %+v %v, want finishing %v", tc.typ, d, err, tc.finishing)
+		}
+	}
+}
+
 func jsonInt(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 func TestWebhookHandlerAndEnsureWebhook(t *testing.T) {

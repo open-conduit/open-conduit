@@ -17,6 +17,18 @@ type StartFirst struct {
 	Binding string
 }
 
+// startPlace is where Work comes in the order of starts: by the StartFirst
+// entry it matches, then by when its oldest unread input was accepted.
+type startPlace struct {
+	id    domain.ID
+	rank  int
+	since uint64
+}
+
+func (a startPlace) compare(b startPlace) int {
+	return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.since, b.since), cmp.Compare(a.id, b.id))
+}
+
 // StartOrderInTx splits the ready Work of works into the Work with unread
 // input, in the order a pass of starts should claim it, the held Work, which
 // no claim would start, in that same order, the Work whose scope isn't
@@ -41,13 +53,8 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOr
 	if err != nil {
 		return nil, err
 	}
-	out := &StartOrder{finishing: map[domain.ID]finishing{}, unread: map[domain.ID]map[domain.ID]int{}}
-	type waiting struct {
-		id    domain.ID
-		rank  int
-		since uint64
-	}
-	var order, waits []waiting
+	out := &StartOrder{orders: map[domain.ID]finishFirstWork{}, unread: map[domain.ID]map[domain.ID]int{}, places: map[domain.ID]startPlace{}}
+	var order, waits []startPlace
 	chains := map[domain.ID][]domain.ID{}
 	chainOf := func(scope domain.ID) ([]domain.ID, error) {
 		chain, ok := chains[scope]
@@ -102,15 +109,17 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOr
 			rank = i
 			break
 		}
+		place := startPlace{w.ID, rank, oldest.Sequence}
+		out.places[w.ID] = place
 		if held[identity(string(w.ID))] {
-			waits = append(waits, waiting{w.ID, rank, oldest.Sequence})
+			waits = append(waits, place)
 			continue
 		}
 		if key := identity(string(w.ID)); returned[key] > 0 && returned[key] == queued[key].count {
 			out.Failed = append(out.Failed, w.ID)
 			continue
 		}
-		order = append(order, waiting{w.ID, rank, oldest.Sequence})
+		order = append(order, place)
 		if finish == nil {
 			continue
 		}
@@ -125,7 +134,7 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOr
 		if !ok {
 			continue
 		}
-		out.finishing[w.ID] = f
+		out.orders[w.ID] = f
 		if f.started {
 			if out.unread[f.root] == nil {
 				out.unread[f.root] = map[domain.ID]int{}
@@ -133,10 +142,8 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOr
 			out.unread[f.root][""]++
 		}
 	}
-	sorted := func(works []waiting) (ids []domain.ID) {
-		slices.SortFunc(works, func(a, b waiting) int {
-			return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.since, b.since), cmp.Compare(a.id, b.id))
-		})
+	sorted := func(works []startPlace) (ids []domain.ID) {
+		slices.SortFunc(works, startPlace.compare)
 		for _, w := range works {
 			ids = append(ids, w.id)
 		}

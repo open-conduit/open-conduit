@@ -327,16 +327,16 @@ func (s *Server) interruptWork(c *call, in *wireControlRequest) (int, *wireExecu
 	return 202, &wireExecutionControl{EventID: string(event), WorkID: c.params[0], ExecutionID: string(execution)}, nil
 }
 
-func (s *Server) releaseWork(c *call, in *wireControlRequest) (int, *wireWorkControl, error) {
+func (s *Server) releaseWork(c *call, in *wireControlRequest) (int, *wireRelease, error) {
 	rev, reason, err := s.control(c, in)
 	if err != nil {
 		return 0, nil, err
 	}
-	event, err := s.o.Control.ReleaseWork(c.ctx, domain.ID(c.params[0]), rev, reason, c.key)
+	released, err := s.o.Control.ReleaseWork(c.ctx, domain.ID(c.params[0]), rev, reason, c.key)
 	if err != nil {
 		return 0, nil, err
 	}
-	return 202, &wireWorkControl{EventID: string(event), WorkID: c.params[0]}, nil
+	return 202, &wireRelease{EventID: string(released.EventID), WorkID: c.params[0], AheadOf: released.AheadOf}, nil
 }
 
 // attachWork returns the attach command for held Work with no live attempt.

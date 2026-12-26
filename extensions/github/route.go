@@ -420,7 +420,7 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 	}
 	switch e.Type {
 	case TypeIssueClosed, TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
-		return extension.RouteDecision{Match: true, Reason: "news for the issue's agent"}
+		return extension.RouteDecision{Match: true, Finishing: e.Type == TypeChecksPassed, Reason: "news for the issue's agent"}
 	case TypeHoldReleased:
 		if in.Event.Event.WorkID != in.Work.ID {
 			return extension.Skip("released for other Work")
@@ -496,7 +496,7 @@ func (r Route) ownedNews(in extension.RouteInput) extension.RouteDecision {
 	var d extension.RouteDecision
 	switch e.Type {
 	case TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
-		d = extension.RouteDecision{Match: true, Reason: "news of a PR this Work opened"}
+		d = extension.RouteDecision{Match: true, Finishing: e.Type == TypeChecksPassed, Reason: "news of a PR this Work opened"}
 	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
 		d = r.commentNews(in, s)
 	default:
@@ -515,7 +515,9 @@ func (r Route) ownedNews(in extension.RouteInput) extension.RouteDecision {
 // edited or not: any other version (domain.Event.Revises) is not, whichever
 // order they arrive in. A person's comment renews spent retries
 // (RouteDecision.Renew) when admit.authors admits them, the authority that
-// starts Work. An agent's never does.
+// starts Work. An agent's never does. An approval asks for no change, so it
+// is finishing news (RouteDecision.Finishing); the inline comments that came
+// with it are Events of their own, which aren't.
 func (r Route) commentNews(in extension.RouteInput, s Settings) extension.RouteDecision {
 	e := in.Event.Event
 	var p CommentPayload
@@ -541,7 +543,7 @@ func (r Route) commentNews(in extension.RouteInput, s Settings) extension.RouteD
 	return extension.RouteDecision{Match: true, Renew: e.Type == TypeCommentHuman && p.Standing == StandingAuthor,
 		// A bot is heard only because the operator named it, so no wait
 		// needs to list its comments.
-		Wake: e.Type == TypeCommentBot, Reason: "a comment for the agent"}
+		Wake: e.Type == TypeCommentBot, Finishing: p.approves(), Reason: "a comment for the agent"}
 }
 
 // unheard says why a comment is not input, and the setting that would make
@@ -634,7 +636,8 @@ func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.Rout
 		return extension.Skip("not a PR's own Work")
 	}
 	// The same news an issue's Work hears about its PRs, and new versions
-	// of the open PR (a push, a retitle, a draft change) as well.
+	// of the open PR (a push, a retitle, a draft change) as well. Passing
+	// checks finish nothing here: a reviewer may be waiting for them to begin.
 	switch e.Type {
 	case TypeClaimRequested:
 		return extension.Skip("the PR already has Work")

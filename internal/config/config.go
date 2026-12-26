@@ -553,7 +553,11 @@ type Connection struct {
 	Config     json.RawMessage
 	SecretRefs map[string]string
 }
-type Limits struct{ Concurrency, AdmissionLimit int } // zero means not narrowed
+
+// Limits are a scope's own limits; zero means not narrowed. FinishingSlots
+// come on top of Concurrency, which must be set with it.
+type Limits struct{ Concurrency, FinishingSlots, AdmissionLimit int }
+
 type ScopeConfig struct {
 	ID, Name, Parent string
 	Enabled          bool
@@ -1175,8 +1179,9 @@ func (c *checker) scope(n *node, path string) ScopeConfig {
 	if e := n.field("enabled"); e != nil {
 		out.Enabled, _ = c.boolean(e, path+"/enabled")
 	}
-	if l := n.field("limits"); l != nil && c.object(l, path+"/limits", nil, "concurrency", "admission_limit") {
+	if l := n.field("limits"); l != nil && c.object(l, path+"/limits", nil, "concurrency", "finishing_slots", "admission_limit") {
 		out.Limits.Concurrency, _ = c.integer(l.field("concurrency"), path+"/limits/concurrency")
+		out.Limits.FinishingSlots, _ = c.integer(l.field("finishing_slots"), path+"/limits/finishing_slots")
 		out.Limits.AdmissionLimit, _ = c.integer(l.field("admission_limit"), path+"/limits/admission_limit")
 	}
 	if f := n.field("finish_first"); f != nil {
@@ -1468,6 +1473,9 @@ func (d *Document) normalized(redact bool) any {
 		limits := map[string]any{}
 		if sc.Limits.Concurrency > 0 {
 			limits["concurrency"] = sc.Limits.Concurrency
+		}
+		if sc.Limits.FinishingSlots > 0 {
+			limits["finishing_slots"] = sc.Limits.FinishingSlots
 		}
 		if sc.Limits.AdmissionLimit > 0 {
 			limits["admission_limit"] = sc.Limits.AdmissionLimit

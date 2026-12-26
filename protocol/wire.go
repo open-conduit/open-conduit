@@ -664,6 +664,10 @@ type RouteDecision struct {
 	// Wake, on a match that queues the Event, wakes the Work from any Wait,
 	// whatever it matches (extension.RouteDecision.Wake).
 	Wake bool `json:"wake,omitempty"`
+	// Finishing, on a match that queues the Event, says it asks for no more
+	// work, so its turn may use a finishing slot of the scope
+	// (extension.RouteDecision.Finishing).
+	Finishing bool `json:"finishing,omitempty"`
 }
 
 func fromGrants(gs []domain.BindingGrant) []BindingGrant {
@@ -683,7 +687,7 @@ func toGrants(gs []BindingGrant) []domain.BindingGrant {
 }
 
 func FromRouteDecision(d extension.RouteDecision) RouteDecision {
-	out := RouteDecision{Match: d.Match, CreateID: string(d.CreateID), Kind: d.Kind, AttachKeys: fromKeys(d.AttachKeys), Reason: d.Reason, Display: FromDisplay(d.Display), Grants: d.Grants, Successor: d.Successor, Deliver: string(d.Deliver), Renew: d.Renew, Wake: d.Wake}
+	out := RouteDecision{Match: d.Match, CreateID: string(d.CreateID), Kind: d.Kind, AttachKeys: fromKeys(d.AttachKeys), Reason: d.Reason, Display: FromDisplay(d.Display), Grants: d.Grants, Successor: d.Successor, Deliver: string(d.Deliver), Renew: d.Renew, Wake: d.Wake, Finishing: d.Finishing}
 	if d.Context.Schema != "" || len(d.Context.Data) > 0 {
 		c := FromPayload(d.Context)
 		out.Context = &c
@@ -691,7 +695,7 @@ func FromRouteDecision(d extension.RouteDecision) RouteDecision {
 	return out
 }
 func (d RouteDecision) Extension() extension.RouteDecision {
-	out := extension.RouteDecision{Match: d.Match, CreateID: domain.ID(d.CreateID), Kind: d.Kind, AttachKeys: toKeys(d.AttachKeys), Reason: d.Reason, Display: d.Display.Domain(), Grants: d.Grants, Successor: d.Successor, Deliver: extension.RouteDelivery(d.Deliver), Renew: d.Renew, Wake: d.Wake}
+	out := extension.RouteDecision{Match: d.Match, CreateID: domain.ID(d.CreateID), Kind: d.Kind, AttachKeys: toKeys(d.AttachKeys), Reason: d.Reason, Display: d.Display.Domain(), Grants: d.Grants, Successor: d.Successor, Deliver: extension.RouteDelivery(d.Deliver), Renew: d.Renew, Wake: d.Wake, Finishing: d.Finishing}
 	if d.Context != nil {
 		out.Context = d.Context.Domain()
 	}

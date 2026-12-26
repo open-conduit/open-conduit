@@ -1609,6 +1609,68 @@ func TestAdmissionLimitOptIn(t *testing.T) {
 	}
 }
 
+// TestFinishingSlots: a scope's limits.finishing_slots go with the concurrency
+// beside them, so a descendant that sets no concurrency has its parent's and
+// one that does has only its own. The two together stay within what the parent
+// allows, and a config without them normalizes as before.
+func TestFinishingSlots(t *testing.T) {
+	base := generic(t, example(t, "inheritance"))
+	parse := func(parent, child map[string]any) (*Snapshot, error) {
+		m := clone(t, base)
+		for i, limits := range []map[string]any{parent, child} {
+			if limits != nil {
+				scope(m, i)["limits"] = limits
+			}
+		}
+		return Validate(encode(t, m), registry())
+	}
+	plain, err := parse(map[string]any{"concurrency": 2}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain.Normalized), "finishing_slots") {
+		t.Fatal("a config without finishing_slots normalized it, changing its hash")
+	}
+	for name, tc := range map[string]struct {
+		parent, child map[string]any
+		slots         [2]int
+	}{
+		"inherited with the limit":     {map[string]any{"concurrency": 2, "finishing_slots": 1}, nil, [2]int{1, 1}},
+		"not kept beside its own":      {map[string]any{"concurrency": 2, "finishing_slots": 1}, map[string]any{"concurrency": 2}, [2]int{1, 0}},
+		"its own":                      {map[string]any{"concurrency": 3}, map[string]any{"concurrency": 2, "finishing_slots": 1}, [2]int{0, 1}},
+		"as many as settings leave it": {map[string]any{"concurrency": 1, "finishing_slots": 3}, nil, [2]int{3, 3}},
+	} {
+		s, err := parse(tc.parent, tc.child)
+		if err == nil {
+			s, err = Validate(s.Normalized, registry())
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := [2]int{s.Scopes["parent"].FinishingSlots, s.Scopes["child"].FinishingSlots}; got != tc.slots {
+			t.Errorf("%s: %v, want %v", name, got, tc.slots)
+		}
+	}
+	for name, tc := range map[string]struct {
+		parent, child map[string]any
+		want          string
+	}{
+		"more than settings.concurrency": {map[string]any{"concurrency": 4, "finishing_slots": 1}, nil, "scopes/0/limits/finishing_slots: limit_widening"},
+		"more than the parent":           {map[string]any{"concurrency": 2, "finishing_slots": 1}, map[string]any{"concurrency": 2, "finishing_slots": 2}, "scopes/1/limits/finishing_slots: limit_widening"},
+		"no concurrency beside it":       {map[string]any{"finishing_slots": 1}, nil, "scopes/0/limits/finishing_slots: missing_field"},
+		"none":                           {map[string]any{"concurrency": 2, "finishing_slots": 0}, nil, "scopes/0/limits/finishing_slots: invalid_value"},
+	} {
+		_, err := parse(tc.parent, tc.child)
+		var got []string
+		for _, d := range diagnostics(t, err) {
+			got = append(got, d.Path+": "+d.Code)
+		}
+		if !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("%s: %v, want %s", name, got, tc.want)
+		}
+	}
+}
+
 // TestFinishFirst: a scope's finish_first reaches its descendants, which
 // can't turn it off, and a config without it normalizes as before.
 func TestFinishFirst(t *testing.T) {

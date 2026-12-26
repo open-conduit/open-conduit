@@ -23,4 +23,18 @@ func TestScopeLimits(t *testing.T) {
 	if got := scopeLimits(s); !maps.Equal(got, want) {
 		t.Fatalf("scope limits %v, want %v", got, want)
 	}
+	if got := finishingSlots(s); len(got) != 0 {
+		t.Fatalf("finishing slots nobody set: %v", got)
+	}
+	// "inherit" has the team's slots with its limit. "own" set the same limit
+	// with none, which the team's slots must not loosen.
+	s.Scopes["team"].FinishingSlots, s.Scopes["inherit"].FinishingSlots = 1, 1
+	s.Scopes["own"] = &config.EffectiveScope{ID: "own", ParentID: "team", Concurrency: 2}
+	want["own"] = 2
+	if got := scopeLimits(s); !maps.Equal(got, want) {
+		t.Fatalf("scope limits %v, want %v", got, want)
+	}
+	if got, want := finishingSlots(s), map[domain.ID]int{"team": 1}; !maps.Equal(got, want) {
+		t.Fatalf("finishing slots %v, want %v", got, want)
+	}
 }

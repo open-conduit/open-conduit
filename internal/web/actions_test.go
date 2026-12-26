@@ -53,6 +53,26 @@ func TestStartPastStartedWork(t *testing.T) {
 	}
 }
 
+// Starting new Work without waiting for started Work says how much of it that
+// passes, when it passes any.
+func TestReleaseSaysWhatItPasses(t *testing.T) {
+	f, s, h := setup(t)
+	f.work["wrk_1"] = client.Work{ID: "wrk_1", State: "ready", Revision: "7", ScopeID: "scope_a"}
+	for ahead, want := range map[int]string{0: " no longer waits for started Work.", 2: " starts ahead of 2 started Work waiting for a slot."} {
+		f.aheadOf = ahead
+		w := do(h, "POST", "/work/release", url.Values{"csrf": {s.csrf}, "work": {"wrk_1"}}, s)
+		said := ""
+		for _, c := range w.Result().Cookies() {
+			if c.Name == flashCookie {
+				said, _ = url.QueryUnescape(c.Value)
+			}
+		}
+		if w.Code != http.StatusSeeOther || !strings.Contains(said, want) {
+			t.Fatalf("ahead of %d: %d %q, want %q", ahead, w.Code, said, want)
+		}
+	}
+}
+
 func TestControlsFollowTheRuntimeRules(t *testing.T) {
 	failed := boundRun("w1", 1, "failed", "agent")
 	failed.Retry = &client.RetryStatus{FailureCount: 3, Blocked: true, Exhausted: true}

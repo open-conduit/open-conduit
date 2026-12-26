@@ -1817,6 +1817,8 @@ export type RouteInput = Infer<typeof RouteInput>;
  * replaces what the Work shows. deliver is absent to queue the Event on
  * the route's binding, "none" to only attach, "current" to queue it on the
  * binding the Work runs on. wake wakes waiting Work whatever it waits for.
+ * finishing says the Event asks for no more work, so its turn may use one of
+ * the scope's finishing slots; never set it for input that may ask for changes.
  */
 export const RouteDecision = t.object(
   {
@@ -1832,6 +1834,7 @@ export const RouteDecision = t.object(
     deliver: t.optional(t.string()),
     renew: t.optional(t.boolean()),
     wake: t.optional(t.boolean()),
+    finishing: t.optional(t.boolean()),
   },
   open,
 );

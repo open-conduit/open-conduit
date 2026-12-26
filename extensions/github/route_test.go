@@ -228,6 +228,51 @@ func TestRouteInputSelection(t *testing.T) {
 	}
 }
 
+// Only an approval, and passing checks on a PR the Work made, are finishing
+// news (RouteDecision.Finishing). Anything that may ask for changes isn't, nor
+// are passing checks to a PR's own Work, whose review may begin with them.
+func TestRouteMarksFinishingNews(t *testing.T) {
+	scope := scopeWith(t, `{"namespace":"`+ns+`","scope":"eng","repo":"`+repo+`","track_pull_requests":true}`)
+	issue := &domain.Work{ID: "work/1", Kind: gh.WorkKind, ScopeID: "eng", CorrelationKeys: []domain.CorrelationKey{{Source: ns, ExternalID: "issue/5"}}}
+	opened := &domain.Work{ID: "work/2", Kind: "slack.thread", ScopeID: "eng", CorrelationKeys: []domain.CorrelationKey{{Source: ns, ExternalID: "pr/6"}}}
+	pull := &domain.Work{ID: "work/3", Kind: gh.WorkKindPull, ScopeID: "eng", CorrelationKeys: []domain.CorrelationKey{{Source: ns, ExternalID: "pull_request/6"}}}
+	review := func(state, body string) gh.CommentPayload {
+		return gh.CommentPayload{Author: "alice", Kind: gh.KindReview, State: state, Body: body}
+	}
+	for _, tc := range []struct {
+		name, typ string
+		p         any
+		// issue is the answer for the Work of the PR's issue and for Work
+		// that opened the PR without one; pull for the PR's own Work.
+		issue, pull bool
+	}{
+		{"checks passed", gh.TypeChecksPassed, struct{}{}, true, false},
+		{"approved, from the API", gh.TypeCommentHuman, review("APPROVED", "Good."), true, true},
+		{"approved, from a webhook", gh.TypeCommentAgent, review("approved", "Good."), true, true},
+		{"changes requested", gh.TypeCommentHuman, review("CHANGES_REQUESTED", "Rename it."), false, false},
+		{"reviewed", gh.TypeCommentHuman, review("COMMENTED", "Why this offset?"), false, false},
+		{"an inline comment", gh.TypeCommentHuman, gh.CommentPayload{Author: "alice", Kind: gh.KindReviewComment, State: "APPROVED", Body: "Rename it."}, false, false},
+		{"a comment", gh.TypeCommentHuman, gh.CommentPayload{Author: "alice", Kind: gh.KindIssue, Body: "approved"}, false, false},
+		{"checks failed", gh.TypeChecksFailed, struct{}{}, false, false},
+		{"no checks", gh.TypeChecksNone, struct{}{}, false, false},
+		{"checks missing", gh.TypeChecksMissing, struct{}{}, false, false},
+		{"conflicts", gh.TypePullConflicts, struct{}{}, false, false},
+		{"merged", gh.TypePullMerged, struct{}{}, false, false},
+	} {
+		for _, on := range []struct {
+			work   *domain.Work
+			key    string
+			config string
+			want   bool
+		}{{issue, "issue/5", `{}`, tc.issue}, {opened, "pr/6", `{}`, tc.issue}, {pull, "pull_request/6", `{"claim":"pull_requests"}`, tc.pull}} {
+			d := matchRoute(t, scope, on.config, event(tc.typ, on.key, gh.SchemaComment, tc.p), on.work)
+			if !d.Match || d.Finishing != on.want {
+				t.Errorf("%s for %s: %+v, want finishing %v", tc.name, on.work.Kind, d, on.want)
+			}
+		}
+	}
+}
+
 // A GitHub issue's Work says what it is: the issue's title, number, author
 // and link, then the link of a PR whose input reaches it.
 func TestRouteDisplay(t *testing.T) {

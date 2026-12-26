@@ -386,6 +386,9 @@ type ControlResult struct {
 	// RoutedEventID is the Event an Event skip or reroute routes: the Event
 	// itself, or the copy a reroute accepted.
 	RoutedEventID string `json:"routed_event_id,omitempty"`
+	// AheadOf is how much started Work waiting for a slot a release of new
+	// Work past finish_first puts it ahead of.
+	AheadOf int `json:"ahead_of,omitempty"`
 }
 type Detail struct {
 	Path    string `json:"path"`

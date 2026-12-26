@@ -111,6 +111,7 @@ type operatorPayload struct {
 	Previous   []string        `json:"previous,omitempty"`
 	Generation string          `json:"generation,omitempty"`
 	Sources    []string        `json:"sources,omitempty"`
+	AheadOf    int             `json:"ahead_of,omitempty"`
 }
 
 func operatorData(schema string, p operatorPayload) domain.Payload {
@@ -387,20 +388,36 @@ func (c *Control) ClearContinuity(ctx context.Context, workID domain.ID, expecte
 	return event, err
 }
 
+// Release is what ReleaseWork did: the Event that records it, and how much
+// started Work the released Work now comes ahead of (passedByInTx).
+type Release struct {
+	EventID domain.ID
+	AheadOf int
+}
+
 // ReleaseWork removes an operator hold; queued input then starts normally.
 // New Work that waits for its scope's started Work (finish first) has no
-// hold: releasing it lets its first attempt start past that.
-func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected domain.Revision, reason, key string) (event domain.ID, err error) {
+// hold: releasing it lets its first attempt start past that. It keeps its
+// place in the order of starts, by its oldest unread input, so it may take a
+// slot started Work is waiting for: AheadOf says how much.
+func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected domain.Revision, reason, key string) (out Release, err error) {
 	if !validDelivery(key) {
-		return "", storage.ErrInvalid
+		return out, storage.ErrInvalid
 	}
 	delivery := "release/" + key
+	var event domain.ID
 	err = c.transact(ctx, func(tx storage.Tx) error {
+		out = Release{}
 		if old, dup, e := prior(tx, delivery); e != nil || dup {
 			if e == nil && old.Event.WorkID != workID {
 				return storage.ErrConflict
 			}
-			event = old.Event.ID
+			// The same request again answers as it did.
+			var p operatorPayload
+			if e == nil {
+				e = json.Unmarshal(old.Event.Data.Data, &p)
+			}
+			out = Release{EventID: old.Event.ID, AheadOf: p.AheadOf}
 			return e
 		}
 		w, e := tx.Work(workID)
@@ -421,10 +438,15 @@ func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected do
 			} else if !waits {
 				return ErrHeld
 			}
-			event, e = c.controlEvent(ctx, tx, w, delivery, domain.EventManualRelease, operatorData("core.manual.release.v1", operatorPayload{Reason: reason, Revision: acted}))
+			ahead, e := c.scheduler.passedByInTx(tx, w)
 			if e != nil {
 				return e
 			}
+			event, e = c.controlEvent(ctx, tx, w, delivery, domain.EventManualRelease, operatorData("core.manual.release.v1", operatorPayload{Reason: reason, Revision: acted, AheadOf: ahead}))
+			if e != nil {
+				return e
+			}
+			out = Release{EventID: event, AheadOf: ahead}
 			if e = passFinishFirstInTx(tx, w.ID, event); e != nil {
 				return e
 			}
@@ -446,10 +468,26 @@ func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected do
 		} else if open {
 			return ErrTerminalOpen
 		}
-		event, e = c.controlEvent(ctx, tx, w, delivery, domain.EventManualRelease, operatorData("core.manual.release.v1", operatorPayload{Reason: reason, Revision: acted}))
+		// Releasing an admission hold admits the Work now, past the
+		// limit that held it, and past finish first, which would only make
+		// the operator release it again.
+		var past bool
+		var ahead int
+		if h.Kind == HoldKindAdmission {
+			if past, e = c.scheduler.finishFirstWaitsInTx(tx, w); e != nil {
+				return e
+			}
+			if past {
+				if ahead, e = c.scheduler.passedByInTx(tx, w); e != nil {
+					return e
+				}
+			}
+		}
+		event, e = c.controlEvent(ctx, tx, w, delivery, domain.EventManualRelease, operatorData("core.manual.release.v1", operatorPayload{Reason: reason, Revision: acted, AheadOf: ahead}))
 		if e != nil {
 			return e
 		}
+		out = Release{EventID: event, AheadOf: ahead}
 		// Releasing a budget hold lets the next turn start past the limits
 		// that held it; the one after is checked again.
 		if h.Kind == HoldKindBudget {
@@ -457,18 +495,11 @@ func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected do
 				return e
 			}
 		}
-		// Releasing an admission hold admits the Work now, past the
-		// limit that held it, and past finish first, which would only make
-		// the operator release it again.
 		if h.Kind == HoldKindAdmission {
 			if e = admitInTx(tx, c.now(), w.ID, event); e != nil {
 				return e
 			}
-			waits, e := c.scheduler.finishFirstWaitsInTx(tx, w)
-			if e != nil {
-				return e
-			}
-			if waits {
+			if past {
 				if e = passFinishFirstInTx(tx, w.ID, event); e != nil {
 					return e
 				}

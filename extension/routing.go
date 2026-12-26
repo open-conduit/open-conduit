@@ -93,6 +93,16 @@ type RouteDecision struct {
 	// can't leave them unanswered. It lifts no hold and no causal refusal.
 	// With DeliverNone, or on Work that isn't waiting, it means nothing.
 	Wake bool
+	// Finishing, on a match that queues the Event, says it asks for no more
+	// work: all the Work has to do is take it in and finish what it handed
+	// back, such as news that what it made was accepted. A turn of started
+	// Work whose every unread input says so may use one of its scope's
+	// finishing slots (limits.finishing_slots) while longer turns fill the
+	// scope. It is a forecast, made before the turn: a handler sets it only
+	// where the Event itself says so, and never for input that may ask for
+	// changes, because a turn that proves long keeps the slot until it ends.
+	// With DeliverNone it means nothing.
+	Finishing bool
 }
 
 // RouteDelivery is what a matching route does with the Event (RouteDecision.Deliver).

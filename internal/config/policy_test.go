@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,6 +74,33 @@ func TestPolicyRefusesAStoredGenerationButClampsItsCeilings(t *testing.T) {
 	}
 	if plain, _ := Validate([]byte(policyConfig), Registry{}); plain.Hash != s.Hash {
 		t.Fatal("clamping changed the stored document's hash")
+	}
+}
+
+// A ceiling on what a scope runs covers its finishing slots: an apply that
+// would go over it is refused, and a stored generation runs within it.
+func TestPolicyCeilingCoversFinishingSlots(t *testing.T) {
+	config := []byte(`{"version":1,"settings":{"concurrency":8},"connections":[],
+ "scopes":[{"id":"root","name":"Root","limits":{"concurrency":2,"finishing_slots":2}},{"id":"child","name":"Child","parent":"root"}]}`)
+	for _, tc := range []struct{ ceiling, concurrency, slots, clamps int }{{4, 2, 2, 0}, {3, 2, 1, 1}, {1, 1, 0, 2}} {
+		reg := Registry{Policy: mustPolicy(t, fmt.Sprintf(`{"version":1,"limits":{"scope_concurrency":%d}}`, tc.ceiling))}
+		if _, err := Validate(config, reg); (err == nil) != (tc.clamps == 0) {
+			t.Errorf("an apply under a ceiling of %d: %v", tc.ceiling, err)
+		} else if tc.ceiling == 3 && denied(t, err)["scopes/0/limits/finishing_slots"] == "" {
+			t.Errorf("an apply over a ceiling of %d doesn't name finishing_slots: %v", tc.ceiling, err)
+		}
+		s, err := ValidateStored(config, reg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []domain.ID{"root", "child"} {
+			if sc := s.Scopes[id]; sc.Concurrency != tc.concurrency || sc.FinishingSlots != tc.slots {
+				t.Errorf("%s under a ceiling of %d runs %d and %d to finish, want %d and %d", id, tc.ceiling, sc.Concurrency, sc.FinishingSlots, tc.concurrency, tc.slots)
+			}
+		}
+		if len(s.PolicyClamps) != tc.clamps {
+			t.Errorf("under a ceiling of %d: %q, want %d", tc.ceiling, s.PolicyClamps, tc.clamps)
+		}
 	}
 }
 

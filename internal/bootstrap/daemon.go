@@ -1071,7 +1071,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		Owner: d.owner, LeaseDuration: d.o.LeaseDuration, Generation: c.generation,
 		Executors: executors, HistoricalExecutors: history, EventArchive: d.eventArchive(),
 		GlobalLimit: set.Concurrency, ExecutorPools: pools, PoolLimits: map[string]int{jobPool: set.JobConcurrency},
-		ScopeLimits: scopeLimits(s), AdmissionLimits: admissionLimits(s), StartFirst: startFirst(s), FinishFirst: finishFirst(s), Pause: d.pace.pause, Retry: runtime.RetryPolicy{Delays: delays}, CausalLimits: limits,
+		ScopeLimits: scopeLimits(s), FinishingSlots: finishingSlots(s), AdmissionLimits: admissionLimits(s), StartFirst: startFirst(s), FinishFirst: finishFirst(s), Pause: d.pace.pause, Retry: runtime.RetryPolicy{Delays: delays}, CausalLimits: limits,
 		Timeout:  time.Duration(set.TimeoutSeconds) * time.Second,
 		Toolbelt: belt, ToolbeltEndpoints: d.endpoints.Serve, ToolbeltDir: d.o.ToolbeltDir, NoToolbelt: d.toolbeltGap(), NotRunning: d.launchWaitsFor, PlaybookDir: d.pluginDir(), Secrets: d.configs.Secrets(d.resolver), Served: &d.served, Environment: d.runEnvironment,
 		Resources: d.bindResources, Sandbox: d.bindSandbox, Container: d.bindContainer, Isolation: d.configs.Isolation, Signalled: d.containerSignalled, KeptExecutions: set.KeptExecutions, KeptFinished: keptFinished(set.KeptFinishedDays), Artifacts: d.artifacts,
@@ -1146,17 +1146,31 @@ func finishFirst(s *config.Snapshot) map[domain.ID]bool {
 }
 
 // scopeLimits gives the scheduler each scope whose limits.concurrency
-// narrows its parent's (or settings.concurrency at the root). The scheduler
-// checks every ancestor, so an inherited limit needs no entry of its own.
+// narrows its parent's (or settings.concurrency at the root), or whose
+// limits.finishing_slots do. The scheduler checks every ancestor, so an
+// inherited limit needs no entry of its own.
 func scopeLimits(s *config.Snapshot) map[domain.ID]int {
 	out := map[domain.ID]int{}
 	for id, sc := range s.Scopes {
-		inherited := s.Settings.Concurrency
+		inherited, slots := s.Settings.Concurrency, 0
 		if p, ok := s.Scopes[sc.ParentID]; ok {
-			inherited = p.Concurrency
+			inherited, slots = p.Concurrency, p.FinishingSlots
 		}
-		if sc.Concurrency > 0 && sc.Concurrency < inherited {
+		if sc.Concurrency > 0 && (sc.Concurrency < inherited || sc.FinishingSlots < slots) {
 			out[id] = sc.Concurrency
+		}
+	}
+	return out
+}
+
+// finishingSlots gives the scheduler limits.finishing_slots of each scope
+// scopeLimits gives it a limit for. An inherited one is its ancestor's to
+// apply, as the limit is.
+func finishingSlots(s *config.Snapshot) map[domain.ID]int {
+	out := map[domain.ID]int{}
+	for id := range scopeLimits(s) {
+		if n := s.Scopes[id].FinishingSlots; n > 0 {
+			out[id] = n
 		}
 	}
 	return out

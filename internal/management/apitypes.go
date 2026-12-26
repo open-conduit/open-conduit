@@ -59,6 +59,14 @@ type wireWorkControl struct {
 	WorkID  string `json:"work_id"`
 }
 
+// wireRelease is a release of Work accepted. AheadOf is how much started Work
+// waiting for a slot new Work released past finish_first now comes ahead of.
+type wireRelease struct {
+	EventID string `json:"event_id"`
+	WorkID  string `json:"work_id"`
+	AheadOf int    `json:"ahead_of,omitempty"`
+}
+
 // wireExecutionControl is a control on an attempt accepted.
 type wireExecutionControl struct {
 	EventID     string `json:"event_id"`
