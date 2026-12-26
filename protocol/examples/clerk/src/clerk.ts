@@ -247,7 +247,20 @@ export function build(o: Options = {}) {
     .setup({
       type: "clerk",
       summary: "Add a scope whose Work may propose configuration",
-      usage: "open-conduit init clerk [--scope ID] [--approve POINTER]...",
+      usage: "[--scope ID] [--approve POINTER]...",
+      flags: [
+        {
+          name: "scope",
+          value: "ID",
+          summary: "the ID of the scope this adds; left out, init asks for it",
+        },
+        {
+          name: "approve",
+          value: "POINTER",
+          summary:
+            "approve changes at or under this JSON pointer in advance; give it once for each",
+        },
+      ],
       run: async (args, host) => {
         const a = parseArgs(args);
         let scope = a.scope;

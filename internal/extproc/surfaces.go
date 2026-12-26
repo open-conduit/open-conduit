@@ -1459,7 +1459,7 @@ func (r *Remote) Setup() (extension.Setup, bool) {
 	if d == nil {
 		return nil, false
 	}
-	return remoteSetup{r: r, info: extension.SetupInfo{Type: d.Type, Summary: d.Summary, Usage: d.Usage, FirstRun: d.FirstRun}}, true
+	return remoteSetup{r: r, info: d.Info()}, true
 }
 
 type remoteSetup struct {

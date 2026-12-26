@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"slices"
+	"strings"
 )
 
 // Setup is optional for an extension: it adds what the extension needs to a
@@ -29,10 +32,51 @@ type SetupInfo struct {
 	Summary string
 	// Usage is a one-line flag synopsis for help output.
 	Usage string
+	// Flags say what each flag does, in the order `init <Type> --help`
+	// lists them (SetupFlags reads them from a FlagSet). They are optional:
+	// without them the help prints Usage alone.
+	Flags []SetupFlag
 	// FirstRun marks the setup whose result, with no flags, is the
 	// configuration a daemon runs on when it has no config file and no
 	// stored generation, so a fresh install can start a setup session.
 	FirstRun bool
+}
+
+// SetupFlag is one flag a Setup takes, as `init <type> --help` lists it.
+type SetupFlag struct {
+	// Name is the flag without its dashes.
+	Name string
+	// Value stands for what the flag takes, such as OWNER/NAME. It is empty
+	// for a flag that takes no value.
+	Value string
+	// Summary says in one line what the flag does, with its default when it
+	// has one.
+	Summary string
+}
+
+// SetupFlags describes fs's flags for SetupInfo.Flags, so that a setup's help
+// can't leave out a flag its Setup parses. Each flag's usage is its summary,
+// with the value's name in back quotes as flag.PrintDefaults reads it, and a
+// default is added to it. The flags come in the order usage, the setup's
+// synopsis, first names them, then any it leaves out, by name.
+func SetupFlags(fs *flag.FlagSet, usage string) []SetupFlag {
+	words := strings.FieldsFunc(usage, func(r rune) bool {
+		return r != '-' && (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	at := map[string]int{}
+	var out []SetupFlag
+	fs.VisitAll(func(f *flag.Flag) {
+		value, summary := flag.UnquoteUsage(f)
+		if f.DefValue != "" && f.DefValue != "false" {
+			summary += " (default " + f.DefValue + ")"
+		}
+		if at[f.Name] = slices.Index(words, "--"+f.Name); at[f.Name] < 0 {
+			at[f.Name] = len(words)
+		}
+		out = append(out, SetupFlag{Name: f.Name, Value: value, Summary: summary})
+	})
+	slices.SortStableFunc(out, func(a, b SetupFlag) int { return at[a.Name] - at[b.Name] })
+	return out
 }
 
 // SetupHost is what core supplies to a Setup. Implementations are the CLI

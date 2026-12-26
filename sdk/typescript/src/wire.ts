@@ -4055,12 +4055,24 @@ export const PageDecl = t.object(
 );
 export type PageDecl = Infer<typeof PageDecl>;
 
+/** A flag a setup flow takes: its name without dashes, what stands for its value, and what it does. */
+export const SetupFlag = t.object(
+  {
+    name: t.string(),
+    value: t.optional(t.string()),
+    summary: t.string(),
+  },
+  open,
+);
+export type SetupFlag = Infer<typeof SetupFlag>;
+
 /** An `open-conduit init <type>` flow (manifest setup). */
 export const SetupDecl = t.object(
   {
     type: t.string(),
     summary: t.string(),
     usage: t.optional(t.string()),
+    flags: t.optional(t.array(SetupFlag)),
     // The setup whose result, with no flags, is the configuration a daemon with no config runs on.
     first_run: t.optional(t.boolean()),
   },

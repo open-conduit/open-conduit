@@ -3,9 +3,11 @@ package protocol_test
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 )
 
@@ -108,5 +110,44 @@ func TestFieldDefaultsAgreeWithSettings(t *testing.T) {
 	got := protocol.WithSettingDefaults([]protocol.FieldDecl{{Name: "mode"}, {Name: "sign", Help: "h"}, {Name: "other"}}, settings)
 	if got[0].Default != "shared" || got[1].Default != "false" || got[2].Default != "" {
 		t.Fatalf("filled defaults: %+v", got)
+	}
+}
+
+// A setup says what each of its flags does, for `init TYPE --help`, and the
+// host lists them as declared. A flag the help couldn't print is refused; a
+// setup that declares none is not.
+func TestSetupFlagDeclarations(t *testing.T) {
+	m := func(flags ...protocol.SetupFlag) protocol.Manifest {
+		return protocol.Manifest{Protocol: []int{1}, Name: "acme", Version: "1", Command: []string{"./acme"}, Provides: protocol.Provides{
+			Setup: &protocol.SetupDecl{Type: "acme", Summary: "add an acme scope", Usage: "[--region R] [--holds]", Flags: flags}}}
+	}
+	region, holds := protocol.SetupFlag{Name: "region", Value: "R", Summary: "where it runs"}, protocol.SetupFlag{Name: "holds", Summary: "hold issues"}
+	data, err := json.Marshal(m(region, holds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := protocol.ParseManifest(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := parsed.Provides.Setup.Info()
+	if want := []extension.SetupFlag{{Name: "region", Value: "R", Summary: "where it runs"}, {Name: "holds", Summary: "hold issues"}}; !reflect.DeepEqual(info.Flags, want) {
+		t.Errorf("the host lists %+v, want %+v", info.Flags, want)
+	}
+	if again := protocol.DeclareSetup(info); !reflect.DeepEqual(again, parsed.Provides.Setup) {
+		t.Errorf("declared again as %+v, want %+v", again, parsed.Provides.Setup)
+	}
+	if err := m().Validate(); err != nil {
+		t.Errorf("a setup that explains no flags: %v", err)
+	}
+	for want, f := range map[string]protocol.SetupFlag{
+		"without its leading dashes": {Name: "--region", Summary: "where it runs"},
+		"needs a summary":            {Name: "region"},
+		"must each be one line":      {Name: "region", Value: "R\x1b[2J", Summary: "where it runs"},
+		"duplicate setup flag":       holds,
+	} {
+		if err := m(holds, f).Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%+v: %v, want %q", f, err, want)
+		}
 	}
 }

@@ -3,7 +3,7 @@ title: Getting help
 description: Diagnose a setup, find out why something happened, and report bugs.
 ---
 
-- `open-conduit --help` lists every command, and `open-conduit init --help` lists every setup's flags.
+- `open-conduit --help` lists every command, and `open-conduit COMMAND --help` explains one. For a setup's flags, run `open-conduit init TYPE --help`, such as `open-conduit init github --help`.
 - `open-conduit doctor --check-secrets` checks connections, credentials, webhooks, bindings and the executors' CLIs, and says what to fix.
 - `open-conduit route KEY` explains how an issue's or thread's Events were routed.
 - `open-conduit route --trace SAMPLE --scope S` shows how an Event would be routed now, before it happens, without recording anything. `route --samples --scope S` lists the sample Events the scope's routes offer, such as a new issue being opened.

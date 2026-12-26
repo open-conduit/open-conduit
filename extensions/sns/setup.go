@@ -38,7 +38,22 @@ var (
 
 func (Setup) SetupInfo() extension.SetupInfo {
 	return extension.SetupInfo{Type: Name, Summary: "add a scope that files CloudWatch alarms from an SNS topic as issues",
-		Usage: "--file-in SCOPE [--scope ID] [--webhook-secret REF]"}
+		Usage: setupSynopsis, Flags: extension.SetupFlags(new(setupFlags).set(), setupSynopsis)}
+}
+
+const setupSynopsis = "--file-in SCOPE [--scope ID] [--webhook-secret REF]"
+
+// setupFlags are init sns's flags as given.
+type setupFlags struct{ fileIn, scope, ref string }
+
+// set is the FlagSet that reads f, with each flag's help.
+func (f *setupFlags) set() *flag.FlagSet {
+	fs := flag.NewFlagSet("init sns", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&f.fileIn, "file-in", "", "the `SCOPE` whose GitHub repository the issues are opened in; left out, init asks which")
+	fs.StringVar(&f.scope, "scope", "alarms", "the `ID` to give the scope this adds for the alarms")
+	fs.StringVar(&f.ref, "webhook-secret", "", "where to read the secret the webhook's URL is made from, never the secret itself: a `REF` such as env:NAME or keyring:NAME; left out, init makes one and stores it")
+	return fs
 }
 
 func usage(format string, args ...any) error {
@@ -46,44 +61,41 @@ func usage(format string, args ...any) error {
 }
 
 func (Setup) Setup(_ context.Context, host extension.SetupHost, args []string) (extension.SetupResult, error) {
-	fs := flag.NewFlagSet("init sns", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	scope := fs.String("scope", "alarms", "")
-	fileIn := fs.String("file-in", "", "")
-	ref := fs.String("webhook-secret", "", "")
+	var f setupFlags
+	fs := f.set()
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		return extension.SetupResult{}, usage("init sns %s", Setup{}.SetupInfo().Usage)
+		return extension.SetupResult{}, usage("init sns %s", setupSynopsis)
 	}
-	if !idPattern.MatchString(*scope) {
+	if !idPattern.MatchString(f.scope) {
 		return extension.SetupResult{}, usage("--scope must match [a-z][a-z0-9_-]*")
 	}
-	if *ref != "" && !refPattern.MatchString(*ref) {
+	if f.ref != "" && !refPattern.MatchString(f.ref) {
 		return extension.SetupResult{}, usage("--webhook-secret takes a reference (stored:NAME, keyring:NAME, file:NAME, env:VAR or cmd:COMMAND), never a value")
 	}
 	cfg := readConfig(host.Config())
-	project, err := chooseProject(host, cfg.projects, *fileIn)
+	project, err := chooseProject(host, cfg.projects, f.fileIn)
 	if err != nil {
 		return extension.SetupResult{}, err
 	}
-	if project == *scope {
+	if project == f.scope {
 		return extension.SetupResult{}, usage("--scope is the new scope for the alarms, so it can't be the project they are filed in")
 	}
-	ns := Namespace(*scope, entryName)
+	ns := Namespace(f.scope, entryName)
 	where := "open-conduit doctor --check-secrets prints it, as sns-urls, once the daemon runs"
-	if *ref == "" {
+	if f.ref == "" {
 		b := make([]byte, 32)
 		if _, err := rand.Read(b); err != nil {
 			return extension.SetupResult{}, err
 		}
 		value := hex.EncodeToString(b)
-		if *ref, err = host.StoreSecret(*scope+"-sns", value); err != nil {
+		if f.ref, err = host.StoreSecret(f.scope+"-sns", value); err != nil {
 			return extension.SetupResult{}, fmt.Errorf("storing the webhook secret: %w", err)
 		}
 		if cfg.publicURL != "" {
 			where = strings.TrimRight(cfg.publicURL, "/") + "/" + ns + "/" + Token(value, ns)
 		}
 	}
-	raw, err := json.Marshal(scopeConfig(*scope, project, *ref))
+	raw, err := json.Marshal(scopeConfig(f.scope, project, f.ref))
 	if err != nil {
 		return extension.SetupResult{}, err
 	}
@@ -94,7 +106,7 @@ func (Setup) Setup(_ context.Context, host extension.SetupHost, args []string) (
 		next = append([]string{`open-conduit config set /settings/webhooks '{"addr": "127.0.0.1:8787", "tunnel": "cloudflared"}'  give AWS an address to reach (or "ngrok", or a public_url of your own)`}, next...)
 	}
 	return extension.SetupResult{Scope: raw, Next: next,
-		Summary: []string{"scope      " + *scope, "issues     filed in " + project, "agent      claude-code on the " + playbooks.FileAlarm + " playbook", "url        " + where}}, nil
+		Summary: []string{"scope      " + f.scope, "issues     filed in " + project, "agent      claude-code on the " + playbooks.FileAlarm + " playbook", "url        " + where}}, nil
 }
 
 // config is what the setup reads of the existing configuration.

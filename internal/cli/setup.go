@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/open-conduit/open-conduit/client"
@@ -229,22 +230,41 @@ func (o *operator) setups(configPath string) []extension.Setup {
 	return out
 }
 
+// initWidth is the widest line init's help prints: it is among the first
+// things a newcomer reads, often in an 80-column terminal.
+const initWidth = 80
+
 func (o *operator) listSetups(w io.Writer, configPath string) {
-	fmt.Fprintln(w, "Usage: open-conduit init TYPE [flags] [--config PATH] [--force] [--dry-run]")
-	fmt.Fprintln(w, "       open-conduit init --with EXECUTOR   start an executor's CLI on the setup guide (--with claude, --with codex)")
-	fmt.Fprintln(w, "\nTypes (from the registered extensions):")
+	fmt.Fprint(w, `Usage: open-conduit init TYPE [flags]
+       open-conduit init --with EXECUTOR
+
+init TYPE adds one scope to the config: where work comes from, the agent that
+does it and what that agent may do. init --with starts an executor's CLI on the
+setup guide, to set it up with you (--with claude, --with codex).
+
+Types (from the registered extensions):
+`)
 	list := o.setups(configPath)
 	if len(list) == 0 {
 		fmt.Fprintln(w, "  none: no registered extension offers setup")
+		return
 	}
 	for _, s := range list {
 		info := s.SetupInfo()
-		fmt.Fprintf(w, "  %-8s %s\n           %s\n", info.Type, info.Summary, info.Usage)
+		fmt.Fprint(w, wrapHelp(fmt.Sprintf("  %-8s ", info.Type), strings.Repeat(" ", 11), info.Summary, initWidth))
 	}
+	fmt.Fprintf(w, "\nTo see what a type's flags do: open-conduit init TYPE --help, for example\n  open-conduit init %s --help\n", list[0].SetupInfo().Type)
+}
+
+// hostSetupFlags are the flags init itself takes, whatever the type.
+var hostSetupFlags = []extension.SetupFlag{
+	{Name: "config", Value: "PATH", Summary: "the config file to add the scope to; left out, it is the one open-conduit config path prints"},
+	{Name: "force", Summary: "replace a scope that has the same ID"},
+	{Name: "dry-run", Summary: "print the config it would save, and save nothing"},
 }
 
 // initHelp is `init --help` (every setup) or `init TYPE --help` (that
-// setup's usage).
+// setup's usage and flags).
 func (o *operator) initHelp(w io.Writer, args []string) {
 	configFlag, _, _, _, rest, _ := splitInitFlags(args)
 	path := o.configPath(configFlag)
@@ -253,14 +273,39 @@ func (o *operator) initHelp(w io.Writer, args []string) {
 			continue
 		}
 		for _, s := range o.setups(path) {
-			if info := s.SetupInfo(); info.Type == a {
-				fmt.Fprintf(w, "Usage: open-conduit init %s %s [--config PATH] [--force] [--dry-run]\n\n%s\n", a, info.Usage, info.Summary)
-				return
+			info := s.SetupInfo()
+			if info.Type != a {
+				continue
 			}
+			fmt.Fprint(w, wrapHelp("Usage: ", "         ", "open-conduit init "+a+" "+info.Usage+" [--config PATH] [--force] [--dry-run]", initWidth))
+			fmt.Fprint(w, "\n"+wrapHelp("", "", info.Summary, initWidth)+"\n")
+			if len(info.Flags) > 0 {
+				printSetupFlags(w, info.Flags)
+				fmt.Fprintln(w, "\nFlags every type takes:")
+			}
+			printSetupFlags(w, hostSetupFlags)
+			return
 		}
 		break
 	}
 	o.listSetups(w, path)
+}
+
+// printSetupFlags lists flags with what each does, starting the text on the
+// next line when a flag is too long to share one with it.
+func printSetupFlags(w io.Writer, flags []extension.SetupFlag) {
+	const column = 26
+	indent := strings.Repeat(" ", column)
+	for _, f := range flags {
+		lead := "  " + strings.TrimSpace("--"+f.Name+" "+f.Value)
+		if n := utf8.RuneCountInString(lead); n <= column-2 {
+			lead += strings.Repeat(" ", column-n)
+		} else {
+			fmt.Fprintln(w, lead)
+			lead = indent
+		}
+		fmt.Fprint(w, wrapHelp(lead, indent, f.Summary, initWidth))
+	}
 }
 
 func (o *operator) init(args []string) int {

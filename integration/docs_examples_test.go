@@ -1,7 +1,6 @@
 package integration_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io/fs"
@@ -141,20 +140,50 @@ var (
 	subcommandLike = regexp.MustCompile(`^[a-z]+$`)
 )
 
-// helpText is what `open-conduit --help` and `open-conduit init --help`
-// print, with the registered setups.
+// helpText is what the help prints of every command and every registered
+// setup.
 func helpText(t *testing.T) string {
 	t.Helper()
-	releaseLayout(t)
-	env := cli.Env{Getenv: func(string) string { return "" }, Cwd: t.TempDir(), Extensions: bootstrap.ExtensionOps("test", "docs", nil)}
-	var all bytes.Buffer
-	for _, args := range [][]string{{"--help"}, {"init", "--help"}, {"extension", "--help"}} {
-		var out, errOut bytes.Buffer
-		cli.RunOperator("test", "docs", args, env, &out, &errOut)
-		all.Write(out.Bytes())
-		all.Write(errOut.Bytes())
+	all := []string{run(t, "--help"), run(t, "help", "flags")}
+	for _, g := range cli.HelpGroups() {
+		for _, cmd := range g.Commands {
+			all = append(all, run(t, cmd, "--help"))
+		}
 	}
-	return all.String()
+	for _, s := range setups(t) {
+		all = append(all, run(t, "init", s.Type, "--help"))
+	}
+	return strings.Join(all, "\n")
+}
+
+// undescribedSetup is the one bundled setup whose flags its help can't
+// explain yet: its package has its own repository, and declares them from the
+// next version go.mod pins.
+const undescribedSetup = "setup"
+
+// `open-conduit init TYPE --help` says what each flag does, for every bundled
+// setup.
+func TestDocsSetupFlagsExplained(t *testing.T) {
+	for _, s := range setups(t) {
+		if s.Type == undescribedSetup {
+			if len(s.Flags) > 0 {
+				t.Errorf("init %s declares its flags now: remove undescribedSetup", s.Type)
+			}
+			continue
+		}
+		explained := map[string]bool{}
+		for _, f := range s.Flags {
+			explained["--"+f.Name] = f.Summary != ""
+		}
+		for _, f := range docFlag.FindAllStringSubmatch(strings.NewReplacer("[", " ", "(", " ").Replace(s.Usage), -1) {
+			if !explained[f[1]] {
+				t.Errorf("init %s --help doesn't say what %s does", s.Type, f[1])
+			}
+		}
+		if len(explained) == 0 {
+			t.Errorf("init %s explains no flags", s.Type)
+		}
+	}
 }
 
 // Every open-conduit command in the user docs' shell blocks names a

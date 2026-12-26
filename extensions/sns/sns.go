@@ -213,7 +213,7 @@ func Build(o Options) *sdk.Extension {
 	ext.Check(Name, func(ctx context.Context, _ *sdk.Host, _ bool) (string, error) { return st.check(ctx, false) })
 	ext.Check(Name+"-urls", func(ctx context.Context, _ *sdk.Host, _ bool) (string, error) { return st.check(ctx, true) }, sdk.Deep())
 	info := Setup{}.SetupInfo()
-	ext.Manifest.Provides.Setup = &protocol.SetupDecl{Type: info.Type, Summary: info.Summary, Usage: info.Usage}
+	ext.Manifest.Provides.Setup = protocol.DeclareSetup(info)
 	ext.Setups = map[string]extension.Setup{info.Type: Setup{}}
 	ext.Validate = func(_ context.Context, p protocol.ValidateParams) error {
 		switch p.Kind {

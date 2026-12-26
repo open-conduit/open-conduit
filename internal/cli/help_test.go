@@ -3,8 +3,10 @@ package cli
 import (
 	"bytes"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/extension"
@@ -67,11 +69,121 @@ func TestCommandHelpContent(t *testing.T) {
 	if code, _, errOut := run("events"); code != 2 || !strings.Contains(errOut, "events list") {
 		t.Errorf("events: %d %s", code, errOut)
 	}
-	// The global help is grouped.
-	_, out, _ := run("--help")
-	for _, g := range []string{"Set up:", "Observe:", "Control:", "Maintain:"} {
-		if !strings.Contains(out, "\n"+g+"\n") {
-			t.Errorf("global help has no %s group", g)
+	// Without flags to explain, it still says what init's own do; with them,
+	// it explains each.
+	if _, out, _ := run("init", "fake", "--help"); !strings.Contains(out, "--dry-run") || strings.Contains(out, "Flags every type takes") {
+		t.Errorf("init fake --help:\n%s", out)
+	}
+	env.Setups = []extension.Setup{&fakeSetup{flags: []extension.SetupFlag{
+		{Name: "repo", Value: "NAME", Summary: "the repository, " + strings.Repeat("in words ", 12)},
+		{Name: "holds", Summary: "hold issues"}}}}
+	if _, out, _ := run("init", "fake", "--help"); !strings.Contains(out, "\n  --repo NAME             the repository, in words") || !strings.Contains(out, "\n  --holds                 hold issues\n") || !strings.Contains(out, "Flags every type takes") {
+		t.Errorf("init fake --help:\n%s", out)
+	} else if w := widest(out); w > initWidth {
+		t.Errorf("init fake --help is %d columns wide:\n%s", w, out)
+	}
+	// help COMMAND is COMMAND --help, and help flags the flags before one.
+	_, want, _ := run("work", "--help")
+	if code, out, _ := run("help", "work"); code != 0 || out != want {
+		t.Errorf("help work: %d\n%s", code, out)
+	}
+	if code, out, _ := run("help", "flags"); code != 0 || !strings.Contains(out, "OPEN_CONDUIT_ENDPOINT") {
+		t.Errorf("help flags: %d\n%s", code, out)
+	}
+	if code, _, errOut := run("--nope"); code != 2 || !strings.Contains(errOut, "help flags") || strings.Contains(errOut, "nope") {
+		t.Errorf("an unknown global flag: %d %s", code, errOut)
+	}
+}
+
+func widest(text string) int {
+	n := 0
+	for _, l := range strings.Split(text, "\n") {
+		n = max(n, utf8.RuneCountInString(l))
+	}
+	return n
+}
+
+// The first screen stays one screen, and no command's help has a line too
+// wide to read, however many flags are added. The first screen lists every
+// command, under the headings, and starts with a first run that works.
+func TestHelpFitsTheScreen(t *testing.T) {
+	env := helpEnv(t)
+	run := func(args ...string) string {
+		var out, errOut bytes.Buffer
+		if code := RunOperator("t", "c", args, env, &out, &errOut); code != 0 {
+			t.Fatalf("%v: %d %s", args, code, errOut.String())
+		}
+		return out.String()
+	}
+	screen := run()
+	if screen != run("--help") || screen != run("help") {
+		t.Error("open-conduit, open-conduit help and open-conduit --help differ")
+	}
+	if n := strings.Count(screen, "\n"); n > helpScreen {
+		t.Errorf("open-conduit --help is %d lines, more than %d", n, helpScreen)
+	}
+	if n := widest(screen); n > 80 {
+		t.Errorf("open-conduit --help is %d columns wide, more than 80", n)
+	}
+	for _, g := range helpGroups {
+		if !strings.Contains(screen, "\n"+g.title+":\n") {
+			t.Errorf("open-conduit --help has no %s group", g.title)
+		}
+		for _, e := range g.entries {
+			if n := utf8.RuneCountInString(e.about); n > 24 {
+				t.Errorf("%s's description is %d characters, too wide for its column: %q", e.cmd, n, e.about)
+			}
+		}
+	}
+	names := commandNames()
+	for _, cmd := range names {
+		if !strings.Contains(screen, "  "+cmd+" ") {
+			t.Errorf("open-conduit --help doesn't list %s", cmd)
+		}
+		if n := widest(run(cmd, "--help")); n > helpWidth {
+			t.Errorf("open-conduit %s --help is %d columns wide, more than %d", cmd, n, helpWidth)
+		}
+	}
+	if n := widest(run("help", "flags")); n > helpWidth {
+		t.Errorf("open-conduit help flags is %d columns wide, more than %d", n, helpWidth)
+	}
+	at := 0
+	for _, step := range []string{"init", "service", "doctor", "claim", "tui"} {
+		i := strings.Index(firstRun[at:], "\n  open-conduit "+step+" ")
+		if i < 0 {
+			t.Fatalf("the first run has no %s, or has it out of order:\n%s", step, firstRun)
+		}
+		at += i
+	}
+}
+
+// An unknown command is answered with the real one, or the everyday ones,
+// and never with what was typed.
+func TestUnknownCommand(t *testing.T) {
+	env := helpEnv(t)
+	for typed, want := range map[string]string{
+		"status": "service status", "start": "service start", "logs": "runs log ID",
+		"srve": "try serve ", "Doctr": "try doctor ", "conf": "try config ", "plan": "try plan-usage ",
+		"ghp_hunter2hunter2": "The everyday ones: init", "": "The everyday ones: init", "x": "The everyday ones: init",
+	} {
+		var out, errOut bytes.Buffer
+		if code := RunOperator("t", "c", []string{typed, "hunter3"}, env, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), want) {
+			t.Errorf("%q: %d %q, want %q", typed, code, errOut.String(), want)
+		}
+		if strings.Contains(errOut.String(), "hunter") || strings.Count(errOut.String(), "\n") > 2 || widest(errOut.String()) > helpWidth {
+			t.Errorf("%q echoes what was typed, or takes more than two lines: %q", typed, errOut.String())
+		}
+	}
+	// A guess names commands that exist.
+	names := commandNames()
+	for typed, guess := range guesses {
+		if slices.Contains(names, typed) {
+			t.Errorf("%s is a command: it needs no guess", typed)
+		}
+		for _, g := range strings.Split(strings.ReplaceAll(guess, ", or ", " or "), " or ") {
+			if cmd, _, _ := strings.Cut(g, " "); !slices.Contains(names, cmd) {
+				t.Errorf("%s points to %q, which isn't a command", typed, g)
+			}
 		}
 	}
 }

@@ -274,7 +274,7 @@ func (d *daemon) setups() []extension.Setup {
 			d.external.mu.Lock()
 			f := d.external.found[c.Name()]
 			d.external.mu.Unlock()
-			out = append(out, packageSetup{f: f, configPath: d.o.ConfigPath, stateDir: d.o.StateDir, version: d.o.Version, info: extension.SetupInfo{Type: decl.Type, Summary: decl.Summary, Usage: decl.Usage, FirstRun: decl.FirstRun}})
+			out = append(out, packageSetup{f: f, configPath: d.o.ConfigPath, stateDir: d.o.StateDir, version: d.o.Version, info: decl.Info()})
 		}
 	}
 	return out

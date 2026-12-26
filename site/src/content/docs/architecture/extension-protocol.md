@@ -1279,6 +1279,8 @@ With `run_environment`, `run.environment` answers an environment layer for each 
 - **Segment ends.**
   `segment.ended` tells the package a container segment is settling, so it revokes what it issued.
   It is best effort and not awaited, so a slow package never holds an execution's settle.
+- **`setup.flags`**: what each of the setup's flags does, for `open-conduit init <type> --help`: a `name` without its dashes, the `value` it takes (omitted for a switch) and a one-line `summary`.
+  They are optional; without them the help prints `usage` alone.
 - **`setup.first_run`**: this setup, run with no flags on a host that prompts for nothing, stores nothing and runs nothing, builds the configuration a daemon runs on when it has no config file and no stored generation ([setup sessions](../setup-sessions/#a-fresh-install)).
 - **Playbooks** are a directory the manifest declares: a first-party convention for agent executors, not a core concept.
 

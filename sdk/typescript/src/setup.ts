@@ -15,6 +15,7 @@ import {
   type CandidateEdit,
   type ConfigCandidateResult,
   SetupAnswer,
+  type SetupFlag,
   type SetupRunParams,
   type SetupRunResult,
   type Work,
@@ -248,7 +249,8 @@ export interface SetupResult {
 
 /**
  * An `open-conduit init <type>` flow (extension.Setup, manifest setup).
- * type is the setup type, summary and usage what `init` lists, and
+ * type is the setup type, summary what `init` lists, usage its flags in
+ * one line and flags what each of them does, for `init <type> --help`, and
  * firstRun marks the setup whose result, with no flags, is the
  * configuration a daemon with no config file and no stored generation
  * runs on. run gets the flow's arguments and the SetupHost of the run.
@@ -263,6 +265,7 @@ export interface SetupSpec {
   type: string;
   summary: string;
   usage?: string;
+  flags?: SetupFlag[];
   firstRun?: boolean;
   run: (
     args: string[],

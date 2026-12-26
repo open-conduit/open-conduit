@@ -434,6 +434,7 @@ test("a setup run gets the config file, state directory and dry run", async () =
   const ext = extension("acme", { version: "0.1.0" }).setup({
     type: "acme",
     summary: "s",
+    flags: [{ name: "region", value: "R", summary: "where it runs" }],
     firstRun: true,
     run: (_, host) => {
       seen = {
@@ -445,6 +446,9 @@ test("a setup run gets the config file, state directory and dry run", async () =
     },
   });
   assert.equal(ext.manifest.provides.setup?.first_run, true);
+  assert.deepEqual(ext.manifest.provides.setup?.flags, [
+    { name: "region", value: "R", summary: "where it runs" },
+  ]);
   const h = await testHost(ext);
   assert.deepEqual(
     (await h.setup("acme", { config: "{}", dryRun: true })).result,

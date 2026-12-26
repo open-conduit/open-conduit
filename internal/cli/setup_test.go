@@ -51,10 +51,13 @@ func TestJSONEditKeepsOrderAndAddressesByName(t *testing.T) {
 
 // fakeSetup stands in for an extension's setup: internal/cli never imports
 // one (B01), so the host is tested against the public contract.
-type fakeSetup struct{ calls int }
+type fakeSetup struct {
+	calls int
+	flags []extension.SetupFlag
+}
 
 func (f *fakeSetup) SetupInfo() extension.SetupInfo {
-	return extension.SetupInfo{Type: "fake", Summary: "a fake scope", Usage: "--repo NAME [--token REF] [--holds]"}
+	return extension.SetupInfo{Type: "fake", Summary: "a fake scope", Usage: "--repo NAME [--token REF] [--holds]", Flags: f.flags}
 }
 
 func (f *fakeSetup) Setup(_ context.Context, host extension.SetupHost, args []string) (extension.SetupResult, error) {

@@ -116,7 +116,7 @@ The SDK serves the public Go contracts unchanged, so code written for the in-pro
 | `DescribeEvents` | `describe_events` | `event.describe` |
 | `Target` (`TargetResolvers`) | `targets` | `target.resolve` |
 | `OnSegmentEnd` (`SegmentEnded`) | `segment_end` | `segment.ended` |
-| `Setups` | `setup` (`first_run` for the setup that builds the default configuration) | `setup.run` with the `setup.*` callbacks |
+| `Setups` | `setup` (`flags` to explain each flag in `init <type> --help`, `first_run` for the setup that builds the default configuration) | `setup.run` with the `setup.*` callbacks |
 | `Upcasters` | `schemas` | applied before extension code sees an older payload |
 | — | `extensions[].settings`, `extensions[].describe` | none: the host reads an entry's [safe settings and describe lines](../extension-protocol/#manifest) from its config |
 | — | `fields` on `connections[]`, `extensions[]`, `routes[]`, `executors[]` and `resources[]` | none: `open-conduit adapters` and the config editor show each type's [described fields](../extension-protocol/#manifest) |

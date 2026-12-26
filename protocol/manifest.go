@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/open-conduit/open-conduit/extension"
 )
@@ -1010,11 +1011,42 @@ type SetupDecl struct {
 	Type    string `json:"type"`
 	Summary string `json:"summary"`
 	Usage   string `json:"usage,omitempty"`
+	// Flags say what each flag does, for `init <type> --help`
+	// (extension.SetupInfo.Flags).
+	Flags []SetupFlag `json:"flags,omitempty"`
 	// FirstRun marks the setup whose result, with no flags, is the
 	// configuration a daemon runs on when it has no config file and no
 	// stored generation (extension.SetupInfo.FirstRun).
 	FirstRun bool `json:"first_run,omitempty"`
 }
+
+// SetupFlag is one flag a setup takes (extension.SetupFlag): its name
+// without dashes, what stands for its value when it takes one, and what it
+// does.
+type SetupFlag struct {
+	Name    string `json:"name"`
+	Value   string `json:"value,omitempty"`
+	Summary string `json:"summary"`
+}
+
+// DeclareSetup is the manifest's declaration of a setup.
+func DeclareSetup(info extension.SetupInfo) *SetupDecl {
+	d := &SetupDecl{Type: info.Type, Summary: info.Summary, Usage: info.Usage, FirstRun: info.FirstRun}
+	for _, f := range info.Flags {
+		d.Flags = append(d.Flags, SetupFlag(f))
+	}
+	return d
+}
+
+// Info is the setup the manifest declares, as the host lists it.
+func (d SetupDecl) Info() extension.SetupInfo {
+	info := extension.SetupInfo{Type: d.Type, Summary: d.Summary, Usage: d.Usage, FirstRun: d.FirstRun}
+	for _, f := range d.Flags {
+		info.Flags = append(info.Flags, extension.SetupFlag(f))
+	}
+	return info
+}
+
 type ExternalStore struct {
 	Connection  string `json:"connection"`
 	Description string `json:"description"`
@@ -1033,6 +1065,8 @@ var (
 	namePattern  = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 	identPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 	dottedPart   = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+	// setupFlagName is a setup flag as declared, without its dashes.
+	setupFlagName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 )
 
 // reserved names belong to core: its event families and sources (core.*,
@@ -1449,6 +1483,16 @@ func (m Manifest) Validate() error {
 		ident("setup type", p.Setup.Type)
 		if p.Setup.Summary == "" {
 			fail("setup %q needs a summary", p.Setup.Type)
+		}
+		for _, f := range p.Setup.Flags {
+			unique("setup flag", f.Name)
+			if !setupFlagName.MatchString(f.Name) {
+				fail("setup flag %q must be lowercase letters, digits and dashes, without its leading dashes", f.Name)
+			}
+			// The help prints both to the operator's terminal.
+			if f.Summary == "" || strings.ContainsFunc(f.Value+f.Summary, unicode.IsControl) {
+				fail("setup flag %q needs a summary, and it and the value must each be one line", f.Name)
+			}
 		}
 	}
 	if len(p.Pages) > extension.MaxPages {

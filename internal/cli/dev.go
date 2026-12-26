@@ -40,13 +40,16 @@ type DevRequest struct {
 type DevSecret struct{ Name, Value, Ref string }
 
 // devHelp is dev's usage.
-const devHelp = `Usage: open-conduit dev [DIR] [--secret NAME=VALUE|NAME=env:VAR]... [--entry TYPE=JSON]... [--agent PATH] [--web-addr 127.0.0.1:PORT]
+const devHelp = `Usage: open-conduit dev [DIR] [--secret NAME=VALUE|NAME=env:VAR]... [--entry TYPE=JSON]...
+                        [--agent PATH] [--web-addr 127.0.0.1:PORT]
 Builds the extension package in DIR (default .), starts a daemon on a config and state directory of
 its own in a temporary directory, with the scope extensiontest generates from the package's manifest
 (an entry per extension type, a claude-code binding granted its operations, its routes and a manual
 route), serves the web view and prints its URL. When the package's files change it rebuilds the
-package and restarts the daemon on the same state; Ctrl-C stops everything and removes the directory.
-  --secret NAME=VALUE    a secret every generated entry selects (NAME=env:VAR reads it from the environment)
+package and restarts the daemon on the same state; Ctrl-C stops everything and removes the
+directory.
+  --secret NAME=VALUE    a secret every generated entry selects (NAME=env:VAR reads it from the
+                         environment)
   --entry TYPE=JSON      the config of the generated entry for TYPE ({} when not given)
   --agent PATH           the Claude Code CLI the binding runs (default: claude on PATH)
   --web-addr ADDR        where the web view listens (default: a free port on 127.0.0.1)

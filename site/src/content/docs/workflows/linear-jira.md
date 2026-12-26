@@ -26,7 +26,7 @@ open-conduit config check
 - `--teams` (Linear) and `--projects` (Jira) take a comma-separated list. Jira's `--jql` narrows the issues further, and `--auth bearer` uses a Data Center personal access token instead of an email and API token.
 - `--bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF` adds the Bitbucket Cloud repository the agent opens pull requests on. Without it the agent can comment on the issue and change its checkout, but has no pull request tools and hears nothing from a code host.
 - `--checkout DIR` gives each issue its own worktree of that checkout, on a branch named after the issue (`agent/ENG-12`). `--no-workspace` writes a scope whose turns need no checkout.
-- `open-conduit init --help` lists every flag.
+- `open-conduit init linear --help` and `open-conduit init jira --help` explain every flag.
 
 The scope's agent runs the `work-tracker-issue` playbook. It refers to the tracker's and the code host's operations by whatever the toolbelt lists, and leaves your house rules (how to report, what must pass before a PR) to the repository's `CLAUDE.md` or `AGENTS.md`.
 
