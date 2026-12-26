@@ -40,11 +40,13 @@ Open Conduit picks up what happens in GitHub, Slack, Linear, Jira, on a schedule
 
 ## Built by itself
 
-Open Conduit's own issues are worked by Open Conduit agents. They post the start comment, open the pull request, fix the red checks and answer the reviews. Then a person merges.
+Open Conduit's own issues are worked by Open Conduit agents. They post the start comment, open the pull request, fix the red checks and answer the reviews.
 
-Of the 508 pull requests merged into the repository by 29 November 2026, **489** came from an agent's `agent/issue-N` branch.
+{/* README.md gives the same figures, and says beside them how to count them again: change both. */}
 
-[See the merged agent pull requests](https://github.com/open-conduit/open-conduit/pulls?q=is%3Apr+is%3Amerged+head%3Aagent%2F)
+Of the 846 pull requests merged into the repository by 26 December 2026, **820** came from its own agents. A second agent approved each of the latest 40; our bot merged 36 of them and a person the other four.
+
+[See the merged agent pull requests](https://github.com/open-conduit/open-conduit/pulls?q=is%3Apr+is%3Amerged+head%3Aagent%2F), or [how Open Conduit is built](https://openconduit.net/builds-itself/), with figures you can check.
 
 Here is one of those runs in the web view: [issue #324](https://github.com/open-conduit/open-conduit/issues/324) and its [pull request #326](https://github.com/open-conduit/open-conduit/pull/326). The agent opened the PR in its first turn and parked. A check failed, which woke it for a second turn: it found the failing test, pushed a fix and parked again. The checks passed, it posted its report, and the PR merged. Three turns, 13 minutes of executing across 27 minutes of Work.
 
