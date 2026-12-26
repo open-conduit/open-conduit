@@ -167,6 +167,13 @@ func RenderEvent(typ string, e domain.Event) (string, bool) {
 			return "", false
 		}
 		return render("Comment on "+p.Issue, p.AuthorKind, p.Body, [2]string{"Author", p.Author}, [2]string{"Link", p.URL}), true
+	case t.ClaimRequested:
+		// The issue it carries may be anyone's words, and the view marks whose.
+		if e.CorrelationKey == nil {
+			return "", false
+		}
+		key, _, _ := ParseIssueKey(e.CorrelationKey.ExternalID)
+		return fmt.Sprintf("### Claimed by hand\nYour operator claimed %s for you, whatever its labels, status and author; `call %s` shows it.", key, typ+OpIssueView), true
 	}
 	return "", false
 }

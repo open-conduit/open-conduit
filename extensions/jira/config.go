@@ -128,6 +128,7 @@ func ParseExtension(data []byte, secretNames []string) (Settings, error) {
 			return s, errors.New("jira extension: fields are field ids (customfield_10010)")
 		}
 	}
+	common.Keys = projects
 	return Settings{Settings: common, Projects: projects, JQL: strings.TrimSpace(c.JQL), Fields: c.Fields}, nil
 }
 

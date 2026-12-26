@@ -78,6 +78,7 @@ Every change (run again, rebind, send a wake event, hold, release, interrupt or 
 ```sh
 open-conduit claim 12                                # start work on issue #12 by hand (web#12 when several scopes offer a claim)
 open-conduit claim 34                                # hand over open PR #34 the same way, for a review say
+open-conduit claim ENG-12                            # start work on a Linear or Jira issue by hand
 open-conduit actions list --work ID                  # what extensions offer on a Work now
 open-conduit work list --state waiting
 open-conduit work retry ID

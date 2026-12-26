@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extensions/bitbucket/bitbuckettest"
 	"github.com/open-conduit/open-conduit/extensions/jira/jiratest"
@@ -263,4 +264,32 @@ func TestDaemonTrackersAndPostHog(t *testing.T) {
 	if s := works("eng"); len(s) != 1 || len(lc) != 2 || len(jc) != 2 || len(bf.PRComments(1)) != 1 {
 		t.Fatalf("after restart: works %v comments %d/%d/%d", s, len(lc), len(jc), len(bf.PRComments(1)))
 	}
+	// An operator claims the skipped issue by its key. Both scopes offer a
+	// claim, and only Linear's reads ENG. Reopened while that Work is alive, it
+	// is refused to a second claim, which names the Work. Posting the claim's
+	// Event claims nothing.
+	op.must(nil, "events", "emit", "--scope-id", "eng", "--type", "linear.claim.requested", "--delivery-id", "forged-claim", "--key-source", "linear/eng", "--key-external-id", "issue/ENG-2", "--schema", "linear.issue.v1", "--data", `{"key":"ENG-2"}`)
+	op.must(nil, "drain") // so the claimed Work stays alive
+	var claim client.ActionResult
+	op.must(&claim, "claim", "eng-2")
+	if claim.Event.Type != "linear.claim.requested" || claim.Event.Source != "core.action" || claim.Event.RoutedWorkID == "" || claim.Message != "claimed ENG-2" {
+		t.Fatalf("claim: %+v", claim)
+	}
+	w, err := d.c.Work(context.Background(), claim.Event.RoutedWorkID)
+	if err != nil || w.Display == nil || w.Display.Title != "Later" {
+		t.Fatalf("claimed Work: %+v %v", w, err)
+	}
+	lf.Move("ENG-2", "Done")
+	lf.Move("ENG-2", "Todo")
+	if _, errOut, code := op.run("claim", "ENG-2"); code == 0 || !strings.Contains(errOut, "already_claimed") || !strings.Contains(errOut, w.ID) {
+		t.Fatalf("claiming a claimed issue: exit %d: %s", code, errOut)
+	}
+	if _, errOut, code := op.run("claim", "HR-2"); code == 0 || !strings.Contains(errOut, "no scope's claim takes HR-2") {
+		t.Fatalf("claiming nobody's issue: exit %d: %s", code, errOut)
+	}
+	op.must(nil, "drain", "end")
+	d.until("the claimed issue worked", 30*time.Second, func() bool {
+		_, _, comments := lf.Snapshot("ENG-2")
+		return len(comments) == 2 && len(works("eng")) == 2
+	})
 }

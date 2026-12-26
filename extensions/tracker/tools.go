@@ -96,7 +96,7 @@ func (t *Tools) Registration() extension.Registration {
 			}
 			out, err := f(ctx, b, in.Data)
 			if err != nil {
-				return domain.Payload{}, t.refusal(err)
+				return domain.Payload{}, refusal(t.o.Type, err)
 			}
 			data, err := json.Marshal(out)
 			if err != nil {
@@ -119,12 +119,12 @@ func refuse(code, format string, args ...any) error {
 	return &extension.OperationError{Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
-// refusal maps service failures onto safe refusals: the agent learns what to
-// do next, never a token, a reference or a raw service body.
-func (t *Tools) refusal(err error) error {
+// refusal maps failures of the service named name (a tracker's type) onto safe
+// refusals: the caller learns what to do next, never a token, a reference or a
+// raw service body.
+func refusal(name string, err error) error {
 	var op *extension.OperationError
 	var limit *RateLimitError
-	name := t.o.Type
 	switch {
 	case errors.As(err, &op), errors.Is(err, extension.ErrUnauthorized), errors.Is(err, extension.ErrInvalid):
 		return err

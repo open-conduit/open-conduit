@@ -238,33 +238,43 @@ func TestTrackerReopenedIssueNobodyClaimsClosesItsFirstWork(t *testing.T) {
 	}
 }
 
-// An operator's claim names an issue by its key alone, so the Work it makes
-// has the key of the first generation. An issue reopened before the claim
-// didn't close for that Work.
+// Work claimed by hand once the issue was reopened didn't miss the close, on
+// the key a claim gives it now or on the first generation's, which a claim could
+// name when it was an Event the operator sent.
 func TestTrackerClaimOfAReopenedIssueIsNotToldItClosed(t *testing.T) {
-	for name, fake := range trackerKinds() {
-		t.Run(name, func(t *testing.T) {
-			e := newTrackerEnv(t, fake, false)
-			f := e.f
-			f.addIssue(f.key1, "Header wobbles", f.open, "backlog")
-			e.reopenIssue(f.key1)
-			e.sync()
-			e.clock.Add(time.Minute)
-			if _, _, err := e.ingress.Accept(context.Background(), domain.ID(f.scope), domain.Event{ID: "claim", DeliveryID: "claim", Source: tracker.ManualSource,
-				Type: f.typ + ".claim.requested", OccurredAt: e.clock.Now(), ReceivedAt: e.clock.Now(),
-				CorrelationKey: &domain.CorrelationKey{Source: f.ns, ExternalID: "issue/" + f.key1}}); err != nil {
-				t.Fatal(err)
+	for name, claim := range map[string]func(e *trEnv, generation string) string{
+		"now": func(e *trEnv, generation string) string {
+			e.claimAgain(e.f.key1, generation)
+			return generation
+		},
+		"by an earlier version": func(e *trEnv, _ string) string {
+			f, key := e.f, "issue/"+e.f.key1
+			if _, _, err := e.ingress.Accept(context.Background(), domain.ID(f.scope), domain.Event{ID: "claim", DeliveryID: "claim", Source: extension.ActionSource,
+				Type: f.typ + tracker.SuffixClaimRequested, OccurredAt: e.clock.Now(), ReceivedAt: e.clock.Now(), CorrelationKey: &domain.CorrelationKey{Source: f.ns, ExternalID: key},
+				Data: domain.Payload{Schema: f.typ + ".issue.v1", Data: json.RawMessage(`{}`)}}); err != nil {
+				e.t.Fatal(err)
 			}
 			e.route()
-			w, ok := e.workFor("issue/" + f.key1)
-			if !ok {
-				t.Fatal("not claimed")
-			}
-			e.handBack(w, domain.WorkReady)
-			e.sync()
-			if q := e.queued(w.ID); len(q) != 0 {
-				t.Fatalf("queued %v", q)
-			}
+			return key
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachTracker(t, false, func(t *testing.T, e *trEnv) {
+				f := e.f
+				f.addIssue(f.key1, "Header wobbles", f.open, "backlog")
+				generation := e.reopenIssue(f.key1)
+				e.sync()
+				e.clock.Add(time.Minute)
+				w, ok := e.workFor(claim(e, generation))
+				if !ok {
+					t.Fatal("not claimed")
+				}
+				e.handBack(w, domain.WorkReady)
+				e.sync()
+				if q := e.queued(w.ID); len(q) != 0 {
+					t.Fatalf("queued %v", q)
+				}
+			})
 		})
 	}
 }

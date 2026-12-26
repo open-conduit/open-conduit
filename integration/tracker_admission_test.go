@@ -142,15 +142,7 @@ func TestTrackerIssueStartsWorkForThePeopleAdmitted(t *testing.T) {
 				}
 			}
 			// By hand it is worked, whoever wrote it.
-			ref := domain.CorrelationKey{Source: f.ns, ExternalID: "issue/" + key(10)}
-			if _, _, err := e.ingress.Accept(context.Background(), domain.ID(f.scope), domain.Event{ID: "claim-1", Type: f.typ + tracker.SuffixClaimRequested, Source: tracker.ManualSource,
-				DeliveryID: "claim-1", OccurredAt: e.clock.Now(), ReceivedAt: e.clock.Now(), CorrelationKey: &ref}); err != nil {
-				t.Fatal(err)
-			}
-			e.route()
-			if _, ok := e.workFor(ref.ExternalID); !ok {
-				t.Fatal("a claim by hand started nothing")
-			}
+			e.claimAgain(key(10), "issue/"+key(10))
 
 			for _, authors := range [][]string{append([]string{f.own}, f.outside...), {"*"}} {
 				e := newTrackerEnv(t, admitting(make, authors...), false)

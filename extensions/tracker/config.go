@@ -126,7 +126,10 @@ type Settings struct {
 	// Type is the tracker type ("linear", "jira"): the event family and
 	// operation prefix.
 	Type, Namespace, Scope string
-	Labels                 Labels
+	// Keys are the team or project keys ("ENG") the entry reads the issues
+	// of, which each tracker sets from its own field.
+	Keys   []string
+	Labels Labels
 	// Authors are the admitted kinds of author (Admit), nil for the default.
 	Authors        []string
 	Transitions    map[string]string

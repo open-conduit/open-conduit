@@ -278,8 +278,9 @@ func (g *Ingress) forLiveWork(ctx context.Context, o extension.Observation) (boo
 // o closes and nobody has told it so. It is still true once o itself has, so a
 // scan goes on listing o until the Work finishes and it never reads as gone.
 //
-// Work made after the issue was reopened didn't miss a close: an operator may
-// still claim the issue by an earlier generation's key.
+// Work made after the issue was reopened didn't miss a close. A claim by hand
+// is of the current generation (Actions), but those of earlier versions named
+// whichever the operator did.
 func (g *Ingress) missedClose(ctx context.Context, o extension.Observation, reopened time.Time) (bool, error) {
 	missed := false
 	err := storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
