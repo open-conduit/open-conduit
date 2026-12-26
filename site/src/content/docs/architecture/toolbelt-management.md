@@ -49,6 +49,7 @@ One whose agent can end its turn with a call still unanswered must fail that tur
 The host never says "recovering" once an extension's handler has started, because its effect may have happened.
 
 Each refusal of a genuine token is recorded as `toolbelt.rejected`.
+Its `toolbelt.result` is `refused` when the operation refused with a code of its own, and `failed` only for an unexpected error, which the daemon's log explains.
 For a refusal of authority, `toolbelt.refusal` says which check refused it:
 
 - `config_drift`: the binding's own playbook uses the operation but the configuration doesn't grant it, which is the operator's to fix.

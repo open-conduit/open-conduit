@@ -994,12 +994,17 @@ func (t *Toolbelt) recoveringRefusal(ctx context.Context, record tokenRecord, er
 }
 
 // callCode classifies a call result without provider or request text.
+// "failed" is only what nothing here expects, which the caller hears as a
+// bare 503: a refusal an extension or the host authored in words for its
+// caller (extension.OperationError) is "refused".
 func callCode(err error) string {
 	switch {
 	case err == nil:
 		return "ok"
 	case errors.As(err, new(*extension.GateRefusal)):
 		return "gate_refused"
+	case errors.As(err, new(*extension.OperationError)):
+		return "refused"
 	case errors.Is(err, extension.ErrAuthorityReleased):
 		return "authority_released"
 	case errors.Is(err, extension.ErrAuthorityRecovering):

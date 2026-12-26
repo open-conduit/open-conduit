@@ -1139,6 +1139,51 @@ func TestProductionToolbeltTellsAnExtensionsNotFoundFromItsOwn(t *testing.T) {
 	}
 }
 
+// TestProductionToolbeltRecordsRefusalApartFromFailure: a refusal an
+// operation authored for its caller is recorded as refused, whichever part of
+// the operation gave it, so failed means an error nothing expected (#1709).
+func TestProductionToolbeltRecordsRefusalApartFromFailure(t *testing.T) {
+	h := newToolbeltHarness(t, "persistent")
+	ctx := context.Background()
+	refusal := fmt.Errorf("item 7: %w", &extension.OperationError{Code: "not_found", Message: "there is no item 7"})
+	if err := h.belt.Register(extension.Registration{Version: extension.ContractVersion, Name: "tracker", Operations: []extension.Operation{
+		{Name: "tracker.view", Handler: func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
+			return domain.Payload{}, refusal
+		}},
+		{Name: "tracker.wait", Wait: func(context.Context, extension.Authority, domain.Payload) (extension.WaitPlan, error) {
+			return extension.WaitPlan{}, refusal
+		}},
+		{Name: "tracker.break", Handler: func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
+			return domain.Payload{}, errors.New("connection reset")
+		}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"tracker.view": "refused", "tracker.wait": "refused", "tracker.break": "failed"}
+	a := h.authority()
+	a.Operations = []string{"tracker.view", "tracker.wait", "tracker.break"}
+	token, err := h.belt.Issue(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for op := range want {
+		if _, err := h.belt.Call(ctx, token, extension.ToolCall{Operation: op}); err == nil {
+			t.Errorf("%s succeeded", op)
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	got := map[string]string{}
+	for _, r := range *h.records {
+		got[r.Attributes["toolbelt.operation"]] = r.Attributes["toolbelt.result"]
+	}
+	for op, w := range want {
+		if got[op] != w {
+			t.Errorf("%s is recorded as %q, want %q", op, got[op], w)
+		}
+	}
+}
+
 // TestProductionToolbeltRecordsLapsedLease: a call refused because the
 // execution's lease lapsed under it (a host that slept or stalled past the
 // lease) records lease_lost, and one with the token recovery then revoked
