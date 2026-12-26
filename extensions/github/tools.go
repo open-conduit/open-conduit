@@ -454,6 +454,10 @@ type bound struct {
 	// named are the logins the Work's route names (Tools.named), read
 	// where a call goes by them.
 	named []string
+	// before is the finished Work that Work without an issue succeeds,
+	// latest first, read where a call goes by the PRs it opened
+	// (Tools.inherit).
+	before []domain.Work
 	// ack marks an issue's acknowledgement Work: it owns the copy of the
 	// issue's opening (key), not the issue, so it reads and comments on
 	// number but does no issue Work's work (PRs, holds, uploads).
@@ -1408,9 +1412,9 @@ func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any
 
 type prCreateInput struct {
 	Title string `json:"title" doc:"the PR's title; must not be empty"`
-	Body  string `json:"body" doc:"what the PR changes, in Markdown; must not be empty, and a link to the issue is added"`
+	Body  string `json:"body" doc:"what the PR changes, in Markdown; must not be empty, and a link to this Work's issue, wherever that is tracked, is added when the body has none"`
 	Base  string `json:"base,omitempty" doc:"the branch to merge into; defaults to the repository's base branch"`
-	Head  string `json:"head,omitempty" doc:"the branch to open the PR from; defaults to the issue's branch, and a PR from another branch isn't linked to the issue; required when this Work owns no issue"`
+	Head  string `json:"head,omitempty" doc:"the branch to open the PR from; defaults to the issue's branch, and a PR from another branch isn't linked to the issue; required when this Work owns no GitHub issue"`
 	Draft bool   `json:"draft,omitempty" doc:"open the PR as a draft"`
 	// ClosesIssue false links the PR without closing the issue on
 	// merge: every PR but the last of a multi-PR issue.
@@ -1482,7 +1486,7 @@ func (t *Tools) prCreate(ctx context.Context, b *bound, data json.RawMessage) (a
 type prEditInput struct {
 	Number int     `json:"number" doc:"the PR to edit: an open one this Work opened"`
 	Title  *string `json:"title,omitempty" doc:"the new title; not empty"`
-	Body   *string `json:"body,omitempty" doc:"the new description, in Markdown; not empty, and the link to this Work's issue is kept, closing or not, as the PR has it"`
+	Body   *string `json:"body,omitempty" doc:"the new description, in Markdown; not empty, and the link to this Work's issue, wherever that is tracked, is kept as the PR has it"`
 	Draft  *bool   `json:"draft,omitempty" doc:"true to mark the PR as a draft, false to mark it ready for review"`
 	// ClosesIssue left out keeps what the PR does now.
 	ClosesIssue *bool  `json:"closes_issue,omitempty" doc:"whether merging the PR closes this Work's issue: false takes the closing line out and later edits keep it out, true puts it back; left out, the PR stays as it is"`
@@ -1510,6 +1514,9 @@ func (t *Tools) prEdit(ctx context.Context, b *bound, data json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
+	if err := t.inherit(ctx, b); err != nil {
+		return nil, err
+	}
 	repo, c := src.Settings.Repo, src.Client
 	p, err := c.Pull(ctx, repo, in.Number)
 	if err != nil {
@@ -1519,14 +1526,15 @@ func (t *Tools) prEdit(ctx context.Context, b *bound, data json.RawMessage) (any
 	// writes its body and can copy it. An issue's Work proves the PR is its
 	// own by the head, which can't be forged: only someone who can push to
 	// the repository makes the Work's branch there. Work without an issue
-	// proves it by the PR's key, which only its own create gave it.
+	// proves it by the PR's key, which only its own create gave it, or that
+	// of the finished Work it succeeds.
 	own := p.Head.Repo != nil && strings.EqualFold(p.Head.Repo.FullName, repo)
 	if b.number > 0 {
 		own = own && p.Head.Ref != "" && p.Head.Ref == b.branch()
 	} else {
 		own = own && b.owns(src, in.Number)
 	}
-	if a := ParseAgent(p.Body); !own || a == nil || a.Work != string(b.work.ID) {
+	if !own || !b.opened(p.Body) {
 		return nil, refuse("not_own_pull_request", "PR #%d wasn't opened by this Work, so it can't be edited from here; comment on it with %s instead", in.Number, OpPRComment)
 	}
 	if state := pullState(p); state != "open" {
@@ -1545,6 +1553,8 @@ func (t *Tools) prEdit(ctx context.Context, b *bound, data json.RawMessage) (any
 		}
 		if b.number > 0 {
 			body = editLink(src.Settings, b.number, p.Body, body, in.ClosesIssue)
+		} else if ref, ok := itemRef(src.Settings, b.work); ok && ref.In(p.Body) {
+			body = ref.AddTo(body)
 		}
 		if body = withPullMarker(body, string(b.work.ID)); !sameBody(body, p.Body) {
 			fields["body"] = body

@@ -41,10 +41,73 @@ type PullOwned struct {
 // PullOwnedLoss is the declared loss limitation of TypePullOwned.
 const PullOwnedLoss = "accepted by the tools when Work without an issue opens a PR; GitHub does not record which Work opened a PR, so nothing upstream re-derives it"
 
+// maxBefore bounds the finished Work inherit reads.
+const maxBefore = 100
+
+// inherit reads the finished Work that Work without an issue succeeds
+// (extension.RouteDecision.Successor): a tracker's issue claimed again, say.
+// The host leads the news of the PRs that Work opened to this one, so they are
+// this one's to list, edit and go on with. The host names each predecessor in
+// the core.work.created Event it writes, which nothing else can.
+func (t *Tools) inherit(ctx context.Context, b *bound) error {
+	if b.number > 0 || b.pull > 0 || b.before != nil {
+		return nil
+	}
+	return storage.View(ctx, t.o.Store, t.o.Now(), func(tx storage.Tx) error {
+		b.before = []domain.Work{}
+		for w := b.work; len(b.before) < maxBefore; {
+			created, err := tx.QueryEvents(storage.EventQuery{WorkID: w.ID, Type: "core.work.created"})
+			if err != nil {
+				return err
+			}
+			var from struct{ PredecessorID domain.ID }
+			for _, a := range created {
+				if a.Event.Source == domain.LineageSource && a.Event.WorkID == w.ID && json.Unmarshal(a.Event.Data.Data, &from) == nil && from.PredecessorID != "" {
+					break
+				}
+			}
+			if from.PredecessorID == "" {
+				return nil
+			}
+			if w, err = tx.Work(from.PredecessorID); err != nil {
+				return err
+			}
+			b.before = append(b.before, w)
+		}
+		return nil
+	})
+}
+
+// pullKeys are the keys of the PRs the Work opened, or the finished Work it
+// succeeds did (inherit), among its other keys.
+func (b *bound) pullKeys() []domain.CorrelationKey {
+	keys := slices.Clone(b.work.CorrelationKeys)
+	for _, w := range b.before {
+		keys = append(keys, w.CorrelationKeys...)
+	}
+	return keys
+}
+
 // owns reports whether the Work owns the PR number of src's repository: it
-// opened it, and the route gave it the PR's key.
+// opened it, and the route gave it the PR's key, or the finished Work it
+// succeeds did.
 func (b *bound) owns(src Source, number int) bool {
-	return slices.Contains(b.work.CorrelationKeys, domain.CorrelationKey{Source: src.Settings.Namespace, ExternalID: PullKey(number)})
+	return slices.Contains(b.pullKeys(), domain.CorrelationKey{Source: src.Settings.Namespace, ExternalID: PullKey(number)})
+}
+
+// opened reports whether a PR's body carries the marker of this Work or of the
+// finished Work it succeeds.
+func (b *bound) opened(body string) bool {
+	a := ParseAgent(body)
+	return a != nil && (a.Work == string(b.work.ID) || slices.ContainsFunc(b.before, func(w domain.Work) bool { return a.Work == string(w.ID) }))
+}
+
+// itemRef is how a PR refers to the item the Work is on in the service that
+// tracks it (extension.RefOf), in that service's own words. One that would
+// link an issue of the PR's own repository isn't about the Work's item.
+func itemRef(s Settings, w domain.Work) (extension.ItemRef, bool) {
+	ref, ok := extension.RefOf(w)
+	return ref, ok && len(bodyRefs(s, ref.Text)) == 0
 }
 
 // ownedPull is a PR the Work opened, with the entry it is in.
@@ -61,7 +124,7 @@ func (t *Tools) ownedPulls(b *bound, repo string) []ownedPull {
 		if s.Settings.Scope != string(b.work.ScopeID) || repo != "" && !strings.EqualFold(s.Settings.Repo, repo) {
 			continue
 		}
-		for _, k := range b.work.CorrelationKeys {
+		for _, k := range b.pullKeys() {
 			if k.Source != s.Settings.Namespace || !strings.HasPrefix(k.ExternalID, "pr/") {
 				continue
 			}
@@ -105,6 +168,9 @@ func noIssueToClose() error {
 
 // ownedList lists the PRs the Work opened, open or not.
 func (t *Tools) ownedList(ctx context.Context, b *bound, repo string) (any, error) {
+	if err := t.inherit(ctx, b); err != nil {
+		return nil, err
+	}
 	if repo = strings.TrimSpace(repo); repo != "" {
 		if _, err := t.pullSource(b, repo); err != nil {
 			return nil, err
@@ -150,6 +216,9 @@ func (t *Tools) ownedContext(ctx context.Context, b *bound) (any, error) {
 	default:
 		return nil, err
 	}
+	if err := t.inherit(ctx, b); err != nil {
+		return nil, err
+	}
 	pulls := []map[string]any{}
 	for _, o := range t.ownedPulls(b, "") {
 		pulls = append(pulls, map[string]any{"repo": o.src.Settings.Repo, "number": o.number,
@@ -162,9 +231,11 @@ func (t *Tools) ownedContext(ctx context.Context, b *bound) (any, error) {
 // ownedCreate opens a PR for Work without an issue, from the branch it
 // names in the repository the repo rule picks, and gives the PR to it. The
 // branch must be the repository's own (not a fork's) and not an issue's
-// branch, and the body must link no issue yet (noIssueLink). A retried or lost
-// create finds the open PR from the branch, and takes it only if it carries
-// this Work's marker.
+// branch, and the body must link no issue yet (noIssueLink). It gets the
+// reference to the item the Work is on elsewhere when it doesn't name it
+// (itemRef). A retried or lost create finds the open PR from the branch, and
+// takes it only if it carries the marker of this Work or of the finished Work
+// it succeeds.
 func (t *Tools) ownedCreate(ctx context.Context, b *bound, in prCreateInput) (any, error) {
 	if in.ClosesIssue != nil {
 		return nil, noIssueToClose()
@@ -176,7 +247,7 @@ func (t *Tools) ownedCreate(ctx context.Context, b *bound, in prCreateInput) (an
 	head := strings.TrimSpace(in.Head)
 	switch {
 	case head == "":
-		return nil, refuse("head_required", "this Work owns no issue, so it has no branch of its own: pass head, the branch you pushed to %s", src.Settings.Repo)
+		return nil, refuse("head_required", "this Work owns no GitHub issue, so its branch isn't known here: pass head, the branch you pushed to %s", src.Settings.Repo)
 	case strings.Contains(head, ":"):
 		return nil, refuse("invalid_head", "head is a branch of %s, not owner:branch", src.Settings.Repo)
 	}
@@ -186,7 +257,14 @@ func (t *Tools) ownedCreate(ctx context.Context, b *bound, in prCreateInput) (an
 	if err := noIssueLink(src, in.Body); err != nil {
 		return nil, err
 	}
-	body := withPullMarker(in.Body, string(b.work.ID))
+	if err := t.inherit(ctx, b); err != nil {
+		return nil, err
+	}
+	body := in.Body
+	if ref, ok := itemRef(src.Settings, b.work); ok {
+		body = ref.AddTo(body)
+	}
+	body = withPullMarker(body, string(b.work.ID))
 	base := in.Base
 	if base == "" {
 		if base = src.Settings.BaseBranch; base == "" {
@@ -204,8 +282,9 @@ func (t *Tools) ownedCreate(ctx context.Context, b *bound, in prCreateInput) (an
 	note := ""
 	if err != nil {
 		// GitHub allows one open PR per head: a retried (or lost) create
-		// finds the PR the first attempt opened. Only one carrying this
-		// Work's marker, from the repository itself, is taken as its own.
+		// finds the PR the first attempt opened, and Work that succeeds
+		// another the one that Work did. Only one carrying their marker, from
+		// the repository itself, is taken as its own.
 		pulls, e := src.Client.PullsForHead(ctx, repo, head)
 		if e != nil {
 			return nil, err
@@ -215,8 +294,7 @@ func (t *Tools) ownedCreate(ctx context.Context, b *bound, in prCreateInput) (an
 			return nil, err
 		}
 		x := pulls[i]
-		a := ParseAgent(x.Body)
-		if a == nil || a.Work != string(b.work.ID) || x.Head.Repo == nil || !strings.EqualFold(x.Head.Repo.FullName, repo) {
+		if !b.opened(x.Body) || x.Head.Repo == nil || !strings.EqualFold(x.Head.Repo.FullName, repo) {
 			return nil, refuse("head_taken", "PR #%d is already open from %s, and this Work didn't open it; push to another branch", x.Number, head)
 		}
 		p, note = x, "a PR from this branch is already open"
@@ -229,6 +307,9 @@ func (t *Tools) ownedCreate(ctx context.Context, b *bound, in prCreateInput) (an
 		// Only the binding grants the repository: no entry brings its
 		// events to the scope, so there is nothing to give the PR to.
 		out["note"] = "the PR is open; no entry in this project takes " + repo + "'s events, so its checks and reviews won't reach you"
+		return out, nil
+	}
+	if b.owns(src, p.Number) {
 		return out, nil
 	}
 	if err := t.own(ctx, b, src, p); err != nil {

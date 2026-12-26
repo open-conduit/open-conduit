@@ -75,14 +75,18 @@ func holderInTx(tx storage.Tx, key domain.CorrelationKey) (domain.Work, error) {
 }
 
 // onIssue is the context of Work whose own key is key: the issue it is on,
-// when the key is a reopened generation's or a later claim's and not the
-// issue's own.
+// which the key of a reopened generation or a later claim isn't, and how a pull
+// request refers to it, for whichever code host opens one.
 func (r Route) onIssue(key domain.CorrelationKey) domain.Payload {
 	issue, _, ok := ParseIssueKey(key.ExternalID)
-	if item := IssueKey(issue, ""); ok && item != key.ExternalID {
-		return extension.ItemContext(r.Type+".work.v1", item)
+	if !ok {
+		return domain.Payload{}
 	}
-	return domain.Payload{}
+	schema, item := r.Type+".work.v1", IssueKey(issue, "")
+	if r.RefFor == nil {
+		return extension.ItemContext(schema, item)
+	}
+	return extension.RefContext(schema, item, extension.ItemRef{Key: issue, Text: r.RefFor(issue)})
 }
 
 // claim is the decision on an operator's claim of the issue generation the

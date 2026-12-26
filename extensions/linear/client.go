@@ -207,8 +207,11 @@ func (c *Client) Owns(key string) bool {
 // IssueURL is the issue's page; Linear redirects /issue/<key> to the workspace's own.
 func (c *Client) IssueURL(key string) string { return "https://linear.app/issue/" + key }
 
-// RefFor uses one of Linear's magic words, so the PR links and closes the issue.
-func (c *Client) RefFor(key string) string { return "Closes " + key }
+// RefFor is how a PR refers to the issue (refFor).
+func (c *Client) RefFor(key string) string { return refFor(key) }
+
+// refFor uses one of Linear's magic words, so the PR links and closes the issue.
+func refFor(key string) string { return "Closes " + key }
 
 // RefsIn returns the entry's issue keys a text mentions.
 func (c *Client) RefsIn(text string) []string {
