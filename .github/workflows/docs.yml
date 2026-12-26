@@ -10,6 +10,7 @@ on:
       - go.mod
       - .github/workflows/docs.yml
   pull_request:
+  merge_group:
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,41 +18,45 @@ concurrency:
   group: pages-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  # Whether a PR touches the site: site/, or the web view's tokens and
-  # fonts, which its stylesheet imports, or the go.mod pin of the setup
-  # package, whose guide it publishes as setup-guide.md (read from the
-  # module cache), or this workflow. Pushes and manual runs build anyway.
+  # Whether a PR, or what the merge queue is about to land, touches the site:
+  # site/, or the web view's tokens and fonts, which its stylesheet imports,
+  # or the go.mod pin of the setup package, whose guide it publishes as
+  # setup-guide.md (read from the module cache), or this workflow. Pushes and
+  # manual runs build anyway.
   changes:
     runs-on: ubuntu-26.04
     outputs:
       site: ${{ steps.diff.outputs.site }}
     steps:
       - uses: actions/checkout@v7
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         with:
           fetch-depth: 0
       - id: diff
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
-          if [ "$EVENT" != pull_request ]; then
+          if [ "$EVENT" != pull_request ] && [ "$EVENT" != merge_group ]; then
             echo site=true >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # By way of a file, so that a diff that fails fails the job.
+          git diff --name-only "${BASE:?}...${HEAD:?}" > "$RUNNER_TEMP/changed"
           site=false
           while IFS= read -r f; do
             case "$f" in
               site/*|go.mod|.github/workflows/docs.yml) site=true ;;
               internal/web/static/tokens.css|internal/web/static/fonts.css|internal/web/static/fonts/*) site=true ;;
             esac
-          done < <(git diff --name-only "$BASE...$HEAD")
+          done < "$RUNNER_TEMP/changed"
           echo "site=$site" | tee -a "$GITHUB_OUTPUT"
   # Builds the Starlight site and publishes it to GitHub Pages from main.
-  # build is a required check, so the workflow runs on every PR and build
-  # is skipped (which passes) when the site is untouched. If changes
-  # fails, build runs rather than skipping, so it fails closed.
+  # build is a required check, so the workflow runs on every PR and for the
+  # merge queue, and build is skipped (which passes) when the site is
+  # untouched. If changes fails, build runs rather than skipping, so it
+  # fails closed.
   build:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.site == 'true') }}

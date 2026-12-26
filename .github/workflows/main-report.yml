@@ -11,6 +11,8 @@ on:
     # starts one by hand is there to see it fail.
     workflows: [contracts, docs]
     types: [completed]
+    # Not a run for the merge queue, whose branch is gh-readonly-queue/main/…:
+    # what fails there never reached main.
     branches: [main]
 permissions:
   contents: read

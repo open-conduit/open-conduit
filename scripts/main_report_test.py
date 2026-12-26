@@ -157,6 +157,13 @@ class Report(unittest.TestCase):
             self.assertEqual(self.report(run), "", run)
         self.assertEqual(self.github.reruns, [])
 
+    def test_a_run_for_the_merge_queue_says_nothing(self):
+        self.github.fails(5, "TestOne", event="merge_group", branch="gh-readonly-queue/main/pr-5-%040d" % 4)
+        self.github.fails(6, "TestOne", event="merge_group")
+        for run in (5, 6):
+            self.assertEqual(self.report(run), "", run)
+        self.assertEqual((self.github.issues, self.github.reruns), ([], []))
+
     def test_a_cancelled_run_says_nothing(self):
         jobs = [("build", "cancelled", "Run npm ci", ""), ("test", "failure", "Run npm test", FLAKY)]
         self.github.run(5, "cancelled", jobs, file="docs.yml")
@@ -435,6 +442,8 @@ class Workflow(unittest.TestCase):
         followed = re.search(r"^    workflows: \[(.+)\]$", self.read("main-report.yml"), re.M).group(1)
         self.assertEqual(set(followed.split(", ")), started)
         self.assertIn("contracts", started)
+        # Of main itself, not of the branches the merge queue makes.
+        self.assertRegex(self.read("main-report.yml"), r"(?m)^    branches: \[main\]$")
 
     def test_what_it_runs_again_cancels_nothing(self):
         # A push to main has a group of its own, its commit's.
