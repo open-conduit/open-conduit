@@ -62,6 +62,7 @@ Put a `schedule` route before a `manual` route in the same scope, or a run start
   A sender's `Idempotency-Key` or `X-Request-Id` makes a retried POST one trigger.
 - **On a code-host event.**
   The GitHub extension records each verified delivery, and each job whose `on` matches is triggered by it.
+  A job starts from the deliveries that arrive after it was added, or put back, and never runs on earlier ones.
 - **By hand.**
 
   ```sh
