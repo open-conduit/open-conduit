@@ -182,7 +182,7 @@ func (p *Provider) retainChecked(ctx context.Context, l *lease, code string, ret
 	if l.Site == "" && isClone(*l) {
 		// One that can't be told now is checked again before it is removed.
 		if why, err := notOwn(l.Path); err == nil && why != "" {
-			return p.retainNotOwn(l, why, retain)
+			return p.retainUnsavable(l, &unsavableError{keptNotOwn, why}, retain)
 		}
 	}
 	return retain(code)

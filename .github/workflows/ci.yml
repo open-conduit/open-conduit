@@ -389,7 +389,9 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - run: go test -count=1 -v -run 'TestSandbox|TestSweepFindsSandboxedChildren|TestHealth' ./integration/ ./extensions/git/ ./extensions/srt/ ./extension/
+      # One of the tests needs no sandbox, only a disk that ignores letter
+      # case, which macOS has and Linux doesn't.
+      - run: go test -count=1 -v -run 'TestSandbox|TestSweepFindsSandboxedChildren|TestHealth|OnADiskThatIgnoresCase' ./integration/ ./extensions/git/ ./extensions/srt/ ./extension/
       # macOS saves none, and so builds from nothing: the repository's
       # allowance is full of the caches pull requests wait for, and no pull
       # request waits for macOS.

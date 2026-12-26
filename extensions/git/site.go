@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/open-conduit/open-conduit/extension"
 )
@@ -59,9 +60,28 @@ IFS=$old
 g() { git -C "$dir" $over "$@"; }
 `
 
-// siteOwn is notOwn as a condition in a script, true in a clone's directory
-// while the clone is a repository of its own.
-const siteOwn = `[ -d .git ] && [ ! -L .git ] && [ ! -e .git/commondir ] && [ ! -e .git/objects/info/alternates ] && [ -z "$(ls -AlR .git/objects 2>/dev/null | sed -n '/^l/{p;q;}')" ]`
+// siteOwn is notOwn as a condition in a script, true in a clone's directory,
+// $dir, while the clone is a repository of its own. The names it asks for one
+// by one are for a disk that ignores more than letter case.
+var siteOwn = `[ ! -L "$dir" ] && [ -d .git ] && [ ! -L .git ] && [ ! -e .git/commondir ] && [ ! -e .git/objects/info/alternates ] && [ -z "$({
+	ls -d .git/` + anyCase("commondir") + `
+	ls -AR .git/` + anyCase("objects") + ` | sed -n '/^` + anyCase("alternates") + `$/p'
+	ls -dl .git/` + anyCase("head") + ` .git/` + anyCase("packed-refs") + ` | sed -n '/^l/p'
+	ls -AlR .git/` + anyCase("objects") + ` .git/` + anyCase("refs") + ` .git/` + anyCase("reftable") + ` | sed -n '/^l/p'
+} 2>/dev/null | head -n 1)" ]`
+
+// anyCase is a pattern, for a shell or sed, of a lower-case name in any case.
+func anyCase(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if unicode.IsLetter(r) {
+			fmt.Fprintf(&b, "[%c%c]", r, unicode.ToUpper(r))
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
 
 // siteBaseline sets, in a script after siteDistrust, snapshot to the version
 // the clone holds, as Provider.snapshot has it, and upstream to the commit the
@@ -145,29 +165,6 @@ if [ -e "$to" ] || [ -L "$to" ]; then
 fi
 mv -- "$dir" "$to"
 printf '%s\n' "$base"
-`
-	// siteScriptInfo <dir> <remote> <base>: whether dir is still a clone of
-	// its own (exit 2 when nothing is there, 5 when something else is), and
-	// its head, branch, uncommitted paths, commits on HEAD or any branch
-	// that no remote-tracking branch has, and siteBaseline's two.
-	// Any other exit code means git couldn't say, never that there is
-	// nothing. Renames aren't looked for: finding one compares contents,
-	// which a partial clone may not have.
-	siteScriptInfo = `dir=$1 remote=$2 base=$3
-[ -d "$dir" ] || exit 2
-cd -- "$dir" 2>/dev/null || exit 4
-` + siteOwn + ` || {
-	[ -n "$(ls -A . 2>&1)" ] || exit 2
-	exit 5
-}
-` + siteDistrust + `mkdir -p .git/hooks .git/info
-head=$(g rev-parse -q --verify --short HEAD)
-case $? in 0) ;; 1) head= ;; *) exit 4;; esac
-branch=$(g symbolic-ref -q --short HEAD || true)
-changes=$(g status --porcelain --no-renames --ignore-submodules=all -- .) || exit 4
-if [ -n "$changes" ]; then dirty=$(printf '%s\n' "$changes" | wc -l | tr -d ' '); else dirty=0; fi
-unpushed=$(g rev-list --count ${head:+HEAD} --branches --not --remotes) || exit 4
-` + siteBaseline + `printf 'head=%s\nbranch=%s\ndirty=%s\nunpushed=%s\nsnapshot=%s\nupstream=%s\n' "$head" "$branch" "$dirty" "$unpushed" "$snapshot" "$upstream"
 `
 	// siteScriptLook <dir> <remote> <base> <url>: the version the clone holds
 	// (snapshot) and the newest upstream (latest), the same one when the clone
@@ -281,6 +278,30 @@ cat -- "$f"`
 // at the path it was cloning to when it then fails. That must never be the path
 // a later run works at.
 const partialAt = ".partial."
+
+// siteScriptInfo <dir> <remote> <base>: whether dir is still a clone of
+// its own (exit 2 when nothing is there, 5 when something else is), and
+// its head, branch, uncommitted paths, commits on HEAD or any branch
+// that no remote-tracking branch has, and siteBaseline's two.
+// Any other exit code means git couldn't say, never that there is
+// nothing. Renames aren't looked for: finding one compares contents,
+// which a partial clone may not have.
+var siteScriptInfo = `dir=$1 remote=$2 base=$3
+[ -d "$dir" ] || exit 2
+cd -- "$dir" 2>/dev/null || exit 4
+` + siteOwn + ` || {
+	[ -n "$(ls -A . 2>&1)" ] || exit 2
+	exit 5
+}
+` + siteDistrust + `mkdir -p .git/hooks .git/info
+head=$(g rev-parse -q --verify --short HEAD)
+case $? in 0) ;; 1) head= ;; *) exit 4;; esac
+branch=$(g symbolic-ref -q --short HEAD || true)
+changes=$(g status --porcelain --no-renames --ignore-submodules=all -- .) || exit 4
+if [ -n "$changes" ]; then dirty=$(printf '%s\n' "$changes" | wc -l | tr -d ' '); else dirty=0; fi
+unpushed=$(g rev-list --count ${head:+HEAD} --branches --not --remotes) || exit 4
+` + siteBaseline + `printf 'head=%s\nbranch=%s\ndirty=%s\nunpushed=%s\nsnapshot=%s\nupstream=%s\n' "$head" "$branch" "$dirty" "$unpushed" "$snapshot" "$upstream"
+`
 
 // UseSites gives the provider the host's site resolver
 // (extension.ResourceSiteUser), through which Reconcile reaches the

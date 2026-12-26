@@ -7,10 +7,13 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // identityKeys are the checkout's own commit identity and signing settings,
@@ -167,14 +170,24 @@ func (p *Provider) validClone(ctx context.Context, path string) (bool, error) {
 }
 
 // notOwn says why the clone at path is no longer a repository of its own, ""
-// when it is one or nothing is there. Its .git must be a directory, and what
-// is in it the clone's: with a commondir file, alternates or a link among its
-// objects, git takes another repository's commits for this one's. siteOwn is
-// the same check at a site. It asks the file system and not git, which would
-// follow what it is to find. An error means the file system couldn't say.
+// when it is one or nothing is there. It and its .git must be directories, and
+// what is in .git the clone's: with a commondir file, alternates, or a link
+// among its objects or refs, git takes another repository's commits for this
+// one's. siteOwn is the same check at a site. It asks the file system and not
+// git, which would follow what it is to find. An error means the file system
+// couldn't say.
 func notOwn(path string) (string, error) {
+	info, err := os.Lstat(path)
+	switch {
+	case err != nil:
+		return "", unlessMissing(err)
+	case info.Mode()&fs.ModeSymlink != 0:
+		return "it is a link", nil
+	case !info.IsDir():
+		return "it is not a directory", nil
+	}
 	dir := filepath.Join(path, ".git")
-	info, err := os.Lstat(dir)
+	info, err = os.Lstat(dir)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		if entries, err := os.ReadDir(path); err != nil || len(entries) == 0 {
@@ -186,22 +199,45 @@ func notOwn(path string) (string, error) {
 	case !info.IsDir():
 		return "its .git is not a directory", nil
 	}
-	if has, err := present(filepath.Join(dir, "commondir")); err != nil {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		return "", err
-	} else if has {
-		return "its .git has a commondir file", nil
 	}
+	for _, e := range entries {
+		var why string
+		var err error
+		at, link := filepath.Join(dir, e.Name()), e.Type()&fs.ModeSymlink != 0
+		switch {
+		case sameName(e.Name(), "commondir"):
+			why = "its .git has a commondir file"
+		case link && (sameName(e.Name(), "HEAD") || sameName(e.Name(), "packed-refs")):
+			why = "its .git has a link for its " + e.Name()
+		case sameName(e.Name(), "objects"):
+			why, err = notOwnWithin(at, "objects")
+		// A repository keeps its refs in one or the other.
+		case sameName(e.Name(), "refs"), sameName(e.Name(), "reftable"):
+			why, err = notOwnWithin(at, "refs")
+		}
+		if why != "" || err != nil {
+			return why, err
+		}
+	}
+	return "", nil
+}
+
+// notOwnWithin is notOwn for the directory at root, which holds a clone's
+// objects or refs (what).
+func notOwnWithin(root, what string) (string, error) {
 	var why string
-	objects := filepath.Join(dir, "objects")
-	err = filepath.WalkDir(objects, func(at string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			return nil // Git packed it meanwhile.
 		case err != nil:
 			return err
 		case d.Type()&fs.ModeSymlink != 0:
-			why = "its .git has a link among its objects"
-		case at == filepath.Join(objects, "info", "alternates"):
+			why = "its .git has a link among its " + what
+		case what == "objects" && sameName(d.Name(), "alternates"):
 			why = "its .git borrows objects through alternates"
 		default:
 			return nil
@@ -211,21 +247,57 @@ func notOwn(path string) (string, error) {
 	return why, err
 }
 
-// notOwnError is a clone nothing is saved from, since it is no longer a
-// repository of its own.
-type notOwnError struct{ why string }
-
-func (e *notOwnError) Error() string {
-	return "the clone is no longer a repository of its own: " + e.why
+// sameName reports whether some disk opens a file listed as name when git asks
+// for want: a Mac's ignores letter case, and an older one's (HFS+) characters
+// that don't show too. It says the same on every disk, since nothing of git's
+// own has these names spelled another way.
+func sameName(name, want string) bool {
+	return strings.EqualFold(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, name), want)
 }
 
-// retainNotOwn retains a clone nothing can be saved from, and logs which and
-// why. Only once that retention is over is it removed.
-func (p *Provider) retainNotOwn(l *lease, why string, retain func(string) error) error {
-	if err := retain(keptNotOwn); err != nil {
+// unsavableError is a clone with commits that can't be saved, now or later:
+// it is no longer a repository of its own (keptNotOwn), and nothing was read
+// from it, or git can't read them there (keptUnreadable), and what it can read
+// was saved.
+type unsavableError struct{ code, why string }
+
+func (e *unsavableError) Error() string {
+	if e.code == keptNotOwn {
+		return "the clone is no longer a repository of its own: " + e.why
+	}
+	return "git can't read all of the clone: " + e.why
+}
+
+// starved is git failing for want of something the machine may have again
+// later, which says nothing about the repository.
+var starved = regexp.MustCompile(`(?i)out of memory|cannot allocate memory|too many open files|resource temporarily unavailable|no space left|disk quota exceeded|input/output error`)
+
+// unreadable is err, which a git command in a clone failed with, as the
+// clone's own fault, unless git gave no answer or the machine is short of
+// something.
+func unreadable(err error) error {
+	if err == nil || gitSilent(err) || starved.MatchString(err.Error()) {
 		return err
 	}
-	p.o.Log(fmt.Sprintf("the clone of work %s is no longer a repository of its own (%s), so its commits aren't saved; it is kept at %s until %s, then removed", l.Owner.WorkID, why, l.Path, l.RetainUntil.Format(time.RFC3339)))
+	return &unsavableError{keptUnreadable, firstLine(err.Error())}
+}
+
+// retainUnsavable retains a clone with commits that can't be saved, and logs
+// which and why. Only once that retention is over is it removed.
+func (p *Provider) retainUnsavable(l *lease, e *unsavableError, retain func(string) error) error {
+	if err := retain(e.code); err != nil {
+		return err
+	}
+	what := fmt.Sprintf("the clone of work %s is no longer a repository of its own (%s), so its commits aren't saved", l.Owner.WorkID, e.why)
+	if e.code == keptUnreadable {
+		what = fmt.Sprintf("git can't read all of the clone of work %s (%s), so only the commits it can read are saved", l.Owner.WorkID, e.why)
+	}
+	p.o.Log(fmt.Sprintf("%s; it is kept at %s until %s, then removed", what, l.Path, l.RetainUntil.Format(time.RFC3339)))
 	return nil
 }
 
@@ -236,14 +308,14 @@ func isClone(l lease) bool {
 // saveClone keeps what was committed in a clone when the clone goes: the
 // commits no remote-tracking branch has, on any of its branches or on a
 // detached HEAD, are fetched into the checkout. Nil means nothing is lost by
-// removing the clone: an error, that git couldn't say or the commits couldn't
-// be kept, so the clone must stay. It is a notOwnError when what is there is
-// no longer the clone's own, and nothing was read from it.
+// removing the clone. An unsavableError means that what is lost can't be
+// helped. Any other error means git couldn't say, or the checkout didn't take
+// them, which someone can put right, so the clone must stay.
 func (p *Provider) saveClone(ctx context.Context, l lease) error {
 	if why, err := notOwn(l.Path); err != nil {
 		return err
 	} else if why != "" {
-		return &notOwnError{why}
+		return &unsavableError{keptNotOwn, why}
 	}
 	if l.Checkout == "" {
 		return nil
@@ -252,17 +324,27 @@ func (p *Provider) saveClone(ctx context.Context, l lease) error {
 	if has, err := present(filepath.Join(l.Path, ".git")); err != nil || !has {
 		return err
 	}
-	if err := p.saveBranch(ctx, l); err != nil {
+	// A branch that can't be saved doesn't keep the others from it.
+	var lost []string
+	var refused []error
+	failed := func(err error) {
+		if e := (*unsavableError)(nil); errors.As(err, &e) {
+			lost = append(lost, e.why)
+		} else if err != nil {
+			refused = append(refused, err)
+		}
+	}
+	err := p.saveBranch(ctx, l)
+	if gitSilent(err) {
 		return err
 	}
+	failed(err)
 	// The checkout's branch with the name of any other is someone else's, so
 	// each goes to <branch>-<ref>, and a detached HEAD to detached-<ref>. No
 	// refspec forces: what an earlier removal saved there isn't replaced.
 	var refspecs []string
 	out, err := p.git(ctx, l.Path, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
-	if err != nil {
-		return err
-	}
+	failed(unreadable(err))
 	for _, line := range strings.Split(out, "\n") {
 		if line == "" {
 			continue
@@ -270,31 +352,51 @@ func (p *Provider) saveClone(ctx context.Context, l lease) error {
 		commit, ref, _ := strings.Cut(line, " ")
 		if !strings.HasPrefix(ref, "refs/heads/") {
 			// A warning, of a branch git can't read.
-			return fmt.Errorf("git for-each-ref: %s", firstLine(line))
+			failed(unreadable(fmt.Errorf("git for-each-ref: %s", firstLine(line))))
+			continue
 		}
 		if ref == "refs/heads/"+l.Branch {
 			continue
 		}
-		if lost, err := p.onlyInClone(ctx, l, commit); err != nil {
-			return err
-		} else if lost {
+		if has, err := p.onlyInClone(ctx, l, commit); err != nil {
+			failed(err)
+		} else if has {
 			refspecs = append(refspecs, ref+":"+ref+"-"+l.Ref)
 		}
 	}
 	// HEAD has commits of its own only when it is on no branch.
 	head, err := p.git(ctx, l.Path, "rev-parse", "-q", "--verify", "HEAD")
 	if err == nil {
-		var lost bool
-		if lost, err = p.onlyInClone(ctx, l, head, "--branches"); lost {
+		has, err := p.onlyInClone(ctx, l, head, "--branches")
+		if has {
 			refspecs = append(refspecs, "HEAD:refs/heads/"+detachedBranch(l.Ref))
 		}
-	} else if saysNo(err, 1) {
-		err = nil // It has no commit yet.
+		failed(err)
+	} else if !saysNo(err, 1) { // That it has no commit yet.
+		failed(unreadable(err))
 	}
-	if err != nil || len(refspecs) == 0 {
+	if len(refspecs) > 0 {
+		// Git takes all or none, so only when it won't is each tried alone.
+		if err := p.fetchFromClone(ctx, l, refspecs...); gitSilent(err) {
+			failed(err)
+		} else if err != nil {
+			for _, refspec := range refspecs {
+				failed(p.saveRef(ctx, l, refspec))
+			}
+		}
+	}
+	if len(refused) > 0 {
+		return errors.Join(refused...)
+	}
+	if len(lost) == 0 {
+		return nil
+	}
+	// Git that fails in the checkout too, such as on the operator's own config,
+	// says nothing about the clone.
+	if _, err := p.git(ctx, l.Checkout, "for-each-ref", "--count=1"); err != nil {
 		return err
 	}
-	return p.fetchFromClone(ctx, l, refspecs...)
+	return &unsavableError{keptUnreadable, strings.Join(lost, "; ")}
 }
 
 // saveBranch keeps the Work's own branch, as a worktree's is kept: in the
@@ -303,23 +405,51 @@ func (p *Provider) saveClone(ctx context.Context, l lease) error {
 func (p *Provider) saveBranch(ctx context.Context, l lease) error {
 	src := "refs/heads/" + l.Branch
 	if has, err := p.refExists(ctx, l.Path, src); err != nil || !has {
+		return unreadable(err)
+	}
+	// One git can't count is saved, or found to be unreadable, all the same.
+	if n, err := p.countCommits(ctx, l.Path, src, "--not", "--remotes"); gitSilent(err) || err == nil && n == 0 {
 		return err
 	}
-	if n, err := p.countCommits(ctx, l.Path, src, "--not", "--remotes"); err != nil || n == 0 {
-		return err
+	return p.saveRef(ctx, l, src+":"+src, "+"+src+":"+src+"-"+l.Ref)
+}
+
+// saveRef fetches one ref of a clone into the checkout, by the first of the
+// refspecs, all of that ref, that it takes. When it takes none, the error is
+// an unsavableError if the clone can't give the ref's commits to anyone.
+func (p *Provider) saveRef(ctx context.Context, l lease, refspecs ...string) error {
+	var err error
+	for _, refspec := range refspecs {
+		if err = p.fetchFromClone(ctx, l, refspec); err == nil || gitSilent(err) {
+			return err
+		}
 	}
-	if err := p.fetchFromClone(ctx, l, src+":"+src); err == nil || !answered(err) {
-		return err
+	src, _, _ := strings.Cut(strings.TrimPrefix(refspecs[0], "+"), ":")
+	if why := p.gives(ctx, l.Path, src); why != nil {
+		return why
 	}
-	return p.fetchFromClone(ctx, l, "+"+src+":"+src+"-"+l.Ref)
+	return err
+}
+
+// gives reports whether the clone at dir can give the commits only its ref src
+// has, by packing them for no one, as it would for a fetch. It tells a clone
+// that is broken from a checkout that won't take them.
+func (p *Provider) gives(ctx context.Context, dir, src string) error {
+	err := p.gitCheck(ctx, dir, "bundle", "create", "-", src, "--not", "--remotes")
+	if err != nil && !gitSilent(err) {
+		// It may be a remote-tracking branch that can't be read.
+		err = p.gitCheck(ctx, dir, "bundle", "create", "-", src)
+	}
+	return unreadable(err)
 }
 
 // onlyInClone reports whether commit, or one it descends from, would go with
 // the clone: no remote-tracking branch there has it, nor does what but selects
-// (such as --branches), nor the checkout.
+// (such as --branches), nor the checkout. When git can't read what is there
+// to compare with, the checkout alone says.
 func (p *Provider) onlyInClone(ctx context.Context, l lease, commit string, but ...string) (bool, error) {
 	n, err := p.countCommits(ctx, l.Path, append([]string{commit, "--not", "--remotes"}, but...)...)
-	if err != nil || n == 0 {
+	if gitSilent(err) || err == nil && n == 0 {
 		return false, err
 	}
 	return p.lacks(ctx, l.Checkout, commit)
@@ -327,9 +457,18 @@ func (p *Provider) onlyInClone(ctx context.Context, l lease, commit string, but 
 
 // fetchFromClone fetches refspecs from a clone into its checkout. This git
 // trusts its config, the checkout's, but the upload-pack it starts reads the
-// clone's.
+// clone's. That is this git's own, by its full path: git looks for one by name
+// wherever PATH says.
 func (p *Provider) fetchFromClone(ctx context.Context, l lease, refspecs ...string) error {
-	_, err := p.git(ctx, l.Checkout, append([]string{"fetch", "-q", "--no-tags", "--upload-pack", noTransport + " git-upload-pack", l.Path}, refspecs...)...)
+	git, err := exec.LookPath(p.o.Git)
+	if err == nil {
+		git, err = filepath.Abs(git)
+	}
+	if err != nil {
+		return newGitError(ctx, "fetch", "", err, nil)
+	}
+	serve := noTransport + " '" + strings.ReplaceAll(git, "'", `'\''`) + "' upload-pack"
+	_, err = p.git(ctx, l.Checkout, append([]string{"fetch", "-q", "--no-tags", "--upload-pack", serve, l.Path}, refspecs...)...)
 	return err
 }
 

@@ -37,7 +37,7 @@ func (p *Provider) setAsides() ([]aside, error) {
 	}
 	var out []aside
 	for _, e := range entries {
-		if m := asideName.FindStringSubmatch(e.Name()); m != nil && e.IsDir() {
+		if m := asideName.FindStringSubmatch(e.Name()); m != nil {
 			out = append(out, aside{ref: m[1], mode: m[2], path: filepath.Join(p.asideDir(), e.Name())})
 		}
 	}
