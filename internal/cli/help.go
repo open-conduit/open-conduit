@@ -26,6 +26,7 @@ type helpGroup struct {
 const firstRun = `Open Conduit runs coding agents on your issues, pull requests and chats.
 
 First run:
+  open-conduit try                  watch an agent do one small task first
   open-conduit init --with claude   Claude Code sets it up with you (or codex)
   open-conduit init github          or add a GitHub repository yourself
   open-conduit service install      run the daemon in the background
@@ -212,6 +213,8 @@ func (o *operator) printHelp(w io.Writer, cmd string, args []string) {
 		fmt.Fprint(w, serviceHelp)
 	case "dev":
 		fmt.Fprint(w, devHelp)
+	case "try":
+		fmt.Fprint(w, tryHelp)
 	case "extension":
 		fmt.Fprint(w, extensionHelp)
 	case "upgrade":

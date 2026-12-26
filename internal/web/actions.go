@@ -206,7 +206,11 @@ func shortPath(id string) string {
 }
 
 // workHref links to a Work, at a turn when turn > 0.
-func workHref(id string, turn int) string {
+func workHref(id string, turn int) string { return WorkPath(id, turn) }
+
+// WorkPath is the path of a Work's page on the view, at one of its turns when
+// turn isn't 0.
+func WorkPath(id string, turn int) string {
 	q := url.Values{"id": {id}}
 	if turn > 0 {
 		q.Set("turn", itoa(turn))

@@ -14,6 +14,7 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 	bb "github.com/open-conduit/open-conduit/extensions/bitbucket"
 	"github.com/open-conduit/open-conduit/extensions/claudecode"
+	"github.com/open-conduit/open-conduit/extensions/codex"
 	gitws "github.com/open-conduit/open-conduit/extensions/git"
 	gh "github.com/open-conduit/open-conduit/extensions/github"
 	"github.com/open-conduit/open-conduit/extensions/jira"
@@ -235,6 +236,28 @@ func TestTrackerSetupScopesValidateOffline(t *testing.T) {
 	}
 	if _, err := (linear.Setup{}).Setup(ctx, nil, []string{"--teams", "ENG", "--token", "plain-secret"}); !errors.Is(err, extension.ErrSetupUsage) {
 		t.Fatalf("a secret value as --token: %v", err)
+	}
+}
+
+// init claude-code and init codex write a scope that needs no service, which
+// is valid as it stands, and beside a config that has others.
+func TestTaskSetupScopesValidateOffline(t *testing.T) {
+	releaseLayout(t)
+	for i, setup := range []extension.Setup{claudecode.Setup, codex.Setup} {
+		r, err := setup.Setup(context.Background(), &setupHost{cwd: t.TempDir()}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := cli.MergeSetup(nil, r, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diags, err := bootstrap.ValidateConfig(doc); err != nil || len(diags) != 0 {
+			t.Errorf("init %s output: %v %v\n%s", setup.SetupInfo().Type, diags, err, doc)
+		}
+		if _, err := cli.MergeSetup(doc, r, false); err == nil || !strings.Contains(err.Error(), "already exists") {
+			t.Errorf("setup %d replaced a scope unasked: %v", i, err)
+		}
 	}
 }
 

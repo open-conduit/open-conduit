@@ -59,15 +59,16 @@ type Extension struct {
 func NewExtension() *Extension { return &Extension{exec: &Executor{}} }
 
 var (
-	_ inproc.Executing  = (*Extension)(nil)
-	_ inproc.Starter    = (*Extension)(nil)
-	_ inproc.Stopper    = (*Extension)(nil)
-	_ inproc.Tasker     = (*Extension)(nil)
-	_ inproc.Tooled     = (*Extension)(nil)
-	_ inproc.Operator   = (*Extension)(nil)
-	_ inproc.Declarer   = (*Extension)(nil)
-	_ inproc.Toolsetter = (*Extension)(nil)
-	_ inproc.Renderer   = (*Extension)(nil)
+	_ inproc.Executing   = (*Extension)(nil)
+	_ inproc.Starter     = (*Extension)(nil)
+	_ inproc.Stopper     = (*Extension)(nil)
+	_ inproc.Tasker      = (*Extension)(nil)
+	_ inproc.Tooled      = (*Extension)(nil)
+	_ inproc.Operator    = (*Extension)(nil)
+	_ inproc.Declarer    = (*Extension)(nil)
+	_ inproc.Toolsetter  = (*Extension)(nil)
+	_ inproc.Renderer    = (*Extension)(nil)
+	_ inproc.SetupFlower = (*Extension)(nil)
 
 	_ extension.SetupProbes = (*Extension)(nil)
 )
@@ -81,6 +82,9 @@ func (x *Extension) Executors() map[string]inproc.Executor {
 // SetupProbes are the executor's probes for setup sessions
 // (claude-code.status).
 func (*Extension) SetupProbes() []extension.SetupProbe { return Probes{}.SetupProbes() }
+
+// SetupFlow is `open-conduit init claude-code` (inproc.SetupFlower).
+func (*Extension) SetupFlow() extension.Setup { return Setup }
 
 func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 	x.h = h

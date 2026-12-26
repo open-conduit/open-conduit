@@ -4108,6 +4108,8 @@ export const SetupDecl = t.object(
     flags: t.optional(t.array(SetupFlag)),
     // The setup whose result, with no flags, is the configuration a daemon with no config runs on.
     first_run: t.optional(t.boolean()),
+    // A setup that needs no service, which `open-conduit try` runs.
+    trial: t.optional(t.boolean()),
   },
   open,
 );

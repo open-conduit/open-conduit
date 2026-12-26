@@ -21,13 +21,6 @@ import (
 // forged post. The form carries its own Idempotency-Key, made when it is
 // drawn, so submitting it twice starts one Work.
 
-// startSchema is the schema of the task the form gives a Work: its title
-// and text, the common fields executors read from a payload.
-const startSchema = "operator.task.v1"
-
-// defaultStartKind is the kind the form suggests: Work an operator started.
-const defaultStartKind = "manual.task"
-
 // startView is the Start Work form.
 type startView struct {
 	Page *page
@@ -125,7 +118,7 @@ func unsupportedFilter(err error) bool {
 
 func (s *Server) startPage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	v := startView{Kind: defaultStartKind}
+	v := startView{Kind: extension.KindOperatorTask}
 	if sc, b := q.Get("scope"), q.Get("binding"); sc != "" && b != "" {
 		v.Target = startTarget(sc, b)
 	}
@@ -186,21 +179,14 @@ func (s *Server) startWork(w http.ResponseWriter, r *http.Request) {
 		s.renderStart(w, r, v, &client.Error{Status: http.StatusBadRequest, Code: "malformed", Message: bad})
 		return
 	}
-	task := map[string]string{}
-	if v.Title != "" {
-		task["title"] = v.Title
-	}
-	if v.Text != "" {
-		task["body"] = v.Text
-	}
-	data, err := json.Marshal(task)
+	data, err := json.Marshal(extension.OperatorTask{Title: v.Title, Body: v.Text})
 	if err != nil {
 		s.renderStart(w, r, v, err)
 		return
 	}
 	ctx, cancel := call(r)
 	defer cancel()
-	out, err := s.src.CreateWork(ctx, client.WorkRequest{ScopeID: scope, Kind: v.Kind, Binding: binding, Context: &client.Payload{Schema: startSchema, Data: data}}, key)
+	out, err := s.src.CreateWork(ctx, client.WorkRequest{ScopeID: scope, Kind: v.Kind, Binding: binding, Context: &client.Payload{Schema: extension.SchemaOperatorTask, Data: data}}, key)
 	if err != nil {
 		var refused *client.Error
 		if !errors.As(err, &refused) {

@@ -165,6 +165,11 @@ type ExtensionOps struct {
 	New func(r NewRequest) (NewResult, error)
 	// Dev runs a package against a throwaway daemon until ctx ends (dev).
 	Dev func(ctx context.Context, r DevRequest) error
+	// Throwaway runs a daemon on a config and state of its own, calls use
+	// with it and stops it, with everything it started, once use returns.
+	Throwaway func(ctx context.Context, r ThrowawayRequest, use func(context.Context, ThrowawayDaemon) error) error
+	// Trials returns the setups that need no service, by type (try).
+	Trials func(configPath, stateDir string) []Trial
 	// Setups returns the installed packages' setup flows (init TYPE).
 	Setups func(configPath, stateDir string) []extension.Setup
 }

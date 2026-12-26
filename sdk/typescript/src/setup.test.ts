@@ -436,6 +436,7 @@ test("a setup run gets the config file, state directory and dry run", async () =
     summary: "s",
     flags: [{ name: "region", value: "R", summary: "where it runs" }],
     firstRun: true,
+    trial: true,
     run: (_, host) => {
       seen = {
         config: host.config && new TextDecoder().decode(host.config),
@@ -446,6 +447,7 @@ test("a setup run gets the config file, state directory and dry run", async () =
     },
   });
   assert.equal(ext.manifest.provides.setup?.first_run, true);
+  assert.equal(ext.manifest.provides.setup?.trial, true);
   assert.deepEqual(ext.manifest.provides.setup?.flags, [
     { name: "region", value: "R", summary: "where it runs" },
   ]);

@@ -24,7 +24,9 @@ type waitDaemon struct {
 	status  int  // answer every request with this status, when set
 	hang    bool // never answer GET /v1/runs
 	creates []string
-	cancels int
+	// requests are the Work each create asked for.
+	requests []client.WorkRequest
+	cancels  int
 }
 
 type waitStep struct {
@@ -53,6 +55,11 @@ func (d *waitDaemon) serve() string {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/work":
 			d.creates = append(d.creates, r.Header.Get("Idempotency-Key"))
+			var asked client.WorkRequest
+			if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+				d.t.Errorf("the create's body: %v", err)
+			}
+			d.requests = append(d.requests, asked)
 			reply(w, map[string]any{"work": client.Work{ID: "w1", State: "ready", Revision: "1"}, "event_id": "e1"})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs" && d.hang:
 			<-r.Context().Done()

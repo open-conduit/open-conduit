@@ -197,7 +197,7 @@ func RunOperator(version, commit string, args []string, env Env, out, errOut io.
 		fmt.Fprintf(out, "open-conduit %s (%s)\n", version, commit)
 		return 0
 	}
-	commands := map[string]func([]string) int{"health": o.health, "plan-usage": o.planUsage, "quiescence": o.quiescence, "drain": o.drain, "portability": o.portability, "scopes": o.scopes, "work": o.work, "events": o.events, "executions": o.executions, "waits": o.waits, "artifacts": o.artifacts, "config": o.config, "auth": o.auth, "runs": o.runs, "doctor": o.doctor, "tui": o.tui, "web": o.web, "serve": o.serve, "claim": o.claim, "actions": o.actions, "init": o.init, "secret": o.secret, "adapters": o.adapters, "route": o.route, "backup": o.backup, "state": o.state, "extension": o.extension, "dev": o.dev, "service": o.service, "container": o.container, "upgrade": o.selfUpgrade, "profile": o.profileCmd}
+	commands := map[string]func([]string) int{"health": o.health, "plan-usage": o.planUsage, "quiescence": o.quiescence, "drain": o.drain, "portability": o.portability, "scopes": o.scopes, "work": o.work, "events": o.events, "executions": o.executions, "waits": o.waits, "artifacts": o.artifacts, "config": o.config, "auth": o.auth, "runs": o.runs, "doctor": o.doctor, "tui": o.tui, "web": o.web, "serve": o.serve, "claim": o.claim, "actions": o.actions, "init": o.init, "secret": o.secret, "adapters": o.adapters, "route": o.route, "backup": o.backup, "state": o.state, "extension": o.extension, "dev": o.dev, "try": o.try, "service": o.service, "container": o.container, "upgrade": o.selfUpgrade, "profile": o.profileCmd}
 	cmd, ok := commands[rest[0]]
 	if !ok {
 		return unknownCommand(errOut, rest[0])
@@ -738,7 +738,7 @@ func (o *operator) work(args []string) int {
 	switch args[0] {
 	case "create":
 		start := o.now()
-		f := newFlags("create", "scope-id", "kind", "binding", "parent-id", "schema", "data", "key")
+		f := newFlags("create", "scope-id", "kind", "binding", "parent-id", "title", "text", "schema", "data", "key")
 		f.fs.StringVar(f.values["key"], "idempotency-key", "", "")
 		wait := f.fs.Bool("wait", false, "")
 		w := addWaitFlags(f)
@@ -761,6 +761,17 @@ func (o *operator) work(args []string) int {
 		p, err := f.payload()
 		if err != nil {
 			return usage(o.errOut, err.Error())
+		}
+		if title, text := f.get("title"), f.get("text"); title != "" || text != "" {
+			if p != nil || f.get("schema") != "" {
+				return usage(o.errOut, "--title and --text give a task, and --schema and --data any other payload: use one pair")
+			}
+			if p, err = taskPayload(title, text); err != nil {
+				return usage(o.errOut, err.Error())
+			}
+			if f.get("kind") == "" {
+				*f.values["kind"] = extension.KindOperatorTask
+			}
 		}
 		c, _, err := o.client()
 		if err != nil {

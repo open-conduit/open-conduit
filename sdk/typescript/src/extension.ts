@@ -1859,6 +1859,7 @@ export class Extension {
       ...(spec.usage ? { usage: spec.usage } : {}),
       ...(spec.flags?.length ? { flags: spec.flags } : {}),
       ...(spec.firstRun ? { first_run: true } : {}),
+      ...(spec.trial ? { trial: true } : {}),
     };
     return this;
   }

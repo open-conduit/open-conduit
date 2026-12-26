@@ -87,6 +87,7 @@ var hostDuties = []hostDuty{
 	{Name: "metric_export", Why: "exports this process's meter"},
 	{Name: "usage_heartbeat", Why: "reports on this process while it runs"},
 	{Name: "dev_watch", Why: "belongs to the dev command, not a served daemon"},
+	{Name: "throwaway_watch", Why: "belongs to the command that runs a daemon of its own (dev, try), not a served daemon"},
 	{Name: "shipment_stall", Why: "bounds an upload in flight, which is itself a reason not to stop"},
 	{Name: "tunnel_restart", Why: "restarts this process's tunnel child"},
 	{Name: "terminal_hangup", Why: "ends an operator's terminal on this process"},
