@@ -1,0 +1,18 @@
+{
+  "csrf": "csrf",
+  "back": "/attention",
+  "now": 1793188800000,
+  "title": "Needs you",
+  "needs_you": 0,
+  "error": "502 unavailable: no answer",
+  "unread": true,
+  "needs": {
+    "decisions": [],
+    "asks": [],
+    "repairs": [],
+    "held": [],
+    "watch": [],
+    "receipts": [],
+    "unread": true
+  }
+}

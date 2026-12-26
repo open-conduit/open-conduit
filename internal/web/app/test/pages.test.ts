@@ -189,6 +189,36 @@ test("Needs you shows the Work list's tabs when it is one of them", async () => 
   has(draw(view), 'aria-label="State"', 'href="/?g=closed"');
 });
 
+test("Needs you is all clear only when open Work could be read", async () => {
+  const read = async (name: string) =>
+    JSON.parse(
+      await readFile(new URL(`data/${name}.json`, import.meta.url), "utf8"),
+    ) as View;
+  const unread = "Open Work could not be read Try again";
+  const view = await read("needsunread");
+  const { tabs } = (await read("list")).list!;
+  // On its own page, then as a tab of the Work list.
+  for (const at of [undefined, tabs]) {
+    view.needs!.tabs = at;
+    globalThis.location = new URL(
+      "http://127.0.0.1/attention",
+    ) as unknown as Location;
+    const html = text(draw(view));
+    has(html, "no answer", unread);
+    assert.ok(!html.includes("All clear"));
+
+    const clear = structuredClone(view);
+    delete clear.error;
+    delete clear.needs!.unread;
+    has(text(draw(clear)), "All clear");
+    assert.ok(!text(draw(clear)).includes("could not be read"));
+  }
+  // What was read before the rest failed is listed with it.
+  const some = await read("needs");
+  some.needs!.unread = true;
+  has(text(draw(some)), "Remove the old checkout now, or warn first?", unread);
+});
+
 test("no tab of the Work list adds anything above the tabs", async () => {
   const read = async (name: string) =>
     JSON.parse(

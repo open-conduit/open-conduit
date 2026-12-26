@@ -82,3 +82,26 @@ func TestNeedsYouAllClear(t *testing.T) {
 		t.Fatal("a count of nothing")
 	}
 }
+
+// Open Work that couldn't be read may need somebody, so the page says it
+// couldn't be read, on its own and as a tab of the Work list (#1746).
+func TestNeedsYouUnread(t *testing.T) {
+	for _, script := range []string{"", barScript} {
+		f, s := example(t)
+		s, err := New(f, Options{Addr: addr, Now: s.opts.Now, BarScript: script})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := s.Handler(addr)
+		for _, unread := range []bool{true, false} {
+			f.refuse = map[string]bool{"works+runs " + openStates: unread}
+			v := viewAt(t, h, s, "/attention")
+			if v.Needs.Unread != unread || (v.Error != "") != unread || (len(v.Needs.Decisions) == 0) != unread {
+				t.Errorf("bar %q, refused %v: unread %v, error %q, %d decisions", script, unread, v.Needs.Unread, v.Error, len(v.Needs.Decisions))
+			}
+			if tabs := v.Needs.Tabs; (len(tabs) > 0) != (script != "") {
+				t.Errorf("bar %q: tabs %+v", script, tabs)
+			}
+		}
+	}
+}

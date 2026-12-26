@@ -98,6 +98,7 @@ func (s *Server) attentionPage(w http.ResponseWriter, r *http.Request) {
 		d.Receipts = append(d.Receipts, v)
 	}
 	needs := s.rows(ctx, r, wd.Scopes).needs(d)
+	needs.Unread = wd.Unread
 	if s.opts.BarScript != "" {
 		// The page is a tab of the Work list, so it shows the others.
 		cl, errs := s.closedFor(ctx, parseRunsQuery(nil), 0)

@@ -336,7 +336,7 @@ export function RowText({ row }: { row: Row }) {
 }
 
 /** Reads the page again now, as the person asked. */
-function Retry() {
+export function Retry() {
   const { go } = usePage();
   return (
     <button
