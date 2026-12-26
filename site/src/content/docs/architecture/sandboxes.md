@@ -163,6 +163,7 @@ On macOS the proof is the ancestry and the start time: Seatbelt is applied befor
   The run could replace such a link, and the next launch would follow it.
   A link above every entry, such as macOS's `/tmp` and `/var`, is followed.
   The refusal names the link and the real path to put in the policy.
+  What a path leads to is the machine's, not the config's, so the config stays valid: `config check` and doctor's `sandboxes` check warn instead.
 - **Granted directories stay in place.**
   A run may change anything inside a granted directory, but can't move, remove or replace the directory itself.
   On Linux each is a mount.

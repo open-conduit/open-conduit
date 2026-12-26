@@ -1125,6 +1125,29 @@ function referenceSandbox(
   };
 }
 
+test("a sandbox's warnings cross for a policy it accepts, and only then", async () => {
+  const warned = async (type: string, config: unknown) => {
+    const h = await testHost(
+      extension("cage", { version: "0" })
+        .sandboxProvider("warned", {
+          ...referenceSandbox(),
+          warnings: (c) =>
+            c.write.flatMap((w, i) =>
+              w === "/link" ? [`write/${i} is a symbolic link`] : [],
+            ),
+        })
+        .sandboxProvider("plain", referenceSandbox()),
+    );
+    return h.call("validate", { kind: "sandbox", type, config });
+  };
+  assert.deepEqual(await warned("warned", { write: ["/tmp", "/link"] }), {
+    warnings: ["write/1 is a symbolic link"],
+  });
+  assert.deepEqual(await warned("warned", { write: ["/tmp"] }), {});
+  assert.deepEqual(await warned("plain", { write: ["/link"] }), {});
+  await assert.rejects(warned("warned", { write: ["/link", "relative"] }));
+});
+
 const sandboxFixture = {
   policy: { config: { write: ["/tmp/out"] }, paths: { workspace: "/ws/1" } },
   needs: { write: ["/ws/1/build", "/tmp/out"] },

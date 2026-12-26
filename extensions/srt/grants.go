@@ -1,10 +1,12 @@
 package srt
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/extension"
 )
@@ -73,6 +75,43 @@ func inPlace(grants []string) []string {
 	for _, g := range grants {
 		if fi, err := os.Stat(g); err == nil && fi.IsDir() {
 			out = append(out, filepath.Join(g, keptName))
+		}
+	}
+	return out
+}
+
+// maxWarning is how many characters of a warning the host shows. The path to
+// use must not be cut short for the sake of the link's.
+const maxWarning = 300
+
+// ConfigWarnings names each path in a policy's write list that every launch
+// will refuse for its symbolic link, and the real path to put there
+// (extension.ConfigWarner). The policy itself is valid: what a path leads to is
+// this machine's, and can change without it. A path that starts with a
+// placeholder is known only at a launch.
+func (p *Provider) ConfigWarnings(raw json.RawMessage) []string {
+	pol, err := ParseConfig(raw)
+	if err != nil {
+		return nil
+	}
+	var write []string
+	var at []int
+	for i, s := range pol.Write {
+		if a := absolute([]string{s}, extension.SandboxPaths{}); !strings.HasPrefix(s, "{") && len(a) == 1 {
+			write, at = append(write, a[0]), append(at, i)
+		}
+	}
+	var out []string
+	for i, g := range extension.ResolveGrants(write) {
+		switch {
+		case g.Err != nil:
+			out = append(out, fmt.Sprintf("write/%d can't be checked for symbolic links, so every run will be refused; name a directory that can be read", at[i]))
+		case g.Link != "":
+			w := fmt.Sprintf("write/%d goes through a symbolic link, so every run will be refused; put its real path there, %s", at[i], g.Path)
+			if link := " (the link is " + g.Link + ")"; utf8.RuneCountInString(w+link) <= maxWarning {
+				w += link
+			}
+			out = append(out, w)
 		}
 	}
 	return out

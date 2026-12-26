@@ -544,6 +544,67 @@ func TestPlanKeepsGrantsInPlace(t *testing.T) {
 	}
 }
 
+// TestConfigWarnings: before a run, a write entry that every launch will refuse
+// is named by its place in the list, with the path to put there. One that starts
+// with a placeholder can't be told, and a policy that is refused warns of
+// nothing.
+func TestConfigWarnings(t *testing.T) {
+	// A short root, so that a warning has room for both paths.
+	root, err := os.MkdirTemp("/tmp", "ocsw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root, _ = filepath.EvalSymlinks(root)
+	t.Setenv("HOME", root)
+	at := func(p string) string { return filepath.Join(root, p) }
+	long := strings.Repeat("d", 160)
+	for _, d := range []string{"real/deep", long} {
+		if err := os.MkdirAll(at(d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{"link": "real", "loop": "loop", "real/in": "deep", long + "-link": long} {
+		if err := os.Symlink(to, at(link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	warnings := func(write ...string) []string {
+		raw, _ := json.Marshal(map[string]any{"write": write})
+		return srt.New(srt.Options{}).ConfigWarnings(raw)
+	}
+	for _, c := range []struct {
+		write []string
+		at    string
+		says  []string
+	}{
+		{[]string{"{workspace}", at("link")}, "write/1 ", []string{at("real") + " ", at("link") + ")"}},
+		{[]string{at(long + "-link")}, "write/0 ", []string{at(long)}},
+		{[]string{"~/link"}, "write/0 ", []string{at("real") + " "}},
+		{[]string{"{workspace}/x", at("real"), at("real/in")}, "write/2 ", []string{at("real/deep") + " "}},
+		{[]string{at("loop")}, "write/0 ", []string{"can't be checked"}},
+	} {
+		got := warnings(c.write...)
+		if len(got) != 1 || !strings.HasPrefix(got[0], c.at) {
+			t.Errorf("%q warns %q, want one about %s", c.write, got, c.at)
+			continue
+		}
+		if len(got[0]) > 300 {
+			t.Errorf("%q warns with %d characters, more than are shown: %q", c.write, len(got[0]), got[0])
+		}
+		for _, s := range c.says {
+			if !strings.Contains(got[0], s) {
+				t.Errorf("%q warns %q, want it to say %q", c.write, got[0], s)
+			}
+		}
+	}
+	for _, write := range [][]string{{"{workspace}", at("real"), at("link/deep"), at("absent")}, {"relative", at("link")}} {
+		if got := warnings(write...); len(got) != 0 {
+			t.Errorf("%q warns %q, want nothing", write, got)
+		}
+	}
+}
+
 // TestPlanTerminalAndLoopback: on macOS a process that needs terminals, or to
 // listen on loopback, is refused unless the policy grants it, and only that
 // grant opens them. On Linux it has both of its own, so it needs no grant.

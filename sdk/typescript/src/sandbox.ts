@@ -106,6 +106,13 @@ export interface SandboxProviderSpec<S extends Type<unknown>> {
    * reported only as invalid.
    */
   validate?: (config: Infer<S>) => void | Promise<void>;
+  /**
+   * What should change in a policy that is valid, such as one every launch on
+   * this machine would refuse (extension.ConfigWarner). config check and doctor
+   * show each sentence. It may name a path found on this machine, but never
+   * echoes a config value, which could be a secret.
+   */
+  warnings?: (config: Infer<S>) => string[] | Promise<string[]>;
   plan: (
     r: SandboxPlanRequest<Infer<S>>,
     ctx: SandboxContext,
@@ -115,7 +122,7 @@ export interface SandboxProviderSpec<S extends Type<unknown>> {
 
 /** @internal */
 export interface SandboxHandler {
-  validate: (config: unknown) => Promise<void>;
+  validate: (config: unknown) => Promise<{ warnings?: string[] }>;
   serve: (
     method: string,
     raw: unknown,
@@ -144,6 +151,8 @@ export function sandboxHandler<S extends Type<unknown>>(
         if (err instanceof ConfigError) throw err;
         throw new ProtocolError(Code.Invalid, "invalid sandbox config");
       }
+      const warnings = (await spec.warnings?.(c as Infer<S>)) ?? [];
+      return warnings.length > 0 ? { warnings } : {};
     },
     serve: async (method, raw, ctx) => {
       switch (method) {

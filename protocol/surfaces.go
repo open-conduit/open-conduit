@@ -146,9 +146,9 @@ type ValidateParams struct {
 // for kinds resource_mode and executor_mode, the playbook for kind
 // executor_playbook, the probe for kind executor_probe, the needs for kind
 // executor_needs, the adapted config for kind executor_folder, and for
-// kind executor the
-// warnings config check shows about a valid binding config
-// (extension.ConfigWarner): fixed sentences that never echo config values.
+// kinds executor and sandbox the
+// warnings config check shows about a valid config (extension.ConfigWarner),
+// which never echo config values.
 // For kinds extension and route, Describe optionally says what a valid
 // object sets up, for the operator's view of the config
 // (inproc.ConfigType.Describe): a schedule entry's jobs and when they run,

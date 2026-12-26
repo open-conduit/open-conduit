@@ -338,21 +338,35 @@ func (r *Remote) ExecutorFolderConfig(name string) func(json.RawMessage, string,
 // each warning is capped to one line.
 func (r *Remote) ExecutorWarnings(name string) func(json.RawMessage) []string {
 	return func(config json.RawMessage) []string {
-		var out protocol.ValidateResult
-		if err := r.ask(protocol.ValidateParams{Kind: protocol.ValidateExecutor, Type: name, Config: config}, &out); err != nil {
-			return nil
-		}
-		var warnings []string
-		for i, w := range out.Warnings {
-			if i == maxWarnings {
-				break
-			}
-			if w = oneLine(w); w != "" {
-				warnings = append(warnings, w)
-			}
-		}
+		warnings, _ := r.warnings(protocol.ValidateExecutor, name, config)
 		return warnings
 	}
+}
+
+// SandboxWarnings returns the warnings of a declared sandbox provider about a
+// policy, as ExecutorWarnings does an executor's. Its error is a call that gave
+// no answer (ErrUnasked), or the provider's refusal of the policy.
+func (r *Remote) SandboxWarnings(typ string) func(json.RawMessage) ([]string, error) {
+	return func(config json.RawMessage) ([]string, error) {
+		return r.warnings(protocol.ValidateSandbox, typ, config)
+	}
+}
+
+func (r *Remote) warnings(kind, typ string, config json.RawMessage) ([]string, error) {
+	var out protocol.ValidateResult
+	if err := r.ask(protocol.ValidateParams{Kind: kind, Type: typ, Config: config}, &out); err != nil {
+		return nil, err
+	}
+	var warnings []string
+	for i, w := range out.Warnings {
+		if i == maxWarnings {
+			break
+		}
+		if w = oneLine(w); w != "" {
+			warnings = append(warnings, w)
+		}
+	}
+	return warnings, nil
 }
 
 // maxWarnings and maxWarning cap what a package's warnings put in front of

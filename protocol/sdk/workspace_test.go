@@ -138,6 +138,31 @@ func TestExecutorConfigWarnings(t *testing.T) {
 	}
 }
 
+// warningSandbox warns about every policy; only that is called.
+type warningSandbox struct{ extension.SandboxProvider }
+
+func (warningSandbox) ConfigWarnings(json.RawMessage) []string {
+	return []string{"write/0 is a symbolic link"}
+}
+
+// TestSandboxConfigWarnings: validate with kind sandbox answers a provider's
+// ConfigWarner warnings as an executor's are, and one without the interface
+// gives none (the negative control).
+func TestSandboxConfigWarnings(t *testing.T) {
+	host, _, _ := serve(t, &sdk.Extension{Manifest: manifest(),
+		Sandboxes: map[string]extension.SandboxProvider{"warned": warningSandbox{}, "plain": struct{ extension.SandboxProvider }{}}})
+	ctx := context.Background()
+	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for typ, want := range map[string][]string{"warned": {"write/0 is a symbolic link"}, "plain": nil} {
+		var out protocol.ValidateResult
+		if err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateSandbox, Type: typ, Config: json.RawMessage(`{}`)}, &out); err != nil || !slices.Equal(out.Warnings, want) {
+			t.Errorf("%s warned %q (%v), want %q", typ, out.Warnings, err, want)
+		}
+	}
+}
+
 // folderExecutor adapts a binding config to its folder; only that is called.
 type folderExecutor struct{ extension.Executor }
 

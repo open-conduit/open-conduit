@@ -625,11 +625,14 @@ func CheckResourceFiles(files []string, got map[string]string) error {
 // answers with.
 func ResourceText(s string) bool { return utf8.ValidString(s) && !strings.ContainsRune(s, 0) }
 
-// ConfigWarner is optionally implemented by an executor to warn about a
-// binding config that is valid but should change: a setting that is
-// deprecated or ignored, or a default a later release drops. Config check
-// shows each warning, prefixed with the scope and binding, without failing.
-// A warning is a fixed sentence that never echoes config values.
+// ConfigWarner is optionally implemented by an executor or a sandbox provider
+// to warn about a binding config, or a sandbox policy, that is valid but should
+// change: a setting that is deprecated or ignored, a default a later release
+// drops, or a policy every launch on this machine would refuse. Config check
+// shows each warning, prefixed with the scope and binding, without failing, and
+// doctor shows a sandbox provider's too. A warning is a fixed sentence that
+// never echoes config values, which could be secrets. A sandbox provider's may
+// name a path it found on this machine.
 type ConfigWarner interface {
 	ConfigWarnings(config json.RawMessage) []string
 }
