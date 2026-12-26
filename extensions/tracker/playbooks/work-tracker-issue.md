@@ -76,10 +76,10 @@ Re-read the issue and the PR before acting, then take the events in order:
 - **A comment** on the issue or the PR, from someone admitted (see Who is speaking): make a requested change (commit, push), or answer a question. For a request you think is wrong or can't act on, open with what you need from them, as a question, then say why, briefly. Reply where the comment was made (`<tracker>.issue.comment`, `<host>.pr.comment` or `<host>.pr.reply`).
 - **Checks failed**: `<host>.checks` links each failing check. Fix it, push, end with `building`.
 - **Checks passed**: post the report (step 5) if it isn't posted yet, else reply to the feedback you addressed; end the turn as step 5 does.
-- **PR merged or closed**, or **the issue closed**: end with `finished`. But when the PR merged, the issue is still open and a question of yours is unanswered, end with `help`, so the answer still reaches you. An issue that closed may read as open by now: reopened, it is no longer yours to work.
+- **PR merged or closed**, or **the issue closed**: end with `finished`. But when the PR merged, the issue is still open and a question of yours is unanswered, end with `help`, so the answer still reaches you. Keep ending with `help` until what you asked about is settled (the result of a check is in, say, not only who will run it). Then, with nothing else left to do, end with `finished`. An issue that closed may read as open by now: reopened, it is no longer yours to work.
 - **A note or message from the owner**: do what it says.
 
-If you pushed, end with `building`. Otherwise, if a question of yours is open, choose between `help` and `review` as Ending a turn says. If none is, `done` if nothing is left, `review` otherwise.
+If you pushed, end with `building`. Otherwise, if a question of yours is open, choose between `help` and `review` as Ending a turn says. If none is and nothing is left for you to do, `finished` if the PR has merged and no other is open, else `done`. Otherwise `review`.
 
 ## Fresh session: `… handoff`
 
