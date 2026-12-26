@@ -30,24 +30,30 @@ func (t *Tools) awaitCloses(ctx context.Context, work domain.ID, plan extension.
 		}
 	}
 	if len(keys) == 0 {
-		return t.forgetAwaited(ctx, work)
+		return t.forget(ctx, awaitedNamespace, work)
 	}
-	data, err := json.Marshal(keys)
+	return t.keepRecord(ctx, awaitedNamespace, work, keys)
+}
+
+// keepRecord keeps what a namespace has on a Work's latest wait, and drops what
+// it has on Work that has ended.
+func (t *Tools) keepRecord(ctx context.Context, namespace string, work domain.ID, record any) error {
+	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
 	if err = t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
-		return tx.Put(awaitedNamespace, string(work), data)
+		return tx.Put(namespace, string(work), data)
 	}); err != nil {
 		return err
 	}
-	t.sweepAwaited(ctx)
+	t.sweepEnded(ctx, namespace)
 	return nil
 }
 
-func (t *Tools) forgetAwaited(ctx context.Context, work domain.ID) error {
+func (t *Tools) forget(ctx context.Context, namespace string, work domain.ID) error {
 	return t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
-		err := tx.Delete(awaitedNamespace, string(work))
+		err := tx.Delete(namespace, string(work))
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil
 		}
@@ -55,14 +61,14 @@ func (t *Tools) forgetAwaited(ctx context.Context, work domain.ID) error {
 	})
 }
 
-// sweepAwaited drops the records of Work that has ended. It is apart from the
+// sweepEnded drops the records of Work that has ended. It is apart from the
 // write of a new one, which mustn't fail because another Work parked at the
 // same time; what it can't drop now goes when a later wait is recorded.
-func (t *Tools) sweepAwaited(ctx context.Context) {
+func (t *Tools) sweepEnded(ctx context.Context, namespace string) {
 	var ended []domain.ID
 	if storage.View(ctx, t.o.Store, t.o.Now(), func(tx storage.Tx) error {
 		ended = nil
-		rows, err := tx.List(awaitedNamespace, "")
+		rows, err := tx.List(namespace, "")
 		if err != nil {
 			return err
 		}
@@ -80,7 +86,7 @@ func (t *Tools) sweepAwaited(ctx context.Context) {
 		return
 	}
 	for _, id := range ended {
-		_ = t.forgetAwaited(ctx, id)
+		_ = t.forget(ctx, namespace, id)
 	}
 }
 

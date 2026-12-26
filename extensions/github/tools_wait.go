@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -31,7 +32,7 @@ var waitInputTypes = []string{TypeDependencyMet, TypeCommentHuman, TypeIssueClos
 
 // dependencyFilter is the opaque filter of a translated dependency.
 type dependencyFilter struct {
-	Kind   string `json:"kind"` // pr, pr_comment, pr_push, pr_checks, pr_queue, issue, turn, job, peer or unscheduled
+	Kind   string `json:"kind"` // pr, pr_comment, pr_push, pr_checks, pr_queue, issue, turn, job, event, peer or unscheduled
 	Repo   string `json:"repo"`
 	Number int    `json:"number"`
 	State  string `json:"state,omitempty"`
@@ -62,6 +63,9 @@ type dependencyFilter struct {
 	Result string `json:"result,omitempty"`
 	// Item is the busy agent (busyItem) such a turn wait is on.
 	Item string `json:"item,omitempty"`
+	// Event is the one Event an event filter selects: what met a kept condition
+	// before the wait that keeps it was asked for (keepCond).
+	Event string `json:"event,omitempty"`
 }
 
 // unscheduledLabel labels the dependency that wakes a held issue when it is
@@ -184,6 +188,8 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 	case "job":
 		// The dependency's key and types already say which job's runs.
 		return !f.stale(e)
+	case "event":
+		return string(e.ID) == f.Event
 	case "peer":
 		// A new comment by an agent on another Work.
 		var p CommentPayload
@@ -415,9 +421,13 @@ func (t *Tools) resolveJob(ctx context.Context, b *bound, c Cond, set *time.Time
 	return r, nil
 }
 
+// codeInvalidCondition refuses a condition that can't be met, or no longer.
+const codeInvalidCondition = "invalid_condition"
+
 // resolveCond translates one condition. set is when the hold it is in was set
-// (heldSince), from when what it waits for counts. It is nil for an agent's
-// wait, which counts from the call that asks for it.
+// (heldSince), from when what it waits for counts. It is nil for a condition an
+// agent's wait names, which counts from the call that asks for it; one it keeps
+// from an earlier wait is keepCond's.
 func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Time) (resolvedCond, error) {
 	if c.Kind == CondJob {
 		return t.resolveJob(ctx, b, c, set)
@@ -483,7 +493,7 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Tim
 			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_comment", Repo: repo, Number: c.Number(), Work: string(b.work.ID), Named: b.named})
 		case "pushed":
 			if ended {
-				return r, refuse("invalid_condition", "%s: PR #%d is already %s, so it won't get new pushes", c, c.Number(), pullState(p))
+				return r, refuse(codeInvalidCondition, "%s: PR #%d is already %s, so it won't get new pushes", c, c.Number(), pullState(p))
 			}
 			// The PR merging or closing ends the wait too, so it never
 			// outlives what it waits for.
@@ -494,7 +504,7 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Tim
 			// or the PR merging or closing first ends the wait too, so it
 			// never outlives what it waits for.
 			if ended {
-				return r, refuse("invalid_condition", "%s: PR #%d is already %s, so its checks won't run", c, c.Number(), pullState(p))
+				return r, refuse(codeInvalidCondition, "%s: PR #%d is already %s, so its checks won't run", c, c.Number(), pullState(p))
 			}
 			n.exact = true
 			o, finished, err := n.checksForPull(ctx, p)
@@ -562,7 +572,7 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Tim
 			return r, err
 		}
 		if i.PullRequest != nil {
-			return r, refuse("invalid_condition", "%s: #%d is a PR; write pr:%d", c, c.Number(), c.Number())
+			return r, refuse(codeInvalidCondition, "%s: #%d is a PR; write pr:%d", c, c.Number(), c.Number())
 		}
 		n := &normalizer{s: issueSrc.Settings, c: issueSrc.Client, m: newMemo()}
 		gen, _, _, err := n.generation(ctx, repo, i, time.Time{})
@@ -686,6 +696,15 @@ func (t *Tools) waitPlan(hold bool) func(context.Context, extension.Authority, d
 		if b.named, err = t.named(ctx, b); err != nil {
 			return extension.WaitPlan{}, err
 		}
+		// Read first, so that nothing that happens while the plan is made falls
+		// between this wait and one that keeps its conditions. Only an issue's
+		// Work keeps any.
+		var after uint64
+		if b.number > 0 {
+			if after, err = t.latestSequence(ctx); err != nil {
+				return extension.WaitPlan{}, err
+			}
+		}
 		var plan extension.WaitPlan
 		if hold {
 			plan, err = t.holdPlan(ctx, b, in.Data)
@@ -702,6 +721,9 @@ func (t *Tools) waitPlan(hold bool) func(context.Context, extension.Authority, d
 			return extension.WaitPlan{}, err
 		}
 		if err = t.awaitCloses(ctx, b.work.ID, plan); err != nil {
+			return extension.WaitPlan{}, err
+		}
+		if err = t.recordWait(ctx, b, plan, after); err != nil {
 			return extension.WaitPlan{}, err
 		}
 		if err = t.parkedOn(ctx, b, plan); err != nil {
@@ -887,13 +909,18 @@ func (t *Tools) agentWaitPlan(ctx context.Context, b *bound, data json.RawMessag
 // keepHeld carries the issue's last hold's unmet conditions into a new
 // wait, so parking again (say until a time) never drops what the Work was
 // held for. Conditions are alternatives: a kept one can only wake the agent
-// sooner. The earlier time is not kept; the new wait's replaces it. A
-// condition that has happened or can no longer be met here is let go.
+// sooner. The earlier time is not kept; the new wait's replaces it. What has
+// happened of them since counts, unless the Work has been told of it (keepCond).
 func (t *Tools) keepHeld(ctx context.Context, b *bound, h *Hold, resolved []resolvedCond) ([]resolvedCond, []string, error) {
 	prev, _, _, err := t.latestHold(ctx, b)
 	if err != nil || prev == nil {
 		return resolved, nil, err
 	}
+	last, err := t.lastWait(ctx, b.work.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	set := sync.OnceValues(func() (time.Time, error) { return t.heldSince(ctx, b, prev) })
 	have := map[string]bool{}
 	for _, c := range h.Conds {
 		have[c.String()] = true
@@ -904,24 +931,15 @@ func (t *Tools) keepHeld(ctx context.Context, b *bound, h *Hold, resolved []reso
 			continue
 		}
 		have[c.String()] = true
-		r, err := t.resolveCond(ctx, b, c, nil)
-		var op *extension.OperationError
-		if errors.As(err, &op) {
-			continue
-		}
+		r, err := t.keepCond(ctx, b, c, last, set)
 		if err != nil {
 			return nil, nil, err
 		}
-		if r.met != "" {
+		if r == nil {
 			continue
 		}
-		// A PR that has left the merge queue may yet merge, so the condition
-		// is kept, and tells the Work as soon as it waits.
-		if _, err = t.orLeavesQueue(ctx, b, &r); err != nil {
-			return nil, nil, err
-		}
 		h.Conds = append(h.Conds, r.cond)
-		resolved = append(resolved, r)
+		resolved = append(resolved, *r)
 		kept = append(kept, c.String())
 	}
 	return resolved, kept, nil
