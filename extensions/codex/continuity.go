@@ -37,6 +37,9 @@ type thread struct {
 	// ended. Only then does its absence later mean the session is gone: the
 	// file is codex's own, and a codex that keeps it elsewhere still resumes.
 	Filed bool `json:"filed,omitempty"`
+	// Had says the thread has had a turn's message (run.had). A record an
+	// earlier version wrote doesn't say (hadMessage).
+	Had bool `json:"had,omitempty"`
 	// Total is the thread's running token total when the last turn ended, so
 	// the next is charged only what it adds. Nil in a record an earlier
 	// version wrote.
@@ -69,17 +72,31 @@ func (w writer) before(o writer) bool {
 	return w.Attempt < o.Attempt || w.Attempt == o.Attempt && w.Epoch < o.Epoch
 }
 
+// hadMessage reports whether the record shows that the thread has had a turn's
+// message. In one from before Had, a completed turn shows it, and so does one
+// a usage limit stopped, since codex saves the message before it asks the
+// provider. Taken doesn't: that version wrote it once codex said the turn had
+// started, which is before codex saves anything. Nor does Handoff, which may
+// be the note of the thread before. A record from before Total can't say, so
+// its thread is taken to have had one.
+func (t thread) hadMessage() bool {
+	return t.Had || t.Limited || t.Total == nil || *t.Total != Tokens{}
+}
+
 // next is how the Work's next turn continues: the thread to resume (empty
-// starts a new one), the turn's kind and, for a handoff turn, why. A
-// thread whose session is gone starts over when there is no note. One a usage
-// limit stopped partway through a turn is resumed however large or cold it is:
-// the note is from before that turn.
+// starts a new one), the turn's kind and, for a handoff turn, why. A thread
+// whose session is gone, or that codex never saved, is left for a new one from
+// the note, or starts over when there is none: codex refuses to resume it,
+// however often it is tried (#1603). The thread of a codex that keeps its
+// sessions elsewhere has no file here either, but it has had a message, and is
+// resumed. One a usage limit stopped partway through a turn is resumed however
+// large or cold it is: the note is from before that turn.
 func (t thread) next(cfg Config, now time.Time, filed func(string) bool) (string, turnKind, string) {
 	noted := strings.TrimSpace(t.Handoff) != ""
 	switch {
 	case t.Thread == "":
 		return "", kindStart, ""
-	case (t.Filed || t.Context > 0) && !filed(t.Thread):
+	case (t.Filed || t.Context > 0 || !t.hadMessage()) && !filed(t.Thread):
 		if !noted {
 			return "", kindStart, ""
 		}
@@ -147,11 +164,11 @@ func (e *Executor) loadThread(ctx context.Context, work domain.ID) (thread, erro
 }
 
 // saveThread records the thread a segment ran on as the turn left it: its
-// context, running total and whether its session file was there, the turn's
-// handoff note when it gave one (a turn without a status keeps the earlier
-// note), and the injected inputs it took in, kept while turns fail. A
-// segment superseded by a later attempt or epoch that has recorded its own
-// changes nothing.
+// context, running total, whether its session file was there and whether it
+// has had a message in this turn or an earlier one, the turn's handoff note
+// when it gave one (a turn without a status keeps the earlier note), and the
+// injected inputs it took in, kept while turns fail. A segment superseded by
+// a later attempt or epoch that has recorded its own changes nothing.
 func (e *Executor) saveThread(ctx context.Context, ended thread, failed bool) error {
 	now := e.o.Now()
 	ended.At = now.UTC()
@@ -169,6 +186,7 @@ func (e *Executor) saveThread(ctx context.Context, ended thread, failed bool) er
 		if next.Scope == "" {
 			next.Scope = t.Scope
 		}
+		next.Had = ended.Had || t.Thread == ended.Thread && t.hadMessage()
 		if next.Handoff == "" {
 			next.Handoff = t.Handoff
 		}

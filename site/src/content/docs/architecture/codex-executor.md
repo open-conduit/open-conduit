@@ -104,7 +104,7 @@ The next turn resumes the thread, except that:
 - **A large thread** is left for a new one from the note.
   It is one whose last turn ended with more than `handoff_tokens` of context, because one cache fill of a small context soon costs less than reading a large one on every call.
 - **A cold thread**, whose last turn ended more than `handoff_minutes` ago, is left for a new one too, unless `cold_turns` is `resume`.
-- **A missing thread**, whose session file has gone from Codex's home, starts again from the note, or from the beginning without one.
+- **A missing thread**, whose session file has gone from Codex's home or was never saved there, starts again from the note, or from the beginning without one.
 
 Without a note, a large or cold thread is resumed.
 The result's `handoff_reason` says which applied: `size`, `cold` or `missing`.
