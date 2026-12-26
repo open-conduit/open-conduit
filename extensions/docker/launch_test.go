@@ -54,6 +54,13 @@ func TestRemoveTakesTheLaunchsOwnNetworks(t *testing.T) {
 		t.Fatal(err)
 	}
 	launch := LaunchNetwork("host-1", "x1", "2")
+	// Both containers go with the anonymous volumes their images declare
+	// (#1362); the one named volume removed is the launch's own.
+	for _, want := range []string{"rm --force --volumes abc", "rm --force --volumes " + launch + "-gw", "volume rm --force " + launch + "-tb"} {
+		if !slices.Contains(calls(t, log), "--context default "+want) {
+			t.Errorf("never ran %q:\n%s", want, strings.Join(calls(t, log), "\n"))
+		}
+	}
 	var removed []string
 	for _, c := range calls(t, log) {
 		if rest, ok := strings.CutPrefix(c, "--context default network rm "); ok {

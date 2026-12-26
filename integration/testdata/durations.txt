@@ -119,6 +119,7 @@ TestDockerProcessControl 0.00
 TestDockerReconcileLeftovers 0.00
 TestDockerRecover 0.00
 TestDockerRemoveAndReconcile 0.00
+TestDockerRemoveTakesAnonymousVolumes 0.00
 TestDockerShell 0.00
 TestDoctorChecks 0.17
 TestEmissionCausalRefusalSurfaces 0.02

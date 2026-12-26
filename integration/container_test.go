@@ -376,6 +376,13 @@ func (l *dockerLab) docker(args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// remove removes containers as the provider does, with the anonymous volumes
+// their images declare: rm -f leaves those behind without -v, even for a
+// container run with --rm.
+func (l *dockerLab) remove(containers ...string) (string, error) {
+	return l.docker(append([]string{"rm", "-f", "-v"}, containers...)...)
+}
+
 func dockerID(ref string) string { _, id, _ := strings.Cut(ref, "/"); return id }
 
 // networkOf records a created container's network and that network's
@@ -809,7 +816,7 @@ func TestDockerRecover(t *testing.T) {
 	t.Run("container_gone", func(t *testing.T) {
 		l := newDockerLab(t)
 		w, pin := start(t, l, "rc-gone", "sleep 60")
-		if out, err := l.docker("rm", "-f", dockerID(pin.ID)); err != nil {
+		if out, err := l.remove(dockerID(pin.ID)); err != nil {
 			t.Fatal(err, out)
 		}
 		w.wait(t)
@@ -913,6 +920,108 @@ func TestDockerRemoveAndReconcile(t *testing.T) {
 	}
 }
 
+// withVolume makes an image that is another with an anonymous volume
+// declared at path, as image/Dockerfile declares one at the daemon image's
+// home, and returns its ID. It is made on the context alone: no registry is
+// asked.
+func (l *dockerLab) withVolume(t *testing.T, image, path string) string {
+	t.Helper()
+	from, err := l.docker("create", image, "true")
+	if err != nil {
+		t.Fatalf("a container to make an image from: %v %s", err, from)
+	}
+	defer func() { _, _ = l.remove(from) }()
+	id, err := l.docker("commit", "--change", `VOLUME ["`+path+`"]`, from)
+	if err != nil {
+		t.Fatalf("an image with a volume: %v %s", err, id)
+	}
+	// Its parent, untagged as the gateway the other tests run is, stays.
+	t.Cleanup(func() { _, _ = l.docker("rmi", "-f", "--no-prune", id) })
+	return id
+}
+
+// volumeAt is the name of the volume a container has at path.
+func (l *dockerLab) volumeAt(t *testing.T, container, path string) string {
+	t.Helper()
+	name, err := l.docker("inspect", "--type", "container", "--format", `{{range .Mounts}}{{if eq .Destination "`+path+`"}}{{.Name}}{{end}}{{end}}`, container)
+	if err != nil || name == "" || !l.volumeExists(name) {
+		t.Fatalf("%s has no volume at %s to test with: %v %s", container, path, err, name)
+	}
+	return name
+}
+
+func (l *dockerLab) volumeExists(name string) bool {
+	_, err := l.docker("volume", "inspect", name)
+	return err == nil
+}
+
+// localImage is the provider creating its containers from an image only the
+// context has, which has no digest a config could pin.
+type localImage struct {
+	*docker.Provider
+	image string
+}
+
+func (p localImage) Create(ctx context.Context, plan extension.ContainerPlan, labels map[string]string) (extension.ContainerCreated, error) {
+	plan.Image = p.image
+	return p.Provider.Create(ctx, plan, labels)
+}
+
+// TestDockerRemoveTakesAnonymousVolumes (#1362): the anonymous volume an
+// image declares goes with a container the provider removes, whether it is a
+// run's or its gateway. A named volume stays, with what is in it, for the
+// next container that mounts it.
+func TestDockerRemoveTakesAnonymousVolumes(t *testing.T) {
+	ctx := context.Background()
+	l := newDockerLab(t)
+	const home, cache = "/home/conduit", "/cache"
+	image := l.withVolume(t, dockerTestImage, home)
+	p := localImage{l.newProvider(l.withVolume(t, dockerGateway, cache)), image}
+
+	if _, _, err := l.launch(l.binding(l.grant(""), "vol-run", nil, p), "vol-run", "true", extension.SandboxNeeds{}); err != nil {
+		t.Fatal(err)
+	}
+	left := map[string]string{
+		"the run's container": l.volumeAt(t, dockerID(l.pinned().ID), home),
+		"its gateway":         l.volumeAt(t, docker.LaunchNetwork(l.host, "vol-run", "1")+"-gw", cache),
+	}
+	if err := extension.RemoveContainers(ctx, p, extension.ResourceOwner{ExecutionID: "vol-run"}); err != nil {
+		t.Fatal(err)
+	}
+	for of, volume := range left {
+		if l.volumeExists(volume) {
+			t.Errorf("removing %s left its anonymous volume %s", of, volume)
+			_, _ = l.docker("volume", "rm", volume)
+		}
+	}
+
+	// The control: a container with a named volume beside its anonymous one.
+	named, container := l.host+"-workspace", l.host+"-named"
+	labels := map[string]string{extension.ContainerLabelHost: l.host, extension.ContainerLabelExecution: "vol-named", extension.ContainerLabelSegment: "1"}
+	if out, err := l.docker("volume", "create", "--label", extension.ContainerLabelHost+"="+l.host, named); err != nil {
+		t.Fatalf("a named volume: %v %s", err, out)
+	}
+	mount := "type=volume,source=" + named + ",target=/work"
+	args := []string{"run", "--name", container, "--mount", mount}
+	for k, v := range labels {
+		args = append(args, "--label", k+"="+v)
+	}
+	if out, err := l.docker(append(args, image, "sh", "-c", "echo kept >/work/file")...); err != nil {
+		t.Fatalf("a container with a named volume: %v %s", err, out)
+	}
+	anonymous := l.volumeAt(t, container, home)
+	if err := p.Remove(ctx, extension.ContainerRef{ID: l.dctx + "/" + container, Labels: labels}); err != nil {
+		t.Fatal(err)
+	}
+	if l.volumeExists(anonymous) {
+		t.Errorf("removing the container left its anonymous volume %s", anonymous)
+		_, _ = l.docker("volume", "rm", anonymous)
+	}
+	if out, err := l.docker("run", "--rm", "--mount", mount, dockerTestImage, "cat", "/work/file"); err != nil || out != "kept" {
+		t.Errorf("a later container reads %q from the named volume (%v), want what the first wrote", out, err)
+	}
+}
+
 // TestDockerReconcileLeftovers: what a launch cut short leaves (its
 // volume and networks, with no container or gateway, as a daemon stopped
 // before the gateway started leaves them) is gone once
@@ -927,7 +1036,7 @@ func TestDockerReconcileLeftovers(t *testing.T) {
 		if _, _, err := l.launch(l.binding(l.grant(""), exec, nil, nil), string(exec), "true", extension.SandboxNeeds{}); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := l.docker("rm", "-f", dockerID(l.pinned().ID)); err != nil {
+		if out, err := l.remove(dockerID(l.pinned().ID)); err != nil {
 			t.Fatalf("removing the container: %v %s", err, out)
 		}
 	}
@@ -936,7 +1045,7 @@ func TestDockerReconcileLeftovers(t *testing.T) {
 	}
 	// One cut short before its gateway started has only its networks and
 	// volume: nothing a container listing finds.
-	if out, err := l.docker("rm", "-f", gateway("lo-cut", "1")); err != nil {
+	if out, err := l.remove(gateway("lo-cut", "1")); err != nil {
 		t.Fatalf("removing the gateway: %v %s", err, out)
 	}
 	if out, _ := l.docker("network", "ls", "-q", "--filter", "label="+extension.ContainerLabelExecution+"=lo-cut"); out == "" {
@@ -966,14 +1075,14 @@ func TestDockerReconcileLeftovers(t *testing.T) {
 	if out, err := l.docker("run", "-d", "--name", cutNetwork+"-user", "--network", cutNetwork, "--mount", "type=volume,source="+cutVolume+",target=/v", dockerTestImage, "sleep", "60"); err != nil {
 		t.Fatalf("a container on the network: %v %s", err, out)
 	}
-	t.Cleanup(func() { _, _ = l.docker("rm", "-f", cutNetwork+"-user") })
+	t.Cleanup(func() { _, _ = l.remove(cutNetwork + "-user") })
 	if _, err := extension.ReconcileContainers(ctx, l.provider, l.host, live); err != nil {
 		t.Fatalf("reconcile with the network in use: %v", err)
 	}
 	if out, _ := l.docker("network", "ls", "-q", "--filter", "name=^"+cutNetwork+"$"); out == "" {
 		t.Error("reconcile removed a network in use")
 	}
-	if out, err := l.docker("rm", "-f", cutNetwork+"-user"); err != nil {
+	if out, err := l.remove(cutNetwork + "-user"); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 	removed, err := extension.ReconcileContainers(ctx, l.provider, l.host, live)

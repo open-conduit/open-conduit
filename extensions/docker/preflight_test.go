@@ -61,10 +61,13 @@ esac`
 	if at(" run -d ", "-gw", host, stamp) < 0 {
 		t.Errorf("the gateway isn't labelled:\n%s", raw)
 	}
-	if gw, net := at("rm --force gw-old"), at("network rm net-old"); gw < 0 || net < gw {
+	if gw, net := at("rm --force --volumes gw-old"), at("network rm net-old"); gw < 0 || net < gw {
 		t.Errorf("the leftovers weren't removed, the gateway first:\n%s", raw)
 	}
-	for _, kept := range []string{"rm --force gw-fresh", "rm --force gw-odd", "network rm net-fresh", "network rm net-other"} {
+	if at("rm --force --volumes oc-preflight-", "-gw") < 0 {
+		t.Errorf("the preflight's own gateway wasn't removed with its volumes:\n%s", raw)
+	}
+	for _, kept := range []string{"rm --force --volumes gw-fresh", "rm --force --volumes gw-odd", "network rm net-fresh", "network rm net-other"} {
 		if at(kept) >= 0 {
 			t.Errorf("ran %q:\n%s", kept, raw)
 		}

@@ -698,9 +698,9 @@ func (p *Provider) Create(ctx context.Context, plan extension.ContainerPlan, lab
 	id := strings.TrimSpace(string(out))
 	if err != nil {
 		// A container docker made before failing is removed by the ID it
-		// wrote, with the anonymous volumes its image declares.
+		// wrote.
 		if raw, rerr := os.ReadFile(cidfile); rerr == nil && len(bytes.TrimSpace(raw)) > 0 {
-			_, _ = p.docker(context.WithoutCancel(ctx), d.Context, "rm", "--force", "--volumes", strings.TrimSpace(string(raw)))
+			_ = p.removeContainer(context.WithoutCancel(ctx), d.Context, strings.TrimSpace(string(raw)))
 		}
 		p.removeGateway(context.WithoutCancel(ctx), d.Context, name)
 		return extension.ContainerCreated{}, err
@@ -925,10 +925,20 @@ func (p *Provider) removeLaunch(ctx context.Context, dctx, name string) error {
 	return nil
 }
 
+// removeContainer removes a container by name or ID, killing it if it runs,
+// with the anonymous volumes its image declares: a forced rm without
+// --volumes leaves those behind for good, even when the container was run
+// with --rm. It never takes a named volume. Every container the provider
+// removes goes through here.
+func (p *Provider) removeContainer(ctx context.Context, dctx, container string) error {
+	_, err := p.docker(ctx, dctx, "rm", "--force", "--volumes", container)
+	return err
+}
+
 // removeGateway removes a launch's gateway and its volume; either being
 // gone is not an error.
 func (p *Provider) removeGateway(ctx context.Context, dctx, name string) error {
-	if _, err := p.docker(ctx, dctx, "rm", "--force", name+"-gw"); err != nil && !notFound(err) {
+	if err := p.removeContainer(ctx, dctx, name+"-gw"); err != nil && !notFound(err) {
 		return err
 	}
 	if _, err := p.docker(ctx, dctx, "volume", "rm", "--force", name+"-tb"); err != nil && !notFound(err) {
@@ -1210,7 +1220,7 @@ func (p *Provider) Remove(ctx context.Context, ref extension.ContainerRef) error
 		}
 		labels = st.Ref.Labels
 	}
-	if _, err := p.docker(ctx, dctx, "rm", "--force", "--volumes", id); err != nil && !notFound(err) {
+	if err := p.removeContainer(ctx, dctx, id); err != nil && !notFound(err) {
 		return err
 	}
 	if labels[extension.ContainerLabelExecution] == "" {

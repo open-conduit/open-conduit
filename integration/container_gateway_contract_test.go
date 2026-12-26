@@ -39,7 +39,7 @@ func TestDockerGatewayContract(t *testing.T) {
 		"--socket", "/run/gw/toolbelt.sock", "--forward", "tcp:/run/gw/port", "--forward-host", "toolbelt.test"); err != nil {
 		t.Fatalf("creating the gateway: %v %s", err, out)
 	}
-	t.Cleanup(func() { _, _ = l.docker("rm", "-f", name) })
+	t.Cleanup(func() { _, _ = l.remove(name) })
 	if out, err := l.docker("network", "connect", inner, name); err != nil {
 		t.Fatalf("connecting the gateway: %v %s", err, out)
 	}
