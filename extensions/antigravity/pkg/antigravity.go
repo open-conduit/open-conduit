@@ -5,7 +5,7 @@
 // executor "antigravity" once this package is installed (or bundled beside the
 // binary), and the host binds it from the capabilities its manifest declares.
 //
-// Across the boundary the transcript and log are written through
+// Across the boundary a turn's output is written through
 // artifact.* (sdk.Artifacts), recovery metadata through
 // execution.persist_recovery, the workspace through resource.*, the
 // Works' conversations and handoff notes through kv.* (sdk.Store), and the
@@ -42,7 +42,7 @@ const maintainTask = Name + "-maintain"
 
 // Manifest declares the executor's capabilities (interrupt, inject,
 // resume, workspace, the MCP toolbelt, a container), its stop, forget,
-// sweep and interactive launch controls, and that it says which workspace mode a
+// sweep, live and interactive launch controls, and that it says which workspace mode a
 // binding requests, which playbook it starts on and how to probe for agy
 // in a container's image.
 func Manifest() protocol.Manifest {
@@ -52,7 +52,7 @@ func Manifest() protocol.Manifest {
 		Command: protocol.HostRunCommand(Name),
 		Provides: protocol.Provides{Executors: []protocol.ExecutorDecl{{Name: Name,
 			Capabilities: protocol.FromCapabilities(c),
-			Controls:     protocol.Controls{Stop: true, Forget: true, Sweep: true, InteractiveLaunch: true, TakenIn: true, Account: true},
+			Controls:     protocol.Controls{Stop: true, Forget: true, Sweep: true, Live: true, InteractiveLaunch: true, TakenIn: true, Account: true},
 			ResourceMode: true, Playbook: true, VersionProbe: true, LaunchNeeds: true, SessionPaths: antigravity.SessionPaths(), LaunchNames: antigravity.LaunchNames(), Fields: antigravity.BindingFields()}},
 			Setup:  protocol.DeclareSetup(antigravity.Setup.SetupInfo()),
 			Tasks:  []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 30}},
@@ -188,6 +188,13 @@ func (x *executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, erro
 	}
 	return e.TakenIn(ctx, id)
 }
+func (x *executor) Live(ctx context.Context, id domain.ID, tail int64) ([]extension.LiveOutput, error) {
+	e, err := x.get()
+	if err != nil {
+		return nil, err
+	}
+	return e.Live(ctx, id, tail)
+}
 func (x *executor) Account(ctx context.Context, r extension.AccountRequest) (extension.Account, error) {
 	e, err := x.get()
 	if err != nil {
@@ -262,6 +269,7 @@ var _ interface {
 	extension.ResumeExecutor
 	extension.StopExecutor
 	extension.IntakeExecutor
+	extension.LiveExecutor
 	extension.AccountExecutor
 	extension.ForgetExecutor
 	extension.StateSweeper

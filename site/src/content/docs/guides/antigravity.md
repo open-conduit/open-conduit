@@ -123,4 +123,4 @@ An agent on Antigravity works an issue in the same turns: it starts on the issue
 - **Plainer messages.** The agent gets each event's type, author, title, link and text, but not the reply hints Claude Code gets, such as which operation answers an inline review comment. It finds those with the GitHub tools itself.
 - **No reset time for usage limits.** When your plan is used up the Work is tried every 30 minutes, and carries on in the same conversation. `agy usage` shows what is left. `open-conduit plan-usage` doesn't list it.
 
-Each turn's Antigravity events are kept with the run as its transcript artifact, and the CLI's own error output as its log.
+`open-conduit runs log ID` shows what the agent said and did, and `--follow` shows it as it happens. `--transcript` prints the CLI's own events instead.

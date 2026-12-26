@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/antigravity"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -264,11 +266,12 @@ func run(t *testing.T, e *antigravity.Executor, r extension.RunRequest) extensio
 }
 
 type fields struct {
-	Status, Reason, Kind, Transcript, Log string
-	Turns                                 int
-	ToolCalls                             int `json:"tool_calls"`
-	Limited                               bool
-	Injected                              *struct{ Accepted, Consumed int }
+	Status, Reason, Kind, Log          string
+	Activity, Transcript, Conversation string
+	Turns                              int
+	ToolCalls                          int `json:"tool_calls"`
+	Limited                            bool
+	Injected                           *struct{ Accepted, Consumed int }
 }
 
 func data(t *testing.T, res extension.Result) fields {
@@ -588,6 +591,78 @@ func waitFile(path string) error {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return fmt.Errorf("%s never appeared", path)
+}
+
+// TestLiveOutput: a running turn shows what its agent has said and done so far,
+// in the order its artifacts will have, and is not live once it ends. The log
+// that is kept goes on from the one that was shown.
+func TestLiveOutput(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	barrier := filepath.Join(f.fake, "go")
+	f.set("says", `step '"step_index":5,"state":"DONE","step_type":"agent_response","text_delta":"Looking."'
+step '"step_index":6,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"make"}}'
+: > "$d/said"
+`)
+	e := f.executor()
+	if _, err := e.Live(context.Background(), "exec-l", 0); !errors.Is(err, extension.ErrNotLive) {
+		t.Fatalf("live before launch: %v", err)
+	}
+	handle, err := e.Run(context.Background(), request("work-l", "exec-l", f.config(nil, map[string]string{"FAKE_BARRIER": barrier})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFile(filepath.Join(f.fake, "said")); err != nil {
+		t.Fatal(err)
+	}
+	// What the CLI writes passes through the driver before it is the host's.
+	const said = "session started\nassistant: Looking.\n  tool run_command {\"CommandLine\":\"make\"}\n"
+	var out []extension.LiveOutput
+	for range 1000 {
+		if out, err = e.Live(context.Background(), "exec-l", 0); err != nil {
+			t.Fatal(err)
+		}
+		if len(out) == 4 && string(out[0].Content) == said {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var shape []string
+	for _, o := range out {
+		shape = append(shape, o.Name+" "+o.MediaType)
+		if o.Size != int64(len(o.Content)) {
+			t.Errorf("%s: %d bytes of %d", o.Name, len(o.Content), o.Size)
+		}
+	}
+	if want := []string{"activity " + modelprovider.ActivityMediaType, "transcript " + antigravity.TranscriptMediaType, "conversation " + extension.ConversationMediaType, "stderr " + antigravity.LogMediaType}; !slices.Equal(shape, want) {
+		t.Fatalf("live outputs %q, want %q", shape, want)
+	}
+	if string(out[0].Content) != said || !strings.Contains(string(out[1].Content), `"event":"init"`) || !strings.Contains(string(out[2].Content), `"text":"Looking."`) {
+		t.Fatalf("live activity %q, transcript %q, conversation %q", out[0].Content, out[1].Content, out[2].Content)
+	}
+	if tail, err := e.Live(context.Background(), "exec-l", 5); err != nil || string(tail[0].Content) != "ke\"}\n" || tail[1].Size != out[1].Size || len(tail[1].Content) != 5 || len(tail[2].Content) != 5 {
+		t.Fatalf("tailed %+v %v", tail, err)
+	}
+	if err := os.WriteFile(barrier, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := handle.Wait(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := data(t, res)
+	if len(res.Artifacts) != 3 || res.Artifacts[0].ID != d.Activity || res.Artifacts[1].ID != d.Transcript || res.Artifacts[2].ID != d.Conversation || res.Artifacts[2].MediaType != extension.ConversationMediaType {
+		t.Fatalf("artifacts %+v for %s", res.Artifacts, res.Outcome.Data.Data)
+	}
+	if log := string(f.art.data[d.Activity]); !strings.HasPrefix(log, said) || !strings.HasSuffix(log, "assistant: done\nturn ended (success)\n") {
+		t.Fatalf("the kept log:\n%s", log)
+	}
+	if raw := string(f.art.data[d.Transcript]); !strings.HasPrefix(raw, `{"event":"init"`) || !strings.Contains(raw, `"event":"result"`) {
+		t.Fatalf("the kept transcript:\n%s", raw)
+	}
+	if _, err := e.Live(context.Background(), "exec-l", 0); !errors.Is(err, extension.ErrNotLive) {
+		t.Fatalf("live after the turn: %v", err)
+	}
 }
 
 // TestTurnsOnTheWorksConversation: a Work's first turn starts a conversation
