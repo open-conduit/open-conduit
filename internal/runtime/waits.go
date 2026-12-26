@@ -134,6 +134,10 @@ type waitMetadata struct {
 	// fixed, and consumed input stays consumed), so the next scan starts
 	// after it and a wait that stays active reads only what arrived since.
 	Scanned uint64 `json:",omitempty"`
+	// Cancelled is the sequence of the operator's Event that cancelled the
+	// attempt parked on the Wait, and the Wait with it. An Event accepted
+	// after it came when the Wait was over (awaitedInTx).
+	Cancelled uint64 `json:",omitempty"`
 }
 type wakeReady struct {
 	WaitID, ExecutionID, EventID domain.ID
@@ -905,18 +909,43 @@ func awaitedInTx(tx storage.Tx, work domain.Work, a domain.AcceptedEvent) (bool,
 		if !waitMatches(w, asSuccessorInput(inherited, work, a)) {
 			continue
 		}
-		if w.State != domain.WaitWoken {
+		if w.State == domain.WaitActive {
 			return true, nil
 		}
-		by, err := tx.Event(w.WakeEventID)
-		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			return false, err
-		}
-		if err == nil && by.Sequence > a.Sequence {
-			return true, nil
+		if ended, err := waitEndedInTx(tx, w); err != nil || ended > a.Sequence {
+			return err == nil, err
 		}
 	}
 	return false, nil
+}
+
+// waitEndedInTx is the sequence of the Event that ended w, by waking it or by
+// cancelling the attempt parked on it, or 0 when that isn't known.
+func waitEndedInTx(tx storage.Tx, w domain.Wait) (uint64, error) {
+	if w.State == domain.WaitWoken {
+		by, err := tx.Event(w.WakeEventID)
+		if errors.Is(err, storage.ErrNotFound) {
+			return 0, nil
+		}
+		return by.Sequence, err
+	}
+	var meta waitMetadata
+	err := getJSON(tx, waitNamespace, identity(string(w.ID)), &meta)
+	if errors.Is(err, storage.ErrNotFound) {
+		return 0, nil
+	}
+	return meta.Cancelled, err
+}
+
+// recordWaitCancelledInTx records on wait that the Event accepted at sequence by
+// cancelled it.
+func recordWaitCancelledInTx(tx storage.Tx, wait domain.ID, by uint64) error {
+	var meta waitMetadata
+	if err := getJSON(tx, waitNamespace, identity(string(wait)), &meta); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return err
+	}
+	meta.Cancelled = by
+	return putJSON(tx, waitNamespace, identity(string(wait)), meta)
 }
 
 // answerDueInTx reports whether a's route has failed and has yet to answer.

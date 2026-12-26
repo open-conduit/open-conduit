@@ -45,6 +45,8 @@ type lateWork struct {
 	key    domain.CorrelationKey
 	lease  domain.LeaseRef
 	waits  int
+	// resumes parks each attempt to be resumed, rather than ending it.
+	resumes bool
 }
 
 const lateWorkID domain.ID = "work/thread"
@@ -79,7 +81,7 @@ func lateRoute(t *testing.T, fails func(domain.ID) error) extension.RouteHandler
 func startLateWork(t *testing.T, mode string, o conformance.RuntimeOptions) *lateWork {
 	t.Helper()
 	f, _ := schedulerFixture(t, mode, o)
-	w := &lateWork{t: t, f: f, driver: f.Driver.(*schedulerDriver), key: domain.CorrelationKey{Source: "fixture/account", ExternalID: "thread"}}
+	w := &lateWork{t: t, f: f, driver: f.Driver.(*schedulerDriver), key: domain.CorrelationKey{Source: "fixture/account", ExternalID: "thread"}, resumes: o.Capabilities.Resume}
 	seedSchedulerWork(t, f, "thread")
 	w.start()
 	return w
@@ -132,7 +134,7 @@ func (w *lateWork) parkAfter(seq uint64, timeout bool, types ...string) domain.I
 		wait.TimeoutTimerID = "timeout"
 		return tx.PutTimer(domain.Timer{ID: "timeout", FireAt: w.f.Clock.Now().Add(time.Hour), Event: e}, 0)
 	})
-	if err := w.driver.Scheduler.Wait(context.Background(), w.lease, wait, false); err != nil {
+	if err := w.driver.Scheduler.Wait(context.Background(), w.lease, wait, w.resumes); err != nil {
 		w.t.Fatal(err)
 	}
 	return wait.ID
@@ -526,24 +528,100 @@ func TestALateRouteAnswerReachesWorkThatMovedOn(t *testing.T) {
 	}
 }
 
-// A Wait that had ended when an Event arrived never asked for it, so an Event no
-// route takes is not made input by one it matches.
-func TestAnEventIsNotInputForAWaitThatHadEnded(t *testing.T) {
+// An Event no route takes is the Work's input when the Wait that was open as it
+// arrived matches it, and not for one that had ended by then, however it ended.
+// That is what comes of it when its routes answer at once, too.
+func TestAnEventIsJudgedByTheWaitThatWasOpen(t *testing.T) {
 	const id domain.ID = "skipped/1"
-	w := newLateWork(t, failsFor(map[domain.ID]int{id: 1}))
-	first := w.park(false, "fixture.applied")
-	w.accept("accepted/9", "fixture.applied")
-	requireRoute(t, w.driver, "accepted/9")
-	w.wokenBy(first, "accepted/9")
-	w.start()
-	next := w.park(false, "fixture.ready")
-	w.accept(string(id), "fixture.applied")
-	w.fail(id, 1)
-	w.f.Clock.Advance(time.Minute)
-	requireRoute(t, w.driver, id)
-	w.wokenBy(next, "")
-	if a := w.event(id); a.Disposition != extension.DispositionUnmatched || slices.Contains(w.queued(), id) || !w.history(id) {
-		t.Fatalf("decided as %+v, queued %v", a, w.queued())
+	end := map[string]func(t *testing.T, w *lateWork, wait domain.ID) (resume func()){
+		"woken": func(_ *testing.T, w *lateWork, wait domain.ID) func() {
+			w.accept("accepted/9", "fixture.applied")
+			requireRoute(w.t, w.driver, "accepted/9")
+			w.wokenBy(wait, "accepted/9")
+			return func() {}
+		},
+		"cancelled": func(t *testing.T, w *lateWork, wait domain.ID) func() {
+			control, err := runtime.NewControl(w.f.Store, w.f.Clock.Now, w.driver.Router, w.driver.Scheduler, runtime.CausalLimits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var x domain.Execution
+			w.read(func(tx storage.Tx) (err error) { x, err = tx.Execution(w.lease.ExecutionID); return err })
+			if _, _, err := control.CancelExecution(t.Context(), x.ID, x.Revision, "stop", "cancel"); err != nil {
+				t.Fatal(err)
+			}
+			w.read(func(tx storage.Tx) error {
+				ended, err := tx.Wait(wait)
+				if err == nil && ended.State != domain.WaitCancelled {
+					t.Errorf("control: the wait is %s", ended.State)
+				}
+				return err
+			})
+			return func() {
+				var work domain.Work
+				w.read(func(tx storage.Tx) (err error) { work, err = tx.Work(lateWorkID); return err })
+				_, err := control.RetryWork(t.Context(), lateWorkID, work.Revision, "go on", "retry")
+				if errors.Is(err, storage.ErrConflict) {
+					// An Event for Work that isn't waiting holds the retry
+					// back until its route answers.
+					w.f.Clock.Advance(time.Minute)
+					requireRoute(t, w.driver, id)
+					_, err = control.RetryWork(t.Context(), lateWorkID, work.Revision, "go on", "retry")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+	}
+	for how, ends := range end {
+		for _, tc := range []struct {
+			arrives string
+			fails   int
+			input   bool
+		}{
+			{"while it was open", 1, true},
+			{"before the next turn", 0, false},
+			{"before the next turn", 1, false},
+			{"before the next wait", 0, false},
+			{"before the next wait", 1, false},
+			{"in the next wait", 0, false},
+			{"in the next wait", 1, false},
+		} {
+			t.Run(fmt.Sprintf("%s, arriving %s, failing %d times", how, tc.arrives, tc.fails), func(t *testing.T) {
+				o := routingOptions(lateRoute(t, failsFor(map[domain.ID]int{id: tc.fails})), "queue")
+				o.Capabilities.Resume = how == "cancelled" // a parked attempt, to cancel
+				w := startLateWork(t, "open", o)
+				arrive := func(when string) {
+					t.Helper()
+					if when != tc.arrives {
+						return
+					}
+					w.accept(string(id), "fixture.applied")
+					if tc.fails > 0 {
+						w.fail(id, 1)
+						return
+					}
+					requireRoute(t, w.driver, id)
+				}
+				first := w.park(false, "fixture.applied")
+				arrive("while it was open")
+				resume := ends(t, w, first)
+				arrive("before the next turn")
+				resume()
+				w.start()
+				arrive("before the next wait")
+				next := w.park(false, "fixture.ready")
+				arrive("in the next wait")
+				w.f.Clock.Advance(time.Minute)
+				requireRoute(t, w.driver, id)
+				w.wokenBy(next, "")
+				a := w.event(id)
+				if got := slices.Contains(w.queued(), id); got != tc.input || (a.Disposition == extension.DispositionUnmatched) == tc.input {
+					t.Fatalf("decided as %+v, queued %v", a, w.queued())
+				}
+			})
+		}
 	}
 }
 
