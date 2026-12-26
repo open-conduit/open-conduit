@@ -245,6 +245,9 @@ func TestDoctorRequiresDirectScopesOnlyWhenOn(t *testing.T) {
 	if r.Severity != slack.DoctorFail || !strings.Contains(r.Item, "im:history") || !strings.Contains(r.Item, "direct_messages") {
 		t.Fatalf("an entry with DMs and no im scopes: %+v", r)
 	}
+	if !strings.Contains(r.Item, ": reinstall the app from the manifest") || !strings.HasSuffix(r.Item, ", or turn direct_messages off to do without im:history and im:read") {
+		t.Fatalf("doctor doesn't say what to do: %s", r.Item)
+	}
 	f.fake.SetScopes(append(slices.Clone(slack.BotScopes), slack.DirectScopes...))
 	if r := slack.CheckAuth(ctx, f.client, settings(t, `,"direct_messages":{"anyone":true}`)); r.Severity != slack.DoctorOK {
 		t.Fatalf("granted: %+v", r)

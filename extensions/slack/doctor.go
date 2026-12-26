@@ -103,6 +103,9 @@ func CheckAuth(ctx context.Context, c *Client, s Settings) AuthReport {
 		r.Item += " (request_messages is on, so a request message whose post went unanswered is sent again rather than found)"
 	}
 	r.Item += ": reinstall the app from the manifest (open-conduit init slack prints its create-app URL)"
+	if len(direct) > 0 {
+		r.Item += ", or turn direct_messages off to do without " + strings.Join(direct, " and ")
+	}
 	return r
 }
 

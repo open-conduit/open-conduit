@@ -40,8 +40,11 @@ type Server struct {
 	// unreadable is the error a channel's reads, or a thread's
 	// ("channel/ts"), are refused with (RefuseReads).
 	unreadable map[string]string
-	botUser    string
-	botID      string
+	// unlisted is the error listing the app's direct messages is refused
+	// with (RefuseDirectList).
+	unlisted string
+	botUser  string
+	botID    string
 	// enterprise is the workspace's Enterprise Grid organisation, "" for
 	// none.
 	enterprise string
@@ -54,7 +57,7 @@ type Server struct {
 	events     int
 
 	noMeta    bool
-	scopes    []string          // nil: the manifest's BotScopes
+	scopes    []string          // nil: the manifest's
 	members   map[string]string // channel ID -> name the bot is a member of
 	appTokens map[string]bool
 	sockets   []*socket
@@ -257,21 +260,18 @@ func New(team string, tokens ...string) *Server {
 	return s
 }
 
-func (s *Server) granted(scope string) bool {
-	scopes := s.scopes
-	if scopes == nil {
-		scopes = slack.BotScopes
+// grants are the bot token's scopes.
+func (s *Server) grants() []string {
+	if s.scopes == nil {
+		return slices.Concat(slack.BotScopes, slack.DirectScopes)
 	}
-	for _, g := range scopes {
-		if g == scope {
-			return true
-		}
-	}
-	return false
+	return s.scopes
 }
 
-// SetScopes sets the bot token's granted scopes auth.test reports (nil: the
-// manifest's).
+func (s *Server) granted(scope string) bool { return slices.Contains(s.grants(), scope) }
+
+// SetScopes sets the bot token's granted scopes, which auth.test reports (nil:
+// the manifest's).
 func (s *Server) SetScopes(scopes []string) { s.mu.Lock(); s.scopes = scopes; s.mu.Unlock() }
 
 // AddMember makes the bot a member of a channel (users.conversations). For
@@ -367,6 +367,10 @@ func (s *Server) RefuseReads(channel, thread, code string) {
 	}
 	s.unreadable[channel] = code
 }
+
+// RefuseDirectList makes Slack answer code when the app's direct messages are
+// listed. An empty code lets them be, as far as the token's scopes do.
+func (s *Server) RefuseDirectList(code string) { s.mu.Lock(); s.unlisted = code; s.mu.Unlock() }
 
 // AddToken accepts another token.
 func (s *Server) AddToken(t string) { s.mu.Lock(); s.tokens[t] = true; s.mu.Unlock() }
@@ -669,16 +673,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	switch method {
 	case "auth.test":
 		answer = apiAnswer{"ok": true, "team_id": s.Team, "team": "Fake", "user_id": s.botUser, "bot_id": s.botID, "enterprise_id": s.enterprise}
-		scopes := s.scopes
-		if scopes == nil {
-			scopes = append(append([]string{}, slack.BotScopes...), slack.DirectScopes...)
-		}
-		w.Header().Set("X-OAuth-Scopes", strings.Join(scopes, ","))
+		w.Header().Set("X-OAuth-Scopes", strings.Join(s.grants(), ","))
 	case "users.conversations":
 		_ = r.ParseForm()
 		ims := r.Form.Get("types") == "im"
 		if !ims && !(s.granted("channels:read") && s.granted("groups:read")) {
 			answer = apiAnswer{"ok": false, "error": "missing_scope", "needed": "channels:read,groups:read"}
+			break
+		}
+		if ims && !s.granted("im:read") {
+			answer = apiAnswer{"ok": false, "error": "missing_scope", "needed": "im:read"}
+			break
+		}
+		if ims && s.unlisted != "" {
+			answer = apiAnswer{"ok": false, "error": s.unlisted}
 			break
 		}
 		ids := make([]string, 0, len(s.members))
