@@ -49,7 +49,7 @@ type devSession struct {
 }
 
 // devRun is `open-conduit dev` (cli.ExtensionOps.Dev).
-func devRun(ctx context.Context, r cli.DevRequest) (err error) {
+func devRun(ctx context.Context, version string, r cli.DevRequest) (err error) {
 	if r.Watch <= 0 {
 		r.Watch = 500 * time.Millisecond
 	}
@@ -114,6 +114,10 @@ func devRun(ctx context.Context, r cli.DevRequest) (err error) {
 	}
 	snap := devSnapshot(r.Dir)
 	if err := s.build(); err != nil {
+		return err
+	}
+	// The daemon's own output goes to a log in the temporary directory.
+	if err := UsageNotice(r.Out, Options{Version: version, StateDir: s.state, NoTelemetry: r.NoTelemetry}); err != nil {
 		return err
 	}
 	if err := s.start(ctx); err != nil {

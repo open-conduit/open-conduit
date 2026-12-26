@@ -94,6 +94,11 @@ type Env struct {
 	// State runs the offline backup, restore, diagnosis and credential
 	// recovery. Only the open-conduit entrypoint supplies it.
 	State *StateOps
+	// UsageNotice writes to w what the daemon's usage reports hold and how
+	// to turn them off, unless stateDir's daemon has been announced already
+	// or won't send any (off is its --no-telemetry); only the open-conduit
+	// entrypoint supplies it.
+	UsageNotice func(w io.Writer, stateDir string, off bool) error
 	// Service runs the background service commands and doctor's service
 	// check; only the open-conduit entrypoint supplies it.
 	Service *ServiceHost

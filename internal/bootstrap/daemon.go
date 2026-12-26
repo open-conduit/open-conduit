@@ -950,6 +950,9 @@ func Serve(ctx context.Context, o Options) (err error) {
 		d.log.Warn("config file is invalid; the active generation keeps running", "generation", generation, "config", o.ConfigPath, "check_with", "open-conduit config validate "+o.ConfigPath)
 	}
 	d.startup.listening = d.now()
+	if err := UsageNotice(o.Log, o); err != nil {
+		d.log.Warn("the usage notice wasn't recorded as shown, so the next start shows it again", "error", err)
+	}
 	if o.Ready != nil {
 		o.Ready()
 	}

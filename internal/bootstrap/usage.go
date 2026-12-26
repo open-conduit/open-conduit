@@ -28,8 +28,9 @@ import (
 // many runs finished in each state, to the project's PostHog. It sends no
 // names, paths, repositories, prompts, outcomes or error text, and a type an
 // installed (third-party) package registers is counted, never named. It is on
-// by default; serve --no-telemetry, OPEN_CONDUIT_NO_TELEMETRY or DO_NOT_TRACK
-// turn it off, and a dev build (no release version) never sends.
+// by default, and the first start says so (UsageNotice); serve --no-telemetry,
+// OPEN_CONDUIT_NO_TELEMETRY or DO_NOT_TRACK turn it off, and a dev build (no
+// release version) never sends.
 
 // usageKey is the PostHog project API key the reports go to, set at release
 // (.goreleaser.yaml, from the POSTHOG_TELEMETRY_KEY repository secret). It
@@ -62,21 +63,7 @@ type usageReporter struct {
 
 // newUsageReporter returns nil when telemetry is off for this daemon.
 func newUsageReporter(o Options) (*usageReporter, error) {
-	if o.NoTelemetry {
-		return nil, nil
-	}
-	url, key := o.TelemetryURL, o.TelemetryKey
-	if url == "" {
-		// Only a release build reports to the project; a dev build (and
-		// every test) needs an explicit endpoint.
-		if o.Version == "" || o.Version == "dev" {
-			return nil, nil
-		}
-		url = usageURL
-	}
-	if key == "" {
-		key = usageKey
-	}
+	url, key := usageTarget(o)
 	if key == "" {
 		return nil, nil
 	}
@@ -86,6 +73,27 @@ func newUsageReporter(o Options) (*usageReporter, error) {
 	}
 	return &usageReporter{url: url, key: key, id: id, installed: created, version: o.Version, commit: o.Commit,
 		client: &http.Client{Timeout: 10 * time.Second}, now: time.Now, runs: map[string]int{}}, nil
+}
+
+// usageTarget is where a daemon with these options sends its reports, and
+// under which key; no key means that telemetry is off and nothing is sent.
+func usageTarget(o Options) (url, key string) {
+	if o.NoTelemetry {
+		return "", ""
+	}
+	url, key = o.TelemetryURL, o.TelemetryKey
+	if url == "" {
+		// Only a release build reports to the project; a dev build (and
+		// every test) needs an explicit endpoint.
+		if o.Version == "" || o.Version == "dev" {
+			return "", ""
+		}
+		url = usageURL
+	}
+	if key == "" {
+		key = usageKey
+	}
+	return url, key
 }
 
 // installID reads the state directory's random install ID, creating it on

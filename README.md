@@ -55,6 +55,8 @@ open-conduit tui                                     # watch it work
 
 The agent works issue 12 on a branch of its own and opens a pull request. With `--require agent`, the only other issues it picks up are those you label `agent`; without it, the daemon starts an agent on every open issue the repository's owner, members or collaborators opened. Agents run on Claude Code; add `--executor codex` to `init github` for Codex. The [quick start](https://open-conduit.github.io/open-conduit/start/quick-start/) follows the same steps, with what you should see at each and what to do when nothing happens.
 
+The daemon sends anonymous usage reports by default; its first start says what they hold and how to turn them off, and [Usage telemetry](https://open-conduit.github.io/open-conduit/reference/telemetry/) has the full list.
+
 Other ways in:
 
 - **Let an agent set it up with you.** `open-conduit init --with claude` (or `--with codex`) opens a session that looks at your checkouts and logins, asks what to watch, and writes and checks the config. It never asks for a token in the chat.
