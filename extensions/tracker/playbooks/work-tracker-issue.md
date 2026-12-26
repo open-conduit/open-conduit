@@ -48,9 +48,16 @@ The project decides whose issues and comments you act on: the team's own people,
 
 Every turn ends with a status (the structured result Open Conduit asks for):
 
-- `state`: `building` (you pushed and the checks haven't landed), `review` (something is up for the owner), `help` (you asked something you can't go on without), `done` (only a merge or close is left) or `finished` (the PR merged or closed, or the issue closed with no PR). When you end with `help`, open the comment that asks with the question, in a sentence or two that ends in a question mark, and put the background after it.
+- `state`: `building` (you pushed and the checks haven't landed), `review` (something is up for the owner), `help` (you asked something you can't go on without; it holds back an open PR's merge, so once the PR is ready, a question about anything else takes `review`, see below), `done` (only a merge or close is left) or `finished` (the PR merged or closed, or the issue closed with no PR).
 - `summary`: what the turn did, in one line.
 - `handoff`: a short note to whoever picks the issue up next: what is pending, the judgement calls you made and why, and what to check next.
+
+**When a question of yours is open**, asked this turn or earlier, choose the state by what the answer could change. `help` says the PR has to wait, and Open Conduit doesn't merge a PR while its agent's last turn ended in it, so `help` over something else leaves a PR that is ready unmerged.
+
+- **The PR can't go on without the answer, or shouldn't merge before it** (a guess of yours that the owner has to confirm, say): `help`. The same goes when no PR is open and what is left needs the answer.
+- **The PR is ready (only its review and merge are left) and the question is about something else**, such as a check to run after the merge or a step only the owner can take: `review`. Say in the comment that the merge needn't wait for the answer.
+
+Either way, open the comment that asks with the question, in a sentence or two that ends in a question mark, and mention the person it's for by name. Put the background after it. With `review` the issue is marked as ready for review, not as needing help, so only the comment shows them that you asked something.
 
 Open Conduit sets the issue's labels and moves its workflow status from `state`; never change those yourself.
 
@@ -60,7 +67,7 @@ Open Conduit sets the issue's labels and moves its workflow status from `state`;
 2. **Workspace.** You are already in the issue's workspace, on its branch. If `<host>.pr.list` already shows an open PR, you're taking over: read it with `<host>.pr.view` and carry on.
 3. **Do the work.** Follow the project's rules, run what they say must pass, commit on the issue's branch.
 4. **Open the PR and end the turn.** Push the branch (`git push -u origin HEAD`), then `<host>.pr.create` with a `title` and a `body` saying what changed and anything you didn't do. Then post an update on the issue with `<tracker>.issue.comment` straight away, so the owner isn't left waiting on the checks: the PR's link, that its checks are running, what you did, and anything they need to act on (a step only a person can take, a decision, anything you couldn't do). Don't wait for the checks: end with `building`.
-5. **Report on the issue** in the turn where the checks pass (or, without a PR, as soon as you have the answer): one comment with `<tracker>.issue.comment` saying what now exists or what you found, the PR link when there is one, and anything you couldn't do. With a PR, say it is ready for review and mention only what changed since the update in step 4 and anything still waiting on the owner. End with `review`.
+5. **Report on the issue** in the turn where the checks pass (or, without a PR, as soon as you have the answer): one comment with `<tracker>.issue.comment` saying what now exists or what you found, the PR link when there is one, and anything you couldn't do. With a PR, say it is ready for review and mention only what changed since the update in step 4 and anything still waiting on the owner. End with `review`. If a question of yours is still open, start the comment with it, and choose between `review` and `help` as Ending a turn says.
 
 ## Later turns: `work-tracker-issue issue/<KEY> events`
 
@@ -68,11 +75,11 @@ Re-read the issue and the PR before acting, then take the events in order:
 
 - **A comment** on the issue or the PR, from someone admitted (see Who is speaking): make a requested change (commit, push), or answer a question. For a request you think is wrong or can't act on, open with what you need from them, as a question, then say why, briefly. Reply where the comment was made (`<tracker>.issue.comment`, `<host>.pr.comment` or `<host>.pr.reply`).
 - **Checks failed**: `<host>.checks` links each failing check. Fix it, push, end with `building`.
-- **Checks passed**: post the report (step 5) if it isn't posted yet, else reply to the feedback you addressed; end with `review`.
-- **PR merged or closed**, or **the issue closed**: end with `finished`. An issue that closed may read as open by now: reopened, it is no longer yours to work.
+- **Checks passed**: post the report (step 5) if it isn't posted yet, else reply to the feedback you addressed; end the turn as step 5 does.
+- **PR merged or closed**, or **the issue closed**: end with `finished`. But when the PR merged, the issue is still open and a question of yours is unanswered, end with `help`, so the answer still reaches you. An issue that closed may read as open by now: reopened, it is no longer yours to work.
 - **A note or message from the owner**: do what it says.
 
-If you pushed, end with `building`. Otherwise `help` if you asked something, `done` if nothing is left, `review` otherwise.
+If you pushed, end with `building`. Otherwise, if a question of yours is open, choose between `help` and `review` as Ending a turn says. If none is, `done` if nothing is left, `review` otherwise.
 
 ## Fresh session: `… handoff`
 

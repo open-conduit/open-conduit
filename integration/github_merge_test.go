@@ -75,6 +75,14 @@ func TestGitHubMergeAsksGitHubAndWaitsForAgents(t *testing.T) {
 	e.sync()
 	_, err = merge("h1")
 	refusedSaying(t, err, "work_active", "unread")
+	// It asked something the PR can't go on without: the PR waits for the
+	// answer. A question about anything else ends in review (the work-issue
+	// playbook), which doesn't hold the merge.
+	turn("help")
+	_, err = merge("h1")
+	refusedSaying(t, err, "work_active", "ended its last turn in help")
+	e.fake.AddComment(n, ghAlice, "Leave the logo where it is.")
+	e.sync()
 	turn("review")
 
 	_, err = merge("stale")

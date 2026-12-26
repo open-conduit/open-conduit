@@ -78,11 +78,18 @@ Every turn ends with a status (the structured result Open Conduit asks for):
 - `state`: one of
   - `building`: you pushed and the checks haven't finished. Open Conduit resumes you when they do.
   - `review`: something is up for the owner: the PR, findings, or changes pushed and reported after feedback.
-  - `help`: you asked the owner something you can't go on without (a decision, access, money, an ask you can't read). Open the comment that asks with the question, in a sentence or two that ends in a question mark, and put the background after it. Carry on with anything the question doesn't block before ending the turn.
+  - `help`: you asked the owner something you can't go on without (a decision, access, money, an ask you can't read). It holds back an open PR's merge, so once the PR is ready, a question about anything else takes `review` (see below). Carry on with anything the question doesn't block before ending the turn.
   - `done`: everything the thread asked for is handled and only a merge or close is left.
   - `finished`: the issue closed, on its own or with its PR. An issue still open after its PR merged or closed isn't finished (see Later turns).
 - `summary`: what the turn did, in one line.
 - `handoff`: a short note to whoever picks the issue up next, in case your session has gone cold or grown too large by then (see Fresh session). Write it every turn. Say what is pending, the judgement calls you made and why, and what to check next. Leave out what the issue, the PR and git already show.
+
+**When a question of yours is open**, asked this turn or earlier, choose the state by what the answer could change. Open Conduit doesn't merge a PR while its agent's last turn ended in `help`, so `help` over something else leaves a PR that is ready unmerged.
+
+- **The PR can't go on without the answer, or shouldn't merge before it** (a guess of yours that the owner has to confirm, say): `help`. The same goes when no PR is open and what is left needs the answer.
+- **The PR is ready (only its review and merge are left) and the question is about something else**, such as a check to run after the merge or a step only the owner can take: `review`. Say in the comment that the merge needn't wait for the answer.
+
+Either way, open the comment that asks with the question, in a sentence or two that ends in a question mark, and mention the person it's for. Put the background after it. With `review` the issue is labelled as ready for review, not as needing help, so only the comment shows them that you asked something.
 
 Open Conduit sets the issue's status labels from `state`; never change those yourself.
 
@@ -127,7 +134,7 @@ If `github.pr.list` already shows an open PR of the issue's own, you're taking o
 
 ### 5. Report on the issue
 
-With a PR, this happens in the turn where the checks pass (a `Checks passed` event); without one, it happens as soon as you have the answer. Post one comment on the issue with `github.issue.comment`: what now exists or what you found, a link to the PR when there is one, and anything you couldn't do. With a PR, say it is ready for review, and don't repeat what the update in step 4 already said: mention only what changed since (failing checks you fixed, say) and anything still waiting on the owner. End the turn with `review`.
+With a PR, this happens in the turn where the checks pass (a `Checks passed` event); without one, it happens as soon as you have the answer. Post one comment on the issue with `github.issue.comment`: what now exists or what you found, a link to the PR when there is one, and anything you couldn't do. With a PR, say it is ready for review, and don't repeat what the update in step 4 already said: mention only what changed since (failing checks you fixed, say) and anything still waiting on the owner. End the turn with `review`. If a question of yours is still open, start the comment with it, and choose between `review` and `help` as Ending a turn says.
 
 ## Later turns: `work-issue <number> events`
 
@@ -141,13 +148,13 @@ The message lists what happened since your last turn, each under its own heading
   - Reply where the comment was made, with the operation its heading names. Say what changed, with the short commit SHA. One comment can answer several points from the same person in the same place.
   - Resolve a review thread with `github.pr.resolve` and a `comment_id` in it only if you opened the thread, once its point is addressed. Whoever raised a point resolves it, so leave another agent's or a person's thread for them.
 - **Checks failed**: `github.checks` names each failing check. Read its log with `github.checks.log` (a check from another CI keeps its log at the link `github.checks` gives), reproduce it locally, fix it, push, and end with `building`.
-- **Checks passed**: if you opened the PR as a draft and its work is done, mark it ready for review with `github.pr.edit` and `"draft": false`, rather than asking someone to. If the report (step 5) isn't posted yet, post it now. Otherwise, if you pushed changes for feedback, reply to that feedback and end with `review`.
+- **Checks passed**: if you opened the PR as a draft and its work is done, mark it ready for review with `github.pr.edit` and `"draft": false`, rather than asking someone to. If the report (step 5) isn't posted yet, post it now. Otherwise, if you pushed changes for feedback, reply to that feedback and end the turn as step 5 does.
 - **Required checks never reported**: checks the base branch requires (a deploy, say) never started on the head. Find out why (a `[skip …]` in the PR title or a commit message stops some deploys), start them, often with a new push, and end with `building`. If they rightly don't run on this PR, report as in step 5 and say so.
 - **No checks ran**: the repo has no CI. Treat the PR as checked once what the rules say must pass has passed locally, and report as in step 5.
 - **PR has conflicts**: the base branch moved and the PR no longer merges. Rebase the branch onto the base branch, resolve the conflicts, run what the rules say must pass, force-push, and end with `building`.
 - **PR left the merge queue**: GitHub took it out without merging it, for the reason given. If its checks failed or it conflicts, that is with the base branch as it is now, though they pass on the PR alone: rebase onto the base branch, find and fix what breaks, push, and end with `building`. If someone took it out, or nothing in it needs changing, end with `review`.
 - **The issue closed**, on its own or with a merged PR: end with `finished`. It may read as open by now: reopened, it is no longer yours to work. Open Conduit removes the workspace when the issue's work completes; the branch stays.
-- **PR merged or closed** with the issue still open (`github.issue.view`; the PR didn't close it, or closed unmerged): the issue isn't finished, so don't end with `finished`, or a comment on it would reach nobody. Carry on with anything left that is yours. Otherwise say on the issue what is still to do, unless it already says, and end with `done` (`help` if you asked something you can't go on without). You hear the issue's comments and its close as before.
+- **PR merged or closed** with the issue still open (`github.issue.view`; the PR didn't close it, or closed unmerged): the issue isn't finished, so don't end with `finished`, or a comment on it would reach nobody. Carry on with anything left that is yours. Otherwise say on the issue what is still to do, unless it already says, and end with `done` (`help` if what is left needs an answer you've asked for). You hear the issue's comments and its close as before.
 - **A note from Open Conduit**: do what it says.
 - **What you were waiting for**: the wait is over (see Waiting). Pick the work up, or wait again if what's left still isn't ready.
 - **A message from the owner**, typed into Open Conduit: treat it like a comment, but answer in your session (your summary or final reply), not on the issue, unless it asks for a comment.
@@ -156,7 +163,7 @@ The message lists what happened since your last turn, each under its own heading
 
 A comment or a message from the owner that lands while you're working is handed to you straight away, as a message headed `## Arrived during this turn`. Take it in now: if it changes the ask, change course before you go further, and handle it like any event above (reply, log a correction). Don't end the turn early to deal with it. Once it reaches you this way it is not handed to you again.
 
-If you pushed, end with `building`; Open Conduit comes back with the checks. Otherwise end with `help` if you asked something back, `done` if the owner approved or nothing is left, and `review` otherwise.
+If you pushed, end with `building`; Open Conduit comes back with the checks. Otherwise, if a question of yours is open, choose between `help` and `review` as Ending a turn says. If none is, end with `done` if the owner approved or nothing is left, and `review` otherwise.
 
 ## Fresh session: `work-issue <number> handoff`
 
