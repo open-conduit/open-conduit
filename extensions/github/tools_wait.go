@@ -840,6 +840,9 @@ func (t *Tools) agentWaitPlan(ctx context.Context, b *bound, data json.RawMessag
 		// wait. The news of the PRs it opened (their keys are its own) wakes it as
 		// an issue's PRs wake the issue's Work.
 		match := []string{TypeDependencyMet}
+		if err := t.inherit(ctx, b); err != nil {
+			return extension.WaitPlan{}, err
+		}
 		owned := t.ownedPulls(b, "")
 		if len(owned) > 0 {
 			match = types

@@ -117,4 +117,4 @@ To have an agent review every pull request as well, see [pull request review](..
 
 ## Linear, Jira and Bitbucket
 
-Linear and Jira issues, with Bitbucket Cloud as the code host, have their own setups (`init linear`, `init jira`). See [Linear and Jira](../linear-jira/).
+Linear and Jira issues, with GitHub or Bitbucket Cloud as the code host, have their own setups (`init linear`, `init jira`). See [Linear and Jira](../linear-jira/).

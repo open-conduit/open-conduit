@@ -17,6 +17,8 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 	bb "github.com/open-conduit/open-conduit/extensions/bitbucket"
 	"github.com/open-conduit/open-conduit/extensions/bitbucket/bitbuckettest"
+	gh "github.com/open-conduit/open-conduit/extensions/github"
+	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
 	"github.com/open-conduit/open-conduit/extensions/jira"
 	"github.com/open-conduit/open-conduit/extensions/jira/jiratest"
 	"github.com/open-conduit/open-conduit/extensions/linear"
@@ -51,6 +53,8 @@ type trackerFake struct {
 	// own is the word for the team's own people, and outside the others.
 	own     string
 	outside []string
+	// refFor is how a PR refers to an issue (tracker.Kind.RefFor).
+	refFor func(key string) string
 	// issueBy and commentBy make one by an author of kind: one of outside,
 	// own, "" for one the service says nothing about. appToken makes the
 	// connection's account an application's.
@@ -91,7 +95,7 @@ func linearFakeWith(t *testing.T, clock *ghClock, teams string) *trackerFake {
 	by := func(kind, name string) lineartest.Author {
 		return map[string]lineartest.Author{"guest": {Guest: true}, "external": {External: name}, "app": {Bot: name}, "": {Unsaid: true}}[kind]
 	}
-	return &trackerFake{own: "member", outside: []string{"guest", "external", "app"},
+	return &trackerFake{own: "member", refFor: linear.Kind().RefFor, outside: []string{"guest", "external", "app"},
 		issueBy: func(key, title, kind string) {
 			team, number, _ := strings.Cut(key, "-")
 			n, _ := strconv.Atoi(number)
@@ -169,7 +173,7 @@ func jiraFakeOf(t *testing.T, clock *ghClock, noCategories bool, entry string) *
 		t.Fatal(err)
 	}
 	conn, _ := jira.ParseConnection([]byte(`{"base_url":"` + f.Server.URL + `","email":"me@example.com"}`))
-	return &trackerFake{own: "atlassian", outside: []string{"customer", "app"},
+	return &trackerFake{own: "atlassian", refFor: jira.Kind().RefFor, outside: []string{"customer", "app"},
 		issueBy: func(key, title, kind string) { f.AddIssue(key, title, "To Do").ReporterType = kind },
 		commentBy: func(key, user, body, kind string) string {
 			c := f.AddComment(key, user, body)
@@ -233,14 +237,29 @@ type trEnv struct {
 	bb        *bitbuckettest.Fake
 	bbSource  bb.Source
 	bbIngress *bb.Ingress
+	// gh is the scope's GitHub entry, when GitHub is its code host.
+	gh *trGitHub
 }
 
 func newTrackerEnv(t *testing.T, make func(*testing.T, *ghClock) *trackerFake, withBitbucket bool) *trEnv {
 	t.Helper()
+	return newTrackerEnvOn(t, make, withBitbucket, nil)
+}
+
+// newTrackerEnvOn is newTrackerEnv with, when github is set, the GitHub code
+// host whose entry and route it returns for the fake's scope.
+func newTrackerEnvOn(t *testing.T, make func(*testing.T, *ghClock) *trackerFake, withBitbucket bool, github func(*testing.T, *trackerFake) (entry json.RawMessage, route domain.Route)) *trEnv {
+	t.Helper()
 	clock := &ghClock{t: time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)}
+	var g *trGitHub
+	if github != nil {
+		g = &trGitHub{fake: githubtest.New(ghRepo, "tok")}
+		t.Cleanup(g.fake.Close)
+		clock.t = g.fake.Now()
+	}
 	f := make(t, clock)
 	t.Cleanup(f.close)
-	e := &trEnv{t: t, f: f, clock: clock, path: filepath.Join(t.TempDir(), "conduit.db"), source: f.typ + "/" + f.scope + "/entry"}
+	e := &trEnv{t: t, f: f, clock: clock, gh: g, path: filepath.Join(t.TempDir(), "conduit.db"), source: f.typ + "/" + f.scope + "/entry"}
 	extensions := []map[string]any{{"name": "entry", "type": f.typ, "connection": f.typ, "config": json.RawMessage(f.entry), "secret_names": []string{"hook"}}}
 	routes := []domain.Route{{Name: "issues", Handler: f.typ, Binding: "agent", ActivePolicy: "queue"}}
 	if withBitbucket {
@@ -256,6 +275,12 @@ func newTrackerEnv(t *testing.T, make func(*testing.T, *ghClock) *trackerFake, w
 		}
 		conn, _ := bb.ParseConnection([]byte(`{"api_url":"` + e.bb.URL() + `","username":"me@example.com"}`))
 		e.bbSource = bb.Source{Settings: s, Client: bb.NewClient(conn, func(context.Context, string) (string, error) { return "tok", nil }, bb.ClientOptions{Now: clock.Now})}
+	}
+	if g != nil {
+		entry, route := github(t, f)
+		g.entry = entry
+		extensions = append(extensions, map[string]any{"name": "code", "type": gh.Type, "connection": gh.Type, "config": entry, "secret_names": []string{}})
+		routes = append(routes, route)
 	}
 	e.open()
 	meta, _ := json.Marshal(map[string]any{"enabled": true, "extensions": extensions})
@@ -280,7 +305,7 @@ func (e *trEnv) open() {
 	if e.ingress, err = runtime.NewIngress(store, e.clock.Now, runtime.IngressOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	handlers := map[string]extension.RouteHandler{e.f.typ: tracker.Route{Type: e.f.typ, Authors: tracker.AuthorKinds{Own: e.f.own, Outside: e.f.outside}}, "bitbucket": bb.Route{}}
+	handlers := map[string]extension.RouteHandler{e.f.typ: tracker.Route{Type: e.f.typ, Authors: tracker.AuthorKinds{Own: e.f.own, Outside: e.f.outside}, RefFor: e.f.refFor}, "bitbucket": bb.Route{}, gh.Type: gh.Route{}}
 	if e.router, err = runtime.NewRouter(store, e.clock.Now, runtime.RouterOptions{Generation: "1", Handlers: handlers, Bindings: map[string]runtime.RouteBinding{"fixture": {}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -294,6 +319,9 @@ func (e *trEnv) open() {
 		e.bbIngress = bb.NewIngress(e.bbSource.Settings, e.bbSource.Client, e.clock.Now, bb.IngressOptions{
 			Generations: bb.StoreGenerations(store, domain.ID(e.f.scope), e.f.ns, e.clock.Now)})
 	}
+	if e.gh != nil {
+		e.gh.open(e)
+	}
 }
 
 func (e *trEnv) register() {
@@ -302,6 +330,11 @@ func (e *trEnv) register() {
 	}
 	if e.bb != nil {
 		if err := e.ingress.Register(context.Background(), "bitbucket/"+e.f.scope+"/app", extension.Source{Namespace: "bitbucket/acme/app", ScopeID: domain.ID(e.f.scope)}, e.bbIngress, 15*time.Minute); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	if e.gh != nil {
+		if err := e.ingress.Register(context.Background(), e.gh.source, extension.Source{Namespace: e.gh.settings.Namespace, ScopeID: domain.ID(e.f.scope)}, e.gh.ingress, 15*time.Minute); err != nil {
 			e.t.Fatal(err)
 		}
 	}

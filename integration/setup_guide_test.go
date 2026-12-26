@@ -238,6 +238,123 @@ func TestTrackerSetupScopesValidateOffline(t *testing.T) {
 	}
 }
 
+// init linear and init jira with --github write a scope whose agents open pull
+// requests on GitHub: the repository's entry, which leaves its issues alone, a
+// route for the pull requests' news and the GitHub extension's own toolsets. It
+// validates against the daemon registry, warns of nothing the playbook uses and
+// is refused, and goes beside a scope that works the same repository's issues.
+func TestTrackerSetupOnGitHubValidatesOffline(t *testing.T) {
+	releaseLayout(t)
+	ctx, checkout := context.Background(), t.TempDir()
+	type entry struct {
+		Name, Type, Connection string
+		Config                 struct {
+			Namespace, Scope, Repo string
+			TrackIssues            *bool `json:"track_issues"`
+		}
+	}
+	type scope struct {
+		ID       string
+		Bindings []struct {
+			Connection string
+			Operations []string
+		}
+		Routes     []struct{ Name, Handler, Binding string }
+		Extensions []entry
+	}
+	issues, err := gh.GitHubScope{Repo: "acme/web", Scope: "web", Connection: "github", Token: "env:GH_OWN"}.Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	linearArgs := []string{"--teams", "ENG", "--token", "keyring:linear-token", "--github", "acme/web"}
+	jiraArgs := []string{"--site", "https://acme.atlassian.net", "--projects", "WEB", "--email", "me@acme.com", "--token", "keyring:jira-token", "--github", "acme/web", "--scope", "tickets"}
+	for name, c := range map[string]struct {
+		setup extension.Setup
+		args  []string
+	}{"linear": {linear.Setup{}, linearArgs}, "jira": {jira.Setup{}, jiraArgs}} {
+		t.Run(name, func(t *testing.T) {
+			run := func(more ...string) (extension.SetupResult, error) {
+				return c.setup.Setup(ctx, &setupHost{cwd: t.TempDir()}, append(slices.Clone(c.args), more...))
+			}
+			r, err := run("--checkout", checkout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			alone, err := cli.MergeSetup(nil, r, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(alone), `"token": "cmd:gh auth token"`) {
+				t.Errorf("the credential isn't the gh login:\n%s", alone)
+			}
+			doc, err := cli.MergeSetup(nil, issues, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if doc, err = cli.MergeSetup(doc, r, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range [][]byte{alone, doc} {
+				if diags, err := bootstrap.ValidateConfig(d); err != nil || len(diags) != 0 {
+					t.Fatalf("init %s output: %v %v\n%s", name, diags, err, d)
+				}
+				if _, warnings, err := bootstrap.CheckConfigAt("", d); err != nil || len(warnings) != 0 {
+					t.Fatalf("init %s output warnings: %q %v", name, warnings, err)
+				}
+			}
+			// The connection the config has already is used as it is.
+			if !strings.Contains(string(doc), "env:GH_OWN") || strings.Contains(string(doc), "gh auth token") {
+				t.Errorf("the github connection was replaced:\n%s", doc)
+			}
+
+			var s scope
+			if err := json.Unmarshal(r.Scope, &s); err != nil {
+				t.Fatal(err)
+			}
+			if len(s.Extensions) != 2 || len(s.Routes) != 2 || s.Routes[1].Handler != gh.Type || s.Routes[1].Binding != "agent" || s.Bindings[0].Connection != name {
+				t.Fatalf("scope: %+v", s)
+			}
+			code := s.Extensions[1]
+			if code.Type != gh.Type || code.Connection != "github" || code.Config.Repo != "acme/web" || code.Config.Scope != s.ID || code.Config.TrackIssues == nil || *code.Config.TrackIssues {
+				t.Errorf("entry: %+v", code)
+			}
+			var own scope
+			if json.Unmarshal(issues.Scope, &own) != nil || code.Config.Namespace == own.Extensions[0].Config.Namespace {
+				t.Errorf("two scopes share the namespace %s", code.Config.Namespace)
+			}
+			for _, op := range append(slices.Clone(tracker.GitHubOperations), tracker.GitHubWorkspaceOperations...) {
+				if !slices.Contains(s.Bindings[0].Operations, op) {
+					t.Errorf("the agent isn't granted %s: %v", op, s.Bindings[0].Operations)
+				}
+			}
+
+			// With no checkout there is no git to sign in.
+			if r, err = run("--no-workspace", "--github-connection", "code", "--github-token", "env:GH_BOT"); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(r.Scope), "@github.workspace") || !strings.Contains(string(r.Connections[1]), `"id":"code"`) || !strings.Contains(string(r.Connections[1]), "env:GH_BOT") {
+				t.Errorf("without a checkout: %s %s", r.Scope, r.Connections[1])
+			}
+
+			for what, args := range map[string][]string{
+				"two code hosts":     {"--bitbucket", "acme/web", "--bitbucket-token", "env:BB"},
+				"a token":            {"--github-token", "ghp_secret"},
+				"a connection":       {"--github-connection", "Git Hub"},
+				"not a repository":   {"--github", "web"},
+				"a token, no host":   {"--github", "", "--github-token", "env:GH_BOT"},
+				"a connection alone": {"--github", "", "--github-connection", "code"},
+			} {
+				if _, err := run(args...); !errors.Is(err, extension.ErrSetupUsage) || strings.Contains(err.Error(), "ghp_secret") {
+					t.Errorf("%s: %v", what, err)
+				}
+			}
+		})
+	}
+	if !slices.Equal(tracker.GitHubOperations, []string{"@" + gh.ToolsetPulls}) || !slices.Equal(tracker.GitHubWorkspaceOperations, []string{"@" + gh.ToolsetWorkspace}) {
+		t.Fatal("the kit's GitHub toolsets drifted from the extension's")
+	}
+}
+
 type setupHost struct{ cwd string }
 
 func (h *setupHost) Printf(string, ...any) {}

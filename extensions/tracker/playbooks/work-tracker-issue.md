@@ -11,7 +11,7 @@ Arguments: `issue/<KEY>` names the issue (`issue/ENG-12`; a reopened issue carri
 
 ## Your tools
 
-Everything that touches the tracker or the code host goes through Open Conduit's toolbelt, which already knows the issue, the repository and the branch. Call an operation with the `call` tool (`mcp__open-conduit__call`), giving the `operation` and its `input` object. `<tracker>` below is the tracker your toolbelt lists (`linear` or `jira`), and `<host>` is the code host it lists, if any (such as `bitbucket`).
+Everything that touches the tracker or the code host goes through Open Conduit's toolbelt, which already knows the issue, the repository and the branch. Call an operation with the `call` tool (`mcp__open-conduit__call`), giving the `operation` and its `input` object. `<tracker>` below is the tracker your toolbelt lists (`linear` or `jira`), and `<host>` is the code host it lists, if any (such as `github` or `bitbucket`).
 
 | Operation | Input | Does |
 | --- | --- | --- |
@@ -22,11 +22,13 @@ Everything that touches the tracker or the code host goes through Open Conduit's
 | `<tracker>.issue.create` | `title`, `body`, `labels`? | open a follow-up issue |
 | `<host>.context` | | the repository, the branch and the base branch |
 | `<host>.pr.list` | | the issue's PRs, open or not |
-| `<host>.pr.create` | `title`, `body`, `base`?, `draft`? | open a PR from the issue's branch (it adds the line that links the issue) |
+| `<host>.pr.create` | `title`, `body`, `head`?, `base`?, `draft`? | open a PR from the issue's branch (it adds the line that links the issue). When its input has `head`, pass the `branch` that `<tracker>.context` gives |
 | `<host>.pr.view` | `number` | a PR, every comment and inline comment on it |
 | `<host>.pr.comment` | `number`, `body` | comment on a PR's conversation |
 | `<host>.pr.reply` | `number`, `comment_id`, `body` | reply in an inline thread |
 | `<host>.checks` | `number`? | every check on the PR's head, with links and the preview |
+
+A host may list more, such as `<host>.pr.edit` to change a PR's title or description and `<host>.checks.log` to read why a check failed. Use them when they are there.
 
 Post every comment this way: it marks the comment as yours, so it is never handed back to you as news, and a retried call never posts twice (give the same `request_id` when you retry; a `pending` answer means call again later with the same input). Use `git` itself for commits and pushes. When your toolbelt lists no code host, the scope has none: do the work the issue asks and report on the issue.
 
@@ -66,7 +68,7 @@ Open Conduit sets the issue's labels and moves its workflow status from `state`;
 1. **Read the issue.** `<tracker>.issue.view`. Read every comment; later ones often change the ask. When what it asks for doesn't change the repository, there is no PR: post your answer on the issue (step 5) and end with `review`.
 2. **Workspace.** You are already in the issue's workspace, on its branch. If `<host>.pr.list` already shows an open PR, you're taking over: read it with `<host>.pr.view` and carry on.
 3. **Do the work.** Follow the project's rules, run what they say must pass, commit on the issue's branch.
-4. **Open the PR and end the turn.** Push the branch (`git push -u origin HEAD`), then `<host>.pr.create` with a `title` and a `body` saying what changed and anything you didn't do. Then post an update on the issue with `<tracker>.issue.comment` straight away, so the owner isn't left waiting on the checks: the PR's link, that its checks are running, what you did, and anything they need to act on (a step only a person can take, a decision, anything you couldn't do). Don't wait for the checks: end with `building`.
+4. **Open the PR and end the turn.** Push the branch (`git push -u origin HEAD`), then `<host>.pr.create` with a `title`, a `body` saying what changed and anything you didn't do, and the branch as `head` when the host takes it. Then post an update on the issue with `<tracker>.issue.comment` straight away, so the owner isn't left waiting on the checks: the PR's link, that its checks are running, what you did, and anything they need to act on (a step only a person can take, a decision, anything you couldn't do). Don't wait for the checks: end with `building`.
 5. **Report on the issue** in the turn where the checks pass (or, without a PR, as soon as you have the answer): one comment with `<tracker>.issue.comment` saying what now exists or what you found, the PR link when there is one, and anything you couldn't do. With a PR, say it is ready for review and mention only what changed since the update in step 4 and anything still waiting on the owner. End with `review`. If a question of yours is still open, start the comment with it, and choose between `review` and `help` as Ending a turn says.
 
 ## Later turns: `work-tracker-issue issue/<KEY> events`
@@ -74,7 +76,7 @@ Open Conduit sets the issue's labels and moves its workflow status from `state`;
 Re-read the issue and the PR before acting, then take the events in order:
 
 - **A comment** on the issue or the PR, from someone admitted (see Who is speaking): make a requested change (commit, push), or answer a question. For a request you think is wrong or can't act on, open with what you need from them, as a question, then say why, briefly. Reply where the comment was made (`<tracker>.issue.comment`, `<host>.pr.comment` or `<host>.pr.reply`).
-- **Checks failed**: `<host>.checks` links each failing check. Fix it, push, end with `building`.
+- **Checks failed**: `<host>.checks` links each failing check (pass the PR's `number`). Fix it, push, end with `building`.
 - **Checks passed**: post the report (step 5) if it isn't posted yet, else reply to the feedback you addressed; end the turn as step 5 does.
 - **PR merged or closed**, or **the issue closed**: end with `finished`. But when the PR merged, the issue is still open and a question of yours is unanswered, end with `help`, so the answer still reaches you. Keep ending with `help` until what you asked about is settled (the result of a check is in, say, not only who will run it). Then, with nothing else left to do, end with `finished`. An issue that closed may read as open by now: reopened, it is no longer yours to work.
 - **A note or message from the owner**: do what it says.
