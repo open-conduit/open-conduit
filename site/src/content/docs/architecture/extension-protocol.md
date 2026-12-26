@@ -1337,6 +1337,8 @@ One it doesn't declare answers `unsupported` without a call, which the operator 
     They need the control, must be names, and may repeat neither one another nor an executor of the same manifest, and a name two packages claim is refused when an operator gives it.
 - **`live`** gives an operator a running attempt's output so far.
   `executor.live` takes the execution and a `tail`, and answers each output's name, media type, size and last `tail` bytes, or `not_live`.
+  The web view shows an agent's activity from an output, live or an artifact, of type `application/vnd.open-conduit.conversation+jsonl`, whose lines are described at `extension.ConversationMediaType`.
+  Without one it reads the transcript, which it can show only if that is in the same form.
 - **`taken_in`** lets the host tell injected input an attempt took in before it declared a wait or an outcome from input it took in after ([generic inject acknowledgement](../runtime-semantics/#generic-inject-acknowledgement)).
   `executor.taken_in` takes the execution and answers `{events}`.
   The attempt is inside its declaring call meanwhile, so the package must answer without waiting for it.
