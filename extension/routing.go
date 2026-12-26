@@ -145,6 +145,10 @@ func (d RouteDelivery) Valid() bool {
 // Work is recorded.
 const DispositionAttach = "attach"
 
+// DispositionUnmatched is how an Event no route took is recorded. It is no
+// Work's input, though RoutedWorkID may name the Work whose history keeps it.
+const DispositionUnmatched = "unmatched"
+
 // RouteHandler decides whether its route takes an Event. Match must be free
 // of side effects: routing may evaluate it again after a revision conflict,
 // and a route trace calls it for hypothetical Events that never happen, so it
@@ -178,6 +182,10 @@ type RouteHandler interface {
 // for (a dependency met, an answer). For an Event that is the Work's own but
 // not news to it (an edit of a comment it has read), match with DeliverNone
 // instead, which keeps it in the Work's history and wakes nothing.
+//
+// The exception is an Event a route failed on while its Work was parked. It is
+// decided by the routes' late answer alone, so when they all skip it, it stays
+// in the Work's history and the Wait doesn't take it.
 func Skip(reason string) RouteDecision { return RouteDecision{Reason: reason} }
 
 // RouteSample is a named hypothetical Event a view offers for a route trace

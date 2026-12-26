@@ -484,12 +484,14 @@ func retryLostInTx(tx storage.Tx, work domain.ID) (bool, error) {
 }
 
 // routingCheck warns about Events still unrouted after age: each holds the
-// Work it targets. Routing gives up on a failing one by itself; one stuck
+// Work it targets, unless it is set aside until its route answers, when its Work
+// may be missing it. Routing gives up on a failing one by itself; one stuck
 // for another reason (its identity no longer resolves) needs `events skip`.
 func routingCheck(ctx context.Context, store storage.Store, now time.Time, age time.Duration, limit func([]string) []string) Check {
 	var stuck []string
+	var aside int
 	err := storage.View(ctx, store, now, func(tx storage.Tx) error {
-		stuck = nil
+		stuck, aside = nil, 0
 		events, err := tx.UnroutedEvents(0, 0)
 		if err != nil {
 			return err
@@ -513,12 +515,19 @@ func routingCheck(ctx context.Context, store storage.Store, now time.Time, age t
 			} else if ok {
 				item += fmt.Sprintf(": %d route failure(s), last %s", f.Attempts, f.Code)
 			}
+			if setAside(a) {
+				item += "; holds nothing up"
+				aside++
+			}
 			stuck = append(stuck, item)
 		}
 		return nil
 	})
 	if err != nil {
 		return Check{Name: "routing", Status: CheckFail, Code: "storage_unavailable", Detail: "unrouted events could not be read"}
+	}
+	if len(stuck) > 0 && aside == len(stuck) {
+		return Check{Name: "routing", Status: CheckWarn, Code: "unrouted_events", Detail: fmt.Sprintf("%d event(s) unanswered for over %s: their route keeps failing, so the Work they are for hasn't been given them; open-conduit events reroute ID asks it again now", len(stuck), age), Items: limit(stuck)}
 	}
 	if len(stuck) > 0 {
 		return Check{Name: "routing", Status: CheckWarn, Code: "unrouted_events", Detail: fmt.Sprintf("%d event(s) unrouted for over %s hold their Work; open-conduit events skip ID lets it move on", len(stuck), age), Items: limit(stuck)}

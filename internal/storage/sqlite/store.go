@@ -646,6 +646,11 @@ const (
 	routedWork = "json_extract(CAST(record AS TEXT),'$.RoutedWorkID')"
 )
 
+// notSetAside selects, among unrouted events, those not set aside for a Work
+// (SetAside). The plus keeps SQLite off events_routed_work, which would read
+// every event routed to no Work.
+const notSetAside = "+" + routedWork + "=''"
+
 // eventExecution, eventKeySource, eventKeyID and eventType are the attempt
 // an event names, its correlation key and its type. With eventWork, the
 // events_unrouted_* partial indexes cover them on the unrouted backlog

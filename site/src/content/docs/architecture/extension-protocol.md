@@ -1567,8 +1567,8 @@ They are stored on the Work and never change.
 A scope's bindings carry their `grants` over the state reads, so a package can offer them.
 
 **Input for waiting Work** goes where its Wait sends it (it wakes the Wait or is queued as context) without a route policy, but the router still evaluates the routes, for its display and `wake`: a match's display replaces the Work's, under the same limits, and nothing else about the decision applies.
-A route that errs or matches nothing leaves the display as it is and never holds the input up.
-One that errs is asked about the input again, and what it then says still applies, apart from the display ([route failures](../routing-lifecycle/#route-failures)).
+A route that matches nothing leaves the display as it is.
+Input whose route errs isn't the Wait's to take until the route has answered, and holds nothing else up meanwhile ([route failures](../routing-lifecycle/#route-failures)).
 
 **Open Work without a display**, from before route displays, gets one once per store when the daemon starts.
 The router reads each such Work's last 50 Events on its keys and its first, and asks the routes about them newest first until one gives a display on its own.

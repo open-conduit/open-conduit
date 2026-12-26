@@ -687,6 +687,7 @@ func (t *storeTx) AcceptEvent(domain.Event) (domain.AcceptedEvent, bool, error) 
 	return domain.AcceptedEvent{}, false, ErrReadOnly
 }
 func (t *storeTx) MarkRouted(domain.ID, domain.ID, string) error        { return ErrReadOnly }
+func (t *storeTx) SetAside(domain.ID, domain.ID) error                  { return ErrReadOnly }
 func (t *storeTx) SetEventScope(domain.ID, domain.ID) error             { return ErrReadOnly }
 func (t *storeTx) PutWork(domain.Work, domain.Revision) error           { return ErrReadOnly }
 func (t *storeTx) PutExecution(domain.Execution, domain.Revision) error { return ErrReadOnly }

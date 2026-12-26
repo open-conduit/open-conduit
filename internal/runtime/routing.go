@@ -98,6 +98,11 @@ type QueuedInput struct {
 	// Wake marks input that wakes the Work from any Wait
 	// (extension.RouteDecision.Wake).
 	Wake bool `json:",omitempty"`
+	// Late marks input whose route failed at first and answered only once the
+	// Work might have moved past it (storage.Tx.SetAside). No turn has read
+	// it, so a Wait it matches takes it though it is from before the Wait's
+	// boundary.
+	Late bool `json:",omitempty"`
 	// Finishing marks input that asks for no more work
 	// (extension.RouteDecision.Finishing).
 	Finishing bool `json:",omitempty"`
@@ -371,6 +376,19 @@ func unroutedInputTo(tx storage.Tx, w domain.Work, after, before uint64) ([]doma
 	return slices.DeleteFunc(events, func(a domain.AcceptedEvent) bool { return SchedulerEvent(a.Event) }), nil
 }
 
+// setAside reports whether a waits for a route that failed on it, holding
+// nothing else up meanwhile (storage.Tx.SetAside).
+func setAside(a domain.AcceptedEvent) bool {
+	return !a.Routed && a.Disposition == storage.DispositionUnanswered
+}
+
+// orderedInputTo is unroutedInputTo without what is set aside: the input w's
+// later input is routed after.
+func orderedInputTo(tx storage.Tx, w domain.Work, before uint64) ([]domain.AcceptedEvent, error) {
+	events, err := unroutedInputTo(tx, w, 0, before)
+	return slices.DeleteFunc(events, setAside), err
+}
+
 // addressedEvent reports whether e is input for the Work it names without
 // a route: an operator's Event (not a core type), a child's end or report, or
 // how something the Work asked to have made went.
@@ -545,6 +563,11 @@ func scopeSnapshot(tx storage.Tx, scopeID domain.ID, s *routeSnapshot) error {
 }
 func detachedInput(s routeSnapshot) extension.RouteInput {
 	a := s.event
+	if setAside(a) {
+		// It is as it was when the routes failed, so they answer as they
+		// would have then.
+		a.RoutedWorkID, a.Disposition = "", ""
+	}
 	a.Event.Data.Data = append([]byte(nil), a.Event.Data.Data...)
 	if a.Event.CorrelationKey != nil {
 		k := *a.Event.CorrelationKey
@@ -698,6 +721,10 @@ func (r *Router) evaluate(ctx context.Context, s routeSnapshot, record func(doma
 			}
 			selected := route
 			p.selected = &selected
+			if setAside(s.event) && s.work != nil && !s.work.State.Terminal() && s.work.Display != nil {
+				// Later input has been routed since, and may have set it.
+				d.Display = nil
+			}
 			d.AttachKeys = append([]domain.CorrelationKey(nil), d.AttachKeys...)
 			p.decision = d
 			break
@@ -789,8 +816,9 @@ func potentiallyTargets(tx storage.Tx, e domain.Event, w domain.Work) (bool, err
 // names disagree (IdentityError), the first time it is met: no route is asked
 // about it, and nothing can make it input.
 //
-// Input its Work's Wait took in while its route was failing is routed, and
-// still in need of an answer: Route asks again (askAgain).
+// Input to waiting Work whose route fails is set aside until the route
+// answers, and then routed as it would have been: by the state its Work is in
+// by then.
 //
 // The scheduler's own Events (SchedulerEvent) are not input to route: Route
 // leaves one as it is, for Scheduler.Poll.
@@ -798,9 +826,8 @@ func (r *Router) Route(ctx context.Context, id domain.ID) error {
 	for {
 		err := r.route(ctx, id, true)
 		var re *RouteError
-		// A retry not yet due was counted when it failed, and a Wait's
-		// input when it was taken in.
-		if !errors.As(err, &re) || re.Backoff || re.TakenIn || ctx.Err() != nil {
+		// A retry not yet due was counted when it failed.
+		if !errors.As(err, &re) || re.Backoff || ctx.Err() != nil {
 			return err
 		}
 		if e := r.fail(ctx, re); e != nil {
@@ -824,21 +851,15 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 		// check shares the snapshot's View rather than taking one of its
 		// own (#1033).
 		var s routeSnapshot
-		var unanswered bool
 		if err := r.view(ctx, func(tx storage.Tx) error {
 			if e := r.backoffInTx(tx, id); e != nil {
 				return e
 			}
 			var e error
-			if s, e = snapshot(tx, id); e == nil && s.event.Routed {
-				_, unanswered, e = RouteFailureInTx(tx, id)
-			}
+			s, e = snapshot(tx, id)
 			return e
 		}); err != nil {
 			return err
-		}
-		if unanswered {
-			return r.askAgain(ctx, id)
 		}
 		if s.event.Routed || SchedulerEvent(s.event.Event) {
 			return nil
@@ -859,8 +880,8 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 			}
 		}
 		if earlier && s.work != nil && s.work.State == domain.WorkWaiting {
-			// Taken in with this Event, earlier input would join as context
-			// without its route being asked whether it wakes the Work.
+			// Its own route says whether earlier input is input at all, and
+			// whether it wakes the Work.
 			earlier = false
 			if err := r.routeEarlier(ctx, *s.work, s.event.Sequence); err != nil {
 				return err
@@ -879,22 +900,20 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 			// A match that only attaches keys (DeliverNone) isn't input, so
 			// the Wait has nothing to decide: it is routed below as for
 			// Work that isn't waiting.
-			// Input whose route fails is the Wait's to take in all the same,
-			// and the route is asked again later (askAgain).
+			// Input whose route fails is no input until the route answers, so
+			// the Wait isn't judged on it (routeWaitingInTx).
 			wp, werr = r.evaluate(ctx, s, nil)
 			attachOnly = werr == nil && wp.selected != nil && wp.decision.Deliver == extension.DeliverNone
 		}
 		if s.work != nil && s.work.State == domain.WorkWaiting && !attachOnly {
-			display, skip := r.waitingDecision(s, wp, werr)
+			display, answer := r.waitingDecision(s, wp, werr)
 			var handled bool
-			var failed *RouteError
 			err := r.transact(ctx, nil, func(tx storage.Tx) error {
-				failed = nil
 				a, e := tx.Event(id)
 				if handled = e == nil && a.Routed; handled || e != nil {
 					return e
 				}
-				handled, e = routeWaitingInTx(tx, r.now(), r.options.CausalLimits, id, skip, werr == nil && wp.selected != nil && wp.decision.Wake)
+				handled, e = routeWaitingInTx(tx, r.now(), r.options.CausalLimits, id, answer)
 				if e != nil || !handled {
 					return e
 				}
@@ -903,19 +922,10 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 						return e
 					}
 				}
-				var re *RouteError
-				if errors.As(werr, &re) {
-					counted := *re
-					failed = &counted
-					return r.failInTx(tx, failed, true)
-				}
 				return putDisplayInTx(tx, *s.work, display)
 			})
 			if err != nil {
 				return err
-			}
-			if failed != nil {
-				return failed
 			}
 			if handled {
 				return nil
@@ -926,7 +936,7 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 			var prior domain.ID
 			err := r.view(ctx, func(tx storage.Tx) error {
 				prior = ""
-				earlier, e := unroutedInputTo(tx, *s.work, 0, s.event.Sequence)
+				earlier, e := orderedInputTo(tx, *s.work, s.event.Sequence)
 				if e != nil {
 					return e
 				}
@@ -1051,7 +1061,7 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 			read := func() error {
 				return r.view(ctx, func(tx storage.Tx) error {
 					var e error
-					earlier, e = unroutedInputTo(tx, *projected, 0, s.event.Sequence)
+					earlier, e = orderedInputTo(tx, *projected, s.event.Sequence)
 					return e
 				})
 			}
@@ -1156,7 +1166,7 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 				for _, planned := range plans {
 					included[planned.event.Event.ID] = true
 				}
-				earlier, e := unroutedInputTo(tx, *projected, 0, s.event.Sequence)
+				earlier, e := orderedInputTo(tx, *projected, s.event.Sequence)
 				if e != nil {
 					return e
 				}
@@ -1175,7 +1185,13 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 						return e
 					}
 				} else if !projected.State.Terminal() {
-					if e = tx.PutWork(*projected, projected.Revision); e != nil {
+					if e = tx.PutWork(*projected, projected.Revision); errors.Is(e, storage.ErrConflict) && projected.State == domain.WorkWaiting {
+						// Another Work owns a key the route attaches, and may
+						// for good: a failure, so that the Event is set aside
+						// and holds up nothing the Wait is for.
+						return &RouteError{EventID: id, Route: p.selected.Name, Code: RouteHandlerFailed, Retryable: true, Err: fmt.Errorf("attach the route's keys: %w", e)}
+					}
+					if e != nil {
 						return e
 					}
 				}
@@ -1188,6 +1204,7 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 				if a.Routed {
 					return errRouteRetry
 				}
+				planned.event = a
 				if projected != nil {
 					scope, e := scopeForEvent(tx, a)
 					if e != nil {
@@ -1218,13 +1235,12 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 }
 
 // routeEarlier routes waiting Work's unrouted input accepted before sequence
-// before, each on its own and in order. One that can't be routed now is left
-// for the caller's Event to take in as context, as a Wait never holds input
-// up for a route that errs.
+// before, each on its own and in order. One whose route fails is set aside, as
+// a Wait never holds input up for a route that errs.
 func (r *Router) routeEarlier(ctx context.Context, w domain.Work, before uint64) error {
 	var inputs []domain.AcceptedEvent
 	if err := r.view(ctx, func(tx storage.Tx) (e error) {
-		inputs, e = unroutedInputTo(tx, w, 0, before)
+		inputs, e = orderedInputTo(tx, w, before)
 		return e
 	}); err != nil {
 		return err
@@ -1234,10 +1250,10 @@ func (r *Router) routeEarlier(ctx context.Context, w domain.Work, before uint64)
 		if err != nil && ctx.Err() != nil {
 			return err
 		}
-		// One whose names disagree is input to no Work, so it can't be
-		// taken in as context: it is settled here.
+		// A retry not yet due was counted already, and is set aside with
+		// the caller's Event.
 		var re *RouteError
-		if errors.As(err, &re) && re.Code == RouteIdentityConflict {
+		if errors.As(err, &re) && !re.Backoff {
 			if err = r.fail(ctx, re); err != nil {
 				return err
 			}
@@ -1347,7 +1363,7 @@ func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.
 			rec.Reason = ReasonAddressed
 		}
 		if rec.Policy != "drop" {
-			input := QueuedInput{EventID: p.event.Event.ID, Sequence: p.event.Sequence, Binding: route.Binding, Wake: p.decision.Wake, Finishing: p.decision.Finishing, Topic: topicKey(p.event.Event.Source, p.decision.Topic)}
+			input := QueuedInput{EventID: p.event.Event.ID, Sequence: p.event.Sequence, Binding: route.Binding, Wake: p.decision.Wake, Late: setAside(p.event), Finishing: p.decision.Finishing, Topic: topicKey(p.event.Event.Source, p.decision.Topic)}
 			if err := putJSON(tx, queueNamespace, queueKey(w.ID, p.event.Sequence), input); err != nil {
 				return err
 			}
@@ -1374,7 +1390,10 @@ func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.
 		}
 	}
 	if p.selected == nil && !(w != nil && w.State.Terminal()) {
-		rec.WorkID = ""
+		if !setAside(p.event) {
+			// One set aside is in the Work's history already, and stays.
+			rec.WorkID = ""
+		}
 		// Nothing else reports why no route took the Event, so keep what
 		// each handler said.
 		rec.Refusals = p.refusals

@@ -96,15 +96,10 @@ func owner(tx storage.Tx, e domain.Event) (domain.Work, error) {
 }
 func (r *Runtime) Route(id domain.ID) error {
 	var input extension.RouteInput
-	var again bool
 	if err := r.tx(nil, func(tx storage.Tx) error {
 		input = extension.RouteInput{}
 		a, err := tx.Event(id)
 		if err != nil {
-			return err
-		}
-		_, err = tx.Get("runtime.unanswered", string(id))
-		if again = err == nil; err != nil && !errors.Is(err, storage.ErrNotFound) {
 			return err
 		}
 		if !a.Routed {
@@ -131,7 +126,7 @@ func (r *Runtime) Route(id domain.ID) error {
 	}); err != nil {
 		return err
 	}
-	if input.Event.Routed && !again {
+	if input.Event.Routed {
 		return nil
 	}
 	var decision extension.RouteDecision
@@ -142,8 +137,9 @@ func (r *Runtime) Route(id domain.ID) error {
 		candidate := &r.options.Routes[i]
 		d, err := candidate.Handler.Match(context.Background(), input)
 		if err != nil {
-			if !again && input.Work != nil && input.Work.State == domain.WorkWaiting {
-				return errors.Join(err, r.takeIn(id, input.Work.ID))
+			if input.Work != nil && input.Work.State == domain.WorkWaiting {
+				// It holds nothing up, and is judged once a route answers.
+				return errors.Join(err, r.tx(nil, func(tx storage.Tx) error { return tx.SetAside(id, input.Work.ID) }))
 			}
 			return err
 		}
@@ -152,9 +148,6 @@ func (r *Runtime) Route(id domain.ID) error {
 			selected = candidate
 			break
 		}
-	}
-	if again {
-		return r.answer(id, input.Event.RoutedWorkID, decision)
 	}
 	return r.tx(nil, func(tx storage.Tx) error {
 		a, err := tx.Event(id)
@@ -165,7 +158,8 @@ func (r *Runtime) Route(id domain.ID) error {
 			return nil
 		}
 		if selected == nil {
-			return tx.MarkRouted(id, "", "unmatched")
+			// One set aside stays in the history of the Work it was for.
+			return tx.MarkRouted(id, a.RoutedWorkID, extension.DispositionUnmatched)
 		}
 		if !decision.Deliver.Valid() {
 			return extension.ErrInvalid
@@ -276,42 +270,6 @@ func (r *Runtime) Route(id domain.ID) error {
 			return err
 		}
 		return r.wakeAll(tx, w.ID)
-	})
-}
-
-// takeIn makes id waiting Work's input though its route failed, so it holds
-// nothing up, and leaves the route to be asked again (answer).
-func (r *Runtime) takeIn(id, work domain.ID) error {
-	return r.tx(nil, func(tx storage.Tx) error {
-		if err := tx.MarkRouted(id, work, "wait_context"); err != nil {
-			return err
-		}
-		if err := tx.Put("runtime.queue", string(work)+"/"+string(id), []byte(id)); err != nil {
-			return err
-		}
-		if err := tx.Put("runtime.unanswered", string(id), []byte(work)); err != nil {
-			return err
-		}
-		return r.wakeAll(tx, work)
-	})
-}
-
-// answer applies what a route says at last about input taken in without it.
-// Only a wake matters to this double's cases.
-func (r *Runtime) answer(id, work domain.ID, d extension.RouteDecision) error {
-	return r.tx(nil, func(tx storage.Tx) error {
-		if err := tx.Delete("runtime.unanswered", string(id)); err != nil || !d.Match || !d.Wake || d.Deliver == extension.DeliverNone {
-			return err
-		}
-		if _, err := tx.Get("runtime.queue", string(work)+"/"+string(id)); errors.Is(err, storage.ErrNotFound) {
-			return nil // already read
-		} else if err != nil {
-			return err
-		}
-		if err := tx.Put("runtime.wakes", string(work)+"/"+string(id), []byte(id)); err != nil {
-			return err
-		}
-		return r.wakeAll(tx, work)
 	})
 }
 
@@ -509,8 +467,9 @@ func (r *Runtime) wake(tx storage.Tx, id domain.ID) error {
 	}
 	for _, a := range events {
 		// A match that only attached the Event (DeliverNone) made it no input.
-		// Nor is one whose Work and key disagree (failed).
-		if a.Disposition == extension.DispositionAttach || a.Disposition == "failed" {
+		// Nor is one whose Work and key disagree (failed), one whose route has
+		// yet to answer, or one the route then refused.
+		if a.Disposition == extension.DispositionAttach || a.Disposition == "failed" || a.Disposition == storage.DispositionUnanswered || a.Disposition == extension.DispositionUnmatched && a.RoutedWorkID != "" {
 			continue
 		}
 		if matches(w, a) || waking[a.Event.ID] && a.Sequence > w.AfterSequence || timer.ID != "" && a.Event.ID == timer.Event.ID {
@@ -538,7 +497,7 @@ func (r *Runtime) wake(tx storage.Tx, id domain.ID) error {
 	// the wake holds until the winner (unless it is the timeout, which no
 	// route decides) and the Work's earlier input are routed.
 	for _, e := range events {
-		if e.Routed || e.Sequence > a.Sequence || timer.ID != "" && e.Event.ID == timer.Event.ID {
+		if e.Routed || e.Disposition == storage.DispositionUnanswered || e.Sequence > a.Sequence || timer.ID != "" && e.Event.ID == timer.Event.ID {
 			continue
 		}
 		target, err := owner(tx, e.Event)

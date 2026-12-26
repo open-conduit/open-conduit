@@ -100,6 +100,7 @@ func StorageCases() []StorageCase {
 		{"scope_parent_cycle_and_revision", scopeCycle},
 		{"attempt_sequence_and_retry_exhaustion", attempts},
 		{"per_work_routing_order", routingOrder},
+		{"set_aside_event_holds_nothing_up", setAside},
 		{"live_reads_follow_state", liveReads},
 		{"work_events_follow_naming_and_routing", workEvents},
 		{"event_scope_recorded_once_and_indexed", scopeEvents},
@@ -1564,6 +1565,98 @@ func routingOrder(s storage.Store) error {
 	})
 }
 
+// setAside: an unrouted Event set aside for its Work no longer holds back that
+// Work's later input, stays unrouted and in the Work's history until it is
+// routed, and is then routed like any other. Only the Event set aside is let
+// past: an earlier one still holds.
+func setAside(s storage.Store) error {
+	c := NewClock()
+	if err := seed(s, c); err != nil {
+		return err
+	}
+	key := domain.CorrelationKey{Source: "test", ExternalID: "thread"}
+	if err := transact(s, c, func(tx storage.Tx) error {
+		for _, id := range []domain.ID{"first", "second", "third", "named"} {
+			e := event(id, c.Now())
+			if id == "named" {
+				e.WorkID = "work"
+			} else {
+				e.CorrelationKey = &key
+			}
+			if _, _, err := tx.AcceptEvent(e); err != nil {
+				return err
+			}
+		}
+		if err := tx.SetAside("second", "work"); err != nil {
+			return fmt.Errorf("set aside: %w", err)
+		}
+		if err := wantError(tx.MarkRouted("third", "work", "queue"), storage.ErrConflict); err != nil {
+			return fmt.Errorf("an earlier event that was not set aside: %w", err)
+		}
+		return tx.SetAside("first", "work")
+	}); err != nil {
+		return err
+	}
+	if err := transact(s, c, func(tx storage.Tx) error {
+		if err := tx.MarkRouted("third", "work", "queue"); err != nil {
+			return fmt.Errorf("an event set aside held later input: %w", err)
+		}
+		if err := tx.SetAside("named", "work"); err != nil {
+			return err
+		}
+		for _, id := range []domain.ID{"first", "second", "named"} {
+			if a, err := tx.Event(id); err != nil || a.Routed || a.RoutedWorkID != "work" || a.Disposition != storage.DispositionUnanswered {
+				return fmt.Errorf("set aside as %+v, %v", a, err)
+			}
+		}
+		reads := map[string]func() ([]domain.AcceptedEvent, error){
+			"unrouted events": func() ([]domain.AcceptedEvent, error) { return tx.UnroutedEvents(0, 0) },
+			"unrouted input": func() ([]domain.AcceptedEvent, error) {
+				return tx.UnroutedInput(storage.InputTarget{Work: "work", Keys: []domain.CorrelationKey{key}}, 0, 0)
+			},
+			"work events": func() ([]domain.AcceptedEvent, error) { return tx.WorkEvents("work", 0, 0) },
+		}
+		for name, read := range reads {
+			events, err := read()
+			if err != nil {
+				return err
+			}
+			for _, id := range []domain.ID{"first", "second", "named"} {
+				if !slices.ContainsFunc(events, func(a domain.AcceptedEvent) bool { return a.Event.ID == id }) {
+					return fmt.Errorf("%s leave out %s, which is set aside", name, id)
+				}
+			}
+		}
+		if err := tx.SetAside("first", "work"); err != nil {
+			return fmt.Errorf("set aside twice: %w", err)
+		}
+		for name, got := range map[string]error{"a routed event": wantError(tx.SetAside("third", "work"), storage.ErrConflict),
+			"no work": wantError(tx.SetAside("first", ""), storage.ErrInvalid), "an unknown work": wantError(tx.SetAside("first", "missing"), storage.ErrNotFound),
+			"an unknown event": wantError(tx.SetAside("missing", "work"), storage.ErrNotFound), "retiring one": wantError(tx.RetireEvent("first"), storage.ErrInvalid)} {
+			if got != nil {
+				return fmt.Errorf("setting aside, %s: %w", name, got)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return transact(s, c, func(tx storage.Tx) error {
+		for id, to := range map[domain.ID]struct {
+			work        domain.ID
+			disposition string
+		}{"first": {"work", "queue"}, "second": {"", "unmatched"}} {
+			if err := tx.MarkRouted(id, to.work, to.disposition); err != nil {
+				return fmt.Errorf("routing %s once it was set aside: %w", id, err)
+			}
+			if a, err := tx.Event(id); err != nil || !a.Routed || a.RoutedWorkID != to.work || a.Disposition != to.disposition {
+				return fmt.Errorf("routed after it was set aside as %+v, %v", a, err)
+			}
+		}
+		return wantError(tx.SetAside("first", "work"), storage.ErrConflict)
+	})
+}
+
 func eventCount(tx storage.Tx) int {
 	rows, err := tx.Events(0, 0)
 	if err != nil {
@@ -2588,6 +2681,7 @@ func viewAlongsideWrites(s storage.Store) error {
 			"Delete":      tx.Delete("view", "key"),
 			"AcceptEvent": acceptErr,
 			"MarkRouted":  tx.MarkRouted("trigger", "work", "queue"),
+			"SetAside":    tx.SetAside("trigger", "work"),
 			"PutWork":     tx.PutWork(w, w.Revision),
 			"PutScope":    tx.PutScope(domain.Scope{ID: "view-scope", Name: "view"}, 0),
 		} {

@@ -1,14 +1,11 @@
 package runtime
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"runtime/debug"
-	"slices"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -23,10 +20,11 @@ import (
 // Event is routed with the "failed" disposition. It stays in the Work's
 // history and in telemetry, and an operator can route a copy again.
 //
-// Waiting Work is the exception: its Wait takes the input in at once, as
-// context, so a failing route never holds up input the Wait is for. The
-// failure stays on record and the route is asked again on the same terms
-// (askAgain), since its answer may be that the input wakes the Work.
+// Work's later input waits meanwhile, so it is read in order. Waiting Work is
+// the exception, as a failing route must not hold up what its Wait is for: the
+// Event is set aside (storage.Tx.SetAside). The Wait isn't judged on it, since
+// only the route says whether it is input. Once the route answers, the Event is
+// routed like any other, by the state its Work is in by then.
 
 const routeFailureNamespace = "core.routing.failures"
 
@@ -92,11 +90,8 @@ type RouteError struct {
 	Retryable bool
 	// Attempts is how many failures the Event has had, this one included.
 	Attempts int
-	// TakenIn is set when the Event is input its Work's Wait took in without
-	// the route's answer (askAgain), so the failure holds nothing up.
-	TakenIn bool
-	// DeadLettered is set once routing gave up on the Event: it was routed
-	// as failed or, when TakenIn, stays the input it already is.
+	// DeadLettered is set once routing gave up on the Event and routed it as
+	// failed.
 	DeadLettered bool
 	// Backoff is set when the Event was not tried because its last
 	// failure's backoff has not passed.
@@ -112,9 +107,7 @@ func (e *RouteError) Error() string {
 }
 func (e *RouteError) Unwrap() error { return e.Err }
 
-// RouteFailure is the durable count of an Event's failures while a route has
-// yet to answer about it: one still unrouted, or one its Work's Wait took in
-// (takenInWork).
+// RouteFailure is the durable count of an unrouted Event's failures.
 type RouteFailure struct {
 	EventID domain.ID
 	// WorkID is the Work the Event is for, if there was one.
@@ -271,20 +264,19 @@ func (r *Router) RetryNotRunning(ctx context.Context) error {
 
 // fail counts re against its Event and, once it may not be retried, routes
 // the Event as failed. A failure inside the backoff of the last one (an
-// earlier input evaluated again in another's batch) is not counted again.
+// earlier input evaluated again in another's batch) is not counted again. An
+// Event still to be retried is set aside when its Work is waiting.
 func (r *Router) fail(ctx context.Context, re *RouteError) error {
 	counted := *re
 	return r.transact(ctx, nil, func(tx storage.Tx) error {
 		*re = counted
-		return r.failInTx(tx, re, false)
+		return r.failInTx(tx, re)
 	})
 }
 
-// failInTx is fail in the caller's transaction. took says the transaction has
-// just had a Wait take the Event in without its route's answer.
-func (r *Router) failInTx(tx storage.Tx, re *RouteError, took bool) error {
+func (r *Router) failInTx(tx storage.Tx, re *RouteError) error {
 	a, e := tx.Event(re.EventID)
-	if e != nil {
+	if e != nil || a.Routed {
 		return e
 	}
 	key := routeFailureKey(re.EventID)
@@ -292,29 +284,27 @@ func (r *Router) failInTx(tx storage.Tx, re *RouteError, took bool) error {
 	if e != nil {
 		return e
 	}
-	if a.Routed {
-		// With no failure on record, another caller has its answer.
-		w, open, e := takenInWork(tx, a)
-		if e != nil || !open || !failing && !took {
-			return e
-		}
-		re.WorkID, re.TakenIn = w.ID, true
-	} else {
-		w, e := inputOwner(tx, a)
-		if e == nil {
-			re.WorkID = w.ID
-		}
-		if re.Code == RouteIdentityConflict && !routeIdentityConflict(e) {
-			// A key attached since makes them agree: the next try routes it.
+	w, e := inputOwner(tx, a)
+	if e == nil {
+		re.WorkID = w.ID
+	}
+	if re.Code == RouteIdentityConflict && !routeIdentityConflict(e) {
+		// A key attached since makes them agree: the next try routes it.
+		return nil
+	}
+	waiting := e == nil && w.State == domain.WorkWaiting
+	retried := func() error {
+		if !waiting {
 			return nil
 		}
+		return tx.SetAside(a.Event.ID, w.ID)
 	}
 	now := r.now()
 	if !failing {
 		f = RouteFailure{EventID: re.EventID, First: now}
 	} else if re.Retryable && f.Generation == r.options.Generation && now.Before(f.Next) {
 		re.Attempts = f.Attempts
-		return nil
+		return retried()
 	}
 	if f.Code == RouteHandlerNotRunning && re.Code != RouteHandlerNotRunning {
 		// The package runs now. How long it was gone is no part of how
@@ -334,14 +324,12 @@ func (r *Router) failInTx(tx storage.Tx, re *RouteError, took bool) error {
 	f.Next = now.Add(min(routeBackoffBase<<min(f.Attempts-1, 10), limit))
 	re.Attempts = f.Attempts
 	if re.Retryable && (re.Code == RouteHandlerNotRunning || f.Attempts < r.maxRouteFailures() || now.Sub(f.First) < r.routeFailureWindow()) {
-		return putJSON(tx, routeFailureNamespace, key, f)
+		if e := putJSON(tx, routeFailureNamespace, key, f); e != nil {
+			return e
+		}
+		return retried()
 	}
 	re.DeadLettered = true
-	if re.TakenIn {
-		// It is the Work's input already, and stays so: only why its route
-		// never answered is left to record.
-		return settleTakenInTx(tx, RouteRecord{EventID: re.EventID, WorkID: re.WorkID, Route: f.Route, Generation: r.options.Generation, Policy: a.Disposition, Reason: f.Code, Error: f.Error, Attempts: f.Attempts})
-	}
 	return r.deadLetterInTx(tx, a, f)
 }
 
@@ -369,170 +357,82 @@ func (r *Router) deadLetterInTx(tx storage.Tx, a domain.AcceptedEvent, f RouteFa
 	return tx.MarkRouted(a.Event.ID, work, DispositionFailed)
 }
 
-// takenInWork is the Work whose Wait took routed Event a in as input, and
-// whether that Work is still open. With a RouteFailure on record, a's route
-// has yet to answer about it.
-func takenInWork(tx storage.Tx, a domain.AcceptedEvent) (domain.Work, bool, error) {
-	if a.RoutedWorkID == "" || a.Disposition != dispositionWaitContext && a.Disposition != dispositionWake {
-		return domain.Work{}, false, nil
-	}
-	w, err := tx.Work(a.RoutedWorkID)
-	return w, err == nil && !w.State.Terminal(), err
-}
-
-// settleTakenInTx records rec about input a Wait took in and stops asking its
-// routes about it.
-func settleTakenInTx(tx storage.Tx, rec RouteRecord) error {
+// settleRefusedInTx records rec about an Event of waiting Work's that its
+// routes refused once they could answer. It stays in the Work's history, where
+// it has been since they failed, and is not its input.
+func settleRefusedInTx(tx storage.Tx, rec RouteRecord, work domain.ID) error {
+	rec.WorkID = work
 	if err := putJSON(tx, routeNamespace, identity(string(rec.EventID)), rec); err != nil {
 		return err
 	}
-	return tx.Delete(routeFailureNamespace, routeFailureKey(rec.EventID))
-}
-
-// Unanswered lists, in acceptance order, the routed Events with a route
-// failure still on record: input a Wait took in without its route's answer.
-// The host passes each to Route, which asks again once its backoff is over
-// and forgets the failure of any that no longer needs an answer.
-func (r *Router) Unanswered(ctx context.Context) ([]domain.ID, error) {
-	var events []domain.AcceptedEvent
-	err := r.view(ctx, func(tx storage.Tx) (e error) { events, e = unansweredInTx(tx); return e })
-	ids := make([]domain.ID, len(events))
-	for i, a := range events {
-		ids[i] = a.Event.ID
+	if err := tx.Delete(routeFailureNamespace, routeFailureKey(rec.EventID)); err != nil {
+		return err
 	}
-	return ids, err
+	return tx.MarkRouted(rec.EventID, work, rec.Policy)
 }
 
-func unansweredInTx(tx storage.Tx) (events []domain.AcceptedEvent, err error) {
-	rows, err := tx.List(routeFailureNamespace, "")
+// RepairTakenIn settles what an earlier release left half decided (#1686):
+// Events a Wait took in as context while their route was failing, with the
+// route still to be asked whether they were input at all. Routing is final, so
+// one its waiting Work hasn't read is taken back and accepted again as a copy,
+// as an operator's reroute is, and the copy is routed like any new Event. Work
+// that has moved on read the Event with the rest, so only the failure is
+// forgotten. A second call finds nothing.
+func (r *Router) RepairTakenIn(ctx context.Context) ([]RepairedEvent, error) {
+	var rows []storage.Entry
+	if err := r.view(ctx, func(tx storage.Tx) (e error) { rows, e = tx.List(routeFailureNamespace, ""); return e }); err != nil {
+		return nil, err
+	}
+	var repaired []RepairedEvent
+	var failed error
+	for _, row := range rows {
+		var f RouteFailure
+		if err := json.Unmarshal(row.Value, &f); err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		var again *RepairedEvent
+		if err := r.transact(ctx, nil, func(tx storage.Tx) (e error) { again, e = r.repairTakenInTx(tx, f.EventID); return e }); err != nil {
+			if ctx.Err() != nil {
+				return repaired, err
+			}
+			// One that can't be repaired leaves the others to be.
+			failed = errors.Join(failed, err)
+			continue
+		}
+		if again != nil {
+			repaired = append(repaired, *again)
+		}
+	}
+	return repaired, failed
+}
+
+func (r *Router) repairTakenInTx(tx storage.Tx, id domain.ID) (*RepairedEvent, error) {
+	a, err := tx.Event(id)
+	if err != nil || !a.Routed {
+		return nil, err
+	}
+	if err = tx.Delete(routeFailureNamespace, routeFailureKey(id)); err != nil || a.Disposition != dispositionWaitContext {
+		return nil, err
+	}
+	w, err := tx.Work(a.RoutedWorkID)
+	if err != nil || w.State != domain.WorkWaiting {
+		return nil, err
+	}
+	key := queueKey(w.ID, a.Sequence)
+	if _, err = tx.Get(queueNamespace, key); errors.Is(err, storage.ErrNotFound) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if err = tx.Delete(queueNamespace, key); err != nil {
+		return nil, err
+	}
+	copied, err := acceptCopyInTx(tx, r.now(), a, "taken-in")
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range rows {
-		var f RouteFailure
-		if err = json.Unmarshal(row.Value, &f); err != nil {
-			return nil, err
-		}
-		a, err := tx.Event(f.EventID)
-		if err != nil {
-			return nil, err
-		}
-		if a.Routed {
-			events = append(events, a)
-		}
-	}
-	slices.SortFunc(events, func(a, b domain.AcceptedEvent) int { return cmp.Compare(a.Sequence, b.Sequence) })
-	return events, nil
-}
-
-// askAgain asks the routes about input a Wait took in while they were
-// failing, and applies what they say now. Until they answer, are given up on
-// or the Work ends, each failure is counted as an unrouted Event's is.
-func (r *Router) askAgain(ctx context.Context, id domain.ID) error {
-	for {
-		var s routeSnapshot
-		var open bool
-		if err := r.view(ctx, func(tx storage.Tx) (e error) { s, open, e = takenInSnapshot(tx, id); return e }); err != nil {
-			return err
-		}
-		if !open {
-			return r.transact(ctx, nil, func(tx storage.Tx) error {
-				return tx.Delete(routeFailureNamespace, routeFailureKey(id))
-			})
-		}
-		p, err := r.evaluate(ctx, s, nil)
-		if err != nil {
-			return err
-		}
-		err = r.transact(ctx, nil, func(tx storage.Tx) error { return r.answerInTx(tx, s, p) })
-		if !errors.Is(err, errRouteRetry) {
-			return err
-		}
-	}
-}
-
-// takenInSnapshot is what the routes are asked again about Event id with, and
-// whether they still need asking. The Event is as it was when they failed:
-// not yet routed.
-func takenInSnapshot(tx storage.Tx, id domain.ID) (s routeSnapshot, open bool, err error) {
-	if _, failing, e := RouteFailureInTx(tx, id); e != nil || !failing {
-		return s, false, e
-	}
-	if s.event, err = tx.Event(id); err != nil {
-		return s, false, err
-	}
-	w, open, err := takenInWork(tx, s.event)
-	if err != nil || !open {
-		return s, false, err
-	}
-	if err = routeContext(tx, &s); err != nil {
-		return s, false, err
-	}
-	s.work = &w
-	s.event.Routed, s.event.RoutedWorkID, s.event.Disposition = false, "", ""
-	s.addressed, err = addressedBindingInTx(tx, s.event.Event, s.work)
-	return s, err == nil, err
-}
-
-// answerInTx applies the routes' late answer p about input a Wait took in
-// (askAgain). Input that wakes the Work wakes it, from this Wait or, if
-// something else woke it first, from the next one it enters without having
-// read the input. What turns out not to be its input is taken back out of the
-// waiting Work's queue. A match that only attaches gives the Work its keys.
-// The display stays as it is: later input may have set it since.
-func (r *Router) answerInTx(tx storage.Tx, s routeSnapshot, p routePlan) error {
-	id := s.event.Event.ID
-	fresh, open, err := takenInSnapshot(tx, id)
-	if err != nil || !open {
-		return err
-	}
-	if !reflect.DeepEqual(fresh.scopes, s.scopes) || !reflect.DeepEqual(fresh.work, s.work) {
-		return errRouteRetry
-	}
-	w := *fresh.work
-	key := queueKey(w.ID, s.event.Sequence)
-	if p.selected != nil && p.decision.Deliver != extension.DeliverNone {
-		if err = tx.Delete(routeFailureNamespace, routeFailureKey(id)); err != nil || !p.decision.Wake {
-			return err
-		}
-		var input QueuedInput
-		if err = getJSON(tx, queueNamespace, key, &input); errors.Is(err, storage.ErrNotFound) {
-			return nil // an attempt has read it
-		} else if err != nil {
-			return err
-		}
-		input.Wake = true
-		if err = putJSON(tx, queueNamespace, key, input); err != nil || w.State != domain.WorkWaiting {
-			return err
-		}
-		wait, err := activeWaitInTx(tx, w.ID)
-		if err != nil {
-			return err
-		}
-		_, err = WakeWaitInTx(tx, r.now(), r.options.CausalLimits, wait.ID)
-		return err
-	}
-	rec := RouteRecord{EventID: id, WorkID: w.ID, Generation: r.options.Generation, Policy: "unmatched", Reason: "no_match", Refusals: p.refusals}
-	if p.selected != nil {
-		rec.Route, rec.Policy, rec.Reason, rec.Refusals = p.selected.Name, extension.DispositionAttach, "attached", nil
-		owned := len(w.CorrelationKeys)
-		w.CorrelationKeys = slices.Clone(w.CorrelationKeys)
-		appendKeys(&w, p.decision.AttachKeys)
-		if len(w.CorrelationKeys) > owned {
-			if err = tx.PutWork(w, w.Revision); errors.Is(err, storage.ErrConflict) {
-				// Another Work owns one, and may for good.
-				return &RouteError{EventID: id, Route: p.selected.Name, Code: RouteHandlerFailed, Retryable: true, Err: fmt.Errorf("attach the route's keys: %w", err)}
-			} else if err != nil {
-				return err
-			}
-		}
-	}
-	if w.State == domain.WorkWaiting {
-		if err = tx.Delete(queueNamespace, key); err != nil {
-			return err
-		}
-	}
-	return settleTakenInTx(tx, rec)
+	return &RepairedEvent{WorkID: w.ID, EventID: copied.Event.ID, Type: a.Event.Type}, nil
 }
 
 // RouteFailureInTx reads the failure count of an Event whose route has yet to

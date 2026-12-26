@@ -15,9 +15,9 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// Route failures on waiting Work (#1393): its Wait takes the input in at
-// once, and the route is asked again, since it may say the input wakes the
-// Work.
+// Route failures on waiting Work (#1393, #1686): the Event is set aside,
+// holding nothing else up, and the Wait is judged on it only once its route has
+// said whether it is input.
 
 var errRouteBusy = errors.New("extension restarting")
 
@@ -34,35 +34,136 @@ func failsFor(times map[domain.ID]int) func(domain.ID) error {
 
 const always = 1 << 30
 
-// requireTakenIn routes id, whose route fails for the attempt'th time, and
-// checks that the Work has it as input of the given disposition all the same.
-func requireTakenIn(t *testing.T, d *schedulerDriver, f conformance.RuntimeFixture, id domain.ID, attempt int, disposition string) *runtime.RouteError {
+// lateWork is Work on the key "thread" whose route refuses "refused/" Events,
+// only attaches "attached/" ones, wakes the Work for "person/" ones and passes
+// the rest on, once it has stopped failing.
+type lateWork struct {
+	t      *testing.T
+	f      conformance.RuntimeFixture
+	driver *schedulerDriver
+	key    domain.CorrelationKey
+	lease  domain.LeaseRef
+	waits  int
+}
+
+const lateWorkID domain.ID = "work/thread"
+
+func newLateWork(t *testing.T, fails func(domain.ID) error) *lateWork {
 	t.Helper()
-	var re *runtime.RouteError
-	if err := d.Route(id); !errors.As(err, &re) || !errors.Is(err, errRouteBusy) || !re.TakenIn || re.Backoff || re.Attempts != attempt || re.WorkID != "work/thread" || re.Route != "default" {
-		t.Fatalf("failure %d of %s's route: %+v", attempt, id, err)
+	f, _ := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+		id := string(in.Event.Event.ID)
+		if err := fails(in.Event.Event.ID); err != nil {
+			return extension.RouteDecision{}, err
+		}
+		if in.Event.Disposition != "" || in.Event.RoutedWorkID != "" {
+			t.Errorf("the route was told how %s stands: %+v", id, in.Event)
+		}
+		d, err := routingDecision(in)
+		switch {
+		case strings.HasPrefix(id, "refused/"):
+			return extension.Skip("not for this work"), nil
+		case strings.HasPrefix(id, "attached/"):
+			d.Deliver = extension.DeliverNone
+		case strings.HasPrefix(id, "person/"):
+			d.Wake = true
+		}
+		return d, err
+	}), "queue"))
+	w := &lateWork{t: t, f: f, driver: f.Driver.(*schedulerDriver), key: domain.CorrelationKey{Source: "fixture/account", ExternalID: "thread"}}
+	seedSchedulerWork(t, f, "thread")
+	w.start()
+	return w
+}
+
+func (w *lateWork) read(fn func(storage.Tx) error) { w.t.Helper(); routingRead(w.t, w.f, fn) }
+
+// start runs the Work's next turn and is what it reads.
+func (w *lateWork) start() (inputs []domain.ID) {
+	w.t.Helper()
+	a, err := w.driver.Scheduler.Start(context.Background(), lateWorkID)
+	if err != nil {
+		w.t.Fatal(err)
 	}
-	var a domain.AcceptedEvent
-	routingRead(t, f, func(tx storage.Tx) (err error) { a, err = tx.Event(id); return err })
-	if a.Disposition != disposition || a.RoutedWorkID != re.WorkID {
-		t.Fatalf("%s was not taken in as %s: %+v", id, disposition, a)
+	w.lease = a.Lease
+	for _, e := range a.Request.Inputs {
+		inputs = append(inputs, e.ID)
+	}
+	return inputs
+}
+
+// park ends the turn waiting for types from now on, for an hour when timeout.
+func (w *lateWork) park(timeout bool, types ...string) domain.ID {
+	w.t.Helper()
+	w.waits++
+	wait := domain.Wait{ID: domain.ID("wait/" + string(rune('0'+w.waits))), Match: domain.EventMatch{Keys: []domain.CorrelationKey{w.key}, Types: types}}
+	w.read(func(tx storage.Tx) (err error) {
+		if wait.AfterSequence, err = tx.LatestSequence(); err != nil || !timeout {
+			return err
+		}
+		x, err := tx.Execution(w.lease.ExecutionID)
+		if err != nil {
+			return err
+		}
+		e := routingEvent(w.f, "timeout", nil)
+		e.Type, e.Source, e.WorkID, e.CausationID = "core.wait.timeout", "core.timer", lateWorkID, x.TriggerID
+		wait.TimeoutTimerID = "timeout"
+		return tx.PutTimer(domain.Timer{ID: "timeout", FireAt: w.f.Clock.Now().Add(time.Hour), Event: e}, 0)
+	})
+	if err := w.driver.Scheduler.Wait(context.Background(), w.lease, wait, false); err != nil {
+		w.t.Fatal(err)
+	}
+	return wait.ID
+}
+
+func (w *lateWork) accept(id, typ string) {
+	w.t.Helper()
+	e := routingEvent(w.f, id, &w.key)
+	e.Type = typ
+	if err := w.driver.Accept(e); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// fail routes id, whose route fails for the attempt'th time.
+func (w *lateWork) fail(id domain.ID, attempt int) *runtime.RouteError {
+	w.t.Helper()
+	var re *runtime.RouteError
+	if err := w.driver.Route(id); !errors.As(err, &re) || !errors.Is(err, errRouteBusy) || re.Backoff || re.Attempts != attempt || re.WorkID != lateWorkID || re.Route != "default" {
+		w.t.Fatalf("failure %d of %s's route: %+v", attempt, id, err)
 	}
 	return re
 }
 
-func unanswered(t *testing.T, d *schedulerDriver, want ...domain.ID) {
-	t.Helper()
-	got, err := d.Router.Unanswered(context.Background())
-	if err != nil || !slices.Equal(got, want) {
-		t.Fatalf("still to be asked again: %v %v, want %v", got, err, want)
+func (w *lateWork) event(id domain.ID) (a domain.AcceptedEvent) {
+	w.t.Helper()
+	w.read(func(tx storage.Tx) (err error) { a, err = tx.Event(id); return err })
+	return a
+}
+
+// unanswered checks that id is set aside: no input, and in the Work's history.
+func (w *lateWork) unanswered(id domain.ID) {
+	w.t.Helper()
+	if a := w.event(id); a.Routed || a.Disposition != storage.DispositionUnanswered || a.RoutedWorkID != lateWorkID || !w.history(id) || slices.Contains(w.queued(), id) {
+		w.t.Fatalf("%s is not set aside: %+v, queued %v", id, a, w.queued())
 	}
 }
 
-func queuedInput(t *testing.T, d *schedulerDriver) (ids []domain.ID) {
-	t.Helper()
-	inputs, err := d.Router.PendingInputs(context.Background(), "work/thread")
+func (w *lateWork) history(id domain.ID) bool {
+	w.t.Helper()
+	var found bool
+	w.read(func(tx storage.Tx) error {
+		events, err := tx.WorkEvents(lateWorkID, 0, 0)
+		found = slices.ContainsFunc(events, func(a domain.AcceptedEvent) bool { return a.Event.ID == id })
+		return err
+	})
+	return found
+}
+
+func (w *lateWork) queued() (ids []domain.ID) {
+	w.t.Helper()
+	inputs, err := w.driver.Router.PendingInputs(context.Background(), lateWorkID)
 	if err != nil {
-		t.Fatal(err)
+		w.t.Fatal(err)
 	}
 	for _, in := range inputs {
 		ids = append(ids, in.EventID)
@@ -70,196 +171,524 @@ func queuedInput(t *testing.T, d *schedulerDriver) (ids []domain.ID) {
 	return ids
 }
 
-// A message whose route failed for a reason that passed wakes the Work once
-// the route says so. Meanwhile it holds up nothing, and the daemon isn't idle.
-func TestALateRouteAnswerWakesWaitingWork(t *testing.T) {
-	driver, event, accept, wait, f := wakeFixture(t, failsFor(map[domain.ID]int{"person/1": 2}))
-	busy := func() bool {
-		var reasons []runtime.QuiescenceReason
-		routingRead(t, f, func(tx storage.Tx) (err error) { reasons, _, err = runtime.QuiescenceInTx(tx); return err })
-		return slices.Contains(reasons, runtime.QuiescenceReason{Code: runtime.QuiescentUnansweredRoute, Count: 1})
+// wokenBy checks what woke wait, "" for nothing, once every pass has run.
+func (w *lateWork) wokenBy(wait, want domain.ID) {
+	w.t.Helper()
+	if err := w.driver.Scheduler.Wake(context.Background(), wait); err != nil {
+		w.t.Fatal(err)
 	}
-	accept("person/1")
-	requireTakenIn(t, driver, f, "person/1", 1, "wait_context")
-	if !busy() {
-		t.Fatal("a daemon with a route still to ask again may stop")
-	}
-	accept("news/1")
-	requireRoute(t, driver, "news/1")
-	if got := event("news/1"); got.Disposition != "wait_context" || wait().State != domain.WaitActive {
-		t.Fatalf("control: ordinary input: %+v, wait %+v", got, wait())
-	}
-	var re *runtime.RouteError
-	if err := driver.Route("person/1"); !errors.As(err, &re) || !re.Backoff || re.WorkID != "work/thread" {
-		t.Fatalf("asked again inside its backoff: %+v", err)
-	}
-	f.Clock.Advance(time.Minute)
-	requireTakenIn(t, driver, f, "person/1", 2, "wait_context")
-	unanswered(t, driver, "person/1")
-	f.Clock.Advance(time.Minute)
-	requireRoute(t, driver, "person/1")
-	if w := wait(); w.State != domain.WaitWoken || w.WakeEventID != "person/1" {
-		t.Fatalf("the message did not wake the Work: %+v", w)
-	}
-	unanswered(t, driver)
-	if busy() {
-		t.Fatal("an answered route still counts as unanswered")
-	}
-	if got := queuedInput(t, driver); !slices.Equal(got, []domain.ID{"person/1", "news/1"}) {
-		t.Fatalf("the woken turn reads %v", got)
+	var got domain.Wait
+	w.read(func(tx storage.Tx) (err error) { got, err = tx.Wait(wait); return err })
+	if got.WakeEventID != want || (got.State == domain.WaitActive) != (want == "") {
+		w.t.Fatalf("%s is %s by %q, want it woken by %q", wait, got.State, got.WakeEventID, want)
 	}
 }
 
-// Input the Wait matches wakes the Work at once, whichever Event's route is
-// failing: an earlier one's or its own.
-func TestAWaitTakesItsInputWhateverRouteFails(t *testing.T) {
-	for _, failing := range []domain.ID{"person/1", "approval/1"} {
-		t.Run(string(failing), func(t *testing.T) {
-			driver, _, accept, wait, f := wakeFixture(t, failsFor(map[domain.ID]int{failing: always}))
-			if failing == "person/1" {
-				accept("person/1")
-				requireTakenIn(t, driver, f, "person/1", 1, "wait_context")
+// busy is how many Events keep the daemon up until their route answers.
+func (w *lateWork) busy() (n int) {
+	w.t.Helper()
+	w.read(func(tx storage.Tx) error {
+		n = 0
+		reasons, _, err := runtime.QuiescenceInTx(tx)
+		for _, r := range reasons {
+			if r.Code == runtime.QuiescentUnansweredRoute {
+				n = r.Count
 			}
-			// Of the type the wait matches.
-			key := domain.CorrelationKey{Source: "fixture/account", ExternalID: "thread"}
-			applied := routingEvent(f, "approval/1", &key)
-			if failing == "person/1" {
-				applied = routingEvent(f, "applied/1", &key)
+		}
+		return err
+	})
+	return n
+}
+
+// While its route fails, an Event the Wait matches (or that would wake the Work
+// whatever it waits for) wakes nothing and holds nothing up. The answer then
+// decides it in full.
+func TestAWaitIsJudgedOnAnEventOnceItsRouteAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		id, typ, disposition string
+		wakes, input         bool
+	}{
+		{"refused/1", "fixture.applied", extension.DispositionUnmatched, false, false},
+		{"attached/1", "fixture.applied", extension.DispositionAttach, false, false},
+		{"accepted/1", "fixture.applied", "wake", true, true},
+		{"person/1", "fixture.changed", "wake", true, true},
+		{"accepted/2", "fixture.changed", "wait_context", false, true},
+	} {
+		t.Run(tc.id+" "+tc.typ, func(t *testing.T) {
+			id := domain.ID(tc.id)
+			w := newLateWork(t, failsFor(map[domain.ID]int{id: 2}))
+			wait := w.park(false, "fixture.applied")
+			w.accept(tc.id, tc.typ)
+			w.fail(id, 1)
+			w.unanswered(id)
+			w.wokenBy(wait, "")
+			if w.busy() != 1 {
+				t.Fatal("a daemon with a route still to ask again may stop")
 			}
-			applied.Type = "fixture.applied"
-			if err := driver.Accept(applied); err != nil {
+			w.accept("later", "fixture.changed")
+			requireRoute(t, w.driver, "later")
+			if got := w.event("later"); got.Disposition != "wait_context" {
+				t.Fatalf("later input was held up: %+v", got)
+			}
+			var re *runtime.RouteError
+			if err := w.driver.Route(id); !errors.As(err, &re) || !re.Backoff || re.WorkID != lateWorkID {
+				t.Fatalf("asked again inside its backoff: %+v", err)
+			}
+			w.f.Clock.Advance(time.Minute)
+			w.fail(id, 2)
+			w.unanswered(id)
+			w.f.Clock.Advance(time.Minute)
+			for range 2 {
+				requireRoute(t, w.driver, id)
+			}
+			if a := w.event(id); !a.Routed || a.Disposition != tc.disposition || a.RoutedWorkID != lateWorkID || !w.history(id) {
+				t.Fatalf("decided as %+v, in the history %v", a, w.history(id))
+			}
+			if w.busy() != 0 {
+				t.Fatal("an answered route still counts as unanswered")
+			}
+			want, reads := domain.ID(""), []domain.ID{"later"}
+			if tc.wakes {
+				want = id
+			}
+			if tc.input {
+				reads = []domain.ID{id, "later"}
+			}
+			w.wokenBy(wait, want)
+			if got := w.queued(); !slices.Equal(got, reads) {
+				t.Fatalf("the Work is to read %v, want %v", got, reads)
+			}
+			rec, err := w.driver.Router.Decision(context.Background(), id)
+			if refused := tc.disposition == extension.DispositionUnmatched; refused && (err != nil || rec.WorkID != lateWorkID || len(rec.Refusals) != 1 || rec.Refusals[0].Reason != "not for this work") {
+				t.Fatalf("the record doesn't say why: %+v %v", rec, err)
+			}
+			if !tc.wakes {
+				return
+			}
+			// Once: what the turn has read wakes no later Wait.
+			if got := w.start(); !slices.Equal(got, reads) {
+				t.Fatalf("the woken turn reads %v, want %v", got, reads)
+			}
+			w.wokenBy(w.park(false, "fixture.applied"), "")
+		})
+	}
+}
+
+// What no route decides wakes the Wait as ever while an earlier Event it
+// matches is unanswered, and that Event is no part of the turn.
+func TestAnUnansweredEventHoldsNoWakeUp(t *testing.T) {
+	const id domain.ID = "accepted/1"
+	for name, wake := range map[string]func(t *testing.T, w *lateWork, wait domain.ID) domain.ID{
+		"timeout": func(t *testing.T, w *lateWork, wait domain.ID) domain.ID {
+			w.f.Clock.Advance(2 * time.Hour)
+			w.wokenBy(wait, "timeout")
+			return "timeout"
+		},
+		"dependency": func(t *testing.T, w *lateWork, wait domain.ID) domain.ID {
+			seedSchedulerWork(t, w.f, "other")
+			other := domain.CorrelationKey{Source: "fixture/account", ExternalID: "other"}
+			if err := w.driver.Scheduler.Subscribe(t.Context(), runtime.SubscriptionRequest{ID: "sub", WaitID: wait, SourceScopeID: "routing-scope", SourceKey: other, Types: []string{"fixture.ready"}, TargetKey: w.key, AliasType: "fixture.alias"}); err != nil {
 				t.Fatal(err)
 			}
-			if failing == "person/1" {
-				requireRoute(t, driver, applied.ID)
+			ready := routingEvent(w.f, "ready", &other)
+			ready.Type = "fixture.ready"
+			if err := w.driver.Accept(ready); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.driver.Scheduler.ReconcileSubscriptions(t.Context(), 10); err != nil {
+				t.Fatal(err)
+			}
+			var alias domain.ID
+			w.read(func(tx storage.Tx) error {
+				events, err := tx.TypeEvents("fixture.alias", nil, 0, 0)
+				if err == nil && len(events) == 1 {
+					alias = events[0].Event.ID
+				}
+				return err
+			})
+			w.wokenBy(wait, alias)
+			return alias
+		},
+		"other input": func(t *testing.T, w *lateWork, wait domain.ID) domain.ID {
+			w.accept("accepted/2", "fixture.applied")
+			requireRoute(t, w.driver, "accepted/2")
+			w.wokenBy(wait, "accepted/2")
+			return "accepted/2"
+		},
+	} {
+		// The route fails while the Work waits, or during the turn that
+		// then does.
+		for _, running := range []bool{false, true} {
+			t.Run(name, func(t *testing.T) {
+				w := newLateWork(t, failsFor(map[domain.ID]int{id: always}))
+				var wait domain.ID
+				if running {
+					w.accept(string(id), "fixture.applied")
+					w.fail(id, 1)
+					if a := w.event(id); a.Disposition != "" {
+						t.Fatalf("control: running Work reads its input in order: %+v", a)
+					}
+					wait = w.park(true, "fixture.applied", "fixture.alias")
+				} else {
+					wait = w.park(true, "fixture.applied", "fixture.alias")
+					w.accept(string(id), "fixture.applied")
+					w.fail(id, 1)
+				}
+				w.wokenBy(wait, "")
+				by := wake(t, w, wait)
+				w.unanswered(id)
+				if got := w.start(); !slices.Equal(got, []domain.ID{by}) {
+					t.Fatalf("the woken turn reads %v, want %v alone", got, by)
+				}
+			})
+		}
+	}
+}
+
+// An answer that comes once something else has woken the Work is routed by
+// where the Work is by then, and a Wait it begins later still takes what no turn
+// has read, though that is from before its boundary.
+func TestALateRouteAnswerReachesWorkThatMovedOn(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, typ string
+		parkFirst     bool
+		wakes         bool
+	}{
+		{"during a turn, matching the next wait", "accepted/1", "fixture.applied", false, true},
+		{"during a turn, from a person", "person/1", "fixture.changed", false, true},
+		{"during a turn, context", "accepted/1", "fixture.changed", false, false},
+		{"during a turn, refused", "refused/1", "fixture.applied", false, false},
+		{"in the next wait, matching it", "accepted/1", "fixture.applied", true, true},
+		{"in the next wait, from a person", "person/1", "fixture.changed", true, true},
+		{"in the next wait, context", "accepted/1", "fixture.changed", true, false},
+		{"in the next wait, refused", "refused/1", "fixture.applied", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := domain.ID(tc.id)
+			w := newLateWork(t, failsFor(map[domain.ID]int{id: 1}))
+			first := w.park(false, "fixture.applied")
+			w.accept(tc.id, tc.typ)
+			w.fail(id, 1)
+			w.accept("accepted/9", "fixture.applied")
+			requireRoute(t, w.driver, "accepted/9")
+			w.wokenBy(first, "accepted/9")
+			if got := w.start(); !slices.Equal(got, []domain.ID{"accepted/9"}) {
+				t.Fatalf("the turn reads %v", got)
+			}
+			w.f.Clock.Advance(10 * time.Second) // past the backoff, within the lease
+			var next domain.ID
+			if tc.parkFirst {
+				next = w.park(false, "fixture.applied")
+				w.wokenBy(next, "")
+				requireRoute(t, w.driver, id)
 			} else {
-				requireTakenIn(t, driver, f, applied.ID, 1, "wake")
+				requireRoute(t, w.driver, id)
+				next = w.park(false, "fixture.applied")
 			}
-			if w := wait(); w.State != domain.WaitWoken || w.WakeEventID != applied.ID {
-				t.Fatalf("the input the wait matches did not wake the Work: %+v", w)
+			want := domain.ID("")
+			if tc.wakes {
+				want = id
 			}
-			// An attempt that has read the input leaves a late answer
-			// nothing to wake.
-			if _, err := driver.Start("work/thread"); err != nil {
-				t.Fatal(err)
+			w.wokenBy(next, want)
+			input := !strings.HasPrefix(tc.id, "refused/")
+			if got := w.queued(); slices.Contains(got, id) != input {
+				t.Fatalf("queued %v", got)
 			}
-			if got := queuedInput(t, driver); len(got) != 0 {
-				t.Fatalf("left unread: %v", got)
+			if !w.history(id) {
+				t.Fatal("it left the Work's history")
 			}
 		})
 	}
 }
 
-// A route that never answers is given up on as for any other Work: the input
-// stays the Work's context, the record says why, and nothing was held up.
+// A route that never answers is given up on as for any other Work: the Event is
+// in the history as failed, and the Work is never given it. A failure that
+// asking again can't mend is given up on at once.
 func TestARouteThatNeverAnswersIsGivenUpOn(t *testing.T) {
-	driver, event, accept, wait, f := wakeFixture(t, failsFor(map[domain.ID]int{"person/1": always}))
-	accept("person/1")
+	w := newLateWork(t, failsFor(map[domain.ID]int{"person/1": always}))
+	wait := w.park(false, "fixture.applied")
+	w.accept("person/1", "fixture.applied")
 	for attempt := 1; ; attempt++ {
-		re := requireTakenIn(t, driver, f, "person/1", attempt, "wait_context")
+		re := w.fail("person/1", attempt)
 		later := "news/" + string(rune('a'+attempt))
-		accept(later)
-		requireRoute(t, driver, domain.ID(later))
+		w.accept(later, "fixture.changed")
+		requireRoute(t, w.driver, domain.ID(later))
 		if re.DeadLettered {
 			if attempt != runtime.DefaultMaxRouteFailures {
 				t.Fatalf("given up on after %d failures", attempt)
 			}
 			break
 		}
-		f.Clock.Advance(runtime.DefaultRouteFailureWindow / 4)
+		w.unanswered("person/1")
+		w.f.Clock.Advance(runtime.DefaultRouteFailureWindow / 4)
 	}
-	unanswered(t, driver)
-	requireRoute(t, driver, "person/1")
-	rec, err := driver.Router.Decision(context.Background(), "person/1")
-	if err != nil || rec.WorkID != "work/thread" || rec.Route != "default" || rec.Reason != runtime.RouteHandlerFailed || rec.Error != errRouteBusy.Error() || rec.Attempts != runtime.DefaultMaxRouteFailures {
+	requireRoute(t, w.driver, "person/1")
+	if a := w.event("person/1"); !a.Routed || a.Disposition != runtime.DispositionFailed || a.RoutedWorkID != lateWorkID || slices.Contains(w.queued(), "person/1") {
+		t.Fatalf("given up on as %+v, queued %v", a, w.queued())
+	}
+	rec, err := w.driver.Router.Decision(context.Background(), "person/1")
+	if err != nil || rec.WorkID != lateWorkID || rec.Route != "default" || rec.Reason != runtime.RouteHandlerFailed || rec.Error != errRouteBusy.Error() || rec.Attempts != runtime.DefaultMaxRouteFailures {
 		t.Fatalf("the record doesn't say why: %+v %v", rec, err)
 	}
-	if got := event("person/1"); got.Disposition != "wait_context" || wait().State != domain.WaitActive || queuedInput(t, driver)[0] != "person/1" {
-		t.Fatalf("the input was lost: %+v, wait %+v", got, wait())
-	}
-}
+	w.wokenBy(wait, "")
 
-// A failure that asking again can't mend is recorded at once.
-func TestAWaitsInputWhoseRouteIsBrokenIsGivenUpOnAtOnce(t *testing.T) {
-	driver, _, accept, wait, _ := wakeFixture(t, func(id domain.ID) error {
-		if id == "person/1" {
+	w = newLateWork(t, func(id domain.ID) error {
+		if id == "broken" {
 			return extension.ErrInvalid
 		}
 		return nil
 	})
-	accept("person/1")
+	wait = w.park(false, "fixture.applied")
+	w.accept("broken", "fixture.applied")
 	var re *runtime.RouteError
-	if err := driver.Route("person/1"); !errors.As(err, &re) || !re.TakenIn || !re.DeadLettered || re.Code != runtime.RouteHandlerInvalid {
+	if err := w.driver.Route("broken"); !errors.As(err, &re) || !re.DeadLettered || re.Code != runtime.RouteHandlerInvalid {
 		t.Fatalf("a broken route: %+v", err)
 	}
-	unanswered(t, driver)
-	if wait().State != domain.WaitActive || !slices.Equal(queuedInput(t, driver), []domain.ID{"person/1"}) {
-		t.Fatalf("the input was not kept: %v, wait %+v", queuedInput(t, driver), wait())
+	if a := w.event("broken"); a.Disposition != runtime.DispositionFailed || a.RoutedWorkID != lateWorkID {
+		t.Fatalf("a broken route: %+v", a)
+	}
+	w.wokenBy(wait, "")
+}
+
+// News of the Work's own children wakes the Wait that asks for it whatever a
+// route does: no route can refuse it, and it comes once.
+func TestAChildsEndWakesItsParentThoughARouteFails(t *testing.T) {
+	w := newLateWork(t, failsFor(map[domain.ID]int{"child-ended": always, "child-reported": always}))
+	wait := w.park(false, domain.TypeChildEnded)
+	for id, typ := range map[domain.ID]string{"child-reported": domain.TypeChildReported, "child-ended": domain.TypeChildEnded} {
+		e := routingEvent(w.f, string(id), &w.key)
+		e.Type, e.Source, e.WorkID = typ, domain.LineageSource, lateWorkID
+		if err := w.driver.Accept(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.fail("child-reported", 1) // not what the Wait is for
+	w.unanswered("child-reported")
+	w.wokenBy(wait, "")
+	requireRoute(t, w.driver, "child-ended")
+	w.wokenBy(wait, "child-ended")
+	if w.busy() != 1 {
+		t.Fatal("a failure was left on record for what woke the Work")
 	}
 }
 
-// A late answer that the Event is not the Work's input, only its history or
-// nothing to do with it, is heard too: the waiting Work doesn't read it, and
-// gets the keys it was to be given.
-func TestALateRouteAnswerThatItIsNotInput(t *testing.T) {
-	opened := domain.CorrelationKey{Source: "fixture/account", ExternalID: "opened"}
-	fails := failsFor(map[domain.ID]int{"attached": 1, "unmatched": 1})
+// News of a child that was set aside, as no Wait was for it then, still reaches
+// a later Wait that is.
+func TestAChildsLateReportReachesALaterWait(t *testing.T) {
+	w := newLateWork(t, failsFor(map[domain.ID]int{"child-reported": 1}))
+	w.park(false, "fixture.applied")
+	e := routingEvent(w.f, "child-reported", &w.key)
+	e.Type, e.Source, e.WorkID = domain.TypeChildReported, domain.LineageSource, lateWorkID
+	if err := w.driver.Accept(e); err != nil {
+		t.Fatal(err)
+	}
+	w.fail("child-reported", 1)
+	w.accept("accepted/1", "fixture.applied")
+	requireRoute(t, w.driver, "accepted/1")
+	w.start()
+	wait := w.park(false, domain.TypeChildReported)
+	w.wokenBy(wait, "")
+	w.f.Clock.Advance(time.Minute)
+	requireRoute(t, w.driver, "child-reported")
+	w.wokenBy(wait, "child-reported")
+}
+
+// Work that finishes while an Event for it is unanswered is not completed ahead
+// of the answer: what the route accepts, the Work still reads.
+func TestWorkIsNotCompletedAheadOfAnUnansweredEvent(t *testing.T) {
+	for id, want := range map[domain.ID]domain.WorkState{"accepted/1": domain.WorkReady, "refused/1": domain.WorkCompleted} {
+		t.Run(string(id), func(t *testing.T) {
+			w := newLateWork(t, failsFor(map[domain.ID]int{id: 1}))
+			w.park(false, "fixture.applied")
+			w.accept(string(id), "fixture.changed")
+			w.fail(id, 1)
+			w.accept("accepted/9", "fixture.applied")
+			requireRoute(t, w.driver, "accepted/9")
+			w.start()
+			if err := w.driver.Scheduler.Complete(t.Context(), w.lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}}); err != nil {
+				t.Fatal(err)
+			}
+			state := func() (s domain.WorkState) {
+				t.Helper()
+				if err := w.driver.Settle(); err != nil {
+					t.Fatal(err)
+				}
+				w.read(func(tx storage.Tx) error { work, err := tx.Work(lateWorkID); s = work.State; return err })
+				return s
+			}
+			if got := state(); got != domain.WorkReady {
+				t.Fatalf("%s before the route answered", got)
+			}
+			w.f.Clock.Advance(time.Minute)
+			requireRoute(t, w.driver, id)
+			if got := state(); got != want {
+				t.Fatalf("%s once the route answered, want %s", got, want)
+			}
+			if want == domain.WorkReady {
+				if got := w.start(); !slices.Equal(got, []domain.ID{id}) {
+					t.Fatalf("the next turn reads %v", got)
+				}
+			}
+		})
+	}
+}
+
+// Work that ends before its route answers is not changed by the answer.
+func TestALateRouteAnswerForFinishedWork(t *testing.T) {
+	w := newLateWork(t, failsFor(map[domain.ID]int{"person/1": 1}))
+	w.park(false, "fixture.applied")
+	w.accept("person/1", "fixture.applied")
+	w.fail("person/1", 1)
+	if err := w.driver.Router.Cancel(context.Background(), lateWorkID); err != nil {
+		t.Fatal(err)
+	}
+	w.f.Clock.Advance(time.Minute)
+	requireRoute(t, w.driver, "person/1")
+	if a := w.event("person/1"); !a.Routed || a.Disposition != "terminal" || w.busy() != 0 || len(w.queued()) != 0 {
+		t.Fatalf("after the Work ended: %+v, queued %v", a, w.queued())
+	}
+}
+
+// A key that another Work owns can't be attached, perhaps for good: that is a
+// failure like any other, which holds up nothing the Wait is for.
+func TestAKeyAnotherWorkOwnsHoldsNoWaitUp(t *testing.T) {
+	taken := domain.CorrelationKey{Source: "fixture/account", ExternalID: "taken"}
+	f, _ := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+		d, err := routingDecision(in)
+		if in.Event.Event.ID == "attached" {
+			d.Deliver, d.AttachKeys = extension.DeliverNone, []domain.CorrelationKey{taken}
+		}
+		return d, err
+	}), "queue"))
+	w := &lateWork{t: t, f: f, driver: f.Driver.(*schedulerDriver), key: domain.CorrelationKey{Source: "fixture/account", ExternalID: "thread"}}
+	seedSchedulerWork(t, f, "taken")
+	seedSchedulerWork(t, f, "thread")
+	w.start()
+	wait := w.park(false, "fixture.applied")
+	w.accept("attached", "fixture.changed")
+	var re *runtime.RouteError
+	if err := w.driver.Route("attached"); !errors.As(err, &re) || !errors.Is(err, storage.ErrConflict) || re.Route != "default" || re.DeadLettered {
+		t.Fatalf("attaching another Work's key: %+v", err)
+	}
+	w.unanswered("attached")
+	w.accept("accepted/1", "fixture.applied")
+	requireRoute(t, w.driver, "accepted/1")
+	w.wokenBy(wait, "accepted/1")
+}
+
+// A late answer doesn't put back what the Work was called before later input
+// renamed it.
+func TestALateRouteAnswerKeepsTheNewerDisplay(t *testing.T) {
+	fails := failsFor(map[domain.ID]int{"older": 1})
 	f, _ := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
 		if err := fails(in.Event.Event.ID); err != nil {
 			return extension.RouteDecision{}, err
 		}
 		d, err := routingDecision(in)
-		switch in.Event.Event.ID {
-		case "attached":
-			d.Deliver, d.AttachKeys = extension.DeliverNone, []domain.CorrelationKey{opened}
-		case "unmatched":
-			return extension.Skip("not for this work"), nil
-		}
+		d.Display = &domain.WorkDisplay{Title: string(in.Event.Event.ID)}
 		return d, err
 	}), "queue"))
-	driver := f.Driver.(*schedulerDriver)
-	work := seedSchedulerWork(t, f, "thread")
-	a, err := driver.Scheduler.Start(context.Background(), work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := domain.CorrelationKey{Source: "fixture/account", ExternalID: "thread"}
-	if err := driver.Scheduler.Wait(context.Background(), a.Lease, domain.Wait{ID: "wait", AfterSequence: 1, Match: domain.EventMatch{Keys: []domain.CorrelationKey{key}, Types: []string{"fixture.applied"}}}, false); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"attached", "unmatched"} {
-		requireAccept(t, f, id, &key)
-		requireTakenIn(t, driver, f, domain.ID(id), 1, "wait_context")
-	}
+	w := &lateWork{t: t, f: f, driver: f.Driver.(*schedulerDriver), key: domain.CorrelationKey{Source: "fixture/account", ExternalID: "thread"}}
+	seedSchedulerWork(t, f, "thread")
+	w.start()
+	w.park(false, "fixture.applied")
+	w.accept("older", "fixture.changed")
+	w.fail("older", 1)
+	w.accept("newer", "fixture.changed")
+	requireRoute(t, w.driver, "newer")
 	f.Clock.Advance(time.Minute)
-	requireRoute(t, driver, "attached")
-	requireRoute(t, driver, "unmatched")
-	if got := queuedInput(t, driver); len(got) != 0 {
-		t.Fatalf("the Work is still to read %v", got)
-	}
-	unanswered(t, driver)
-	routingRead(t, f, func(tx storage.Tx) error {
-		w, err := tx.WorkByCorrelation(opened)
-		if err != nil || w.ID != work || w.State != domain.WorkWaiting {
-			t.Errorf("the key was not attached: %+v %v", w, err)
+	requireRoute(t, w.driver, "older")
+	w.read(func(tx storage.Tx) error {
+		work, err := tx.Work(lateWorkID)
+		if err == nil && (work.Display == nil || work.Display.Title != "newer") {
+			t.Errorf("the Work is called %+v", work.Display)
 		}
-		return nil
+		return err
 	})
-	rec, err := driver.Router.Decision(context.Background(), "unmatched")
-	if err != nil || rec.Policy != "unmatched" || len(rec.Refusals) != 1 || !strings.Contains(rec.Refusals[0].Reason, "not for this work") {
-		t.Fatalf("the record doesn't say why: %+v %v", rec, err)
-	}
 }
 
-// Work that ends before its route answers needs no answer.
-func TestALateRouteAnswerForFinishedWorkIsForgotten(t *testing.T) {
-	driver, _, accept, _, f := wakeFixture(t, failsFor(map[domain.ID]int{"person/1": always}))
-	accept("person/1")
-	requireTakenIn(t, driver, f, "person/1", 1, "wait_context")
-	if err := driver.Router.Cancel(context.Background(), "work/thread"); err != nil {
-		t.Fatal(err)
+// An operator can act on an unanswered Event as on any unrouted one.
+func TestAnOperatorSettlesAnUnansweredEvent(t *testing.T) {
+	setUp := func(t *testing.T) (*lateWork, *runtime.Control, domain.ID) {
+		w := newLateWork(t, failsFor(map[domain.ID]int{"accepted/1": 1}))
+		wait := w.park(false, "fixture.applied")
+		w.accept("accepted/1", "fixture.applied")
+		w.fail("accepted/1", 1)
+		control, err := runtime.NewControl(w.f.Store, w.f.Clock.Now, w.driver.Router, w.driver.Scheduler, runtime.CausalLimits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w, control, wait
 	}
-	f.Clock.Advance(time.Minute)
-	requireRoute(t, driver, "person/1")
-	unanswered(t, driver)
+	t.Run("skip", func(t *testing.T) {
+		w, control, wait := setUp(t)
+		if _, err := control.SkipEvent(t.Context(), "accepted/1", "not needed", "k"); err != nil {
+			t.Fatal(err)
+		}
+		if a := w.event("accepted/1"); !a.Routed || a.Disposition != runtime.DispositionSkipped || w.busy() != 0 {
+			t.Fatalf("skipped as %+v", a)
+		}
+		w.wokenBy(wait, "")
+	})
+	t.Run("reroute", func(t *testing.T) {
+		w, control, wait := setUp(t)
+		if _, routed, err := control.RerouteEvent(t.Context(), "accepted/1", "it is back", "k"); err != nil || routed != "accepted/1" {
+			t.Fatalf("rerouted as %s: %v", routed, err)
+		}
+		w.wokenBy(wait, "") // not before the route answers
+		requireRoute(t, w.driver, "accepted/1")
+		w.wokenBy(wait, "accepted/1")
+	})
+}
+
+// An earlier release had a Wait take the Event in at once, as context, and asked
+// its route again afterwards. What it left undecided is routed again.
+func TestWhatAnEarlierReleaseTookInIsRoutedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		id       string
+		read     bool
+		repaired int
+	}{
+		{"person/1", false, 1},
+		{"person/2", true, 0},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			w := newLateWork(t, failsFor(nil))
+			wait := w.park(false, "fixture.applied")
+			w.accept(tc.id, "fixture.changed")
+			w.read(func(tx storage.Tx) error {
+				return runtime.TakeInUnanswered(tx, lateWorkID, domain.ID(tc.id), w.f.Clock.Now())
+			})
+			if tc.read {
+				w.accept("accepted/1", "fixture.applied")
+				requireRoute(t, w.driver, "accepted/1")
+				if got := w.start(); !slices.Equal(got, []domain.ID{domain.ID(tc.id), "accepted/1"}) {
+					t.Fatalf("the turn reads %v", got)
+				}
+			}
+			got, err := w.driver.Router.RepairTakenIn(t.Context())
+			if err != nil || len(got) != tc.repaired {
+				t.Fatalf("repaired %+v, %v", got, err)
+			}
+			if again, err := w.driver.Router.RepairTakenIn(t.Context()); err != nil || len(again) != 0 {
+				t.Fatalf("repaired twice: %+v, %v", again, err)
+			}
+			if tc.repaired == 0 {
+				return
+			}
+			if got[0].WorkID != lateWorkID || len(w.queued()) != 0 {
+				t.Fatalf("repaired %+v, still queued %v", got[0], w.queued())
+			}
+			// The copy's ID isn't one the fixture's route knows.
+			copied := got[0].EventID
+			if a := w.event(copied); a.Routed || a.Event.Type != "fixture.changed" || *a.Event.CorrelationKey != w.key {
+				t.Fatalf("the copy: %+v", a)
+			}
+			requireRoute(t, w.driver, copied)
+			if a := w.event(copied); !a.Routed || a.RoutedWorkID != lateWorkID {
+				t.Fatalf("the copy was routed as %+v", a)
+			}
+			w.wokenBy(wait, "")
+		})
+	}
 }

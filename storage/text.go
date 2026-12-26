@@ -343,6 +343,10 @@ func (c checkText) MarkRouted(eventID, workID domain.ID, disposition string) err
 	return c.Tx.MarkRouted(eventID, workID, disposition)
 }
 
+func (c checkText) SetAside(eventID, workID domain.ID) error {
+	return c.Tx.SetAside(eventID, workID)
+}
+
 func (c checkText) SetEventScope(eventID, scopeID domain.ID) error {
 	if err := keptBy(strs(scopeID), func() (domain.Scope, error) { return c.Tx.Scope(scopeID) }, scopeTexts); err != nil {
 		return err
@@ -599,6 +603,13 @@ func (h holdsValidText) MarkRouted(eventID, workID domain.ID, disposition string
 		return ErrInvalid
 	}
 	return h.Tx.MarkRouted(eventID, workID, disposition)
+}
+
+func (h holdsValidText) SetAside(eventID, workID domain.ID) error {
+	if !validIDs(eventID, workID) {
+		return ErrNotFound
+	}
+	return h.Tx.SetAside(eventID, workID)
 }
 
 func (h holdsValidText) SetEventScope(eventID, scopeID domain.ID) error {

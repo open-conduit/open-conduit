@@ -484,9 +484,9 @@ func TestRouteOfAPackageThatIsNotRunningIsKept(t *testing.T) {
 	}
 }
 
-// TestRouteOfAWaitsInputStillToBeAnswered: an operator who asks how input was
-// routed is told that its Work's Wait took it in while the route was failing,
-// and why the route failed (#1393).
+// TestRouteOfAWaitsInputStillToBeAnswered: an operator who asks how an Event was
+// routed is told that it is unanswered, for which Work, and why the route failed
+// (#1393, #1686). It is in that Work's list of Events.
 func TestRouteOfAWaitsInputStillToBeAnswered(t *testing.T) {
 	h := newManagementHarness(t)
 	ctx := context.Background()
@@ -523,11 +523,17 @@ func TestRouteOfAWaitsInputStillToBeAnswered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if re := routeErr(t, failing.Route(ctx, "poison")); !re.TakenIn || re.DeadLettered {
-		t.Fatalf("not taken in: %+v", re)
+	if re := routeErr(t, failing.Route(ctx, "poison")); re.DeadLettered || re.WorkID != domain.ID(first.RoutedWorkID) {
+		t.Fatalf("not to be asked again: %+v", re)
 	}
 	got, err := h.operatorClient().EventRoute(ctx, "poison")
-	if err != nil || !got.Routed || got.Disposition != "wait_context" || got.RoutedWorkID != first.RoutedWorkID || got.Route != "incoming" || got.Error != "extension restarting" || got.Attempts != 1 {
+	if err != nil || got.Routed || got.Disposition != storage.DispositionUnanswered || got.RoutedWorkID != first.RoutedWorkID || got.Route != "incoming" || got.Error != "extension restarting" || got.Attempts != 1 {
 		t.Fatalf("the route explains nothing: %+v %v", got, err)
+	}
+	page, err := h.operatorClient().Events(ctx, url.Values{"work_id": {first.RoutedWorkID}})
+	if err != nil || !slices.ContainsFunc(page.Items, func(e client.Event) bool {
+		return e.ID == "poison" && !e.Routed && e.Disposition == storage.DispositionUnanswered
+	}) {
+		t.Fatalf("not in the Work's history: %+v %v", page.Items, err)
 	}
 }

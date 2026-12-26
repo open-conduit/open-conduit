@@ -300,6 +300,40 @@ func (b brokenUnroutedInputTx) UnroutedInput(target storage.InputTarget, after, 
 	return out, err
 }
 
+// heldBySetAside only labels an Event set aside, which still holds back its
+// Work's later input; losesSetAside marks it routed instead, so nothing asks
+// about it again.
+type heldBySetAside struct{ storage.Store }
+type heldBySetAsideTx struct{ storage.Tx }
+
+func (b heldBySetAside) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(heldBySetAsideTx{tx}) })
+}
+func (b heldBySetAsideTx) MarkRouted(id, work domain.ID, disposition string) error {
+	a, err := b.Event(id)
+	if err != nil {
+		return err
+	}
+	earlier, err := b.UnroutedEvents(0, 0)
+	if err != nil {
+		return err
+	}
+	if work != "" && slices.ContainsFunc(earlier, func(e domain.AcceptedEvent) bool { return e.Sequence < a.Sequence && e.RoutedWorkID == work }) {
+		return storage.ErrConflict
+	}
+	return b.Tx.MarkRouted(id, work, disposition)
+}
+
+type losesSetAside struct{ storage.Store }
+type losesSetAsideTx struct{ storage.Tx }
+
+func (b losesSetAside) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(losesSetAsideTx{tx}) })
+}
+func (b losesSetAsideTx) SetAside(id, _ domain.ID) error {
+	return b.MarkRouted(id, "", storage.DispositionUnanswered)
+}
+
 // brokenScopeEvents reads only recorded scopes: "" matches nothing, so
 // Events not yet backfilled go missing.
 type brokenScopeEvents struct{ storage.Store }
@@ -1072,6 +1106,8 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"event_queries_select_order_and_page", "the page before a cursor", func() storage.Store { return brokenEventQueries{reference.New(), "cursor"} }},
 		{"event_queries_select_order_and_page", "before a cursor past any sequence", func() storage.Store { return brokenEventQueries{reference.New(), "wrap"} }},
 		{"work_queries_select_order_page_and_count", "owning a key or one beneath it", func() storage.Store { return exactWorkKey{reference.New()} }},
+		{"set_aside_event_holds_nothing_up", "held later input", func() storage.Store { return heldBySetAside{reference.New()} }},
+		{"set_aside_event_holds_nothing_up", "set aside as", func() storage.Store { return losesSetAside{reference.New()} }},
 		{"unrouted_input_follows_work_attempts_and_keys", "unrouted input of a Work", func() storage.Store { return brokenUnroutedInput{reference.New()} }},
 		{"work_queries_select_order_page_and_count", "latest attempt is claude's", func() storage.Store { return anyAttemptExecutor{reference.New()} }},
 		{"work_queries_select_order_page_and_count", "every Work by creation", func() storage.Store { return textTimes{reference.New()} }},

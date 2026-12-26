@@ -126,8 +126,9 @@ func (d *daemon) loop(ctx context.Context) error {
 
 // repairLostEvents arms again what an earlier release's router took from the
 // scheduler (a retry, a capacity release, a turn's deadline, an operator's
-// retry), which left its Work stuck (#1165). A failure leaves that Work as it
-// was, for the next start.
+// retry), which left its Work stuck (#1165), and routes again what one took in
+// for waiting Work without its route's answer (#1686). A failure leaves that
+// Work as it was, for the next start.
 func (d *daemon) repairLostEvents(ctx context.Context) {
 	repaired, err := d.current.Load().scheduler.RepairLostEvents(ctx)
 	if err != nil && ctx.Err() == nil {
@@ -135,6 +136,12 @@ func (d *daemon) repairLostEvents(ctx context.Context) {
 	}
 	for _, r := range repaired {
 		d.log.Warn("stuck work repaired: an event routing had taken is armed again", "work", string(r.WorkID), "event", string(r.EventID), "type", r.Type)
+	}
+	if repaired, err = d.current.Load().router.RepairTakenIn(ctx); err != nil && ctx.Err() == nil {
+		d.report("taken_in_repair", "", errorCode(err))
+	}
+	for _, r := range repaired {
+		d.log.Info("an event whose route never answered is routed again", "work", string(r.WorkID), "event", string(r.EventID), "type", r.Type)
 	}
 }
 
@@ -464,8 +471,7 @@ const toolbeltGrace = 24 * time.Hour
 
 // routePending routes every accepted but unrouted Event in acceptance order,
 // including Events accepted by a timer fire or an execution's emission. The
-// scheduler's own Events are left for its Poll (runtime.SchedulerEvent). It
-// then asks again about input a Wait took in while its route was failing.
+// scheduler's own Events are left for its Poll (runtime.SchedulerEvent).
 func (d *daemon) routePending(ctx context.Context, c *components) {
 	var after uint64
 	for ctx.Err() == nil {
@@ -493,16 +499,6 @@ func (d *daemon) routePending(ctx context.Context, c *components) {
 		}
 		after = page.NextSequence
 	}
-	unanswered, err := c.router.Unanswered(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			d.report("route", "", errorCode(err))
-		}
-		return
-	}
-	for _, id := range unanswered {
-		d.routeEvent(ctx, c, id)
-	}
 }
 
 // routeEvent routes one accepted Event and reports how it went.
@@ -517,11 +513,6 @@ func (d *daemon) routeEvent(ctx context.Context, c *components, id domain.ID) {
 	switch {
 	case err == nil, errors.Is(err, runtime.ErrScopeInactive):
 		// A disabled scope's input waits until it is enabled again.
-		d.clear("route", id)
-	case errors.As(err, &re) && re.DeadLettered && re.TakenIn:
-		// Its Work has it as input already, but never heard from the route,
-		// which may have woken it.
-		d.log.Warn("route given up on for input its waiting work took in", "event", string(re.EventID), "work", string(re.WorkID), "route", re.Route, "code", re.Code, "attempts", re.Attempts, "error", re.Err)
 		d.clear("route", id)
 	case errors.As(err, &re) && re.DeadLettered:
 		// Routing gave up: the Event is routed as failed, in its Work's

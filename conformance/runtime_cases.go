@@ -1255,37 +1255,70 @@ func runtimeWake(factory RuntimeFactory) error {
 	return nil
 }
 
-// runtimeLateAnswer: input for waiting Work whose route fails, for a reason
-// that passes, wakes the Work once the route says it does. Until then it
-// holds up neither other input nor input the Wait matches.
+// runtimeLateAnswer: while its route fails, for a reason that passes, an Event
+// for waiting Work wakes nothing, though the Wait matches it, and holds up
+// neither later input nor the Wait's timeout. The route's answer then decides
+// it: refused, it is in the Work's history alone; accepted, it wakes the Work
+// when the Wait matches it or the route says so.
 func runtimeLateAnswer(factory RuntimeFactory) error {
-	for _, wake := range []domain.ID{"person", "matching"} {
+	const late = domain.ID("late")
+	for _, c := range []struct {
+		answer, typ string
+		want        domain.ID
+	}{
+		{"accepted", "fixture.changed", late},
+		{"refused", "fixture.changed", ""},
+		{"wakes", "fixture.person", late},
+		{"matching", "fixture.changed", "matching"},
+		{"timeout", "fixture.changed", "timeout-event"},
+	} {
 		routes := runtimeRoutes("queue")
 		base := routes[0].Handler
 		failed := false
 		routes[0].Handler = routeFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
-			if in.Event.Event.ID == "person" && !failed {
+			if in.Event.Event.ID != late {
+				return base.Match(context.Background(), in)
+			}
+			if !failed {
 				failed = true
 				return extension.RouteDecision{}, errors.New("fixture: the route is restarting")
 			}
+			if c.answer == "refused" {
+				return extension.Skip("not for this work"), nil
+			}
 			d, err := base.Match(context.Background(), in)
-			d.Wake = in.Event.Event.ID == "person"
+			d.Wake = c.answer == "wakes"
 			return d, err
 		})
 		f, ref, err := runtimeSeed(factory, RuntimeOptions{Routes: routes})
 		if err != nil {
 			return err
 		}
-		if err := runtimeWait(f, ref, false, 1, false); err != nil {
+		if err := runtimeWait(f, ref, false, 1, c.answer == "timeout"); err != nil {
 			return err
 		}
-		person, other := runtimeEvent(f, "person", &runtimeKey), runtimeEvent(f, "other", &runtimeKey)
-		person.Type, other.Type = "fixture.person", "fixture.news"
-		if err := f.Driver.Accept(person); err != nil {
+		check := func(want domain.ID, diagnostic string) error {
+			if err := f.Driver.Wake("wait"); err != nil {
+				return err
+			}
+			return RuntimeRead(f, func(tx storage.Tx) error {
+				w, err := tx.Wait("wait")
+				if err == nil && (w.WakeEventID != want || (w.State == domain.WaitActive) != (want == "")) {
+					err = fmt.Errorf("%s (%s): the wait is %s by %q, want it woken by %q", diagnostic, c.answer, w.State, w.WakeEventID, want)
+				}
+				return err
+			})
+		}
+		event, other := runtimeEvent(f, string(late), &runtimeKey), runtimeEvent(f, "other", &runtimeKey)
+		event.Type, other.Type = c.typ, "fixture.news"
+		if err := f.Driver.Accept(event); err != nil {
 			return err
 		}
-		if err := f.Driver.Route("person"); err == nil {
+		if err := f.Driver.Route(late); err == nil {
 			return fmt.Errorf("a failed route was not reported")
+		}
+		if err := check("", "a wait was judged on an event before its route answered"); err != nil {
+			return err
 		}
 		if err := f.Driver.Accept(other); err != nil {
 			return err
@@ -1293,23 +1326,29 @@ func runtimeLateAnswer(factory RuntimeFactory) error {
 		if err := f.Driver.Route("other"); err != nil {
 			return fmt.Errorf("a failed route held later input: %w", err)
 		}
-		if wake == "matching" {
-			if err := f.Driver.Accept(runtimeEvent(f, "matching", &runtimeKey)); err != nil {
+		f.Clock.Advance(time.Minute)
+		route := late
+		switch c.answer {
+		case "matching":
+			route = c.want
+			if err := f.Driver.Accept(runtimeEvent(f, string(route), &runtimeKey)); err != nil {
 				return err
 			}
-		} else {
-			f.Clock.Advance(time.Minute)
+		case "timeout":
+			route = ""
 		}
-		if err := f.Driver.Route(wake); err != nil {
-			return err
+		if route != "" {
+			if err := f.Driver.Route(route); err != nil {
+				return err
+			}
 		}
-		if err := f.Driver.Wake("wait"); err != nil {
+		if err := check(c.want, "after a failed route"); err != nil {
 			return err
 		}
 		if err := RuntimeRead(f, func(tx storage.Tx) error {
-			w, err := tx.Wait("wait")
-			if err == nil && (w.State != domain.WaitWoken || w.WakeEventID != wake) {
-				err = fmt.Errorf("after a failed route the wait is %s by %q, want it woken by %q", w.State, w.WakeEventID, wake)
+			events, err := tx.WorkEvents(runtimeWork, 0, 0)
+			if err == nil && !slices.ContainsFunc(events, func(a domain.AcceptedEvent) bool { return a.Event.ID == late && a.Routed == (route == late) }) {
+				err = fmt.Errorf("the work's history doesn't have the event whose route failed (%s)", c.answer)
 			}
 			return err
 		}); err != nil {

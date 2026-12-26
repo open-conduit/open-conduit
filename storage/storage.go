@@ -76,6 +76,11 @@ func View(ctx context.Context, s Store, now time.Time, fn func(Tx) error) error 
 	return s.Transact(ctx, Guard{Now: now}, func(tx Tx) error { return fn(ReadOnly(tx)) })
 }
 
+// DispositionUnanswered is the Disposition of an Event set aside until its
+// route answers (Tx.SetAside). Such an Event is not routed: whether it is its
+// Work's input at all isn't known yet.
+const DispositionUnanswered = "unanswered"
+
 // ReadOnly is tx with every write refused with ErrReadOnly, for a backend's
 // View to hand its callback.
 func ReadOnly(tx Tx) Tx { return readOnly{tx} }
@@ -86,6 +91,7 @@ func (readOnly) AcceptEvent(domain.Event) (domain.AcceptedEvent, bool, error) {
 	return domain.AcceptedEvent{}, false, ErrReadOnly
 }
 func (readOnly) MarkRouted(domain.ID, domain.ID, string) error        { return ErrReadOnly }
+func (readOnly) SetAside(domain.ID, domain.ID) error                  { return ErrReadOnly }
 func (readOnly) SetEventScope(domain.ID, domain.ID) error             { return ErrReadOnly }
 func (readOnly) RetireEvent(domain.ID) error                          { return ErrReadOnly }
 func (readOnly) PutWork(domain.Work, domain.Revision) error           { return ErrReadOnly }
@@ -170,7 +176,18 @@ type Tx interface {
 	// EventByDelivery finds an event by its delivery identity.
 	EventByDelivery(source, deliveryID string) (domain.AcceptedEvent, error)
 	// MarkRouted commits alongside route effects; replay with identical args is safe.
+	// It keeps each Work's input in order: a mark for workID is ErrConflict
+	// while an earlier Event for that Work is unrouted and not set aside.
 	MarkRouted(eventID, workID domain.ID, disposition string) error
+	// SetAside records that the route of an unrouted Event for workID has yet
+	// to answer, so that it no longer holds back that Work's later input
+	// (MarkRouted). The Event stays unrouted, with RoutedWorkID workID and
+	// Disposition DispositionUnanswered: the unrouted reads and workID's
+	// WorkEvents list it. MarkRouted then routes it like any other Event,
+	// replacing both. Setting it aside again is nil, and for another Work
+	// moves it there. A routed Event is ErrConflict, an empty workID
+	// ErrInvalid, and an unknown Event or Work ErrNotFound.
+	SetAside(eventID, workID domain.ID) error
 	// SetEventScope records the Scope an Event was accepted into. It is
 	// write-once: the same scope again is nil, another is ErrConflict, an
 	// empty one ErrInvalid, and an unknown Event or Scope ErrNotFound.

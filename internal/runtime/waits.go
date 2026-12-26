@@ -229,7 +229,7 @@ func withUnreadInTx(tx storage.Tx, wait domain.Wait, requests []SubscriptionRequ
 	}
 	requests = slices.Clone(requests)
 	for _, in := range inputs {
-		if in.Sequence <= wait.AfterSequence {
+		if in.Sequence <= wait.AfterSequence && !in.Late && !in.Unrouted {
 			continue // what the turn already had
 		}
 		a, err := tx.Event(in.EventID)
@@ -599,7 +599,13 @@ func (s *Scheduler) waitInTx(tx storage.Tx, ref domain.LeaseRef, wait domain.Wai
 }
 
 func waitMatches(wait domain.Wait, a domain.AcceptedEvent) bool {
-	if a.Sequence <= wait.AfterSequence || a.Event.CorrelationKey == nil {
+	return a.Sequence > wait.AfterSequence && waitSelects(wait, a)
+}
+
+// waitSelects is waitMatches wherever a is in the log: whether a is what wait
+// asks for.
+func waitSelects(wait domain.Wait, a domain.AcceptedEvent) bool {
+	if a.Event.CorrelationKey == nil {
 		return false
 	}
 	// What a Work's own executions published (its turn ending, an Event it
@@ -638,7 +644,9 @@ func timeoutMatches(meta waitMetadata, a domain.AcceptedEvent) bool {
 // Only routing can say whether an Event is input or was merely attached
 // (DeliverNone), so a wake holds while its winner or any earlier input of the
 // Work is still for the router to decide (awaitsRouteInTx). The scan stays
-// where it was, so a later one finds the winner once they are routed.
+// where it was, so a later one finds the winner once they are routed. An Event
+// whose route has failed holds no wake, and is no winner until the route
+// answers: it is set aside (answerDueInTx).
 func WakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.ID) (domain.ID, error) {
 	return wakeWaitInTx(tx, now, limits, id, "")
 }
@@ -674,6 +682,13 @@ func wakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id, decidin
 	all, through, err := waitCandidatesInTx(tx, wait, meta, inherited)
 	if err != nil {
 		return "", err
+	}
+	// The scan passes these by, so the mark is what later says they were
+	// never judged.
+	for i := range all {
+		if all[i], err = setAsideFailedInTx(tx, meta, work.ID, all[i]); err != nil {
+			return "", err
+		}
 	}
 	winner, err := waitWinnerInTx(tx, wait, meta, work, inherited, all)
 	if err != nil {
@@ -723,15 +738,23 @@ func wakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id, decidin
 	// Only unrouted input can join, and the scan cursor may have passed it, so
 	// read it from the boundary rather than from the candidates. The Event being
 	// routed is held for too when it is earlier: its own routing records it.
-	earlier, err := unroutedInputTo(tx, work, wait.AfterSequence, winner.Sequence)
+	unrouted, err := unroutedInputTo(tx, work, 0, winner.Sequence)
 	if err != nil {
 		return "", err
 	}
-	for _, a := range earlier {
+	var earlier []domain.AcceptedEvent
+	for _, a := range unrouted {
+		if a, err = setAsideFailedInTx(tx, meta, work.ID, a); err != nil {
+			return "", err
+		}
+		if setAside(a) || a.Sequence <= wait.AfterSequence {
+			continue
+		}
 		held, er := awaitsRouteInTx(tx, meta, a)
 		if er != nil || held {
 			return "", er
 		}
+		earlier = append(earlier, a)
 	}
 	state, err := attemptState(tx, wait.ExecutionID)
 	if err != nil {
@@ -783,11 +806,11 @@ func wakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id, decidin
 		if owner.ID != work.ID {
 			return "", storage.ErrInvalid
 		}
-		if er = queueWaitInput(tx, work.ID, meta.Binding, a, dispositionWaitContext, false); er != nil {
+		if er = queueWaitInput(tx, work.ID, a, dispositionWaitContext, QueuedInput{Binding: meta.Binding}); er != nil {
 			return "", er
 		}
 	}
-	if err = queueWaitInput(tx, work.ID, meta.Binding, winner, dispositionWake, false); err != nil {
+	if err = queueWaitInput(tx, work.ID, winner, dispositionWake, QueuedInput{Binding: meta.Binding}); err != nil {
 		return "", err
 	}
 	if wait.TimeoutTimerID != "" {
@@ -828,18 +851,74 @@ func wakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id, decidin
 // it is input at all isn't known. Not so for what no route decides: the wait's
 // own timeout, the alias of a dependency it subscribed to, and the scheduler's
 // Events. Nor for an Event a route has failed on, whose retry may be a while
-// off: a Wait never holds input up for a route that errs, and the route is
-// asked about what the Wait took in afterwards (askAgain).
+// off: that one is set aside instead (setAsideFailedInTx).
 func awaitsRouteInTx(tx storage.Tx, meta waitMetadata, a domain.AcceptedEvent) (bool, error) {
 	if a.Routed || timeoutMatches(meta, a) || a.Event.Source == subscriptionSource || SchedulerEvent(a.Event) {
 		return false, nil
 	}
-	var f RouteFailure
-	err := getJSON(tx, routeFailureNamespace, routeFailureKey(a.Event.ID), &f)
-	if errors.Is(err, storage.ErrNotFound) {
+	_, failing, err := RouteFailureInTx(tx, a.Event.ID)
+	return !failing, err
+}
+
+// heardAnyway reports whether a is news no route can refuse its Work, so a
+// Wait that matches it needn't wait for a route that is failing: the wait's own
+// timeout, a dependency's alias, and what the Work's children or the resources
+// it asked for came to.
+func heardAnyway(meta waitMetadata, a domain.AcceptedEvent) bool {
+	return timeoutMatches(meta, a) || a.Event.Source == subscriptionSource || a.Event.Source == domain.LineageSource && addressedEvent(a.Event)
+}
+
+// notInput reports whether a has been decided to be no input of its Work's, so
+// that no Wait is judged on it: a route only attached its keys (DeliverNone) or
+// refused it once it could answer, an operator skipped it, or routing gave up on
+// it. Giving up says nothing of news no route could have refused.
+func notInput(meta waitMetadata, a domain.AcceptedEvent) bool {
+	switch a.Disposition {
+	case extension.DispositionAttach, DispositionSkipped:
+		return true
+	case extension.DispositionUnmatched:
+		return a.RoutedWorkID != ""
+	case DispositionFailed:
+		return !heardAnyway(meta, a)
+	}
+	return false
+}
+
+// answerDueInTx reports whether a's route has failed and has yet to answer.
+// Only the answer says whether a is input, so until then no Wait is judged on
+// it and it joins no turn's input.
+func answerDueInTx(tx storage.Tx, meta waitMetadata, a domain.AcceptedEvent) (bool, error) {
+	if a.Routed || heardAnyway(meta, a) || SchedulerEvent(a.Event) {
+		return false, nil
+	}
+	if setAside(a) {
 		return true, nil
 	}
-	return false, err
+	_, failing, err := RouteFailureInTx(tx, a.Event.ID)
+	return failing, err
+}
+
+// setAsideFailedInTx sets a aside when it is input to waiting Work work whose
+// route has failed and has yet to answer, and returns it as it then is.
+func setAsideFailedInTx(tx storage.Tx, meta waitMetadata, work domain.ID, a domain.AcceptedEvent) (domain.AcceptedEvent, error) {
+	if setAside(a) {
+		return a, nil
+	}
+	due, err := answerDueInTx(tx, meta, a)
+	if err != nil || !due {
+		return a, err
+	}
+	owner, err := inputOwner(tx, a)
+	if routeIdentityConflict(err) || err == nil && owner.ID != work {
+		return a, nil
+	}
+	if err != nil {
+		return a, err
+	}
+	if err = tx.SetAside(a.Event.ID, work); err != nil {
+		return a, err
+	}
+	return tx.Event(a.Event.ID)
 }
 
 // blockWaitInTx stops a wait the causal limits refused for good: the wake
@@ -1102,8 +1181,9 @@ func advanceWaitScanInTx(tx storage.Tx, id domain.ID, meta *waitMetadata, throug
 }
 
 // waitWinnerInTx picks, without writing, the first input that wakes wait, in
-// acceptance order: a candidate that matches it, its timeout, or queued
-// input whose route wakes the Work from any Wait. It is empty when there is
+// acceptance order: a candidate that matches it, its timeout, queued input
+// whose route wakes the Work from any Wait, or queued input that matches it
+// and whose route answered late (QueuedInput.Late). It is empty when there is
 // none.
 func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work domain.Work, inherited []domain.CorrelationKey, all []domain.AcceptedEvent) (domain.AcceptedEvent, error) {
 	matched, err := waitMatchInTx(tx, wait, meta, work, inherited, all)
@@ -1114,10 +1194,20 @@ func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work dom
 	if err != nil {
 		return domain.AcceptedEvent{}, err
 	}
-	// Input from before the wait's boundary is what the turn already had.
 	first := QueuedInput{}
 	for _, in := range inputs {
-		if in.Wake && in.Sequence > wait.AfterSequence && (first.EventID == "" || in.Sequence < first.Sequence) {
+		if !in.Late && in.Sequence <= wait.AfterSequence {
+			continue // what the turn already had
+		}
+		wakes := in.Wake
+		if !wakes && in.Late {
+			a, err := tx.Event(in.EventID)
+			if err != nil {
+				return domain.AcceptedEvent{}, err
+			}
+			wakes = waitSelects(wait, asSuccessorInput(inherited, work, a))
+		}
+		if wakes && (first.EventID == "" || in.Sequence < first.Sequence) {
 			first = in
 		}
 	}
@@ -1134,8 +1224,12 @@ func waitMatchInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work doma
 		if !waitMatches(wait, asSuccessorInput(inherited, work, a)) && !timeoutMatches(meta, a) {
 			continue
 		}
-		// A route that only attached its keys (DeliverNone) made it no input.
-		if a.Disposition == extension.DispositionAttach {
+		if notInput(meta, a) {
+			continue
+		}
+		if due, er := answerDueInTx(tx, meta, a); er != nil {
+			return domain.AcceptedEvent{}, er
+		} else if due {
 			continue
 		}
 		if !timeoutMatches(meta, a) {
@@ -1179,14 +1273,17 @@ const (
 	dispositionWaitContext = "wait_context"
 )
 
-func queueWaitInput(tx storage.Tx, work domain.ID, binding string, a domain.AcceptedEvent, disposition string, wake bool) error {
-	if err := putJSON(tx, queueNamespace, queueKey(work, a.Sequence), QueuedInput{EventID: a.Event.ID, Sequence: a.Sequence, Binding: binding, Wake: wake}); err != nil {
+// queueWaitInput queues a for work as input says, and routes it as disposition
+// when it isn't routed yet.
+func queueWaitInput(tx storage.Tx, work domain.ID, a domain.AcceptedEvent, disposition string, input QueuedInput) error {
+	input.EventID, input.Sequence = a.Event.ID, a.Sequence
+	if err := putJSON(tx, queueNamespace, queueKey(work, a.Sequence), input); err != nil || a.Routed {
 		return err
 	}
-	if !a.Routed {
-		return tx.MarkRouted(a.Event.ID, work, disposition)
+	if err := tx.Delete(routeFailureNamespace, routeFailureKey(a.Event.ID)); err != nil {
+		return err
 	}
-	return nil
+	return tx.MarkRouted(a.Event.ID, work, disposition)
 }
 func (s *Scheduler) Wake(ctx context.Context, id domain.ID) error {
 	return s.transact(ctx, nil, func(tx storage.Tx) error { _, err := WakeWaitInTx(tx, s.now(), s.options.CausalLimits, id); return err })
@@ -1929,12 +2026,28 @@ func activeWaitInTx(tx storage.Tx, work domain.ID) (domain.Wait, error) {
 	return domain.Wait{}, storage.ErrInvalid
 }
 
+// waitAnswer is what the routes said about an Event for waiting Work.
+type waitAnswer struct {
+	// skip records that no route passes it to the Work; nil when one does.
+	skip *RouteRecord
+	// wake: its route wakes the Work whatever the Wait matches.
+	wake bool
+	// failed is why the routes gave no answer.
+	failed error
+}
+
 // routeWaitingInTx handles predicates before ordinary route policy. It queues
 // input that doesn't wake the Work as context without making it ready, unless
-// skip says no route passes it to the Work: then, unless it matches the wait,
-// it is recorded as skip, as routing a Work that isn't waiting would. With
-// wake, the input's route wakes the Work whatever the wait matches.
-func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.ID, skip *RouteRecord, wake bool) (bool, error) {
+// no route passes it to the Work: then, unless it matches the wait, it is
+// recorded as that, as routing a Work that isn't waiting would.
+//
+// Without an answer from its routes it is left for them (answer.failed), unless
+// it is news that wakes the Wait whatever they say (heardAnyway). The answer that
+// follows a failure decides it alone: what no route takes stays in the Work's
+// history and never wakes it, though it matches the wait. What one accepts is
+// matched against the wait wherever the wait's scan has got to
+// (QueuedInput.Late).
+func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.ID, answer waitAnswer) (bool, error) {
 	a, err := tx.Event(id)
 	if err != nil {
 		return false, err
@@ -1960,8 +2073,26 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 	if err = getJSON(tx, waitNamespace, identity(string(active.ID)), &meta); err != nil {
 		return false, err
 	}
+	inherited, err := inheritedKeysInTx(tx, work)
+	if err != nil {
+		return false, err
+	}
+	matches := waitMatches(active, asSuccessorInput(inherited, work, a)) || timeoutMatches(meta, a)
+	anyway := matches && heardAnyway(meta, a)
+	if answer.failed != nil && !anyway {
+		return false, answer.failed
+	}
+	late, err := answerDueInTx(tx, meta, a)
+	if err != nil {
+		return false, err
+	}
+	late = late || setAside(a)
+	if late && answer.skip != nil && !anyway {
+		return true, settleRefusedInTx(tx, *answer.skip, work.ID)
+	}
+	input := QueuedInput{EventID: a.Event.ID, Sequence: a.Sequence, Binding: meta.Binding, Wake: answer.wake, Late: late}
 	queued := queueKey(work.ID, a.Sequence)
-	if wake {
+	if input.Wake || input.Late {
 		scope, er := scopeForEvent(tx, a)
 		if er != nil {
 			return false, er
@@ -1971,7 +2102,7 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 		}
 		// Queued first, so the wake below picks it up as it does input
 		// queued before the wait.
-		if err = putJSON(tx, queueNamespace, queued, QueuedInput{EventID: a.Event.ID, Sequence: a.Sequence, Binding: meta.Binding, Wake: true}); err != nil {
+		if err = putJSON(tx, queueNamespace, queued, input); err != nil {
 			return false, err
 		}
 	}
@@ -1992,53 +2123,62 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 	if current.State != domain.WorkWaiting {
 		// Something earlier woke the Work: this is routed as its ordinary
 		// input next.
-		if wake {
+		if input.Wake || input.Late {
 			err = tx.Delete(queueNamespace, queued)
 		}
 		return false, err
 	}
-	// A matching input that didn't wake the Work (its wake is blocked) stays
-	// context: it is what the wait is for.
-	inherited, err := inheritedKeysInTx(tx, current)
-	if err != nil {
-		return false, err
-	}
-	skipped := skip != nil && skip.EventID == a.Event.ID && !waitMatches(active, asSuccessorInput(inherited, current, a)) && !timeoutMatches(meta, a)
 	// The Work's earlier input, then the Event itself, in acceptance order.
 	all, err := unroutedInputTo(tx, work, 0, a.Sequence)
 	if err != nil {
 		return false, err
 	}
-	all = append(all, a)
 	for _, prior := range all {
-		if skipped && prior.Event.ID == a.Event.ID {
-			if er := putJSON(tx, routeNamespace, identity(string(skip.EventID)), *skip); er != nil {
-				return false, er
-			}
-			if er := tx.MarkRouted(skip.EventID, "", skip.Policy); er != nil {
-				return false, er
-			}
+		if prior, err = setAsideFailedInTx(tx, meta, work.ID, prior); err != nil {
+			return false, err
+		}
+		if setAside(prior) {
 			continue
 		}
-		scope, er := scopeForEvent(tx, prior)
-		if er != nil {
+		if held, er := awaitsRouteInTx(tx, meta, prior); er != nil {
 			return false, er
-		}
-		if scope != "" && scope != work.ScopeID {
+		} else if held {
+			// Its route hasn't been asked, so it isn't known to be input.
 			return false, storage.ErrConflict
 		}
-		owner, er := inputOwner(tx, prior)
-		if er != nil {
-			return false, er
-		}
-		if owner.ID != work.ID {
-			return false, storage.ErrInvalid
-		}
-		if er = queueWaitInput(tx, work.ID, meta.Binding, prior, dispositionWaitContext, wake && prior.Event.ID == a.Event.ID); er != nil {
-			return false, er
+		if err = queueContextInTx(tx, work, prior, QueuedInput{Binding: meta.Binding}); err != nil {
+			return false, err
 		}
 	}
-	return true, nil
+	// A matching input that didn't wake the Work (its wake is blocked) stays
+	// context: it is what the wait is for.
+	if answer.skip != nil && !matches {
+		if err = putJSON(tx, routeNamespace, identity(string(id)), *answer.skip); err != nil {
+			return false, err
+		}
+		return true, tx.MarkRouted(id, "", answer.skip.Policy)
+	}
+	return true, queueContextInTx(tx, work, a, input)
+}
+
+// queueContextInTx queues a for waiting Work as context, once a is checked to be
+// that Work's input.
+func queueContextInTx(tx storage.Tx, work domain.Work, a domain.AcceptedEvent, input QueuedInput) error {
+	scope, err := scopeForEvent(tx, a)
+	if err != nil {
+		return err
+	}
+	if scope != "" && scope != work.ScopeID {
+		return storage.ErrConflict
+	}
+	owner, err := inputOwner(tx, a)
+	if err != nil {
+		return err
+	}
+	if owner.ID != work.ID {
+		return storage.ErrInvalid
+	}
+	return queueWaitInput(tx, work.ID, a, dispositionWaitContext, input)
 }
 
 func captureAliasScopesInTx(tx storage.Tx, source, target domain.ID) ([]domain.Scope, error) {

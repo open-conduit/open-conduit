@@ -187,13 +187,13 @@ func unroutedOfType(types []string) (string, []any) {
 
 // earlierInput is whether an unrouted event before sequence is input for
 // work, as MarkRouted judges it: one naming work, or one naming no Work
-// whose key work owns (keys). It reads the indexes alone, decoding no
-// record.
+// whose key work owns (keys). One set aside (SetAside) holds nothing back. It
+// searches the unrouted indexes, and reads only the records they lead to.
 func earlierInput(work domain.ID, keys []domain.CorrelationKey, sequence uint64) (string, []any) {
-	query := "SELECT EXISTS(SELECT 1 FROM events WHERE " + eventWork + "=? AND " + unrouted + " AND sequence<?)"
+	query := "SELECT EXISTS(SELECT 1 FROM events WHERE " + eventWork + "=? AND " + unrouted + " AND sequence<? AND " + notSetAside + ")"
 	args := []any{string(work), sequence}
 	for _, k := range keys {
-		query += " OR EXISTS(SELECT 1 FROM events WHERE " + eventKeySource + "=? AND " + eventKeyID + "=? AND " + unrouted + " AND sequence<? AND " + eventWork + "='')"
+		query += " OR EXISTS(SELECT 1 FROM events WHERE " + eventKeySource + "=? AND " + eventKeyID + "=? AND " + unrouted + " AND sequence<? AND " + eventWork + "='' AND " + notSetAside + ")"
 		args = append(args, k.Source, k.ExternalID, sequence)
 	}
 	return query, args
@@ -407,6 +407,28 @@ func (t *transaction) MarkRouted(id, work domain.ID, disposition string) error {
 	a.Routed = true
 	a.RoutedWorkID = work
 	a.Disposition = disposition
+	b, err := encode(a)
+	if err != nil {
+		return err
+	}
+	_, err = t.exec("UPDATE events SET record=? WHERE id=?", b, id)
+	return err
+}
+func (t *transaction) SetAside(id, work domain.ID) error {
+	a, err := t.Event(id)
+	if err != nil {
+		return err
+	}
+	if work == "" {
+		return storage.ErrInvalid
+	}
+	if a.Routed {
+		return storage.ErrConflict
+	}
+	if _, err = t.Work(work); err != nil {
+		return err
+	}
+	a.RoutedWorkID, a.Disposition = work, storage.DispositionUnanswered
 	b, err := encode(a)
 	if err != nil {
 		return err
