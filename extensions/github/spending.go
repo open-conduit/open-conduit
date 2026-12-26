@@ -47,8 +47,8 @@ func purposeOf(ctx context.Context) purpose {
 type asked struct {
 	endpoint, connection string
 	purpose              purpose
-	// counted is whether it was taken off the allowance, which a 304 and a
-	// request refused for a limit aren't.
+	// counted is whether it was taken off the allowance, which a 304, a request
+	// refused for a limit and a token's own revocation aren't.
 	counted bool
 }
 

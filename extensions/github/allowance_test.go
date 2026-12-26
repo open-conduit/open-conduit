@@ -281,7 +281,8 @@ func TestPassesSayWhatTheySpendFor(t *testing.T) {
 }
 
 // JWTs, each a budget of its own, don't push out what is known of the budgets
-// that last, and a request refused for a limit isn't one the daemon made.
+// that last, and neither a request refused for a limit nor a token's own
+// revocation is one the daemon made.
 func TestOnlyWhatGitHubCountsIsSpent(t *testing.T) {
 	ctx, now := context.Background(), time.Date(2026, 12, 25, 20, 30, 0, 0, time.UTC)
 	header := http.Header{}
@@ -294,9 +295,9 @@ func TestOnlyWhatGitHubCountsIsSpent(t *testing.T) {
 		return &http.Response{StatusCode: status, Header: header.Clone(), Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}
 	}), "api.github.com", func() time.Time { return now }, nil)
 	tr.connection = "alex"
-	send := func(url, token string) {
+	ask := func(method, url, token string) {
 		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		req, err := http.NewRequestWithContext(ctx, method, url, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,7 +308,9 @@ func TestOnlyWhatGitHubCountsIsSpent(t *testing.T) {
 			res.Body.Close()
 		}
 	}
+	send := func(url, token string) { t.Helper(); ask(http.MethodGet, url, token) }
 	send("https://api.github.com/repos/o/r/issues", "tok")
+	ask(http.MethodDelete, "https://api.github.com/installation/token", "tok")
 	for i := range 2 * maxAllowances {
 		send("https://api.github.com/repos/o/r/installation", jwtHeader+"."+strconv.Itoa(i)+".s")
 	}
