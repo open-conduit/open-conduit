@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,14 +17,18 @@ import (
 )
 
 // waitDaemon answers GET /v1/work/w1 and GET /v1/runs from a script of
-// states, one step per poll, and records creates and cancels.
+// states, one step per poll (runWait's sleeps count them), and records
+// creates and cancels.
 type waitDaemon struct {
-	t       *testing.T
-	steps   []waitStep
-	polls   int
-	status  int  // answer every request with this status, when set
-	hang    bool // never answer GET /v1/runs
-	creates []string
+	t     *testing.T
+	steps []waitStep
+	// pauses is how many times the wait has slept, each before another poll,
+	// and ran the last poll, from 1, to have read the runs. Both are atomic, as
+	// a request the wait gave up on can still be looking at them.
+	pauses, ran atomic.Int64
+	status      int  // answer every request with this status, when set
+	hang        bool // never answer GET /v1/runs
+	creates     []string
 	// requests are the Work each create asked for.
 	requests []client.WorkRequest
 	cancels  int
@@ -35,6 +40,9 @@ type waitStep struct {
 	// inputs is how much unread input the Work has, or unsaid for a daemon
 	// that doesn't say.
 	inputs int
+	// then is how much it has once its run has been read, when more came as
+	// the wait looked.
+	then int
 }
 
 const unsaid = -1
@@ -56,7 +64,8 @@ func (d *waitDaemon) serve() string {
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "x", "message": "scripted"}})
 			return
 		}
-		step := d.steps[min(d.polls, len(d.steps)-1)]
+		pauses := d.pauses.Load()
+		step := d.steps[min(int(pauses), len(d.steps)-1)]
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/work":
 			d.creates = append(d.creates, r.Header.Get("Idempotency-Key"))
@@ -70,12 +79,15 @@ func (d *waitDaemon) serve() string {
 			<-r.Context().Done()
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/work/w1":
 			work := client.Work{ID: "w1", State: step.work, Revision: "1"}
+			if d.ran.Load() > pauses && step.then != 0 {
+				step.inputs = step.then
+			}
 			if step.inputs != unsaid {
 				work.Inputs = &step.inputs
 			}
 			reply(w, work)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs":
-			d.polls++
+			d.ran.Store(pauses + 1)
 			if q := r.URL.Query(); q.Get("sort") != "-created" || q.Get("limit") != "1" || q.Get("work_id") != "w1" {
 				d.t.Errorf("runs asked %s, want the latest only", r.URL.RawQuery)
 			}
@@ -113,7 +125,11 @@ func runWait(t *testing.T, d *waitDaemon, args ...string) (string, string, int, 
 	now := start
 	var out, errOut bytes.Buffer
 	e := Env{Getenv: func(k string) string { return env[k] }, Cwd: root,
-		Now: func() time.Time { return now }, Sleep: func(d time.Duration) { now = now.Add(d) }}
+		Now: func() time.Time { return now }, Sleep: func(pause time.Duration) {
+			if now = now.Add(pause); d != nil {
+				d.pauses.Add(1)
+			}
+		}}
 	code := RunOperator("test", "abc", args, e, &out, &errOut)
 	return out.String(), errOut.String(), code, now.Sub(start)
 }
@@ -151,6 +167,20 @@ func TestWorkWaitExitCodes(t *testing.T) {
 	retried := waitStep{work: "ready", inputs: 1, run: cancelledRun(&client.RetryStatus{}, "")}
 	interrupted := waitStep{work: "ready", inputs: 1, run: cancelledRun(nil, "core.manual.interrupt")}
 	timeLimit := waitStep{work: "ready", inputs: 1, run: cancelledRun(nil, "core.execution.timeout")}
+	// Work left with nothing to start another run (TestDaemonWorkWaitNothingQueued):
+	// an interrupted turn's, and standing Work's, which a run that completes
+	// doesn't complete and one that fails arms no retry for.
+	interruptedIdle, interruptedUnsaid := interrupted, interrupted
+	interruptedIdle.inputs, interruptedUnsaid.inputs = 0, unsaid
+	standingFailed := waitStep{work: "ready", run: failedRun(&client.RetryStatus{FailureCount: 1})}
+	standingCompleted := waitStep{work: "ready", run: &client.Run{Execution: client.Execution{ID: "x1", State: "completed", Outcome: &client.Outcome{Kind: "completed"}}}}
+	standingMore, completedMore := standingFailed, standingCompleted
+	standingMore.inputs, completedMore.inputs = 1, 1
+	// A failure whose executor kept the input leaves none queued while its
+	// retry is due, and the retry is the Work's input from when it comes due.
+	retryKept, cameDue := retryDue, standingFailed
+	retryKept.inputs, cameDue.then = 0, 1
+	woken := waitStep{work: "ready", run: &client.Run{Execution: client.Execution{ID: "x1", State: "parked", Outcome: &client.Outcome{Kind: "waiting"}}}}
 	cases := []struct {
 		name   string
 		steps  []waitStep
@@ -168,6 +198,15 @@ func TestWorkWaitExitCodes(t *testing.T) {
 		{"run cancelled by an operator", []waitStep{running, operatorCancelled}, nil, 1, 2, "failed"},
 		{"cancelled run retried keeps waiting", []waitStep{retried, running, {work: "completed"}}, []string{"--fail-fast"}, 0, 3, "completed"},
 		{"interrupted turn keeps waiting", []waitStep{interrupted, running, {work: "completed"}}, []string{"--fail-fast"}, 0, 3, "completed"},
+		{"interrupted with nothing queued", []waitStep{running, interruptedIdle}, []string{"--accept-handoff"}, 1, 2, "failed"},
+		{"interrupted with its input unsaid keeps waiting", []waitStep{interruptedUnsaid, {work: "completed"}}, nil, 0, 2, "completed"},
+		{"standing work's run failed", []waitStep{running, standingFailed}, nil, 1, 2, "failed"},
+		{"standing work's run failed with more to read keeps waiting", []waitStep{standingMore, running, standingCompleted}, nil, 0, 3, "completed"},
+		{"standing work's run completed", []waitStep{running, standingCompleted}, nil, 0, 2, "completed"},
+		{"completed with more to read keeps waiting", []waitStep{completedMore, running, standingFailed}, nil, 1, 3, "failed"},
+		{"retry due with nothing queued keeps waiting", []waitStep{retryKept, running, {work: "completed"}}, nil, 0, 3, "completed"},
+		{"retry that comes due as the wait looks keeps waiting", []waitStep{cameDue, running, {work: "completed"}}, nil, 0, 3, "completed"},
+		{"woken work keeps waiting", []waitStep{woken, running, {work: "completed"}}, nil, 0, 3, "completed"},
 		{"turn at its time limit keeps waiting", []waitStep{timeLimit, running, {work: "completed"}}, []string{"--fail-fast"}, 0, 3, "completed"},
 		{"fail fast", []waitStep{running, retryDue}, []string{"--fail-fast"}, 1, 2, "failed"},
 		{"a usage limit is no failure", []waitStep{limited, running, {work: "completed"}}, []string{"--fail-fast"}, 0, 3, "completed"},
@@ -183,8 +222,8 @@ func TestWorkWaitExitCodes(t *testing.T) {
 			d := &waitDaemon{t: t, steps: c.steps}
 			// The timeout is on a fake clock: it ends a wait that misses its end.
 			out, errOut, code, _ := runWait(t, d, append([]string{"work", "wait", "w1", "--timeout", "1m"}, c.args...)...)
-			if code != c.code || d.polls != c.polls {
-				t.Fatalf("exit %d after %d polls, want %d after %d: %s%s", code, d.polls, c.code, c.polls, out, errOut)
+			if polls := int(d.pauses.Load()) + 1; code != c.code || polls != c.polls {
+				t.Fatalf("exit %d after %d polls, want %d after %d: %s%s", code, polls, c.code, c.polls, out, errOut)
 			}
 			var r waitResult
 			if err := json.Unmarshal([]byte(out), &r); err != nil || r.Result != c.result || r.Work.ID != "w1" {

@@ -122,8 +122,8 @@ open-conduit work wait ID --timeout 30m      # the same, for Work that already e
 
 | Code | Meaning |
 | --- | --- |
-| 0 | completed (or handed back, with `--accept-handoff`) |
-| 1 | failed: the Work failed, or its latest attempt failed and its retries are exhausted or blocked with none due (`--fail-fast`: the first failed attempt). Also when an operator cancelled its latest run: the Work stays open, but only a retry starts it again |
+| 0 | completed (or handed back, with `--accept-handoff`). Also when the latest run of standing Work, such as a scheduled job's, completed and it has no input to read: that Work is never completed itself |
+| 1 | failed: the Work failed, or its latest attempt failed and its retries are exhausted or blocked with none due (`--fail-fast`: the first failed attempt). Also when an operator cancelled its latest run: the Work stays open, but only a retry starts it again. And when its latest run was interrupted, or failed with no retry to come (standing Work), and it has no input to read, so nothing runs until more arrives |
 | 2 | the Work was cancelled |
 | 3 | `--timeout` passed first (`--cancel-on-timeout` cancels the Work before exiting) |
 | 4 | handed back: the latest run's outcome is `handoff` and the Work is `ready` with no input to read, so nothing runs until more arrives |
@@ -135,7 +135,7 @@ open-conduit work wait ID --timeout 30m      # the same, for Work that already e
 | 10 | any other error |
 | 64 | usage |
 
-The codes are never renumbered. A Work that is ready with a retry due or input to read, or waiting on an event, is still in progress, so the wait goes on.
+The codes are never renumbered. A Work that is ready with a retry due or input to read, or waiting on an event, is still in progress, so the wait goes on. To interrupt a turn and have the wait go on to the next one, send the Work its input first: a wait ends as soon as it finds an interrupted turn with nothing queued.
 
 ## Archive old Events
 

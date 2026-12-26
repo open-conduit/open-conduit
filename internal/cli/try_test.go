@@ -309,12 +309,13 @@ func TestTrySaysTheAgentHandedBack(t *testing.T) {
 
 // A run an operator cancels, from the browser say, isn't the agent failing
 // (#1794): try says who stopped it and how to start it again, not to check
-// that the agent is signed in. An interrupted turn's Work carries on, so try
-// says nothing of it.
+// that the agent is signed in. Nor is an interrupted turn (#1798), whose Work
+// has nothing to retry: its next input starts the next turn, so try says
+// nothing of it when some is queued already.
 func TestTrySaysTheRunWasCancelled(t *testing.T) {
-	stands := func(last *client.Run) (string, bool) {
+	stands := func(last *client.Run, inputs int) (string, bool) {
 		t.Helper()
-		c, err := client.New((&waitDaemon{t: t, steps: []waitStep{{work: "ready", inputs: 1}}}).serve(), "token")
+		c, err := client.New((&waitDaemon{t: t, steps: []waitStep{{work: "ready", inputs: inputs}}}).serve(), "token")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -325,14 +326,21 @@ func TestTrySaysTheRunWasCancelled(t *testing.T) {
 		}
 		return out.String(), w.failed
 	}
-	said, failed := stands(cancelledRun(&client.RetryStatus{Blocked: true, BlockedReason: "operator_cancelled"}, ""))
+	said, failed := stands(cancelledRun(&client.RetryStatus{Blocked: true, BlockedReason: "operator_cancelled"}, ""), 1)
 	if !strings.Contains(said, "An operator cancelled the run after") || !strings.Contains(said, "open-conduit --data-dir /d work retry w1\n") || !strings.Contains(said, "The daemon is still running") {
 		t.Errorf("a cancelled run: %q, want who stopped it, how to start it again and what to do next", said)
 	}
 	if failed || strings.Contains(said, "failed") || strings.Contains(said, "signed in") {
 		t.Errorf("a cancelled run counts as the agent failing (%v): %q", failed, said)
 	}
-	if said, failed = stands(cancelledRun(nil, "core.manual.interrupt")); said != "" || failed {
-		t.Errorf("an interrupted turn: failed %v, %q, want nothing said", failed, said)
+	interrupted := cancelledRun(nil, "core.manual.interrupt")
+	if said, failed = stands(interrupted, 1); said != "" || failed {
+		t.Errorf("an interrupted turn with input queued: failed %v, %q, want nothing said", failed, said)
+	}
+	if said, failed = stands(interrupted, 0); failed || !strings.Contains(said, "The turn was interrupted after") || !strings.Contains(said, "starts the next turn") || !strings.Contains(said, "The daemon is still running") {
+		t.Errorf("an interrupted turn: failed %v, %q, want what happened, what starts the next turn and what to do next", failed, said)
+	}
+	if strings.Contains(said, "work retry") || strings.Contains(said, "signed in") {
+		t.Errorf("an interrupted turn: %q, want no retry, which would be refused, and no advice to sign in", said)
 	}
 }

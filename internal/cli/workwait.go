@@ -18,8 +18,8 @@ import (
 // new one only ever takes an unused number. Open Conduit Cloud's CI client
 // uses the same table.
 const (
-	exitCompleted   = 0  // the Work completed (or handed back, with --accept-handoff)
-	exitFailed      = 1  // the Work failed, or its latest attempt failed or was cancelled by an operator with no retry due
+	exitCompleted   = 0  // the Work completed, or its latest run did with nothing queued (or handed back, with --accept-handoff)
+	exitFailed      = 1  // the Work failed, or its latest run failed or was stopped and nothing is left to start another
 	exitCancelled   = 2  // the Work was cancelled
 	exitTimedOut    = 3  // --timeout passed first
 	exitHandedBack  = 4  // the latest run handed back and the Work has no unread input
@@ -219,22 +219,41 @@ func (o *operator) waitFailed(err error) int {
 	return waitExit(err)
 }
 
-// latest is the Work and its latest run (nil before the first). Each
-// request ends by the deadline (zero for none) or after 60 s, whichever
-// is first, so a hung daemon can't hold the wait past --timeout.
+// latest is the Work and its latest run (nil before the first), as they were
+// together. Each request ends by the deadline (zero for none) or after 60 s,
+// whichever is first, so a hung daemon can't hold the wait past --timeout.
 func (o *operator) latest(c *client.Client, id string, deadline time.Time) (client.Work, *client.Run, error) {
 	cx, cancel := o.waitCtx(deadline)
 	defer cancel()
 	work, err := c.Work(cx, id)
-	if err != nil {
-		return work, nil, err
+	for err == nil {
+		// Newest first, so one run is the latest whatever the history's length.
+		page, e := c.Runs(cx, url.Values{"work_id": {id}, "sort": {"-created"}, "limit": {"1"}})
+		if e != nil || len(page.Items) == 0 {
+			return work, nil, e
+		}
+		if work.State != "ready" {
+			return work, &page.Items[0], nil
+		}
+		// Whether ready Work is idle takes both, and they are two requests. A
+		// retry that came due in between would leave neither a retry in the
+		// run nor its input in the Work, so the Work has to have stood still.
+		var again client.Work
+		if again, err = c.Work(cx, id); err == nil && again.Revision == work.Revision && unread(again) == unread(work) {
+			return again, &page.Items[0], nil
+		}
+		work = again
 	}
-	// Newest first, so one run is the latest whatever the history's length.
-	page, err := c.Runs(cx, url.Values{"work_id": {id}, "sort": {"-created"}, "limit": {"1"}})
-	if err != nil || len(page.Items) == 0 {
-		return work, nil, err
+	return work, nil, err
+}
+
+// unread is how much input the Work has that no run has read, or -1 when the
+// daemon didn't say.
+func unread(w client.Work) int {
+	if w.Inputs == nil {
+		return -1
 	}
-	return work, &page.Items[0], nil
+	return *w.Inputs
 }
 
 // waitCtx is a request's context in a wait: ctx's, cut off when what is
@@ -248,21 +267,17 @@ func (o *operator) waitCtx(deadline time.Time) (context.Context, context.CancelF
 	return dcx, func() { dcancel(); cancel() }
 }
 
-// waitVerdict is how the Work has ended, from its state and its latest
-// run, or done false while it is still in progress. A run that hands back
-// leaves its Work ready, which a Work is too while a retry is due or it has
-// input to read. It is handed back only with no input left to read, when
-// nothing starts another run until more arrives; a daemon that doesn't say
-// how much there is leaves it in progress. A Work waiting on an event (the
-// latest outcome is waiting) is in progress. A run's retry says whether
-// anything starts the Work again after it: the wait ends when the retry is
-// exhausted, or blocked with none due, and the Work stays open until an
-// operator retries or cancels it. That is so of a failed attempt and of a run
-// an operator cancelled. A run stopped by an interrupt or its time limit is
-// cancelled too, but has no retry: the Work's queued input starts its next
-// turn, so it is in progress. With failFast, a failed attempt ends the wait at
-// once. One a usage limit or an outage stopped goes on by itself once that is
-// over, so it is in progress too.
+// waitVerdict is how the Work has ended, from its state and its latest run,
+// or done false while it is still in progress. Work that is still open has
+// ended, for a wait, once nothing is left to start another run of it, and how
+// its latest run ended is then how the Work did.
+//
+// The run's retry says so when it is exhausted, or blocked with none due:
+// after a failed attempt, or a run an operator cancelled, the Work stays open
+// until an operator retries or cancels it, whatever input it has. Otherwise
+// the Work says so when it is idle. With failFast, a failed attempt ends the
+// wait at once. One a usage limit or an outage stopped goes on by itself once
+// that is over, so it is in progress.
 func waitVerdict(w client.Work, last *client.Run, acceptHandoff, failFast bool) (result string, code int, done bool) {
 	switch w.State {
 	case "completed":
@@ -272,16 +287,7 @@ func waitVerdict(w client.Work, last *client.Run, acceptHandoff, failFast bool) 
 	case "cancelled":
 		return "cancelled", exitCancelled, true
 	}
-	if last == nil {
-		return "", 0, false
-	}
-	if last.Outcome != nil && last.Outcome.Kind == "handoff" && w.State == "ready" && w.Inputs != nil && *w.Inputs == 0 {
-		if acceptHandoff {
-			return "handed_back", exitCompleted, true
-		}
-		return "handed_back", exitHandedBack, true
-	}
-	if last.CarriesOn() {
+	if last == nil || last.CarriesOn() {
 		return "", 0, false
 	}
 	if failFast && last.State == "failed" {
@@ -290,7 +296,32 @@ func waitVerdict(w client.Work, last *client.Run, acceptHandoff, failFast bool) 
 	if rt := last.Retry; rt != nil && (rt.Exhausted || rt.Blocked && rt.EligibleAt == "") {
 		return "failed", exitFailed, true
 	}
+	if !idle(w, *last) {
+		return "", 0, false
+	}
+	switch last.State {
+	case "handoff":
+		if acceptHandoff {
+			return "handed_back", exitCompleted, true
+		}
+		return "handed_back", exitHandedBack, true
+	case "completed":
+		// Standing Work, such as a scheduled job's, is never completed itself.
+		return "completed", exitCompleted, true
+	case "failed", "cancelled":
+		// A failure of standing Work, which arms no retry, or a turn that was
+		// interrupted.
+		return "failed", exitFailed, true
+	}
 	return "", 0, false
+}
+
+// idle says whether the Work, whose latest run is last, has nothing to start
+// another run until more input arrives: it is ready with none left to read and
+// no retry due. When the daemon doesn't say how much input there is, it may have
+// some.
+func idle(w client.Work, last client.Run) bool {
+	return w.State == "ready" && unread(w) == 0 && (last.Retry == nil || last.Retry.EligibleAt == "")
 }
 
 // clientError is an error from setting up the client: no daemon is

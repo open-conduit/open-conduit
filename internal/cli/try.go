@@ -528,7 +528,10 @@ func (w *follower) stands(ctx context.Context, last client.Run) error {
 	result, _, done := waitVerdict(work, &last, true, false)
 	if done && result == "failed" && last.State == "cancelled" {
 		// The agent didn't fail: an operator stopped it, in the browser say.
-		result = "run_cancelled"
+		// Work whose turn was interrupted has nothing to retry.
+		if result = "run_cancelled"; last.InterruptEventID != "" {
+			result = "interrupted"
+		}
 	}
 	switch {
 	case done && result == "completed":
@@ -537,6 +540,8 @@ func (w *follower) stands(ctx context.Context, last client.Run) error {
 		key, say = result, fmt.Sprintf("The agent handed back after %s. %s\nThe Work stays open: a message sent to it in the browser starts the next turn.", took, summary)
 	case done && result == "run_cancelled":
 		key, say = result, fmt.Sprintf("An operator cancelled the run after %s. The Work stays open. To start it again:\n  %s work retry %s", took, w.commandPrefix, w.work)
+	case done && result == "interrupted":
+		key, say = result, fmt.Sprintf("The turn was interrupted after %s. The Work stays open: a message sent to it in the browser starts the next turn.", took)
 	case done && result == "failed":
 		key, say = result, "The agent's run failed: "+summary
 	case done:
