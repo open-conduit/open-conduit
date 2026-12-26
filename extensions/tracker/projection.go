@@ -22,6 +22,10 @@ type ProjectorOptions struct {
 	// waits, so the service's listing reflects a comment that was created
 	// (default 30s).
 	SearchDelay time.Duration
+	// Retry and Hold say whether a Work whose run failed has stopped for
+	// good (settleFailures). Nil says nothing of a failed run.
+	Retry RetryFunc
+	Hold  HoldFunc
 	// AfterPost runs after a comment was created and before local
 	// completion is recorded (tests crash at exactly that boundary).
 	AfterPost func(intent string)
@@ -56,7 +60,7 @@ func NewProjector(o ProjectorOptions) (*Projector, error) {
 		o.SearchDelay = 30 * time.Second
 	}
 	p := &Projector{o: o, ns: o.Settings.Type + ".projection." + digest(o.Settings.Namespace)[:16]}
-	p.outbox = &Outbox{Store: o.Store, Namespace: p.ns, Now: o.Now, SearchDelay: o.SearchDelay, DryRun: o.Settings.Projection.DryRun, AfterPost: o.AfterPost}
+	p.outbox = &Outbox{Store: o.Store, Namespace: p.ns, Now: o.Now, SearchDelay: o.SearchDelay, DryRun: o.Settings.Projection.DryRun, AfterPost: o.AfterPost, Overtaken: p.overtaken}
 	return p, nil
 }
 
@@ -82,6 +86,9 @@ type Intent struct {
 	// Durable keeps the body in the intent record so Converge finishes a
 	// delivery whose caller is gone (tool calls).
 	Durable bool
+	// Stopped is the failed attempt an intent says its Work stopped at
+	// (OutboxItem.Stopped).
+	Stopped domain.ID
 }
 
 func (p *Projector) get(tx storage.Tx, key string, v any) (bool, error) {
@@ -119,7 +126,7 @@ func (p *Projector) Deliver(ctx context.Context, in Intent) (string, error) {
 	if !ValidKey(in.Issue) {
 		return "", storage.ErrInvalid
 	}
-	return p.outbox.Deliver(ctx, OutboxItem{ID: in.ID, Work: in.Work, Target: in.Issue, Body: in.Body, Durable: in.Durable, Derived: !in.Durable},
+	return p.outbox.Deliver(ctx, OutboxItem{ID: in.ID, Work: in.Work, Target: in.Issue, Body: in.Body, Durable: in.Durable || in.Stopped != "", Derived: !in.Durable || in.Stopped != "", Stopped: in.Stopped},
 		func(ctx context.Context, mark string) (Posted, error) {
 			return p.o.Service.PostComment(ctx, in.Issue, in.Body, Mark{Work: string(in.Work), Intent: mark})
 		},
@@ -163,6 +170,11 @@ type projected struct {
 	// scope (storage.EndedByMove). It may be in another scope than the
 	// entry, which alone can still say so on the issue.
 	moved bool
+	// failure is the latest attempt when it failed. settleFailures finds
+	// out what follows it: stopped when nothing does, or leave when that
+	// can't be said now and the issue stays as it is.
+	failure        *failure
+	stopped, leave bool
 }
 
 // MovedNotice is posted once on an issue whose Work ended because its entry
@@ -177,7 +189,7 @@ func (p *Projector) project(item projected, closed bool) (labels []string, state
 	if item.moved {
 		return nil, ""
 	}
-	return p.desired(item.work, item.latest, item.last, closed)
+	return p.desired(item, closed)
 }
 
 // declaration is an execution's declared turn (domain.TurnSchema): the
@@ -194,20 +206,21 @@ func (p *Projector) declaration(x *domain.Execution) (domain.TurnDeclaration, bo
 // state projects. Labels: the claimed label while the Work owns the issue
 // and at most one status label, absent while an attempt runs (the status
 // comes off while a turn runs). State: the declared status of the latest
-// finished attempt (done or help for completed or failed Work without one),
+// finished attempt (done for completed Work without one, and help for Work
+// that failed or stopped for good),
 // "claimed" before any, kept while a turn runs; cancelled Work leaves the
 // workflow status alone. latest is nil while the newest attempt is live;
 // last is the newest declared status whether or not an attempt is live.
 // It assumes the issue is open.
 func (p *Projector) Desired(w domain.Work, latest *domain.Execution, last string) (labels []string, state string) {
-	return p.desired(w, latest, last, false)
+	return p.desired(projected{work: w, latest: latest, last: last}, false)
 }
 
 // desired drops the claimed label from a completed Work's closed issue:
 // admission never claims a closed issue, and a reopening starts a new
 // generation, which is admitted with or without it.
-func (p *Projector) desired(w domain.Work, latest *domain.Execution, last string, closed bool) (labels []string, state string) {
-	l := p.o.Settings.Labels
+func (p *Projector) desired(item projected, closed bool) (labels []string, state string) {
+	l, w, last := p.o.Settings.Labels, item.work, item.last
 	if !closed || w.State != domain.WorkCompleted {
 		labels = append(labels, l.Claimed)
 	}
@@ -221,14 +234,14 @@ func (p *Projector) desired(w domain.Work, latest *domain.Execution, last string
 		return labels, last
 	}
 	status := ""
-	if d, ok := p.declaration(latest); ok {
+	if d, ok := p.declaration(item.latest); ok {
 		status = d.Status
 	}
 	if status == "" {
-		switch w.State {
-		case domain.WorkCompleted:
+		switch {
+		case w.State == domain.WorkCompleted:
 			status = "done"
-		case domain.WorkFailed:
+		case w.State == domain.WorkFailed, item.stopped:
 			status = "help"
 		}
 	}
@@ -277,6 +290,10 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 		out = pass{}
 		var cur changeCursor
 		if _, err := p.get(tx, worksCursor, &cur); err != nil {
+			return err
+		}
+		commented, comments, err := p.commentsSince(tx)
+		if err != nil {
 			return err
 		}
 		works, err := storage.LiveOrChanged(tx, storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope)}, cur.Since)
@@ -362,6 +379,8 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 			}
 			if item.moved {
 				item.intents = append(item.intents, Intent{ID: "moved/" + string(w.ID), Work: w.ID, Issue: issue, Body: MovedNotice})
+			} else if item.failure, err = p.failureInTx(tx, w, xs, commented, comments); err != nil {
+				return err
 			}
 			prev, ok := byIssue[issue]
 			switch {
@@ -467,8 +486,9 @@ func (p *Projector) converge(ctx context.Context, item projected) (applied strin
 	if target == "" || strings.EqualFold(strings.TrimSpace(issue.Status), target) {
 		return applied, closed, false, nil
 	}
-	if closed && item.work.State.Terminal() {
-		// A closed issue is never moved back by a terminal owner.
+	if closed && (item.work.State.Terminal() || item.stopped) {
+		// A closed issue is never moved back by a terminal owner, nor by one
+		// that stopped, perhaps while it took in the close.
 		return applied, closed, false, nil
 	}
 	return applied, closed, true, p.o.Service.Transition(ctx, item.issue, target)
@@ -501,6 +521,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 		}
 		return nil
 	}
+	p.settleFailures(ctx, items, &res, unsettled)
 	budget := limit
 	for _, item := range items {
 		if budget <= 0 {
@@ -536,7 +557,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 		}); err != nil {
 			return res, err
 		}
-		if superseded {
+		if superseded || item.leave && st.Work == item.work.ID {
 			continue
 		}
 		want := projectionDigest(p.project(item, st.Work == item.work.ID && st.Closed))
@@ -593,6 +614,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			res.Recovered++
 		case state == StatePosted:
 			res.Posted++
+		case state == StateOvertaken:
 		default:
 			unsettled[in.Work] = true // attempted: its search is not due yet
 		}
@@ -631,7 +653,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 		if intents >= limit {
 			break
 		}
-		if stop := deliver(Intent{ID: it.ID, Work: it.Work, Issue: it.Target, Body: it.Body, Durable: it.Durable}); stop != nil {
+		if stop := deliver(Intent{ID: it.ID, Work: it.Work, Issue: it.Target, Body: it.Body, Durable: it.Durable, Stopped: it.Stopped}); stop != nil {
 			return res, stop
 		}
 	}

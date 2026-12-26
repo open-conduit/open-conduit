@@ -62,9 +62,13 @@ It also reads each issue that unfinished Work owns and that listing left out, on
   The claimed label, and at most one of help, review or done, with none of those three while an attempt runs.
   The claimed label comes off once the Work has completed and its issue is closed.
   Failed and cancelled Work keep it.
+  Help is also the label and the status of Work whose latest run failed with nothing due to try it again.
 - **Workflow status**, only for the states the entry's `transitions` name.
 - **Neither feeds back as input.**
   An issue's Event leaves out the labels and statuses the extension manages.
+
+**Work that stopped for good gets one comment each time it does**, by the [same rules as on GitHub](../github-extension/#projections-and-marked-comments).
+No tracker route renews spent retries, so it doesn't ask for a comment.
 
 **Comments are posted once.**
 Each is recorded before it is sent and carries a mark, so one whose answer was lost is looked for before it is posted again.

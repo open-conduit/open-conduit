@@ -255,6 +255,12 @@ func TestConfigAndRouteValidation(t *testing.T) {
 	if err != nil || s.Transitions["review"] != "In Review" || s.ClosedHorizon != 24*time.Hour || s.Labels.Claimed != "agent-in-progress" {
 		t.Fatal(s, err)
 	}
+	for text, ok := range map[string]bool{"Ask in #web.": true, "": true, "  ": false, strings.Repeat("é", maxFailureText+1): false} {
+		c = Common{Namespace: "linear/eng", Scope: "eng", FailureComment: FailureComment{Text: text}}
+		if s, err := c.Settings("linear", nil, true); (err == nil) != ok || ok && s.FailureComment.Text != text {
+			t.Errorf("failure_comment of %d bytes: %+v %v", len(text), s.FailureComment, err)
+		}
+	}
 }
 
 // admit.authors names the service's kinds of author, or "*". A list that is

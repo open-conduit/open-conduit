@@ -352,7 +352,7 @@ They are set again when the state changes, and every `verify_seconds` while the 
   Failed Work keeps it, as does Work cancelled after it was admitted.
 - An issue held by `settings.admission_limit` has Work but no claimed label until a place frees ([admission](../execution-scheduling/#admission)).
   Another Open Conduit on the same repository has only the label to go on, so it can claim an issue held here.
-- **Status** labels come from what the agent declared at the end of its turn, else `done` for completed Work and `help` for failed Work.
+- **Status** labels come from what the agent declared at the end of its turn, else `done` for completed Work, and `help` for failed Work or Work whose latest run failed with nothing due to try it again (`state.retry`).
   None is shown while an attempt runs, and Work waiting on something carries `scheduled` instead.
 
 **Comments are posted once.**
@@ -367,6 +367,13 @@ If GitHub's answer is lost, the extension looks for the marker before it posts a
 - **The same request with different text** is refused as `intent_conflict`.
 
 **An issue still open when its Work completes gets one notice**: the agent has finished, a comment won't reach one, and claiming the issue by hand, or closing and reopening it, brings one back.
+
+**Work that stopped for good gets one comment each time it does**, on its issue or its own PR, in the entry's `failure_comment` words if it has any.
+
+- It never repeats the error.
+- It isn't posted if the agent declared a status or a comment before it failed, or once the Work has started again.
+- Held Work's issue is left as it is until the hold is off.
+- A failure from before the first pass that could comment gets the label alone, so an upgrade, or turning the comment back on, is silent about old issues.
 
 **Reactions** acknowledge what was heard: `+1` for each human comment delivered to Work.
 

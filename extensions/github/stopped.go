@@ -1,0 +1,254 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extension/inproc"
+	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+// Work that stopped for good (issue #1682). A run that failed leaves its Work
+// ready, so the state alone can't tell a run about to be tried again from one
+// nothing will try. What follows a failure is the runtime's (Host.Retry).
+// When nothing does, the issue gets the help label, as when an agent asks for
+// help itself, and one comment for each time: the agent can't leave one when
+// what failed is its model. A PR's own Work has no labels, so its PR gets the
+// comment alone.
+
+// RetryFunc is what the runtime will do about a Work's latest failed attempt
+// (inproc.Host.Retry).
+type RetryFunc func(ctx context.Context, work domain.ID) (inproc.RetryStatus, bool, error)
+
+// HoldFunc is what keeps a Work from starting (inproc.Host.Hold).
+type HoldFunc func(ctx context.Context, work domain.ID) (inproc.HoldStatus, bool, error)
+
+// StoppedNotice is left when an agent's run failed and nothing will try it
+// again, and RetryNotice follows it where a comment does. It never says what
+// failed: the repository may be public, and an error can hold a path, a host
+// name or a provider's message.
+const (
+	StoppedNotice = "I stopped before I finished this, and I won't try again by myself. Someone who runs me can see why."
+	RetryNotice   = " To have me try again, comment here."
+)
+
+// FailureComment is the comment left on an issue or PR when its agent's run
+// failed and nothing will try it again: StoppedNotice, or Text in its place.
+type FailureComment struct {
+	Disabled bool   `json:"disabled,omitempty"`
+	Text     string `json:"text,omitempty"`
+}
+
+// maxFailureText bounds FailureComment.Text, in characters.
+const maxFailureText = 3000
+
+func (c FailureComment) validate() error {
+	if c.Text != "" && strings.TrimSpace(c.Text) == "" || utf8.RuneCountInString(c.Text) > maxFailureText {
+		return errors.New("failure_comment.text must be 1-3000 characters")
+	}
+	return nil
+}
+
+// failuresKey keys the time from which a failure gets a comment.
+const failuresKey = "failures/since"
+
+// commentsSince is the time from which a failure gets a comment: the first
+// pass that could leave one. So neither an upgrade to a version that comments
+// nor turning the comment back on writes on every issue whose agent stopped
+// long ago. ok is false while no comment is left.
+func (p *Projector) commentsSince(tx storage.Tx) (since time.Time, ok bool, err error) {
+	if p.o.Settings.Projection.DryRun {
+		return time.Time{}, false, nil
+	}
+	var cur changeCursor
+	found, err := p.get(tx, failuresKey, &cur)
+	switch {
+	case err != nil:
+		return time.Time{}, false, err
+	case p.o.Settings.FailureComment.Disabled:
+		if found {
+			err = tx.Delete(p.ns, failuresKey)
+		}
+		return time.Time{}, false, err
+	case !found:
+		cur.Since = p.o.Now().UTC()
+		err = p.put(tx, failuresKey, cur)
+	}
+	return cur.Since, err == nil, err
+}
+
+// failure is a Work's latest attempt when it failed without a status of the
+// agent's own, which would say how things stand better than this can.
+type failure struct {
+	execution domain.ID
+	// comment is whether to say so, once it is known to have stopped the
+	// Work for good, and renews whether a comment gives the Work its retries
+	// back.
+	comment, renews bool
+}
+
+// failureInTx is w's failure, nil when its latest attempt of xs (in order)
+// didn't fail or declared a status. since is commentsSince's, with say its ok.
+func (p *Projector) failureInTx(tx storage.Tx, w domain.Work, xs []domain.Execution, since time.Time, say bool) (*failure, error) {
+	if len(xs) == 0 || w.State != domain.WorkReady && w.State != domain.WorkFailed {
+		return nil, nil
+	}
+	x := xs[len(xs)-1]
+	d, _ := declaration(&x)
+	if x.State != domain.ExecutionFailed || d.Status != "" {
+		return nil, nil
+	}
+	f := &failure{execution: x.ID}
+	at := x.UpdatedAt
+	if x.FinishedAt != nil {
+		at = *x.FinishedAt
+	}
+	if !say || at.Before(since) || strings.TrimSpace(d.Comment) != "" {
+		return f, nil
+	}
+	// One already recorded is posted, or finished from its record.
+	recorded, err := p.get(tx, "intent/"+digest(stoppedID(x.ID))[:40], &intentRecord{})
+	if err != nil || recorded {
+		return f, err
+	}
+	f.comment = true
+	f.renews, err = p.commentRenewsInTx(tx, w)
+	return f, err
+}
+
+// commentRenewsInTx reports whether a comment on w's issue or PR, by someone
+// admit.authors admits, gives w its retries back once they are spent: what the
+// first of its scope's `github` routes to take one decides.
+func (p *Projector) commentRenewsInTx(tx storage.Tx, w domain.Work) (bool, error) {
+	if w.State.Terminal() {
+		return false, nil
+	}
+	scope, err := tx.Scope(w.ScopeID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if scope.Routes, err = scopeRoutesInTx(tx, w.ScopeID); err != nil {
+		return false, err
+	}
+	data, err := json.Marshal(CommentPayload{Kind: KindIssue, Body: "try again", Standing: StandingAuthor})
+	if err != nil {
+		return false, err
+	}
+	for _, k := range w.CorrelationKeys {
+		if k.Source != p.o.Settings.Namespace {
+			continue
+		}
+		e := domain.Event{Type: TypeCommentHuman, Source: k.Source, CorrelationKey: &k, Data: domain.Payload{Schema: SchemaComment, Data: data}}
+		for _, r := range scope.Routes {
+			if r.Handler != Type {
+				continue
+			}
+			d, err := Route{}.match(context.Background(), extension.RouteInput{Event: domain.AcceptedEvent{Event: e}, Scope: scope, Work: &w, Route: r})
+			if err == nil && d.Match {
+				return d.Renew && d.Deliver != extension.DeliverNone, nil
+			}
+		}
+		return false, nil
+	}
+	return false, nil
+}
+
+func stoppedID(execution domain.ID) string { return "stopped/" + string(execution) }
+
+// stopped asks the host whether execution, w's failed attempt, is how w ended
+// for good: nothing is due to try it again. spent says its retries are what
+// ran out, which a comment can renew.
+func (p *Projector) stopped(ctx context.Context, w domain.Work, execution domain.ID) (stopped, spent bool, err error) {
+	if w.State == domain.WorkFailed {
+		return true, false, nil
+	}
+	if w.State != domain.WorkReady || p.o.Retry == nil {
+		return false, false, nil
+	}
+	r, ok, err := p.o.Retry(ctx, w.ID)
+	if err != nil {
+		return false, false, unsupported(err)
+	}
+	// Not blocked, or another attempt's: the next attempt is starting.
+	return ok && r.Execution == execution && r.Blocked && r.EligibleAt.IsZero(), r.Exhausted, nil
+}
+
+// held reports whether something holds w.
+func (p *Projector) held(ctx context.Context, w domain.Work) (bool, error) {
+	if p.o.Hold == nil {
+		return false, nil
+	}
+	_, held, err := p.o.Hold(ctx, w.ID)
+	return held, unsupported(err)
+}
+
+// unsupported drops the error of a host too old to be asked, which has
+// nothing to say rather than a fault to report.
+func unsupported(err error) error {
+	if protocol.ErrorCode(err) == protocol.CodeUnsupported {
+		return nil
+	}
+	return err
+}
+
+// settleFailures marks each of items whose failed run stopped its Work for
+// good, and adds the comment that says so. One the host holds, or can't be
+// asked about now, is left as its issue shows it.
+func (p *Projector) settleFailures(ctx context.Context, items []projected, res *ProjectionResult, unsettled map[domain.ID]bool) {
+	for i := range items {
+		item := &items[i]
+		f := item.failure
+		if f == nil {
+			continue
+		}
+		stopped, spent, err := p.stopped(ctx, item.work, f.execution)
+		held := false
+		if err == nil && stopped {
+			held, err = p.held(ctx, item.work)
+		}
+		if err != nil {
+			res.Codes = append(res.Codes, "retry:"+errorCode(err))
+			unsettled[item.work.ID] = true
+		}
+		item.leave = err != nil || held
+		if item.stopped = stopped && !item.leave; !item.stopped || !f.comment {
+			continue
+		}
+		body := p.o.Settings.FailureComment.Text
+		if body == "" {
+			body = StoppedNotice
+			if spent && f.renews {
+				body += RetryNotice
+			}
+		}
+		item.intents = append(item.intents, Intent{ID: stoppedID(f.execution), Work: item.work.ID, Number: item.number, Body: body, Durable: true, Derived: true, Stopped: f.execution})
+	}
+}
+
+// overtaken reports whether in says that Work stopped which has started again
+// since, so that saying so now would be wrong.
+func (p *Projector) overtaken(ctx context.Context, in Intent) (bool, error) {
+	if in.Stopped == "" {
+		return false, nil
+	}
+	var w domain.Work
+	if err := p.transact(ctx, func(tx storage.Tx) error {
+		var err error
+		w, err = tx.Work(in.Work)
+		return err
+	}); err != nil {
+		return false, err
+	}
+	stopped, _, err := p.stopped(ctx, w, in.Stopped)
+	return !stopped, err
+}

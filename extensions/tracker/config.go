@@ -114,6 +114,9 @@ type Common struct {
 	// settings.reconcile_seconds), from 1 up to closed_horizon_hours.
 	ReconcileSeconds int        `json:"reconcile_seconds,omitempty"`
 	Projection       Projection `json:"projection,omitempty"`
+	// FailureComment is what the entry says on an issue whose agent failed
+	// and won't try again.
+	FailureComment FailureComment `json:"failure_comment,omitempty"`
 	// WebhookSecret names a selected scope secret used to verify deliveries.
 	WebhookSecret string `json:"webhook_secret,omitempty"`
 	// ManageWebhook lets the host create or re-point the tracker's webhook
@@ -136,6 +139,7 @@ type Settings struct {
 	ClosedHorizon  time.Duration
 	Reconcile      time.Duration
 	Projection     Projection
+	FailureComment FailureComment
 	VerifyInterval time.Duration
 	WebhookSecret  string
 	ManageWebhook  bool
@@ -156,7 +160,7 @@ func (c Common) Settings(typ string, secretNames []string, checkSecrets bool) (S
 		return s, fmt.Errorf("%s extension: scope must be a scope id", typ)
 	}
 	s = Settings{Type: typ, Namespace: c.Namespace, Scope: c.Scope, Labels: DefaultLabels(), ClosedHorizon: 168 * time.Hour,
-		Projection: c.Projection, VerifyInterval: 15 * time.Minute, WebhookSecret: c.WebhookSecret, ManageWebhook: c.ManageWebhook,
+		Projection: c.Projection, FailureComment: c.FailureComment, VerifyInterval: 15 * time.Minute, WebhookSecret: c.WebhookSecret, ManageWebhook: c.ManageWebhook,
 		Transitions: map[string]string{}}
 	var err error
 	if s.Authors, err = c.Admit.parse(typ); err != nil {
@@ -201,6 +205,9 @@ func (c Common) Settings(typ string, secretNames []string, checkSecrets bool) (S
 			return s, fmt.Errorf("%s extension: projection.verify_seconds must be 10-86400", typ)
 		}
 		s.VerifyInterval = time.Duration(c.Projection.VerifySeconds) * time.Second
+	}
+	if err := c.FailureComment.validate(); err != nil {
+		return s, fmt.Errorf("%s extension: %w", typ, err)
 	}
 	if c.ManageWebhook && c.WebhookSecret == "" {
 		return s, fmt.Errorf("%s extension: manage_webhook needs webhook_secret", typ)

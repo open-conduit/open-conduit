@@ -442,6 +442,7 @@ Extension entry `config`:
 | `branch_pattern` | `^agent/issue-(\d+)$` |  |
 | `preview_pattern` | `deploy-preview` |  |
 | `projection` |  | disabled, verify_seconds (default 900), dry_run |
+| `failure_comment` |  | the comment left on an issue or pull request when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none |
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the repository webhook at the listener's public URL (needs admin) |
 | `base_branch` |  |  |
@@ -512,6 +513,7 @@ Extension entry `config`:
 | `closed_horizon_hours` | `168` | how long closed issues stay observed |
 | `reconcile_seconds` |  | this entry's reconcile interval, up to closed_horizon_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer |
 | `projection` |  | disabled, verify_seconds (default 900), dry_run |
+| `failure_comment` |  | the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none |
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the service webhook at the listener's public URL (needs admin) |
 | `projects` |  | Required. project keys (PROJ) |
@@ -554,6 +556,7 @@ Extension entry `config`:
 | `closed_horizon_hours` | `168` | how long closed issues stay observed |
 | `reconcile_seconds` |  | this entry's reconcile interval, up to closed_horizon_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer |
 | `projection` |  | disabled, verify_seconds (default 900), dry_run |
+| `failure_comment` |  | the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none |
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the service webhook at the listener's public URL (needs admin) |
 | `teams` |  | Required. team keys (ENG) |
