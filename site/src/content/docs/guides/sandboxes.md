@@ -249,13 +249,15 @@ The policy is exactly what runs get:
 
 | Field | What it grants |
 | --- | --- |
-| `write` | Paths a run may write. Its workspace is `{workspace}`. Claude Code also needs its config directory (below). |
+| `write` | Paths a run may write. Its workspace is `{workspace}`. Claude Code also needs its config directory (below). Give real paths, not symbolic links (below). |
 | `read.deny` | Paths a run may not read, on top of the credentials Open Conduit denies anyway (below). `read.allow` makes exceptions beneath a deny, or lifts one of Open Conduit's. |
 | `network.allow` | Hosts a run may reach (`github.com`, `*.githubusercontent.com`). Everything else is refused. |
 | `sockets` | Unix sockets a run may use. `{toolbelt}` is the run's own toolbelt, which the agent needs. Listing a socket Open Conduit hides lifts it. |
 | `unix_sockets` | Set it to `"all"` on Linux, which can't allow a socket by path. Any socket a run can see is then usable, so the daemon gives each run a socket of its own and hides the sockets that lead out of the sandbox (below). |
 
 `{run}` names the run's own directory. Paths start with `/`, `~/` or a placeholder.
+
+**Each path in `write` must be the real one.** A run is refused with `sandbox_unavailable` when a path is a symbolic link, or goes through a link inside another path in `write`, because a run could point that link somewhere else for the next one. The message names the link and the path to use instead. Links above your paths are fine, so `/tmp/build` works on macOS, where `/tmp` is itself a link. To grant the whole of `/tmp` there, write `/private/tmp`.
 
 Unlike a container, a process sandbox reads broadly by default. **Open Conduit denies the common credentials unless the policy lifts one:** `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.config/gh`, `~/.docker/config.json`, `~/.netrc`, `~/.git-credentials` and, on macOS, the login keychain (`~/Library/Keychains`), which would otherwise hand a run your gh token and every `keyring:` secret. On Linux with `"unix_sockets": "all"` it also hides your runtime directory (`$XDG_RUNTIME_DIR`, with the user bus that `systemd-run --user` would use to run anything outside the sandbox, rootless Docker and podman, and gpg-agent), your ssh agent (`$SSH_AUTH_SOCK`), the Docker, containerd and podman sockets and the system bus. List any other credential you keep in `read.deny`.
 
@@ -278,7 +280,7 @@ A sandbox that can't be enforced runs nothing. The run fails with a reason, and 
 | Reason | Meaning | Fix |
 | --- | --- | --- |
 | `sandbox_denied` | The run needed a path, host or socket the policy doesn't grant, which the reason names. Or the policy reached into Open Conduit's state, or the workspace holds a hard link to a file outside it. | Grant what it names, if you mean to. A policy can never grant Open Conduit's state. |
-| `sandbox_unavailable` | The sandbox couldn't be set up. srt is missing or too old. The kernel won't isolate. Docker is unreachable. The gateway image is missing. A doctor check is failing. | Run `open-conduit doctor` and follow its fix. |
+| `sandbox_unavailable` | The sandbox couldn't be set up. srt is missing or too old. The kernel won't isolate. Docker is unreachable. The gateway image is missing. A doctor check is failing. Or a path in `write` is a symbolic link, which the reason names. | Run `open-conduit doctor` and follow its fix. |
 | `container_running` | A container from an earlier attempt of the same run is still running. | Open Conduit stops it before a retry. If it doesn't, stop the run from the terminal UI. |
 | `sandbox_config`, `sandbox_workspace`, `sandbox_conflict` | `config check` refused the binding: no config directory of its own for sandboxed Claude Code, a workspace that isn't a `clone` or uses `setup`, or both `sandbox` and `container`. | The diagnostic names the field. |
 | `container_grant` | `config check` refused the binding: its container's grant leaves out something its executor needs at every launch, such as the model's API host in `network.allow` or `{workspace}` in `write`. Every run would fail with `sandbox_denied`. | Add what the diagnostic names to the field it points at. |

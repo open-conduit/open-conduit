@@ -188,22 +188,19 @@ func (p *Provider) Plan(ctx context.Context, _ extension.ResourceOwner, policy e
 		return extension.SandboxPlan{}, err
 	}
 	paths := policy.Paths
-	home, _ := os.UserHomeDir()
 	expand := func(list []string) []string {
 		var out []string
-		for _, s := range list {
-			s = strings.NewReplacer("{workspace}", paths.Workspace, "{run}", paths.Run, "{toolbelt}", paths.Toolbelt).Replace(s)
-			if s == "~" || strings.HasPrefix(s, "~/") {
-				s = home + s[1:]
-			}
-			if s != "" && filepath.IsAbs(s) {
-				out = append(out, extension.CanonicalPath(s))
-			}
+		for _, s := range absolute(list, paths) {
+			out = append(out, extension.CanonicalPath(s))
 		}
 		return out
 	}
 	run := extension.CanonicalPath(paths.Run)
-	grants := append(expand(pol.Write), run)
+	grants, err := writeGrants(absolute(pol.Write, paths), run, paths)
+	if err != nil {
+		return extension.SandboxPlan{}, err
+	}
+	grants = append(grants, run)
 	readAllow := expand(pol.Read.Allow)
 	sockets := expand(pol.Sockets)
 	if len(sockets) > 0 && o.GOOS == "linux" && pol.UnixSockets != "all" {

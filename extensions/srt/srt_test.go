@@ -445,6 +445,64 @@ func TestPlanHoldsPaths(t *testing.T) {
 	})
 }
 
+// TestPlanRefusesALinkedWrite: a write entry that is a symbolic link, or is
+// reached through one the run could replace, is refused by name with the path
+// to use instead, and that path is granted. A link above every entry is
+// followed, as macOS's /tmp and /var must be.
+func TestPlanRefusesALinkedWrite(t *testing.T) {
+	l := newLab(t, "")
+	root := filepath.Dir(l.state)
+	at := func(p string) string { return filepath.Join(root, p) }
+	for _, d := range []string{"granted", "real/deep", "state/ws/kept"} {
+		if err := os.MkdirAll(at(d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{"link": "real", "granted/in": "../real", "state/ws/cache": "kept"} {
+		if err := os.Symlink(to, at(link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := func(entries ...string) (settings, error) {
+		write, _ := json.Marshal(append([]string{"{workspace}"}, entries...))
+		_, err := l.provider("darwin").Plan(context.Background(), extension.ResourceOwner{}, l.policy(strings.Replace(policy, `["{workspace}"]`, string(write), 1)), l.needs(), l.launch())
+		var s settings
+		if err == nil {
+			raw, _ := os.ReadFile(filepath.Join(l.records, "srt.json"))
+			_ = json.Unmarshal(raw, &s)
+		}
+		return s, err
+	}
+	for _, c := range []struct {
+		name  string
+		write []string
+		// link is the one the refusal names, and use the path it says to put
+		// in the policy, which leads to real.
+		link, use, real string
+	}{
+		{"a link", []string{at("link")}, at("link"), at("real"), at("real")},
+		{"through a link in another entry", []string{at("granted"), at("granted/in/deep")}, at("granted/in"), at("real/deep"), at("real/deep")},
+		{"a link in the workspace", []string{"{workspace}/cache"}, at("state/ws/cache"), "{workspace}/kept", at("state/ws/kept")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := plan(c.write...)
+			if !errors.Is(err, extension.ErrSandboxUnavailable) || !strings.Contains(err.Error(), "symbolic link "+c.link+";") || !strings.Contains(err.Error(), "put the real path, "+c.use+",") {
+				t.Fatalf("%v, want sandbox_unavailable that names %s and says to use %s", err, c.link, c.use)
+			}
+			s, err := plan(append(c.write[:len(c.write)-1:len(c.write)-1], c.use)...)
+			if err != nil || !has(paths(s.Filesystem.AllowWrite), c.real) {
+				t.Errorf("with the real path: %v, granted %q", err, paths(s.Filesystem.AllowWrite))
+			}
+		})
+	}
+	t.Run("a link above every entry", func(t *testing.T) {
+		s, err := plan(at("link/deep"))
+		if err != nil || !has(paths(s.Filesystem.AllowWrite), at("real/deep")) {
+			t.Errorf("%v, granted %q", err, paths(s.Filesystem.AllowWrite))
+		}
+	})
+}
+
 // TestPlanTerminalAndLoopback: on macOS a process that needs terminals, or to
 // listen on loopback, is refused unless the policy grants it, and only that
 // grant opens them. On Linux it has both of its own, so it needs no grant.
