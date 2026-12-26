@@ -438,7 +438,7 @@ func TestSetupCommand(t *testing.T) {
 	// Negative control: an executor nobody offers a launch for is refused,
 	// naming the ones that do.
 	_, err := bootstrap.SetupCommand(bootstrap.SetupOptions{Agent: "aider", ConfigPath: filepath.Join(dir, "config.json"), StateDir: state, Binary: fake})
-	if err == nil || !strings.Contains(err.Error(), "claude-code (or claude)") || !strings.Contains(err.Error(), "codex") {
+	if err == nil || !strings.Contains(err.Error(), "claude-code (or claude)") || !strings.Contains(err.Error(), "codex") || !strings.Contains(err.Error(), "antigravity (or agy)") {
 		t.Fatalf("unknown agent: %v", err)
 	}
 }
@@ -475,6 +475,35 @@ func TestSetupCommandCodex(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(state, "playbooks", "setup")); err == nil {
 		t.Fatal("a Claude Code plugin was written for codex")
+	}
+}
+
+// init --with agy asks the antigravity package: the Antigravity CLI with the
+// setup guide as its first message, in the mode its owner chose for it, and
+// with the same environment rules.
+func TestSetupCommandAntigravity(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "agy")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	placeSetup(t, dir)
+	releaseLayout(t)
+	launch, err := bootstrap.SetupCommand(bootstrap.SetupOptions{Agent: "agy", ConfigPath: filepath.Join(dir, "config.json"), StateDir: filepath.Join(dir, "state"), Cwd: dir, Bin: "/opt/bin/open-conduit", Binary: fake,
+		Environ: []string{"PATH=/usr/bin", "OS_TOKEN=leak", "OPEN_CONDUIT_CONFIG=/elsewhere"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := launch.Cmd
+	if launch.Title != "Antigravity" || len(cmd.Args) != 3 || cmd.Args[0] != fake || cmd.Args[1] != "--prompt-interactive" {
+		t.Fatalf("launch: %s %q", launch.Title, cmd.Args)
+	}
+	if guide := cmd.Args[2]; strings.HasPrefix(guide, "---") || !strings.Contains(guide, "/opt/bin/open-conduit init") || strings.Contains(guide, "{{bin}}") {
+		t.Fatalf("guide: %.300s", guide)
+	}
+	env := strings.Join(cmd.Env, "\n")
+	if strings.Contains(env, "OS_TOKEN") || strings.Contains(env, "/elsewhere") || !strings.Contains(env, "OPEN_CONDUIT_CONFIG="+filepath.Join(dir, "config.json")) {
+		t.Fatalf("env: %s", env)
 	}
 }
 

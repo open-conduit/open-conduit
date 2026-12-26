@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	antigravityext "github.com/open-conduit/open-conduit/extensions/antigravity/pkg"
 	"github.com/open-conduit/open-conduit/extensions/aws"
 	bitbucketext "github.com/open-conduit/open-conduit/extensions/bitbucket/pkg"
 	chatcompletionsext "github.com/open-conduit/open-conduit/extensions/chatcompletions/pkg"
@@ -65,6 +66,7 @@ var runnable = map[string]struct {
 	"claude-code":      {claudecodeext.Main, claudecodeext.Manifest, nil, true},
 	"cloudflared":      {tunnelext.Main(tunnel.Cloudflared), func() protocol.Manifest { return tunnelext.Manifest(tunnel.Cloudflared) }, nil, true},
 	"codex":            {codexext.Main, codexext.Manifest, nil, true},
+	"antigravity":      {antigravityext.Main, antigravityext.Manifest, nil, true},
 	"docker":           {dockerext.Main, dockerext.Manifest, nil, true},
 	"git":              {gitext.Main, gitext.Manifest, nil, true},
 	"github":           {githubext.Main, githubext.Manifest, githubext.Playbooks, true},

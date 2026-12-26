@@ -10,11 +10,11 @@ Open Conduit ships two commands, kept side by side:
 - `open-conduit` is the daemon and operator client.
 - `os` is the small toolbelt that shell commands call from inside a run. The daemon looks for it beside its own executable.
 
-Homebrew, the release archives and the install script also carry the extension packages beside the binaries, in `extensions/`: the first-party integrations, executors and providers (GitHub, Slack, Linear, Jira, Claude Code, the [Codex executor](/open-conduit/guides/codex/), the [Chat Completions executor](/open-conduit/guides/chat-completions/), the [MCP bridge](/open-conduit/guides/mcp-servers/), the shell executor and the rest), and the setup assistant in `extensions/setup/`, which runs `init --with claude` (or `--with codex`) and the browser setup and gives a fresh install its first configuration. A build [from source](#from-source) installs them one by one.
+Homebrew, the release archives and the install script also carry the extension packages beside the binaries, in `extensions/`: the first-party integrations, executors and providers (GitHub, Slack, Linear, Jira, Claude Code, the [Codex executor](/open-conduit/guides/codex/), the [Antigravity executor](/open-conduit/guides/antigravity/), the [Chat Completions executor](/open-conduit/guides/chat-completions/), the [MCP bridge](/open-conduit/guides/mcp-servers/), the shell executor and the rest), and the setup assistant in `extensions/setup/`, which runs `init --with claude` (or `--with codex`) and the browser setup and gives a fresh install its first configuration. A build [from source](#from-source) installs them one by one.
 
 A release build sends anonymous usage telemetry: a daily count of runs and the scopes and first-party extensions in use. [Usage telemetry](/open-conduit/reference/telemetry/) lists exactly what is sent; `open-conduit serve --no-telemetry` or `DO_NOT_TRACK=1` turns it off.
 
-You also need the CLIs of the services you use: a coding agent for agent bindings, either [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or the [Codex CLI](https://developers.openai.com/codex/cli), installed and signed in, and optionally the GitHub CLI (`gh`), whose login is the default GitHub credential.
+You also need the CLIs of the services you use: a coding agent for agent bindings, [Claude Code](https://docs.anthropic.com/en/docs/claude-code), the [Codex CLI](https://developers.openai.com/codex/cli) or Google's [Antigravity CLI](https://antigravity.google/docs/cli/headless/), installed and signed in, and optionally the GitHub CLI (`gh`), whose login is the default GitHub credential.
 
 ## Homebrew
 
@@ -48,11 +48,11 @@ You need Go 1.24.2 or later, Git and Make:
 git clone https://github.com/open-conduit/open-conduit.git
 cd open-conduit
 make build                 # writes bin/open-conduit and bin/os
-make packages              # builds each package into dist/packages/NAME: setup, github, slack, claude-code, codex, shell and the rest
+make packages              # builds each package into dist/packages/NAME: setup, github, slack, claude-code, codex, antigravity, shell and the rest
 cp bin/open-conduit bin/os /usr/local/bin/   # or anywhere on your PATH, side by side
 open-conduit extension install dist/packages/setup
 open-conduit extension install dist/packages/github        # and each other package you use,
-open-conduit extension install dist/packages/claude-code   # such as codex to run agents on Codex
+open-conduit extension install dist/packages/claude-code   # or codex or antigravity, to run agents on those
 ```
 
 ## Upgrading
@@ -70,4 +70,4 @@ A Homebrew install belongs to Homebrew: `upgrade` tells you to run `brew upgrade
 
 The web view says when a newer release is out, in the status line along the bottom, and its Update page installs it the same way for an admin (see [the web view](/open-conduit/guides/operating/#the-web-view)).
 
-Next: the [quick start](/open-conduit/start/quick-start/) takes you from here to an agent working one GitHub issue you chose. To have an agent set it up with you instead, run `open-conduit init --with claude` (or `--with codex`), or [set it up in the browser](/open-conduit/start/quick-start/#set-it-up-in-the-browser).
+Next: the [quick start](/open-conduit/start/quick-start/) takes you from here to an agent working one GitHub issue you chose. To have an agent set it up with you instead, run `open-conduit init --with claude` (or `--with codex`, or `--with agy`), or [set it up in the browser](/open-conduit/start/quick-start/#set-it-up-in-the-browser).

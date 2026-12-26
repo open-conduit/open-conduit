@@ -51,7 +51,11 @@ func TestFakeAgentScriptsShortenTheRaceExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, path := range map[string]string{"shell": shell.Path, "claude": claude.Path, "codex": codex.Path} {
+	agy, err := FakeAntigravity(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{"shell": shell.Path, "claude": claude.Path, "codex": codex.Path, "agy": agy.Path} {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

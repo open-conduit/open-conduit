@@ -30,9 +30,8 @@ import (
 const agentExecutor = "claude-code"
 
 // AgentExecutors are the coding-agent executors an agent binding can name,
-// the default first: Claude Code (in the daemon) and the Codex CLI (the
-// bundled codex package).
-var AgentExecutors = []string{agentExecutor, "codex"}
+// the default first: Claude Code, the Codex CLI and the Antigravity CLI.
+var AgentExecutors = []string{agentExecutor, "codex", "antigravity"}
 
 // capabilityCheck reports, for each scope a GitHub entry claims issues for:
 // no `github` route, an agent binding without the GitHub tools, scheduled

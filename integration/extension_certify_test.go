@@ -263,6 +263,7 @@ func TestCertificationFirstPartyPackages(t *testing.T) {
 		// its own and the daemon's tests cover; no criterion reaches them.
 		{"mcp", "", nil},
 		{"codex", "", []string{"executor.conformance", "executor.inject", "executor.controls", "executor.resource_mode"}},
+		{"antigravity", "", []string{"executor.conformance", "executor.inject", "executor.controls", "executor.resource_mode"}},
 		// The Chat Completions executor, against the fake endpoint its
 		// fixture command serves.
 		{"chat-completions", "", []string{"executor.conformance", "executor.inject", "executor.controls"}},

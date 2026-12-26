@@ -131,17 +131,19 @@ func TestGitHubSetupFlags(t *testing.T) {
 	if err = json.Unmarshal(r.Scope, &s); err != nil || s.ID != "my-repo" || len(s.Routes) != 2 || s.Bindings[0]["executor"] != "claude-code" {
 		t.Fatalf("%v %s", err, r.Scope)
 	}
-	// --executor codex: the same binding on the Codex executor, its
+	// --executor: the same binding on another agent's executor, its
 	// playbook from the host's directory, so nothing else changes.
-	if r, err = setup.Setup(context.Background(), h, []string{"--repo", "acme/web", "--no-workspace", "--executor", "codex"}); err != nil {
-		t.Fatal(err)
-	}
-	s = scopeShape{}
-	if err = json.Unmarshal(r.Scope, &s); err != nil || s.Bindings[0]["executor"] != "codex" || s.Bindings[0]["config"].(map[string]any)["playbook"] != gh.Playbook {
-		t.Fatalf("%v %s", err, r.Scope)
-	}
-	if !strings.Contains(strings.Join(r.Summary, "\n"), "agent      codex") {
-		t.Fatalf("summary: %v", r.Summary)
+	for _, executor := range []string{"codex", "antigravity"} {
+		if r, err = setup.Setup(context.Background(), h, []string{"--repo", "acme/web", "--no-workspace", "--executor", executor}); err != nil {
+			t.Fatal(err)
+		}
+		s = scopeShape{}
+		if err = json.Unmarshal(r.Scope, &s); err != nil || s.Bindings[0]["executor"] != executor || s.Bindings[0]["config"].(map[string]any)["playbook"] != gh.Playbook {
+			t.Fatalf("%v %s", err, r.Scope)
+		}
+		if !strings.Contains(strings.Join(r.Summary, "\n"), "agent      "+executor) {
+			t.Fatalf("summary: %v", r.Summary)
+		}
 	}
 }
 

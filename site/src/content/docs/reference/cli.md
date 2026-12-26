@@ -46,7 +46,7 @@ The flags that go before a command are in open-conduit help flags.
 Usage: open-conduit try [TASK] [--dir DIR] [--with AGENT] [--web-addr 127.0.0.1:PORT]
 
 Watch a coding agent do one small task before you connect anything. You need the agent's CLI
-(Claude Code or Codex), installed and signed in, and nothing else.
+(Claude Code, Codex or Antigravity), installed and signed in, and nothing else.
 
 It says what the agent may do and asks before it starts. Then it runs a daemon with a config and
 state of its own in a temporary directory, gives the agent the task, prints what the agent does, and
@@ -57,8 +57,8 @@ Ctrl-C stops everything and removes the directory.
                          and carry on)
   --dir DIR              the folder the agent works in, which is yours and stays (default: an empty
                          one in the temporary directory, removed with it)
-  --with AGENT           the agent to use, such as claude or codex (default: the first whose CLI is
-                         installed)
+  --with AGENT           the agent to use, such as claude, codex or agy (default: the first whose
+                         CLI is installed)
   --web-addr ADDR        where the web view listens (default: a free port on 127.0.0.1)
 ```
 
@@ -70,9 +70,11 @@ Usage: open-conduit init TYPE [flags]
 
 init TYPE adds one scope to the config: where work comes from, the agent that
 does it and what that agent may do. init --with starts an executor's CLI on the
-setup guide, to set it up with you (--with claude, --with codex).
+setup guide, to set it up with you (--with claude, --with codex, --with agy).
 
 Types (from the registered extensions):
+  antigravity  add a scope where Antigravity does tasks you give it by hand, in
+               a folder (package antigravity 0.1.0)
   claude-code  add a scope where Claude Code does tasks you give it by hand, in
                a folder (package claude-code 0.1.0)
   codex        add a scope where Codex does tasks you give it by hand, in a
@@ -90,7 +92,27 @@ Types (from the registered extensions):
                issues (package sns 0.1.0)
 
 To see what a type's flags do: open-conduit init TYPE --help, for example
-  open-conduit init claude-code --help
+  open-conduit init antigravity --help
+```
+
+#### `open-conduit init antigravity`
+
+```text
+Usage: open-conduit init antigravity [--dir DIR] [--scope ID] [--config PATH]
+         [--force] [--dry-run]
+
+add a scope where Antigravity does tasks you give it by hand, in a folder
+(package antigravity 0.1.0)
+
+  --dir DIR               the folder the agent works in: a DIR that exists; left
+                          out, the current directory
+  --scope ID              the ID to give the scope this adds (default tasks)
+
+Flags every type takes:
+  --config PATH           the config file to add the scope to; left out, it is
+                          the one open-conduit config path prints
+  --force                 replace a scope that has the same ID
+  --dry-run               print the config it would save, and save nothing
 ```
 
 #### `open-conduit init claude-code`
@@ -137,8 +159,8 @@ Flags every type takes:
 
 ```text
 Usage: open-conduit init github [--repo OWNER/NAME] [--require LABEL]
-         [--checkout DIR | --no-workspace] [--executor claude-code|codex]
-         [--holds] [--scope ID]
+         [--checkout DIR | --no-workspace]
+         [--executor claude-code|codex|antigravity] [--holds] [--scope ID]
          [--token REF | --broker URL --broker-id ID --broker-key REF]
          [--connection ID] [--config PATH] [--force] [--dry-run]
 
@@ -154,8 +176,8 @@ add a scope that works a GitHub repository's issues (package github 0.1.0)
                           directory when it is a clone of the repository
   --no-workspace          use no clone: agents get the GitHub tools and an empty
                           directory
-  --executor AGENT        have AGENT do the work: claude-code or codex (default
-                          claude-code)
+  --executor AGENT        have AGENT do the work: claude-code, codex or
+                          antigravity (default claude-code)
   --holds                 let an issue labelled scheduled wait for the time,
                           pull request or issue it names before an agent starts
                           on it
@@ -618,8 +640,8 @@ if the daemon exits with an error.
 
 install takes the same flags as serve (for example --webhook-addr 127.0.0.1:8787
 --tunnel cloudflared) and the global --data-dir and --socket, and records the
-config path, the state directory and a PATH that finds claude or codex, git and
-gh (and keeps the installer's own, where a tunnel's tool is found). Run it again
+config path, the state directory and a PATH that finds claude, codex or agy, git
+and gh (and keeps the installer's own, where a tunnel's tool is found). Run it again
 to change the flags or after installing a tool the daemon needs. Output goes to
 <state>/logs/service.log. --no-start installs it without starting it.
 ```

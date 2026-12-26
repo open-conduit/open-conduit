@@ -19,7 +19,7 @@ Give it a GitHub issue and an agent opens a pull request, then comes back when a
 
 **[Read the docs at open-conduit.github.io/open-conduit](https://open-conduit.github.io/open-conduit/)**: install, a quick start, each workflow and how to operate it day to day.
 
-You need macOS or Linux, [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or the [Codex CLI](https://developers.openai.com/codex/cli) signed in, the GitHub CLI (`gh`) signed in, and a local clone of a GitHub repository with an open issue you'd like done. You don't need a GitHub App, a webhook, a tunnel, an API key or Docker.
+You need macOS or Linux, [Claude Code](https://docs.anthropic.com/en/docs/claude-code), the [Codex CLI](https://developers.openai.com/codex/cli) or Google's [Antigravity CLI](https://antigravity.google/docs/cli/headless/) signed in, the GitHub CLI (`gh`) signed in, and a local clone of a GitHub repository with an open issue you'd like done. You don't need a GitHub App, a webhook, a tunnel, an API key or Docker.
 
 An agent runs on your machine as you, with no sandbox and without asking before each command, and what it does on GitHub goes out under your name. [Sandbox your agents](https://open-conduit.github.io/open-conduit/guides/sandboxes/) shows how to limit that.
 
@@ -32,14 +32,14 @@ open-conduit claim 12                                # start an agent on issue 1
 open-conduit tui                                     # watch it work
 ```
 
-The agent works issue 12 on a branch of its own and opens a pull request. With `--require agent`, the only other issues it picks up are those you label `agent`; without it, the daemon starts an agent on every open issue the repository's owner, members or collaborators opened. Agents run on Claude Code; add `--executor codex` to `init github` for Codex. The [quick start](https://open-conduit.github.io/open-conduit/start/quick-start/) follows the same steps, with what you should see at each and what to do when nothing happens.
+The agent works issue 12 on a branch of its own and opens a pull request. With `--require agent`, the only other issues it picks up are those you label `agent`; without it, the daemon starts an agent on every open issue the repository's owner, members or collaborators opened. Agents run on Claude Code; add `--executor codex` to `init github` for Codex, or `--executor antigravity` for Antigravity. The [quick start](https://open-conduit.github.io/open-conduit/start/quick-start/) follows the same steps, with what you should see at each and what to do when nothing happens.
 
 The daemon sends anonymous usage reports by default; its first start says what they hold and how to turn them off, and [Usage telemetry](https://open-conduit.github.io/open-conduit/reference/telemetry/) has the full list.
 
 Other ways in:
 
-- **See it before you connect anything.** With Claude Code or Codex signed in and nothing else, `open-conduit try` gives an agent one small task on a daemon of its own, and shows it work, wait and carry on. It takes about a minute, and touches nothing you have set up ([more](https://open-conduit.github.io/open-conduit/start/quick-start/#see-it-before-you-connect-anything)).
-- **Let an agent set it up with you.** `open-conduit init --with claude` (or `--with codex`) opens a session that looks at your checkouts and logins, asks what to watch, and writes and checks the config. It never asks for a token in the chat.
+- **See it before you connect anything.** With Claude Code, Codex or Antigravity signed in and nothing else, `open-conduit try` gives an agent one small task on a daemon of its own, and shows it work, wait and carry on. It takes about a minute, and touches nothing you have set up ([more](https://open-conduit.github.io/open-conduit/start/quick-start/#see-it-before-you-connect-anything)).
+- **Let an agent set it up with you.** `open-conduit init --with claude` (or `--with codex`, or `--with agy`) opens a session that looks at your checkouts and logins, asks what to watch, and writes and checks the config. It never asks for a token in the chat.
 - **Set it up in the browser.** Start the daemon with no config (`open-conduit serve`) and open the Setup page of `open-conduit web`. The assistant there proposes each change for you to approve ([more](https://open-conduit.github.io/open-conduit/start/quick-start/#set-it-up-in-the-browser)).
 - **Without Homebrew.** [Install](https://open-conduit.github.io/open-conduit/start/install/) covers release binaries, an install script and building from source.
 
@@ -56,7 +56,7 @@ Where to go next:
 An agent's run ends long before the work does: the pull request goes red an hour later, or a reviewer asks for a change the next day. Open Conduit keeps the work, not the run. Three things set it apart:
 
 - **Durable, not fire-and-forget.** Every event is recorded before anything acts on it. Work parks for hours or days and wakes on the merge, the CI result or the reply it is waiting for, even after a restart. A failed attempt is retried; it doesn't fail the Work.
-- **Any executor.** An Execution is one attempt to move Work forward, through whichever executor its binding names. Agents run on Claude Code or the Codex CLI (each a bundled package, like any you could write), with Anthropic's, OpenAI's or another provider's models, and Work that needs only the toolbelt runs on any OpenAI-compatible model; a shell command runs with the same history, retries and timeouts; a person can answer an agent's private question or take over its session. Extensions can add other executors.
+- **Any executor.** An Execution is one attempt to move Work forward, through whichever executor its binding names. Agents run on Claude Code, the Codex CLI or the Antigravity CLI (each a bundled package, like any you could write), with Anthropic's, OpenAI's, Google's or another provider's models, and Work that needs only the toolbelt runs on any OpenAI-compatible model; a shell command runs with the same history, retries and timeouts; a person can answer an agent's private question or take over its session. Extensions can add other executors.
 - **Authority at the host.** Each run gets a toolbelt of only the operations its binding grants, such as "comment on this issue", "open a pull request" or "wait until that PR merges", and the daemon checks every call. A binding can run its agent in a sandbox or a container, away from your credentials and Open Conduit's own state.
 
 And around those:
@@ -79,7 +79,7 @@ Open Conduit is the heart of that orchestrator, re-architected around the right 
 
 - **Work** is a durable objective, such as an issue to fix or a thread to answer.
 - **Event** is an immutable record of something that happened.
-- **Execution** is one attempt to advance Work, through whichever executor fits: Claude Code, Codex, a shell command, or one you plug in.
+- **Execution** is one attempt to advance Work, through whichever executor fits: Claude Code, Codex, Antigravity, a shell command, or one you plug in.
 - **Timer** and **Wait** make time and suspension durable.
 - **Scope** holds the configuration, routes and bindings for one area of work.
 

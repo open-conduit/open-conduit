@@ -82,8 +82,8 @@ func ScopeID(repo string) string {
 // GitHubScope is what `init github` adds for one repository.
 type GitHubScope struct {
 	Repo, Scope, Connection, Token string
-	// Executor is the agent binding's executor: claude-code (the
-	// default) or codex.
+	// Executor is the agent binding's executor, one of AgentExecutors:
+	// claude-code (the default), codex or antigravity.
 	Executor string
 	Checkout string // empty: workspace-free scope
 	Holds    bool
@@ -244,7 +244,7 @@ func (Setup) SetupInfo() extension.SetupInfo {
 		Usage: setupSynopsis, Flags: extension.SetupFlags(new(setupFlags).set(), setupSynopsis)}
 }
 
-const setupSynopsis = "[--repo OWNER/NAME] [--require LABEL] [--checkout DIR | --no-workspace] [--executor claude-code|codex] [--holds] [--scope ID] [--token REF | --broker URL --broker-id ID --broker-key REF] [--connection ID]"
+const setupSynopsis = "[--repo OWNER/NAME] [--require LABEL] [--checkout DIR | --no-workspace] [--executor claude-code|codex|antigravity] [--holds] [--scope ID] [--token REF | --broker URL --broker-id ID --broker-key REF] [--connection ID]"
 
 // setupFlags are init github's flags as given.
 type setupFlags struct {
@@ -260,7 +260,7 @@ func (f *setupFlags) set() *flag.FlagSet {
 	fs.StringVar(&f.require, "require", "", "start an agent only on issues labelled `LABEL`, such as agent; left out, on every open issue the repository's owner, members or collaborators opened")
 	fs.StringVar(&f.checkout, "checkout", "", "work each issue in a worktree of its own, made from your clone in `DIR`; left out, from the current directory when it is a clone of the repository")
 	fs.BoolVar(&f.noWorkspace, "no-workspace", false, "use no clone: agents get the GitHub tools and an empty directory")
-	fs.StringVar(&f.executor, "executor", AgentExecutors[0], "have `AGENT` do the work: claude-code or codex")
+	fs.StringVar(&f.executor, "executor", AgentExecutors[0], "have `AGENT` do the work: claude-code, codex or antigravity")
 	fs.BoolVar(&f.holds, "holds", false, "let an issue labelled scheduled wait for the time, pull request or issue it names before an agent starts on it")
 	fs.StringVar(&f.scope, "scope", "", "the `ID` to give the scope this adds; left out, it is the repository's name")
 	fs.StringVar(&f.token, "token", "", "where to read the GitHub token, never the token itself: a `REF` such as env:GITHUB_TOKEN or keyring:NAME; left out, it is the gh CLI's login")
@@ -283,7 +283,7 @@ func (Setup) Setup(_ context.Context, host extension.SetupHost, args []string) (
 		return extension.SetupResult{}, usage("invalid init github flags")
 	}
 	if !slices.Contains(AgentExecutors, f.executor) {
-		return extension.SetupResult{}, usage("--executor is claude-code or codex")
+		return extension.SetupResult{}, usage("--executor is claude-code, codex or antigravity")
 	}
 	g := GitHubScope{Repo: f.repo, Scope: f.scope, Connection: f.connection, Token: f.token, Holds: f.holds, Require: strings.TrimSpace(f.require), Executor: f.executor,
 		Broker: strings.TrimRight(f.broker, "/"), BrokerID: f.brokerID, BrokerKey: f.brokerKey}

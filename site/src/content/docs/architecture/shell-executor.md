@@ -138,7 +138,7 @@ A command that isn't safe to repeat should check what it has already done.
 
 ### Output the store won't take
 
-The Claude Code and Codex executors publish their output in the same way.
+The Claude Code, Codex and Antigravity executors publish their output in the same way.
 
 - **A failing store is tried again**, up to seven times over about sixteen seconds for the whole run.
   A refusal, such as a host with no artifact store, isn't.

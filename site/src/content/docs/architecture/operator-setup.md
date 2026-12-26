@@ -28,7 +28,7 @@ open-conduit tui
   - `--no-workspace` writes a scope with no checkout, whose turns run in a private directory.
     With a checkout, the binding also gets `github.git.credential`, so its pushes can go out as a bot when the connection is set to do that.
   - `--holds` adds the binding and route for scheduled holds.
-  - `--executor codex` uses the [Codex executor](../codex-executor/) instead of `claude-code`, with the same playbook, tools, branch and workspace.
+  - `--executor codex` or `antigravity` uses the [Codex](../codex-executor/) or [Antigravity](../antigravity-executor/) executor instead of `claude-code`, with the same playbook, tools, branch and workspace.
 - **`config path|show|get|set|unset|check`** work on JSON pointers, which address array elements by `id` or `name`, such as `/scopes/web/bindings/agent/config/model`.
   - Edits keep your key order and any text they don't touch.
     `show` and `get` redact `secret_refs`, and `set` refuses a value there that isn't a reference.
@@ -50,7 +50,7 @@ open-conduit tui
 
 **`init --with EXECUTOR`** starts an executor's own CLI on the [setup playbook](https://github.com/open-conduit/extension-setup/blob/main/playbooks/setup.md) in your terminal.
 It takes any installed or bundled executor that offers an interactive launch, by name or by a launch name it declares.
-[Claude Code](../claude-code-executor/#interactive-launch) (`--with claude`) and [Codex](../codex-executor/#setup) are bundled, and an unknown name lists the executors that offer one.
+[Claude Code](../claude-code-executor/#interactive-launch) (`--with claude`), [Codex](../codex-executor/#setup) and [Antigravity](../antigravity-executor/#setup) (`--with agy`) are bundled, and an unknown name lists the executors that offer one.
 
 - **The host decides what the session may do.**
   Without asking, it may run only `open-conduit config`, `doctor`, `health`, `secret path` and `init TYPE --dry-run`.
@@ -87,8 +87,9 @@ A refused source takes no Events.
 | `ssh` | When a binding runs on a remote, each as `fail`: `remote_unreachable`, `remote_missing_tool` and `remote_unwritable` ([the SSH provider](../sandboxes/#the-ssh-provider)). |
 | `claude-code` | The version of each claude-code binding's binary on the host (`installed`, or `claude_missing` as `fail`), and dry run. `in_container` (info) when every binding runs in a container, so the host needs no `claude`. A binding with `usage: true` also reads the subscription's 5-hour and 7-day usage and warns at 90%. That is opt-in because it reads the login token, and a failed read is "usage unknown", never a fault. |
 | `codex` | The version of each codex binding's binary on the host (`installed`, or `codex_missing` as `fail`). `in_container` (info) when every binding runs in a container. |
+| `antigravity` | The version of each antigravity binding's binary on the host (`installed`, or `agy_missing` as `fail`), and whether the CLI says it is signed in for a binding with no key: `signed_out` (`fail`), or `sign_in_not_seen` (`warn`) when it can't say, when a Linux keyring may hold the sign-in, and for a sandboxed binding, which can't reach the operator's. `in_container` (info) when every binding runs in a container. |
 
-`github-access`, `github-capability`, `github-git-bot`, `grants`, `ngrok`, `cloudflared`, `srt`, `claude-code` and `codex` also run with no daemon.
+`github-access`, `github-capability`, `github-git-bot`, `grants`, `ngrok`, `cloudflared`, `srt`, `claude-code`, `codex` and `antigravity` also run with no daemon.
 
 ### `github-auth` codes
 

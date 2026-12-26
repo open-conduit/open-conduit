@@ -80,7 +80,7 @@ Standing Work, such as a scheduled job, arms no retry for an ordinary failure, b
 The outcome's summary puts the reason in plain words, and its data keeps the `reason` code with `detail` and `remedy`.
 Anything shaped like a credential is replaced with `[redacted]` in the detail, so a provider that quotes back the key it was given never has it kept.
 
-The Codex and Claude Code executors classify a rate limit, no credit or a refused key by the same rules.
+The Codex, Claude Code and Antigravity executors classify a rate limit, no credit or a refused key by the same rules.
 
 ## Trail
 

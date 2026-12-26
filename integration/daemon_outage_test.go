@@ -57,6 +57,21 @@ var outageServices = map[string]func(t *testing.T, d *limitDrill) outageService{
 				}
 			}}
 	},
+	"antigravity": func(t *testing.T, d *limitDrill) outageService {
+		binary := filepath.Join(d.root, "agy")
+		if err := os.WriteFile(binary, []byte(outageAgy), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return outageService{name: "Google", binding: map[string]any{"name": "agent", "executor": "antigravity", "requires": map[string]any{"toolbelt": "mcp"}, "operations": outageOps, "secret_names": []any{},
+			"config": map[string]any{"binary": binary, "playbook": "-", "env": map[string]string{"FAKE_DIR": d.root, "HOME": filepath.Join(d.root, "agy-home")}}},
+			down: func(down bool) {
+				if down {
+					d.set("agy-away", "")
+				} else if err := os.Remove(filepath.Join(d.root, "agy-away")); err != nil {
+					t.Fatal(err)
+				}
+			}}
+	},
 	"chat-completions": func(t *testing.T, d *limitDrill) outageService {
 		var down atomic.Bool
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -90,6 +105,21 @@ var outageServices = map[string]func(t *testing.T, d *limitDrill) outageService{
 			"resource": map[string]any{"provider": "git", "config": map[string]any{"checkout": checkout, "mode": "fresh"}}}}
 	},
 }
+
+// outageAgy is a fake Antigravity CLI, signed in, that can't reach its provider
+// while the agy-away file is there.
+const outageAgy = `#!/bin/sh
+for a in "$@"; do case $a in login|--version) exit 0 ;; esac; done
+cat > /dev/null
+echo '{"event":"init","conversation_id":"c-1","init":{}}'
+echo '{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":0,"state":"DONE","step_type":"user_input"}}'
+if [ -e "$FAKE_DIR/agy-away" ]; then
+  echo '{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":1,"state":"DONE","step_type":"error_message"}}'
+  echo '{"event":"result","result":{"conversation_id":"c-1","status":"ERROR","error":"There was a network issue connecting to the server, please try again."}}'
+  exit 3
+fi
+echo '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","structured_output":{"state":"finished","summary":"done","handoff":"","report":"","result":""}}}'
+`
 
 var outageOps = []string{"read_context", "declare_outcome"}
 

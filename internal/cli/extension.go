@@ -168,7 +168,7 @@ type ExtensionOps struct {
 	// Throwaway runs a daemon on a config and state of its own, calls use
 	// with it and stops it, with everything it started, once use returns.
 	Throwaway func(ctx context.Context, r ThrowawayRequest, use func(context.Context, ThrowawayDaemon) error) error
-	// Trials returns the setups that need no service, by type (try).
+	// Trials returns the setups that need no service, the one to prefer first (try).
 	Trials func(configPath, stateDir string) []Trial
 	// Setups returns the installed packages' setup flows (init TYPE).
 	Setups func(configPath, stateDir string) []extension.Setup

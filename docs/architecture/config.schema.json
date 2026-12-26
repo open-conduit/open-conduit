@@ -717,7 +717,7 @@
                 },
                 "on_demand": {
                   "type": "boolean",
-                  "description": "Make the workspace only once a run asks for it with resource.acquire, which operations must then include, and start runs without one until then. Suits a binding that mostly answers questions. Needs an executor that can carry its session into the workspace (claude-code, codex). Off by default: the workspace is made as each run starts."
+                  "description": "Make the workspace only once a run asks for it with resource.acquire, which operations must then include, and start runs without one until then. Suits a binding that mostly answers questions. Needs an executor that can carry its session into the workspace (claude-code, codex, antigravity). Off by default: the workspace is made as each run starts."
                 }
               },
               "required": [

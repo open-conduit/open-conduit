@@ -5,7 +5,7 @@ description: Run Work that needs judgement but no shell or files, such as triage
 
 Some Work needs judgement and the toolbelt, but no shell, files or checkout: triaging an issue, replying in a Slack thread, summarising a thread, labelling. The `chat-completions` executor runs that Work on any endpoint that speaks the OpenAI Chat Completions API, such as OpenRouter, Ollama, OpenAI itself or a LiteLLM proxy. Each turn is a series of HTTP requests with no CLI, workspace or container, so cheap models and many parallel turns cost little.
 
-The agent's tools are the toolbelt operations its binding is granted, one function each, and nothing else. It can't run commands or read files. Every call goes through the toolbelt, so the grant, gates and run history apply exactly as they do for Claude Code. For Work that changes code, keep using Claude Code or [Codex](../codex/), which can also run on these providers' models ([use models from other providers](../third-party-models/)).
+The agent's tools are the toolbelt operations its binding is granted, one function each, and nothing else. It can't run commands or read files. Every call goes through the toolbelt, so the grant, gates and run history apply exactly as they do for Claude Code. For Work that changes code, keep using Claude Code, [Codex](../codex/) or [Antigravity](../antigravity/). The first two can also run on these providers' models ([use models from other providers](../third-party-models/)).
 
 ## What you need
 
@@ -65,7 +65,7 @@ LiteLLM, vLLM and OpenAI work the same way: their API root as `base_url` (`https
 
 The agent ends each turn by calling `declare_outcome` (completed, handoff or failed, with a summary and, when its playbook asks for one, a status such as `review`) or `wait`, which parks the Work until something happens. A reply without either gets one reminder, then the attempt fails. The next turn carries the same conversation on, with the events since.
 
-The first message is built as it is for Claude Code and Codex: the playbook, its arguments and the events. Two things differ, so word a playbook for this executor: each operation is a tool of its own (`github_issue_comment`) rather than an argument to a `call` tool, and the turn's status goes in `declare_outcome` rather than in a final status message.
+The first message is built as it is for Claude Code, Codex and Antigravity: the playbook, its arguments and the events. Two things differ, so word a playbook for this executor: each operation is a tool of its own (`github_issue_comment`) rather than an argument to a `call` tool, and the turn's status goes in `declare_outcome` rather than in a final status message.
 
 ## Settings
 
@@ -124,6 +124,6 @@ The conversation the next turn will carry on is in the daemon's store, so it sur
 
 ## What it can't do
 
-- **No shell, files or workspace.** Use Claude Code or Codex for that.
+- **No shell, files or workspace.** Use Claude Code, Codex or Antigravity for that.
 - **No sandbox or container.** There is no process to confine, so a binding with either is refused.
 - **No streaming.** Each request waits for the whole reply.

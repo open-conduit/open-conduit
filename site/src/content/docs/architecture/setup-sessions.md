@@ -66,6 +66,7 @@ The setup route accepts only these bindings, and refuses any other as `binding_r
 - **`claude-code` with its own tools off** (`"builtin_tools": []`).
 
 `codex` is refused because its sandbox limits what a command may do, but its agent can still run commands and read files.
+`antigravity` is refused because its CLI can't be started without its own tools.
 On every executor the binding may be granted only `read_context`, `wait`, `declare_outcome` and `setup.*`.
 
 `init setup` writes the `claude-code` scope by default.

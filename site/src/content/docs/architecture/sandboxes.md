@@ -12,7 +12,7 @@ This page records decision B09: a binding may run its executor's process in a lo
 The resource says where the agent works ([B07](../workspaces/)), the executor how it runs, and the sandbox what it may reach.
 The contract is [`extension/sandbox.go`](https://github.com/open-conduit/open-conduit/blob/main/extension/sandbox.go), and the container contract [`extension/container.go`](https://github.com/open-conduit/open-conduit/blob/main/extension/container.go).
 Their comments define each type and call.
-The [shell](../shell-executor/), [Claude Code](../claude-code-executor/) and [Codex](../codex-executor/#in-a-process-sandbox) executors use both.
+The [shell](../shell-executor/), [Claude Code](../claude-code-executor/), [Codex](../codex-executor/#in-a-process-sandbox) and [Antigravity](../antigravity-executor/#in-a-process-sandbox) executors use both.
 
 A sandbox provider is an extension like any other.
 The [srt provider](#the-srt-provider) runs as a package bundled with the release, and any installed package can declare a provider of its own (manifest `sandboxes`, [extension protocol](../extension-protocol/)).
@@ -200,6 +200,8 @@ On macOS they run on a push to `main` and before a release, not on a pull reques
 | `network.allow` | Host names or `*.domain` it may reach through srt's proxy. Everything else is refused before it is resolved. |
 | `sockets` | Unix sockets it may connect to. Listing a hidden socket ([default denies](#default-denies)) lifts it. |
 | `unix_sockets` | `"all"` accepts that Linux can't allow a socket by path (seccomp blocks `socket(AF_UNIX)` wholesale or not at all), so any socket the filesystem policy leaves visible is reachable; the escape sockets are then hidden ([default denies](#default-denies)). Without it a socket on Linux is refused as unenforceable. The execution's own toolbelt socket makes "all" reach nothing else of the daemon's. |
+| `terminal` | `true` lets the process open terminals on macOS, for an executor that runs its commands in one ([Antigravity](../antigravity-executor/#in-a-process-sandbox)). Seatbelt can't tell the process's own terminals from yours, so it can then read and write any you have open. Without it such an executor is refused with `sandbox_denied`. On Linux a process always has terminals, and only its own. |
+| `network.loopback` | `true` lets the process listen on ports and connect to loopback ones on macOS, for an executor that talks to itself over one (Antigravity again). Seatbelt can't tell its ports from any other, so it can then reach every service listening on your machine's loopback, and others on your network can reach the ports it listens on. Without it such an executor is refused with `sandbox_denied`. On Linux a process always has a loopback, and only its own. |
 
 Paths are absolute, `~/…` or start with a placeholder, and patterns are refused.
 The config is checked strictly at load, with a fixed, secret-free message.
@@ -245,7 +247,7 @@ These combinations can't be expressed, so they are refused:
 
 A read exception is passed to srt only beneath a deny, since a broader one would lift the denies inside it.
 On Linux a deny on a path that doesn't exist is masked, and a grant on one is ignored, so a grant should name a path that exists.
-Local binding is off: on macOS that refuses loopback TCP, and on Linux the sandbox has its own network namespace.
+Local binding is off unless `network.loopback` grants it: on macOS that refuses loopback TCP, and on Linux the sandbox has its own network namespace.
 
 ### Doctor
 
@@ -280,6 +282,8 @@ Sandboxed bindings, which the check lists, run nothing until a failure is fixed.
   A one-off `CLAUDE_CONFIG_DIR=<dir> claude` with `/login`, or a `claude setup-token` token selected as a secret mapped to `CLAUDE_CODE_OAUTH_TOKEN`, signs it in.
 - **Codex** runs its segment's driver in the sandbox, with a `CODEX_HOME` of the binding's own and the operator's `~/.codex` denied, as Claude Code's config directory is.
   Its own sandbox can't nest in srt on macOS, so there a sandboxed binding must leave `sandbox` at `danger-full-access` (on Linux this is not yet verified) ([Codex in a process sandbox](../codex-executor/#in-a-process-sandbox)).
+- **Antigravity** runs its segment's driver in the sandbox too, with a `HOME` of the binding's own and the operator's `~/.gemini` denied.
+  It runs commands in terminals and talks to itself over a loopback port, which the policy must grant on macOS ([Antigravity in a process sandbox](../antigravity-executor/#in-a-process-sandbox)).
 - **Claude Code's own sandbox** (`sandbox.*` in its settings) is executor config, not a provider.
   It wraps only Claude's Bash tool.
   Under the executor's default `bypassPermissions` its network allowlist doesn't hold, and Open Conduit can't see, pin or verify it.
@@ -424,7 +428,7 @@ The rules are B09's:
   Anything else is `sandbox_denied` and nothing is created.
 - **Checked at load too.**
   An executor can say what every confined launch of a binding needs.
-  Claude Code and Codex say they write `{workspace}` and reach their model's API host, the `provider`'s when the binding names one.
+  Claude Code, Codex and Antigravity say they write `{workspace}` and reach their model's API host, the one the binding names when it names one.
   Config check refuses a grant that could never satisfy them as `container_grant`, at `network/allow`, `write` or `read`, for the binding's config alone and with each grant applied.
   Such a binding therefore fails `config validate` and `config apply` (and the setup assistant's proposal) rather than every run.
   Only what the config shows is checked: a `{workspace}` need beside an absolute `write` entry, which might hold the workspace, waits for the launch, and an executor that says nothing is checked only at launch.
@@ -506,7 +510,7 @@ The home is on one host's disk.
 So that a session resumes on another, or after the disk is replaced, the host saves what the session needs to the artifact store:
 
 - **What.**
-  Only the paths the executor names (manifest `executors[].session_paths`): Claude Code's `projects/` and Codex's `.codex/sessions/`.
+  Only the paths the executor names (manifest `executors[].session_paths`): Claude Code's `projects/`, Codex's `.codex/sessions/` and Antigravity's `.gemini/antigravity-cli/conversations/`.
   Nothing else in the home leaves the host, since a home can hold credentials and caches.
   Only regular files are taken, and no link is followed.
   An executor that names no paths keeps its homes on their hosts.
@@ -768,7 +772,7 @@ Once a new one attaches, an earlier wrapper still alive (its host cut off rather
 Whatever can't be proved, or a provider that refuses or can't reattach, is `ErrNotAdoptable`, and the segment is stopped and retried.
 A provider that couldn't answer is `ErrAdoptionUnavailable`, as in [recovery](#recover); one that says so of the reattach itself must have changed nothing.
 The phase is `container reattach` in the segment's launch.
-The [shell](../shell-executor/), [Claude Code](../claude-code-executor/) and [Codex](../codex-executor/) executors reattach.
+The [shell](../shell-executor/), [Claude Code](../claude-code-executor/), [Codex](../codex-executor/) and [Antigravity](../antigravity-executor/) executors reattach.
 A segment whose run directory isn't on this host is given one at the same key.
 
 ### A stop the host didn't cause
@@ -914,7 +918,7 @@ Reconcile removes those of ended and parked runs, so a count that grows run afte
 
 Any failure blocks the provider, on Docker Desktop as on anything else: a launch runs the same checks (a pass stands for ten minutes) and is refused as `sandbox_unavailable` when one fails.
 
-When those pass, the check runs each binding's version probe in its image, when the executor gives one (`claude --version`, `codex --version`), with no network, a read-only root, no capabilities, the operator's uid and gid and a scratch `/tmp` as its home.
+When those pass, the check runs each binding's version probe in its image, when the executor gives one (`claude --version`, `codex --version`, `agy --version`), with no network, a read-only root, no capabilities, the operator's uid and gid and a scratch `/tmp` as its home.
 It runs once for each context, image and probe, with the `PATH` the executor's launches get.
 It reports the first line of the output with the image.
 A probe that fails fails the check (`probe_failed`), naming the image and the bindings that run it.

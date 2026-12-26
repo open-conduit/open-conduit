@@ -1304,7 +1304,7 @@ With `run_environment`, `run.environment` answers an environment layer for each 
   The host gives it `--dir DIR` alone.
   Its result has no connection, and the first binding of its scope does a task a person gives it by hand (kind `manual.task`, payload `operator.task.v1` with a `title` and a `body`) in the folder `DIR`.
   Its `summary` says what the agent may do there, because the host prints that before it asks the person to start.
-  The setups of `claude-code` and `codex` are ones, and an installed package's is offered beside them.
+  The setups of `claude-code`, `codex` and `antigravity` are ones, and an installed package's is offered beside them.
 - **Playbooks** are a directory the manifest declares: a first-party convention for agent executors, not a core concept.
 
 ## Public executor controls

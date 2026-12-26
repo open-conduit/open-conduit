@@ -9,7 +9,7 @@ This page reflects each product's own documentation, linked from its name, as of
 
 | | Where it runs | What starts work | Who does the work | Between runs |
 | --- | --- | --- | --- | --- |
-| **Open Conduit** | your laptop, a team's server or a cluster, with standbys on PostgreSQL, or [Open Conduit Cloud](https://openconduit.net/deployment/cloud/) | GitHub, Linear, Jira, Slack, schedules, webhooks | Claude Code, Codex, any OpenAI-compatible model, a shell command or an extension's executor; a person can step in | Work parks and wakes on the event it waits for |
+| **Open Conduit** | your laptop, a team's server or a cluster, with standbys on PostgreSQL, or [Open Conduit Cloud](https://openconduit.net/deployment/cloud/) | GitHub, Linear, Jira, Slack, schedules, webhooks | Claude Code, Codex, Antigravity, any OpenAI-compatible model, a shell command or an extension's executor; a person can step in | Work parks and wakes on the event it waits for |
 | **[Copilot in the cloud](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-on-github)** | GitHub's cloud sandboxes, or GitHub Actions runners | an issue, prompt or comment on GitHub, an editor, an API, Slack, Teams, Linear, Jira, or automations on a schedule or event | Copilot, or Claude or Codex in public preview | a comment starts a session that remembers the earlier ones; Agent Merge watches the pull requests it's turned on for |
 | **[Grok Build Cloud Agents](https://docs.grok.com/build/agents-window/cloud-agent)** (Cursor until November 2026) | its cloud, or its cloud with commands run on your machines | its apps, an API, Slack, Teams, Linear, Jira, GitHub, Bitbucket, or automations on a schedule or event | Grok Build's agent, on a choice of models | an agent that a person owns can subscribe to a pull request, Slack, Linear or a timer, and wakes on the next event |
 | **[Codex Cloud](https://learn.chatgpt.com/docs/cloud)** | OpenAI's cloud | ChatGPT on the web, desktop or mobile, Linear, or Slack and Teams in Enterprise workspaces | Codex | you ask for the next change in the same task |
@@ -70,7 +70,7 @@ These run coding agents for you, as Open Conduit does, and mostly the same ones:
   - Multica: you want a shared board where people and agents are assigned work side by side, or you'd host it yourself beside [your own GitLab, Gitea or Forgejo](https://multica.ai/docs/vcs-integration).
   - Orchestrator.inc: you want a desktop app with a board, and a terminal and a browser for every agent, or a phone app.
   - Vibe Kanban: you want one window on your own machine for running agents and reading their diffs.
-  - Any of them but Symphony: you use an agent other than Claude Code and Codex.
+  - Any of them but Symphony: you use an agent other than Claude Code, Codex and Antigravity.
 
 ## Temporal and n8n
 
@@ -86,5 +86,5 @@ Run it yourself, or use [Open Conduit Cloud](https://openconduit.net/deployment/
 
 ## What Open Conduit doesn't do
 
-- Agents that change code run on Claude Code or the Codex CLI, which can use [other providers' models](/open-conduit/guides/third-party-models/). Work that needs only the toolbelt can run on [any OpenAI-compatible model](/open-conduit/guides/chat-completions/). Other agents can be added as executors through extensions.
+- Agents that change code run on Claude Code or the Codex CLI, which can use [other providers' models](/open-conduit/guides/third-party-models/), or on Google's [Antigravity CLI](/open-conduit/guides/antigravity/). Work that needs only the toolbelt can run on [any OpenAI-compatible model](/open-conduit/guides/chat-completions/). Other agents can be added as executors through extensions.
 - It's young. Expect rough edges, and read [Getting help](/open-conduit/reference/help/) before relying on it.

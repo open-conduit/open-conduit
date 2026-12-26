@@ -27,7 +27,7 @@ const firstRun = `Open Conduit runs coding agents on your issues, pull requests 
 
 First run:
   open-conduit try                  watch an agent do one small task first
-  open-conduit init --with claude   Claude Code sets it up with you (or codex)
+  open-conduit init --with claude   Claude Code sets it up (or codex, or agy)
   open-conduit init github          or add a GitHub repository yourself
   open-conduit service install      run the daemon in the background
   open-conduit doctor               check the setup, and say what to fix
