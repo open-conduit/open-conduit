@@ -332,7 +332,7 @@ func (p *Provider) Preflight(ctx context.Context, dctx string) (string, error) {
 	if _, err := p.docker(ctx, dctx, append(append([]string{"run", "-d", "--name", name + "-gw", "--network-alias", GatewayAlias}, hard...), p.o.Gateway, "serve", "--listen", ":"+GatewayPort)...); err != nil {
 		return "preflight_failed", fmt.Errorf("could not start the gateway image: %v", err)
 	}
-	defer func() { _, _ = p.docker(cleanup, dctx, "rm", "--force", name+"-gw") }()
+	defer func() { _ = p.removeContainer(cleanup, dctx, name+"-gw") }()
 	out, err = p.docker(ctx, dctx, append(append([]string{"run"}, hard...), p.o.Gateway, "probe", "--alias", GatewayAlias,
 		"--outside", "example.com", "--unreachable", strings.Join(targets, ","))...)
 	if err != nil {
@@ -369,7 +369,7 @@ func (p *Provider) sweepPreflights(ctx context.Context, dctx string) {
 		}
 		for _, line := range strings.Fields(string(out)) {
 			if id, stamp, _ := strings.Cut(line, "|"); stale(stamp) {
-				_, _ = p.docker(ctx, dctx, "rm", "--force", id)
+				_ = p.removeContainer(ctx, dctx, id)
 			}
 		}
 	}
