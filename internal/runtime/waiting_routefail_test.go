@@ -140,10 +140,15 @@ func (w *lateWork) parkAfter(seq uint64, timeout bool, types ...string) domain.I
 	return wait.ID
 }
 
+// accept takes in id for the Work: news of its own children or resources when
+// typ is that, else an Event on its key.
 func (w *lateWork) accept(id, typ string) {
 	w.t.Helper()
 	e := routingEvent(w.f, id, &w.key)
 	e.Type = typ
+	if domain.IsChildNews(typ) || typ == domain.TypeResourceSettled {
+		e.Source, e.WorkID = domain.LineageSource, lateWorkID
+	}
 	if err := w.driver.Accept(e); err != nil {
 		w.t.Fatal(err)
 	}
@@ -675,24 +680,38 @@ func TestARouteThatNeverAnswersIsGivenUpOn(t *testing.T) {
 }
 
 // News of the Work's own children wakes the Wait that asks for it whatever a
-// route does: no route can refuse it, and it comes once.
+// route does: no route can refuse it, and it comes once. Other news of theirs
+// that a route fails on is set aside only while the Work still waits. Whichever
+// came first, the Work reads both once the route has answered.
 func TestAChildsEndWakesItsParentThoughARouteFails(t *testing.T) {
-	w := newLateWork(t, failsFor(map[domain.ID]int{"child-ended": always, "child-reported": always}))
-	wait := w.park(false, domain.TypeChildEnded)
-	for id, typ := range map[domain.ID]string{"child-reported": domain.TypeChildReported, "child-ended": domain.TypeChildEnded} {
-		e := routingEvent(w.f, string(id), &w.key)
-		e.Type, e.Source, e.WorkID = typ, domain.LineageSource, lateWorkID
-		if err := w.driver.Accept(e); err != nil {
-			t.Fatal(err)
-		}
-	}
-	w.fail("child-reported", 1) // not what the Wait is for
-	w.unanswered("child-reported")
-	w.wokenBy(wait, "")
-	requireRoute(t, w.driver, "child-ended")
-	w.wokenBy(wait, "child-ended")
-	if w.busy() != 1 {
-		t.Fatal("a failure was left on record for what woke the Work")
+	types := map[domain.ID]string{"child-reported": domain.TypeChildReported, "child-ended": domain.TypeChildEnded}
+	for _, order := range [][]domain.ID{{"child-reported", "child-ended"}, {"child-ended", "child-reported"}} {
+		t.Run(string(order[0])+" first", func(t *testing.T) {
+			w := newLateWork(t, failsFor(map[domain.ID]int{"child-ended": always, "child-reported": 1}))
+			wait := w.park(false, domain.TypeChildEnded)
+			for _, id := range order {
+				w.accept(string(id), types[id])
+			}
+			w.fail("child-reported", 1) // not what the Wait is for
+			aside := 0
+			if order[0] == "child-reported" {
+				aside = 1
+				w.unanswered("child-reported")
+				w.wokenBy(wait, "")
+				requireRoute(t, w.driver, "child-ended")
+			} else if a := w.event("child-reported"); a.Routed || a.Disposition != "" || slices.Contains(w.queued(), "child-reported") {
+				t.Fatalf("the child's end had woken the Work: %+v, queued %v", a, w.queued())
+			}
+			w.wokenBy(wait, "child-ended")
+			if w.busy() != aside {
+				t.Fatal("a failure was left on record for what woke the Work")
+			}
+			w.f.Clock.Advance(time.Minute)
+			requireRoute(t, w.driver, "child-reported")
+			if got := w.start(); !slices.Equal(got, order) {
+				t.Fatalf("the woken turn reads %v, want %v", got, order)
+			}
+		})
 	}
 }
 
