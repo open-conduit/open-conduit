@@ -148,6 +148,10 @@ type ExtensionType struct {
 	// Each is the operation <Owner>.<entry>.<name>, grantable in config
 	// and registered where the entry is in effect (EntryOperations).
 	Operations func(config json.RawMessage) []extension.EntryOperationDecl
+	// Sources, for an ingress type that says which sources an entry
+	// declares before it is configured (protocol.ExtensionDecl.Sources),
+	// asks it for those of x in scope of s (Snapshot.EntrySources).
+	Sources func(s *Snapshot, scope domain.ID, x Extension) ([]extension.Source, error)
 	// Owner is the registration name of the extension that owns the type,
 	// the root of its entry operations' names.
 	Owner string
@@ -1667,6 +1671,37 @@ func (s *Snapshot) BindingConnections(scope domain.ID, connTypes map[string]bool
 		}
 	}
 	return out
+}
+
+// EntrySources are the sources the enabled scopes' entries would declare if s
+// were applied, as the extensions that own them say (ExtensionType.Sources).
+// An entry whose type doesn't say is left out. An extension that can't be
+// asked is a *ValidationError, extension_unavailable, as it is when one can't
+// be asked whether its entry is valid.
+func (s *Snapshot) EntrySources(reg Registry) ([]extension.Source, error) {
+	var out []extension.Source
+	for _, id := range s.Order {
+		scope := s.Scopes[id]
+		if scope == nil || !scope.Enabled {
+			continue
+		}
+		for _, x := range scope.Extensions {
+			ask := reg.Extensions[x.Type].Sources
+			if ask == nil {
+				continue
+			}
+			sources, err := ask(s, id, x)
+			var down *UnaskedError
+			if errors.As(err, &down) {
+				return nil, invalid([]Diagnostic{{"scopes", ExtensionUnavailable, down.Error()}}, down.Extension)
+			}
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, sources...)
+		}
+	}
+	return out, nil
 }
 
 // ExtensionConnection returns connection id when an extension whose entry

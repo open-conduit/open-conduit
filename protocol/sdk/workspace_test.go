@@ -281,3 +281,46 @@ func TestExecutorProbe(t *testing.T) {
 		t.Fatal("executor_probe reached Validate")
 	}
 }
+
+// TestEntrySources: validate's sources kind is answered by the entry type's
+// EntrySources from the entry the host sends, and never reaches Validate. A
+// type that registers none refuses it, rather than answering as if the entry
+// declared nothing.
+func TestEntrySources(t *testing.T) {
+	ext := &sdk.Extension{Manifest: manifest(),
+		Validate: func(context.Context, protocol.ValidateParams) error { return errors.New("not for this kind") },
+	}
+	ext.EntrySources("chat", func(e protocol.ConfigEntry) ([]protocol.Source, error) {
+		if string(e.Config) == `{}` {
+			return nil, errors.New("no team")
+		}
+		return []protocol.Source{{Namespace: "chat/" + e.Name, ScopeID: e.ScopeID}}, nil
+	})
+	host, _, _ := serve(t, ext)
+	ctx := context.Background()
+	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(typ string, e *protocol.ConfigEntry) ([]protocol.Source, error) {
+		var out protocol.ValidateResult
+		err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateSources, Type: typ, Entry: e}, &out)
+		return out.Sources, err
+	}
+	got, err := ask("chat", &protocol.ConfigEntry{ScopeID: "s1", Type: "chat", Name: "main", Config: json.RawMessage(`{"team":"T1"}`)})
+	if err != nil || len(got) != 1 || got[0] != (protocol.Source{Namespace: "chat/main", ScopeID: "s1"}) {
+		t.Fatalf("sources %+v, %v", got, err)
+	}
+	for name, c := range map[string]struct {
+		typ string
+		e   *protocol.ConfigEntry
+	}{
+		"an entry it refuses":      {"chat", &protocol.ConfigEntry{ScopeID: "s1", Type: "chat", Config: json.RawMessage(`{}`)}},
+		"no entry":                 {"chat", nil},
+		"another type's entry":     {"chat", &protocol.ConfigEntry{ScopeID: "s1", Type: "mail"}},
+		"a type that says nothing": {"mail", &protocol.ConfigEntry{ScopeID: "s1", Type: "mail"}},
+	} {
+		if got, err := ask(c.typ, c.e); protocol.ErrorCode(err) != protocol.CodeInvalid {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+	}
+}

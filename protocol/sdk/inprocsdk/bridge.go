@@ -160,6 +160,9 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 					if p.Extensions[i].Type == ct.Type && len(p.Extensions[i].Fields) == 0 {
 						p.Extensions[i].Fields = slices.Clone(ct.Fields)
 					}
+					if p.Extensions[i].Type == ct.Type && ct.Sources != nil {
+						p.Extensions[i].Sources = true
+					}
 					if p.Extensions[i].Type == ct.Type && len(p.Extensions[i].Choices) == 0 {
 						p.Extensions[i].Choices = slices.Clone(ct.Choices)
 					}
@@ -312,6 +315,7 @@ func (b *Bridge) wire() {
 	e.Configure = b.configure
 	e.Describe = b.describe
 	e.Bindings = b.bindings
+	e.Sources = b.entrySources()
 	if s, ok := b.x.(extension.SetupProbes); ok {
 		e.Probes = s.SetupProbes()
 	}
@@ -619,6 +623,26 @@ func (b *Bridge) bindings(p protocol.ValidateParams) []string {
 		return nil
 	}
 	return ct.Bindings(p.Config)
+}
+
+// entrySources are, by ingress entry type, the sources the extension would
+// register for an entry, by its config type's Sources.
+func (b *Bridge) entrySources() map[string]sdk.EntrySourcesFunc {
+	out := map[string]sdk.EntrySourcesFunc{}
+	for _, ct := range b.types {
+		if ct.Kind != protocol.ValidateExtension || ct.Sources == nil {
+			continue
+		}
+		out[ct.Type] = func(e protocol.ConfigEntry) ([]protocol.Source, error) {
+			sources, err := ct.Sources(e)
+			var wire []protocol.Source
+			for _, s := range sources {
+				wire = append(wire, protocol.FromSource(s))
+			}
+			return wire, err
+		}
+	}
+	return out
 }
 
 // configure starts the extension unless it has started (retrying a

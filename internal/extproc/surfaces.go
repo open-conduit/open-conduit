@@ -165,6 +165,28 @@ func (r *Remote) EntryWaitHandler(entry func(scope domain.ID, name string) (typ 
 	}
 }
 
+// EntrySources are the sources configure would declare for entry, asked of a
+// type declared with sources: validate with kind sources. An entry the package
+// refuses has none, as configure would register none for it, and so has one
+// whose answer is outside the package's namespace, which configure refuses
+// (checkSources). A call without an answer is ErrUnasked.
+func (r *Remote) EntrySources(entry protocol.ConfigEntry) ([]extension.Source, error) {
+	var out protocol.ValidateResult
+	if err := r.ask(protocol.ValidateParams{Kind: protocol.ValidateSources, Type: entry.Type, Entry: &entry}, &out); errors.Is(err, ErrUnasked) {
+		return nil, err
+	} else if err != nil {
+		return nil, nil
+	}
+	var sources []extension.Source
+	for _, s := range out.Sources {
+		if !protocol.SourceNamespace(r.m.Name, s.Namespace) {
+			return nil, nil
+		}
+		sources = append(sources, s.Extension())
+	}
+	return sources, nil
+}
+
 // validated is what the package said about a config object it validated.
 type validated struct {
 	lines      []protocol.DescribeLine

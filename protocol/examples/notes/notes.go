@@ -116,7 +116,7 @@ func Manifest(o Options) protocol.Manifest {
 		Permissions: []string{protocol.PermissionTelemetrySink, protocol.PermissionTelemetryCapture, protocol.PermissionProbes, protocol.PermissionConfigRead, protocol.PermissionActionSubmit},
 		Provides: protocol.Provides{
 			// An entry's service file and labels are safe to show the operator.
-			Extensions: []protocol.ExtensionDecl{{Type: "notes", Ingress: true,
+			Extensions: []protocol.ExtensionDecl{{Type: "notes", Ingress: true, Sources: true,
 				Settings: []protocol.SettingDecl{{Field: "service", Type: protocol.SettingString}, {Field: "watch", Type: protocol.SettingBoolean, Default: json.RawMessage(`true`)}},
 				Describe: &protocol.DescribeDecl{List: "labels", Name: "name", Detail: "note"},
 				// It describes its own fields for the operator's catalogue

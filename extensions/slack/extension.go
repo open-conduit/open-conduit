@@ -129,7 +129,7 @@ func (*Extension) SetupFlow() extension.Setup { return Setup{} }
 func (*Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{
 		{Kind: protocol.ValidateConnection, Type: Type, Validate: func(c json.RawMessage, _ []string) error { return ValidateConnection(c) }, Fields: connectionFields()},
-		{Kind: protocol.ValidateExtension, Type: Type, Ingress: true, Validate: ValidateExtension, Fields: entryFields(), Choices: []string{fieldChannels}},
+		{Kind: protocol.ValidateExtension, Type: Type, Ingress: true, Validate: ValidateExtension, Sources: entrySources, Fields: entryFields(), Choices: []string{fieldChannels}},
 		{Kind: protocol.ValidateRoute, Type: Type, Validate: func(c json.RawMessage, _ []string) error { return ValidateRoute(c) }},
 	}
 }
@@ -1267,4 +1267,15 @@ func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inp
 	}
 	sort.Strings(check.Items)
 	return check
+}
+
+// entrySources are the sources an entry registers: its namespace, in the scope
+// it is in (inproc.ConfigType.Sources). Configure leaves out an entry that
+// doesn't parse or names another scope.
+func entrySources(e protocol.ConfigEntry) ([]extension.Source, error) {
+	s, err := ParseExtension(e.Config, e.Secrets)
+	if err != nil || s.Scope != e.ScopeID {
+		return nil, err
+	}
+	return []extension.Source{{Namespace: s.Namespace, ScopeID: domain.ID(e.ScopeID)}}, nil
 }

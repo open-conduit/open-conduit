@@ -403,32 +403,20 @@ func (c *ConfigService) ValidateCommitted(data []byte) (*config.Snapshot, error)
 }
 
 // Ends lists the unfinished Work that applying s would end, because s moves
-// the entry it came from to another scope (runtime.WouldLeaveBehind). An entry
-// says which source it reads in its config's namespace, as an ingress entry
-// says its scope there; one that doesn't isn't foreseen.
+// the entry it came from to another scope (runtime.WouldLeaveBehind). Which
+// sources s's entries read is for the extensions that own them to say
+// (config.Snapshot.EntrySources).
 func (c *ConfigService) Ends(ctx context.Context, s *config.Snapshot) ([]runtime.WorkLeftBehind, error) {
-	scopes := map[string][]domain.ID{}
-	for _, id := range s.Order {
-		scope := s.Scopes[id]
-		if scope == nil || !scope.Enabled {
-			continue
-		}
-		for _, x := range scope.Extensions {
-			var entry struct {
-				Namespace string `json:"namespace"`
-			}
-			if c.registry.Extensions[x.Type].Ingress && json.Unmarshal(x.Config, &entry) == nil && entry.Namespace != "" {
-				scopes[entry.Namespace] = append(scopes[entry.Namespace], id)
-			}
-		}
+	declared, err := s.EntrySources(c.registry)
+	if err != nil {
+		return nil, err
 	}
-	var sources []extension.Source
-	for namespace, in := range scopes {
-		// A namespace two entries declare stays with the one that has it.
-		if len(in) == 1 {
-			sources = append(sources, extension.Source{Namespace: namespace, ScopeID: in[0]})
-		}
+	// A namespace two entries declare stays with the one that has it.
+	times := map[string]int{}
+	for _, source := range declared {
+		times[source.Namespace]++
 	}
+	sources := slices.DeleteFunc(declared, func(source extension.Source) bool { return times[source.Namespace] > 1 })
 	slices.SortFunc(sources, func(a, b extension.Source) int { return strings.Compare(a.Namespace, b.Namespace) })
 	return runtime.WouldLeaveBehind(ctx, c.store, c.now(), sources)
 }

@@ -149,3 +149,39 @@ func TestUnaskedExtensionOfAFile(t *testing.T) {
 		t.Errorf("checking: %+v", err)
 	}
 }
+
+// TestEntrySources: the sources a configuration would declare are its enabled
+// scopes' entries', as their extensions say. A type that doesn't say is left
+// out, and an extension that can't be asked is said to be, not taken for one
+// with no sources.
+func TestEntrySources(t *testing.T) {
+	reg := entryRegistry()
+	s, err := Validate(entryConfig(entryScope{id: "eng", ops: []string{"read_context"}, entries: map[string]string{"crm": crm}}), reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.EntrySources(reg); err != nil || len(got) != 0 {
+		t.Fatalf("a type that doesn't say: %+v, %v", got, err)
+	}
+	mcp := reg.Extensions["mcp"]
+	mcp.Sources = func(_ *Snapshot, scope domain.ID, x Extension) ([]extension.Source, error) {
+		return []extension.Source{{Namespace: "bridge/" + x.Name, ScopeID: scope}}, nil
+	}
+	reg.Extensions["mcp"] = mcp
+	if got, err := s.EntrySources(reg); err != nil || !slices.Equal(got, []extension.Source{{Namespace: "bridge/crm", ScopeID: "eng"}}) {
+		t.Fatalf("sources %+v, %v", got, err)
+	}
+	s.Scopes["eng"].Enabled = false
+	if got, err := s.EntrySources(reg); err != nil || len(got) != 0 {
+		t.Fatalf("a disabled scope's entries: %+v, %v", got, err)
+	}
+	s.Scopes["eng"].Enabled = true
+	mcp.Sources = func(*Snapshot, domain.ID, Extension) ([]extension.Source, error) {
+		return nil, &UnaskedError{Extension: "acme"}
+	}
+	reg.Extensions["mcp"] = mcp
+	_, err = s.EntrySources(reg)
+	if ds := diagnostics(t, err); len(ds) != 1 || ds[0].Code != ExtensionUnavailable || !slices.Equal(err.(*ValidationError).Unasked, []string{"acme"}) {
+		t.Fatalf("an extension that can't be asked: %+v", err)
+	}
+}

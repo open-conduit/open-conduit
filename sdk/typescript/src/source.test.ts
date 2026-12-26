@@ -90,6 +90,7 @@ function desk(): Extension {
           webhook: e.config.webhook_secret !== undefined,
           data: { secret: e.config.webhook_secret ?? "" },
         })),
+      namespaces: (e) => [e.config.namespace],
       push: (source, delivery) => {
         const ticket = JSON.parse(text(delivery.body)) as {
           id: string;
@@ -230,7 +231,9 @@ async function configured(hostHandler?: Handler) {
 
 test("an ingress type, route, Work kind and wait and emit operations declare themselves", () => {
   const p = desk().manifest.provides;
-  assert.deepEqual(p.extensions, [{ type: "desk", ingress: true }]);
+  assert.deepEqual(p.extensions, [
+    { type: "desk", ingress: true, sources: true },
+  ]);
   assert.deepEqual(p.families, [
     ...families,
     { type: "desk.ticket.noted", re_derivable: false, loss: "notes" },
@@ -272,6 +275,41 @@ test("configure registers each entry's source and the webhook paths of those tha
     ],
     webhook_paths: ["/desk/s1/main"],
   });
+  end();
+});
+
+test("validate says which sources an entry would declare, as configure then does", async () => {
+  const { host, out, end } = await configured();
+  const ask = (entry: Record<string, unknown> | undefined) =>
+    host.call("validate", { kind: "sources", type: "desk", entry });
+  const answered = await Promise.all(entries.map(ask));
+  assert.deepEqual(
+    answered.flatMap((a) => (a as { sources: unknown[] }).sources),
+    out.sources?.map((s) => s.source),
+  );
+  await assert.rejects(ask({ scope_id: "s1", type: "desk", config: {} }));
+  await assert.rejects(ask({ scope_id: "s1", type: "mail", config: {} }));
+  await assert.rejects(ask(undefined));
+  end();
+});
+
+test("an ingress type that doesn't say its namespaces isn't declared as saying them", async () => {
+  const silent = extension("desk", { version: "0.1.0" }).ingressType("desk", {
+    config: t.object({}),
+    families,
+    sources: () => [],
+  });
+  assert.deepEqual(silent.manifest.provides.extensions, [
+    { type: "desk", ingress: true },
+  ]);
+  const { host, end } = await ready(silent);
+  await assert.rejects(
+    host.call("validate", {
+      kind: "sources",
+      type: "desk",
+      entry: { scope_id: "s1", type: "desk", config: {} },
+    }),
+  );
   end();
 });
 

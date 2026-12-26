@@ -70,6 +70,7 @@ Set what can't be inferred with `sdk.Version`, `sdk.Summary`, `sdk.Permissions` 
 | `WorkKind(kind, opts…)` | `work_kinds[]`, `standing` (`sdk.Standing`), `trigger` (`sdk.Trigger(fn)`), `timed` (`sdk.Timed`: a dry run starts none of its Work) |
 | `Task(name, every, fn)`, `Check(name, fn, opts…)` | `tasks[]` with its interval, `checks[]` (`sdk.Deep`) |
 | `IngressType(type, lookup, families…)`, `Family(families…)` | `extensions[]` with `ingress`, and `families[]` |
+| `EntrySources(type, fn)` | `sources` on an ingress type: `fn` says which sources `Configure` would declare for an entry, from the entry alone |
 | `Recurrence(kind, fn)`, `DependencyFilter(fn)` | `recurrences[]`, `dependency_filter` |
 
 **Operation inputs are decoded strictly.**
@@ -200,7 +201,7 @@ void ext.main();
 | `wait(name, { …, handler })` | `operations[]`, kind `wait`: the handler returns the wait, any dependencies and the caller's output |
 | `emit(name, { …, commit, handler })` | `operations[]`, kind `emit`: the handler returns the one Event to emit and, with `commit: true`, a commit that runs in the accepting transaction |
 | `entryType(type, { config, validate, configure, choices })` | `extensions[]`: a Scope entry type, with what lists each config field that has [choices](../extension-protocol/#flow-control). A config that `config` refuses, or that `validate` throws on, is invalid before the daemon applies it ([config diagnostics](../extension-protocol/#config-diagnostics)) |
-| `ingressType(type, { config, validate, families, sources, push, reconcile, webhook, webhookMaxBytes, addresses, reveal, choices })` | `extensions[]` with `ingress`, its `families[]`, and `webhooks` when it has a `webhook`, served at `/<source name>`; `addresses` when it says [where to send](../extension-protocol/#flow-control). A source's name and namespace are under the extension's name |
+| `ingressType(type, { config, validate, families, sources, namespaces, push, reconcile, webhook, webhookMaxBytes, addresses, reveal, choices })` | `extensions[]` with `ingress`, with `sources` when `namespaces` says which namespaces an entry reads, its `families[]`, and `webhooks` when it has a `webhook`, served at `/<source name>`; `addresses` when it says [where to send](../extension-protocol/#flow-control). A source's name and namespace are under the extension's name |
 | `route(handler, { config, match, samples })` | `routes[]`. The config is checked before the daemon applies it, and decoded before `match` sees it |
 | `workKind(kind, { standing, timed, runOnce, trigger })` | `work_kinds[]` |
 | `family(...families)`, `schema(name, ...versions)` | `families[]`, `schemas[]`. A schema is named `<extension>.<thing>`, with the versions it reads, ascending. An Event's `data` must be absent or carry `<name>.v<N>` for the highest version, or the host refuses it with `unreadable_schema` |
@@ -810,7 +811,7 @@ The exit status is 0 only when the package is certified.
 
 ### Criteria
 
-These are the criteria of version 7, which a report names:
+These are the criteria of version 8, which a report names:
 
 | ID | Applies | Requirement |
 | --- | --- | --- |
@@ -826,6 +827,7 @@ These are the criteria of version 7, which a report names:
 | `scope.host_surface` | always | No host call refused as unauthorized during the run |
 | `storage.kv_migration` | `kv_version > 0` | Migrates from layout 0, and again from 0 (idempotent) |
 | `ingress.conformance` | ingress type | `conformance.CheckIngress` on the fixture's case |
+| `ingress.sources` | ingress type whose config names its scope | Declared with `sources`; `validate sources` answers each fixture entry with exactly the sources `configure` declared, twice identically |
 | `routes.decisions` | routes and cases | Each case decided deterministically as expected, with any Work display within its limits and http(s) links |
 | `operations.cases` | operations | Each case's output or refusal code; an undeclared operation is refused |
 | `executor.conformance` | executor | `conformance.CheckExecutor` |
@@ -883,7 +885,7 @@ A report states the criteria version, the runner, the package's name, version an
 26. `secret.resolve` takes a `connection` field and `configure` entries carry `name` and `connection`, so a package reaches its connections' secrets without bootstrap glue (B05 scoping kept).
 27. Packages start before the configuration opens.
     A package that fails to start leaves its types unregistered, so a config using them fails validation and the daemon refuses to start with the diagnostic.
-28. Certification runs criteria version 7 (above) against the package's own fixture with `open-conduit extension certify`.
+28. Certification runs criteria version 8 (above) against the package's own fixture with `open-conduit extension certify`.
     The fixture format lives in `protocol`.
     A declared ingress type or executor requires a fixture case.
 29. `receive_time_varies` relaxes only `received_at` equality for packages that stamp reconcile observations with their own clock.

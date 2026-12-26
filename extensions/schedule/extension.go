@@ -105,7 +105,7 @@ func (*Extension) Name() string { return Type }
 
 func (*Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{
-		{Kind: protocol.ValidateExtension, Type: Type, Ingress: true, Validate: ValidateExtension, Describe: describeJobs, Fields: []protocol.FieldDecl{
+		{Kind: protocol.ValidateExtension, Type: Type, Ingress: true, Validate: ValidateExtension, Sources: entrySources, Describe: describeJobs, Fields: []protocol.FieldDecl{
 			{Name: "namespace", Help: "stable source identity and correlation-key source", Required: true},
 			{Name: "scope", Help: "the containing scope's id", Required: true},
 			{Name: "webhook_secret", Help: "names a selected scope secret that verifies webhook triggers"},
@@ -798,4 +798,15 @@ func (x *Extension) webhookCheck(ctx context.Context, _ protocol.CheckConfig) in
 	}
 	sort.Strings(check.Items)
 	return check
+}
+
+// entrySources are the sources an entry registers: its namespace, in the scope
+// it is in (inproc.ConfigType.Sources). Configure leaves out an entry that
+// doesn't parse or names another scope.
+func entrySources(e protocol.ConfigEntry) ([]extension.Source, error) {
+	s, err := ParseExtension(e.Config, e.Secrets)
+	if err != nil || s.Scope != e.ScopeID {
+		return nil, err
+	}
+	return []extension.Source{{Namespace: s.Namespace, ScopeID: domain.ID(e.ScopeID)}}, nil
 }

@@ -111,6 +111,14 @@ const (
 	// Config the issuer's config as the admin gave it, which the host
 	// passes to credential.verify unchanged.
 	ValidateVerifier = "verifier"
+	// ValidateSources asks an ingress type declared with sources
+	// (ExtensionDecl.Sources) which sources configure would declare for an
+	// entry. Type is the entry type and Entry the entry as configure would
+	// send it; the answer is a ValidateResult whose Sources are the ones
+	// ConfigureResult.Sources would hold for it. The entry may belong to a
+	// config nobody has applied, so answering must start, store, reach and
+	// change nothing.
+	ValidateSources = "sources"
 )
 
 // ValidateParams asks the extension to check one opaque config object of
@@ -130,6 +138,8 @@ type ValidateParams struct {
 	// folder a binding comes from and whether it has a resource.
 	Folder   string `json:"folder,omitempty"`
 	Resource bool   `json:"resource,omitempty"`
+	// Entry is, for kind sources only, the entry as configure would send it.
+	Entry *ConfigEntry `json:"entry,omitempty"`
 }
 
 // ValidateResult is the answer to validate: empty for a check, the mode
@@ -185,6 +195,8 @@ type ValidateResult struct {
 	Operations []extension.EntryOperationDecl `json:"operations,omitempty"`
 	// Site answers ValidateResourceSite.
 	Site bool `json:"site,omitempty"`
+	// Sources answers ValidateSources.
+	Sources []Source `json:"sources,omitempty"`
 }
 
 // DescribeLine is one thing a config object sets up: a named element of

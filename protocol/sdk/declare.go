@@ -463,6 +463,30 @@ func (e *Extension) IngressType(extType string, lookup func(name string) (extens
 	return e
 }
 
+// EntrySourcesFunc are the sources Configure would declare for an entry. The
+// entry may belong to a config nobody has applied, so it must start, store,
+// reach and change nothing: read the entry alone, ideally with the function
+// Configure itself uses. An error says the entry declares none that can be
+// told.
+type EntrySourcesFunc func(e protocol.ConfigEntry) ([]protocol.Source, error)
+
+// EntrySources marks an ingress type IngressType has declared as one that
+// says which sources an entry declares before it is configured
+// (protocol.ExtensionDecl.Sources), and registers how. The host uses it to
+// tell an operator what a config would change before they apply it.
+func (e *Extension) EntrySources(extType string, fn EntrySourcesFunc) *Extension {
+	if e.Sources == nil {
+		e.Sources = map[string]EntrySourcesFunc{}
+	}
+	e.Sources[extType] = fn
+	for i, x := range e.Manifest.Provides.Extensions {
+		if x.Type == extType {
+			e.Manifest.Provides.Extensions[i].Sources = true
+		}
+	}
+	return e
+}
+
 // EntryCall is a call of an entry operation as the SDK hands it to the
 // entry type's serve function: the entry's type, name and config in the
 // caller's scope, the operation's declaration as that config gives it, the

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +19,8 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	gh "github.com/open-conduit/open-conduit/extensions/github"
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
+	"github.com/open-conduit/open-conduit/extensions/pagerduty"
+	"github.com/open-conduit/open-conduit/extensions/pagerduty/pagerdutytest"
 )
 
 // TestDaemonMovedEntryWithWorkedItems moves a GitHub entry to another scope
@@ -269,4 +272,92 @@ func TestDaemonMovedEntryEndsWorkThatWaits(t *testing.T) {
 	if c := check(r, "reconcile_lag"); c.Status != "ok" || strings.Contains(strings.Join(c.Items, " "), "(1 unfinished)") {
 		t.Fatalf("doctor after the move: %+v", c)
 	}
+}
+
+// TestDaemonForeseesAMovedEntrysDefaultNamespace moves an entry whose config
+// names no namespace: PagerDuty fills one in, so only its package can say
+// which source the entry reads. The checked config names each Work the apply
+// then ends, and no other.
+func TestDaemonForeseesAMovedEntrysDefaultNamespace(t *testing.T) {
+	fake := pagerdutytest.New()
+	defer fake.Close()
+	pagerduty.SeedFixture(fake)
+	t.Setenv("OC_TEST_PAGERDUTY_TOKEN", pagerduty.FixtureToken)
+	ops := []string{"read_context", "declare_outcome"}
+	// The entry is in scope in, and the other scope has none.
+	conf := func(in string) []byte {
+		scopes := []any{}
+		for _, id := range []string{"old", "new"} {
+			scope := map[string]any{"id": id, "name": id,
+				"authorization": map[string]any{"connections": []string{"pagerduty"}, "operations": ops, "read_scopes": []any{}},
+				"bindings": []any{map[string]any{"name": "run", "executor": "shell", "requires": map[string]any{"toolbelt": "cli"}, "operations": ops, "secret_names": []any{},
+					"config": map[string]any{"command": `os outcome handoff --summary looking --schema core.turn.v1 --data '{"status":"building"}' --request-id done >/dev/null`}}},
+				"routes": []any{map[string]any{"name": "incidents", "handler": "pagerduty", "binding": "run", "active_policy": "queue", "config": map[string]any{}}},
+			}
+			if id == in {
+				scope["extensions"] = []any{map[string]any{"name": "oncall", "type": "pagerduty", "connection": "pagerduty", "secret_names": []any{}, "config": map[string]any{"scope": id}}}
+			}
+			scopes = append(scopes, scope)
+		}
+		b, _ := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{"reconcile_seconds": 3600},
+			"connections": []any{map[string]any{"id": "pagerduty", "type": "pagerduty", "config": map[string]any{"api_url": fake.URL}, "secret_refs": map[string]any{pagerduty.SecretToken: "env:OC_TEST_PAGERDUTY_TOKEN"}}},
+			"scopes":      scopes})
+		return b
+	}
+	d := newDrill(t)
+	// Installed as an operator installs it: this one isn't bundled.
+	hostPackageDir(t, filepath.Join(d.root, "extensions"), pagerduty.Name)
+	if err := os.WriteFile(d.config, conf("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.start("")
+	ctx := context.Background()
+	states := func() map[string]string {
+		page, err := d.c.Works(ctx, url.Values{"scope_id": {"old"}, "limit": {"200"}})
+		if err != nil {
+			return nil
+		}
+		out := map[string]string{}
+		for _, w := range page.Items {
+			out[w.ID] = w.State
+		}
+		return out
+	}
+	all := func(state string) bool {
+		got := states()
+		for _, s := range got {
+			if s != state {
+				return false
+			}
+		}
+		return len(got) == 3 // the fixture's triggered incidents
+	}
+	d.until("each incident's agent to hand back and wait", 30*time.Second, func() bool { return all("ready") })
+
+	current, err := d.c.Config(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := d.c.ValidateConfig(ctx, json.RawMessage(conf("old"))); err != nil || len(v.EndsWork) != 0 {
+		t.Fatalf("a config that moves nothing: %+v, %v", v.EndsWork, err)
+	}
+	next := conf("new")
+	v, err := d.c.ValidateConfig(ctx, json.RawMessage(next))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreseen := map[string]string{}
+	for _, w := range v.EndsWork {
+		if w.ScopeID != "old" || w.Source != "pagerduty" {
+			t.Fatalf("foreseen %+v", w)
+		}
+		foreseen[w.WorkID] = "ready"
+	}
+	if before := states(); !maps.Equal(foreseen, before) {
+		t.Fatalf("the checked config foresees %v, want %v", foreseen, before)
+	}
+	if _, err = d.c.ApplyConfigText(ctx, next, v.CandidateHash, current.Generation, "move"); err != nil {
+		t.Fatal(err)
+	}
+	d.until("the old scope's Work to end", 30*time.Second, func() bool { return all("cancelled") })
 }

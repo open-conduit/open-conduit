@@ -38,6 +38,7 @@ var Modes = []Mode{
 	{"stdout-noise", notes.Name, "handshake.manifest", "prints a diagnostic line on stdout"},
 	{"no-eof-exit", notes.Name, "lifecycle.stdin_eof", "keeps running after its stdin closes"},
 	{"unstable-push", notes.Name, "ingress.conformance", "stamps push observations with the time of the call"},
+	{"sources-adrift", notes.Name, "ingress.sources", "says an entry declares another source than the one it configures"},
 	{"route-drift", notes.Name, "routes.decisions", "creates Work under an ID that changes on every call"},
 	{"display-link", notes.Name, "routes.decisions", "links a Work's display to a javascript: URL"},
 	{"display-overlong", notes.Name, "routes.decisions", "gives a Work a display title over the length limit"},
@@ -236,6 +237,10 @@ func weakenNotes(mode string, ext *sdk.Extension) {
 			}
 			return unstable{in}, true
 		}
+	case "sources-adrift":
+		ext.EntrySources(notes.Name, func(e protocol.ConfigEntry) ([]protocol.Source, error) {
+			return []protocol.Source{{Namespace: notes.Name + "/another", ScopeID: e.ScopeID}}, nil
+		})
 	case "route-drift":
 		base := ext.Routes[notes.Name]
 		ext.Routes[notes.Name] = routeFunc(func(ctx context.Context, in extension.RouteInput) (extension.RouteDecision, error) {

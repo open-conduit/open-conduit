@@ -30,6 +30,8 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		switch p.Kind {
 		case protocol.ValidateResourceMode, protocol.ValidateResourceSandbox, protocol.ValidateResourceSite, protocol.ValidateExecutorMode, protocol.ValidateExecutorPlaybook, protocol.ValidateExecutorProbe, protocol.ValidateExecutorNeeds, protocol.ValidateExecutorFolder:
 			return s.workspaceCheck(p)
+		case protocol.ValidateSources:
+			return s.entrySources(p)
 		}
 		if s.ext.Validate != nil {
 			if err := s.ext.Validate(ctx, p); err != nil {
@@ -953,6 +955,23 @@ func (s *Server) workspaceCheck(p protocol.ValidateParams) (any, error) {
 		return protocol.ValidateResult{Config: config}, nil
 	}
 	return protocol.ValidateResult{}, nil
+}
+
+// entrySources answers which sources configure would declare for an entry
+// (Extension.EntrySources).
+func (s *Server) entrySources(p protocol.ValidateParams) (any, error) {
+	fn := s.ext.Sources[p.Type]
+	if fn == nil || p.Entry == nil || p.Entry.Type != p.Type {
+		return nil, protocol.Errorf(protocol.CodeInvalid, "no sources for this entry")
+	}
+	sources, err := fn(*p.Entry)
+	if err != nil {
+		if protocol.ErrorCode(err) != "" {
+			return nil, err
+		}
+		return nil, protocol.Errorf(protocol.CodeInvalid, "invalid "+p.Type+" entry")
+	}
+	return protocol.ValidateResult{Sources: sources}, nil
 }
 
 // ownerStatus reads an owner's durable status from the host while the call

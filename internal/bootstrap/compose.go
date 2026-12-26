@@ -74,7 +74,7 @@ func packageRegistry(reg *config.Registry, xs []*installed) {
 				}
 				reg.ConnectionOwners[c.Type] = x.Name()
 			case protocol.ValidateExtension:
-				reg.Extensions[c.Type] = config.ExtensionType{Ingress: c.Ingress, Validate: v, Settings: c.Settings, Describe: c.Describe, Bindings: c.Bindings, Operations: c.Operations, Owner: x.Name(), Sandbox: c.Sandbox}
+				reg.Extensions[c.Type] = config.ExtensionType{Ingress: c.Ingress, Validate: v, Settings: c.Settings, Describe: c.Describe, Bindings: c.Bindings, Operations: c.Operations, Sources: c.Sources, Owner: x.Name(), Sandbox: c.Sandbox}
 			case protocol.ValidateRoute:
 				reg.HandlerConfig[c.Type] = func(raw json.RawMessage) error { return v(raw, nil) }
 				if c.Binding != nil {

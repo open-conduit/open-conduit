@@ -1147,10 +1147,7 @@ func (d *daemon) configureParams(types, connTypes map[string]bool) protocol.Conf
 			}
 			continue
 		}
-		var bound []protocol.ConnectionEntry
-		for _, c := range s.BindingConnections(id, connTypes) {
-			bound = append(bound, connectionEntry(c))
-		}
+		bound := boundConnections(s, id, connTypes)
 		if len(bound) > 0 {
 			params.BindingConnections = append(params.BindingConnections, protocol.ScopeConnections{ScopeID: string(id), Connections: bound})
 		}
@@ -1158,17 +1155,34 @@ func (d *daemon) configureParams(types, connTypes map[string]bool) protocol.Conf
 			if !types[x.Type] {
 				continue
 			}
-			entry := protocol.ConfigEntry{ScopeID: string(id), Type: x.Type, Name: x.Name, Config: x.Config, Secrets: x.SecretNames, BindingConnections: bound}
-			for _, c := range s.Connections {
-				if c.ID == x.Connection && connTypes[c.Type] {
-					ce := connectionEntry(c)
-					entry.Connection = &ce
-				}
-			}
-			params.Entries = append(params.Entries, entry)
+			params.Entries = append(params.Entries, configEntry(s, x, id, connTypes, bound))
 		}
 	}
 	return params
+}
+
+// boundConnections are the connections of connTypes that scope's bindings
+// name in s, as configure sends them.
+func boundConnections(s *config.Snapshot, scope domain.ID, connTypes map[string]bool) []protocol.ConnectionEntry {
+	var bound []protocol.ConnectionEntry
+	for _, c := range s.BindingConnections(scope, connTypes) {
+		bound = append(bound, connectionEntry(c))
+	}
+	return bound
+}
+
+// configEntry is x, an entry of an enabled scope of s, as configure sends it
+// to the package that owns it, whose connection types are connTypes. bound
+// are the scope's boundConnections.
+func configEntry(s *config.Snapshot, x config.Extension, scope domain.ID, connTypes map[string]bool, bound []protocol.ConnectionEntry) protocol.ConfigEntry {
+	entry := protocol.ConfigEntry{ScopeID: string(scope), Type: x.Type, Name: x.Name, Config: x.Config, Secrets: x.SecretNames, BindingConnections: bound}
+	for _, c := range s.Connections {
+		if c.ID == x.Connection && connTypes[c.Type] {
+			ce := connectionEntry(c)
+			entry.Connection = &ce
+		}
+	}
+	return entry
 }
 
 // connectionEntry is a connection as configure sends it: its config and

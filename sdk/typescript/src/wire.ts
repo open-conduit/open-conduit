@@ -386,6 +386,8 @@ export const ValidateParams = t.object(
     // For kind executor_folder only: the included folder a binding comes from, and whether it has a resource.
     folder: t.optional(t.string()),
     resource: t.optional(t.boolean()),
+    // For kind sources only: the entry as configure would send it.
+    entry: t.optional(ConfigEntry),
   },
   open,
 );
@@ -3444,6 +3446,8 @@ export const ExtensionDecl = t.object(
     type: t.string(),
     // The entry registers ingress sources at configure.
     ingress: t.optional(t.boolean()),
+    // It says which sources an entry declares before it is configured (validate kind sources).
+    sources: t.optional(t.boolean()),
     // The config fields whose values the extension can list (choice.list).
     choices: t.optional(t.array(t.string())),
   },

@@ -775,6 +775,8 @@ Validation rules:
 - `ingress_scope` is absent or `in_effect`, and only on an ingress type.
   Absent, an entry's config names the scope it takes ingress into (`scope`), which config check holds to the containing scope, so an inherited entry is overridden or disabled rather than ingesting one upstream twice (`ingress_target_mismatch`).
   `in_effect` makes the entry's sources its own in each scope it is in effect in, as configure lists it there, for a type whose sources carry only what that scope asked for; its config names no scope;
+- `sources` is only on an ingress type.
+  It says `validate` answers which sources an entry declares ([what `validate` answers](#what-validate-answers));
 - `webhook_max_bytes` needs `webhooks` and is at most 10 MiB, so a package can't ask for an unbounded read ([flow control](#flow-control));
 - work kinds need a route handler;
 - operation kinds are `handler`, `wait` or `emit`, only emit may `commit`, only a handler `serves` a capability, named like an operation, and only a handler or a wait has a `secret_output`: at most 16 distinct field names ([secret outputs](../extensions/#secret-outputs));
@@ -835,13 +837,14 @@ A field the type's `settings` also declare takes its default from there when it 
 ### What `validate` answers
 
 `validate` checks a config object of one of the package's types: `kind` says which check, `type` names the declared type and `config` is the object.
-For `binding`, `type` is the route handler and `binding` carries the binding; for the `executor` kinds, `type` is the executor and `config` the binding's executor config.
+For `binding`, `type` is the route handler and `binding` carries the binding; for `sources`, `entry` carries the entry as `configure` would send it; for the `executor` kinds, `type` is the executor and `config` the binding's executor config.
 A package that isn't running or doesn't answer in time refuses the object too, as `extension_unavailable`: nothing unchecked is accepted.
 Some kinds ask for more, and only of a declaration that says it answers:
 
 | Kind | Declared by | Asks | Answer | If it refuses or fails |
 | --- | --- | --- | --- | --- |
 | `extension` | `extensions[]` | whether an entry's config is valid | optionally `describe`, `operations` ([entry operations](#entry-operations)) and `bindings`, the binding names its config refers to | The entry is refused. A name in `bindings` with no enabled binding is refused as `missing_binding`, in each scope the entry applies to. |
+| `sources` | `extensions[].sources` | which sources `configure` would declare for an entry | `{sources}`, each `{namespace, scope_id}` | The entry counts as declaring none. When nothing answers, `config validate` refuses as `extension_unavailable`. |
 | `route` | `routes[]` | whether a route's config is valid | optionally `describe` and `work_kinds`, the kinds of child Work the route binds, each `{kind, description}` | The route is refused. Config validation reads `work_kinds` before letting a binding ask for a kind, and an asking agent's guidance shows them. |
 | `binding` | `routes[].binding` | whether a handler accepts the binding its route binds: its `executor`, the `capabilities` that executor declares, `operations`, executor `config` and `grants` | | `binding_refused` at the route's `binding`, with the reason, capped at 300 bytes. An executor the host hasn't registered sends no capabilities, which reads as declaring nothing. |
 | `resource_mode` | `resources[].mode_default` | the mode a resource `config` itself writes | `{mode}`, empty for none | |
@@ -859,6 +862,9 @@ A `binding` refusal's message names the rule and never echoes a config value.
 A handler gets the executor's `capabilities` so it can accept an executor for what it runs, such as `no_process`, rather than by name.
 The `resource_sandbox` check is asked only for a binding that declares a sandbox or container.
 
+- **Sources.**
+  The host asks about a config that may never be applied, to say which Work applying it would end ([one owner for each source](../event-ingress/)).
+  So the answer comes from the entry alone, and starts, stores, reaches and changes nothing.
 - **Warnings.**
   `config check` shows each one, prefixed with the scope and binding, without failing.
   A binding a scope inherits unchanged warns once.
