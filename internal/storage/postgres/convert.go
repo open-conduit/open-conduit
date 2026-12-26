@@ -227,7 +227,7 @@ func (b backend) Import(ctx context.Context, destination string, now time.Time, 
 			strconv.FormatUint(uint64(SchemaVersion), 10), strconv.FormatUint(uint64(RecordFormat), 10)); err != nil {
 			return mapError(err)
 		}
-		t := &transaction{tx: tx, ctx: ctx, now: now.UTC(), live: true}
+		t := importing(ctx, tx, now)
 		defer func() { t.live = false }()
 		var again storage.DumpChecker
 		if err := t.speaking(dump)(func(r storage.Record) error {
@@ -249,6 +249,14 @@ func (b backend) Import(ctx context.Context, destination string, now time.Time, 
 		}
 		return nil
 	})
+}
+
+// importing is the transaction an import writes its records in. It keeps no
+// lookups: an import reads nothing back, and each row it wrote would stay in
+// memory and be gone through again at every later write, so that twice the
+// Events took four times as long.
+func importing(ctx context.Context, tx querier, now time.Time) *transaction {
+	return &transaction{tx: tx, ctx: ctx, now: now.UTC(), live: true, noLookups: true}
 }
 
 // speaking is dump with a statement sent on t's session every quarter of
