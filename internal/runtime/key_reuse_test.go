@@ -76,7 +76,10 @@ func TestControlKeyReusedOnAnotherTargetConflicts(t *testing.T) {
 		return plain(control.Rebind(ctx, w, now, "fixture", "", "k"))
 	})
 	reuse("hold", a, b, func(w domain.ID) (string, error) { return plain(control.HoldWork(ctx, w, now, "", "k")) })
-	reuse("release", a, b, func(w domain.ID) (string, error) { return plain(control.ReleaseWork(ctx, w, now, "", "k")) })
+	reuse("release", a, b, func(w domain.ID) (string, error) {
+		released, err := control.ReleaseWork(ctx, w, now, "", "k")
+		return string(released.EventID), err
+	})
 	reuse("clear continuity", a, b, func(w domain.ID) (string, error) {
 		return plain(control.ClearContinuity(ctx, w, now, "", "k", func(context.Context) error { return nil }))
 	})

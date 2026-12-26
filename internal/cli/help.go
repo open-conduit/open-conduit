@@ -153,7 +153,8 @@ var helpGroups = []helpGroup{
                                  --accept-handoff exits 0 for it. --timeout (e.g. 30m) exits 3, and --cancel-on-timeout
                                  cancels the Work first. An unreachable daemon is ridden out for 2m before exiting 7
   work cancel|retry|hold|release ID [--revision N] [--reason TEXT] [--key K]
-                                 release also starts new Work past its scope's finish_first
+                                 release also starts new Work past its scope's finish_first, and says
+                                 how much started Work waiting for a slot it then starts ahead of
   work interrupt ID [--revision N] [--reason TEXT] [--key K]   stop the running turn; the Work and its queued input stay for the next
   work rebind ID --binding B [--revision N] [--reason TEXT] [--key K]
   work attach ID [--keep-held] [--stream]

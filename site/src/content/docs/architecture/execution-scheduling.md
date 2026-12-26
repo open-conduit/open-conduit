@@ -245,7 +245,9 @@ While started Work in the scope has unread input that could run now, Work that h
 
 A steady flow of input to started Work can keep new Work waiting.
 To start one anyway, run `open-conduit work release ID`, or choose **Start without waiting for started Work** in the web view.
-It still needs a free slot and takes its turn.
+It still needs a free slot and takes its turn, by its oldest unread input like any other Work.
+That can put it ahead of started Work whose input is newer, such as a pull request with one short turn left.
+When it does, the command says how much started Work it now starts ahead of, and gives the number as `ahead_of`.
 Releasing an admission hold passes the setting too.
 
 ### Finishing slots

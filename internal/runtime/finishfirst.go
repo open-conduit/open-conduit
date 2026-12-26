@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -35,15 +36,18 @@ type StartOrder struct {
 	// Work whose input is all what its last failed attempt left for a retry
 	// that isn't due, and Idle the ready Work with no unread input.
 	Ready, Held, Inactive, Failed, Idle []domain.ID
-	finishing                           map[domain.ID]finishing
+	// orders is the Work a finish-first scope applies to, and places where
+	// each Work with unread input comes in the order.
+	orders map[domain.ID]finishFirstWork
+	places map[domain.ID]startPlace
 	// unread counts, per finish-first scope, the started Work with unread
 	// input, by the scope whose limit refused its claim ("" when none did,
 	// or a pool's did).
 	unread map[domain.ID]map[domain.ID]int
 }
 
-// finishing is Work a finish-first scope applies to.
-type finishing struct {
+// finishFirstWork is Work a finish-first scope applies to.
+type finishFirstWork struct {
 	// root is the outermost finish-first scope over the Work, which covers
 	// any within it. chain is the Work's scope chain.
 	root    domain.ID
@@ -55,7 +59,7 @@ type finishing struct {
 // may start. Started Work held back by the limit of a scope the new Work
 // isn't in doesn't count, because its slot is no use to it.
 func (o *StartOrder) Behind(work domain.ID) int {
-	f, ok := o.finishing[work]
+	f, ok := o.orders[work]
 	if !ok || f.started {
 		return 0
 	}
@@ -73,11 +77,11 @@ func (o *StartOrder) Behind(work domain.ID) int {
 // backoff, a budget, a binding that is gone) it can't run now, so it holds up
 // nothing.
 func (o *StartOrder) Settle(work domain.ID, err error) {
-	f, ok := o.finishing[work]
+	f, ok := o.orders[work]
 	if !ok || !f.started {
 		return
 	}
-	delete(o.finishing, work)
+	delete(o.orders, work)
 	o.unread[f.root][""]--
 	var full *CapacityError
 	if errors.As(err, &full) {
@@ -143,6 +147,52 @@ func (s *Scheduler) finishFirstWaitsInTx(tx storage.Tx, w domain.Work) (bool, er
 	return s.takesTurn(tx, w.ScopeID, inputs[0].Binding)
 }
 
+// passedByInTx is how much started Work a release past finish first puts w
+// ahead of: started Work of w's finish-first scope that comes after w in the
+// order of starts, and that a limit w's start would take a place of holds
+// back now. Without the release w would wait for all of it.
+func (s *Scheduler) passedByInTx(tx storage.Tx, w domain.Work) (n int, err error) {
+	works, err := tx.LiveWorks()
+	if err != nil {
+		return 0, err
+	}
+	order, err := s.StartOrderInTx(tx, works)
+	if err != nil {
+		return 0, err
+	}
+	chain, err := scopeChain(tx, w.ScopeID)
+	if err != nil {
+		return 0, err
+	}
+	place, ok := order.places[w.ID]
+	root := s.finishFirstRoot(chain)
+	if !ok || root == "" {
+		return 0, nil
+	}
+	slots, err := heldSlotsInTx(tx)
+	if err != nil {
+		return 0, err
+	}
+	for _, other := range works {
+		f, ok := order.orders[other.ID]
+		if !ok || !f.started || f.root != root || order.places[other.ID].compare(place) < 0 {
+			continue
+		}
+		finishing, err := s.finishingTurnInTx(tx, other, f.chain)
+		if err != nil {
+			return 0, err
+		}
+		// Finish first applies only to Work that takes GlobalPool's slots,
+		// which an executor in no pool does.
+		_, err = s.capacityFor(slots, other.ID, f.chain, "", "", finishing)
+		var full *CapacityError
+		if errors.As(err, &full) && (full.Scope == "" || slices.Contains(chain, full.Scope)) {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // passFinishFirstInTx lets Work's first attempt start past finish first.
 func passFinishFirstInTx(tx storage.Tx, work, release domain.ID) error {
 	return putJSON(tx, finishFirstPassNamespace, identity(string(work)), release)
@@ -171,8 +221,8 @@ func (s *Scheduler) finishFirstReader(tx storage.Tx, works []domain.Work) *finis
 
 // read is what finish first makes of w, whose oldest unread input goes to
 // binding; false when it neither counts nor waits.
-func (r *finishFirstReader) read(w domain.Work, chain []domain.ID, binding string) (finishing, bool, error) {
-	f := finishing{root: r.s.finishFirstRoot(chain), chain: chain}
+func (r *finishFirstReader) read(w domain.Work, chain []domain.ID, binding string) (finishFirstWork, bool, error) {
+	f := finishFirstWork{root: r.s.finishFirstRoot(chain), chain: chain}
 	if f.root == "" {
 		return f, false, nil
 	}

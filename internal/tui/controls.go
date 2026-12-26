@@ -251,7 +251,11 @@ func (m Model) action(label string, fn func(ctx context.Context, ctl Controls, w
 		if err != nil {
 			return actionMsg{err: err}
 		}
-		return actionMsg{text: label + " accepted (event " + res.EventID + ")"}
+		text := label + " accepted (event " + res.EventID + ")"
+		if res.AheadOf > 0 {
+			text += "; " + cli.ReleasedAhead(res.AheadOf)
+		}
+		return actionMsg{text: text}
 	}
 }
 

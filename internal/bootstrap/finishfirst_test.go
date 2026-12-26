@@ -177,15 +177,15 @@ func TestFinishFirstRelease(t *testing.T) {
 	if _, err := control.ReleaseWork(ctx, a, x.work(a).Revision, "", "release-a"); !errors.Is(err, runtime.ErrHeld) {
 		t.Fatalf("control: released started Work, which waits for nothing: %v", err)
 	}
-	event, err := control.ReleaseWork(ctx, urgent, x.work(urgent).Revision, "urgent", "release-urgent")
+	released, err := control.ReleaseWork(ctx, urgent, x.work(urgent).Revision, "urgent", "release-urgent")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again, err := control.ReleaseWork(ctx, urgent, 0, "urgent", "release-urgent"); err != nil || again != event {
-		t.Fatalf("the same request again: %s, %v", again, err)
+	if again, err := control.ReleaseWork(ctx, urgent, 0, "urgent", "release-urgent"); err != nil || again != released {
+		t.Fatalf("the same request again: %+v, %v", again, err)
 	}
 	runtimetest.Read(t, x.f, func(tx storage.Tx) error {
-		e, err := tx.Event(event)
+		e, err := tx.Event(released.EventID)
 		if err == nil && (e.Event.Type != domain.EventManualRelease || e.Event.WorkID != urgent) {
 			t.Errorf("the release is recorded as %+v", e.Event)
 		}
@@ -194,4 +194,46 @@ func TestFinishFirstRelease(t *testing.T) {
 	x.wantPass(urgent)
 	x.wantPass(a)
 	x.wantPass(other)
+}
+
+// TestFinishFirstReleaseSaysWhatItPasses: a release says how much started Work
+// it puts new Work ahead of: what waits for the same slots with newer input.
+// Started Work that was waiting before it still goes first, and with a slot
+// free nothing is passed. The same request again gives the same answer.
+func TestFinishFirstReleaseSaysWhatItPasses(t *testing.T) {
+	ctx := context.Background()
+	x := newFinishFixture(t, true)
+	var started []domain.ID
+	for _, name := range []string{"older", "newer", "newest", "busy"} {
+		id := arrive(t, x.f, name)
+		x.wantPass(id)
+		started = append(started, id)
+	}
+	x.reply("older", "reply/older")
+	urgent, idle := arrive(t, x.f, "urgent"), arrive(t, x.f, "idle")
+	x.reply("newer", "reply/newer")
+	x.reply("newest", "reply/newest")
+	release := func(id domain.ID, key string) runtime.Release {
+		t.Helper()
+		got, err := x.control().ReleaseWork(ctx, id, x.work(id).Revision, "", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := release(idle, "free"); got.AheadOf != 0 {
+		t.Fatalf("released with a slot free: ahead of %d, want 0", got.AheadOf)
+	}
+	// Now something takes the only slot.
+	x.reply("busy", "reply/busy")
+	if _, err := x.d.current.Load().scheduler.Start(ctx, started[3]); err != nil {
+		t.Fatal(err)
+	}
+	got := release(urgent, "full")
+	if got.AheadOf != 2 {
+		t.Fatalf("released with none free: ahead of %d, want 2", got.AheadOf)
+	}
+	if again := release(urgent, "full"); again != got {
+		t.Fatalf("the same request again: %+v, want %+v", again, got)
+	}
 }

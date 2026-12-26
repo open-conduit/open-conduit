@@ -157,6 +157,12 @@ func ContainerAttach(c *client.Client, id string, run func(argv []string) error,
 	return runErr
 }
 
+// ReleasedAhead says what a release of new Work past finish_first passes: n
+// started Work that waits for a slot, client.ControlResult.AheadOf.
+func ReleasedAhead(n int) string {
+	return fmt.Sprintf("it starts ahead of %d started Work waiting for a slot", n)
+}
+
 func (o *operator) workControl(sub string, args []string) int {
 	switch sub {
 	case "hold", "release":
@@ -166,7 +172,11 @@ func (o *operator) workControl(sub string, args []string) int {
 			if sub == "hold" {
 				return c.HoldWork(cx, id, rev, reason, key)
 			}
-			return c.ReleaseWork(cx, id, rev, reason, key)
+			res, err := c.ReleaseWork(cx, id, rev, reason, key)
+			if err == nil && res.AheadOf > 0 {
+				fmt.Fprintf(o.errOut, "open-conduit: %s\n", ReleasedAhead(res.AheadOf))
+			}
+			return res, err
 		})
 	case "rebind":
 		f := newFlags("rebind", "revision", "binding", "reason", "key")
