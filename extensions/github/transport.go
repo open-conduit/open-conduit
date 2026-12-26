@@ -1,7 +1,9 @@
 package github
 
 import (
+	"bufio"
 	"bytes"
+	"compress/gzip"
 	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/textproto"
 	"runtime"
 	"strconv"
 	"strings"
@@ -16,14 +19,20 @@ import (
 	"time"
 )
 
-// cacheSize bounds the GET answers kept for conditional requests, and
-// cacheBytes what their bodies take: a listing of a repository's files is
-// up to 7 MB, and there is one for each commit read. Both are for each client
-// that shares them (answers).
+// clientRoom is what the GET answers kept for conditional requests may take
+// for each client that shares them (answers), and totalRoom for them all.
+// Most are about one commit and never asked for again, so on a busy repository
+// they fill whatever room there is: without these limits they alone outgrow a
+// machine with 512 MB, which then kills the extension or the daemon (#1674).
+// Packed, clientRoom holds over 100 MB of GitHub's JSON.
 const (
-	cacheSize  = 4096
-	cacheBytes = 128 << 20
+	clientRoom = 8 << 20
+	totalRoom  = 64 << 20
 )
+
+// maxReadToKeep is the longest body read whole to be kept. A longer one goes
+// to its caller as it comes.
+const maxReadToKeep = 64 << 20
 
 // RateLimitError means GitHub rate limited the credential; calls made with it
 // are refused locally until Until, without reaching the network.
@@ -133,29 +142,82 @@ type transport struct {
 
 // answers are the GET answers the clients of one Budgets keep, by budget and
 // URL, for the next client to ask with. Each client brings room for its own,
-// so that many entries polled each minute don't push each other's out.
+// so that many entries polled each minute don't push each other's out, until
+// they reach totalRoom between them.
 type answers struct {
 	mu      sync.Mutex
 	clients int
 	order   *list.List
 	cache   map[string]*list.Element
-	bytes   int // of the bodies in cache
+	bytes   int // what the answers in cache weigh
 }
 
 func (a *answers) join() { a.mu.Lock(); a.clients++; a.mu.Unlock() }
 
 func (a *answers) leave() { a.mu.Lock(); a.clients--; a.mu.Unlock() }
 
+// room is what the answers may weigh now. a.mu is held.
+func (a *answers) room() int { return min(a.clients*clientRoom, totalRoom) }
+
+// cached is one answer, packed: GitHub's JSON says the same things over and
+// over, and takes a tenth of the room or less. The header is packed with the
+// body because a short answer's is most of it.
 type cached struct {
 	key    string
 	etag   string
 	status int
-	header http.Header
-	body   []byte
+	packed []byte // the header as it is sent, then the body, gzipped
+	header int    // bytes of packed that are the header, once unpacked
+	body   int    // and the body
 	// portable says etag is the digest revalidationTag computes, so the tag
-	// for another token of the same budget can be worked out from body.
+	// for another token of the same budget can be worked out from the body.
 	portable bool
 	weak     bool
+}
+
+// cachedOverhead is roughly what keeping an answer takes besides its text: the
+// cached itself, its place in the order and its slot in the map.
+const cachedOverhead = 200
+
+// weight is roughly the bytes keeping c takes.
+func (c *cached) weight() int { return len(c.key) + len(c.etag) + len(c.packed) + cachedOverhead }
+
+// packers are gzip writers to use again: each takes about half a megabyte.
+var packers = sync.Pool{New: func() any {
+	w, err := gzip.NewWriterLevel(nil, gzip.BestSpeed)
+	if err != nil {
+		panic(err) // only for a level that doesn't exist
+	}
+	return w
+}}
+
+// pack gives c its header and body to keep.
+func (c *cached) pack(header http.Header, body []byte) {
+	var head, out bytes.Buffer
+	_ = header.Write(&head) // neither a Buffer nor a gzip.Writer on one fails
+	head.WriteString("\r\n")
+	c.header, c.body = head.Len(), len(body)
+	w := packers.Get().(*gzip.Writer)
+	defer packers.Put(w)
+	w.Reset(&out)
+	_, _ = w.Write(head.Bytes())
+	_, _ = w.Write(body)
+	_ = w.Close()
+	w.Reset(io.Discard)                 // so the pool doesn't keep out
+	c.packed = bytes.Clone(out.Bytes()) // without the room out grew
+}
+
+// unpack returns c's header as it was sent, and its body to read.
+func (c *cached) unpack() ([]byte, io.Reader, error) {
+	r, err := gzip.NewReader(bytes.NewReader(c.packed))
+	if err != nil {
+		return nil, nil, fmt.Errorf("github: reading a kept answer: %w", err)
+	}
+	head := make([]byte, c.header)
+	if _, err := io.ReadFull(r, head); err != nil {
+		return nil, nil, fmt.Errorf("github: reading a kept answer: %w", err)
+	}
+	return head, r, nil
 }
 
 func newTransport(base http.RoundTripper, apiHost string, now func() time.Time, budgets *Budgets) *transport {
@@ -177,7 +239,7 @@ func newTransport(base http.RoundTripper, apiHost string, now func() time.Time, 
 // the old one is a full-price 200. GitHub doesn't document this: store only
 // marks an answer portable when the tag it came with matches this digest, and
 // a wrong guess costs what no guess would, a 200.
-func revalidationTag(h http.Header, body []byte) string {
+func revalidationTag(h http.Header, body io.Reader) (string, error) {
 	sum := sha256.New()
 	for _, name := range []string{"Accept", "Authorization", "Cookie"} {
 		for _, v := range h.Values(name) {
@@ -185,20 +247,30 @@ func revalidationTag(h http.Header, body []byte) string {
 			sum.Write([]byte{':'})
 		}
 	}
-	sum.Write(body)
-	return hex.EncodeToString(sum.Sum(nil))
+	if _, err := io.Copy(sum, body); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
 // etagFor is the tag to revalidate c with on req.
-func (c *cached) etagFor(req *http.Request) string {
+func (c *cached) etagFor(req *http.Request) (string, error) {
 	if !c.portable {
-		return c.etag
+		return c.etag, nil
 	}
-	tag := `"` + revalidationTag(req.Header, c.body) + `"`
+	_, body, err := c.unpack()
+	if err != nil {
+		return "", err
+	}
+	tag, err := revalidationTag(req.Header, body)
+	if err != nil {
+		return "", err
+	}
+	tag = `"` + tag + `"`
 	if c.weak {
 		tag = "W/" + tag
 	}
-	return tag
+	return tag, nil
 }
 
 func tokenDigest(token string) string {
@@ -242,7 +314,10 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	var hit *cached
 	if conditional {
 		if hit = t.budgets.kept.lookup(key); hit != nil {
-			etag := hit.etagFor(req)
+			etag, err := hit.etagFor(req)
+			if err != nil {
+				return nil, err
+			}
 			req = req.Clone(req.Context())
 			req.Header.Set("If-None-Match", etag)
 		}
@@ -263,21 +338,34 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if res.StatusCode == http.StatusNotModified && hit != nil {
 		res.Body.Close()
-		return hit.response(req), nil
+		return hit.response(req)
 	}
 	etag := res.Header.Get("ETag")
 	if res.StatusCode != http.StatusOK || etag == "" {
 		return res, nil
 	}
-	body, err := io.ReadAll(io.LimitReader(res.Body, 64<<20))
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxReadToKeep+1))
+	if err != nil {
+		res.Body.Close()
+		return nil, err
+	}
+	if len(body) > maxReadToKeep {
+		res.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(body), res.Body), res.Body}
+		return res, nil
+	}
 	res.Body.Close()
+	res.Body = io.NopCloser(bytes.NewReader(body))
+	digest, err := revalidationTag(req.Header, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	tag, weak := strings.CutPrefix(etag, "W/")
-	portable := tag == `"`+revalidationTag(req.Header, body)+`"`
-	t.budgets.kept.store(&cached{key: key, etag: etag, status: res.StatusCode, header: res.Header.Clone(), body: body, portable: portable, weak: weak})
-	res.Body = io.NopCloser(bytes.NewReader(body))
+	c := &cached{key: key, etag: etag, status: res.StatusCode, portable: tag == `"`+digest+`"`, weak: weak}
+	c.pack(res.Header, body)
+	t.budgets.kept.store(c)
 	return res, nil
 }
 
@@ -307,10 +395,19 @@ func (f fetching) RoundTrip(req *http.Request) (*http.Response, error) {
 	return res, err
 }
 
-func (c *cached) response(req *http.Request) *http.Response {
+// response is c as the answer to req, its body unpacked as it is read.
+func (c *cached) response(req *http.Request) (*http.Response, error) {
+	head, body, err := c.unpack()
+	if err != nil {
+		return nil, err
+	}
+	header, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(head))).ReadMIMEHeader()
+	if err != nil {
+		return nil, fmt.Errorf("github: reading a kept answer: %w", err)
+	}
 	return &http.Response{Status: strconv.Itoa(c.status) + " " + http.StatusText(c.status), StatusCode: c.status,
-		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Header: c.header.Clone(),
-		Body: io.NopCloser(bytes.NewReader(c.body)), ContentLength: int64(len(c.body)), Request: req}
+		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Header: http.Header(header),
+		Body: io.NopCloser(body), ContentLength: int64(c.body), Request: req}, nil
 }
 
 func (a *answers) lookup(key string) *cached {
@@ -330,12 +427,12 @@ func (a *answers) store(c *cached) {
 	if el, ok := a.cache[c.key]; ok {
 		a.forget(el)
 	}
-	if len(c.body) > cacheBytes {
+	if c.weight() > clientRoom {
 		return
 	}
 	a.cache[c.key] = a.order.PushFront(c)
-	a.bytes += len(c.body)
-	for a.order.Len() > a.clients*cacheSize || a.bytes > a.clients*cacheBytes {
+	a.bytes += c.weight()
+	for a.bytes > a.room() {
 		a.forget(a.order.Back())
 	}
 }
@@ -345,7 +442,7 @@ func (a *answers) forget(el *list.Element) {
 	c := el.Value.(*cached)
 	a.order.Remove(el)
 	delete(a.cache, c.key)
-	a.bytes -= len(c.body)
+	a.bytes -= c.weight()
 }
 
 func (t *transport) pause(budget string, limit *RateLimitError) {
