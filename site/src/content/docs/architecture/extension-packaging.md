@@ -138,6 +138,8 @@ It offers KV, derived Events, scoped state reads, secrets and artifacts, and fur
   - A guard's lease fences the transaction as it does in process.
     The host checks it before the callback runs and again as the batch commits, and one no longer held is `storage.ErrLeaseLost` (`extension.ErrUnsupported` on a host too old to check).
   - A guard's `Instance` is refused with `storage.ErrInvalid`.
+  - An event read costs the Events it returns, not the whole log.
+    Those the host has no indexed call for are refused with `storage.ErrUnsupported`: `UnroutedEvents`, `UnroutedInput`, `UnroutedOfType`, and `QueryEvents` by `Key` or for the `Newest` up to a `Limit` without a `WorkID`.
   - Core writes return `sdk.ErrReadOnly`.
     Return an Event from the transaction with `sdk.EmitInTx`, and the host accepts it with the transaction's writes.
     With no parent it is a root Event, and one already accepted is answered with `added` false and not emitted again.

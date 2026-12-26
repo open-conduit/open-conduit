@@ -652,10 +652,16 @@ type StateSequenceResult struct {
 // ScopeID and the fields after it select the Work state.works lists, as
 // storage.WorkQuery does (WorksParams, Query): the host reads them through
 // its indexes, so a page costs the Work it selects, not every Work ever
-// made. Correlation selects the one Work that owns a key, and in
-// state.events the Events carrying it. A host that predates a field ignores
-// it and lists more, never less, so a reader keeps only what its query
-// matches (storage.SelectWorks).
+// made. Correlation selects the one Work that owns a key. A host that
+// predates a field ignores it and lists more, never less, so a reader keeps
+// only what its query matches (storage.SelectWorks).
+//
+// state.events takes Correlation, Type and Scopes, which narrow each other:
+// the Events carrying a key, of a type, and accepted into one of these
+// scopes. A scope that isn't the extension's own selects nothing, and nor
+// does an empty list: only nil asks for every scope it has. A host that
+// predates one of these ignores it and sends more, so here too a reader keeps
+// only what it asked for (storage.EventQuery.Matches).
 type StateParams struct {
 	ID      string `json:"id,omitempty"`
 	ScopeID string `json:"scope_id,omitempty"`
@@ -674,6 +680,9 @@ type StateParams struct {
 
 	Source     string `json:"source,omitempty"`
 	DeliveryID string `json:"delivery_id,omitempty"`
+
+	Type   string   `json:"type,omitempty"`
+	Scopes []string `json:"scopes,omitzero"`
 }
 
 // MaxWorksPage is the most Work one state.works page holds. A Limit of

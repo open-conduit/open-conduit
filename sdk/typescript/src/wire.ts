@@ -586,6 +586,8 @@ export const StateParams = t.object(
     cursor: t.optional(WorkCursor),
     source: t.optional(t.string()),
     delivery_id: t.optional(t.string()),
+    type: t.optional(t.string()),
+    scopes: t.optional(t.array(t.string())),
   },
   open,
 );

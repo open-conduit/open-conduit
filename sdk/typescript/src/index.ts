@@ -254,6 +254,7 @@ export type {
   Caller,
   DeliveryInput,
   Entry,
+  EventsQuery,
   Put,
   Value,
   WorksQuery,

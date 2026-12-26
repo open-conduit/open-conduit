@@ -1010,15 +1010,34 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			// The allowed scopes' events from storage's scope index, with
 			// those whose scope isn't recorded yet ("") resolved one by
 			// one, so a page costs the extension's own events, not the log.
-			// With a correlation, that key's events from its index instead,
-			// kept to the same scopes.
+			// With a correlation or a type, that key's or type's events from
+			// its index instead, kept to the same scopes. Scopes narrows the
+			// allowed ones and never adds to them.
+			within := allowed
+			if p.Scopes != nil {
+				within = map[domain.ID]bool{}
+				for _, id := range p.Scopes {
+					if allowed[domain.ID(id)] {
+						within[domain.ID(id)] = true
+					}
+				}
+			}
+			if len(within) == 0 {
+				out = []protocol.AcceptedEvent{}
+				return nil
+			}
 			scopes := []domain.ID{""}
-			for id := range allowed {
+			for id := range within {
 				scopes = append(scopes, id)
 			}
-			list, err := scopedEvents(tx, func(_ domain.Event, scope domain.ID) bool { return allowed[scope] }, p, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
-				if k := p.Correlation; k != nil {
+			list, err := scopedEvents(tx, func(e domain.Event, scope domain.ID) bool {
+				return within[scope] && (p.Type == "" || e.Type == p.Type)
+			}, p, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
+				switch k := p.Correlation; {
+				case k != nil:
 					return s.deps.History.CorrelationEvents(ctx, tx, domain.CorrelationKey{Source: k.Source, ExternalID: k.ExternalID}, after, limit)
+				case p.Type != "":
+					return s.deps.History.TypeEvents(ctx, tx, p.Type, scopes, after, limit)
 				}
 				return s.deps.History.ScopeEvents(ctx, tx, scopes, after, limit)
 			})
@@ -1237,11 +1256,11 @@ func (s *Service) works(tx storage.Tx, allowed map[domain.ID]bool, q storage.Wor
 	return page, nil
 }
 
-// scopedEvents is one page of read (ScopeEvents, CorrelationEvents or
-// WorkEvents) after p.After, at most p.Limit (1000) of the events allowed in
-// their scope. It filters before the limit: it reads a batch at a time until
-// the page is full or read runs out, so a page comes back short only at the
-// end, however many other scopes' events sit between the extension's own.
+// scopedEvents is one page of read (ScopeEvents, TypeEvents,
+// CorrelationEvents or WorkEvents) after p.After, at most p.Limit (1000) of
+// the events allowed. It filters before the limit: it reads a batch at a time
+// until the page is full or read runs out, so a page comes back short only at
+// the end, however many other events sit between those allowed.
 func scopedEvents(tx storage.Tx, allowed func(e domain.Event, scope domain.ID) bool, p protocol.StateParams, read func(after uint64, limit int) ([]domain.AcceptedEvent, error)) ([]protocol.AcceptedEvent, error) {
 	limit := p.Limit
 	if limit <= 0 || limit > 1000 {

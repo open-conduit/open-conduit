@@ -21,6 +21,7 @@ import {
   EventRenderResult,
   Execution,
   IngressDeliverResult,
+  type Key,
   type KVCheck,
   type LeaseRef,
   type KVDelete,
@@ -40,6 +41,7 @@ import {
   type SandboxLaunch,
   type SandboxNeeds,
   type SandboxPlan,
+  type StateParams,
   ScopeAuthorizeResult,
   SecretResolveResult,
   SecretUnresolvedResult,
@@ -73,6 +75,23 @@ export interface WorksQuery {
   order?: "created" | "-created" | "updated" | "-updated";
   limit?: number;
 }
+
+/**
+ * What a state.events read selects: Events after the sequence `after`, of
+ * `type`, accepted into one of `scopes` and carrying the key `correlation`.
+ * Each one left out selects every Event of the configured scopes, and a
+ * scope that isn't one of those selects none.
+ */
+export interface EventsQuery {
+  after?: number;
+  type?: string;
+  scopes?: string[];
+  correlation?: Key;
+  /** The most Events to answer, up to 1000 (also what leaving it out asks for). */
+  limit?: number;
+}
+
+const maxEventsPage = 1000;
 
 /** Makes one extension-to-host call; the result is decoded by the caller. */
 export type Caller = (
@@ -343,16 +362,80 @@ export class Host {
     return { accepted: out.accepted ?? [], added: out.added ?? [] };
   }
 
-  /** Accepted Events of the configured scopes after a sequence. */
+  /**
+   * A page of accepted Events of the configured scopes, in sequence order:
+   * those after a sequence, or those a query selects. It is short of its
+   * limit only at the end of the log. The host reads a query's Events from
+   * its indexes, so ask for a type, scopes or a key here rather than
+   * filtering the log: the cost then follows the Events selected.
+   */
   async events(
-    after = 0,
-    limit = 0,
+    query: EventsQuery,
+    signal?: AbortSignal,
+  ): Promise<AcceptedEvent[]>;
+  async events(
+    after?: number,
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<AcceptedEvent[]>;
+  async events(
+    from: number | EventsQuery = 0,
+    limitOrSignal?: number | AbortSignal,
     signal?: AbortSignal,
   ): Promise<AcceptedEvent[]> {
-    const params = {
-      ...(after > 0 ? { after } : {}),
-      ...(limit > 0 ? { limit } : {}),
-    };
+    if (typeof from === "number") {
+      const limit = typeof limitOrSignal === "number" ? limitOrSignal : 0;
+      return this.#eventsPage(
+        {
+          ...(from > 0 ? { after: from } : {}),
+          ...(limit > 0 ? { limit } : {}),
+        },
+        signal,
+      );
+    }
+    const stop = typeof limitOrSignal === "object" ? limitOrSignal : signal;
+    const { type, scopes, correlation: key } = from;
+    const want =
+      from.limit !== undefined && from.limit > 0
+        ? Math.min(from.limit, maxEventsPage)
+        : maxEventsPage;
+    const selected: AcceptedEvent[] = [];
+    let after = from.after ?? 0;
+    let limit = want;
+    for (;;) {
+      const page = await this.#eventsPage(
+        {
+          ...(after > 0 ? { after } : {}),
+          limit,
+          ...(type ? { type } : {}),
+          ...(scopes ? { scopes } : {}),
+          ...(key ? { correlation: key } : {}),
+        },
+        stop,
+      );
+      for (const e of page) {
+        after = e.sequence;
+        if (
+          (!type || e.event.type === type) &&
+          (!scopes || scopes.includes(e.scope_id ?? "")) &&
+          (!key ||
+            (e.event.correlation_key?.source === key.source &&
+              e.event.correlation_key.external_id === key.external_id))
+        )
+          selected.push(e);
+        if (selected.length === want) return selected;
+      }
+      if (page.length < limit) return selected;
+      // A host that predates a filter ignores it and sends every Event, so
+      // what it was asked for may be further on.
+      limit = maxEventsPage;
+    }
+  }
+
+  async #eventsPage(
+    params: StateParams,
+    signal?: AbortSignal,
+  ): Promise<AcceptedEvent[]> {
     return (
       (await this.call(
         "state.events",

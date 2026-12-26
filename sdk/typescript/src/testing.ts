@@ -2793,9 +2793,16 @@ export class TestHost {
             (e) =>
               e.accepted.sequence > (p.after ?? 0) &&
               this.#scopes.has(e.scopeId) &&
-              (method === "state.events" ||
-                e.accepted.event.work_id === p.id ||
-                e.accepted.routed_work_id === p.id),
+              (method === "state.events"
+                ? (!p.type || e.accepted.event.type === p.type) &&
+                  (!p.scopes || p.scopes.includes(e.scopeId)) &&
+                  (!p.correlation ||
+                    (e.accepted.event.correlation_key?.source ===
+                      p.correlation.source &&
+                      e.accepted.event.correlation_key.external_id ===
+                        p.correlation.external_id))
+                : e.accepted.event.work_id === p.id ||
+                  e.accepted.routed_work_id === p.id),
           )
           .slice(0, limit)
           .map((e) => ({ ...e.accepted, scope_id: e.scopeId }));

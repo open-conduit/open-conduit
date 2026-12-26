@@ -1176,6 +1176,12 @@ func (t countingTx) ScopeEvents(scopes []domain.ID, after uint64, limit int) ([]
 	return out, err
 }
 
+func (t countingTx) TypeEvents(eventType string, scopes []domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	out, err := t.Tx.TypeEvents(eventType, scopes, after, limit)
+	*t.read += len(out)
+	return out, err
+}
+
 func (t countingTx) WorkEvents(work domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
 	out, err := t.Tx.WorkEvents(work, after, limit)
 	*t.read += len(out)

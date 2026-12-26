@@ -294,28 +294,51 @@ func TestStoreWorkEventsReadsOnlyTheWorksEvents(t *testing.T) {
 	}
 }
 
-// So does one key's, through state.events with the key (#1688).
-func TestStoreCorrelationEventsReadsOnlyTheKeysEvents(t *testing.T) {
+// So do one key's, one type's and one scope's, through state.events with the
+// key, the type or the scopes (#1688, #1698).
+func TestStoreEventsByKeyTypeAndScopeReadOnlyThose(t *testing.T) {
 	var events []domain.Event
 	for i := range 2500 {
-		events = append(events, domain.Event{ID: domain.ID(fmt.Sprintf("e-%d", i)), Type: "acme.thing.changed", Source: "acme", DeliveryID: fmt.Sprint(i),
+		typ := "acme.thing.changed"
+		if i%1250 == 10 {
+			typ = "acme.thing.closed"
+		}
+		events = append(events, domain.Event{ID: domain.ID(fmt.Sprintf("e-%d", i)), Type: typ, Source: "acme", DeliveryID: fmt.Sprint(i),
 			CorrelationKey: &domain.CorrelationKey{Source: "acme", ExternalID: fmt.Sprint(i % 1250)}})
 	}
-	var got []domain.ID
-	h := sdktest.New(t, task(func(ctx context.Context, h *sdk.Host) error {
-		return sdk.NewStore(h).Transact(ctx, storage.Guard{}, func(tx storage.Tx) error {
-			list, err := tx.CorrelationEvents(domain.CorrelationKey{Source: "acme", ExternalID: "10"}, 0, 0)
-			for _, a := range list {
-				got = append(got, a.Event.ID)
+	for name, c := range map[string]struct {
+		read func(storage.Tx) ([]domain.AcceptedEvent, error)
+		want []domain.ID
+	}{
+		"a key": {func(tx storage.Tx) ([]domain.AcceptedEvent, error) {
+			return tx.CorrelationEvents(domain.CorrelationKey{Source: "acme", ExternalID: "10"}, 0, 0)
+		}, []domain.ID{"e-10", "e-1260"}},
+		"a type": {func(tx storage.Tx) ([]domain.AcceptedEvent, error) {
+			return tx.TypeEvents("acme.thing.closed", nil, 0, 0)
+		}, []domain.ID{"e-10", "e-1260", "ops-1"}},
+		"a scope": {func(tx storage.Tx) ([]domain.AcceptedEvent, error) { return tx.ScopeEvents([]domain.ID{"ops"}, 0, 0) }, []domain.ID{"ops-1"}},
+		"a type in a scope": {func(tx storage.Tx) ([]domain.AcceptedEvent, error) {
+			return tx.TypeEvents("acme.thing.closed", []domain.ID{"ops"}, 0, 0)
+		}, []domain.ID{"ops-1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []domain.ID
+			h := sdktest.New(t, task(func(ctx context.Context, h *sdk.Host) error {
+				return sdk.NewStore(h).Transact(ctx, storage.Guard{}, func(tx storage.Tx) error {
+					list, err := c.read(tx)
+					for _, a := range list {
+						got = append(got, a.Event.ID)
+					}
+					return err
+				})
+			}), sdktest.WithEvents("eng", events...), sdktest.WithEvents("ops", domain.Event{ID: "ops-1", Type: "acme.thing.closed", Source: "acme", DeliveryID: "ops-1"}))
+			if err := h.RunTask(context.Background(), "acme-sync"); err != nil {
+				t.Fatal(err)
 			}
-			return err
+			if !slices.Equal(got, c.want) || h.EventsRead() != len(c.want) {
+				t.Fatalf("read %v, %d events sent, want %v", got, h.EventsRead(), c.want)
+			}
 		})
-	}), sdktest.WithEvents("eng", events...))
-	if err := h.RunTask(context.Background(), "acme-sync"); err != nil {
-		t.Fatal(err)
-	}
-	if want := []domain.ID{"e-10", "e-1260"}; !slices.Equal(got, want) || h.EventsRead() != len(want) {
-		t.Fatalf("read %v, %d events sent, want %v", got, h.EventsRead(), want)
 	}
 }
 
@@ -399,9 +422,9 @@ func TestStoreWorkReadsFollowWhatTheySelect(t *testing.T) {
 	}
 }
 
-// The protocol carries no key filter and no event query, so sdk.Store answers
-// both itself, over what the host sends: the Work owning a key or one
-// beneath it, however far into a long list, and a key's newest Events.
+// The protocol carries no filter for a key and those beneath it, so sdk.Store
+// selects by one itself, over what the host sends: the Work owning it, however
+// far into a long list, and the newest of one Work's Events that carry it.
 func TestStoreSelectsByKey(t *testing.T) {
 	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	var works []domain.Work
@@ -434,7 +457,7 @@ func TestStoreSelectsByKey(t *testing.T) {
 				}
 			}
 			var err error
-			if newest, err = tx.QueryEvents(storage.EventQuery{Key: "issue/12", Newest: true, Limit: 2}); err != nil {
+			if newest, err = tx.QueryEvents(storage.EventQuery{WorkID: "w-2100", Key: "issue/12", Newest: true, Limit: 2}); err != nil {
 				return err
 			}
 			ofWork, err = tx.QueryEvents(storage.EventQuery{WorkID: "w-2100", Before: 5, Newest: true, Limit: 1})
@@ -448,7 +471,7 @@ func TestStoreSelectsByKey(t *testing.T) {
 		t.Errorf("Work owning the key, all and then the latest: %v", owners)
 	}
 	if len(newest) != 2 || newest[0].Event.ID != "e4" || newest[1].Event.ID != "e3" {
-		t.Errorf("the key's newest two Events: %+v", newest)
+		t.Errorf("the Work's newest two Events of the key: %+v", newest)
 	}
 	if len(ofWork) != 1 || ofWork[0].Event.ID != "e4" {
 		t.Errorf("the Work's newest Event before the fifth: %+v", ofWork)

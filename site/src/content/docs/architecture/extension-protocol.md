@@ -619,8 +619,9 @@ The extension never supplies that identity.
   It says nothing of what is in the log.
 - **`state.events`** filters by scope before it applies its limit (at most 1000), so a page comes back short only at the end of the log.
   Each event that it and `state.event` return carries `scope_id`, the scope it was accepted into.
-  With `correlation` (`{source, external_id}`), it reads only the Events carrying that key, at the cost of those rather than of the log.
-  A host that predates the field ignores it and sends every Event, so keep only the key's.
+  `correlation` (`{source, external_id}`), `type` and `scopes` narrow it to the Events carrying that key, of that type and accepted into one of those scopes, at the cost of those rather than of the log.
+  A scope that isn't the extension's own selects nothing.
+  A host that predates a field ignores it and sends more, so keep only what you asked for.
 - **`state.work_events`** (`id` the Work, with `after` and `limit` as for `state.events`) is one Work's Events, those naming it and those routed to it, filtered by scope the same way.
   A Work outside the extension's scopes, or none, reads as an empty page, never not found.
   Of Work of its own kinds outside them, it reads only `core.work.source_moved`, which says the host ended the Work because the source it came from [moved to another scope](../event-ingress/#registration-canonical-identities-and-push).
