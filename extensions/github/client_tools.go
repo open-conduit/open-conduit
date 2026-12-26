@@ -805,6 +805,46 @@ func (c *Client) BranchHead(ctx context.Context, repo, branch string) (string, e
 	return out.Object.SHA, err
 }
 
+// headAt is the head PR p of repo had at a time, by GitHub's record of the
+// pushes to its branch. It is the head p has now when that can't be told: the
+// connection may not read the record (a private fork's, say), or the record
+// doesn't end at that head.
+func (c *Client) headAt(ctx context.Context, repo string, p rawPull, at time.Time) (string, error) {
+	if p.Head.Repo == nil {
+		return p.Head.SHA, nil
+	}
+	var moves []struct {
+		Before    string    `json:"before"`
+		After     string    `json:"after"`
+		Timestamp time.Time `json:"timestamp"`
+	}
+	// The newest hundred: of more pushes than that, the head before the oldest
+	// of them is as good, since all that matters is that it isn't p's now.
+	_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(p.Head.Repo.FullName, "/activity?direction=desc&per_page=100&ref=%s", url.QueryEscape("refs/heads/"+p.Head.Ref)), nil, &moves)
+	if err != nil && !refused(err) {
+		return "", err
+	}
+	// A branch has no commit (all zeros) before it is made and once it is
+	// deleted, as a merged PR's often is.
+	none := func(sha string) bool { return strings.Trim(sha, "0") == "" }
+	head, newest := p.Head.SHA, true
+	for _, m := range moves {
+		if none(m.After) {
+			continue
+		}
+		if newest && m.After != p.Head.SHA {
+			break
+		}
+		if newest = false; !m.Timestamp.After(at) {
+			return m.After, nil
+		}
+		if head = m.After; !none(m.Before) {
+			head = m.Before
+		}
+	}
+	return head, nil
+}
+
 // Tree reads a directory by its tree's SHA, or a commit's root by the
 // commit's: what is in it, or with recursive everything beneath it.
 func (c *Client) Tree(ctx context.Context, repo, sha string, recursive bool) (rawTree, error) {

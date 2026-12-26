@@ -554,6 +554,7 @@ type Server struct {
 	gitPushAsk int
 	issued     int
 	commits    map[string]time.Time
+	moves      []move            // every push to a PR's branch, oldest first
 	contents   map[string][]byte // attachments branch path → content
 	branches   map[string]bool
 	onBranch   map[string]map[string]bool // branch → commits in its history
@@ -1070,6 +1071,7 @@ func (s *Server) OpenPull(title, body, head, sha string, user User) int {
 	t := s.tick()
 	s.issues[n] = &Issue{Number: n, Title: title, Body: body, User: user, State: "open", Created: t, Updated: t, Pull: true}
 	s.pulls[n] = &Pull{Number: n, HeadRef: head, HeadSHA: sha, BaseRef: "main", CreatedAt: t}
+	s.moved(head, "", sha)
 	if _, ok := s.commits[sha]; !ok {
 		s.commits[sha] = t
 	}
@@ -1144,6 +1146,9 @@ func (s *Server) SetBase(n int, base string) {
 	s.issue(n).Updated = s.tick()
 }
 
+// DescribeIssue rewrites an issue's body.
+func (s *Server) DescribeIssue(n int, body string) { s.DescribePull(n, body) }
+
 // DescribePull rewrites a PR's description.
 func (s *Server) DescribePull(n int, body string) {
 	s.mu.Lock()
@@ -1151,12 +1156,26 @@ func (s *Server) DescribePull(n int, body string) {
 	s.issue(n).Body, s.issue(n).Updated = body, s.tick()
 }
 
+// move is one entry of the repository's activity: a push to a branch.
+type move struct {
+	ref, before, after string
+	at                 time.Time
+}
+
+// moved records that a branch went from one commit ("" for none: it was made)
+// to another just now.
+func (s *Server) moved(branch, before, after string) {
+	s.moves = append(s.moves, move{ref: "refs/heads/" + branch, before: before, after: after, at: s.now})
+}
+
 // PushPull moves a PR head.
 func (s *Server) PushPull(n int, sha string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	before := s.pulls[n].HeadSHA
 	s.pulls[n].HeadSHA = sha
 	s.issue(n).Updated = s.tick()
+	s.moved(s.pulls[n].HeadRef, before, sha)
 	if _, ok := s.commits[sha]; !ok {
 		s.commits[sha] = s.now
 	}
@@ -2661,7 +2680,22 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		s.issues[n] = &Issue{Number: n, Title: req.Title, Body: req.Body, User: s.writer(token), State: "open", Created: t, Updated: t, Pull: true}
 		s.pulls[n] = &Pull{Number: n, HeadRef: req.Head, HeadSHA: sha, BaseRef: req.Base, Draft: req.Draft, CreatedAt: t}
 		s.commits[sha] = t
+		s.moved(req.Head, "", sha)
 		return http.StatusCreated, s.pullJSON(n)
+	case get && rest == "/activity":
+		none := strings.Repeat("0", 40)
+		out := []map[string]any{}
+		for _, m := range slices.Backward(s.moves) {
+			if ref := r.URL.Query().Get("ref"); ref != "" && ref != m.ref {
+				continue
+			}
+			kind, before := "push", m.before
+			if before == "" {
+				kind, before = "branch_creation", none
+			}
+			out = append(out, map[string]any{"id": len(out) + 1, "ref": m.ref, "before": before, "after": m.after, "timestamp": m.at, "activity_type": kind})
+		}
+		return http.StatusOK, out
 	case get && strings.HasPrefix(rest, "/compare/"):
 		if c, ok := s.compares[strings.TrimPrefix(rest, "/compare/")]; ok {
 			// Files are on the first page only, and no more than 300.
@@ -2855,9 +2889,11 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		if p.Mergeable != nil && !*p.Mergeable {
 			return http.StatusUnprocessableEntity, map[string]any{"message": "merge conflict between base and head"}
 		}
+		before := p.HeadSHA
 		p.HeadSHA = p.HeadSHA + "-updated"
 		p.Behind = 0
 		s.issue(n).Updated = s.tick()
+		s.moved(p.HeadRef, before, p.HeadSHA)
 		s.commits[p.HeadSHA] = s.now
 		return http.StatusAccepted, map[string]any{"message": "Updating pull request branch."}
 	}

@@ -1064,7 +1064,7 @@ func (t *Tools) holdFor(ctx context.Context, b *bound, conds []string, until str
 		if err != nil {
 			return h, nil, refuse("invalid_condition", "%s", err.Error())
 		}
-		r, err := t.resolveCond(ctx, b, c)
+		r, err := t.resolveCond(ctx, b, c, nil)
 		if err != nil {
 			return h, nil, err
 		}
