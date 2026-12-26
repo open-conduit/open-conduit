@@ -139,9 +139,21 @@ func waitText(r *runtime.CapacityReading, work domain.ID, pool string) string {
 		turn += ": " + usageText(u)
 	}
 	if full, ok := r.ScopeFull(work); ok {
-		return fmt.Sprintf("limit reached: its scope (limits.concurrency) %d/%d running", full.Running, full.Max)
+		return scopeFullText(full)
 	}
 	return turn
+}
+
+// scopeFullText says which of a scope's limits a start waits for. An ordinary
+// turn is told of the scope's finishing slots, which would otherwise look free.
+func scopeFullText(full runtime.CapacityError) string {
+	switch {
+	case full.FinishingSlots == 0:
+		return fmt.Sprintf("limit reached: its scope (limits.concurrency) %d/%d running", full.Running, full.Max)
+	case full.Finishing:
+		return fmt.Sprintf("limit reached: its scope (limits.concurrency with limits.finishing_slots) %d/%d running", full.Running, full.Limit())
+	}
+	return fmt.Sprintf("limit reached: its scope (limits.concurrency) %d/%d running; limits.finishing_slots lets %d more run, only to finish started Work", full.Running, full.Max, full.FinishingSlots)
 }
 
 // capacityCheck reports each pool's running attempts against its limit and

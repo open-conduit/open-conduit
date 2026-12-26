@@ -36,6 +36,19 @@ type CapacityError struct {
 	Pool         string
 	Scope        domain.ID
 	Running, Max int
+	// FinishingSlots is how many more than Max a scope lets run when the
+	// rest are finishing turns (SchedulerOptions.FinishingSlots). Finishing
+	// says the start held back is one, so it was refused by the two together.
+	FinishingSlots int
+	Finishing      bool
+}
+
+// Limit is how many running attempts refuse this start.
+func (e *CapacityError) Limit() int {
+	if e.Finishing {
+		return e.Max + e.FinishingSlots
+	}
+	return e.Max
 }
 
 func (e *CapacityError) Error() string {
@@ -43,7 +56,7 @@ func (e *CapacityError) Error() string {
 	if e.Scope != "" {
 		name += " " + string(e.Scope)
 	}
-	return fmt.Sprintf("%s: %s limit %d reached (%d running)", ErrCapacity, name, e.Max, e.Running)
+	return fmt.Sprintf("%s: %s limit %d reached (%d running)", ErrCapacity, name, e.Limit(), e.Running)
 }
 func (e *CapacityError) Is(target error) bool { return target == ErrCapacity }
 
@@ -111,6 +124,11 @@ type SchedulerOptions struct {
 	ExecutorPools map[string]string
 	PoolLimits    map[string]int
 	ScopeLimits   map[domain.ID]int
+	// FinishingSlots is how many attempts beyond its ScopeLimits entry a
+	// scope lets run when the start is a finishing turn (finishing.go). A
+	// scope without an entry has none. GlobalLimit and PoolLimits hold for
+	// finishing turns as for any other.
+	FinishingSlots map[domain.ID]int
 	// AdmissionLimits caps the open Work each scope (with its descendants)
 	// has admitted (#706, admission.go); none means no cap.
 	AdmissionLimits map[domain.ID]int
@@ -841,6 +859,14 @@ func NewScheduler(store storage.Store, now func() time.Time, router *Router, o S
 		limits[scope] = limit
 	}
 	o.ScopeLimits = limits
+	slots := map[domain.ID]int{}
+	for scope, n := range o.FinishingSlots {
+		if n < 1 || limits[scope] == 0 {
+			return nil, storage.ErrInvalid
+		}
+		slots[scope] = n
+	}
+	o.FinishingSlots = slots
 	admission := map[domain.ID]int{}
 	for scope, limit := range o.AdmissionLimits {
 		if scope == "" || limit < 1 {
@@ -1220,16 +1246,17 @@ func heldCandidates(tx storage.Tx) ([]domain.Execution, error) {
 	return xs, nil
 }
 
-func (s *Scheduler) checkCapacity(tx storage.Tx, work domain.Work, executor string, recovering domain.ID) error {
+// checkCapacity is capacityFor on what storage holds now.
+func (s *Scheduler) checkCapacity(tx storage.Tx, work domain.Work, executor string, recovering domain.ID, finishing bool) (domain.ID, error) {
 	slots, err := heldSlotsInTx(tx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	chain, err := scopeChain(tx, work.ScopeID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return s.capacityFor(slots, work.ID, chain, executor, recovering)
+	return s.capacityFor(slots, work.ID, chain, executor, recovering, finishing)
 }
 
 // heldSlot is an attempt holding capacity: its Work, its executor and its
@@ -1261,7 +1288,9 @@ func heldSlotsInTx(tx storage.Tx) (map[domain.ID]heldSlot, error) {
 // capacityFor refuses a start of work, with executor, in the scopes of
 // chain, that the held attempts slots leave no room for. recovering is an
 // attempt the start would take over, which holds nothing against it.
-func (s *Scheduler) capacityFor(slots map[domain.ID]heldSlot, work domain.ID, chain []domain.ID, executor string, recovering domain.ID) error {
+// finishing says the start is a finishing turn, which a full scope's
+// finishing slots may still take; used is the first scope whose slot it takes.
+func (s *Scheduler) capacityFor(slots map[domain.ID]heldSlot, work domain.ID, chain []domain.ID, executor string, recovering domain.ID, finishing bool) (used domain.ID, err error) {
 	ids := make([]domain.ID, 0, len(slots))
 	for id := range slots {
 		ids = append(ids, id)
@@ -1276,7 +1305,7 @@ func (s *Scheduler) capacityFor(slots map[domain.ID]heldSlot, work domain.ID, ch
 			continue
 		}
 		if slot.work == work {
-			return &ResourceHeldError{ExecutionID: id}
+			return "", &ResourceHeldError{ExecutionID: id}
 		}
 		if s.pool(slot.executor) == pool {
 			total++
@@ -1286,14 +1315,24 @@ func (s *Scheduler) capacityFor(slots map[domain.ID]heldSlot, work domain.ID, ch
 		}
 	}
 	if limit := s.poolLimit(pool); limit > 0 && total >= limit {
-		return &CapacityError{Pool: pool, Running: total, Max: limit}
+		return "", &CapacityError{Pool: pool, Running: total, Max: limit}
 	}
 	for _, scope := range chain {
-		if limit := s.options.ScopeLimits[scope]; limit > 0 && counts[scope] >= limit {
-			return &CapacityError{Pool: "scope", Scope: scope, Running: counts[scope], Max: limit}
+		if full, ok := s.scopeFull(scope, counts[scope], finishing); ok {
+			return "", &full
+		}
+		if limit := s.options.ScopeLimits[scope]; used == "" && limit > 0 && counts[scope] >= limit {
+			used = scope
 		}
 	}
-	return nil
+	return used, nil
+}
+
+// scopeFull is whether scope, with running attempts, has no room for a start.
+func (s *Scheduler) scopeFull(scope domain.ID, running int, finishing bool) (CapacityError, bool) {
+	limit := s.options.ScopeLimits[scope]
+	e := CapacityError{Pool: "scope", Scope: scope, Running: running, Max: limit, FinishingSlots: s.options.FinishingSlots[scope], Finishing: finishing}
+	return e, limit > 0 && running >= e.Limit()
 }
 
 // CapacityPlan is the capacity a pass of starts reads once, in a View,
@@ -1343,8 +1382,10 @@ func (s *Scheduler) Capacity(ctx context.Context) ([]PoolUsage, error) {
 type CapacityReading struct {
 	s     *Scheduler
 	slots map[domain.ID]heldSlot
-	// chains are the scope chains of the Work asked about that is ready.
-	chains map[domain.ID][]domain.ID
+	// chains are the scope chains of the Work asked about that is ready, and
+	// finishing the Work among it whose next turn is a finishing one.
+	chains    map[domain.ID][]domain.ID
+	finishing map[domain.ID]bool
 }
 
 // ReadCapacity reads the attempts holding capacity, and which of works are
@@ -1352,7 +1393,7 @@ type CapacityReading struct {
 func (s *Scheduler) ReadCapacity(ctx context.Context, works ...domain.ID) (*CapacityReading, error) {
 	r := &CapacityReading{s: s}
 	err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) (e error) {
-		r.chains = map[domain.ID][]domain.ID{}
+		r.chains, r.finishing = map[domain.ID][]domain.ID{}, map[domain.ID]bool{}
 		if r.slots, e = heldSlotsInTx(tx); e != nil {
 			return e
 		}
@@ -1368,6 +1409,9 @@ func (s *Scheduler) ReadCapacity(ctx context.Context, works ...domain.ID) (*Capa
 				continue
 			}
 			if r.chains[id], e = scopeChain(tx, w.ScopeID); e != nil {
+				return e
+			}
+			if r.finishing[id], e = s.finishingTurnInTx(tx, w, r.chains[id]); e != nil {
 				return e
 			}
 		}
@@ -1394,8 +1438,8 @@ func (r *CapacityReading) ScopeFull(work domain.ID) (full CapacityError, ok bool
 		}
 	}
 	for _, scope := range r.chains[work] {
-		if limit := r.s.options.ScopeLimits[scope]; limit > 0 && counts[scope] >= limit {
-			return CapacityError{Pool: "scope", Scope: scope, Running: counts[scope], Max: limit}, true
+		if full, ok := r.s.scopeFull(scope, counts[scope], r.finishing[work]); ok {
+			return full, true
 		}
 	}
 	return CapacityError{}, false
@@ -1662,7 +1706,7 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 			}
 			// Asking can have effects (a request a person sees), so the
 			// gates are asked only about a start capacity allows now.
-			if e = s.checkCapacity(tx, ready, pinned.Executor, parked); e != nil {
+			if _, e = s.checkCapacity(tx, ready, pinned.Executor, parked, false); e != nil {
 				return e
 			}
 			a, e := tx.Event(input.EventID)
@@ -1677,7 +1721,12 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 			if e = retryEligibleInTx(tx, id); e != nil {
 				return e
 			}
-			return s.capacityFor(plan.slots, id, chain, pinned.Executor, parked)
+			finishing, e := s.finishingTurnInTx(tx, ready, chain)
+			if e != nil {
+				return e
+			}
+			_, e = s.capacityFor(plan.slots, id, chain, pinned.Executor, parked, finishing)
+			return e
 		}
 		return nil
 	})
@@ -1761,7 +1810,13 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 		if e = retryEligibleInTx(tx, id); e != nil {
 			return e
 		}
-		if e = s.checkCapacity(tx, current, state.Executor, parked); e != nil {
+		// Asked again here: input that asks for more may have come since.
+		finishing, e := s.finishingTurnInTx(tx, current, chain)
+		if e != nil {
+			return e
+		}
+		finishingSlot, e := s.checkCapacity(tx, current, state.Executor, parked, finishing)
+		if e != nil {
 			return e
 		}
 		if gateHold != nil {
@@ -1779,7 +1834,7 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 			// pass stays for the start the budget's release lets through.
 			return e
 		}
-		state.StartCharge = &StartCharge{At: s.now(), NewAttempt: parked == "", BudgetPass: budgetPass, LimitPass: limitPass}
+		state.StartCharge = &StartCharge{At: s.now(), NewAttempt: parked == "", BudgetPass: budgetPass, LimitPass: limitPass, FinishingSlot: finishingSlot}
 		state.NoCapacity, state.Account = nil, nil
 		if limitPass != "" {
 			if e = tx.Delete(limitPassNamespace, identity(string(id))); e != nil {

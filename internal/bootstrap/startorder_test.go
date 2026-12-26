@@ -25,9 +25,13 @@ import (
 )
 
 // startFixture is a daemon that starts Work on f with one slot.
-func startFixture(t *testing.T, store storage.Store, change func(*runtime.SchedulerOptions)) (*daemon, conformance.RuntimeFixture, *runtimetest.Executor) {
+func startFixture(t *testing.T, store storage.Store, change func(*runtime.SchedulerOptions), route ...runtimetest.HandlerFunc) (*daemon, conformance.RuntimeFixture, *runtimetest.Executor) {
 	t.Helper()
-	f, executor := runtimetest.SchedulerFixture(t, store, runtimetest.Options(runtimetest.HandlerFunc(runtimetest.Decision), "queue"))
+	handler := runtimetest.HandlerFunc(runtimetest.Decision)
+	if len(route) > 0 {
+		handler = route[0]
+	}
+	f, executor := runtimetest.SchedulerFixture(t, store, runtimetest.Options(handler, "queue"))
 	driver := f.Driver.(*runtimetest.SchedulerDriver)
 	o := driver.Options
 	o.GlobalLimit = 1

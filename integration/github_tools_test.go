@@ -64,6 +64,8 @@ type toolsEnv struct {
 	// toolbelt from a config document, as the daemon does, in place of
 	// agentOps.
 	configs *management.ConfigService
+	// limits, when set before compose, changes the scheduler's options.
+	limits func(*runtime.SchedulerOptions)
 }
 
 var agentOps = append([]string{extension.ReadContext, extension.Emit, extension.Wait, extension.DeclareOutcome}, gh.Operations()...)
@@ -234,8 +236,12 @@ func (e *toolsEnv) compose() {
 	e.hold.Dial = func(_ string, token string) (gh.ToolbeltClient, error) {
 		return beltClient{belt: belt, token: token}, nil
 	}
-	if e.scheduler, err = runtime.NewScheduler(e.store, e.clock.Now, e.router, runtime.SchedulerOptions{Owner: "test", LeaseDuration: time.Hour, Generation: "1",
-		Executors: executors, Toolbelt: belt, ToolbeltEndpoints: fixtureEndpoint("unix:///fixture.sock"), AuthorizeAlias: authorize, AliasFilter: belt.DependencyFilter}); err != nil {
+	scheduling := runtime.SchedulerOptions{Owner: "test", LeaseDuration: time.Hour, Generation: "1",
+		Executors: executors, Toolbelt: belt, ToolbeltEndpoints: fixtureEndpoint("unix:///fixture.sock"), AuthorizeAlias: authorize, AliasFilter: belt.DependencyFilter}
+	if e.limits != nil {
+		e.limits(&scheduling)
+	}
+	if e.scheduler, err = runtime.NewScheduler(e.store, e.clock.Now, e.router, scheduling); err != nil {
 		t.Fatal(err)
 	}
 	if e.timers, err = runtime.NewTimers(e.store, e.clock.Now, runtime.TimerOptions{}); err != nil {

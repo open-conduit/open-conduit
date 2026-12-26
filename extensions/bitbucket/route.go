@@ -71,7 +71,7 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 	}
 	switch e.Type {
 	case TypePullMerged, TypePullClosed, TypeChecksPassed, TypeChecksFailed:
-		return extension.RouteDecision{Match: true, Reason: "news for the issue's agent"}, nil
+		return extension.RouteDecision{Match: true, Finishing: e.Type == TypeChecksPassed, Reason: "news for the issue's agent"}, nil
 	case TypeCommentHuman, TypeCommentAgent:
 		var p CommentPayload
 		if json.Unmarshal(e.Data.Data, &p) != nil {

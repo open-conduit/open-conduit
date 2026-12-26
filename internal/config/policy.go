@@ -380,6 +380,8 @@ func (v *validator) policy() {
 		if v.mode.refusesScopeLimits(sc.Source) {
 			if c := smallest(p.Limits.Concurrency, p.Limits.ScopeConcurrency); c > 0 && sc.Limits.Concurrency > c {
 				deny(path+"/limits/concurrency", fmt.Sprintf("caps scope concurrency at %d", c))
+			} else if c > 0 && sc.Limits.Concurrency+sc.Limits.FinishingSlots > c {
+				deny(path+"/limits/finishing_slots", fmt.Sprintf("caps scope concurrency at %d, which finishing_slots counts towards", c))
 			}
 			if c := p.Limits.AdmissionLimit; c > 0 && sc.Limits.AdmissionLimit > c {
 				deny(path+"/limits/admission_limit", fmt.Sprintf("caps admission_limit at %d", c))
@@ -447,8 +449,10 @@ func (p *Policy) clamp(s *Snapshot) {
 	limit("settings.job_concurrency", &s.Settings.JobConcurrency, p.Limits.JobConcurrency)
 	limit("settings.admission_limit", &s.Settings.AdmissionLimit, p.Limits.AdmissionLimit)
 	before := make(map[domain.ID][2]int, len(s.Order))
+	slots := make(map[domain.ID]int, len(s.Order))
 	for _, id := range s.Order {
 		before[id] = [2]int{s.Scopes[id].Concurrency, s.Scopes[id].AdmissionLimit}
+		slots[id] = s.Scopes[id].FinishingSlots
 	}
 	concurrency := smallest(p.Limits.Concurrency, p.Limits.ScopeConcurrency)
 	for _, id := range s.Order {
@@ -468,6 +472,14 @@ func (p *Policy) clamp(s *Snapshot) {
 			} else {
 				limit("scope "+string(id)+" concurrency", &sc.Concurrency, c)
 			}
+		}
+		// The ceiling is on what runs, so finishing slots fit under it too.
+		if c := concurrency; c > 0 && sc.FinishingSlots > c-sc.Concurrency {
+			n := max(c-sc.Concurrency, 0)
+			if inherits := nested && parent[0] == before[id][0] && slots[sc.ParentID] == slots[id]; !inherits {
+				s.PolicyClamps = append(s.PolicyClamps, fmt.Sprintf("scope %s finishing_slots %d runs at %d, under the policy's ceiling of %d", id, sc.FinishingSlots, n, c))
+			}
+			sc.FinishingSlots = n
 		}
 		if c := p.Limits.AdmissionLimit; c > 0 {
 			switch {

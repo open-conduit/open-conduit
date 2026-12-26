@@ -193,6 +193,7 @@ Jobs and agent turns have separate slots, so neither can hold the other back.
 | `settings.concurrency` | 4 | Agent turns, scheduled ones included, and every executor that declares no pool |
 | `settings.job_concurrency` | 4 | Executors in the `jobs` pool: `shell`, `github-hold` and installed executors that declare it |
 | a scope's `limits.concurrency` | none | Every running attempt in the scope and its descendants, from both pools |
+| a scope's `limits.finishing_slots` | none | How many more may run there when they only finish started Work ([finishing slots](#finishing-slots)) |
 
 An attempt holds a slot while it is unfinished and not parked, and after it ends until its process is proved stopped.
 
@@ -247,6 +248,37 @@ To start one anyway, run `open-conduit work release ID`, or choose **Start witho
 It still needs a free slot and takes its turn.
 Releasing an admission hold passes the setting too.
 
+### Finishing slots
+
+`limits.concurrency` counts a turn of ten seconds and one of forty minutes the same.
+With every slot taken by long turns, a pull request that is approved and green waits for one of them to end, only for its agent to read the approval.
+`limits.finishing_slots` lets such a turn start past the limit:
+
+```json
+{"id": "app", "name": "App", "limits": {"concurrency": 2, "finishing_slots": 1}}
+```
+
+Two turns of any kind may run in this scope, and a third only if all it has to do is finish.
+There is no default: without it, `limits.concurrency` is the most that ever runs.
+
+- **What a finishing turn is.**
+  The Work's last attempt handed back, and every unread input it has is news that asks for no more work.
+  The route that queues the input says so (`RouteDecision.Finishing`), because only an extension knows what its events mean.
+  The `github` route says it of an approving review, and of passing checks for the agent that opened the pull request.
+  The `bitbucket` route says it of passing checks.
+- **What it isn't.**
+  New Work, a review that asks for changes, failed checks, an ordinary comment, a retry, or an approval that came with an inline comment.
+  These wait for the ordinary limit, however many finishing slots are free.
+- **The most that runs** is the two settings together, however many turns have only to finish.
+  A finishing turn counts towards `limits.concurrency` like any other, so nothing else starts until fewer than that are running.
+- **Every other limit holds.**
+  `settings.concurrency` is never passed, so leave room for the slots under it.
+  Each scope's limit goes with its own slots: a child that sets `limits.concurrency` without them has none.
+- **It is a forecast.**
+  A turn that proves long keeps its place until it ends, and later finishing turns wait for it.
+
+The run's `execution.started` record names the scope whose limit it passed in `execution.finishing_slot`.
+
 ### Waiting for a slot
 
 `open-conduit doctor` has a `capacity` check that shows each pool's use and each Work held back.
@@ -257,7 +289,7 @@ The daemon reports each start it holds back with one of these codes:
 | --- | --- |
 | `capacity_concurrency` | `settings.concurrency` |
 | `capacity_job_concurrency` | `settings.job_concurrency` |
-| `capacity_scope` | a scope's `limits.concurrency` |
+| `capacity_scope` | a scope's `limits.concurrency`, and its `limits.finishing_slots` for a finishing turn |
 | `finish_first` | started Work in its scope |
 
 `limit reached` means the limit is full now, and `waiting for its turn` that there is room and a later pass will start it.

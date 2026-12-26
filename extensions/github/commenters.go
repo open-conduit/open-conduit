@@ -65,6 +65,13 @@ func (p CommentPayload) bareReview() bool {
 	return p.Kind == KindReview && shown(p.Body) == ""
 }
 
+// approves reports whether the comment is a review that approves the PR,
+// GitHub's word for asking for no change, whatever its text goes on to say.
+// Webhooks write the state in lower case and the API in upper case.
+func (p CommentPayload) approves() bool {
+	return p.Kind == KindReview && strings.EqualFold(p.State, "APPROVED")
+}
+
 // standing is what an account is to a repository, as admission reads it
 // (Settings.authorRefusal).
 type standing struct {

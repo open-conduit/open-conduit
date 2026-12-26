@@ -724,6 +724,9 @@ func (r *recorder) executionRecords(add func(observability.Record), before *doma
 			if !state.Deadline.IsZero() {
 				attrs["execution.deadline"] = timeAttr(state.Deadline)
 			}
+			if c := state.StartCharge; c != nil && c.FinishingSlot != "" && name != "execution.recovered" {
+				attrs["execution.finishing_slot"] = string(c.FinishingSlot)
+			}
 		}
 		add(observability.Record{Name: name, Correlation: c, From: string(before.State), To: string(after.State), Attributes: attrs})
 		return

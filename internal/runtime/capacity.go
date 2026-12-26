@@ -79,6 +79,9 @@ type StartCharge struct {
 	// LimitPass is the operator's release that let the start past its
 	// account's usage limit, if one did.
 	LimitPass domain.ID `json:",omitempty"`
+	// FinishingSlot is the scope whose limit the start went over as a
+	// finishing turn (finishing.go), if it went over one.
+	FinishingSlot domain.ID `json:",omitempty"`
 }
 
 // capacityDue is the data of a core.capacity.due Event: the hold it ends.

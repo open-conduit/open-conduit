@@ -642,6 +642,9 @@ func TestRouteDecisionAndBindingGrantsRoundTrip(t *testing.T) {
 	if wake := protocol.FromRouteDecision(extension.RouteDecision{Match: true, Wake: true}); !wake.Wake || !wake.Extension().Wake {
 		t.Fatalf("wake was lost on the wire: %+v", wake)
 	}
+	if last := protocol.FromRouteDecision(extension.RouteDecision{Match: true, Finishing: true}); !last.Finishing || !last.Extension().Finishing {
+		t.Fatalf("finishing was lost on the wire: %+v", last)
+	}
 	if bare := protocol.FromRouteDecision(extension.RouteDecision{Match: true}); bare.Context != nil || bare.Grants != nil {
 		t.Fatalf("an empty context or grants went on the wire: %+v", bare)
 	}

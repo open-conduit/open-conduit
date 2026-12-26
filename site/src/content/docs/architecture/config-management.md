@@ -248,6 +248,7 @@ The policy is the root scope's parent: every config must fit inside it, as a chi
 - Only `version` is required.
   A list that is absent leaves that thing unrestricted, and an empty list allows none of it.
   Unknown fields are errors, so a typo can't loosen a rule.
+- `scope_concurrency` caps what a scope runs, so its `limits.finishing_slots` count towards it.
 - A `stored:` reference is judged by the store it reads: it is allowed when the policy allows `settings.secret_store`'s scheme, or the keyring or the file when that is unset.
   A policy allowing only `aws-sm` therefore accepts `stored:` references only while `settings.secret_store` is `aws-sm`.
 - Listing `stored` grants the keyring and the file to `stored:` references, for reading and for a write that names no store, so leave it out to keep them to the stores listed.
