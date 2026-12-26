@@ -206,9 +206,17 @@ func (d *daemon) bindSandbox(ctx context.Context, state runtime.AttemptState, re
 		RunRoot:   filepath.Join(d.o.StateDir, "executors", state.Executor, "runs"),
 		Toolbelt:  socket,
 		Records:   d.sandboxRecords(state.ExecutionID),
-		Pin:       pin,
-		Pinned:    pinned,
-		Phase:     runtime.LaunchPhases(ctx),
+		Pin: func(plan extension.SandboxPlan) error {
+			if err := pin(plan); err != nil {
+				return err
+			}
+			d.hosted.confined(state.ExecutionID, func(g *runtime.Segment) {
+				g.Sandbox = &runtime.SegmentSandbox{Digest: plan.Digest, Summary: plan.Summary}
+			})
+			return nil
+		},
+		Pinned: pinned,
+		Phase:  runtime.LaunchPhases(ctx),
 	})
 	return b, b.Resources(resources), nil
 }

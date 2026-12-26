@@ -267,6 +267,8 @@ type daemon struct {
 	// the daemon's shutdown, still running, for releaseAll to release so
 	// the next daemon adopts them at once.
 	leftForNext []domain.LeaseRef
+	// hosted are the attempts that may have a process on this host.
+	hosted hostedRuns
 	// stopping are the attempts a stop follow-up is stopping, off the loop.
 	stopping map[attemptKey]bool
 	// from are the executable and toolbelt the daemon started from.
@@ -452,7 +454,8 @@ func (o *Options) defaults() error {
 }
 
 // Serve runs the daemon until ctx is cancelled. Detached executor processes
-// keep running across a shutdown or crash; the next daemon adopts them.
+// keep running across a shutdown or crash; the next daemon adopts them. Only a
+// daemon that learns another instance has taken its state over stops them.
 func Serve(ctx context.Context, o Options) (err error) {
 	if err = o.defaults(); err != nil {
 		return err
@@ -998,6 +1001,11 @@ func Serve(ctx context.Context, o Options) (err error) {
 	d.wg.Wait()
 	d.recordRefusals(shutdown, true)
 	d.releaseAll(shutdown)
+	// A daemon told to stop while it was cut off can learn it was superseded
+	// as late as from releasing its leases.
+	if d.health.superseded.Load() {
+		d.stopHosted()
+	}
 	if err := <-d.door.served; err != nil && !errors.Is(err, http.ErrServerClosed) && loopErr == nil {
 		loopErr = err
 	}

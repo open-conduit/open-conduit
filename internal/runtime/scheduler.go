@@ -336,6 +336,7 @@ type Attempt struct {
 	Handle  extension.RunHandle
 	Request extension.RunRequest
 	pending *pendingLaunch
+	claimed AttemptState
 }
 
 // pendingLaunch is what a claim leaves for its launch: the attempt state
@@ -349,6 +350,10 @@ type pendingLaunch struct {
 
 // Launched reports whether the attempt has been launched (it has a handle).
 func (a Attempt) Launched() bool { return a.Handle != nil }
+
+// Claimed is the attempt's state as its claim left it, before its launch has
+// pinned anything. A recovery's names what the run was pinned to already.
+func (a Attempt) Claimed() AttemptState { return a.claimed }
 
 // Relaunch reports whether a claimed recovery launches the attempt afresh
 // rather than adopting a process: its launch had started nothing.
@@ -1959,7 +1964,7 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 	if plan != nil {
 		plan.slots[attempt.Lease.ExecutionID] = heldSlot{work: id, executor: state.Executor, chain: chain}
 	}
-	attempt.pending = &pendingLaunch{state: state, executor: executor, resume: parked != ""}
+	attempt.pending, attempt.claimed = &pendingLaunch{state: state, executor: executor, resume: parked != ""}, state
 	return attempt, nil
 }
 func validRecovery(p domain.Payload) bool {
@@ -2467,6 +2472,7 @@ func (s *Scheduler) claimRecovery(ctx context.Context, id domain.ID, mayRelaunch
 	} else {
 		attempt.pending = &pendingLaunch{state: state, executor: executor, recovering: true}
 	}
+	attempt.claimed = claimed
 	return attempt, nil
 }
 

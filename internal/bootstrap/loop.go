@@ -730,9 +730,10 @@ func (d *daemon) clearFinished(live map[domain.ID]bool) {
 // lapsed, with the attempt still running, is left for Poll's recovery to
 // adopt or, when its launch had started nothing, to relaunch, as is one a
 // newer epoch already holds; daemon shutdown likewise only stops, leaving
-// the detached process for the next daemon to adopt. A run that couldn't be
-// adopted yet, by a recovery or once its extension had restarted under it, goes
-// back to recovery the same way, a moment later (awaitAdoption).
+// the detached process for the next daemon to adopt, or for stopHosted when
+// another instance has taken over. A run that couldn't be adopted yet, by a
+// recovery or once its extension had restarted under it, goes back to recovery
+// the same way, a moment later (awaitAdoption).
 func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID, woken string) {
 	key := attemptKey{a.Lease.ExecutionID, a.Lease.Epoch}
 	d.mu.Lock()
@@ -742,6 +743,7 @@ func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID, woken 
 	}
 	d.inflight[key] = a.Lease
 	d.mu.Unlock()
+	d.hosted.add(a.Claimed())
 	since := d.containers.freed.removals()
 	d.wg.Add(1)
 	go func() {
@@ -962,11 +964,12 @@ func (d *daemon) observe(ctx context.Context, c *components, a runtime.Attempt, 
 		}
 	}
 	if err == nil {
+		d.hosted.ended(a.Lease.ExecutionID, a.Lease.Epoch)
 		d.clear("observe", a.Lease.ExecutionID)
 		return nil
 	}
 	if d.ctx.Err() != nil {
-		return nil // shutdown: keep the process for adoption
+		return nil // shutdown: keep the process for adoption, or for stopHosted
 	}
 	switch {
 	case !errors.Is(err, storage.ErrLeaseLost):
@@ -1076,6 +1079,7 @@ func (d *daemon) stopAttempt(ctx context.Context, c *components, id domain.ID, e
 	if epoch != state.Epoch {
 		return
 	}
+	d.hosted.add(state)
 	// unproven is the code of what the executor couldn't show, "" when it has
 	// shown its own process is stopped.
 	unproven, cause := "", ""
@@ -1304,7 +1308,7 @@ func (d *daemon) reconcileEndpoints(ctx context.Context) {
 	scheduler := d.current.Load().scheduler
 	holding := func(ids []domain.ID) (map[domain.ID]bool, error) { return scheduler.Holding(ctx, ids) }
 	open := func(ids []domain.ID) (map[domain.ID]bool, error) { return scheduler.OpenWorks(ctx, ids) }
-	err := errors.Join(d.endpoints.Reconcile(holding), d.git.Reconcile(holding), d.served.Reconcile(holding, open))
+	err := errors.Join(d.endpoints.Reconcile(holding), d.git.Reconcile(holding), d.served.Reconcile(holding, open), d.hosted.Reconcile(holding))
 	if err != nil && ctx.Err() == nil {
 		d.report("endpoints", "", errorCode(err))
 		return

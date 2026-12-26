@@ -184,6 +184,8 @@ type takeoverFixture struct {
 	work            client.Work
 	attempt         client.Execution
 	before          tenure
+	// agent is the attempt's process on the holder's host.
+	agent int
 	// tenureSQL reads the lease from db; empty is the stand-in's.
 	tenureSQL string
 }
@@ -196,11 +198,13 @@ func (f *takeoverFixture) tenure(t *testing.T) tenure {
 	return readTenureWith(t, f.db, f.tenureSQL)
 }
 
-func newTakeover(t *testing.T) *takeoverFixture {
+// newTakeover runs the attempt event asks for: drill.slow, whose retry parks,
+// or drill.held, whose retry runs too.
+func newTakeover(t *testing.T, event string) *takeoverFixture {
 	t.Helper()
 	d := newDrill(t)
 	shared := filepath.Join(d.root, "shared.db")
-	return newTakeoverWith(t, d, func(name string) *instanceDaemon { return startInstance(t, d, name, shared) }, func() (*sql.DB, string) {
+	return newTakeoverWith(t, d, event, func(name string) *instanceDaemon { return startInstance(t, d, name, shared) }, func() (*sql.DB, string) {
 		db, err := sql.Open("sqlite", "file:"+shared+"?mode=ro&_pragma=busy_timeout(5000)")
 		if err != nil {
 			t.Fatal(err)
@@ -213,17 +217,14 @@ func newTakeover(t *testing.T) *takeoverFixture {
 // daemon on, read through the connection open returns once the holder has
 // made the state, with the query that reads its lease (empty for the
 // stand-in's).
-func newTakeoverWith(t *testing.T, d *drill, start func(name string) *instanceDaemon, open func() (*sql.DB, string)) *takeoverFixture {
+func newTakeoverWith(t *testing.T, d *drill, event string, start func(name string) *instanceDaemon, open func() (*sql.DB, string)) *takeoverFixture {
 	t.Helper()
 	holder := start("a")
 	waitFor(t, "the holder serving", holder.serving)
-	if _, err := holder.c.SubmitEvent(context.Background(), client.EventRequest{ScopeID: "drill", Type: "drill.slow", DeliveryID: "takeover-1", CorrelationKey: &client.Key{Source: "drill", ExternalID: "one"}}, "submit-takeover-1"); err != nil {
+	if _, err := holder.c.SubmitEvent(context.Background(), client.EventRequest{ScopeID: "drill", Type: event, DeliveryID: "takeover-1", CorrelationKey: &client.Key{Source: "drill", ExternalID: "one"}}, "submit-takeover-1"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the attempt running", func() bool {
-		_, err := os.Stat(filepath.Join(d.root, "pid"))
-		return err == nil
-	})
+	waitFor(t, "the attempt running", func() bool { return len(agents(t, d)) == 1 })
 	page, err := holder.c.Works(context.Background(), url.Values{"scope_id": {"drill"}})
 	if err != nil || len(page.Items) != 1 {
 		t.Fatalf("works: %+v %v", page.Items, err)
@@ -250,9 +251,75 @@ func newTakeoverWith(t *testing.T, d *drill, start func(name string) *instanceDa
 	if strings.Contains(standby.log(), "webhook listener serving") {
 		t.Fatal("the standby opened the webhook listener while the holder's lease was live")
 	}
-	f := &takeoverFixture{d: d, holder: holder, standby: standby, db: db, work: page.Items[0], attempt: xs.Items[0], tenureSQL: tenureSQL}
+	f := &takeoverFixture{d: d, holder: holder, standby: standby, db: db, work: page.Items[0], attempt: xs.Items[0], agent: agents(t, d)[0], tenureSQL: tenureSQL}
 	f.before = f.tenure(t)
 	return f
+}
+
+// agents are the processes the drill's long-running attempts have been, in the
+// order they started.
+func agents(t *testing.T, d *drill) []int {
+	t.Helper()
+	b, _ := os.ReadFile(filepath.Join(d.root, "pids"))
+	var pids []int
+	for _, line := range strings.Fields(string(b)) {
+		pid, err := strconv.Atoi(line)
+		if err != nil {
+			t.Fatalf("the drill's processes: %q", b)
+		}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+// agentRunning reports whether pid is a process that hasn't exited.
+func agentRunning(pid int) bool {
+	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	return err == nil && !strings.HasPrefix(strings.TrimSpace(string(out)), "Z")
+}
+
+// awaitTwoAgents waits for the successor's retry to run beside the old
+// holder's agent, which nothing has told to stop: the overlap that ends when
+// the old holder learns it was superseded.
+func (f *takeoverFixture) awaitTwoAgents(t *testing.T) {
+	t.Helper()
+	waitFor(t, "the successor's agent running", func() bool { return len(agents(t, f.d)) == 2 })
+	if !agentRunning(f.agent) {
+		t.Fatal("the old holder's agent was gone before the old holder came back, so the drill shows nothing")
+	}
+}
+
+// oneAgent checks, once the old holder has exited, that its agent went before
+// it did and that the successor's is the one process left for the Work, which
+// it then finishes.
+func (f *takeoverFixture) oneAgent(t *testing.T) {
+	t.Helper()
+	if agentRunning(f.agent) {
+		t.Fatalf("the superseded holder left its agent, process %d, running:\n%s", f.agent, f.holder.log())
+	}
+	if left, err := procsUnder(f.holder.state); err != nil || len(left) != 0 {
+		t.Fatalf("the superseded holder left processes %+v (%v)", left, err)
+	}
+	if log := f.holder.log(); !strings.Contains(log, "stopped a run on this host") || !strings.Contains(log, f.attempt.ID) {
+		t.Fatalf("the holder didn't log the run it stopped:\n%s", log)
+	}
+	if pids := agents(t, f.d); len(pids) != 2 || !agentRunning(pids[1]) {
+		t.Fatalf("processes %v, want the successor's the only one running", pids)
+	}
+	waitFor(t, "the successor serving again", f.standby.serving)
+	f.standby.settle()
+	if pids := agents(t, f.d); len(pids) != 2 || !agentRunning(pids[1]) {
+		t.Fatalf("processes %v, want the successor's still the only one", pids)
+	}
+	writeFile(t, filepath.Join(f.d.root, "release"), "", 0o600)
+	waitFor(t, "the successor's attempt carrying the Work on", func() bool {
+		w, err := f.standby.c.Work(context.Background(), f.work.ID)
+		return err == nil && (w.State == "waiting" || w.State == "completed")
+	})
+	xs, err := f.standby.c.Executions(context.Background(), url.Values{"work_id": {f.work.ID}})
+	if err != nil || len(xs.Items) != 2 {
+		t.Fatalf("attempts %+v (%v), want the old holder's and its one retry", xs.Items, err)
+	}
 }
 
 // awaitTakeover watches the lease and fails if it changes hands before the
@@ -296,7 +363,7 @@ func TestDaemonTakeoverFromKilledHolder(t *testing.T) {
 	if testing.Short() {
 		t.Skip("process kill drills")
 	}
-	f := newTakeover(t)
+	f := newTakeover(t, "drill.slow")
 	if err := f.holder.cmd.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +403,7 @@ func TestDaemonSuccessorHasAWorkingToken(t *testing.T) {
 	if testing.Short() {
 		t.Skip("process kill drills")
 	}
-	f := newTakeover(t)
+	f := newTakeover(t, "drill.slow")
 	ctx := context.Background()
 	token := func(name string) client.TokenFile {
 		t.Helper()
@@ -627,16 +694,18 @@ func (f *takeoverFixture) pauseIdle(t *testing.T, i *instanceDaemon) {
 	})
 }
 
-// A paused holder that wakes after the takeover stops and commits nothing. The
-// successor is paused too, between transactions, so any commit in that window
-// can only be the old holder's.
+// A paused holder that wakes after the takeover commits nothing, and stops its
+// agent, which ran on beside the successor's, before it exits. The successor is
+// paused too, between transactions, so any commit in that window can only be
+// the old holder's.
 func TestDaemonPausedHolderCommitsNothing(t *testing.T) {
 	if testing.Short() {
 		t.Skip("process kill drills")
 	}
-	f := newTakeover(t)
+	f := newTakeover(t, "drill.held")
 	f.pauseIdle(t, f.holder)
 	f.awaitTakeover(t)
+	f.awaitTwoAgents(t)
 
 	ctx := context.Background()
 	conn, err := f.db.Conn(ctx)
@@ -667,5 +736,5 @@ func TestDaemonPausedHolderCommitsNothing(t *testing.T) {
 	if err := f.standby.cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the successor serving again", f.standby.serving)
+	f.oneAgent(t)
 }

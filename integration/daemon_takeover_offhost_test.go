@@ -27,6 +27,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/extensions/ssh"
@@ -348,6 +349,48 @@ func TestDaemonTakeoverAdoptsARunOffTheHost(t *testing.T) {
 	w, err := o.standby.c.Work(ctx, o.work.ID)
 	if err != nil || w.State != "completed" {
 		t.Fatalf("work %+v %v", w, err)
+	}
+}
+
+// A holder that was only paused leaves a run off its host alone when it wakes:
+// the successor has reattached to it, and it finishes there, started once.
+func TestDaemonPausedHolderLeavesARunOffTheHost(t *testing.T) {
+	if testing.Short() {
+		t.Skip("process kill drills")
+	}
+	o := newOffhostDrill(t, nil)
+	(&takeoverFixture{d: o.d}).pauseIdle(t, o.holder)
+	waitFor(t, "the standby serving", o.standby.serving)
+	waitFor(t, "the successor adopting the attempt", func() bool {
+		xs := o.executions(t)
+		return len(xs) == 1 && xs[0].ID == o.attempt.ID && xs[0].State == "running" && xs[0].Lease.Owner != "" && xs[0].Lease.Owner != o.attempt.Lease.Owner
+	})
+	if err := o.holder.cmd.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-o.holder.exited:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the superseded holder kept running")
+	}
+	if log := o.holder.log(); !strings.Contains(log, "left a run off this host") || strings.Contains(log, "stopped a run on this host") {
+		t.Fatalf("the superseded holder's log:\n%s", log)
+	}
+	writeFile(t, filepath.Join(o.root, "release"), "", 0o600)
+	var x client.Execution
+	waitFor(t, "the attempt completing under the successor", func() bool {
+		xs := o.executions(t)
+		if len(xs) != 1 {
+			t.Fatalf("the attempt was retried: %+v", xs)
+		}
+		x = xs[0]
+		return x.State != "running"
+	})
+	if x.State != "completed" {
+		t.Fatalf("the attempt ended %s %+v, want completed", x.State, x.Outcome)
+	}
+	if starts, _ := os.ReadFile(filepath.Join(o.root, "starts")); strings.Count(string(starts), o.attempt.ID) != 1 {
+		t.Fatalf("the run started %q, want once", starts)
 	}
 }
 

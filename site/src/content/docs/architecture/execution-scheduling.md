@@ -11,6 +11,7 @@ The [daemon](../daemon-core-gate/) drives it.
 
 - **Work never runs twice at once.**
   A start is claimed in one transaction that checks the Work, its input, its Scope and the capacity again, so competing starts can't create two attempts or exceed a limit.
+  The one exception is a takeover from [a holder that is cut off but still alive](../recovery/#an-old-holder-that-is-still-alive), whose local run carries on until that holder learns of it.
 - **An attempt keeps what it started with.**
   Its config generation, binding, executor, capabilities and retry policy are pinned.
   After a config change, later attempts use the new config and a running one keeps its own.

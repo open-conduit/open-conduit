@@ -244,6 +244,9 @@ func TestStopEndsTheSandbox(t *testing.T) {
 
 	// The attempt launches in its sandbox, as an executor's wrapper does it.
 	attempt := runtime.AttemptState{WorkID: "w", ScopeID: "eng", ExecutionID: "x", Executor: "jailed", Binding: domain.Binding{Name: "b"}, Capabilities: domain.Capabilities{Sandbox: true}}
+	hosted := attempt
+	hosted.Segments = []runtime.Segment{{}}
+	d.hosted.add(hosted)
 	broker, _, err := d.bindSandbox(ctx, attempt, nil, func(plan extension.SandboxPlan) error {
 		attempt.Segments = []runtime.Segment{{Sandbox: &runtime.SegmentSandbox{Digest: plan.Digest}}}
 		return nil
@@ -254,6 +257,10 @@ func TestStopEndsTheSandbox(t *testing.T) {
 	plan, err := extension.WrapLaunch(ctx, broker, extension.SandboxNeeds{}, extension.SandboxLaunch{Argv: []string{"/bin/sleep", "60"}, Dir: workspace, Env: []string{"PATH=/usr/bin:/bin"}, RunDir: run})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The daemon knows what to stop without the store, should it be superseded.
+	if pin := d.hosted.all()[0].SandboxPin(); pin == nil || pin.Digest != plan.Digest {
+		t.Fatalf("the run it hosts is pinned to %+v, want the plan %s", pin, plan.Digest)
 	}
 	cmd := exec.Command("/bin/sh", append([]string{"-c", `"$@"; :`, "wrapper"}, plan.Argv...)...)
 	cmd.Dir, cmd.Env, cmd.SysProcAttr = workspace, plan.Env, &syscall.SysProcAttr{Setsid: true}
