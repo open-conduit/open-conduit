@@ -6,7 +6,7 @@ import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import { Code, OperationError, ProtocolError } from "./errors.ts";
 import { extension, type Extension, type SourceAddress } from "./extension.ts";
-import { text } from "./host.ts";
+import { type EventsQuery, text } from "./host.ts";
 import { t } from "./schema.ts";
 import { TestClock, testHost, testStart } from "./testing.ts";
 import type { ChoiceListResult } from "./wire.ts";
@@ -625,6 +625,46 @@ test("an emitted payload must name the current version of a declared schema", as
     );
   }
   assert.equal(host.events().length, 1);
+});
+
+test("events answers what a query selects, in the configured scopes", async (test) => {
+  const event = (id: string, type: string, key: string) => ({
+    type,
+    source: "desk",
+    delivery_id: id,
+    correlation_key: { source: "desk", external_id: key },
+  });
+  const host = await testHost(
+    extension("reader", { version: "0.1.0" }).operation("reader.read", {
+      input: t.object({ query: t.any() }),
+      handler: async ({ query }, { host }) =>
+        (await host.events(query as EventsQuery)).map(
+          (e) => e.event.delivery_id,
+        ),
+    }),
+    {
+      scopes: ["s1", "s2"],
+      events: [
+        { scopeId: "s1", event: event("a", "desk.opened", "T-1") },
+        { scopeId: "s1", event: event("b", "desk.resolved", "T-1") },
+        { scopeId: "s2", event: event("c", "desk.opened", "T-2") },
+      ],
+    },
+  );
+  test.after(() => host.close());
+  for (const [query, want] of [
+    [{}, ["a", "b", "c"]],
+    [{ type: "desk.opened" }, ["a", "c"]],
+    [{ type: "desk.opened", after: 1 }, ["c"]],
+    [{ type: "desk.opened", scopes: ["s1"] }, ["a"]],
+    [{ scopes: ["s3"] }, []],
+    [{ correlation: { source: "desk", external_id: "T-1" } }, ["a", "b"]],
+  ] as [EventsQuery, string[]][])
+    assert.deepEqual(
+      (await host.operation("reader.read", { query })).output,
+      want,
+      JSON.stringify(query),
+    );
 });
 
 test("event.accept refuses a payload of an undeclared schema", async (t) => {

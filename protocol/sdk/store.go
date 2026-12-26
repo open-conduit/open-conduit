@@ -46,6 +46,10 @@ var ErrReadOnly = errors.New("sdk: core records are read-only over the protocol"
 //     that can't check it is extension.ErrUnsupported, and Guard.Instance,
 //     which no extension holds, is storage.ErrInvalid: a guard is never
 //     silently dropped. Guard.Now is not sent; the host uses its own clock.
+//   - An event read costs the Events it returns, as storage.Tx promises. One
+//     the host has no indexed call for is refused with storage.ErrUnsupported
+//     rather than answered from the whole log: the unrouted reads, and
+//     QueryEvents by Key or for the Newest up to a Limit, without a WorkID.
 //   - Every core write (AcceptEvent, PutWork, Claim, PutTimer, PutWait …)
 //     returns ErrReadOnly.
 type Store struct{ h *Host }
@@ -469,61 +473,23 @@ func pages(after uint64, limit int, read func(after uint64, page int) ([]domain.
 	}
 }
 
-// UnroutedEvents is answered from Events: the protocol has no dedicated
-// call for it, and no extension reads the routing backlog on a request path.
-func (t *storeTx) UnroutedEvents(after uint64, limit int) ([]domain.AcceptedEvent, error) {
-	all, err := t.Events(after, 0)
-	if err != nil {
-		return nil, err
-	}
-	out := []domain.AcceptedEvent{}
-	for _, a := range all {
-		if !a.Routed && (limit <= 0 || len(out) < limit) {
-			out = append(out, a)
-		}
-	}
-	return out, nil
+// notOffered refuses an event read the protocol has no indexed call for. Its
+// contract promises a cost that follows what it returns (storage.Tx), which
+// only fetching the whole log could answer here.
+func notOffered(read string) error {
+	return fmt.Errorf("sdk: %s isn't offered over the protocol, where it would read the whole event log: %w", read, storage.ErrUnsupported)
 }
 
-// UnroutedInput is answered from UnroutedEvents, as that is from Events.
-func (t *storeTx) UnroutedInput(target storage.InputTarget, after, before uint64) ([]domain.AcceptedEvent, error) {
-	all, err := t.UnroutedEvents(after, 0)
-	if err != nil {
-		return nil, err
-	}
-	out := []domain.AcceptedEvent{}
-	for _, a := range all {
-		if before != 0 && a.Sequence >= before {
-			break
-		}
-		match := target.Work != "" && a.Event.WorkID == target.Work || a.Event.CorrelationKey != nil && slices.Contains(target.Keys, *a.Event.CorrelationKey)
-		if !match && target.Work != "" && a.Event.ExecutionID != "" {
-			x, err := t.Execution(a.Event.ExecutionID)
-			if err != nil && !errors.Is(err, storage.ErrNotFound) {
-				return nil, err
-			}
-			match = err == nil && x.WorkID == target.Work
-		}
-		if match {
-			out = append(out, a)
-		}
-	}
-	return out, nil
-}
+// The routing backlog is the runtime's own.
 
-// UnroutedOfType is answered from UnroutedEvents, as that is from Events.
-func (t *storeTx) UnroutedOfType(types []string) ([]domain.AcceptedEvent, error) {
-	all, err := t.UnroutedEvents(0, 0)
-	if err != nil {
-		return nil, err
-	}
-	out := []domain.AcceptedEvent{}
-	for _, a := range all {
-		if slices.Contains(types, a.Event.Type) {
-			out = append(out, a)
-		}
-	}
-	return out, nil
+func (t *storeTx) UnroutedEvents(uint64, int) ([]domain.AcceptedEvent, error) {
+	return nil, notOffered("UnroutedEvents")
+}
+func (t *storeTx) UnroutedInput(storage.InputTarget, uint64, uint64) ([]domain.AcceptedEvent, error) {
+	return nil, notOffered("UnroutedInput")
+}
+func (t *storeTx) UnroutedOfType([]string) ([]domain.AcceptedEvent, error) {
+	return nil, notOffered("UnroutedOfType")
 }
 
 // WorkEvents reads one Work's events through state.work_events, which the
@@ -542,60 +508,46 @@ func (t *storeTx) WorkEvents(work domain.ID, after uint64, limit int) ([]domain.
 	return out, err
 }
 
-// ScopeEvents reads through state.events, which the host already limits to
-// the extension's configured scopes and serves from its scope index, and
-// keeps those of scopes. Every event the host returns carries its scope, so
-// none is unrecorded here and "" in scopes matches nothing.
-func (t *storeTx) ScopeEvents(scopes []domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+// selected reads the Events q selects, those carrying key when it is set, in
+// sequence order through state.events. The host picks them by its indexes and
+// sends no others, so the cost follows the answer, not the retained log. A
+// host that predates a filter ignores it and sends more, so only what q
+// matches is kept, a page at a time. q.Key and q.Newest aren't carried.
+func (t *storeTx) selected(q storage.EventQuery, key *domain.CorrelationKey) ([]domain.AcceptedEvent, error) {
 	out := []domain.AcceptedEvent{}
-	if len(scopes) == 0 {
+	if q.Within != nil && len(q.Within) == 0 {
 		return out, nil
 	}
-	all, err := t.Events(after, 0)
-	if err != nil {
-		return nil, err
+	p := protocol.StateParams{After: q.After, Type: q.Type}
+	for _, id := range q.Within {
+		p.Scopes = append(p.Scopes, string(id))
 	}
-	for _, a := range all {
-		if slices.Contains(scopes, a.ScopeID) && (limit <= 0 || len(out) < limit) {
-			out = append(out, a)
+	if key != nil {
+		p.Correlation = &protocol.Key{Source: key.Source, ExternalID: key.ExternalID}
+	}
+	for unfiltered := false; ; {
+		// What is left to find, unless the host has shown that it sends
+		// others too: then whole pages, for fewer calls.
+		p.Limit = 1000
+		if q.Limit > 0 && !unfiltered {
+			p.Limit = min(p.Limit, q.Limit-len(out))
 		}
-	}
-	return out, nil
-}
-
-// TypeEvents is answered from Events, as ScopeEvents is.
-func (t *storeTx) TypeEvents(eventType string, scopes []domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
-	out := []domain.AcceptedEvent{}
-	all, err := t.Events(after, 0)
-	if err != nil {
-		return nil, err
-	}
-	for _, a := range all {
-		if a.Event.Type == eventType && (scopes == nil || slices.Contains(scopes, a.ScopeID)) && (limit <= 0 || len(out) < limit) {
-			out = append(out, a)
-		}
-	}
-	return out, nil
-}
-
-// CorrelationEvents reads one key's events through state.events, which the
-// host answers from its correlation index: the cost follows the key's own
-// events, not the retained log. A host that predates the key ignores it and
-// sends every event, a page at a time, so only the key's are kept.
-func (t *storeTx) CorrelationEvents(key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error) {
-	out := []domain.AcceptedEvent{}
-	p := protocol.StateParams{After: after, Limit: 1000, Correlation: &protocol.Key{Source: key.Source, ExternalID: key.ExternalID}}
-	for {
 		var page []protocol.AcceptedEvent
 		if err := t.h.Call(t.ctx, "state.events", p, &page); err != nil {
 			return nil, err
 		}
 		for _, w := range page {
 			p.After = w.Sequence
-			if a := w.Domain(); a.Event.CorrelationKey != nil && *a.Event.CorrelationKey == key {
-				if out = append(out, a); len(out) == limit {
-					return out, nil
-				}
+			if q.Before != 0 && w.Sequence >= q.Before {
+				return out, nil
+			}
+			a := w.Domain()
+			if !q.Matches(a) || key != nil && (a.Event.CorrelationKey == nil || *a.Event.CorrelationKey != *key) {
+				unfiltered = true
+				continue
+			}
+			if out = append(out, a); len(out) == q.Limit {
+				return out, nil
 			}
 		}
 		if len(page) < p.Limit {
@@ -604,19 +556,52 @@ func (t *storeTx) CorrelationEvents(key domain.CorrelationKey, after uint64, lim
 	}
 }
 
-// QueryEvents is answered from Events, or from WorkEvents for one Work's.
+// ScopeEvents is answered by the host's scope index. Every event the host
+// returns carries its scope, so none is unrecorded here and "" in scopes
+// matches nothing.
+func (t *storeTx) ScopeEvents(scopes []domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	if len(scopes) == 0 {
+		return []domain.AcceptedEvent{}, nil
+	}
+	return t.selected(storage.EventQuery{Within: scopes, After: after, Limit: limit}, nil)
+}
+
+// TypeEvents is answered by the host's type index, in scopes as ScopeEvents.
+func (t *storeTx) TypeEvents(eventType string, scopes []domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	if eventType == "" { // no Event's, and any type's to a query
+		return []domain.AcceptedEvent{}, nil
+	}
+	return t.selected(storage.EventQuery{Type: eventType, Within: scopes, After: after, Limit: limit}, nil)
+}
+
+// CorrelationEvents is answered by the host's index of keys.
+func (t *storeTx) CorrelationEvents(key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	return t.selected(storage.EventQuery{After: after, Limit: limit}, &key)
+}
+
+// QueryEvents of one Work reads that Work's events (WorkEvents) and selects
+// among them. Any other is answered by the host's indexes, except by q.Key,
+// which names no source, and the newest few (q.Newest with a q.Limit): the
+// host has no call for those, so they are refused.
 func (t *storeTx) QueryEvents(q storage.EventQuery) ([]domain.AcceptedEvent, error) {
-	read := t.Events
 	if q.WorkID != "" {
-		read = func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
-			return t.WorkEvents(q.WorkID, after, limit)
+		all, err := t.WorkEvents(q.WorkID, q.After, 0)
+		if err != nil {
+			return nil, err
 		}
+		return storage.SelectEvents(all, q), nil
 	}
-	all, err := read(q.After, 0)
-	if err != nil {
-		return nil, err
+	if q.Key != "" {
+		return nil, notOffered("QueryEvents by Key without a WorkID")
 	}
-	return storage.SelectEvents(all, q), nil
+	if q.Newest && q.Limit > 0 {
+		return nil, notOffered("QueryEvents for the Newest up to a Limit without a WorkID")
+	}
+	out, err := t.selected(q, nil)
+	if q.Newest {
+		slices.Reverse(out)
+	}
+	return out, err
 }
 
 // LatestSequence is the log's latest sequence, through state.sequence: a

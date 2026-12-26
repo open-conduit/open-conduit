@@ -1118,21 +1118,30 @@ type ackCursor struct {
 	Unanswered []domain.ID `json:"unanswered,omitempty"`
 }
 
+// ackPage is how many comments, of any repository, acknowledge reads at once.
+const ackPage = 200
+
 // acknowledge reacts +1 to human comments the router delivered to Work, the
-// "heard" signal. Reactions are idempotent at GitHub, so a lost cursor
-// update only repeats a no-op. It never passes an unrouted comment, except one
+// "heard" signal, to at most limit of the repository's comments a pass.
+// Reactions are idempotent at GitHub, so a lost cursor update only repeats a
+// no-op. It never passes an unrouted comment of the repository's, except one
 // set aside until its route answers, which it comes back to.
+//
+// It reads comments alone, and passes over other repositories' in the same
+// pass, so a repository added to a daemon with a long history, whose cursor
+// starts at the beginning, has its first comment answered as soon as any.
 func (p *Projector) acknowledge(ctx context.Context, limit int) (int, error) {
-	var cur ackCursor
-	var batch []domain.AcceptedEvent
-	err := p.transact(ctx, func(tx storage.Tx) error {
-		cur, batch = ackCursor{}, nil
+	var cur, saved ackCursor
+	var page []domain.AcceptedEvent
+	var head uint64
+	if err := p.transact(ctx, func(tx storage.Tx) error {
+		cur, page = ackCursor{}, nil
 		if _, err := p.get(tx, "ack/cursor", &cur); err != nil {
 			return err
 		}
-		waited := cur.Unanswered
+		saved = cur
 		cur.Unanswered = nil
-		for _, id := range waited {
+		for _, id := range saved.Unanswered {
 			a, err := tx.Event(id)
 			if errors.Is(err, storage.ErrNotFound) {
 				continue
@@ -1140,32 +1149,39 @@ func (p *Projector) acknowledge(ctx context.Context, limit int) (int, error) {
 			if err != nil {
 				return err
 			}
-			batch, cur.Unanswered = append(batch, a), append(cur.Unanswered, id)
+			page, cur.Unanswered = append(page, a), append(cur.Unanswered, id)
 		}
-		events, err := tx.Events(cur.After, limit)
-		batch = append(batch, events...)
+		// Every comment up to here is among those read below, so the cursor
+		// can move this far once they run out.
+		var err error
+		head, err = tx.LatestSequence()
 		return err
-	})
-	if err != nil {
+	}); err != nil {
 		return 0, err
 	}
-	reacted := 0
-	for _, a := range batch {
-		if a.Event.Source == p.o.Settings.Namespace && a.Event.Type == TypeCommentHuman && !a.Routed {
-			if a.Disposition != storage.DispositionUnanswered {
-				break
-			}
+	save := func() error {
+		if cur.After == saved.After && slices.Equal(cur.Unanswered, saved.Unanswered) {
+			return nil
+		}
+		saved = ackCursor{After: cur.After, Unanswered: slices.Clone(cur.Unanswered)}
+		return p.saveCursor(ctx, cur)
+	}
+	reacted, own := 0, 0
+	// take deals with one comment, and says whether the pass goes on past it.
+	take := func(a domain.AcceptedEvent) (bool, error) {
+		switch {
+		case a.Event.Source != p.o.Settings.Namespace:
+		case !a.Routed && a.Disposition == storage.DispositionUnanswered:
 			if !slices.Contains(cur.Unanswered, a.Event.ID) {
 				cur.Unanswered = append(cur.Unanswered, a.Event.ID)
 			}
-		} else {
+		case !a.Routed || own == limit:
+			return false, nil
+		default:
+			own++
 			done, err := p.react(ctx, a)
 			if err != nil {
-				// Retry this comment later; never skip it for a transient cause.
-				if saveErr := p.saveCursor(ctx, cur); saveErr != nil {
-					return reacted, saveErr
-				}
-				return reacted, err
+				return false, err
 			}
 			if done {
 				reacted++
@@ -1173,8 +1189,35 @@ func (p *Projector) acknowledge(ctx context.Context, limit int) (int, error) {
 			cur.Unanswered = slices.DeleteFunc(cur.Unanswered, func(id domain.ID) bool { return id == a.Event.ID })
 		}
 		cur.After = max(cur.After, a.Sequence)
+		return true, nil
 	}
-	return reacted, p.saveCursor(ctx, cur)
+	// First the comments set aside before, then those after the cursor.
+	for last := false; ; last = len(page) < ackPage {
+		for _, a := range page {
+			if on, err := take(a); err != nil || !on {
+				// Retry this comment later; never skip it for a transient cause.
+				if saveErr := save(); saveErr != nil {
+					return reacted, saveErr
+				}
+				return reacted, err
+			}
+		}
+		if last {
+			cur.After = max(cur.After, head)
+			return reacted, save()
+		}
+		// A pass cut short later carries on from here.
+		if err := save(); err != nil {
+			return reacted, err
+		}
+		if err := p.transact(ctx, func(tx storage.Tx) error {
+			var err error
+			page, err = tx.TypeEvents(TypeCommentHuman, nil, cur.After, ackPage)
+			return err
+		}); err != nil {
+			return reacted, err
+		}
+	}
 }
 
 // react acknowledges a when it is a comment a route has decided, and reports

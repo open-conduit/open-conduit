@@ -13,7 +13,7 @@ import {
   pointer,
 } from "./errors.ts";
 import { extension, type Extension } from "./extension.ts";
-import { text } from "./host.ts";
+import { type EventsQuery, text } from "./host.ts";
 import { Conn, type Handler } from "./jsonrpc.ts";
 import { type Infer, type Type, matches, t } from "./schema.ts";
 import {
@@ -484,6 +484,80 @@ test("Work is read by query, a page at a time, not as every Work ever made", asy
       limit: 1000,
     },
   ]);
+  end();
+});
+
+test("a query's events are the host's to pick, and an older host's whole log is sifted", async () => {
+  const log = Array.from({ length: 2500 }, (_, i) => {
+    const wanted = i === 3 || i === 1200 || i === 2400;
+    return {
+      event: {
+        id: `e${i}`,
+        type: wanted ? "acme.wanted" : "acme.other",
+        correlation_key: { source: "acme", external_id: wanted ? "k" : "x" },
+      },
+      sequence: i + 1,
+      routed: true,
+      scope_id: i === 1200 ? "s2" : "s1",
+    };
+  });
+  let older = false;
+  let sent = 0;
+  const hostHandler: Handler = async (method, params) => {
+    if (method !== "state.events")
+      throw new ProtocolError(Code.MethodNotFound, method);
+    const p = decode(StateParams, params);
+    const page = log
+      .filter(
+        (e) =>
+          e.sequence > (p.after ?? 0) &&
+          (older ||
+            ((!p.type || e.event.type === p.type) &&
+              (!p.scopes || p.scopes.includes(e.scope_id)) &&
+              (!p.correlation ||
+                e.event.correlation_key.external_id ===
+                  p.correlation.external_id))),
+      )
+      .slice(0, p.limit ?? 1000);
+    sent += page.length;
+    return page;
+  };
+  const queries: [EventsQuery, string[]][] = [
+    [{ type: "acme.wanted" }, ["e3", "e1200", "e2400"]],
+    [{ type: "acme.wanted", limit: 2 }, ["e3", "e1200"]],
+    [{ type: "acme.wanted", after: 4, scopes: ["s1"] }, ["e2400"]],
+    [{ scopes: ["s2"] }, ["e1200"]],
+    [{ scopes: [] }, []],
+    [
+      { correlation: { source: "acme", external_id: "k" } },
+      ["e3", "e1200", "e2400"],
+    ],
+  ];
+  const ext = extension("acme", { version: "1.0.0" }).operation("acme.query", {
+    input: t.object({ n: t.integer() }),
+    handler: async ({ n }, { host }) => ({
+      ids: (await host.events(queries[n]![0])).map((e) => e.event.id),
+      page: (await host.events(10, 5)).length,
+    }),
+  });
+  const { host, end } = await ready(ext, hostHandler);
+  for (older of [false, true]) {
+    for (const [n, [query, ids]] of queries.entries()) {
+      sent = 0;
+      const out = await host.call("operation.call", {
+        operation: "acme.query",
+        authority,
+        input: { data: { n } },
+      });
+      const what = `${JSON.stringify(query)}, older host ${older}`;
+      assert.deepEqual(
+        out,
+        { output: { schema: "acme.query.v1", data: { ids, page: 5 } } },
+        what,
+      );
+      if (!older) assert.equal(sent, ids.length + 5, what);
+    }
+  }
   end();
 });
 
