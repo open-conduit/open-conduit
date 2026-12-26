@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -516,13 +517,18 @@ func threadUsage(home, thread string) (u sessionUsage) {
 	return u
 }
 
-// sessionFiles are the session files codex keeps for a thread in its home.
+// sessionFiles are the session files codex keeps for a thread in its home. An
+// empty one is none: codex makes the file before it writes to it, and refuses
+// to resume a thread whose file it died without writing.
 func sessionFiles(home, thread string) []string {
 	if home == "" || thread == "" || strings.ContainsAny(thread, `/\*?[`) {
 		return nil
 	}
 	files, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*-"+thread+".jsonl"))
-	return files
+	return slices.DeleteFunc(files, func(path string) bool {
+		info, err := os.Stat(path)
+		return err != nil || info.Size() == 0
+	})
 }
 
 // messageDigest identifies a turn's message, as codex was given it or as its

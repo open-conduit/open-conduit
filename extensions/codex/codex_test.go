@@ -48,7 +48,7 @@ func TestMain(m *testing.M) {
 // cached output", 10 4 3 by default) and reports the thread's running total,
 // as codex does, kept in total-THREAD. As codex does too, it says that a turn
 // started before it saves the turn's message in the thread's session file, and
-// refuses to resume a thread without one; FAKE_DIES "announced" or "started"
+// refuses to resume a thread without one, or with an empty one; FAKE_DIES "announced" or "started"
 // ends a fresh launch once it has said that of its thread or its turn. Without
 // a CODEX_HOME it does neither.
 const fakeCodex = `#!/bin/sh
@@ -67,7 +67,7 @@ done
 thread=$penult
 [ $resume = 0 ] && thread=$(cat "$d/thread" 2>/dev/null || echo thread-1)
 session="$CODEX_HOME/sessions/2026/11/03/rollout-2026-11-03T00-00-00-$thread.jsonl"
-[ $resume = 1 ] && [ -n "$CODEX_HOME" ] && [ ! -e "$session" ] && { echo "Error: no rollout found for thread id $thread" >&2; exit 1; }
+[ $resume = 1 ] && [ -n "$CODEX_HOME" ] && [ ! -s "$session" ] && { echo "Error: no rollout found for thread id $thread" >&2; exit 1; }
 [ $resume = 0 ] && echo '{"type":"thread.started","thread_id":"'"$thread"'"}'
 [ $resume = 0 ] && [ "$FAKE_DIES" = announced ] && exit 1
 if [ -e "$d/context" ] && [ -n "$CODEX_HOME" ]; then
