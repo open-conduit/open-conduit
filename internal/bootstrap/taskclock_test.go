@@ -199,6 +199,36 @@ func TestTaskWakeRunsASleepingTask(t *testing.T) {
 	}
 }
 
+// A configuration or secret that changes runs a sleeping task again, and one
+// that changes while a task's first run is under way isn't lost: that run may
+// have read what was there before, and the task has no wait yet to cut short.
+func TestAChangeRunsTasksAgain(t *testing.T) {
+	f := quietFixture(t)
+	x := clockPackage()
+	d := clockDaemon(t, f)
+	var calls atomic.Int64
+	changing := true
+	tasks := countingTask(&calls, func() protocol.TaskRunResult {
+		if changing {
+			d.wakePackageTasks()
+		}
+		return protocol.TaskRunResult{Idle: true}
+	})
+	taskPass(d, x, tasks) // changes under it
+	changing = false
+	taskPass(d, x, tasks)
+	taskPass(d, x, tasks)
+	if calls.Load() != 2 {
+		t.Fatalf("called %d times, want one more after the change during the first run", calls.Load())
+	}
+	d.wakePackageTasks()
+	taskPass(d, x, tasks)
+	taskPass(d, x, tasks)
+	if calls.Load() != 3 {
+		t.Fatalf("called %d times, want one more after the change while it slept", calls.Load())
+	}
+}
+
 // TestIdleComposedTasksMakeNoCalls serves the real GitHub, Slack and schedule
 // packages over the protocol: once settled, an idle minute on the host's fake
 // clock calls none of their tasks, each has a next due time, and none is an

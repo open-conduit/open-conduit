@@ -217,3 +217,84 @@ func TestAddresses(t *testing.T) {
 		t.Fatalf("an unmanaged webhook claims to know: %+v", got)
 	}
 }
+
+// givenService is a hookService that also records the secret each webhook was
+// given, and fails with err while it has one.
+type givenService struct {
+	hookService
+	given []string
+	err   error
+}
+
+func (s *givenService) EnsureWebhook(ctx context.Context, url, secret, existing string) (string, error) {
+	s.given = append(s.given, secret)
+	if s.err != nil {
+		return "", s.err
+	}
+	return s.hookService.EnsureWebhook(ctx, url, secret, existing)
+}
+
+// A managed webhook is given a changed secret on the task's next pass, which
+// the host brings on, and isn't written again while its secret stands. Between
+// passes the task sleeps, asking nothing of a stopped daemon; it keeps its
+// pace only while a webhook couldn't be set (#1495).
+func TestAManagedHookIsGivenAChangedSecret(t *testing.T) {
+	ctx := context.Background()
+	x, ensured := acme(t, failingStore{})
+	now := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+	// held is the value the host checks deliveries with, and lookups counts
+	// those it can't answer from there.
+	secret, held, lookups := "old", "old", 0
+	x.h.Now = func() time.Time { return now }
+	x.h.Secrets = func(ctx context.Context, _ domain.ID, _ string, _ []string) (map[string]string, error) {
+		if extension.DeliveryCheck(ctx) {
+			return map[string]string{"hook": held}, nil
+		}
+		lookups++
+		return map[string]string{"hook": secret}, nil
+	}
+	var woken []string
+	x.h.WakeTask = func(task string) { woken = append(woken, task) }
+	x.Configure(ctx, protocol.ConfigureParams{Entries: []protocol.ConfigEntry{acmeEntry("eng", "a", "acme/a", "")}, PublicURL: "https://hooks.example.test"})
+	if !slices.Equal(woken, []string{"webhooks"}) {
+		t.Fatalf("configure woke %q", woken)
+	}
+	svc := &givenService{hookService: hookService{ensured: ensured}}
+	x.sources["acme/a"].service = svc
+	settled, trying := inproc.TaskPlan{Idle: true}, inproc.TaskPlan{}
+	for _, step := range []struct {
+		name         string
+		after        time.Duration
+		secret, held string
+		err          error
+		given        []string // what the pass gives the webhook
+		plan         inproc.TaskPlan
+	}{
+		{"made", 0, "old", "old", nil, []string{"old"}, settled},
+		{"unchanged", time.Hour, "old", "old", nil, nil, settled},
+		{"changed", time.Second, "new", "new", nil, []string{"new"}, settled},
+		{"unchanged again", time.Second, "new", "new", nil, nil, settled},
+		{"changed elsewhere, not seen yet", time.Second, "elsewhere", "new", nil, nil, settled},
+		{"and then seen", time.Minute, "elsewhere", "elsewhere", nil, []string{"elsewhere"}, settled},
+		{"an older value still held", time.Second, "elsewhere", "new", nil, nil, settled},
+		{"no longer resolving", time.Second, "", "", nil, nil, settled},
+		{"refused", time.Second, "third", "third", ErrCredential, []string{"third"}, trying},
+		{"before the retry", time.Second, "third", "third", ErrCredential, nil, trying},
+		{"changed before the retry", time.Second, "fourth", "fourth", nil, []string{"fourth"}, settled},
+	} {
+		now = now.Add(step.after)
+		secret, held, svc.err, svc.given, lookups = step.secret, step.held, step.err, nil, 0
+		plan, err := x.planHooks(ctx)
+		if err != nil || !slices.Equal(svc.given, step.given) || plan.Idle != step.plan.Idle || !plan.Next.IsZero() {
+			t.Fatalf("%s: gave %q and planned %+v (%v), want %q and %+v", step.name, svc.given, plan, err, step.given, step.plan)
+		}
+		if step.secret == step.held && step.given == nil && lookups != 0 {
+			t.Fatalf("%s: %d lookups the host couldn't answer from what it holds", step.name, lookups)
+		}
+	}
+	for _, e := range (*ensured)[1:] {
+		if !strings.HasPrefix(e, "hook-1>") {
+			t.Fatalf("a second webhook was made: %q", *ensured)
+		}
+	}
+}

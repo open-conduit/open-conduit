@@ -433,7 +433,7 @@ An empty result keeps the declared `interval_seconds`.
   A task with nothing timed to do answers `idle` rather than a time an hour out, or a stopped daemon is woken hourly for it.
 - **`task.wake`** runs one of the package's own tasks on the next pass, for work it made that no Event or Work change shows (a queued delivery, a credential to revoke).
   A package holding state in memory calls it from `configure`, since a daemon restart keeps the wait but not the process.
-- **The host also wakes sleeping tasks** when the configuration or tunnel URL changes, and when the package's process restarts within a running daemon.
+- **The host also wakes sleeping tasks** when the configuration or tunnel URL changes, when a secret is changed through Open Conduit, and when the package's process restarts within a running daemon.
 - **Authority.**
   A wake only watches what the package may already read: its configured scopes and its own Work kinds.
 

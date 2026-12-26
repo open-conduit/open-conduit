@@ -25,8 +25,9 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 	defer fake.Close()
 	x := bitbucket.New()
 	var code string
-	if err := x.Start(context.Background(), inproc.Host{Store: idleStore{}, Report: func(c string) { code = c }, Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
-		return map[string]string{"token": "bt", "hook": "s3cret"}, nil
+	secret, woken := "s3cret", 0
+	if err := x.Start(context.Background(), inproc.Host{Store: idleStore{}, Report: func(c string) { code = c }, WakeTask: func(string) { woken++ }, Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
+		return map[string]string{"token": "bt", "hook": secret}, nil
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +39,16 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 	unconnected := at("eng", "broken", "bitbucket/broken", "")
 	unconnected.Connection = nil
 	const public = "https://hooks.example.test"
+	// pass runs the webhooks task, which then sleeps until it is woken, and
+	// says how many webhooks it wrote.
+	pass := func() int {
+		t.Helper()
+		before := fake.Calls["hook"]
+		if plan, err := x.Tasks()[0].Plan(context.Background()); err != nil || !plan.Idle {
+			t.Fatalf("the webhooks task planned %+v %v", plan, err)
+		}
+		return fake.Calls["hook"] - before
+	}
 	for _, step := range []struct {
 		name    string
 		entries []protocol.ConfigEntry
@@ -68,9 +79,7 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 		if strings.Join(got, " ") != step.want {
 			t.Fatalf("%s: registered %v, want %s", step.name, got, step.want)
 		}
-		if err := x.Tasks()[0].Run(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		pass()
 		// Each entry's address is its hook's, once that is made.
 		as, err := x.DeliveryAddresses(context.Background())
 		if err != nil || len(as) != len(got) {
@@ -85,6 +94,29 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 			t.Fatalf("%s: webhooks %q, want %q", step.name, hooks, step.hooks)
 		}
 	}
+	// A changed secret reaches the webhook on the next pass, and only then is
+	// it written again (#1495).
+	x.Configure(context.Background(), protocol.ConfigureParams{Entries: []protocol.ConfigEntry{at("ops", "b", "bitbucket/b", "")}, PublicURL: public})
+	if pass(); woken != 6 {
+		t.Fatalf("the webhooks task was woken %d times by 6 configures", woken)
+	}
+	if n := pass(); n != 0 {
+		t.Fatalf("a standing webhook was written %d times", n)
+	}
+	secret = "rotated"
+	if n := pass(); n != 1 {
+		t.Fatalf("a changed secret made %d writes, want 1", n)
+	}
+	given := 0
+	for _, h := range fake.Hooks {
+		if h["secret"] == "rotated" {
+			given++
+		}
+	}
+	if n := pass(); n != 0 || given != 1 {
+		t.Fatalf("%d webhooks have the new secret, want 1, then %d writes", given, n)
+	}
+	x.Configure(context.Background(), protocol.ConfigureParams{PublicURL: public})
 	if c := x.Checks()[0].Run(context.Background(), protocol.CheckConfig{}); c.Code != "not_configured" {
 		t.Fatalf("doctor once every entry is removed: %+v", c)
 	}

@@ -180,7 +180,7 @@ Without a webhook the daemon runs on reconcile alone, which costs latency, and r
 
 **A managed webhook.**
 With `manage_webhook`, the entry's repository hook is written when the daemon starts, then compared every five minutes and rewritten if it was disabled or its URL, events, settings or secret differ.
-A rotated secret therefore reaches GitHub within about five minutes, or on a restart.
+A secret changed through Open Conduit, or by a config apply, reaches GitHub at once, and one changed elsewhere within about five minutes, or on a restart.
 
 **A webhook that didn't get through.**
 GitHub doesn't send one again by itself, but it keeps each delivery of a repository webhook for three days.

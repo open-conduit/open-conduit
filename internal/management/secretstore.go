@@ -291,7 +291,7 @@ func (s *Server) putSecret(c *call, in *wirePutSecretRequest) (int, *wireStoredS
 	defer func() {
 		s.observeOperator(c, "operator.secret_stored", name, storeOf(in.Store), err)
 		if err == nil {
-			s.recheckLimits()
+			s.secretChanged()
 		}
 	}()
 	store, err := s.secretStore()
@@ -502,17 +502,21 @@ func (s *Server) refreshSecret(c *call, in *noBody) (int, *wireRefreshedSecret, 
 		return 0, nil, err
 	}
 	store.Forget(name)
-	s.recheckLimits()
+	s.secretChanged()
 	return 200, &wireRefreshedSecret{Name: name, Refreshed: true}, nil
 }
 
-// recheckLimits has Work held at a usage limit looked at again now a secret
-// has changed: it may start on the new value.
-func (s *Server) recheckLimits() {
-	if s.o.Scheduler == nil {
-		return
+// secretChanged has what went by a secret's old value looked at again now one
+// has changed: Work held at a usage limit, which may start on the new value,
+// and what the packages' tasks sleep on (a managed webhook, which signs with
+// the value it was given).
+func (s *Server) secretChanged() {
+	if s.o.SecretChanged != nil {
+		s.o.SecretChanged()
 	}
-	s.o.Scheduler.RecheckLimitsNow()
+	if s.o.Scheduler != nil {
+		s.o.Scheduler.RecheckLimitsNow()
+	}
 	if s.o.Nudge != nil {
 		s.o.Nudge()
 	}

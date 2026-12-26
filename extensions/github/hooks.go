@@ -117,6 +117,9 @@ type ManagedHook struct {
 	Written string
 }
 
+// hookSecretDigest identifies a hook's secret without keeping it.
+func hookSecretDigest(secret string) string { return digest("hook-secret", secret) }
+
 // EnsureWebhook makes the repository webhook whose URL ends in suffix (or
 // the one known) the hook for url and secret, creating one when none
 // exists. It writes when what GitHub shows of the hook differs (its URL,
@@ -131,7 +134,7 @@ func (c *Client) EnsureWebhook(ctx context.Context, repo, url, suffix, secret st
 	if err != nil {
 		return known, false, err
 	}
-	written := digest("hook-secret", secret)
+	written := hookSecretDigest(secret)
 	body := map[string]any{
 		"active": true,
 		"events": HookEvents,

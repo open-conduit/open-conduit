@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
 )
@@ -98,8 +99,14 @@ func TestManagedHookFollowsARotatedSecret(t *testing.T) {
 	c := &clock{t: time.Now()}
 	client := tokenClient(t, fake, c, "tok")
 	x := New()
-	secret := "old"
-	x.host = inproc.Host{Now: c.now, Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
+	// held is the value the host checks deliveries with, and lookups counts
+	// those it can't answer from there.
+	secret, held, lookups := "old", "old", 0
+	x.host = inproc.Host{Now: c.now, Secrets: func(ctx context.Context, _ domain.ID, _ string, _ []string) (map[string]string, error) {
+		if extension.DeliveryCheck(ctx) {
+			return map[string]string{"hook": held}, nil
+		}
+		lookups++
 		return map[string]string{"hook": secret}, nil
 	}}
 	s := Settings{Namespace: "github/eng/widgets", Repo: "octo/widgets", WebhookSecret: "hook", ManageWebhook: true}
@@ -122,9 +129,49 @@ func TestManagedHookFollowsARotatedSecret(t *testing.T) {
 	if h := pass(hookCheckEvery); h.Secret != "old" || h.Pings != 1 {
 		t.Fatalf("a standing hook was written again: %+v", h)
 	}
-	secret = "new"
-	if h := pass(hookCheckEvery); h.Secret != "new" || h.Pings != 2 {
+	// A pass between checks finds nothing to do, and asks nothing for it.
+	lookups = 0
+	asked := len(fake.Requests())
+	if h := pass(time.Second); h.Pings != 1 || lookups != 0 || len(fake.Requests()) != asked {
+		t.Fatalf("an unchanged secret cost %d lookups and %d requests: %+v", lookups, len(fake.Requests())-asked, h)
+	}
+	// The host drops what it holds when it learns of a change, and runs the
+	// task: the hook is given the new secret on that pass.
+	secret, held = "new", "new"
+	if h := pass(time.Second); h.Secret != "new" || h.Pings != 2 {
 		t.Fatalf("rotated secret not written: %+v", h)
+	}
+	if h := pass(time.Second); h.Pings != 2 {
+		t.Fatalf("written again with the same secret: %+v", h)
+	}
+	// One changed where the host doesn't see it waits for the hook's check,
+	// and the older value the host may go on holding doesn't undo it.
+	pass(hookPingWait) // the check that follows a write
+	secret = "elsewhere"
+	if h := pass(time.Second); h.Secret != "new" || h.Pings != 2 {
+		t.Fatalf("before the check: %+v", h)
+	}
+	if h := pass(hookCheckEvery); h.Secret != "elsewhere" || h.Pings != 3 {
+		t.Fatalf("a secret changed elsewhere not written: %+v", h)
+	}
+	asked = len(fake.Requests())
+	if h := pass(time.Second); h.Secret != "elsewhere" || h.Pings != 3 || len(fake.Requests()) != asked {
+		t.Fatalf("the older value was taken for a change: %+v", h)
+	}
+	held = "elsewhere"
+	// A secret that stops resolving leaves the hook be until its check, and
+	// one stored then is written without waiting for the retry.
+	secret, held = "", ""
+	if h := pass(time.Second); h.Secret != "elsewhere" || h.Pings != 3 {
+		t.Fatalf("with no secret: %+v", h)
+	}
+	pass(hookCheckEvery)
+	if code := x.own.hooks[s.Namespace].code; code != "credential_unavailable" {
+		t.Fatalf("a check with no secret: %q", code)
+	}
+	secret, held = "stored", "stored"
+	if h := pass(time.Second); h.Secret != "stored" || h.Pings != 4 {
+		t.Fatalf("once it is stored: %+v", h)
 	}
 	fake.EditHooks(func(h *githubtest.Hook) { h.Active = false })
 	if h := pass(hookCheckEvery); !h.Active {

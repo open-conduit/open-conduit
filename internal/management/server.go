@@ -156,6 +156,9 @@ type Options struct {
 	Extensions func() []Extension
 	// Nudge asks the host loop for an immediate pass (optional).
 	Nudge func()
+	// SecretChanged is told that a stored secret was changed, once whatever
+	// reads it next gets the new value (optional).
+	SecretChanged func()
 	// ProviderTimeout and ViewDeadline time the action providers' calls for
 	// actions and panels: one call to the named provider (default
 	// DefaultProviderTimeout) and all of one request's calls (default
