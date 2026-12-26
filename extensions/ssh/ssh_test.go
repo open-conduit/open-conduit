@@ -586,7 +586,7 @@ func TestCollectConformance(t *testing.T) {
 		Host:     "host-a",
 		Policy:   extension.ContainerPolicy{Config: f.config, Paths: extension.SandboxPaths{Workspace: f.ws, Run: f.run, Records: f.records}},
 		Needs:    extension.SandboxNeeds{Write: []string{f.ws}},
-		Launch: extension.SandboxLaunch{Argv: []string{"/bin/sh", "-c", `: > "$STARTED"; while [ ! -e "$RELEASE" ]; do sleep 0.01; done; printf %s "the run's work" > out.txt; exit 5`},
+		Launch: extension.SandboxLaunch{Argv: []string{"/bin/sh", "-c", `: > "$STARTED"; while [ ! -e "$RELEASE" ]; do [ -d "${RELEASE%/*}" ] || exit 1; sleep 0.01; done; printf %s "the run's work" > out.txt; exit 5`},
 			Dir: f.ws, RunDir: f.run, Env: []string{"PATH=/usr/bin:/bin", "STARTED=" + started, "RELEASE=" + release}},
 		Code:    5,
 		File:    filepath.Join(f.ws, "out.txt"),
@@ -698,7 +698,7 @@ func TestReattachConformance(t *testing.T) {
 		Name:     Type,
 		Config:   f.config,
 		Needs:    extension.SandboxNeeds{Write: []string{work}, Sockets: []string{f.tb}},
-		Launch: extension.SandboxLaunch{Argv: []string{"/bin/sh", "-c", `echo before the takeover; echo an early warning >&2; : > "$STARTED"; while [ ! -e "$RELEASE" ]; do sleep 0.01; done; echo after it; printf %s "the run's work" > carried.txt; exit 7`},
+		Launch: extension.SandboxLaunch{Argv: []string{"/bin/sh", "-c", `echo before the takeover; echo an early warning >&2; : > "$STARTED"; while [ ! -e "$RELEASE" ]; do [ -d "${RELEASE%/*}" ] || exit 1; sleep 0.01; done; echo after it; printf %s "the run's work" > carried.txt; exit 7`},
 			Dir: work, RunDir: f.run, Env: []string{"PATH=/usr/bin:/bin", "STARTED=" + started, "RELEASE=" + release}},
 		A: a, B: b,
 		Out: "before the takeover\n", Err: "an early warning\n", Later: "after it\n",
@@ -945,7 +945,7 @@ func TestReattachOnAnotherHost(t *testing.T) {
 		Config: f.config, Host: "host-a", Segment: 1, Protected: []string{f.state}, Shared: []string{filepath.Dir(f.tb)}, RunRoot: f.runRoot,
 		Toolbelt: f.tb, TokenFile: token, Records: f.records,
 		Pin: func(p extension.ContainerPin) error { f.pins = append(f.pins, p); return nil }})
-	script := `echo before; echo early >&2; : > "$STARTED"; while [ ! -e "$RELEASE" ]; do sleep 0.01; done; echo after; cat "$TOKEN_AT" > token-seen.txt; echo done > result.txt; exit 7`
+	script := `echo before; echo early >&2; : > "$STARTED"; while [ ! -e "$RELEASE" ]; do [ -d "${RELEASE%/*}" ] || exit 1; sleep 0.01; done; echo after; cat "$TOKEN_AT" > token-seen.txt; echo done > result.txt; exit 7`
 	// The first host's own files in the run directory: one the successor
 	// makes again, one it doesn't.
 	write(t, filepath.Join(f.run, "own.txt"), "the first host's", 0o600)

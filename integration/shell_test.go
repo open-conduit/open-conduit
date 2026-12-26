@@ -167,7 +167,13 @@ func shellState(t *testing.T, cfg string) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(state) })
+	t.Cleanup(func() {
+		// A run still waiting ends as this goes, and its wrapper may write
+		// that into a folder being removed.
+		for i := 0; i < 100 && os.RemoveAll(state) != nil; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	bin := filepath.Join(state, "bin")
 	self := builtToolbelt()
 	if self == "" {
@@ -630,7 +636,7 @@ func TestShellDetachedAdoptionAcrossRestart(t *testing.T) {
 	ctx := context.Background()
 	script := `echo launch >> "$HOME/launches"
 echo $$ > "$HOME/pid"
-while [ ! -e "$HOME/release" ]; do sleep 0.02; done
+while [ ! -e "$HOME/release" ]; do [ -d "$HOME" ] || exit 1; sleep 0.02; done
 os emit --type fixture.reported.v1 --delivery-id after-restart --request-id after-restart > "$OS_OUTPUT_DIR/emitted.json"
 echo adopted-finish`
 	state, bin := shellState(t, shellConfig(t, map[string]any{"command": script}))

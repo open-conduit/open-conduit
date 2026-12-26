@@ -33,7 +33,8 @@ func TestMain(m *testing.M) {
 
 // fakeCodex plays `codex exec --json`: it records each launch's arguments,
 // stdin and environment as call-N, stdin-N and env-N, starts thread-1 on a
-// fresh launch, waits on a fresh launch for FAKE_BARRIER when it is set,
+// fresh launch, waits on a fresh launch for FAKE_BARRIER when it is set (or
+// for its own removal, when a test ended without making it),
 // fails with FAKE_FAIL when set, fails a resumed launch before its turn starts,
 // once it has, or once its message is saved too with FAKE_FAIL_RESUMED "early",
 // "started" or "saved", and otherwise ends with FAKE_STATE (default
@@ -85,7 +86,7 @@ fi
 [ $resume = 1 ] && [ "$FAKE_FAIL_RESUMED" = saved ] && { echo "stream closed" >&2; exit 1; }
 : > "$d/started-$n"
 if [ $resume = 0 ] && [ -n "$FAKE_BARRIER" ]; then
-  while [ ! -e "$FAKE_BARRIER" ]; do sleep 0.02; done
+  while [ ! -e "$FAKE_BARRIER" ]; do [ -e "$0" ] || exit 1; sleep 0.02; done
 fi
 if [ -n "$FAKE_ROLLOUT" ]; then
   mkdir -p "$CODEX_HOME/sessions/2026/11/03"
@@ -130,7 +131,13 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(root) })
+	t.Cleanup(func() {
+		// A run still waiting ends as this goes, and its wrapper may write
+		// that into a folder being removed.
+		for i := 0; i < 100 && os.RemoveAll(root) != nil; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	f := &fixture{t: t, state: filepath.Join(root, "state"), fake: filepath.Join(root, "fake"), art: &memoryArtifacts{data: map[string][]byte{}}, store: &memoryStore{kv: map[string][]byte{}}}
 	if err := os.MkdirAll(f.fake, 0o700); err != nil {
 		t.Fatal(err)

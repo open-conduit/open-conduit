@@ -79,7 +79,7 @@ cat > '`+root+`/stdin'
 for a in "$@"; do [ "$p" = --output-last-message ] && last=$a; p=$a; done
 [ "$2" = resume ] && n=2 || { n=1; echo '{"type":"thread.started","thread_id":"thread-1"}'; }
 echo '{"type":"turn.started"}'
-while [ ! -e '`+gate+`' ]; do sleep 0.02; done
+while [ ! -e '`+gate+`' ]; do [ -e "$0" ] || exit 1; sleep 0.02; done
 echo '{"type":"turn.completed","usage":{"input_tokens":'$((n*10))',"output_tokens":1}}'
 printf '{"state":"review","summary":"turn %s","handoff":"note","report":""}' "$n" > "$last"
 `), 0o700); err != nil {

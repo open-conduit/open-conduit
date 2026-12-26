@@ -88,6 +88,10 @@ func FakeCodex(args []string, stdin io.Reader, stdout io.Writer) int {
 			if _, err := os.Stat(barrier); err == nil {
 				break
 			}
+			// A case that failed never makes it, and its folder goes.
+			if _, err := os.Stat(filepath.Dir(barrier)); err != nil {
+				return 1
+			}
 			time.Sleep(20 * time.Millisecond)
 		}
 	}

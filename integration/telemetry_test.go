@@ -253,7 +253,7 @@ func TestLifecycleTelemetryRetriesAndRecovery(t *testing.T) {
 	script := `case "$OS_TRIGGER_TYPE $OS_ATTEMPT" in
 "operator.flaky 1") echo first-failure >&2; exit 3;;
 "operator.flaky 2") echo retried-ok;;
-*) echo $$ > "$HOME/pid"; while [ ! -e "$HOME/release" ]; do sleep 0.02; done; echo adopted-ok;;
+*) echo $$ > "$HOME/pid"; while [ ! -e "$HOME/release" ]; do [ -d "$HOME" ] || exit 1; sleep 0.02; done; echo adopted-ok;;
 esac`
 	state, bin := shellState(t, shellConfig(t, map[string]any{"command": script}))
 	clock := conformance.NewClock()

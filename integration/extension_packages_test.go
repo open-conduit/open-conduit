@@ -247,7 +247,7 @@ func TestExternalShellAdoptionAndArtifacts(t *testing.T) {
 		t.Fatal("shell executor not declared")
 	}
 	gate := filepath.Join(t.TempDir(), "go")
-	cfg, _ := json.Marshal(map[string]string{"command": "while [ ! -e '" + gate + "' ]; do sleep 0.02; done; printf adopted"})
+	cfg, _ := json.Marshal(map[string]string{"command": "while [ ! -e '" + gate + "' ]; do [ -d '" + filepath.Dir(gate) + "' ] || exit 1; sleep 0.02; done; printf adopted"})
 	var mu sync.Mutex
 	var persisted []domain.Payload
 	req := extension.RunRequest{Work: domain.Work{ID: "work", ScopeID: extensionScope}, Execution: domain.Execution{ID: "shell-exec", WorkID: "work", Attempt: 1, Lease: domain.Lease{Epoch: 1}},

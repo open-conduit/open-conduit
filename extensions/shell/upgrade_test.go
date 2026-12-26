@@ -71,7 +71,7 @@ func TestRunLiveAcrossTheUpgradeSettles(t *testing.T) {
 		return r, domain.Payload{Schema: RecoverySchema, Data: data}, dir
 	}
 
-	r, saved, dir := launch("exec-old", `while :; do for f in "$OS_INBOX"/*.json; do [ -e "$f" ] && break 2; done; sleep 0.02; done
+	r, saved, dir := launch("exec-old", `while :; do for f in "$OS_INBOX"/*.json; do [ -e "$f" ] && break 2; done; [ -d "$OS_INBOX" ] || exit 1; sleep 0.02; done
 d=${f##*-}; : > "$OS_INBOX/consumed/${d%.json}"; echo done`)
 	h, err := e.Recover(ctx, r, saved)
 	if err != nil {
