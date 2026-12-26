@@ -385,6 +385,18 @@ type sessionUsage struct {
 	// them, and Told each window's last figures and when codex wrote them.
 	Windows []extension.PlanWindow
 	Told    map[string]toldWindow
+	// Model is the one codex last said a turn runs on, at ModelAt.
+	Model   string
+	ModelAt time.Time
+}
+
+// model is the one a turn that started then ran on, "" when codex didn't say: a
+// resumed thread's file has earlier turns' too.
+func (u sessionUsage) model(started time.Time) string {
+	if started.IsZero() || u.ModelAt.Before(started) {
+		return ""
+	}
+	return u.Model
 }
 
 type toldWindow struct {
@@ -512,6 +524,19 @@ func threadUsage(home, thread string) (u sessionUsage) {
 	}
 	defer f.Close()
 	for line := range lines(f) {
+		if bytes.Contains(line, []byte(`"turn_context"`)) {
+			var ev struct {
+				Timestamp time.Time `json:"timestamp"`
+				Type      string    `json:"type"`
+				Payload   struct {
+					Model string `json:"model"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal(line, &ev) == nil && ev.Type == "turn_context" && ev.Payload.Model != "" {
+				u.Model, u.ModelAt = ev.Payload.Model, ev.Timestamp
+			}
+			continue
+		}
 		if !bytes.Contains(line, []byte(`"token_count"`)) {
 			continue
 		}

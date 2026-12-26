@@ -121,7 +121,7 @@ func RenderActivity(conversation string) string {
 				end += fmt.Sprintf(", %d model turns", m.NumTurns)
 			}
 			if m.TotalCostUSD != nil {
-				end += fmt.Sprintf(", $%.4f session cost", *m.TotalCostUSD)
+				end += fmt.Sprintf(", $%.4f at API prices for the session so far", *m.TotalCostUSD)
 			}
 			end += ")"
 			if why, _ := m.Result.(string); m.Subtype != "success" && why != "" {

@@ -459,7 +459,9 @@ type injected struct {
 // attemptState is what one attempt accumulates for its result.
 type attemptState struct {
 	// asks is the binding's Config.Asks.
-	asks     modelprovider.Asks
+	asks modelprovider.Asks
+	// keyed says the binding sends an API key.
+	keyed    bool
 	d        data
 	consumed []domain.ID
 	// publish writes the conversation as the attempt's transcript, once
@@ -513,6 +515,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		if apiKey = r.Context.Secrets[cfg.APIKeySecret]; apiKey == "" {
 			return s.fail(rn, reasonConfig, "api_key_secret did not resolve to a value", nil, true)
 		}
+		s.keyed = true
 	}
 	for _, v := range cfg.Headers {
 		for _, secret := range r.Context.Secrets {
@@ -972,8 +975,11 @@ func (s *attemptState) result(rn *run, o domain.Outcome, hint *extension.RetryHi
 		c := *s.d.Cost
 		u.Cost, u.Currency = &c, "USD"
 	}
-	if m := s.d.Model; m != "" && len(m) <= extension.MaxAttributionValue {
-		u.Attribution = map[string]string{"model": m}
+	u.Attribute(extension.AttributionModel, s.d.Model)
+	// An endpoint with no key that says nothing of a cost may be a model on
+	// this machine.
+	if s.keyed || s.d.Cost != nil {
+		u.Attribute(extension.AttributionBilling, extension.BillingMetered)
 	}
 	return res
 }
