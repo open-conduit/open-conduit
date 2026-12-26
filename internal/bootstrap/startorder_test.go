@@ -256,6 +256,43 @@ func TestWaitingIsSaidFromOneReading(t *testing.T) {
 	}
 }
 
+// TestStartDelaySaysWhetherWorkOnlyWaitsItsTurn: what an extension is told of
+// ready Work that hasn't started tells Work a limit holds back, which starts by
+// itself, from Work something has to change for (#1707).
+func TestStartDelaySaysWhetherWorkOnlyWaitsItsTurn(t *testing.T) {
+	ctx := context.Background()
+	d, f, _ := startFixture(t, runtimetest.Store(t, "direct"), nil)
+	running, waiting := arrive(t, f, "b"), arrive(t, f, "a")
+	want := func(when string, id domain.ID, code string, queued bool) {
+		t.Helper()
+		var w domain.Work
+		runtimetest.Read(t, f, func(tx storage.Tx) (e error) { w, e = tx.Work(id); return e })
+		got, _, err := d.startDelay(ctx, w)
+		if err != nil || got != code || queuedCode(got) != queued {
+			t.Fatalf("%s: code %q, queued %v, %v; want %q, %v", when, got, queuedCode(got), err, code, queued)
+		}
+	}
+	want("before the first pass", waiting, "", false)
+	a, err := d.current.Load().scheduler.Start(ctx, running)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.startReady(ctx)
+	want("Work that runs", running, "", false)
+	want("with every slot taken", waiting, "capacity_concurrency", true)
+	d.report("start", waiting, "secret_unavailable")
+	want("with a secret missing", waiting, "secret_unavailable", false)
+	enableScope(t, f, false)
+	want("in a disabled scope", waiting, "scope_inactive", false)
+	enableScope(t, f, true)
+	if err = d.current.Load().scheduler.Complete(ctx, a.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}}); err != nil {
+		t.Fatal(err)
+	}
+	d.startReady(ctx)
+	d.wg.Wait()
+	want("once it has run", waiting, "", false)
+}
+
 // TestLoopCheckWarnsOfASlowPass: a pass long enough to hold back starts makes
 // doctor warn and name the phase, while it runs and after it.
 func TestLoopCheckWarnsOfASlowPass(t *testing.T) {

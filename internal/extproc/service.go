@@ -116,6 +116,10 @@ type Deps struct {
 	// SettleHold settles the hold owner's start gate placed on work
 	// (work.settle_hold, permission work.start_gate).
 	SettleHold func(ctx context.Context, owner string, work domain.ID, admit bool, reason, key string) (domain.ID, error)
+	// StartDelay is why ready work hasn't started: the code of what kept its
+	// last start back, "" when nothing is known to, and whether it only waits
+	// its turn (state.start_delay).
+	StartDelay func(ctx context.Context, work domain.Work) (code string, queued bool, err error)
 	// Render renders an input Event for an agent's prompt through the
 	// extension that owns its family (event.render_owned, for executors).
 	Render func(ctx context.Context, e domain.Event) (string, bool)
@@ -319,7 +323,7 @@ func (s *Service) Handle(ctx context.Context, method string, raw json.RawMessage
 	return out, err
 }
 
-var storeMethods = map[string]bool{"kv.get": true, "kv.list": true, "kv.commit": true, "state.work": true, "state.works": true, "state.executions": true, "state.execution": true, "state.event": true, "state.delivery": true, "state.events": true, "state.work_events": true, "state.scopes": true, "state.timers": true, "state.waits": true, "state.pending": true, "state.retry": true, "state.hold": true, "state.sequence": true, "event.accept": true, "timer.cancel": true, "work.cancel": true, "wait.progress": true}
+var storeMethods = map[string]bool{"kv.get": true, "kv.list": true, "kv.commit": true, "state.work": true, "state.works": true, "state.executions": true, "state.execution": true, "state.event": true, "state.delivery": true, "state.events": true, "state.work_events": true, "state.scopes": true, "state.timers": true, "state.waits": true, "state.pending": true, "state.retry": true, "state.hold": true, "state.start_delay": true, "state.sequence": true, "event.accept": true, "timer.cancel": true, "work.cancel": true, "wait.progress": true}
 
 func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	m, ok := protocol.Lookup(method)
@@ -360,6 +364,12 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return s.state(ctx, method, p)
+	case "state.start_delay":
+		var p protocol.StateParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		return s.startDelay(ctx, p)
 	case "event.accept":
 		var p protocol.EventAcceptParams
 		if err := jsonrpc.Params(raw, &p); err != nil {
@@ -944,6 +954,36 @@ func (s *Service) kvCommit(ctx context.Context, p protocol.KVCommitParams) (prot
 		}
 	}
 	return out, nil
+}
+
+// startDelay is why a Work the extension may read hasn't started, null when
+// nothing is known to keep it back. A held Work's answer is state.hold's. The
+// host works it out in reads of its own, so it is asked once the Work's is over.
+func (s *Service) startDelay(ctx context.Context, p protocol.StateParams) (*protocol.StartDelay, error) {
+	if s.deps.StartDelay == nil {
+		return nil, protocol.Errorf(protocol.CodeUnsupported, "state.start_delay")
+	}
+	allowed := s.allowedScopes()
+	var work domain.Work
+	held := false
+	err := storage.View(ctx, s.deps.Store, s.deps.Now(), func(tx storage.Tx) (err error) {
+		if work, err = tx.Work(domain.ID(p.ID)); err != nil {
+			return err
+		}
+		if !allowed[work.ScopeID] && !s.ownKind(work.Kind) && !s.serves(work.ID, work.ScopeID) {
+			return protocol.Errorf(protocol.CodeNotFound, "not found")
+		}
+		_, held, err = runtime.HoldInTx(tx, work.ID)
+		return err
+	})
+	if err != nil || held {
+		return nil, err
+	}
+	code, queued, err := s.deps.StartDelay(ctx, work)
+	if err != nil || code == "" {
+		return nil, err
+	}
+	return &protocol.StartDelay{Code: code, Queued: queued}, nil
 }
 
 // State reads, limited to configured scopes, Work of the extension's own

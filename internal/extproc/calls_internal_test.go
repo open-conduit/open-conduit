@@ -165,7 +165,7 @@ func newCallFixture(t *testing.T, scopes ...domain.ID) *callFixture {
 				{Name: "tracker.wait", Kind: protocol.OperationWait, Summary: "Wait for an issue."}, {Name: "tracker.note", Kind: protocol.OperationEmit, Summary: "Note something."}}}}
 	f := &callFixture{t: t}
 	var err error
-	if f.s, err = NewService(m, Deps{Store: db, Now: func() time.Time { return now }, Limits: runtime.CausalLimits{MaxDepth: 10, PerMinute: 100}, Scopes: func() []domain.ID { return scopes }, Timers: armAll{},
+	if f.s, err = NewService(m, Deps{Store: db, StartDelay: func(context.Context, domain.Work) (string, bool, error) { return "", false, nil }, Now: func() time.Time { return now }, Limits: runtime.CausalLimits{MaxDepth: 10, PerMinute: 100}, Scopes: func() []domain.ID { return scopes }, Timers: armAll{},
 		Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
 			return map[string]string{"token": "t"}, nil
 		},
@@ -227,7 +227,7 @@ func (f *callFixture) want(when string, answered bool, asks []hostAsk) {
 // workAsks are the lookups of one Work.
 func workAsks(w string) []hostAsk {
 	var out []hostAsk
-	for _, method := range []string{"state.work", "state.executions", "state.waits", "state.pending", "state.retry", "state.hold", "state.work_events"} {
+	for _, method := range []string{"state.work", "state.executions", "state.waits", "state.pending", "state.retry", "state.hold", "state.start_delay", "state.work_events"} {
 		out = append(out, hostAsk{method + " of " + w, method, protocol.StateParams{ID: w}})
 	}
 	return append(out, hostAsk{"its attempt, of " + w, "state.execution", protocol.StateParams{ID: "x-" + w}},

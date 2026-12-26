@@ -35,6 +35,7 @@ import {
   RequestListResult,
   HoldStatus,
   RetryStatus,
+  StartDelay,
   ActionListResult,
   ActionSubmitResult,
   type ActionOffer,
@@ -632,6 +633,22 @@ export class Host {
       "state.hold",
       { id: workId },
       t.nullable(HoldStatus),
+      signal,
+    );
+  }
+
+  /**
+   * Why the host hasn't started a Work that is ready though nothing holds it,
+   * such as a limit with no room; null when nothing is known to keep it back.
+   */
+  async startDelay(
+    workId: string,
+    signal?: AbortSignal,
+  ): Promise<StartDelay | null> {
+    return this.call(
+      "state.start_delay",
+      { id: workId },
+      t.nullable(StartDelay),
       signal,
     );
   }

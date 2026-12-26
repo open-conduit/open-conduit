@@ -724,14 +724,9 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 				return err
 			}
 			sort.Slice(xs, func(i, j int) bool { return xs[i].Attempt < xs[j].Attempt })
-			item := projected{work: w, number: number, held: w.Kind == WorkKindHeld, moved: moved[w.ID]}
+			item := projected{work: w, number: number, held: !agentStarted(tx, w, xs) && w.Kind == WorkKindHeld, moved: moved[w.ID]}
 			for i := range xs {
 				x := xs[i]
-				if item.held {
-					if trigger, er := tx.Event(x.TriggerID); er == nil && trigger.Event.Type == TypeHoldReleased {
-						item.held = false
-					}
-				}
 				if x.Outcome != nil {
 					item.latest = &x
 				}

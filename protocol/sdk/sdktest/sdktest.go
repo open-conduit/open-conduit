@@ -117,6 +117,17 @@ func WithHold(work domain.ID, held protocol.HoldStatus) Option {
 	}
 }
 
+// WithStartDelay seeds why ready work hasn't started, read with
+// state.start_delay (for a Work seeded with WithWorks in a configured scope).
+func WithStartDelay(work domain.ID, d protocol.StartDelay) Option {
+	return func(h *Host) {
+		if h.delays == nil {
+			h.delays = map[domain.ID]protocol.StartDelay{}
+		}
+		h.delays[work] = d
+	}
+}
+
 // WithExecutions seeds Executions, read with state.executions and the
 // coordination state executor.known answers from. A kv.commit's lease is
 // checked against them: it is held while its Execution is running under it.
@@ -253,6 +264,7 @@ type Host struct {
 	pending    map[domain.ID][]protocol.PendingInput
 	retries    map[domain.ID]protocol.RetryStatus
 	holds      map[domain.ID]protocol.HoldStatus
+	delays     map[domain.ID]protocol.StartDelay
 	events     []domain.AcceptedEvent
 	causal     map[domain.ID]causal
 	kv         map[string]map[string][]byte
@@ -1144,7 +1156,7 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 			}
 		}
 		return out, nil
-	case "state.work", "state.works", "state.executions", "state.execution", "state.event", "state.delivery", "state.events", "state.work_events", "state.scopes", "state.timers", "state.waits", "state.pending", "state.retry", "state.hold", "state.sequence":
+	case "state.work", "state.works", "state.executions", "state.execution", "state.event", "state.delivery", "state.events", "state.work_events", "state.scopes", "state.timers", "state.waits", "state.pending", "state.retry", "state.hold", "state.start_delay", "state.sequence":
 		var p protocol.StateParams
 		if err := jsonrpc.Params(raw, &p); err != nil {
 			return nil, err
@@ -1582,6 +1594,16 @@ func (h *Host) stateLocked(method string, p protocol.StateParams) (any, error) {
 			if h.works[i].ID == domain.ID(p.ID) && h.allowedLocked(h.works[i].ScopeID) {
 				if held, ok := h.holds[h.works[i].ID]; ok {
 					return &held, nil
+				}
+				return nil, nil
+			}
+		}
+		return nil, notFound
+	case "state.start_delay":
+		for i := range h.works {
+			if h.works[i].ID == domain.ID(p.ID) && h.allowedLocked(h.works[i].ScopeID) {
+				if d, ok := h.delays[h.works[i].ID]; ok {
+					return &d, nil
 				}
 				return nil, nil
 			}

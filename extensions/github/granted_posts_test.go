@@ -71,6 +71,8 @@ func (t *kvTx) Work(id domain.ID) (domain.Work, error) {
 	return t.s.work, nil
 }
 
+func (t *kvTx) LiveWorks() ([]domain.Work, error) { return []domain.Work{t.s.work}, nil }
+
 func (t *kvTx) WorkByCorrelation(k domain.CorrelationKey) (domain.Work, error) {
 	if !slices.Contains(t.s.work.CorrelationKeys, k) {
 		return domain.Work{}, storage.ErrNotFound

@@ -656,6 +656,9 @@ The extension never supplies that identity.
   For a capacity refusal that named a code, `reason_code` is that code and `detail` the provider's message, which is fit to show to the person who asked.
   For an outage they are `provider_unavailable` and which service isn't answering.
   `reason` is for an operator.
+- **`state.start_delay`** is why ready Work that nothing holds hasn't started, for a Work in the extension's scopes or of its own kinds, or `null` when nothing is known to keep it back.
+  `code` is the host's own code for what kept its last start back, such as those under [Waiting for a slot](../execution-scheduling/#waiting-for-a-slot), or `scope_inactive`.
+  `queued` says it only waits its turn and starts by itself once there is room; without it, something else has to change first.
 - **Archived Events.**
   Once a daemon has an [event archive](../domain-storage/#event-archive), `state.event`, `state.events`, `state.delivery` and `state.work_events` answer archived Events too, whole and under the same scope limits, and a cursor pages across the live log and the archive without a gap.
   They are slower over archived ranges.

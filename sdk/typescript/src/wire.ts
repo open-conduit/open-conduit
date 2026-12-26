@@ -182,6 +182,22 @@ export const HoldStatus = t.object(
 );
 export type HoldStatus = Infer<typeof HoldStatus>;
 
+/**
+ * Why ready Work that nothing holds hasn't started, state.start_delay's answer
+ * (null when nothing is known to keep it back). code is the host's own code for
+ * what kept its last start back, such as capacity_scope, finish_first or
+ * scope_inactive. Queued Work only waits its turn and starts by itself once
+ * there is room; otherwise something else has to change first.
+ */
+export const StartDelay = t.object(
+  {
+    code: t.string(),
+    queued: t.optional(t.boolean()),
+  },
+  open,
+);
+export type StartDelay = Infer<typeof StartDelay>;
+
 export const LeaseRef = t.object(
   {
     execution_id: t.string(),

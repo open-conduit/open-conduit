@@ -776,6 +776,10 @@ func (d *daemon) extensionDeps(m protocol.Manifest) extproc.Deps {
 			}
 			return c.control.SettleGateHold(ctx, owner, work, admit, reason, key)
 		},
+		StartDelay: func(ctx context.Context, work domain.Work) (string, bool, error) {
+			code, _, err := d.startDelay(ctx, work)
+			return code, queuedCode(code), err
+		},
 		Render: func(ctx context.Context, e domain.Event) (string, bool) { return d.packageRender(e) },
 		WaitTarget: func(ctx context.Context, scope domain.ID, kind, name string) (domain.CorrelationKey, []string, bool) {
 			return d.waitTarget(kind)(ctx, scope, name)

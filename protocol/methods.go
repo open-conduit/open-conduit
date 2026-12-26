@@ -203,6 +203,7 @@ var Methods = []Method{
 	{Name: "state.pending", Direction: ExtensionToHost, Contract: []string{"inproc.Host.Pending", "inproc.PendingInput", "host:runtime.PendingInputsInTx"}},
 	{Name: "state.retry", Direction: ExtensionToHost, Contract: []string{"inproc.Host.Retry", "inproc.RetryStatus", "host:runtime.RetryStateInTx"}},
 	{Name: "state.hold", Direction: ExtensionToHost, Contract: []string{"inproc.Host.Hold", "inproc.HoldStatus", "host:runtime.HoldInTx"}},
+	{Name: "state.start_delay", Direction: ExtensionToHost, Contract: []string{"inproc.Host.StartDelay", "inproc.StartDelay", "host:startDelay"}},
 	{Name: "state.sequence", Direction: ExtensionToHost, Contract: []string{"storage.Tx.LatestSequence"}},
 
 	// Timers, derived events and control, from background tasks.

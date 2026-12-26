@@ -220,6 +220,7 @@ var typescriptWire = map[string]any{
 	"PlanUsage":                             protocol.PlanUsage{},
 	"PlanWindow":                            protocol.PlanWindow{},
 	"HoldStatus":                            protocol.HoldStatus{},
+	"StartDelay":                            protocol.StartDelay{},
 	"LiveResult":                            protocol.LiveResult{},
 	"AttachSpec":                            protocol.AttachSpec{},
 	"Resource":                              protocol.Resource{},

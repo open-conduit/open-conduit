@@ -106,7 +106,7 @@ func Declared() []extension.Operation {
 	return []extension.Operation{
 		{Name: OpContext, Summary: "Show this Work's repository, issue or PR, branch, base branch and where the project's rules are.",
 			Input: extension.InputSchema[noInput]()},
-		{Name: OpIssueView, Summary: "Read this Work's issue, or another by number, with every comment on it; a long thread comes in parts, its newest comments first.",
+		{Name: OpIssueView, Summary: "Read this Work's issue, or another by number, with every comment on it, and why its agent hasn't started if it hasn't; a long thread comes in parts, its newest comments first.",
 			Input: extension.InputSchema[issueViewInput]()},
 		{Name: OpIssueComment, Summary: "Comment on this Work's issue, or another issue by number.",
 			Input: extension.InputSchema[issueCommentInput]()},
@@ -241,6 +241,11 @@ type ToolsOptions struct {
 	// github.pr.update-branch check every agent on the PR for. Nil: they
 	// can't rule unread input out, and refuse.
 	Pending func(ctx context.Context, work domain.ID) ([]inproc.PendingInput, error)
+	// Retry, Hold and StartDelay say why Work hasn't started (inproc.Host),
+	// which github.issue.view passes on. Nil: it can't say.
+	Retry      RetryFunc
+	Hold       HoldFunc
+	StartDelay func(ctx context.Context, work domain.ID) (inproc.StartDelay, bool, error)
 }
 
 // Tools implements the operations.
@@ -864,6 +869,15 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	}
 	about := map[string]any{"number": n, "title": i.Title, "url": i.HTMLURL, "state": i.State, "author": i.User.Login, "labels": labels,
 		"created_at": stamp(i.CreatedAt), "updated_at": stamp(i.UpdatedAt)}
+	if i.State == "open" {
+		waiting, err := t.notStarted(ctx, b, src, n)
+		if err != nil {
+			return nil, err
+		}
+		if waiting != nil {
+			about["not_started"] = waiting
+		}
+	}
 	admits, err := t.speakers(ctx, b, src)
 	if err != nil {
 		return nil, err

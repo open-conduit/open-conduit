@@ -380,6 +380,17 @@ type HoldStatus struct {
 	Detail     string     `json:"detail,omitempty"`
 }
 
+// StartDelay is why ready Work that nothing holds hasn't started, as
+// state.start_delay returns it (null when nothing is known to keep it back).
+// Code is the host's own code for what kept its last start back, such as
+// capacity_scope, finish_first or scope_inactive. Queued Work only waits its
+// turn and starts by itself once there is room; otherwise something else has to
+// change first.
+type StartDelay struct {
+	Code   string `json:"code"`
+	Queued bool   `json:"queued,omitempty"`
+}
+
 // Wait is a Work's Wait, as state.waits returns it.
 type Wait struct {
 	ID             string    `json:"id"`

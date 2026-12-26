@@ -286,6 +286,13 @@ type Host struct {
 	// it is over a budget). false: nothing holds it. A Work outside the
 	// extension's scopes, and not of its own kinds, is storage.ErrNotFound.
 	Hold func(ctx context.Context, work domain.ID) (HoldStatus, bool, error)
+	// StartDelay is why the host hasn't started work that is ready, though
+	// nothing holds it (Hold): no room under a limit, say, or its scope being
+	// disabled. false: nothing is known to keep it back, so it is about to
+	// start, has no input, or isn't ready. It is what the host's last pass of
+	// starts found. A Work outside the extension's scopes, and not of its own
+	// kinds, is storage.ErrNotFound.
+	StartDelay func(ctx context.Context, work domain.ID) (StartDelay, bool, error)
 	// SettleHold settles a hold the extension's start gate placed on work
 	// (extension.StartGate): admit lets its next start through once without
 	// asking the start gates again; otherwise the Work is cancelled. reason
@@ -358,6 +365,10 @@ const HoldCapacity = "capacity"
 // such as its model provider or its Git host, didn't answer.
 const HoldOutage = "outage"
 
+// HoldAdmission is the Kind of a hold on Work beyond its scope's admission
+// limit, which ends by itself as a place frees.
+const HoldAdmission = "admission"
+
 // HoldStatus is what keeps a Work from starting (Host.Hold).
 type HoldStatus struct {
 	// Kind is what placed the hold: HoldUsageLimit, "budget", "gate",
@@ -376,6 +387,18 @@ type HoldStatus struct {
 	// to the person who asked; "" for a refusal that named no code. For an
 	// outage they are extension.ReasonOutage and which service isn't answering.
 	ReasonCode, Detail string
+}
+
+// StartDelay is why ready Work that nothing holds hasn't started
+// (Host.StartDelay).
+type StartDelay struct {
+	// Code is the host's own code for what kept its last start back, as the
+	// daemon reports it: capacity_scope, finish_first or scope_inactive, say.
+	Code string
+	// Queued: it only waits its turn, and starts by itself once there is room.
+	// Otherwise something else has to change first, such as its scope being
+	// enabled again.
+	Queued bool
 }
 
 // ConfigBase is the configuration a proposal starts from: the committed
