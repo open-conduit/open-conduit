@@ -76,6 +76,8 @@ export interface Tab {
   href: string;
   n: number;
   on?: boolean;
+  /** n isn't known: the Work it counts couldn't be read. */
+  unread?: boolean;
 }
 export interface Filter {
   label: string;
@@ -99,6 +101,9 @@ export interface List {
   shown: number;
   closed: number;
   empty?: string;
+  /** The Work that couldn't be read, which faceted and closed leave out:
+   * open, finished or all. */
+  unread?: string;
   faceted: number;
   state: string;
   start: boolean;

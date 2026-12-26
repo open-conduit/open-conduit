@@ -225,10 +225,13 @@ func example(t *testing.T) (*fake, *Server) {
 func TestViewData(t *testing.T) {
 	for name, target := range map[string]string{
 		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
-		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "limited": "/work?id=w-limit", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "answered": "/work?id=w-answer", "missing": "/work?id=w-none", "nomatch": "/?q=nothing", "allfinished": "/",
+		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "limited": "/work?id=w-limit", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "answered": "/work?id=w-answer", "missing": "/work?id=w-none", "nomatch": "/?q=nothing", "allfinished": "/", "finishedunread": "/?g=closed",
 	} {
 		f, s := example(t)
-		if name == "allfinished" {
+		if name == "finishedunread" {
+			f.refuse = map[string]bool{"facets " + closedStates: true, "works+runs " + closedStates: true}
+		}
+		if name == "allfinished" || name == "finishedunread" {
 			maps.DeleteFunc(f.work, func(_ string, w client.Work) bool { return w.State != "completed" })
 		}
 		v := viewAt(t, s.Handler(addr), s, target)

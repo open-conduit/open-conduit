@@ -76,6 +76,8 @@ type railCell struct {
 	Label, Href string
 	N           int
 	On          bool
+	// Unread is that the Work N counts couldn't be read.
+	Unread bool
 }
 
 type option struct {
@@ -116,6 +118,9 @@ type closedSet struct {
 	Matching int
 	Rows     []workView
 	Want     int
+	// Unread is that what the facets leave couldn't be read, so Matching
+	// and Rows say nothing of it; Uncounted is that Facets couldn't be.
+	Unread, Uncounted bool
 }
 
 // closedSorts are the list orders closest to each ledger sort for closed
@@ -179,9 +184,13 @@ type runsData struct {
 	Rows           int
 	// Faceted is how many Work the facets leave, before the state filter.
 	Faceted int
-	// Empty says which empty state shows: "nowork", "nomatch" (the facets
-	// leave nothing here) or, with no facet set, "calm" (nothing needs you)
-	// or "nostate"; GroupLabel names the state filtered to.
+	// Unread is the Work that couldn't be read, which no count here
+	// includes: "open", "finished" or "all".
+	Unread string
+	// Empty says which empty state shows: "unread" (what would be here
+	// couldn't be read), "nowork", "nomatch" (the facets leave nothing
+	// here) or, with no facet set, "calm" (nothing needs you) or
+	// "nostate"; GroupLabel names the state filtered to.
 	Empty, GroupLabel string
 	AllHref           string
 	Fresh             bool
@@ -406,9 +415,21 @@ func runsView(wd world, cl closedSet, q url.Values, now time.Time, label func(st
 		}
 	}
 	d.Attention, d.Running = counts["attention"], counts["running"]
-	d.Rail = append(d.Rail, railCell{Label: "Open", N: open, On: rq.G == "open", Href: href(q, "g", "", "w", "")})
+	switch {
+	case wd.Unread && cl.Unread:
+		d.Unread = "all"
+	case wd.Unread:
+		d.Unread = "open"
+	case cl.Unread:
+		d.Unread = "finished"
+	}
+	d.Rail = append(d.Rail, railCell{Label: "Open", N: open, On: rq.G == "open", Href: href(q, "g", "", "w", ""), Unread: wd.Unread})
 	for _, g := range railGroups {
-		d.Rail = append(d.Rail, railCell{Label: g.Label, N: counts[g.G], On: rq.G == g.G, Href: href(q, "g", g.G, "w", "")})
+		unread := wd.Unread
+		if g.G == "closed" {
+			unread = cl.Unread
+		}
+		d.Rail = append(d.Rail, railCell{Label: g.Label, N: counts[g.G], On: rq.G == g.G, Href: href(q, "g", g.G, "w", ""), Unread: unread})
 		if g.G == rq.G {
 			d.GroupLabel = strings.ToLower(g.Label)
 		}
@@ -496,7 +517,9 @@ func runsView(wd world, cl closedSet, q url.Values, now time.Time, label func(st
 	}
 	if d.Rows == 0 {
 		switch {
-		case d.Total == 0:
+		case wd.Unread && rq.G != "closed", cl.Unread && rq.showsClosed():
+			d.Empty = "unread"
+		case d.Total == 0 && !wd.Unread && !cl.Uncounted:
 			d.Empty = "nowork"
 		case len(d.Tokens) > 0:
 			d.Empty = "nomatch"
@@ -545,9 +568,10 @@ func (s *Server) runsPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) closedFor(ctx context.Context, rq runsQuery, want int) (closedSet, []string) {
 	cl := closedSet{Want: want}
 	var (
-		wg   sync.WaitGroup
-		mu   sync.Mutex
-		errs []string
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		errs      []string
+		facetsErr error
 	)
 	keep := func(err error) {
 		if err != nil {
@@ -559,15 +583,15 @@ func (s *Server) closedFor(ctx context.Context, rq runsQuery, want int) (closedS
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		var err error
-		cl.Facets, err = s.closedFacets(ctx)
-		keep(err)
+		cl.Facets, facetsErr = s.closedFacets(ctx)
+		keep(facetsErr)
 	}()
 	q := rq.closedQuery(s.opts.Now())
 	switch {
 	case rq.showsClosed():
 		var err error
 		cl.Rows, cl.Matching, err = s.closedWork(ctx, q, want)
+		cl.Unread = err != nil && len(cl.Rows) == 0
 		keep(err)
 	case rq.faceted():
 		q.Set("state", closedStates)
@@ -575,14 +599,21 @@ func (s *Server) closedFor(ctx context.Context, rq runsQuery, want int) (closedS
 		p, err := s.src.Works(ctx, q)
 		if err == nil && p.Total != nil {
 			cl.Matching = *p.Total
+		} else {
+			cl.Unread = true
 		}
 		keep(err)
 	default:
 		// Without facets every closed Work matches: the facets count them.
 		wg.Wait()
-		cl.Matching = cl.Facets.Total
+		cl.Matching, cl.Unread = cl.Facets.Total, facetsErr != nil
 	}
 	wg.Wait()
+	cl.Uncounted = facetsErr != nil
+	if cl.Uncounted && !cl.Unread && !rq.faceted() {
+		// Without facets the list has counted every closed Work itself.
+		cl.Facets.Total, cl.Uncounted = cl.Matching, false
+	}
 	return cl, errs
 }
 

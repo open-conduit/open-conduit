@@ -14,6 +14,7 @@ import {
   share,
   spell,
   tally,
+  unreadWork,
 } from "../src/words.ts";
 
 const bundle = await build({
@@ -103,6 +104,58 @@ test("an empty list says nothing matches only when somebody filtered it", async 
     drawn({ ...none, state: "finished", faceted: 1, closed: 0 }),
     "Nothing has finished 1 is open. Show every state",
   );
+});
+
+test("Work that couldn't be read is never said not to be there", async () => {
+  const html = await page("finishedunread", "/?g=closed");
+  has(text(html), "no answer", "Finished Work could not be read Try again");
+  // A count of what couldn't be read isn't known, so its tab has none.
+  has(html, ">Finished</a>", "Open <span>0</span>");
+
+  const view = JSON.parse(
+    await readFile(
+      new URL("data/finishedunread.json", import.meta.url),
+      "utf8",
+    ),
+  ) as View;
+  const drawn = (list: Partial<List>) =>
+    text(draw({ ...view, list: { ...view.list!, ...list } }));
+  const seen = [text(html)];
+  const says = (list: Partial<List>, want: string) => {
+    const got = drawn(list);
+    has(got, want);
+    seen.push(got);
+  };
+  says(
+    { empty: "nostate", state: "open" },
+    "Nothing is open Finished Work could not be read. Try again",
+  );
+  says(
+    { empty: "nostate", state: "running", faceted: 3 },
+    "Nothing is running 3 are open. Finished Work could not be read. Try again Show every state",
+  );
+  says(
+    { empty: "nomatch", state: "open" },
+    "Nothing matches No open Work matches the filters. Finished Work could not be read. Try again Clear filters",
+  );
+  says(
+    { empty: "nomatch", state: "running", faceted: 1 },
+    "1 Work item matches the filters, but it isn't running. Finished Work could not be read. Try again",
+  );
+  for (const got of seen)
+    assert.ok(!/No Work yet|has finished|exclude everything/.test(got), got);
+
+  // The other way round, finished Work is what was read.
+  has(
+    drawn({ empty: "nostate", state: "finished", unread: "open" }),
+    "Nothing has finished Open Work could not be read. Try again",
+  );
+  has(
+    drawn({ empty: "nomatch", state: "finished", unread: "open" }),
+    "No finished Work matches the filters. Open Work could not be read.",
+  );
+  has(drawn({ unread: "all" }), "Work could not be read Try again");
+  has(drawn({ empty: "nowork", unread: undefined }), "No Work yet");
 });
 
 test("Needs you asks the question with a form the server takes", async () => {
@@ -438,6 +491,12 @@ test("times and counts", () => {
       "3 are open.",
     ],
   );
+  assert.deepEqual([undefined, "open", "finished", "all"].map(unreadWork), [
+    "",
+    "Open Work could not be read",
+    "Finished Work could not be read",
+    "Work could not be read",
+  ]);
   assert.deepEqual(
     ["open", "needs you", "finished"].flatMap((s) => [
       missed(1, s),
