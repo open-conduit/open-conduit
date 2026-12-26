@@ -78,6 +78,10 @@ func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 		}
 		return fmt.Sprintf("### PR #%d %s", p.Number, action), true
 	case TypeIssueClosed:
+		var p IssuePayload
+		if json.Unmarshal(e.Data.Data, &p) == nil && p.ReopenedAt != nil {
+			return "### The issue was closed\nIt was reopened before that was seen, and is no longer yours to work.", true
+		}
 		return "### The issue was closed", true
 	case TypeClaimRequested:
 		if p, ok := claimedPull(e); ok {

@@ -118,6 +118,10 @@ type IssuePayload struct {
 	// Predecessor is the previous generation's external ID.
 	Generation  string `json:"generation,omitempty"`
 	Predecessor string `json:"predecessor,omitempty"`
+	// ReopenedAt is set only on a close found in the issue's history once it
+	// was open again (endedObservation), and is when that was. Such a close
+	// has no title, body, labels or author.
+	ReopenedAt *time.Time `json:"reopened_at,omitempty"`
 }
 
 // IssueRef names a tracker issue a pull request belongs to.
@@ -788,20 +792,34 @@ func (n *normalizer) generation(ctx context.Context, repo string, issue rawIssue
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
-	prev := IssueKey(issue.Number, "")
 	for _, e := range events {
 		if !at.IsZero() && e.CreatedAt.After(at) {
 			break
 		}
-		if gen != "" {
-			prev = IssueKey(issue.Number, gen)
-		}
-		gen, reopenedAt = "reopen-"+strconv.FormatInt(e.ID, 10), e.CreatedAt
+		predecessor = IssueKey(issue.Number, gen)
+		gen, reopenedAt = generationOf(e), e.CreatedAt
 	}
-	if gen == "" {
-		prev = ""
+	return gen, predecessor, reopenedAt, nil
+}
+
+// generationOf is the generation a reopening starts.
+func generationOf(reopened rawIssueEvent) string {
+	return "reopen-" + strconv.FormatInt(reopened.ID, 10)
+}
+
+// reopenedSince reports whether i, read while the issue was closed, is out of
+// date: the issue has been reopened. GitHub gives whole seconds, so a reopening
+// in the second of the close may have come before it, and counts too: a scan
+// sees an issue that is still closed.
+func (n *normalizer) reopenedSince(ctx context.Context, i rawIssue) (bool, error) {
+	if i.State != "closed" || i.ClosedAt == nil {
+		return false, nil
 	}
-	return gen, prev, reopenedAt, nil
+	reopened, err := n.reopenings(ctx, n.s.Repo, i.Number)
+	if err != nil || len(reopened) == 0 {
+		return false, err
+	}
+	return !reopened[len(reopened)-1].CreatedAt.Before(*i.ClosedAt), nil
 }
 
 // endsFrom is the earliest a merge or close of PR p counts, by GitHub's clock:
@@ -853,9 +871,15 @@ func (n *normalizer) labels(ls []rawLabel) []string {
 	return out
 }
 
-// issueObservation normalizes a (non-PR) issue of the tracked repository.
+// issueObservation normalizes a (non-PR) issue of the tracked repository. One
+// read while it was closed is of the generation that ended then, though it may
+// have been reopened since.
 func (n *normalizer) issueObservation(ctx context.Context, i rawIssue) (extension.Observation, error) {
-	gen, pred, reopenedAt, err := n.generation(ctx, n.s.Repo, i, time.Time{})
+	var at time.Time
+	if i.State == "closed" && i.ClosedAt != nil {
+		at = *i.ClosedAt
+	}
+	gen, pred, reopenedAt, err := n.generation(ctx, n.s.Repo, i, at)
 	if err != nil {
 		return extension.Observation{}, err
 	}
@@ -893,6 +917,20 @@ func (n *normalizer) issueObservation(ctx context.Context, i rawIssue) (extensio
 	// to the tracker namespace unless a shared tracker is configured).
 	key := domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(i.Number, gen)}
 	return n.observation("issue/"+strconv.Itoa(i.Number), typ, key, occurred, SchemaIssue, p)
+}
+
+// endedObservation is the close of an issue's earlier generation, which
+// reopened ended, for one that nobody saw while the issue was closed. It says
+// only what the issue's history does. What the issue said when it closed isn't
+// known, and what it says now is the reopened issue's. So every reading of it
+// is the same observation too, however the issue changes. It is an item of its
+// own, beside the issue's current state.
+func (n *normalizer) endedObservation(i rawIssue, gen, predecessor string, reopened time.Time) (extension.Observation, error) {
+	reopened = reopened.UTC()
+	p := IssuePayload{Repo: n.s.Repo, Number: i.Number, State: "closed", Labels: []string{}, Assignees: []string{}, URL: i.HTMLURL,
+		CreatedAt: utc(i.CreatedAt), Generation: gen, Predecessor: predecessor, ReopenedAt: &reopened}
+	key := domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(i.Number, gen)}
+	return n.observation(key.ExternalID+"/closed", TypeIssueClosed, key, reopened, SchemaIssue, p)
 }
 
 var refsPattern = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+([\w.-]+/[\w.-]+)?#(\d+)\b`)

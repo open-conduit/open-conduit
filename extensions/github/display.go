@@ -25,8 +25,8 @@ func display(w *domain.Work, e domain.Event) *domain.WorkDisplay {
 	switch e.Data.Schema {
 	case SchemaIssue:
 		var p IssuePayload
-		if json.Unmarshal(e.Data.Data, &p) != nil || p.Number <= 0 {
-			return nil
+		if json.Unmarshal(e.Data.Data, &p) != nil || p.Number <= 0 || p.ReopenedAt != nil {
+			return nil // a close found afterwards doesn't say what the issue was
 		}
 		next := cur
 		next.Title = extension.Clip(p.Title, extension.MaxDisplayTitle)
