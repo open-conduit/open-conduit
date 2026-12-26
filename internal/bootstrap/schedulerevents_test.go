@@ -239,6 +239,35 @@ func survivesARestart(t *testing.T, store storage.Store, c schedulerEventCase) {
 
 func TestSchedulerEventsSurviveARestart(t *testing.T) { eachSchedulerEvent(t, survivesARestart) }
 
+// outageEventCase is an outage's Event, which no earlier release's router took,
+// so there is none to repair.
+var outageEventCase = schedulerEventCase{
+	name: "outage", event: "core.outage.due",
+	prepare: func(t *testing.T, r *schedulerEventRig, w domain.ID) {
+		a := r.start(t, w)
+		if err := r.scheduler().Complete(context.Background(), a.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed}, Outage: &extension.Outage{Service: "Anthropic"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.scheduler().ConfirmStopped(context.Background(), a.Lease.ExecutionID, a.Lease.Epoch); err != nil {
+			t.Fatal(err)
+		}
+	},
+	accept: func(t *testing.T, r *schedulerEventRig) { r.fire(t) },
+	applied: func(t *testing.T, r *schedulerEventRig, w domain.ID) (free bool) {
+		r.read(t, func(tx storage.Tx) error {
+			_, held, err := runtime.HoldInTx(tx, w)
+			free = !held
+			return err
+		})
+		return free
+	},
+}
+
+func TestOutageEventSurvives(t *testing.T) {
+	t.Run("a restart", func(t *testing.T) { survivesARestart(t, runtimetest.Store(t, "direct"), outageEventCase) })
+	t.Run("routing", func(t *testing.T) { survivesRouting(t, runtimetest.Store(t, "direct"), outageEventCase) })
+}
+
 func TestPostgresSchedulerEventsSurviveARestart(t *testing.T) {
 	eachPostgresSchedulerEvent(t, survivesARestart)
 }

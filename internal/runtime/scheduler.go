@@ -400,6 +400,9 @@ type AttemptState struct {
 	// Account is what the current segment signed in with, as its executor
 	// told it, nil when it couldn't.
 	Account *extension.Account `json:",omitempty"`
+	// MetOutage is the service the current launch's resource provider found
+	// not answering, nil once an acquisition succeeds (outage.go).
+	MetOutage *MetOutage `json:",omitempty"`
 	// Adoption is why the running attempt, being recovered or lost by its
 	// handle, isn't adopted yet, nil once it is. One left on a finished
 	// attempt says it ended unadopted.
@@ -1611,8 +1614,9 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 	var gateInput domain.Event
 	// limits: some account is at its usage limit, so the one this start
 	// signs in with is asked for; limitPass: an operator's release lets the
-	// start past whatever it is at.
-	var limits bool
+	// start past whatever it is at. outages: some account's service isn't
+	// answering, so it is asked for too.
+	var limits, outages bool
 	var limitPass domain.ID
 	// Resolve/validate plugin metadata outside the claim transaction. It
 	// only reads, and the claim checks what it read again, so it reads a
@@ -1621,7 +1625,7 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 		pinned, granted, scopeRevisions, input, parked, wake = domain.Binding{}, nil, nil, QueuedInput{}, "", wakeReady{}
 		retried = ""
 		gated, gatePassed, gateInput = false, false, domain.Event{}
-		limits, limitPass = false, ""
+		limits, outages, limitPass = false, false, ""
 		var e error
 		ready, e = tx.Work(id)
 		if e != nil {
@@ -1711,6 +1715,9 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 		if limits, e = limitsStandInTx(tx, s.now()); e != nil {
 			return e
 		}
+		if outages, e = accountOutagesStandInTx(tx, s.now()); e != nil {
+			return e
+		}
 		if e = getJSON(tx, limitPassNamespace, identity(string(id)), &limitPass); e != nil && !errors.Is(e, storage.ErrNotFound) {
 			return e
 		}
@@ -1753,7 +1760,7 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 	}
 	// Before a gate is asked: a person shouldn't be asked to let in Work that
 	// can't start.
-	if atLimit := limits && limitPass == ""; atLimit || s.options.NoToolbelt != nil || s.options.NotRunning != nil {
+	if atLimit := limits && limitPass == ""; atLimit || outages || s.options.NoToolbelt != nil || s.options.NotRunning != nil {
 		next := AttemptState{WorkID: id, ScopeID: ready.ScopeID, Generation: s.options.Generation, Executor: pinned.Executor, Binding: pinned, Grants: granted}
 		if parked != "" {
 			if next, err = s.InspectAttempt(ctx, parked); err != nil {
@@ -1766,11 +1773,21 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 		if err = s.notRunning(ctx, next); err != nil {
 			return attempt, err
 		}
-		if atLimit {
-			if held, err := s.holdAtLimit(ctx, ready, next); err != nil {
-				return attempt, err
-			} else if held {
-				return attempt, ErrUsageLimitHeld
+		if atLimit || outages {
+			a, known := s.accountOf(ctx, next, ready)
+			if known && atLimit {
+				if held, err := s.holdAtLimit(ctx, ready, next, a); err != nil {
+					return attempt, err
+				} else if held {
+					return attempt, ErrUsageLimitHeld
+				}
+			}
+			if known && outages {
+				if held, err := s.holdAtOutage(ctx, ready, next, a); err != nil {
+					return attempt, err
+				} else if held {
+					return attempt, ErrOutageHeld
+				}
 			}
 		}
 	}
@@ -1852,8 +1869,12 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 			// pass stays for the start the budget's release lets through.
 			return e
 		}
-		state.StartCharge = &StartCharge{At: s.now(), NewAttempt: parked == "", BudgetPass: budgetPass, LimitPass: limitPass, FinishingSlot: finishingSlot}
-		state.NoCapacity, state.Account = nil, nil
+		outagePass, e := takeOutagePassInTx(tx, id)
+		if e != nil {
+			return e
+		}
+		state.StartCharge = &StartCharge{At: s.now(), NewAttempt: parked == "", BudgetPass: budgetPass, LimitPass: limitPass, OutagePass: outagePass, FinishingSlot: finishingSlot}
+		state.NoCapacity, state.Account, state.MetOutage = nil, nil, nil
 		if limitPass != "" {
 			if e = tx.Delete(limitPassNamespace, identity(string(id))); e != nil {
 				return e
@@ -2031,6 +2052,12 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		}
 		return err
 	}
+	lease := attempt.Lease
+	attempt.Request.Answered = func() {
+		// Best effort, and not the launch's context: the turn is answered long
+		// after it. Its result says so again.
+		_ = s.answered(context.WithoutCancel(ctx), lease)
+	}
 	// unavailable ends a launch that couldn't look up what it is given. A
 	// recovery's run is already going, so it is left for another try.
 	unavailable := func(code, summary string, cause error) error {
@@ -2187,6 +2214,13 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 			return attempt, errors.Join(ErrIsolationRequired, isolationErr, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
 		}
 	}
+	if b := attempt.Request.Context.Resources; b != nil && !recovering {
+		w := watchedResources{ResourceBroker: b, s: s, lease: attempt.Lease, met: &atomic.Bool{}}
+		if c := state.StartCharge; c != nil {
+			w.past = c.OutagePass
+		}
+		attempt.Request.Context.Resources = w
+	}
 	if !recovering {
 		// Recorded before the executor is called: a lost lease with the
 		// executor never called, or with nothing pinned by a sandbox or
@@ -2233,6 +2267,11 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 	var busy *extension.NoCapacityError
 	if err != nil && !recovering && errors.As(err, &busy) && busy.Executor {
 		return attempt, errors.Join(ErrExecutorCapacity, s.holdForCapacity(ctx, attempt.Lease, busy))
+	}
+	if err != nil && !recovering && errors.Is(err, extension.ErrOutage) {
+		// It passes on what its resource provider said (watchedResources), so
+		// it started nothing.
+		return attempt, errors.Join(ErrExecutorCall, s.Complete(ctx, attempt.Lease, extension.Result{Outcome: domain.FailedOutcome(extension.ReasonOutage, err.Error())}))
 	}
 	if recovering && extension.AdoptionUnavailable(err) {
 		return attempt, s.deferAdoption(ctx, attempt.Lease, undecided(attempt.Request.Context), err)
@@ -2612,6 +2651,9 @@ func (s *Scheduler) fail(ctx context.Context, ref domain.LeaseRef, result extens
 		if err = consumeInjectedInTx(tx, x, state.Declaration, result.ConsumedInputs); err != nil {
 			return err
 		}
+		if err = endOutageTryInTx(tx, s.now(), x.WorkID); err != nil {
+			return err
+		}
 		if hint != nil {
 			return s.failureWithHintInTx(tx, x, result, s.now(), hint)
 		}
@@ -2662,12 +2704,13 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 			result.Outcome.Kind, result.Outcome.Summary = domain.OutcomeFailed, UnstorableResultSummary
 		}
 	}
+	var met *MetOutage
 	if result.Outcome.Kind == domain.OutcomeFailed {
 		var refused *extension.NoCapacityError
 		if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 			state, e := attemptState(tx, ref.ExecutionID)
 			if e == nil && state.Epoch == ref.Epoch {
-				refused = state.NoCapacity
+				refused, met = state.NoCapacity, state.MetOutage
 			}
 			return e
 		}); err != nil && !errors.Is(err, storage.ErrNotFound) {
@@ -2678,7 +2721,22 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 		}
 	}
 	if result.Outcome.Kind != domain.OutcomeFailed || result.Permanent {
-		result.Limit = nil
+		result.Limit, result.Outage, met = nil, nil, nil
+	}
+	if result.Limit != nil {
+		result.Outage = nil
+	} else if result.Outage != nil || met != nil {
+		held, err := s.completeOutage(ctx, ref, result, met)
+		if err != nil {
+			return s.recordLate(ctx, ref, result, err)
+		}
+		if held {
+			if s.options.Toolbelt != nil {
+				s.options.Toolbelt.options.CutOffs.forget(ref.ExecutionID)
+			}
+			return nil
+		}
+		result.Outage = nil
 	}
 	if result.Limit != nil {
 		held, err := s.completeLimited(ctx, ref, result)
@@ -2726,7 +2784,7 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		// the earlier toolbelt wait request into durable registration.
 		result.Outcome = domain.Outcome{Kind: domain.OutcomeWaiting, Summary: result.Outcome.Summary, Data: result.Outcome.Data}
 		// How to retry a failure says nothing about a turn that waits.
-		result.RetryHint, result.Permanent, result.Limit = nil, false, nil
+		result.RetryHint, result.Permanent, result.Limit, result.Outage = nil, false, nil, nil
 		if err := extension.ValidateResult(result); err != nil {
 			return err
 		}

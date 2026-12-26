@@ -85,6 +85,7 @@ func TestStateRetryReadsTheFailureInScope(t *testing.T) {
 // itself for one at a usage limit or refused for capacity, null for one nothing
 // holds, and not another scope's (#1404). A refusal's code, text and whole end
 // come with it (#1678), and a hold an earlier version placed has none of them.
+// An outage comes with which service it is and never whose account (#1681).
 func TestStateHoldReadsTheHoldInScope(t *testing.T) {
 	at, resets := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC), time.Date(2026, 12, 25, 5, 46, 0, 0, time.UTC)
 	ends := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -94,9 +95,10 @@ func TestStateHoldReadsTheHoldInScope(t *testing.T) {
 	}
 	row := func(h runtime.Hold) []byte { b, _ := json.Marshal(h); return b }
 	store := retryStore{
-		works: map[domain.ID]domain.Work{"limited": {ID: "limited", ScopeID: "eng"}, "mine": {ID: "mine", ScopeID: "eng"}, "spent": {ID: "spent", ScopeID: "eng"}, "busy": {ID: "busy", ScopeID: "eng"}, "older": {ID: "older", ScopeID: "eng"}, "free": {ID: "free", ScopeID: "eng"}, "foreign": {ID: "foreign", ScopeID: "other"}},
+		works: map[domain.ID]domain.Work{"limited": {ID: "limited", ScopeID: "eng"}, "away": {ID: "away", ScopeID: "eng"}, "mine": {ID: "mine", ScopeID: "eng"}, "spent": {ID: "spent", ScopeID: "eng"}, "busy": {ID: "busy", ScopeID: "eng"}, "older": {ID: "older", ScopeID: "eng"}, "free": {ID: "free", ScopeID: "eng"}, "foreign": {ID: "foreign", ScopeID: "other"}},
 		rows: map[string][]byte{
 			key("limited"): row(runtime.Hold{EventID: "h1", Kind: runtime.HoldKindUsageLimit, Reason: "at its limit", At: at, Limit: &runtime.LimitHold{AccountID: "secret-id", Until: resets.Add(2 * time.Minute), ResetsAt: &resets}}),
+			key("away"):    row(runtime.Hold{EventID: "h7", Kind: runtime.HoldKindOutage, Reason: "Waiting for Anthropic to answer.", At: at, Outage: &runtime.OutageHold{Key: "k", Service: "Anthropic", AccountID: "secret-id", Until: at.Add(5 * time.Minute)}}),
 			key("mine"):    row(runtime.Hold{EventID: "h2", Reason: "later", At: at}),
 			key("foreign"): row(runtime.Hold{EventID: "h3", At: at}),
 			key("spent"):   row(runtime.Hold{EventID: "h4", Kind: runtime.HoldKindCapacity, Reason: "waiting", At: at, Capacity: &runtime.CapacityHold{ReasonCode: "runner_minutes", Detail: "all used", RetryAt: at.Add(time.Hour), EndsAt: &ends}}),
@@ -111,6 +113,7 @@ func TestStateHoldReadsTheHoldInScope(t *testing.T) {
 	}
 	for work, want := range map[string]string{
 		"limited": `{"kind":"usage_limit","reason":"at its limit","at":"2026-12-25T03:00:00Z","until":"2026-12-25T05:48:00Z","resets_at":"2026-12-25T05:46:00Z"}`,
+		"away":    `{"kind":"outage","reason":"Waiting for Anthropic to answer.","at":"2026-12-25T03:00:00Z","until":"2026-12-25T03:05:00Z","reason_code":"provider_unavailable","detail":"Anthropic isn't answering"}`,
 		"mine":    `{"reason":"later","at":"2026-12-25T03:00:00Z"}`,
 		"free":    `null`,
 		"spent":   `{"kind":"capacity","reason":"waiting","at":"2026-12-25T03:00:00Z","until":"2026-12-25T04:00:00Z","resets_at":"2027-01-01T00:00:00Z","reason_code":"runner_minutes","detail":"all used"}`,

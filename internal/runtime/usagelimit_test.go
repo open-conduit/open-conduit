@@ -24,6 +24,8 @@ type limitedExecutor struct {
 	*runtimetest.Executor
 	mu     sync.Mutex
 	limits map[string]*extension.UsageLimit
+	// down are the values whose service isn't answering (outage_test.go).
+	down   map[string]bool
 	inputs map[domain.ID][]domain.ID
 	fail   bool
 }
@@ -62,6 +64,9 @@ func (e *limitedExecutor) run(_ context.Context, r extension.RunRequest) (extens
 	if u := e.limits[r.Context.Secrets[c.Secret]]; u != nil && (u.Class == "" || u.Class == c.Class) {
 		return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "limit"}, Limit: u, RetryHint: &extension.RetryHint{}}}, nil
 	}
+	if e.down[r.Context.Secrets[c.Secret]] {
+		return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "no answer"}, Outage: &extension.Outage{Service: "Anthropic"}}}, nil
+	}
 	if e.fail {
 		return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "broken"}}}, nil
 	}
@@ -85,7 +90,7 @@ func newLimitRig(t *testing.T) *limitRig {
 	t.Helper()
 	f, base := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
 	r := &limitRig{t: t, f: f, secrets: map[string]string{"plan": "plan-token-1", "key": "api-key-1"}}
-	r.e = &limitedExecutor{Executor: base, limits: map[string]*extension.UsageLimit{}, inputs: map[domain.ID][]domain.ID{}}
+	r.e = &limitedExecutor{Executor: base, limits: map[string]*extension.UsageLimit{}, down: map[string]bool{}, inputs: map[domain.ID][]domain.ID{}}
 	base.OnRun = r.e.run
 	r.bindings(map[string]string{"fixture": `{"secret":"plan","class":"opus"}`, "second": `{"secret":"plan","class":"opus"}`, "light": `{"secret":"plan","class":"sonnet"}`, "key": `{"secret":"key","class":"opus"}`})
 	r.options = schedulerDefaultOptions(f, r.e)

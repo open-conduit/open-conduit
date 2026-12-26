@@ -354,21 +354,27 @@ const HoldUsageLimit = "usage_limit"
 // of room.
 const HoldCapacity = "capacity"
 
+// HoldOutage is the Kind of a hold on Work that a service it can't run without,
+// such as its model provider or its Git host, didn't answer.
+const HoldOutage = "outage"
+
 // HoldStatus is what keeps a Work from starting (Host.Hold).
 type HoldStatus struct {
 	// Kind is what placed the hold: HoldUsageLimit, "budget", "gate",
-	// "admission" or HoldCapacity, or "" for a person's.
+	// "admission", HoldCapacity or HoldOutage, or "" for a person's.
 	Kind   string
 	Reason string
 	At     time.Time
 	// Until is when the host tries the Work by itself; zero when something
-	// else has to end the hold. ResetsAt is, for a usage limit, the reset the
+	// else has to end the hold. For an outage it is when the host next tries
+	// one of the Work held for it, and past while one is trying. ResetsAt is, for a usage limit, the reset the
 	// provider gave, and for capacity when the cause ends; zero when neither
 	// is known.
 	Until, ResetsAt time.Time
 	// ReasonCode is, for capacity, the refusal's own word for why
 	// (extension.NoCapacityError.ReasonCode), and Detail its text, fit to show
-	// to the person who asked; "" for a refusal that named no code.
+	// to the person who asked; "" for a refusal that named no code. For an
+	// outage they are extension.ReasonOutage and which service isn't answering.
 	ReasonCode, Detail string
 }
 

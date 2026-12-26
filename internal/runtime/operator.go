@@ -37,11 +37,14 @@ type Hold struct {
 	// Work a start gate held, "admission" (HoldKindAdmission) for Work
 	// beyond its scope's admission limit, "capacity" (HoldKindCapacity) for
 	// Work whose container provider had no room, "usage_limit"
-	// (HoldKindUsageLimit) for Work whose account is at its usage limit. ""
+	// (HoldKindUsageLimit) for Work whose account is at its usage limit,
+	// "outage" (HoldKindOutage) for Work a service it needs didn't answer. ""
 	// is an operator's hold or a blocked wait's.
 	Kind string `json:"kind,omitempty"`
-	// Limit is what a usage-limit hold waits for.
-	Limit *LimitHold `json:"limit,omitempty"`
+	// Limit is what a usage-limit hold waits for, and Outage what an outage
+	// hold does.
+	Limit  *LimitHold  `json:"limit,omitempty"`
+	Outage *OutageHold `json:"outage,omitempty"`
 	// Capacity is what a capacity hold waits for; nil on one an earlier
 	// version placed.
 	Capacity *CapacityHold `json:"capacity,omitempty"`
@@ -56,6 +59,15 @@ type Hold struct {
 // waitsFor reports whether h waits for a container of provider to be freed.
 func (h Hold) waitsFor(provider string) bool {
 	return h.Kind == HoldKindCapacity && h.Provider != "" && h.Provider == provider
+}
+
+// waitsOn reports whether h, a usage-limit or outage hold, waits on account a
+// of executor. An outage is of everything the account does, whatever its class.
+func (h Hold) waitsOn(executor string, a extension.Account) bool {
+	if h.Outage != nil {
+		return h.Outage.Executor == executor && h.Outage.AccountID == a.ID
+	}
+	return h.Limit != nil && h.Limit.Executor == executor && h.Limit.AccountID == a.ID && h.Limit.RunClass == a.Class
 }
 
 // HoldInTx returns a Work's operator hold, if any.
@@ -149,9 +161,9 @@ func noLiveAttempt(tx storage.Tx, work domain.ID, allowParked bool) error {
 // scope. The control Event records the binding, the previous bindings and the
 // scheduler's current configuration generation.
 //
-// Work held at a usage limit is rebound to carry on elsewhere, so its hold
-// ends with the move and it starts: the new binding's account is asked about
-// its own limit. A parked attempt of it that was about to resume ends, and
+// Work held at a usage limit or for an outage is rebound to carry on elsewhere,
+// so its hold ends with the move and it starts: the new binding's account is
+// asked about its own. A parked attempt of it that was about to resume ends, and
 // what woke it starts the first attempt on the new binding.
 func (c *Control) Rebind(ctx context.Context, workID domain.ID, expected domain.Revision, binding, reason, key string) (event domain.ID, err error) {
 	if !validDelivery(key) || binding == "" {
@@ -181,8 +193,8 @@ func (c *Control) Rebind(ctx context.Context, workID domain.ID, expected domain.
 		if e != nil {
 			return e
 		}
-		limited := held && h.Kind == HoldKindUsageLimit
-		if e = noLiveAttempt(tx, w.ID, limited); e != nil {
+		limited, away := held && h.Kind == HoldKindUsageLimit, held && h.Kind == HoldKindOutage
+		if e = noLiveAttempt(tx, w.ID, limited || away); e != nil {
 			return e
 		}
 		if _, e = effectiveBinding(tx, w.ScopeID, binding); e != nil {
@@ -230,9 +242,12 @@ func (c *Control) Rebind(ctx context.Context, workID domain.ID, expected domain.
 		} else if !errors.Is(er, storage.ErrNotFound) {
 			return er
 		}
-		if limited {
+		if limited || away {
 			if e = retireParkedInTx(tx, w.ID, event); e != nil {
 				return e
+			}
+			if away {
+				return endOutageHoldInTx(tx, c.now(), w, h, "Moved to "+binding+".")
 			}
 			return endLimitHoldInTx(tx, c.now(), w, h, "Moved to "+binding+".")
 		}
@@ -296,9 +311,13 @@ func (c *Control) HoldWork(ctx context.Context, workID domain.ID, expected domai
 		}
 		if h, held, e := HoldInTx(tx, w.ID); e != nil {
 			return e
-		} else if held && h.Kind == HoldKindUsageLimit {
+		} else if held && (h.Kind == HoldKindUsageLimit || h.Kind == HoldKindOutage) {
 			// That one ends by itself, which this one must not.
-			if e = endLimitHoldInTx(tx, c.now(), w, h, "An operator holds it now."); e != nil {
+			end := endLimitHoldInTx
+			if h.Kind == HoldKindOutage {
+				end = endOutageHoldInTx
+			}
+			if e = end(tx, c.now(), w, h, "An operator holds it now."); e != nil {
 				return e
 			}
 			if w, e = tx.Work(workID); e != nil {
@@ -506,6 +525,13 @@ func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected do
 				return e
 			}
 			if e = putJSON(tx, limitPassNamespace, identity(string(w.ID)), event); e != nil {
+				return e
+			}
+		}
+		// So has releasing an outage hold. The outage's own tries go on as
+		// they were for the other Work held for it.
+		if h.Kind == HoldKindOutage && h.Outage != nil {
+			if e = putJSON(tx, outagePassNamespace, identity(string(w.ID)), h.Outage.Key); e != nil {
 				return e
 			}
 		}
