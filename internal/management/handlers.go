@@ -1963,6 +1963,8 @@ func (s *Server) toolbeltCall(c *call) (int, any, error) {
 	if err := c.decodeInto(&in); err != nil {
 		return 0, nil, err
 	}
+	// Whatever the run sent as a name, so only so much of it is kept.
+	c.operation = strings.ToValidUTF8(truncate(in.Operation, maxAuditTarget), "")
 	// The route reads up to protocol.MaxOperationInputBytes so an extension
 	// operation's input can carry a file to the extension. A built-in's
 	// input becomes durable state (an Event's data, a Work's context), so

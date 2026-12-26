@@ -68,8 +68,11 @@ type managementHarness struct {
 	server    *management.Server
 	// refusals is the audit ledger's budget for refused credentials.
 	refusals *management.RefusalAudit
-	tokens   chan string
-	secrets  chan map[string]string
+	// unexplained are the errors the server answered with a bare 503.
+	unexplainedMu sync.Mutex
+	unexplained   []management.Unexplained
+	tokens        chan string
+	secrets       chan map[string]string
 	// sockets is the toolbelt endpoint each issued execution token was
 	// handed with: the execution's own socket.
 	socketsMu sync.Mutex
@@ -326,7 +329,12 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 		Resolver: &config.Resolver{SecretsFile: secretsFile, Keyring: h.keyring, LookupEnv: func(string) (string, bool) { return "", false }, Providers: providers, Cache: cache, Stored: func(ctx context.Context, name string) (string, error) {
 			return management.StoredReference(ctx, served, h.clock.Now(), name)
 		}},
-		Observer:   h.observed,
+		Observer: h.observed,
+		Unexplained: func(x management.Unexplained) {
+			h.unexplainedMu.Lock()
+			defer h.unexplainedMu.Unlock()
+			h.unexplained = append(h.unexplained, x)
+		},
 		Continuity: harnessContinuity{h},
 		ConfigCandidate: func(_ context.Context, w domain.Work) (management.ConfigCandidate, error) {
 			if h.candidate == nil {
