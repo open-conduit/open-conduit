@@ -142,7 +142,7 @@ func (backend) RestoreReplica(ctx context.Context, replica, destination string, 
 	}
 	defer os.RemoveAll(tmp)
 	copied := filepath.Join(tmp, "conduit.db")
-	content, err := copyDatabase(source, copied)
+	content, err := copyDatabase(ctx, source, copied)
 	if err != nil {
 		return err
 	}
@@ -259,28 +259,28 @@ func inspect(ctx context.Context, abs string) (inspection, error) {
 		if err := ctx.Err(); err != nil {
 			return inspection{}, err
 		}
-		tmp, err := os.MkdirTemp("", "oc-sqlite-inspect-")
+		scratch, err := localfs.NewScratch("", localfs.InspectScratch)
 		if err != nil {
 			return inspection{}, err
 		}
-		copied := filepath.Join(tmp, "conduit.db")
-		content, err := copyDatabase(abs, copied)
+		copied := filepath.Join(scratch.Path, "conduit.db")
+		content, err := copyDatabase(ctx, abs, copied)
 		if err != nil {
-			os.RemoveAll(tmp)
+			scratch.Remove()
 			return inspection{}, err
 		}
 		inspectCopied(abs)
 		if attempt == 0 || content != previous {
 			previous = content
-			os.RemoveAll(tmp)
+			scratch.Remove()
 			continue
 		}
 		s, err := Open(ctx, copied)
 		if err != nil {
-			os.RemoveAll(tmp)
+			scratch.Remove()
 			return inspection{}, err
 		}
-		return inspection{s: s, dir: tmp}, nil
+		return inspection{s: s, scratch: scratch}, nil
 	}
 	return inspection{}, fmt.Errorf("sqlite: %s kept changing while it was read: stop whatever is writing to it (a replicator, say) and check again", abs)
 }
@@ -292,13 +292,13 @@ type databaseContent struct {
 }
 
 // copyDatabase copies a database and its WAL, if any, and returns what it read.
-func copyDatabase(src, dst string) (databaseContent, error) {
+func copyDatabase(ctx context.Context, src, dst string) (databaseContent, error) {
 	var content databaseContent
 	var err error
-	if content.db, err = copyPrivate(src, dst); err != nil {
+	if content.db, err = copyPrivate(ctx, src, dst); err != nil {
 		return databaseContent{}, err
 	}
-	switch content.wal, err = copyPrivate(src+"-wal", dst+"-wal"); {
+	switch content.wal, err = copyPrivate(ctx, src+"-wal", dst+"-wal"); {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		return databaseContent{}, err
@@ -311,9 +311,9 @@ func copyDatabase(src, dst string) (databaseContent, error) {
 // inspection is an opened private copy. Only its Viewer side is offered:
 // writes to the copy would be lost, so it is read through View alone.
 type inspection struct {
-	s    *Store
-	dir  string
-	lock *os.File
+	s       *Store
+	scratch *localfs.Scratch
+	lock    *os.File
 }
 
 func (i inspection) View(ctx context.Context, fn func(storage.Tx) error) error {
@@ -325,7 +325,7 @@ func (i inspection) Stored(ctx context.Context) (storage.StoredVersion, error) {
 	return i.s.Stored(ctx)
 }
 func (i inspection) Close() error {
-	err := errors.Join(i.s.Close(), os.RemoveAll(i.dir))
+	err := errors.Join(i.s.Close(), i.scratch.Remove())
 	if i.lock != nil {
 		err = errors.Join(err, i.lock.Close())
 	}
@@ -334,7 +334,7 @@ func (i inspection) Close() error {
 
 // copyPrivate copies src to a new private file and returns the hash of the
 // bytes it read.
-func copyPrivate(src, dst string) ([sha256.Size]byte, error) {
+func copyPrivate(ctx context.Context, src, dst string) ([sha256.Size]byte, error) {
 	var sum [sha256.Size]byte
 	in, err := os.Open(src)
 	if err != nil {
@@ -346,7 +346,7 @@ func copyPrivate(src, dst string) ([sha256.Size]byte, error) {
 		return sum, err
 	}
 	hash := sha256.New()
-	_, err = io.Copy(io.MultiWriter(out, hash), in)
+	_, err = io.Copy(io.MultiWriter(out, hash), localfs.ContextReader(ctx, in))
 	if err = errors.Join(err, out.Close()); err != nil {
 		return sum, err
 	}

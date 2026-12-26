@@ -32,7 +32,7 @@ import (
 
 // StateOps are the offline state operations for the operator CLI.
 func StateOps() *cli.StateOps {
-	return &cli.StateOps{ListDestination: ListDestination, FetchBundle: FetchBundle, PruneDestination: PruneDestination, Keygen: backup.GenerateKey, Backup: BackupState, Verify: VerifyBundle, Restore: RestoreState, RestoreInPlace: RestoreInPlace, RestoreReplica: RestoreReplica, RestoreReplicaInPlace: RestoreReplicaInPlace, Check: CheckState, FirstStart: FirstStart, RecoverOperator: RecoverOperator, LastStop: LastStop, LastStopIn: LastStopIn, ReleaseStop: ReleaseStop, ReleaseStopIn: ReleaseStopIn, ExportConfig: ExportStoredConfig, ApplyConfig: ApplyStoredConfig, EndsWork: EndsWork}
+	return &cli.StateOps{ListDestination: ListDestination, FetchBundle: FetchBundle, PruneDestination: PruneDestination, Keygen: backup.GenerateKey, Backup: BackupState, Verify: VerifyBundle, Restore: RestoreState, RestoreInPlace: RestoreInPlace, RestoreReplica: RestoreReplica, RestoreReplicaInPlace: RestoreReplicaInPlace, Check: CheckState, FirstStart: FirstStart, RecoverOperator: RecoverOperator, LastStop: LastStop, LastStopIn: LastStopIn, ReleaseStop: ReleaseStop, ReleaseStopIn: ReleaseStopIn, ExportConfig: ExportStoredConfig, ApplyConfig: ApplyStoredConfig, EndsWork: EndsWork, Leftovers: Leftovers, ClearLeftovers: ClearLeftovers}
 }
 
 // locked opens a stopped instance's state directory under its daemon lock.
@@ -169,12 +169,12 @@ func VerifyBundle(ctx context.Context, bundle string, o cli.RestoreOptions) (cli
 	if err != nil {
 		return info, err
 	}
-	tmp, err := os.MkdirTemp("", "oc-verify-")
+	scratch, err := localfs.NewScratch("", localfs.VerifyScratch)
 	if err != nil {
 		return info, err
 	}
-	defer os.RemoveAll(tmp)
-	dest := filepath.Join(tmp, "state")
+	defer scratch.Remove()
+	dest := filepath.Join(scratch.Path, "state")
 	// Verification restores into the file store in its own temporary
 	// directory, never into a store the operator uses.
 	target := backup.Target{Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend}
@@ -202,6 +202,7 @@ func VerifyBundle(ctx context.Context, bundle string, o cli.RestoreOptions) (cli
 	if !inDirectory {
 		return info, nil
 	}
+	verifyRestored(ctx, scratch.Path)
 	_, store, err := openState(ctx, dest)
 	if err != nil {
 		return info, err
@@ -210,6 +211,10 @@ func VerifyBundle(ctx context.Context, bundle string, o cli.RestoreOptions) (cli
 	info.Scopes, err = scopeIDs(ctx, store)
 	return info, err
 }
+
+// verifyRestored is a test seam, called with the scratch directory of a check
+// that has restored its copy and not yet opened it.
+var verifyRestored = func(context.Context, string) {}
 
 func scopeIDs(ctx context.Context, store storage.Store) ([]string, error) {
 	var out []string
@@ -659,8 +664,15 @@ func lastStopAt(ctx context.Context, backend storage.Backend, location string) (
 }
 
 // checkState is CheckState for a caller holding the lock.
-func checkState(ctx context.Context, stateDir string) (cli.StateReport, error) {
-	r := cli.StateReport{StateDir: stateDir, OK: true}
+func checkState(ctx context.Context, stateDir string) (r cli.StateReport, err error) {
+	r = cli.StateReport{StateDir: stateDir, OK: true}
+	defer func() {
+		// Cut short, it couldn't read the state, which says nothing about
+		// what the state holds: never "restore a backup".
+		if err == nil {
+			err = ctx.Err()
+		}
+	}()
 	add := func(name, status, code, msg string) {
 		r.Checks = append(r.Checks, cli.StateCheck{Name: name, Status: status, Code: code, Message: msg})
 		if status == "fail" {

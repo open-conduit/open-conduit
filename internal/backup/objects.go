@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -129,21 +130,21 @@ func HoldsPart(ctx context.Context, parent, name string) bool {
 	return err == nil && got == digest
 }
 
-// AdoptPart publishes the part's file in dir as name in parent, once its bytes
+// AdoptPart publishes the part's file in scratch as name in parent, once its bytes
 // match the digest the name carries.
-func AdoptPart(ctx context.Context, parent, name, dir string) error {
+func AdoptPart(ctx context.Context, parent, name string, scratch *localfs.Scratch) error {
 	file, digest, ok := partFile(name)
 	if !ok {
 		return fmt.Errorf("backup: %q is not a stored part's name: %w", name, storage.ErrInvalid)
 	}
-	got, err := digestFile(ctx, filepath.Join(dir, file))
+	got, err := digestFile(ctx, filepath.Join(scratch.Path, file))
 	if err != nil {
 		return err
 	}
 	if got != digest {
 		return fmt.Errorf("backup: digest mismatch in %s", name)
 	}
-	return publishPart(ctx, parent, name, dir)
+	return publishPart(ctx, parent, name, scratch)
 }
 
 // storeObject makes sure parent holds ref's content as an object. It opens the
@@ -158,12 +159,12 @@ func storeObject(ctx context.Context, parent string, files storage.ArtifactStore
 	if ref.SHA256 != "" && HoldsPart(ctx, parent, objectPrefix+ref.SHA256) {
 		return entry{ref, ref.SHA256}, nil
 	}
-	dir, err := os.MkdirTemp(parent, ".conduit-snapshot-")
+	scratch, err := localfs.NewScratch(parent, localfs.StageScratch)
 	if err != nil {
 		return entry{}, err
 	}
-	defer os.RemoveAll(dir)
-	out, err := os.OpenFile(filepath.Join(dir, ObjectFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	defer scratch.Remove()
+	out, err := os.OpenFile(filepath.Join(scratch.Path, ObjectFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return entry{}, err
 	}
@@ -179,7 +180,7 @@ func storeObject(ctx context.Context, parent string, files storage.ArtifactStore
 	if n != ref.Size || (ref.SHA256 != "" && digest != ref.SHA256) {
 		return entry{}, fmt.Errorf("backup: artifact %s doesn't match its reference: %w", ref.ID, storage.ErrCorrupt)
 	}
-	if err := publishPart(ctx, parent, objectPrefix+digest, dir); err != nil {
+	if err := publishPart(ctx, parent, objectPrefix+digest, scratch); err != nil {
 		return entry{}, err
 	}
 	return entry{ref, digest}, nil

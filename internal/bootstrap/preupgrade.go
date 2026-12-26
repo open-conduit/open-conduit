@@ -28,7 +28,7 @@ const (
 	// upgradeVerifyPrefix names a verification restore's directory. It is a
 	// stage by the name the backup directory's sweep and an in-place
 	// restore's both clear.
-	upgradeVerifyPrefix       = ".conduit-snapshot-verify-"
+	upgradeVerifyPrefix       = localfs.StageScratch + "verify-"
 	defaultUpgradeBundlesKept = 3
 	// buildNamespace and buildKey hold the build that last ran on the state,
 	// so the next upgrade's bundle can say which build it came from.
@@ -113,7 +113,7 @@ func (d *daemon) preserveBeforeUpgrade(ctx context.Context) error {
 			return err
 		}
 	}
-	d.log.Info("pre-upgrade bundle kept", "path", path, "record_format", stored.Records, "schema", stored.Schema, "bytes", treeSize(path), "took", d.now().Sub(began).Round(time.Millisecond))
+	d.log.Info("pre-upgrade bundle kept", "path", path, "record_format", stored.Records, "schema", stored.Schema, "bytes", localfs.TreeSize(path), "took", d.now().Sub(began).Round(time.Millisecond))
 	d.pruneUpgradeBundles()
 	upgrading()
 	return prior.Close()
@@ -158,7 +158,7 @@ func (d *daemon) takeUpgradeBundle(ctx context.Context, backendName string, prio
 	}
 	within := d.upgradeVerifyDir()
 	d.starting("verifying the bundle that makes going back possible", 0, nil)
-	d.log.Info("verifying the pre-upgrade bundle", "bytes", treeSize(stage))
+	d.log.Info("verifying the pre-upgrade bundle", "bytes", localfs.TreeSize(stage))
 	if err := verifyUpgradeBundle(ctx, stage, within, now); err != nil {
 		return "", false, fmt.Errorf("verifying it by restoring it into %s: %w", within, err)
 	}
@@ -214,13 +214,13 @@ func (d *daemon) upgradeVerifyDir() string {
 // digest. Nothing is kept, so nothing is imported. The bundle was made here a
 // moment ago, so it is checked for being whole, not for who signed it.
 func verifyUpgradeBundle(ctx context.Context, bundle, dir string, now time.Time) error {
-	tmp, err := os.MkdirTemp(dir, upgradeVerifyPrefix)
+	scratch, err := localfs.NewScratch(dir, upgradeVerifyPrefix)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer scratch.Remove()
 	target := backup.Target{Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend, CheckOnly: true}
-	return backup.Restore(ctx, bundle, filepath.Join(tmp, "state"), backup.Trust{}, now, retentionExpired, restoreBackends, target, recordChoice)
+	return backup.Restore(ctx, bundle, filepath.Join(scratch.Path, "state"), backup.Trust{}, now, retentionExpired, restoreBackends, target, recordChoice)
 }
 
 // upgradeBundles are the pre-upgrade bundles in dir, oldest first, with their

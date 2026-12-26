@@ -83,14 +83,19 @@ func (o *operator) doctor(args []string) int {
 	if err != nil {
 		return o.emit(nil, err)
 	}
-	if svc, ok := o.serviceCheck(); ok {
+	// What only this machine shows, whichever daemon answered.
+	for _, check := range []func() (client.Check, bool){o.leftoverCheck, o.serviceCheck} {
+		c, ok := check()
+		if !ok {
+			continue
+		}
 		// Offline, it follows the daemon's own check.
 		at := len(d.Checks)
 		if len(d.Checks) > 0 && d.Checks[0].Name == "daemon" {
 			at = 1
 		}
-		d.Checks = append(d.Checks[:at], append([]client.Check{svc}, d.Checks[at:]...)...)
-		if svc.Status == "warn" && d.State == "ok" {
+		d.Checks = append(d.Checks[:at], append([]client.Check{c}, d.Checks[at:]...)...)
+		if c.Status == "warn" && d.State == "ok" {
 			d.State = "warn"
 		}
 	}

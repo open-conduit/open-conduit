@@ -33,6 +33,8 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	case "extension":
 		os.Exit(serveGatedExtension())
+	case "verify":
+		os.Exit(verifyHalfWay())
 	case "serve":
 		if err := artifactstore.Serve(context.Background(), os.Stdin, os.Stdout, artifacts.Backend); err != nil {
 			fmt.Fprintln(os.Stderr, err)

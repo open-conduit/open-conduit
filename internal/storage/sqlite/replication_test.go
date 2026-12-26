@@ -268,7 +268,7 @@ func TestInspectRetakesACopyTornByAWriter(t *testing.T) {
 	if err = i.s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.RemoveAll(i.dir); err != nil {
+	if err = i.scratch.Remove(); err != nil {
 		t.Fatal(err)
 	}
 	if copies != 3 {
@@ -281,7 +281,7 @@ func TestInspectRetakesACopyTornByAWriter(t *testing.T) {
 	}
 	if i, err := inspect(ctx, path); err == nil {
 		i.s.Close()
-		os.RemoveAll(i.dir)
+		i.scratch.Remove()
 		t.Fatal("negative control: read a file that never stopped changing")
 	}
 	if copies != inspectAttempts {

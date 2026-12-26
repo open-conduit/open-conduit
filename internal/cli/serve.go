@@ -160,10 +160,13 @@ func (o *operator) serve(args []string) int {
 		fmt.Fprintln(o.errOut, "open-conduit: serve is not available in this binary")
 		return 1
 	}
-	if r.Restore != "" && !o.restoreBeforeServe(r) {
-		return 1
+	restored := (r.Restore == "" || o.restoreBeforeServe(r)) && (r.RestoreReplica == "" || o.restoreReplicaBeforeServe(r))
+	// A signal while it restored was for the daemon this would start.
+	if by, code := o.stoppedCode(); code != 0 {
+		fmt.Fprintf(o.errOut, "open-conduit: serve: %s before it served\n", by)
+		return code
 	}
-	if r.RestoreReplica != "" && !o.restoreReplicaBeforeServe(r) {
+	if !restored {
 		return 1
 	}
 	return o.env.Serve(r)
@@ -178,7 +181,7 @@ func (o *operator) restoreBeforeServe(r ServeRequest) bool {
 		fmt.Fprintln(o.errOut, "open-conduit: serve --restore: offline state commands are not available in this binary")
 		return false
 	}
-	cx, cancel := offlineCtx()
+	cx, cancel := o.offline()
 	defer cancel()
 	info, err := o.env.State.RestoreInPlace(cx, r.Restore, r.StateDir, RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, DatabaseLocation: r.RestoreDatabaseLocation, DatabasePassword: r.RestoreDatabasePassword, ArchivePassword: r.RestoreArchivePassword, ArchiveBackend: r.RestoreArchive, ArchiveLocation: r.RestoreArchiveLocation, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, ArtifactArgs: r.RestoreArtifactsArgs, StartConfig: r.RestoreStartConfig, Once: true, TrustKeys: r.RestoreTrustKeys, AcceptUnsigned: r.RestoreAcceptUnsigned})
 	if err != nil {
@@ -202,7 +205,7 @@ func (o *operator) restoreReplicaBeforeServe(r ServeRequest) bool {
 		fmt.Fprintln(o.errOut, "open-conduit: serve --restore-replica: offline state commands are not available in this binary")
 		return false
 	}
-	cx, cancel := offlineCtx()
+	cx, cancel := o.offline()
 	defer cancel()
 	info, err := o.env.State.RestoreReplicaInPlace(cx, r.RestoreReplica, r.StateDir, ReplicaOptions{RestoreOptions: RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, ArtifactArgs: r.RestoreArtifactsArgs, StartConfig: r.RestoreStartConfig, Once: true}, ArtifactsFrom: r.RestoreArtifactsFrom, ArchiveFrom: r.RestoreArchiveFrom})
 	if err != nil {

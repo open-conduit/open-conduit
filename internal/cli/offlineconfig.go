@@ -47,7 +47,7 @@ func (o *operator) offlineConfig(sub string, args []string) int {
 	if at.Location == "" && (at.Backend != "" || at.Password != nil) {
 		return usageError(o.errOut, "--database-backend and the password flags go with --database-location")
 	}
-	cx, cancel := offlineCtx()
+	cx, cancel := o.offline()
 	defer cancel()
 	if sub == "export" {
 		path := pos[0]

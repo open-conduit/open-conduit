@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/internal/cli"
+	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/internal/management"
 )
 
@@ -24,7 +25,7 @@ const startReportEvery = 30 * time.Second
 
 // snapshotStages matches the directories a bundle is composed or checked in,
 // which a start that holds the state clears when a stopped one left them.
-const snapshotStages = ".conduit-snapshot-*"
+const snapshotStages = localfs.StageScratch + "*"
 
 // startProgress is what the start is doing now.
 type startProgress struct {
@@ -159,11 +160,14 @@ func (d *daemon) answering(api http.Handler) http.Handler {
 }
 
 // clearStages removes the staging directories a bundle interrupted by a crash
-// left in dir. The caller holds the state, so no bundle is being written.
+// left in dir. The caller holds the state, so it is writing no bundle; a command
+// that needs no state, such as a fetch, may be.
 func clearStages(dir string) {
 	if stale, err := filepath.Glob(filepath.Join(dir, snapshotStages)); err == nil {
 		for _, p := range stale {
-			_ = os.RemoveAll(p)
+			if !localfs.InUse(p) {
+				_ = os.RemoveAll(p)
+			}
 		}
 	}
 }
@@ -173,7 +177,7 @@ func stagedSize(dir string) int64 {
 	var total int64
 	if stages, err := filepath.Glob(filepath.Join(dir, snapshotStages)); err == nil {
 		for _, p := range stages {
-			total += treeSize(p)
+			total += localfs.TreeSize(p)
 		}
 	}
 	return total
@@ -188,5 +192,5 @@ func bundleSize(stateDir string, c coordination) (size int64, whole bool) {
 			size, whole = info.Size(), true
 		}
 	}
-	return size + treeSize(filepath.Join(stateDir, "artifacts")), whole
+	return size + localfs.TreeSize(filepath.Join(stateDir, "artifacts")), whole
 }

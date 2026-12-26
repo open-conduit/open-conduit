@@ -564,11 +564,12 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 	if err != nil {
 		return err
 	}
-	private, err := os.MkdirTemp(parent, ".conduit-snapshot-")
+	scratch, err := localfs.NewScratch(parent, localfs.StageScratch)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(private)
+	defer scratch.Remove()
+	private := scratch.Path
 	database := filepath.Join(private, snapshotName)
 	hash, err := copyDigest(ctx, filepath.Join(bundle, snapshotName), database)
 	if err != nil {
@@ -957,15 +958,19 @@ func publish(ctx context.Context, destination string, create func(string) error)
 		return false, fmt.Errorf("backup: destination already exists")
 	}
 	parent := filepath.Dir(destination)
-	stage, err := os.MkdirTemp(parent, ".conduit-snapshot-")
+	scratch, err := localfs.NewScratch(parent, localfs.StageScratch)
 	if err != nil {
 		return false, err
 	}
-	defer os.RemoveAll(stage)
+	defer scratch.Remove()
+	stage := scratch.Path
 	if err := create(stage); err != nil {
 		return false, err
 	}
 	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := scratch.Unmark(); err != nil {
 		return false, err
 	}
 	if err := syncDirectory(stage); err != nil {

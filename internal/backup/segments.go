@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -80,20 +81,23 @@ func SegmentNames(bundle string) ([]string, error) {
 	return names, nil
 }
 
-// publishPart moves dir to name in parent. The name is the content, so an
+// publishPart moves scratch to name in parent. The name is the content, so an
 // intact copy already there is the same part; a damaged one is replaced.
-func publishPart(ctx context.Context, parent, name, dir string) error {
+func publishPart(ctx context.Context, parent, name string, scratch *localfs.Scratch) error {
 	if HoldsPart(ctx, parent, name) {
-		return os.RemoveAll(dir)
+		return scratch.Remove()
 	}
 	target := filepath.Join(parent, name)
 	if err := os.RemoveAll(target); err != nil {
 		return err
 	}
-	if err := syncDirectory(dir); err != nil {
+	if err := scratch.Unmark(); err != nil {
 		return err
 	}
-	if err := os.Rename(dir, target); err != nil {
+	if err := syncDirectory(scratch.Path); err != nil {
+		return err
+	}
+	if err := os.Rename(scratch.Path, target); err != nil {
 		return err
 	}
 	return syncParent(parent)
@@ -322,25 +326,26 @@ func encodeRecord(a domain.AcceptedEvent) ([]byte, error) {
 // segmentWriter builds one segment in a private staging directory, named like
 // a bundle's stage so one a crash leaves is cleared with them.
 type segmentWriter struct {
-	parent, dir string
-	file        *os.File
-	buffered    *bufio.Writer
-	hash        hash.Hash
-	records     uint64
+	parent   string
+	scratch  *localfs.Scratch
+	file     *os.File
+	buffered *bufio.Writer
+	hash     hash.Hash
+	records  uint64
 }
 
 func newSegmentWriter(parent string) (*segmentWriter, error) {
-	dir, err := os.MkdirTemp(parent, ".conduit-snapshot-")
+	scratch, err := localfs.NewScratch(parent, localfs.StageScratch)
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, ArchiveFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(filepath.Join(scratch.Path, ArchiveFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		os.RemoveAll(dir)
+		scratch.Remove()
 		return nil, err
 	}
 	h := sha256.New()
-	return &segmentWriter{parent: parent, dir: dir, file: f, hash: h, buffered: bufio.NewWriter(io.MultiWriter(f, h))}, nil
+	return &segmentWriter{parent: parent, scratch: scratch, file: f, hash: h, buffered: bufio.NewWriter(io.MultiWriter(f, h))}, nil
 }
 
 func (w *segmentWriter) add(line []byte) error {
@@ -351,16 +356,12 @@ func (w *segmentWriter) add(line []byte) error {
 
 func (w *segmentWriter) abort() {
 	w.file.Close()
-	os.RemoveAll(w.dir)
+	w.scratch.Remove()
 }
 
 // finish makes the segment durable and publishes it.
 func (w *segmentWriter) finish(ctx context.Context) (_ segmentEntry, err error) {
-	defer func() {
-		if err != nil {
-			os.RemoveAll(w.dir)
-		}
-	}()
+	defer w.scratch.Remove()
 	if err := w.buffered.Flush(); err != nil {
 		w.file.Close()
 		return segmentEntry{}, err
@@ -373,7 +374,7 @@ func (w *segmentWriter) finish(ctx context.Context) (_ segmentEntry, err error) 
 		return segmentEntry{}, err
 	}
 	s := segmentEntry{SHA256: hex.EncodeToString(w.hash.Sum(nil)), Records: w.records}
-	if err := publishPart(ctx, w.parent, s.name(), w.dir); err != nil {
+	if err := publishPart(ctx, w.parent, s.name(), w.scratch); err != nil {
 		return segmentEntry{}, err
 	}
 	return s, nil

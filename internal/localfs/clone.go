@@ -33,12 +33,15 @@ func CopyPrivate(ctx context.Context, source, destination string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, contextReader{ctx, in})
+	_, err = io.Copy(out, ContextReader(ctx, in))
 	if err = errors.Join(err, out.Close()); err != nil {
 		return errors.Join(err, os.Remove(destination))
 	}
 	return nil
 }
+
+// ContextReader reads r until ctx ends, so a long copy can be stopped.
+func ContextReader(ctx context.Context, r io.Reader) io.Reader { return contextReader{ctx, r} }
 
 type contextReader struct {
 	ctx context.Context

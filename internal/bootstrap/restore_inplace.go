@@ -370,13 +370,13 @@ func namedArchive(stateDir string, e *archiveChoice) bool {
 // journalled swap.
 func removeStaleStages(stateDir string) ([]string, error) {
 	var removed []string
-	for _, pattern := range []string{".restore-*", ".conduit-snapshot-*"} {
+	for _, pattern := range []string{".restore-*", snapshotStages} {
 		matches, err := filepath.Glob(filepath.Join(stateDir, pattern))
 		if err != nil {
 			return removed, err
 		}
 		for _, m := range matches {
-			if info, err := os.Lstat(m); err != nil || !info.IsDir() {
+			if info, err := os.Lstat(m); err != nil || !info.IsDir() || localfs.InUse(m) {
 				continue
 			}
 			if err := os.RemoveAll(m); err != nil {
