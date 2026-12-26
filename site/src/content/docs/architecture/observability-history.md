@@ -241,6 +241,7 @@ The core checks include:
 | `resource_holds` | Ended attempts not known to have stopped, and the Work each blocks. |
 | `retention` | Expired attempts with something left to release. |
 | `routing` | Events unrouted for over ten minutes ([route failures](../routing-lifecycle/#route-failures)). |
+| `failed_routes` | Events that never reached open Work in the last seven days because their route failed, each with its type and the route ([route failures](../routing-lifecycle/#route-failures)). |
 | `waits` | Open Work that nothing can carry on ([timers and waits](../timers-waits/#resume-and-continuation)). |
 | `budgets` | Work held over its budget. |
 | `usage_limits` | Work held because its account is at its [usage limit](../execution-scheduling/#usage-limits), and when each is next tried. |

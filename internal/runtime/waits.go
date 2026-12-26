@@ -872,19 +872,28 @@ func heardAnyway(meta waitMetadata, a domain.AcceptedEvent) bool {
 	return timeoutMatches(meta, a) || a.Event.Source == subscriptionSource || a.Event.Source == domain.LineageSource && addressedEvent(a.Event)
 }
 
-// notInput reports whether a has been decided to be no input of its Work's, so
-// that no Wait is judged on it: a route only attached its keys (DeliverNone), an
-// operator skipped it, or routing gave up on it. Giving up says nothing of news
-// no route could have refused. That no route took it (extension.Skip) keeps it
-// from no Wait.
-func notInput(meta waitMetadata, a domain.AcceptedEvent) bool {
+// notInputInTx reports whether a has been decided to be no input of its Work's,
+// so that no Wait is judged on it: a route only attached its keys (DeliverNone),
+// an operator skipped it, or routing gave up on it. A Wait for one given up on
+// ends with the news of that instead (domain.TypeInputFailed). An earlier release
+// gave up without telling the Work: a Wait then still hears what no route could
+// have refused, or it would wait for good. That no route took it (extension.Skip)
+// keeps it from no Wait.
+func notInputInTx(tx storage.Tx, meta waitMetadata, a domain.AcceptedEvent) (bool, error) {
 	switch a.Disposition {
 	case extension.DispositionAttach, DispositionSkipped:
-		return true
+		return true, nil
 	case DispositionFailed:
-		return !heardAnyway(meta, a)
+		if !heardAnyway(meta, a) {
+			return true, nil
+		}
+		_, err := tx.Event(inputFailedID(a.Event.ID))
+		if errors.Is(err, storage.ErrNotFound) {
+			return false, nil
+		}
+		return true, err
 	}
-	return false
+	return false, nil
 }
 
 // awaitedInTx reports whether a Wait of work's would have taken a, an Event set
@@ -1249,8 +1258,8 @@ func advanceWaitScanInTx(tx storage.Tx, id domain.ID, meta *waitMetadata, throug
 // waitWinnerInTx picks, without writing, the first input that wakes wait, in
 // acceptance order: a candidate that matches it, its timeout, queued input
 // whose route wakes the Work from any Wait, or queued input that matches it
-// and whose route answered late (QueuedInput.Late). It is empty when there is
-// none.
+// and whose route answered late, or that says one it matches was given up on
+// (QueuedInput.Late). It is empty when there is none.
 func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work domain.Work, inherited []domain.CorrelationKey, all []domain.AcceptedEvent) (domain.AcceptedEvent, error) {
 	matched, err := waitMatchInTx(tx, wait, meta, work, inherited, all)
 	if err != nil {
@@ -1269,6 +1278,9 @@ func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work dom
 		if !wakes && in.Late {
 			a, err := tx.Event(in.EventID)
 			if err != nil {
+				return domain.AcceptedEvent{}, err
+			}
+			if a, err = awaitedAsInTx(tx, a); err != nil {
 				return domain.AcceptedEvent{}, err
 			}
 			wakes = waitSelects(wait, asSuccessorInput(inherited, work, a))
@@ -1290,7 +1302,9 @@ func waitMatchInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work doma
 		if !waitMatches(wait, asSuccessorInput(inherited, work, a)) && !timeoutMatches(meta, a) {
 			continue
 		}
-		if notInput(meta, a) {
+		if not, er := notInputInTx(tx, meta, a); er != nil {
+			return domain.AcceptedEvent{}, er
+		} else if not {
 			continue
 		}
 		if due, er := answerDueInTx(tx, wait, meta, a); er != nil {
@@ -2142,7 +2156,11 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 	if err != nil {
 		return false, err
 	}
-	matches := waitMatches(active, asSuccessorInput(inherited, work, a)) || timeoutMatches(meta, a)
+	asked, err := awaitedAsInTx(tx, a)
+	if err != nil {
+		return false, err
+	}
+	matches := waitMatches(active, asSuccessorInput(inherited, work, a)) || timeoutMatches(meta, a) || toldFailed(a.Event) && waitSelects(active, asSuccessorInput(inherited, work, asked))
 	anyway := matches && heardAnyway(meta, a)
 	if answer.failed != nil && !anyway {
 		return false, answer.failed
@@ -2151,7 +2169,7 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 	if err != nil {
 		return false, err
 	}
-	late = late || setAside(a)
+	late = late || setAside(a) || toldFailed(a.Event)
 	if late && answer.skip != nil && !matches {
 		return true, settleUnmatchedInTx(tx, *answer.skip, work.ID)
 	}

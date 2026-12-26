@@ -128,6 +128,14 @@ func TestARouteThatFailedWaitingWorkIsAskedAgain(t *testing.T) {
 					t.Errorf("logged %s\nwant   %s", got[i], want[i])
 				}
 			}
+			var told []domain.AcceptedEvent
+			runtimetest.Read(t, f, func(tx storage.Tx) (err error) {
+				told, err = tx.TypeEvents(domain.TypeInputFailed, nil, 0, 0)
+				return err
+			})
+			if gaveUp := tc.last != ""; gaveUp != (len(told) == 1 && told[0].Routed && told[0].RoutedWorkID == "work/quiet") {
+				t.Errorf("the Work is told %+v", told)
+			}
 			if code := d.reportedCode("route", "person"); code != "" {
 				t.Errorf("still reported as %s", code)
 			}

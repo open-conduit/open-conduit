@@ -47,6 +47,10 @@ A new configuration is tried at once.
 An Event for a route whose package failed to start is kept until the package runs, however long that takes, and is then routed.
 
 An Event routing gives up on is recorded as `failed` in its Work's history, and the Work takes its later input.
+The Work is never given that Event, because no route said that it may have it.
+Its next turn is told instead, with a `core.work.input.failed` Event that has the failed Event's `type`, its `sequence` and the `reason`, the code the route failed with.
+It has nothing the failed Event carried.
+A Wait that the failed Event matches ends with that `core.work.input.failed` Event, so Work never waits for good for something that won't come, such as the end of child Work.
 
 While Work is waiting, a failing route holds up nothing else.
 The Event is recorded as `unanswered` in the Work's history, and later input, the Wait's timeout and its dependencies carry on without it.
@@ -59,7 +63,7 @@ The failure delays what happens to the Event and never changes it:
 
 News of the Work's own children and resources is the exception: no route can refuse it, so it wakes a Wait that matches it at once.
 
-`open-conduit doctor` warns about Events that stay unrouted.
+`open-conduit doctor` warns about Events that stay unrouted (`routing`), and names those routing gave up on in the last seven days for Work that is still open, with the route that failed (`failed_routes`).
 To act on one:
 
 - `open-conduit events skip ID` settles an unrouted Event without asking its routes again.

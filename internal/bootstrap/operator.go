@@ -503,7 +503,7 @@ func (d *daemon) reportedDetail(kind, subject string) string {
 }
 
 // daemonChecks are the doctor checks only a running daemon makes.
-var daemonChecks = []string{"storage", "executions", "lease_recovery", "resource_holds", "retention", "routing", "waits", "budgets", "usage_limits", "disabled_scopes", "reconcile_lag", "bindings", "connections", "secrets", "pinned_executors", "toolbelt", "telemetry", "backup_destinations", "recovery_point", "github", "linear", "jira", "bitbucket", "slack", "posthog", "webhooks", "schedule", "resources", "runtime_diagnostics", "introspection", "extensions"}
+var daemonChecks = []string{"storage", "executions", "lease_recovery", "resource_holds", "retention", "routing", "failed_routes", "waits", "budgets", "usage_limits", "disabled_scopes", "reconcile_lag", "bindings", "connections", "secrets", "pinned_executors", "toolbelt", "telemetry", "backup_destinations", "recovery_point", "github", "linear", "jira", "bitbucket", "slack", "posthog", "webhooks", "schedule", "resources", "runtime_diagnostics", "introspection", "extensions"}
 
 // OfflineChecks are the doctor checks that need no daemon: the config file
 // validated against the same registrations `serve` uses, the first-party

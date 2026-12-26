@@ -147,3 +147,11 @@ func TestRenderResourceSettled(t *testing.T) {
 		t.Errorf("rendered as %q", got)
 	}
 }
+
+// An agent is told in words that an event for its Work never reached it.
+func TestRenderInputFailed(t *testing.T) {
+	got := RenderEvents([]domain.Event{{Type: domain.TypeInputFailed, Source: domain.LineageSource, Data: domain.Payload{Schema: domain.SchemaInputFailed, Data: []byte(`{"type":"core.work.child.ended","sequence":12,"reason":"handler_failed"}`)}}})
+	if !strings.Contains(got, "An event didn't reach you: `core.work.child.ended`") || strings.Contains(got, "{") {
+		t.Errorf("rendered as %q", got)
+	}
+}

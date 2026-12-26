@@ -104,9 +104,9 @@ type QueuedInput struct {
 	// (extension.RouteDecision.Wake).
 	Wake bool `json:",omitempty"`
 	// Late marks input whose route failed at first and answered only once the
-	// Work might have moved past it (storage.Tx.SetAside). No turn has read
-	// it, so a Wait it matches takes it though it is from before the Wait's
-	// boundary.
+	// Work might have moved past it (storage.Tx.SetAside), and news that a route
+	// never did (domain.TypeInputFailed). No turn has read it, so a Wait it
+	// matches takes it though it is from before the Wait's boundary.
 	Late bool `json:",omitempty"`
 	// Finishing marks input that asks for no more work
 	// (extension.RouteDecision.Finishing).
@@ -403,13 +403,14 @@ func orderedInputTo(tx storage.Tx, w domain.Work, before uint64) ([]domain.Accep
 }
 
 // addressedEvent reports whether e is input for the Work it names without
-// a route: an operator's Event (not a core type), a child's end or report, or
-// how something the Work asked to have made went.
+// a route: an operator's Event (not a core type), a child's end or report, how
+// something the Work asked to have made went, or that an Event for it was given
+// up on.
 func addressedEvent(e domain.Event) bool {
 	if e.Source == ManualSource {
 		return !strings.HasPrefix(e.Type, "core.")
 	}
-	return e.Source == domain.LineageSource && (domain.IsChildNews(e.Type) || e.Type == domain.TypeResourceSettled)
+	return e.Source == domain.LineageSource && (domain.IsChildNews(e.Type) || e.Type == domain.TypeResourceSettled || toldFailed(e))
 }
 
 // rebindNamespace holds each Work's last operator rebind (Control.Rebind),
@@ -691,7 +692,13 @@ func (r *Router) binding(scope domain.Scope, name string) (RouteBinding, error) 
 // when set, sees each route's decision as it is made (a route trace).
 func (r *Router) evaluate(ctx context.Context, s routeSnapshot, record func(domain.Route, extension.RouteDecision)) (p routePlan, err error) {
 	p.event = s.event
-	for _, route := range s.routes {
+	routes := s.routes
+	if toldFailed(s.event.Event) {
+		// The host's own word that a route failed, for the Work it names: no
+		// route has a say in it, least of all the one that failed.
+		routes = nil
+	}
+	for _, route := range routes {
 		id := s.event.Event.ID
 		h := r.options.Handlers[route.Handler]
 		if h == nil {
@@ -1385,7 +1392,7 @@ func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.
 			}
 		}
 		if rec.Policy != "drop" {
-			input := QueuedInput{EventID: p.event.Event.ID, Sequence: p.event.Sequence, Binding: route.Binding, Wake: p.decision.Wake, Late: setAside(p.event), Finishing: p.decision.Finishing, Topic: topicKey(p.event.Event.Source, p.decision.Topic)}
+			input := QueuedInput{EventID: p.event.Event.ID, Sequence: p.event.Sequence, Binding: route.Binding, Wake: p.decision.Wake, Late: setAside(p.event) || toldFailed(p.event.Event), Finishing: p.decision.Finishing, Topic: topicKey(p.event.Event.Source, p.decision.Topic)}
 			if err := putJSON(tx, queueNamespace, queueKey(w.ID, p.event.Sequence), input); err != nil {
 				return err
 			}

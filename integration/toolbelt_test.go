@@ -834,6 +834,80 @@ func TestProductionToolbeltRefusesAWaitNoChildCanEnd(t *testing.T) {
 	})
 }
 
+// A parent never waits for good on a child that has ended, though the route for
+// that news fails: its wait ends with the news of the failure, and once its turn
+// has read that, a wait no child can end is refused as ever.
+func TestAParentHearsThatItsChildsEndFailed(t *testing.T) {
+	ctx := context.Background()
+	h := newToolbeltHarnessRouting(t, "persistent", routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+		if in.Event.Event.Type == domain.TypeChildEnded {
+			return extension.RouteDecision{}, extension.ErrInvalid
+		}
+		return routingDecision(in)
+	}))
+	childEnd := extension.ToolCall{Operation: extension.Wait, Wait: &extension.WaitRequest{Match: domain.EventMatch{Types: []string{domain.TypeChildEnded}}}}
+	child := domain.Work{Kind: "fixture.child"}
+	asked, err := h.belt.Call(ctx, h.token, extension.ToolCall{Operation: extension.CreateWork, Child: &child})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.belt.Call(ctx, h.token, extension.ToolCall{Operation: extension.CancelWork, Cancel: &extension.CancelRequest{Work: asked.Work.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	router := h.f.Driver.(*schedulerDriver).Router
+	var ended domain.AcceptedEvent
+	routingRead(t, h.f, func(tx storage.Tx) (err error) {
+		ended, err = tx.EventByDelivery(domain.LineageSource, "child-ended/"+string(asked.Work.ID))
+		return err
+	})
+	if re := routeErr(t, router.Route(ctx, ended.Event.ID)); !re.DeadLettered {
+		t.Fatalf("control: its route didn't fail for good: %+v", re)
+	}
+	out, err := h.belt.Call(ctx, h.token, childEnd)
+	if err != nil || out.Wait == nil {
+		t.Fatalf("the wait for the child's end: %v", err)
+	}
+	if err = h.scheduler.Complete(ctx, h.attempt.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}}); err != nil {
+		t.Fatal(err)
+	}
+	var told domain.AcceptedEvent
+	routingRead(t, h.f, func(tx storage.Tx) error {
+		all, err := tx.TypeEvents(domain.TypeInputFailed, nil, 0, 0)
+		if err == nil && len(all) != 1 {
+			t.Fatalf("the parent is told %d times", len(all))
+		}
+		if err == nil {
+			told = all[0]
+		}
+		return err
+	})
+	if err = router.Route(ctx, told.Event.ID); err != nil {
+		t.Fatal(err)
+	}
+	routingRead(t, h.f, func(tx storage.Tx) error {
+		wait, err := tx.Wait(out.Wait.ID)
+		if err == nil && (wait.State != domain.WaitWoken || wait.WakeEventID != told.Event.ID) {
+			t.Fatalf("the parent's wait is %s by %q", wait.State, wait.WakeEventID)
+		}
+		return err
+	})
+	next, err := h.scheduler.Start(ctx, "work/item")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in := next.Request.Inputs; len(in) != 1 || in[0].ID != told.Event.ID || strings.Contains(string(in[0].Data.Data), string(asked.Work.ID)) {
+		t.Fatalf("the next turn reads %+v", in)
+	}
+	token, err := h.belt.Issue(ctx, extension.Authority{ScopeID: "routing-scope", WorkID: "work/item", ExecutionID: next.Lease.ExecutionID, Lease: next.Lease, ExpiresAt: h.f.Clock.Now().Add(time.Minute), Operations: allToolbeltOperations()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oe *extension.OperationError
+	if _, err = h.belt.Call(ctx, token, childEnd); !errors.As(err, &oe) || oe.Code != runtime.CodeNoChildInProgress {
+		t.Fatalf("a second wait for the child's end: %v", err)
+	}
+}
+
 func TestProductionToolbeltDeclaredWaitRegistersAfterSegmentFinishes(t *testing.T) {
 	h := newToolbeltHarness(t, "reopen")
 	ctx := context.Background()

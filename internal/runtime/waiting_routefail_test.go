@@ -639,9 +639,35 @@ func TestAnEventIsJudgedByTheWaitThatWasOpen(t *testing.T) {
 	}
 }
 
+// told routes the news that id was given up on, as the daemon's next pass does,
+// and is that news. It says which Event it was and why, and nothing it carried.
+func (w *lateWork) told(id domain.ID, reason string) domain.ID {
+	w.t.Helper()
+	var news domain.AcceptedEvent
+	w.read(func(tx storage.Tx) error {
+		all, err := tx.TypeEvents(domain.TypeInputFailed, nil, 0, 0)
+		if err != nil {
+			return err
+		}
+		if len(all) != 1 {
+			return fmt.Errorf("the Work is told %d times", len(all))
+		}
+		news = all[0]
+		return nil
+	})
+	failed := w.event(id)
+	want := fmt.Sprintf(`{"type":%q,"sequence":%d,"reason":%q}`, failed.Event.Type, failed.Sequence, reason)
+	if e := news.Event; string(e.Data.Data) != want || e.Data.Schema != domain.SchemaInputFailed || e.CausationID != id || e.WorkID != lateWorkID || e.CorrelationKey != nil {
+		w.t.Fatalf("the Work is told %+v with %s, want %s", e, e.Data.Data, want)
+	}
+	requireRoute(w.t, w.driver, news.Event.ID)
+	return news.Event.ID
+}
+
 // A route that never answers is given up on as for any other Work: the Event is
-// in the history as failed, and the Work is never given it. A failure that
-// asking again can't mend is given up on at once.
+// in the history as failed, and the Work is never given it. A Wait for it ends
+// with the news that it failed. A failure that asking again can't mend is given up
+// on at once.
 func TestARouteThatNeverAnswersIsGivenUpOn(t *testing.T) {
 	w := newLateWork(t, failsFor(map[domain.ID]int{"person/1": always}))
 	wait := w.park(false, "fixture.applied")
@@ -668,7 +694,7 @@ func TestARouteThatNeverAnswersIsGivenUpOn(t *testing.T) {
 	if err != nil || rec.WorkID != lateWorkID || rec.Route != "default" || rec.Reason != runtime.RouteHandlerFailed || rec.Error != errRouteBusy.Error() || rec.Attempts != runtime.DefaultMaxRouteFailures {
 		t.Fatalf("the record doesn't say why: %+v %v", rec, err)
 	}
-	w.wokenBy(wait, "")
+	w.wokenBy(wait, w.told("person/1", runtime.RouteHandlerFailed))
 
 	w = newLateWork(t, func(id domain.ID) error {
 		if id == "broken" {
@@ -685,7 +711,219 @@ func TestARouteThatNeverAnswersIsGivenUpOn(t *testing.T) {
 	if a := w.event("broken"); a.Disposition != runtime.DispositionFailed || a.RoutedWorkID != lateWorkID {
 		t.Fatalf("a broken route: %+v", a)
 	}
-	w.wokenBy(wait, "")
+	w.wokenBy(wait, w.told("broken", runtime.RouteHandlerInvalid))
+}
+
+// Work is told of an Event for it that routing gave up on, wherever the Work was
+// by then, and is never given the Event itself: no route said that it may have
+// it. The news wakes only a Wait for that Event, which would otherwise wait for
+// good, and a turn otherwise reads it with its next input. No route is asked
+// about the news, or it would fail as the Event did.
+func TestWorkIsToldOfAnEventItNeverGets(t *testing.T) {
+	const id domain.ID = "lost"
+	for _, typ := range []string{domain.TypeChildEnded, domain.TypeChildReported, domain.TypeResourceSettled, "fixture.applied"} {
+		for _, tc := range []struct {
+			name    string
+			arrives string // "wait", for something else, or "turn"
+			broken  bool   // the first failure is for good
+			later   string // the Wait the Work begins for it once its route has failed: from what the turn was "given", or the "newest" Event, or that once the news had been routed ("told")
+		}{
+			{"waiting for something else", "wait", false, ""},
+			{"waiting for something else, for good at once", "wait", true, ""},
+			{"then waiting for it", "wait", false, "newest"},
+			{"in a turn", "turn", false, ""},
+			{"in a turn, for good at once", "turn", true, ""},
+			{"in a turn that then waits for it", "turn", false, "newest"},
+			{"in a turn, for good at once, that then waits for it", "turn", true, "given"},
+			{"in a turn, for good at once, that then waits for it from now", "turn", true, "newest"},
+			{"in a turn it had the news in, that then waits for it from now", "turn", true, "told"},
+		} {
+			t.Run(typ+" "+tc.name, func(t *testing.T) {
+				cause, reason := errRouteBusy, runtime.RouteHandlerFailed
+				if tc.broken {
+					cause, reason = extension.ErrInvalid, runtime.RouteHandlerInvalid
+				}
+				w := newLateWork(t, func(e domain.ID) error {
+					if e == id {
+						return cause
+					}
+					if strings.HasPrefix(string(e), "input-failed/") {
+						t.Errorf("a route was asked about the news, %s", e)
+					}
+					return nil
+				})
+				given := w.latest()
+				var wait domain.ID
+				if tc.arrives == "wait" {
+					wait = w.park(false, "fixture.other")
+				}
+				w.accept(string(id), typ)
+				waitForIt := func() {
+					switch {
+					case tc.later == "":
+						return
+					case tc.arrives == "wait":
+						w.accept("other", "fixture.other")
+						requireRoute(t, w.driver, "other")
+						w.start()
+					}
+					switch tc.later {
+					case "given":
+						wait = w.parkAfter(given, false, typ)
+					case "told":
+						w.told(id, reason)
+						fallthrough
+					default:
+						wait = w.park(false, typ)
+					}
+				}
+				for {
+					var re *runtime.RouteError
+					if err := w.driver.Route(id); !errors.As(err, &re) || !errors.Is(err, cause) || re.Backoff {
+						t.Fatalf("its route: %+v", err)
+					}
+					if re.Attempts == 1 {
+						waitForIt()
+					}
+					if re.DeadLettered {
+						break
+					}
+					if tc.later != "" {
+						w.wokenBy(wait, "")
+					}
+					w.f.Clock.Advance(runtime.DefaultRouteFailureWindow / 4)
+				}
+				news := w.told(id, reason)
+				if a := w.event(id); !a.Routed || a.Disposition != runtime.DispositionFailed || a.RoutedWorkID != lateWorkID || !w.history(id) {
+					t.Fatalf("the Event is %+v", a)
+				}
+				want := []domain.ID{news}
+				switch {
+				case tc.later != "":
+					w.wokenBy(wait, news)
+				case tc.arrives == "wait":
+					w.wokenBy(wait, "") // it waits for something else
+					w.accept("other", "fixture.other")
+					requireRoute(t, w.driver, "other")
+					w.wokenBy(wait, "other")
+					want = append(want, "other")
+				case !tc.broken:
+					// Its turn's lease ran out as the route was retried.
+					if got := w.queued(); !slices.Equal(got, want) {
+						t.Fatalf("the next turn would read %v, want %v", got, want)
+					}
+					return
+				default:
+					if err := w.driver.Scheduler.Complete(t.Context(), w.lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := w.start(); !slices.Equal(got, want) {
+					t.Fatalf("the next turn reads %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
+// Work that has ended by the time routing gives up is told nothing.
+func TestFinishedWorkIsNotToldOfAFailedEvent(t *testing.T) {
+	w := newLateWork(t, failsFor(map[domain.ID]int{"lost": always}))
+	w.accept("lost", domain.TypeChildReported)
+	w.fail("lost", 1)
+	control, err := runtime.NewControl(w.f.Store, w.f.Clock.Now, w.driver.Router, w.driver.Scheduler, runtime.CausalLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var work domain.Work
+	w.read(func(tx storage.Tx) (err error) { work, err = tx.Work(lateWorkID); return err })
+	if _, err := control.CancelWork(t.Context(), lateWorkID, work.Revision, "stop", "cancel"); err != nil {
+		t.Fatal(err)
+	}
+	for range runtime.DefaultMaxRouteFailures {
+		w.f.Clock.Advance(runtime.DefaultRouteFailureWindow)
+		_ = w.driver.Route("lost")
+	}
+	if a := w.event("lost"); !a.Routed {
+		t.Fatalf("control: still being routed: %+v", a)
+	}
+	w.read(func(tx storage.Tx) error {
+		all, err := tx.TypeEvents(domain.TypeInputFailed, nil, 0, 0)
+		if err == nil && len(all) != 0 {
+			t.Errorf("told %+v", all)
+		}
+		return err
+	})
+}
+
+// An earlier release gave up on a child's end without telling the parent. A Wait
+// for it that begins now still ends, or the parent would wait for good.
+func TestAWaitEndsForWhatAnEarlierReleaseGaveUpOn(t *testing.T) {
+	w := newLateWork(t, failsFor(nil))
+	given := w.latest()
+	w.accept("child-ended", domain.TypeChildEnded)
+	if err := w.f.Store.Transact(t.Context(), storage.Guard{Now: w.f.Clock.Now()}, func(tx storage.Tx) error {
+		return tx.MarkRouted("child-ended", lateWorkID, runtime.DispositionFailed)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.wokenBy(w.parkAfter(given, false, domain.TypeChildEnded), "child-ended")
+}
+
+// doctor names an Event routing gave up on, its type and the route that failed,
+// while the Work that missed it is open, until an operator sends it again or a
+// week has passed.
+func TestDoctorNamesAnEventItsWorkNeverGot(t *testing.T) {
+	for _, clears := range []string{"rerouted", "ended", "a week later"} {
+		t.Run(clears, func(t *testing.T) {
+			w := newLateWork(t, func(e domain.ID) error {
+				if e == "lost" {
+					return fmt.Errorf("%w: no such field", extension.ErrInvalid)
+				}
+				return nil
+			})
+			check := func() runtime.Check {
+				t.Helper()
+				for _, c := range runtime.Diagnose(t.Context(), w.f.Store, w.f.Clock.Now(), runtime.DoctorOptions{}) {
+					if c.Name == "failed_routes" {
+						return c
+					}
+				}
+				t.Fatal("doctor makes no failed_routes check")
+				return runtime.Check{}
+			}
+			if c := check(); c.Status != runtime.CheckOK {
+				t.Fatalf("control: %+v", c)
+			}
+			w.park(false, "fixture.other")
+			w.accept("lost", domain.TypeChildEnded)
+			_ = w.driver.Route("lost")
+			want := "lost (core.work.child.ended) for work/thread: route default failed 1 time(s), last handler_invalid: invalid extension contract: no such field"
+			if c := check(); c.Status != runtime.CheckWarn || c.Code != "events_given_up_on" || !slices.Equal(c.Items, []string{want}) {
+				t.Fatalf("doctor says %+v, want %s", c, want)
+			}
+			control, err := runtime.NewControl(w.f.Store, w.f.Clock.Now, w.driver.Router, w.driver.Scheduler, runtime.CausalLimits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch clears {
+			case "rerouted":
+				_, _, err = control.RerouteEvent(t.Context(), "lost", "fixed", "again")
+			case "ended":
+				var work domain.Work
+				w.read(func(tx storage.Tx) (err error) { work, err = tx.Work(lateWorkID); return err })
+				_, err = control.CancelWork(t.Context(), lateWorkID, work.Revision, "stop", "cancel")
+			default:
+				w.f.Clock.Advance(8 * 24 * time.Hour)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c := check(); c.Status != runtime.CheckOK {
+				t.Fatalf("doctor still says %+v", c)
+			}
+		})
+	}
 }
 
 // News of the Work's own children wakes the Wait that asks for it whatever a
