@@ -54,7 +54,8 @@ type Config struct {
 	// over the playbooks' own (modelprovider.DefaultAsks).
 	Asks modelprovider.Asks `json:"asks,omitempty"`
 	// Branch is the optional workspace branch template ({key}, {number},
-	// {work}) requested from a `work` resource.
+	// {work}) requested from a `work` resource. Its {key} is the item
+	// the Work is on (extension.ItemOf).
 	Branch string `json:"branch,omitempty"`
 	// WorkspaceMode is the resource mode requested (default "work": a
 	// session's transcript is tied to its working directory).

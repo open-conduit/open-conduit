@@ -131,11 +131,13 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 	}
 	source := e.Source
 	if e.Type == t.ClaimRequested {
-		// Only an operator claims by hand; the key names the entry's issue.
+		// Only an operator claims by hand. The key is the one the issue's news
+		// carries, its current generation included, so the Work hears it; a
+		// later claim's own key (claimKey) is none.
 		if e.Source != ManualSource || e.CorrelationKey == nil {
 			return extension.Skip("a claim comes only from an operator"), nil
 		}
-		if _, generation, ok := ParseIssueKey(e.CorrelationKey.ExternalID); !ok || generation != "" {
+		if key, generation, ok := ParseIssueKey(e.CorrelationKey.ExternalID); !ok || IssueKey(key, generation) != e.CorrelationKey.ExternalID {
 			return extension.Skip("a claim names an issue key"), nil
 		}
 		source = e.CorrelationKey.Source
@@ -148,11 +150,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		return extension.Skip("the event names no issue"), nil
 	}
 	if e.Type == t.ClaimRequested {
-		// A manual claim overrides labels and match; it never feeds existing Work.
-		if in.Work != nil {
-			return extension.Skip("the issue already has Work"), nil
-		}
-		return extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), Reason: "claimed by hand"}, nil
+		return r.claim(in), nil
 	}
 	if in.Work == nil {
 		if e.Type != t.IssueOpen || e.Data.Schema != t.SchemaIssue {
@@ -177,7 +175,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 				return extension.Skip("the issue does not fit this route's match"), nil
 			}
 		}
-		return extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), Reason: "an open issue the labels and its author admit", Display: r.display(p)}, nil
+		return extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), Reason: "an open issue the labels and its author admit", Display: r.display(p), Context: r.onIssue(*e.CorrelationKey)}, nil
 	}
 	switch e.Type {
 	case t.IssueClosed:

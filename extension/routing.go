@@ -43,8 +43,8 @@ type RouteInput struct {
 // holds is unchanged, the same input gives the same Display.
 // Context, like CreateID and Kind, applies only to Work the match creates:
 // it is the new Work's context (what read_context returns, and what an
-// executor reads per Work, such as a chosen model). It never changes an
-// existing Work's context.
+// executor reads per Work, such as a chosen model or the item the Work is on,
+// ItemContext). It never changes an existing Work's context.
 type RouteDecision struct {
 	Match      bool
 	CreateID   domain.ID

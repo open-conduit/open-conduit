@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
@@ -41,7 +42,8 @@ type Config struct {
 	// Asks says which statuses leave the Work with a person and for what,
 	// over the playbooks' own (modelprovider.DefaultAsks).
 	Asks modelprovider.Asks `json:"asks,omitempty"`
-	// Branch and WorkspaceMode are the workspace request.
+	// Branch and WorkspaceMode are the workspace request. Branch's {key} is
+	// the item the Work is on (extension.ItemOf).
 	Branch        string `json:"branch,omitempty"`
 	WorkspaceMode string `json:"workspace_mode,omitempty"`
 	// Dir is an absolute folder a workspace-free binding's sessions run in.
@@ -341,7 +343,7 @@ func Playbook(raw json.RawMessage) string {
 	return c.Playbook
 }
 
-// expand fills an argument or branch template: {key} is the Work's first
+// expand fills an argument template: {key} is the Work's first
 // correlation key other than its lineage key (domain.SubjectKey), {number} the first number in it (the key when it has
 // none) and {work} the Work ID.
 func expand(template string, w domain.Work) string {
@@ -349,9 +351,17 @@ func expand(template string, w domain.Work) string {
 	if k, ok := domain.SubjectKey(w.CorrelationKeys); ok {
 		key = k.ExternalID
 	}
+	return fill(template, key, w.ID)
+}
+
+func fill(template, key string, work domain.ID) string {
 	number := regexp.MustCompile(`\d+`).FindString(key)
 	if number == "" {
 		number = key
 	}
-	return strings.NewReplacer("{key}", key, "{number}", number, "{work}", string(w.ID)).Replace(template)
+	return strings.NewReplacer("{key}", key, "{number}", number, "{work}", string(work)).Replace(template)
 }
+
+// branch is the workspace branch w asks for. Its {key} is the item w is on
+// (extension.ItemOf), so all Work on one item shares the branch.
+func (c Config) branch(w domain.Work) string { return fill(c.Branch, extension.ItemOf(w), w.ID) }

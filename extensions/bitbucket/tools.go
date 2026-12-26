@@ -193,8 +193,8 @@ func decode(data json.RawMessage, v any) error {
 	return nil
 }
 
-// branch is the Work's branch: claude-code's `agent/{key}` template.
-func (b *bound) branch() string { return "agent/" + b.key.ExternalID }
+// branch is the Work's branch, as the tracker names it to its agent.
+func (b *bound) branch() string { return tracker.Branch(b.work) }
 
 func (b *bound) ref() string {
 	if b.issue == "" {

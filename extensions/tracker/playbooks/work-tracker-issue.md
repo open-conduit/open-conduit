@@ -7,7 +7,7 @@ description: Work a Linear or Jira issue in turns under Open Conduit. The first 
 
 You run in turns. Open Conduit starts your session on `work-tracker-issue issue/<KEY>` and resumes it with `work-tracker-issue issue/<KEY> events` whenever there is news: comments, a PR's checks finishing, a merge, a close. Between turns nothing runs, so never wait or poll for anything: do what you can, then end the turn with your status, and Open Conduit wakes you when the rest arrives.
 
-Arguments: `issue/<KEY>` names the issue (`issue/ENG-12`; a reopened issue carries `/generation/…` after the key). `… events` is a later turn: the events since your last one follow in the message. `… handoff` is a fresh session (see Fresh session). Anything else is a note from Open Conduit; follow it before step 3.
+Arguments: `issue/<KEY>` names the issue (`issue/ENG-12`; a reopened issue carries `/generation/…` after the key, and one started again by hand `/claim/…`). `… events` is a later turn: the events since your last one follow in the message. `… handoff` is a fresh session (see Fresh session). Anything else is a note from Open Conduit; follow it before step 3.
 
 ## Your tools
 

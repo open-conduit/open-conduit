@@ -136,9 +136,10 @@ func IssueKey(key, generation string) string {
 	return "issue/" + key + "/generation/" + generation
 }
 
-var issueKeyPattern = regexp.MustCompile(`^issue/([A-Za-z][A-Za-z0-9_]*-[0-9]{1,12})(?:/generation/(reopen-[0-9]+))?$`)
+var issueKeyPattern = regexp.MustCompile(`^issue/([A-Za-z][A-Za-z0-9_]*-[0-9]{1,12})(?:/generation/(reopen-[0-9]+))?(?:/claim/[0-9]+)?$`)
 
-// ParseIssueKey extracts the issue key and generation from an external ID.
+// ParseIssueKey extracts the issue key and generation from an external ID: an
+// IssueKey, or the key of a later claim of the issue (claimKey).
 func ParseIssueKey(id string) (string, string, bool) {
 	m := issueKeyPattern.FindStringSubmatch(id)
 	if m == nil {

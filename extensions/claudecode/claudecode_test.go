@@ -966,6 +966,29 @@ func TestToldOfANewerVersion(t *testing.T) {
 	}
 }
 
+// TestAllWorkOnAnItemHasItsBranch: Work whose context names the item it is on
+// asks for that item's branch, and its playbook is still told its own key.
+func TestAllWorkOnAnItemHasItsBranch(t *testing.T) {
+	h := newHarness(t)
+	h.mode("review")
+	res := &fakeResources{dir: filepath.Join(h.root, "worktree")}
+	if err := os.MkdirAll(res.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const key = "issue/ENG-1/generation/reopen-9/claim/2"
+	r, _ := h.request("work/w", "exec-w", 1, map[string]any{"args": "{key}", "branch": "agent/{key}"})
+	r.Work.CorrelationKeys = []domain.CorrelationKey{{Source: "linear/eng", ExternalID: key}}
+	r.Work.Context = extension.ItemContext("linear.work.v1", "issue/ENG-1")
+	r.Context.Resources = res
+	h.run(h.executor(), r)
+	if len(res.acquired) != 1 || string(res.acquired[0].Params.Data) != `{"branch":"agent/issue/ENG-1"}` {
+		t.Fatalf("acquisition %+v", res.acquired)
+	}
+	if p := h.prompts(); len(p) != 1 || !strings.Contains(p[0], key) {
+		t.Fatalf("prompts %q", p)
+	}
+}
+
 // TestWorkspaceAndResume: a work workspace is acquired with the branch
 // template, the session lives there (so its transcript decides resume), and a
 // parked attempt's resumed segment looks the lease up instead of acquiring.

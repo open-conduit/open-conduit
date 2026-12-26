@@ -300,6 +300,34 @@ func TestCodexToldItsWorkspaceWasMadeAgain(t *testing.T) {
 	}
 }
 
+// askedWorkspace keeps what the turn asked for.
+type askedWorkspace struct {
+	remadeWorkspace
+	asked *extension.ResourceRequest
+}
+
+func (w askedWorkspace) Acquire(ctx context.Context, r extension.ResourceRequest) (extension.Resource, error) {
+	*w.asked = r
+	return w.remadeWorkspace.Acquire(ctx, r)
+}
+
+// TestCodexAllWorkOnAnItemHasItsBranch: Work whose context names the item it is
+// on asks for that item's branch.
+func TestCodexAllWorkOnAnItemHasItsBranch(t *testing.T) {
+	f := newFixture(t)
+	r := request("work-b", "exec-b", f.config(map[string]any{"branch": "agent/{key}"}, nil))
+	r.Work.CorrelationKeys = []domain.CorrelationKey{{Source: "linear/eng", ExternalID: "issue/ENG-1/claim/2"}}
+	r.Work.Context = extension.ItemContext("linear.work.v1", "issue/ENG-1")
+	var asked extension.ResourceRequest
+	r.Context.Resources = askedWorkspace{remadeWorkspace{dir: t.TempDir()}, &asked}
+	if res := run(t, f.executor(), r); res.Outcome.Kind == domain.OutcomeFailed {
+		t.Fatalf("%+v", res.Outcome)
+	}
+	if string(asked.Params.Data) != `{"branch":"agent/issue/ENG-1"}` {
+		t.Fatalf("asked for %s", asked.Params.Data)
+	}
+}
+
 // movedWorkspace is a workspace the host says holds another version than
 // the Work's last turn started with.
 type movedWorkspace struct{ remadeWorkspace }
