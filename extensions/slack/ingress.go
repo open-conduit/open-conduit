@@ -49,12 +49,16 @@ type IngressOptions struct {
 	// nothing is marked or counted.
 	Unowned func(ctx context.Context, channel string, threads []string) (map[string]bool, error)
 	// Foreign is given a channel's threads no Work here owns that hold
-	// replies marked by a Work, with the Work IDs the markers name. It
-	// records, durably, those whose markers name Work this daemon has no
-	// record of, before the page they are in is returned, so the route
-	// refuses to claim them, and returns the threads it recorded. An error
-	// fails the page.
-	Foreign func(ctx context.Context, channel string, marked map[string][]string) ([]string, error)
+	// replies marked by a Work, with what their markers name. It records,
+	// durably, those whose markers name Work this daemon has no record of,
+	// before the page they are in is returned, so the route decides by them,
+	// and returns the threads whose replies keep them from being claimed. An
+	// error fails the page.
+	Foreign func(ctx context.Context, channel string, marked map[string]Marks) ([]string, error)
+	// Recorded reports whether Foreign recorded a thread, and when the
+	// latest reply by unknown Work it knows of was posted (zero when the
+	// record doesn't say). nil means none is recorded.
+	Recorded func(channel, thread string) (last time.Time, ok bool)
 	// Posted reports whether an app of one of this daemon's entries posted a
 	// message; nil asks only about the entry's own.
 	Posted func(context.Context, Message) bool
@@ -63,7 +67,7 @@ type IngressOptions struct {
 // Unclaimed is what a channel's last complete reconcile found that no Work
 // here owns and the entry will not claim for its start point: threads that
 // began before it and hold a message the start policy asks for, other than
-// those with marked replies (which Foreign records durably).
+// those another daemon's replies keep from being claimed (Foreign).
 type Unclaimed struct {
 	BeforeStart int
 }
@@ -110,9 +114,9 @@ type threadRead struct {
 
 type threadMemo struct {
 	// asks says whether the replies hold a message the start policy asks
-	// for, and marked the Work IDs their markers name.
+	// for, and marked what their markers name.
 	asks   bool
-	marked []string
+	marked Marks
 	latest string
 	count  int
 	readAt time.Time
@@ -271,8 +275,10 @@ func (g *Ingress) learnNames(ctx context.Context, obs []extension.Observation, w
 	}
 }
 
-// Push normalizes one verified Events API callback. It makes no coordination
-// writes, and its one service call reads the author's name (learnNames). The caller must have verified the signature
+// Push normalizes one verified Events API callback. It reads the author's name
+// (learnNames), and for a message that may claim a thread an earlier daemon
+// replied in, that thread, whose record is its one coordination write
+// (renewForeign). The caller must have verified the signature
 // (VerifyDelivery). Retries of one callback share its event ID, and every
 // message's identity is its own observed state, so a retried or overlapping
 // delivery deduplicates.
@@ -335,9 +341,65 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	if err != nil {
 		return out, err
 	}
+	if err := g.renewForeign(ctx, e.Channel, o); err != nil {
+		return out, err
+	}
 	out.Observations = []extension.Observation{o}
 	g.learnNames(ctx, out.Observations, func(domain.Event, MessagePayload) bool { return true })
 	return out, nil
+}
+
+// foreignTimeout bounds how long a pushed message waits for its thread to be
+// read (renewForeign), as nameTimeout does for its author's name.
+const foreignTimeout = 1500 * time.Millisecond
+
+// renewForeign reads what another daemon has posted by now in the thread of a
+// pushed message that earlier_daemon_stopped_at may let claim it, before the
+// message is passed on. What is recorded may be out of date: no scan reads a
+// thread again once it began before the window, and a record from before the
+// replies' times were kept has none.
+//
+// If Slack can't be read now, a record that has a time stands. One that has
+// none would have the message refused for good, so the delivery fails instead,
+// and Slack makes it again. A thread Slack won't return at all is left to the
+// route.
+func (g *Ingress) renewForeign(ctx context.Context, channel string, o extension.Observation) error {
+	s := g.Settings()
+	if s.EarlierStopped.IsZero() || g.o.Recorded == nil || g.o.Unowned == nil || g.o.Foreign == nil || !g.asks(o) {
+		return nil
+	}
+	_, thread, _ := ParseThreadKey(o.Event.CorrelationKey.ExternalID)
+	written, _ := TSTime(messageTS(o))
+	last, ok := g.o.Recorded(channel, thread)
+	if !ok || !written.After(s.EarlierStopped) || !last.IsZero() && !s.covers(last) {
+		return nil // no other daemon's, or refused whatever was posted since
+	}
+	unowned, err := g.o.Unowned(ctx, channel, []string{thread})
+	if err != nil || !unowned[thread] {
+		return err
+	}
+	oldest := ""
+	if !last.IsZero() {
+		oldest = TS(last)
+	}
+	reading, cancel := context.WithTimeout(ctx, foreignTimeout)
+	defer cancel()
+	messages, _, err := g.c.Thread(reading, channel, thread, oldest, "")
+	if err != nil {
+		if _, _, refused := unreadable(channel, thread, err); refused || !last.IsZero() {
+			return nil
+		}
+		return err
+	}
+	marks := Marks{}
+	for _, m := range messages {
+		marks.add(m)
+	}
+	if len(marks) == 0 {
+		return nil
+	}
+	_, err = g.o.Foreign(ctx, channel, map[string]Marks{thread: marks})
+	return err
 }
 
 // ---- reconcile ------------------------------------------------------------
@@ -752,7 +814,7 @@ func (g *Ingress) historyPage(ctx context.Context, scanID string, oldest, latest
 		return "", false, extension.ErrInvalid
 	}
 	var before []string
-	marked := map[string][]string{}
+	marked := map[string]Marks{}
 	start, bounded := time.Time{}, false
 	if g.o.StartPoint != nil {
 		start, bounded = g.o.StartPoint(channel)
@@ -1030,7 +1092,7 @@ func (g *Ingress) thread(ctx context.Context, scanID, channel, thread string, pa
 		return nil, err
 	}
 	var out []extension.Observation
-	asks, marked := false, []string(nil)
+	asks, marked := false, Marks{}
 	for _, msg := range messages {
 		if msg.ThreadTS == "" {
 			msg.ThreadTS = thread
@@ -1047,9 +1109,7 @@ func (g *Ingress) thread(ctx context.Context, scanID, channel, thread string, pa
 		}
 		out = append(out, o)
 		asks = asks || g.asks(o)
-		if a := markerOf(msg.Metadata); a != nil && a.Work != "" && !slices.Contains(marked, a.Work) {
-			marked = append(marked, a.Work)
-		}
+		marked.add(msg)
 	}
 	// Oldest first, as Slack gives them: a page that ends inside the thread
 	// goes on from the last one it gave (after).
@@ -1114,7 +1174,7 @@ func (g *Ingress) asks(o extension.Observation) bool {
 // point and asking for a conversation, or holding marked replies) no Work
 // here owns, records the marked ones before the page is returned, and
 // stages both for doctor (Unclaimed).
-func (g *Ingress) unclaimedThreads(ctx context.Context, scanID, channel string, before []string, marked map[string][]string) error {
+func (g *Ingress) unclaimedThreads(ctx context.Context, scanID, channel string, before []string, marked map[string]Marks) error {
 	if g.o.Unowned == nil || len(before)+len(marked) == 0 {
 		return nil
 	}
@@ -1126,15 +1186,15 @@ func (g *Ingress) unclaimedThreads(ctx context.Context, scanID, channel string, 
 	if err != nil {
 		return err
 	}
-	candidates := map[string][]string{}
-	for t, works := range marked {
+	candidates := map[string]Marks{}
+	for t, marks := range marked {
 		if unowned[t] {
-			candidates[t] = works
+			candidates[t] = marks
 		}
 	}
-	var foreign []string
+	var refused []string
 	if len(candidates) > 0 && g.o.Foreign != nil {
-		if foreign, err = g.o.Foreign(ctx, channel, candidates); err != nil {
+		if refused, err = g.o.Foreign(ctx, channel, candidates); err != nil {
 			return err
 		}
 	}
@@ -1149,7 +1209,7 @@ func (g *Ingress) unclaimedThreads(ctx context.Context, scanID, channel string, 
 		g.staged[channel] = u
 	}
 	for _, t := range before {
-		if unowned[t] && !slices.Contains(foreign, t) {
+		if unowned[t] && !slices.Contains(refused, t) {
 			u[t] = true
 		}
 	}

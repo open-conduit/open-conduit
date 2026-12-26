@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"slices"
 	"strings"
@@ -29,9 +30,14 @@ type liveStore struct {
 	failing bool
 	// during, if set, runs once in the next transaction.
 	during func()
+	// owned says some Work here holds every thread.
+	owned bool
 }
 
-type liveTx struct{ recordsTx }
+type liveTx struct {
+	recordsTx
+	owned bool
+}
 
 func (s *liveStore) Transact(_ context.Context, _ storage.Guard, fn func(storage.Tx) error) error {
 	if s.failing {
@@ -41,10 +47,26 @@ func (s *liveStore) Transact(_ context.Context, _ storage.Guard, fn func(storage
 		s.during = nil
 		defer during()
 	}
-	return fn(liveTx{recordsTx{kv: s.kv}})
+	return fn(liveTx{recordsTx{kv: s.kv}, s.owned})
 }
 
 func (liveTx) QueryWorks(storage.WorkQuery) ([]domain.Work, error) { return nil, nil }
+func (liveTx) Work(domain.ID) (domain.Work, error)                 { return domain.Work{}, storage.ErrNotFound }
+func (t liveTx) WorkByCorrelation(domain.CorrelationKey) (domain.Work, error) {
+	if t.owned {
+		return domain.Work{ID: "w-here"}, nil
+	}
+	return domain.Work{}, storage.ErrNotFound
+}
+func (t liveTx) List(ns, prefix string) ([]storage.Entry, error) {
+	var out []storage.Entry
+	for k, v := range t.kv {
+		if rest, ok := strings.CutPrefix(k, ns+"|"); ok && strings.HasPrefix(rest, prefix) {
+			out = append(out, storage.Entry{Key: rest, Value: v})
+		}
+	}
+	return out, nil
+}
 
 // liveEntry is one registered entry whose config a test changes.
 type liveEntry struct {
@@ -95,6 +117,58 @@ func (l *liveEntry) watched(t *testing.T, channels ...string) string {
 
 func (l *liveEntry) doctor() inproc.CheckResult {
 	return l.x.Checks()[0].Run(context.Background(), protocol.CheckConfig{})
+}
+
+// Doctor's state_not_moved goes once earlier_daemon_stopped_at covers the
+// threads it counts, at the apply that sets it, and stays gone for one claimed
+// since if the setting is taken out again. It stays while a reply posted since
+// says another daemon may run, and a thread whose record says nothing of when
+// is a note and no warning.
+func TestDoctorLeavesOutThreadsOfADaemonThatStopped(t *testing.T) {
+	l := newLiveEntry(t)
+	root := l.fake.Post("C0A", alice, "<@"+botUser+"> question")
+	replied, _ := slack.TSTime(l.fake.AppReply("C0A", root, botUser, "B0APP", "answer", slack.Marker("w-gone", "x", "i1")))
+	l.fake.Advance(time.Minute)
+	set := func(at time.Time) string { return `,"earlier_daemon_stopped_at":"` + at.Format(time.RFC3339) + `"` }
+	expect := func(when, code string, says ...string) {
+		t.Helper()
+		c := l.doctor()
+		items := strings.Join(c.Items, "\n")
+		if c.Code != code || l.code != "" {
+			t.Fatalf("%s: doctor says %s and the entry reports %q, want %s\n%s", when, c.Code, l.code, code, items)
+		}
+		for _, say := range says {
+			if !strings.Contains(items, say) {
+				t.Fatalf("%s: doctor doesn't say %q\n%s", when, say, items)
+			}
+		}
+		if len(says) == 0 && strings.Contains(items, "no record of") {
+			t.Fatalf("%s: doctor still counts the thread\n%s", when, items)
+		}
+	}
+	l.configure("", "C0A")
+	scan := extension.Scan{Source: extension.Source{Namespace: ns, ScopeID: scope}}
+	for complete := false; !complete; {
+		page, err := l.ingress(t).Reconcile(context.Background(), scan)
+		if err != nil || !page.Complete && page.NextCursor == "" {
+			t.Fatalf("%+v %v", page, err)
+		}
+		complete, scan.ScanID, scan.Cursor = page.Complete, page.ScanID, page.NextCursor
+	}
+	expect("without the setting", "state_not_moved", "1 thread in C0A has replies marked by Work this daemon has no record of", "set the entry's earlier_daemon_stopped_at")
+	l.configure(set(replied.Add(-time.Minute)), "C0A")
+	expect("with a reply since", "state_not_moved", "another daemon may still run")
+	l.configure(set(replied.Add(time.Minute)), "C0A")
+	expect("with the time it stopped", "ok")
+	l.store.owned = true
+	l.configure("", "C0A")
+	expect("claimed, and the setting taken out", "ok")
+
+	earlier := newLiveEntry(t)
+	earlier.store.kv[slack.ClaimNamespace+"|foreign/"+url.PathEscape(ns)+"/C0A/"+root] = []byte(`{"namespace":"` + ns + `","channel":"C0A","thread_ts":"` + root + `","at":"2026-10-01T12:00:00Z"}`)
+	l = earlier
+	l.configure(set(replied.Add(time.Minute)), "C0A")
+	expect("with a record that has no time", "ok", "1 thread in C0A has replies", "when they were posted isn't recorded")
 }
 
 // An added channel is taken only once its start point is recorded, or its

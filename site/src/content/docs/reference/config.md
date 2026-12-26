@@ -761,6 +761,7 @@ Extension entry `config`:
 | `bot_user_id` |  |  |
 | `start_window_hours` |  |  |
 | `claim_from` | `registration` | registration (threads begun since this daemon first registered the channel), all, or an RFC 3339 time |
+| `earlier_daemon_stopped_at` |  | when an earlier daemon that ran the app stopped for good with its state lost, as an RFC 3339 time: a message written after it may claim a thread that daemon replied in, as claim_from allows. Never set it while that daemon may still run, or both answer |
 | `history_hours` |  |  |
 | `refresh_minutes` |  |  |
 | `reconcile_seconds` |  | this entry's reconcile interval, up to history_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer |

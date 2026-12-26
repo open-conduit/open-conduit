@@ -73,7 +73,7 @@ A route with neither claims everything the entry observes, and one with only `ch
 
 - **Secrets are read when needed**, and again after Slack refuses one, so a rotated token needs no restart.
   A failure never shows the reference or its value.
-- **An entry's `channels`, `post` and `admit` change at the apply**, as does an entry that is removed, renamed, moved to another scope or given another `namespace`.
+- **An entry's `channels`, `post`, `admit` and `earlier_daemon_stopped_at` change at the apply**, as does an entry that is removed, renamed, moved to another scope or given another `namespace`.
   Any other change to an entry, such as its `start` or its connection, reports `restart_required` until the daemon restarts.
 - **A channel taken off the list is left alone from the apply on.**
   Nothing there is read, claimed or posted.
@@ -233,8 +233,9 @@ Two rules prevent that, for threads no Work here owns:
   `all` claims threads of any age, and an RFC 3339 time claims from then.
   A channel added to a running entry is registered at the apply.
   If a message was refused there (421) in the five minutes before, the start point is when that message was written, so it starts a conversation once it is delivered again or a scan finds it.
-- **A thread with a reply by Work this daemon has no record of is never claimed**, whatever `claim_from` says, because another daemon owned it.
+- **A thread with a reply by Work this daemon has no record of isn't claimed**, whatever `claim_from` says, because another daemon owned it and may still run.
   Reconcile finds these and records them before it passes the thread on.
+  Only [`earlier_daemon_stopped_at`](#when-the-old-state-is-gone) lifts this, for a daemon that is gone for good.
 
 A start point is recorded before the entry takes any message.
 An entry that can't record it reports `slack_state_unavailable` and isn't registered, and a channel added to a running entry isn't watched until a later apply records it.
@@ -480,6 +481,30 @@ A new host with an empty state directory claims no thread from before its first 
 Doctor's `state_not_moved` counts those threads.
 To continue them, stop the new daemon and restore the old state.
 To claim recent history anyway, set `claim_from`; threads an earlier daemon replied in still aren't claimed.
+
+### When the old state is gone
+
+If the old daemon has stopped for good and its state can't be restored, say when it stopped, on the Slack entry:
+
+```json
+"claim_from": "all",
+"earlier_daemon_stopped_at": "2026-12-20T09:00:00Z"
+```
+
+A person's message written after that time can then start a new conversation in a thread the old daemon replied in.
+It is new Work, whose agent reads the thread but has none of the old one's session.
+
+- **Never set it while the old daemon may still run**, on another host or from a copy of its state.
+  Both would answer in the same threads.
+- **Set `claim_from` too.**
+  Those threads began before the new daemon's start point, so by default they stay unclaimed for that reason.
+- **What was written before that time isn't answered**, so nobody gets a late reply to something they asked the old daemon.
+- **A reply by unknown Work posted since still keeps its thread unclaimed**, because it shows that another daemon runs.
+  Doctor's `state_not_moved` counts only those threads once the setting is there.
+- **The entry's other rules hold.**
+  With `start` `all`, and in a direct message, only a new top-level message starts a conversation, so there people start a new thread.
+- **Leave it set.**
+  Without it, the threads nobody has written in since are refused again.
 
 ## Limitations
 

@@ -26,6 +26,25 @@ type claimRecord struct {
 	Channel   string    `json:"channel"`
 	Thread    string    `json:"thread_ts,omitempty"`
 	At        time.Time `json:"at"`
+	// LastReply is when the latest reply marked by unknown Work was posted
+	// in a marked thread, of those seen so far. A record made before it was
+	// kept has none.
+	LastReply time.Time `json:"last_reply_at,omitzero"`
+}
+
+// Marks are, by the Work their markers name, when a thread's latest reply
+// marked by it was posted.
+type Marks map[string]time.Time
+
+// add counts msg among the replies, if it has a marker that names Work.
+func (m Marks) add(msg Message) {
+	a := markerOf(msg.Metadata)
+	if a == nil || a.Work == "" {
+		return
+	}
+	if at, ok := TSTime(msg.TS); ok && at.After(m[a.Work]) {
+		m[a.Work] = at
+	}
 }
 
 // DirectStart stands for every direct message with the app in an entry's
@@ -66,13 +85,15 @@ func foreignKey(namespace, channel, thread string) string {
 
 // StartBook is what the route reads to decide whether an entry may claim
 // a thread no Work owns: the channel's recorded start point and whether
-// the thread holds replies marked by Work this daemon has no record of.
-// Both are write-once facts the extension recorded durably before any
-// Event they bear on was accepted, so a route evaluated again decides the
-// same way.
+// the thread holds replies marked by Work this daemon has no record of, with
+// when the latest of those was posted (zero when the record doesn't say).
+// The extension records both durably before any Event they bear on is
+// accepted. A start point never moves and a latest reply only moves later, so
+// under the same config a route evaluated again claims no thread it refused
+// for a reply posted since the earlier daemon stopped.
 type StartBook interface {
 	StartPoint(namespace, channel string) (time.Time, bool)
-	Foreign(namespace, channel, thread string) bool
+	Foreign(namespace, channel, thread string) (last time.Time, ok bool)
 }
 
 // Book is the extension's in-memory copy of its claim records, loaded at
@@ -81,14 +102,14 @@ type StartBook interface {
 type Book struct {
 	mu      sync.RWMutex
 	starts  map[string]time.Time
-	foreign map[string]bool
+	foreign map[string]time.Time // by thread, its latest such reply
 }
 
 var _ StartBook = (*Book)(nil)
 
 // NewBook returns an empty book.
 func NewBook() *Book {
-	return &Book{starts: map[string]time.Time{}, foreign: map[string]bool{}}
+	return &Book{starts: map[string]time.Time{}, foreign: map[string]time.Time{}}
 }
 
 // StartPoint is the time the channel was first registered for the entry.
@@ -103,31 +124,33 @@ func (b *Book) StartPoint(namespace, channel string) (time.Time, bool) {
 }
 
 // Foreign reports whether the thread was found with replies marked by
-// Work this daemon has no record of.
-func (b *Book) Foreign(namespace, channel, thread string) bool {
+// Work this daemon has no record of, and when the latest was posted.
+func (b *Book) Foreign(namespace, channel, thread string) (last time.Time, ok bool) {
 	if b == nil {
-		return false
+		return time.Time{}, false
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	return b.foreign[foreignKey(namespace, channel, thread)]
+	last, ok = b.foreign[foreignKey(namespace, channel, thread)]
+	return last, ok
 }
 
-// ForeignCount is how many threads of the entry's channel are so marked.
-func (b *Book) ForeignCount(namespace, channel string) int {
+// ForeignThreads are the threads of the entry's channel so marked, each with
+// when its latest such reply was posted.
+func (b *Book) ForeignThreads(namespace, channel string) map[string]time.Time {
+	out := map[string]time.Time{}
 	if b == nil {
-		return 0
+		return out
 	}
 	prefix := foreignPrefix(namespace) + channel + "/"
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	n := 0
-	for k := range b.foreign {
-		if strings.HasPrefix(k, prefix) {
-			n++
+	for k, last := range b.foreign {
+		if thread, ok := strings.CutPrefix(k, prefix); ok {
+			out[thread] = last
 		}
 	}
-	return n
+	return out
 }
 
 // ForeignChannels are the channels of the entry with marked threads.
@@ -155,7 +178,7 @@ func (b *Book) ForeignChannels(namespace string) []string {
 // foreign. The caller puts them in the book once tx has committed (Load).
 type Registration struct {
 	starts  map[string]time.Time
-	foreign []string
+	foreign map[string]time.Time
 }
 
 // Register records, once, the start point of each of the entry's channels
@@ -214,9 +237,13 @@ func Register(tx storage.Tx, namespace string, channels []string, refused map[st
 	if err != nil {
 		return Registration{}, err
 	}
-	r := Registration{starts: starts}
+	r := Registration{starts: starts, foreign: map[string]time.Time{}}
 	for _, e := range entries {
-		r.foreign = append(r.foreign, e.Key)
+		var rec claimRecord
+		if json.Unmarshal(e.Value, &rec) != nil {
+			return Registration{}, storage.ErrInvalid
+		}
+		r.foreign[e.Key] = rec.LastReply
 	}
 	return r, nil
 }
@@ -228,8 +255,16 @@ func (b *Book) Load(r Registration) {
 	for k, t := range r.starts {
 		b.starts[k] = t
 	}
-	for _, k := range r.foreign {
-		b.foreign[k] = true
+	for k, last := range r.foreign {
+		b.markLocked(k, last)
+	}
+}
+
+// markLocked puts a marked thread in the book. Its latest reply only moves
+// later: another call may have put a later one there first.
+func (b *Book) markLocked(key string, last time.Time) {
+	if was, ok := b.foreign[key]; !ok || last.After(was) {
+		b.foreign[key] = last
 	}
 }
 
@@ -258,17 +293,25 @@ func earliestWork(tx storage.Tx, namespace string) (map[string]time.Time, error)
 }
 
 // MarkForeign records threads found with replies marked by Work this
-// daemon has no record of. The caller puts them in the book once tx has
-// committed (Remember).
-func MarkForeign(tx storage.Tx, namespace, channel string, threads []string, now time.Time) error {
-	for _, t := range threads {
+// daemon has no record of, each with when the latest was posted. One recorded
+// before keeps when it was found, and its latest reply only moves later. The
+// caller puts them in the book once tx has committed (Remember).
+func MarkForeign(tx storage.Tx, namespace, channel string, threads map[string]time.Time, now time.Time) error {
+	for t, last := range threads {
 		key := foreignKey(namespace, channel, t)
-		if _, err := tx.Get(ClaimNamespace, key); err == nil {
-			continue
+		rec := claimRecord{Namespace: namespace, Channel: channel, Thread: t, At: now.UTC()}
+		if raw, err := tx.Get(ClaimNamespace, key); err == nil {
+			if json.Unmarshal(raw, &rec) != nil {
+				return storage.ErrInvalid
+			}
+			if !last.After(rec.LastReply) {
+				continue
+			}
 		} else if !errors.Is(err, storage.ErrNotFound) {
 			return err
 		}
-		data, err := json.Marshal(claimRecord{Namespace: namespace, Channel: channel, Thread: t, At: now.UTC()})
+		rec.LastReply = last.UTC()
+		data, err := json.Marshal(rec)
 		if err != nil {
 			return err
 		}
@@ -280,11 +323,11 @@ func MarkForeign(tx storage.Tx, namespace, channel string, threads []string, now
 }
 
 // Remember puts committed foreign threads in the book.
-func (b *Book) Remember(namespace, channel string, threads []string) {
+func (b *Book) Remember(namespace, channel string, threads map[string]time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, t := range threads {
-		b.foreign[foreignKey(namespace, channel, t)] = true
+	for t, last := range threads {
+		b.markLocked(foreignKey(namespace, channel, t), last)
 	}
 }
 
@@ -312,18 +355,52 @@ func (s Settings) StartPoint(book StartBook, channel string) (time.Time, bool) {
 	return book.StartPoint(s.Namespace, channel)
 }
 
-// claimRefusal says why the entry may not claim the thread ("" when it
-// may): the thread holds replies marked by Work this daemon has no record
-// of, or it began before the channel's start point. note qualifies a claim
+// covers reports whether a marked thread's replies, the latest at last, were
+// all posted before the earlier daemon stopped for good, as the entry's
+// earlier_daemon_stopped_at says, so they no longer keep the thread from being
+// claimed. A reply posted since shows that another daemon runs.
+func (s Settings) covers(last time.Time) bool {
+	return !last.IsZero() && last.Before(s.EarlierStopped)
+}
+
+// foreignRefusal says why a message written at ts may not claim a thread
+// whose latest reply by Work this daemon has no record of was posted at last
+// ("" when it may). A message from before the earlier daemon stopped was
+// written to that one, and would be answered late.
+func (s Settings) foreignRefusal(last time.Time, ts string) string {
+	const marked = "the thread has replies marked by Work this daemon has no record of: "
+	stopped := "earlier_daemon_stopped_at (" + s.EarlierStopped.Format(time.RFC3339Nano) + ")"
+	written, ok := TSTime(ts)
+	switch {
+	case s.EarlierStopped.IsZero():
+		return marked + "a daemon whose state was not moved here owned it (if that daemon has stopped for good, set the entry's earlier_daemon_stopped_at to when it did)"
+	case !ok || !written.After(s.EarlierStopped):
+		return "the message was written before " + stopped + ", so to the daemon that answered in the thread until then"
+	case last.IsZero():
+		return marked + "when the latest was posted isn't known yet, and it may be after " + stopped
+	case !s.covers(last):
+		return marked + "the latest was posted at " + last.Format(time.RFC3339Nano) + ", not before " + stopped + ", so another daemon may still run"
+	}
+	return ""
+}
+
+// claimRefusal says why a message written at ts may not claim the thread
+// for the entry ("" when it may): the thread holds replies marked by Work
+// this daemon has no record of (foreignRefusal), or it began before the
+// channel's start point. note qualifies a claim
 // made with no recorded start point: the channel is not registered yet,
 // as when a route trace evaluates a config not yet applied. Its start
 // point will be recorded when it registers, before its source ingests
 // anything, so no real Event of the channel reaches the route without one
 // (an entry that cannot record its start points never registers its
 // source), and the trace answers for a thread begun after registration.
-func (s Settings) claimRefusal(book StartBook, channel, thread string) (refusal, note string) {
-	if book != nil && book.Foreign(s.Namespace, channel, thread) {
-		return "the thread has replies marked by Work this daemon has no record of: a daemon whose state was not moved here owned it", ""
+func (s Settings) claimRefusal(book StartBook, channel, thread, ts string) (refusal, note string) {
+	if book != nil {
+		if last, ok := book.Foreign(s.Namespace, channel, thread); ok {
+			if refusal := s.foreignRefusal(last, ts); refusal != "" {
+				return refusal, ""
+			}
+		}
 	}
 	start, ok := s.StartPoint(book, channel)
 	if !ok {

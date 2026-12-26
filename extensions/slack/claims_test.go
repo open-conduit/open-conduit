@@ -2,6 +2,10 @@ package slack_test
 
 import (
 	"context"
+	"errors"
+	"maps"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +13,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/slack"
+	"github.com/open-conduit/open-conduit/extensions/slack/slacktest"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -95,9 +100,156 @@ func TestRouteClaimsOnlyThreadsFromTheStartPoint(t *testing.T) {
 	if d := try(r, since, mention(old.Add(-2*time.Hour), old.Add(-2*time.Hour)), nil); d.Match {
 		t.Fatalf("a thread before the configured start point was claimed: %+v", d)
 	}
-	book.Remember(ns, chanA, []string{slack.TS(fresh)})
+	book.Remember(ns, chanA, map[string]time.Time{slack.TS(fresh): fresh.Add(time.Second)})
 	if d := try(r, all, mention(fresh, fresh), nil); d.Match || !strings.Contains(d.Reason, "marked") {
 		t.Fatalf("a thread with replies marked by unknown Work was claimed: %+v", d)
+	}
+}
+
+func TestEarlierDaemonStoppedAtParses(t *testing.T) {
+	want := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	if s := settings(t, `,"earlier_daemon_stopped_at":"2026-12-01T10:00:00+01:00"`); !s.EarlierStopped.Equal(want) {
+		t.Fatalf("stopped at %v, want %v", s.EarlierStopped, want)
+	}
+	if s := settings(t, ``); !s.EarlierStopped.IsZero() {
+		t.Fatalf("stopped at %v without the setting", s.EarlierStopped)
+	}
+	for _, bad := range []string{`"2026-12-01"`, `"all"`, `true`} {
+		cfg := `{"namespace":"` + ns + `","scope":"` + scope + `","team":"` + team + `","channels":["` + chanA + `"],"earlier_daemon_stopped_at":` + bad + `}`
+		if _, err := slack.ParseExtension([]byte(cfg), nil); err == nil {
+			t.Fatalf("earlier_daemon_stopped_at %s accepted", bad)
+		}
+	}
+}
+
+// Once the operator says when the earlier daemon stopped for good, a message
+// written since may claim a thread whose latest reply by unknown Work was
+// posted before then, as claim_from allows. Anything that says another daemon
+// may still run, or that the message was for the earlier one, still refuses.
+func TestRouteClaimsAnEarlierDaemonsThreadOnceItHasStopped(t *testing.T) {
+	stopped := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	thread := stopped.Add(-3 * time.Hour)
+	const set = `,"earlier_daemon_stopped_at":"2026-12-01T09:00:00Z"`
+	for name, tc := range map[string]struct {
+		extra         string
+		last, written time.Time
+		refusal       string // "" when claimed
+	}{
+		"stopped since the reply":        {`,"claim_from":"all"` + set, stopped.Add(-time.Hour), stopped.Add(time.Hour), ""},
+		"not said to have stopped":       {`,"claim_from":"all"`, stopped.Add(-time.Hour), stopped.Add(time.Hour), "set the entry's earlier_daemon_stopped_at"},
+		"replied since":                  {`,"claim_from":"all"` + set, stopped.Add(time.Minute), stopped.Add(time.Hour), "another daemon may still run"},
+		"replied at that very time":      {`,"claim_from":"all"` + set, stopped, stopped.Add(time.Hour), "another daemon may still run"},
+		"asked before it stopped":        {`,"claim_from":"all"` + set, stopped.Add(-time.Hour), stopped.Add(-time.Minute), "written before earlier_daemon_stopped_at"},
+		"asked at that very time":        {`,"claim_from":"all"` + set, stopped.Add(-time.Hour), stopped, "written before earlier_daemon_stopped_at"},
+		"replied nobody recorded when":   {`,"claim_from":"all"` + set, time.Time{}, stopped.Add(time.Hour), "earlier_daemon_stopped_at"},
+		"begun before the start point":   {set, stopped.Add(-time.Hour), stopped.Add(time.Hour), "claim_from registration"},
+		"begun before a time it gives":   {`,"claim_from":"2026-12-01T08:00:00Z"` + set, stopped.Add(-time.Hour), stopped.Add(time.Hour), "claim_from 2026-12-01T08:00:00Z"},
+		"begun since the time it claims": {`,"claim_from":"2026-12-01T05:00:00Z"` + set, stopped.Add(-time.Hour), stopped.Add(time.Hour), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			book := slack.NewBook()
+			book.SetStart(ns, chanA, stopped.Add(10*time.Minute))
+			book.Remember(ns, chanA, map[string]time.Time{slack.TS(thread): tc.last})
+			e := event(t, slack.TypeMessageHuman, slack.MessagePayload{TS: slack.TS(tc.written), Thread: slack.TS(thread), User: alice, Text: "<@" + botUser + "> still there?", Mentions: []string{botUser}}, tc.written.Add(time.Second))
+			d, err := slack.Route{Book: book}.Match(context.Background(), extension.RouteInput{Event: e, Scope: scopeWith(t, `,"start":"mention"`+tc.extra)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d.Match != (tc.refusal == "") || !strings.Contains(d.Reason, tc.refusal) {
+				t.Fatalf("%+v, want refusal %q", d, tc.refusal)
+			}
+		})
+	}
+}
+
+// A pushed message that may claim an earlier daemon's thread has the thread
+// read before it is passed on, so the route goes by the replies in it now: the
+// record may be from a version that kept no times, or older than a reply since.
+func TestPushReadsAnEarlierDaemonsThreadBeforeItIsClaimed(t *testing.T) {
+	stopped := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
+	replied := stopped.Add(-time.Hour)
+	set := `,"start":"mention","earlier_daemon_stopped_at":"` + stopped.Format(time.RFC3339) + `"`
+	// Each case pushes one message in a thread an earlier daemon replied in.
+	type result struct {
+		reads int
+		marks slack.Marks
+		err   error
+	}
+	push := func(t *testing.T, extra string, last time.Time, recorded, owned bool, text string, at time.Time, before func(*fixture, string)) result {
+		t.Helper()
+		var got result
+		f := newFixture(t, extra, slack.IngressOptions{
+			Recorded: func(string, string) (time.Time, bool) { return last, recorded },
+			Unowned: func(_ context.Context, _ string, threads []string) (map[string]bool, error) {
+				return map[string]bool{threads[0]: !owned}, nil
+			},
+			Foreign: func(_ context.Context, _ string, marked map[string]slack.Marks) ([]string, error) {
+				for _, marks := range marked {
+					got.marks = marks
+				}
+				return nil, nil
+			},
+		})
+		f.fake.SetClock(stopped.Add(-2 * time.Hour))
+		root := f.fake.Post(chanA, alice, "<@"+botUser+"> question")
+		f.fake.SetClock(replied.Add(-time.Second))
+		f.fake.AppReply(chanA, root, botUser, "B0APP", "answer", slack.Marker("w-gone", "x", "i1"))
+		if before != nil {
+			before(f, root)
+		}
+		f.fake.SetClock(at.Add(-time.Second))
+		ts := f.fake.Reply(chanA, root, alice, text)
+		f.sync()
+		body := f.fake.MessageEvent(chanA, ts)
+		v, err := slack.VerifyDelivery(secret, slacktest.Headers(secret, body, f.clock.Now()), body, f.clock.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, got.err = f.in.Push(context.Background(), src, v.Delivery)
+		got.reads = f.fake.Calls("conversations.replies")
+		return got
+	}
+	mention, since := "<@"+botUser+"> still there?", stopped.Add(time.Hour)
+	for name, last := range map[string]time.Time{"a time it knows": replied, "no time": {}} {
+		if got := push(t, set, last, true, false, mention, since, nil); got.err != nil || got.reads != 1 || !got.marks["w-gone"].Equal(replied) {
+			t.Fatalf("recorded with %s: %+v, want the reply at %v read once", name, got, replied)
+		}
+	}
+	another := func(f *fixture, root string) {
+		f.fake.SetClock(stopped.Add(time.Minute - time.Second))
+		f.fake.AppReply(chanA, root, botUser, "B0APP", "me again", slack.Marker("w-running", "x", "i2"))
+	}
+	if got := push(t, set, replied, true, false, mention, since, another); got.err != nil || !got.marks["w-running"].Equal(stopped.Add(time.Minute)) {
+		t.Fatalf("another daemon's reply since the record: %+v", got)
+	}
+	// Nothing is read for a message that couldn't claim the thread, whatever
+	// was posted in it.
+	for name, got := range map[string]result{
+		"without the setting":     push(t, `,"start":"mention"`, replied, true, false, mention, since, nil),
+		"no earlier daemon's":     push(t, set, time.Time{}, false, false, mention, since, nil),
+		"claimed already":         push(t, set, replied, true, true, mention, since, nil),
+		"known to be replied in":  push(t, set, stopped.Add(time.Second), true, false, mention, since, nil),
+		"not asking":              push(t, set, replied, true, false, "thanks all", since, nil),
+		"written to the last one": push(t, set, time.Time{}, true, false, mention, stopped.Add(-time.Minute), nil),
+	} {
+		if got.err != nil || got.reads != 0 || got.marks != nil {
+			t.Errorf("%s: %+v, want nothing read", name, got)
+		}
+	}
+	// Slack not answering now fails a delivery that the route could only
+	// refuse for good, so that Slack makes it again. One with a time to go by
+	// is passed on, and so is one in a thread Slack won't return.
+	limited := func(f *fixture, _ string) { f.fake.RateLimit("conversations.replies", 30, 1) }
+	var limit *slack.RateLimitError
+	if got := push(t, set, time.Time{}, true, false, mention, since, limited); !errors.As(got.err, &limit) {
+		t.Errorf("rate limited with no time recorded: %+v, want the delivery refused", got)
+	}
+	if got := push(t, set, replied, true, false, mention, since, limited); got.err != nil {
+		t.Errorf("rate limited with a time recorded: %v", got.err)
+	}
+	gone := func(f *fixture, root string) { f.fake.RefuseReads(chanA, root, "thread_not_found") }
+	if got := push(t, set, time.Time{}, true, false, mention, since, gone); got.err != nil {
+		t.Errorf("a thread Slack won't return: %v", got.err)
 	}
 }
 
@@ -121,10 +273,10 @@ func TestReconcileFindsUnclaimedThreads(t *testing.T) {
 			}
 			return out, nil
 		},
-		Foreign: func(_ context.Context, _ string, marked map[string][]string) ([]string, error) {
-			for t, ids := range marked {
+		Foreign: func(_ context.Context, _ string, marked map[string]slack.Marks) ([]string, error) {
+			for t, marks := range marked {
 				recorded = append(recorded, t)
-				works = append(works, ids...)
+				works = slices.AppendSeq(works, maps.Keys(marks))
 			}
 			return recorded, nil
 		},
@@ -220,9 +372,14 @@ func TestStartPointsAreRecordedOnce(t *testing.T) {
 	if at, ok := b.StartPoint(ns, chanB); !ok || !at.Equal(first) {
 		t.Fatalf("new channel's start point %v %v, want %v", at, ok, first)
 	}
-	if err := slack.MarkForeign(tx, ns, chanB, []string{"1794597426.185892"}, first); err != nil {
-		t.Fatal(err)
+	posted := first.Add(-time.Hour)
+	for _, at := range []time.Time{posted, posted.Add(-time.Hour)} { // the latest stands
+		if err := slack.MarkForeign(tx, ns, chanB, map[string]time.Time{"1794597426.185892": at}, first); err != nil {
+			t.Fatal(err)
+		}
 	}
+	// A record an earlier version made says nothing of when.
+	tx.kv[slack.ClaimNamespace+"|foreign/"+url.PathEscape(ns)+"/"+chanB+"/1794597000.000001"] = []byte(`{"namespace":"` + ns + `","channel":"` + chanB + `","thread_ts":"1794597000.000001","at":"2026-11-13T12:00:00Z"}`)
 	restarted := slack.NewBook()
 	if reg, err := slack.Register(tx, ns, []string{chanB}, nil, first.Add(time.Hour)); err != nil {
 		t.Fatal(err)
@@ -232,8 +389,8 @@ func TestStartPointsAreRecordedOnce(t *testing.T) {
 	if at, _ := restarted.StartPoint(ns, chanB); !at.Equal(first) {
 		t.Fatalf("a restart moved the start point to %v", at)
 	}
-	if !restarted.Foreign(ns, chanB, "1794597426.185892") || restarted.ForeignCount(ns, chanB) != 1 {
-		t.Fatal("a restart lost the marked thread")
+	if got := restarted.ForeignThreads(ns, chanB); len(got) != 2 || !got["1794597426.185892"].Equal(posted) || !got["1794597000.000001"].IsZero() {
+		t.Fatalf("marked threads after a restart: %v, want the one's latest reply at %v and the other's unknown", got, posted)
 	}
 	if reg, err := slack.Register(tx, ns, []string{slack.DirectStart}, nil, first.Add(time.Minute)); err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@ package slack
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/storage"
@@ -87,26 +89,53 @@ func (s claimStore) Transact(_ context.Context, _ storage.Guard, fn func(storage
 
 // A thread is recorded as an earlier daemon's only when a marker in it
 // names Work this daemon has no record of: a reply of another entry's
-// Work that exists here (two entries sharing a channel) records nothing.
+// Work that exists here (two entries sharing a channel) records nothing. The
+// record says when the latest such reply was posted, and those the entry's
+// earlier_daemon_stopped_at covers aren't among the threads refused.
 func TestForeignRecordsOnlyWorkUnknownHere(t *testing.T) {
 	tx := &claimTx{kv: map[string][]byte{}, works: map[domain.ID]bool{"work/other-entry": true}}
 	x := New()
 	x.h = inproc.Host{Store: claimStore{tx}}
 	s := Settings{Namespace: "slack/T1"}
-	got, err := x.foreign(s)(context.Background(), "C1", map[string][]string{
-		"1700000000.000001": {"work/other-entry"},
-		"1700000000.000002": {"work/gone"},
-		"1700000000.000003": {"work/other-entry", "work/gone"},
-	})
-	if err != nil {
-		t.Fatal(err)
+	entry := live(s)
+	at := time.Unix(1700000000, 0).UTC()
+	find := func(marked map[string]Marks) string {
+		t.Helper()
+		got, err := x.foreign(entry)(context.Background(), "C1", marked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sort.Strings(got)
+		return strings.Join(got, ",")
 	}
-	sort.Strings(got)
-	if strings.Join(got, ",") != "1700000000.000002,1700000000.000003" {
-		t.Fatalf("recorded %v", got)
+	marked := map[string]Marks{
+		"1700000000.000001": {"work/other-entry": at.Add(time.Hour)},
+		"1700000000.000002": {"work/gone": at.Add(time.Minute), "work/gone-too": at.Add(time.Second)},
+		"1700000000.000003": {"work/other-entry": at.Add(time.Hour), "work/gone": at.Add(2 * time.Minute)},
 	}
-	if x.book.Foreign(s.Namespace, "C1", "1700000000.000001") || !x.book.Foreign(s.Namespace, "C1", "1700000000.000002") {
+	if got := find(marked); got != "1700000000.000002,1700000000.000003" {
+		t.Fatalf("refused %v", got)
+	}
+	if _, ok := x.book.Foreign(s.Namespace, "C1", "1700000000.000001"); ok {
 		t.Fatal("the book disagrees with the records")
+	}
+	for thread, want := range map[string]time.Time{"1700000000.000002": at.Add(time.Minute), "1700000000.000003": at.Add(2 * time.Minute)} {
+		if last, ok := x.book.Foreign(s.Namespace, "C1", thread); !ok || !last.Equal(want) {
+			t.Fatalf("thread %s: latest reply %v %v, want unknown Work's at %v", thread, last, ok, want)
+		}
+	}
+	s.EarlierStopped = at.Add(90 * time.Second)
+	entry.set(s)
+	if got := find(marked); got != "1700000000.000003" {
+		t.Fatalf("refused %v once the earlier daemon is said to have stopped", got)
+	}
+	// Another reply since shows that a daemon still runs.
+	if got := find(map[string]Marks{"1700000000.000002": {"work/gone": at.Add(time.Hour)}}); got != "1700000000.000002" {
+		t.Fatalf("refused %v after another reply", got)
+	}
+	var rec claimRecord
+	if raw, err := tx.Get(ClaimNamespace, foreignKey(s.Namespace, "C1", "1700000000.000002")); err != nil || json.Unmarshal(raw, &rec) != nil || !rec.LastReply.Equal(at.Add(time.Hour)) {
+		t.Fatalf("recorded %+v (%v), want the later reply", rec, err)
 	}
 	if _, err := tx.Get(ClaimNamespace, foreignKey(s.Namespace, "C1", "1700000000.000001")); err == nil {
 		t.Fatal("another entry's thread was recorded durably")
