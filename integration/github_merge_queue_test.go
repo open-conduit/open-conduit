@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	gh "github.com/open-conduit/open-conduit/extensions/github"
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
 	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // queueEnv is a repository whose main has a merge queue, with a PR ready to
@@ -196,6 +198,136 @@ func TestGitHubLeavingTheMergeQueueBeforeTheWait(t *testing.T) {
 	if got := e.wokeTo(w.ID); !strings.Contains(got, "was merged") {
 		t.Fatalf("woke to %q", got)
 	}
+}
+
+// leaves takes a queued PR out of the queue as GitHub does, telling by webhook.
+func (e *toolsEnv) leaves(pr int, reason string) {
+	e.t.Helper()
+	e.fake.LeaveQueue(pr, reason)
+	e.hook("pull_request", "left-"+itoa(len(e.events())), e.fake.PullHook("dequeued", pr))
+}
+
+// lastWake is what the last wait of work ended on, "" while it waits.
+func (e *toolsEnv) lastWake(work domain.ID) (text string) {
+	e.t.Helper()
+	e.read(func(tx storage.Tx) error {
+		waits, err := tx.ListWaits(work)
+		if err != nil || len(waits) == 0 {
+			return err
+		}
+		last := slices.MaxFunc(waits, func(a, b domain.Wait) int { return cmp.Compare(a.AfterSequence, b.AfterSequence) })
+		if last.WakeEventID == "" {
+			return nil
+		}
+		wake, err := tx.Event(last.WakeEventID)
+		text, _ = gh.RenderEvent(wake.Event, nil)
+		return err
+	})
+	return text
+}
+
+// A Work hears once that a PR it queued has left. Told by the end of its wait,
+// or as news of its own PR, it can then wait for someone else to land the PR.
+func TestGitHubLeavingTheMergeQueueIsToldOnce(t *testing.T) {
+	landsAfter := func(e *toolsEnv, w domain.ID, pr int) {
+		e.t.Helper()
+		e.waitFor(w, e.start(w), "pr:"+itoa(pr)+":merged")
+		e.fake.MergePull(pr)
+		e.sync()
+		if got := e.lastWake(w); !strings.Contains(got, "merged") || strings.Contains(got, "without merging") {
+			e.t.Fatalf("woke to %q", got)
+		}
+	}
+	t.Run("by its wait", func(t *testing.T) {
+		e := newToolsEnv(t)
+		pr := queueEnv(t, e)
+		w := e.request("merge-bot")
+		a := e.start(w.ID)
+		if _, err := e.merge(a, pr, "f1"); err != nil {
+			t.Fatal(err)
+		}
+		e.waitFor(w.ID, a, "pr:"+itoa(pr)+":merged")
+		e.leaves(pr, "failed_checks")
+		if got := e.lastWake(w.ID); !strings.Contains(got, "left the merge queue") {
+			t.Fatalf("woke to %q", got)
+		}
+		landsAfter(e, w.ID, pr)
+	})
+	// The news of its own PR reaches it whether it is waiting or in a turn.
+	for _, during := range []string{"a wait", "a turn"} {
+		t.Run("as news of its own PR during "+during, func(t *testing.T) {
+			e := newToolsEnv(t)
+			e.fake.SetMergeQueue("main", true)
+			n, w := e.claim("Header wobbles", "", "bug")
+			pr := e.fake.OpenPull("Steady the header", "Closes #"+itoa(n), "agent/issue-"+itoa(n), "h1", ghAlice)
+			yes := true
+			e.fake.SetMergeable(pr, &yes)
+			e.sync()
+			a := e.start(w.ID)
+			if got, err := e.merge(a, pr, "h1"); err != nil || got["state"] != "queued" {
+				t.Fatalf("merge: %v %v", got, err)
+			}
+			if during == "a wait" {
+				e.waitFor(w.ID, a, "issue:"+itoa(e.fake.OpenIssue("Another", "", ghAlice))+":closed")
+				e.leaves(pr, "failed_checks")
+			} else {
+				e.leaves(pr, "failed_checks")
+				if err := e.tryWait(a, "pr:"+itoa(pr)+":merged"); err != nil {
+					t.Fatal(err)
+				}
+				e.finish(a, &extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Data: statusData("done")}})
+				e.sync()
+			}
+			if got := e.lastWake(w.ID); !strings.Contains(got, "left the merge queue") {
+				t.Fatalf("woke to %q (%v)", got, e.work(w.ID).State)
+			}
+			landsAfter(e, w.ID, pr)
+		})
+	}
+}
+
+// A Work whose turn is about something else when the PR leaves still hears of
+// it: its next wait, whatever that is for, keeps the one for the merge, which
+// ends at once.
+func TestGitHubLeavingTheMergeQueueEndsAKeptWait(t *testing.T) {
+	e := newToolsEnv(t)
+	pr := queueEnv(t, e)
+	n, w := e.claim("Land it", "", "bug")
+	a := e.start(w.ID)
+	if _, err := e.merge(a, pr, "f1"); err != nil {
+		t.Fatal(err)
+	}
+	e.waitFor(w.ID, a, "pr:"+itoa(pr)+":merged")
+	e.fake.AddComment(n, ghAlice, "How is it going?")
+	e.sync()
+	a = e.start(w.ID)
+	e.leaves(pr, "failed_checks")
+	if err := e.tryWait(a, "issue:"+itoa(e.fake.OpenIssue("Another", "", ghAlice))+":closed"); err != nil {
+		t.Fatal(err)
+	}
+	e.finish(a, &extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Data: statusData("done")}})
+	e.sync()
+	if got := e.lastWake(w.ID); !strings.Contains(got, "PR #"+itoa(pr)+" left the merge queue without merging") {
+		t.Fatalf("woke to %q (%v)", got, e.work(w.ID).State)
+	}
+}
+
+// An issue is held for the merge itself, so the Work that queued the PR can
+// hold one for it once the PR has left, and still hears that it left.
+func TestGitHubHoldingAnIssueForAPullThatLeftTheMergeQueue(t *testing.T) {
+	e := newToolsEnv(t)
+	pr := queueEnv(t, e)
+	cond := "pr:" + itoa(pr) + ":merged"
+	_, w := e.claim("Land it", "", "bug")
+	a := e.start(w.ID)
+	if _, err := e.merge(a, pr, "f1"); err != nil {
+		t.Fatal(err)
+	}
+	e.leaves(pr, "failed_checks")
+	if _, err := e.call(a, gh.OpIssueCreate, "", map[string]any{"title": "After it", "body": "Then this.", "wait": []string{cond}}); err != nil {
+		t.Fatalf("hold an issue for the merge: %v", err)
+	}
+	refusedSaying(t, e.tryWait(a, cond), "already_met", "left the merge queue without merging (failed checks)")
 }
 
 // The PR's own people hear that it left the queue with no wait on it, as they

@@ -462,11 +462,6 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Tim
 			}
 			r.dep.Types = []string{TypePullMerged, TypePullClosed}
 			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr", Repo: repo, Number: c.Number(), Since: since})
-			if set == nil && r.met == "" {
-				if err := t.orLeavesQueue(ctx, b, &r, repo, c.Number()); err != nil {
-					return r, err
-				}
-			}
 		case "commented":
 			// The next comment from now on, not an earlier one.
 			r.dep.Types, r.dep.FromNow = []string{TypeCommentHuman, TypeCommentAgent, TypeCommentBot}, true
@@ -682,7 +677,7 @@ func (t *Tools) pullWaitPlan(ctx context.Context, b *bound, conds []string, unti
 	var resolved []resolvedCond
 	if len(conds) > 0 || until != "" {
 		var err error
-		if h, resolved, err = t.holdFor(ctx, b, conds, until); err != nil {
+		if h, resolved, err = t.waitFor(ctx, b, conds, until); err != nil {
 			return extension.WaitPlan{}, err
 		}
 	}
@@ -779,7 +774,7 @@ func (t *Tools) agentWaitPlan(ctx context.Context, b *bound, data json.RawMessag
 	if err != nil {
 		return extension.WaitPlan{}, err
 	}
-	h, resolved, err := t.holdFor(ctx, rb, in.Conditions, in.Until)
+	h, resolved, err := t.waitFor(ctx, rb, in.Conditions, in.Until)
 	if err != nil {
 		return extension.WaitPlan{}, err
 	}
@@ -866,6 +861,11 @@ func (t *Tools) keepHeld(ctx context.Context, b *bound, h *Hold, resolved []reso
 		}
 		if r.met != "" {
 			continue
+		}
+		// A PR that has left the merge queue may yet merge, so the condition
+		// is kept, and tells the Work as soon as it waits.
+		if _, err = t.orLeavesQueue(ctx, b, &r); err != nil {
+			return nil, nil, err
 		}
 		h.Conds = append(h.Conds, r.cond)
 		resolved = append(resolved, r)

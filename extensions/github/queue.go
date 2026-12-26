@@ -420,21 +420,55 @@ func (t *Tools) recordQueued(ctx context.Context, b *bound, repo string, number 
 	})
 }
 
-// orLeavesQueue has r, a wait for a PR to merge or close, end when the PR
-// leaves the merge queue b's Work put it in. When it has left already, r is met: that
-// may come within seconds of joining, before the Work has got as far as
-// waiting. It is met by that once, so a Work that knows and waits all
-// the same, for someone else to land the PR, then waits.
-func (t *Tools) orLeavesQueue(ctx context.Context, b *bound, r *resolvedCond, repo string, number int) error {
+// waitFor is holdFor for a wait of b's own Work, which also ends when a PR the
+// Work queued leaves the merge queue. One that has left already refuses the
+// wait: that may come within seconds of joining, before the Work has got as
+// far as waiting.
+func (t *Tools) waitFor(ctx context.Context, b *bound, conds []string, until string) (Hold, []resolvedCond, error) {
+	h, resolved, err := t.holdFor(ctx, b, conds, until)
+	if err != nil {
+		return h, nil, err
+	}
+	for i := range resolved {
+		left, err := t.orLeavesQueue(ctx, b, &resolved[i])
+		if err != nil {
+			return h, nil, err
+		}
+		if left == nil {
+			continue
+		}
+		// The refusal tells the Work, so nothing need tell it again.
+		if err = t.recordQueued(ctx, b, left.Repo, left.Number, nil); err != nil {
+			return h, nil, err
+		}
+		why := (queueRemoval{Reason: left.Reason}).why()
+		if why != "" {
+			why = " (" + why + ")"
+		}
+		return h, nil, refuse("already_met", "PR #%d has left the merge queue without merging%s: no need to wait, carry on now", left.Number, why)
+	}
+	return h, resolved, nil
+}
+
+// orLeavesQueue has r, when it waits for a PR to merge or close, end when the
+// PR leaves the merge queue b's Work put it in. left is that it has already
+// and the Work hasn't heard: r then ends as soon as it is registered. A Work
+// that has heard and waits all the same waits for someone else to land the PR,
+// as any other does.
+func (t *Tools) orLeavesQueue(ctx context.Context, b *bound, r *resolvedCond) (left *DequeuedPayload, err error) {
+	var f dependencyFilter
+	if json.Unmarshal(r.dep.Filter.Data, &f) != nil || f.Kind != "pr" {
+		return nil, nil
+	}
 	var since *time.Time
-	var left *DequeuedPayload
+	told := false
 	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
-		since, left = nil, nil
+		since, left, told = nil, nil, false
 		rec, err := queuedRecord(tx, b.work.ID)
 		if err != nil {
 			return err
 		}
-		at, ok := rec[queuedItem(repo, number)]
+		at, ok := rec[queuedItem(f.Repo, f.Number)]
 		if !ok {
 			return nil
 		}
@@ -443,29 +477,45 @@ func (t *Tools) orLeavesQueue(ctx context.Context, b *bound, r *resolvedCond, re
 		if err != nil {
 			return err
 		}
-		f := dependencyFilter{Repo: repo, Number: number, Since: since}
+		q := dependencyFilter{Repo: f.Repo, Number: f.Number, Since: since}
 		for _, a := range slices.Backward(events) {
-			if p, ok := f.dequeued(a.Event); ok {
+			if p, ok := q.dequeued(a.Event); ok {
 				left = &p
-				return nil
+				told, err = toldLeft(tx, b.work.ID, q, a.Event)
+				return err
 			}
 		}
 		return nil
 	}); err != nil || since == nil {
-		return err
+		return nil, err
 	}
-	if left != nil {
-		r.met = fmt.Sprintf("PR #%d has left the merge queue without merging", number)
-		if why := (queueRemoval{Reason: left.Reason}).why(); why != "" {
-			r.met += " (" + why + ")"
-		}
-		return t.recordQueued(ctx, b, repo, number, nil)
+	if told {
+		return nil, t.recordQueued(ctx, b, f.Repo, f.Number, nil)
 	}
 	d := r.dep
 	d.ID, d.Types = d.ID+"/queue", []string{TypePullDequeued}
-	d.Filter = filterPayload(dependencyFilter{Kind: "pr_queue", Repo: repo, Number: number, Since: since})
+	d.Filter = filterPayload(dependencyFilter{Kind: "pr_queue", Repo: f.Repo, Number: f.Number, Since: since})
 	r.more = append(r.more, d)
-	return nil
+	return left, nil
+}
+
+// toldLeft reports whether work has been given the leaving e, of the PR f
+// names: by a wait that it ended, or as news of a PR of its own, which may be
+// a copy of e on another key.
+func toldLeft(tx storage.Tx, work domain.ID, f dependencyFilter, e domain.Event) (bool, error) {
+	events, err := tx.WorkEvents(work, 0, 0)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range slices.Backward(events) {
+		if metBy(a.Event) == e.ID {
+			return true, nil
+		}
+		if _, ok := f.dequeued(a.Event); ok && a.Event.OccurredAt.Equal(e.OccurredAt) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // dequeued is the PR e says left the merge queue, when it is the one the
