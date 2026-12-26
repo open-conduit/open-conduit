@@ -745,7 +745,7 @@ func (c Config) bindingVars(vars, secrets map[string]string) error {
 		}
 		name := c.secretVariable(secret)
 		if reserved(name) || strings.ContainsRune(value, 0) {
-			return invalidConfig{extension.Invalid("/secret_env", "reserved_env", "a selected secret maps to a reserved OS_* variable; map it to another name in secret_env")}
+			return refuse(extension.Invalid("/secret_env", "reserved_env", "a selected secret maps to a reserved OS_* variable; map it to another name in secret_env"))
 		}
 		vars[name] = value
 	}

@@ -139,28 +139,10 @@ var (
 // says nothing, and on macOS it can't start inside a process sandbox.
 const errOwnSandbox = "the Antigravity CLI's own sandbox isn't supported: where the machine can't run it, the CLI carries on without it and doesn't say so. Declare a sandbox or a container on the binding itself, which Open Conduit enforces"
 
-// invalidConfig is the executor's refusal of a binding config: ErrConfig, with
-// the diagnostics (extension.ConfigError) that say which field is wrong and why.
-// They are all of it that a person is shown.
-type invalidConfig struct{ *extension.ConfigError }
-
-func (e invalidConfig) Error() string {
-	msgs := make([]string, len(e.Diagnostics))
-	for i, d := range e.Diagnostics {
-		msgs[i] = d.Message
-	}
-	return ErrConfig.Error() + ": " + strings.Join(msgs, "; ")
-}
-
-func (e invalidConfig) Unwrap() []error { return []error{ErrConfig, e.ConfigError} }
-
-// refuse is ce as the executor's refusal, nil when it holds nothing.
-func refuse(ce *extension.ConfigError) error {
-	if ce.Err() == nil {
-		return nil
-	}
-	return invalidConfig{ce}
-}
+// refuse is ce as the executor's refusal of a binding config, nil when it holds
+// nothing: ErrConfig, with the diagnostics that say which field is wrong and
+// why. They are all of it that a person is shown.
+func refuse(ce *extension.ConfigError) error { return ce.RefusedAs(ErrConfig) }
 
 // reserved names no earlier environment layer may set.
 func reserved(name string) bool { return strings.HasPrefix(strings.ToUpper(name), "OS_") }
