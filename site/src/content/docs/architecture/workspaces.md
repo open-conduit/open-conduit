@@ -462,7 +462,7 @@ The executor advertises the mechanical `workspace` capability.
 - **Acquisition happens after recovery intent and before the process deadline starts.**
 - **The provider's explanation** (fast-forward, why it is behind, copied files, setup output) is written to the run's log artifact, and the structured result carries the workspace.
 - **A setup failure or unavailable workspace is a structured failed result with no process**, so no uncertain hold remains.
-  The reasons are `workspace_setup_failed`, `workspace_unavailable`, whose summary carries the first line of the provider's error, and `workspace_no_space`.
+  The reasons are `workspace_setup_failed`, `workspace_unavailable`, whose summary carries the first line of the provider's error, `workspace_no_space`, and `provider_unavailable` when the Git host didn't answer, which [holds the Work](../execution-scheduling/#outages) until it does.
   When the provider refused the request as invalid (a checkout that is not a work tree's root), the result is also permanent, so it is not retried ([outcomes and retry](../execution-scheduling/#outcomes-handoff-and-retry)).
 
 ## Run summaries

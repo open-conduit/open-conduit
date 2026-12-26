@@ -59,7 +59,7 @@ The next attempt is told so and can check, because the host doesn't replay a req
 | Reply | Reason | Retried |
 | --- | --- | --- |
 | `429` | `rate_limit` | yes |
-| `5xx` or `408`, or no connection | `provider_unavailable` | yes |
+| `5xx` or `408`, or no connection | `provider_unavailable` | [held until it answers](../execution-scheduling/#outages), spending no retry |
 | No reply within `timeout_seconds` | `timeout` | yes |
 | Not a Chat Completions object | `malformed_reply` | yes |
 | A refusal naming the context length | `context_limit` | yes, on a fresh conversation from the last note |
@@ -72,7 +72,7 @@ The next attempt is told so and can check, because the host doesn't replay a req
 An interrupt or a stop ends the attempt as `interrupted` or `stopped`, and keeps the conversation.
 An error inside a `200` reply is read by the code it carries.
 
-With `Retry-After` on a `429`, `5xx` or `408`, the retry comes shortly after that time.
+With `Retry-After` on a `429`, the retry comes shortly after that time.
 Without it, the runtime's [retry delays](../execution-scheduling/#retry) apply.
 Standing Work, such as a scheduled job, arms no retry for an ordinary failure, because its next trigger is its retry.
 

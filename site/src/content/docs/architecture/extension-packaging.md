@@ -256,6 +256,7 @@ The `Host` client (`ctx.host`) makes every call the Go SDK's does, under the sam
   A mode the type doesn't list is refused as `unsupported` before `acquire` runs.
   Throw `ResourceSetupError` when the resource exists but its setup failed, and the host keeps it for inspection.
   Refuse with `Code.ResourceNotFound` for a lease the owner doesn't hold, and `Code.ResourceExhausted`, saying what to free, when a capacity is too low.
+  Throw `OutageError` when a service it depends on, such as a Git host, didn't answer, and the Work waits for that service.
   Anything else crosses as `internal`.
   The operator reads what `sandboxWorkspace` throws, so it must never quote the config.
 - **A sandbox or container provider.**

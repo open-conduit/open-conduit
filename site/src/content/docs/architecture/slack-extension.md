@@ -401,6 +401,7 @@ The progress message's title says more:
 | Waiting | waits for an approval, an answer from someone it named, a timer or another system |
 | Waiting for hand-offs | waits for child Work that hasn't [reported back](../../workflows/delegation/#what-the-agents-do), is working again or holds an open [request](#child-requests), or all of it has reported and the agent waits only for more news of it |
 | Waiting for a usage limit to lift | is held at a [usage limit](../execution-scheduling/#usage-limits) |
+| Waiting: … isn't answering | is held for an [outage](../execution-scheduling/#outages) of the service it names |
 | Waiting for a runner | is held because its launch was [refused for capacity](../execution-scheduling/#container-capacity) |
 | Waiting for your reply | has handed back, and its last turn asked a person for something |
 | Done | has handed back and asked for nothing, or is over |
@@ -455,6 +456,8 @@ With `failure_replies` enabled, the extension does.
 - **A message that waits on a [usage limit](../execution-scheduling/#usage-limits) is told too**, with the `usage_limit` text, whether its run met the limit or it arrived while the account was already at it.
   `{resets_at}` in the text becomes the reset in each reader's own time zone, or "when the limit resets" when it isn't known.
   The progress message shows the run as waiting, not failed.
+- **So is a message that waits out an [outage](../execution-scheduling/#outages)** of the model provider or the Git host, once the next try is more than a minute off.
+  The text is `reasons`' for `provider_unavailable`, or a built-in sentence that names the service, never `text`.
 - **So is a message whose run a container provider [refused to start](../execution-scheduling/#container-capacity) with a reason code**, such as a quota used up.
   The text is `reasons`' for that code, where `{resets_at}` is when the cause ends, or "when that changes" when it isn't known.
   With no text for the code, it is a built-in sentence with the provider's reason and that time, never `text`, since nothing went wrong.

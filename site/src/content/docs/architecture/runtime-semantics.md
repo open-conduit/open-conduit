@@ -293,6 +293,16 @@ A failure atomically ends the attempt, leaves the Work ready, records eligibilit
 - **Counting.**
   The failure count is policy state, separate from `Execution.Attempt`, which is never reset.
   A successful continuation or an explicit manual retry resets the budget by configured policy.
+- **What isn't a failure.**
+  A launch refused for capacity, a turn stopped at its account's usage limit and an attempt stopped by an outage spend no retry.
+  An outage is a service the attempt can't do without that didn't answer: its account's (`Result.Outage`), or one its resource provider needs (`OutageError`).
+  Ending the attempt puts all its input back in the queue, leaves the failure count alone and holds the Work, in one transaction, and a durable timer has it tried again.
+  An attempt that had already declared a wait or an outcome ends as it declared.
+- **Outages are tried by one Work at a time.**
+  An outage is kept for the account, or for the service a resource provider names, and all the Work held for it shares one timer.
+  When that fires, only the Work held longest is let go, and the first answer releases the rest.
+  A try that fails some other way, or brings no news in ten minutes, passes to the next Work.
+  An outage that has lasted 24 hours stops holding Work, and meeting it is then a failure like any other until the service answers.
 - **Hints.**
   An executor's rate-limit classification can choose a generic retry-after hint: a known reset plus a margin scaled to the wait, up to 2 minutes, or otherwise 30 minutes.
   Core has no provider fields or branches.
@@ -321,7 +331,7 @@ A failure atomically ends the attempt, leaves the Work ready, records eligibilit
   An explicit policy can fail the Work, and trying again then needs a successor.
 
 **The runtime's own controls.**
-`core.retry.due`, `core.retry.requested`, `core.manual.retry`, `core.capacity.due`, `core.limit.due` and `core.execution.timeout` are accepted in one transaction and applied in another.
+`core.retry.due`, `core.retry.requested`, `core.manual.retry`, `core.capacity.due`, `core.limit.due`, `core.outage.due` and `core.execution.timeout` are accepted in one transaction and applied in another.
 In between, one exists only as an accepted, unrouted Event, and the daemon may stop there.
 So only the scheduler settles them.
 Routing passes them over, whoever routes and whenever: they are never offered to a route, marked `unmatched` or joined to a Wait's context, and an attempt's result doesn't wait for one.

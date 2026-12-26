@@ -369,6 +369,32 @@ The history records `core.limit.held` and `core.limit.released`.
 An executor names the account ([`account`](../extension-protocol/#public-executor-controls)).
 The host keeps an ID made from the credential with a key of its own, never the credential, part of it or a plain hash.
 
+## Outages
+
+When a turn stops because its model provider didn't answer, or its workspace couldn't be made because the Git host didn't, nothing is wrong with the Work.
+The attempt spends no retry, its budget charge is returned and the Work is held with `hold.kind` `outage`.
+It carries on by itself once the service answers, in the same session.
+
+An outage is a connection that couldn't be made or was cut off, an HTTP `408` or any `5xx`.
+A service that refused what it was asked (a bad key, no credit, an unknown model, a repository or branch that isn't there) has answered, and the attempt fails as it always did.
+An agent whose own command or tool call met some other service's outage hasn't met one either, and its turn goes on.
+
+- **It is the account's, or the Git host's.**
+  Other Work that signs in with the same account is held before it starts, and Work on any other runs.
+  Whether Work needs a Git host is only known by trying, so each Work that needs it meets the outage once before it is held, and Work whose workspace is already there runs.
+- **One Work at a time tries**, so an outage doesn't start a container for every Work at every try.
+  The first try is a minute after the outage was met, then 5 and 15 minutes after the last, then every 30 minutes.
+  The first answer releases everything else held for it.
+- **After 24 hours it is an ordinary failure**, since by then it may be a wrong address that somebody has to fix.
+  Everything held for it is released, and the [retry policy](#outcomes-handoff-and-retry) applies until the service answers.
+- **It ends sooner** when the credential is replaced, the Work is moved to a binding on another account, or an operator releases the hold.
+  A release tries that Work at once, and it is held again if there is still no answer.
+- **A restart changes nothing.**
+  The Work stays held and is tried at the time it had, or at once when that passed meanwhile.
+
+`GET /v1/work/{id}` says what the Work waits for (`hold.reason`), when one of the Work held for the outage is next tried (`hold.until`) and, for an account's, what it signs in with (`hold.account`).
+The history records `core.outage.held` and `core.outage.released`.
+
 ## Budgets
 
 A budget caps what Work consumes: per Work, per scope or across every scope, over the Work's life or a UTC day or week.
@@ -383,7 +409,7 @@ The [budgets guide](../../guides/budgets/) covers setting one and what to do whe
   An executor can't report the host's units.
 - **Charged once.**
   A crash or a repeated write doesn't charge usage twice.
-  A launch refused for capacity is refunded, and so is a turn a usage limit stopped.
+  A launch refused for capacity is refunded, and so is a turn a usage limit or an outage stopped.
   A budget counts from when it is first configured.
 - **Over budget holds the Work**, with `hold.kind` `budget`.
   Releasing the hold allows exactly one more turn.

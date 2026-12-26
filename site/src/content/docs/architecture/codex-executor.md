@@ -73,12 +73,14 @@ The segment's last turn decides:
 | An error or a non-zero exit | failed (`error`) |
 | Codex couldn't be started | failed (`start_failed`) |
 | A usage limit | failed (`usage_limit`), spending no retry; the Work is [held until the limit lifts](../execution-scheduling/#usage-limits) and then resumes the thread |
+| The provider didn't answer: a connection that failed or was cut off, a `408` or a `5xx` | failed (`provider_unavailable`), spending no retry; the Work is [held until it answers](../execution-scheduling/#outages) and then resumes the thread |
 | Codex killed by a signal | failed (`signal`) |
 | A brief rate limit | failed (`rate_limit`), retried on the runtime's retry delays |
 | No credit or quota left | failed (`no_credit`), not retried |
 | A refused key or login | failed (`auth`), not retried |
 | An interrupt or a timeout | failed (`interrupted`, `timeout`) |
 
+Codex waits without end for a provider it can't connect to, so a turn that has waited two minutes is ended as `provider_unavailable`.
 A provider's refusal carries `detail` and `remedy`, by the rules the [Chat Completions executor](../chat-completions-executor/#failures-and-retries) uses.
 With `structured: false`, a turn completes with Codex's last message as its summary.
 
