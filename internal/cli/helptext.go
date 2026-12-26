@@ -352,7 +352,9 @@ var helpGroups = []helpGroup{
 
                              A retry that is due, or a wait on an event, is still in progress; a
                              failed attempt ends it with 1 once its retries are exhausted or
-                             blocked, or at once with --fail-fast. Handed back is the latest run's
+                             blocked, or at once with --fail-fast. So does a run an operator
+                             cancels, as the Work stays open but only a retry starts it again; 2 is
+                             for the Work itself being cancelled. Handed back is the latest run's
                              outcome handoff with the Work ready and no input for it to read, so
                              nothing runs until more arrives; --accept-handoff exits 0 for it.
                              --timeout (e.g. 30m) exits 3, and --cancel-on-timeout cancels the Work

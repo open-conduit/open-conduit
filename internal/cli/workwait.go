@@ -19,7 +19,7 @@ import (
 // uses the same table.
 const (
 	exitCompleted   = 0  // the Work completed (or handed back, with --accept-handoff)
-	exitFailed      = 1  // the Work failed, or its latest attempt failed with no retry due
+	exitFailed      = 1  // the Work failed, or its latest attempt failed or was cancelled by an operator with no retry due
 	exitCancelled   = 2  // the Work was cancelled
 	exitTimedOut    = 3  // --timeout passed first
 	exitHandedBack  = 4  // the latest run handed back and the Work has no unread input
@@ -254,11 +254,15 @@ func (o *operator) waitCtx(deadline time.Time) (context.Context, context.CancelF
 // input to read. It is handed back only with no input left to read, when
 // nothing starts another run until more arrives; a daemon that doesn't say
 // how much there is leaves it in progress. A Work waiting on an event (the
-// latest outcome is waiting) is in progress. A failed attempt ends the wait
-// when its retry is exhausted, or blocked with no retry due (the Work stays
-// open until an operator retries or cancels it); with failFast, at once. One a
-// usage limit or an outage stopped goes on by itself once that is over, so it
-// is in progress too.
+// latest outcome is waiting) is in progress. A run's retry says whether
+// anything starts the Work again after it: the wait ends when the retry is
+// exhausted, or blocked with none due, and the Work stays open until an
+// operator retries or cancels it. That is so of a failed attempt and of a run
+// an operator cancelled. A run stopped by an interrupt or its time limit is
+// cancelled too, but has no retry: the Work's queued input starts its next
+// turn, so it is in progress. With failFast, a failed attempt ends the wait at
+// once. One a usage limit or an outage stopped goes on by itself once that is
+// over, so it is in progress too.
 func waitVerdict(w client.Work, last *client.Run, acceptHandoff, failFast bool) (result string, code int, done bool) {
 	switch w.State {
 	case "completed":
@@ -277,13 +281,14 @@ func waitVerdict(w client.Work, last *client.Run, acceptHandoff, failFast bool) 
 		}
 		return "handed_back", exitHandedBack, true
 	}
-	if last.State == "failed" && !last.CarriesOn() {
-		if failFast {
-			return "failed", exitFailed, true
-		}
-		if rt := last.Retry; rt != nil && (rt.Exhausted || rt.Blocked && rt.EligibleAt == "") {
-			return "failed", exitFailed, true
-		}
+	if last.CarriesOn() {
+		return "", 0, false
+	}
+	if failFast && last.State == "failed" {
+		return "failed", exitFailed, true
+	}
+	if rt := last.Retry; rt != nil && (rt.Exhausted || rt.Blocked && rt.EligibleAt == "") {
+		return "failed", exitFailed, true
 	}
 	return "", 0, false
 }
