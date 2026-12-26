@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/client"
 	gh "github.com/open-conduit/open-conduit/extensions/github"
 )
 
@@ -47,8 +48,8 @@ func TestGitHubLongThreadsAreReadInParts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(shown) > clientResultLimit {
-				t.Fatalf("%s reply %d has %d characters", op, replies, len(shown))
+			if n := len(client.PlainJSON(shown)); n > clientResultLimit {
+				t.Fatalf("%s reply %d has %d characters", op, replies, n)
 			}
 			comments := out["comments"].([]any)
 			if replies == 1 {

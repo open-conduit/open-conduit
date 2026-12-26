@@ -279,8 +279,14 @@ func (t *toolbelt) mcpCall(name string, arguments json.RawMessage) map[string]an
 			return fail(err.Error())
 		}
 	}
+	return map[string]any{"content": []map[string]any{{"type": "text", "text": string(resultText(shown))}}, "isError": false}
+}
+
+// resultText is a call's result as an agent reads it, from the MCP server or
+// a command of os.
+func resultText(shown any) []byte {
 	text, _ := json.MarshalIndent(shown, "", "  ")
-	return map[string]any{"content": []map[string]any{{"type": "text", "text": string(text)}}, "isError": false}
+	return client.PlainJSON(text)
 }
 
 // builtinCall reports the operation of a `call` tool call and whether it

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/extension"
 )
 
@@ -32,8 +33,8 @@ func readPart(t *testing.T, th *thread, next string) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if limit := maxReply + 100; len(shown) > limit {
-		t.Fatalf("a reply of %d bytes, over %d", len(shown), limit)
+	if n, limit := len(client.PlainJSON(shown)), maxReply+100; n > limit {
+		t.Fatalf("a reply of %d bytes, over %d", n, limit)
 	}
 	return out
 }

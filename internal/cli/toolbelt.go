@@ -258,9 +258,7 @@ func (t *toolbelt) do(f *toolFlags, operation string, input any, pick func(clien
 		fmt.Fprintf(t.errOut, "os: %s\n", callError(err))
 		return 1
 	}
-	enc := json.NewEncoder(t.out)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(pick(result))
+	_, _ = t.out.Write(append(resultText(pick(result)), '\n'))
 	return 0
 }
 
@@ -509,7 +507,7 @@ func (t *toolbelt) callData(f *toolFlags, operation string, input any) int {
 		data = json.RawMessage("null")
 	}
 	var line bytes.Buffer
-	if err := json.Compact(&line, data); err != nil {
+	if err := json.Compact(&line, client.PlainJSON(data)); err != nil {
 		line.Reset()
 		line.Write(data)
 	}
