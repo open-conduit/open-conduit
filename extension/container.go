@@ -230,7 +230,8 @@ const MaxContainerRecord = 64 << 10
 //     volume), so reconcile removes what a launch or removal cut short
 //     left. A listing that fails is an error, never an empty list.
 //   - Remove removes the container and what the provider made for it (a
-//     gateway, a network). Removing one that is gone is not an error.
+//     gateway, a network). Removing one that is gone, or that is already
+//     being removed, is not an error: only Inspect or List says it is gone.
 type ContainerProvider interface {
 	Plan(ctx context.Context, owner ResourceOwner, policy ContainerPolicy, needs SandboxNeeds, launch SandboxLaunch) (ContainerPlan, error)
 	Create(ctx context.Context, plan ContainerPlan, labels map[string]string) (ContainerCreated, error)

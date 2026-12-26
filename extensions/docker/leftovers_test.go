@@ -81,3 +81,38 @@ func TestRemoveObjectIsTheHostsOwn(t *testing.T) {
 		}
 	}
 }
+
+// Two removals of one container overlap, and the second is told it is under
+// way: the container is going as asked, so that isn't an error, and nor is
+// the volume it still holds on its way out (#1729). Docker's words are a real
+// daemon's (29.4). Any other refusal of either is still one.
+func TestRemoveWhileAnotherRemovalIsUnderWay(t *testing.T) {
+	const (
+		underWay = "Error response from daemon: removal of container oc-1-gw is already in progress"
+		inUse    = "Error response from daemon: remove oc-1-tb: volume is in use - [aa91153a5011]"
+	)
+	run := extension.ContainerRef{ID: "default/abc", Labels: map[string]string{extension.ContainerLabelHost: "host-1", extension.ContainerLabelExecution: "x1", extension.ContainerLabelSegment: "1"}}
+	for _, c := range []struct {
+		name, rm, volume, want string
+	}{
+		{name: "under way", rm: underWay},
+		{name: "under way, holding its volume", rm: underWay, volume: inUse},
+		{name: "control: another rm failure", rm: "Error response from daemon: cannot remove container: device or resource busy", want: "device or resource busy"},
+		{name: "control: something else in progress", rm: "Error response from daemon: a prune operation is already in progress", want: "a prune operation"},
+		{name: "control: another volume failure", rm: underWay, volume: "Error response from daemon: remove oc-1-tb: permission denied", want: "permission denied"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := stubDocker(t, `case "$3 $4" in
+"rm "*) echo "`+c.rm+`" >&2; exit 1;;
+"volume rm") [ -z "`+c.volume+`" ] || { echo "`+c.volume+`" >&2; exit 1; };;
+esac`, 0)
+			err := p.Remove(context.Background(), run)
+			if c.want == "" && err != nil {
+				t.Errorf("remove: %v, want no error", err)
+			}
+			if c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Errorf("remove: %v, want Docker's %q", err, c.want)
+			}
+		})
+	}
+}

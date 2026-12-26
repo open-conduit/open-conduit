@@ -912,7 +912,7 @@ func (p *Provider) removeOrphanLaunches(ctx context.Context, dctx string, labels
 
 // removeLaunch removes what a launch made beside its container: its
 // gateway and volume, then its networks. Any being gone is not an error,
-// nor is a network something still uses.
+// nor is a volume or network something still uses.
 func (p *Provider) removeLaunch(ctx context.Context, dctx, name string) error {
 	if err := p.removeGateway(ctx, dctx, name); err != nil {
 		return err
@@ -929,19 +929,26 @@ func (p *Provider) removeLaunch(ctx context.Context, dctx, name string) error {
 // with the anonymous volumes its image declares: a forced rm without
 // --volumes leaves those behind for good, even when the container was run
 // with --rm. It never takes a named volume. Every container the provider
-// removes goes through here.
+// removes goes through here. One that something else is removing at the
+// same moment (two passes overlap) is not an error (#1729): it is on its
+// way out, not yet gone, so it may still hold its volume and networks.
 func (p *Provider) removeContainer(ctx context.Context, dctx, container string) error {
 	_, err := p.docker(ctx, dctx, "rm", "--force", "--volumes", container)
+	if beingRemoved(err) {
+		return nil
+	}
 	return err
 }
 
-// removeGateway removes a launch's gateway and its volume; either being
-// gone is not an error.
+// removeGateway removes a launch's gateway and its volume. Either being
+// gone is not an error, nor is a volume a container still uses, such as one
+// still being removed: whatever removes that container takes the volume
+// next, or a later reconcile pass does.
 func (p *Provider) removeGateway(ctx context.Context, dctx, name string) error {
 	if err := p.removeContainer(ctx, dctx, name+"-gw"); err != nil && !notFound(err) {
 		return err
 	}
-	if _, err := p.docker(ctx, dctx, "volume", "rm", "--force", name+"-tb"); err != nil && !notFound(err) {
+	if _, err := p.docker(ctx, dctx, "volume", "rm", "--force", name+"-tb"); err != nil && !notFound(err) && !inUse(err) {
 		return err
 	}
 	return nil
@@ -1288,6 +1295,17 @@ func notFound(err error) bool {
 	}
 	s := strings.ToLower(d.stderr)
 	return strings.Contains(s, "no such container") || strings.Contains(s, "no such object") || strings.Contains(s, "not found")
+}
+
+// beingRemoved is whether a container rm failed because another removal of
+// the same container hasn't finished.
+func beingRemoved(err error) bool {
+	var d *dockerError
+	if !errors.As(err, &d) {
+		return false
+	}
+	s := strings.ToLower(d.stderr)
+	return strings.Contains(s, "removal of container") && strings.Contains(s, "already in progress")
 }
 
 // docker runs the CLI on a context and returns its stdout.
