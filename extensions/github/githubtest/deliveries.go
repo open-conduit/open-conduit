@@ -87,8 +87,13 @@ func post(c *http.Client, target string, h http.Header, body []byte) (code int, 
 
 var reHookTries = regexp.MustCompile(`^/hooks/([0-9]+)/deliveries(?:/([0-9]+)/attempts)?$`)
 
+// triesKept is how long GitHub lists a try and can repeat it.
+const triesKept = 72 * time.Hour
+
 // hookTries answers for a hook's deliveries: the list, newest first, by
-// cursor, and a request to repeat one. s.mu is held.
+// cursor, and a request to repeat one. GitHub documents a 400 and a 422 for the
+// list and not what a cursor it no longer has is answered: here it is a 422.
+// s.mu is held.
 func (s *Server) hookTries(r *http.Request, m []string) (int, any) {
 	missing := map[string]any{"message": "Not Found"}
 	at := slices.IndexFunc(s.hooks, func(h *Hook) bool { return strconv.FormatInt(h.ID, 10) == m[1] })
@@ -96,15 +101,16 @@ func (s *Server) hookTries(r *http.Request, m []string) (int, any) {
 		return http.StatusNotFound, missing
 	}
 	h := s.hooks[at]
+	kept := slices.DeleteFunc(slices.Clone(h.Tries), func(t HookTry) bool { return s.now.Sub(t.At) >= triesKept })
 	if m[2] != "" {
-		n := slices.IndexFunc(h.Tries, func(t HookTry) bool { return strconv.FormatInt(t.ID, 10) == m[2] })
+		n := slices.IndexFunc(kept, func(t HookTry) bool { return strconv.FormatInt(t.ID, 10) == m[2] })
 		if r.Method != http.MethodPost || n < 0 {
 			return http.StatusNotFound, missing
 		}
 		if s.refuseRepeats {
 			return http.StatusForbidden, map[string]any{"message": "Resource not accessible by personal access token"}
 		}
-		t := h.Tries[n]
+		t := kept[n]
 		s.sendHook(h, HookTry{GUID: t.GUID, Event: t.Event, Again: true, body: t.body})
 		return http.StatusAccepted, map[string]any{}
 	}
@@ -113,13 +119,17 @@ func (s *Server) hookTries(r *http.Request, m []string) (int, any) {
 	if per <= 0 {
 		per = 30
 	}
-	list := []map[string]any{}
-	for i, t := range slices.Backward(h.Tries) {
-		if cursor := q.Get("cursor"); cursor != "" && "v1_"+strconv.FormatInt(t.ID, 10) != cursor && len(list) == 0 {
-			continue
+	if cursor := q.Get("cursor"); cursor != "" {
+		n := slices.IndexFunc(kept, func(t HookTry) bool { return "v1_"+strconv.FormatInt(t.ID, 10) == cursor })
+		if n < 0 {
+			return http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed"}
 		}
+		kept = kept[:n+1]
+	}
+	list := []map[string]any{}
+	for _, t := range slices.Backward(kept) {
 		if len(list) == per {
-			next := url.Values{"per_page": {strconv.Itoa(per)}, "cursor": {"v1_" + strconv.FormatInt(h.Tries[i].ID, 10)}}
+			next := url.Values{"per_page": {strconv.Itoa(per)}, "cursor": {"v1_" + strconv.FormatInt(t.ID, 10)}}
 			s.header = http.Header{"Link": {`<` + s.URL + r.URL.Path + "?" + next.Encode() + `>; rel="next"`}}
 			break
 		}

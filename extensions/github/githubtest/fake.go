@@ -1831,11 +1831,13 @@ func (s *Server) FailNext(prefix string, count int) {
 }
 
 // Answer makes every request whose path has prefix answer status, such as a
-// 403 for a repository the connection can't read.
+// 403 for a repository the connection can't read, until it is called with 0.
 func (s *Server) Answer(prefix string, status int) {
 	s.mu.Lock()
-	s.answers[prefix] = status
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	if s.answers[prefix] = status; status == 0 {
+		delete(s.answers, prefix)
+	}
 }
 
 // ---- webhook payloads --------------------------------------------------------

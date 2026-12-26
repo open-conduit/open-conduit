@@ -1,8 +1,10 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -25,7 +27,10 @@ type keptTx struct {
 	kv keptStore
 }
 
-func (s keptStore) Transact(_ context.Context, _ storage.Guard, fn func(storage.Tx) error) error {
+func (s keptStore) Transact(ctx context.Context, _ storage.Guard, fn func(storage.Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return fn(keptTx{kv: s})
 }
 
@@ -38,6 +43,11 @@ func (t keptTx) Get(ns, key string) ([]byte, error) {
 
 func (t keptTx) Put(ns, key string, value []byte) error {
 	t.kv[ns+"/"+key] = value
+	return nil
+}
+
+func (t keptTx) Delete(ns, key string) error {
+	delete(t.kv, ns+"/"+key)
 	return nil
 }
 
@@ -54,6 +64,7 @@ type lossy struct {
 	code  int
 	s     Settings
 	x     *Extension
+	log   bytes.Buffer // of every daemon
 }
 
 func newLossy(t *testing.T, manage bool) *lossy {
@@ -81,7 +92,7 @@ func newLossy(t *testing.T, manage bool) *lossy {
 func (l *lossy) start() {
 	client := tokenClient(l.t, l.fake, l.clock, "tok")
 	l.x = New()
-	l.x.host = inproc.Host{Now: l.clock.now, Store: l.store, Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
+	l.x.host = inproc.Host{Now: l.clock.now, Store: l.store, Log: slog.New(slog.NewTextHandler(&l.log, nil)), Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
 		return map[string]string{"hook": "hook-secret"}, nil
 	}}
 	l.x.own.entries[l.s.Namespace] = &entry{name: "github/eng/widgets", scope: "eng", client: client, ingress: NewIngress(l.s, client, l.clock.now, IngressOptions{})}
@@ -105,6 +116,47 @@ func (l *lossy) pass(d time.Duration) inproc.TaskPlan {
 
 func (l *lossy) deliver(guid string) {
 	l.fake.Deliver("issues", guid, []byte(`{"action":"opened"}`))
+}
+
+// after moves both clocks on, with no pass.
+func (l *lossy) after(d time.Duration) {
+	l.fake.Advance(d)
+	l.clock.add(d)
+}
+
+// lose makes n deliveries a second apart that don't get through, and returns
+// their GUIDs.
+func (l *lossy) lose(name string, n int) (guids []string) {
+	l.fake.LoseHooks(http.StatusBadGateway)
+	defer l.fake.LoseHooks(0)
+	for i := range n {
+		guids = append(guids, fmt.Sprintf("%s-%04d", name, i))
+		l.after(time.Second)
+		l.deliver(guids[i])
+	}
+	return guids
+}
+
+// arrive makes n deliveries a second apart that get through, and forgets them.
+func (l *lossy) arrive(n int) {
+	for i := range n {
+		l.after(time.Second)
+		l.deliver(fmt.Sprintf("arrived-%d-%d", l.clock.now().Unix(), i))
+	}
+	l.mu.Lock()
+	l.got = nil
+	l.mu.Unlock()
+}
+
+// reads counts the pages of the hook's deliveries asked for, but for the looks
+// at the newest alone.
+func (l *lossy) reads() (n int) {
+	for _, r := range l.fake.Requests() {
+		if strings.HasPrefix(r, "GET ") && strings.Contains(r, "/deliveries?per_page=100") {
+			n++
+		}
+	}
+	return n
 }
 
 func (l *lossy) item() string { return l.x.hookItems(func(_, _ string) {})[l.s.Namespace] }
@@ -245,6 +297,272 @@ func TestALongOutageIsMadeUpForInBatches(t *testing.T) {
 		l.pass(redeliverPace)
 	}
 	l.want(want...)
+}
+
+// perPass is how many tries one pass reads of a hook.
+const perPass = 100 * deliveryPages
+
+// Deliveries that failed before the latest a pass reads are found by the next
+// ones, and sent again once, oldest first. The log speaks of no loss, as there
+// is none.
+func TestLostDeliveriesBeyondOnePassAreSentAgain(t *testing.T) {
+	l := newLossy(t, true)
+	l.pass(hookCheckEvery)
+	oldest := l.lose("oldest", redeliverBatch)
+	l.arrive(2 * perPass)
+	newest := l.lose("newest", 2)
+	l.arrive(1)
+
+	plan := l.pass(hookCheckEvery)
+	l.want()
+	if wait := plan.Next.Sub(l.clock.now()); wait != redeliverPace {
+		t.Fatalf("reads on in %s, want %s", wait, redeliverPace)
+	}
+	if item := l.item(); !strings.Contains(item, "still looking for failed deliveries from before 2026-10-01T") || !strings.Contains(item, "2 failed deliveries still to send again") {
+		t.Fatalf("doctor: %q", item)
+	}
+	l.pass(redeliverPace)
+	l.want()
+	l.pass(redeliverPace)
+	l.want(oldest...)
+	l.pass(redeliverPace)
+	l.want(append(oldest, newest...)...)
+	for range 3 {
+		l.pass(hookCheckEvery)
+	}
+	l.want(append(oldest, newest...)...)
+	if item := l.item(); strings.Contains(item, "still") {
+		t.Fatalf("doctor: %q", item)
+	}
+	if log := l.log.String(); strings.Contains(log, "level=WARN") {
+		t.Fatalf("the log warns with nothing lost:\n%s", log)
+	}
+}
+
+// A daemon that stops after any pass, as an idle one may, leaves the next to
+// carry on: it reads no page twice and sends nothing twice.
+func TestReadingBackCarriesOnAfterARestart(t *testing.T) {
+	l := newLossy(t, true)
+	l.pass(hookCheckEvery)
+	lost := l.lose("oldest", 2*redeliverBatch+1)
+	l.arrive(2 * perPass)
+	lost = append(lost, l.lose("newest", 2)...)
+	l.arrive(1)
+	before := l.reads()
+	l.pass(hookCheckEvery)
+	for range 4 { // two more to read, the second and two more to send
+		l.start()
+	}
+	l.want(lost...)
+	if n, want := l.reads()-before, (2*perPass+len(lost)+1+99)/100; n != want {
+		t.Fatalf("%d pages read, want %d", n, want)
+	}
+	l.start()
+	l.start()
+	for _, guid := range lost {
+		if n := l.tries(guid); n != 2 {
+			t.Fatalf("%s was tried %d times, want 2", guid, n)
+		}
+	}
+	for key := range l.store {
+		if strings.HasPrefix(key, recoveryNamespace) && strings.Count(key, "/") > 1 {
+			t.Errorf("%s is left in the store", key)
+		}
+	}
+}
+
+// A daemon stopped part way through a batch leaves the next only what it hadn't
+// asked for.
+func TestABatchCutShortIsNotAskedForAgain(t *testing.T) {
+	l := newLossy(t, true)
+	l.pass(hookCheckEvery)
+	lost := l.lose("lost", 10)
+	l.arrive(1)
+	client := l.x.own.entries[l.s.Namespace].client
+	ctx, stop := context.WithCancel(context.Background())
+	client.http.Transport = stopAfter{client.http.Transport, new(int), 8, stop}
+	l.after(hookCheckEvery)
+	_, _ = l.x.planHooks(ctx)
+	l.fake.HooksSent()
+	l.mu.Lock()
+	n := len(l.got)
+	l.mu.Unlock()
+	if n == 0 || n == len(lost) {
+		t.Fatalf("%d were sent again before the stop, want some", n)
+	}
+	l.start()
+	l.want(lost...)
+}
+
+// An event somebody had sent again isn't sent once more, though the repeat is
+// among tries an earlier pass read, and an earlier daemon.
+func TestARepeatSeenInAnEarlierPassCounts(t *testing.T) {
+	l := newLossy(t, true)
+	l.pass(hookCheckEvery)
+	lost := l.lose("lost", 2)
+	l.arrive(perPass)
+	hook := l.fake.Hooks()[0]
+	by := tokenClient(t, l.fake, l.clock, "tok")
+	if err := by.redeliver(context.Background(), "octo/widgets", fmt.Sprint(hook.ID), hook.Tries[len(hook.Tries)-perPass-1].ID); err != nil {
+		t.Fatal(err)
+	}
+	l.fake.HooksSent()
+	l.want(lost[1])
+	l.pass(hookCheckEvery)
+	l.start()
+	l.pass(redeliverPace)
+	l.want(lost...)
+}
+
+// The log warns of a loss when GitHub no longer keeps a delivery that failed,
+// and only then.
+func TestOnlyDeliveriesGitHubForgetsAreLost(t *testing.T) {
+	const says = "github deliveries that failed are lost"
+	l := newLossy(t, true)
+	l.pass(hookCheckEvery)
+	l.lose("gone", 2)
+	l.after(2 * time.Hour)
+	kept := l.lose("kept", 2)
+	l.fake.LoseHooks(http.StatusBadGateway) // the pings: the URL reaches nobody yet
+	l.pass(hookCheckEvery)
+	l.after(deliveriesKept - 2*time.Hour)
+	if log := l.log.String(); strings.Contains(log, says) {
+		t.Fatalf("warned before anything was lost:\n%s", log)
+	}
+	l.fake.LoseHooks(0)
+	l.pass(hookCheckEvery)
+	l.pass(hookCheckEvery) // a ping
+	l.pass(hookPingWait)
+	l.want(kept...)
+	if log := l.log.String(); strings.Count(log, says) != 1 || !strings.Contains(log, "count=2 ") {
+		t.Fatalf("log:\n%s", log)
+	}
+}
+
+// A place GitHub no longer has ends the read there: what was found is sent
+// again, and the next read goes over it all, so nothing before the place is
+// passed over.
+func TestAPlaceGitHubRefusesIsReadOverAgain(t *testing.T) {
+	t.Run("as it forgot the delivery there", func(t *testing.T) {
+		l := newLossy(t, true)
+		l.pass(hookCheckEvery)
+		l.arrive(perPass)
+		l.after(time.Hour)
+		lost := l.lose("lost", 1)
+		l.arrive(perPass / 2)
+		l.pass(hookCheckEvery)
+		l.after(deliveriesKept - time.Hour)
+		l.start()
+		l.want(lost...)
+		l.lose("later", 1)
+		l.arrive(1)
+		l.pass(hookCheckEvery)
+		l.want("later-0000")
+		if n := l.tries(lost[0]); n != 2 {
+			t.Fatalf("sent again %d times", n-1)
+		}
+	})
+	t.Run("for any other reason", func(t *testing.T) {
+		l := newLossy(t, true)
+		l.pass(hookCheckEvery)
+		older := l.lose("older", 1)
+		l.arrive(perPass)
+		newer := l.lose("newer", 1)
+		l.arrive(1)
+		l.pass(hookCheckEvery)
+		list := fmt.Sprintf("/repos/octo/widgets/hooks/%d/deliveries", l.fake.Hooks()[0].ID)
+		l.fake.Answer(list, http.StatusUnprocessableEntity)
+		l.pass(redeliverPace)
+		l.fake.Answer(list, 0)
+		l.pass(hookCheckEvery)
+		l.want(newer...)
+		l.pass(hookCheckEvery)
+		l.pass(redeliverPace)
+		l.want(older[0], newer[0])
+	})
+}
+
+// A page GitHub doesn't give costs only that page.
+func TestReadingBackGoesOnFromAPageThatFailed(t *testing.T) {
+	l := newLossy(t, true)
+	l.pass(hookCheckEvery)
+	lost := l.lose("lost", 1)
+	l.arrive(300)
+	client, hook := tokenClient(t, l.fake, l.clock, "tok"), fmt.Sprint(l.fake.Hooks()[0].ID)
+	ctx, stop := context.WithCancel(context.Background())
+	client.http.Transport = stopAfter{client.http.Transport, new(int), 2, stop}
+	since := l.clock.now().Add(-time.Hour)
+	tries, next, err := client.hookTries(ctx, "octo/widgets", hook, "", since)
+	if err != nil || len(tries) != 200 || next == "" {
+		t.Fatalf("%d tries, next %q, %v; want two pages and a place to go on from", len(tries), next, err)
+	}
+	if _, _, err = client.hookTries(ctx, "octo/widgets", hook, next, since); err == nil {
+		t.Fatal("a read whose first page fails has no error")
+	}
+	client = tokenClient(t, l.fake, l.clock, "tok")
+	if tries, next, err = client.hookTries(context.Background(), "octo/widgets", hook, next, since); err != nil || next != "" || tries[100].GUID != lost[0] {
+		t.Fatalf("the rest: %d tries, next %q, %v", len(tries), next, err)
+	}
+}
+
+// stopAfter ends the context once n requests have been answered.
+type stopAfter struct {
+	http.RoundTripper
+	made *int
+	n    int
+	stop func()
+}
+
+func (s stopAfter) RoundTrip(r *http.Request) (*http.Response, error) {
+	if *s.made == s.n {
+		s.stop()
+	}
+	*s.made++
+	return s.RoundTripper.RoundTrip(r)
+}
+
+// What an earlier daemon found isn't spent on a URL that no longer reaches
+// this one.
+func TestTheRestWaitsForTheURLAfterARestart(t *testing.T) {
+	l := newLossy(t, true)
+	l.pass(hookCheckEvery)
+	lost := l.lose("lost", redeliverBatch+5)
+	l.arrive(1)
+	l.pass(hookCheckEvery)
+	l.want(lost[:redeliverBatch]...)
+	l.fake.LoseHooks(http.StatusBadGateway)
+	l.start()
+	for range 3 {
+		l.pass(hookCheckEvery)
+	}
+	if n := l.tries(lost[redeliverBatch]); n != 1 {
+		t.Fatalf("sent again %d times while the URL reached nobody", n-1)
+	}
+	l.fake.LoseHooks(0)
+	l.pass(hookCheckEvery)
+	l.pass(hookPingWait)
+	l.want(lost...)
+}
+
+// Sending again waits, as reading does, while little of the allowance is left.
+func TestSendingAgainWaitsForTheAllowance(t *testing.T) {
+	l := newLossy(t, true)
+	l.pass(hookCheckEvery)
+	lost := l.lose("lost", redeliverBatch+5)
+	l.arrive(1)
+	counter := &githubtest.Counter{Limit: 5000, Used: 5, Reset: l.clock.now().Add(time.Hour)}
+	l.fake.CountRequests(counter)
+	l.pass(hookCheckEvery)
+	l.want(lost[:redeliverBatch]...)
+	counter.Used = 4950
+	if _, err := l.x.own.entries[l.s.Namespace].client.Pull(context.Background(), "octo/widgets", 1); err == nil { // tells how little is left
+		t.Fatal("read a pull request that isn't there")
+	}
+	l.pass(redeliverPace)
+	l.want(lost[:redeliverBatch]...)
+	counter.Used, counter.Reset = 0, counter.Reset.Add(time.Hour)
+	l.pass(time.Hour)
+	l.want(lost...)
 }
 
 // A hook the operator set up is found by its URL and made up for too, but it

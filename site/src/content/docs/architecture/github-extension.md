@@ -190,7 +190,9 @@ The extension looks for those that failed and has GitHub send each again, once.
   For one you added yourself it is about once an hour, and after a start too, if the daemon has a public URL to know it by.
 - **It needs the grants of `manage_webhook`**: Webhooks read/write, or `admin:repo_hook`.
   Without them nothing is sent again, and the `github` check says so.
-- **After a long outage** they are sent 30 a minute, and only those among each webhook's latest 1,000 deliveries.
+- **After a long outage** it takes a while.
+  Each webhook is read back 1,000 deliveries a minute, then those that failed are sent 30 a minute, oldest first.
+  One still waiting after three days is lost, and the extension's log warns of it.
 
 ### One webhook for a connection
 
