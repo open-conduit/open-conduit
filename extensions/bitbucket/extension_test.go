@@ -55,6 +55,12 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 		if code != step.code {
 			t.Fatalf("%s: reported %q, want %q", step.name, code, step.code)
 		}
+		// Doctor names the entry that waits for a restart (#1663).
+		c := x.Checks()[0].Run(context.Background(), protocol.CheckConfig{})
+		restart, items := step.code == inproc.CodeRestartRequired, strings.Join(c.Items, "\n")
+		if restart != (c.Status == inproc.CheckWarn && c.Code == "restart_required") || restart != strings.Contains(items, "bitbucket/a: restart_required: the running entry bitbucket/eng/a ") {
+			t.Fatalf("%s: doctor %+v, want a restart asked for: %v", step.name, c, restart)
+		}
 		var got []string
 		for _, s := range x.Sources() {
 			got = append(got, s.Name+"="+s.Source.Namespace)

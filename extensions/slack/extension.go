@@ -53,6 +53,9 @@ type source struct {
 	// (receiver http).
 	connection string
 	shared     bool
+	// stale is that the applied config changes the entry in a way it takes
+	// only at a restart.
+	stale bool
 }
 
 // unmatched records the callbacks a webhook route verified that no entry
@@ -294,21 +297,23 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 		}
 	}
 	x.mu.Unlock()
-	restart := false
+	stale := map[string]bool{} // by namespace
 	for i, e := range entries {
 		settings := parsed[i]
 		x.mu.Lock()
 		prev, ok := x.sources[settings.Namespace]
 		x.mu.Unlock()
 		if ok && prev.name != entryName(e) {
-			restart = true // another entry holds the namespace
+			stale[settings.Namespace] = true // another entry holds the namespace
 			continue
 		}
 		var err error
 		if ok {
 			now := prev.settings.get().following(settings)
 			same := e.Connection != nil && prev.connection == e.Connection.ID
-			restart = restart || !same || !reflect.DeepEqual(now, settings)
+			if !same || !reflect.DeepEqual(now, settings) {
+				stale[settings.Namespace] = true
+			}
 			if e.Connection != nil {
 				x.mu.Lock()
 				prev.shared = same && slices.Contains(e.Connection.Secrets, SecretSigning)
@@ -335,14 +340,17 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	}
 	x.mu.Lock()
 	x.dropUnmatchedLocked()
+	for ns, s := range x.sources {
+		s.stale = stale[ns]
+	}
 	var failed []string
 	for _, c := range x.failed {
 		failed = append(failed, c)
 	}
 	x.mu.Unlock()
 	code := ""
-	if restart {
-		code = "restart_required"
+	if len(stale) > 0 {
+		code = inproc.CodeRestartRequired
 	} else if len(failed) > 0 {
 		sort.Strings(failed)
 		code = failed[0]
@@ -1062,13 +1070,17 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 	for _, s := range sources {
 		set := s.settings.get()
 		var notes []string
+		x.mu.Lock()
+		deliver, replies, cause, stale := s.deliver, s.replies, s.cause, s.stale
+		x.mu.Unlock()
+		if stale {
+			raise(inproc.CheckWarn, inproc.CodeRestartRequired)
+			notes = append(notes, inproc.RestartRequired(s.name))
+		}
 		if until, paused := s.client.PausedUntil(); paused {
 			raise(inproc.CheckWarn, "rate_limited")
 			notes = append(notes, "rate limited until "+until.UTC().Format(time.RFC3339))
 		}
-		x.mu.Lock()
-		deliver, replies, cause := s.deliver, s.replies, s.cause
-		x.mu.Unlock()
 		if deliver != "" {
 			raise(inproc.CheckFail, deliver)
 			notes = append(notes, "deliveries refused by the host (is the source registered? see extension_ingress)")

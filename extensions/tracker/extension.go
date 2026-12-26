@@ -69,6 +69,9 @@ type source struct {
 	// projection is the last projection pass's code, and cause why the pass
 	// failed when that wasn't the tracker's answer (inproc.HostAnswer).
 	projection, cause string
+	// stale is that the applied config changes the entry in a way it takes
+	// only at a restart.
+	stale bool
 }
 
 // Extension is one tracker type's in-process extension.
@@ -225,14 +228,16 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	}
 	x.hooks.Keep(namespaces)
 	x.mu.Unlock()
-	restart := false
+	stale := map[string]bool{} // by namespace
 	for i, e := range entries {
 		ns := of[i]
 		x.mu.Lock()
 		prev, ok := x.sources[ns]
 		x.mu.Unlock()
 		if ok {
-			restart = restart || string(prev.config) != string(e.Config)
+			if string(prev.config) != string(e.Config) {
+				stale[ns] = true
+			}
 			continue
 		}
 		code := ""
@@ -252,14 +257,17 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	}
 	x.mu.Lock()
 	x.public = p.PublicURL
+	for ns, s := range x.sources {
+		s.stale = stale[ns]
+	}
 	var failed []string
 	for _, c := range x.failed {
 		failed = append(failed, c)
 	}
 	x.mu.Unlock()
 	code := ""
-	if restart {
-		code = "restart_required"
+	if len(stale) > 0 {
+		code = inproc.CodeRestartRequired
 	} else if len(failed) > 0 {
 		sort.Strings(failed)
 		code = failed[0]
@@ -532,15 +540,19 @@ func (x *Extension) check(context.Context, protocol.CheckConfig) inproc.CheckRes
 	}
 	for _, s := range sources {
 		var notes []string
+		x.mu.Lock()
+		code, cause, stale := s.projection, s.cause, s.stale
+		x.mu.Unlock()
+		if stale {
+			Raise(&check, inproc.CheckWarn, inproc.CodeRestartRequired)
+			notes = append(notes, inproc.RestartRequired(s.name))
+		}
 		if p, ok := s.service.(paused); ok {
 			if until, on := p.PausedUntil(); on {
 				Raise(&check, inproc.CheckWarn, "rate_limited")
 				notes = append(notes, "rate limited until "+until.UTC().Format(time.RFC3339))
 			}
 		}
-		x.mu.Lock()
-		code, cause := s.projection, s.cause
-		x.mu.Unlock()
 		if code != "" {
 			Raise(&check, inproc.CheckWarn, "projection_failing")
 			note := "projection " + code
