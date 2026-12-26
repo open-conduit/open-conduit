@@ -68,6 +68,7 @@ func TestAdaptersCatalogueListsBundledTypes(t *testing.T) {
 		"slack":       func(a *cli.Adapter) []cli.Field { return a.Connection },
 		"claude-code": func(a *cli.Adapter) []cli.Field { return a.Binding },
 		"codex":       func(a *cli.Adapter) []cli.Field { return a.Binding },
+		"antigravity": func(a *cli.Adapter) []cli.Field { return a.Binding },
 		"git":         func(a *cli.Adapter) []cli.Field { return a.Resource },
 	} {
 		a := find(typ)

@@ -168,18 +168,19 @@ func TestCheckConfig(t *testing.T) {
 	}
 }
 
-// A binding's selected secret names, like its config, are in the view of
-// the extension whose executor it names alone, and never their references.
+// A binding's selected secret names and its pass_env, like its config, are in
+// the view of the extension whose executor it names alone, and never their
+// references.
 func TestCheckConfigBindingSecretNames(t *testing.T) {
 	s := &config.Snapshot{Order: []domain.ID{"work"}, Scopes: map[domain.ID]*config.EffectiveScope{
-		"work": {ID: "work", Enabled: true, SecretRefs: map[string]string{"key": "env:KEY"}, Bindings: []config.Binding{{Name: "agent", Executor: "agent", SecretNames: []string{"key"}, Operations: []string{"acme.ping"}}}},
+		"work": {ID: "work", Enabled: true, SecretRefs: map[string]string{"key": "env:KEY"}, Bindings: []config.Binding{{Name: "agent", Executor: "agent", SecretNames: []string{"key"}, PassEnv: []string{"HTTPS_PROXY"}, Operations: []string{"acme.ping"}}}},
 	}}
 	own := checkConfig(s, &installed{m: protocol.Manifest{Name: "agent", Provides: protocol.Provides{Executors: []protocol.ExecutorDecl{{Name: "agent"}}}}}, nil, "/cfg", nil)
-	if len(own.Scopes) != 1 || !slices.Equal(own.Scopes[0].Bindings[0].SecretNames, []string{"key"}) {
+	if len(own.Scopes) != 1 || !slices.Equal(own.Scopes[0].Bindings[0].SecretNames, []string{"key"}) || !slices.Equal(own.Scopes[0].Bindings[0].PassEnv, []string{"HTTPS_PROXY"}) {
 		t.Fatalf("own executor's view: %+v", own.Scopes)
 	}
 	other := checkConfig(s, &installed{m: protocol.Manifest{Name: "acme", Provides: protocol.Provides{Operations: []protocol.OperationDecl{{Name: "acme.ping", Kind: protocol.OperationHandler}}}}}, nil, "/cfg", nil)
-	if len(other.Scopes) != 1 || other.Scopes[0].Bindings[0].SecretNames != nil {
+	if len(other.Scopes) != 1 || other.Scopes[0].Bindings[0].SecretNames != nil || other.Scopes[0].Bindings[0].PassEnv != nil {
 		t.Fatalf("another extension's view: %+v", other.Scopes)
 	}
 	raw, _ := json.Marshal(own)

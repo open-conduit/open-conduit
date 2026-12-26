@@ -882,7 +882,7 @@ func (v *validator) registration(p string, b Binding) {
 	}
 	if b.Resource != nil && b.Resource.OnDemand {
 		if !c.OnDemand {
-			v.fail(p+"/resource/on_demand", "unsupported_capability", fmt.Sprintf("executor %s can't start a run before its workspace is made; select an executor that can (claude-code, codex) or remove on_demand", b.Executor))
+			v.fail(p+"/resource/on_demand", "unsupported_capability", fmt.Sprintf("executor %s can't start a run before its workspace is made; select an executor that can (claude-code, codex, antigravity) or remove on_demand", b.Executor))
 		}
 		if !b.asks() {
 			v.fail(p+"/operations", "on_demand_operation", "this binding's workspace is made only when a run asks for it with "+extension.AcquireResource+", which no run of it may call; add that to operations, or remove resource.on_demand")
@@ -893,7 +893,7 @@ func (v *validator) registration(p string, b Binding) {
 	}
 	if b.Sandbox != nil {
 		if !c.Sandbox {
-			v.fail(p+"/sandbox", "unsupported_capability", fmt.Sprintf("executor %s can't run in a sandbox; select an executor that can (shell, claude-code, codex) or remove sandbox", b.Executor))
+			v.fail(p+"/sandbox", "unsupported_capability", fmt.Sprintf("executor %s can't run in a sandbox; select an executor that can (shell, claude-code, codex, antigravity) or remove sandbox", b.Executor))
 		}
 		v.sandboxed(p, b)
 	}

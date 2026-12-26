@@ -49,6 +49,7 @@ These pages are for people working on Open Conduit itself, or anyone who wants t
 - [Process sandboxes and the srt provider](sandboxes/) (decision B09)
 - [Claude Code executor and private continuity](claude-code-executor/)
 - [Codex executor](codex-executor/)
+- [Antigravity executor](antigravity-executor/)
 - [Chat Completions executor: toolbelt-only turns on any OpenAI-compatible endpoint](chat-completions-executor/)
 - [MCP bridge: operator-named MCP servers as toolbelt operations](mcp-bridge/)
 - [Engineering tools, waits and playbooks](engineering-tools/)

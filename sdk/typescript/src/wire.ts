@@ -755,6 +755,8 @@ export const SandboxNeeds = t.object(
     deny: t.optional(t.array(t.string())),
     hosts: t.optional(t.array(t.string())),
     sockets: t.optional(t.array(t.string())),
+    terminal: t.optional(t.boolean()),
+    loopback: t.optional(t.boolean()),
   },
   open,
 );

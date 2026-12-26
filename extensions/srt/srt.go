@@ -92,6 +92,7 @@ type settings struct {
 		AllowWrite []literal `json:"allowWrite"`
 		DenyWrite  []literal `json:"denyWrite"`
 	} `json:"filesystem"`
+	AllowPty bool `json:"allowPty,omitempty"`
 }
 
 type literal struct {
@@ -284,6 +285,12 @@ func (p *Provider) Plan(ctx context.Context, _ extension.ResourceOwner, policy e
 			denied = append(denied, "socket "+s)
 		}
 	}
+	if needs.Terminal && o.GOOS == "darwin" && !pol.Terminal {
+		denied = append(denied, "terminal")
+	}
+	if needs.Loopback && o.GOOS == "darwin" && !pol.Network.Loopback {
+		denied = append(denied, "network.loopback")
+	}
 	if len(denied) > 0 {
 		sort.Strings(denied)
 		return extension.SandboxPlan{}, fmt.Errorf("%w: %s", extension.ErrSandboxDenied, strings.Join(denied, ", "))
@@ -346,6 +353,10 @@ func (p *Provider) Plan(ctx context.Context, _ extension.ResourceOwner, policy e
 	} else if len(sockets) > 0 {
 		s.Network.AllowUnixSockets = sockets
 	}
+	// Each is only Seatbelt's to grant: on Linux the process has both of its
+	// own.
+	s.AllowPty = pol.Terminal && o.GOOS == "darwin"
+	s.Network.AllowLocalBinding = pol.Network.Loopback && o.GOOS == "darwin"
 	s.Filesystem.DenyRead = literals(deny)
 	s.Filesystem.AllowRead = literals(allow)
 	s.Filesystem.AllowWrite = literals(grants)

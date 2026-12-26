@@ -7,7 +7,7 @@ Follow these five steps and a coding agent works one issue you choose, in your o
 
 ## See it before you connect anything
 
-To watch an agent do one real task first, you need only Open Conduit ([install it](/open-conduit/start/install/)) and Claude Code or the Codex CLI, signed in. There is no repository, token or config to give it:
+To watch an agent do one real task first, you need only Open Conduit ([install it](/open-conduit/start/install/)) and Claude Code, the Codex CLI or the Antigravity CLI, signed in. There is no repository, token or config to give it:
 
 ```sh
 open-conduit try
@@ -33,16 +33,16 @@ To have it do a task of yours, in a folder of yours:
 open-conduit try "Say what this project is for, in three sentences" --dir ~/Code/web
 ```
 
-`--with codex` picks Codex when you have both. Nothing you have already set up is touched: the daemon, its config and its state are in a directory of their own, which `try` names and which Ctrl-C removes. A folder you name stays, with whatever the agent did in it.
+`--with codex` or `--with agy` picks Codex or Antigravity when you have more than one. Nothing you have already set up is touched: the daemon, its config and its state are in a directory of their own, which `try` names and which Ctrl-C removes. A folder you name stays, with whatever the agent did in it.
 
 ## What you need
 
 - macOS or Linux.
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or the [Codex CLI](https://developers.openai.com/codex/cli), installed and signed in.
+- [Claude Code](https://docs.anthropic.com/en/docs/claude-code), the [Codex CLI](https://developers.openai.com/codex/cli) or Google's [Antigravity CLI](https://antigravity.google/docs/cli/headless/), installed and signed in.
 - The GitHub CLI, `gh`, signed in as someone who can push to the repository. (Another credential works too: give step 2 a `--token` [reference](/open-conduit/guides/configuration/).)
 - A local clone of a GitHub repository, and an open issue in it that you'd like done. Pick a small one.
 
-You don't need a GitHub App, a webhook, a tunnel, an API key or Docker. Open Conduit uses the `gh` and `claude` (or `codex`) logins you already have.
+You don't need a GitHub App, a webhook, a tunnel, an API key or Docker. Open Conduit uses the `gh` and `claude` (or `codex`, or `agy`) logins you already have.
 
 ## 1. Install Open Conduit
 
@@ -60,7 +60,7 @@ Give it your repository and where you cloned it:
 open-conduit init github --repo acme/web --checkout ~/Code/web --require agent
 ```
 
-`--require agent` means that only issues you label `agent` are picked up on their own. **Without it, the daemon starts an agent on every open issue that the repository's owner, members or collaborators opened, as soon as it runs.** The label doesn't have to exist yet. To run the agent on Codex, add `--executor codex`.
+`--require agent` means that only issues you label `agent` are picked up on their own. **Without it, the daemon starts an agent on every open issue that the repository's owner, members or collaborators opened, as soon as it runs.** The label doesn't have to exist yet. To run the agent on Codex, add `--executor codex`, and on Antigravity, `--executor antigravity`.
 
 You should see what it saved:
 
@@ -80,7 +80,7 @@ A **scope** is one area of work in the config, here your repository. It is named
 
 ## 3. Start the daemon
 
-The daemon is the background program that watches GitHub and starts agents. Before you start it, know what an agent can do. **It runs on your machine as you, with no sandbox, and doesn't ask before it runs a command** (Claude Code's `bypassPermissions` mode, or Codex's `danger-full-access`). It can read, change and run whatever you can, and its comments, labels, branches and pull requests go out under your GitHub name. It works on a branch in a copy of the repository (a Git worktree), not among the files in your clone. To limit what it can reach, see [Sandbox your agents](/open-conduit/guides/sandboxes/).
+The daemon is the background program that watches GitHub and starts agents. Before you start it, know what an agent can do. **It runs on your machine as you, with no sandbox, and doesn't ask before it runs a command** (Claude Code's `bypassPermissions` mode, Codex's `danger-full-access`, or Antigravity's `always-proceed`). It can read, change and run whatever you can, and its comments, labels, branches and pull requests go out under your GitHub name. It works on a branch in a copy of the repository (a Git worktree), not among the files in your clone. To limit what it can reach, see [Sandbox your agents](/open-conduit/guides/sandboxes/).
 
 ```sh
 open-conduit service install
@@ -188,6 +188,8 @@ Using another coding agent, or one you already have open? Give it [Point your ag
 Claude Code must be installed and signed in. The session can run only `open-conduit config`, `doctor`, `health`, `secret path` and each setup's `init TYPE --dry-run` (such as `init github --dry-run`) without asking you. `--config PATH` sets up a config other than the default.
 
 **On Codex.** `open-conduit init --with codex` opens a Codex session on the same guide instead. Codex has no list of commands to allow ahead of time, so it asks you before each command that changes anything outside the checkout, the config included. To have the agents themselves run on Codex, see [run agents on Codex](/open-conduit/guides/codex/).
+
+**On Antigravity.** `open-conduit init --with agy` opens an Antigravity session on the same guide. It asks you before each command its own settings don't already allow. To have the agents themselves run on it, see [run agents on Antigravity](/open-conduit/guides/antigravity/).
 
 ### Set it up in the browser
 

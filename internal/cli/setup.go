@@ -240,7 +240,7 @@ func (o *operator) listSetups(w io.Writer, configPath string) {
 
 init TYPE adds one scope to the config: where work comes from, the agent that
 does it and what that agent may do. init --with starts an executor's CLI on the
-setup guide, to set it up with you (--with claude, --with codex).
+setup guide, to set it up with you (--with claude, --with codex, --with agy).
 
 Types (from the registered extensions):
 `)

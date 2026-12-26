@@ -1383,9 +1383,12 @@ type CheckBinding struct {
 	// SecretNames are the secret names the binding selects, never their
 	// values, given (like Config) only to the extension whose executor it
 	// names, which resolves them with secret.resolve and Binding.
-	SecretNames []string       `json:"secret_names,omitempty"`
-	Resource    *CheckResource `json:"resource,omitempty"`
-	Isolation   string         `json:"isolation,omitempty"`
+	SecretNames []string `json:"secret_names,omitempty"`
+	// PassEnv are the names of the host variables the binding's runs see,
+	// never their values, given as SecretNames are.
+	PassEnv   []string       `json:"pass_env,omitempty"`
+	Resource  *CheckResource `json:"resource,omitempty"`
+	Isolation string         `json:"isolation,omitempty"`
 	// Sandbox is the binding's sandbox, when its provider is one the
 	// extension declares (manifest sandboxes).
 	Sandbox *CheckSandbox `json:"sandbox,omitempty"`

@@ -205,7 +205,7 @@ What a bundle leaves out, and what is lost without it:
 | `resources/` | Workspaces are made again from the remote, so unpushed work is lost. Carried, a clone is picked up where it lands and a worktree is [reattached or set aside](../workspaces/#a-workspace-that-moved-with-its-state-directory) |
 | `extensions/` | Packages rebuild their caches |
 
-A Claude Code or Codex session outside a container is kept by that tool, outside the state directory, so its next turn starts from the handoff note either way.
+A Claude Code, Codex or Antigravity session outside a container is kept by that tool, outside the state directory, so its next turn starts from the handoff note either way.
 
 ## Restoring after a bad release or lost state
 
@@ -253,7 +253,7 @@ The message says that location is safe to clear, unless you have put state there
 
 **What stays from after the bundle** is listed under `later_timeline` and never deleted by the restore:
 
-- `executors/`: when the daemon starts, the shell, Claude Code and Codex executors remove the run directories of executions the restored database doesn't know, except one whose process still runs.
+- `executors/`: when the daemon starts, the shell, Claude Code, Codex and Antigravity executors remove the run directories of executions the restored database doesn't know, except one whose process still runs.
   Doctor's `executor_state` check says what was kept and why.
   Another executor's directories stay until you remove them.
 - `resources/`: the git provider removes a workspace the database doesn't know once it is idle, and keeps one with unpushed or uncommitted work, which doctor reports.
@@ -405,7 +405,7 @@ Only what is in a shared store moves with the lease.
 | Operator token | **Made again** on each host. Named operators are in the store and keep working |
 | Local bundles | **Lost with the host** unless shipped to a [destination](../backup-bundles/#backup-destinations) |
 | Local processes and run directories | **Lost.** Their attempts are fenced and retried, while an old holder that is still alive [may go on running them](#an-old-holder-that-is-still-alive) |
-| A run off the host, such as over [SSH](../sandboxes/#the-ssh-provider) | **Carries on** if its provider can [reattach](../sandboxes/#reattach) and the successor can prove the run alive (shell, Claude Code and Codex). One whose workspace was on the old host, or that is behind an egress gateway, is retried |
+| A run off the host, such as over [SSH](../sandboxes/#the-ssh-provider) | **Carries on** if its provider can [reattach](../sandboxes/#reattach) and the successor can prove the run alive (shell, Claude Code, Codex and Antigravity). One whose workspace was on the old host, or that is behind an egress gateway, is retried |
 | A containerised agent's session | **Shared only if the artifact store is,** as of its last ended turn. Otherwise the next turn starts from the handoff note |
 | A coding agent's session outside a container | **Lost.** The next turn starts from the handoff note |
 | Workspaces | **Lost.** They are made again from the remote, so unpushed work is gone, and the agent [is told so](../workspaces/#a-workspace-that-was-lost) |

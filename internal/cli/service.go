@@ -89,8 +89,8 @@ if the daemon exits with an error.
 
 install takes the same flags as serve (for example --webhook-addr 127.0.0.1:8787
 --tunnel cloudflared) and the global --data-dir and --socket, and records the
-config path, the state directory and a PATH that finds claude or codex, git and
-gh (and keeps the installer's own, where a tunnel's tool is found). Run it again
+config path, the state directory and a PATH that finds claude, codex or agy, git
+and gh (and keeps the installer's own, where a tunnel's tool is found). Run it again
 to change the flags or after installing a tool the daemon needs. Output goes to
 <state>/logs/service.log. --no-start installs it without starting it.
 `
@@ -257,7 +257,7 @@ func (o *operator) servicePath(h *ServiceHost) (string, []string) {
 	for _, d := range filepath.SplitList(o.env.Getenv("PATH")) {
 		add(d)
 	}
-	tools := []string{"claude", "codex", "git", "gh"}
+	tools := []string{"claude", "codex", "agy", "git", "gh"}
 	required := map[string]bool{"git": true}
 	// A tunnel's tool is its package's concern: the unit keeps the
 	// installer's PATH, and the package's own check (doctor) says when the
@@ -267,17 +267,17 @@ func (o *operator) servicePath(h *ServiceHost) (string, []string) {
 	for _, t := range tools {
 		if p, err := h.LookPath(t); err == nil {
 			add(filepath.Dir(p))
-			if t == "claude" || t == "codex" {
+			if t == "claude" || t == "codex" || t == "agy" {
 				agents++
 			}
 		} else if required[t] {
 			missing = append(missing, t)
 		}
 	}
-	// The daemon's agents run on Claude Code or the Codex CLI: one of them
-	// is needed, whichever the bindings name.
+	// The daemon's agents run on Claude Code, the Codex CLI or the Antigravity
+	// CLI: one of them is needed, whichever the bindings name.
 	if agents == 0 {
-		missing = append(missing, "claude (or codex)")
+		missing = append(missing, "claude (or codex, or agy)")
 	}
 	for _, d := range []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
 		add(d)

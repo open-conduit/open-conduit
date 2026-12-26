@@ -17,7 +17,7 @@ A new package needs an explicit ownership entry here and in the checker before i
 - **Extensions** (`extensions/<name>`) use the public contracts, `client` and the protocol SDK, as a third party's would.
   They never import the runtime, a storage backend or each other.
   An executor is an extension that declares one, so it follows the same rule.
-- **Shared kits** are the exceptions: the tracker kit, which Linear, Jira and Bitbucket use, and the model provider kit, which the Chat Completions, Codex and Claude Code executors use.
+- **Shared kits** are the exceptions: the tracker kit, which Linear, Jira and Bitbucket use, and the model provider kit, which the Chat Completions, Codex, Claude Code and Antigravity executors use.
   A kit itself uses only public contracts.
 - **Composition** (`internal/bootstrap` and `cmd/open-conduit`) wires implementations together.
 - **Operator interfaces** (`internal/cli`, `internal/tui` and `internal/web`) reach the daemon only through `client`.

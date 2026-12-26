@@ -74,7 +74,7 @@ func ShortTempDir(prefix string) (string, error) {
 const tryHelp = `Usage: open-conduit try [TASK] [--dir DIR] [--with AGENT] [--web-addr 127.0.0.1:PORT]
 
 Watch a coding agent do one small task before you connect anything. You need the agent's CLI
-(Claude Code or Codex), installed and signed in, and nothing else.
+(Claude Code, Codex or Antigravity), installed and signed in, and nothing else.
 
 It says what the agent may do and asks before it starts. Then it runs a daemon with a config and
 state of its own in a temporary directory, gives the agent the task, prints what the agent does, and
@@ -85,8 +85,8 @@ Ctrl-C stops everything and removes the directory.
                          and carry on)
   --dir DIR              the folder the agent works in, which is yours and stays (default: an empty
                          one in the temporary directory, removed with it)
-  --with AGENT           the agent to use, such as claude or codex (default: the first whose CLI is
-                         installed)
+  --with AGENT           the agent to use, such as claude, codex or agy (default: the first whose
+                         CLI is installed)
   --web-addr ADDR        where the web view listens (default: a free port on 127.0.0.1)
 `
 

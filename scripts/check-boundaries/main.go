@@ -46,7 +46,7 @@ func trackerKitUser(family string) bool {
 // answers, allowed to use the shared kit for its refusals
 // and what a turn asks of a person (extensions/modelprovider).
 func modelKitUser(family string) bool {
-	return family == "extensions/chatcompletions" || family == "extensions/codex" || family == "extensions/claudecode"
+	return family == "extensions/chatcompletions" || family == "extensions/codex" || family == "extensions/claudecode" || family == "extensions/antigravity"
 }
 
 // runtimeFixtures is the test-only package that drives the production

@@ -1460,19 +1460,21 @@ type SandboxNeeds struct {
 	Deny     []string `json:"deny,omitempty"`
 	Hosts    []string `json:"hosts,omitempty"`
 	Sockets  []string `json:"sockets,omitempty"`
+	Terminal bool     `json:"terminal,omitempty"`
+	Loopback bool     `json:"loopback,omitempty"`
 }
 
 func FromSandboxNeeds(n extension.SandboxNeeds) SandboxNeeds {
-	return SandboxNeeds{Read: n.Read, Write: n.Write, ReadOnly: n.ReadOnly, Deny: n.Deny, Hosts: n.Hosts, Sockets: n.Sockets}
+	return SandboxNeeds{Read: n.Read, Write: n.Write, ReadOnly: n.ReadOnly, Deny: n.Deny, Hosts: n.Hosts, Sockets: n.Sockets, Terminal: n.Terminal, Loopback: n.Loopback}
 }
 
 // Empty reports whether n names no need.
 func (n SandboxNeeds) Empty() bool {
-	return len(n.Read)+len(n.Write)+len(n.ReadOnly)+len(n.Deny)+len(n.Hosts)+len(n.Sockets) == 0
+	return len(n.Read)+len(n.Write)+len(n.ReadOnly)+len(n.Deny)+len(n.Hosts)+len(n.Sockets) == 0 && !n.Terminal && !n.Loopback
 }
 
 func (n SandboxNeeds) Extension() extension.SandboxNeeds {
-	return extension.SandboxNeeds{Read: n.Read, Write: n.Write, ReadOnly: n.ReadOnly, Deny: n.Deny, Hosts: n.Hosts, Sockets: n.Sockets}
+	return extension.SandboxNeeds{Read: n.Read, Write: n.Write, ReadOnly: n.ReadOnly, Deny: n.Deny, Hosts: n.Hosts, Sockets: n.Sockets, Terminal: n.Terminal, Loopback: n.Loopback}
 }
 
 type SandboxLaunch struct {

@@ -184,8 +184,8 @@ To reach one again, such as to remove a workspace there, it asks the host to res
 Out of process, this is the `site.run` method and `resources[].sites` ([extension protocol](../extension-protocol/)).
 
 Executors change in two ways when the workspace is at a site.
-Claude Code and Codex ask for their playbook's additions as files read at acquisition.
-A resumed Claude Code segment uses what its acquisition read, and Codex acquires for every segment.
+Claude Code, Codex and Antigravity ask for their playbook's additions as files read at acquisition.
+A resumed Claude Code segment uses what its acquisition read, and the other two acquire for every segment.
 The executor's wrapper runs in the run directory, since the workspace has no host directory.
 
 The segment's container pin records the workspace's path and its site.
@@ -358,7 +358,7 @@ On another host, or an empty disk, the provider makes the workspace again from t
 - **History says so.**
   The resource's summary adds "made again: the one earlier turns used was lost".
 - **The agent is told.**
-  Claude Code and Codex tell the agent, in its next turn, that its workspace was made again and what went: for git, files it hadn't committed and commits it hadn't pushed.
+  Claude Code, Codex and Antigravity tell the agent, in its next turn, that its workspace was made again and what went: for git, files it hadn't committed and commits it hadn't pushed.
   The mark stays until a turn has ended normally, so an attempt that fails first doesn't use it up.
 - **The unpushed work itself isn't saved.**
 

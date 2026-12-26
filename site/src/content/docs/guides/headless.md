@@ -27,6 +27,8 @@ RUN npm install -g @openai/codex    # pin the version you have tested
 USER 10001:10001
 ```
 
+The [Antigravity CLI](../antigravity/) comes from Google's own [install script](https://antigravity.google/docs/cli/install/) instead. It signs in there with a Gemini API key, since the container has no browser or keyring.
+
 ## Try it with Docker
 
 ```sh

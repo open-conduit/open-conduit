@@ -280,6 +280,7 @@ It makes a free request, with the credential the binding's runs would use, to th
 | --- | --- |
 | `claude-code-auth` | Lists the endpoint's models, or reads the subscription's usage for a Claude login or OAuth token. Bedrock, Vertex and Foundry are not checked. |
 | `codex-auth` | Lists the endpoint's models. A `codex login` is not checked. |
+| `antigravity-auth` | Lists the endpoint's models. A Google sign-in is left to the [`antigravity`](../operator-setup/#doctor) check. |
 | `chat-completions-auth` | Lists the endpoint's models, or asks OpenRouter about the key. |
 
 | Code | Meaning |

@@ -444,3 +444,62 @@ func TestPlanHoldsPaths(t *testing.T) {
 		}
 	})
 }
+
+// TestPlanTerminalAndLoopback: on macOS a process that needs terminals, or to
+// listen on loopback, is refused unless the policy grants it, and only that
+// grant opens them. On Linux it has both of its own, so it needs no grant.
+func TestPlanTerminalAndLoopback(t *testing.T) {
+	needs := map[string]func(*extension.SandboxNeeds){
+		"terminal":         func(n *extension.SandboxNeeds) { n.Terminal = true },
+		"network.loopback": func(n *extension.SandboxNeeds) { n.Loopback = true },
+	}
+	for grant, c := range map[string]struct{ policy, setting string }{
+		"terminal":         {strings.Replace(policy, "{", `{"terminal":true,`, 1), `"allowPty": true`},
+		"network.loopback": {strings.Replace(policy, `"network":{`, `"network":{"loopback":true,`, 1), `"allowLocalBinding": true`},
+	} {
+		if c.policy == policy {
+			t.Fatalf("the policy doesn't grant %s", grant)
+		}
+		for _, d := range []struct {
+			name, goos, policy string
+			needs, opened      bool
+			want               error
+		}{
+			{"not granted", "darwin", policy, true, false, extension.ErrSandboxDenied},
+			{"granted", "darwin", c.policy, true, true, nil},
+			{"not needed", "darwin", policy, false, false, nil},
+			{"linux", "linux", policy, true, false, nil},
+		} {
+			t.Run(grant+" "+d.name, func(t *testing.T) {
+				l := newLab(t, "")
+				p := srt.New(srt.Options{Binary: l.bin, GOOS: d.goos, LookPath: func(s string) (string, error) {
+					if s == l.bin {
+						return l.bin, nil
+					}
+					return "/bin/sh", nil
+				}})
+				n := l.needs()
+				if d.needs {
+					needs[grant](&n)
+				}
+				_, err := p.Plan(context.Background(), extension.ResourceOwner{}, l.policy(d.policy), n, l.launch())
+				if !errors.Is(err, d.want) {
+					t.Fatalf("err %v, want %v", err, d.want)
+				}
+				if d.want != nil {
+					if !strings.Contains(err.Error(), grant) {
+						t.Fatalf("the refusal doesn't say what is missing: %v", err)
+					}
+					return
+				}
+				raw, err := os.ReadFile(filepath.Join(l.records, "srt.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(string(raw), c.setting); got != d.opened {
+					t.Fatalf("%s %v, want %v:\n%s", c.setting, got, d.opened, raw)
+				}
+			})
+		}
+	}
+}

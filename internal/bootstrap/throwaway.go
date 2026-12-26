@@ -275,7 +275,8 @@ func throwawayRun(ctx context.Context, r cli.ThrowawayRequest, use func(context.
 
 // trials are the setups that need no service (SetupInfo.Trial), each by its
 // type and by the names its package's executors go by (init --with), with the
-// directory of its package when that is an installed one.
+// directory of its package when that is an installed one. The first is the one
+// try picks when several are ready.
 func trials(configPath, stateDir, version string) []cli.Trial {
 	var out []cli.Trial
 	for _, s := range extensionSetups(configPath, stateDir, version) {
@@ -293,8 +294,24 @@ func trials(configPath, stateDir, version string) []cli.Trial {
 		}
 		out = append(out, t)
 	}
-	slices.SortStableFunc(out, func(a, b cli.Trial) int {
-		return strings.Compare(a.Setup.SetupInfo().Type, b.Setup.SetupInfo().Type)
-	})
+	slices.SortStableFunc(out, compareTrials)
 	return out
+}
+
+// defaultAgent is the executor try picks when several are ready, as `init
+// github` and the docs set agents up on it unless they are told otherwise.
+const defaultAgent = "claude-code"
+
+// compareTrials puts defaultAgent first and the others by type.
+func compareTrials(a, b cli.Trial) int {
+	x, y := a.Setup.SetupInfo().Type, b.Setup.SetupInfo().Type
+	switch {
+	case x == y:
+		return 0
+	case x == defaultAgent:
+		return -1
+	case y == defaultAgent:
+		return 1
+	}
+	return strings.Compare(x, y)
 }

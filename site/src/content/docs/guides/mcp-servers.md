@@ -3,7 +3,7 @@ title: Add tools from MCP servers
 description: Give every agent the tools of an MCP server, local or remote, as toolbelt operations, and let them wait on its events, with the server sandboxed, its secrets kept from the model and every call in run history.
 ---
 
-An MCP server is the quickest way to give agents a tool of your own, such as looking up a customer in your CRM, without writing an extension. The `mcp` package runs the server, or reaches it over HTTP, and turns each tool you list into a toolbelt operation such as `mcp.crm.lookup_customer`. Every executor that reaches the toolbelt gets it: Claude Code, Codex, the [Chat Completions executor](../chat-completions/) and shell scripts. Grants, gates and run history apply as they do to any other operation, and the server's secrets reach the server, never the model.
+An MCP server is the quickest way to give agents a tool of your own, such as looking up a customer in your CRM, without writing an extension. The `mcp` package runs the server, or reaches it over HTTP, and turns each tool you list into a toolbelt operation such as `mcp.crm.lookup_customer`. Every executor that reaches the toolbelt gets it: Claude Code, Codex, Antigravity, the [Chat Completions executor](../chat-completions/) and shell scripts. Grants, gates and run history apply as they do to any other operation, and the server's secrets reach the server, never the model.
 
 [The MCP bridge](../../architecture/mcp-bridge/) is the design record.
 

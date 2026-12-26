@@ -1,5 +1,5 @@
 // Package modelprovider is the shared kit for executors whose turns a model
-// provider answers (chat-completions, codex, claude-code): what a
+// provider answers (chat-completions, codex, claude-code, antigravity): what a
 // provider's refusal means, whether trying again could help, and how to say
 // so to a person. Each executor finds the refusal in its own tool's output
 // and asks this package what it is, so the same refusal has the same reason

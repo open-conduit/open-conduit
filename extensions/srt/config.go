@@ -31,6 +31,12 @@ type Policy struct {
 		// Allow are the hosts the process may reach, through srt's proxy:
 		// a name or *.domain. Everything else is denied.
 		Allow []string `json:"allow,omitempty"`
+		// Loopback lets the process listen on ports and connect to loopback ones
+		// on macOS, for an executor that talks to itself over one. Seatbelt can't
+		// tell the process's own ports from the rest, so it can then reach every
+		// service that listens on this machine's loopback. On Linux the process
+		// always has a loopback, and only its own.
+		Loopback bool `json:"loopback,omitempty"`
 	} `json:"network"`
 	// Sockets are the unix sockets the process may connect to; one the
 	// provider hides by default is lifted by listing it.
@@ -39,6 +45,11 @@ type Policy struct {
 	// unix socket by path, any socket the filesystem policy leaves visible
 	// is reachable. Without it a socket on Linux can't be enforced.
 	UnixSockets string `json:"unix_sockets,omitempty"`
+	// Terminal lets the process open terminals on macOS, for an executor
+	// that runs its commands in one. Seatbelt can't tell the process's own from
+	// the operator's, so it can then read and write any of theirs that is
+	// open. On Linux the process always has terminals, and only its own.
+	Terminal bool `json:"terminal,omitempty"`
 }
 
 var (
@@ -55,7 +66,7 @@ func ParseConfig(raw json.RawMessage) (Policy, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil || dec.More() {
-		return Policy{}, fmt.Errorf("%w: it must be an object of write, read, network, sockets and unix_sockets", errConfig)
+		return Policy{}, fmt.Errorf("%w: it must be an object of write, read, network, sockets, unix_sockets and terminal", errConfig)
 	}
 	for _, list := range [][]string{p.Write, p.Read.Deny, p.Read.Allow, p.Sockets} {
 		for _, path := range list {

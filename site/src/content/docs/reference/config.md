@@ -211,6 +211,38 @@ Includes that add scopes beneath parent, a scope of this file: a folder (path) w
 
 The `config` objects of connections, extension entries, routes, bindings, binding resources and the webhook tunnel belong to the package that registers each type, which checks them and describes their fields in its manifest. `open-conduit adapters TYPE` prints the same list.
 
+### Antigravity (`antigravity`)
+
+Runs agent turns on Google's Antigravity CLI, with the toolbelt over MCP. Registers: executor.
+Set up with `open-conduit init antigravity`.
+
+Binding `config`:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `binary` | `agy` |  |
+| `model` |  | passed as --model, a name agy models lists; empty keeps the CLI's own default |
+| `effort` |  | passed as --effort, for a model whose name doesn't say its own |
+| `permission_mode` | `always-proceed` | what the agent may do unasked; nobody is there to approve the rest, so the CLI refuses it and ends the turn One of always-proceed, accept-edits, auto. |
+| `allow` |  | the CLI's permission rules, such as command(git), for what accept-edits or auto would ask about; they take the place of the allow rules in its own settings.json |
+| `deny` |  | the CLI's permission rules, such as command(git push), for what the agent may never do, whatever the mode; the deny rules in its own settings.json hold too |
+| `playbook` |  | the playbook a turn starts on; none (or -) starts it on the rendered Work alone |
+| `plugin_dir` |  | holds the playbooks as <dir>/skills/<playbook>/SKILL.md; the host's own by default |
+| `args` | `{number}` | the playbook's argument template |
+| `structured` | `true` | ask for the turn status with --json-schema |
+| `asks` |  | which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing |
+| `branch` |  |  |
+| `workspace_mode` |  |  |
+| `dir` |  | an absolute folder a workspace-free binding runs in |
+| `env` |  |  |
+| `pass_env` |  |  |
+| `secret_env` |  |  |
+| `extra_args` |  | added to every launch of the CLI; may not set the prompt, conversation, output, permissions, settings or model |
+| `timeout_seconds` |  |  |
+| `handoff_minutes` | `55` |  |
+| `cold_turns` | `handoff` | what a turn does once the conversation is handoff_minutes old One of handoff, resume. |
+| `handoff_tokens` | `200000` | a turn after one that ended with more context starts afresh from the handoff note; 0 turns it off |
+
 ### AWS (`aws`)
 
 Short-lived AWS credentials for a named IAM role, issued by the host to a run when it asks, with the run named in CloudTrail, and secrets read from AWS Secrets Manager. Registers: connection, extension.
