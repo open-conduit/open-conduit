@@ -171,14 +171,16 @@ func TestPushReadsAnEarlierDaemonsThreadBeforeItIsClaimed(t *testing.T) {
 	set := `,"start":"mention","earlier_daemon_stopped_at":"` + stopped.Format(time.RFC3339) + `"`
 	// Each case pushes one message in a thread an earlier daemon replied in.
 	type result struct {
-		reads int
+		reads int // of the thread
+		names int // of its author's name
 		marks slack.Marks
 		err   error
 	}
+	budget := time.Duration(0) // the default
 	push := func(t *testing.T, extra string, last time.Time, recorded, owned bool, text string, at time.Time, before func(*fixture, string)) result {
 		t.Helper()
 		var got result
-		f := newFixture(t, extra, slack.IngressOptions{
+		f := newFixture(t, extra, slack.IngressOptions{PushBudget: budget,
 			Recorded: func(string, string) (time.Time, bool) { return last, recorded },
 			Unowned: func(_ context.Context, _ string, threads []string) (map[string]bool, error) {
 				return map[string]bool{threads[0]: !owned}, nil
@@ -206,12 +208,12 @@ func TestPushReadsAnEarlierDaemonsThreadBeforeItIsClaimed(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, got.err = f.in.Push(context.Background(), src, v.Delivery)
-		got.reads = f.fake.Calls("conversations.replies")
+		got.reads, got.names = f.fake.Calls("conversations.replies"), f.fake.Calls("users.info")
 		return got
 	}
 	mention, since := "<@"+botUser+"> still there?", stopped.Add(time.Hour)
 	for name, last := range map[string]time.Time{"a time it knows": replied, "no time": {}} {
-		if got := push(t, set, last, true, false, mention, since, nil); got.err != nil || got.reads != 1 || !got.marks["w-gone"].Equal(replied) {
+		if got := push(t, set, last, true, false, mention, since, nil); got.err != nil || got.reads != 1 || got.names != 1 || !got.marks["w-gone"].Equal(replied) {
 			t.Fatalf("recorded with %s: %+v, want the reply at %v read once", name, got, replied)
 		}
 	}
@@ -250,6 +252,16 @@ func TestPushReadsAnEarlierDaemonsThreadBeforeItIsClaimed(t *testing.T) {
 	gone := func(f *fixture, root string) { f.fake.RefuseReads(chanA, root, "thread_not_found") }
 	if got := push(t, set, time.Time{}, true, false, mention, since, gone); got.err != nil {
 		t.Errorf("a thread Slack won't return: %v", got.err)
+	}
+	// The thread and its author's name come out of one budget, so two slow
+	// answers never add up to more than Slack waits for a push. With none
+	// left, neither is asked for, and the push does as when Slack can't answer.
+	budget = time.Nanosecond
+	if got := push(t, set, replied, true, false, mention, since, nil); got.err != nil || got.reads != 0 || got.names != 0 {
+		t.Errorf("out of time with a time recorded: %+v, want it passed on with nothing asked", got)
+	}
+	if got := push(t, set, time.Time{}, true, false, mention, since, nil); !errors.Is(got.err, context.DeadlineExceeded) || got.reads != 0 {
+		t.Errorf("out of time with no time recorded: %+v, want the delivery refused", got)
 	}
 }
 

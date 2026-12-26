@@ -22,6 +22,11 @@ type IngressOptions struct {
 	BatchUnits int
 	// PageBudget bounds wall time spent on one page before yielding a cursor.
 	PageBudget time.Duration
+	// PushBudget bounds how long a pushed message waits on Slack for its
+	// thread (renewForeign) and its author's name (learnNames), both together
+	// and counted from when it came in (default 2s). Slack wants a push
+	// answered within three seconds; the rest is for the host to accept it.
+	PushBudget time.Duration
 	// MaxScanAge restarts a generation that has not completed in time.
 	MaxScanAge time.Duration
 	// MaxRepeats restarts a generation whose same page keeps being
@@ -154,6 +159,9 @@ func NewIngress(s Settings, c *Client, now func() time.Time, o IngressOptions) *
 	if o.PageBudget <= 0 {
 		o.PageBudget = 10 * time.Second
 	}
+	if o.PushBudget <= 0 {
+		o.PushBudget = 2 * time.Second
+	}
 	if o.MaxScanAge <= 0 {
 		o.MaxScanAge = 6 * time.Hour
 	}
@@ -249,7 +257,7 @@ func Target(d extension.Delivery) (teams []string, channel string, err error) {
 }
 
 // nameTimeout bounds how long taking messages in waits for their authors'
-// names. Slack wants a push answered within three seconds.
+// names, a pushed one for no longer than its PushBudget has left.
 const nameTimeout = 1500 * time.Millisecond
 
 // learnNames reads the names of the people who wrote the messages want
@@ -278,10 +286,10 @@ func (g *Ingress) learnNames(ctx context.Context, obs []extension.Observation, w
 // Push normalizes one verified Events API callback. It reads the author's name
 // (learnNames), and for a message that may claim a thread an earlier daemon
 // replied in, that thread, whose record is its one coordination write
-// (renewForeign). The caller must have verified the signature
-// (VerifyDelivery). Retries of one callback share its event ID, and every
-// message's identity is its own observed state, so a retried or overlapping
-// delivery deduplicates.
+// (renewForeign). Both share PushBudget. The caller must have verified the
+// signature (VerifyDelivery). Retries of one callback share its event ID, and
+// every message's identity is its own observed state, so a retried or
+// overlapping delivery deduplicates.
 func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.Delivery) (extension.PushResult, error) {
 	var out extension.PushResult
 	if err := g.checkSource(src); err != nil {
@@ -334,6 +342,10 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 		m = e.Message
 	}
 	m = cb.authored(m)
+	// Who wrote a message decides what it is, so origin isn't cut short, but
+	// what it takes comes out of what the others have.
+	reading, cancel := context.WithTimeout(ctx, g.o.PushBudget)
+	defer cancel()
 	o, err := normalize(g.Settings(), e.Channel, m, g.origin(ctx, m), received)
 	if errors.Is(err, errSkip) {
 		return out, nil
@@ -341,17 +353,13 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	if err != nil {
 		return out, err
 	}
-	if err := g.renewForeign(ctx, e.Channel, o); err != nil {
+	if err := g.renewForeign(ctx, reading, e.Channel, o); err != nil {
 		return out, err
 	}
 	out.Observations = []extension.Observation{o}
-	g.learnNames(ctx, out.Observations, func(domain.Event, MessagePayload) bool { return true })
+	g.learnNames(reading, out.Observations, func(domain.Event, MessagePayload) bool { return true })
 	return out, nil
 }
-
-// foreignTimeout bounds how long a pushed message waits for its thread to be
-// read (renewForeign), as nameTimeout does for its author's name.
-const foreignTimeout = 1500 * time.Millisecond
 
 // renewForeign reads what another daemon has posted by now in the thread of a
 // pushed message that earlier_daemon_stopped_at may let claim it, before the
@@ -359,11 +367,12 @@ const foreignTimeout = 1500 * time.Millisecond
 // thread again once it began before the window, and a record from before the
 // replies' times were kept has none.
 //
-// If Slack can't be read now, a record that has a time stands. One that has
-// none would have the message refused for good, so the delivery fails instead,
-// and Slack makes it again. A thread Slack won't return at all is left to the
-// route.
-func (g *Ingress) renewForeign(ctx context.Context, channel string, o extension.Observation) error {
+// Slack is read under reading, the push's budget, and this daemon's records
+// under ctx. If Slack can't be read in time, a record that has a time stands.
+// One that has none would have the message refused for good, so the delivery
+// fails instead, and Slack makes it again. A thread Slack won't return at all
+// is left to the route.
+func (g *Ingress) renewForeign(ctx, reading context.Context, channel string, o extension.Observation) error {
 	s := g.Settings()
 	if s.EarlierStopped.IsZero() || g.o.Recorded == nil || g.o.Unowned == nil || g.o.Foreign == nil || !g.asks(o) {
 		return nil
@@ -382,8 +391,6 @@ func (g *Ingress) renewForeign(ctx context.Context, channel string, o extension.
 	if !last.IsZero() {
 		oldest = TS(last)
 	}
-	reading, cancel := context.WithTimeout(ctx, foreignTimeout)
-	defer cancel()
 	messages, _, err := g.c.Thread(reading, channel, thread, oldest, "")
 	if err != nil {
 		if _, _, refused := unreadable(channel, thread, err); refused || !last.IsZero() {
