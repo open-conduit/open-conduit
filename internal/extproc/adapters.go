@@ -60,11 +60,11 @@ func (r *Remote) readable(p domain.Payload) bool {
 
 func schemaError(err error) error { return protocol.Errorf(protocol.CodeSchema, err.Error()) }
 
-// filterAnswered reports whether a dependency.filter call reached a live
-// extension that answered with a failure of its own about the Event, as
-// opposed to no answer: a dead transport, the deadline, or a process that
+// answered reports whether a call that failed (a dependency.filter, a
+// validate) reached a live extension that answered with a failure of its own
+// about what it was asked, as opposed to no answer: a dead transport, the deadline, or a process that
 // is overloaded, shutting down or refusing a reentrant call.
-func filterAnswered(err error) bool {
+func answered(err error) bool {
 	if errors.As(err, new(*extension.OperationError)) {
 		return true
 	}
@@ -412,7 +412,7 @@ func (r *Remote) Registration() extension.Registration {
 				if filterRefused(err) {
 					return false, nil
 				}
-				if filterAnswered(err) {
+				if answered(err) {
 					return false, fmt.Errorf("%w: %w", extension.ErrFilterFailed, err)
 				}
 				return false, err

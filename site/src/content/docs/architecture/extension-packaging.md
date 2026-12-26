@@ -658,6 +658,7 @@ The others come from install, start, `config check` or doctor.
 | `handshake_failed` | Exited or silent during `initialize`/`configure` | Read `<state>/logs/extensions/<name>.log`; only protocol on stdout, logs on stderr |
 | `configure_refused` | Refused the config, or registered names outside its namespace | `config check` and the log |
 | `binding_refused` | A route handler refuses the binding its route binds | Change the binding's executor, operations, grants or config to what the message asks, or route to another handler |
+| `extension_unavailable` | Config couldn't be checked, because the package it belongs to isn't running or didn't answer. The config may be right | Read what `open-conduit doctor` says of the package, then check or apply the config again |
 | `extension_failed` | Any other failure | Read `<state>/logs/extensions/<name>.log` |
 | `extension_restarted` (warn) | The process crashed and was restarted in the last hour, or is about to be. The check gives the time | Read `<state>/logs/extensions/<name>.log` |
 | `extension_check_failed` (warn) | A declared doctor check failed | The check's detail |

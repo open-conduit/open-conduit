@@ -514,11 +514,13 @@ func (s *Server) configChecks(ctx context.Context, checkSecrets bool) []runtime.
 	snapshot, generation := s.o.Config.Current()
 	var checks []runtime.Check
 	cfg := runtime.Check{Name: "config", Status: runtime.CheckOK, Code: "current", Detail: "generation " + strconv.FormatUint(generation, 10) + " is active and matches the config file"}
-	switch s.o.Config.DiskStatus() {
+	switch disk, unasked := s.o.Config.DiskStatus(); disk {
 	case "pending_edit":
 		cfg.Status, cfg.Code, cfg.Detail = runtime.CheckWarn, "pending_edit", "the config file differs from active generation "+strconv.FormatUint(generation, 10)+"; validate and apply it"
 	case "invalid":
 		cfg.Status, cfg.Code, cfg.Detail = runtime.CheckWarn, "disk_invalid", "the config file is invalid; generation "+strconv.FormatUint(generation, 10)+" keeps running"
+	case "unchecked":
+		cfg.Status, cfg.Code, cfg.Detail, cfg.Items = runtime.CheckWarn, "disk_unchecked", "the config file couldn't be checked, because extensions it uses aren't running or didn't answer; the extensions check says why; generation "+strconv.FormatUint(generation, 10)+" keeps running", unasked
 	case "default":
 		cfg.Status, cfg.Code, cfg.Detail = runtime.CheckInfo, "default_config", "there is no config file: generation "+strconv.FormatUint(generation, 10)+" is the default configuration, what the first-run setup writes into an empty file; write a config file and apply it"
 	case "missing":

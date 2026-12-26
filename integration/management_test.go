@@ -1149,8 +1149,8 @@ func TestManagementIncludedFolderSurvivesDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !configs.Enabled("web") || configs.DiskStatus() != "current" {
-		t.Fatalf("included scope not active: %s", configs.DiskStatus())
+	if disk, _ := configs.DiskStatus(); !configs.Enabled("web") || disk != "current" {
+		t.Fatalf("included scope not active: %s", disk)
 	}
 	apply := func(want bool) {
 		t.Helper()
@@ -1169,8 +1169,8 @@ func TestManagementIncludedFolderSurvivesDeletion(t *testing.T) {
 	if err = os.RemoveAll(folder); err != nil {
 		t.Fatal(err)
 	}
-	if configs.DiskStatus() != "pending_edit" {
-		t.Fatalf("deleted folder status %s", configs.DiskStatus())
+	if disk, _ := configs.DiskStatus(); disk != "pending_edit" {
+		t.Fatalf("deleted folder status %s", disk)
 	}
 	apply(false)
 	reopened, err := management.OpenConfig(ctx, db, clock.Now, registry, path, nil)

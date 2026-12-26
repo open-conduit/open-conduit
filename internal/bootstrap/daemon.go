@@ -828,7 +828,7 @@ func Serve(ctx context.Context, o Options) (err error) {
 	if err = d.preparePlaybooks(); err != nil {
 		return err
 	}
-	reg := d.configRegistry()
+	reg := d.configRegistry(false)
 	d.defaultDoc = d.defaultConfig()
 	_, leased := store.(*heldDatabase)
 	if err = logDrainInForce(ctx, d.coord, d.now(), d.log, o.StateDir, leased); err != nil {
@@ -842,6 +842,7 @@ func Serve(ctx context.Context, o Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)
 	}
+	d.configs.DiskRegistry = d.configRegistry(true)
 	if a := d.configs.Adopted; a != nil {
 		d.log.Warn("stored configuration generation no longer validates; adopted the config file", "stored_generation", a.Stored, "path", o.ConfigPath, "cause", a.Cause.Error())
 	}
@@ -941,13 +942,15 @@ func Serve(ctx context.Context, o Options) (err error) {
 	d.log.Info("open-conduit serving", "version", o.Version, "commit", o.Commit, "endpoint", d.endpoint, "generation", generation, "owner", d.owner, "dry_run", o.DryRun)
 	// A restart resumes the stored generation, never the file: say so when
 	// they differ, or an edit looks applied when it is not.
-	switch d.configs.DiskStatus() {
+	switch disk, unasked := d.configs.DiskStatus(); disk {
 	case "default":
 		d.log.Info("no config file: running the default configuration, a setup scope; the first apply writes the file", "generation", generation, "config", o.ConfigPath)
 	case "pending_edit":
 		d.log.Warn("config file differs from the active generation and was not applied; restarting does not apply it", "generation", generation, "config", o.ConfigPath, "apply_with", fmt.Sprintf("open-conduit config apply %s", o.ConfigPath))
 	case "invalid":
 		d.log.Warn("config file is invalid; the active generation keeps running", "generation", generation, "config", o.ConfigPath, "check_with", "open-conduit config validate "+o.ConfigPath)
+	case "unchecked":
+		d.log.Warn("config file not checked: extensions it uses aren't running; the active generation keeps running", "generation", generation, "config", o.ConfigPath, "extensions", unasked)
 	}
 	d.startup.listening = d.now()
 	if err := UsageNotice(o.Log, o); err != nil {

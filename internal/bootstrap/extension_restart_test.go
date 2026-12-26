@@ -2,14 +2,17 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/extproc"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/protocol"
@@ -22,7 +25,7 @@ const extensionGateEnv = "OPEN_CONDUIT_TEST_EXTENSION_GATE"
 func gatedManifest() (protocol.Manifest, error) {
 	self, err := os.Executable()
 	return protocol.Manifest{Protocol: []int{protocol.Version}, Name: "acme", Version: "1.0.0", Command: []string{self},
-		Provides: protocol.Provides{Routes: []protocol.RouteDecl{{Handler: "acme"}}, Checks: []protocol.CheckDecl{{Name: "acme"}}}}, err
+		Provides: protocol.Provides{Routes: []protocol.RouteDecl{{Handler: "acme", Config: true, Binding: true}}, Checks: []protocol.CheckDecl{{Name: "acme"}}}}, err
 }
 
 // serveGatedExtension is the test binary as an extension (TestMain). It dies
@@ -37,7 +40,12 @@ func serveGatedExtension() int {
 		}
 	}
 	if err == nil {
-		err = sdk.Serve(&sdk.Extension{Manifest: m, Checks: map[string]func(context.Context, *sdk.Host, bool) (string, error){"acme": func(context.Context, *sdk.Host, bool) (string, error) { return "asked", nil }}})
+		err = sdk.Serve(&sdk.Extension{Manifest: m, Validate: func(_ context.Context, p protocol.ValidateParams) error {
+			if strings.Contains(string(p.Config), "refuse") {
+				return errors.New("refused")
+			}
+			return nil
+		}, Checks: map[string]func(context.Context, *sdk.Host, bool) (string, error){"acme": func(context.Context, *sdk.Host, bool) (string, error) { return "asked", nil }}})
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -200,4 +208,60 @@ func TestDoctorSaysAnExtensionStopped(t *testing.T) {
 	p.Kill()
 	awaitHealth(t, p, "refused", func(h extproc.Health) bool { return p.Err() != nil })
 	wantExtension(t, d, runtime.CheckFail, "manifest_mismatch", "acme 1.0.0: stopped at 2026-12-25T14:00:00Z: the process announced a manifest that differs from its manifest file (manifest_mismatch), protocol 1, 1 restart(s), last at 2026-12-25T12:00:00Z", false)
+}
+
+// TestConfigOfAStoppedExtension (#1619): a config that routes to an extension
+// can't be checked while the extension is stopped, and is refused as that, not
+// as a wrong config. Doctor's check asks nothing of it, so never waits.
+func TestConfigOfAStoppedExtension(t *testing.T) {
+	clock := &testClock{at: time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)}
+	d, p, _ := gatedExtension(t, clock, time.Hour)
+	x := d.external.packages[0]
+	d.external.catalogue = []*installed{{m: x.m, d: d, dir: x.dir, offline: &offlinePackage{f: extproc.Found{Dir: x.dir, Manifest: x.m}}}}
+	validate := func(prompt bool, route string) *config.ValidationError {
+		t.Helper()
+		reg := d.configRegistry(prompt)
+		reg.Executors["job"] = manifestExecutor{decl: protocol.ExecutorDecl{Name: "job", Capabilities: protocol.Capabilities{Toolbelt: "none"}}}
+		_, err := config.Validate([]byte(`{"version":1,"settings":{},"connections":[],"scopes":[{"id":"ops","name":"ops","secret_refs":{},
+			"authorization":{"connections":[],"operations":[],"read_scopes":[]},
+			"bindings":[{"name":"run","executor":"job","requires":{"toolbelt":"none"},"operations":[],"secret_names":[],"config":{}}],
+			"routes":[{"name":"in","handler":"acme","binding":"run","active_policy":"queue","config":`+route+`}]}]}`), reg)
+		var invalid *config.ValidationError
+		if err != nil && !errors.As(err, &invalid) {
+			t.Fatal(err)
+		}
+		return invalid
+	}
+	for _, prompt := range []bool{false, true} {
+		if err := validate(prompt, `{}`); err != nil {
+			t.Fatalf("control: running, prompt %t: %v", prompt, err)
+		}
+		if err := validate(prompt, `{"refuse":true}`); err == nil || len(err.Unasked) != 0 || len(err.Diagnostics) != 1 || err.Diagnostics[0].Code != "invalid_config" {
+			t.Fatalf("control: refused, prompt %t: %+v", prompt, err)
+		}
+	}
+
+	stopped := func(prompt bool) {
+		t.Helper()
+		err := validate(prompt, `{}`)
+		if err == nil || !slices.Equal(err.Unasked, []string{"acme"}) || len(err.Diagnostics) != 2 ||
+			slices.ContainsFunc(err.Diagnostics, func(d config.Diagnostic) bool { return d.Code != config.ExtensionUnavailable }) {
+			t.Errorf("stopped, prompt %t: %+v", prompt, err)
+		}
+	}
+	p.Kill()
+	awaitHealth(t, p, "stopped", func(h extproc.Health) bool { return !h.Running })
+	// The clock stands at the moment it stopped, when an apply still waits.
+	began := time.Now()
+	stopped(true)
+	if took := time.Since(began); took >= extproc.ValidateTimeout {
+		t.Errorf("doctor's check waited %s for the extension", took)
+	}
+	clock.advance(extproc.ValidateTimeout)
+	stopped(false)
+
+	// One that failed its first start is no different to doctor.
+	delete(d.external.byName, "acme")
+	d.external.absent = map[string]*absentPackage{"acme": {}}
+	stopped(true)
 }

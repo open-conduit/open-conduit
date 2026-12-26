@@ -46,6 +46,9 @@ type installed struct {
 	// offline starts the package to validate config when there is no
 	// daemon (offlineExternal).
 	offline *offlinePackage
+	// prompt marks a catalogue entry that answers for doctor, which can't
+	// wait: a package that is down isn't asked (ask).
+	prompt bool
 
 	// mu guards what the package's configure results declared: the ingress
 	// sources its latest one declares (by name) and webhook paths.
@@ -144,21 +147,38 @@ func (x *installed) generation() uint64 {
 func (x *installed) Title() string { return x.m.Title }
 
 func (x *installed) validator(kind, typ string) func(json.RawMessage, []string) error {
-	switch {
-	case x.r != nil:
-		return x.r.Validator(kind, typ)
-	case x.d != nil && x.offline != nil:
-		return func(raw json.RawMessage, secretNames []string) error {
-			r, err := x.remote()
-			if err != nil {
-				return err
-			}
-			return r.Validator(kind, typ)(raw, secretNames)
-		}
-	case x.offline != nil:
-		return x.offline.validator(kind, typ)
+	if !x.asked() {
+		return nil
 	}
-	return nil
+	return func(raw json.RawMessage, secretNames []string) error {
+		r, err := x.ask()
+		if err != nil {
+			return err
+		}
+		return x.unasked(r.Validator(kind, typ)(raw, secretNames))
+	}
+}
+
+// ask is remote for a question about config: when the package can't be asked
+// it says so as config validation reads it (config.UnaskedError).
+func (x *installed) ask() (*extproc.Remote, error) {
+	if x.prompt && x.d.down(x.m.Name) {
+		return nil, &config.UnaskedError{Extension: x.m.Name}
+	}
+	r, err := x.remote()
+	if err != nil {
+		return nil, &config.UnaskedError{Extension: x.m.Name, Err: err}
+	}
+	return r, nil
+}
+
+// unasked is a validate call's error as config validation reads it: one that
+// got no answer (extproc.ErrUnasked) is a config.UnaskedError.
+func (x *installed) unasked(err error) error {
+	if errors.Is(err, extproc.ErrUnasked) {
+		return &config.UnaskedError{Extension: x.m.Name, Err: err}
+	}
+	return err
 }
 
 // asked reports whether the package can be asked anything: it runs, or it
@@ -225,21 +245,16 @@ func (x *installed) Types() []configType {
 
 // bindingCheck is a handler's binding check, through the package.
 func (x *installed) bindingCheck(handler string) func(extension.RouteBinding) error {
-	switch {
-	case x.r != nil:
-		return x.r.BindingCheck(handler)
-	case x.d != nil && x.offline != nil:
-		return func(b extension.RouteBinding) error {
-			r, err := x.remote()
-			if err != nil {
-				return err
-			}
-			return r.BindingCheck(handler)(b)
-		}
-	case x.offline != nil:
-		return x.offline.bindingCheck(handler)
+	if !x.asked() {
+		return nil
 	}
-	return nil
+	return func(b extension.RouteBinding) error {
+		r, err := x.ask()
+		if err != nil {
+			return err
+		}
+		return x.unasked(r.BindingCheck(handler)(b))
+	}
 }
 
 // Playbooks are the package's declared playbooks (extproc.Playbooks), for
@@ -372,7 +387,7 @@ func (x *installed) providerTypes(reg *config.Registry) {
 				reg.ResourceModeDefault = map[string]func(json.RawMessage) string{}
 			}
 			reg.ResourceModeDefault[typ] = func(raw json.RawMessage) string {
-				p, err := x.remote()
+				p, err := x.ask()
 				if err != nil {
 					return ""
 				}
@@ -384,7 +399,7 @@ func (x *installed) providerTypes(reg *config.Registry) {
 				reg.ResourceSite = map[string]func(json.RawMessage) bool{}
 			}
 			reg.ResourceSite[typ] = func(raw json.RawMessage) bool {
-				p, err := x.remote()
+				p, err := x.ask()
 				if err != nil {
 					return true
 				}
@@ -396,13 +411,11 @@ func (x *installed) providerTypes(reg *config.Registry) {
 				reg.ResourceSandbox = map[string]func(json.RawMessage, string) error{}
 			}
 			reg.ResourceSandbox[typ] = func(raw json.RawMessage, mode string) error {
-				p, err := x.remote()
+				p, err := x.ask()
 				if err != nil {
-					// The diagnostics say why it didn't start
-					// (extension_unavailable); the refusal stays fixed.
-					return errors.New("the resource provider could not start to check this workspace for a sandbox")
+					return err
 				}
-				return p.ResourceSandbox(typ)(raw, mode)
+				return x.unasked(p.ResourceSandbox(typ)(raw, mode))
 			}
 		}
 	}

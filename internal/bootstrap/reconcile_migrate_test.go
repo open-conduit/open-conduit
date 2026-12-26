@@ -92,7 +92,8 @@ func TestStoredReconcileDefaultIsDropped(t *testing.T) {
 					t.Fatal(err)
 				}
 				s, gen := c.Current()
-				return s, gen, c.DiskStatus()
+				disk, _ := c.DiskStatus()
+				return s, gen, disk
 			}
 			actions := func() (out []string) {
 				t.Helper()

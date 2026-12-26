@@ -126,7 +126,7 @@ func ApplyFragment(stored []byte, name string, fragment []byte, reg Registry) (*
 				invalidErr.Diagnostics[i].Path = strings.TrimSuffix("config/"+d.Path, "/")
 			}
 		}
-		return nil, invalid(invalidErr.Diagnostics)
+		return nil, invalid(invalidErr.Diagnostics, invalidErr.Unasked...)
 	}
 	return s, err
 }

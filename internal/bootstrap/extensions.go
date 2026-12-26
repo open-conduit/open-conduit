@@ -243,7 +243,7 @@ func (e manifestExecutor) ResourceMode(raw json.RawMessage) string {
 	if !e.decl.ResourceMode || e.x == nil {
 		return ""
 	}
-	r, err := e.x.remote()
+	r, err := e.x.ask()
 	if err != nil {
 		return ""
 	}
@@ -257,7 +257,7 @@ func (e manifestExecutor) Playbook(raw json.RawMessage) string {
 	if !e.decl.Playbook || e.x == nil {
 		return ""
 	}
-	r, err := e.x.remote()
+	r, err := e.x.ask()
 	if err != nil {
 		return ""
 	}
@@ -271,7 +271,7 @@ func (e manifestExecutor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeed
 	if !e.decl.LaunchNeeds || e.x == nil {
 		return extension.SandboxNeeds{}
 	}
-	r, err := e.x.remote()
+	r, err := e.x.ask()
 	if err != nil {
 		return extension.SandboxNeeds{}
 	}
@@ -285,7 +285,7 @@ func (e manifestExecutor) VersionProbe(raw json.RawMessage) ([]string, []string)
 	if !e.decl.VersionProbe || e.x == nil {
 		return nil, nil
 	}
-	r, err := e.x.remote()
+	r, err := e.x.ask()
 	if err != nil {
 		return nil, nil
 	}
@@ -302,11 +302,12 @@ func (e manifestExecutor) FolderConfig(raw json.RawMessage, folder string, resou
 	if !e.decl.FolderConfig || e.x == nil {
 		return raw, nil
 	}
-	r, err := e.x.remote()
+	r, err := e.x.ask()
 	if err != nil {
 		return nil, err
 	}
-	return r.ExecutorFolderConfig(e.decl.Name)(raw, folder, resource)
+	out, err := r.ExecutorFolderConfig(e.decl.Name)(raw, folder, resource)
+	return out, e.x.unasked(err)
 }
 
 // ValidateConfig asks the package to check a binding's executor config
@@ -317,11 +318,11 @@ func (e manifestExecutor) ValidateConfig(raw json.RawMessage, secretNames []stri
 	if e.x == nil {
 		return nil
 	}
-	r, err := e.x.remote()
+	r, err := e.x.ask()
 	if err != nil {
 		return err
 	}
-	return r.Validator(protocol.ValidateExecutor, e.decl.Name)(raw, secretNames)
+	return e.x.unasked(r.Validator(protocol.ValidateExecutor, e.decl.Name)(raw, secretNames))
 }
 
 // ConfigWarnings asks the package for its warnings about a binding config
@@ -331,7 +332,7 @@ func (e manifestExecutor) ConfigWarnings(raw json.RawMessage) []string {
 	if e.x == nil {
 		return nil
 	}
-	r, err := e.x.remote()
+	r, err := e.x.ask()
 	if err != nil {
 		return nil
 	}
@@ -466,26 +467,6 @@ type offlinePackage struct {
 	used    time.Time
 }
 
-func (p *offlinePackage) validator(kind, typ string) func(json.RawMessage, []string) error {
-	return func(raw json.RawMessage, secretNames []string) error {
-		r, err := p.remote()
-		if err != nil {
-			return err
-		}
-		return r.Validator(kind, typ)(raw, secretNames)
-	}
-}
-
-func (p *offlinePackage) bindingCheck(handler string) func(extension.RouteBinding) error {
-	return func(b extension.RouteBinding) error {
-		r, err := p.remote()
-		if err != nil {
-			return err
-		}
-		return r.BindingCheck(handler)(b)
-	}
-}
-
 // remote starts the package on first use.
 func (p *offlinePackage) remote() (*extproc.Remote, error) {
 	p.mu.Lock()
@@ -595,10 +576,16 @@ func (d *daemon) openExtensions(ctx context.Context) {
 // configRegistry is the serve registry: the host's own registrations and
 // every catalogued package's declared types and executors, each validated
 // by the package itself, through its running process or, when it isn't
-// running, a validation process.
-func (d *daemon) configRegistry() config.Registry {
+// running, a validation process. A prompt one, for doctor, asks nothing of a
+// package that is down, rather than wait for it to start again.
+func (d *daemon) configRegistry(prompt bool) config.Registry {
 	executors := map[string]extension.Executor{}
 	cat := d.catalogued()
+	if prompt {
+		for i, x := range cat {
+			cat[i] = &installed{m: x.m, d: d, dir: x.dir, offline: x.offline, prompt: true}
+		}
+	}
 	for _, x := range cat {
 		for _, e := range x.m.Provides.Executors {
 			executors[e.Name] = manifestExecutor{decl: e, x: x}
