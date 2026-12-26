@@ -163,6 +163,11 @@ On macOS the proof is the ancestry and the start time: Seatbelt is applied befor
   The run could replace such a link, and the next launch would follow it.
   A link above every entry, such as macOS's `/tmp` and `/var`, is followed.
   The refusal names the link and the real path to put in the policy.
+- **Granted directories stay in place.**
+  A run may change anything inside a granted directory, but can't move, remove or replace the directory itself.
+  On Linux each is a mount.
+  On macOS the plan denies writing one name in each (`.open-conduit-kept-in-place`), because srt keeps every directory above a denied path where it is.
+  That covers directories that exist at launch: a run may be the first to make one that doesn't.
 - **Aliases.**
   On Linux the host adds every bind mount of a protected path to the denies.
   Seatbelt and bubblewrap resolve symlinks, `..` and, on macOS, case variants on case-insensitive APFS to the real path.

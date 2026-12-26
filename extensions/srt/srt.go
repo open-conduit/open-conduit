@@ -359,7 +359,11 @@ func (p *Provider) Plan(ctx context.Context, _ extension.ResourceOwner, policy e
 	s.Filesystem.AllowWrite = literals(grants)
 	// srt's write denies win over a grant beneath them, and keep every
 	// directory above one from being renamed.
-	s.Filesystem.DenyWrite = literals(append(readOnly, held...))
+	unwritable := append(readOnly, held...)
+	if o.GOOS == "darwin" {
+		unwritable = append(unwritable, inPlace(grants)...)
+	}
+	s.Filesystem.DenyWrite = literals(unwritable)
 	doc, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return extension.SandboxPlan{}, err

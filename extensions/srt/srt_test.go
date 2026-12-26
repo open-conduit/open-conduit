@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -501,6 +502,46 @@ func TestPlanRefusesALinkedWrite(t *testing.T) {
 			t.Errorf("%v, granted %q", err, paths(s.Filesystem.AllowWrite))
 		}
 	})
+}
+
+// TestPlanKeepsGrantsInPlace: on macOS the plan denies one name in each granted
+// directory, which has srt keep the directory where it is. A grant nothing is at
+// yet has none, since the run may be the one to make it, and nor does a file;
+// on Linux, where the same deny would make the name, no grant does.
+func TestPlanKeepsGrantsInPlace(t *testing.T) {
+	l := newLab(t, "")
+	root := filepath.Dir(l.state)
+	dir, file, absent := filepath.Join(root, "dir"), filepath.Join(root, "file"), filepath.Join(root, "absent")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pol := strings.Replace(policy, `["{workspace}"]`, `["{workspace}","`+dir+`","`+file+`","`+absent+`"]`, 1)
+	for goos, kept := range map[string][]string{"darwin": {l.ws, dir, l.run}, "linux": nil} {
+		p := srt.New(srt.Options{Binary: l.bin, GOOS: goos, LookPath: func(s string) (string, error) {
+			if s == l.bin {
+				return l.bin, nil
+			}
+			return "/bin/sh", nil
+		}})
+		if _, err := p.Plan(context.Background(), extension.ResourceOwner{}, l.policy(pol), l.needs(), l.launch()); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(l.records, "srt.json"))
+		var s settings
+		_ = json.Unmarshal(raw, &s)
+		var got []string
+		for _, d := range paths(s.Filesystem.DenyWrite) {
+			if filepath.Base(d) == ".open-conduit-kept-in-place" {
+				got = append(got, filepath.Dir(d))
+			}
+		}
+		if !slices.Equal(got, kept) {
+			t.Errorf("%s keeps %q in place, want %q", goos, got, kept)
+		}
+	}
 }
 
 // TestPlanTerminalAndLoopback: on macOS a process that needs terminals, or to

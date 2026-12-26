@@ -53,3 +53,27 @@ func placeheld(path string, paths extension.SandboxPaths) string {
 	}
 	return path
 }
+
+// keptName is a name denied in each granted directory on macOS (inPlace).
+// Nothing makes it.
+const keptName = ".open-conduit-kept-in-place"
+
+// inPlace are the paths to deny writing on macOS so that each granted
+// directory stays where it is. Seatbelt goes by a path's name, so a run that
+// may write a directory could otherwise move it away and leave a link in its
+// place, for the next launch and for whatever else reads it. srt lets no
+// directory above a denied path be moved, removed or made, so one name denied
+// in each is enough, and everything else in it stays the run's to change. On
+// Linux bubblewrap mounts each grant, which can't be moved.
+//
+// A grant with nothing there yet is left out, since the run may be the one to
+// make it. If the run makes it a link, the next launch refuses it.
+func inPlace(grants []string) []string {
+	var out []string
+	for _, g := range grants {
+		if fi, err := os.Stat(g); err == nil && fi.IsDir() {
+			out = append(out, filepath.Join(g, keptName))
+		}
+	}
+	return out
+}
