@@ -557,7 +557,7 @@ func (f *Fake) dispatch(q string, v map[string]any) (any, string) {
 		end := min(start+first, len(changes))
 		var nodes []any
 		for _, h := range changes[min(start, end):end] {
-			nodes = append(nodes, map[string]any{"createdAt": h.At, "fromState": map[string]any{"type": f.state(h.From).Type}, "toState": map[string]any{"type": f.state(h.To).Type}})
+			nodes = append(nodes, map[string]any{"createdAt": h.At, "fromState": map[string]any{"type": f.state(h.From).Type}, "toState": map[string]any{"name": f.state(h.To).Name, "type": f.state(h.To).Type}})
 		}
 		return map[string]any{"issue": map[string]any{"previousIdentifiers": append([]string{}, i.Previous...),
 			"history": map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": end < len(changes), "endCursor": fmt.Sprintf("h%d", end)}}}}, ""

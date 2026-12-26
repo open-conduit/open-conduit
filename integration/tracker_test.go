@@ -241,6 +241,8 @@ type trEnv struct {
 	afterPost func(intent string)
 	// gh is the scope's GitHub entry, when GitHub is its code host.
 	gh *trGitHub
+	// deliveries counts the webhooks delivered (push).
+	deliveries int
 }
 
 func newTrackerEnv(t *testing.T, make func(*testing.T, *ghClock) *trackerFake, withBitbucket bool) *trEnv {

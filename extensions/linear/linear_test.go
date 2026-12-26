@@ -386,7 +386,7 @@ func TestHistoryReadsEveryPage(t *testing.T) {
 	}
 	c, _ := newClient(t, f, entry, "k")
 	h, err := c.History(context.Background(), "ENG-1")
-	if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].Equal(reopened) || strings.Join(h.PreviousKeys, ",") != "OPS-9" || f.Calls["history"] != 3 {
+	if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].At.Equal(reopened) || h.Reopens[0].Status != "Todo" || strings.Join(h.PreviousKeys, ",") != "OPS-9" || f.Calls["history"] != 3 {
 		t.Fatalf("history: %+v %v (%d pages)", h, err, f.Calls["history"])
 	}
 }

@@ -44,7 +44,7 @@ type IngressOptions struct {
 
 type history struct {
 	updated time.Time
-	read    History
+	read    lifecycle
 }
 
 // Ingress is one tracker entry's (push, reconcile) pair.
@@ -158,7 +158,7 @@ func (g *Ingress) remember(n *normalizer, i Issue) {
 func (g *Ingress) normalizer(received time.Time) *normalizer {
 	n := newNormalizer(g.s, g.svc, received, nil)
 	if g.o.Store != nil {
-		n.owned = g.owned
+		n.owned, n.projections = g.owned, g.projections
 	}
 	return n
 }
@@ -277,11 +277,13 @@ func (g *Ingress) forLiveWork(ctx context.Context, o extension.Observation) (boo
 // missedClose reports whether an unfinished Work has the issue generation that
 // o closes and nobody has told it so. It is still true once o itself has, so a
 // scan goes on listing o until the Work finishes and it never reads as gone.
+// A close it was told of before since doesn't count: the projector reopened the
+// issue then, so the close that ended the generation is a later one.
 //
 // Work made after the issue was reopened didn't miss a close. A claim by hand
 // is of the current generation (Actions), but those of earlier versions named
 // whichever the operator did.
-func (g *Ingress) missedClose(ctx context.Context, o extension.Observation, reopened time.Time) (bool, error) {
+func (g *Ingress) missedClose(ctx context.Context, o extension.Observation, since, reopened time.Time) (bool, error) {
 	missed := false
 	err := storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
 		missed = false
@@ -300,7 +302,7 @@ func (g *Ingress) missedClose(ctx context.Context, o extension.Observation, reop
 		}
 		missed = !slices.ContainsFunc(events, func(a domain.AcceptedEvent) bool {
 			k := a.Event.CorrelationKey
-			return a.Event.Type == o.Event.Type && k != nil && *k == *o.Event.CorrelationKey && a.Event.DeliveryID != o.Event.DeliveryID
+			return a.Event.Type == o.Event.Type && k != nil && *k == *o.Event.CorrelationKey && a.Event.DeliveryID != o.Event.DeliveryID && !a.Event.OccurredAt.Before(since)
 		})
 		return nil
 	})
@@ -609,12 +611,12 @@ func (p *pageRead) closes(ctx context.Context, issue Issue) error {
 	if err != nil {
 		return err
 	}
-	for _, e := range endedGenerations(h.Reopens) {
+	for _, e := range endedGenerations(h.reopens) {
 		o, err := p.n.endedObservation(ctx, issue, h, e)
 		if err != nil {
 			return err
 		}
-		if missed, err := p.g.missedClose(ctx, o, e.reopened); err != nil {
+		if missed, err := p.g.missedClose(ctx, o, h.lastOwn(e.reopened), e.reopened); err != nil {
 			return err
 		} else if missed {
 			p.snap.Observations = append(p.snap.Observations, o)

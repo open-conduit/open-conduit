@@ -16,11 +16,14 @@ import (
 
 // reopenIssue closes an issue and opens it again a minute later, and returns
 // the external ID of the generation that starts.
-func (e *trEnv) reopenIssue(key string) string {
+func (e *trEnv) reopenIssue(key string) string { return e.reopenIssueTo(key, e.f.open) }
+
+// reopenIssueTo is reopenIssue with the status the issue is opened in.
+func (e *trEnv) reopenIssueTo(key, status string) string {
 	e.clock.Add(time.Minute)
 	e.f.move(key, e.f.done)
 	e.clock.Add(time.Minute)
-	e.f.move(key, e.f.open)
+	e.f.move(key, status)
 	return tracker.IssueKey(key, "reopen-"+strconv.FormatInt(e.clock.Now().Unix(), 10))
 }
 

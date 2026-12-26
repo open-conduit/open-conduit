@@ -305,7 +305,7 @@ func TestLabelsTransitionAndReopens(t *testing.T) {
 	now = now.Add(time.Hour)
 	f.Move("PROJ-1", "To Do")
 	h, err := c.History(ctx, "PROJ-1")
-	if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].Equal(now) {
+	if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].At.Equal(now) || h.Reopens[0].Status != "To Do" {
 		t.Fatalf("reopens: %+v %v", h, err)
 	}
 }
@@ -330,7 +330,7 @@ func TestHistoryReadsALongChangelog(t *testing.T) {
 	check := func() {
 		t.Helper()
 		h, err := c.History(context.Background(), "PROJ-1")
-		if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].Equal(reopened) || strings.Join(h.PreviousKeys, ",") != "OLD-9" {
+		if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].At.Equal(reopened) || h.Reopens[0].Status != "To Do" || strings.Join(h.PreviousKeys, ",") != "OLD-9" {
 			t.Fatalf("history: %+v %v", h, err)
 		}
 	}

@@ -100,7 +100,7 @@ func (a Actions) Invoke(ctx context.Context, c extension.ActionCall) (extension.
 	if err != nil {
 		return extension.ActionPlan{}, refusal(typ, err)
 	}
-	if err := a.unworked(ctx, i.Key, h.PreviousKeys); err != nil {
+	if err := a.unworked(ctx, i.Key, h.previousKeys); err != nil {
 		return extension.ActionPlan{}, err
 	}
 	if now == nil {

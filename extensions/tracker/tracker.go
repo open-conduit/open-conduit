@@ -130,11 +130,17 @@ type CommentRef struct {
 
 // History is what identifies an issue over time.
 type History struct {
-	// Reopens is every time the issue left a closed state.
-	Reopens []time.Time
+	// Reopens is every time the issue left a closed status, oldest first.
+	Reopens []Reopen
 	// PreviousKeys are the keys the issue had before it was moved to
 	// another team or project. The service still finds it by each of them.
 	PreviousKeys []string
+}
+
+// Reopen is one time an issue left a closed status, and the status it went to.
+type Reopen struct {
+	At     time.Time
+	Status string
 }
 
 // Service is one tracker account bound to one entry's issues. It performs
