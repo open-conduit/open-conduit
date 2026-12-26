@@ -140,7 +140,9 @@ func (d *daemon) wakeTask(key string) {
 }
 
 // wakePackageTasks runs every sleeping task on the next pass: the
-// configuration they planned on has changed.
+// configuration they planned on, or a secret it refers to, has changed. A
+// task whose first run is under way may have planned on what was there
+// before, so it runs once more.
 func (d *daemon) wakePackageTasks() {
 	c := &d.external.clock
 	c.mu.Lock()
@@ -151,6 +153,11 @@ func (d *daemon) wakePackageTasks() {
 	for key := range c.sleeps {
 		c.woken[key] = true
 		c.wakes[key]++
+	}
+	for key := range c.wakes {
+		if _, sleeping := c.sleeps[key]; !sleeping {
+			c.wakes[key]++
+		}
 	}
 }
 
@@ -390,6 +397,7 @@ func (d *daemon) runTask(ctx context.Context, x *installed, key string, t task) 
 	if due {
 		d.external.running[key], d.external.tasks[key] = true, d.now()
 		delete(c.woken, key)
+		c.wakes[key] = wakes // known to wakePackageTasks before it first sleeps
 	}
 	c.mu.Unlock()
 	d.external.mu.Unlock()

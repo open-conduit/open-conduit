@@ -82,6 +82,9 @@ type hook struct {
 	next          time.Time
 	// written is ManagedHook.Written for the hook.
 	written string
+	// given is the digest of the secret the last pass over the hook used,
+	// whether or not GitHub took it, "" when the secret didn't resolve.
+	given string
 	// checked is when the hook's last delivery was last read back from
 	// GitHub; delivery says what GitHub recorded for it, and failing
 	// whether that was a failure.
@@ -900,7 +903,7 @@ func (x *Extension) followGrants(ctx context.Context) ([]*grantPass, error) {
 // planHooks sleeps until a managed hook's retry or delivery read is due, or
 // a delivery GitHub couldn't make is to be looked for or sent again, and is
 // idle while none is: a new public URL or entry reaches the task through
-// configure.
+// configure, and the host wakes it when a secret changes.
 func (x *Extension) planHooks(ctx context.Context) (inproc.TaskPlan, error) {
 	if err := x.manageHooks(ctx); err != nil {
 		return inproc.TaskPlan{}, err
@@ -1104,6 +1107,11 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 		}
 		check := !due && st.code == "ok" && st.id != "" && !x.now().Before(st.checked.Add(hookCheckEvery))
 		r.mu.Unlock()
+		// Until the hook has a changed secret every delivery is refused, so
+		// giving it one waits for neither the next check nor the allowance.
+		if !due && x.hookSecretChanged(ctx, e, was.given) {
+			due, check = true, false
+		}
 		if !due && !check {
 			continue
 		}
@@ -1126,6 +1134,7 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 		secret, err := x.webhookSecret(e)(cx)
 		wrote := false
 		if err == nil {
+			next.given = hookSecretDigest(secret)
 			dry := x.svc().DryRun || s.Projection.DryRun
 			var h ManagedHook
 			h, wrote, err = e.client.EnsureWebhook(cx, s.Repo, target, "/"+e.name, secret, ManagedHook{ID: was.id, Written: was.written}, dry)
@@ -1176,6 +1185,24 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 	x.report("webhook", code)
 	x.recoverDeliveries(ctx, public)
 	return nil
+}
+
+// hookSecretChanged says whether an entry's webhook_secret is no longer the
+// one its hook was given. It first asks for the value deliveries are checked
+// with. The host holds that, and drops it when it learns of a change, so a
+// pass that finds none costs no keychain lookup or command. The value held can
+// also be the older one, when the change was made where the host doesn't see it
+// and the hook's own check has found it, so a difference is looked up afresh.
+func (x *Extension) hookSecretChanged(ctx context.Context, e *entry, given string) bool {
+	ctx, cancel := context.WithTimeout(ctx, hookCallTimeout)
+	defer cancel()
+	for _, ctx := range []context.Context{extension.WithDeliveryCheck(ctx), ctx} {
+		secret, err := x.webhookSecret(e)(ctx)
+		if err != nil || hookSecretDigest(secret) == given {
+			return false
+		}
+	}
+	return true
 }
 
 // readDelivery reads back from GitHub how the hook's last delivery went, so

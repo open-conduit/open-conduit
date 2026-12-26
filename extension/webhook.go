@@ -73,9 +73,11 @@ type deliveryCheckKey struct{}
 // secret resolved with it (the SDK's Host.Secrets and ConnectionSecrets) is
 // one the delivery's signature or token is checked against, so the host may
 // answer with what it resolved up to a minute ago: anyone can send a
-// delivery, and each would otherwise cost a keychain lookup or a command.
-// Mark only that lookup. A credential the handler goes on to use is resolved
-// without it.
+// delivery, and each would otherwise cost a keychain lookup or a command. A
+// value changed through Open Conduit is answered at once, so an extension that
+// manages a webhook also asks this way whether the secret it gave the webhook
+// is still the one deliveries are checked with. Mark only those lookups. A
+// credential the extension goes on to use is resolved without it.
 func WithDeliveryCheck(ctx context.Context) context.Context {
 	return context.WithValue(ctx, deliveryCheckKey{}, true)
 }

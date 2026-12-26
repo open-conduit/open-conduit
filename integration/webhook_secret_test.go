@@ -341,3 +341,77 @@ func TestDaemonLooksAWebhookSecretUpOnce(t *testing.T) {
 		t.Fatalf("%d reports of the 10 refusals, %d that count them and name their mount", reports, counted)
 	}
 }
+
+// TestDaemonGivesAManagedWebhookItsNewSecretAtOnce: after an apply that
+// changes the reference, a change made through the daemon and one made with
+// `open-conduit secret set`, the repository's managed webhook has the new
+// secret before any check of the webhook would find it. A change to another
+// secret, and an apply that leaves this one alone, write nothing.
+func TestDaemonGivesAManagedWebhookItsNewSecretAtOnce(t *testing.T) {
+	fake := githubtest.New("octo/widgets", "tok")
+	defer fake.Close()
+	t.Setenv("OC_TEST_GITHUB_TOKEN", "tok")
+	t.Setenv("OC_TEST_HOOK_SECRET", "from-env")
+	d := newDrill(t)
+	config := func(ref string, reconcile int) []byte {
+		var cfg map[string]any
+		_ = json.Unmarshal(webhookConfig(fake.URL), &cfg)
+		cfg["settings"] = map[string]any{"reconcile_seconds": reconcile}
+		cfg["scopes"].([]any)[0].(map[string]any)["secret_refs"] = map[string]any{"hook": ref}
+		b, _ := json.Marshal(cfg)
+		return b
+	}
+	if err := os.WriteFile(d.config, config("env:OC_TEST_HOOK_SECRET", 3600), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.extra = []string{"--webhook-addr", "127.0.0.1:0", "--public-url", "https://hooks.example.test"}
+	d.start("")
+	ctx := context.Background()
+	// Each write is followed by one ping, so the pings count the writes. It is
+	// also followed by a check half a minute later, which would find a changed
+	// secret by itself, so a step waits for less than that.
+	writes := 0
+	given := func(when, secret string) {
+		t.Helper()
+		writes++
+		d.until(when, 20*time.Second, func() bool {
+			hooks := fake.Hooks()
+			return len(hooks) == 1 && hooks[0].Secret == secret && hooks[0].Pings >= writes
+		})
+		if hooks := fake.Hooks(); hooks[0].Pings != writes {
+			t.Fatalf("%s: written %d times, want %d: %+v", when, hooks[0].Pings, writes, hooks)
+		}
+	}
+	apply := func(cfg []byte, generation, key string) {
+		t.Helper()
+		v, err := d.c.ValidateConfig(ctx, json.RawMessage(cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = d.c.ApplyConfig(ctx, cfg, v.CandidateHash, generation, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	given("the webhook is made", "from-env")
+
+	// The next step's count shows that neither of these wrote anything.
+	if _, err := d.c.SetSecret(ctx, "other", "unrelated", "file"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.c.SetSecret(ctx, "hook", "applied", "file"); err != nil {
+		t.Fatal(err)
+	}
+	apply(config("env:OC_TEST_HOOK_SECRET", 1800), "1", "unrelated")
+	apply(config("file:hook", 1800), "2", "reference")
+	given("an apply changes the reference", "applied")
+
+	if _, err := d.c.SetSecret(ctx, "hook", "through-the-daemon", "file"); err != nil {
+		t.Fatal(err)
+	}
+	given("the daemon stores a new value", "through-the-daemon")
+
+	o := newOperatorCLI(t, d)
+	o.stdin = "from-the-cli\n"
+	o.must(nil, "secret", "set", "hook", "--store", "file", "--config", d.config)
+	given("secret set stores a new value", "from-the-cli")
+}

@@ -273,6 +273,10 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 		code = failed[0]
 	}
 	x.report("register", code)
+	// What the webhooks task knows is this process's: it checks them afresh.
+	if x.h.WakeTask != nil {
+		x.h.WakeTask("webhooks")
+	}
 }
 
 // entryName is the registration name of e's source, and its webhook's path.
@@ -397,7 +401,7 @@ func (x *Extension) secret(s *source) func(context.Context) (string, error) {
 func (x *Extension) Tasks() []inproc.Task {
 	return []inproc.Task{
 		{Name: "projection", Pace: 5 * time.Second, Run: x.project},
-		{Name: "webhooks", Pace: time.Second, Run: x.manageHooks},
+		{Name: "webhooks", Pace: time.Second, Plan: x.planHooks},
 	}
 }
 
@@ -448,6 +452,23 @@ func (x *Extension) project(ctx context.Context) error {
 	return nil
 }
 
+// planHooks is Hooks.Plan over the managed webhooks, after a pass over them.
+func (x *Extension) planHooks(ctx context.Context) (inproc.TaskPlan, error) {
+	if err := x.manageHooks(ctx); err != nil {
+		return inproc.TaskPlan{}, err
+	}
+	x.mu.Lock()
+	public := x.public
+	x.mu.Unlock()
+	targets := map[string]string{}
+	for _, s := range x.list() {
+		if public != "" && s.settings.ManageWebhook && s.settings.WebhookSecret != "" {
+			targets[s.settings.Namespace] = public + "/" + s.name
+		}
+	}
+	return x.hooks.Plan(targets), nil
+}
+
 func (x *Extension) manageHooks(ctx context.Context) error {
 	x.mu.Lock()
 	public := x.public
@@ -458,18 +479,22 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 	code := ""
 	for _, s := range x.list() {
 		target := public + "/" + s.name
-		if !s.settings.ManageWebhook || s.settings.WebhookSecret == "" || !x.hooks.Due(s.settings.Namespace, target, x.now()) {
+		if !s.settings.ManageWebhook || s.settings.WebhookSecret == "" || !x.hooks.Due(ctx, s.settings.Namespace, target, x.secret(s), x.now()) {
 			continue
 		}
 		cx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		existing := x.hooks.ID(s.settings.Namespace)
-		id, c := x.ensureHook(cx, s, target, existing)
+		id, c := existing, "credential_unavailable"
+		secret, err := x.secret(s)(cx)
+		if err == nil {
+			id, c = x.ensureHook(cx, s, target, secret, existing)
+		}
 		cancel()
 		x.mu.Lock()
 		// An entry an apply moved meanwhile re-points this hook; one it
 		// removed leaves none behind.
 		if x.sources[s.settings.Namespace] != nil {
-			x.hooks.Set(s.settings.Namespace, target, id, c, x.now())
+			x.hooks.Set(s.settings.Namespace, target, id, c, secret, x.now())
 		}
 		x.mu.Unlock()
 		if c != "ok" && c != "dry_run" {
@@ -480,11 +505,7 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 	return nil
 }
 
-func (x *Extension) ensureHook(ctx context.Context, s *source, url, existing string) (string, string) {
-	secret, err := x.secret(s)(ctx)
-	if err != nil {
-		return existing, "credential_unavailable"
-	}
+func (x *Extension) ensureHook(ctx context.Context, s *source, url, secret, existing string) (string, string) {
 	if x.h.DryRun || s.settings.Projection.DryRun {
 		if existing == "" {
 			existing = "dry-run"
@@ -635,14 +656,57 @@ type Hooks struct {
 type hook struct {
 	url, id, code string
 	next          time.Time
+	// given is the digest of the secret it was last pointed with, whether or
+	// not the service took it, "" when the secret didn't resolve.
+	given string
 }
 
-// Due reports whether a namespace's hook needs pointing at target now.
-func (h *Hooks) Due(ns, target string, now time.Time) bool {
+// settled says whether a hook stands at target.
+func (h *hook) settled(target string) bool {
+	return h != nil && h.url == target && (h.code == "ok" || h.code == "dry_run")
+}
+
+// Due reports whether a namespace's hook needs pointing at target now, or
+// giving another secret: secret is the entry's webhook_secret.
+func (h *Hooks) Due(ctx context.Context, ns, target string, secret func(context.Context) (string, error), now time.Time) bool {
+	h.mu.Lock()
+	st := h.hooks[ns]
+	h.mu.Unlock()
+	if st == nil || !st.settled(target) && !now.Before(st.next) {
+		return true
+	}
+	// Until the hook has a changed secret every delivery is refused. The
+	// first lookup is of the value deliveries are checked with. The host
+	// holds that, and drops it when it learns of a change, so a pass that
+	// finds none costs no keychain lookup or command. The value held can
+	// also be the older one, when the change was made where the host doesn't
+	// see it, so a difference is looked up afresh.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for _, ctx := range []context.Context{extension.WithDeliveryCheck(ctx), ctx} {
+		v, err := secret(ctx)
+		if err != nil || digest("hook-secret", v) == st.given {
+			return false
+		}
+	}
+	return true
+}
+
+// Plan is when the webhooks task next has something to do, given where each
+// namespace's hook should be. It is idle once every hook is there: a new
+// public URL or entry reaches the task through Configure, and the host wakes
+// it when a secret changes. A secret changed where the host doesn't see it is
+// found within the hour the host lets a task sleep. A hook that couldn't be
+// set keeps the task at its pace, which a stopped daemon isn't started for.
+func (h *Hooks) Plan(targets map[string]string) inproc.TaskPlan {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	st := h.hooks[ns]
-	return st == nil || !(st.url == target && (st.code == "ok" || st.code == "dry_run") || now.Before(st.next))
+	for ns, target := range targets {
+		if !h.hooks[ns].settled(target) {
+			return inproc.TaskPlan{}
+		}
+	}
+	return inproc.TaskPlan{Idle: true}
 }
 
 // ID is a namespace's hook ID, "" for none.
@@ -669,14 +733,18 @@ func (h *Hooks) Senders(ns string, managed bool) []extension.AddressSender {
 	return []extension.AddressSender{}
 }
 
-// Set records a namespace's hook; a failure is retried after a minute.
-func (h *Hooks) Set(ns, url, id, code string, now time.Time) {
+// Set records a namespace's hook and the secret it was pointed with, "" when
+// that didn't resolve; a failure is retried after a minute.
+func (h *Hooks) Set(ns, url, id, code, secret string, now time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.hooks == nil {
 		h.hooks = map[string]*hook{}
 	}
 	st := &hook{url: url, id: id, code: code}
+	if secret != "" {
+		st.given = digest("hook-secret", secret)
+	}
 	if code != "ok" && code != "dry_run" {
 		st.next = now.Add(time.Minute)
 	}

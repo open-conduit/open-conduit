@@ -134,7 +134,8 @@ func TestASpentCounterStopsOnlyWhatItCounts(t *testing.T) {
 }
 
 // Whether a standing hook is still right is read later when little of the
-// allowance is left, but one that must move to a new URL is moved.
+// allowance is left, but one that must move to a new URL is moved, and one
+// whose secret changed is given the new one.
 func TestCheckingAHookWaitsForTheAllowance(t *testing.T) {
 	const repo = "octo/widgets"
 	fake := githubtest.New(repo, "tok")
@@ -142,8 +143,9 @@ func TestCheckingAHookWaitsForTheAllowance(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 25, 20, 30, 0, 0, time.UTC)}
 	client := tokenClient(t, fake, c, "tok")
 	x := New()
+	secret := "hook-secret"
 	x.host = inproc.Host{Now: c.now, Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
-		return map[string]string{"hook": "hook-secret"}, nil
+		return map[string]string{"hook": secret}, nil
 	}}
 	s := Settings{Namespace: "github/eng/widgets", Repo: repo, WebhookSecret: "hook", ManageWebhook: true}
 	x.own.entries[s.Namespace] = &entry{name: "github/eng/widgets", scope: "eng", client: client, ingress: NewIngress(s, client, c.now, IngressOptions{})}
@@ -173,6 +175,11 @@ func TestCheckingAHookWaitsForTheAllowance(t *testing.T) {
 	}
 	if items, _ := client.tr.budgets.spending(c.now()); len(items) != 1 || !strings.Contains(items[0], string(forHooks)+" ") {
 		t.Fatalf("doctor doesn't say what the hooks cost: %q", items)
+	}
+	secret = "rotated"
+	pass()
+	if h := fake.Hooks()[0]; h.Secret != "rotated" {
+		t.Fatalf("the hook kept the old secret: %+v", h)
 	}
 	x.own.public = "https://b.example"
 	pass()

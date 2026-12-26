@@ -87,6 +87,7 @@ Unsigned deliveries are refused, and reconcile recovers what they would have sai
 
 With `manage_webhook`, the extension creates the service's webhook and keeps it pointed at the public URL.
 It adopts a webhook already at that URL, even one made by hand, so a restart never adds a second.
+A secret changed through Open Conduit, or by a config apply, reaches the webhook at once, and one changed elsewhere within an hour, or on a restart.
 Linear and Jira need an administrator for this.
 Doctor reports a webhook that couldn't be set, as `hook_permission_denied` when Jira refuses for lack of one.
 

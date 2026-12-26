@@ -981,9 +981,9 @@ type TaskRunResult struct {
 	// Wake is what ends the wait early. Alone, it waits up to MaxTaskSleep.
 	Wake *TaskWake `json:"wake,omitempty"`
 	// Idle says the task has nothing to do at any time: only the package
-	// (task.wake) or the host (a configuration change, a package restart)
-	// runs it, and the host by MaxTaskSleep. It names no time, so a stopped
-	// daemon owes it nothing.
+	// (task.wake) or the host (a configuration or secret change, a package
+	// restart) runs it, and the host by MaxTaskSleep. It names no time, so a
+	// stopped daemon owes it nothing.
 	Idle bool `json:"idle,omitempty"`
 }
 

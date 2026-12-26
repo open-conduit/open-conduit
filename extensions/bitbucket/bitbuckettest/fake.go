@@ -352,6 +352,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.seq++
 		id := fmt.Sprintf("{hook-%d}", f.seq)
 		f.Hooks[id] = body
+		f.Calls["hook"]++
 		f.write(w, 201, map[string]any{"uuid": id})
 	case strings.HasPrefix(p, base+"/hooks/") && r.Method == http.MethodPut:
 		id := strings.TrimPrefix(p, base+"/hooks/")
@@ -360,6 +361,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.Hooks[id] = body
+		f.Calls["hook"]++
 		f.write(w, 200, map[string]any{"uuid": id})
 	default:
 		f.write(w, 404, nil)

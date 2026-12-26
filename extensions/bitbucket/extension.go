@@ -206,6 +206,10 @@ func (x *Extension) Configure(_ context.Context, p protocol.ConfigureParams) {
 		code = failed[0]
 	}
 	x.report("register", code)
+	// What the webhooks task knows is this process's: it checks them afresh.
+	if x.h.WakeTask != nil {
+		x.h.WakeTask("webhooks")
+	}
 }
 
 // entryName is the registration name of e's source, and its webhook's path.
@@ -314,7 +318,24 @@ func (x *Extension) secret(s *source) func(context.Context) (string, error) {
 // Tasks: the managed webhooks pointed at the public URL, a failure retried
 // after a minute.
 func (x *Extension) Tasks() []inproc.Task {
-	return []inproc.Task{{Name: "webhooks", Pace: time.Second, Run: x.manageHooks}}
+	return []inproc.Task{{Name: "webhooks", Pace: time.Second, Plan: x.planHooks}}
+}
+
+// planHooks is Hooks.Plan over the managed webhooks, after a pass over them.
+func (x *Extension) planHooks(ctx context.Context) (inproc.TaskPlan, error) {
+	if err := x.manageHooks(ctx); err != nil {
+		return inproc.TaskPlan{}, err
+	}
+	x.mu.Lock()
+	public := x.public
+	x.mu.Unlock()
+	targets := map[string]string{}
+	for _, s := range x.list() {
+		if st := s.src.Settings; public != "" && st.ManageWebhook && st.WebhookSecret != "" {
+			targets[st.Namespace] = public + "/" + s.name
+		}
+	}
+	return x.hooks.Plan(targets), nil
 }
 
 func (x *Extension) manageHooks(ctx context.Context) error {
@@ -328,13 +349,14 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 	for _, s := range x.list() {
 		st := s.src.Settings
 		target := public + "/" + s.name
-		if !st.ManageWebhook || st.WebhookSecret == "" || !x.hooks.Due(st.Namespace, target, x.now()) {
+		if !st.ManageWebhook || st.WebhookSecret == "" || !x.hooks.Due(ctx, st.Namespace, target, x.secret(s), x.now()) {
 			continue
 		}
 		cx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		existing := x.hooks.ID(st.Namespace)
 		id, c := existing, "credential_unavailable"
-		if secret, err := x.secret(s)(cx); err == nil {
+		secret, err := x.secret(s)(cx)
+		if err == nil {
 			dry := x.h.DryRun || st.DryRun
 			if id, err = s.src.Client.EnsureWebhook(cx, st, target, secret, existing, dry); err != nil {
 				id, c = existing, tracker.HookCode(err, nil)
@@ -349,7 +371,7 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 		// An entry an apply moved meanwhile re-points this hook; one it
 		// removed leaves none behind.
 		if x.sources[st.Namespace] != nil {
-			x.hooks.Set(st.Namespace, target, id, c, x.now())
+			x.hooks.Set(st.Namespace, target, id, c, secret, x.now())
 		}
 		x.mu.Unlock()
 		if c != "ok" && c != "dry_run" {
