@@ -308,7 +308,10 @@ type resultFields struct {
 	given    bool
 	consumed []domain.Event
 	// Report is the status's write-up for the operator.
-	Report    string  `json:"report,omitempty"`
+	Report string `json:"report,omitempty"`
+	// Result is the turn's answer to whoever asked for the Work
+	// (domain.TurnDeclaration.Result).
+	Result    string  `json:"result,omitempty"`
 	Kind      string  `json:"kind,omitempty"`
 	Turns     int     `json:"turns,omitempty"`
 	ToolCalls int     `json:"tool_calls,omitempty"`
@@ -445,6 +448,9 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 	}
 	if !turn.Structured {
 		f.Reason = "result"
+		if turn.Asked {
+			f.Result = strings.TrimSpace(p.Text)
+		}
 		return domain.Outcome{Kind: domain.OutcomeCompleted, Summary: truncate(strings.TrimSpace(p.Text), 300)}, f, nil, nil
 	}
 	if s == nil {
@@ -452,6 +458,7 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 		return failed("codex ended its turn without a status")
 	}
 	f.Reason, f.Status, f.Asks, f.Report = "status", s.State, turn.Asks[s.State], truncate(s.Report, maxReport)
+	f.Result = strings.TrimSpace(s.Result)
 	kind := domain.OutcomeHandoff
 	if s.State == StateFinished {
 		kind = domain.OutcomeCompleted
@@ -571,7 +578,7 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 		if outcome, f, hint, err = e.outcome(rn); err != nil {
 			return extension.Result{}, err
 		}
-		if f.Status != "" && turn.StatusSchema != "" {
+		if (f.Status != "" || f.Result != "") && turn.StatusSchema != "" {
 			schema = turn.StatusSchema
 		}
 		if id := f.thread; id != "" && turn.Work != "" {

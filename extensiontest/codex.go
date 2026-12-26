@@ -211,7 +211,7 @@ func fakeCodexMain(dir string, args []string, stdin io.Reader, stdout, stderr io
 	if err = os.WriteFile(totalFile, []byte(strconv.Itoa(total)), 0o600); err != nil {
 		return fail(err)
 	}
-	status, _ := json.Marshal(map[string]string{"state": turn.State, "summary": summary, "handoff": turn.Handoff, "report": ""})
+	status, _ := json.Marshal(map[string]string{"state": turn.State, "summary": summary, "handoff": turn.Handoff, "report": "", "result": turn.Result})
 	_ = out.Encode(map[string]any{"type": "item.completed", "item": map[string]string{"type": "agent_message", "text": string(status)}})
 	_ = out.Encode(map[string]any{"type": "turn.completed", "usage": map[string]int{"input_tokens": total, "cached_input_tokens": 0, "output_tokens": total}})
 	if last != "" {

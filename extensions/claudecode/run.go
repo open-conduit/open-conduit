@@ -90,8 +90,8 @@ type turnRecord struct {
 	Asks       modelprovider.Asks `json:"asks,omitempty"`
 	FollowUps  int                `json:"follow_ups"`
 	InputTypes []string           `json:"input_types,omitempty"`
-	// Asked says the Work is child Work another Work asked for, so an
-	// unstructured turn's final text is its result.
+	// Asked says another Work or a person asked for the Work and is owed an
+	// answer, so an unstructured turn's final text is its result.
 	Asked bool `json:"asked,omitempty"`
 }
 
@@ -406,7 +406,12 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		}
 		first = dryRunPrompt(first, cfg.structured())
 	}
-	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, Asks: cfg.Asks, FollowUps: len(inputs), Asked: r.Work.ParentID != ""}
+	asker := modelprovider.AskerOf(r.Work)
+	if asker == modelprovider.AskedByPerson && cfg.Reply == ReplyText {
+		// They are in a conversation, whose client shows them the turn's text.
+		asker = modelprovider.AskedByNobody
+	}
+	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, Asks: cfg.Asks, FollowUps: len(inputs), Asked: asker != modelprovider.AskedByNobody}
 	for _, ev := range inputs {
 		turn.InputTypes = append(turn.InputTypes, ev.Type)
 	}
@@ -419,7 +424,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		argv = append(argv, "--plugin-dir", cfg.PluginDir)
 	}
 	if cfg.structured() {
-		schema, _ := json.Marshal(StatusSchema)
+		schema, _ := json.Marshal(statusSchema(asker))
 		argv = append(argv, "--json-schema", string(schema))
 	}
 	if d.Resume {

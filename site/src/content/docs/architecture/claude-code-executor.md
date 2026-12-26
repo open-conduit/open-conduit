@@ -62,6 +62,7 @@ See the [generic inject acknowledgement](../runtime-semantics/#generic-inject-ac
 ## Outcomes
 
 By default a turn ends with a structured status: a state, a summary, and optionally a handoff note, a report and a result.
+When a person started the Work by hand, the turn is asked for the result too: it is the answer they read on the Work's page.
 A state means only what Open Conduit does next.
 What it means for a kind of Work, such as that `building` follows a push, belongs to its playbook.
 

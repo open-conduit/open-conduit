@@ -666,7 +666,9 @@ func TestFailuresAndLimits(t *testing.T) {
 	if res.Outcome.Kind != domain.OutcomeFailed || data(t, res).Reason != "no_status" {
 		t.Fatalf("no status: %+v", res.Outcome)
 	}
-	res = run(t, e, request("work-u", "exec-u", f.config(map[string]any{"structured": false}, nil)))
+	routed := request("work-u", "exec-u", f.config(map[string]any{"structured": false}, nil))
+	routed.Work.Route = "issues"
+	res = run(t, e, routed)
 	if res.Outcome.Kind != domain.OutcomeCompleted || res.Outcome.Summary != "done" || res.Outcome.Data.Schema != codex.ResultSchema {
 		t.Fatalf("unstructured: %+v", res.Outcome)
 	}
