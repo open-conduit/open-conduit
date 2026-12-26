@@ -186,7 +186,10 @@ type Intent struct {
 	Work, Execution domain.ID
 	Channel, Thread string
 	Text            string
-	Broadcast       bool
+	// Mrkdwn says Text is in Slack's own syntax whatever the entry's format:
+	// it is posted as it is, with no markdown block.
+	Mrkdwn    bool
+	Broadcast bool
 	// Durable keeps the text in the intent record so Converge finishes a
 	// delivery whose caller is gone (tool calls); outcome intents are
 	// re-derived from durable outcomes instead.
@@ -259,6 +262,7 @@ type intentRecord struct {
 	AttemptedAt time.Time     `json:"attempted_at,omitempty"`
 	TS          string        `json:"ts,omitempty"`
 	Text        string        `json:"text,omitempty"`
+	Mrkdwn      bool          `json:"mrkdwn,omitempty"`
 	Cause       domain.ID     `json:"cause,omitempty"`
 	Binding     string        `json:"binding,omitempty"`
 	Feedback    bool          `json:"feedback,omitempty"`
@@ -377,7 +381,7 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 				BlocksDigest: blocks, Broadcast: in.Broadcast, State: IntentPending, CreatedAt: p.o.Now().UTC(), Cause: in.Cause, Binding: in.Binding, Feedback: in.Feedback,
 				Asks: in.Asks, Shown: raws(in.Shown), Replies: in.Replies}
 			if in.Durable {
-				rec.Text, rec.Content = in.Text, in.Content
+				rec.Text, rec.Mrkdwn, rec.Content = in.Text, in.Mrkdwn, in.Content
 			}
 			return p.put(tx, key, rec)
 		}
@@ -806,7 +810,7 @@ func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, 
 		for _, row := range rows {
 			var rec intentRecord
 			if json.Unmarshal(row.Value, &rec) == nil && rec.Text != "" && rec.State != IntentPosted && rec.State != IntentFailed {
-				durable = append(durable, Intent{ID: rec.ID, Work: rec.Work, Execution: rec.Execution, Channel: rec.Channel, Thread: rec.Thread, Text: rec.Text, Content: rec.Content, Broadcast: rec.Broadcast, Durable: true, Cause: rec.Cause, Binding: rec.Binding, Feedback: rec.Feedback})
+				durable = append(durable, Intent{ID: rec.ID, Work: rec.Work, Execution: rec.Execution, Channel: rec.Channel, Thread: rec.Thread, Text: rec.Text, Mrkdwn: rec.Mrkdwn, Content: rec.Content, Broadcast: rec.Broadcast, Durable: true, Cause: rec.Cause, Binding: rec.Binding, Feedback: rec.Feedback})
 			}
 		}
 		return err

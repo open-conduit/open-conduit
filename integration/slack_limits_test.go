@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -172,7 +173,10 @@ func TestSlackUsageLimitIsToldOnlyToWhoeverWaits(t *testing.T) {
 // A message whose launch was refused with a reason code is told in the entry's
 // words for that code, or in a sentence around the provider's text, never in
 // the entry's general text. Nothing in the provider's text is a mention or a
-// link. With a code or without, the run is shown waiting for a runner (#1678).
+// link, with an end or without: the sentence is posted in Slack's own syntax,
+// where it is escaped, and never in a markdown block, also when a later pass
+// finishes the post from its record. With a code or without, the run is shown
+// waiting for a runner (#1678).
 func TestSlackCapacityRefusalIsTold(t *testing.T) {
 	ends := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	date := fmt.Sprintf("<!date^%d^{date_short} at {time}|1 Jan at 00:00 UTC>", ends.Unix())
@@ -189,36 +193,46 @@ func TestSlackCapacityRefusalIsTold(t *testing.T) {
 		"a text that is a sentence":   {"paused", "Runs are\npaused. ", time.Time{}, "I can't start yet: Runs are paused. I'll carry on by myself when that changes."},
 		"no text":                     {"paused", "", time.Time{}, "I can't start yet. I'll carry on by myself when that changes."},
 		"a text that would ping":      {"paused", "<!channel> {resets_at}", ends, "I can't start yet: &lt;!channel&gt; {resets_at}. I'll carry on by myself " + date + "."},
+		"a text with markup, no end":  {"paused", "paused, see [status](https://example.test) <https://example.test|here> **now**", time.Time{}, "I can't start yet: paused, see [status](https://example.test) &lt;https://example.test|here&gt; **now**. I'll carry on by myself when that changes."},
 		"a busy pool, which is quiet": {"", "", ends, ""},
 	} {
-		t.Run(name, func(t *testing.T) {
-			e := newSlackEnv(t, `,"failure_replies":{"enabled":true,"text":"It broke.","reasons":{"runner_minutes":"Out of **minutes** until {resets_at}.","usage_limit":"At my limit."}},"progress":{"enabled":true,"after_seconds":0}`, sl.IngressOptions{})
-			root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
-			e.sync()
-			e.reconcile()
-			e.route()
-			w, _ := e.workFor(root)
-			asked := 0
-			e.holdWork(w.ID, &inproc.HoldStatus{Kind: inproc.HoldCapacity, Reason: "for the operator", At: e.clock.Now(), Until: e.clock.Now().Add(time.Hour), ResetsAt: c.ends, ReasonCode: c.code, Detail: c.detail}, &asked)
-			e.converge()
-			e.converge()
-			var got []string
-			for _, m := range e.fake.AgentReplies(slChannel, root) {
-				if len(m.Blocks) == 0 || m.Blocks[0]["type"] != "plan" {
-					got = append(got, m.Text)
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, posted late %v", name, late), func(t *testing.T) {
+				e := newSlackEnv(t, `,"failure_replies":{"enabled":true,"text":"It broke.","reasons":{"runner_minutes":"Out of **minutes** until {resets_at}.","usage_limit":"At my limit."}},"progress":{"enabled":true,"after_seconds":0}`, sl.IngressOptions{})
+				root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
+				e.sync()
+				e.reconcile()
+				e.route()
+				w, _ := e.workFor(root)
+				asked := 0
+				e.holdWork(w.ID, &inproc.HoldStatus{Kind: inproc.HoldCapacity, Reason: "for the operator", At: e.clock.Now(), Until: e.clock.Now().Add(time.Hour), ResetsAt: c.ends, ReasonCode: c.code, Detail: c.detail}, &asked)
+				if late {
+					e.fake.RateLimit("chat.postMessage", 1, 1)
+					var limit *sl.RateLimitError
+					if _, err := e.projector.Converge(context.Background(), 50); !errors.As(err, &limit) || len(e.fake.AgentReplies(slChannel, root)) != 0 {
+						t.Fatalf("the first post wasn't held back: %v", err)
+					}
+					e.clock.Add(time.Minute)
 				}
-			}
-			var want []string
-			if c.want != "" {
-				want = []string{c.want}
-			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("told %q, want %q", got, want)
-			}
-			if title, _, _ := planOf(t, e.progress(root)[0]); title != "Waiting for a runner" || !slices.Equal(e.fake.Reactions(slChannel, root), []string{"eyes"}) {
-				t.Fatalf("shown as %q with reactions %v", title, e.fake.Reactions(slChannel, root))
-			}
-		})
+				e.converge()
+				e.converge()
+				var got []sl.Message
+				for _, m := range e.fake.AgentReplies(slChannel, root) {
+					if len(m.Blocks) == 0 || m.Blocks[0]["type"] != "plan" {
+						got = append(got, m)
+					}
+				}
+				// Only the operator's own markdown, with no time in it, is
+				// posted as markdown.
+				markdown := c.code == "runner_minutes" && c.ends.IsZero()
+				if c.want == "" && len(got) != 0 || c.want != "" && (len(got) != 1 || got[0].Text != c.want || (len(got[0].Blocks) > 0) != markdown) {
+					t.Fatalf("told %+v, want %q, in a markdown block %v", got, c.want, markdown)
+				}
+				if title, _, _ := planOf(t, e.progress(root)[0]); title != "Waiting for a runner" || !slices.Equal(e.fake.Reactions(slChannel, root), []string{"eyes"}) {
+					t.Fatalf("shown as %q with reactions %v", title, e.fake.Reactions(slChannel, root))
+				}
+			})
+		}
 	}
 }
 

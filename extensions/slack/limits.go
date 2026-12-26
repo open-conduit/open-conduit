@@ -141,8 +141,9 @@ func (p *Projector) holdIntent(tx storage.Tx, w domain.Work, hold inproc.HoldSta
 	if done, err := p.get(tx, intentKey(id), &intentRecord{}); err != nil || done {
 		return nil, err
 	}
+	text, own := p.holdText(hold)
 	return &Intent{ID: id, Work: w.ID, Execution: last.ID, Channel: channel, Thread: thread,
-		Text: p.holdText(hold), Durable: true, Binding: last.ExecutorBinding}, nil
+		Text: text, Mrkdwn: own, Durable: true, Binding: last.ExecutorBinding}, nil
 }
 
 // resetsAtToken in a failure reply's text is when what the message waits for
@@ -157,14 +158,16 @@ func (p *Projector) failureText(reason string, resets time.Time) string {
 
 // holdText is the reply for a message that waits on h. A refusal's code with no
 // words of the entry's gets a sentence of our own around the refusal's text,
-// never the entry's general text: nothing went wrong.
-func (p *Projector) holdText(h inproc.HoldStatus) string {
+// never the entry's general text: nothing went wrong. That sentence is always in
+// Slack's own syntax (own), the one its quoted text is escaped for: in a
+// markdown block the refusal could make a link.
+func (p *Projector) holdText(h inproc.HoldStatus) (text string, own bool) {
 	if h.Kind == inproc.HoldUsageLimit {
-		return p.failureText(reasonUsageLimit, h.ResetsAt)
+		return p.failureText(reasonUsageLimit, h.ResetsAt), false
 	}
 	const unknown = "when that changes"
 	if text, ok := p.Settings().FailureTexts[h.ReasonCode]; ok {
-		return p.withReset(text, h.ResetsAt, unknown)
+		return p.withReset(text, h.ResetsAt, unknown), false
 	}
 	why, when := "", unknown
 	if d := strings.TrimRight(strings.Join(strings.Fields(h.Detail), " "), ". "); d != "" {
@@ -174,7 +177,7 @@ func (p *Projector) holdText(h inproc.HoldStatus) string {
 	if !h.ResetsAt.IsZero() {
 		when = dateToken(h.ResetsAt)
 	}
-	return "I can't start yet" + why + ". I'll carry on by myself " + when + "."
+	return "I can't start yet" + why + ". I'll carry on by myself " + when + ".", true
 }
 
 // withReset is text with resets, or unknown when that isn't known, where it
@@ -199,11 +202,11 @@ func dateToken(t time.Time) string {
 	return fmt.Sprintf("<!date^%d^{date_short} at {time}|%s>", t.Unix(), t.UTC().Format("2 Jan at 15:04 UTC"))
 }
 
-// ownSyntax reports whether in is a failure reply in Slack's own syntax
-// whatever the entry's format: a markdown block shows a date token as it is
-// written.
+// ownSyntax reports whether in is in Slack's own syntax whatever the entry's
+// format: it says so, or is a failure reply with a date token, which a markdown
+// block shows as it is written.
 func ownSyntax(in Intent) bool {
-	return strings.HasPrefix(in.ID, "failure/") && strings.Contains(in.Text, "<!date^")
+	return in.Mrkdwn || strings.HasPrefix(in.ID, "failure/") && strings.Contains(in.Text, "<!date^")
 }
 
 // inlineMarkdown is the markdown a short reply uses: a link, bold and a bare
