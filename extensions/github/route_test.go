@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -292,6 +293,14 @@ func TestRouteDisplay(t *testing.T) {
 		t.Fatalf("checks on PR #137: %+v", d.Display)
 	}
 	w.Display = d.Display
+	// A close found once the issue was open again says nothing of the issue.
+	reopened := event(gh.TypeIssueClosed, "issue/136", gh.SchemaIssue, gh.IssuePayload{Repo: repo, Number: 136, State: "closed", ReopenedAt: &time.Time{}, URL: issue.URL})
+	if d = match(t, scope, reopened, w); !d.Match || d.Display != nil {
+		t.Fatalf("a close without a title changed the display: %+v", d.Display)
+	}
+	if text, ok := gh.RenderEvent(reopened.Event, nil); !ok || !strings.Contains(text, "The issue was closed") || !strings.Contains(text, "reopened") {
+		t.Fatalf("rendered as %q", text)
+	}
 	if d = match(t, scope, event(gh.TypePullMerged, "issue/136", gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 137, URL: "https://github.com/" + repo + "/pull/137"}), w); !d.Match || d.Display != nil {
 		t.Fatalf("a PR already linked changed the display: %+v", d.Display)
 	}

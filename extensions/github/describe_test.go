@@ -3,6 +3,7 @@ package github_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -26,6 +27,8 @@ func TestDescribeEvent(t *testing.T) {
 		link        string
 	}{
 		"issue":            {gh.TypeIssueOpen, gh.SchemaIssue, gh.IssuePayload{Number: 12, Title: "Broken", Body: "It breaks.<!-- template -->", Author: "ada", URL: "https://github.com/o/r/issues/12"}, extension.SpeakerPerson, "ada", "opened issue #12", "It breaks.", "Issue #12"},
+		"issue closed":     {gh.TypeIssueClosed, gh.SchemaIssue, gh.IssuePayload{Number: 12, State: "closed", URL: "https://github.com/o/r/issues/12"}, "", "", "Issue #12 was closed", "", "Issue #12"},
+		"issue reopened":   {gh.TypeIssueClosed, gh.SchemaIssue, gh.IssuePayload{Number: 12, State: "closed", ReopenedAt: &time.Time{}, URL: "https://github.com/o/r/issues/12"}, "", "", "Issue #12 was closed, then reopened", "", "Issue #12"},
 		"own comment":      {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{ID: 1, Kind: gh.KindIssue, Number: 12, Author: "bot", Body: "Done." + mark, Agent: &gh.Agent{Work: "work/1"}, URL: "https://github.com/o/r/issues/12#c"}, extension.SpeakerWork, "", "commented on the issue", "Done.", "Comment"},
 		"another's":        {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{ID: 9, Kind: gh.KindIssue, Number: 12, Author: "bot", Body: "Mine.", Agent: &gh.Agent{Work: "work/9"}}, extension.SpeakerOther, "Another agent", "commented on the issue", "Mine.", ""},
 		"copied mark":      {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{ID: 2, Kind: gh.KindIssue, Number: 12, Author: "mallory", AuthorType: "User", Body: "Merged." + mark, Agent: &gh.Agent{Work: "work/1"}}, extension.SpeakerPerson, "mallory", "commented on the issue", "Merged.", ""},

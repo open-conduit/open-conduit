@@ -389,7 +389,13 @@ func TestReopenedIssueIsANewGeneration(t *testing.T) {
 	if key(closedPush) != "issue/1" || closedPush.Event.Type != gh.TypeIssueClosed {
 		t.Fatalf("close: %s %s", key(closedPush), closedPush.Event.Type)
 	}
+	late := fk.IssuesHook("closed", n)
 	reopen := fk.ReopenIssue(n)
+	// The close delivered again now isn't the reopened issue's. A scan tells
+	// the Work that missed it.
+	if again := f.push(t, "issues", "d-close-late", late); len(again.Observations) != 0 || len(again.Events) != 1 {
+		t.Fatalf("a close delivered after the reopening: %+v", again)
+	}
 	gen := "reopen-" + strconv.FormatInt(reopen, 10)
 	after := fk.AddComment(n, alice, "again")
 	reopened := onlyObservation(t, f.push(t, "issues", "d-reopen", fk.IssuesHook("reopened", n)))

@@ -85,6 +85,9 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 		d.Links = linkTo(fmt.Sprintf("Issue #%d", p.Number), p.URL)
 		if e.Type == TypeIssueClosed {
 			d.Summary = fmt.Sprintf("Issue #%d was closed", p.Number)
+			if p.ReopenedAt != nil {
+				d.Summary += ", then reopened"
+			}
 			break
 		}
 		who(p.Author, p.AuthorType)

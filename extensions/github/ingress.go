@@ -198,6 +198,12 @@ func Target(d extension.Delivery) (event, repository string, err error) {
 // Push normalizes one verified delivery. It performs read-only service calls
 // (generation history, PR details, check state) and no coordination writes.
 // The caller must have verified the signature (VerifyDelivery).
+//
+// A delivery that was sent while an issue was closed and comes once it is open
+// again, as one GitHub sends again after an outage does, observes nothing. The
+// scan tells the Work that missed the close (closes), and is the only one that
+// does: were a delivery to as well, while a scan that had found the Work untold
+// was under way, the Work would hear it twice.
 func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.Delivery) (extension.PushResult, error) {
 	ctx = spendFor(ctx, forWebhooks)
 	var out extension.PushResult
@@ -306,6 +312,11 @@ func (g *Ingress) pushObservations(ctx context.Context, n *normalizer, event str
 	case "issues":
 		if p.Issue == nil || p.Issue.PullRequest != nil || !g.s.TrackIssues || p.Action == "deleted" || p.Action == "transferred" {
 			return nil, nil
+		}
+		if over, err := n.reopenedSince(ctx, *p.Issue); over || errors.Is(err, errGone) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
 		}
 		return one(n.issueObservation(ctx, *p.Issue))
 	case "issue_comment":
@@ -595,7 +606,8 @@ func (g *Ingress) horizon(start time.Time, checkpoint string) time.Time {
 // open issues and PRs in creation order, then the closed ones most recently
 // updated first, stopping at the first updated before the horizon and
 // observing those that closed within it, then repository conversation and
-// inline comments updated within the horizon. So its cost follows the
+// inline comments updated within the horizon. With an issue it gives the closes
+// the issue's Work missed (closes). So its cost follows the
 // repository's open items and recent activity, not its history. Older closed
 // items and comments age out as generic absence, which carries no meaning.
 // GitHub has no snapshot token: Complete certifies that every listing was
@@ -829,8 +841,86 @@ func (g *Ingress) issuesPage(ctx context.Context, n *normalizer, c cursor, horiz
 		}
 		b.units += n.permissionReads() - reads
 		out = append(out, o)
+		missed, err := g.closes(ctx, n, it, o)
+		if err != nil {
+			return nil, 0, false, 0, err
+		}
+		out = append(out, missed...)
 	}
 	return out, len(items), more, i, nil
+}
+
+// closes observes the close of each generation of an issue before the one o
+// observes whose Work missed it: the issue was closed and reopened since the
+// last scan, and no delivery told of the close in between. It reads nothing
+// from GitHub that observing the issue didn't.
+func (g *Ingress) closes(ctx context.Context, n *normalizer, i rawIssue, o extension.Observation) ([]extension.Observation, error) {
+	_, current, ok := ParseIssueKey(o.Event.CorrelationKey.ExternalID)
+	if g.o.Store == nil || !ok || current == "" {
+		return nil, nil
+	}
+	reopened, err := n.reopenings(ctx, g.s.Repo, i.Number)
+	if err != nil {
+		return nil, err
+	}
+	var out []extension.Observation
+	gen, predecessor := "", ""
+	for _, e := range reopened {
+		if gen == current {
+			break
+		}
+		ended, err := n.endedObservation(i, gen, predecessor, e.CreatedAt)
+		if err != nil {
+			return nil, err
+		}
+		missed, err := g.missedClose(ctx, ended.Event, e.CreatedAt)
+		if err != nil {
+			return nil, err
+		}
+		if missed {
+			out = append(out, ended)
+		}
+		gen, predecessor = generationOf(e), IssueKey(i.Number, gen)
+	}
+	return out, nil
+}
+
+// missedClose reports whether unfinished Work has the issue generation that
+// closed ends and nothing else has told it so. It is still true once closed
+// itself has, so a scan goes on listing it until the Work finishes and it never
+// reads as gone.
+//
+// Work claimed by hand after the issue was reopened didn't miss a close. A
+// claim is of the current generation (toClaim), but those of earlier versions
+// were all of the first. Any other Work made since then did miss it: a delivery
+// or a scan from before the close started it late.
+func (g *Ingress) missedClose(ctx context.Context, closed domain.Event, reopened time.Time) (bool, error) {
+	missed := false
+	err := storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
+		missed = false
+		w, err := holderInTx(tx, *closed.CorrelationKey)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		if err != nil || w.State.Terminal() {
+			return err
+		}
+		// Indexed by Work in the store and over the protocol. A read by key is
+		// not: from an extension's own process it is one of the whole log.
+		events, err := tx.WorkEvents(w.ID, 0, 0)
+		if err != nil {
+			return err
+		}
+		missed = !slices.ContainsFunc(events, func(a domain.AcceptedEvent) bool {
+			e := a.Event
+			if e.Type == TypeClaimRequested {
+				return w.CreatedAt.After(reopened)
+			}
+			return e.Type == TypeIssueClosed && e.CorrelationKey != nil && *e.CorrelationKey == *closed.CorrelationKey && e.DeliveryID != closed.DeliveryID
+		})
+		return nil
+	})
+	return missed, err
 }
 
 func (g *Ingress) pullsPage(ctx context.Context, n *normalizer, c cursor, horizon time.Time, b *budget) ([]extension.Observation, int, bool, int, error) {
