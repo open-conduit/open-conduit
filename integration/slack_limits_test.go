@@ -146,6 +146,11 @@ func TestSlackUsageLimitIsToldOnlyToWhoeverWaits(t *testing.T) {
 		"named, replies off":  {"", inproc.HoldStatus{Kind: inproc.HoldCapacity, ReasonCode: "paused"}, false, 0},
 		"message long read":   {slFailureReplies, inproc.HoldStatus{Kind: inproc.HoldUsageLimit}, true, 0},
 		"failure replies off": {"", inproc.HoldStatus{Kind: inproc.HoldUsageLimit}, false, 0},
+		"an outage":           {slFailureReplies, slOutage(5 * time.Minute), false, 1},
+		"an outage, read":     {slFailureReplies, slOutage(5 * time.Minute), true, 0},
+		"an outage, no reply": {"", slOutage(5 * time.Minute), false, 0},
+		"an outage's start":   {slFailureReplies, slOutage(time.Minute), false, 0},
+		"an outage's try":     {slFailureReplies, slOutage(-time.Second), false, 0},
 		"dry run":             {slFailureReplies + `,"projection":{"dry_run":true}`, inproc.HoldStatus{Kind: inproc.HoldUsageLimit}, false, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -159,12 +164,65 @@ func TestSlackUsageLimitIsToldOnlyToWhoeverWaits(t *testing.T) {
 				e.inputsRead = true
 			}
 			c.hold.At = e.clock.Now()
+			if c.hold.Kind == inproc.HoldOutage {
+				c.hold.Until = e.clock.Now().Add(time.Duration(c.hold.Until.UnixNano()))
+			}
 			asked := 0
 			e.holdWork(w.ID, &c.hold, &asked)
 			e.converge()
 			e.converge()
 			if got := e.fake.AgentReplies(slChannel, root); len(got) != c.want {
 				t.Fatalf("told %+v, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+// slOutage is a hold for an outage that is next tried after d.
+func slOutage(d time.Duration) inproc.HoldStatus {
+	return inproc.HoldStatus{Kind: inproc.HoldOutage, Reason: "for the operator", Until: time.Unix(0, int64(d)), ReasonCode: "provider_unavailable", Detail: "Anthropic isn't answering"}
+}
+
+// A message whose run met an outage is told once, in the entry's words for
+// provider_unavailable or a built-in sentence, once the next try is some way
+// off. The run is shown waiting for the service all along, not failed (#1681).
+func TestSlackOutageIsToldOncePerMessage(t *testing.T) {
+	for name, c := range map[string]struct{ reasons, want string }{
+		"the entry's words": {`"provider_unavailable":"The model is down. I'll carry on by myself."`, "The model is down. I'll carry on by myself."},
+		"built in":          {`"usage_limit":"At my limit."`, "I can't go on yet: Anthropic isn't answering. I'll carry on by myself once that changes."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSlackEnv(t, `,"failure_replies":{"enabled":true,"text":"It broke.","reasons":{`+c.reasons+`}},"progress":{"enabled":true,"after_seconds":0}`, sl.IngressOptions{})
+			root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
+			e.sync()
+			e.reconcile()
+			e.route()
+			w, _ := e.workFor(root)
+			said := func() (out []string) {
+				for _, m := range e.fake.AgentReplies(slChannel, root) {
+					if len(m.Blocks) == 0 || m.Blocks[0]["type"] != "plan" {
+						out = append(out, m.Text)
+					}
+				}
+				return out
+			}
+			asked := 0
+			for n, wait := range []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute} {
+				e.failRun(w.ID, domain.Outcome{Kind: domain.OutcomeFailed, Summary: "raw: 529", Data: domain.Payload{Schema: "fixture.v1", Data: []byte(`{"reason":"provider_unavailable"}`)}})
+				h := slOutage(0)
+				h.At, h.Until = e.clock.Now(), e.clock.Now().Add(wait)
+				e.holdWork(w.ID, &h, &asked)
+				e.converge()
+				e.converge()
+				if got := said(); len(got) != min(n, 1) || n > 0 && got[0] != c.want {
+					t.Fatalf("held for %s: told %q, want %q from the second try", wait, got, c.want)
+				}
+				if title, _, _ := planOf(t, e.progress(root)[0]); title != "Waiting: Anthropic isn't answering" || !slices.Equal(e.fake.Reactions(slChannel, root), []string{"eyes"}) {
+					t.Fatalf("shown as %q with reactions %v", title, e.fake.Reactions(slChannel, root))
+				}
+				e.clock.Add(wait)
+				e.holdWork(w.ID, nil, &asked)
+				e.converge()
 			}
 		})
 	}
