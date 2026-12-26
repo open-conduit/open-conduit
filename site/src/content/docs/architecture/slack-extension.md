@@ -479,8 +479,8 @@ To claim recent history anyway, set `claim_from`; threads an earlier daemon repl
 ## Limitations
 
 - **Real Slack.**
-  One short run used a real workspace, over Socket Mode.
-  The HTTP receiver, rate limits, `--via slack-cli`, `slack.post`, identities, progress messages and feedback buttons have only been tested against a fake.
+  Short runs in a real workspace have covered Socket Mode, and the titles and reactions of progress messages.
+  The HTTP receiver, rate limits, `--via slack-cli`, `slack.post`, identities, a progress message's tasks and **Stop** button, and feedback buttons have only been tested against a fake.
 - **A successor answers one thread.**
   Work that posted several threads owns them all while it is open, but its successor answers only the thread whose question opened it.
 - **A name without its marker.**
