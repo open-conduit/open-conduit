@@ -80,6 +80,8 @@ func (t *kvTx) WorkByCorrelation(k domain.CorrelationKey) (domain.Work, error) {
 
 func (t *kvTx) Scope(domain.ID) (domain.Scope, error) { return domain.Scope{}, storage.ErrNotFound }
 
+func (t *kvTx) QueryEvents(storage.EventQuery) ([]domain.AcceptedEvent, error) { return nil, nil }
+
 func (t *kvTx) Get(ns, key string) ([]byte, error) {
 	v, ok := t.kv[ns+"\x00"+key]
 	if !ok {

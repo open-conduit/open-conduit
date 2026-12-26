@@ -33,3 +33,51 @@ func TestItemOf(t *testing.T) {
 		}
 	}
 }
+
+// A Work's context says how to refer to its item, in any schema and beside
+// whatever else is there. Half a reference, or one that would break the line it
+// is written on, is none.
+func TestRefOf(t *testing.T) {
+	ref := ItemRef{Key: "ENG-12", Text: "Closes ENG-12"}
+	made := RefContext("desk.work.v1", "ticket/12", ref)
+	if got := ItemOf(domain.Work{Context: made}); got != "ticket/12" {
+		t.Errorf("the item beside a reference: %q", got)
+	}
+	for data, want := range map[string]bool{
+		string(made.Data): true,
+		`{"model":"small","ref":{"key":"ENG-12","text":" Closes ENG-12 "}}`: true,
+		``:                                 false,
+		`{"item":"ticket/12"}`:             false,
+		`{"ref":"Closes ENG-12"}`:          false,
+		`{"ref":{"key":"ENG-12"}}`:         false,
+		`{"ref":{"text":"Closes ENG-12"}}`: false,
+		`{"ref":{"key":"ENG-12","text":"Closes\n# ENG-12"}}`:  false,
+		`{"ref":{"key":"ENG-12","text":["Closes","ENG-12"]}}`: false,
+	} {
+		got, ok := RefOf(domain.Work{Context: domain.Payload{Schema: "desk.work.v1", Data: json.RawMessage(data)}})
+		if ok != want || ok && got != ref {
+			t.Errorf("%s: %+v %v", data, got, ok)
+		}
+	}
+}
+
+// A text that doesn't name the item gets the reference once; one that does is
+// left as its writer put it.
+func TestItemRefAddTo(t *testing.T) {
+	ref := ItemRef{Key: "ENG-12", Text: "Closes ENG-12"}
+	for text, want := range map[string]string{
+		"":                                    "Closes ENG-12",
+		"Pins the header.\n":                  "Pins the header.\n\nCloses ENG-12",
+		"Pins the header.\n\nPart of eng-12.": "Pins the header.\n\nPart of eng-12.",
+		"(ENG-12)":                            "(ENG-12)",
+		"See ENG-123 and XENG-12.":            "See ENG-123 and XENG-12.\n\nCloses ENG-12",
+		"After ENG-123, ENG-12.":              "After ENG-123, ENG-12.",
+	} {
+		if got := ref.AddTo(text); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+		if again := ref.AddTo(want); again != want {
+			t.Errorf("%q: written twice: %q", text, again)
+		}
+	}
+}

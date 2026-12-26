@@ -18,10 +18,12 @@ func WorkKind(typ string) string { return typ + ".issue" }
 // route config. Labels and statuses inform the claim decision for an
 // unowned issue and nothing else; Work lifecycle never depends on them.
 //
-// Authors are the service's kinds of author, which a refusal names.
+// Authors are the service's kinds of author, which a refusal names, and RefFor
+// is the service's (Kind.RefFor).
 type Route struct {
 	Type    string
 	Authors AuthorKinds
+	RefFor  func(key string) string
 }
 
 var _ extension.RouteHandler = Route{}

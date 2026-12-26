@@ -150,8 +150,11 @@ func (c *Client) Owns(key string) bool {
 // IssueURL is the issue's page.
 func (c *Client) IssueURL(key string) string { return c.conn.BaseURL + "/browse/" + key }
 
-// RefFor is the key itself: Jira links a PR that mentions it.
-func (c *Client) RefFor(key string) string { return key }
+// RefFor is how a PR refers to the issue (refFor).
+func (c *Client) RefFor(key string) string { return refFor(key) }
+
+// refFor is the key itself: Jira links a PR that mentions it.
+func refFor(key string) string { return key }
 
 // RefsIn returns the entry's issue keys a text mentions.
 func (c *Client) RefsIn(text string) []string {
