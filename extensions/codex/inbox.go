@@ -101,7 +101,7 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 	// The event as the follow-up turn shows it goes first, for a driver
 	// that can't render it (a container's): an entry is delivered once its
 	// .json is there.
-	if err := deliver(rn.dir, inboxDir+"/"+name+".md", []byte(renderEvent(ev))); err != nil {
+	if err := deliver(rn.dir, inboxDir+"/"+name+".md", []byte(extension.RenderEvent(ev))); err != nil {
 		return err
 	}
 	return deliver(rn.dir, inboxDir+"/"+name+".json", data)

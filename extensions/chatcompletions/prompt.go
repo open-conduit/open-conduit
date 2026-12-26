@@ -1,12 +1,9 @@
 package chatcompletions
 
 import (
-	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -86,84 +83,9 @@ func stripFrontmatter(text string) string {
 	return strings.TrimSpace(text)
 }
 
-// RenderEvents is the generic renderer: it knows no service schema and
-// reads the common fields many payloads carry (author, kind, number, path,
-// line, state, url, title, body or text) and otherwise shows the rest of
-// the payload as compact JSON.
+// RenderEvents is the generic renderer, which knows no service schema.
 func RenderEvents(events []domain.Event) string {
-	return extension.RenderInputs(events, renderEvent)
-}
-
-func renderEvent(e domain.Event) string {
-	if e.Type == domain.TypeExecutionTimeout {
-		return renderTurnLimit(e)
-	}
-	if note := extension.InputFailedNote(e); note != "" {
-		return note
-	}
-	var m map[string]any
-	_ = json.Unmarshal(e.Data.Data, &m)
-	shown := map[string]bool{}
-	str := func(k string) string {
-		v := ""
-		switch x := m[k].(type) {
-		case string:
-			v = strings.TrimSpace(x)
-		case float64:
-			if x != 0 {
-				v = fmt.Sprintf("%v", x)
-			}
-		}
-		if v != "" {
-			shown[k] = true
-		}
-		return v
-	}
-	head := "### " + e.Type
-	if kind := str("kind"); kind != "" {
-		head += " (" + kind + ")"
-	}
-	if n := str("number"); n != "" {
-		head += " #" + n
-	}
-	if path := str("path"); path != "" {
-		head += " at " + path
-		if line := str("line"); line != "" {
-			head += ":" + line
-		}
-	}
-	if author := str("author"); author != "" {
-		head += " by " + author
-	}
-	at := e.OccurredAt
-	if at.IsZero() {
-		at = e.ReceivedAt
-	}
-	if !at.IsZero() {
-		head += " (" + at.UTC().Format(time.RFC3339) + ")"
-	}
-	lines := []string{head}
-	if state := str("state"); state != "" {
-		lines = append(lines, "State: "+state)
-	}
-	if title := str("title"); title != "" {
-		lines = append(lines, "Title: "+title)
-	}
-	if url := str("url"); url != "" {
-		lines = append(lines, url)
-	}
-	text := str("body")
-	if text == "" {
-		text = str("text")
-	}
-	if text == "" {
-		text = unshown(e.Data.Data, shown)
-	}
-	out := strings.Join(lines, "\n")
-	if text != "" {
-		out += "\n\n" + text
-	}
-	return out
+	return extension.RenderInputs(events, extension.RenderEvent)
 }
 
 func truncate(s string, n int) string {
@@ -178,69 +100,3 @@ func truncate(s string, n int) string {
 }
 
 func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
-
-// renderTurnLimit tells the agent its last turn was cut off at its time
-// limit, so it can pick up where it left off.
-func renderTurnLimit(e domain.Event) string {
-	var p domain.ExecutionTimeout
-	_ = json.Unmarshal(e.Data.Data, &p)
-	limit := "its time limit"
-	if p.TimeoutSeconds > 0 {
-		limit += " of " + spell(time.Duration(p.TimeoutSeconds)*time.Second)
-	}
-	return "### Your last turn ended at its time limit\nYour last turn ran for " + limit + " and was stopped partway through, perhaps in the middle of a command. Nothing failed. See where it got to (the workspace, anything it had started) and carry on from there."
-}
-
-// spell is a time limit in words: "1 hour", "90 minutes", "45s".
-func spell(d time.Duration) string {
-	unit := func(n int64, word string) string {
-		if n == 1 {
-			return "1 " + word
-		}
-		return fmt.Sprintf("%d %ss", n, word)
-	}
-	switch {
-	case d%time.Hour == 0:
-		return unit(int64(d/time.Hour), "hour")
-	case d%time.Minute == 0:
-		return unit(int64(d/time.Minute), "minute")
-	}
-	return d.String()
-}
-
-// payloadClip is the most of a payload's remaining JSON a turn shows.
-const payloadClip = 2000
-
-// unshown is the rest of a payload without a body or text, beyond the fields
-// renderEvent has already worded (shown), as compact JSON with each value's
-// exact bytes, so an Event whose schema no renderer knows still reaches the
-// turn with its data (#574). A common field the heading couldn't word (an
-// object author, a line without a path) stays in. A payload that isn't an
-// object is shown as it is. Either is clipped, and says so. It is empty when
-// nothing is left.
-func unshown(raw []byte, shown map[string]bool) string {
-	if t := strings.TrimSpace(string(raw)); t == "" || t == "null" {
-		return ""
-	}
-	text := string(raw)
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) == nil {
-		for k := range shown {
-			delete(fields, k)
-		}
-		if len(fields) == 0 {
-			return ""
-		}
-		var rest strings.Builder
-		enc := json.NewEncoder(&rest)
-		enc.SetEscapeHTML(false)
-		if enc.Encode(fields) != nil {
-			return ""
-		}
-		text = strings.TrimSpace(rest.String())
-	}
-	if len(text) <= payloadClip {
-		return text
-	}
-	return truncate(text, payloadClip) + fmt.Sprintf("\n\n(clipped: the payload has %d bytes)", len(text))
-}

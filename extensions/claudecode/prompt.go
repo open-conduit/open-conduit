@@ -1,14 +1,12 @@
 package claudecode
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -119,98 +117,17 @@ func interjection(render Renderer, e domain.Event) string {
 	return "## Arrived during this turn\n\nThis came in while you were working. Take it into account now, in this turn, as you would the events at the start of one.\n\n" + render([]domain.Event{e})
 }
 
-// RenderEvents is the generic renderer. It knows no service schema: it reads
-// the common fields many payloads carry (author, kind, number, path, line,
-// state, url, title, body or text) and otherwise shows the compact payload.
+// RenderEvents is the generic renderer, which knows no service schema.
 func RenderEvents(events []domain.Event) string {
 	return extension.RenderInputs(events, renderEvent)
 }
 
+// renderEvent is extension.RenderEvent, and tells a turn that ran out of time
+// of the tasks only this executor has.
 func renderEvent(e domain.Event) string {
-	switch e.Type {
-	case domain.TypeExecutionTimeout:
-		return renderTurnLimit(e)
-	case domain.TypeResourceAsked:
-		// How that went is told with the workspace (extension.Resource.AskNote).
-		return "### You asked for your workspace"
-	case domain.TypeResourceSettled:
-		if note := extension.SettledNote(e); note != "" {
-			return note
-		}
-	case domain.TypeInputFailed:
-		if note := extension.InputFailedNote(e); note != "" {
-			return note
-		}
-	case domain.TypeChildEnded:
-		return renderChildEnded(e)
-	case domain.TypeChildReported:
-		return renderChildReported(e)
-	case "core.work.created":
-		if out, ok := renderAsked(e); ok {
-			return out
-		}
-	}
-	var m map[string]any
-	_ = json.Unmarshal(e.Data.Data, &m)
-	shown := map[string]bool{}
-	str := func(k string) string {
-		v := ""
-		switch x := m[k].(type) {
-		case string:
-			v = strings.TrimSpace(x)
-		case float64:
-			if x != 0 {
-				v = fmt.Sprintf("%v", x)
-			}
-		}
-		if v != "" {
-			shown[k] = true
-		}
-		return v
-	}
-	head := "### " + e.Type
-	if kind := str("kind"); kind != "" {
-		head += " (" + kind + ")"
-	}
-	if n := str("number"); n != "" {
-		head += " #" + n
-	}
-	if path := str("path"); path != "" {
-		head += " at " + path
-		if line := str("line"); line != "" {
-			head += ":" + line
-		}
-	}
-	if author := str("author"); author != "" {
-		head += " by " + author
-	}
-	at := e.OccurredAt
-	if at.IsZero() {
-		at = e.ReceivedAt
-	}
-	if !at.IsZero() {
-		head += " (" + at.UTC().Format(time.RFC3339) + ")"
-	}
-	lines := []string{head}
-	if state := str("state"); state != "" {
-		lines = append(lines, "State: "+state)
-	}
-	if title := str("title"); title != "" {
-		lines = append(lines, "Title: "+title)
-	}
-	if url := str("url"); url != "" {
-		lines = append(lines, url)
-	}
-	text := str("body")
-	if text == "" {
-		text = str("text")
-	}
-	if text == "" {
-		text = unshown(e.Data.Data, shown)
-	}
-	out := strings.Join(lines, "\n")
-	if text != "" {
-		out += "\n\n" + text
+	out := extension.RenderEvent(e)
+	if e.Type == domain.TypeExecutionTimeout {
+		out += " If your toolbelt lists `" + OpTaskStart + "`, run a single step that takes long as a task, which outlives the turn."
 	}
 	return out
 }
@@ -280,161 +197,4 @@ func withAdditions(body, extra string) string {
 		return add
 	}
 	return body + "\n\n" + add
-}
-
-// renderChildEnded gives the agent the answer of the child Work it asked
-// for: which one ended, how, and its result in full.
-func renderChildEnded(e domain.Event) string {
-	var c domain.ChildEnded
-	_ = json.Unmarshal(e.Data.Data, &c)
-	out := "### The " + c.Kind + " Work you asked for (" + c.Work + ") ended: " + string(c.State)
-	if c.Summary != "" {
-		out += "\nSummary: " + strings.TrimSpace(c.Summary)
-	}
-	if len(c.Result) == 0 {
-		return out + "\n\nIt returned no result."
-	}
-	var text string
-	if json.Unmarshal(c.Result, &text) != nil {
-		text = string(c.Result)
-	}
-	return out + "\n\nIts result:\n\n" + strings.TrimSpace(text)
-}
-
-// renderChildReported gives the agent the answer a child Work it asked
-// for reported while staying open: which one, the status its turn ended
-// in, and its result in full.
-func renderChildReported(e domain.Event) string {
-	var c domain.ChildReported
-	_ = json.Unmarshal(e.Data.Data, &c)
-	out := "### The " + c.Kind + " Work you asked for (" + c.Work + ") reported"
-	if c.Status != "" {
-		out += " (" + c.Status + ")"
-	}
-	out += " and is still open: it can report again or end later"
-	if c.Summary != "" {
-		out += "\nSummary: " + strings.TrimSpace(c.Summary)
-	}
-	var text string
-	if json.Unmarshal(c.Result, &text) != nil {
-		text = string(c.Result)
-	}
-	return out + "\n\nIts result:\n\n" + strings.TrimSpace(text)
-}
-
-// renderAsked shows Work's first turn what it was asked: its kind and the
-// task its creation's context carries, from whoever started it (an operator,
-// for Work made through the management API, else the agent that asked for a
-// child). ok is false for Work nobody asked for, such as a successor.
-func renderAsked(e domain.Event) (string, bool) {
-	var c struct {
-		ParentID domain.ID
-		Kind     string
-		Context  *domain.Payload
-	}
-	if json.Unmarshal(e.Data.Data, &c) != nil {
-		return "", false
-	}
-	var out string
-	switch {
-	case e.Source == extension.ManualSource && c.Kind != "":
-		out = "### An operator started this " + c.Kind + " Work"
-	case c.ParentID != "":
-		out = "### Another agent asked for this " + c.Kind + " Work"
-	default:
-		return "", false
-	}
-	if c.Context == nil || len(c.Context.Data) == 0 {
-		return out + "\n\nIt gave no task.", true
-	}
-	return out + ". The task:\n\n" + askedTask(c.Context.Data), true
-}
-
-// askedTask is the task a creation's context carries: its task, else its
-// body or text, under its title when it has one; a title alone; else the
-// context as it is.
-func askedTask(data []byte) string {
-	var fields map[string]any
-	if json.Unmarshal(data, &fields) == nil {
-		title, _ := fields["title"].(string)
-		title = strings.TrimSpace(title)
-		for _, k := range []string{"task", "body", "text"} {
-			if v, ok := fields[k].(string); ok && strings.TrimSpace(v) != "" {
-				if title != "" {
-					return "Title: " + title + "\n\n" + strings.TrimSpace(v)
-				}
-				return strings.TrimSpace(v)
-			}
-		}
-		if title != "" {
-			return title
-		}
-	}
-	return strings.TrimSpace(string(data))
-}
-
-// renderTurnLimit tells the agent its last turn was cut off at its time
-// limit, so it can pick up where it left off.
-func renderTurnLimit(e domain.Event) string {
-	var p domain.ExecutionTimeout
-	_ = json.Unmarshal(e.Data.Data, &p)
-	limit := "its time limit"
-	if p.TimeoutSeconds > 0 {
-		limit += " of " + spell(time.Duration(p.TimeoutSeconds)*time.Second)
-	}
-	return "### Your last turn ended at its time limit\nYour last turn ran for " + limit + " and was stopped partway through, perhaps in the middle of a command. Nothing failed. See where it got to (the workspace, anything it had started) and carry on from there. If your toolbelt lists `" + OpTaskStart + "`, run a single step that takes long as a task, which outlives the turn."
-}
-
-// spell is a time limit in words: "1 hour", "90 minutes", "45s".
-func spell(d time.Duration) string {
-	unit := func(n int64, word string) string {
-		if n == 1 {
-			return "1 " + word
-		}
-		return fmt.Sprintf("%d %ss", n, word)
-	}
-	switch {
-	case d%time.Hour == 0:
-		return unit(int64(d/time.Hour), "hour")
-	case d%time.Minute == 0:
-		return unit(int64(d/time.Minute), "minute")
-	}
-	return d.String()
-}
-
-// payloadClip is the most of a payload's remaining JSON a turn shows.
-const payloadClip = 2000
-
-// unshown is the rest of a payload without a body or text, beyond the fields
-// renderEvent has already worded (shown), as compact JSON with each value's
-// exact bytes, so an Event whose schema no renderer knows still reaches the
-// turn with its data (#574). A common field the heading couldn't word (an
-// object author, a line without a path) stays in. A payload that isn't an
-// object is shown as it is. Either is clipped, and says so. It is empty when
-// nothing is left.
-func unshown(raw []byte, shown map[string]bool) string {
-	if t := strings.TrimSpace(string(raw)); t == "" || t == "null" {
-		return ""
-	}
-	text := string(raw)
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) == nil {
-		for k := range shown {
-			delete(fields, k)
-		}
-		if len(fields) == 0 {
-			return ""
-		}
-		var rest strings.Builder
-		enc := json.NewEncoder(&rest)
-		enc.SetEscapeHTML(false)
-		if enc.Encode(fields) != nil {
-			return ""
-		}
-		text = strings.TrimSpace(rest.String())
-	}
-	if len(text) <= payloadClip {
-		return text
-	}
-	return truncate(text, payloadClip) + fmt.Sprintf("\n\n(clipped: the payload has %d bytes)", len(text))
 }
