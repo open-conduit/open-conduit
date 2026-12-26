@@ -27,6 +27,9 @@ type invoked struct {
 }
 
 type fake struct {
+	// usage is what the turns used, by day, and usageErr why it can't be read.
+	usage    []client.UsageDay
+	usageErr error
 	// aheadOf is what a release says it passes.
 	aheadOf int
 	// recordScopes records every scope list, with the subject it was for.
@@ -878,14 +881,14 @@ func TestNarrowMenuReachesEveryPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for target, here := range map[string]string{"/": "Work", "/work/start": "Work", "/attention": "Needs you", "/config": "Configuration", "/doctor": "Admin", notesHref: "Notes", "/update": "Update"} {
+	for target, here := range map[string]string{"/": "Work", "/work/start": "Work", "/attention": "Needs you", "/spend": "Spend", "/config": "Configuration", "/doctor": "Admin", notesHref: "Notes", "/update": "Update"} {
 		body := get(t, s, target)
 		if !strings.Contains(body, `<span class="nav-here">`+here+`</span>`) {
 			t.Errorf("%s: the menu is not named %s", target, here)
 		}
 		_, menu, _ := strings.Cut(body, `<nav class="nav-menu"`)
 		menu, _, _ = strings.Cut(menu, "</nav>")
-		for _, want := range []string{`href="/"`, `href="/attention"`, `href="/config"`, `href="/secrets"`, `href="` + notesHref + `"`, `href="/update"`, `href="/portal"`, `action="/signout"`} {
+		for _, want := range []string{`href="/"`, `href="/attention"`, `href="/spend"`, `href="/config"`, `href="/secrets"`, `href="` + notesHref + `"`, `href="/update"`, `href="/portal"`, `action="/signout"`} {
 			if !strings.Contains(menu, want) {
 				t.Errorf("%s: the menu lacks %s", target, want)
 			}

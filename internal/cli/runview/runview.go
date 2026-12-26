@@ -162,7 +162,11 @@ func usageText(u *client.Usage) string {
 		parts = append(parts, fmt.Sprintf("cached %d", *u.CachedTokens))
 	}
 	if u.Cost != nil {
-		parts = append(parts, fmt.Sprintf("cost %.4f %s", *u.Cost, u.Currency))
+		cost := fmt.Sprintf("cost %.4f %s", *u.Cost, u.Currency)
+		if u.Attribution[extension.AttributionBilling] == extension.BillingPlan {
+			cost += " at API prices, on a plan"
+		}
+		parts = append(parts, cost)
 	}
 	return strings.Join(parts, ", ")
 }

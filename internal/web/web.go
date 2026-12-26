@@ -77,6 +77,7 @@ type Source interface {
 	InvokeActionOpening(ctx context.Context, t client.ActionTarget, provider, id, input, opening, key string) (client.ActionResult, error)
 	Health(ctx context.Context) (client.Health, error)
 	Capacity(ctx context.Context) (client.Capacity, error)
+	Usage(ctx context.Context, from, to string) (client.UsageReport, error)
 	Works(ctx context.Context, q url.Values) (client.Page[client.Work], error)
 	WorksWithActions(ctx context.Context, q url.Values) (client.Page[client.Work], error)
 	WorksWithRuns(ctx context.Context, q url.Values, actions bool) (client.Page[client.Work], error)
@@ -387,6 +388,7 @@ func (s *Server) Handler(addr string) http.Handler {
 	mux.HandleFunc("GET /run/activity", s.authed(s.runActivity))
 	mux.HandleFunc("GET /output", s.authed(s.outputPage))
 	mux.HandleFunc("GET /attention", s.authed(s.attentionPage))
+	mux.HandleFunc("GET /spend", s.authed(s.spendPage))
 	mux.HandleFunc("GET /config", s.authed(s.configPage))
 	mux.HandleFunc("GET /scopes", s.authed(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/config", http.StatusMovedPermanently)

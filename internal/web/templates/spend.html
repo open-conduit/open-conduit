@@ -1,0 +1,44 @@
+{{define "scripts"}}{{end}}
+
+{{define "content"}}{{$d := .Data}}
+<div class="page spend">
+  <header class="page-head"><div><h1>Spend</h1>
+    <p class="page-sub">What the agents used from {{$d.From}} to {{$d.To}}, in UTC days.</p>
+  </div></header>
+  {{- if .Page.GroupTabs}}{{template "group-tabs" .Page}}{{end}}
+  <nav class="tabs" aria-label="Period">
+    <a href="/spend"{{if not $d.Months}} class="is-on" aria-current="page"{{end}}>Last 30 days</a>
+    <a href="/spend?per=month"{{if $d.Months}} class="is-on" aria-current="page"{{end}}>Last 12 months</a>
+  </nav>
+  {{- if not $d.Models}}{{if not .Page.Err}}
+  <div class="empty"><p>No turn reported tokens or a cost in this time.</p></div>{{end}}
+  {{- else}}
+  <h2 class="section-rule">By model</h2>
+  <table class="xpanel-table stack-table spend-table" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Model</th>{{template "spend-heads" $d}}</tr></thead><tbody role="rowgroup">
+  {{- range $d.Models}}
+    <tr role="row"><td role="cell" data-label="Model"><div>{{.Model}}</div></td>{{template "spend-cells" (dict "Costs" $d.Costs "Total" .Total)}}</tr>
+  {{- end}}
+  {{- if gt (len $d.Models) 1}}
+    <tr role="row" class="is-total"><td role="cell" data-label="Model"><div>All models</div></td>{{template "spend-cells" (dict "Costs" $d.Costs "Total" $d.Total)}}</tr>
+  {{- end}}
+  </tbody></table>
+  {{- with $d.Notes}}
+  <div class="spend-notes">{{range .}}<p class="note">{{.}}</p>{{end}}</div>
+  {{- end}}
+  <h2 class="section-rule">By {{if $d.Months}}month{{else}}day{{end}}</h2>
+  <table class="xpanel-table stack-table spend-table" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">{{if $d.Months}}Month{{else}}Day{{end}}</th><th role="columnheader">Model</th>{{template "spend-heads" $d}}</tr></thead>
+  {{- range $p := $d.Periods}}
+  <tbody role="rowgroup">
+  {{- range $i, $m := $p.Rows}}
+    <tr role="row"{{if and (eq $i 0) (gt (len $p.Rows) 1)}} class="is-total"{{end}}>{{if eq $i 0}}<th role="rowheader" scope="rowgroup" rowspan="{{len $p.Rows}}">{{$p.Name}}</th>{{end}}<td role="cell" data-label="Model"><div>{{$m.Model}}</div></td>{{template "spend-cells" (dict "Costs" $d.Costs "Total" $m.Total)}}</tr>
+  {{- end}}
+  </tbody>
+  {{- end}}
+  </table>
+  {{- end}}
+</div>
+{{end}}
+
+{{define "spend-heads"}}<th role="columnheader" class="num">Turns</th><th role="columnheader" class="num">Input tokens</th><th role="columnheader" class="num">From cache</th><th role="columnheader" class="num">Output tokens</th>{{range .Costs}}<th role="columnheader" class="num">{{.Label}}</th>{{end}}{{end}}
+
+{{define "spend-cells"}}{{$t := .Total}}<td role="cell" class="num" data-label="Turns"><div>{{$t.Turns}}</div></td><td role="cell" class="num" data-label="Input tokens"><div>{{$t.Input}}</div></td><td role="cell" class="num" data-label="From cache"><div>{{$t.Cached}}</div></td><td role="cell" class="num" data-label="Output tokens"><div>{{$t.Output}}</div></td>{{range .Costs}}{{$cost := call .Of $t}}<td role="cell" class="num{{if not $cost.Reported}} is-none{{end}}" data-label="{{.Label}}"><div>{{$cost}}</div></td>{{end}}{{end}}

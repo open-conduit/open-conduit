@@ -96,6 +96,8 @@ type turnRecord struct {
 	InputTypes []string           `json:"input_types,omitempty"`
 	// Service is what a sentence calls the provider the turn asks.
 	Service string `json:"service,omitempty"`
+	// Billing is how the turn's sign-in is paid for (Executor.billing).
+	Billing string `json:"billing,omitempty"`
 	// Asked says another Work or a person asked for the Work and is owed an
 	// answer, so an unstructured turn's final text is its result.
 	Asked bool `json:"asked,omitempty"`
@@ -420,7 +422,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		// They are in a conversation, whose client shows them the turn's text.
 		asker = modelprovider.AskedByNobody
 	}
-	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, Asks: cfg.Asks, FollowUps: len(inputs), Service: e.service(cfg, r), Asked: asker != modelprovider.AskedByNobody}
+	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, Asks: cfg.Asks, FollowUps: len(inputs), Service: e.service(cfg, r), Billing: e.billing(cfg, r), Asked: asker != modelprovider.AskedByNobody}
 	for _, ev := range inputs {
 		turn.InputTypes = append(turn.InputTypes, ev.Type)
 	}
@@ -1482,10 +1484,7 @@ func usageOf(p parsed) extension.Usage {
 		u.Cost, u.Currency = &cost, "USD"
 	}
 	if len(p.Models) > 0 {
-		models := slices.Sorted(slices.Values(p.Models))
-		if v := strings.Join(models, ","); len(v) <= extension.MaxAttributionValue {
-			u.Attribution = map[string]string{"model": v}
-		}
+		u.Attribute(extension.AttributionModel, strings.Join(slices.Sorted(slices.Values(p.Models)), ","))
 	}
 	return u
 }
@@ -1716,6 +1715,12 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 	outcome, hint := mapOutcome(p, &f)
 	f.Asks = turn.Asks[f.Status]
 	result := extension.Result{Outcome: outcome, Usage: usageOf(p), RetryHint: hint, Limit: limit, Outage: outage, Plan: planUsage(stdout, rn.outputEnded(now), now), Permanent: p.Permanent}
+	billing := turn.Billing
+	if billing == "" && result.Plan != nil {
+		// Only a plan has limits to tell a turn of.
+		billing = extension.BillingPlan
+	}
+	result.Usage.Attribute(extension.AttributionBilling, billing)
 	// The turn took these in, so its session has them, or the record does for
 	// a fresh one (Taken): core need not present them again. claude echoed
 	// back the injected ones (--replay-user-messages).

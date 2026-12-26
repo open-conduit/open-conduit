@@ -640,6 +640,7 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 	var hint *extension.RetryHint
 	var result extension.Result
 	var given []domain.Event
+	model := turn.Model
 	if ended {
 		outcome = preset.Outcome
 		_ = json.Unmarshal(outcome.Data.Data, &f)
@@ -660,6 +661,9 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			usage := threadUsage(turn.CodexHome, id)
 			f.Context = usage.Context
 			result.Plan = usage.plan(turn.StartedAt, e.o.Now())
+			if m := usage.model(turn.StartedAt); m != "" {
+				model = m
+			}
 			if f.Limited {
 				f.ResetsAt = usage.resets(e.o.Now())
 			}
@@ -688,6 +692,13 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			in, out, cached := uint64(max(f.Tokens.Input, 0)), uint64(max(f.Tokens.Output, 0)), uint64(max(f.Tokens.CacheRead, 0))
 			u.InputTokens, u.OutputTokens, u.CachedTokens = &in, &out, &cached
 		}
+		u.Attribute(extension.AttributionModel, model)
+		billing := turn.Billing
+		if billing == "" && result.Plan != nil {
+			// Only a plan has limits to tell a turn of.
+			billing = extension.BillingPlan
+		}
+		u.Attribute(extension.AttributionBilling, billing)
 		result.Usage = u
 	}
 	f.Activity, f.Transcript, f.Conversation, f.Log, f.ArtifactError = output.Activity, output.Transcript, output.Conversation, output.Log, output.ArtifactError

@@ -351,6 +351,9 @@ func TestToolLoop(t *testing.T) {
 	if *res.Usage.InputTokens != 40 || *res.Usage.OutputTokens != 10 || *res.Usage.CachedTokens != 8 || res.Usage.Currency != "USD" || *res.Usage.Cost < 0.0019 {
 		t.Fatalf("usage: %+v", res.Usage)
 	}
+	if a := res.Usage.Attribution; a["model"] == "" || a["billing"] != "metered" {
+		t.Fatalf("a priced turn on a key is attributed %v", a)
+	}
 	got := h.ep.requests()
 	first := got[0]
 	if names := first.toolNames(); strings.Join(names, ",") != "read_context,wait,declare_outcome,notes_lookup,github_issue_comment,notes_undescribed" {

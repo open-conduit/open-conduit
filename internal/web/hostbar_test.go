@@ -27,7 +27,7 @@ func hostBarView(t *testing.T) *Server {
 
 // hostPages are the view's pages, with the section each is in.
 var hostPages = map[string]string{
-	"/": "work", "/work?id=w-wait": "work", "/work/start": "work", "/attention": "attention", "/config": "config",
+	"/": "work", "/work?id=w-wait": "work", "/work/start": "work", "/attention": "attention", "/config": "config", "/spend": "admin",
 	"/secrets": "admin", "/operators": "admin", "/doctor": "admin", "/status": "admin", "/update": "admin", "/pages/setup": "page",
 }
 
@@ -63,7 +63,7 @@ func TestHostBar(t *testing.T) {
 		}
 		_, own, _ := strings.Cut(body, `<header class="bar">`)
 		own, _, _ = strings.Cut(own, "</header>")
-		for _, want := range []string{`href="/"`, `href="/attention"`, `href="/config"`, `href="/secrets"`, `href="/pages/setup"`} {
+		for _, want := range []string{`href="/"`, `href="/attention"`, `href="/spend"`, `href="/config"`, `href="/secrets"`, `href="/pages/setup"`} {
 			if !strings.Contains(own, want) {
 				t.Errorf("%s: the view's own bar lacks %s", target, want)
 			}
@@ -75,7 +75,7 @@ func TestHostBar(t *testing.T) {
 // status bar said reach each other through one set of tabs.
 func TestInternalsAreOneGroup(t *testing.T) {
 	s := hostBarView(t)
-	for target, on := range map[string]string{"/config": "/config", "/config?scope=open-conduit": "/config", "/secrets": "/secrets", "/operators": "/operators", "/doctor": "/doctor", "/status": "/status", "/update": "/status"} {
+	for target, on := range map[string]string{"/spend": "/spend", "/config": "/config", "/config?scope=open-conduit": "/config", "/secrets": "/secrets", "/operators": "/operators", "/doctor": "/doctor", "/status": "/status", "/update": "/status"} {
 		_, tabs, ok := strings.Cut(get(t, s, target), `<nav class="tabs group-tabs"`)
 		tabs, _, _ = strings.Cut(tabs, "</nav>")
 		if !ok || !strings.Contains(tabs, `href="`+on+`" class="is-on" aria-current="page"`) || strings.Count(tabs, "is-on") != 1 {

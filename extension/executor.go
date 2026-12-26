@@ -121,6 +121,33 @@ type Usage struct {
 	Attribution map[string]string `json:",omitempty"`
 }
 
+// The attribution keys the executors here share, so that a reader can add runs
+// up across them: the model the work ran on (several joined with commas), and
+// how it is paid for. An executor leaves out what it can't tell, and never
+// guesses. The core reads none of them.
+const (
+	AttributionModel   = "model"
+	AttributionBilling = "billing"
+	// BillingPlan is a turn on a subscription (a Claude or ChatGPT plan). A
+	// cost it reports is what the turn would have cost at API prices: nobody
+	// was charged it.
+	BillingPlan = "plan"
+	// BillingMetered is a turn on a key or a provider that charges by use.
+	BillingMetered = "metered"
+)
+
+// Attribute records what did a usage's work under key, leaving out a value that
+// is empty or too long, and usage that has no amounts to describe.
+func (u *Usage) Attribute(key, value string) {
+	if value == "" || len(value) > MaxAttributionValue || len(u.Amounts()) == 0 {
+		return
+	}
+	if u.Attribution == nil {
+		u.Attribution = map[string]string{}
+	}
+	u.Attribution[key] = value
+}
+
 // MaxAttribution bounds a usage's attribution entries, and
 // MaxAttributionValue the length of each value.
 const (

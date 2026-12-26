@@ -16,7 +16,7 @@ func TestRenderActivity(t *testing.T) {
 	}, "\n")
 	got := RenderActivity(stdout)
 	for _, want := range []string{"session started (claude-haiku)", "assistant: Reading the issue.", `tool mcp__open-conduit__call {"operation":"github.issue.view","input":{}}`,
-		`result {"title":"Header wobbles"}`, "error permission denied", "turn ended (success, 3 model turns, $0.0123 session cost)"} {
+		`result {"title":"Header wobbles"}`, "error permission denied", "turn ended (success, 3 model turns, $0.0123 at API prices for the session so far)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("activity lacks %q:\n%s", want, got)
 		}

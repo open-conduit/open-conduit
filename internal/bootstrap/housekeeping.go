@@ -104,6 +104,7 @@ func (d *daemon) housekeep(ctx context.Context, c *components) {
 		d.dutyRan(ctx, dutyRetention, d.now().Add(d.o.RetentionInterval))
 	}
 	steps := []func(){
+		func() { d.tallyUsage(ctx, c) },
 		func() { d.archiveEvents(ctx, c) },
 		func() { d.compactDatabase(ctx) },
 		func() { d.collectArtifacts(ctx, c) },
@@ -142,6 +143,21 @@ func (d *daemon) sweepIdempotency(ctx context.Context, c *components) {
 	}
 	if _, err := c.server.SweepIdempotency(ctx, passLimit, d.pace.pause); ctx.Err() == nil {
 		d.report("idempotency_sweep", "", errorCode(err))
+	}
+}
+
+// tallyUsage counts the usage records since the last pass into their days. The
+// first pass after an upgrade has every record there is to count, a page to a
+// transaction.
+func (d *daemon) tallyUsage(ctx context.Context, c *components) {
+	for {
+		more, err := c.scheduler.TallyUsage(ctx, passLimit)
+		if ctx.Err() == nil {
+			d.report("usage_tally", "", errorCode(err))
+		}
+		if err != nil || !more || d.pace.pause(ctx) != nil {
+			return
+		}
 	}
 }
 

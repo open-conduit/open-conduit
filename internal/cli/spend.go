@@ -1,0 +1,130 @@
+package cli
+
+import (
+	"flag"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/open-conduit/open-conduit/internal/cli/runview"
+	"github.com/open-conduit/open-conduit/internal/cli/spend"
+)
+
+const spendUsage = "expected spend [--days N | --months N] [--json], with up to 366 days or 12 months"
+
+// spend prints what the agents' turns used and cost, by model and then by day or
+// month.
+func (o *operator) spend(args []string) int {
+	f := newFlags("spend")
+	days, months := f.fs.Int("days", 0, ""), f.fs.Int("months", 0, "")
+	asJSON := f.fs.Bool("json", false, "")
+	pos, err := f.parse(args)
+	set := map[string]bool{}
+	f.fs.Visit(func(x *flag.Flag) { set[x.Name] = true })
+	switch {
+	case err != nil, len(pos) != 0, set["days"] && set["months"],
+		set["days"] && (*days < 1 || *days > 366), set["months"] && (*months < 1 || *months > 12):
+		return usageError(o.errOut, spendUsage)
+	case !set["days"] && !set["months"]:
+		*days = 30
+	}
+	c, _, err := o.client()
+	if err != nil {
+		return o.emit(nil, err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	from, to := spend.Window(o.now(), *days, *months)
+	out, err := c.Usage(cx, from, to)
+	if err != nil || *asJSON {
+		return o.emit(out, err)
+	}
+	fmt.Fprint(o.out, spendText(spend.New(out, *months > 0)))
+	return 0
+}
+
+// spendText is the report as the command prints it.
+func spendText(r spend.Report) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s to %s, in UTC days\n", r.From, r.To)
+	if len(r.Models) == 0 {
+		b.WriteString("\nno turn reported tokens or a cost\n")
+	} else {
+		// The columns nobody has a figure in are left out.
+		cost := []struct {
+			label string
+			of    func(spend.Total) spend.Money
+		}{{spend.MeteredLabel, func(t spend.Total) spend.Money { return t.Metered }}, {spend.PlanLabel, func(t spend.Total) spend.Money { return t.Plan }}, {spend.UnknownLabel, func(t spend.Total) spend.Money { return t.Unknown }}}
+		head := []string{"TURNS", "INPUT", "CACHED", "OUTPUT"}
+		for _, c := range cost {
+			if c.of(r.Total).Reported {
+				head = append(head, strings.ToUpper(c.label))
+			}
+		}
+		cells := func(t spend.Total) []string {
+			out := []string{fmt.Sprint(t.Turns), t.Input.String(), t.Cached.String(), t.Output.String()}
+			for _, c := range cost {
+				if c.of(r.Total).Reported {
+					out = append(out, c.of(t).String())
+				}
+			}
+			return out
+		}
+		rows := [][]string{append([]string{"MODEL"}, head...)}
+		for _, m := range r.Models {
+			rows = append(rows, append([]string{runview.Printable(m.Model)}, cells(m.Total)...))
+		}
+		if len(r.Models) > 1 {
+			rows = append(rows, append([]string{spend.AllModels}, cells(r.Total)...))
+		}
+		b.WriteString("\n" + columns(rows, 1))
+		period := "DAY"
+		if r.Months {
+			period = "MONTH"
+		}
+		rows = [][]string{append([]string{period, "MODEL"}, head...)}
+		for _, p := range r.Periods {
+			name := p.Name
+			for _, m := range p.Rows {
+				rows = append(rows, append([]string{name, runview.Printable(m.Model)}, cells(m.Total)...))
+				name = ""
+			}
+		}
+		b.WriteString("\n" + columns(rows, 2))
+	}
+	if notes := r.Notes(); len(notes) > 0 {
+		b.WriteString("\n" + strings.Join(notes, "\n") + "\n")
+	}
+	return b.String()
+}
+
+// columns lines rows up: the first so many columns are words, and the rest are
+// figures, which end together.
+func columns(rows [][]string, words int) string {
+	var width []int
+	for _, row := range rows {
+		for i, c := range row {
+			if i == len(width) {
+				width = append(width, 0)
+			}
+			width[i] = max(width[i], utf8.RuneCountInString(c))
+		}
+	}
+	var b strings.Builder
+	for _, row := range rows {
+		var line strings.Builder
+		for i, c := range row {
+			pad := strings.Repeat(" ", width[i]-utf8.RuneCountInString(c))
+			if i > 0 {
+				line.WriteString("  ")
+			}
+			if i < words {
+				line.WriteString(c + pad)
+			} else {
+				line.WriteString(pad + c)
+			}
+		}
+		b.WriteString(strings.TrimRight(line.String(), " ") + "\n")
+	}
+	return b.String()
+}

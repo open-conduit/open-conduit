@@ -81,6 +81,38 @@ func (e *Executor) service(cfg Config, r extension.RunRequest) string {
 	return modelprovider.ServiceName(endpointOf(vars))
 }
 
+// billing is how the credential a launch signs in with is paid for
+// (extension.AttributionBilling), "" when that can't be told, such as a provider
+// that needs no key, which may be a model on this machine.
+func (e *Executor) billing(cfg Config, r extension.RunRequest) string {
+	if p := cfg.Provider; p != nil {
+		if p.APIKeySecret == "" {
+			return ""
+		}
+		return extension.BillingMetered
+	}
+	if slices.ContainsFunc(cfg.ExtraArgs, func(arg string) bool { return strings.Contains(arg, "model_provider") }) {
+		return ""
+	}
+	vars := e.hostVars(cfg, r.Context.HostEnv)
+	if cfg.bindingVars(vars, r.Context.Secrets) != nil {
+		return ""
+	}
+	if vars[apiKeyVar] != "" {
+		return extension.BillingMetered
+	}
+	if r.Context.Container != nil {
+		return ""
+	}
+	switch loginAccount(codexHome([]string{"CODEX_HOME=" + vars["CODEX_HOME"], "HOME=" + vars["HOME"]}), endpointOf(vars))[0] {
+	case "login":
+		return extension.BillingPlan
+	case "credential":
+		return extension.BillingMetered
+	}
+	return ""
+}
+
 // loginAccount is what tells one `codex login` from another: the ChatGPT
 // account and person its tokens name, or the API key it kept, else the
 // directory it is kept in.

@@ -103,6 +103,33 @@ func (e *Executor) service(cfg Config, r extension.RunRequest) string {
 	return modelprovider.ServiceName(endpointOf(vars))
 }
 
+// billing is how the credential a launch signs in with is paid for
+// (extension.AttributionBilling), "" when that can't be told: a login may be a
+// plan's or a Console account's, and a provider that needs no key may be a model
+// on this machine. A login's turn is on a plan when it is told of the plan's
+// limits.
+func (e *Executor) billing(cfg Config, r extension.RunRequest) string {
+	vars := e.hostVars(cfg, r.Context.HostEnv)
+	if cfg.bindingVars(vars, r.Context.Secrets) != nil {
+		return ""
+	}
+	if cloudOf(vars) != "" {
+		return extension.BillingMetered
+	}
+	switch {
+	case vars[bearerEnv] != "":
+		if cfg.Provider != nil && cfg.Provider.AuthTokenSecret == "" || endpointOf(vars) == anthropicAPI {
+			return ""
+		}
+		return extension.BillingMetered
+	case vars[blankedEnv] != "":
+		return extension.BillingMetered
+	case vars[planTokenEnv] != "":
+		return extension.BillingPlan
+	}
+	return ""
+}
+
 // credentialName is what a person knows the credential in a variable by: the
 // secret that gives it, the endpoint of a provider that needs none, else the
 // variable.

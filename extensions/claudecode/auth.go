@@ -47,7 +47,10 @@ var credRank = map[string]int{inproc.CheckOK: 0, inproc.CheckInfo: 1, inproc.Che
 
 // credentialEnvs are the variables a credential reaches claude in, in the
 // order claude prefers them.
-var credentialEnvs = []string{bearerEnv, blankedEnv, "CLAUDE_CODE_OAUTH_TOKEN"}
+var credentialEnvs = []string{bearerEnv, blankedEnv, planTokenEnv}
+
+// planTokenEnv is the variable a plan's token (claude setup-token) goes in.
+const planTokenEnv = "CLAUDE_CODE_OAUTH_TOKEN"
 
 // cloudEnvs switch claude to a cloud provider's credentials, which are the
 // cloud's to verify.

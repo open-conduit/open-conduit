@@ -34,6 +34,9 @@ type wireUsage struct {
 	// Units are the amounts in named units the executor reported, which
 	// budgets are charged in ("minutes", ...).
 	Units map[string]float64 `json:"units,omitempty"`
+	// Attribution is the executor's own description of what did the work, such
+	// as its model and how it is billed.
+	Attribution map[string]string `json:"attribution,omitempty"`
 }
 type wireWorkspace struct {
 	Kind    string `json:"kind,omitempty"`
@@ -205,7 +208,7 @@ func toRun(r runtime.Run) wireRun {
 	out.SegmentsDropped = r.DroppedSegments
 	out.ActiveMS = r.ActiveTime.Milliseconds()
 	if u := r.Usage; u != nil {
-		out.Usage = &wireUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CachedTokens: u.CachedTokens, Cost: u.Cost, Currency: u.Currency, Units: u.Units}
+		out.Usage = &wireUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CachedTokens: u.CachedTokens, Cost: u.Cost, Currency: u.Currency, Units: u.Units, Attribution: u.Attribution}
 	}
 	if ws := r.Workspace; ws != nil {
 		out.Workspace = &wireWorkspace{Kind: ws.Kind, Ref: ws.Ref, Dir: ws.Dir, Summary: ws.Summary}

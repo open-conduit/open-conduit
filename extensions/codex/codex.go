@@ -241,6 +241,10 @@ type turnRecord struct {
 	StartedAt time.Time `json:"started_at,omitzero"`
 	// Service is what a sentence calls the provider the turn asks.
 	Service string `json:"service,omitempty"`
+	// Billing is how the turn's sign-in is paid for (Executor.billing), and
+	// Model the binding's own model, "" for Codex's default.
+	Billing string `json:"billing,omitempty"`
+	Model   string `json:"model,omitempty"`
 }
 
 // workspaceRecord is the acquired resource's opaque lease reference and
@@ -486,7 +490,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	if err = writeJSON(filepath.Join(rn.records, specFile), spec); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Message: messageDigest(message), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asked: modelprovider.AskerOf(r.Work) != modelprovider.AskedByNobody, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true, StartedAt: in.StartedAt, Service: e.service(cfg, r)}
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Message: messageDigest(message), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asked: modelprovider.AskerOf(r.Work) != modelprovider.AskedByNobody, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true, StartedAt: in.StartedAt, Service: e.service(cfg, r), Billing: e.billing(cfg, r), Model: cfg.Model}
 	if err = writeJSON(filepath.Join(rn.records, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
