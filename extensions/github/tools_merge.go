@@ -23,10 +23,12 @@ import (
 // adds, checked here where the call is served, only what GitHub can't know:
 // the merge happens at the head the caller read, and no agent on the PR or
 // its issue is still working. GitHub's refusal is relayed with its reason.
+// Where the base branch has a merge queue the PR joins it instead (queue.go).
 
 // Operation names.
 const (
 	OpPRMerge        = "github.pr.merge"
+	OpPRDequeue      = "github.pr.dequeue"
 	OpPRUpdateBranch = "github.pr.update-branch"
 	OpWorkflowRun    = "github.workflow.run"
 )
@@ -41,7 +43,7 @@ var mergeMethods = []string{"squash", "merge", "rebase"}
 type prMergeInput struct {
 	Number int    `json:"number" doc:"the PR to merge"`
 	Head   string `json:"head" doc:"the head commit you read the PR at (github.pr.view's head); it merges only at that commit"`
-	Method string `json:"method,omitempty" doc:"squash (the default), merge or rebase"`
+	Method string `json:"method,omitempty" doc:"squash (the default), merge or rebase; no effect where the base branch has a merge queue, which merges by its own"`
 	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one"`
 }
 
@@ -101,11 +103,24 @@ func (t *Tools) prMerge(ctx context.Context, b *bound, data json.RawMessage) (an
 	case p.Head.SHA != in.Head:
 		return nil, headMoved(p, in.Head)
 	}
+	// Asked before the merge rather than read from its refusal: an identity
+	// that may bypass the branch's rules isn't refused, and would merge past the
+	// queue (mergeableNow).
+	q, err := c.MergeQueue(ctx, repo, p)
+	if err != nil {
+		return nil, forbidden(ctx, c, repo, OpPRMerge, "read whether "+p.Base.Ref+" has a merge queue", err)
+	}
+	if q.Entry != nil {
+		return t.queued(ctx, b, src, p, *q.Entry, "was already in")
+	}
 	if err := t.nobodyWorking(ctx, b, src, p); err != nil {
 		return nil, err
 	}
 	if err := mergeableNow(p, method); err != nil {
 		return nil, err
+	}
+	if q.Enabled {
+		return t.enqueue(ctx, b, src, p)
 	}
 	if src.Settings.Projection.DryRun {
 		return map[string]any{"state": "dry_run", "number": p.Number, "url": p.HTMLURL, "note": fmt.Sprintf("dry run: would merge PR #%d at %s by %s", p.Number, short(p.Head.SHA), method)}, nil
@@ -202,12 +217,13 @@ func mergeableNow(p rawPull, method string) error {
 // merge call, as one the caller can
 // act on, telling the reason apart by the PR's mergeable_state: behind is
 // the repository requiring branches to be up to date, the one rule the
-// caller can satisfy itself, with github.pr.update-branch.
+// caller can satisfy itself, with github.pr.update-branch. method is "" for a
+// merge queue, which has its own.
 func mergeRefused(p rawPull, method, reason string) error {
 	if reason == "" {
 		reason = "it reports the PR as " + p.MergeableState
 	}
-	if r := strings.ToLower(reason); strings.Contains(r, "not allowed") && strings.Contains(r, "merge") {
+	if r := strings.ToLower(reason); method != "" && strings.Contains(r, "not allowed") && strings.Contains(r, "merge") {
 		return refuse("method_not_allowed", "GitHub won't merge PR #%d by %s: %s; merge it with a method the repository allows", p.Number, method, reason)
 	}
 	switch p.MergeableState {

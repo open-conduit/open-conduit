@@ -29,7 +29,7 @@ An agent calls an operation through the MCP `call` tool or with `os call <operat
   Open Conduit can't stop a push that doesn't go through it: one over SSH with your own key, or one from an agent that holds your git credentials and changes the run's git settings.
 
 The [toolsets](../toolbelt-management/#toolsets) `@github.author`, `@github.reviewer`, `@github.workspace` and `@github.holds` grant what each role needs.
-None includes `github.pr.merge`, `github.pr.update-branch`, `github.workflow.run` or `github.pr.search`: grant those by name.
+None includes `github.pr.merge`, `github.pr.dequeue`, `github.pr.update-branch`, `github.workflow.run` or `github.pr.search`: grant those by name.
 
 ### Which Work may call what
 
@@ -37,7 +37,7 @@ Most operations serve any Work in the scope, so a Slack thread, a job or a triag
 
 | Operations | Which Work | Which repository |
 | --- | --- | --- |
-| `github.pr.view`, `.diff`, `.search`, `.comment`, `.reply`, `.resolve`, `.review`, `.merge`, `.update-branch`, `github.file.view`, `.list`, `.search`, `github.commit.list`, `.view`, `.compare`, `github.branch.list`, `github.checks`, `github.checks.log`, `github.workflow.run`, and `github.pr.list` with `open` (every open PR) | any | `repo`, else the Work's own, else the scope's only one, else the binding's |
+| `github.pr.view`, `.diff`, `.search`, `.comment`, `.reply`, `.resolve`, `.review`, `.merge`, `.dequeue`, `.update-branch`, `github.file.view`, `.list`, `.search`, `github.commit.list`, `.view`, `.compare`, `github.branch.list`, `github.checks`, `github.checks.log`, `github.workflow.run`, and `github.pr.list` with `open` (every open PR) | any | `repo`, else the Work's own, else the scope's only one, else the binding's |
 | `github.context`, `github.wait` | any | as above |
 | `github.issue.list`, `.view`, `.comment`, `.create`, `.release` | any, but an acknowledgement can't call `.release` | the Work's own tracker, else the scope's first, or another scope's with `project` |
 | `github.pr.create`, `.edit`, `.list` | an issue's Work, or [Work without an issue](#code-work-without-an-issue) | the issue's own, or `repo` |
@@ -191,7 +191,7 @@ This suits teams that track work elsewhere and keep only code on GitHub.
   Afterwards the agent, with `github.pr.edit`, or a person can add one, and the PR stays the Work's own.
   `closes_issue` is refused `no_issue`.
 - **The PR becomes the Work's own.**
-  Its merge, close, conflicts, finished checks, human comments and other agents' comments reach the Work as input.
+  Its merge, close, conflicts, leaving a merge queue, finished checks, human comments and other agents' comments reach the Work as input.
   Only the operation that opened the PR can give it to the Work, so no executor can claim one.
   An open PR on that branch that isn't the Work's is refused `head_taken`.
 - **When no news can come, the call says so.**
@@ -237,12 +237,16 @@ GitHub's own refusals are passed on with its reason:
 | `method_not_allowed` | The repository doesn't allow that merge method. The default is `squash`. |
 | `not_mergeable` | Any other refusal, with GitHub's reason. |
 
+**Where the base branch has a merge queue**, `github.pr.merge` makes the same checks, then adds the PR to the queue and answers `queued`; GitHub merges it later, by the queue's own method.
+The PR's agents, and a `pr:N:merged` wait by the Work that queued it, wake when it merges or leaves the queue without merging, and `github.pr.view` then gives GitHub's reason.
+Until it merges, `github.pr.dequeue` takes it out again.
+
 **A repository with no rules merges anything nobody is working on**, reviewed and green or not.
 If a project wants approval or checks first, require them on GitHub.
 
 `github.pr.update-branch` makes the same checks for the head, drafts, conflicts and other agents, because it pushes to a branch an agent may be using.
 It answers `up_to_date` when there is nothing to bring in, and `update_refused` when GitHub won't do it.
-Both need Pull requests and Contents write.
+All three need Pull requests and Contents write.
 
 ## Waits
 
@@ -252,7 +256,7 @@ Waiting then uses no process ([waits](../timers-waits/#waits)).
 
 | Condition | Met by |
 | --- | --- |
-| `pr:N`, `pr:N:merged`, `pr:N:closed` | the PR merging or closing, whichever comes first |
+| `pr:N`, `pr:N:merged`, `pr:N:closed` | the PR merging or closing, whichever comes first; for the Work that put it in a [merge queue](#landing-work), its leaving the queue too |
 | `pr:N:commented` | the next new comment or review by someone the waiting Work [hears](../github-extension/#who-is-heard), other than itself |
 | `pr:N:pushed` | the next new head, or a merge or close |
 | `pr:N:checks` | the current head's checks finishing, or a push, merge or close |

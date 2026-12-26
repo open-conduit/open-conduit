@@ -27,11 +27,11 @@ import (
 // by someone the agent doesn't hear wakes nothing, since the route makes it
 // no input. Agent comments are excluded: the wait's own reason comment is
 // one. Another agent's comment wakes it through peerComments instead.
-var waitInputTypes = []string{TypeDependencyMet, TypeCommentHuman, TypeIssueClosed, TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing}
+var waitInputTypes = []string{TypeDependencyMet, TypeCommentHuman, TypeIssueClosed, TypePullMerged, TypePullClosed, TypePullConflicts, TypePullDequeued, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing}
 
 // dependencyFilter is the opaque filter of a translated dependency.
 type dependencyFilter struct {
-	Kind   string `json:"kind"` // pr, pr_comment, pr_push, pr_checks, issue, turn, job, peer or unscheduled
+	Kind   string `json:"kind"` // pr, pr_comment, pr_push, pr_checks, pr_queue, issue, turn, job, peer or unscheduled
 	Repo   string `json:"repo"`
 	Number int    `json:"number"`
 	State  string `json:"state,omitempty"`
@@ -47,8 +47,9 @@ type dependencyFilter struct {
 	Label string `json:"label,omitempty"`
 	// Since bounds what counts by when it happened: a turn wait that counts
 	// history is met only by turns ending at or after it (when a work_active
-	// refusal saw the agent busy), and a PR's merge or close counts only from
-	// it on (when the PR was last opened, normalizer.endsFrom).
+	// refusal saw the agent busy), a PR's merge or close counts only from
+	// it on (when the PR was last opened, normalizer.endsFrom), and so does its
+	// leaving the merge queue (when it joined).
 	Since *time.Time `json:"since,omitempty"`
 	// Past marks a hold's count of what is already recorded, from Since (when
 	// the hold was set) on: resolvedCond.countFrom. A PR's recorded versions
@@ -142,6 +143,9 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 		}
 		p, ok := f.pull(e)
 		return ok && f.overtakes(e, p)
+	case "pr_queue":
+		_, ok := f.dequeued(e)
+		return ok
 	case "pr_comment":
 		// A new comment, review or thread reply on the PR (not another
 		// version of one already seen), from anyone heard but the waiting
@@ -458,6 +462,11 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Tim
 			}
 			r.dep.Types = []string{TypePullMerged, TypePullClosed}
 			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr", Repo: repo, Number: c.Number(), Since: since})
+			if set == nil && r.met == "" {
+				if err := t.orLeavesQueue(ctx, b, &r, repo, c.Number()); err != nil {
+					return r, err
+				}
+			}
 		case "commented":
 			// The next comment from now on, not an earlier one.
 			r.dep.Types, r.dep.FromNow = []string{TypeCommentHuman, TypeCommentAgent, TypeCommentBot}, true
@@ -708,7 +717,8 @@ type waitInput struct {
 // ignorable is the own-key news a wait may decline to be woken by
 // (waitInput.Ignore), so a role subscribes only to what it acts on: a PR's
 // reviewer leaves conflicts to the PR's author and re-reviews on the push
-// that resolves them. A merge, a close, a comment and a push always wake.
+// that resolves them. A merge, a close, leaving the merge queue, a comment and
+// a push always wake.
 var ignorable = map[string][]string{
 	"conflicts": {TypePullConflicts},
 	"checks":    {TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing},

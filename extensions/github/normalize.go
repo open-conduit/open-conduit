@@ -38,6 +38,7 @@ const (
 	TypePullClosed    = "github.pull_request.closed"
 	TypePullMerged    = "github.pull_request.merged"
 	TypePullConflicts = "github.pull_request.conflicts"
+	TypePullDequeued  = "github.pull_request.dequeued"
 	TypeCommentHuman  = "github.comment.human"
 	TypeCommentBot    = "github.comment.bot"
 	TypeCommentAgent  = "github.comment.agent"
@@ -56,6 +57,7 @@ const (
 	SchemaComment  = "github.comment.v1"
 	SchemaChecks   = "github.checks.v1"
 	SchemaConflict = "github.conflicts.v1"
+	SchemaDequeued = "github.dequeued.v1"
 	SchemaDelivery = "github.delivery.v1"
 )
 
@@ -65,7 +67,7 @@ const (
 // a payload whose schema it doesn't declare, so a schema missing here
 // fails every write of it.
 func Schemas() []string {
-	return []string{SchemaIssue, SchemaPull, SchemaComment, SchemaChecks, SchemaConflict, SchemaDelivery,
+	return []string{SchemaIssue, SchemaPull, SchemaComment, SchemaChecks, SchemaConflict, SchemaDequeued, SchemaDelivery,
 		SchemaClaim, SchemaDependencyMet, SchemaFilter, SchemaHold, SchemaHoldRecovery, SchemaHoldReleased, SchemaPullOwned, SchemaTool}
 }
 
@@ -75,7 +77,7 @@ const DeliveryLoss = "Raw webhook deliveries (github.delivery, the trigger input
 // Families declares every emitted event family.
 func Families() []extension.EventFamily {
 	var out []extension.EventFamily
-	for _, t := range []string{TypeIssueOpen, TypeIssueClosed, TypePullOpen, TypePullClosed, TypePullMerged, TypePullConflicts,
+	for _, t := range []string{TypeIssueOpen, TypeIssueClosed, TypePullOpen, TypePullClosed, TypePullMerged, TypePullConflicts, TypePullDequeued,
 		TypeCommentHuman, TypeCommentBot, TypeCommentAgent, TypeChecksPending, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing} {
 		out = append(out, extension.EventFamily{Type: t, ReDerivable: true})
 	}

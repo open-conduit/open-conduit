@@ -419,7 +419,7 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 		return extension.RouteDecision{Match: true, Kind: WorkKind, Reason: "an open issue the labels and its author admit"}
 	}
 	switch e.Type {
-	case TypeIssueClosed, TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
+	case TypeIssueClosed, TypePullMerged, TypePullClosed, TypePullConflicts, TypePullDequeued, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
 		return extension.RouteDecision{Match: true, Finishing: e.Type == TypeChecksPassed, Reason: "news for the issue's agent"}
 	case TypeHoldReleased:
 		if in.Event.Event.WorkID != in.Work.ID {
@@ -484,9 +484,9 @@ func owned(in extension.RouteInput) extension.RouteDecision {
 }
 
 // ownedNews selects the news of a PR that Work without an issue opened,
-// as an issue's Work hears its PRs': merges, closes, conflicts, check
-// results and comments. It is queued on the binding that Work runs on, not
-// the route's, so the agent that opened the PR answers.
+// as an issue's Work hears its PRs': merges, closes, conflicts, leaving the
+// merge queue, check results and comments. It is queued on the binding that
+// Work runs on, not the route's, so the agent that opened the PR answers.
 func (r Route) ownedNews(in extension.RouteInput) extension.RouteDecision {
 	e := in.Event.Event
 	s, ok := settingsFor(in.Scope, e.Source)
@@ -495,7 +495,7 @@ func (r Route) ownedNews(in extension.RouteInput) extension.RouteDecision {
 	}
 	var d extension.RouteDecision
 	switch e.Type {
-	case TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
+	case TypePullMerged, TypePullClosed, TypePullConflicts, TypePullDequeued, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
 		d = extension.RouteDecision{Match: true, Finishing: e.Type == TypeChecksPassed, Reason: "news of a PR this Work opened"}
 	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
 		d = r.commentNews(in, s)
@@ -646,7 +646,7 @@ func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.Rout
 			return ownHistory("the PR as it was when it was claimed by hand", true)
 		}
 		return extension.RouteDecision{Match: true, Reason: "the PR changed (a push, or its title, body or draft state)"}
-	case TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
+	case TypePullMerged, TypePullClosed, TypePullConflicts, TypePullDequeued, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
 		return extension.RouteDecision{Match: true, Reason: "news for the PR's agent"}
 	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
 		return r.commentNews(in, s)

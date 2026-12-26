@@ -39,6 +39,7 @@ func TestDescribeEvent(t *testing.T) {
 		"own PR":           {gh.TypePullOpen, gh.SchemaPull, gh.PullPayload{Number: 13, Title: "fix: it", Body: "x" + mark, Author: "bot[bot]", AuthorType: "Bot", HeadRef: "agent/issue-12", Issue: &gh.IssueRef{Number: 12}, URL: "https://github.com/o/r/pull/13"}, extension.SpeakerWork, "", "opened PR #13", "fix: it", "PR #13"},
 		"someone else's":   {gh.TypePullOpen, gh.SchemaPull, gh.PullPayload{Number: 13, Title: "fix: it", Author: "ada"}, extension.SpeakerPerson, "ada", "opened PR #13", "fix: it", ""},
 		"merged":           {gh.TypePullMerged, gh.SchemaPull, gh.PullPayload{Number: 13, URL: "https://github.com/o/r/pull/13"}, "", "", "PR #13 was merged", "", "PR #13"},
+		"left the queue":   {gh.TypePullDequeued, gh.SchemaDequeued, gh.DequeuedPayload{Number: 13, Reason: "checks_timed_out", URL: "https://github.com/o/r/pull/13"}, "", "", "PR #13 left the merge queue without merging: checks timed out", "", "PR #13"},
 		"failed checks":    {gh.TypeChecksFailed, gh.SchemaChecks, gh.ChecksPayload{Number: 13, Failed: []string{"lint", "test"}}, "", "", "Checks failed on PR #13: lint, test", "", ""},
 		"unreadable check": {gh.TypeChecksFailed, "other.v1", gh.ChecksPayload{}, "", "", "", "", ""},
 	} {

@@ -130,7 +130,7 @@ Push and reconcile normalize the same way, so a change seen by both is [one Even
 | Events | Keyed to |
 | --- | --- |
 | `github.issue.open`, `.closed` | The issue, `issue/N`, or its generation after a reopening |
-| `github.pull_request.open`, `.closed`, `.merged`, `.conflicts` | The tracker issue the PR belongs to, else `pr/N` |
+| `github.pull_request.open`, `.closed`, `.merged`, `.conflicts`, `.dequeued` (left the merge queue without merging) | The tracker issue the PR belongs to, else `pr/N` |
 | `github.comment.human`, `.bot`, `.agent` (conversation, inline and review) | Their issue's or PR's key |
 | `github.checks.pending`, `.passed`, `.failed`, `.none`, `.missing` | The PR's key |
 | `github.delivery` | The raw webhook delivery, for webhook jobs. A scan can't bring it, so one missed is lost unless GitHub [sends it again](#push). |
@@ -243,7 +243,7 @@ Any other bot needs `admit.authors`, or a route's `authors`, to let it in, whate
 An identity or permission that can't be read never admits its author.
 Scheduled issues are claimed by the [`github-hold` route](../engineering-tools/#scheduled-holds) instead.
 
-**Work that owns an issue hears** new comments and reviews with a body by [admitted people and agents](#who-is-heard), closes, merges, finished checks and merge conflicts.
+**Work that owns an issue hears** new comments and reviews with a body by [admitted people and agents](#who-is-heard), closes, merges, finished checks, merge conflicts and a PR leaving the merge queue without merging.
 It doesn't hear edits of comments already seen, its own notes, pending checks or updates to something still open.
 A comment edited before Open Conduit first saw it is a new comment.
 
@@ -310,7 +310,7 @@ The PR operations default to the Work's PR, and nothing labels it.
 ### PRs that Work without an issue opened
 
 Work that owns no issue, such as a Slack thread's or a job's, can open a PR with `github.pr.create` ([code work without an issue](../engineering-tools/#code-work-without-an-issue)).
-The PR becomes that Work's, and its merge, close, conflicts, finished checks and new comments reach the agent that opened it, on the binding it already runs on.
+The PR becomes that Work's, and its merge, close, conflicts, leaving a merge queue, finished checks and new comments reach the agent that opened it, on the binding it already runs on.
 
 - The scope needs a `github` entry for the repository and at least one `github` route, whatever it claims.
   Set `track_issues: false` when the repository's issues aren't used.

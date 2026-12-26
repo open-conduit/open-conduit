@@ -202,6 +202,9 @@ func (c Cond) Happened(sourceType string) string {
 		if c.TurnState() {
 			return fmt.Sprintf("the agent on PR #%s%s ended a turn in %s", c.Ref, where, c.On)
 		}
+		if sourceType == TypePullDequeued {
+			return fmt.Sprintf("PR #%s%s left the merge queue without merging", c.Ref, where)
+		}
 		if sourceType == TypePullClosed && c.On == "merged" {
 			return fmt.Sprintf("PR #%s%s was closed without merging, so it won't merge", c.Ref, where)
 		}

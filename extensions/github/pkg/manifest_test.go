@@ -28,6 +28,8 @@ func TestManifestDeclaresEveryIngressSchema(t *testing.T) {
 	review := fake.AddReview(pr, alice, "COMMENTED", "one question")
 	inline := fake.AddReviewComment(pr, alice, "why this?", "main.go", 3)
 	fake.SetCheck("abc123", "build", "completed", "success")
+	fake.QueuePull(pr)
+	fake.LeaveQueue(pr, "failed_checks")
 
 	conn, err := gh.ParseConnection(json.RawMessage(`{"api_url":"` + fake.URL + `"}`))
 	if err != nil {
@@ -62,6 +64,7 @@ func TestManifestDeclaresEveryIngressSchema(t *testing.T) {
 	}{
 		{"issues", fake.IssuesHook("opened", issue)},
 		{"pull_request", fake.PullHook("opened", pr)},
+		{"pull_request", fake.PullHook("dequeued", pr)},
 		{"issue_comment", fake.CommentHook("created", comment)},
 		{"pull_request_review", fake.ReviewHook("submitted", pr, review)},
 		{"pull_request_review_comment", fake.ReviewCommentHook("created", inline)},
@@ -100,7 +103,7 @@ func TestManifestDeclaresEveryIngressSchema(t *testing.T) {
 		scan.ScanID, scan.Cursor = snap.ScanID, snap.NextCursor
 	}
 
-	for _, s := range []string{gh.SchemaIssue, gh.SchemaPull, gh.SchemaComment, gh.SchemaChecks, gh.SchemaDelivery} {
+	for _, s := range []string{gh.SchemaIssue, gh.SchemaPull, gh.SchemaComment, gh.SchemaChecks, gh.SchemaDequeued, gh.SchemaDelivery} {
 		if !seen[s] {
 			t.Errorf("no observation carried %s; the test no longer covers it", s)
 		}
