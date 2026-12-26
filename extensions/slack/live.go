@@ -12,8 +12,8 @@ import (
 )
 
 // What a registered entry takes from an apply without a restart (issue
-// #1351): the channels it watches, which bindings may post in them, and whom
-// it admits.
+// #1351): the channels it watches, which bindings may post in them, whom it
+// admits, and when an earlier daemon stopped for good.
 
 // liveSettings are a registered entry's settings, one set for everything that
 // runs the entry. An apply so reaches all of it at once: the ingress never
@@ -33,6 +33,7 @@ func (l *liveSettings) set(s Settings) { l.p.Store(&s) }
 // a restart.
 func (s Settings) following(next Settings) Settings {
 	s.Channels, s.Post, s.FollowUp, s.AdmitExternal = next.Channels, next.Post, next.FollowUp, next.AdmitExternal
+	s.EarlierStopped = next.EarlierStopped
 	return s
 }
 
@@ -42,8 +43,8 @@ func (s Settings) following(next Settings) Settings {
 // thread there.
 func (s Settings) Reaches(channel string) bool { return IsDirect(channel) || s.Watches(channel) }
 
-// follow moves a registered entry to now, its settings with the channels, post
-// grants and admit of the applied config. A channel taken away stops at once,
+// follow moves a registered entry to now, its settings with what following
+// takes from the applied config. A channel taken away stops at once,
 // whatever comes of the rest. An added one is taken only once its start point
 // is recorded, as when an entry registers: until then the next apply tries
 // again. A callback that arrives meanwhile waits, so it is either refused in

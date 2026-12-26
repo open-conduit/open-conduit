@@ -258,7 +258,7 @@ func (e codeError) Error() string { return string(e) }
 // another namespace: the host refuses this extension a scope the config
 // doesn't have, so every pass over an entry kept there would fail. Then it
 // registers every enabled scope's entry not yet registered, and gives each
-// registered one its channels, post grants and admit (follow). The rest of a
+// registered one what an entry takes without a restart (follow). The rest of a
 // registration is immutable, so an entry changed in any other way keeps its
 // own until restart and reports restart_required.
 func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
@@ -395,7 +395,10 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		connection: conn, shared: slices.Contains(e.Connection.Secrets, SecretSigning)}
 	s.ingress = NewIngress(settings, client, x.now, IngressOptions{ActiveThreads: x.activeThreads(settings),
 		StartPoint: func(channel string) (time.Time, bool) { return settings.StartPoint(x.book, channel) },
-		Unowned:    x.unowned(settings), Foreign: x.foreign(settings), Posted: x.posted})
+		Unowned:    x.unowned(settings), Foreign: x.foreign(s.settings), Posted: x.posted,
+		Recorded: func(channel, thread string) (time.Time, bool) {
+			return x.book.Foreign(settings.Namespace, channel, thread)
+		}})
 	s.ingress.settings = s.settings
 	if settings.Receiver == ReceiverSocket {
 		name := s.name
@@ -521,41 +524,94 @@ func (x *Extension) unowned(s Settings) func(context.Context, string, []string) 
 }
 
 // foreign records the threads no Work here owns whose markers name Work
-// this daemon has no record of (in any namespace), so the route claims
-// none of them. A thread already recorded counts as recorded; a marker
-// naming Work that exists here (another entry's reply in a shared
-// channel) records nothing.
-func (x *Extension) foreign(s Settings) func(context.Context, string, map[string][]string) ([]string, error) {
-	return func(ctx context.Context, channel string, marked map[string][]string) ([]string, error) {
-		var known, fresh []string
+// this daemon has no record of (in any namespace), with when the latest such
+// reply was posted, so the route claims none of them that the entry's
+// earlier_daemon_stopped_at doesn't cover, and returns those. A marker naming
+// Work that exists here (another entry's reply in a shared channel) records
+// nothing.
+func (x *Extension) foreign(entry *liveSettings) func(context.Context, string, map[string]Marks) ([]string, error) {
+	return func(ctx context.Context, channel string, marked map[string]Marks) ([]string, error) {
+		s := entry.get()
+		var refused []string
+		var later map[string]time.Time // those the book has no reply so late for
+		fresh := 0                     // of refused, those that weren't before
 		err := x.h.Store.Transact(ctx, storage.Guard{Now: x.now()}, func(tx storage.Tx) error {
-			known, fresh = nil, nil
-			for t, works := range marked {
-				if x.book.Foreign(s.Namespace, channel, t) {
-					known = append(known, t)
-					continue
-				}
-				for _, id := range works {
+			refused, later, fresh = nil, map[string]time.Time{}, 0
+			for t, marks := range marked {
+				was, known := x.book.Foreign(s.Namespace, channel, t)
+				last := was
+				for id, at := range marks {
+					if !at.After(last) {
+						continue
+					}
 					if _, err := tx.Work(domain.ID(id)); errors.Is(err, storage.ErrNotFound) {
-						fresh = append(fresh, t)
-						break
+						last, later[t] = at, at
 					} else if err != nil {
 						return err
 					}
 				}
+				if (known || !last.IsZero()) && !s.covers(last) {
+					refused = append(refused, t)
+					if !known || s.covers(was) {
+						fresh++
+					}
+				}
 			}
-			sort.Strings(fresh)
-			return MarkForeign(tx, s.Namespace, channel, fresh, x.now())
+			return MarkForeign(tx, s.Namespace, channel, later, x.now())
 		})
 		if err != nil {
 			return nil, err
 		}
-		x.book.Remember(s.Namespace, channel, fresh)
-		if len(fresh) > 0 && x.h.Log != nil {
-			x.h.Log.Warn("slack threads with replies marked by Work this daemon has no record of are not claimed", "namespace", s.Namespace, "channel", channel, "threads", len(fresh))
+		x.book.Remember(s.Namespace, channel, later)
+		if fresh > 0 && x.h.Log != nil {
+			x.h.Log.Warn("slack threads with replies marked by Work this daemon has no record of are not claimed", "namespace", s.Namespace, "channel", channel, "threads", fresh)
 		}
-		return append(known, fresh...), nil
+		return refused, nil
 	}
+}
+
+// unclaimable are how many of a channel's threads no Work here owns stay
+// unclaimed for replies by Work this daemon has no record of: refused as
+// things stand, and undated when earlier_daemon_stopped_at is set
+// but the record doesn't say when they were posted (Ingress.renewForeign).
+func (x *Extension) unclaimable(ctx context.Context, s Settings, channel string) (refused, undated int) {
+	threads := x.book.ForeignThreads(s.Namespace, channel)
+	maps.DeleteFunc(threads, func(_ string, last time.Time) bool { return s.covers(last) })
+	if len(threads) == 0 {
+		return 0, 0
+	}
+	// One claimed while the setting covered it has Work here, whatever the
+	// setting says now.
+	unowned, err := x.unowned(s)(ctx, channel, slices.Collect(maps.Keys(threads)))
+	for t, last := range threads {
+		switch {
+		case err == nil && !unowned[t]:
+		case last.IsZero() && !s.EarlierStopped.IsZero():
+			undated++
+		default:
+			refused++
+		}
+	}
+	return refused, undated
+}
+
+// unclaimableNotes say what unclaimable counted in a channel.
+func unclaimableNotes(s Settings, channel string, refused, undated int) []string {
+	marked := func(n int) string {
+		return fmt.Sprintf("%s in %s %s replies marked by Work this daemon has no record of", threads(n), channel, map[bool]string{true: "has", false: "have"}[n == 1])
+	}
+	var notes []string
+	stopped := s.EarlierStopped.Format(time.RFC3339Nano)
+	switch {
+	case refused > 0 && s.EarlierStopped.IsZero():
+		notes = append(notes, marked(refused)+": state was not moved here, and none is claimed (restore a backup bundle to continue them, or, if the daemon that posted them has stopped for good, set the entry's earlier_daemon_stopped_at to when it did)")
+	case refused > 0:
+		notes = append(notes, marked(refused)+", posted since earlier_daemon_stopped_at ("+stopped+"): another daemon may still run, and none is claimed (once it has stopped for good, set earlier_daemon_stopped_at to when it did)")
+	}
+	if undated > 0 {
+		notes = append(notes, marked(undated)+", and when they were posted isn't recorded: Slack is asked at the next message there that asks for a conversation")
+	}
+	return notes
 }
 
 func (x *Extension) list() []*source {
@@ -1133,10 +1189,11 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 			}
 		}
 		for _, ch := range chans {
-			if n := x.book.ForeignCount(set.Namespace, ch); n > 0 {
+			refused, undated := x.unclaimable(ctx, set, ch)
+			if refused > 0 {
 				raise(inproc.CheckWarn, "state_not_moved")
-				notes = append(notes, fmt.Sprintf("%s in %s %s replies marked by Work this daemon has no record of: state was not moved here, and none is claimed (restore a backup bundle to continue them)", threads(n), ch, map[bool]string{true: "has", false: "have"}[n == 1]))
 			}
+			notes = append(notes, unclaimableNotes(set, ch, refused, undated)...)
 			if n := unclaimed[ch].BeforeStart; n > 0 {
 				notes = append(notes, fmt.Sprintf("%s in %s began before its start point and %s not claimed (claim_from %s)", threads(n), ch, map[bool]string{true: "is", false: "are"}[n == 1], set.claimFrom()))
 			}

@@ -155,6 +155,12 @@ type ExtensionConfig struct {
 	// keeps it); an RFC 3339 time claims threads begun from then; all
 	// claims any thread reconcile reads.
 	ClaimFrom string `json:"claim_from,omitempty"`
+	// EarlierDaemonStoppedAt is when the daemon that ran the app before this
+	// one stopped for good, its state gone (RFC 3339). A thread it replied in
+	// may then be claimed by a message written after that time, as claim_from
+	// allows, unless a reply by unknown Work was posted since. Without it,
+	// such a thread is never claimed: two daemons would answer in it.
+	EarlierDaemonStoppedAt string `json:"earlier_daemon_stopped_at,omitempty"`
 	// HistoryHours is the reconcile horizon for top-level messages and their
 	// threads (default 336, 14 days).
 	HistoryHours int `json:"history_hours,omitempty"`
@@ -364,8 +370,10 @@ type Settings struct {
 	StartWindow            time.Duration
 	// Claim is ClaimRegistration, ClaimAll or "" with ClaimSince set (an
 	// explicit start point).
-	Claim            string
-	ClaimSince       time.Time
+	Claim      string
+	ClaimSince time.Time
+	// EarlierStopped is earlier_daemon_stopped_at, zero when it isn't set.
+	EarlierStopped   time.Time
 	History, Refresh time.Duration
 	// Reconcile is the entry's own interval (zero: the host's); PageSize
 	// the messages asked for per history or replies call.
@@ -731,6 +739,13 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 			return s, errors.New("slack extension: claim_from must be registration, all or an RFC 3339 time")
 		}
 		s.ClaimSince = t.UTC()
+	}
+	if c.EarlierDaemonStoppedAt != "" {
+		t, err := time.Parse(time.RFC3339, c.EarlierDaemonStoppedAt)
+		if err != nil {
+			return s, errors.New("slack extension: earlier_daemon_stopped_at must be an RFC 3339 time")
+		}
+		s.EarlierStopped = t.UTC()
 	}
 	s.History = 336 * time.Hour
 	if c.HistoryHours != 0 {

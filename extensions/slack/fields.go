@@ -26,6 +26,7 @@ func entryFields() []protocol.FieldDecl {
 		{Name: "bot_user_id"},
 		{Name: "start_window_hours"},
 		{Name: "claim_from", Help: "registration (threads begun since this daemon first registered the channel), all, or an RFC 3339 time", Default: "registration"},
+		{Name: "earlier_daemon_stopped_at", Help: "when an earlier daemon that ran the app stopped for good with its state lost, as an RFC 3339 time: a message written after it may claim a thread that daemon replied in, as claim_from allows. Never set it while that daemon may still run, or both answer"},
 		{Name: "history_hours"},
 		{Name: "refresh_minutes"},
 		{Name: "reconcile_seconds", Help: "this entry's reconcile interval, up to history_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer"},
