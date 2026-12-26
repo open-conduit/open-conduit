@@ -418,10 +418,16 @@ func (x *Extension) readOn(ctx context.Context, e *entry, rec *recovery) error {
 		cursor = rec.back.Cursor
 	}
 	tries, next, err := e.client.hookTries(ctx, e.ingress.Settings().Repo, rec.hook, cursor, rec.since)
+	refused := cursor != "" && (IsStatus(err, http.StatusBadRequest) || IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusUnprocessableEntity))
+	if refused {
+		// Were GitHub to refuse every place, nothing older than one pass would
+		// ever be read, and only this would say so.
+		x.log().Warn("github refused the place reached in reading deliveries back: older ones aren't read yet, and the next read begins again from the newest", "name", e.name, "reached", rec.back.Reached, "error", err.Error())
+	}
 	r := x.own
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if cursor != "" && (IsStatus(err, http.StatusBadRequest) || IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusUnprocessableEntity)) {
+	if refused {
 		// GitHub no longer has the delivery the cursor names. What was found
 		// is sent again, and as since hasn't moved, the next read goes over it
 		// all from the newest: it finds the rest, and that these were sent.

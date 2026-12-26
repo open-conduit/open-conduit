@@ -443,6 +443,14 @@ func TestOnlyDeliveriesGitHubForgetsAreLost(t *testing.T) {
 // again, and the next read goes over it all, so nothing before the place is
 // passed over.
 func TestAPlaceGitHubRefusesIsReadOverAgain(t *testing.T) {
+	// The log says how far the read had got, and speaks of no loss.
+	says := func(t *testing.T, l *lossy, reached time.Time) {
+		t.Helper()
+		log := l.log.String()
+		if strings.Count(log, "github refused the place reached") != 1 || !strings.Contains(log, "reached="+reached.Format("2006-01-02T15:04:05.")) || strings.Contains(log, "are lost") {
+			t.Fatalf("want the place refused at %s, log:\n%s", reached.Format(time.RFC3339), log)
+		}
+	}
 	t.Run("as it forgot the delivery there", func(t *testing.T) {
 		l := newLossy(t, true)
 		l.pass(hookCheckEvery)
@@ -451,9 +459,11 @@ func TestAPlaceGitHubRefusesIsReadOverAgain(t *testing.T) {
 		lost := l.lose("lost", 1)
 		l.arrive(perPass / 2)
 		l.pass(hookCheckEvery)
+		reached := l.x.own.recoveries[l.s.Namespace].back.Reached
 		l.after(deliveriesKept - time.Hour)
 		l.start()
 		l.want(lost...)
+		says(t, l, reached)
 		l.lose("later", 1)
 		l.arrive(1)
 		l.pass(hookCheckEvery)
@@ -470,6 +480,7 @@ func TestAPlaceGitHubRefusesIsReadOverAgain(t *testing.T) {
 		newer := l.lose("newer", 1)
 		l.arrive(1)
 		l.pass(hookCheckEvery)
+		reached := l.x.own.recoveries[l.s.Namespace].back.Reached
 		list := fmt.Sprintf("/repos/octo/widgets/hooks/%d/deliveries", l.fake.Hooks()[0].ID)
 		l.fake.Answer(list, http.StatusUnprocessableEntity)
 		l.pass(redeliverPace)
@@ -479,6 +490,7 @@ func TestAPlaceGitHubRefusesIsReadOverAgain(t *testing.T) {
 		l.pass(hookCheckEvery)
 		l.pass(redeliverPace)
 		l.want(older[0], newer[0])
+		says(t, l, reached)
 	})
 }
 
