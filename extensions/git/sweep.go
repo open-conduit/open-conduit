@@ -23,6 +23,9 @@ const (
 	keptUnreadable  = "unreadable"
 	keptFailed      = "remove_failed"
 	keptSetAside    = "set_aside"
+	// keptNotOwn is a clone that is no longer a repository of its own
+	// (notOwn), so its commits can't be told from another's or saved.
+	keptNotOwn = "not_own_repository"
 )
 
 // spareIdle is how long a workspace no lease or record holds is left before
@@ -36,8 +39,9 @@ const spareIdle = 24 * time.Hour
 // whose owner no record holds, and directories under the provider's root no
 // lease holds at all. The last two must have been idle for a day. It never
 // removes a workspace with uncommitted changes (copied files aside), with
-// commits no remote has, that git can't read, or that a running process
-// uses; those are reported as kept. A clone's commits count on every branch it
+// commits no remote has, that git can't read, that is a clone but no longer a
+// repository of its own, or that a running process uses; those are reported
+// as kept. A clone's commits count on every branch it
 // has. Shared leases (the main checkout) are never touched.
 func (p *Provider) Sweep(ctx context.Context, status extension.ResourceStatusFunc) (extension.ResourceSweepReport, error) {
 	var report extension.ResourceSweepReport
@@ -152,7 +156,7 @@ func (p *Provider) sweepLease(ctx context.Context, ref string, status extension.
 		report.Kept = append(report.Kept, item)
 		return nil
 	}
-	if err := p.removeWorkspace(ctx, l, true); err != nil {
+	if err := p.removeWorkspace(ctx, &l, true); err != nil {
 		l.State, l.Code = stateCleanupFailed, "cleanup_failed"
 		l.Attempts++
 		item.Kept = keptFailed
@@ -192,7 +196,7 @@ func (p *Provider) sweepOrphan(ctx context.Context, ref string, report *extensio
 		report.Kept = append(report.Kept, item)
 		return nil
 	}
-	if err := p.removeWorkspace(ctx, lease{Ref: ref, Mode: mode, Path: path, Checkout: checkout}, true); err != nil {
+	if err := p.removeWorkspace(ctx, &lease{Ref: ref, Mode: mode, Path: path, Checkout: checkout}, true); err != nil {
 		item.Kept = keptFailed
 		report.Kept = append(report.Kept, item)
 		return err
@@ -203,9 +207,17 @@ func (p *Provider) sweepOrphan(ctx context.Context, ref string, report *extensio
 
 // keep says why a spare workspace must stay, or "" when it can go: it has
 // uncommitted changes (files the provider copied in aside), commits no
-// remote has, git can't read it, or a process runs from it (one of the
-// host's own, or one the owner's status says mounts it, a container's).
+// remote has, git can't read it, it is a clone but no longer a repository of
+// its own, or a process runs from it (one of the host's own, or one the
+// owner's status says mounts it, a container's).
 func (p *Provider) keep(ctx context.Context, path string, copied, mounts []string) string {
+	if p.inClone(path) {
+		if why, err := notOwn(path); err != nil {
+			return keptUnreadable
+		} else if why != "" {
+			return keptNotOwn
+		}
+	}
 	if _, err := p.toplevel(ctx, path); err != nil {
 		return keptUnreadable
 	}

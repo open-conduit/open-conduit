@@ -2,11 +2,15 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // identityKeys are the checkout's own commit identity and signing settings,
@@ -144,28 +148,81 @@ func (p *Provider) createClone(ctx context.Context, cfg Config, checkout, versio
 // withoutUserinfo drops a token or password embedded in a remote URL.
 func withoutUserinfo(url string) string { return credentialURL.ReplaceAllString(url, "${1}") }
 
-// validClone reports whether path is a repository of its own: the root of
-// its work tree, with its git directory inside it and no alternates, so
-// nothing it writes lands in another repository. An error means git couldn't
-// say.
+// validClone reports whether path is a clone that can be used again: the root
+// of its work tree, and a repository of its own (notOwn). An error means that
+// couldn't be found out.
 func (p *Provider) validClone(ctx context.Context, path string) (bool, error) {
+	// First, as git gives no answer where .git is a file that leads nowhere.
+	if why, err := notOwn(path); err != nil || why != "" {
+		return false, err
+	}
 	if _, err := p.toplevel(ctx, path); err != nil {
 		return false, unlessNotRepository(err)
 	}
-	common, err := p.git(ctx, path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return false, unlessNotRepository(err)
+	return true, nil
+}
+
+// notOwn says why the clone at path is no longer a repository of its own, ""
+// when it is one or nothing is there. Its .git must be a directory, and what
+// is in it the clone's: with a commondir file, alternates or a link among its
+// objects, git takes another repository's commits for this one's. siteOwn is
+// the same check at a site. It asks the file system and not git, which would
+// follow what it is to find. An error means the file system couldn't say.
+func notOwn(path string) (string, error) {
+	dir := filepath.Join(path, ".git")
+	info, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		if entries, err := os.ReadDir(path); err != nil || len(entries) == 0 {
+			return "", unlessMissing(err)
+		}
+		return "it has no .git", nil
+	case err != nil:
+		return "", err
+	case !info.IsDir():
+		return "its .git is not a directory", nil
 	}
-	got, err := filepath.EvalSymlinks(common)
-	if err != nil {
-		return false, unlessMissing(err)
+	if has, err := present(filepath.Join(dir, "commondir")); err != nil {
+		return "", err
+	} else if has {
+		return "its .git has a commondir file", nil
 	}
-	want, err := filepath.EvalSymlinks(filepath.Join(path, ".git"))
-	if err != nil {
-		return false, unlessMissing(err)
+	var why string
+	objects := filepath.Join(dir, "objects")
+	err = filepath.WalkDir(objects, func(at string, d fs.DirEntry, err error) error {
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return nil // Git packed it meanwhile.
+		case err != nil:
+			return err
+		case d.Type()&fs.ModeSymlink != 0:
+			why = "its .git has a link among its objects"
+		case at == filepath.Join(objects, "info", "alternates"):
+			why = "its .git borrows objects through alternates"
+		default:
+			return nil
+		}
+		return filepath.SkipAll
+	})
+	return why, err
+}
+
+// notOwnError is a clone nothing is saved from, since it is no longer a
+// repository of its own.
+type notOwnError struct{ why string }
+
+func (e *notOwnError) Error() string {
+	return "the clone is no longer a repository of its own: " + e.why
+}
+
+// retainNotOwn retains a clone nothing can be saved from, and logs which and
+// why. Only once that retention is over is it removed.
+func (p *Provider) retainNotOwn(l *lease, why string, retain func(string) error) error {
+	if err := retain(keptNotOwn); err != nil {
+		return err
 	}
-	borrows, err := present(filepath.Join(want, "objects", "info", "alternates"))
-	return got == want && !borrows && err == nil, err
+	p.o.Log(fmt.Sprintf("the clone of work %s is no longer a repository of its own (%s), so its commits aren't saved; it is kept at %s until %s, then removed", l.Owner.WorkID, why, l.Path, l.RetainUntil.Format(time.RFC3339)))
+	return nil
 }
 
 func isClone(l lease) bool {
@@ -176,8 +233,14 @@ func isClone(l lease) bool {
 // commits no remote-tracking branch has, on any of its branches or on a
 // detached HEAD, are fetched into the checkout. Nil means nothing is lost by
 // removing the clone: an error, that git couldn't say or the commits couldn't
-// be kept, so the clone must stay.
+// be kept, so the clone must stay. It is a notOwnError when what is there is
+// no longer the clone's own, and nothing was read from it.
 func (p *Provider) saveClone(ctx context.Context, l lease) error {
+	if why, err := notOwn(l.Path); err != nil {
+		return err
+	} else if why != "" {
+		return &notOwnError{why}
+	}
 	if l.Checkout == "" {
 		return nil
 	}

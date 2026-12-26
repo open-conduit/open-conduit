@@ -58,6 +58,10 @@ IFS=$old
 g() { git -C "$dir" $over "$@"; }
 `
 
+// siteOwn is notOwn as a condition in a script, true in a clone's directory
+// while the clone is a repository of its own.
+const siteOwn = `[ -d .git ] && [ ! -L .git ] && [ ! -e .git/commondir ] && [ ! -e .git/objects/info/alternates ] && [ -z "$(ls -AlR .git/objects 2>/dev/null | sed -n '/^l/{p;q;}')" ]`
+
 // siteBaseline sets, in a script after siteDistrust, snapshot to the version
 // the clone holds, as Provider.snapshot has it, and upstream to the commit the
 // base branch was at when it was last fetched. Either is empty when git can't
@@ -144,7 +148,7 @@ printf '%s\n' "$base"
 	siteScriptInfo = `dir=$1 remote=$2 base=$3
 [ -d "$dir" ] || exit 2
 cd -- "$dir" 2>/dev/null || exit 4
-[ -d .git ] && [ ! -L .git ] && [ ! -e .git/commondir ] && [ ! -e .git/objects/info/alternates ] || {
+` + siteOwn + ` || {
 	[ -n "$(ls -A . 2>&1)" ] || exit 2
 	exit 5
 }
@@ -449,7 +453,7 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 		l.Owner = a.Owner
 		// What it holds is the run's to change from here.
 		l.forgetLook()
-		l.Leaving, l.SiteGone, l.Attempts, l.NextAttempt = false, false, 0, time.Time{}
+		l.Leaving, l.SiteGone, l.RetentionOver, l.Attempts, l.NextAttempt = false, false, false, 0, time.Time{}
 		if err = p.repointAtSite(ctx, cfg, site, &l, log); err != nil {
 			return extension.Resource{}, err
 		}

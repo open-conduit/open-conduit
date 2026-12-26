@@ -64,6 +64,9 @@ type Options struct {
 	// DiskSpace measures free space before a work, fresh or clone workspace
 	// is made (default: the filesystem's own figures).
 	DiskSpace DiskSpaceFunc
+	// Log is told what Reconcile did that an operator may have to act on
+	// (default: nothing).
+	Log func(string)
 }
 
 // Provider implements extension.ResourceProvider.
@@ -119,6 +122,9 @@ func New(o Options) (*Provider, error) {
 	if o.DiskSpace == nil {
 		o.DiskSpace = diskSpace
 	}
+	if o.Log == nil {
+		o.Log = func(string) {}
+	}
 	return &Provider{o: o, locks: map[string]*sync.Mutex{}, stopWithin: killWithin, storeFills: map[string]chan struct{}{}, storeFailed: map[string]time.Time{}}, nil
 }
 
@@ -161,8 +167,9 @@ type lease struct {
 	Code     string `json:"code,omitempty"`
 	Attempts int    `json:"cleanup_attempts,omitempty"`
 	// NextAttempt is when a site lease whose cleanup failed is tried
-	// again (siteBackoff), and RetentionOver that its removal is retention
-	// ending, so it goes whatever it holds.
+	// again (siteBackoff), and RetentionOver that the workspace goes whatever
+	// it holds when its removal is tried again: its retention ended, or a
+	// clone's commits were saved. A run that goes on in it clears it.
 	NextAttempt   time.Time `json:"next_attempt,omitempty"`
 	RetentionOver bool      `json:"retention_over,omitempty"`
 	// Checked is what a site lease's workspace held when it was last
@@ -682,7 +689,7 @@ func (p *Provider) work(ctx context.Context, cfg Config, checkout, mode string, 
 			logf(log, "keeping the existing branch %s (requested %s)", l.Branch, branch)
 		}
 		logf(log, "reusing %s on %s", l.Path, l.Branch)
-		l.Owner = a.Owner
+		l.Owner, l.RetentionOver = a.Owner, false
 	} else {
 		if err = p.makeWay(ctx, ref, mode, checkout, ok, l, log); err != nil {
 			return extension.Resource{}, err
@@ -942,7 +949,7 @@ func (p *Provider) abandon(ctx context.Context, l *lease, log io.Writer, cause e
 	logf(log, "%s", cause)
 	ctx, cancel := afterwards(ctx)
 	defer cancel()
-	if err := p.removeWorkspace(ctx, *l, false); err != nil {
+	if err := p.removeWorkspace(ctx, l, false); err != nil {
 		l.State, l.Code = stateCleanupFailed, "cleanup_failed"
 		_ = p.save(l)
 		logf(log, "couldn't clear the unfinished workspace; it will be removed later")
@@ -964,8 +971,9 @@ func (p *Provider) owned(path string) bool {
 // the checkout's record of a worktree. With save, what was committed there is
 // kept: a worktree's branches are the checkout's, and commits that would go
 // with the workspace, on a clone's branches or a detached HEAD, are first
-// saved into the checkout (saveClone, saveDetached).
-func (p *Provider) removeWorkspace(ctx context.Context, l lease, save bool) error {
+// saved into the checkout (saveClone, saveDetached). Once a clone's are, l
+// says so (RetentionOver), for the caller to save if the removal then fails.
+func (p *Provider) removeWorkspace(ctx context.Context, l *lease, save bool) error {
 	if l.Path == "" || !p.owned(l.Path) {
 		return nil // Shared leases (the main checkout) are never removed.
 	}
@@ -977,19 +985,20 @@ func (p *Provider) removeWorkspace(ctx context.Context, l lease, save bool) erro
 		p.stopWithin(l.Path)
 	}
 	defer p.lock("repo:" + l.Checkout)()
-	if isClone(l) {
+	if isClone(*l) {
 		if !there {
 			return nil
 		}
-		if save {
-			if err := p.saveClone(ctx, l); err != nil {
+		if save && !l.RetentionOver {
+			if err := p.saveClone(ctx, *l); err != nil {
 				return err
 			}
+			l.RetentionOver = true
 		}
 		return os.RemoveAll(l.Path)
 	}
 	if save {
-		if err := p.saveDetached(ctx, l); err != nil {
+		if err := p.saveDetached(ctx, *l); err != nil {
 			return err
 		}
 	}
@@ -1135,7 +1144,16 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 		if l.Site != "" {
 			return p.reconcileAtSite(ctx, &l, retain, report)
 		}
-		if err := p.removeWorkspace(ctx, l, true); err != nil {
+		err := p.removeWorkspace(ctx, &l, true)
+		if broken := (*notOwnError)(nil); errors.As(err, &broken) {
+			if l.State != stateRetained || l.Code != keptNotOwn {
+				return p.retainNotOwn(&l, broken.why, retain)
+			}
+			// It was kept, and reported as this, for its retention time.
+			l.RetentionOver = true
+			err = p.removeWorkspace(ctx, &l, true)
+		}
+		if err != nil {
 			l.State, l.Code = stateCleanupFailed, "cleanup_failed"
 			l.Attempts++
 			report.Attention = append(report.Attention, extension.ResourceLeaseReport{Ref: l.Ref, Mode: l.Mode, State: l.State, Code: l.Code})
