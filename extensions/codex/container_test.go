@@ -311,12 +311,13 @@ func (w askedWorkspace) Acquire(ctx context.Context, r extension.ResourceRequest
 	return w.remadeWorkspace.Acquire(ctx, r)
 }
 
-// TestCodexAllWorkOnAnIssueHasItsBranch: Work a claim started after another
-// asks for the branch the first one had.
-func TestCodexAllWorkOnAnIssueHasItsBranch(t *testing.T) {
+// TestCodexAllWorkOnAnItemHasItsBranch: Work whose context names the item it is
+// on asks for that item's branch.
+func TestCodexAllWorkOnAnItemHasItsBranch(t *testing.T) {
 	f := newFixture(t)
 	r := request("work-b", "exec-b", f.config(map[string]any{"branch": "agent/{key}"}, nil))
 	r.Work.CorrelationKeys = []domain.CorrelationKey{{Source: "linear/eng", ExternalID: "issue/ENG-1/claim/2"}}
+	r.Work.Context = extension.ItemContext("linear.work.v1", "issue/ENG-1")
 	var asked extension.ResourceRequest
 	r.Context.Resources = askedWorkspace{remadeWorkspace{dir: t.TempDir()}, &asked}
 	if res := run(t, f.executor(), r); res.Outcome.Kind == domain.OutcomeFailed {

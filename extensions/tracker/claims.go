@@ -73,21 +73,33 @@ func holderInTx(tx storage.Tx, key domain.CorrelationKey) (domain.Work, error) {
 	return w, nil
 }
 
+// onIssue is the context of Work whose own key is key: the issue it is on,
+// when the key is a reopened generation's or a later claim's and not the
+// issue's own.
+func (r Route) onIssue(key domain.CorrelationKey) domain.Payload {
+	issue, _, ok := ParseIssueKey(key.ExternalID)
+	if item := IssueKey(issue, ""); ok && item != key.ExternalID {
+		return extension.ItemContext(r.Type+".work.v1", item)
+	}
+	return domain.Payload{}
+}
+
 // claim is the decision on an operator's claim of the issue generation the
 // Event names. It overrides labels and match, and starts Work only when none
 // alive has the issue: it never feeds Work that does. A claim says nothing of
 // the issue but its key, so Work that succeeds another is shown as that was.
 func (r Route) claim(in extension.RouteInput) extension.RouteDecision {
-	d := extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), Reason: "claimed by hand"}
+	item := *in.Event.Event.CorrelationKey
+	d := extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), Reason: "claimed by hand", Context: r.onIssue(item)}
 	if in.Work == nil {
 		return d
 	}
 	if !in.Work.State.Terminal() {
 		return extension.Skip("the issue already has Work " + string(in.Work.ID) + " (" + string(in.Work.State) + "); once that has ended it can be claimed again")
 	}
-	item := *in.Event.Event.CorrelationKey
 	d.Successor = true
 	d.AttachKeys = []domain.CorrelationKey{claimKey(item, max(claimOf(*in.Work, item), 1)+1)}
+	d.Context = r.onIssue(d.AttachKeys[0])
 	d.Display = in.Work.Display
 	d.Reason += "; the Work that had it is " + string(in.Work.State)
 	return d

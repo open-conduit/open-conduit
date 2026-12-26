@@ -173,10 +173,16 @@ func TestTrackerReopenedIssueClaimedInItsGeneration(t *testing.T) {
 		if _, claimed := e.workFor(unowned); !ok || claimed {
 			t.Fatalf("the reopened issue has Work: %v; the one on the backlog: %v", ok, claimed)
 		}
+		if got := tracker.Branch(reopened); got != "agent/issue/"+f.key1 {
+			t.Fatalf("the reopened issue's Work has the branch %s", got)
+		}
 		e.cancelWork(reopened.ID)
 		for _, w := range []domain.Work{e.claimAgain(generation, generation+"/claim/2"), e.claimAgain(unowned, unowned)} {
 			e.handBack(w, domain.WorkReady)
 			key, _, _ := tracker.ParseIssueKey(w.CorrelationKeys[0].ExternalID)
+			if got := tracker.Branch(w); got != "agent/issue/"+key {
+				t.Fatalf("the Work on %s has the branch %s", w.CorrelationKeys[0].ExternalID, got)
+			}
 			f.comment(key, "Ada", "Still broken.")
 			e.sync()
 			if got := e.queued(w.ID); !slices.Equal(got, []string{f.typ + ".comment.human"}) {

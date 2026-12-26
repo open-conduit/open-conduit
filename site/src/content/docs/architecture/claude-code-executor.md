@@ -38,7 +38,7 @@ What follows tells the agent which kind of turn it is:
 | A fresh session after a handoff | `<args> handoff` | `## Handoff from your last session`, the note, then `## Since your last turn` and the inputs |
 
 `args` and `branch` are templates of `{key}` (the Work's first correlation key), `{number}` (the first number in it, or the whole key without one) and `{work}` (the Work ID).
-In `branch`, `{key}` leaves out the `/generation/…` and `/claim/…` that a reopened or reclaimed issue's Work has on the end, so all of an issue's Work shares its branch.
+In `branch`, `{key}` is the `item` the [Work's context](../extension-protocol/#work-display-and-wait-descriptions) names, if it names one, so all Work on a reopened or reclaimed Linear or Jira issue shares the issue's branch.
 A project adds to a playbook with `.open-conduit/playbooks/<playbook>.md` in the turn's workspace.
 
 Inputs come in the order they were accepted.

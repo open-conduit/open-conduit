@@ -175,7 +175,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 				return extension.Skip("the issue does not fit this route's match"), nil
 			}
 		}
-		return extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), Reason: "an open issue the labels and its author admit", Display: r.display(p)}, nil
+		return extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), Reason: "an open issue the labels and its author admit", Display: r.display(p), Context: r.onIssue(*e.CorrelationKey)}, nil
 	}
 	switch e.Type {
 	case t.IssueClosed:

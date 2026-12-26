@@ -25,7 +25,7 @@ type Renderer func([]domain.Event) string
 
 var firstNumber = regexp.MustCompile(`\d+`)
 
-// templateVars are the playbook argument/branch template values: {key} is the
+// expand fills the playbook's argument template: {key} is the
 // Work's first correlation key other than its lineage key (domain.SubjectKey), {number} the first number in it (the key when
 // it has none) and {work} the Work ID.
 func expand(template string, w domain.Work) string {
@@ -33,12 +33,20 @@ func expand(template string, w domain.Work) string {
 	if k, ok := domain.SubjectKey(w.CorrelationKeys); ok {
 		key = k.ExternalID
 	}
+	return fill(template, key, w.ID)
+}
+
+func fill(template, key string, work domain.ID) string {
 	number := firstNumber.FindString(key)
 	if number == "" {
 		number = key
 	}
-	return strings.NewReplacer("{key}", key, "{number}", number, "{work}", string(w.ID)).Replace(template)
+	return strings.NewReplacer("{key}", key, "{number}", number, "{work}", string(work)).Replace(template)
 }
+
+// branch is the workspace branch w asks for. Its {key} is the item w is on
+// (extension.ItemOf), so all Work on one item shares the branch.
+func (c Config) branch(w domain.Work) string { return fill(c.Branch, extension.ItemOf(w), w.ID) }
 
 // turnKind is how a turn starts: a session's first, a handoff to a fresh
 // session, or one more turn on events since the last.

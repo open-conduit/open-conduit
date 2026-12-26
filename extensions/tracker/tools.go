@@ -225,10 +225,10 @@ func (b *bound) otherIssue(key string) (string, error) {
 	return key, nil
 }
 
-// Branch is the branch every Work on an issue works on, so one that follows
-// another takes over what it pushed: the executors' `agent/{key}` template
-// (modelprovider.ByItem).
-func Branch(issue string) string { return "agent/" + IssueKey(issue, "") }
+// Branch is the branch w works on: the executors' `agent/{key}` template, whose
+// {key} is the item w is on. So Work that follows other Work on an issue takes
+// over what that pushed.
+func Branch(w domain.Work) string { return "agent/" + extension.ItemOf(w) }
 
 func (t *Tools) context(_ context.Context, b *bound, data json.RawMessage) (any, error) {
 	var in struct{}
@@ -236,7 +236,7 @@ func (t *Tools) context(_ context.Context, b *bound, data json.RawMessage) (any,
 		return nil, err
 	}
 	return map[string]any{"tracker": t.o.Type, "issue": b.issue, "issue_url": b.src.Service.IssueURL(b.issue),
-		"ref": b.src.Service.RefFor(b.issue), "branch": Branch(b.issue), "work": string(b.work.ID), "scope": string(b.work.ScopeID),
+		"ref": b.src.Service.RefFor(b.issue), "branch": Branch(b.work), "work": string(b.work.ID), "scope": string(b.work.ScopeID),
 		"rules": "the repository's CLAUDE.md or AGENTS.md (and any rule skills they list)"}, nil
 }
 

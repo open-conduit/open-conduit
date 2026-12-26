@@ -565,7 +565,7 @@ func (e *Executor) workspace(ctx context.Context, r extension.RunRequest, cfg Co
 		req.Files = []string{additionsFile(cfg.Playbook)}
 	}
 	if cfg.Branch != "" {
-		params, _ := json.Marshal(map[string]string{"branch": expand(cfg.Branch, modelprovider.ByItem(r.Work))})
+		params, _ := json.Marshal(map[string]string{"branch": cfg.branch(r.Work)})
 		req.Params = domain.Payload{Schema: "open-conduit.git.request.v1", Data: params}
 	}
 	return r.Context.Resources.Acquire(ctx, req)

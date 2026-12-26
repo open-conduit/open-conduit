@@ -1520,6 +1520,7 @@ The bundled sources give:
 **Work context.**
 A match that creates Work may carry `context`.
 It becomes the new Work's context: what `read_context` returns, and what an executor reads per Work, such as the [Claude Code executor](../claude-code-executor/)'s `model` from its `models`.
+When a route can start several Works on one item, each under a key of its own, `item` in the context's data names the item (`{"item": "issue/ENG-1"}`), and the executors' `branch` template uses it as `{key}`.
 It applies only to Work the match creates and never changes an existing Work's context.
 
 **Successors.**

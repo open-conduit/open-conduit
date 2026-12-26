@@ -175,6 +175,9 @@ func TestRouteManualClaimAfterFinishedWork(t *testing.T) {
 			if !d.Match || !d.Successor || d.Kind != "linear.issue" || d.Deliver != extension.DeliverRoute || !slices.Equal(d.AttachKeys, []domain.CorrelationKey{{Source: ns, ExternalID: tc.next}}) {
 				t.Fatalf("claim of %s after %s Work on %s: %+v", tc.news, w.State, tc.had, d)
 			}
+			if got := extension.ItemOf(domain.Work{CorrelationKeys: d.AttachKeys, Context: d.Context}); got != "issue/ENG-7" {
+				t.Fatalf("the new Work on %s is on %q", tc.next, got)
+			}
 			if d.Display == nil || d.Display.Title != "Header wobbles" {
 				t.Fatalf("the new Work is shown as %+v", d.Display)
 			}
