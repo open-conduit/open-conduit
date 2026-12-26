@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"strconv"
@@ -23,7 +24,7 @@ type IngressOptions struct {
 	// PageBudget bounds wall time spent on one page before yielding a cursor.
 	PageBudget time.Duration
 	// PushBudget bounds how long a pushed message waits on Slack for its
-	// thread (renewForeign) and its author's name (learnNames), both together
+	// thread (learnForeign) and its author's name (learnNames), both together
 	// and counted from when it came in (default 2s). Slack wants a push
 	// answered within three seconds; the rest is for the host to accept it.
 	PushBudget time.Duration
@@ -67,6 +68,9 @@ type IngressOptions struct {
 	// Posted reports whether an app of one of this daemon's entries posted a
 	// message; nil asks only about the entry's own.
 	Posted func(context.Context, Message) bool
+	// Log is told of a message passed on although its thread couldn't be read
+	// (learnForeign); nil logs nothing.
+	Log *slog.Logger
 }
 
 // Unclaimed is what a channel's last complete reconcile found that no Work
@@ -284,12 +288,11 @@ func (g *Ingress) learnNames(ctx context.Context, obs []extension.Observation, w
 }
 
 // Push normalizes one verified Events API callback. It reads the author's name
-// (learnNames), and for a message that may claim a thread an earlier daemon
-// replied in, that thread, whose record is its one coordination write
-// (renewForeign). Both share PushBudget. The caller must have verified the
-// signature (VerifyDelivery). Retries of one callback share its event ID, and
-// every message's identity is its own observed state, so a retried or
-// overlapping delivery deduplicates.
+// (learnNames), and for a message that may claim a thread partway through, that
+// thread, whose record is its one coordination write (learnForeign). Both share
+// PushBudget. The caller must have verified the signature (VerifyDelivery).
+// Retries of one callback share its event ID, and every message's identity is
+// its own observed state, so a retried or overlapping delivery deduplicates.
 func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.Delivery) (extension.PushResult, error) {
 	var out extension.PushResult
 	if err := g.checkSource(src); err != nil {
@@ -353,7 +356,7 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	if err != nil {
 		return out, err
 	}
-	if err := g.renewForeign(ctx, reading, e.Channel, o); err != nil {
+	if err := g.learnForeign(ctx, reading, e.Channel, o); err != nil {
 		return out, err
 	}
 	out.Observations = []extension.Observation{o}
@@ -361,52 +364,67 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	return out, nil
 }
 
-// renewForeign reads what another daemon has posted by now in the thread of a
-// pushed message that earlier_daemon_stopped_at may let claim it, before the
-// message is passed on. What is recorded may be out of date: no scan reads a
-// thread again once it began before the window, and a record from before the
-// replies' times were kept has none.
+// learnForeign finds out, before a pushed message is passed on, whether another
+// daemon has replied in the thread the message may claim, and records it as
+// reconcile does. No scan may have read the thread: the message can come before
+// the scan does, and none reads one that began before the window and that no
+// Work here owns. A record may be out of date for the same reason, which matters
+// once earlier_daemon_stopped_at may let the thread be claimed. The start point
+// isn't asked: the route goes by the applied config's, and this entry's may wait
+// for a restart.
 //
 // Slack is read under reading, the push's budget, and this daemon's records
-// under ctx. If Slack can't be read in time, a record that has a time stands.
-// One that has none would have the message refused for good, so the delivery
-// fails instead, and Slack makes it again. A thread Slack won't return at all
-// is left to the route.
-func (g *Ingress) renewForeign(ctx, reading context.Context, channel string, o extension.Observation) error {
+// under ctx. If Slack can't be read in time, what is known by then stands, and
+// that includes the part of the thread it did return. With nothing known the
+// message is passed on, because most threads somebody asks the app into are
+// between people, and refusing the delivery would lose or delay each of those.
+// A record that has no time is the exception: it would have the message refused
+// for good, so the delivery fails, and Slack makes it again. A thread Slack
+// won't return at all is left to the route.
+func (g *Ingress) learnForeign(ctx, reading context.Context, channel string, o extension.Observation) error {
 	s := g.Settings()
-	if s.EarlierStopped.IsZero() || g.o.Recorded == nil || g.o.Unowned == nil || g.o.Foreign == nil || !g.asks(o) {
+	var p MessagePayload
+	if g.o.Recorded == nil || g.o.Unowned == nil || g.o.Foreign == nil || json.Unmarshal(o.Event.Data.Data, &p) != nil || !s.Starts(o.Event, p) {
 		return nil
 	}
-	_, thread, _ := ParseThreadKey(o.Event.CorrelationKey.ExternalID)
-	written, _ := TSTime(messageTS(o))
-	last, ok := g.o.Recorded(channel, thread)
-	if !ok || !written.After(s.EarlierStopped) || !last.IsZero() && !s.covers(last) {
-		return nil // no other daemon's, or refused whatever was posted since
+	last, recorded := g.o.Recorded(channel, p.Thread)
+	written, _ := TSTime(p.TS)
+	switch {
+	case recorded && (s.EarlierStopped.IsZero() || !written.After(s.EarlierStopped) || !last.IsZero() && !s.covers(last)):
+		return nil // refused whatever was posted since
+	case !recorded && p.Root && p.Edited == "":
+		return nil // it begins the thread, so nobody has replied yet
 	}
-	unowned, err := g.o.Unowned(ctx, channel, []string{thread})
-	if err != nil || !unowned[thread] {
+	unowned, err := g.o.Unowned(ctx, channel, []string{p.Thread})
+	if err != nil || !unowned[p.Thread] {
 		return err
 	}
 	oldest := ""
 	if !last.IsZero() {
 		oldest = TS(last)
 	}
-	messages, _, err := g.c.Thread(reading, channel, thread, oldest, "")
-	if err != nil {
-		if _, _, refused := unreadable(channel, thread, err); refused || !last.IsZero() {
+	messages, _, unread := g.c.Thread(reading, channel, p.Thread, oldest, "")
+	if unread != nil && recorded && last.IsZero() {
+		// Part of the thread doesn't say when its latest reply was posted.
+		if _, _, refused := unreadable(channel, p.Thread, unread); refused {
 			return nil
 		}
-		return err
+		return unread
 	}
 	marks := Marks{}
 	for _, m := range messages {
 		marks.add(m)
 	}
-	if len(marks) == 0 {
-		return nil
+	var refused []string
+	if len(marks) > 0 {
+		if refused, err = g.o.Foreign(ctx, channel, map[string]Marks{p.Thread: marks}); err != nil {
+			return err
+		}
 	}
-	_, err = g.o.Foreign(ctx, channel, map[string]Marks{thread: marks})
-	return err
+	if unread != nil && len(refused) == 0 && g.o.Log != nil {
+		g.o.Log.Warn("slack message taken without knowing whether another daemon replied in its thread", "namespace", s.Namespace, "channel", channel, "thread", p.Thread, "code", ErrorCode(unread))
+	}
+	return nil
 }
 
 // ---- reconcile ------------------------------------------------------------

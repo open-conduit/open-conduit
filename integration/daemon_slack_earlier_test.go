@@ -14,13 +14,42 @@ import (
 	"github.com/open-conduit/open-conduit/extensions/slack/slacktest"
 )
 
+// slackDrill is a daemon with a stand-in Slack whose channel C0SUPPORT it
+// watches over Socket Mode.
+type slackDrill struct {
+	*drill
+	fake *slacktest.Server
+}
+
+func newSlackDrill(t *testing.T) *slackDrill {
+	t.Helper()
+	fake := slacktest.New("T0TEAM", "xoxb-test")
+	t.Cleanup(fake.Close)
+	fake.AddAppToken("xapp-test")
+	t.Setenv("OC_TEST_SLACK_BOT_TOKEN", "xoxb-test")
+	t.Setenv("OC_TEST_SLACK_APP_TOKEN", "xapp-test")
+	return &slackDrill{drill: newDrill(t), fake: fake}
+}
+
+// answeredElsewhere posts a reply in thread by Work of a daemon nobody here
+// knows.
+func (d *slackDrill) answeredElsewhere(thread string) {
+	d.t.Helper()
+	c, err := sl.NewClient(sl.ConnectionConfig{APIURL: d.fake.URL}, func(context.Context, string) (string, error) { return "xoxb-test", nil }, sl.ClientOptions{})
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	if _, err := c.PostMessage(context.Background(), sl.Post{Channel: "C0SUPPORT", ThreadTS: thread, Text: "still here", Metadata: sl.Marker("another-daemon-work", "x", "i-"+thread)}); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
 // lostDrill is a channel whose daemon's state is gone: it answered a mention
 // in each of three threads and stopped for good. In one, somebody asked again
 // before the time the operator gives for that; in another, a daemon nobody
 // here knows has replied since.
 type lostDrill struct {
-	*drill
-	fake    *slacktest.Server
+	*slackDrill
 	stopped time.Time
 	// plain, late and running are the threads.
 	plain, late, running string
@@ -28,13 +57,9 @@ type lostDrill struct {
 
 func newLostDrill(t *testing.T) *lostDrill {
 	t.Helper()
-	fake := slacktest.New("T0TEAM", "xoxb-test")
-	t.Cleanup(fake.Close)
-	fake.AddAppToken("xapp-test")
-	t.Setenv("OC_TEST_SLACK_BOT_TOKEN", "xoxb-test")
-	t.Setenv("OC_TEST_SLACK_APP_TOKEN", "xapp-test")
 	now := time.Now()
-	d := &lostDrill{drill: newDrill(t), fake: fake, stopped: now.Add(-2 * time.Hour).UTC().Truncate(time.Second)}
+	d := &lostDrill{slackDrill: newSlackDrill(t), stopped: now.Add(-2 * time.Hour).UTC().Truncate(time.Second)}
+	fake := d.fake
 	fake.SetClock(now.Add(-4 * time.Hour))
 	fake.Join("C0SUPPORT", "UBOB")
 	for _, thread := range []*string{&d.plain, &d.late, &d.running} {
@@ -53,13 +78,7 @@ func newLostDrill(t *testing.T) *lostDrill {
 	fake.SetClock(now.Add(-3 * time.Hour))
 	fake.Reply("C0SUPPORT", d.late, "UALICE", "<@UBOT> are you there?")
 	fake.SetClock(now.Add(-time.Hour))
-	c, err := sl.NewClient(sl.ConnectionConfig{APIURL: fake.URL}, func(context.Context, string) (string, error) { return "xoxb-test", nil }, sl.ClientOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.PostMessage(context.Background(), sl.Post{Channel: "C0SUPPORT", ThreadTS: d.running, Text: "still here", Metadata: sl.Marker("another-daemon-work", "x", "i-running")}); err != nil {
-		t.Fatal(err)
-	}
+	d.answeredElsewhere(d.running)
 	return d
 }
 
@@ -79,14 +98,14 @@ func (d *lostDrill) write(stopped *time.Time) {
 }
 
 // replies waits until thread has n replies by agents.
-func (d *lostDrill) replies(thread string, n int) {
+func (d *slackDrill) replies(thread string, n int) {
 	d.t.Helper()
 	d.until("the replies in thread "+thread, 30*time.Second, func() bool { return len(d.fake.AgentReplies("C0SUPPORT", thread)) == n })
 }
 
 // say posts a message in thread now, sends it over the socket and waits until
 // it is taken, and returns its Event's ID.
-func (d *lostDrill) say(thread, text string) string {
+func (d *slackDrill) say(thread, text string) string {
 	d.t.Helper()
 	d.until("socket connected", 30*time.Second, func() bool { return d.fake.SocketsOpen() == 1 })
 	d.fake.SetClock(time.Now().Add(-time.Second))
@@ -103,7 +122,7 @@ func (d *lostDrill) say(thread, text string) string {
 }
 
 // refused is why the route started nothing for an Event.
-func (d *lostDrill) refused(event string) string {
+func (d *slackDrill) refused(event string) string {
 	d.t.Helper()
 	var why []string
 	d.until("the message routed", 30*time.Second, func() bool {
@@ -120,7 +139,7 @@ func (d *lostDrill) refused(event string) string {
 	return strings.Join(why, "\n")
 }
 
-func (d *lostDrill) works() []client.Work {
+func (d *slackDrill) works() []client.Work {
 	d.t.Helper()
 	page, err := d.c.Works(context.Background(), url.Values{"scope_id": {"support"}})
 	if err != nil {
@@ -131,7 +150,7 @@ func (d *lostDrill) works() []client.Work {
 
 // scanned waits until the entry's first scan has ended, and returns the slack
 // check.
-func (d *lostDrill) scanned() (client.Check, string) {
+func (d *slackDrill) scanned() (client.Check, string) {
 	d.t.Helper()
 	var c client.Check
 	d.until("the first scan", 30*time.Second, func() bool {
@@ -228,4 +247,73 @@ func TestDaemonSlackLearnsThatTheEarlierDaemonIsGone(t *testing.T) {
 		t.Errorf("the setting waits for a restart\n%s", items)
 	}
 	d.answersInPlain()
+}
+
+// watch starts the daemon with claim_from all and a day's history.
+func (d *slackDrill) watch() {
+	d.t.Helper()
+	cfg := slackDaemonConfigWith(d.fake.URL, map[string]any{"start": "mention", "claim_from": "all", "history_hours": 24})
+	if err := os.WriteFile(d.config, cfg, 0o600); err != nil {
+		d.t.Fatal(err)
+	}
+	d.start("")
+}
+
+// leaves mentions the app in a thread another daemon answered, and checks that
+// this one starts nothing for it and that the trace says why.
+func (d *slackDrill) leaves(thread string) {
+	d.t.Helper()
+	had := len(d.works())
+	if why := d.refused(d.say(thread, "<@UBOT> and now?")); !strings.Contains(why, "replies marked by Work this daemon has no record of") {
+		d.t.Errorf("a mention in thread %s, which another daemon answered: %q", thread, why)
+	}
+	d.settle()
+	if works, n := len(d.works()), len(d.fake.AgentReplies("C0SUPPORT", thread)); works != had || n != 1 {
+		d.t.Fatalf("%d Work made and %d replies in thread %s, want none and the other daemon's alone", works-had, n, thread)
+	}
+}
+
+// A mention pushed in a thread that began before the window, which no scan
+// reads, is answered only when no other daemon has replied there. That holds
+// with claim_from all, and Slack refusing to say doesn't leave people without
+// an answer (#1763).
+func TestDaemonSlackReadsAnOldThreadBeforeAnsweringThere(t *testing.T) {
+	d := newSlackDrill(t)
+	d.fake.SetClock(time.Now().Add(-30 * time.Hour))
+	d.fake.Join("C0SUPPORT", "UBOB")
+	var threads []string // another daemon's, then two between people
+	for range 3 {
+		thread := d.fake.Post("C0SUPPORT", "UALICE", "The printer is down")
+		d.fake.Reply("C0SUPPORT", thread, "UBOB", "Same here")
+		threads = append(threads, thread)
+	}
+	d.answeredElsewhere(threads[0])
+	d.watch()
+	d.scanned()
+	if n := d.fake.Calls("conversations.replies"); n != 0 {
+		t.Fatalf("the scan read %d threads, want none this old", n)
+	}
+	d.leaves(threads[0])
+	d.say(threads[1], "<@UBOT> can you help?")
+	d.replies(threads[1], 1)
+	d.fake.RateLimit("conversations.replies", 600, 1)
+	d.say(threads[2], "<@UBOT> can you help?")
+	d.replies(threads[2], 1)
+	d.settle()
+	if works := d.works(); len(works) != 2 {
+		t.Fatalf("%d Work, want one for each thread between people", len(works))
+	}
+}
+
+// The same goes for a thread inside the window when the mention is pushed
+// before the first scan has reached it (#1763).
+func TestDaemonSlackReadsAThreadTheFirstScanHasNotReached(t *testing.T) {
+	d := newSlackDrill(t)
+	d.fake.SetClock(time.Now().Add(-time.Hour))
+	d.fake.Join("C0SUPPORT", "UBOB")
+	thread := d.fake.Post("C0SUPPORT", "UALICE", "<@UBOT> can you help?")
+	d.answeredElsewhere(thread)
+	d.fake.RateLimit("conversations.history", 3600, 1<<20)
+	d.watch()
+	d.leaves(thread)
 }
