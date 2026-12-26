@@ -21,12 +21,12 @@ import (
 )
 
 // The files people attach to a thread's messages (issue #1583). A message's
-// Event keeps a file's ID and name and nothing more: Slack may push a message
-// with only its files' IDs (in a channel shared with another workspace), while
-// a read of the thread has all of them, so more in the Event would make one
-// message two observations. Whether a file can be read, and where from, is
-// taken from the thread when a tool is called. That read is also what holds
-// slack.file to the files of a thread the Work holds.
+// Event keeps a file's ID and name, or that Slack can't find it, and nothing
+// more: Slack may push a message with only its files' IDs (in a channel shared
+// with another workspace), while a read of the thread has all of them, so more
+// in the Event would make one message two observations. Whether a file can be
+// read, and where from, is taken from the thread when a tool is called. That
+// read is also what holds slack.file to the files of a thread the Work holds.
 
 // MaxDownload bounds a file slack.file saves: what fits in the time a client
 // gives one call, on an ordinary connection.
@@ -48,6 +48,10 @@ type SharedFile struct {
 	// Mode is how Slack keeps the file: hosted, snippet or external, say, or
 	// modeDeleted or modeHidden for one it no longer gives.
 	Mode string `json:"mode,omitempty"`
+	// Access is accessNotFound for a file Slack can't find, which it gives with
+	// no mode, name or URL. It also has a value for a pushed file whose details
+	// have to be asked for (check_file_info, in a shared channel).
+	Access string `json:"file_access,omitempty"`
 	// IsExternal is that the file is kept outside Slack, at URLPrivate.
 	IsExternal         bool   `json:"is_external,omitempty"`
 	URLPrivate         string `json:"url_private,omitempty"`
@@ -60,7 +64,16 @@ const (
 	// and of one older than a free workspace shows.
 	modeDeleted = "tombstone"
 	modeHidden  = "hidden_by_limit"
+	// accessNotFound is what Slack sent for a file that had been deleted (issue
+	// #1601). It doesn't document the value, so a file the app may not see could
+	// have it too.
+	accessNotFound = "file_not_found"
 )
+
+// inEvent is what a message's Event keeps of f.
+func (f SharedFile) inEvent() File {
+	return File{ID: f.ID, Name: f.Name, NotFound: f.Access == accessNotFound || f.Mode == modeDeleted}
+}
 
 // errNotTheFile means Slack answered a download with something else: a
 // sign-in page, which is how it refuses a token.
@@ -97,7 +110,9 @@ const signedFileHost = "slack-files.com"
 // files-origin (issue #1601), and others report the same for files the token
 // may read: files-origin then wants the token again, which net/http drops
 // between hosts, and signedFileHost wants none. A redirect anywhere else isn't
-// followed: it is to a sign-in page, which could pass for a text file.
+// followed: it is to a sign-in page, which could pass for a text file. A token
+// without FilesReadScope was seen to get one, to the workspace's own address,
+// from both hosts.
 func (c *Client) followFile(token string) func(*http.Request, []*http.Request) error {
 	return func(next *http.Request, via []*http.Request) error {
 		api, err := url.Parse(c.api)
@@ -218,6 +233,8 @@ func (t *Tools) whyUnread(c *Client, f SharedFile, lacks bool) *unread {
 	switch limit := t.maxDownload(); {
 	case f.Mode == modeDeleted:
 		return &unread{"file_deleted", "it was deleted"}
+	case f.Access == accessNotFound:
+		return &unread{"file_not_found", "Slack no longer has it, or the app can't see it: it may have been deleted"}
 	case f.Mode == modeHidden:
 		return &unread{"file_hidden", "Slack hides it, as it is older than the workspace's plan shows"}
 	case f.IsExternal || f.Mode == modeExternal:

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -220,6 +221,62 @@ func TestSlackThreadSaysWhyAFileCannotBeRead(t *testing.T) {
 	a.auth.Operations = []string{sl.OpThread}
 	if v := a.shown()[fine]; v.Read != "" || !strings.Contains(v.Unreadable, "aren't granted slack.file") {
 		t.Errorf("not granted: %+v", v)
+	}
+}
+
+// TestSlackDeletedFileIsSaidToBeGone: once a file is deleted, slack.thread and
+// slack.file say Slack no longer has it. The message, which Slack then sends
+// again unmarked, doesn't reach its conversation twice, by push or by scan, and
+// its history keeps both versions. One whose file was deleted before anyone here
+// saw it still starts a conversation.
+func TestSlackDeletedFileIsSaidToBeGone(t *testing.T) {
+	e := newSlackEnv(t, "", sl.IngressOptions{})
+	root := e.fake.Post(slChannel, slAlice, "What does this say?")
+	pdf := e.fake.Attach(slChannel, root, "report.pdf", "application/pdf", []byte("%PDF-1.7"))
+	unseen := e.fake.Post(slChannel, slBob, "And this?")
+	early := e.fake.Attach(slChannel, unseen, "draft.pdf", "application/pdf", []byte("%PDF-1.7"))
+	e.fake.DeleteFile(slChannel, unseen, early)
+	e.sync()
+	if code := e.deliver(e.fake.MessageEvent(slChannel, root)); code != http.StatusOK {
+		t.Fatalf("the message: %d", code)
+	}
+	e.route()
+	w, ok := e.workFor(root)
+	if !ok {
+		t.Fatal("no conversation")
+	}
+
+	e.fake.DeleteFile(slChannel, root, pdf)
+	e.sync()
+	if code := e.deliver(e.fake.ChangedEvent(slChannel, root)); code != http.StatusOK {
+		t.Fatalf("the message without its file: %d", code)
+	}
+	e.route()
+	e.reconcile()
+	e.route()
+	if q := e.queued(w.ID); len(q) != 1 {
+		t.Fatalf("the conversation is given %v, want the message once", q)
+	}
+	var versions []bool
+	for _, a := range e.events(sl.TypeMessageHuman) {
+		if a.RoutedWorkID == w.ID {
+			versions = append(versions, a.Event.Revises)
+		}
+	}
+	if !slices.Equal(versions, []bool{false, true}) {
+		t.Fatalf("the Work's history has versions that revise %v, want the message and its change", versions)
+	}
+	other, ok := e.workFor(unseen)
+	if !ok || len(e.queued(other.ID)) != 1 {
+		t.Fatal("a message first seen without its file started no conversation")
+	}
+
+	a := newSlFileTools(t, e, root, slArtifacts(t), sl.OpThread, sl.OpFile)
+	if v := a.shown()[pdf]; v.Read != "" || !strings.Contains(v.Unreadable, "Slack no longer has it") || !strings.Contains(v.Unreadable, "may have been deleted") {
+		t.Errorf("slack.thread: %+v", v)
+	}
+	if code := a.refused(pdf); code != "file_not_found" || e.fake.Downloads(pdf) != 0 {
+		t.Errorf("slack.file: %s, served %d times", code, e.fake.Downloads(pdf))
 	}
 }
 

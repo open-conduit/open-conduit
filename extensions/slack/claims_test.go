@@ -300,8 +300,9 @@ func TestPushReadsAThreadBeforeItIsClaimed(t *testing.T) {
 }
 
 // A new thread's first message costs no read, since nobody can have replied. An
-// edit of it can come after somebody has.
-func TestPushReadsAThreadForItsFirstMessageOnlyOnceEdited(t *testing.T) {
+// edit of it can come after somebody has, and so can the loss of its file, which
+// Slack doesn't mark as an edit.
+func TestPushReadsAThreadForItsFirstMessageOnlyOnceChanged(t *testing.T) {
 	var found []string
 	f := newFixture(t, "", slack.IngressOptions{
 		Recorded: func(string, string) (time.Time, bool) { return time.Time{}, false },
@@ -323,6 +324,19 @@ func TestPushReadsAThreadForItsFirstMessageOnlyOnceEdited(t *testing.T) {
 	f.sync()
 	if f.push(f.fake.ChangedEvent(chanA, root)); !slices.Equal(found, []string{root}) {
 		t.Fatalf("found %v for an edit of a message another daemon answered, want %s", found, root)
+	}
+	found = nil
+	other := f.fake.Post(chanA, alice, "what is this?")
+	file := f.fake.Attach(chanA, other, "a.pdf", "application/pdf", []byte("%PDF-1.7"))
+	f.sync()
+	if f.push(f.fake.MessageEvent(chanA, other)); len(found) != 0 {
+		t.Fatal("the thread was read for the message that begins it, with a file")
+	}
+	f.fake.AppReply(chanA, other, botUser, "B0APP", "answer", slack.Marker("w-elsewhere", "x", "i2"))
+	f.fake.DeleteFile(chanA, other, file)
+	f.sync()
+	if f.push(f.fake.ChangedEvent(chanA, other)); !slices.Equal(found, []string{other}) {
+		t.Fatalf("found %v for the lost file of a message another daemon answered, want %s", found, other)
 	}
 }
 

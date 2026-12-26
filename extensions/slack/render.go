@@ -59,7 +59,7 @@ func renderEvent(e domain.Event, unreadable func() string) (string, bool) {
 			text = quoted(text)
 		}
 		if len(p.Files) > 0 {
-			text += "\n\n" + filesNote(p, unreadable())
+			text += "\n\n" + filesNote(p, unreadable)
 		}
 		return fmt.Sprintf("### %s by %s (%s%s; reply with `%s`)\n%s", where, who, at, edited, replyCall(p.Thread), text), true
 	case TypeMessageRemoved:
@@ -69,29 +69,53 @@ func renderEvent(e domain.Event, unreadable func() string) (string, bool) {
 }
 
 // filesNote tells the agent that it sees no more of a message's files than
-// their names, and how to read them or why it can't.
-func filesNote(p MessagePayload, unreadable string) string {
-	only, one, them := "You see only the file's name", "it", "it shows"
+// their names, and how to read them or why it can't, and which files Slack
+// can't find. unreadable is as for renderEvent, asked only for a file Slack may
+// still have.
+func filesNote(p MessagePayload, unreadable func() string) string {
+	var calls []string
+	for _, f := range p.Files {
+		if !f.NotFound {
+			calls = append(calls, "`"+fileCall(p.Thread, f.ID)+"`")
+		}
+	}
+	lost, which := "", "the file"
 	if len(p.Files) > 1 {
+		which = "one of the files"
+	}
+	switch n := len(p.Files) - len(calls); {
+	case n == 1:
+		lost = "Slack no longer has " + which + ", or the app can't see it: it may have been deleted. If you need it, ask for it again."
+	case n > 1:
+		lost = fmt.Sprintf("Slack no longer has %d of the files, or the app can't see them: they may have been deleted. If you need them, ask for them again.", n)
+	}
+	if len(calls) == 0 {
+		return lost
+	}
+	if lost != "" {
+		lost = "\n\n" + lost
+	}
+	only, one, them := "You see only the file's name", "it", "it shows"
+	if len(calls) > 1 {
 		only, one, them = "You see only the files' names", "one", "they show"
 	}
-	if unreadable != "" {
-		return only + ", and can't read more: " + unreadable + ". Ask what " + them + " rather than guess."
+	if why := unreadable(); why != "" {
+		return only + ", and can't read more: " + why + ". Ask what " + them + " rather than guess." + lost
 	}
-	calls := make([]string, 0, len(p.Files))
-	for _, f := range p.Files {
-		calls = append(calls, "`"+fileCall(p.Thread, f.ID)+"`")
-	}
-	return only + ". To read " + one + ", save it with " + strings.Join(calls, " or ") + " and open it. If you can't, ask what it shows rather than guess."
+	return only + ". To read " + one + ", save it with " + strings.Join(calls, " or ") + " and open it. If you can't, ask what it shows rather than guess." + lost
 }
 
 // fileName is what a message's file goes by: a push from a channel shared with
-// another workspace may leave the name out.
+// another workspace may leave the name out, and Slack does for a file it can't
+// find.
 func fileName(f File) string {
-	if f.Name == "" {
-		return "a file with no name given"
+	switch {
+	case f.Name != "":
+		return f.Name
+	case f.NotFound:
+		return "a file Slack can't find"
 	}
-	return f.Name
+	return "a file with no name given"
 }
 
 // replyCall is the call that answers in a thread. It names the thread: a
