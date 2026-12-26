@@ -41,7 +41,8 @@ type Config struct {
 	// Asks says which statuses leave the Work with a person and for what,
 	// over the playbooks' own (modelprovider.DefaultAsks).
 	Asks modelprovider.Asks `json:"asks,omitempty"`
-	// Branch and WorkspaceMode are the workspace request.
+	// Branch and WorkspaceMode are the workspace request. Branch's {key} is
+	// the item's own (modelprovider.ByItem).
 	Branch        string `json:"branch,omitempty"`
 	WorkspaceMode string `json:"workspace_mode,omitempty"`
 	// Dir is an absolute folder a workspace-free binding's sessions run in.

@@ -156,9 +156,6 @@ type bound struct {
 	// admits is who the entry admits as the config stands now, which the
 	// route reads too, so a view and the route agree about an author.
 	admits func(kind string) bool
-	// external is the Work's correlation external ID (generation included),
-	// which names its branch: claude-code's `agent/{key}` template.
-	external string
 }
 
 func (t *Tools) bind(ctx context.Context, a extension.Authority) (*bound, error) {
@@ -189,7 +186,7 @@ func (t *Tools) bind(ctx context.Context, a extension.Authority) (*bound, error)
 				if now, ok := (Route{Type: t.o.Type}).settingsFor(scope, k.Source); ok {
 					admits = now.Admits
 				}
-				return &bound{a: a, work: w, src: s, issue: key, external: k.ExternalID, admits: admits}, nil
+				return &bound{a: a, work: w, src: s, issue: key, admits: admits}, nil
 			}
 		}
 	}
@@ -228,13 +225,18 @@ func (b *bound) otherIssue(key string) (string, error) {
 	return key, nil
 }
 
+// Branch is the branch every Work on an issue works on, so one that follows
+// another takes over what it pushed: the executors' `agent/{key}` template
+// (modelprovider.ByItem).
+func Branch(issue string) string { return "agent/" + IssueKey(issue, "") }
+
 func (t *Tools) context(_ context.Context, b *bound, data json.RawMessage) (any, error) {
 	var in struct{}
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
 	return map[string]any{"tracker": t.o.Type, "issue": b.issue, "issue_url": b.src.Service.IssueURL(b.issue),
-		"ref": b.src.Service.RefFor(b.issue), "branch": "agent/" + b.external, "work": string(b.work.ID), "scope": string(b.work.ScopeID),
+		"ref": b.src.Service.RefFor(b.issue), "branch": Branch(b.issue), "work": string(b.work.ID), "scope": string(b.work.ScopeID),
 		"rules": "the repository's CLAUDE.md or AGENTS.md (and any rule skills they list)"}, nil
 }
 

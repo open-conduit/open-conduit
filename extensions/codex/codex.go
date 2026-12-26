@@ -316,7 +316,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 			req.Files = []string{additionsFile(cfg.Playbook)}
 		}
 		if cfg.Branch != "" {
-			params, _ := json.Marshal(map[string]string{"branch": expand(cfg.Branch, r.Work)})
+			params, _ := json.Marshal(map[string]string{"branch": expand(cfg.Branch, modelprovider.ByItem(r.Work))})
 			req.Params = domain.Payload{Schema: "open-conduit.git.request.v1", Data: params}
 		}
 		res, err := r.Context.Resources.Acquire(ctx, req)
