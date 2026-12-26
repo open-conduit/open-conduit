@@ -60,8 +60,8 @@ Each of those is left out of the new Scope, and the rest are accepted.
   To carry on in the new Scope, reopen the issue or start a new thread.
   Work left behind by a version that didn't end it is ended when the daemon next starts.
 - **You are told before you apply.**
-  `open-conduit config check` lists the Work an apply would end, whether or not the daemon is running.
-  `open-conduit config validate` gives it as `ends_work`, and `open-conduit config apply` prints it and carries on.
+  `open-conduit config check` lists the Work an apply to this machine's daemon would end, whether or not it is running.
+  `open-conduit config validate` gives it as `ends_work`, for whichever daemon you have selected, and `open-conduit config apply` prints it and carries on.
   Each entry's extension says which sources the entry reads.
   An installed extension whose manifest doesn't declare [`sources`](../extension-protocol/#what-validate-answers) can't say, so its Work isn't listed.
 - Work that another source started but that also hears from the moved one, such as a Slack thread whose agent opened a pull request, isn't ended.

@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/client"
@@ -110,8 +114,7 @@ func TestConfigOffline(t *testing.T) {
 }
 
 // config check lists the Work an apply would end from a stopped daemon's state,
-// and is still a pass when it can't tell. The state here says nothing about a
-// daemon named some other way.
+// and is still a pass when it can't tell.
 func TestConfigCheckListsEndedWork(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "config.json"), []byte("{}"), 0o600); err != nil {
@@ -146,7 +149,58 @@ func TestConfigCheckListsEndedWork(t *testing.T) {
 	if out, msg, code := run("config", "check"); code != 0 || out != "valid\n" || !strings.Contains(msg, "could not tell which unfinished Work applying this config would end: held") {
 		t.Fatalf("it can't tell: %d %q %q", code, out, msg)
 	}
-	if out, msg, code := run("--socket", "elsewhere.sock", "config", "check"); code != 0 || out != "valid\n" || !strings.Contains(msg, "could not tell") || asked != 0 {
-		t.Fatalf("another daemon that is down: %d %q %q, asked %d times", code, out, msg, asked)
+}
+
+// config check is about this machine's config file, so it asks nothing of a
+// daemon that a profile, a flag or the environment names, and nothing of the
+// state here on that daemon's behalf. It says which command does ask.
+func TestConfigCheckAsksOnlyThisMachinesDaemon(t *testing.T) {
+	dir, err := os.MkdirTemp("", "oc-check-") // Short enough for a socket's path.
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "s")
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int64
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	})}
+	go func() { _ = server.Serve(l) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	for name, c := range map[string]struct {
+		cli  string
+		env  map[string]string
+		args []string
+	}{
+		"profile":     {cli: `{"current":"there","profiles":{"there":{"endpoint":"unix://` + socket + `","token_env":"THERE_TOKEN"}}}`},
+		"flag":        {args: []string{"--socket", socket}},
+		"environment": {env: map[string]string{"OPEN_CONDUIT_ENDPOINT": "unix://" + socket}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newProfileFixture(t, c.cli)
+			f.env["THERE_TOKEN"], f.env["OPEN_CONDUIT_TOKEN"], f.env["OPEN_CONDUIT_CONFIG"] = "oc-there", "oc-there", "config.json"
+			maps.Copy(f.env, c.env)
+			path := filepath.Join(f.root, "config.json")
+			if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			requests.Store(0)
+			asked := 0
+			var out, errOut bytes.Buffer
+			code := RunOperator("test", "abc", append(c.args, "config", "check"), Env{Getenv: func(k string) string { return f.env[k] }, Cwd: f.root,
+				State: &StateOps{EndsWork: func(context.Context, string, string, []byte) ([]client.EndedWork, error) { asked++; return nil, nil }}}, &out, &errOut)
+			if n := requests.Load(); n != 0 || asked != 0 {
+				t.Errorf("it asked the other daemon %d times and the state here %d times", n, asked)
+			}
+			if code != 0 || out.String() != "valid\n" || !strings.Contains(errOut.String(), "open-conduit config validate "+path) {
+				t.Errorf("check: %d %q %q", code, out.String(), errOut.String())
+			}
+		})
 	}
 }

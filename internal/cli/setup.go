@@ -636,8 +636,13 @@ func (o *operator) localConfig(args []string) (int, bool) {
 // checkEnds prints the unfinished Work that applying the valid config at path
 // would end, as config apply does: the running daemon's, or a stopped one's from
 // its state. The config is valid either way, so not being able to tell is only
-// said.
+// said. The file is this machine's daemon's, so a daemon the CLI is pointed at
+// instead isn't asked: its Work has nothing to do with the file.
 func (o *operator) checkEnds(path string, data []byte) {
+	if !o.localDaemon() {
+		fmt.Fprintf(o.errOut, "open-conduit: this check asks nothing of the daemon you have selected; to see which unfinished Work applying this config there would end, run: open-conduit config validate %s\n", path)
+		return
+	}
 	cx, cancel := ctx()
 	defer cancel()
 	var ends []client.EndedWork
@@ -647,7 +652,7 @@ func (o *operator) checkEnds(path string, data []byte) {
 		v, err = c.ValidateConfig(cx, data)
 		ends = v.EndsWork
 	}
-	if _, down := daemonDown(err); down && o.localDaemon() {
+	if _, down := daemonDown(err); down {
 		if o.env.State == nil || o.env.State.EndsWork == nil {
 			return
 		}
