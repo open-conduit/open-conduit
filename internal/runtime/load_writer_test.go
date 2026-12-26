@@ -30,8 +30,8 @@ import (
 // backup, new dependencies on the whole history, live Work with OC_LOAD_ATTEMPTS
 // (480) finished attempts between them, scans of a source with
 // OC_LOAD_ITEMS (3,000) items and 97,000 records of what it brought before,
-// webhook deliveries, toolbelt calls (git's sign-in included) and finishing runs all at once for
-// OC_LOAD_SECONDS (40). It fails when a write holds the database for a second,
+// webhook deliveries, toolbelt calls (git's sign-in included), the sweep of 8,400 calls' records and
+// finishing runs all at once for OC_LOAD_SECONDS (40). It fails when a write holds the database for a second,
 // a call isn't answered in ten, or a finished run takes five to end. It is a
 // measurement of its host, so it runs by hand: make load-writer.
 func TestLoadWriter(t *testing.T) {
@@ -80,6 +80,7 @@ func TestLoadWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seedCalls(t, filepath.Join(dir, "conduit.db"), ref.ExecutionID, f.Clock.Now(), 7000)
 	const finishing = 40
 	var runs []domain.LeaseRef
 	for i := range finishing {
@@ -143,6 +144,7 @@ func TestLoadWriter(t *testing.T) {
 	})
 	loop("retention sweep", time.Second, func(int) error { _, err := s.SweepRetention(ctx, 100); return err })
 	loop("compaction", time.Second, func(int) error { _, err := store.Reclaim(ctx, 4<<20); return err })
+	loop("toolbelt sweep", time.Second, func(int) error { _, err := belt.SweepToolbelt(ctx, 24*time.Hour, 100); return err })
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -293,6 +295,23 @@ func seedLedger(t *testing.T, path string, source extension.Source, n int) {
 	defer db.Close()
 	if _, err = db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO kv(namespace,key,value)
 		SELECT ?, iif(i%2, 'identity/', 'delivery/')||printf('%064d',i), CAST(printf('%0300d',i) AS BLOB) FROM n`, n, "core.ingress."+runtime.Identity(source.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// seedCalls records n calls execution made a week ago, each with an answer of
+// 2 KB, and a fifth as many of an execution that is gone.
+func seedCalls(t *testing.T, path string, execution domain.ID, now time.Time, n int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=synchronous(OFF)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1<?) INSERT INTO kv(namespace,key,value)
+		SELECT 'core.toolbelt.requests', lower(hex(randomblob(32))), CAST(json_object('Hash','seeded','Execution',iif(i<?,?,'gone'),'At',?,
+		'Result',json_object('Output',json_object('Schema','fixture.read.v1','Data',json_object('text',?)))) AS BLOB) FROM n`,
+		n+n/5, n, string(execution), now.Add(-7*24*time.Hour).Format(time.RFC3339), strings.Repeat("x", 2<<10)); err != nil {
 		t.Fatal(err)
 	}
 }

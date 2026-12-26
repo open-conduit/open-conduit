@@ -61,6 +61,10 @@ func HoldForCapacity(ctx context.Context, s *Scheduler, ref domain.LeaseRef, r *
 	return s.holdForCapacity(ctx, ref, r)
 }
 
+// MemArtifacts is an artifact store in memory. It gives the same content the
+// same ID, so a test must not send the same twice.
+func MemArtifacts() storage.Artifacts { return &memArtifacts{content: map[string][]byte{}} }
+
 // GuardedArtifacts is a with Delete going through the release claim, as
 // scrubbing uses it.
 func GuardedArtifacts(s *Scheduler, a storage.Artifacts) storage.Artifacts {
