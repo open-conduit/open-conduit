@@ -139,7 +139,8 @@ func (d *daemon) startBackups(name string, db storage.Database) error {
 	}
 	if len(times) > 0 {
 		if local := times[len(times)-1].Add(d.o.BackupInterval); local.After(next) {
-			next = local
+			// A bundle newer than the schedule ends any wait it records.
+			next, r.Deferred = local, time.Time{}
 		}
 	}
 	scheduled := !next.IsZero()
@@ -202,15 +203,16 @@ func (d *daemon) storeShipDue(ctx context.Context) {
 // planBackup records the backup's due time. One already overdue at a start
 // (its stored or local schedule has passed) is put off until the first
 // request or backupStartGrace, whichever is first; once that has passed it
-// runs at once, and the log says why. A daemon that never scheduled one takes
-// its first at once.
+// runs at once, and the log says why. A start within that grace goes on with
+// it, first request included. A daemon that never scheduled one takes its
+// first at once.
 func (d *daemon) planBackup(ctx context.Context, r dutyRecord, scheduled bool) error {
 	b := &d.backups
 	now := d.now()
 	r.NextDue = b.next
 	//duty:backup
 	if !scheduled || now.Before(b.next) {
-		r.Deferred = time.Time{}
+		b.deferred = !r.Deferred.IsZero() && b.next.Equal(r.Deferred.Add(backupStartGrace))
 		d.setDuty(ctx, dutyBackup, r)
 		return nil
 	}

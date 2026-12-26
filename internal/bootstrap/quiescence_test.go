@@ -334,15 +334,68 @@ func TestOverdueBackupWaitsForTheFirstRequest(t *testing.T) {
 	}
 
 	// No request ever comes: the grace, spent across starts, ends the wait.
+	// A start part-way through it neither ends it nor begins it again.
 	now = now.Add(48 * time.Hour)
 	restart()
-	now = now.Add(backupStartGrace)
+	now = now.Add(backupStartGrace / 2)
+	r = restart()
+	r.scheduleBackup(ctx)
+	r.wg.Wait()
+	if n := len(bundleNames(t, d.o.BackupDir)); n != 2 {
+		t.Fatalf("%d bundles half-way through the grace, want 2", n)
+	}
+	now = now.Add(backupStartGrace / 2)
 	r = restart()
 	r.scheduleBackup(ctx)
 	r.wg.Wait()
 	want := bundlePrefix + now.UTC().Format(bundleLayout)
 	if names := bundleNames(t, d.o.BackupDir); !slices.Contains(names, want) {
 		t.Fatalf("bundles once the grace was spent: %v, want %s", names, want)
+	}
+}
+
+// A backup that failed once its grace was spent doesn't wait out another,
+// even when the daemon restarts before the retry.
+func TestAFailedBackupsGraceStaysSpentAcrossARestart(t *testing.T) {
+	ctx := context.Background()
+	start := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	now := start
+	d := backupDaemon(t, now)
+	d.now = func() time.Time { return now }
+	d.coord = d.backups.db.(storage.Store)
+	d.reportedAt = map[string]time.Time{}
+	d.scheduleBackup(ctx)
+	d.wg.Wait()
+	dir := d.o.BackupDir
+	restart := func() {
+		r := &daemon{o: d.o, log: d.log, now: d.now, artifacts: d.artifacts, reported: map[string]string{}, reportedAt: map[string]time.Time{}, coord: d.coord}
+		if err := r.startBackups(d.backups.name, d.backups.db); err != nil {
+			t.Fatal(err)
+		}
+		d = r
+	}
+	now = start.Add(48 * time.Hour)
+	restart()
+	now = now.Add(backupStartGrace)
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.o.BackupDir = blocked
+	d.scheduleBackup(ctx)
+	d.wg.Wait()
+	if d.reportedCode("backup", "") == "" {
+		t.Fatal("the backup didn't fail")
+	}
+	d.o.BackupDir = dir
+	now = now.Add(time.Minute)
+	restart()
+	now = now.Add(backupRetry)
+	restart()
+	d.scheduleBackup(ctx)
+	d.wg.Wait()
+	if names := bundleNames(t, dir); !slices.Contains(names, bundleName(now)) {
+		t.Fatalf("bundles at the retry: %v, want %s", names, bundleName(now))
 	}
 }
 
