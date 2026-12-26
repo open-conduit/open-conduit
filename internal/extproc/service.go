@@ -186,6 +186,7 @@ type Service struct {
 	// grant (grantProbeConnection).
 	probeGrants map[string]probeGrant
 	refused     int64
+	eventsSent  int64
 	// reads are the files the calls the extension is serving name, which
 	// it may read (artifact.read), and written the content it committed
 	// lately, which it may hand back as a file (files.go).
@@ -275,15 +276,44 @@ func (s *Service) Refused() int64 {
 	return s.refused
 }
 
+// EventsSent counts the Events the extension's state reads were answered with,
+// however many times each was sent. A read that should cost what it returns
+// and goes through the whole log instead shows here first (#1688).
+func (s *Service) EventsSent() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.eventsSent
+}
+
+// eventsIn is how many Events an answer carries.
+func eventsIn(out any) int64 {
+	switch got := out.(type) {
+	case protocol.AcceptedEvent:
+		return 1
+	case []protocol.AcceptedEvent:
+		return int64(len(got))
+	case protocol.EventsPage:
+		return int64(len(got.Events))
+	}
+	return 0
+}
+
 // Handle serves one extension-to-host request.
 func (s *Service) Handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	if waitsForStore(method) {
 		defer s.own.wait()()
 	}
 	out, err := s.handle(ctx, method, raw)
-	if protocol.ErrorCode(err) == protocol.CodeUnauthorized {
+	refused, sent := protocol.ErrorCode(err) == protocol.CodeUnauthorized, int64(0)
+	if err == nil {
+		sent = eventsIn(out)
+	}
+	if refused || sent > 0 {
 		s.mu.Lock()
-		s.refused++
+		if refused {
+			s.refused++
+		}
+		s.eventsSent += sent
 		s.mu.Unlock()
 	}
 	return out, err
