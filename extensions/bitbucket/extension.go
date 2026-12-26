@@ -32,6 +32,9 @@ type source struct {
 	config  json.RawMessage
 	src     Source
 	ingress *Ingress
+	// stale is that the applied config changes the entry in a way it takes
+	// only at a restart.
+	stale bool
 }
 
 // Extension is the Bitbucket extension.
@@ -158,14 +161,16 @@ func (x *Extension) Configure(_ context.Context, p protocol.ConfigureParams) {
 	}
 	x.hooks.Keep(namespaces)
 	x.mu.Unlock()
-	restart := false
+	stale := map[string]bool{} // by namespace
 	for i, e := range entries {
 		st := settings[i]
 		x.mu.Lock()
 		prev, ok := x.sources[st.Namespace]
 		x.mu.Unlock()
 		if ok {
-			restart = restart || string(prev.config) != string(e.Config)
+			if string(prev.config) != string(e.Config) {
+				stale[st.Namespace] = true
+			}
 			continue
 		}
 		code := ""
@@ -185,14 +190,17 @@ func (x *Extension) Configure(_ context.Context, p protocol.ConfigureParams) {
 	}
 	x.mu.Lock()
 	x.public = p.PublicURL
+	for ns, s := range x.sources {
+		s.stale = stale[ns]
+	}
 	var failed []string
 	for _, c := range x.failed {
 		failed = append(failed, c)
 	}
 	x.mu.Unlock()
 	code := ""
-	if restart {
-		code = "restart_required"
+	if len(stale) > 0 {
+		code = inproc.CodeRestartRequired
 	} else if len(failed) > 0 {
 		sort.Strings(failed)
 		code = failed[0]
@@ -378,6 +386,13 @@ func (x *Extension) check(context.Context, protocol.CheckConfig) inproc.CheckRes
 	for _, s := range sources {
 		st := s.src.Settings
 		var notes []string
+		x.mu.Lock()
+		stale := s.stale
+		x.mu.Unlock()
+		if stale {
+			tracker.Raise(&check, inproc.CheckWarn, inproc.CodeRestartRequired)
+			notes = append(notes, inproc.RestartRequired(s.name))
+		}
 		if until, on := s.src.Client.PausedUntil(); on {
 			tracker.Raise(&check, inproc.CheckWarn, "rate_limited")
 			notes = append(notes, "rate limited until "+until.UTC().Format(time.RFC3339))

@@ -303,6 +303,9 @@ func TestDaemonSlackFollowsItsChannels(t *testing.T) {
 	// The control: another setting still waits for a restart, and says so.
 	apply(config([]string{"C0NEW", "C0STAY"}, []string{"C0NEW"}, []string{"C0LATE", "C0OPS"}, map[string]any{"history_hours": 48}))
 	d.until("a changed history_hours to report restart_required", 30*time.Second, reported)
+	if c, items := doctor("slack"); c.Code != "restart_required" || !strings.Contains(items, "slack/support/helpdesk") || strings.Contains(items, "slack/ops/helpdesk doesn't") {
+		t.Errorf("doctor's slack check once a restart is needed: %s\n%s", c.Code, items)
+	}
 	kept := starts()
 	d.kill()
 	d.start("")

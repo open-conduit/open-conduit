@@ -85,6 +85,8 @@ type ViewEntry struct {
 	// Projection is the code of the entry's last failing projection pass,
 	// and ProjectionCause why, when that is store_failed (inproc.HostAnswer).
 	Projection, ProjectionCause string
+	// Stale is that the entry takes the current config only at a restart.
+	Stale bool
 }
 
 // Scan is an entry's reconcile state.
@@ -275,6 +277,10 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 	}
 	for _, e := range v.Entries {
 		var notes []string
+		if e.Stale {
+			raise(inproc.CheckWarn, inproc.CodeRestartRequired)
+			notes = append(notes, inproc.RestartRequired(e.Name))
+		}
 		if !e.PausedUntil.IsZero() {
 			raise(inproc.CheckWarn, "rate_limited")
 			notes = append(notes, "rate limited until "+e.PausedUntil.UTC().Format(time.RFC3339))

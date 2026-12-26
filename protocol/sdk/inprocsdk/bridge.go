@@ -72,13 +72,22 @@ type Bridge struct {
 	// once Start has succeeded, so a configure after a failed Start tries
 	// again rather than configuring an extension that never started.
 	startMu sync.Mutex
+
+	// log is the process's stderr, which the host keeps as the extension's
+	// log.
+	log *slog.Logger
+	// reported is the code the extension last reported. Its lock is its own,
+	// since an extension may report from inside any call.
+	reportMu sync.Mutex
+	reported string
 }
 
 // New bridges x, completing base into its manifest. It fails when base
 // lacks what only it can say: an operation kind for each operation x
 // registers, a family for each ingress type, a name for each check.
 func New(x inproc.Extension, base protocol.Manifest) (*Bridge, error) {
-	b := &Bridge{x: x, sources: map[string]inproc.Source{}, types: map[string]inproc.ConfigType{}}
+	b := &Bridge{x: x, sources: map[string]inproc.Source{}, types: map[string]inproc.ConfigType{},
+		log: slog.New(slog.NewJSONHandler(os.Stderr, nil)).With("extension", x.Name())}
 	m, err := b.manifest(base)
 	if err != nil {
 		return nil, err
@@ -729,7 +738,7 @@ func (b *Bridge) host(h *sdk.Host) inproc.Host {
 	host := inproc.Host{
 		Store: storage.Retry(sdk.NewStore(h), storage.DefaultRetry),
 		Now:   time.Now,
-		Log:   slog.New(slog.NewJSONHandler(os.Stderr, nil)).With("extension", b.x.Name()),
+		Log:   b.log,
 		Secrets: func(ctx context.Context, scope domain.ID, connection string, names []string) (map[string]string, error) {
 			if connection == "" {
 				return h.Secrets(ctx, scope, names...)
@@ -742,12 +751,8 @@ func (b *Bridge) host(h *sdk.Host) inproc.Host {
 		UnresolvedBindingSecrets: func(ctx context.Context, scope domain.ID, binding string, grants []string) ([]extension.UnresolvedSecret, error) {
 			return h.UnresolvedBindingSecrets(ctx, scope, binding, grants...)
 		},
-		Report: func(code string) {
-			if code != "" {
-				slog.New(slog.NewJSONHandler(os.Stderr, nil)).Warn("extension report", "extension", b.x.Name(), "code", code)
-			}
-		},
-		Nudge: func() {},
+		Report: b.report,
+		Nudge:  func() {},
 		// Sent apart from the caller: a package wakes its tasks from inside
 		// configure, which the host is waiting on.
 		WakeTask: func(task string) {
@@ -755,7 +760,7 @@ func (b *Bridge) host(h *sdk.Host) inproc.Host {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				if err := h.WakeTask(ctx, taskName(b.x.Name(), task)); err != nil {
-					slog.New(slog.NewJSONHandler(os.Stderr, nil)).Warn("task wake failed", "extension", b.x.Name(), "task", task, "error", err)
+					b.log.Warn("task wake failed", "task", task, "error", err)
 				}
 			}()
 		},
@@ -834,6 +839,21 @@ func (b *Bridge) host(h *sdk.Host) inproc.Host {
 	}
 	b.services(&host, h)
 	return host
+}
+
+// report logs the code the extension reports, unless it is the one it
+// reported last. An extension reports on every pass, and the host empties the
+// log when it is full, so repeats would push out what is logged once.
+func (b *Bridge) report(code string) {
+	b.reportMu.Lock()
+	defer b.reportMu.Unlock()
+	if code == b.reported {
+		return
+	}
+	b.reported = code
+	if code != "" {
+		b.log.Warn("extension report", "code", code)
+	}
 }
 
 func (b *Bridge) isDryRun() bool {

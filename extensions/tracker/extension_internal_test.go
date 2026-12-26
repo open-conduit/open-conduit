@@ -99,6 +99,7 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 		{"renamed", []protocol.ConfigEntry{a, acmeEntry("ops", "c", "acme/b", "")}, "acme/eng/a=acme/a acme/ops/c=acme/b", 0, "hook-1>/acme/ops/c", ""},
 		{"another namespace", []protocol.ConfigEntry{a, acmeEntry("ops", "c", "acme/c", "")}, "acme/eng/a=acme/a acme/ops/c=acme/c", 0, ">/acme/ops/c", ""},
 		{"changed in place", []protocol.ConfigEntry{acmeEntry("eng", "a", "acme/a", `,"labels":{}`)}, "acme/eng/a=acme/a", 0, "", "restart_required"},
+		{"changed back", []protocol.ConfigEntry{a}, "acme/eng/a=acme/a", 0, "", ""},
 	} {
 		x.Configure(context.Background(), protocol.ConfigureParams{Entries: step.entries, PublicURL: "https://hooks.example.test"})
 		var got []string
@@ -113,6 +114,12 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 		}
 		if x.sources["acme/a"] != kept {
 			t.Fatalf("%s: an entry named as before was registered again", step.name)
+		}
+		// Doctor names the entry that waits for a restart (#1663).
+		c := x.check(context.Background(), protocol.CheckConfig{})
+		restart, items := step.code == inproc.CodeRestartRequired, strings.Join(c.Items, "\n")
+		if restart != (c.Status == inproc.CheckWarn && c.Code == "restart_required") || restart != strings.Contains(items, "acme/a: restart_required: the running entry acme/eng/a ") {
+			t.Fatalf("%s: doctor %+v, want a restart asked for: %v", step.name, c, restart)
 		}
 		*ensured = nil
 		if err := x.manageHooks(context.Background()); err != nil {

@@ -57,6 +57,9 @@ type entry struct {
 	// shared is whether the entry's connection names a webhook_secret, so
 	// the connection's webhook route delivers its repository's deliveries.
 	shared bool
+	// stale is that the applied config changes the entry in a way it takes
+	// only at a restart.
+	stale bool
 }
 
 // unmatched records the deliveries a webhook route verified that no entry
@@ -374,7 +377,7 @@ func (x *Extension) register(ctx context.Context, p protocol.ConfigureParams) {
 		}
 	}
 	r.mu.Unlock()
-	restart := false
+	stale := map[string]bool{} // by namespace
 	for _, e := range p.Entries {
 		if e.Type != Type {
 			continue
@@ -391,10 +394,8 @@ func (x *Extension) register(ctx context.Context, p protocol.ConfigureParams) {
 		prev, ok := r.entries[settings.Namespace]
 		r.mu.Unlock()
 		if ok {
-			if string(prev.config) != string(e.Config) || prev.connection != conn {
-				restart = true
-			} else if !x.follow(prev, e.Connection) {
-				restart = true
+			if string(prev.config) != string(e.Config) || prev.connection != conn || !x.follow(prev, e.Connection) {
+				stale[settings.Namespace] = true
 			}
 			continue
 		}
@@ -415,14 +416,17 @@ func (x *Extension) register(ctx context.Context, p protocol.ConfigureParams) {
 	}
 	r.mu.Lock()
 	r.public = p.PublicURL
+	for ns, e := range r.entries {
+		e.stale = stale[ns]
+	}
 	var failed []string
 	for _, c := range r.failed {
 		failed = append(failed, c)
 	}
 	r.mu.Unlock()
 	code := ""
-	if restart {
-		code = "restart_required"
+	if len(stale) > 0 {
+		code = inproc.CodeRestartRequired
 	} else if len(failed) > 0 {
 		sort.Strings(failed)
 		code = failed[0]
@@ -1296,7 +1300,7 @@ func (x *Extension) ownView() View {
 	r.mu.Unlock()
 	for _, e := range x.list() {
 		r.mu.Lock()
-		ve := ViewEntry{Name: e.name, Scope: e.scope, Connection: e.connection, Client: e.client, Settings: e.ingress.Settings(), Projection: e.projection, ProjectionCause: e.cause}
+		ve := ViewEntry{Name: e.name, Scope: e.scope, Connection: e.connection, Client: e.client, Settings: e.ingress.Settings(), Projection: e.projection, ProjectionCause: e.cause, Stale: e.stale}
 		r.mu.Unlock()
 		if until, paused := e.client.PausedUntil(); paused {
 			ve.PausedUntil = until

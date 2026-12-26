@@ -94,6 +94,12 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 		if got := strings.Trim(strings.ReplaceAll(code, "unauthorized", ""), ","); got != step.code {
 			t.Fatalf("%s: reported %q, want %q", step.name, code, step.code)
 		}
+		// Doctor names the entry that waits for a restart (#1663).
+		c := x.Checks()[0].Run(context.Background(), protocol.CheckConfig{})
+		restart, items := step.code == inproc.CodeRestartRequired, strings.Join(c.Items, "\n")
+		if restart && c.Status != inproc.CheckWarn || restart != strings.Contains(items, "slack/b: restart_required: the running entry slack/ops/b ") || strings.Contains(items, "slack/a: restart_required") {
+			t.Fatalf("%s: doctor %+v, want a restart asked for: %v", step.name, c, restart)
+		}
 		if n := refused(x); n != step.kept {
 			t.Fatalf("%s: doctor shows %d refusals before the next pass, want %d", step.name, n, step.kept)
 		}
