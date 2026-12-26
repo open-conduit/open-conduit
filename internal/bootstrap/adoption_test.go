@@ -138,27 +138,77 @@ func TestRestartKeepsARunItsExecutorCannotDecide(t *testing.T) {
 	}
 }
 
+// lose has the daemon adopt its run and then lose it: the run's extension
+// restarts, and can't tell whether the run can be adopted again. The adoption
+// after that waits on the run itself.
+func (x *adoptingDaemon) lose() {
+	x.down.Store(false)
+	x.executor.OnRecover = func(_ context.Context, r extension.RunRequest, state domain.Payload) (extension.RunHandle, error) {
+		x.executor.Mu.Lock()
+		x.executor.OnRecover = nil
+		x.executor.Mu.Unlock()
+		return &runtimetest.Handle{Err: errors.Join(extension.ErrAdoptionUnavailable, errors.New("docker is slow"))}, r.PersistRecovery(state)
+	}
+}
+
+// TestARunItsExtensionLostGoesBackToRecovery (#1549): a daemon whose extension
+// restarts under a run and can't tell what became of it says so, gives the run
+// back to recovery without stopping it, and adopts the same run again.
+func TestARunItsExtensionLostGoesBackToRecovery(t *testing.T) {
+	ctx := context.Background()
+	x := newAdoptingDaemon(t, ctx, 12*time.Millisecond, time.Hour)
+	x.lose()
+	x.pollPass(ctx, x.c)
+	x.wg.Wait()
+	if state := x.state(t); state.Result != nil || state.Adoption == nil || state.Adoption.Tries != 1 {
+		t.Fatalf("attempt %+v, want it running and to be adopted again", state)
+	}
+	if code := x.reportedCode("poll", string(x.run.ExecutionID)); code != domain.FailureExecutor {
+		t.Fatalf("diagnostic %q, want what was missing", code)
+	}
+	x.pollPass(ctx, x.c)
+	x.wg.Wait()
+	if state := x.state(t); state.Result == nil || state.Result.Outcome.Kind != domain.OutcomeCompleted {
+		t.Fatalf("attempt %+v, want the run's own result", state)
+	}
+	if code := x.reportedCode("poll", string(x.run.ExecutionID)); code != "" {
+		t.Fatalf("diagnostic %q once adopted, want it cleared", code)
+	}
+	if runs, recoveries, _, _ := x.executor.Counts(); runs != 1 || recoveries != 2 || len(x.executor.stopped()) != 0 {
+		t.Fatalf("%d runs, %d recoveries and stops %v, want one, two and none", runs, recoveries, x.executor.stopped())
+	}
+}
+
 // TestARunEndedBeforeItsAdoptionIsStopped: the host's hold on a run it is
 // waiting to adopt still ends with the attempt, and the run, which has been
-// going all along, is stopped then. A daemon that stops while it waits
-// leaves the run going, for the next one.
+// going all along, is stopped then, whether a recovery couldn't adopt it or
+// its extension lost it. A daemon that stops while it waits leaves the run
+// going, for the next one.
 func TestARunEndedBeforeItsAdoptionIsStopped(t *testing.T) {
-	t.Run("cancelled", func(t *testing.T) {
-		ctx := context.Background()
-		x := newAdoptingDaemon(t, ctx, 24*time.Hour, 3*time.Millisecond)
-		x.pollPass(ctx, x.c)
-		<-x.asked
-		if err := x.c.scheduler.Cancel(ctx, "work/kept"); err != nil {
-			t.Fatal(err)
-		}
-		x.wg.Wait()
-		if stops := x.executor.stopped(); len(stops) != 1 || !x.state(t).Excluded {
-			t.Fatalf("stops %v, want the one that proves the run gone", stops)
-		}
-		if code := x.reportedCode("poll", string(x.run.ExecutionID)); code != "" {
-			t.Fatalf("diagnostic %q for an attempt that has ended, want it cleared", code)
-		}
-	})
+	for name, lost := range map[string]bool{"cancelled": false, "cancelled once lost": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			x := newAdoptingDaemon(t, ctx, 24*time.Hour, 3*time.Millisecond)
+			if lost {
+				x.lose()
+			}
+			x.pollPass(ctx, x.c)
+			<-x.asked
+			for lost && x.state(t).Adoption == nil {
+				time.Sleep(time.Millisecond)
+			}
+			if err := x.c.scheduler.Cancel(ctx, "work/kept"); err != nil {
+				t.Fatal(err)
+			}
+			x.wg.Wait()
+			if stops := x.executor.stopped(); len(stops) != 1 || !x.state(t).Excluded {
+				t.Fatalf("stops %v, want the one that proves the run gone", stops)
+			}
+			if code := x.reportedCode("poll", string(x.run.ExecutionID)); code != "" {
+				t.Fatalf("diagnostic %q for an attempt that has ended, want it cleared", code)
+			}
+		})
+	}
 	t.Run("the daemon stops", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()

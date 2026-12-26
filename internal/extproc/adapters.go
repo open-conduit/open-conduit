@@ -996,10 +996,10 @@ type remoteHandle struct {
 // the execution with executor.recover and the last metadata persisted
 // through this run (never by reattaching to the old process), under the
 // same lease-fenced persistence, so a superseded observer is fenced by the
-// scheduler. While the restarted extension can't tell whether the run can be
-// adopted (ErrAdoptionUnavailable) it is asked again, until ctx ends with the
-// turn. ErrNotAdoptable, or a crash before anything was persisted, is
-// returned for the scheduler's stop-and-retry policy.
+// scheduler. When the restarted extension can't tell whether the run can be
+// adopted, that is returned too (ErrAdoptionUnavailable), for the scheduler to
+// record and recover the run again. ErrNotAdoptable, or a crash before
+// anything was persisted, is returned for its stop-and-retry policy.
 func (h *remoteHandle) Wait(ctx context.Context) (extension.Result, error) {
 	fail := func(err error) (extension.Result, error) {
 		if ctx.Err() == nil {
@@ -1013,7 +1013,6 @@ func (h *remoteHandle) Wait(ctx context.Context) (extension.Result, error) {
 		}
 		return extension.Result{}, err
 	}
-	backoff := h.e.r.p.o.MinBackoff
 	for {
 		if gen := h.e.r.p.Generation(); gen != h.gen {
 			h.t.mu.Lock()
@@ -1031,18 +1030,9 @@ func (h *remoteHandle) Wait(ctx context.Context) (extension.Result, error) {
 					}
 					continue
 				}
-				if extension.AdoptionUnavailable(err) {
-					select {
-					case <-time.After(backoff):
-					case <-ctx.Done():
-						return extension.Result{}, ctx.Err()
-					}
-					backoff = min(backoff*2, h.e.r.p.o.MaxBackoff)
-					continue
-				}
 				return fail(err)
 			}
-			h.handle, h.gen, backoff = re.Handle, gen, h.e.r.p.o.MinBackoff
+			h.handle, h.gen = re.Handle, gen
 		}
 		gen := h.gen
 		var out protocol.Result

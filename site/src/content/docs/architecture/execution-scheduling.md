@@ -52,6 +52,7 @@ The old holder's results, renewals and tool calls are refused from then on.
 - **A lookup that fails doesn't end a run.**
   Adopting a process takes its toolbelt, secrets, resources and sandbox or container.
   If one can't be looked up, or a container's provider doesn't answer when the executor asks whether the container is still the run's, the process is left running and recovery tries again, after five seconds at first and then up to a lease apart, until the turn's [deadline](#deadlines).
+  A run whose extension restarts under it is treated the same way.
   Doctor's `lease_recovery` names what is missing.
 - **A launch that had started nothing is launched again.**
   This needs proof: its executor was never called, or a sandbox or container was bound first and held every process.

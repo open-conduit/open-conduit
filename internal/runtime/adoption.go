@@ -18,9 +18,11 @@ import (
 // (extension.ErrAdoptionUnavailable): the attempt stays running with what was
 // missing recorded (PendingAdoption), and recovery claims it again. The turn's
 // deadline still stands, which ends one that can never be decided.
+//
+// A run already adopted comes back to this when its extension's process
+// restarts and can't tell either (Await).
 
-// PendingAdoption is why a running attempt that is being recovered isn't
-// adopted yet.
+// PendingAdoption is why a running attempt isn't adopted yet.
 type PendingAdoption struct {
 	// Missing is what couldn't be looked up, or what the executor couldn't ask,
 	// at the latest try, as the reason a launch without it fails for
@@ -32,8 +34,8 @@ type PendingAdoption struct {
 }
 
 // ErrAdoptionPending is a recovery that couldn't look up what adopting the
-// run takes, or whose executor couldn't tell. The attempt is still running,
-// under the lease the recovery claimed.
+// run takes, or whose executor couldn't tell, or a handle that lost its run
+// and couldn't tell. The attempt is still running, under the lease it had.
 var ErrAdoptionPending = errors.New("the run can't be adopted yet")
 
 // AdoptionPendingError is ErrAdoptionPending with what was missing. The host
@@ -63,7 +65,7 @@ func adoptionDelay(n int, lease time.Duration) time.Duration {
 	return min(d, lease)
 }
 
-// undecided is what a recovery is short of when its executor couldn't tell
+// undecided is what an adoption is short of when the executor couldn't tell
 // whether the run can be adopted: what the executor asks to prove the run, the
 // container or sandbox it was launched in, or else the executor itself.
 func undecided(c extension.ExecutionContext) string {
@@ -76,8 +78,8 @@ func undecided(c extension.ExecutionContext) string {
 	return domain.FailureExecutor
 }
 
-// deferAdoption records that the recovery holding ref is short of missing, and
-// leaves the attempt running. A recovery that has lost its
+// deferAdoption records that adopting the run of the attempt ref holds is
+// short of missing, and leaves the attempt running. A holder that has lost its
 // lease, or whose host is stopping, records nothing.
 func (s *Scheduler) deferAdoption(ctx context.Context, ref domain.LeaseRef, missing string, cause error) error {
 	tries := 1

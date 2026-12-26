@@ -395,8 +395,9 @@ type AttemptState struct {
 	// Account is what the current segment signed in with, as its executor
 	// told it, nil when it couldn't.
 	Account *extension.Account `json:",omitempty"`
-	// Adoption is why a recovery hasn't adopted the running attempt yet, nil
-	// once it has. One left on a finished attempt says it ended unadopted.
+	// Adoption is why the running attempt, being recovered or lost by its
+	// handle, isn't adopted yet, nil once it is. One left on a finished
+	// attempt says it ended unadopted.
 	Adoption *PendingAdoption `json:",omitempty"`
 	// TurnTimeout is the open segment's time limit, pinned when it began:
 	// the binding's timeout_seconds, else the runtime default. Deadline is
@@ -2410,8 +2411,11 @@ func (s *Scheduler) claimRecovery(ctx context.Context, id domain.ID, mayRelaunch
 		// measures it: recovery keeps the deadline, so the lost-lease gap
 		// stays in the segment it interrupted. The split only marks where a
 		// new owner took over, so another try at a recovery that adopted
-		// nothing (Adoption) goes on in the segment the first one began.
-		if n := len(current.Segments); n > 0 && current.Segments[n-1].EndedAt == nil && current.Adoption == nil {
+		// nothing (Adoption) goes on in the segment the first one began. An
+		// attempt that isn't recovering lost a run it had (Await), so the
+		// first try is still to come.
+		again := current.Adoption != nil && current.LaunchState == "recovering"
+		if n := len(current.Segments); n > 0 && current.Segments[n-1].EndedAt == nil && !again {
 			now := s.now()
 			pin, container := current.Segments[n-1].Sandbox, current.Segments[n-1].Container
 			current.endSegment(now, false)
@@ -2479,7 +2483,10 @@ func (s *Scheduler) Observe(ctx context.Context, attempt Attempt) error {
 // handle returns its outcome once (an out-of-process executor forgets the
 // handle as it answers), so a caller that must apply the result again passes
 // the same result to Complete rather than awaiting again. When the handle
-// fails, the failure is applied to the attempt and returned.
+// fails, the failure is applied to the attempt and returned. One that lost its
+// run and couldn't tell whether it can be adopted again
+// (extension.ErrAdoptionUnavailable) ends nothing: Await returns
+// ErrAdoptionPending, and the run is recovered as after a restart.
 func (s *Scheduler) Await(ctx context.Context, attempt Attempt) (extension.Result, error) {
 	if attempt.Handle == nil {
 		return extension.Result{}, storage.ErrInvalid
@@ -2488,6 +2495,9 @@ func (s *Scheduler) Await(ctx context.Context, attempt Attempt) (extension.Resul
 	if err != nil {
 		if ctx.Err() != nil {
 			return extension.Result{}, ctx.Err()
+		}
+		if extension.AdoptionUnavailable(err) {
+			return extension.Result{}, s.deferAdoption(ctx, attempt.Lease, undecided(attempt.Request.Context), err)
 		}
 		summary, failed := "executor observation failed", ErrExecutorCall
 		if cause := FailureCause(err); cause != "" {

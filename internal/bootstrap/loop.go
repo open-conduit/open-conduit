@@ -730,8 +730,9 @@ func (d *daemon) clearFinished(live map[domain.ID]bool) {
 // lapsed, with the attempt still running, is left for Poll's recovery to
 // adopt or, when its launch had started nothing, to relaunch, as is one a
 // newer epoch already holds; daemon shutdown likewise only stops, leaving
-// the detached process for the next daemon to adopt. A run recovery couldn't
-// adopt yet goes back to it the same way, a moment later (awaitAdoption).
+// the detached process for the next daemon to adopt. A run that couldn't be
+// adopted yet, by a recovery or once its extension had restarted under it, goes
+// back to recovery the same way, a moment later (awaitAdoption).
 func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID, woken string) {
 	key := attemptKey{a.Lease.ExecutionID, a.Lease.Epoch}
 	d.mu.Lock()
@@ -768,14 +769,10 @@ func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID, woken 
 		defer stop()
 		if !a.Launched() {
 			launched, err := c.scheduler.Launch(ctx, a)
-			var pending *runtime.AdoptionPendingError
-			if errors.As(err, &pending) {
-				if err = d.awaitAdoption(ctx, c, a.Lease, pending, err, stop); err == nil {
-					return
-				}
-			}
 			if err != nil {
-				d.launchFailed(c, a, work, lost, err)
+				if !d.awaitAdoption(ctx, c, a, lost, stop, err) {
+					d.launchFailed(c, a, work, lost, err)
+				}
 				return
 			}
 			d.clear("poll", a.Lease.ExecutionID)
@@ -786,35 +783,43 @@ func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID, woken 
 			defer d.wg.Done()
 			d.keepDeadline(ctx, c, a.Lease)
 		}()
-		d.observe(ctx, c, a, lost)
+		if err := d.observe(ctx, c, a, lost); err != nil {
+			d.awaitAdoption(ctx, c, a, lost, stop, err)
+		}
 	}()
 }
 
-// awaitAdoption keeps the lease of a run that couldn't be adopted yet until
-// its next try is due, so the run's toolbelt goes on answering it if that much
-// was looked up. Each try is a recovery of its own, claimed with the
-// components current by then: an extension that had not started, or a config
-// that has been put right, may be what it waits for. ctx is the attempt's
-// hold, which stop ends. It returns nil once the lease is released, else the
-// launch's err with what went wrong since: the attempt ended, or the release
-// failed, which only leaves the lease to lapse.
-func (d *daemon) awaitAdoption(ctx context.Context, c *components, ref domain.LeaseRef, pending *runtime.AdoptionPendingError, err error, stop func()) error {
+// awaitAdoption takes on a run that couldn't be adopted yet, and reports
+// whether err says it is one (runtime.ErrAdoptionPending). It keeps the lease
+// until the next try is due, so the run's toolbelt goes on answering it if
+// that much was looked up, and then releases it. Each try is a recovery of its
+// own, claimed with the components current by then: an extension that had not
+// started, or a config that has been put right, may be what it waits for. ctx
+// is the attempt's hold, which stop ends. What goes wrong meanwhile is
+// launchFailed's: the attempt ended, or the release failed, which only leaves
+// the lease to lapse.
+func (d *daemon) awaitAdoption(ctx context.Context, c *components, a runtime.Attempt, lost <-chan struct{}, stop func(), err error) bool {
+	var pending *runtime.AdoptionPendingError
+	if !errors.As(err, &pending) {
+		return false
+	}
 	if ctx.Err() == nil {
-		d.report("poll", ref.ExecutionID, pending.Missing, runtime.FailureCause(err))
+		d.report("poll", a.Lease.ExecutionID, pending.Missing, runtime.FailureCause(err))
 	}
 	//duty:adoption_retry
 	timer := time.NewTimer(pending.RetryAfter)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return errors.Join(err, context.Cause(ctx))
+		d.launchFailed(c, a, "", lost, errors.Join(err, context.Cause(ctx)))
+		return true
 	case <-timer.C:
 	}
 	stop()
-	if released := c.scheduler.Release(d.ctx, ref); released != nil {
-		return errors.Join(err, released)
+	if released := c.scheduler.Release(d.ctx, a.Lease); released != nil {
+		d.launchFailed(c, a, "", lost, errors.Join(err, released))
 	}
-	return nil
+	return true
 }
 
 // deadlineRetry is how long after a turn's deadline couldn't be applied it is
@@ -854,10 +859,10 @@ func (d *daemon) keepDeadline(ctx context.Context, c *components, ref domain.Lea
 	}
 }
 
-// launchFailed handles an attempt whose launch returned an error. Shutdown
-// leaves it for the next daemon. An attempt ended while it launched (its Work
-// was cancelled, say) lost its authority to that, which is no failure to
-// report. Any other lost lease leaves it to recovery: with nothing pinned it
+// launchFailed handles an attempt whose launch returned an error, or whose run
+// was never adopted (awaitAdoption). Shutdown leaves it for the next daemon.
+// An attempt ended while it launched (its Work was cancelled, say) lost its
+// authority to that, which is no failure to report. Any other lost lease leaves it to recovery: with nothing pinned it
 // is relaunched, with a process pinned that process is adopted. Otherwise the
 // failure is reported. A launch failure after the claim leaves an uncertain
 // hold until the executor proves the attempt is not running.
@@ -873,13 +878,16 @@ func (d *daemon) launchFailed(c *components, a runtime.Attempt, work domain.ID, 
 	default:
 	}
 	if leaseLost {
+		// A run that was still to be adopted has been going all along.
+		unadopted, when := errors.Is(err, runtime.ErrAdoptionPending), "while it launched"
+		if unadopted {
+			when = "before its run was adopted"
+		}
 		if c.scheduler.Adoptable(d.ctx, a.Lease) {
-			d.log.Warn("lease lost while launching; leaving the attempt for recovery", "execution", string(a.Lease.ExecutionID), "epoch", a.Lease.Epoch)
+			d.log.Warn("the attempt's lease was lost "+when+"; leaving it for recovery", "execution", string(a.Lease.ExecutionID), "epoch", a.Lease.Epoch)
 			return
 		}
-		d.log.Info("the attempt ended while it launched", "execution", string(a.Lease.ExecutionID), "epoch", a.Lease.Epoch)
-		// A run that was still to be adopted has been going all along.
-		unadopted := errors.Is(err, runtime.ErrAdoptionPending)
+		d.log.Info("the attempt ended "+when, "execution", string(a.Lease.ExecutionID), "epoch", a.Lease.Epoch)
 		if unadopted {
 			d.clear("poll", a.Lease.ExecutionID)
 		}
@@ -915,9 +923,14 @@ func (d *daemon) launchFailed(c *components, a runtime.Attempt, work domain.ID, 
 func stopUncertain(code string) bool { return code == "executor_failed" || code == "invalid_state" }
 
 // observe waits for a launched attempt's result under its hold (ctx ends
-// when the lease is lost, and lost is closed then).
-func (d *daemon) observe(ctx context.Context, c *components, a runtime.Attempt, lost <-chan struct{}) {
+// when the lease is lost, and lost is closed then), and sees to how the
+// attempt ended. Only a run that is to be recovered instead
+// (runtime.ErrAdoptionPending) is left to the caller, as the error returned.
+func (d *daemon) observe(ctx context.Context, c *components, a runtime.Attempt, lost <-chan struct{}) error {
 	result, err := c.scheduler.Await(ctx, a)
+	if errors.Is(err, runtime.ErrAdoptionPending) {
+		return err
+	}
 	// The handle answers once. Whether it has (with a result or an
 	// executor error) decides how a stop collects the stopped turn: with
 	// the result already in hand, or by waiting for it after the stop
@@ -950,10 +963,10 @@ func (d *daemon) observe(ctx context.Context, c *components, a runtime.Attempt, 
 	}
 	if err == nil {
 		d.clear("observe", a.Lease.ExecutionID)
-		return
+		return nil
 	}
 	if d.ctx.Err() != nil {
-		return // shutdown: keep the process for adoption
+		return nil // shutdown: keep the process for adoption
 	}
 	switch {
 	case !errors.Is(err, storage.ErrLeaseLost):
@@ -963,13 +976,14 @@ func (d *daemon) observe(ctx context.Context, c *components, a runtime.Attempt, 
 		// attempt still runs and nothing has ended it: Poll's recovery
 		// adopts the process, or already has, so it is left running.
 		d.log.Warn("lease lost; leaving the running attempt for recovery to adopt", "execution", string(a.Lease.ExecutionID), "epoch", a.Lease.Epoch)
-		return
+		return nil
 	default:
 		// Something ended it (a cancel, its deadline), and says so in its
 		// history. Only a stop that fails is a problem, reported as one.
 		d.log.Info("the attempt ended while it ran; stopping it", "execution", string(a.Lease.ExecutionID), "epoch", a.Lease.Epoch)
 	}
 	d.stopAttempt(d.ctx, c, a.Lease.ExecutionID, a.Lease.Epoch, stopped)
+	return nil
 }
 
 // followUpStop stops and confirms a finished attempt whose stop the
