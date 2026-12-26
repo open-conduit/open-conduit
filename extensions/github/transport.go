@@ -217,8 +217,9 @@ func bearer(req *http.Request) string {
 
 func credential(req *http.Request) string { return tokenDigest(bearer(req)) }
 
-// revoking is a token's own revocation, which spends nothing worth saving and
-// must still go out during a pause, or the token stays live until it expires.
+// revoking is a token's own revocation, which GitHub doesn't take off the
+// allowance (seen on a real App, #1610) and which must still go out during a
+// pause, or the token stays live until it expires.
 func revoking(req *http.Request) bool {
 	return req.Method == http.MethodDelete && strings.HasSuffix(req.URL.Path, "/installation/token")
 }
@@ -289,7 +290,7 @@ func (t *transport) answered(req *http.Request, res *http.Response, budget, to s
 	a, ok := allowanceIn(res.Header)
 	if token := bearer(req); ok && token != "" && !strings.HasPrefix(token, jwtHeader+".") && req.URL.Host == t.apiHost {
 		t.budgets.note(budget, asked{endpoint: to, connection: t.connection, purpose: purposeOf(req.Context()),
-			counted: limit == nil && res.StatusCode != http.StatusNotModified}, a, t.now())
+			counted: limit == nil && res.StatusCode != http.StatusNotModified && !revoking(req)}, a, t.now())
 	}
 	return limit
 }
