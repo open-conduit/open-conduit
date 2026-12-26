@@ -13,7 +13,7 @@ docs-check holds the docs' examples to the code, so it reads both.
 A part is left out of a run in two cases.
 
 A pull request that changes none of a part's files doesn't check it. A push
-to main and a release check every part.
+to main, a release and a run for the merge queue check every part.
 
 A part that has passed on these files is not checked again. Each part has a
 key, a hash of the files it reads by their content, so two commits with the
@@ -22,8 +22,9 @@ pass, its check job uploads an artifact named for each key it checked (a
 marker), and a later run that finds the marker leaves the part out. That is
 main after a merge, about half the time: a pull request's run checks the
 merge of its branch into main, and when nothing else merged in the meantime
-that is the tree main then has. It is also a release, which checks the
-commit main already did.
+that is the tree main then has. With GitHub's merge queue it is nearly every
+merge: the queue's run (merge_group) checks the very commit that lands. It is
+also a release, which checks the commit main already did.
 
 Markers are artifacts, not caches, because GitHub lets main read no cache a
 pull request saved. One is believed only from a run on a branch of this
@@ -38,6 +39,12 @@ save them: left out, every pull request would fetch or build from nothing
 whatever the change had given a new key or a new name, until some later push
 to main had something to check. A push is every commit it brings, not only
 its last: a pull request merged by rebase is one push.
+
+So does a push to main that finds one of those build caches CACHES_BEHIND
+commits old or more, or gone. Behind the merge queue main has almost nothing
+left to check, and would otherwise never save one again. The queue's own runs
+can't save them: a run reads only the caches of its own branch and of main,
+and each of the queue's runs has a branch to itself.
 
 The workflows job (actionlint) runs when a pull request changes a workflow,
 and on a push or a release unless the code has passed: a workflow is code,
@@ -57,15 +64,17 @@ break in them for the other platform alone; a release pushes the image
 after it has published, so it should not go unseen for longer.
 
 The process sandbox's tests on macOS have a marker of their own too, for the
-same files as the code's. A pull request never runs them, so that it never
-waits for a macOS runner, and the code's marker can come from a pull request:
-it says nothing about macOS. So a push to main or a release runs them unless
-they have passed on these files, whether or not the rest of the code has, and
-a release can't go out on a commit they failed on or never ran on.
+same files as the code's. A pull request never runs them, nor does the merge
+queue, so that neither waits for a macOS runner, and the code's marker can
+come from either: it says nothing about macOS. So a push to main or a release
+runs them unless they have passed on these files, whether or not the rest of
+the code has, and a release can't go out on a commit they failed on or never
+ran on.
 """
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -155,12 +164,13 @@ def passing_run(listing, name, repository_id):
     return None
 
 
-def plan(pull_request, changed, code_passed, docs_passed, image_passed, macos_passed):
+def plan(pull_request, changed, code_passed, docs_passed, image_passed, macos_passed, merge_group=False):
     """What has to run.
 
     changed are the files a pull request changes (unused otherwise), and
     code_passed, docs_passed, image_passed and macos_passed say whether each
     marker was found; each is a function, called only when the answer matters.
+    merge_group says the run is the merge queue's.
     """
     touched = {"code": True, "docs": True, "workflows": True}
     if pull_request:
@@ -177,9 +187,9 @@ def plan(pull_request, changed, code_passed, docs_passed, image_passed, macos_pa
         "workflows": code and touched["workflows"],
         # Part of the code's checks, so never without them.
         "image": code and not image_passed(),
-        # Not part of them: the code can have passed on a pull request, which
-        # leaves this out.
-        "macos": not pull_request and not macos_passed(),
+        # Not part of them: the code can have passed on a pull request or in
+        # the merge queue, which leave this out.
+        "macos": not pull_request and not merge_group and not macos_passed(),
     }
 
 
@@ -191,21 +201,26 @@ def note(text):
     print(text, file=sys.stderr)
 
 
-def find(name):
-    """The run that left the marker called name, asking GitHub. None in any doubt."""
+def ask(path):
+    """GitHub's answer to a question about this repository's Actions, or None without one."""
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
-    url = "%s/repos/%s/actions/artifacts?per_page=100&name=%s" % (api, repository, urllib.parse.quote(name))
+    url = "%s/repos/%s/actions/%s" % (api, repository, path)
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token:
         request.add_header("Authorization", "Bearer " + token)
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
-            listing = json.load(response)
+            return json.load(response)
     except (OSError, ValueError, urllib.error.URLError) as err:
-        note("couldn't ask GitHub for %s, so it counts as not passed: %s" % (name, err))
+        note("couldn't ask GitHub for %s: %s" % (path, err))
         return None
+
+
+def find(name):
+    """The run that left the marker called name, asking GitHub. None in any doubt."""
+    listing = ask("artifacts?per_page=100&name=" + urllib.parse.quote(name))
     return passing_run(listing, name, os.environ.get("GITHUB_REPOSITORY_ID"))
 
 
@@ -231,6 +246,51 @@ def caches_changed():
     return done.returncode != 0
 
 
+# The build caches ci.yml's jobs save on main, by the name each gives
+# .github/actions/go.
+CACHES = ("static", "unit", "rerun", "integration", "certify", "sandbox-ubuntu-24.04", "container", "release", "workflows")
+
+# How many commits behind a cache may be before a push to main saves them all
+# again. Each such push costs a full run, whose runners pull requests then
+# wait for. Over 189 runs up to 26 December 2026, jobs that restored a cache
+# 3 to 5 merges behind took as long as those 1 or 2 behind. Much older ones
+# weren't seen, but should cost little more: at 5 merges behind there are
+# typically 87 of the repository's 121 packages to compile, and at 40, 98.
+CACHES_BEHIND = 5
+
+# The keys .github/actions/go saves build caches under: the system, the
+# processor, Go's version, the cache's name and the commit.
+CACHE_KEY = re.compile(r"go-Linux-[^-]+-[^-]+-(.+)-([0-9a-f]{40})")
+
+
+def saved_commits(listing):
+    """The commit each build cache was last saved at, from GitHub's listing of them, newest first."""
+    commits = {}
+    for cache in (listing or {}).get("actions_caches") or []:
+        found = CACHE_KEY.fullmatch(cache.get("key") or "")
+        if found:
+            commits.setdefault(found.group(1), found.group(2))
+    return commits
+
+
+def caches_behind():
+    """How many commits main's oldest build cache is behind this one, and its name.
+
+    None for the number when that cache is gone or it can't be told.
+    """
+    saved = saved_commits(ask("caches?ref=refs/heads/main&key=go-Linux-&sort=created_at&direction=desc&per_page=100"))
+    counts = {}  # by commit, since most of the caches share one
+    for name in CACHES:
+        commit = saved.get(name)
+        if commit and commit not in counts:
+            done = subprocess.run(("git", "rev-list", "--count", commit + "..HEAD"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            counts[commit] = int(done.stdout) if done.returncode == 0 else None
+        if counts.get(commit) is None:
+            return None, name
+    oldest = max(CACHES, key=lambda name: counts[saved[name]])
+    return counts[saved[oldest]], oldest
+
+
 def main():
     event = os.environ.get("GITHUB_EVENT_NAME", "")
     pull_request = event == "pull_request"
@@ -244,6 +304,14 @@ def main():
         "docs": marker("docs", git("rev-parse", "HEAD^{tree}").strip()),
         "image": marker("image", image_key(tree)),
     }
+    # Said on every run, though only a push goes by it: an old cache is the
+    # first thing to suspect when the jobs are slow.
+    behind, oldest = caches_behind()
+    if behind is None:
+        age = "main has no %s cache that can be found" % oldest
+    else:
+        age = "main's oldest cache, %s, is %d commit%s behind" % (oldest, behind, "" if behind == 1 else "s")
+    note("caches: " + age)
     runs = "%s/%s/actions/runs/" % (os.environ.get("GITHUB_SERVER_URL", "https://github.com"), os.environ.get("GITHUB_REPOSITORY", ""))
 
     def passed(part):
@@ -251,11 +319,14 @@ def main():
             note("code: this push changes what the caches are kept by, so it is checked whatever has passed, and saves them")
             return False
         run = find(markers[part])
+        if run and part == "code" and event == "push" and (behind is None or behind >= CACHES_BEHIND):
+            note("code: passed on these files already, in %s%s, but %s, so it is checked again and saves them" % (runs, run, age))
+            return False
         if run:
             note("%s: passed on these files already, in %s%s" % (part, runs, run))
         return bool(run)
 
-    todo = plan(pull_request, changed, lambda: passed("code"), lambda: passed("docs"), lambda: passed("image"), lambda: passed("macos"))
+    todo = plan(pull_request, changed, lambda: passed("code"), lambda: passed("docs"), lambda: passed("image"), lambda: passed("macos"), event == "merge_group")
     out = {name: "true" if run else "false" for name, run in todo.items()}
     # What check uploads when the jobs pass: static runs docs-check too, so a
     # run that checks the code has checked the docs.

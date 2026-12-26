@@ -3,12 +3,16 @@ on:
   push:
     branches: [main]
   pull_request:
+  # GitHub's merge queue: a pull request with what lands before it, as the
+  # commit main will get.
+  merge_group:
   # The release workflow runs all of this on the commit it is about to release.
   workflow_call:
 permissions:
   contents: read
 # A pull request's runs share a group, so a push to it cancels the run it
-# replaces. Every push to main has a group of its own (its commit), so its
+# replaces. The merge queue makes a branch for each run it asks for, so each
+# has a group of its own. So has every push to main (its commit), so its
 # checks start at once and no commit goes unchecked: in one group, a commit
 # waited for the one before it, and a third replaced the second while it
 # waited. github.workflow is the caller's name under workflow_call, so a push
@@ -18,11 +22,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # What this run has left to check (scripts/checked.py). A pull request
-  # checks the parts it changes, docs and code; a push to main and a release
-  # check both. And a part that has passed on these very files is not
-  # checked again: main after a merge is often the tree its pull request has
-  # just checked, and a release checks the commit main already did. The
-  # sandbox tests on macOS are kept apart, since no pull request runs them.
+  # checks the parts it changes, docs and code; the merge queue, a push to
+  # main and a release check both. And a part that has passed on these very
+  # files is not checked again: main after a merge is often the tree its pull
+  # request has just checked, and always the one the merge queue has, and a
+  # release checks the commit main already did. Every few merges main checks
+  # the code all the same, to save the caches. The sandbox tests on macOS are
+  # kept apart, since no pull request runs them, nor the merge queue.
   # Every job below is skipped when there is nothing for it to check, and
   # check gates them all. The script's output goes straight to the file, so a
   # script that fails fails this job, and with it check.
@@ -350,12 +356,12 @@ jobs:
   #
   # Linux runs with the rest of the code's checks. macOS, the only job here
   # that isn't on Linux, runs on a push to main and in a release but never on
-  # a pull request, which would wait for a macOS runner whenever GitHub is
-  # short of them. So a break on macOS shows on main after the merge, and a
-  # release waits for this and stops at it. A pull request that passed says
-  # nothing about macOS, so macOS runs even where the code is not checked
-  # again (scripts/checked.py), and then alone. To try a branch on macOS
-  # before it merges, run the release workflow on it with dry_run.
+  # a pull request or in the merge queue, which would wait for a macOS runner
+  # whenever GitHub is short of them. So a break on macOS shows on main after
+  # the merge, and a release waits for this and stops at it. A run of either
+  # that passed says nothing about macOS, so macOS runs even where the code is
+  # not checked again (scripts/checked.py), and then alone. To try a branch on
+  # macOS before it merges, run the release workflow on it with dry_run.
   sandbox:
     needs: changes
     if: needs.changes.outputs.code == 'true' || needs.changes.outputs.macos == 'true'

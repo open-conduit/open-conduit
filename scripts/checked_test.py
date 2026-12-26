@@ -3,12 +3,16 @@
 import contextlib
 import io
 import os
+import pathlib
+import re
 import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
 import checked
+
+GITHUB = pathlib.Path(__file__).resolve().parent.parent / ".github"
 
 
 def never():
@@ -184,6 +188,14 @@ class Plan(unittest.TestCase):
         self.assertFalse(macos(True, ["extensions/srt/srt.go"], no, never))
         self.assertFalse(macos(True, [".github/workflows/ci.yml"], no, never))
 
+    def test_the_merge_queue_checks_everything_that_has_not_passed_but_never_macos(self):
+        no, yes = (lambda: False), (lambda: True)
+        todo = lambda code, docs, image: checked.plan(False, [], code, docs, image, never, merge_group=True)
+        self.assertEqual(todo(no, never, no), {"code": True, "docs": False, "workflows": True, "image": True, "macos": False})
+        self.assertEqual(todo(no, never, yes), {"code": True, "docs": False, "workflows": True, "image": False, "macos": False})
+        self.assertEqual(todo(yes, no, never), {"code": False, "docs": True, "workflows": False, "image": False, "macos": False})
+        self.assertEqual(todo(yes, yes, never), {"code": False, "docs": False, "workflows": False, "image": False, "macos": False})
+
 
 class Run(unittest.TestCase):
     """main in a throwaway repository, with GitHub's answer stood in for."""
@@ -224,10 +236,16 @@ class Run(unittest.TestCase):
         self.git("commit", "--quiet", "-m", "change")
         return self.git("rev-parse", "HEAD")
 
-    def run_main(self, event, passed=(), **env):
-        """main's output as a dict, with the markers in passed found."""
+    def caches(self, commit, **others):
+        """GitHub's listing with every one of main's build caches saved at commit, but those others names."""
+        saved = dict(dict.fromkeys(checked.CACHES, commit), **others)
+        return {"actions_caches": [{"key": "go-Linux-X64-1.27.5-%s-%s" % one} for one in saved.items() if one[1]]}
+
+    def run_main(self, event, passed=(), caches="new", **env):
+        """main's output as a dict, with the markers in passed found, and main's caches as listed or just saved."""
+        listing = self.caches(self.git("rev-parse", "HEAD")) if caches == "new" else caches
         with mock.patch.dict(os.environ, dict(env, GITHUB_EVENT_NAME=event)):
-            with mock.patch.object(checked, "find", lambda name: 7 if name in passed else None):
+            with mock.patch.object(checked, "find", lambda name: 7 if name in passed else None), mock.patch.object(checked, "ask", lambda path: listing):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                     checked.main()
@@ -344,6 +362,114 @@ class Run(unittest.TestCase):
         self.assertEqual((out["code"], out["docs"], out["workflows"]), ("true", "false", "true"))
         out = self.run_main("pull_request", passed=[out["code-marker"], out["docs-marker"]], BASE=base, HEAD=head)
         self.assertEqual((out["code"], out["docs"], out["workflows"]), ("false", "false", "false"))
+
+    def test_main_after_the_merge_queue_has_only_macos_left(self):
+        self.commit({"cmd/main.go": "package main // changed\n"})
+        queue = self.run_main("merge_group")
+        self.assertEqual((queue["code"], queue["workflows"], queue["image"], queue["macos"]), ("true", "true", "true", "false"))
+        self.assertEqual(queue["macos-marker"], "")
+        passed = [queue["code-marker"], queue["docs-marker"], queue["image-marker"]]
+        again = self.run_main("merge_group", passed=passed)
+        self.assertEqual(set(again.values()), {"false", ""})
+        push = self.run_main("push", passed=passed)
+        self.assertEqual((push["code"], push["docs"], push["macos"]), ("false", "false", "true"))
+        # The next group's files are its own.
+        self.commit({"cmd/main.go": "package main // next\n"})
+        self.assertEqual(self.run_main("merge_group", passed=passed)["code"], "true")
+
+    def test_what_changes_the_caches_is_checked_on_main_after_the_merge_queue_has(self):
+        self.commit({"go.sum": "b\n"})
+        queue = self.run_main("merge_group")
+        passed = [queue["code-marker"], queue["docs-marker"]]
+        self.assertEqual(self.run_main("merge_group", passed=passed)["code"], "false")
+        self.assertEqual(self.run_main("push", passed=passed)["code"], "true")
+
+    def test_main_saves_its_caches_again_before_one_misses_many_commits(self):
+        saved = self.git("rev-parse", "HEAD")
+        for i in range(1, checked.CACHES_BEHIND + 1):
+            self.commit({"cmd/main.go": "package main // %d\n" % i})
+            passed = [self.run_main("push")["code-marker"]]
+            out = self.run_main("push", passed=passed, caches=self.caches(saved))
+            self.assertEqual(out["code"], "true" if i == checked.CACHES_BEHIND else "false", i)
+        head = self.git("rev-parse", "HEAD")
+        # One that is old is enough, as when only its job failed.
+        for name in checked.CACHES:
+            out = self.run_main("push", passed=passed, caches=self.caches(head, **{name: saved}))
+            self.assertEqual(out["code"], "true", name)
+        # Nothing else saves them, so nothing else goes by their age.
+        for event in ("merge_group", "workflow_dispatch"):
+            self.assertEqual(self.run_main(event, passed=passed, caches=self.caches(saved))["code"], "false", event)
+        out = self.run_main("pull_request", passed=passed, caches=self.caches(saved), BASE=saved, HEAD=head)
+        self.assertEqual(out["code"], "false")
+
+    def test_main_saves_its_caches_when_one_is_gone_or_nobody_can_say(self):
+        head = self.commit({"cmd/main.go": "package main // changed\n"})
+        passed = [self.run_main("push")["code-marker"]]
+        self.assertEqual(self.run_main("push", passed=passed)["code"], "false")
+        for what, listing in [
+            ("one evicted", self.caches(head, unit=None)),
+            ("one of a commit main no longer has", self.caches(head, unit="f" * 40)),
+            ("none", {"total_count": 0, "actions_caches": []}),
+            ("an error from GitHub", {"message": "Not Found"}),
+            ("no answer", None),
+        ]:
+            self.assertEqual(self.run_main("push", passed=passed, caches=listing)["code"], "true", what)
+            self.assertEqual(self.run_main("merge_group", passed=passed, caches=listing)["code"], "false", what)
+
+    def test_the_newest_of_a_caches_copies_counts(self):
+        listing = {"actions_caches": [{"key": "go-Linux-X64-1.27.5-unit-" + c * 40} for c in "ab"] + [{"key": "go-modules-Linux-X64-" + "c" * 64}]}
+        self.assertEqual(checked.saved_commits(listing), {"unit": "a" * 40})
+
+
+def job_blocks(text):
+    """A workflow's jobs, each name with its lines."""
+    parts = re.split(r"(?m)^  ([\w-]+):\n", text.split("\njobs:\n", 1)[1])
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def triggers(text):
+    """The events that start a workflow."""
+    return set(re.findall(r"(?m)^  (\w+):", re.search(r"(?ms)^on:\n(.*?)^\w", text).group(1)))
+
+
+class Workflows(unittest.TestCase):
+    """What the workflows have to say for the plan to hold."""
+
+    # The checks main's ruleset requires, by the workflow each is a job of.
+    required = {"ci.yml": "check", "commitlint.yml": "commitlint", "docs.yml": "build"}
+
+    def read(self, file):
+        return (GITHUB / "workflows" / file).read_text()
+
+    def test_every_required_check_runs_for_the_merge_queue(self):
+        # One that didn't would stop every merge: GitHub waits for it.
+        for file, job in self.required.items():
+            text = self.read(file)
+            self.assertLessEqual({"pull_request", "merge_group"}, triggers(text), file)
+            self.assertNotIn("merge_group", triggers(text.replace("\n  merge_group:\n", "\n")), file)
+            # Its name is what the ruleset goes by.
+            self.assertNotRegex(job_blocks(text)[job], r"(?m)^    name:", file)
+
+    def test_no_two_runs_for_the_merge_queue_share_a_group(self):
+        for file in self.required:
+            group = re.search(r"(?m)^  group: (.+)$", self.read(file)).group(1)
+            self.assertRegex(group, r"\|\| github\.ref \}\}$|-\$\{\{ github\.ref \}\}$", file)
+
+    def test_the_caches_it_asks_after_are_those_the_jobs_save_on_main(self):
+        saved = set()
+        for job, block in job_blocks(self.read("ci.yml")).items():
+            if "key: ${{ steps.go.outputs.key }}" in block:
+                self.assertIn("if: github.event_name == 'push'", block, job)
+                saved.add(re.search(r"(?m)^          cache: (.+)$", block).group(1).replace("${{ matrix.os }}", "ubuntu-24.04"))
+        self.assertEqual(set(checked.CACHES), saved)
+
+    def test_it_reads_the_keys_the_go_action_saves_under(self):
+        action = (GITHUB / "actions" / "go" / "action.yml").read_text()
+        key = re.search(r'prefix="(.+)"', action).group(1) + "$SHA"
+        self.assertIn('echo "key=$prefix$SHA"', action)
+        for name, value in {"RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "GO_VERSION": "1.27.5", "NAME": "sandbox-ubuntu-24.04", "SHA": "a" * 40}.items():
+            key = key.replace("$" + name, value)
+        self.assertEqual(checked.saved_commits({"actions_caches": [{"key": key}]}), {"sandbox-ubuntu-24.04": "a" * 40})
 
 
 if __name__ == "__main__":

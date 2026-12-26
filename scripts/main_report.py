@@ -19,7 +19,7 @@ It never closes the issue. A pass doesn't say the cause is gone (most
 failures on main have been tests that fail now and then), so that is for
 whoever fixes it. A cancelled run is no failure: a newer one replaced it, or
 a person stopped it. Nor is a pull request's run, whatever its branch is
-called.
+called, or a run for the merge queue: what fails there doesn't reach main.
 
 The first failure of its kind also has its failed jobs run again, once and at
 the same time as the issue opens rather than before: a real failure is
