@@ -1,12 +1,13 @@
 package srt
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // Policy is the operator's policy, the binding's sandbox config. It is
@@ -57,31 +58,34 @@ var (
 	errConfig   = errors.New("invalid srt sandbox config")
 )
 
-// ParseConfig strictly decodes and checks a binding's sandbox config.
+// ParseConfig strictly decodes and checks a binding's sandbox config. Its
+// refusal is an *extension.ConfigError naming every field that is wrong.
 func ParseConfig(raw json.RawMessage) (Policy, error) {
 	var p Policy
-	if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
-		return p, nil
+	if err := extension.DecodeConfig(raw, &p); err != nil {
+		return Policy{}, fmt.Errorf("%w: %w", errConfig, err)
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil || dec.More() {
-		return Policy{}, fmt.Errorf("%w: it must be an object of write, read, network, sockets, unix_sockets and terminal", errConfig)
-	}
-	for _, list := range [][]string{p.Write, p.Read.Deny, p.Read.Allow, p.Sockets} {
-		for _, path := range list {
-			if err := checkPath(path); err != nil {
-				return Policy{}, err
+	ce := &extension.ConfigError{}
+	for _, l := range []struct {
+		pointer string
+		paths   []string
+	}{{"/write", p.Write}, {"/read/deny", p.Read.Deny}, {"/read/allow", p.Read.Allow}, {"/sockets", p.Sockets}} {
+		for i, path := range l.paths {
+			if msg := checkPath(path); msg != "" {
+				ce.Add(l.pointer+extension.ConfigPointer(i), "invalid_path", msg)
 			}
 		}
 	}
-	for _, h := range p.Network.Allow {
+	for i, h := range p.Network.Allow {
 		if !hostPattern.MatchString(h) {
-			return Policy{}, fmt.Errorf("%w: network.allow takes host names or *.domain", errConfig)
+			ce.Add(extension.ConfigPointer("network", "allow", i), "invalid_host", "network.allow takes host names or *.domain, without a scheme, port or path")
 		}
 	}
 	if p.UnixSockets != "" && p.UnixSockets != "all" {
-		return Policy{}, fmt.Errorf(`%w: unix_sockets is "all" or absent`, errConfig)
+		ce.Add("/unix_sockets", "unknown_unix_sockets", "unix_sockets must be all, or left out")
+	}
+	if err := ce.RefusedAs(errConfig); err != nil {
+		return Policy{}, err
 	}
 	return p, nil
 }
@@ -92,19 +96,20 @@ func ValidateConfig(raw json.RawMessage) error {
 	return err
 }
 
-func checkPath(p string) error {
+// checkPath says what is wrong with a path of the policy, "" when nothing.
+func checkPath(p string) string {
 	switch {
 	case strings.ContainsRune(p, 0):
-		return fmt.Errorf("%w: a path holds a NUL", errConfig)
+		return "strings must not contain NUL"
 	case strings.ContainsAny(p, "*?["):
-		return fmt.Errorf("%w: paths are literal; patterns aren't supported", errConfig)
+		return "paths are literal; patterns aren't supported"
 	case p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "/"):
-		return nil
+		return ""
 	}
 	for _, ph := range []string{"{workspace}", "{run}", "{toolbelt}"} {
 		if p == ph || strings.HasPrefix(p, ph+"/") {
-			return nil
+			return ""
 		}
 	}
-	return fmt.Errorf("%w: a path is absolute, ~/… or starts with {workspace}, {run} or {toolbelt}", errConfig)
+	return "a path must be absolute, start with ~/ or start with {workspace}, {run} or {toolbelt}"
 }
