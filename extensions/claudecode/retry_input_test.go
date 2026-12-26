@@ -12,6 +12,7 @@ import (
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/claudecode"
 )
 
 // TestRetryIsShownWhatAFailedTurnWasGiven (#1409): however a turn fails, the
@@ -110,6 +111,43 @@ exit 1
 				t.Errorf("the retry was told that its last turn was cut off: %t, and resumed: %t", told, resumed)
 			}
 		})
+	}
+}
+
+// TestRunAgainIsToldInWords (#1725): an agent whose Work people ran again reads
+// why in their words, once, or nothing of it beside the task. The first run
+// failed before claude was there to answer.
+func TestRunAgainIsToldInWords(t *testing.T) {
+	again := func(id, reason string) domain.Event {
+		return domain.Event{ID: domain.ID(id), Type: extension.TypeManualRetry, Source: extension.ManualSource, Data: domain.Payload{Schema: "core.manual.retry.v1", Data: []byte(`{"reason":"` + reason + `","expected_revision":7}`)}}
+	}
+	h := newHarness(t)
+	h.mode("review")
+	e := h.executor()
+	first, _ := h.request("work/r", "exec-r1", 1, map[string]any{"binary": filepath.Join(h.root, "no-claude")})
+	if res := h.run(e, first); res.Outcome.Kind != domain.OutcomeFailed {
+		t.Fatalf("the first run: %+v", res.Outcome)
+	}
+	asked := first.Inputs[0]
+	turn := func(execution string, inputs ...domain.Event) string {
+		t.Helper()
+		r, _ := h.request("work/r", execution, 1, nil, inputs...)
+		h.run(e, r)
+		prompts := h.prompts()
+		got := prompts[len(prompts)-1]
+		if strings.Contains(got, "core.manual") || strings.Contains(got, "expected_revision") {
+			t.Errorf("%s was handed the raw event:\n%s", execution, got)
+		}
+		return got
+	}
+	if got, want := turn("exec-r2", asked, again("a1", ""), again("a2", "")), claudecode.RenderEvents([]domain.Event{asked}); !strings.HasSuffix(got, "## Already waiting\n\n"+want) {
+		t.Errorf("a run again with no reason:\n%s", got)
+	}
+	if got := turn("exec-r3", again("a3", "")); !strings.HasSuffix(got, "## Since your last turn\n\n"+extension.RanAgain) {
+		t.Errorf("a run again with nothing else to say:\n%s", got)
+	}
+	if got := turn("exec-r4", again("a4", "the key works now"), again("a5", "the key works now")); strings.Count(got, "Someone ran this again") != 1 || strings.Count(got, "> the key works now") != 1 {
+		t.Errorf("a run again with a reason:\n%s", got)
 	}
 }
 

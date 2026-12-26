@@ -123,11 +123,7 @@ func interjection(render Renderer, e domain.Event) string {
 // the common fields many payloads carry (author, kind, number, path, line,
 // state, url, title, body or text) and otherwise shows the compact payload.
 func RenderEvents(events []domain.Event) string {
-	parts := make([]string, 0, len(events))
-	for _, e := range events {
-		parts = append(parts, renderEvent(e))
-	}
-	return strings.Join(parts, "\n\n")
+	return extension.RenderInputs(events, renderEvent)
 }
 
 func renderEvent(e domain.Event) string {

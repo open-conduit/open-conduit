@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // A project's additions to a playbook are read without frontmatter and only
@@ -153,5 +155,18 @@ func TestRenderInputFailed(t *testing.T) {
 	got := RenderEvents([]domain.Event{{Type: domain.TypeInputFailed, Source: domain.LineageSource, Data: domain.Payload{Schema: domain.SchemaInputFailed, Data: []byte(`{"type":"core.work.child.ended","sequence":12,"reason":"handler_failed"}`)}}})
 	if !strings.Contains(got, "An event didn't reach you: `core.work.child.ended`") || strings.Contains(got, "{") {
 		t.Errorf("rendered as %q", got)
+	}
+}
+
+// The renderer the daemon runs with, which asks the extension that owns an
+// Event first, tells a person's retries in words too (#1725).
+func TestRenderViaTellsRetriesInWords(t *testing.T) {
+	own := func(_ context.Context, e domain.Event) (string, bool) { return "owned", e.Type == "github.comment" }
+	again := domain.Event{Type: extension.TypeManualRetry, Source: extension.ManualSource, Data: domain.Payload{Data: []byte(`{"reason":"","expected_revision":7}`)}}
+	if got := renderVia(own, []domain.Event{again, again}); got != extension.RanAgain {
+		t.Errorf("retries alone rendered as %q", got)
+	}
+	if got := renderVia(own, []domain.Event{{Type: "github.comment"}, again, {Type: "core.retry.due"}}); got != "owned\n\n### core.retry.due" {
+		t.Errorf("a retry beside news rendered as %q", got)
 	}
 }

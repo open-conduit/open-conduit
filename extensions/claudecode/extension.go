@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -156,17 +155,14 @@ func (x *Extension) Render(ctx context.Context, ev domain.Event) (string, bool) 
 // renderVia renders each Event through the extension that owns its family,
 // and the rest with the generic renderer.
 func renderVia(own func(context.Context, domain.Event) (string, bool), events []domain.Event) string {
-	var parts []string
-	for _, e := range events {
+	return extension.RenderInputs(events, func(e domain.Event) string {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		text, ok := own(ctx, e)
-		cancel()
-		if !ok {
-			text = RenderEvents([]domain.Event{e})
+		defer cancel()
+		if text, ok := own(ctx, e); ok {
+			return text
 		}
-		parts = append(parts, text)
-	}
-	return strings.Join(parts, "\n\n")
+		return renderEvent(e)
+	})
 }
 
 func (x *Extension) Stop() {

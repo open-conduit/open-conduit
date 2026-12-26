@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -20,7 +21,7 @@ import (
 
 const (
 	typeRetryRequested = "core.retry.requested"
-	typeManualRetry    = "core.manual.retry"
+	typeManualRetry    = extension.TypeManualRetry
 )
 
 // Dispositions of a retry Event the scheduler applied, and of one that had

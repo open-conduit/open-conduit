@@ -476,7 +476,9 @@ func (s *Server) workControl(w http.ResponseWriter, r *http.Request) {
 	}
 	defaults := map[string]string{"hold": "Held from the web view", "cancel": "Cancelled from the web view", "interrupt": "Interrupted from the web view"}
 	reasonText := formReason(r, defaults[name])
-	if reasonText == "" {
+	// The agent reads a retry's reason as the person's own words, so one they
+	// didn't give is left out.
+	if reasonText == "" && name != "retry" {
 		reasonText = reason
 	}
 	res, err := simple[name](ctx, work.ID, work.Revision, reasonText, s.opts.NewKey())

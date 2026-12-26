@@ -348,7 +348,9 @@ func (m Model) controlKey(k string, r client.Run) (Model, tea.Cmd, bool) {
 	case "R":
 		// A retry starts a new turn (often a paid agent's), so it asks.
 		m.confirm = &pending{prompt: "run or retry work " + r.WorkID + " (starts a new turn)?", cmd: m.action("retry", func(ctx context.Context, ctl Controls, w client.Work) (client.ControlResult, error) {
-			return ctl.RetryWork(ctx, w.ID, w.Revision, operatorReason, key())
+			// The agent reads a retry's reason as the operator's own words, so
+			// one they didn't give is left out.
+			return ctl.RetryWork(ctx, w.ID, w.Revision, "", key())
 		}, r.WorkID)}
 		return m, nil, true
 	case "H":
