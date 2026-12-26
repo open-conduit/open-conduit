@@ -194,7 +194,7 @@ var Methods = []Method{
 	{Name: "state.execution", Direction: ExtensionToHost, Contract: []string{"storage.Tx.Execution"}},
 	{Name: "state.event", Direction: ExtensionToHost, Contract: []string{"storage.Tx.Event"}},
 	{Name: "state.delivery", Direction: ExtensionToHost, Contract: []string{"storage.Tx.EventByDelivery"}},
-	{Name: "state.events", Direction: ExtensionToHost, Contract: []string{"storage.Tx.Events", "storage.Tx.ScopeEvents"}},
+	{Name: "state.events", Direction: ExtensionToHost, Contract: []string{"storage.Tx.Events", "storage.Tx.ScopeEvents", "storage.Tx.CorrelationEvents"}},
 	{Name: "state.work_events", Direction: ExtensionToHost, Contract: []string{"storage.Tx.WorkEvents"}},
 	{Name: "state.scopes", Direction: ExtensionToHost, Contract: []string{"storage.Tx.ListScopes", "storage.Tx.Scope"}},
 	{Name: "state.timers", Direction: ExtensionToHost, Contract: []string{"storage.Tx.ListTimers"}},

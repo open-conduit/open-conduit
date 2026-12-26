@@ -578,19 +578,30 @@ func (t *storeTx) TypeEvents(eventType string, scopes []domain.ID, after uint64,
 	return out, nil
 }
 
-// CorrelationEvents is answered from Events, as ScopeEvents is.
+// CorrelationEvents reads one key's events through state.events, which the
+// host answers from its correlation index: the cost follows the key's own
+// events, not the retained log. A host that predates the key ignores it and
+// sends every event, a page at a time, so only the key's are kept.
 func (t *storeTx) CorrelationEvents(key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error) {
 	out := []domain.AcceptedEvent{}
-	all, err := t.Events(after, 0)
-	if err != nil {
-		return nil, err
-	}
-	for _, a := range all {
-		if a.Event.CorrelationKey != nil && *a.Event.CorrelationKey == key && (limit <= 0 || len(out) < limit) {
-			out = append(out, a)
+	p := protocol.StateParams{After: after, Limit: 1000, Correlation: &protocol.Key{Source: key.Source, ExternalID: key.ExternalID}}
+	for {
+		var page []protocol.AcceptedEvent
+		if err := t.h.Call(t.ctx, "state.events", p, &page); err != nil {
+			return nil, err
+		}
+		for _, w := range page {
+			p.After = w.Sequence
+			if a := w.Domain(); a.Event.CorrelationKey != nil && *a.Event.CorrelationKey == key {
+				if out = append(out, a); len(out) == limit {
+					return out, nil
+				}
+			}
+		}
+		if len(page) < p.Limit {
+			return out, nil
 		}
 	}
-	return out, nil
 }
 
 // QueryEvents is answered from Events, or from WorkEvents for one Work's.
