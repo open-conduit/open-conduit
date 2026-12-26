@@ -202,6 +202,26 @@ type Options struct {
 	// could not write after the call it describes was settled). Optional;
 	// it must not block.
 	Diagnostic func(code string)
+	// Unexplained receives each error a request failed with that the server
+	// has no wording for: its caller is told only 503 unavailable, so this
+	// is the one place the reason is kept. Optional; it must not block.
+	Unexplained func(Unexplained)
+}
+
+// Unexplained is a request that failed with an error the server has no
+// wording for. Err may hold internal detail, so it is for the operator's
+// log, never the caller.
+type Unexplained struct {
+	// RequestID is the request_id the caller was answered with.
+	RequestID string
+	// Route is the route as the audit ledger names it, "POST
+	// /v1/toolbelt/call", or "unknown" when none matched.
+	Route string
+	// Operation is the toolbelt operation called, and Execution the run
+	// whose socket the request came in on. Empty for any other request.
+	Operation string
+	Execution domain.ID
+	Err       error
 }
 
 type Server struct {
@@ -234,6 +254,9 @@ type apiError struct {
 	code    string
 	message string
 	details []config.Diagnostic
+	// unexplained is the error behind an answer that says nothing of it,
+	// for Options.Unexplained; nil when the answer explains itself.
+	unexplained error
 }
 
 func (e *apiError) Error() string { return e.code }
@@ -268,7 +291,7 @@ func mapError(err error) *apiError {
 		}
 		return fail(422, code, msg)
 	case errors.As(err, &invalid):
-		return &apiError{http.StatusUnprocessableEntity, "invalid_config", "configuration is invalid", invalid.Diagnostics}
+		return &apiError{status: http.StatusUnprocessableEntity, code: "invalid_config", message: "configuration is invalid", details: invalid.Diagnostics}
 	case errors.Is(err, storage.ErrNotFound):
 		return fail(404, "not_found", "target not found")
 	case errors.Is(err, runtime.ErrRevision):
@@ -334,7 +357,9 @@ func mapError(err error) *apiError {
 	case errors.Is(err, storage.ErrInvalid), errors.Is(err, extension.ErrInvalid), errors.Is(err, extension.ErrUnsupported):
 		return fail(422, "invalid_request", "request is semantically invalid")
 	}
-	return fail(503, "unavailable", "storage or runtime unavailable; retry")
+	api = fail(503, "unavailable", "storage or runtime unavailable; retry")
+	api.unexplained = err
+	return api
 }
 
 type principal struct {
@@ -491,8 +516,10 @@ func scopedExecution(ctx context.Context) domain.ID {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rid := requestID()
 	w.Header().Set("X-Request-Id", rid)
-	if err := s.serve(w, r); err != nil {
+	c := &call{ctx: r.Context(), r: r, w: w}
+	if err := s.serve(c); err != nil {
 		api := mapError(err)
+		s.unexplained(c, rid, api.unexplained)
 		body := map[string]any{"code": api.code, "message": api.message, "request_id": rid}
 		if len(api.details) > 0 {
 			details := make([]map[string]string, 0, len(api.details))
@@ -509,6 +536,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.o.RequestServed()
 		}
 	}
+}
+
+// unexplained reports the error behind c's answer when the answer says
+// nothing of it (err is nil when it does). A request whose caller hung up
+// fails for that reason alone, and nobody is left holding its request ID.
+func (s *Server) unexplained(c *call, rid string, err error) {
+	if err == nil || s.o.Unexplained == nil || errors.Is(err, context.Canceled) && c.r.Context().Err() != nil {
+		return
+	}
+	s.o.Unexplained(Unexplained{RequestID: rid, Route: auditAction(c.rt), Operation: c.operation, Execution: scopedExecution(c.r.Context()), Err: err})
 }
 
 // CodeStarting is the error code of every answer from a daemon that holds its
@@ -638,6 +675,8 @@ type call struct {
 	target   string
 	detail   map[string]string
 	recorded bool
+	// operation is the toolbelt operation the call names.
+	operation string
 }
 
 var routes = []route{
@@ -896,8 +935,10 @@ func toolbeltPath(parts []string) bool {
 	return false
 }
 
-func (s *Server) serve(w http.ResponseWriter, r *http.Request) (err error) {
-	ctx := r.Context()
+// serve answers c's request, or returns the error to answer it with. It
+// fills c in as it learns what the request is.
+func (s *Server) serve(c *call) (err error) {
+	w, r, ctx := c.w, c.r, c.ctx
 	parts, ok := split(r.URL.EscapedPath())
 	if !ok {
 		return fail(404, "not_found", "unknown endpoint")
@@ -920,7 +961,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) (err error) {
 	// unauthenticated request is refused before it learns whether the
 	// route exists.
 	matched, params, methodSeen := matchRoute(parts, r.Method)
-	c := &call{ctx: ctx, r: r, w: w, rt: matched, params: params}
+	c.rt, c.params = matched, params
 	defer func() { s.auditRefusal(c, err) }()
 	who, err := s.authenticate(ctx, r)
 	c.who = who

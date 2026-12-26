@@ -435,7 +435,7 @@ func (s *Server) deleteSecret(c *call, in *noBody) (int, *wireRemovedSecret, err
 			}
 		}
 		if len(using) > 0 {
-			return &apiError{409, "secret_in_use", "the active config refers to this secret; apply a config without those references first", using}
+			return &apiError{status: 409, code: "secret_in_use", message: "the active config refers to this secret; apply a config without those references first", details: using}
 		}
 		indexed := false
 		if e := s.read(c.ctx, func(tx storage.Tx) error {

@@ -35,6 +35,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/config"
+	"github.com/open-conduit/open-conduit/internal/extproc"
 	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/internal/telemetry"
@@ -1099,10 +1100,30 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 	if c.server, err = management.NewServer(management.Options{Store: d.coord, History: storage.EventHistory{Archive: d.eventArchive()}, Artifacts: d.artifacts, Now: d.now, Control: control, AdmitTrace: d.admitTrace, ConfigCandidate: d.configCandidate, Pages: d.pages, Extensions: d.installedExtensions, ExtensionKind: d.packageNamed, Toolbelt: belt, Git: d.git, Refusals: d.refusals, Config: d.configs, Version: d.o.Version, InstanceID: d.owner, CursorKey: d.cursorKey, Ingress: d.ingress, Scheduler: c.scheduler, Resolver: d.resolver, Secrets: &config.SecretStore{File: d.resolver.SecretsFile, Providers: d.secretProvider, Policy: d.resolver.Policy, Cache: d.resolver.Cache, Owner: func(ctx context.Context) (string, error) {
 		return management.SecretStoreOwner(ctx, d.coord, d.now)
 	}}, Verifiers: d.verifier, StartVerifier: d.startVerifier, Checks: d.checks(), Releases: d.o.Releases,
-		DeepChecks: d.packageChecks(true), Capacity: d.capacityPools, Annotate: d.annotate, Annotators: d.annotators, Describers: d.describers, Addresses: d.addresses, Choices: d.choices, Actions: d.actions, Observer: d.pipeline, Attach: d.attach, ContainerAttach: d.containerAttach, ContainerDetach: d.containerDetach, StartTerminal: StartTerminal, Live: d.live, Continuity: continuity{d}, Nudge: d.poke, SecretChanged: d.wakePackageTasks, Components: d.healthComponents, Phase: d.phase, Quiescence: d.quiescence, StopIfQuiescent: d.stopIfQuiescent, Drain: daemonDrain{d}, Backups: daemonBackups{d}, Portability: d.portability, RequestServed: d.requestServed, Diagnostic: func(code string) { d.report("audit", "", code); d.clear("audit", "") }}); err != nil {
+		DeepChecks: d.packageChecks(true), Capacity: d.capacityPools, Annotate: d.annotate, Annotators: d.annotators, Describers: d.describers, Addresses: d.addresses, Choices: d.choices, Actions: d.actions, Observer: d.pipeline, Attach: d.attach, ContainerAttach: d.containerAttach, ContainerDetach: d.containerDetach, StartTerminal: StartTerminal, Live: d.live, Continuity: continuity{d}, Nudge: d.poke, SecretChanged: d.wakePackageTasks, Components: d.healthComponents, Phase: d.phase, Quiescence: d.quiescence, StopIfQuiescent: d.stopIfQuiescent, Drain: daemonDrain{d}, Backups: daemonBackups{d}, Portability: d.portability, RequestServed: d.requestServed, Diagnostic: func(code string) { d.report("audit", "", code); d.clear("audit", "") }, Unexplained: d.unexplained}); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// unexplained logs the error behind a request answered with a bare 503, under
+// the request ID its caller was given, so the answer can be explained
+// afterwards. An extension that runs as its own process keeps the reason in
+// its own log, which the line then names. The error may quote what an
+// operation was served, so it is scrubbed of that.
+func (d *daemon) unexplained(x management.Unexplained) {
+	attrs := []any{"request_id", x.RequestID, "route", x.Route}
+	if x.Operation != "" {
+		attrs = append(attrs, "operation", x.Operation)
+	}
+	if x.Execution != "" {
+		attrs = append(attrs, "execution", string(x.Execution))
+	}
+	var kept *extproc.KeptError
+	if errors.As(x.Err, &kept) && kept.Log != "" {
+		attrs = append(attrs, "reason_in", kept.Log)
+	}
+	d.log.Warn("a request failed with an unexpected error; its caller was told only that storage or the runtime is unavailable", append(attrs, "error", runtime.ScrubString(x.Err.Error(), d.served.All()))...)
 }
 
 // checks are doctor's ordinary checks: none resolves a secret or calls a
