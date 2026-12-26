@@ -176,6 +176,10 @@ type ToolbeltOptions struct {
 	// MaxFileBytes bounds one file an execution sends; zero is
 	// DefaultMaxFileBytes.
 	MaxFileBytes int64
+	// Pause is called before each piece of SweepToolbelt, with no
+	// transaction open, as SchedulerOptions.Pause is for the scheduler's
+	// housekeeping. Its error ends the sweep. Nil doesn't pause.
+	Pause func(context.Context) error
 }
 
 // Toolbelt is the production B03 authority path. Token plaintext is returned

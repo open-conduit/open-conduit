@@ -1052,7 +1052,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		return g, err
 	}, TakenIn: func(ctx context.Context, execution domain.ID) ([]domain.ID, error) {
 		return c.scheduler.TakenIn(ctx, execution)
-	}, Observer: d.pipeline, AuthorizeAlias: d.authorizeAlias, Refusal: d.configs.Refusal, CutOffs: &d.cutOffs, Artifacts: d.toolbeltArtifacts()})
+	}, Observer: d.pipeline, AuthorizeAlias: d.authorizeAlias, Refusal: d.configs.Refusal, CutOffs: &d.cutOffs, Artifacts: d.toolbeltArtifacts(), Pause: d.pace.pause})
 	if err != nil {
 		return nil, err
 	}
