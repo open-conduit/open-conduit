@@ -119,7 +119,7 @@ func TestFieldDefaultsAgreeWithSettings(t *testing.T) {
 func TestSetupFlagDeclarations(t *testing.T) {
 	m := func(flags ...protocol.SetupFlag) protocol.Manifest {
 		return protocol.Manifest{Protocol: []int{1}, Name: "acme", Version: "1", Command: []string{"./acme"}, Provides: protocol.Provides{
-			Setup: &protocol.SetupDecl{Type: "acme", Summary: "add an acme scope", Usage: "[--region R] [--holds]", Flags: flags}}}
+			Setup: &protocol.SetupDecl{Type: "acme", Summary: "add an acme scope", Usage: "[--region R] [--holds]", Flags: flags, Trial: true}}}
 	}
 	region, holds := protocol.SetupFlag{Name: "region", Value: "R", Summary: "where it runs"}, protocol.SetupFlag{Name: "holds", Summary: "hold issues"}
 	data, err := json.Marshal(m(region, holds))
@@ -133,6 +133,9 @@ func TestSetupFlagDeclarations(t *testing.T) {
 	info := parsed.Provides.Setup.Info()
 	if want := []extension.SetupFlag{{Name: "region", Value: "R", Summary: "where it runs"}, {Name: "holds", Summary: "hold issues"}}; !reflect.DeepEqual(info.Flags, want) {
 		t.Errorf("the host lists %+v, want %+v", info.Flags, want)
+	}
+	if !info.Trial {
+		t.Error("the host doesn't know the setup needs no service")
 	}
 	if again := protocol.DeclareSetup(info); !reflect.DeepEqual(again, parsed.Provides.Setup) {
 		t.Errorf("declared again as %+v, want %+v", again, parsed.Provides.Setup)

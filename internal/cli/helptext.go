@@ -14,6 +14,7 @@ const (
 // help of its own (printHelp).
 var helpGroups = []helpGroup{
 	{"Set up", []helpEntry{
+		{"try", "watch an agent do a task", ``},
 		{"init", "connect GitHub, Slack, …", ``},
 		{"config", "check or change config", `
   The config file (--file F names another than the default). Saved only when it is valid:
@@ -329,10 +330,13 @@ var helpGroups = []helpGroup{
 	}},
 	{"Control", []helpEntry{
 		{"work", "create, retry, cancel, …", `
-  work create --scope S --kind K --binding B [--schema S --data JSON]
-              [--key K | --idempotency-key K]
-                             K has a namespace before a dot, such as manual.task; --data needs a
-                             --schema named the same way, such as operator.task.v1
+  work create --scope S --binding B [--title T] [--text TEXT] [--key K | --idempotency-key K]
+                             give a binding a task by hand, as Start Work does in the web view: a
+                             title, some text or both
+      [--kind K]             its kind, when not manual.task: a namespace, a dot and a name
+      [--schema S --data JSON]
+                             in place of a title and text, a payload of another schema, which is
+                             named as a kind is; it needs a --kind
       [--wait [--timeout D] [--cancel-on-timeout] [--accept-handoff] [--fail-fast]]
                              with --wait, wait for the Work to end as work wait does (--timeout
                              counts creation)

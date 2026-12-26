@@ -267,6 +267,15 @@ export interface SetupSpec {
   usage?: string;
   flags?: SetupFlag[];
   firstRun?: boolean;
+  /**
+   * Marks a setup that needs no service and no answers, which
+   * `open-conduit try` runs to show one agent at work. Given `--dir DIR`
+   * alone, its result has no connection, and the first binding of its scope
+   * does a task a person gives it by hand in the folder DIR. Its summary
+   * says what the agent may do there, because the host shows that before it
+   * starts the agent.
+   */
+  trial?: boolean;
   run: (
     args: string[],
     host: SetupHost,

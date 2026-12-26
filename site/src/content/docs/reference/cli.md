@@ -40,6 +40,28 @@ The flags that go before a command are in open-conduit help flags.
 
 ## Set up
 
+### `open-conduit try`
+
+```text
+Usage: open-conduit try [TASK] [--dir DIR] [--with AGENT] [--web-addr 127.0.0.1:PORT]
+
+Watch a coding agent do one small task before you connect anything. You need the agent's CLI
+(Claude Code or Codex), installed and signed in, and nothing else.
+
+It says what the agent may do and asks before it starts. Then it runs a daemon with a config and
+state of its own in a temporary directory, gives the agent the task, prints what the agent does, and
+says where to watch in a browser or the terminal UI. What you have already set up is left as it is.
+Ctrl-C stops everything and removes the directory.
+
+  TASK                   what to ask for, in quotes (default: a task that shows an agent work, wait
+                         and carry on)
+  --dir DIR              the folder the agent works in, which is yours and stays (default: an empty
+                         one in the temporary directory, removed with it)
+  --with AGENT           the agent to use, such as claude or codex (default: the first whose CLI is
+                         installed)
+  --web-addr ADDR        where the web view listens (default: a free port on 127.0.0.1)
+```
+
 ### `open-conduit init`
 
 ```text
@@ -51,19 +73,64 @@ does it and what that agent may do. init --with starts an executor's CLI on the
 setup guide, to set it up with you (--with claude, --with codex).
 
 Types (from the registered extensions):
-  github   add a scope that works a GitHub repository's issues (package github
-           0.1.0)
-  jira     add a scope that works Jira projects' issues (package jira 0.1.0)
-  linear   add a scope that works Linear teams' issues (package linear 0.1.0)
-  setup    a scope for setting Open Conduit up from the web view (package setup
-           0.1.0)
-  slack    add a workspace-free scope whose agent works Slack threads (package
-           slack 0.1.0)
-  sns      add a scope that files CloudWatch alarms from an SNS topic as issues
-           (package sns 0.1.0)
+  claude-code  add a scope where Claude Code does tasks you give it by hand, in
+               a folder (package claude-code 0.1.0)
+  codex        add a scope where Codex does tasks you give it by hand, in a
+               folder (package codex 0.1.0)
+  github       add a scope that works a GitHub repository's issues (package
+               github 0.1.0)
+  jira         add a scope that works Jira projects' issues (package jira 0.1.0)
+  linear       add a scope that works Linear teams' issues (package linear
+               0.1.0)
+  setup        a scope for setting Open Conduit up from the web view (package
+               setup 0.1.0)
+  slack        add a workspace-free scope whose agent works Slack threads
+               (package slack 0.1.0)
+  sns          add a scope that files CloudWatch alarms from an SNS topic as
+               issues (package sns 0.1.0)
 
 To see what a type's flags do: open-conduit init TYPE --help, for example
-  open-conduit init github --help
+  open-conduit init claude-code --help
+```
+
+#### `open-conduit init claude-code`
+
+```text
+Usage: open-conduit init claude-code [--dir DIR] [--scope ID] [--config PATH]
+         [--force] [--dry-run]
+
+add a scope where Claude Code does tasks you give it by hand, in a folder
+(package claude-code 0.1.0)
+
+  --dir DIR               the folder the agent works in: a DIR that exists; left
+                          out, the current directory
+  --scope ID              the ID to give the scope this adds (default tasks)
+
+Flags every type takes:
+  --config PATH           the config file to add the scope to; left out, it is
+                          the one open-conduit config path prints
+  --force                 replace a scope that has the same ID
+  --dry-run               print the config it would save, and save nothing
+```
+
+#### `open-conduit init codex`
+
+```text
+Usage: open-conduit init codex [--dir DIR] [--scope ID] [--config PATH]
+         [--force] [--dry-run]
+
+add a scope where Codex does tasks you give it by hand, in a folder (package
+codex 0.1.0)
+
+  --dir DIR               the folder the agent works in: a DIR that exists; left
+                          out, the current directory
+  --scope ID              the ID to give the scope this adds (default tasks)
+
+Flags every type takes:
+  --config PATH           the config file to add the scope to; left out, it is
+                          the one open-conduit config path prints
+  --force                 replace a scope that has the same ID
+  --dry-run               print the config it would save, and save nothing
 ```
 
 #### `open-conduit init github`
@@ -614,10 +681,13 @@ scopes reconcile ID [--revision N]
 ```text
 work list [--scope S] [--state STATE] [--kind KIND] [--parent-id ID] [--json]
 work get ID
-work create --scope S --kind K --binding B [--schema S --data JSON]
-            [--key K | --idempotency-key K]
-                           K has a namespace before a dot, such as manual.task; --data needs a
-                           --schema named the same way, such as operator.task.v1
+work create --scope S --binding B [--title T] [--text TEXT] [--key K | --idempotency-key K]
+                           give a binding a task by hand, as Start Work does in the web view: a
+                           title, some text or both
+    [--kind K]             its kind, when not manual.task: a namespace, a dot and a name
+    [--schema S --data JSON]
+                           in place of a title and text, a payload of another schema, which is
+                           named as a kind is; it needs a --kind
     [--wait [--timeout D] [--cancel-on-timeout] [--accept-handoff] [--fail-fast]]
                            with --wait, wait for the Work to end as work wait does (--timeout
                            counts creation)

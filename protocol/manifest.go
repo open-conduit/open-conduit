@@ -1018,6 +1018,9 @@ type SetupDecl struct {
 	// configuration a daemon runs on when it has no config file and no
 	// stored generation (extension.SetupInfo.FirstRun).
 	FirstRun bool `json:"first_run,omitempty"`
+	// Trial marks a setup that needs no service, which `open-conduit try`
+	// runs (extension.SetupInfo.Trial).
+	Trial bool `json:"trial,omitempty"`
 }
 
 // SetupFlag is one flag a setup takes (extension.SetupFlag): its name
@@ -1031,7 +1034,7 @@ type SetupFlag struct {
 
 // DeclareSetup is the manifest's declaration of a setup.
 func DeclareSetup(info extension.SetupInfo) *SetupDecl {
-	d := &SetupDecl{Type: info.Type, Summary: info.Summary, Usage: info.Usage, FirstRun: info.FirstRun}
+	d := &SetupDecl{Type: info.Type, Summary: info.Summary, Usage: info.Usage, FirstRun: info.FirstRun, Trial: info.Trial}
 	for _, f := range info.Flags {
 		d.Flags = append(d.Flags, SetupFlag(f))
 	}
@@ -1040,7 +1043,7 @@ func DeclareSetup(info extension.SetupInfo) *SetupDecl {
 
 // Info is the setup the manifest declares, as the host lists it.
 func (d SetupDecl) Info() extension.SetupInfo {
-	info := extension.SetupInfo{Type: d.Type, Summary: d.Summary, Usage: d.Usage, FirstRun: d.FirstRun}
+	info := extension.SetupInfo{Type: d.Type, Summary: d.Summary, Usage: d.Usage, FirstRun: d.FirstRun, Trial: d.Trial}
 	for _, f := range d.Flags {
 		info.Flags = append(info.Flags, extension.SetupFlag(f))
 	}

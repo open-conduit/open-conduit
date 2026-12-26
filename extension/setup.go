@@ -40,6 +40,13 @@ type SetupInfo struct {
 	// configuration a daemon runs on when it has no config file and no
 	// stored generation, so a fresh install can start a setup session.
 	FirstRun bool
+	// Trial marks a setup that needs no service and no answers, which
+	// `open-conduit try` runs to show a person one agent at work before they
+	// connect anything. Given --dir DIR alone, its result has no connection,
+	// and the first binding of its scope does a task a person gives it by
+	// hand (OperatorTask) in the folder DIR. Its Summary says what the agent
+	// may do there, because the host shows that before it starts the agent.
+	Trial bool
 }
 
 // SetupFlag is one flag a Setup takes, as `init <type> --help` lists it.

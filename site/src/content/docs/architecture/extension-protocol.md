@@ -1298,6 +1298,11 @@ With `run_environment`, `run.environment` answers an environment layer for each 
 - **`setup.flags`**: what each of the setup's flags does, for `open-conduit init <type> --help`: a `name` without its dashes, the `value` it takes (omitted for a switch) and a one-line `summary`.
   They are optional; without them the help prints `usage` alone.
 - **`setup.first_run`**: this setup, run with no flags on a host that prompts for nothing, stores nothing and runs nothing, builds the configuration a daemon runs on when it has no config file and no stored generation ([setup sessions](../setup-sessions/#a-fresh-install)).
+- **`setup.trial`**: this setup needs no service and no answers, so [`open-conduit try`](../../start/quick-start/#see-it-before-you-connect-anything) can run it to show one agent at work before anything is connected.
+  The host gives it `--dir DIR` alone.
+  Its result has no connection, and the first binding of its scope does a task a person gives it by hand (kind `manual.task`, payload `operator.task.v1` with a `title` and a `body`) in the folder `DIR`.
+  Its `summary` says what the agent may do there, because the host prints that before it asks the person to start.
+  The setups of `claude-code` and `codex` are ones, and an installed package's is offered beside them.
 - **Playbooks** are a directory the manifest declares: a first-party convention for agent executors, not a core concept.
 
 ## Public executor controls

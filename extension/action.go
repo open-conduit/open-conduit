@@ -48,6 +48,21 @@ type OperatorMessage struct {
 	Text string `json:"text"`
 }
 
+// A task a person gives a binding by hand, from any operator surface, is Work
+// of KindOperatorTask (unless they name another kind) whose context is an
+// OperatorTask under SchemaOperatorTask. The payload has the title and body
+// that executors read from any context.
+const (
+	KindOperatorTask   = "manual.task"
+	SchemaOperatorTask = "operator.task.v1"
+)
+
+// OperatorTask is what a person asks for: a title, some text or both.
+type OperatorTask struct {
+	Title string `json:"title,omitempty"`
+	Body  string `json:"body,omitempty"`
+}
+
 // CallerOperator is the kind of an operator of the management API.
 const CallerOperator = "operator"
 

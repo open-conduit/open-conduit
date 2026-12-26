@@ -5,6 +5,36 @@ description: From nothing to a coding agent working one GitHub issue you chose, 
 
 Follow these five steps and a coding agent works one issue you choose, in your own repository, and opens a pull request for it. No other issue is touched. It takes a few minutes, most of it the agent's own work.
 
+## See it before you connect anything
+
+To watch an agent do one real task first, you need only Open Conduit ([install it](/open-conduit/start/install/)) and Claude Code or the Codex CLI, signed in. There is no repository, token or config to give it:
+
+```sh
+open-conduit try
+```
+
+It says what the agent may do, and waits for you to press Enter. **The agent runs as you, with no sandbox, and doesn't ask before it runs a command**, in its folder or outside it. The run is a real one, on your own Claude or ChatGPT plan, and takes about a minute:
+
+```text
+Turn 1, started by the event core.work.created
+  …
+The agent's process has ended, and the Work waits until 12:50:56: an operator message, or 15 seconds to pass
+
+Turn 2, started by the event core.wait.timeout
+  …
+Done after 47s. The wait timed out with no operator message; added a line to hello.md …
+```
+
+The task is **Work**, which Open Conduit keeps until it is done. The agent did a little, said what it was waiting for and stopped. Nothing ran while it waited, and when the time was up Open Conduit started it again where it had left off. An agent on a GitHub issue waits for checks and reviews in the same way. While `try` runs, it prints where to see the Work and its history, in a browser and in the terminal UI.
+
+To have it do a task of yours, in a folder of yours:
+
+```sh
+open-conduit try "Say what this project is for, in three sentences" --dir ~/Code/web
+```
+
+`--with codex` picks Codex when you have both. Nothing you have already set up is touched: the daemon, its config and its state are in a directory of their own, which `try` names and which Ctrl-C removes. A folder you name stays, with whatever the agent did in it.
+
 ## What you need
 
 - macOS or Linux.
@@ -135,7 +165,7 @@ open-conduit config apply "$(open-conduit config path)"
 
 ## Other ways to set it up
 
-The rest of this page is for when the steps above don't suit you: an agent can write the config with you, in a terminal or in the browser, or you can look at the routing first with no credentials at all.
+The rest of this page is for when the steps above don't suit you: an agent can write the config with you, in a terminal or in the browser.
 
 ### Set it up with Claude
 
@@ -184,38 +214,6 @@ open-conduit config apply "$(open-conduit config path)"    # when the daemon is 
 ```
 
 See [Slack support](/open-conduit/workflows/slack/).
-
-### Look around without credentials
-
-You can see how Open Conduit routes work before you give it any GitHub access. Set up a repository that doesn't need to exist, start the daemon in dry-run mode, and ask it what it would do with a sample event. Everything lives in `/tmp/oc-demo`, away from your own config and state:
-
-```sh
-mkdir -p /tmp/oc-demo/repo && git -C /tmp/oc-demo/repo init -q
-open-conduit init github --repo acme/web --checkout /tmp/oc-demo/repo --config /tmp/oc-demo/config.json
-open-conduit --data-dir /tmp/oc-demo/state serve --config /tmp/oc-demo/config.json --dry-run
-```
-
-Leave that running, and in a second terminal:
-
-```sh
-open-conduit --data-dir /tmp/oc-demo/state route --samples --scope web             # the sample events this scope's routes offer
-open-conduit --data-dir /tmp/oc-demo/state route --trace issue-opened --scope web  # what a newly opened issue would do
-```
-
-A **route** is the rule that sends a kind of event to an agent, and a **binding** says which agent that is and what it may do. The trace shows each route's verdict and the effect, and records nothing:
-
-```json
-{
-  "scope_id": "web",
-  "generation": "1",
-  "routes": [
-    { "route": "issues", "handler": "github", "binding": "agent", "verdict": "match", "reason": "an open issue the labels and its author admit" }
-  ],
-  "effect": { "kind": "start", "binding": "agent", "detail": "starts new github.issue Work owning issue/1 on agent" }
-}
-```
-
-Try `--trace comment` too: a comment on an issue that nobody is working on starts nothing, because only an opened issue starts **Work** (a task Open Conduit keeps until it is done, however many runs that takes). `serve --dry-run` makes no external writes, so nothing reaches GitHub. When you're done, stop the daemon and delete `/tmp/oc-demo`.
 
 ## Useful to know
 

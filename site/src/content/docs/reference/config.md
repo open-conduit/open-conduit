@@ -304,6 +304,7 @@ Binding `config`:
 ### Claude Code (`claude-code`)
 
 Runs Claude Code turns with sessions, handoff, attach and the MCP toolbelt. Registers: executor.
+Set up with `open-conduit init claude-code`.
 
 Binding `config`:
 
@@ -349,6 +350,7 @@ Tunnel `config` (`settings.webhooks.tunnel.config`):
 ### Codex (`codex`)
 
 Runs agent turns on the Codex CLI, with the toolbelt over MCP. Registers: executor.
+Set up with `open-conduit init codex`.
 
 Binding `config`:
 

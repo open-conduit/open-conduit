@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 var formKey = regexp.MustCompile(`name="key" value="([^"]+)"`)
@@ -65,7 +66,7 @@ func TestStartWork(t *testing.T) {
 		t.Fatalf("a double submit made %d Work: %v", len(f.created), f.created)
 	}
 	got := f.created[key].Request
-	if got.ScopeID != "scope_a" || got.Binding != "script" || got.Kind != "manual.task" || got.Context == nil || got.Context.Schema != startSchema {
+	if got.ScopeID != "scope_a" || got.Binding != "script" || got.Kind != "manual.task" || got.Context == nil || got.Context.Schema != extension.SchemaOperatorTask {
 		t.Fatalf("created %+v", got)
 	}
 	var task map[string]string

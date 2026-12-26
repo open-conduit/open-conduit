@@ -249,9 +249,13 @@ Types (from the registered extensions):
 		fmt.Fprintln(w, "  none: no registered extension offers setup")
 		return
 	}
+	column := 0
+	for _, s := range list {
+		column = max(column, len(s.SetupInfo().Type))
+	}
 	for _, s := range list {
 		info := s.SetupInfo()
-		fmt.Fprint(w, wrapHelp(fmt.Sprintf("  %-8s ", info.Type), strings.Repeat(" ", 11), info.Summary, initWidth))
+		fmt.Fprint(w, wrapHelp(fmt.Sprintf("  %-*s  ", column, info.Type), strings.Repeat(" ", column+4), info.Summary, initWidth))
 	}
 	fmt.Fprintf(w, "\nTo see what a type's flags do: open-conduit init TYPE --help, for example\n  open-conduit init %s --help\n", list[0].SetupInfo().Type)
 }

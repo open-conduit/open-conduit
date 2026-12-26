@@ -38,11 +38,10 @@ The daemon sends anonymous usage reports by default; its first start says what t
 
 Other ways in:
 
+- **See it before you connect anything.** With Claude Code or Codex signed in and nothing else, `open-conduit try` gives an agent one small task on a daemon of its own, and shows it work, wait and carry on. It takes about a minute, and touches nothing you have set up ([more](https://open-conduit.github.io/open-conduit/start/quick-start/#see-it-before-you-connect-anything)).
 - **Let an agent set it up with you.** `open-conduit init --with claude` (or `--with codex`) opens a session that looks at your checkouts and logins, asks what to watch, and writes and checks the config. It never asks for a token in the chat.
 - **Set it up in the browser.** Start the daemon with no config (`open-conduit serve`) and open the Setup page of `open-conduit web`. The assistant there proposes each change for you to approve ([more](https://open-conduit.github.io/open-conduit/start/quick-start/#set-it-up-in-the-browser)).
 - **Without Homebrew.** [Install](https://open-conduit.github.io/open-conduit/start/install/) covers release binaries, an install script and building from source.
-
-To see routing before you set anything up, [look around without credentials](https://open-conduit.github.io/open-conduit/start/quick-start/#look-around-without-credentials): a dry-run daemon and a sample event, no GitHub access needed.
 
 Where to go next:
 
