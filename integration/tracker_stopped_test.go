@@ -20,6 +20,8 @@ type failing struct {
 	scheduler *runtime.Scheduler
 	timers    *runtime.Timers
 	result    *extension.Result
+	// room, when set before compose, is where its runs get their containers.
+	room *pool
 }
 
 func newFailing(t *testing.T, make func(*testing.T, *ghClock) *trackerFake) *failing {
@@ -41,9 +43,12 @@ func (e *failing) compose() {
 		}
 		return &schedulerHandle{Result: *e.result}, nil
 	}}
+	options := runtime.SchedulerOptions{Owner: "test", LeaseDuration: time.Hour, Generation: "1", Executors: map[string]extension.Executor{"fixture": executor}}
+	if e.room != nil {
+		e.room.serve(&options)
+	}
 	var err error
-	if e.scheduler, err = runtime.NewScheduler(e.store, e.clock.Now, e.router, runtime.SchedulerOptions{Owner: "test", LeaseDuration: time.Hour, Generation: "1",
-		Executors: map[string]extension.Executor{"fixture": executor}}); err != nil {
+	if e.scheduler, err = runtime.NewScheduler(e.store, e.clock.Now, e.router, options); err != nil {
 		e.t.Fatal(err)
 	}
 	if e.timers, err = runtime.NewTimers(e.store, e.clock.Now, runtime.TimerOptions{}); err != nil {
@@ -152,6 +157,48 @@ func TestTrackerIssueSaysItsAgentStoppedForGood(t *testing.T) {
 			e.fails(w.ID, 0, failedRun(true))
 			e.converge()
 			e.shows("stopped again", key, needsHelp, "In Review", tracker.StoppedNotice, "try again", tracker.StoppedNotice)
+		})
+	}
+}
+
+// Held Work's issue is left as it is: while it waits for room for a container,
+// even on its last try, and while a person holds it, even once it has stopped.
+func TestTrackerHeldWorkChangesNothing(t *testing.T) {
+	for name, make := range trackerKinds() {
+		t.Run(name, func(t *testing.T) {
+			e := newFailing(t, make)
+			e.room = &pool{}
+			e.compose()
+			e.converge()
+			key := e.f.key1
+			w := e.claim(key)
+			e.fails(w.ID, 0, failedRun(false))
+			e.fails(w.ID, 5*time.Minute, failedRun(false))
+			e.converge()
+			e.room.full = true
+			e.fails(w.ID, 10*time.Minute, failedRun(false))
+			waitsForRoom(t, e.store, e.clock.Now, w.ID)
+			e.converge()
+			e.shows("with no room", key, atWork, "In Progress")
+
+			e.room.full = false
+			e.fails(w.ID, 5*time.Minute, failedRun(false))
+			control, err := runtime.NewControl(e.store, e.clock.Now, e.router, e.scheduler, runtime.CausalLimits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, _ = e.workFor("issue/" + key)
+			if _, err := control.HoldWork(context.Background(), w.ID, w.Revision, "not now", "hold-1"); err != nil {
+				t.Fatal(err)
+			}
+			e.converge()
+			e.shows("stopped and held", key, atWork, "In Progress")
+			w, _ = e.workFor("issue/" + key)
+			if _, err := control.ReleaseWork(context.Background(), w.ID, w.Revision, "go on", "release-1"); err != nil {
+				t.Fatal(err)
+			}
+			e.converge()
+			e.shows("once released", key, needsHelp, "In Review", tracker.StoppedNotice)
 		})
 	}
 }

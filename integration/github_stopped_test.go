@@ -222,6 +222,96 @@ func TestGitHubHeldWorkChangesNothing(t *testing.T) {
 	e.shows("at a usage limit", n, atWork)
 }
 
+// pool is where runs get their containers. While it is full a launch is refused
+// for want of room, which the agent's executor reports as a failed run, as the
+// bundled ones do.
+type pool struct {
+	extension.ContainerBroker
+	full bool
+}
+
+func (p *pool) refusal() *extension.NoCapacityError {
+	if !p.full {
+		return nil
+	}
+	return &extension.NoCapacityError{Reason: leaked}
+}
+
+func (p *pool) Launch(context.Context, extension.SandboxNeeds, extension.SandboxLaunch) (extension.SandboxPlan, error) {
+	if r := p.refusal(); r != nil {
+		return extension.SandboxPlan{}, r
+	}
+	return extension.SandboxPlan{Argv: []string{"agent"}, Signals: extension.SandboxTerm}, nil
+}
+
+// serve has the agent's runs launch in p.
+func (p *pool) serve(o *runtime.SchedulerOptions) {
+	agent := o.Executors["fixture"].(*schedulerExecutor)
+	run := agent.OnRun
+	agent.OnRun = func(ctx context.Context, r extension.RunRequest) (extension.RunHandle, error) {
+		h, err := run(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := r.Context.Container.Launch(ctx, extension.SandboxNeeds{}, extension.SandboxLaunch{Argv: []string{"agent"}}); err != nil {
+			return &schedulerHandle{Result: *failedRun(false)}, nil
+		}
+		return h, nil
+	}
+	o.Container = func(_ context.Context, _ runtime.AttemptState, resources extension.ResourceBroker, _ map[string]string, _ func(extension.ContainerPin) error) (runtime.ContainerBinding, error) {
+		return runtime.ContainerBinding{Broker: p, Resources: resources, Refusal: p.refusal, Settle: func(r extension.Result) extension.Result { return r }}, nil
+	}
+}
+
+// waitsForRoom fails the test unless work is held for want of a container.
+func waitsForRoom(t *testing.T, store storage.Store, now func() time.Time, work domain.ID) {
+	t.Helper()
+	h, held, err := hostHold(store, now)(context.Background(), work)
+	if err != nil || !held || h.Kind != runtime.HoldKindCapacity {
+		t.Fatalf("not held for want of room: %+v %v", h, err)
+	}
+}
+
+// An issue whose agent waits for room for a container is left as it is, even
+// when what found no room was the last try: a refused launch is not a failure.
+// The last try is still to come, and only its own failure says it stopped.
+func TestGitHubWaitingForRoomChangesNothing(t *testing.T) {
+	e := newToolsEnv(t)
+	p := &pool{}
+	e.limits = p.serve
+	e.compose()
+	e.converge()
+	n, w := e.claim("Header wobbles", "On mobile.")
+	e.finish(e.start(w.ID), failedRun(false))
+	e.finish(e.due(w.ID, 5*time.Minute), failedRun(false))
+	e.converge()
+	e.shows("with the last try due", n, atWork)
+
+	p.full = true
+	for _, after := range []time.Duration{10 * time.Minute, 5 * time.Minute} {
+		e.finish(e.due(w.ID, after), nil)
+		waitsForRoom(t, e.store, e.clock.Now, w.ID)
+		e.converge()
+		e.shows("with no room", n, atWork)
+	}
+
+	p.full = false
+	last := e.due(w.ID, 5*time.Minute)
+	e.converge()
+	e.shows("once there is room", n, atWork)
+	e.finish(last, failedRun(false))
+	e.converge()
+	e.shows("after the last try", n, needsHelp, gh.StoppedNotice+gh.RetryNotice)
+
+	// Someone has it try again, and there is no room then.
+	e.says(n, "c-1", "try again")
+	p.full = true
+	e.finish(e.start(w.ID), nil)
+	waitsForRoom(t, e.store, e.clock.Now, w.ID)
+	e.converge()
+	e.shows("asked again, with no room", n, atWork, gh.StoppedNotice+gh.RetryNotice)
+}
+
 // What an agent declared before it failed stands: its status, with nothing
 // added, and its comment, with the help label it didn't rule out.
 func TestGitHubStoppedAgentIsNotSpokenOver(t *testing.T) {
