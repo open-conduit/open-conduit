@@ -134,18 +134,24 @@ func retrySkippedInTx(tx storage.Tx, due domain.Event) error {
 	return putJSON(tx, retryNamespace, identity(string(due.WorkID)), state)
 }
 
+// copyID is the ID of the copy of event accepted under key (acceptCopyInTx).
+func copyID(event domain.ID, key string) domain.ID {
+	return domain.ID("reroute/" + identity(string(event), key))
+}
+
 // acceptCopyInTx accepts routed Event a again, as a copy to be routed like any
-// new input: the same envelope under an ID made from key.
+// new input: the same envelope, with whether it revises an item, which its route
+// may go by, under an ID made from key.
 func acceptCopyInTx(tx storage.Tx, now time.Time, a domain.AcceptedEvent, key string) (domain.AcceptedEvent, error) {
 	scope, err := eventScopeInTx(tx, a)
 	if err != nil {
 		return domain.AcceptedEvent{}, err
 	}
 	copied := a.Event
-	copied.ID = domain.ID("reroute/" + identity(string(a.Event.ID), key))
-	copied.DeliveryID = "reroute/" + identity(string(a.Event.ID), key)
+	copied.ID = copyID(a.Event.ID, key)
+	copied.DeliveryID = string(copied.ID)
 	copied.ReceivedAt = now
-	accepted, _, err := AcceptInTx(tx, scope, copied)
+	accepted, _, err := acceptInTx(tx, scope, copied)
 	return accepted, err
 }
 

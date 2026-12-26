@@ -71,6 +71,10 @@ type RouteRecord struct {
 	// finished Work (Policy "terminal"), it is each route asked and why it
 	// opened no successor.
 	Refusals []RouteRefusal `json:",omitempty"`
+	// Unowned says that no Work owned the Event's key when the routes were
+	// asked, so none has judged the Event as news of the Work that has come to
+	// own it since. A Wait of that Work has it routed again (askAgainInTx).
+	Unowned bool `json:",omitempty"`
 }
 
 // RouteRefusal is one route declining an Event: the route's name and the
@@ -400,6 +404,31 @@ func setAside(a domain.AcceptedEvent) bool {
 func orderedInputTo(tx storage.Tx, w domain.Work, before uint64) ([]domain.AcceptedEvent, error) {
 	events, err := unroutedInputTo(tx, w, 0, before)
 	return slices.DeleteFunc(events, setAside), err
+}
+
+// earlierOnKeyInTx is the first unrouted Event accepted before a on a's key, or
+// "" when there is none. No Work owns the key yet, and whether one will, whose
+// input a then is, is what that Event's route has still to say. An Event that
+// names Work isn't one: it is for that Work, whoever comes to own the key.
+func earlierOnKeyInTx(tx storage.Tx, a domain.AcceptedEvent) (domain.ID, error) {
+	if a.Event.CorrelationKey == nil {
+		return "", nil
+	}
+	events, err := tx.UnroutedInput(storage.InputTarget{Keys: []domain.CorrelationKey{*a.Event.CorrelationKey}}, 0, a.Sequence)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range events {
+		if e.Event.WorkID != "" || e.Event.ExecutionID != "" || SchedulerEvent(e.Event) {
+			continue
+		}
+		// One in no Scope has no routes, so it can neither be decided nor start
+		// anything.
+		if scope, err := scopeForEvent(tx, e); err != nil || scope != "" {
+			return e.Event.ID, err
+		}
+	}
+	return "", nil
 }
 
 // addressedEvent reports whether e is input for the Work it names without
@@ -846,6 +875,11 @@ func potentiallyTargets(tx storage.Tx, e domain.Event, w domain.Work) (bool, err
 // answers, and then routed as it would have been: by the state its Work is in
 // by then.
 //
+// An Event on a key no Work owns follows the earlier ones on that key, as a
+// Work's input does, and is held while one of them can't be routed. That one may
+// start the Work, and the routes decide this one for it only once they can see
+// it.
+//
 // The scheduler's own Events (SchedulerEvent) are not input to route: Route
 // leaves one as it is, for Scheduler.Poll.
 func (r *Router) Route(ctx context.Context, id domain.ID) error {
@@ -869,6 +903,7 @@ func (r *Router) Route(ctx context.Context, id domain.ID) error {
 // route decides one Event. For waiting Work, earlier says to route the
 // Work's earlier unrouted input first.
 func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
+	var followed domain.ID
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -877,18 +912,35 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 		// check shares the snapshot's View rather than taking one of its
 		// own (#1033).
 		var s routeSnapshot
+		var first domain.ID
 		if err := r.view(ctx, func(tx storage.Tx) error {
 			if e := r.backoffInTx(tx, id); e != nil {
 				return e
 			}
 			var e error
-			s, e = snapshot(tx, id)
+			if s, e = snapshot(tx, id); e != nil || s.event.Routed || s.work != nil {
+				first = ""
+				return e
+			}
+			first, e = earlierOnKeyInTx(tx, s.event)
 			return e
 		}); err != nil {
 			return err
 		}
 		if s.event.Routed || SchedulerEvent(s.event.Event) {
 			return nil
+		}
+		if first != "" {
+			// No earlier Event becomes unrouted again, so once none is left the
+			// transaction that writes the decision needn't look.
+			if first == followed {
+				return storage.ErrConflict
+			}
+			if err := r.route(ctx, first, earlier); err != nil {
+				return err
+			}
+			followed = first
+			continue
 		}
 		if s.event.Event.Type == domain.TypeExecutionUsage {
 			stop := false
@@ -1351,7 +1403,7 @@ func (r *Router) openSuccessorInTx(tx storage.Tx, predecessor, w domain.Work, tr
 }
 
 func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.Scope) error {
-	rec := RouteRecord{EventID: p.event.Event.ID, Generation: r.options.Generation, Policy: "unmatched", Reason: "no_match", DisplayRefused: p.refused}
+	rec := RouteRecord{EventID: p.event.Event.ID, Generation: r.options.Generation, Policy: "unmatched", Reason: "no_match", DisplayRefused: p.refused, Unowned: w == nil}
 	if p.selected != nil {
 		rec.Route, rec.Binding = p.selected.Name, p.selected.Binding
 	}

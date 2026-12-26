@@ -62,6 +62,13 @@ func (r *Runtime) Accept(e domain.Event) error {
 	})
 }
 
+func ignoreNotFound(err error) error {
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
 // agrees refuses an Event whose Work doesn't own its key.
 func agrees(tx storage.Tx, e domain.Event) error {
 	if e.WorkID == "" || e.CorrelationKey == nil {
@@ -119,10 +126,17 @@ func (r *Runtime) Route(id domain.ID) error {
 		w, err := owner(tx, a.Event)
 		if err == nil {
 			input.Work = &w
-		} else if !errors.Is(err, storage.ErrNotFound) {
-			return err
+			return nil
 		}
-		return nil
+		if !errors.Is(err, storage.ErrNotFound) || a.Routed || a.Event.CorrelationKey == nil {
+			return ignoreNotFound(err)
+		}
+		// An earlier Event on the key may start the Work this one is for.
+		earlier, err := tx.UnroutedInput(storage.InputTarget{Keys: []domain.CorrelationKey{*a.Event.CorrelationKey}}, 0, a.Sequence)
+		if err == nil && len(earlier) > 0 {
+			err = storage.ErrConflict
+		}
+		return err
 	}); err != nil {
 		return err
 	}
