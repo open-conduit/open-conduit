@@ -177,8 +177,7 @@ type Service interface {
 	Owns(key string) bool
 	// IssueURL is the issue's page.
 	IssueURL(key string) string
-	// RefFor is how a pull request body refers to the issue so the tracker
-	// links (and maybe closes) it.
+	// RefFor is its Kind's.
 	RefFor(key string) string
 	// SignatureHeader is the header the service signs a webhook request in.
 	// A request without it is refused before the entry's secret is looked

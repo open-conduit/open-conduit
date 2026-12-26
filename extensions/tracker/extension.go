@@ -50,6 +50,9 @@ type Kind struct {
 	ConnectionFields, EntryFields []protocol.FieldDecl
 	// Authors are the service's kinds of author, which admit.authors names.
 	Authors AuthorKinds
+	// RefFor is how a pull request's body refers to the issue so that the
+	// service links the two (and maybe closes the issue).
+	RefFor func(key string) string
 }
 
 // CodeError is a fixed, secret-free registration diagnostic.
@@ -132,7 +135,7 @@ func (x *Extension) Operations() []string { return Operations(x.k.Type) }
 func (x *Extension) Declarations() []extension.Operation { return Declared(x.k.Type) }
 
 func (x *Extension) Routes() map[string]extension.RouteHandler {
-	return map[string]extension.RouteHandler{x.k.Type: Route{Type: x.k.Type, Authors: x.k.Authors}}
+	return map[string]extension.RouteHandler{x.k.Type: Route{Type: x.k.Type, Authors: x.k.Authors, RefFor: x.k.RefFor}}
 }
 
 // Playbooks are the tracker playbooks every tracker shares.

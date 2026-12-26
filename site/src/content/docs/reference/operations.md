@@ -181,6 +181,27 @@ Run held issues: read and settle holds.
 | `github.hold.status` | 1 |
 | `github.hold` | 1 |
 
+### `@github.pulls`
+
+Open PRs for Work tracked outside GitHub: open and edit them, answer their reviews and read their checks.
+
+| Operation | Since version |
+| --- | --- |
+| `read_context` | 1 |
+| `wait` | 1 |
+| `declare_outcome` | 1 |
+| `github.context` | 1 |
+| `github.pr.list` | 1 |
+| `github.pr.view` | 1 |
+| `github.pr.diff` | 1 |
+| `github.pr.create` | 1 |
+| `github.pr.edit` | 1 |
+| `github.pr.comment` | 1 |
+| `github.pr.reply` | 1 |
+| `github.pr.resolve` | 1 |
+| `github.checks` | 1 |
+| `github.checks.log` | 1 |
+
 ### `@github.reviewer`
 
 Review GitHub PRs: read them, their changes and their checks, comment, reply in and resolve threads, and submit reviews.
@@ -559,10 +580,10 @@ Open a PR from this issue's branch, linked to the issue so its merge closes it u
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `base` | string |  | the branch to merge into; defaults to the repository's base branch |
-| `body` | string | yes | what the PR changes, in Markdown; must not be empty, and a link to the issue is added |
+| `body` | string | yes | what the PR changes, in Markdown; must not be empty, and a link to this Work's issue, wherever that is tracked, is added when the body has none |
 | `closes_issue` | boolean |  | whether merging the PR closes the issue (default true); false on every PR but the last of an issue that takes several |
 | `draft` | boolean |  | open the PR as a draft |
-| `head` | string |  | the branch to open the PR from; defaults to the issue's branch, and a PR from another branch isn't linked to the issue; required when this Work owns no issue |
+| `head` | string |  | the branch to open the PR from; defaults to the issue's branch, and a PR from another branch isn't linked to the issue; required when this Work owns no GitHub issue |
 | `repo` | string |  | the repository (owner/name) to open the PR in; defaults to this Work's own, else this project's only one |
 | `title` | string | yes | the PR's title; must not be empty |
 
@@ -593,7 +614,7 @@ Change the title, description or draft state of an open PR this Work opened, or 
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `body` | string |  | the new description, in Markdown; not empty, and the link to this Work's issue is kept, closing or not, as the PR has it |
+| `body` | string |  | the new description, in Markdown; not empty, and the link to this Work's issue, wherever that is tracked, is kept as the PR has it |
 | `closes_issue` | boolean |  | whether merging the PR closes this Work's issue: false takes the closing line out and later edits keep it out, true puts it back; left out, the PR stays as it is |
 | `draft` | boolean |  | true to mark the PR as a draft, false to mark it ready for review |
 | `number` | integer | yes | the PR to edit: an open one this Work opened |

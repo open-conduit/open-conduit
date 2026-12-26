@@ -13,6 +13,10 @@ const (
 	// ToolsetAuthor works an issue: reads it, comments, opens and edits
 	// its PRs, answers their reviews and waits on them.
 	ToolsetAuthor = Type + ".author"
+	// ToolsetPulls opens PRs for Work that is tracked somewhere else (a
+	// Linear or Jira issue) and sees them through: the author's PR
+	// operations, and nothing on GitHub's issues.
+	ToolsetPulls = Type + ".pulls"
 	// ToolsetReviewer reviews PRs: reads them, their changes and their checks, comments,
 	// replies in and resolves threads, and submits reviews.
 	ToolsetReviewer = Type + ".reviewer"
@@ -54,6 +58,8 @@ func Toolsets() []extension.Toolset {
 	author = append(author, since(6, OpIssueRelease)...)
 	author = append(author, since(7, OpPRDiff, OpFileView)...)
 	author = append(author, since(8, repositoryOperations...)...)
+	pulls := since(1, extension.ReadContext, extension.Wait, extension.DeclareOutcome,
+		OpContext, OpPRList, OpPRView, OpPRDiff, OpPRCreate, OpPREdit, OpPRComment, OpPRReply, OpPRResolve, OpChecks, OpChecksLog)
 	reviewer := since(1, extension.ReadContext, extension.Wait, extension.DeclareOutcome,
 		"github.context", "github.issue.view", "github.pr.list", "github.pr.view", "github.pr.comment", "github.pr.reply",
 		"github.pr.resolve", "github.pr.review", "github.checks", "github.attachment.upload", "github.attachment.get", "github.wait")
@@ -62,6 +68,7 @@ func Toolsets() []extension.Toolset {
 	reviewer = append(reviewer, since(4, repositoryOperations...)...)
 	return []extension.Toolset{
 		{Name: ToolsetAuthor, Summary: "Work a GitHub issue: read it, comment, open and edit its PRs, answer their reviews and wait on them.", Operations: author},
+		{Name: ToolsetPulls, Summary: "Open PRs for Work tracked outside GitHub: open and edit them, answer their reviews and read their checks.", Operations: pulls},
 		{Name: ToolsetReviewer, Summary: "Review GitHub PRs: read them, their changes and their checks, comment, reply in and resolve threads, and submit reviews.",
 			Operations: reviewer},
 		{Name: ToolsetWorkspace, Summary: "Push from a git workspace: git signs in through Open Conduit with a short-lived token it never sees.", Operations: since(1, OpGitCredential)},

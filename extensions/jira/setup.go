@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"io"
-	"regexp"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -23,7 +22,7 @@ func (Setup) SetupInfo() extension.SetupInfo {
 		Usage: setupSynopsis, Flags: extension.SetupFlags(new(setupFlags).set(), setupSynopsis)}
 }
 
-const setupSynopsis = "--site https://acme.atlassian.net --projects PROJ[,WEB] [--email E | --auth bearer] [--jql JQL] [--checkout DIR | --no-workspace] [--bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF] [--fields customfield_1,…] [--scope ID] [--token REF] [--connection ID]"
+const setupSynopsis = "--site https://acme.atlassian.net --projects PROJ[,WEB] [--email E | --auth bearer] [--jql JQL] [--checkout DIR | --no-workspace] [--github OWNER/REPO | --bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF] [--fields customfield_1,…] [--scope ID] [--token REF] [--connection ID]"
 
 // setupFlags are init jira's flags as given.
 type setupFlags struct {
@@ -140,19 +139,8 @@ func (Setup) Setup(_ context.Context, host extension.SetupHost, args []string) (
 		ConnectionConfig: cfg, Secrets: map[string]string{SecretToken: f.Token}, Entry: entry,
 		Namespace: "jira/" + host2 + "/" + strings.ToLower(strings.Join(keys, "+")), Checkout: dir,
 		Summary: []string{"site       " + conn.BaseURL, "projects   " + strings.Join(keys, ", ")}}
-	if f.Bitbucket != "" {
-		if !bitbucketRepo.MatchString(f.Bitbucket) {
-			return extension.SetupResult{}, tracker.SetupUsage("--bitbucket takes workspace/slug")
-		}
-		if f.BitbucketToken == "" || !tracker.RefPattern.MatchString(f.BitbucketToken) {
-			return extension.SetupResult{}, tracker.SetupUsage("--bitbucket needs --bitbucket-token REF (stored:NAME, keyring:NAME, file:NAME, env:VAR or cmd:COMMAND)")
-		}
-		if f.BitbucketConnection != "" && !tracker.IDPattern.MatchString(f.BitbucketConnection) {
-			return extension.SetupResult{}, tracker.SetupUsage("--bitbucket-connection must match [a-z][a-z0-9_-]*")
-		}
-		spec.CodeHost = tracker.BitbucketCodeHost(f.Bitbucket, f.BitbucketUsername, f.BitbucketToken, f.BitbucketConnection, spec.Namespace, keys, "{key}")
+	if spec.CodeHost, err = f.CodeHost(spec.Namespace, keys, refFor); err != nil {
+		return extension.SetupResult{}, err
 	}
 	return spec.Result()
 }
-
-var bitbucketRepo = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)

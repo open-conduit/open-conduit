@@ -185,7 +185,7 @@ Flags every type takes:
 Usage: open-conduit init jira --site https://acme.atlassian.net
          --projects PROJ[,WEB] [--email E | --auth bearer] [--jql JQL]
          [--checkout DIR | --no-workspace]
-         [--bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF]
+         [--github OWNER/REPO | --bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF]
          [--fields customfield_1,…] [--scope ID] [--token REF] [--connection ID]
          [--config PATH] [--force] [--dry-run]
 
@@ -205,10 +205,12 @@ add a scope that works Jira projects' issues (package jira 0.1.0)
                           your clone in DIR
   --no-workspace          use no clone: agents get the tracker's tools and an
                           empty directory, as they do without --checkout
+  --github OWNER/REPO     have agents open pull requests on the GitHub
+                          repository OWNER/REPO; without it or --bitbucket they
+                          can't open any
   --bitbucket WORKSPACE/SLUG
                           have agents open pull requests on the Bitbucket Cloud
-                          repository WORKSPACE/SLUG; without it they can't open
-                          any
+                          repository WORKSPACE/SLUG instead
   --bitbucket-username EMAIL
                           with --bitbucket, the EMAIL of the account its API
                           token belongs to; left out, the token is an access
@@ -228,6 +230,10 @@ add a scope that works Jira projects' issues (package jira 0.1.0)
   --bitbucket-connection ID
                           with --bitbucket, the ID of its connection; left out,
                           it is bitbucket
+  --github-connection ID  with --github, the ID of the GitHub connection to add,
+                          or to use if the config has it; left out, it is github
+  --github-token REF      with --github, where to read its token: a REF, as for
+                          --token; left out, it is the gh CLI's login
 
 Flags every type takes:
   --config PATH           the config file to add the scope to; left out, it is
@@ -241,7 +247,7 @@ Flags every type takes:
 ```text
 Usage: open-conduit init linear --teams ENG[,OPS] [--states unstarted,started]
          [--checkout DIR | --no-workspace]
-         [--bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF]
+         [--github OWNER/REPO | --bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF]
          [--agent-account NAME] [--scope ID] [--token REF] [--connection ID]
          [--config PATH] [--force] [--dry-run]
 
@@ -256,10 +262,12 @@ add a scope that works Linear teams' issues (package linear 0.1.0)
                           your clone in DIR
   --no-workspace          use no clone: agents get the tracker's tools and an
                           empty directory, as they do without --checkout
+  --github OWNER/REPO     have agents open pull requests on the GitHub
+                          repository OWNER/REPO; without it or --bitbucket they
+                          can't open any
   --bitbucket WORKSPACE/SLUG
                           have agents open pull requests on the Bitbucket Cloud
-                          repository WORKSPACE/SLUG; without it they can't open
-                          any
+                          repository WORKSPACE/SLUG instead
   --bitbucket-username EMAIL
                           with --bitbucket, the EMAIL of the account its API
                           token belongs to; left out, the token is an access
@@ -278,6 +286,10 @@ add a scope that works Linear teams' issues (package linear 0.1.0)
   --bitbucket-connection ID
                           with --bitbucket, the ID of its connection; left out,
                           it is bitbucket
+  --github-connection ID  with --github, the ID of the GitHub connection to add,
+                          or to use if the config has it; left out, it is github
+  --github-token REF      with --github, where to read its token: a REF, as for
+                          --token; left out, it is the gh CLI's login
 
 Flags every type takes:
   --config PATH           the config file to add the scope to; left out, it is

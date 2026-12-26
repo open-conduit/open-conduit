@@ -28,7 +28,8 @@ An agent calls an operation through the MCP `call` tool or with `os call <operat
   `git push` over `https` fails and says it is a dry run, while clone and fetch still work.
   Open Conduit can't stop a push that doesn't go through it: one over SSH with your own key, or one from an agent that holds your git credentials and changes the run's git settings.
 
-The [toolsets](../toolbelt-management/#toolsets) `@github.author`, `@github.reviewer`, `@github.workspace` and `@github.holds` grant what each role needs.
+The [toolsets](../toolbelt-management/#toolsets) `@github.author`, `@github.pulls`, `@github.reviewer`, `@github.workspace` and `@github.holds` grant what each role needs.
+`@github.pulls` is for Work tracked outside GitHub, such as a Linear or Jira issue: the PR operations, and none on issues.
 None includes `github.pr.merge`, `github.pr.dequeue`, `github.pr.update-branch`, `github.workflow.run` or `github.pr.search`: grant those by name.
 
 ### Which Work may call what
@@ -194,6 +195,7 @@ This suits teams that track work elsewhere and keep only code on GitHub.
   Its merge, close, conflicts, leaving a merge queue, finished checks, human comments and other agents' comments reach the Work as input.
   Only the operation that opened the PR can give it to the Work, so no executor can claim one.
   An open PR on that branch that isn't the Work's is refused `head_taken`.
+  Work that succeeds finished Work, such as a Linear or Jira issue claimed again, has the PRs that Work opened.
 - **When no news can come, the call says so.**
   A PR in a repository only the binding grants is opened, but its `note` says its news won't arrive.
 - **Nothing is projected.**

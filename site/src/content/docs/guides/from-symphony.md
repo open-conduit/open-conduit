@@ -27,12 +27,12 @@ open-conduit service install     # runs it in the background
 For Linear, `init` asks for your API key and sets the agent up on Claude Code, so change its executor to Codex:
 
 ```sh
-open-conduit init linear --teams ENG --checkout ~/Code/web --states "Todo,In Progress"
+open-conduit init linear --teams ENG --checkout ~/Code/web --github acme/web --states "Todo,In Progress"
 open-conduit config set /scopes/eng/bindings/agent/executor '"codex"'
 open-conduit config check
 ```
 
-Jira works the same way with `init jira` ([Linear and Jira](/open-conduit/workflows/linear-jira/)). Read [what doesn't carry over](#what-doesnt-carry-over) first: neither sets up pull requests on GitHub yet.
+`--github` is where the agent opens its pull requests, with your `gh` login. Jira works the same way with `init jira` ([Linear and Jira](/open-conduit/workflows/linear-jira/)). Neither has been tried on real accounts yet, only against fakes of each service.
 
 ## Where each setting goes
 
@@ -59,7 +59,6 @@ In Symphony's sample workflow, moving a ticket to Merging has the agent land the
 
 ## What doesn't carry over
 
-- **Linear or Jira tickets with pull requests on GitHub.** `init linear` and `init jira` set up pull requests on Bitbucket Cloud only. GitHub is a [planned addition](https://github.com/open-conduit/open-conduit/issues/1372). Until then, use GitHub issues for work that should end in a pull request there.
 - **Asana and GitLab** as trackers.
 - **Blocked tickets.** Symphony doesn't start a new Linear or Jira ticket while another one blocks it. Open Conduit doesn't read Linear's or Jira's blocking links, so keep a blocked ticket in a status it doesn't take, or give it the `backlog` label.
 - **`before_run`, `after_run` and `before_remove`.** `setup` is the only command that runs around a workspace. It runs when the workspace is new, and again when the command or a file you name in `setup_when` changes.
