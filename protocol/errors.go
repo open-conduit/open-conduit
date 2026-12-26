@@ -26,6 +26,10 @@ type Error struct {
 	ResetAt *time.Time
 	// InUse is carried by CodeNoCapacity (extension.NoCapacityError.InUse).
 	InUse bool
+	// ReasonCode and EndsAt are carried by CodeNoCapacity
+	// (extension.NoCapacityError's).
+	ReasonCode string
+	EndsAt     *time.Time
 	// Diagnostics are carried by a CodeInvalid answer to validate: the
 	// owner's own reasons for refusing a config object
 	// (extension.ConfigError), which the host passes through.
@@ -159,6 +163,7 @@ func Encode(err error) *Error {
 		var refusal *extension.NoCapacityError
 		if errors.As(err, &refusal) {
 			out.Message, out.ResetAt, out.InUse = refusal.Reason, refusal.RetryAt, refusal.InUse
+			out.ReasonCode, out.EndsAt = refusal.ReasonCode, refusal.EndsAt
 		}
 		return out
 	}
@@ -223,7 +228,7 @@ func DecodeError(e Error) error {
 	case e.Code == CodeRetryAfter:
 		return RetryAfter{&Error{Code: e.Code, Message: e.Message, ResetAt: e.ResetAt}}
 	case e.Code == CodeNoCapacity:
-		return &extension.NoCapacityError{Reason: e.Message, RetryAt: e.ResetAt, InUse: e.InUse}
+		return &extension.NoCapacityError{Reason: e.Message, RetryAt: e.ResetAt, InUse: e.InUse, ReasonCode: e.ReasonCode, EndsAt: e.EndsAt}
 	case Known(e.Code):
 		return &Error{Code: e.Code, Message: e.Message}
 	}

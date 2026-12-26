@@ -86,6 +86,14 @@ func TestContainerLaunchWithholdsCredentials(t *testing.T) {
 			}
 		})
 	}
+	// Nor does it reach the Work's hold, in a refusal's reason or its code.
+	for _, full := range []fullCreate{{newFakeContainers(), "full for " + credential, ""}, {newFakeContainers(), "full", credential}} {
+		h := newContainerHost(t)
+		b := bind(h, full, withheld)
+		if _, err := b.Launch(context.Background(), h.needs(), h.launch()); !errors.Is(err, extension.ErrSandboxDenied) || b.Refusal() != nil {
+			t.Fatalf("a refusal carrying the credential: %v, kept %+v", err, b.Refusal())
+		}
+	}
 	h := newContainerHost(t)
 	f := newFakeContainers()
 	p, err := bind(h, f, withheld).Launch(context.Background(), h.needs(), h.launch())

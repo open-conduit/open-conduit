@@ -82,10 +82,22 @@ var (
 // only for room that comes free where the host can't see it. A provider
 // leaves it false for a reason a removal doesn't fix (a quota used up, a
 // platform short of machines): the Work waits for its time.
+//
+// ReasonCode is the provider's own word for why, for a reason worth telling
+// the person who asked, such as a quota used up: a lower-case word in the
+// shape of a turn status (domain.ValidTurnStatus), or the host ignores it.
+// The host keeps no list of them. Naming one says that Reason is fit to show
+// to that person. A pool that is only busy names none.
+//
+// EndsAt, when set, is when the cause ends, however far off. It is apart from
+// RetryAt, since something else may lift the cause sooner; nil says nobody
+// knows.
 type NoCapacityError struct {
-	Reason  string
-	RetryAt *time.Time
-	InUse   bool `json:",omitempty"`
+	Reason     string
+	RetryAt    *time.Time
+	InUse      bool       `json:",omitempty"`
+	ReasonCode string     `json:",omitempty"`
+	EndsAt     *time.Time `json:",omitempty"`
 	// Provider is the type of the container provider that refused. The host
 	// sets it (BoundContainer); a provider's own is ignored.
 	Provider string `json:",omitempty"`

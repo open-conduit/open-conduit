@@ -160,7 +160,10 @@ export type RetryStatus = Infer<typeof RetryStatus>;
  * at its usage limit, budget, gate, admission or capacity, or absent for a
  * person's. With until, the Work is tried by itself then; without, something
  * else has to end the hold. resets_at is, for a usage limit, the reset the
- * provider gave.
+ * provider gave, and for capacity when the cause ends, if who refused the
+ * launch said. reason_code is, for capacity, that refusal's own word for why,
+ * and detail its text, fit to show to the person who asked (reason is for an
+ * operator); a refusal that named no code has neither.
  */
 export const HoldStatus = t.object(
   {
@@ -169,6 +172,8 @@ export const HoldStatus = t.object(
     at: t.string(),
     until: t.optional(t.string()),
     resets_at: t.optional(t.string()),
+    reason_code: t.optional(t.string()),
+    detail: t.optional(t.string()),
   },
   open,
 );

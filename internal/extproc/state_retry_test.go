@@ -82,21 +82,26 @@ func TestStateRetryReadsTheFailureInScope(t *testing.T) {
 }
 
 // state.hold answers what keeps a Work from starting, with when it is tried by
-// itself for one at a usage limit, null for one nothing holds, and not another
-// scope's (#1404).
+// itself for one at a usage limit or refused for capacity, null for one nothing
+// holds, and not another scope's (#1404). A refusal's code, text and whole end
+// come with it (#1678), and a hold an earlier version placed has none of them.
 func TestStateHoldReadsTheHoldInScope(t *testing.T) {
 	at, resets := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC), time.Date(2026, 12, 25, 5, 46, 0, 0, time.UTC)
+	ends := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	key := func(work string) string {
 		h := sha256.Sum256(fmt.Appendf(nil, "%d:%s", len(work), work))
 		return hex.EncodeToString(h[:])
 	}
 	row := func(h runtime.Hold) []byte { b, _ := json.Marshal(h); return b }
 	store := retryStore{
-		works: map[domain.ID]domain.Work{"limited": {ID: "limited", ScopeID: "eng"}, "mine": {ID: "mine", ScopeID: "eng"}, "free": {ID: "free", ScopeID: "eng"}, "foreign": {ID: "foreign", ScopeID: "other"}},
+		works: map[domain.ID]domain.Work{"limited": {ID: "limited", ScopeID: "eng"}, "mine": {ID: "mine", ScopeID: "eng"}, "spent": {ID: "spent", ScopeID: "eng"}, "busy": {ID: "busy", ScopeID: "eng"}, "older": {ID: "older", ScopeID: "eng"}, "free": {ID: "free", ScopeID: "eng"}, "foreign": {ID: "foreign", ScopeID: "other"}},
 		rows: map[string][]byte{
 			key("limited"): row(runtime.Hold{EventID: "h1", Kind: runtime.HoldKindUsageLimit, Reason: "at its limit", At: at, Limit: &runtime.LimitHold{AccountID: "secret-id", Until: resets.Add(2 * time.Minute), ResetsAt: &resets}}),
 			key("mine"):    row(runtime.Hold{EventID: "h2", Reason: "later", At: at}),
 			key("foreign"): row(runtime.Hold{EventID: "h3", At: at}),
+			key("spent"):   row(runtime.Hold{EventID: "h4", Kind: runtime.HoldKindCapacity, Reason: "waiting", At: at, Capacity: &runtime.CapacityHold{ReasonCode: "runner_minutes", Detail: "all used", RetryAt: at.Add(time.Hour), EndsAt: &ends}}),
+			key("busy"):    row(runtime.Hold{EventID: "h5", Kind: runtime.HoldKindCapacity, Reason: "waiting", At: at, Capacity: &runtime.CapacityHold{RetryAt: at.Add(time.Minute)}}),
+			key("older"):   row(runtime.Hold{EventID: "h6", Kind: runtime.HoldKindCapacity, Reason: "waiting", At: at}),
 		},
 	}
 	m := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "acme", Version: "1.0.0", Command: []string{"./acme"}}
@@ -108,6 +113,9 @@ func TestStateHoldReadsTheHoldInScope(t *testing.T) {
 		"limited": `{"kind":"usage_limit","reason":"at its limit","at":"2026-12-25T03:00:00Z","until":"2026-12-25T05:48:00Z","resets_at":"2026-12-25T05:46:00Z"}`,
 		"mine":    `{"reason":"later","at":"2026-12-25T03:00:00Z"}`,
 		"free":    `null`,
+		"spent":   `{"kind":"capacity","reason":"waiting","at":"2026-12-25T03:00:00Z","until":"2026-12-25T04:00:00Z","resets_at":"2027-01-01T00:00:00Z","reason_code":"runner_minutes","detail":"all used"}`,
+		"busy":    `{"kind":"capacity","reason":"waiting","at":"2026-12-25T03:00:00Z","until":"2026-12-25T03:01:00Z"}`,
+		"older":   `{"kind":"capacity","reason":"waiting","at":"2026-12-25T03:00:00Z"}`,
 	} {
 		raw, _ := json.Marshal(protocol.StateParams{ID: work})
 		out, err := s.Handle(context.Background(), "state.hold", raw)

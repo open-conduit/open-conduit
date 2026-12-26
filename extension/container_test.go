@@ -140,26 +140,26 @@ func (h *containerHost) needs() extension.SandboxNeeds {
 	return extension.SandboxNeeds{Write: []string{h.ws}, Read: []string{filepath.Join(h.home, ".gitconfig")}, Hosts: []string{"api.anthropic.com"}, Sockets: []string{h.toolbelt}}
 }
 
-// fullCreate refuses Create for capacity, or with a reason carrying secret.
+// fullCreate refuses Create for capacity, with a reason and a code.
 type fullCreate struct {
 	*fakeContainers
-	reason string
+	reason, code string
 }
 
 func (f fullCreate) Create(context.Context, extension.ContainerPlan, map[string]string) (extension.ContainerCreated, error) {
-	return extension.ContainerCreated{}, fmt.Errorf("pool: %w", &extension.NoCapacityError{Reason: f.reason, InUse: true, Provider: "another"})
+	return extension.ContainerCreated{}, fmt.Errorf("pool: %w", &extension.NoCapacityError{Reason: f.reason, ReasonCode: f.code, InUse: true, Provider: "another"})
 }
 
 // TestContainerLaunchKeepsANoCapacityRefusal: Create's refusal reaches the
 // host through Refusal even when wrapped, and stays typed for the executor.
 func TestContainerLaunchKeepsANoCapacityRefusal(t *testing.T) {
 	h := newContainerHost(t)
-	b := h.bind(fullCreate{newFakeContainers(), "all nodes full"}, containerConfig(testImage, ""), nil)
+	b := h.bind(fullCreate{newFakeContainers(), "all nodes full", "nodes"}, containerConfig(testImage, ""), nil)
 	_, err := b.Launch(context.Background(), h.needs(), h.launch())
 	if !errors.Is(err, extension.ErrNoCapacity) || extension.ContainerReason(err) != "no_capacity" {
 		t.Fatalf("launch: %v", err)
 	}
-	if r := b.Refusal(); r == nil || r.Reason != "all nodes full" || !r.InUse || r.Provider != "pool" {
+	if r := b.Refusal(); r == nil || r.Reason != "all nodes full" || r.ReasonCode != "nodes" || !r.InUse || r.Provider != "pool" {
 		t.Fatalf("refusal %+v", r)
 	}
 	if len(h.pins) != 0 {

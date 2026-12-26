@@ -87,6 +87,8 @@ const WireError = t.object(
           own: t.optional(t.boolean()),
           reset_at: t.optional(t.string()),
           in_use: t.optional(t.boolean()),
+          reason_code: t.optional(t.string()),
+          ends_at: t.optional(t.string()),
           diagnostics: t.optional(
             t.array(
               t.object(
@@ -408,10 +410,14 @@ function encodeError(err: unknown, cancelled: boolean): WireError {
     code: string;
     reset_at?: string;
     in_use?: boolean;
+    reason_code?: string;
+    ends_at?: string;
     diagnostics?: ConfigDiagnostic[];
   } = { code: e.code };
   if (e.resetAt !== undefined) data.reset_at = e.resetAt;
   if (e.inUse !== undefined) data.in_use = e.inUse;
+  if (e.reasonCode !== undefined) data.reason_code = e.reasonCode;
+  if (e.endsAt !== undefined) data.ends_at = e.endsAt;
   if (e.diagnostics !== undefined) data.diagnostics = e.diagnostics;
   return { code, message: e.message, data };
 }
@@ -428,7 +434,11 @@ function decodeError(e: WireError): Error {
         code,
         message,
       })),
-      e.data.in_use,
+      {
+        inUse: e.data.in_use,
+        reasonCode: e.data.reason_code,
+        endsAt: e.data.ends_at,
+      },
       e.data.own,
     );
   if (e.code === codeMethodNotFound)

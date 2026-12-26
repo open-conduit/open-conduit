@@ -276,7 +276,7 @@ export {
   TransportError,
   isProtocolCode,
 } from "./errors.ts";
-export type { ConfigDiagnostic } from "./errors.ts";
+export type { ConfigDiagnostic, NoCapacityOptions } from "./errors.ts";
 export {
   dialForward,
   forwardAddress,
