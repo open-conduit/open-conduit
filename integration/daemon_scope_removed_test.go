@@ -18,7 +18,7 @@ import (
 // scopeRemovedConfig has a GitHub entry for the same repository in each
 // named scope, so the GitHub package keeps running when one is removed. An
 // entry's namespace is named after its scope, or after another one given as
-// "<scope>=<other>".
+// "<scope>=<other>". A scope given as "<scope>=" has no entry.
 func scopeRemovedConfig(apiURL string, ids ...string) []byte {
 	ops := []string{"read_context", "declare_outcome"}
 	script := `os outcome completed --summary fixed --schema core.turn.v1 --data '{"status":"done"}' --request-id done >/dev/null`
@@ -28,7 +28,7 @@ func scopeRemovedConfig(apiURL string, ids ...string) []byte {
 		if !named {
 			ns = id
 		}
-		scopes = append(scopes, map[string]any{
+		scope := map[string]any{
 			"id": id, "name": id,
 			"authorization": map[string]any{"connections": []string{"github"}, "operations": ops, "read_scopes": []any{}},
 			"bindings": []any{map[string]any{"name": "run", "executor": "shell", "requires": map[string]any{"toolbelt": "cli"}, "operations": ops,
@@ -36,7 +36,11 @@ func scopeRemovedConfig(apiURL string, ids ...string) []byte {
 			"routes": []any{map[string]any{"name": "issues", "handler": "github", "binding": "run", "active_policy": "queue", "config": map[string]any{}}},
 			"extensions": []any{map[string]any{"name": "widgets", "type": "github", "connection": "github", "secret_names": []any{},
 				"config": map[string]any{"namespace": "github/" + ns + "/widgets", "scope": id, "repo": "octo/widgets"}}},
-		})
+		}
+		if ns == "" {
+			delete(scope, "extensions")
+		}
+		scopes = append(scopes, scope)
 	}
 	b, _ := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{"reconcile_seconds": 3600},
 		"connections": []any{map[string]any{"id": "github", "type": "github", "config": map[string]any{"api_url": apiURL},

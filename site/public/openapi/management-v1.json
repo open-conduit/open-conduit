@@ -935,6 +935,13 @@
             "description": "The config to apply, as POST /v1/config/apply takes it. Only for a caller with the admin role, and only while ready.",
             "type": "string"
           },
+          "ends_work": {
+            "description": "The unfinished Work that applying the config ends, because it moves the entry each came from to another scope. Only for a caller with the admin role, and only while ready.",
+            "items": {
+              "$ref": "#/components/schemas/EndedWork"
+            },
+            "type": "array"
+          },
           "ready": {
             "description": "Whether the approved changes make a config that can be applied, which needs admin.",
             "type": "boolean"
@@ -1349,6 +1356,26 @@
         "required": [
           "op",
           "pointer"
+        ],
+        "type": "object"
+      },
+      "EndedWork": {
+        "properties": {
+          "scope_id": {
+            "type": "string"
+          },
+          "source": {
+            "description": "The namespace of the source the Work came from.",
+            "type": "string"
+          },
+          "work_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope_id",
+          "source",
+          "work_id"
         ],
         "type": "object"
       },
@@ -4208,6 +4235,13 @@
           },
           "config": {
             "description": "Any JSON value."
+          },
+          "ends_work": {
+            "description": "The unfinished Work that applying the config ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read.",
+            "items": {
+              "$ref": "#/components/schemas/EndedWork"
+            },
+            "type": "array"
           },
           "valid": {
             "type": "boolean"

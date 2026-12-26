@@ -3,6 +3,8 @@ package extproc
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -106,6 +108,51 @@ func (t waitsTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {
 	all, _ := t.ListWorks()
 	page, _ := storage.SelectWorks(all, q)
 	return page, nil
+}
+
+func (t waitsTx) WorkEvents(id domain.ID, _ uint64, _ int) ([]domain.AcceptedEvent, error) {
+	w, ok := t.s.works[id]
+	if !ok {
+		return nil, nil
+	}
+	var out []domain.AcceptedEvent
+	for n, e := range []domain.Event{{Type: "other.news", Source: "other"}, {Type: domain.TypeSourceMoved, Source: domain.LineageSource}} {
+		e.ID, e.WorkID = domain.ID(fmt.Sprint(id, n)), id
+		out = append(out, domain.AcceptedEvent{Event: e, Sequence: uint64(n + 1), ScopeID: w.ScopeID})
+	}
+	return out, nil
+}
+
+// Of its own Work left in a scope it has gone from, an extension reads that
+// the host ended it because its source moved, and nothing else; of another
+// kind's there, nothing (#1408).
+func TestWorkEventsSayOwnWorkElsewhereEndedByAMove(t *testing.T) {
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	store := waitsStore{works: map[domain.ID]domain.Work{
+		"here":    {ID: "here", ScopeID: "eng", Kind: "other.kind"},
+		"left":    {ID: "left", ScopeID: "gone", Kind: "acme.job"},
+		"foreign": {ID: "foreign", ScopeID: "gone", Kind: "other.kind"},
+	}}
+	m := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "acme", Version: "1.0.0", Command: []string{"./acme"},
+		Provides: protocol.Provides{Routes: []protocol.RouteDecl{{Handler: "acme"}}, WorkKinds: []protocol.WorkKindDecl{{Kind: "acme.job"}}}}
+	s, err := NewService(m, Deps{Store: store, Now: func() time.Time { return now }, Scopes: func() []domain.ID { return []domain.ID{"eng"} }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string][]string{"here": {"other.news", domain.TypeSourceMoved}, "left": {domain.TypeSourceMoved}, "foreign": nil, "unknown": nil} {
+		raw, _ := json.Marshal(protocol.StateParams{ID: id})
+		out, err := s.Handle(context.Background(), "state.work_events", raw)
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		var got []string
+		for _, a := range out.([]protocol.AcceptedEvent) {
+			got = append(got, a.Event.Type)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("state.work_events of %s: %v, want %v", id, got, want)
+		}
+	}
 }
 
 // An extension reads and cancels Work of its own declared kinds in any

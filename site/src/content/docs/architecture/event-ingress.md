@@ -54,8 +54,20 @@ A source moved to another Scope therefore still reads items whose Work is in the
 Each of those is left out of the new Scope, and the rest are accepted.
 
 - An item gets Work in the new Scope once its source starts a new generation of it, such as a reopened issue.
-- Unfinished Work in the old Scope stops hearing about its item, and doctor warns of it as `work_in_other_scope`.
+- **Unfinished Work the source started in the old Scope is ended**, in the transaction that hands the source over.
+  It would hear nothing more of its item, and its agent couldn't answer: the old Scope no longer has the entry it reads and writes through.
+  The Work's history says why, and the GitHub, Linear, Jira and Slack entries say so on the issue, pull request or thread.
+  To carry on in the new Scope, reopen the issue or start a new thread.
+  Work left behind by a version that didn't end it is ended when the daemon next starts.
+- **You are told before you apply.**
+  `open-conduit config check` lists the Work an apply to this machine's daemon would end, whether or not it is running.
+  `open-conduit config validate` gives it as `ends_work`, for whichever daemon you have selected, and `open-conduit config apply` prints it and carries on.
+  Each entry's extension says which sources the entry reads.
+  An installed extension whose manifest doesn't declare [`sources`](../extension-protocol/#what-validate-answers) can't say, so its Work isn't listed.
+- Work that another source started but that also hears from the moved one, such as a Slack thread whose agent opened a pull request, isn't ended.
+  It stops hearing about the moved source's item, and doctor warns of it as `work_in_other_scope`.
   Finish or cancel that Work, or move the entry back, which delivers what the Work missed.
+- A source that can't be read again, such as a webhook, ends no Work when it moves.
 - A pushed Event that can't be read again is refused rather than left out, so its sender knows.
 - A [scheduled job](../schedule-extension/) has one Work for good.
   Once it has run, it runs in another Scope only if its entry has a new `namespace` there.

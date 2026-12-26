@@ -113,16 +113,20 @@ func Build(o Options, onFault func(Fault)) *sdk.Extension {
 			if err := json.Unmarshal(e.Config, &cfg); err != nil || cfg.Service == "" {
 				return out, protocol.Errorf(protocol.CodeInvalid, "notes entry needs a service file")
 			}
-			name := Name + "/" + e.ScopeID
+			source := entrySource(e)
+			name := source.Namespace
 			next[name] = &Ingress{Service: cfg.Service, Scope: e.ScopeID, Release: o.Release, StableIdentity: o.StableIdentity}
 			out.WebhookPaths = append(out.WebhookPaths, "/"+name)
-			out.Sources = append(out.Sources, protocol.SourceDecl{Name: name, Source: protocol.Source{Namespace: name, ScopeID: e.ScopeID}, IntervalSeconds: 60, Families: []protocol.EventFamily{{Type: Changed, ReDerivable: true}, {Type: Deleted, Loss: m.Provides.Families[1].Loss}}})
+			out.Sources = append(out.Sources, protocol.SourceDecl{Name: name, Source: source, IntervalSeconds: 60, Families: []protocol.EventFamily{{Type: Changed, ReDerivable: true}, {Type: Deleted, Loss: m.Provides.Families[1].Loss}}})
 		}
 		mu.Lock()
 		sources = next
 		mu.Unlock()
 		return out, nil
 	}
+	ext.EntrySources("notes", func(e protocol.ConfigEntry) ([]protocol.Source, error) {
+		return []protocol.Source{entrySource(e)}, nil
+	})
 	ext.Ingress = func(name string) (extension.Ingress, bool) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -434,4 +438,9 @@ func (f *faulty) Reconcile(ctx context.Context, s extension.Scan) (extension.Sna
 // (fictional) notes service.
 func Display(id string) *domain.WorkDisplay {
 	return &domain.WorkDisplay{Title: "Note " + id, Ref: id, Links: []domain.Link{{Label: "Note", URL: "https://notes.example/" + id}}}
+}
+
+// entrySource is the source a notes entry declares, one for each scope.
+func entrySource(e protocol.ConfigEntry) protocol.Source {
+	return protocol.Source{Namespace: Name + "/" + e.ScopeID, ScopeID: e.ScopeID}
 }

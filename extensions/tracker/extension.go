@@ -118,7 +118,7 @@ func (x *Extension) SetupFlow() extension.Setup { return x.k.Setup }
 func (x *Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{
 		{Kind: protocol.ValidateConnection, Type: x.k.Type, Validate: func(c json.RawMessage, _ []string) error { return x.k.ValidateConnection(c) }, Fields: x.k.ConnectionFields},
-		{Kind: protocol.ValidateExtension, Type: x.k.Type, Ingress: true, Validate: x.k.ValidateExtension, Fields: append(EntryFields(x.k.Authors), x.k.EntryFields...)},
+		{Kind: protocol.ValidateExtension, Type: x.k.Type, Ingress: true, Validate: x.k.ValidateExtension, Sources: x.entrySources, Fields: append(EntryFields(x.k.Authors), x.k.EntryFields...)},
 		{Kind: protocol.ValidateRoute, Type: x.k.Type, Validate: func(c json.RawMessage, _ []string) error { return ValidateRoute(c) }, Fields: RouteFields()},
 	}
 }
@@ -173,6 +173,21 @@ func (x *Extension) report(task, code string) {
 	}
 }
 
+// entrySources are the sources an entry registers: its namespace, in the scope
+// it is in (inproc.ConfigType.Sources). One that names another scope has none.
+func (x *Extension) entrySources(e protocol.ConfigEntry) ([]extension.Source, error) {
+	if err := x.k.ValidateExtension(e.Config, e.Secrets); err != nil {
+		return nil, err
+	}
+	var common struct {
+		Namespace, Scope string
+	}
+	if err := json.Unmarshal(e.Config, &common); err != nil || common.Scope != e.ScopeID {
+		return nil, err
+	}
+	return []extension.Source{{Namespace: common.Namespace, ScopeID: domain.ID(e.ScopeID)}}, nil
+}
+
 // Configure makes the registered entries those the config names. It lets go
 // of one the config no longer names, or now names in another scope or for
 // another namespace: the host refuses this extension a scope the config
@@ -188,14 +203,13 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 		if e.Type != x.k.Type {
 			continue
 		}
-		var common struct {
-			Namespace, Scope string
-		}
-		if json.Unmarshal(e.Config, &common) != nil || common.Scope != e.ScopeID || x.k.ValidateExtension(e.Config, e.Secrets) != nil {
+		sources, err := x.entrySources(e)
+		if err != nil || len(sources) == 0 {
 			continue
 		}
-		named[key{common.Namespace, x.entryName(e)}], namespaces[common.Namespace] = true, true
-		entries, of = append(entries, e), append(of, common.Namespace)
+		ns := sources[0].Namespace
+		named[key{ns, x.entryName(e)}], namespaces[ns] = true, true
+		entries, of = append(entries, e), append(of, ns)
 	}
 	x.mu.Lock()
 	for ns, s := range x.sources {

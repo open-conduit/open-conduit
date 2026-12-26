@@ -27,7 +27,7 @@ var helpGroups = []helpGroup{
 		{"init", `  init                       list the setups the registered extensions offer
   init TYPE [flags] [--config PATH] [--force] [--dry-run]   run one (for example init github --repo OWNER/NAME, init slack)
   init --with EXECUTOR       start an executor's CLI on the setup guide (--with claude, --with codex)`},
-		{"config", `  config check [--file F]    validate the config file offline (no daemon needed)
+		{"config", `  config check [--file F]    validate the config file offline (no daemon needed), and list the unfinished Work applying it would end
   config path | config show [--file F]
   config get POINTER | config set POINTER JSON | config unset POINTER   [--file F] (local file, validated before saving)
   config include add [FOLDER] --parent SCOPE | config include remove [FOLDER]   [--file F] (compose a folder's .open-conduit/config.json)

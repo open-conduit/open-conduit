@@ -435,6 +435,14 @@ func TestPageApply(t *testing.T) {
 		t.Fatalf("nothing approved: %+v %q", r, flashOf(r))
 	}
 	f.candidate.ConfigText, f.candidate.CandidateHash = "{\n  \"version\": 1\n}\n", "abc"
+	// The page says beforehand how much Work the apply ends, when it ends any.
+	if body := get(t, s, notesHref); strings.Contains(body, "Applying ends") {
+		t.Fatal("an apply that ends no Work says it does")
+	}
+	f.candidate.EndsWork = []client.EndedWork{{WorkID: "work/1", ScopeID: "old", Source: "github/w"}, {WorkID: "work/2", ScopeID: "old", Source: "github/w"}}
+	if body := get(t, s, notesHref); !strings.Contains(body, "Applying ends 2 unfinished Work") {
+		t.Fatalf("the page doesn't say what the apply ends:\n%s", body)
+	}
 	r := post()
 	if r.location != back || !strings.Contains(flashOf(r), "generation 2 is active") {
 		t.Fatalf("apply: %+v %q", r, flashOf(r))

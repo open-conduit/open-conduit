@@ -267,7 +267,7 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 	case len(lagging) > 0:
 		checks = append(checks, Check{Name: "reconcile_lag", Status: CheckWarn, Code: "lagging", Detail: fmt.Sprintf("%d source(s) behind their reconcile interval", len(lagging)), Items: limit(lagging)})
 	case len(stranded) > 0:
-		checks = append(checks, Check{Name: "reconcile_lag", Status: CheckWarn, Code: "work_in_other_scope", Detail: fmt.Sprintf("%d source(s) read changes for unfinished Work in another scope, which doesn't get them; finish or cancel that Work, or move the source's entry to its scope", len(stranded)), Items: limit(stranded)})
+		checks = append(checks, Check{Name: "reconcile_lag", Status: CheckWarn, Code: "work_in_other_scope", Detail: fmt.Sprintf("%d source(s) read changes for unfinished Work that another source started in another scope, which doesn't get them; finish or cancel that Work, or move the source's entry to its scope", len(stranded)), Items: limit(stranded)})
 	default:
 		checks = append(checks, Check{Name: "reconcile_lag", Status: CheckOK, Code: "current", Detail: fmt.Sprintf("%d source(s) within their reconcile interval", scanned), Items: limit(current)})
 	}

@@ -1604,6 +1604,16 @@ type ConfigValidation struct {
 	Valid         bool            `json:"valid"`
 	CandidateHash string          `json:"candidate_hash"`
 	Config        json.RawMessage `json:"config"`
+	// EndsWork is the unfinished Work applying the config ends, because it
+	// moves the entry each came from to another scope.
+	EndsWork []EndedWork `json:"ends_work,omitempty"`
+}
+
+// EndedWork is one Work an apply would end, and the source it came from.
+type EndedWork struct {
+	WorkID  string `json:"work_id"`
+	ScopeID string `json:"scope_id"`
+	Source  string `json:"source"`
 }
 type ConfigApplied struct {
 	Generation string `json:"generation"`
@@ -1786,6 +1796,9 @@ type ConfigCandidate struct {
 	// whoever asks. A daemon too old to send it leaves it false, and sends
 	// everyone the hash.
 	Ready bool `json:"ready"`
+	// EndsWork is the unfinished Work applying the config ends, for a caller
+	// who may apply it.
+	EndsWork []EndedWork `json:"ends_work,omitempty"`
 	// ApproveAll and Validate are the IDs of the owning extension's
 	// actions on the Work that approve every open change and validate the
 	// approved ones, when offered.

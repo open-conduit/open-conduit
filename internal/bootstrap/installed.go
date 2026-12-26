@@ -84,6 +84,9 @@ type configType struct {
 	// Operations, for an extension type that declares operations, are the
 	// ones an entry's config declares.
 	Operations func(config json.RawMessage) []extension.EntryOperationDecl
+	// Sources, for an ingress type that declares sources, asks which ones an
+	// entry would declare (config.ExtensionType.Sources).
+	Sources func(s *config.Snapshot, scope domain.ID, x config.Extension) ([]extension.Source, error)
 	// Sandbox is the extension type's entry sandbox mode
 	// (protocol.ExtensionDecl.Sandbox).
 	Sandbox string
@@ -224,7 +227,7 @@ func (x *installed) Types() []configType {
 		// are in effect in names no target scope for config check to hold.
 		target := e.Ingress && e.IngressScope != protocol.IngressScopeInEffect
 		out = append(out, configType{Kind: protocol.ValidateExtension, Type: e.Type, Ingress: target, Validate: x.validator(protocol.ValidateExtension, e.Type),
-			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), Operations: x.entryOperations(e), Sandbox: e.Sandbox})
+			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), Operations: x.entryOperations(e), Sources: x.entrySources(e), Sandbox: e.Sandbox})
 	}
 	for _, r := range p.Routes {
 		if r.Config || r.Binding {
@@ -985,6 +988,24 @@ func (x *installed) entryOperations(decl protocol.ExtensionDecl) func(json.RawMe
 			}
 		}
 		return nil
+	}
+}
+
+// entrySources asks the package which sources an entry of extension type decl
+// would declare in a configuration that may not be applied yet, sending the
+// entry as configure would. A type that doesn't declare sources isn't asked.
+func (x *installed) entrySources(decl protocol.ExtensionDecl) func(*config.Snapshot, domain.ID, config.Extension) ([]extension.Source, error) {
+	if !decl.Sources || !x.asked() {
+		return nil
+	}
+	_, connTypes := typeSets(x)
+	return func(s *config.Snapshot, scope domain.ID, e config.Extension) ([]extension.Source, error) {
+		r, err := x.ask()
+		if err != nil {
+			return nil, err
+		}
+		sources, err := r.EntrySources(configEntry(s, e, scope, connTypes, boundConnections(s, scope, connTypes)))
+		return sources, x.unasked(err)
 	}
 }
 

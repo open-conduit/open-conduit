@@ -74,7 +74,7 @@ func packageRegistry(reg *config.Registry, xs []*installed) {
 				}
 				reg.ConnectionOwners[c.Type] = x.Name()
 			case protocol.ValidateExtension:
-				reg.Extensions[c.Type] = config.ExtensionType{Ingress: c.Ingress, Validate: v, Settings: c.Settings, Describe: c.Describe, Bindings: c.Bindings, Operations: c.Operations, Owner: x.Name(), Sandbox: c.Sandbox}
+				reg.Extensions[c.Type] = config.ExtensionType{Ingress: c.Ingress, Validate: v, Settings: c.Settings, Describe: c.Describe, Bindings: c.Bindings, Operations: c.Operations, Sources: c.Sources, Owner: x.Name(), Sandbox: c.Sandbox}
 			case protocol.ValidateRoute:
 				reg.HandlerConfig[c.Type] = func(raw json.RawMessage) error { return v(raw, nil) }
 				if c.Binding != nil {
@@ -450,6 +450,14 @@ func (d *daemon) sourceReassigned(r runtime.IngressReassignment) {
 func (d *daemon) sourceLeftOut(l runtime.IngressLeftOut) {
 	d.log.Info("extension ingress left out an item whose work is in another scope", "name", l.Name, "scope", string(l.Source.ScopeID), "type", l.EventType, "delivery", l.DeliveryID, "work", string(l.WorkID), "work_scope", string(l.WorkScopeID))
 	d.capture(d.lifetime(), "ingress.left_out", map[string]any{"name": l.Name, "namespace": l.Source.Namespace, "scope": string(l.Source.ScopeID), "type": l.EventType, "delivery": l.DeliveryID, "work": string(l.WorkID), "work_scope": string(l.WorkScopeID)})
+}
+
+// workLeftBehind records a Work the ingress ended because its source moved to
+// another scope, and has the scheduler look, to stop an attempt it had running.
+func (d *daemon) workLeftBehind(w runtime.WorkLeftBehind) {
+	d.log.Info("work ended: its source moved to another scope", "work", string(w.WorkID), "scope", string(w.ScopeID), "namespace", w.Source)
+	d.capture(d.lifetime(), "ingress.work_ended", map[string]any{"work": string(w.WorkID), "scope": string(w.ScopeID), "namespace": w.Source})
+	d.poke()
 }
 
 // sourceLate logs an Event that was slow to be accepted, so an operator can

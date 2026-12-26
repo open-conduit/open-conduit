@@ -383,6 +383,12 @@ type ExtensionDecl struct {
 	// type whose sources carry only what that scope asked for (the MCP
 	// bridge's event subscriptions); its config names no scope.
 	IngressScope string `json:"ingress_scope,omitempty"`
+	// Sources marks an ingress type that says which sources an entry
+	// declares before it is configured (validate kind sources,
+	// ValidateSources), so the host can tell what a config would change
+	// before it is applied. Certification requires it of an ingress type
+	// whose config names its scope.
+	Sources bool `json:"sources,omitempty"`
 	// Settings are the entry config fields that are safe to show the
 	// operator, with their value types. The host reads them from an entry's
 	// config itself, so the operator's view of the config (and `config
@@ -1164,6 +1170,9 @@ func (m Manifest) Validate() error {
 		fieldDecls("extension type", x.Type, x.Fields, false)
 		if x.IngressScope != IngressScopeConfig && (x.IngressScope != IngressScopeInEffect || !x.Ingress) {
 			fail("extension type %q ingress_scope must be %q on an ingress type, or absent", x.Type, IngressScopeInEffect)
+		}
+		if x.Sources && !x.Ingress {
+			fail("extension type %q declares sources but isn't an ingress type", x.Type)
 		}
 		if x.Sandbox != "" && x.Sandbox != EntrySandboxRequired && x.Sandbox != EntrySandboxOptional {
 			fail("extension type %q sandbox must be %q, %q or absent", x.Type, EntrySandboxRequired, EntrySandboxOptional)

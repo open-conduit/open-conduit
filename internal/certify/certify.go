@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -150,7 +151,7 @@ var limits = []string{
 	"Certification checks protocol conformance, not safety: an extension runs with the operator's privileges (process separation is fault isolation, not a sandbox).",
 	"Only the package's own fixture is exercised, against its fakes; no live service is contacted and no real credential is used.",
 	"One host build, one platform and one protocol version are tested: the ones stated above.",
-	"Not certified by criteria version 6: webhook.handle, address.list and address.reveal, choice.list, setup.run and setup.* callbacks, provider.* resource providers, sandbox_provider.plan (a plan is only as good as the provider's mechanism), container_provider.plan, create, signal, stop, remove, forward and collect (they need the provider's container runtime), tunnel.run (it needs the provider's own program), backup_destination.* (they need the destination's own store), telemetry.export, run.environment, work.annotate, work.actions and work.act, view.render, event.render, event.describe, target.resolve and segment.ended, emit and wait operations (the host cuts a wait plan's description to fit as it is declared), the in-transaction callbacks (recurrence.next, work_kind.trigger, emit.commit, dependency.filter) and the message-size and overload limits. The host's own suites cover those adapters.",
+	"Not certified by criteria version 8: webhook.handle, address.list and address.reveal, choice.list, setup.run and setup.* callbacks, provider.* resource providers, sandbox_provider.plan (a plan is only as good as the provider's mechanism), container_provider.plan, create, signal, stop, remove, forward and collect (they need the provider's container runtime), tunnel.run (it needs the provider's own program), backup_destination.* (they need the destination's own store), telemetry.export, run.environment, work.annotate, work.actions and work.act, view.render, event.render, event.describe, target.resolve and segment.ended, emit and wait operations (the host cuts a wait plan's description to fit as it is declared), the in-transaction callbacks (recurrence.next, work_kind.trigger, emit.commit, dependency.filter) and the message-size and overload limits. The host's own suites cover those adapters.",
 	"Executor checks run one attempt each without a toolbelt endpoint or workspace; resume, interrupt and attach are not exercised.",
 }
 
@@ -268,6 +269,7 @@ func Run(ctx context.Context, o Options) (rep Report, err error) {
 	r.pass("handshake.manifest", fmt.Sprintf("protocol %d; configure registered %d source(s)", rep.Protocol.Negotiated, len(remote.Process().Configured().Sources)))
 	r.storage(ctx, remote)
 	r.ingress(remote)
+	r.sources(remote)
 	r.routes(ctx, remote)
 	r.operations(ctx, remote)
 	r.executors(ctx, remote)
@@ -746,6 +748,63 @@ func (r *runner) ingress(remote *extproc.Remote) {
 		return
 	}
 	r.pass(id, detail)
+}
+
+// sources certifies that the package says which sources an entry declares
+// before it is configured, and says what configure then declares.
+func (r *runner) sources(remote *extproc.Remote) {
+	id := "ingress.sources"
+	types, inEffect := map[string]bool{}, false
+	for _, x := range r.m.Provides.Extensions {
+		switch {
+		case !x.Ingress:
+		case x.IngressScope == protocol.IngressScopeInEffect:
+			inEffect = true
+		case !x.Sources:
+			r.fail(id, "ingress type %q isn't declared with sources, so nobody can be told what a config would change for it before it is applied", x.Type)
+			return
+		default:
+			types[x.Type] = true
+		}
+	}
+	if len(types) == 0 {
+		r.skip(id, "no ingress extension type whose config names its scope")
+		return
+	}
+	var want, got []string
+	line := func(s extension.Source) string { return s.Namespace + " in scope " + string(s.ScopeID) }
+	for _, s := range remote.Process().Configured().Sources {
+		want = append(want, line(s.Source.Extension()))
+	}
+	for _, e := range r.fixture.Entries {
+		if !types[e.Type] {
+			continue
+		}
+		first, err := remote.EntrySources(e)
+		if err != nil {
+			r.fail(id, "validate sources: %v", err)
+			return
+		}
+		again, err := remote.EntrySources(e)
+		if err != nil || !slices.Equal(first, again) {
+			r.fail(id, "the same entry was answered %v, then %v (%v)", first, again, err)
+			return
+		}
+		for _, s := range first {
+			got = append(got, line(s))
+		}
+	}
+	sort.Strings(want)
+	sort.Strings(got)
+	// Sources of an in_effect type are configure's alone.
+	if inEffect {
+		want = slices.DeleteFunc(want, func(s string) bool { return !slices.Contains(got, s) })
+	}
+	if !slices.Equal(want, got) {
+		r.fail(id, "validate sources answered %v; configure declared %v", got, want)
+		return
+	}
+	r.pass(id, fmt.Sprintf("%d source(s), as configure declared", len(got)))
 }
 
 // ReceiveTimeless clears received_at on an ingress adapter's observations

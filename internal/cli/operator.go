@@ -320,18 +320,22 @@ func daemonDown(err error) (*notRunningError, bool) {
 	return nil, false
 }
 
+// said is err as an operator is told it.
+func said(err error) string {
+	var api *client.Error
+	if nr, ok := daemonDown(err); ok {
+		return nr.Error()
+	} else if message, ok := client.Starting(err); ok {
+		return message
+	} else if errors.As(err, &api) {
+		return api.Error()
+	}
+	return err.Error()
+}
+
 func (o *operator) emit(v any, err error) int {
 	if err != nil {
-		var api *client.Error
-		if nr, ok := daemonDown(err); ok {
-			fmt.Fprintf(o.errOut, "open-conduit: %s\n", nr)
-		} else if message, ok := client.Starting(err); ok {
-			fmt.Fprintf(o.errOut, "open-conduit: %s\n", message)
-		} else if errors.As(err, &api) {
-			fmt.Fprintf(o.errOut, "open-conduit: %s\n", api.Error())
-		} else {
-			fmt.Fprintf(o.errOut, "open-conduit: %s\n", err)
-		}
+		fmt.Fprintf(o.errOut, "open-conduit: %s\n", said(err))
 		return 1
 	}
 	enc := json.NewEncoder(o.out)
@@ -993,9 +997,20 @@ func (o *operator) config(args []string) int {
 		if err != nil {
 			return o.emit(nil, err)
 		}
+		if len(v.EndsWork) > 0 {
+			o.sayEnds("This apply", v.EndsWork)
+		}
 		return o.emit(c.ApplyConfigText(cx, data, v.CandidateHash, generation, f.key()))
 	}
 	return usageError(o.errOut, configUsage)
+}
+
+// sayEnds prints the unfinished Work that apply, a phrase naming one, ends.
+func (o *operator) sayEnds(apply string, works []client.EndedWork) {
+	fmt.Fprintf(o.errOut, "%s ends %d unfinished Work, because it moves the entry each came from to another scope:\n", apply, len(works))
+	for _, w := range works {
+		fmt.Fprintf(o.errOut, "  %s in scope %s (from %s)\n", w.WorkID, w.ScopeID, w.Source)
+	}
 }
 
 func (o *operator) auth(args []string) int {

@@ -454,6 +454,14 @@ export interface IngressTypeSpec<S extends Type<unknown>, D> {
     entries: EntryOf<Infer<S>>[],
     ctx: Context,
   ) => SourceSpec<D>[] | Promise<SourceSpec<D>[]>;
+  /**
+   * The namespaces sources would give one entry, told from the entry alone.
+   * The entry may belong to a config nobody has applied, so this must start,
+   * store, reach and change nothing. The host uses it to tell an operator
+   * what a config would change before they apply it, which certification
+   * requires (ingress.sources).
+   */
+  namespaces?: (entry: EntryOf<Infer<S>>) => string[];
   /** Maps a delivery to observations (and events of families that aren't re-derivable). */
   push?: (
     source: SourceSpec<D>,
@@ -1003,6 +1011,8 @@ interface EntryType {
   validate: (config: unknown) => Promise<void>;
   /** An ingress type returns the sources its entries register. */
   configure: (entries: ConfigEntry[], ctx: Context) => Promise<Registered[]>;
+  /** An ingress type's namespaces for an entry, when it says them. */
+  namespaces?: (entry: ConfigEntry) => string[];
   /** Lists a field's choices for an entry, undefined for a field it can't. */
   choices: (
     entry: ConfigEntry,
@@ -1307,6 +1317,7 @@ export class Extension {
       },
       spec.choices,
       true,
+      spec.namespaces,
     );
     const provides = this.manifest.provides;
     // A family two ingress types share is declared once.
@@ -1335,6 +1346,7 @@ export class Extension {
     ) => Promise<(Registered & { decl?: SourceDecl })[]>,
     choices: Record<string, ChoicesFn<Infer<S>>> = {},
     ingress = false,
+    namespaces?: (entry: EntryOf<Infer<S>>) => string[],
   ): this {
     if (this.#entryTypes.has(type))
       throw new Error(`sdk: entry type ${type} is registered twice`);
@@ -1359,6 +1371,7 @@ export class Extension {
       // Decoded even with no hook, so a bad config fails configure rather than passing silently.
       configure: (entries, ctx) =>
         configure(entries.filter((e) => e.type === type).map(decode), ctx),
+      ...(namespaces ? { namespaces: (e) => namespaces(decode(e)) } : {}),
       choices: async (entry, field, ctx) =>
         Object.hasOwn(choices, field)
           ? choices[field]!(decode(entry), ctx)
@@ -1368,6 +1381,7 @@ export class Extension {
     (this.manifest.provides.extensions ??= []).push({
       type,
       ...(ingress ? { ingress: true } : {}),
+      ...(namespaces ? { sources: true } : {}),
       ...(fields.length > 0 ? { choices: fields } : {}),
     });
     return this;
@@ -2555,6 +2569,15 @@ export class Server {
         return {};
       case "validate": {
         const p = params(ValidateParams, raw);
+        if (p.kind === "sources") {
+          const of = served.entryTypes.get(p.type)?.namespaces;
+          if (of === undefined || p.entry?.type !== p.type)
+            throw new ProtocolError(Code.Invalid, "no sources for this entry");
+          const scope_id = p.entry.scope_id;
+          return {
+            sources: of(p.entry).map((namespace) => ({ namespace, scope_id })),
+          };
+        }
         // The host shows the operator a ConfigError's diagnostics; of any
         // other refusal, only that the config is invalid.
         if (p.kind === "extension")

@@ -342,8 +342,12 @@ type StateOps struct {
 	// ExportConfig reads the stored config generation, and ApplyConfig
 	// publishes a document over it, with no daemon serving the state. Each
 	// takes the store from at when it names a location, else from stateDir.
+	// ending is told before the publish of the unfinished Work it ends, if any.
 	ExportConfig func(ctx context.Context, stateDir string, at StoreLocation) (StoredConfig, error)
-	ApplyConfig  func(ctx context.Context, stateDir string, at StoreLocation, data []byte, o OfflineApply) (OfflineApplied, error)
+	ApplyConfig  func(ctx context.Context, stateDir string, at StoreLocation, data []byte, o OfflineApply, ending func([]client.EndedWork)) (OfflineApplied, error)
+	// EndsWork lists the unfinished Work that applying the config file data at
+	// configPath would end, with no daemon serving the state in stateDir.
+	EndsWork func(ctx context.Context, stateDir, configPath string, data []byte) ([]client.EndedWork, error)
 }
 
 // StoredConfig is the stored config generation as a document to edit.

@@ -123,6 +123,15 @@ type wireValidatedConfig struct {
 	Valid         bool   `json:"valid"`
 	CandidateHash string `json:"candidate_hash"`
 	Config        any    `json:"config"`
+	// EndsWork is the unfinished Work applying the config would end.
+	EndsWork []wireEndedWork `json:"ends_work,omitempty" doc:"The unfinished Work that applying the config ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read."`
+}
+
+// wireEndedWork is one Work an apply would end.
+type wireEndedWork struct {
+	WorkID  string `json:"work_id"`
+	ScopeID string `json:"scope_id"`
+	Source  string `json:"source" doc:"The namespace of the source the Work came from."`
 }
 
 // wireExportedConfig is the active generation as config file text.
@@ -157,8 +166,10 @@ type wireConfigCandidate struct {
 	Ready          bool         `json:"ready" doc:"Whether the approved changes make a config that can be applied, which needs admin."`
 	ConfigText     string       `json:"config_text,omitempty" doc:"The config to apply, as POST /v1/config/apply takes it. Only for a caller with the admin role, and only while ready."`
 	CandidateHash  string       `json:"candidate_hash,omitempty" doc:"The hash POST /v1/config/apply takes with it. Only for a caller with the admin role, and only while ready."`
-	ApproveAll     string       `json:"approve_all,omitempty"`
-	Validate       string       `json:"validate,omitempty"`
+	// EndsWork is the unfinished Work applying the config would end.
+	EndsWork   []wireEndedWork `json:"ends_work,omitempty" doc:"The unfinished Work that applying the config ends, because it moves the entry each came from to another scope. Only for a caller with the admin role, and only while ready."`
+	ApproveAll string          `json:"approve_all,omitempty"`
+	Validate   string          `json:"validate,omitempty"`
 }
 
 // wirePages is the pages extensions contribute to the web view.

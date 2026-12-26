@@ -259,6 +259,14 @@ func contains(xs []string, x string) bool {
 // the listener: webhook/<scope>/<entry>.
 func Namespace(scope, entry string) string { return Name + "/" + scope + "/" + entry }
 
+// entryNamespace is Namespace of an entry as configure sends it.
+func entryNamespace(e protocol.ConfigEntry) string {
+	if e.Name == "" {
+		return Namespace(e.ScopeID, "entry")
+	}
+	return Namespace(e.ScopeID, e.Name)
+}
+
 // Options configure Build.
 type Options struct {
 	Now func() time.Time
@@ -334,6 +342,9 @@ func Build(o Options) *sdk.Extension {
 		}
 		return e.ingress, true
 	}, families()...)
+	ext.EntrySources(Name, func(e protocol.ConfigEntry) ([]protocol.Source, error) {
+		return []protocol.Source{{Namespace: entryNamespace(e), ScopeID: e.ScopeID}}, nil
+	})
 	ext.Manifest.Title = "Webhook"
 	ext.Manifest.Provides.Extensions[0].Fields = []protocol.FieldDecl{
 		{Name: "scope", Help: "the scope the entry is in", Required: true},
@@ -405,11 +416,7 @@ func (st *state) configure(_ context.Context, h *sdk.Host, p protocol.ConfigureP
 		if err != nil || settings.Scope != e.ScopeID {
 			return out, protocol.Errorf(protocol.CodeInvalid, "invalid webhook entry")
 		}
-		label := e.Name
-		if label == "" {
-			label = "entry"
-		}
-		ns := Namespace(e.ScopeID, label)
+		ns := entryNamespace(e)
 		digest, _ := json.Marshal(e)
 		if old, ok := prev[ns]; ok && old.config == string(digest) {
 			next[ns] = old

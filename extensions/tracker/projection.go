@@ -159,6 +159,25 @@ type projected struct {
 	latest  *domain.Execution
 	last    string
 	intents []Intent
+	// moved is Work the runtime ended because this entry came from its
+	// scope (storage.EndedByMove). It may be in another scope than the
+	// entry, which alone can still say so on the issue.
+	moved bool
+}
+
+// MovedNotice is posted once on an issue whose Work ended because its entry
+// moved to another scope.
+const MovedNotice = "The agent working on this issue has stopped: this tracker moved to another project in Open Conduit, and an agent's work can't move with it. " +
+	"A comment here won't reach an agent. To have one pick the issue up in the new project, close and reopen it."
+
+// project is what the item's Work projects (desired). An issue whose Work the
+// entry's move ended has no agent, so it keeps no label, and its workflow
+// status is left alone.
+func (p *Projector) project(item projected, closed bool) (labels []string, state string) {
+	if item.moved {
+		return nil, ""
+	}
+	return p.desired(item.work, item.latest, item.last, closed)
 }
 
 // declaration is an execution's declared turn (domain.TurnSchema): the
@@ -250,7 +269,8 @@ type pass struct {
 // snapshot reads the Work of the projector's scope that is live, changed
 // since its cursor or watched, not every Work ever made: finished Work is
 // projected once it settles, and the cursor passes it then
-// (saveWorksCursor).
+// (saveWorksCursor). Work the entry left behind when it moved here is read
+// with it.
 func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 	var out pass
 	err := p.transact(ctx, func(tx storage.Tx) error {
@@ -286,10 +306,21 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 			}
 			works = append(works, w)
 		}
+		ended, err := storage.EndedByMove(tx, p.o.Settings.Namespace, cur.Since)
+		if err != nil {
+			return err
+		}
+		moved := map[domain.ID]bool{}
+		for _, w := range ended {
+			moved[w.ID] = true
+			if string(w.ScopeID) != p.o.Settings.Scope {
+				works = append(works, w)
+			}
+		}
 		out.works = works
 		byIssue := map[string]projected{}
 		for _, w := range works {
-			if string(w.ScopeID) != p.o.Settings.Scope {
+			if string(w.ScopeID) != p.o.Settings.Scope && !moved[w.ID] {
 				continue
 			}
 			issue := ""
@@ -310,7 +341,7 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 				return err
 			}
 			sort.Slice(xs, func(i, j int) bool { return xs[i].Attempt < xs[j].Attempt })
-			item := projected{work: w, issue: issue}
+			item := projected{work: w, issue: issue, moved: moved[w.ID]}
 			for i := range xs {
 				x := xs[i]
 				if x.Outcome != nil {
@@ -328,6 +359,9 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 			if n := len(xs); n > 0 && (xs[n-1].State == domain.ExecutionPending || xs[n-1].State == domain.ExecutionRunning) {
 				// The newest attempt is live: project no stale status label.
 				item.latest = nil
+			}
+			if item.moved {
+				item.intents = append(item.intents, Intent{ID: "moved/" + string(w.ID), Work: w.ID, Issue: issue, Body: MovedNotice})
 			}
 			prev, ok := byIssue[issue]
 			switch {
@@ -401,13 +435,13 @@ func projectionDigest(labels []string, state string) string {
 func (p *Projector) converge(ctx context.Context, item projected) (applied string, closed, moved bool, err error) {
 	issue, err := p.o.Service.Issue(ctx, item.issue)
 	if errors.Is(err, ErrNotFound) {
-		return projectionDigest(p.desired(item.work, item.latest, item.last, true)), true, false, nil
+		return projectionDigest(p.project(item, true)), true, false, nil
 	}
 	if err != nil {
 		return "", false, false, err
 	}
 	closed = !issue.Open
-	desired, state := p.desired(item.work, item.latest, item.last, closed)
+	desired, state := p.project(item, closed)
 	applied = projectionDigest(desired, state)
 	l := p.o.Settings.Labels
 	managed := append([]string{l.Claimed}, l.Statuses()...)
@@ -505,7 +539,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 		if superseded {
 			continue
 		}
-		want := projectionDigest(p.desired(item.work, item.latest, item.last, st.Work == item.work.ID && st.Closed))
+		want := projectionDigest(p.project(item, st.Work == item.work.ID && st.Closed))
 		// Terminal Work is settled, except a completed Work whose issue is
 		// still open: it drops the claimed label once the issue closes, so
 		// it stays on the watch list until then.

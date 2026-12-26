@@ -1661,6 +1661,8 @@ export interface components {
       changes: components["schemas"]["Change"][];
       /** @description The config to apply, as POST /v1/config/apply takes it. Only for a caller with the admin role, and only while ready. */
       config_text?: string;
+      /** @description The unfinished Work that applying the config ends, because it moves the entry each came from to another scope. Only for a caller with the admin role, and only while ready. */
+      ends_work?: components["schemas"]["EndedWork"][];
       /** @description Whether the approved changes make a config that can be applied, which needs admin. */
       ready: boolean;
       validate?: string;
@@ -1767,6 +1769,12 @@ export interface components {
       before?: unknown;
       op: string;
       pointer: string;
+    };
+    EndedWork: {
+      scope_id: string;
+      /** @description The namespace of the source the Work came from. */
+      source: string;
+      work_id: string;
     };
     Entry: {
       detail?: string;
@@ -2542,6 +2550,8 @@ export interface components {
       candidate_hash: string;
       /** @description Any JSON value. */
       config: unknown;
+      /** @description The unfinished Work that applying the config ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read. */
+      ends_work?: components["schemas"]["EndedWork"][];
       valid: boolean;
     };
     Wait: {

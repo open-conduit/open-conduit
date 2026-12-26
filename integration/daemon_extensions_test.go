@@ -76,7 +76,7 @@ func TestDaemonExtensionPackages(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The offline check knows the installed packages' types.
-	if out, err := exec.Command(daemonBinary(t), "config", "check", "--file", d.config).CombinedOutput(); err != nil || !strings.Contains(string(out), "valid") {
+	if out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "check", "--file", d.config).CombinedOutput(); err != nil || !strings.Contains(string(out), "valid") {
 		t.Fatalf("offline config check: %v\n%s", err, out)
 	}
 	// Offline, the package validates its own entries too: started for
@@ -85,7 +85,7 @@ func TestDaemonExtensionPackages(t *testing.T) {
 	if err := os.WriteFile(bad, config(map[string]any{"scope": "notes-scope"}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(daemonBinary(t), "config", "check", "--file", bad).CombinedOutput(); err == nil || !strings.Contains(string(out), "rejected by its registered owner") {
+	if out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "check", "--file", bad).CombinedOutput(); err == nil || !strings.Contains(string(out), "rejected by its registered owner") {
 		t.Fatalf("offline check of an invalid entry: %v\n%s", err, out)
 	}
 	// The route handler checks its binding (provides.routes[].binding): a
@@ -94,7 +94,7 @@ func TestDaemonExtensionPackages(t *testing.T) {
 	if err := os.WriteFile(bad, granting, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(daemonBinary(t), "config", "check", "--file", bad).CombinedOutput(); err == nil || !strings.Contains(string(out), "binding_refused") || !strings.Contains(string(out), "may not grant create_work") {
+	if out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "check", "--file", bad).CombinedOutput(); err == nil || !strings.Contains(string(out), "binding_refused") || !strings.Contains(string(out), "may not grant create_work") {
 		t.Fatalf("offline check of a refused binding: %v\n%s", err, out)
 	}
 
@@ -109,26 +109,26 @@ func TestDaemonExtensionPackages(t *testing.T) {
 	if err := os.WriteFile(bad, withBinding(`{"name":"boxed","executor":"shell","requires":{"toolbelt":"cli"},"operations":[],"secret_names":[],"config":{"command":"true"},"resource":{"provider":"notes-scratch","config":{"cache":true}},"sandbox":{"provider":"srt","config":{}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(daemonBinary(t), "config", "check", "--file", bad).CombinedOutput(); err == nil || !strings.Contains(string(out), "sandbox_workspace") || !strings.Contains(string(out), "a scratch cache is shared by every Work outside the sandbox") {
+	if out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "check", "--file", bad).CombinedOutput(); err == nil || !strings.Contains(string(out), "sandbox_workspace") || !strings.Contains(string(out), "a scratch cache is shared by every Work outside the sandbox") {
 		t.Fatalf("offline check of a sandboxed scratch cache: %v\n%s", err, out)
 	}
 	if err := os.WriteFile(bad, withBinding(`{"name":"boxed","executor":"shell","requires":{"toolbelt":"cli"},"operations":[],"secret_names":[],"config":{"command":"true"},"resource":{"provider":"notes-scratch","config":{}},"sandbox":{"provider":"srt","config":{}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(daemonBinary(t), "config", "check", "--file", bad).CombinedOutput(); err != nil || strings.Contains(string(out), "sandbox_workspace") {
+	if out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "check", "--file", bad).CombinedOutput(); err != nil || strings.Contains(string(out), "sandbox_workspace") {
 		t.Fatalf("offline check of a sandboxed scratch without a cache: %v\n%s", err, out)
 	}
 	overridden := `{"name":"scratch","executor":"runner","requires":{"toolbelt":"none"},"operations":[],"secret_names":[],"config":{"auto":true,"workspace_mode":"work"},"resource":{"provider":"notes-scratch","config":{"mode":"fresh"}}}`
 	if err := os.WriteFile(bad, withBinding(overridden), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(daemonBinary(t), "config", "check", "--file", bad).CombinedOutput(); err != nil || !strings.Contains(string(out), `the notes-scratch resource's mode "fresh" never applies, because executor runner requests mode "work"`) {
+	if out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "check", "--file", bad).CombinedOutput(); err != nil || !strings.Contains(string(out), `the notes-scratch resource's mode "fresh" never applies, because executor runner requests mode "work"`) {
 		t.Fatalf("offline check of an overridden scratch mode: %v\n%s", err, out)
 	}
 	if err := os.WriteFile(bad, withBinding(strings.Replace(overridden, `"workspace_mode":"work"`, `"workspace_mode":"fresh"`, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(daemonBinary(t), "config", "check", "--file", bad).CombinedOutput(); err != nil || strings.Contains(string(out), "never applies") || strings.Contains(string(out), "config.retries") {
+	if out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "check", "--file", bad).CombinedOutput(); err != nil || strings.Contains(string(out), "never applies") || strings.Contains(string(out), "config.retries") {
 		t.Fatalf("offline check of an agreeing scratch mode: %v\n%s", err, out)
 	}
 	// The installed executor's own warnings about a binding config come
@@ -136,7 +136,7 @@ func TestDaemonExtensionPackages(t *testing.T) {
 	if err := os.WriteFile(bad, withBinding(strings.Replace(overridden, `"auto":true`, `"auto":true,"retries":2`, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(daemonBinary(t), "config", "check", "--file", bad).CombinedOutput(); err != nil || !strings.Contains(string(out), "scope notes-scope binding scratch: config.retries is ignored: the runner never retries a job") {
+	if out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "check", "--file", bad).CombinedOutput(); err != nil || !strings.Contains(string(out), "scope notes-scope binding scratch: config.retries is ignored: the runner never retries a job") {
 		t.Fatalf("offline check of an executor's config warning: %v\n%s", err, out)
 	}
 
@@ -156,7 +156,7 @@ func TestDaemonExtensionPackages(t *testing.T) {
 		if err := os.WriteFile(bad, withTunnel(tunnel), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		out, err := exec.Command(daemonBinary(t), "config", "check", "--file", bad).CombinedOutput()
+		out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "check", "--file", bad).CombinedOutput()
 		if (err == nil) != ok || (!ok && !strings.Contains(string(out), "settings/webhooks/tunnel/")) {
 			t.Errorf("offline check of tunnel %s: %v\n%s", tunnel, err, out)
 		}

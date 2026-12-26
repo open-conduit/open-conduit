@@ -326,7 +326,7 @@ func PublishStartConfig(ctx context.Context, store storage.Store, now func() tim
 		return nil, err
 	}
 	c := &ConfigService{store: store, now: now, registry: registry, path: path, history: map[uint64]*config.Snapshot{}}
-	return c.publishStopped(ctx, data, c.includes(nil), stored, domain.AuditRecord{Actor: "system:restore", Action: "core.config.start_config"})
+	return c.publishStopped(ctx, data, c.includes(nil), stored, domain.AuditRecord{Actor: "system:restore", Action: "core.config.start_config"}, nil)
 }
 
 // AuditActionConfigOffline is the audit Action of an operator replacing the
@@ -343,7 +343,9 @@ const AuditActionConfigOffline = "core.config.applied_offline"
 // (config.Includes.Sourced), which needs none of the folders its scopes came
 // from. path is the daemon's config file: relative includes resolve beside it,
 // and it is neither read nor written. instance names who holds the store.
-func PublishOffline(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, data []byte, stored uint64, normalized []byte, instance string) (*config.Snapshot, error) {
+// ending is told before it publishes of the Work the next daemon will end
+// because of it, if any (ConfigService.Ends).
+func PublishOffline(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, data []byte, stored uint64, normalized []byte, instance string, ending func([]runtime.WorkLeftBehind)) (*config.Snapshot, error) {
 	c := &ConfigService{store: store, now: now, registry: registry, path: path, history: map[uint64]*config.Snapshot{}}
 	inc := c.includes(normalized)
 	inc.Sourced = true
@@ -351,15 +353,55 @@ func PublishOffline(ctx context.Context, store storage.Store, now func() time.Ti
 	if instance != "" {
 		record.Detail = map[string]string{"instance": instance}
 	}
-	return c.publishStopped(ctx, data, inc, stored, record)
+	return c.publishStopped(ctx, data, inc, stored, record, ending)
+}
+
+// EndsOffline is Ends for a daemon that isn't running: what publishing data
+// over the generation in store would end. store is only read. data and path are
+// as PublishOffline takes them.
+func EndsOffline(ctx context.Context, store storage.Viewer, now func() time.Time, registry config.Registry, path string, data []byte) (*config.Snapshot, []runtime.WorkLeftBehind, error) {
+	var normalized []byte
+	if err := store.View(ctx, func(tx storage.Tx) error {
+		var err error
+		_, normalized, err = StoredGenerationIn(tx)
+		return err
+	}); err != nil {
+		return nil, nil, err
+	}
+	c := &ConfigService{store: readStore{store}, now: now, registry: registry, path: path}
+	inc := c.includes(normalized)
+	inc.Sourced = true
+	snapshot, err := config.ValidateFile(data, registry, inc)
+	if err != nil {
+		return nil, nil, err
+	}
+	ends, err := c.Ends(ctx, snapshot)
+	return snapshot, ends, err
+}
+
+// readStore is a store opened only to be read.
+type readStore struct{ storage.Viewer }
+
+func (readStore) Transact(context.Context, storage.Guard, func(storage.Tx) error) error {
+	return storage.ErrReadOnly
 }
 
 // publishStopped validates data and publishes it over stored, with record in
-// the same transaction naming both generations.
-func (c *ConfigService) publishStopped(ctx context.Context, data []byte, inc config.Includes, stored uint64, record domain.AuditRecord) (*config.Snapshot, error) {
+// the same transaction naming both generations. ending, when given, is told
+// first of the Work it will end, if any (Ends).
+func (c *ConfigService) publishStopped(ctx context.Context, data []byte, inc config.Includes, stored uint64, record domain.AuditRecord, ending func([]runtime.WorkLeftBehind)) (*config.Snapshot, error) {
 	snapshot, err := config.ValidateFile(data, c.registry, inc)
 	if err != nil {
 		return nil, err
+	}
+	if ending != nil {
+		ends, err := c.Ends(ctx, snapshot)
+		if err != nil {
+			return nil, err
+		}
+		if len(ends) > 0 {
+			ending(ends)
+		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -442,6 +484,25 @@ func (c *ConfigService) Validate(data []byte) (*config.Snapshot, error) {
 // committed generation has scopes from.
 func (c *ConfigService) ValidateCommitted(data []byte) (*config.Snapshot, error) {
 	return c.validate(data, c.registry, true)
+}
+
+// Ends lists the unfinished Work that applying s would end, because s moves
+// the entry it came from to another scope (runtime.WouldLeaveBehind). Which
+// sources s's entries read is for the extensions that own them to say
+// (config.Snapshot.EntrySources).
+func (c *ConfigService) Ends(ctx context.Context, s *config.Snapshot) ([]runtime.WorkLeftBehind, error) {
+	declared, err := s.EntrySources(c.registry)
+	if err != nil {
+		return nil, err
+	}
+	// A namespace two entries declare stays with the one that has it.
+	times := map[string]int{}
+	for _, source := range declared {
+		times[source.Namespace]++
+	}
+	sources := slices.DeleteFunc(declared, func(source extension.Source) bool { return times[source.Namespace] > 1 })
+	slices.SortFunc(sources, func(a, b extension.Source) int { return strings.Compare(a.Namespace, b.Namespace) })
+	return runtime.WouldLeaveBehind(ctx, c.store, c.now(), sources)
 }
 
 func (c *ConfigService) validate(data []byte, registry config.Registry, committedOnly bool) (*config.Snapshot, error) {

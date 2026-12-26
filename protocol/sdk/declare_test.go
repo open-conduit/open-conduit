@@ -159,6 +159,7 @@ func TestRegistrationsDeriveTheManifest(t *testing.T) {
 	lookup := func(name string) (extension.Ingress, bool) { return ingress{}, name == "acme/s1" }
 	ext := sdk.New("acme", sdk.Version("1.2.0"), sdk.Command("bin/acme"), sdk.KVVersion(2), sdk.Permissions(protocol.PermissionProbes)).
 		IngressType("acme", lookup, protocol.Family{Type: "acme.item.changed", ReDerivable: true}).
+		EntrySources("acme", func(protocol.ConfigEntry) ([]protocol.Source, error) { return nil, nil }).
 		Family(protocol.Family{Type: "acme.item.noted", ReDerivable: true}).
 		Route("acme", sampler{}, sdk.RouteBinding()).
 		Route("acme-plain", plain{}, sdk.RouteConfig()).
@@ -180,7 +181,7 @@ func TestRegistrationsDeriveTheManifest(t *testing.T) {
 		Task("acme-sync", time.Minute, noop).
 		Check("acme", ok, sdk.Deep())
 	want := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "acme", Version: "1.2.0", Command: []string{"bin/acme"}, KVVersion: 2, Permissions: []string{protocol.PermissionProbes}, Provides: protocol.Provides{
-		Extensions:  []protocol.ExtensionDecl{{Type: "acme", Ingress: true}},
+		Extensions:  []protocol.ExtensionDecl{{Type: "acme", Ingress: true, Sources: true}},
 		Families:    []protocol.Family{{Type: "acme.item.changed", ReDerivable: true}, {Type: "acme.item.noted", ReDerivable: true}},
 		Routes:      []protocol.RouteDecl{{Handler: "acme", Binding: true, Samples: true}, {Handler: "acme-plain", Config: true}},
 		WorkKinds:   []protocol.WorkKindDecl{{Kind: "acme.item", Trigger: true}, {Kind: "acme.digest", Standing: true}},

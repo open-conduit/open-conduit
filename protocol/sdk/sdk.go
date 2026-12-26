@@ -121,6 +121,9 @@ type Extension struct {
 	// entry's scope has no enabled binding of. It is asked after Validate
 	// accepts an object of kind extension.
 	Bindings func(p protocol.ValidateParams) []string
+	// Sources, by ingress entry type, say which sources Configure would
+	// declare for an entry (EntrySources).
+	Sources map[string]EntrySourcesFunc
 	// EntryTypes are the extension entry types whose config declares
 	// toolbelt operations, by type (EntryOperations).
 	EntryTypes map[string]EntryType

@@ -148,6 +148,13 @@ func (o *operator) endpointGiven() bool {
 	return o.endpoint != "" || o.socket != "" || o.env.Getenv("OPEN_CONDUIT_ENDPOINT") != "" || o.env.Getenv("OPEN_CONDUIT_SOCKET") != ""
 }
 
+// localDaemon reports whether calls go to the daemon of this machine's state
+// directory, not to one a flag, the environment or a profile names.
+func (o *operator) localDaemon() bool {
+	_, _, p, err := o.selectedProfile()
+	return err == nil && p == nil && !o.endpointGiven()
+}
+
 // connection is where the CLI's daemon calls go and with what credential:
 // each part from its flag, then its environment variable, then the
 // selected profile, then the local daemon's default. A profile applies only

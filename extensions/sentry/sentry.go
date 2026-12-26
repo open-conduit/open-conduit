@@ -93,6 +93,11 @@ func ParseSettings(raw json.RawMessage, secrets []string) (Settings, error) {
 	return s, nil
 }
 
+// source is the source an entry with these settings declares.
+func (s Settings) source(e protocol.ConfigEntry) protocol.Source {
+	return protocol.Source{Namespace: s.Namespace, ScopeID: e.ScopeID}
+}
+
 // ParseConnection parses a connection's config.
 func ParseConnection(raw json.RawMessage) (Connection, error) {
 	var c Connection
@@ -211,6 +216,13 @@ func Build(o Options) *sdk.Extension {
 		}
 		return e.ingress, true
 	}, families()...)
+	ext.EntrySources(Name, func(e protocol.ConfigEntry) ([]protocol.Source, error) {
+		settings, err := ParseSettings(e.Config, e.Secrets)
+		if err != nil {
+			return nil, err
+		}
+		return []protocol.Source{settings.source(e)}, nil
+	})
 	ext.Route(Name, Route{}, sdk.RouteConfig())
 	ext.WorkKind(WorkKind)
 	tools{st}.register(ext)
@@ -329,7 +341,7 @@ func (st *state) configure(_ context.Context, h *sdk.Host, p protocol.ConfigureP
 			next[name] = &entry{name: name, scope: e.ScopeID, config: string(digest), settings: settings, client: client,
 				ingress: &Ingress{Settings: settings, Client: client, Now: st.o.Now}}
 		}
-		out.Sources = append(out.Sources, protocol.SourceDecl{Name: name, Source: protocol.Source{Namespace: settings.Namespace, ScopeID: e.ScopeID}, IntervalSeconds: settings.IntervalSeconds, Families: decl})
+		out.Sources = append(out.Sources, protocol.SourceDecl{Name: name, Source: settings.source(e), IntervalSeconds: settings.IntervalSeconds, Families: decl})
 		if settings.WebhookSecret != "" {
 			out.WebhookPaths = append(out.WebhookPaths, "/"+name)
 		}

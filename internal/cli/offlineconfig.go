@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"slices"
+
+	"github.com/open-conduit/open-conduit/client"
 )
 
 // cutOffline reports whether args are a config export or apply with
@@ -73,7 +75,7 @@ func (o *operator) offlineConfig(sub string, args []string) int {
 	if err != nil {
 		return o.emit(nil, fmt.Errorf("config file unreadable"))
 	}
-	applied, err := o.env.State.ApplyConfig(cx, o.stateDir(), at, data, OfflineApply{ConfigPath: o.configPath(f.get("config")), PolicyPath: o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY")), Generation: f.get("generation")})
+	applied, err := o.env.State.ApplyConfig(cx, o.stateDir(), at, data, OfflineApply{ConfigPath: o.configPath(f.get("config")), PolicyPath: o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY")), Generation: f.get("generation")}, func(works []client.EndedWork) { o.sayEnds("This apply", works) })
 	if err == nil && len(applied.Problems) > 0 {
 		for _, p := range applied.Problems {
 			fmt.Fprintf(o.errOut, "  %s  %s  %s\n", p.Path, p.Code, p.Message)

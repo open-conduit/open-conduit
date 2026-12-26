@@ -159,6 +159,12 @@ func hostDescription(e domain.Event, w domain.Work) (extension.EventDescription,
 		d.Summary = "The wait reached its time limit"
 	case e.Type == domain.TypeExecutionTimeout:
 		d.Summary = "The run reached its time limit"
+	case e.Type == domain.TypeSourceMoved:
+		m, ok := domain.SourceMovedOf(e)
+		if !ok {
+			return d, false
+		}
+		d.Summary, d.Text = "Ended: what it came from moved to another scope", extension.ClipText(m.Reason, extension.MaxEventText)
 	default:
 		return d, false
 	}

@@ -166,6 +166,8 @@ type changeReview struct {
 	// this operator's to apply, which takes the admin role.
 	Ready, Invalid, Apply bool
 	Applied               bool
+	// Ends is how many unfinished Work applying would end.
+	Ends int
 }
 
 // Deciding says the conversation shows the changes with their controls:
@@ -435,7 +437,7 @@ func review(c client.ConfigCandidate, act func(id string) *actionView) *changeRe
 	if len(c.Changes) == 0 {
 		return nil
 	}
-	cr := &changeReview{BaseGeneration: c.BaseGeneration, All: c.Changes, ApproveAll: act(c.ApproveAll), Validate: act(c.Validate), Ready: c.Ready || c.CandidateHash != "", Apply: c.CandidateHash != ""}
+	cr := &changeReview{BaseGeneration: c.BaseGeneration, All: c.Changes, ApproveAll: act(c.ApproveAll), Validate: act(c.Validate), Ready: c.Ready || c.CandidateHash != "", Apply: c.CandidateHash != "", Ends: len(c.EndsWork)}
 	for _, x := range c.Changes {
 		switch x.State {
 		case changeApplied:

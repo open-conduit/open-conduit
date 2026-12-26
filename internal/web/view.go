@@ -315,6 +315,7 @@ var coreWakes = map[string]string{
 	"core.manual.wake":       "Woken by an operator",
 	"core.wait.timeout":      "Wait timed out",
 	"core.execution.timeout": "Time limit reached",
+	"core.work.source_moved": "Ended: its source moved to another scope",
 	"core.limit.held":        "Held at a usage limit",
 	"core.limit.released":    "Usage limit over",
 }
