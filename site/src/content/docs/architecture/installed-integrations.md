@@ -7,7 +7,8 @@ Besides GitHub, Open Conduit ships packages for Linear and Jira (issue trackers)
 Each runs as its own process, built only on the public contracts.
 
 [Linear and Jira](../../workflows/linear-jira/) walks through setup, and the [configuration reference](../../reference/config/#integration-fields) lists the fields.
-These integrations have been tested against fakes and not real accounts.
+Linear, with pull requests on GitHub, has been tried on real accounts, but without its webhooks.
+The other integrations here have been tested against fakes and not real accounts.
 
 ## The shared tracker kit
 
