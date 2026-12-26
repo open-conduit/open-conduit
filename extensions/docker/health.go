@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -21,7 +22,8 @@ import (
 // Health is what doctor reports for one Docker context: whether a
 // container binding can run on it, and why not.
 type Health struct {
-	// Status is ok or fail; Code names the first problem.
+	// Status is ok, warn (a gateway image the provider pulls itself before
+	// the next launch) or fail; Code names the first problem.
 	Status, Code, Detail string
 	// Daemon is the ID of the daemon the context reaches.
 	Daemon string
@@ -33,8 +35,10 @@ type Health struct {
 // under --user into dir, a host directory shared as workspaces are, is
 // the operator's on the host, that the gateway image is there by digest,
 // and the preflight (Preflight). Any failure blocks the provider, whatever
-// the Docker. With cached, a pass in the last ten minutes stands. Health
-// only looks: it never pulls the gateway image (EnsureGateway does).
+// the Docker; a missing gateway image that the provider pulls itself is a
+// warning, and the preflight waits for it. With cached, a pass in the last
+// ten minutes stands. Health only looks: it never pulls the gateway image
+// (EnsureGateway does).
 func (p *Provider) Health(ctx context.Context, dctx, image, dir string, cached bool) Health {
 	h := p.assess(ctx, dctx, image, dir, cached, false)
 	if h.Code != "docker_unreachable" {
@@ -87,10 +91,14 @@ func (p *Provider) assess(ctx context.Context, dctx, image, dir string, cached, 
 		}
 	}
 	h := p.check(ctx, dctx, image, dir, pull)
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if h.Status == "ok" {
-		p.mu.Lock()
 		p.health[key] = p.o.Now()
-		p.mu.Unlock()
+	} else {
+		// An earlier pass no longer stands: the next launch checks again,
+		// and pulls the gateway image doctor found missing.
+		delete(p.health, key)
 	}
 	return h
 }
@@ -130,6 +138,13 @@ func (p *Provider) check(ctx context.Context, dctx, image, dir string, pull bool
 	}
 	if code, err := present(ctx, dctx); err != nil {
 		h.Status, h.Code, h.Detail = "fail", code, fmt.Sprintf("context %s: %v", dctx, err)
+		// A launch has had its pull by now, so only doctor's look warns. The
+		// preflight runs the image, which would make docker pull it.
+		var due pullDue
+		if !pull && errors.As(err, &due) {
+			h.Status = "warn"
+			h.Items = append(h.Items, "the internal-network check on context "+dctx+" did not run: it needs the gateway image")
+		}
 		return h
 	}
 	if code, err := p.Preflight(ctx, dctx); err != nil {
@@ -138,9 +153,13 @@ func (p *Provider) check(ctx context.Context, dctx, image, dir string, pull bool
 	return h
 }
 
+// pullDue is the error for a missing gateway image that a pull brings with
+// nobody stepping in: one is under way, or the next launch starts one.
+type pullDue struct{ error }
+
 // gatewayPresent checks the build has a gateway image pinned by digest and
 // that the context's daemon has it. A missing one's error says how it gets
-// there: pulled by the provider (with the last pull's failure, if any), or,
+// there: pulled by the provider (a pullDue, unless its last pull failed), or,
 // with pulls off or nothing to pull from, by the operator.
 func (p *Provider) gatewayPresent(ctx context.Context, dctx string) (string, error) {
 	gw := p.o.Gateway
@@ -166,13 +185,14 @@ func (p *Provider) gatewayPresent(ctx context.Context, dctx string) (string, err
 		f := p.pulls[dctx]
 		p.mu.Unlock()
 		switch {
-		case f == nil:
-			how = "; Open Conduit pulls it when the daemon applies its config and before a run"
-		case !f.finished():
-			how = "; Open Conduit is pulling it now"
-		case f.err != nil:
-			how = fmt.Sprintf("; Open Conduit's last pull failed (%v) and is tried again before a run, or run docker --context %s pull %s", f.err, dctx, gw)
+		case f != nil && !f.finished():
+			return "gateway_missing", pullDue{fmt.Errorf("the gateway image %s is not there; Open Conduit is pulling it now, and the next run waits for it", gw)}
+		case f == nil || f.err == nil:
+			// Never pulled, or removed since the last pull (docker image
+			// prune takes it: pulled by digest, it has no tag).
+			return "gateway_missing", pullDue{fmt.Errorf("the gateway image %s is not there; Open Conduit pulls it before the next run", gw)}
 		}
+		how = fmt.Sprintf("; Open Conduit's last pull failed (%v) and is tried again before a run, or run docker --context %s pull %s", f.err, dctx, gw)
 	}
 	return "gateway_missing", fmt.Errorf("the gateway image %s is not there%s", gw, how)
 }

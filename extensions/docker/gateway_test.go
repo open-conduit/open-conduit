@@ -21,16 +21,18 @@ const testGateway = "ghcr.io/open-conduit/open-conduit-gateway@sha256:" + "01234
 // and a pull fails while the file fail exists. It answers the rest of a
 // health check as a healthy Docker 28 would: info, the shared-path write
 // (the probe file, the run's last argument), and the preflight's network
-// and probe containers.
+// and probe containers. While the file vanish exists, a pull succeeds and
+// leaves no image. Each call appends its arguments to calls.
 func gatewayDocker(t *testing.T, o Options) (p *Provider, dir string, logs func() []string) {
 	t.Helper()
 	dir = t.TempDir()
 	script := `d=` + dir + `
+echo "$*" >> "$d/calls"
 case "$3" in
 image) [ -f "$d/have" ] && echo sha256:x && exit 0
   if [ -p "$d/entered" ] && mkdir "$d/gated" 2>/dev/null; then echo > "$d/entered"; read _ < "$d/release"; fi
   echo "No such image" >&2; exit 1;;
-pull) echo "$4 $5" >> "$d/pulls"; [ -f "$d/fail" ] && { echo "net/http: TLS handshake timeout" >&2; exit 1; }; touch "$d/have";;
+pull) echo "$4 $5" >> "$d/pulls"; [ -f "$d/fail" ] && { echo "net/http: TLS handshake timeout" >&2; exit 1; }; [ -f "$d/vanish" ] || touch "$d/have";;
 info) echo 'daemon-1|28.0.0|linux';;
 network) if [ "$4" = inspect ]; then echo 'false|172.30.0.0/16 172.30.0.1;'; fi;;
 run) case "$*" in *--entrypoint*) for a; do last=$a; done; echo open-conduit > "$last";; esac;;
@@ -65,7 +67,7 @@ func pulls(t *testing.T, dir string) []string {
 // #598). Health, doctor's view, only looks.
 func TestGatewayPulledWhenMissing(t *testing.T) {
 	p, dir, logs := gatewayDocker(t, Options{})
-	if code, err := p.gatewayPresent(context.Background(), "default"); code != "gateway_missing" || !strings.Contains(err.Error(), "pulls it when the daemon applies its config") {
+	if code, err := p.gatewayPresent(context.Background(), "default"); code != "gateway_missing" || !strings.Contains(err.Error(), "pulls it before the next run") {
 		t.Fatalf("before a pull: %s %v", code, err)
 	}
 	var wg sync.WaitGroup
@@ -206,22 +208,23 @@ func TestGatewayNoPull(t *testing.T) {
 }
 
 // TestGatewayPulledByPlanNotByHealth: on a context without the gateway
-// image, doctor's view (Health) only reports it missing and pulls nothing,
-// while a launch's plan pulls it once and goes on to plan. Flipping either
-// path's pull flag fails this test.
+// image, doctor's view (Health) only warns that it is missing and pulls
+// nothing, itself or by running the image (the preflight), while a launch's
+// plan pulls it once and goes on to plan. Flipping either path's pull flag
+// fails this test.
 func TestGatewayPulledByPlanNotByHealth(t *testing.T) {
 	paths, _ := layout(t)
 	p, dir, _ := gatewayDocker(t, Options{Home: filepath.Dir(paths.Workspace) + "/home"})
-	if h := p.Health(context.Background(), "default", image, paths.Records, false); h.Status != "fail" || h.Code != "gateway_missing" {
+	if h := p.Health(context.Background(), "default", image, paths.Records, false); h.Status != "warn" || h.Code != "gateway_missing" {
 		t.Fatalf("health on a missing gateway: %+v", h)
 	}
 	if got := pulls(t, dir); len(got) != 0 {
 		t.Fatalf("doctor's health check pulled: %q", got)
 	}
-	config := `{"image":"` + image + `","write":["{workspace}"],"provider":{"context":"default"}}`
-	policy := extension.ContainerPolicy{Config: domain.Payload{Data: []byte(config)}, Paths: paths}
-	launch := extension.SandboxLaunch{Argv: []string{"true"}, Dir: paths.Workspace, RunDir: paths.Run}
-	if _, err := p.Plan(context.Background(), extension.ResourceOwner{ExecutionID: "x"}, policy, extension.SandboxNeeds{}, launch); err != nil {
+	if calls, err := os.ReadFile(filepath.Join(dir, "calls")); err != nil || strings.Contains(string(calls), testGateway+" serve") {
+		t.Fatalf("doctor's health check ran the missing image: %v\n%s", err, calls)
+	}
+	if err := planOn(p, paths); err != nil {
 		t.Fatalf("plan with the gateway pulled: %v", err)
 	}
 	if got := pulls(t, dir); len(got) != 1 {
@@ -229,7 +232,63 @@ func TestGatewayPulledByPlanNotByHealth(t *testing.T) {
 	}
 	// The control: with pulls off the same plan is refused and pulls nothing.
 	off, offDir, _ := gatewayDocker(t, Options{NoPull: true, Home: filepath.Dir(paths.Workspace) + "/home"})
-	if _, err := off.Plan(context.Background(), extension.ResourceOwner{ExecutionID: "x"}, policy, extension.SandboxNeeds{}, launch); !errors.Is(err, extension.ErrSandboxUnavailable) || len(pulls(t, offDir)) != 0 {
+	if err := planOn(off, paths); !errors.Is(err, extension.ErrSandboxUnavailable) || len(pulls(t, offDir)) != 0 {
 		t.Fatalf("plan with pulls off: %v, pulls %q", err, pulls(t, offDir))
 	}
+}
+
+// TestGatewayRemovedAfterALaunchIsPulledByTheNext (issue #1696): doctor
+// warns that an image removed since a launch passed its checks is pulled
+// before the next run, and the next run does pull it, though the first
+// launch's pass would otherwise still stand.
+func TestGatewayRemovedAfterALaunchIsPulledByTheNext(t *testing.T) {
+	paths, _ := layout(t)
+	p, dir, _ := gatewayDocker(t, Options{Home: filepath.Dir(paths.Workspace) + "/home"})
+	if err := planOn(p, paths); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "have")); err != nil {
+		t.Fatal(err)
+	}
+	h := p.Health(context.Background(), "default", image, paths.Records, false)
+	if h.Status != "warn" || h.Code != "gateway_missing" || !strings.Contains(h.Detail, "pulls it before the next run") {
+		t.Fatalf("health once the image was removed: %+v", h)
+	}
+	if err := planOn(p, paths); err != nil {
+		t.Fatal(err)
+	}
+	if got := pulls(t, dir); len(got) != 2 {
+		t.Fatalf("pulls %q, want one for each launch", got)
+	}
+}
+
+// TestGatewayBeingPulledIsAWarning: doctor warns while a pull is under way.
+func TestGatewayBeingPulledIsAWarning(t *testing.T) {
+	p, dir, _ := gatewayDocker(t, Options{})
+	p.pulls["default"] = &pull{done: make(chan struct{})}
+	if h := p.Health(context.Background(), "default", image, dir, false); h.Status != "warn" || h.Code != "gateway_missing" || !strings.Contains(h.Detail, "is pulling it now") {
+		t.Fatalf("health during a pull: %+v", h)
+	}
+}
+
+// TestLaunchRefusedWhenItsPullLeavesNoImage: what is a warning to doctor
+// still refuses a launch, whose own pull has been and gone.
+func TestLaunchRefusedWhenItsPullLeavesNoImage(t *testing.T) {
+	paths, _ := layout(t)
+	p, dir, _ := gatewayDocker(t, Options{Home: filepath.Dir(paths.Workspace) + "/home"})
+	if err := os.WriteFile(filepath.Join(dir, "vanish"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := planOn(p, paths); !errors.Is(err, extension.ErrSandboxUnavailable) || len(pulls(t, dir)) != 1 {
+		t.Fatalf("plan with no image after its pull: %v, pulls %q", err, pulls(t, dir))
+	}
+}
+
+// planOn plans a launch on the context default.
+func planOn(p *Provider, paths extension.SandboxPaths) error {
+	config := `{"image":"` + image + `","write":["{workspace}"],"provider":{"context":"default"}}`
+	policy := extension.ContainerPolicy{Config: domain.Payload{Data: []byte(config)}, Paths: paths}
+	launch := extension.SandboxLaunch{Argv: []string{"true"}, Dir: paths.Workspace, RunDir: paths.Run}
+	_, err := p.Plan(context.Background(), extension.ResourceOwner{ExecutionID: "x"}, policy, extension.SandboxNeeds{}, launch)
+	return err
 }

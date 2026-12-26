@@ -96,6 +96,74 @@ case "$*" in *"good@"*) echo '2.1.0 (Claude Code)';; *) echo 'claude: not found'
 	}
 }
 
+// TestCheckGatewayMissing (issue #1696): doctor warns, and doesn't say that
+// nothing runs, when the daemon pulls a missing gateway image itself: before
+// any pull, and once the image is removed after one. It fails when the
+// daemon can't: with pulls off, with a local image and after a failed pull.
+// One context's failure outranks another's warning, whichever comes first.
+func TestCheckGatewayMissing(t *testing.T) {
+	remote, local := "ghcr.io/o/g@sha256:"+strings.Repeat("1", 64), "sha256:"+strings.Repeat("1", 64)
+	const nothing = "run nothing until this is fixed"
+	for _, tc := range []struct {
+		name, gateway string
+		noPull        bool
+		// ensure pulls on context a before the check, and the image a
+		// successful pull brought is then removed; fail names a context
+		// whose pulls fail.
+		ensure   bool
+		fail     string
+		contexts []string
+		status   string
+		detail   string
+	}{
+		{name: "never pulled", gateway: remote, contexts: []string{"a"}, status: "warn", detail: "pulls it before the next run"},
+		{name: "removed after a pull", gateway: remote, ensure: true, contexts: []string{"a"}, status: "warn", detail: "pulls it before the next run"},
+		{name: "pulls off", gateway: remote, noPull: true, contexts: []string{"a"}, status: "fail", detail: "pulls are off"},
+		{name: "local image", gateway: local, contexts: []string{"a"}, status: "fail", detail: "it is a local image ID"},
+		{name: "failed pull", gateway: remote, ensure: true, fail: "a", contexts: []string{"a"}, status: "fail", detail: "last pull failed"},
+		{name: "a failure, then a warning", gateway: remote, ensure: true, fail: "a", contexts: []string{"a", "b"}, status: "fail", detail: "last pull failed"},
+		{name: "a warning, then a failure", gateway: remote, ensure: true, fail: "a", contexts: []string{"b", "a"}, status: "fail", detail: "last pull failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "docker")
+			script := `#!/bin/sh
+d=` + dir + `
+case "$3" in
+info) echo 'daemon-1|28.0.0|linux';;
+image) [ -f "$d/have-$2" ];;
+pull) [ "$2" = "` + tc.fail + `" ] && { echo "TLS handshake timeout" >&2; exit 1; }; touch "$d/have-$2";;
+run) for a; do last=$a; done; echo open-conduit > "$last";;
+esac
+`
+			if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			p := docker.New(docker.Options{Docker: bin, Host: "h", Gateway: tc.gateway, NoPull: tc.noPull,
+				Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH")} }})
+			if tc.ensure {
+				if err := p.EnsureGateway(context.Background(), "a"); (err != nil) != (tc.fail == "a") {
+					t.Fatalf("the pull: %v", err)
+				}
+				if err := os.Remove(filepath.Join(dir, "have-a")); (err != nil) != (tc.fail == "a") {
+					t.Fatalf("removing the image: %v", err)
+				}
+			}
+			x := &provider{p: p, dir: filepath.Join(dir, "shared")}
+			x.once.Do(func() {})
+			var bindings []protocol.CheckBinding
+			for _, c := range tc.contexts {
+				bindings = append(bindings, protocol.CheckBinding{Name: c, Container: &protocol.CheckContainer{Provider: docker.Type, Config: config(c)}})
+			}
+			got := x.check(context.Background(), protocol.CheckConfig{Scopes: []protocol.CheckScope{{ID: "s", Bindings: bindings}}})
+			fails := tc.status == "fail"
+			if got.OK == fails || got.Status != tc.status || got.Code != "gateway_missing" || !strings.Contains(got.Detail, tc.detail) || strings.Contains(got.Detail, nothing) != fails {
+				t.Fatalf("check %+v, want %s with %q", got, tc.status, tc.detail)
+			}
+		})
+	}
+}
+
 // TestPullOff: OPEN_CONDUIT_GATEWAY_PULL turns the gateway pull off only
 // when it says so; unset or anything else leaves pulls on.
 func TestPullOff(t *testing.T) {

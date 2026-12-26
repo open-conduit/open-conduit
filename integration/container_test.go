@@ -1143,8 +1143,9 @@ func containsPath(list []string, p string) bool {
 
 // TestDockerHealth: doctor's checks, the gateway image's and the
 // internal-network preflight among them, pass on the context and fail on
-// one that reaches no daemon, without a gateway image and with one the
-// daemon doesn't have. The preflight leaves nothing behind.
+// one that reaches no daemon, without a gateway image and with a local one
+// the daemon doesn't have. One it could pull is a warning, and isn't pulled.
+// The preflight leaves nothing behind.
 func TestDockerHealth(t *testing.T) {
 	l := newDockerLab(t)
 	if h := l.provider.Health(context.Background(), l.dctx, dockerTestImage, l.ws, false); h.Status != "ok" || h.Daemon == "" {
@@ -1153,13 +1154,14 @@ func TestDockerHealth(t *testing.T) {
 	if out, _ := l.docker("network", "ls", "-q", "--filter", "name=oc-preflight-", "--filter", "label="+extension.ContainerLabelHost+"="+l.host); out != "" {
 		t.Errorf("the preflight left networks: %s", out)
 	}
-	for _, c := range []struct{ dctx, gateway, code string }{
-		{"open-conduit-no-such-context", dockerGateway, "docker_unreachable"},
-		{l.dctx, "", "gateway_unset"},
-		{l.dctx, "sha256:" + strings.Repeat("0", 64), "gateway_missing"},
+	for _, c := range []struct{ dctx, gateway, status, code string }{
+		{"open-conduit-no-such-context", dockerGateway, "fail", "docker_unreachable"},
+		{l.dctx, "", "fail", "gateway_unset"},
+		{l.dctx, "sha256:" + strings.Repeat("0", 64), "fail", "gateway_missing"},
+		{l.dctx, "registry.invalid/gateway@sha256:" + strings.Repeat("0", 64), "warn", "gateway_missing"},
 	} {
-		if h := l.newProvider(c.gateway).Health(context.Background(), c.dctx, dockerTestImage, l.ws, false); h.Status != "fail" || h.Code != c.code {
-			t.Errorf("health with %s on %s: %+v, want %s", c.gateway, c.dctx, h, c.code)
+		if h := l.newProvider(c.gateway).Health(context.Background(), c.dctx, dockerTestImage, l.ws, false); h.Status != c.status || h.Code != c.code {
+			t.Errorf("health with %s on %s: %+v, want %s %s", c.gateway, c.dctx, h, c.status, c.code)
 		}
 	}
 }
