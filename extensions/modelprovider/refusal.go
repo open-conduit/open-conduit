@@ -8,9 +8,13 @@
 package modelprovider
 
 import (
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // The reasons a provider refuses a request that every executor reports the
@@ -24,16 +28,23 @@ const (
 	NoCredit = "no_credit"
 	// Auth is a credential the provider doesn't accept.
 	Auth = "auth"
+	// Unavailable is a provider that didn't answer: it couldn't be reached,
+	// cut the connection off, or said the fault was its own. Nothing was
+	// refused, so a result with it carries an extension.Outage and the host
+	// holds the Work until the provider answers.
+	Unavailable = extension.ReasonOutage
 )
 
 // Classify is the reason for a refusal with an HTTP status (0 when none is
 // known) and the provider's message, or "" when it is none of these. A
-// refusal that names the account's credit is NoCredit whatever status it
-// came with, except one that isn't about the account at all (a timeout, a
-// server error, an unknown model).
+// timeout or a server error, whatever its message, is Unavailable. A refusal
+// that names the account's credit is NoCredit whatever other status it came
+// with, except one that isn't about the account at all (an unknown model).
 func Classify(status int, detail string) string {
 	switch {
-	case status == http.StatusRequestTimeout || status == http.StatusNotFound || status >= 500:
+	case status == http.StatusRequestTimeout || status >= 500:
+		return Unavailable
+	case status == http.StatusNotFound:
 		return ""
 	case status == http.StatusPaymentRequired || outOfCredit(detail):
 		return NoCredit
@@ -66,8 +77,45 @@ func Explain(reason, setKey string) (summary, remedy string) {
 			"Add credit or raise the spending limit on the provider's account, then run the turn again."
 	case Auth:
 		return "The model provider refused the API key", setKey + ", then run the turn again."
+	case Unavailable:
+		return "The model provider didn't answer",
+			"Nothing to do unless it persists: the turn is tried again by itself. If it does, check the provider's status page and the address the binding sends its requests to."
 	}
 	return "", ""
+}
+
+// serviceNames are what a sentence calls the providers whose API's host isn't
+// their name.
+var serviceNames = map[string]string{
+	"api.anthropic.com":                 "Anthropic",
+	"api.openai.com":                    "OpenAI",
+	"openrouter.ai":                     "OpenRouter",
+	"generativelanguage.googleapis.com": "Google Gemini",
+	"api.groq.com":                      "Groq",
+	"api.mistral.ai":                    "Mistral",
+	"api.deepseek.com":                  "DeepSeek",
+	"api.x.ai":                          "xAI",
+}
+
+// ServiceName is what a sentence calls the provider at an endpoint
+// (extension.Outage.Service): its name when it is a well-known one, else its
+// host. It is "" for an address with none.
+func ServiceName(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if name := serviceNames[strings.ToLower(u.Hostname())]; name != "" {
+		return name
+	}
+	host := strings.ToLower(u.Host)
+	if h, port, err := net.SplitHostPort(host); err == nil && (port == "443" && u.Scheme == "https" || port == "80" && u.Scheme == "http") {
+		host = h
+	}
+	if !extension.ValidService(host) {
+		return ""
+	}
+	return host
 }
 
 // outOfCredit reports a message that says the account has no credit left

@@ -336,7 +336,23 @@ var (
 	refusedCredit = regexp.MustCompile(`(?i)quota exceeded|insufficient_quota|exceeded your current quota|out of credits`)
 	refusedLogin  = regexp.MustCompile(`(?i)please log out and sign in again`)
 	refusedRate   = regexp.MustCompile(`(?i)rate limit`)
+	// A stream can also end because the model stopped short, which codex says
+	// in the same words with the reason.
+	refusedAway = regexp.MustCompile(`(?i)stream disconnected before completion|connection failed|error while reading the server response|selected model is at capacity|currently experiencing high demand|^request timed out`)
+	stoppedFor  = regexp.MustCompile(`(?i)incomplete response returned`)
 )
+
+// networkWait is how long codex may wait for a provider it can't connect to
+// before its turn is ended. Codex waits for the network for as long as it
+// takes, holding the Work's slot and its container, where the host would let
+// both go (extension.Outage).
+const networkWait = 2 * time.Minute
+
+// waitsForNetwork reports whether an error event is codex saying that it can't
+// connect and goes on trying.
+func waitsForNetwork(message string) bool {
+	return strings.Contains(strings.ToLower(message), "waiting for network")
+}
 
 // refusal is why the model provider refused a turn, from the error codex
 // reported (modelprovider's reasons), and whether only a person can fix it.
@@ -353,6 +369,8 @@ func refusal(text string) (reason string, permanent bool) {
 		reason = modelprovider.Auth
 	case refusedRate.MatchString(text):
 		reason = modelprovider.RateLimit
+	case refusedAway.MatchString(text) && !stoppedFor.MatchString(text):
+		reason = modelprovider.Unavailable
 	}
 	return reason, modelprovider.Permanent(reason, status)
 }

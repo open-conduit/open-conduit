@@ -36,7 +36,61 @@ type run struct {
 	pid          int
 	done         chan struct{}
 	state        *os.ProcessState
+
+	// answered tells the host that the model provider has answered
+	// (extension.RunRequest.Answered), nil once it has. offset is how far the
+	// events have been read for that, partial the line being written, and away
+	// when codex began to wait for a provider it can't connect to (watch).
+	answered func()
+	offset   int64
+	partial  []byte
+	away     time.Time
 }
+
+// watch reads what codex has written since it last looked: whether the provider
+// has answered, and since when codex has been waiting to connect to it.
+func (rn *run) watch(now time.Time) {
+	path := filepath.Join(rn.records, eventsFile)
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	if info, err := os.Stat(path); err != nil || info.Size() <= rn.offset {
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if _, err = f.Seek(rn.offset, io.SeekStart); err != nil {
+		return
+	}
+	data, _ := io.ReadAll(f)
+	rn.offset += int64(len(data))
+	read := bytes.Split(append(rn.partial, data...), []byte("\n"))
+	rn.partial = bytes.Clone(read[len(read)-1])
+	for _, line := range read[:len(read)-1] {
+		var ev codexEvent
+		if json.Unmarshal(line, &ev) != nil {
+			continue
+		}
+		switch {
+		case ev.Type == "error" && waitsForNetwork(ev.Message):
+			if rn.away.IsZero() {
+				rn.away = now
+			}
+			continue
+		case ev.Type == "turn.completed", ev.Item != nil && fromModel(ev.Item.Type):
+			if rn.answered != nil {
+				go rn.answered()
+				rn.answered = nil
+			}
+		}
+		rn.away = time.Time{}
+	}
+}
+
+// stopAway is why a turn whose codex couldn't connect for networkWait was ended.
+const stopAway = "provider_unavailable"
 
 type intent struct {
 	ExecutionID    string     `json:"execution_id"`
@@ -269,8 +323,16 @@ func (e *Executor) enforce(rn *run) error {
 	err := readJSON(filepath.Join(rn.records, "stop.json"), &stop)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		if !rn.deadline.IsZero() && !e.o.Now().Before(rn.deadline) {
+		now := e.o.Now()
+		if !rn.deadline.IsZero() && !now.Before(rn.deadline) {
 			return e.requestStop(rn, "timeout")
+		}
+		rn.watch(now)
+		rn.mu.Lock()
+		away := rn.away
+		rn.mu.Unlock()
+		if !away.IsZero() && now.Sub(away) >= networkWait {
+			return e.requestStop(rn, stopAway)
 		}
 		return nil
 	case err != nil:
@@ -397,7 +459,15 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 	failed := func(summary string) (domain.Outcome, resultFields, *extension.RetryHint, error) {
 		return domain.Outcome{Kind: domain.OutcomeFailed, Summary: truncate(summary, 300)}, f, nil, nil
 	}
+	refused := func(reason, msg string) (domain.Outcome, resultFields, *extension.RetryHint, error) {
+		f.Reason, f.Detail = reason, truncate(modelprovider.Redact(msg), 1000)
+		var summary string
+		summary, f.Remedy = modelprovider.Explain(reason, "Set the key the binding gives codex again, or sign codex in again (codex login)")
+		return failed(summary)
+	}
 	switch {
+	case stopped && stop.Reason == stopAway:
+		return refused(modelprovider.Unavailable, p.Error)
 	case stopped && stop.Reason == "timeout":
 		f.Reason, f.TimeoutSeconds = "timeout", rn.timeout
 		return failed("codex turn timed out")
@@ -429,11 +499,8 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 		// Only what codex reported as the turn's error is the provider's; a
 		// line on stderr can be anyone's.
 		if reason, permanent := refusal(p.Error); reason != "" {
-			f.Reason, f.permanent = reason, permanent
-			f.Detail = truncate(modelprovider.Redact(msg), 1000)
-			var summary string
-			summary, f.Remedy = modelprovider.Explain(reason, "Set the key the binding gives codex again, or sign codex in again (codex login)")
-			return failed(summary)
+			f.permanent = permanent
+			return refused(reason, msg)
 		}
 		return failed(msg)
 	}
@@ -600,7 +667,7 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			// A new thread without its first message has nothing to resume, and
 			// codex may not have saved it at all: the next turn starts another.
 			if f.given || turn.Thread != "" {
-				if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Had: f.given, Total: &f.total, Limited: f.Limited, Taken: slices.Concat(given, f.consumed), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
+				if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Had: f.given, Total: &f.total, Limited: f.Limited, Away: f.Reason == modelprovider.Unavailable, Taken: slices.Concat(given, f.consumed), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
 					return extension.Result{}, err
 				}
 			}
@@ -609,6 +676,9 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			// The hint is for a host that doesn't hold Work at its account's
 			// limit.
 			hint.ResetAt, result.Limit = f.ResetsAt, &extension.UsageLimit{ResetsAt: f.ResetsAt}
+		}
+		if f.Reason == modelprovider.Unavailable {
+			result.Outage = &extension.Outage{Service: turn.Service}
 		}
 		f.HandoffReason = turn.HandoffReason
 		u := extension.Usage{}

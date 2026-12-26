@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
 var _ extension.AccountExecutor = (*Executor)(nil)
@@ -46,10 +47,7 @@ func (e *Executor) Account(_ context.Context, r extension.AccountRequest) (exten
 		return extension.Account{}, extension.ErrNoAccount
 	}
 	a := extension.Account{Agent: "Claude Code", Class: modelClass(cfg.model(r.Work))}
-	for _, name := range sortedKeys(cloudEnvs) {
-		if v := vars[name]; v == "" || v == "0" || strings.EqualFold(v, "false") {
-			continue
-		}
+	if name := cloudOf(vars); name != "" {
 		parts := []string{"cloud", name}
 		for _, k := range sortedKeys(vars) {
 			if slices.ContainsFunc(cloudVars, func(prefix string) bool { return strings.HasPrefix(k, prefix) }) {
@@ -59,10 +57,7 @@ func (e *Executor) Account(_ context.Context, r extension.AccountRequest) (exten
 		a.ID, a.Name = r.ID(parts...), cloudEnvs[name]
 		return a, nil
 	}
-	base := strings.TrimRight(vars[endpointEnv], "/")
-	if base == "" {
-		base = anthropicAPI
-	}
+	base := endpointOf(vars)
 	for _, name := range credentialEnvs {
 		if vars[name] != "" {
 			a.ID, a.Name = r.ID("credential", base, vars[name]), cfg.credentialName(name, r.Secrets)
@@ -74,6 +69,38 @@ func (e *Executor) Account(_ context.Context, r extension.AccountRequest) (exten
 	}
 	a.ID, a.Name = r.ID(append([]string{"login", base}, loginAccount(vars["CLAUDE_CONFIG_DIR"], vars["HOME"])...)...), "Claude login"
 	return a, nil
+}
+
+// cloudOf is the variable that has claude use a cloud provider's credentials, ""
+// when none does.
+func cloudOf(vars map[string]string) string {
+	for _, name := range sortedKeys(cloudEnvs) {
+		if v := vars[name]; v != "" && v != "0" && !strings.EqualFold(v, "false") {
+			return name
+		}
+	}
+	return ""
+}
+
+// endpointOf is the API claude sends its requests to.
+func endpointOf(vars map[string]string) string {
+	if base := strings.TrimRight(vars[endpointEnv], "/"); base != "" {
+		return base
+	}
+	return anthropicAPI
+}
+
+// service is what a sentence calls the provider a launch's turns ask
+// (extension.Outage.Service).
+func (e *Executor) service(cfg Config, r extension.RunRequest) string {
+	vars := e.hostVars(cfg, r.Context.HostEnv)
+	if cfg.bindingVars(vars, r.Context.Secrets) != nil {
+		return ""
+	}
+	if name := cloudOf(vars); name != "" {
+		return cloudEnvs[name]
+	}
+	return modelprovider.ServiceName(endpointOf(vars))
 }
 
 // credentialName is what a person knows the credential in a variable by: the

@@ -496,11 +496,12 @@ func TestRateLimitRetries(t *testing.T) {
 	}
 }
 
-// TestFailuresClassified: a rate limit or an outage that says when to come
-// back carries a retry hint; one that doesn't is an ordinary failure,
-// retried on the runtime's delays; bad
-// credentials won't and are permanent; a context-length refusal starts the
-// next turn on a fresh conversation from the note.
+// TestFailuresClassified: a rate limit that says when to come back carries a
+// retry hint; one that doesn't is an ordinary failure, retried on the
+// runtime's delays; a provider that didn't answer is an outage, with the hint
+// for a host that knows none; bad credentials won't and are permanent; a
+// context-length refusal starts the next turn on a fresh conversation from the
+// note.
 func TestFailuresClassified(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -510,6 +511,9 @@ func TestFailuresClassified(t *testing.T) {
 		permanent bool
 	}{
 		{"server", answer{status: 503, body: `oops`}, "provider_unavailable", false, false},
+		{"overloaded", answer{status: 529, body: `{"error":{"message":"Overloaded"}}`}, "provider_unavailable", false, false},
+		{"timeout", answer{status: 408, body: `slow`}, "provider_unavailable", false, false},
+		{"server that names the context", answer{status: 500, body: `{"error":{"message":"maximum context length"}}`}, "provider_unavailable", false, false},
 		{"server with retry-after", answer{status: 503, header: map[string]string{"Retry-After": "60"}, body: `busy`}, "provider_unavailable", true, false},
 		{"auth", answer{status: 401, body: `{"error":{"message":"bad key"}}`}, "auth", false, true},
 		{"no credit", answer{status: 402, body: `{"error":{"message":"Payment required"}}`}, "no_credit", false, true},
@@ -535,6 +539,9 @@ func TestFailuresClassified(t *testing.T) {
 			if res.Outcome.Kind != domain.OutcomeFailed || d["reason"] != c.reason || (res.RetryHint != nil) != c.retry || res.Permanent != c.permanent {
 				t.Fatalf("%+v %+v %v", res.Outcome, res.RetryHint, d)
 			}
+			if service := strings.TrimPrefix(h.ep.srv.URL, "http://"); (res.Outage != nil) != (c.reason == "provider_unavailable") || res.Outage != nil && res.Outage.Service != service {
+				t.Fatalf("outage %+v for %s, want one of %s only when it didn't answer", res.Outage, c.reason, service)
+			}
 			if strings.Contains(string(res.Outcome.Data.Data), "sk-secret") {
 				t.Fatal("the result holds the key")
 			}
@@ -542,6 +549,55 @@ func TestFailuresClassified(t *testing.T) {
 				t.Fatalf("not explained: summary %q, remedy %v", res.Outcome.Summary, d["remedy"])
 			}
 		})
+	}
+}
+
+// TestProviderOutOfReach: a provider that can't be connected to, or that cuts
+// the connection off, didn't answer.
+func TestProviderOutOfReach(t *testing.T) {
+	cut := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	defer cut.Close()
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	for name, at := range map[string]string{"cut off": cut.URL, "refused": gone.URL} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			r := h.request(map[string]any{"base_url": at + "/v1"})
+			answered := false
+			r.Answered = func() { answered = true }
+			res := h.run(r)
+			if d := resultData(t, res); res.Outcome.Kind != domain.OutcomeFailed || d["reason"] != "provider_unavailable" || res.Outage == nil || res.Outage.Service != strings.TrimPrefix(at, "http://") {
+				t.Fatalf("%+v outage %+v %v", res.Outcome, res.Outage, d)
+			}
+			if answered {
+				t.Fatal("it said the provider answered")
+			}
+		})
+	}
+}
+
+// TestAnsweredAtTheFirstReply: the host hears that the provider answered while
+// the turn goes on, and a tool that says 503 is no outage of the provider's.
+func TestAnsweredAtTheFirstReply(t *testing.T) {
+	gate := make(chan struct{})
+	last := calls([3]string{"c2", "declare_outcome", `{"kind":"completed","summary":"the service said HTTP 503 Service Unavailable"}`})
+	last.gate = gate
+	h := newHarness(t, calls([3]string{"c1", "notes_lookup", `{"id":"503 Service Unavailable"}`}), last)
+	r := h.request(nil)
+	answered := make(chan struct{}, 4)
+	r.Answered = func() { answered <- struct{}{} }
+	handle, err := h.e.Run(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-answered
+	close(gate)
+	res, err := handle.Wait(context.Background())
+	if err != nil || res.Outcome.Kind != domain.OutcomeCompleted || res.Outage != nil {
+		t.Fatalf("%+v outage %+v (%v)", res.Outcome, res.Outage, err)
+	}
+	if len(answered) != 0 {
+		t.Fatal("it said so again")
 	}
 }
 

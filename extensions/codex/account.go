@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
 var _ extension.AccountExecutor = (*Executor)(nil)
@@ -40,10 +41,7 @@ func (e *Executor) Account(_ context.Context, r extension.AccountRequest) (exten
 			return extension.Account{}, extension.ErrNoAccount
 		}
 	}
-	base := strings.TrimRight(vars["OPENAI_BASE_URL"], "/")
-	if base == "" {
-		base = openAIAPI
-	}
+	base := endpointOf(vars)
 	if key := vars[apiKeyVar]; key != "" {
 		a.ID, a.Name = r.ID("credential", base, key), apiKeyVar
 		for _, secret := range slices.Sorted(maps.Keys(r.Secrets)) {
@@ -59,6 +57,28 @@ func (e *Executor) Account(_ context.Context, r extension.AccountRequest) (exten
 	}
 	a.ID, a.Name = r.ID(loginAccount(codexHome([]string{"CODEX_HOME=" + vars["CODEX_HOME"], "HOME=" + vars["HOME"]}), base)...), "Codex login"
 	return a, nil
+}
+
+// endpointOf is the API codex sends its requests to without a provider of the
+// binding's.
+func endpointOf(vars map[string]string) string {
+	if base := strings.TrimRight(vars["OPENAI_BASE_URL"], "/"); base != "" {
+		return base
+	}
+	return openAIAPI
+}
+
+// service is what a sentence calls the provider a launch's turns ask
+// (extension.Outage.Service).
+func (e *Executor) service(cfg Config, r extension.RunRequest) string {
+	if p := cfg.Provider; p != nil {
+		return modelprovider.ServiceName(p.BaseURL)
+	}
+	vars := e.hostVars(cfg, r.Context.HostEnv)
+	if cfg.bindingVars(vars, r.Context.Secrets) != nil {
+		return ""
+	}
+	return modelprovider.ServiceName(endpointOf(vars))
 }
 
 // loginAccount is what tells one `codex login` from another: the ChatGPT

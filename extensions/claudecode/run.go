@@ -63,6 +63,10 @@ type run struct {
 	final      finalTracker
 	replyAsked bool
 
+	// answered tells the host that the model provider has answered
+	// (extension.RunRequest.Answered), nil once it has.
+	answered func()
+
 	// space is where the segment's tasks run (tasks.go): known only to
 	// the instance that launched it, so an adopted segment starts none.
 	space *taskSpace
@@ -90,6 +94,8 @@ type turnRecord struct {
 	Asks       modelprovider.Asks `json:"asks,omitempty"`
 	FollowUps  int                `json:"follow_ups"`
 	InputTypes []string           `json:"input_types,omitempty"`
+	// Service is what a sentence calls the provider the turn asks.
+	Service string `json:"service,omitempty"`
 	// Asked says another Work or a person asked for the Work and is owed an
 	// answer, so an unstructured turn's final text is its result.
 	Asked bool `json:"asked,omitempty"`
@@ -277,6 +283,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 			// The binding's resource is misconfigured (a checkout that is
 			// not a work tree's root): every attempt would fail the same way.
 			return e.presetWith(ctx, rn, cfg.StatusSchema, "workspace_unavailable", unavailable(err), true)
+		case errors.Is(err, extension.ErrOutage):
+			// The host holds the Work until the service answers.
+			return e.preset(ctx, rn, cfg.StatusSchema, modelprovider.Unavailable, unavailable(err))
 		case err != nil || res.Dir == "" && !res.Unmade:
 			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_unavailable", unavailable(err))
 		}
@@ -306,7 +315,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	if err != nil {
 		return e.preset(ctx, rn, cfg.StatusSchema, "invalid_config", "invalid claude code binding config")
 	}
-	rn.space = newTaskSpace(r, cfg, workdir, env)
+	rn.space, rn.answered = newTaskSpace(r, cfg, workdir, env), r.Answered
 	if cfg.PluginDir == "" && cfg.Playbook != "-" {
 		cfg.PluginDir = e.pluginDir(r)
 	}
@@ -411,7 +420,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		// They are in a conversation, whose client shows them the turn's text.
 		asker = modelprovider.AskedByNobody
 	}
-	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, Asks: cfg.Asks, FollowUps: len(inputs), Asked: asker != modelprovider.AskedByNobody}
+	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, Asks: cfg.Asks, FollowUps: len(inputs), Service: e.service(cfg, r), Asked: asker != modelprovider.AskedByNobody}
 	for _, ev := range inputs {
 		turn.InputTypes = append(turn.InputTypes, ev.Type)
 	}
@@ -988,8 +997,10 @@ func (rn *run) readNew() {
 			Subtype  string `json:"subtype"`
 			IsError  bool   `json:"is_error"`
 			IsReplay bool   `json:"isReplay"`
+			Error    string `json:"error"`
 			Message  struct {
-				Content any `json:"content"`
+				Model   string `json:"model"`
+				Content any    `json:"content"`
 			} `json:"message"`
 		}
 		if json.Unmarshal([]byte(line), &m) != nil {
@@ -997,6 +1008,13 @@ func (rn *run) readNew() {
 		}
 		rn.final.feed(line)
 		switch {
+		case m.Type == "assistant":
+			// What claude writes in the model's place, such as an error, isn't
+			// an answer.
+			if rn.answered != nil && m.Error == "" && m.Message.Model != syntheticModel {
+				go rn.answered()
+				rn.answered = nil
+			}
 		case m.Type == "user" && m.IsReplay:
 			text, _ := m.Message.Content.(string)
 			for i, p := range rn.waiting {
@@ -1017,6 +1035,9 @@ func (rn *run) readNew() {
 		}
 	}
 }
+
+// syntheticModel is the model claude names on a message it wrote itself.
+const syntheticModel = "<synthetic>"
 
 // replyAskedFile marks a segment whose turn was asked for its missing reply.
 const replyAskedFile = "reply_asked"
@@ -1298,6 +1319,15 @@ func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
 		}
 		if err = e.escalate(rn); err != nil && !errors.Is(err, ErrSuperseded) {
 			return extension.Result{}, err
+		}
+		if rn.done == nil {
+			// Nothing follows the output of a segment another daemon launched.
+			rn.mu.Lock()
+			untold := rn.answered != nil
+			rn.mu.Unlock()
+			if untold {
+				rn.readNew()
+			}
 		}
 		wake := e.o.PollInterval
 		if rn.done == nil || exists(filepath.Join(rn.records, "stop.json")) {
@@ -1669,6 +1699,10 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 		return extension.Result{}, err
 	}
 	p = end.parsed
+	var outage *extension.Outage
+	if p.Refusal == modelprovider.Unavailable {
+		outage = &extension.Outage{Service: turn.Service}
+	}
 	var limit *extension.UsageLimit
 	if p.Limited {
 		limit = &extension.UsageLimit{ResetsAt: p.ResetsAt, Class: p.LimitClass}
@@ -1681,7 +1715,7 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 	p.Asked = turn.Asked
 	outcome, hint := mapOutcome(p, &f)
 	f.Asks = turn.Asks[f.Status]
-	result := extension.Result{Outcome: outcome, Usage: usageOf(p), RetryHint: hint, Limit: limit, Plan: planUsage(stdout, rn.outputEnded(now), now), Permanent: p.Permanent}
+	result := extension.Result{Outcome: outcome, Usage: usageOf(p), RetryHint: hint, Limit: limit, Outage: outage, Plan: planUsage(stdout, rn.outputEnded(now), now), Permanent: p.Permanent}
 	// The turn took these in, so its session has them, or the record does for
 	// a fresh one (Taken): core need not present them again. claude echoed
 	// back the injected ones (--replay-user-messages).

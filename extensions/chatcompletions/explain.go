@@ -26,9 +26,6 @@ func explain(reason, detail string) (summary, remedy string) {
 	case failNotFound:
 		return "The model provider doesn't know the model or the endpoint",
 			"Check the binding's model and base_url, then run the turn again."
-	case failProvider:
-		return "The model provider was unavailable",
-			"Nothing to do unless it persists: the turn is tried again. If it keeps failing, check the provider's status and the binding's base_url."
 	case failTimeout:
 		return "The model provider didn't reply in time",
 			"Nothing to do unless it persists: the turn is tried again. If it keeps failing, raise the binding's timeout_seconds."

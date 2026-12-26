@@ -89,7 +89,7 @@ type roundUsage struct {
 // Why a request failed, as the attempt's reason.
 const (
 	failRateLimit = modelprovider.RateLimit
-	failProvider  = "provider_unavailable"
+	failProvider  = modelprovider.Unavailable
 	failTimeout   = "timeout"
 	failContext   = "context_limit"
 	failAuth      = modelprovider.Auth
@@ -211,9 +211,7 @@ func (p *endpoint) statusError(resp *http.Response, data []byte) error {
 // none), so a provider's refusal reads the same either way.
 func classify(code int, detail string) string {
 	switch {
-	case code == http.StatusRequestTimeout || code >= 500:
-		return failProvider
-	case code != http.StatusTooManyRequests && contextLimit(detail):
+	case code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests && contextLimit(detail):
 		return failContext
 	case code == http.StatusNotFound:
 		return failNotFound

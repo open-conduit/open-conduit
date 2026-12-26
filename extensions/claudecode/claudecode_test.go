@@ -45,8 +45,9 @@ func TestSharedUsageConformance(t *testing.T) {
 
 // TestProviderRefusals: a brief rate limit is retried on the runtime's
 // delays and holds no other turn; no credit and a bad key are for a person,
-// so they say so and spend no retries. Versions of claude that don't give
-// the HTTP status name the error instead.
+// so they say so and spend no retries; a provider that didn't answer is an
+// outage. Versions of claude that don't give the HTTP status name the error
+// instead, and none does for a connection that was cut off.
 func TestProviderRefusals(t *testing.T) {
 	for _, old := range []string{"", "1"} {
 		for _, c := range []struct {
@@ -57,14 +58,25 @@ func TestProviderRefusals(t *testing.T) {
 			{"credit", "no_credit", "The model provider's account is out of credit or at its spending limit", true},
 			{"spendlimit", "no_credit", "The model provider's account is out of credit or at its spending limit", true},
 			{"badkey", "auth", "The model provider refused the API key", true},
+			{"overloaded", "provider_unavailable", "The model provider didn't answer", false},
+			{"down", "provider_unavailable", "The model provider didn't answer", false},
+			{"timeout", "provider_unavailable", "The model provider didn't answer", false},
+			{"cut", "provider_unavailable", "The model provider didn't answer", false},
 		} {
+			if c.mode == "timeout" && old != "" {
+				continue // Without the status claude calls it unknown.
+			}
 			t.Run(c.mode+old, func(t *testing.T) {
 				h := newHarness(t)
 				h.mode(c.mode)
 				e := h.executor()
 				env := map[string]any{"env": map[string]string{"FAKE_DIR": h.fake, "FAKE_OLD": old}}
 				r, _ := h.request("work/r", "exec-r", 1, env)
+				r.Answered = func() { t.Error("it said the provider answered") }
 				res := h.run(e, r)
+				if (res.Outage != nil) != (c.reason == "provider_unavailable") || res.Outage != nil && res.Outage.Service != "Anthropic" {
+					t.Fatalf("outage %+v for %s", res.Outage, c.reason)
+				}
 				var d struct{ Reason, Detail, Remedy string }
 				if err := json.Unmarshal(res.Outcome.Data.Data, &d); err != nil {
 					t.Fatal(err)
@@ -79,6 +91,59 @@ func TestProviderRefusals(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAnsweredAtTheFirstMessage: the host hears that the provider answered while
+// the turn goes on, from the segment's own executor and from one that adopted it.
+func TestAnsweredAtTheFirstMessage(t *testing.T) {
+	for _, adopted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("adopted %v", adopted), func(t *testing.T) {
+			h := newHarness(t)
+			h.mode("review")
+			tidy := `echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-x","content":[{"type":"text","text":"Looking."}]}}'
+echo $$ > "$f/pid"
+while [ ! -e "$f/release" ]; do [ -e "$f" ] || exit 1; sleep 0.05; done
+`
+			if err := os.WriteFile(filepath.Join(h.fake, "tidy"), []byte(tidy), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			answered := make(chan struct{}, 4)
+			r, saved := h.request("work/a", "exec-a", 1, nil)
+			if !adopted {
+				r.Answered = func() { answered <- struct{}{} }
+			}
+			handle, err := h.executor().Run(context.Background(), r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the first message", func() bool { _, err := os.Stat(filepath.Join(h.fake, "pid")); return err == nil })
+			if adopted {
+				again, _ := h.request("work/a", "exec-a", 2, nil)
+				again.Answered = func() { answered <- struct{}{} }
+				if handle, err = h.executor().Recover(context.Background(), again, *saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ended := make(chan extension.Result, 1)
+			go func() { ended <- h.wait(handle) }()
+			select {
+			case <-answered:
+			case res := <-ended:
+				t.Fatalf("the turn ended first: %+v", res.Outcome)
+			case <-time.After(20 * time.Second):
+				t.Fatal("the host never heard")
+			}
+			if err := os.WriteFile(filepath.Join(h.fake, "release"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if res := <-ended; res.Outcome.Kind != domain.OutcomeHandoff || res.Outage != nil {
+				t.Fatalf("%+v outage %+v", res.Outcome, res.Outage)
+			}
+			if len(answered) != 0 {
+				t.Fatal("it said so again")
+			}
+		})
 	}
 }
 

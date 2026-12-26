@@ -282,6 +282,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 			return nil, extension.ErrNotAdoptable
 		}
 		found.epoch, found.attempt, found.leaseOwner = epoch, r.Execution.Attempt, r.Execution.Lease.Owner
+		found.answered = r.Answered
 		return e.reattach(ctx, r, state, found, true)
 	}
 	if current, err := readLease(found.records); err != nil || current > epoch {
@@ -298,6 +299,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 	}
 	rn.mu.Lock()
 	rn.epoch, rn.attempt, rn.leaseOwner = epoch, r.Execution.Attempt, r.Execution.Lease.Owner
+	rn.answered = r.Answered
 	rn.mu.Unlock()
 	e.mu.Unlock()
 	// adopt re-acknowledges the identical metadata under the new lease (the

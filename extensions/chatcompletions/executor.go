@@ -647,7 +647,14 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 			if re.ResetAt != nil {
 				hint = &extension.RetryHint{ResetAt: re.ResetAt}
 			}
-			return s.fail(rn, re.Reason, re.Error(), hint, re.permanent())
+			res := s.fail(rn, re.Reason, re.Error(), hint, re.permanent())
+			if re.Reason == failProvider {
+				res.Outage = &extension.Outage{Service: modelprovider.ServiceName(cfg.BaseURL)}
+			}
+			return res
+		}
+		if answered := r.Answered; answered != nil && round == 0 {
+			go answered()
 		}
 		for _, ev := range folded {
 			if !slices.Contains(s.consumed, ev) {

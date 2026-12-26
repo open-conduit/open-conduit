@@ -19,6 +19,8 @@ import (
 
 const usageLimitText = "You've hit your usage limit. Try again later."
 
+const awayText = "unexpected status 503 Service Unavailable: down, url: http://127.0.0.1/v1/responses"
+
 // TestUsageLimitReset: the reset is the last one of the plan's windows that
 // are used up, as codex's session file gives them, and absent when the file
 // names none still to come (#1404).
@@ -64,11 +66,11 @@ func TestUsageLimitReset(t *testing.T) {
 	}
 }
 
-// TestALimitedTurnCarriesOnInItsThread: however long the limit lasted, the
-// turn after it resumes the thread it stopped in. An ordinary failure's next
-// turn still follows cold_turns.
+// TestALimitedTurnCarriesOnInItsThread: however long the limit or the outage
+// lasted, the turn after it resumes the thread it stopped in. An ordinary
+// failure's next turn still follows cold_turns.
 func TestALimitedTurnCarriesOnInItsThread(t *testing.T) {
-	for _, fail := range []string{usageLimitText, "model refused"} {
+	for _, fail := range []string{usageLimitText, awayText, "model refused"} {
 		t.Run(fail, func(t *testing.T) {
 			f := newFixture(t)
 			now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
@@ -83,7 +85,7 @@ func TestALimitedTurnCarriesOnInItsThread(t *testing.T) {
 			run(t, e, request("work-s", "exec-s-2", f.config(nil, failing)))
 			now = now.Add(5 * 24 * time.Hour)
 			run(t, e, request("work-s", "exec-s-3", f.config(nil, home)))
-			if resumed := strings.HasPrefix(f.read("call-3"), "exec\nresume\n"); resumed != (fail == usageLimitText) {
+			if resumed := strings.HasPrefix(f.read("call-3"), "exec\nresume\n"); resumed != (fail != "model refused") {
 				t.Fatalf("resumed %v after %q:\n%s", resumed, fail, f.read("call-3"))
 			}
 		})

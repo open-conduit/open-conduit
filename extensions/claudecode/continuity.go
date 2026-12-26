@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -65,8 +66,9 @@ type record struct {
 	// LastContext is the session's context, in tokens, when its last turn
 	// ended (0 when unknown).
 	LastContext int64 `json:"last_context,omitempty"`
-	// Limited says the last turn stopped at a usage limit, partway through:
-	// the next one carries on in the same session, however long that took.
+	// Limited says the last turn stopped at a usage limit, or because the
+	// model provider didn't answer, partway through: the next one carries on
+	// in the same session, however long that took.
 	Limited bool `json:"limited,omitempty"`
 	// Totals are the session's cumulative totals at its latest result;
 	// AppliedBase the totals the latest applied turn was measured against,
@@ -240,8 +242,9 @@ type decision struct {
 // more than handoff_minutes ago, so its prompt cache has expired) follows
 // cold_turns: "handoff" starts a fresh session from the note, "resume"
 // resumes it. A session that never got as far as being written always starts
-// afresh from the note, and one a usage limit stopped partway through a turn
-// is resumed however large or cold it is: the note is from before that turn.
+// afresh from the note, and one a usage limit or an outage stopped partway
+// through a turn is resumed however large or cold it is: the note is from before
+// that turn.
 func (e *Executor) decide(rec record, cfg Config, now time.Time, exists func(string) bool) decision {
 	if p := rec.Pending; p != nil && p.Session != "" {
 		return decision{Session: p.Session, Resume: exists(p.Session), Kind: p.Kind, Reason: p.Reason, Reused: true}
@@ -312,7 +315,7 @@ func finishTurn(rec *record, segment string, p parsed, now time.Time) turnEnd {
 	rec.Applied = segment
 	rec.LastEndedAt = &now
 	rec.LastContext = p.Context
-	rec.Limited = p.Limited
+	rec.Limited = p.Limited || p.Refusal == modelprovider.Unavailable
 	if p.OK {
 		rec.Turns++
 		if p.Status != nil {

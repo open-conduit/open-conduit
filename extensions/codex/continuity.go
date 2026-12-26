@@ -47,6 +47,9 @@ type thread struct {
 	// Limited says the last turn stopped at a usage limit, partway through:
 	// the next one carries on in the same thread, however long that took.
 	Limited bool `json:"limited,omitempty"`
+	// Away says the last turn stopped because the model provider didn't
+	// answer, partway through as well.
+	Away bool `json:"away,omitempty"`
 	// Taken are the inputs turns took in and then failed, since the last turn
 	// that ended. The thread has them, and core presents them to
 	// no later attempt, so a new thread is shown them again.
@@ -89,8 +92,8 @@ func (t thread) hadMessage() bool {
 // the note, or starts over when there is none: codex refuses to resume it,
 // however often it is tried (#1603). The thread of a codex that keeps its
 // sessions elsewhere has no file here either, but it has had a message, and is
-// resumed. One a usage limit stopped partway through a turn is resumed however
-// large or cold it is: the note is from before that turn.
+// resumed. One a usage limit or an outage stopped partway through a turn is
+// resumed however large or cold it is: the note is from before that turn.
 func (t thread) next(cfg Config, now time.Time, filed func(string) bool) (string, turnKind, string) {
 	noted := strings.TrimSpace(t.Handoff) != ""
 	switch {
@@ -101,7 +104,7 @@ func (t thread) next(cfg Config, now time.Time, filed func(string) bool) (string
 			return "", kindStart, ""
 		}
 		return "", kindHandoff, handoffMissing
-	case t.Limited:
+	case t.Limited, t.Away:
 	case noted && *cfg.HandoffTokens > 0 && t.Context > *cfg.HandoffTokens:
 		return "", kindHandoff, handoffSize
 	case noted && cfg.ColdTurns == ColdHandoff && !t.At.IsZero() && now.Sub(t.At) > time.Duration(*cfg.HandoffMinutes)*time.Minute:
