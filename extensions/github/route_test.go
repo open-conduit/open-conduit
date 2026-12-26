@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -272,6 +273,41 @@ func TestRouteMarksFinishingNews(t *testing.T) {
 				t.Errorf("%s for %s: %+v, want finishing %v", tc.name, on.work.Kind, d, on.want)
 			}
 		}
+	}
+}
+
+// An approval settles the topics of the replies it closes, with or without
+// text. Only a reply has one: a new inline comment asks for something.
+func TestRouteSettlesTheRepliesAnApprovalCloses(t *testing.T) {
+	scope := scopeWith(t, `{"namespace":"`+ns+`","scope":"eng","repo":"`+repo+`"}`)
+	work := &domain.Work{ID: "work/1", Kind: gh.WorkKind, ScopeID: "eng", CorrelationKeys: []domain.CorrelationKey{{Source: ns, ExternalID: "issue/5"}}}
+	decide := func(p gh.CommentPayload) extension.RouteDecision {
+		t.Helper()
+		p.Author = "alice"
+		d := match(t, scope, event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, p), work)
+		if !d.Match {
+			t.Fatalf("%+v: %+v", p, d)
+		}
+		return d
+	}
+	reply := decide(gh.CommentPayload{ID: 7, Kind: gh.KindReviewComment, InReplyTo: 3, Body: "Fixed. Resolving."})
+	other := decide(gh.CommentPayload{ID: 8, Kind: gh.KindReviewComment, InReplyTo: 3, Body: "Still wrong."})
+	if reply.Topic == "" || reply.Topic == other.Topic || reply.Finishing || len(reply.Settles) > 0 {
+		t.Fatalf("replies: %+v and %+v", reply, other)
+	}
+	for _, kind := range []string{gh.KindReviewComment, gh.KindPullRequest, gh.KindIssue} {
+		if d := decide(gh.CommentPayload{ID: 7, Kind: kind, Body: "Rename it."}); d.Topic != "" {
+			t.Errorf("a new %s has the topic %q", kind, d.Topic)
+		}
+	}
+	for _, body := range []string{"Good now.", ""} {
+		d := decide(gh.CommentPayload{ID: 9, Kind: gh.KindReview, State: "APPROVED", Body: body, Closes: []int64{7}})
+		if !slices.Equal(d.Settles, []string{reply.Topic}) || (d.Deliver == extension.DeliverNone) != (body == "") {
+			t.Errorf("an approval saying %q: %+v", body, d)
+		}
+	}
+	if d := decide(gh.CommentPayload{ID: 9, Kind: gh.KindReview, State: "CHANGES_REQUESTED", Body: "No.", Closes: []int64{7}}); len(d.Settles) > 0 {
+		t.Errorf("a review that asks for changes: %+v", d)
 	}
 }
 

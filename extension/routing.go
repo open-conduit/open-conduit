@@ -103,6 +103,16 @@ type RouteDecision struct {
 	// changes, because a turn that proves long keeps the slot until it ends.
 	// With DeliverNone it means nothing.
 	Finishing bool
+	// Topic, on a match that queues the Event, names what it is about, in
+	// the handler's own words, so that a decision about another Event can
+	// settle it (Settles).
+	Topic string
+	// Settles, on a match, are topics the Event says need no more work, as
+	// an approval says of the points its reviewer had closed. The Work's
+	// input on one of them is then Finishing too, whichever of the two
+	// Events is routed first. It holds with DeliverNone as well. A topic is
+	// only ever settled by an Event of the source its own input came from.
+	Settles []string
 }
 
 // RouteDelivery is what a matching route does with the Event (RouteDecision.Deliver).

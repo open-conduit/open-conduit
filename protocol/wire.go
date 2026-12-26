@@ -668,6 +668,11 @@ type RouteDecision struct {
 	// work, so its turn may use a finishing slot of the scope
 	// (extension.RouteDecision.Finishing).
 	Finishing bool `json:"finishing,omitempty"`
+	// Topic names what a queued Event is about, and Settles the topics this
+	// one says need no more work, whose input then counts as finishing
+	// (extension.RouteDecision.Topic and Settles).
+	Topic   string   `json:"topic,omitempty"`
+	Settles []string `json:"settles,omitempty"`
 }
 
 func fromGrants(gs []domain.BindingGrant) []BindingGrant {
@@ -687,7 +692,7 @@ func toGrants(gs []BindingGrant) []domain.BindingGrant {
 }
 
 func FromRouteDecision(d extension.RouteDecision) RouteDecision {
-	out := RouteDecision{Match: d.Match, CreateID: string(d.CreateID), Kind: d.Kind, AttachKeys: fromKeys(d.AttachKeys), Reason: d.Reason, Display: FromDisplay(d.Display), Grants: d.Grants, Successor: d.Successor, Deliver: string(d.Deliver), Renew: d.Renew, Wake: d.Wake, Finishing: d.Finishing}
+	out := RouteDecision{Match: d.Match, CreateID: string(d.CreateID), Kind: d.Kind, AttachKeys: fromKeys(d.AttachKeys), Reason: d.Reason, Display: FromDisplay(d.Display), Grants: d.Grants, Successor: d.Successor, Deliver: string(d.Deliver), Renew: d.Renew, Wake: d.Wake, Finishing: d.Finishing, Topic: d.Topic, Settles: d.Settles}
 	if d.Context.Schema != "" || len(d.Context.Data) > 0 {
 		c := FromPayload(d.Context)
 		out.Context = &c
@@ -695,7 +700,7 @@ func FromRouteDecision(d extension.RouteDecision) RouteDecision {
 	return out
 }
 func (d RouteDecision) Extension() extension.RouteDecision {
-	out := extension.RouteDecision{Match: d.Match, CreateID: domain.ID(d.CreateID), Kind: d.Kind, AttachKeys: toKeys(d.AttachKeys), Reason: d.Reason, Display: d.Display.Domain(), Grants: d.Grants, Successor: d.Successor, Deliver: extension.RouteDelivery(d.Deliver), Renew: d.Renew, Wake: d.Wake, Finishing: d.Finishing}
+	out := extension.RouteDecision{Match: d.Match, CreateID: domain.ID(d.CreateID), Kind: d.Kind, AttachKeys: toKeys(d.AttachKeys), Reason: d.Reason, Display: d.Display.Domain(), Grants: d.Grants, Successor: d.Successor, Deliver: extension.RouteDelivery(d.Deliver), Renew: d.Renew, Wake: d.Wake, Finishing: d.Finishing, Topic: d.Topic, Settles: d.Settles}
 	if d.Context != nil {
 		out.Context = d.Context.Domain()
 	}

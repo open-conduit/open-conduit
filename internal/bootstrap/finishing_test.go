@@ -20,7 +20,9 @@ import (
 
 // slotFixture is a daemon whose one scope runs two turns, and slots more to
 // finish. A turn runs until end; its route marks an Event whose ID begins with
-// "last/" as finishing.
+// "last/" as finishing, says one that begins with "point/" is about its ID, and
+// has one that begins with "closes/" or "last/closes/" settle the topic that
+// follows. A "closes/" Event is no input.
 type slotFixture struct {
 	*testing.T
 	d       *daemon
@@ -60,7 +62,17 @@ func newSlotFixture(t *testing.T, slots int, change func(*runtime.SchedulerOptio
 		}
 	}, func(in extension.RouteInput) (extension.RouteDecision, error) {
 		d, err := runtimetest.Decision(in)
-		d.Finishing = strings.HasPrefix(string(in.Event.Event.ID), "last/")
+		id := string(in.Event.Event.ID)
+		d.Finishing = strings.HasPrefix(id, "last/")
+		if strings.HasPrefix(id, "point/") {
+			d.Topic = id
+		}
+		if topic, ok := strings.CutPrefix(strings.TrimPrefix(id, "last/"), "closes/"); ok {
+			d.Settles = []string{topic}
+			if !d.Finishing {
+				d.Deliver = extension.DeliverNone
+			}
+		}
 		return d, err
 	})
 	executor.OnRun = func(_ context.Context, r extension.RunRequest) (extension.RunHandle, error) {
@@ -237,6 +249,51 @@ func TestFinishingTurnPassesLongTurns(t *testing.T) {
 			x.end(done, domain.OutcomeHandoff)
 			x.wantRunning("room again, for the longest waiting", b, fresh)
 		})
+	}
+}
+
+// TestSettledInputIsFinishing: input on a topic another Event settled asks for
+// no more work, whichever of the two is routed first and whether or not the
+// other is input itself. Input on any other topic, or settled for other Work,
+// still does. What was settled for Work goes when the Work ends.
+func TestSettledInputIsFinishing(t *testing.T) {
+	x := newSlotFixture(t, 4, nil)
+	names := []string{"before", "after", "history", "history-first", "other-topic", "other-work", "one-of-two"}
+	w := x.handedBack(names...)
+	a, b := x.fill()
+	x.send("before", "point/before")
+	x.send("before", "last/closes/point/before")
+	x.send("after", "last/closes/point/after")
+	x.send("after", "point/after")
+	x.send("history", "point/history")
+	x.send("history", "closes/point/history")
+	x.send("history-first", "closes/point/history-first")
+	x.send("history-first", "point/history-first")
+	x.send("other-topic", "point/other-topic")
+	x.send("other-topic", "last/closes/point/another")
+	x.send("other-work", "point/other-work")
+	x.send("before", "closes/point/other-work")
+	x.send("one-of-two", "point/one")
+	x.send("one-of-two", "point/two")
+	x.send("one-of-two", "last/closes/point/one")
+	x.wantRunning("what is settled", a, b, w[0], w[1], w[2], w[3])
+
+	settled := func() (n int) {
+		runtimetest.Read(t, x.f, func(tx storage.Tx) error {
+			entries, err := tx.List("core.routing.settled", "")
+			n = len(entries)
+			return err
+		})
+		return n
+	}
+	if got := settled(); got != 7 {
+		t.Fatalf("%d topics are settled, want 7", got)
+	}
+	if err := x.f.Driver.Cancel(w[4]); err != nil {
+		t.Fatal(err)
+	}
+	if got := settled(); got != 6 {
+		t.Fatalf("%d topics are settled once one's Work has ended, want 6", got)
 	}
 }
 

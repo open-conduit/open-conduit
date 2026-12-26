@@ -401,10 +401,11 @@ func (r workResource) untold() bool {
 func (r workResource) behind() bool { return r.Latest != "" && r.Latest != r.Snapshot }
 
 // workEndedInTx is what the runtime does in the transition that ends a
-// Work: it runs no further turn, so its saved home and resource record go,
-// and its parent is told. Work that isn't terminal is left alone. A save
-// or acquisition that comes later is refused (recordHomeState,
-// AcquiredResourceInTx), so nothing has to look for records left behind.
+// Work: it runs no further turn, so its saved home, its resource record and
+// the topics settled for it go, and its parent is told. Work that isn't
+// terminal is left alone. A save or acquisition that comes later is refused
+// (recordHomeState, AcquiredResourceInTx), so nothing has to look for records
+// left behind.
 func workEndedInTx(tx storage.Tx, now time.Time, w domain.Work) error {
 	if !w.State.Terminal() {
 		return nil
@@ -413,6 +414,9 @@ func workEndedInTx(tx storage.Tx, now time.Time, w domain.Work) error {
 		return err
 	}
 	if err := tx.Delete(resourceNamespace, identity(string(w.ID))); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return err
+	}
+	if err := dropSettledInTx(tx, w.ID); err != nil {
 		return err
 	}
 	return childEndedInTx(tx, now, w)

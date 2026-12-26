@@ -1761,6 +1761,13 @@ func (s *Server) ResolveThread(commentID int64, login string) {
 	s.mu.Unlock()
 }
 
+// UnresolveThread opens the thread an inline comment is in again.
+func (s *Server) UnresolveThread(commentID int64) {
+	s.mu.Lock()
+	delete(s.resolved, s.threadRoot(commentID))
+	s.mu.Unlock()
+}
+
 // SetThreadPage sets how many review threads a GraphQL page holds.
 func (s *Server) SetThreadPage(n int) { s.mu.Lock(); s.threadPage = n; s.mu.Unlock() }
 

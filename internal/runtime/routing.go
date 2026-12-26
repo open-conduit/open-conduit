@@ -101,6 +101,9 @@ type QueuedInput struct {
 	// Finishing marks input that asks for no more work
 	// (extension.RouteDecision.Finishing).
 	Finishing bool `json:",omitempty"`
+	// Topic is what the input is about (topicKey), "" when its route
+	// didn't say (extension.RouteDecision.Topic).
+	Topic string `json:",omitempty"`
 }
 type ControlIntent struct {
 	ID                           string
@@ -895,8 +898,8 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 				if e != nil || !handled {
 					return e
 				}
-				if werr == nil && wp.selected != nil && wp.decision.Finishing {
-					if e = markFinishingInTx(tx, s.work.ID, s.event.Sequence); e != nil {
+				if werr == nil && wp.selected != nil {
+					if e = markFinishingInTx(tx, s.work.ID, s.event, wp.decision); e != nil {
 						return e
 					}
 				}
@@ -1344,7 +1347,7 @@ func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.
 			rec.Reason = ReasonAddressed
 		}
 		if rec.Policy != "drop" {
-			input := QueuedInput{EventID: p.event.Event.ID, Sequence: p.event.Sequence, Binding: route.Binding, Wake: p.decision.Wake, Finishing: p.decision.Finishing}
+			input := QueuedInput{EventID: p.event.Event.ID, Sequence: p.event.Sequence, Binding: route.Binding, Wake: p.decision.Wake, Finishing: p.decision.Finishing, Topic: topicKey(p.event.Event.Source, p.decision.Topic)}
 			if err := putJSON(tx, queueNamespace, queueKey(w.ID, p.event.Sequence), input); err != nil {
 				return err
 			}
@@ -1363,6 +1366,11 @@ func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.
 					return err
 				}
 			}
+		}
+	}
+	if p.selected != nil && w != nil && !w.State.Terminal() {
+		if err := settleTopicsInTx(tx, w.ID, p.event.Event, p.decision.Settles); err != nil {
+			return err
 		}
 	}
 	if p.selected == nil && !(w != nil && w.State.Terminal()) {

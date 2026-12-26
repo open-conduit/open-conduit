@@ -198,11 +198,23 @@ const reviewThreadsQuery = `query($owner: String!, $name: String!, $number: Int!
 }`
 
 // FindReviewThread finds the review thread on PR n that holds the inline
-// comment commentID (the one that opened it or any reply), reading the PR's
-// threads a page at a time. ok is false when no thread holds it: the ID is
-// not an inline comment on that PR, or sits past a thread's first hundred
-// comments.
+// comment commentID (the one that opened it or any reply). ok is false when
+// no thread holds it: the ID is not an inline comment on that PR, or sits
+// past a thread's first hundred comments.
 func (c *Client) FindReviewThread(ctx context.Context, repo string, n int, commentID int64) (thread ReviewThread, ok bool, err error) {
+	err = c.reviewThreads(ctx, repo, n, func(t ReviewThread, comments []int64) bool {
+		if ok = slices.Contains(comments, commentID); ok {
+			thread = t
+		}
+		return !ok
+	})
+	return thread, ok, err
+}
+
+// reviewThreads reads PR n's review threads a page at a time and gives each
+// to visit with the IDs of its first hundred comments, until visit returns
+// false.
+func (c *Client) reviewThreads(ctx context.Context, repo string, n int, visit func(t ReviewThread, comments []int64) bool) error {
 	owner, name, _ := strings.Cut(repo, "/")
 	vars := map[string]any{"owner": owner, "name": name, "number": n}
 	for {
@@ -228,21 +240,23 @@ func (c *Client) FindReviewThread(ctx context.Context, repo string, n int, comme
 			} `json:"repository"`
 		}
 		if err := c.graphql(ctx, false, repo, reviewThreadsQuery, vars, &out); err != nil {
-			return ReviewThread{}, false, err
+			return err
 		}
 		if out.Repository == nil || out.Repository.PullRequest == nil {
-			return ReviewThread{}, false, &StatusError{Status: http.StatusNotFound}
+			return &StatusError{Status: http.StatusNotFound}
 		}
 		threads := out.Repository.PullRequest.ReviewThreads
 		for _, t := range threads.Nodes {
+			var comments []int64
 			for _, x := range t.Comments.Nodes {
-				if x.DatabaseID == commentID {
-					return ReviewThread{ID: t.ID, Resolved: t.IsResolved}, true, nil
-				}
+				comments = append(comments, x.DatabaseID)
+			}
+			if !visit(ReviewThread{ID: t.ID, Resolved: t.IsResolved}, comments) {
+				return nil
 			}
 		}
 		if !threads.PageInfo.HasNextPage || threads.PageInfo.EndCursor == "" {
-			return ReviewThread{}, false, nil
+			return nil
 		}
 		vars["after"] = threads.PageInfo.EndCursor
 	}

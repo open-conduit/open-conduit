@@ -516,8 +516,10 @@ func (r Route) ownedNews(in extension.RouteInput) extension.RouteDecision {
 // order they arrive in. A person's comment renews spent retries
 // (RouteDecision.Renew) when admit.authors admits them, the authority that
 // starts Work. An agent's never does. An approval asks for no change, so it
-// is finishing news (RouteDecision.Finishing); the inline comments that came
-// with it are Events of their own, which aren't.
+// is finishing news (RouteDecision.Finishing), with or without text. The
+// inline comments that came with it are Events of their own, which aren't,
+// but it settles the replies its author had closed points of their own with
+// (CommentPayload.Closes).
 func (r Route) commentNews(in extension.RouteInput, s Settings) extension.RouteDecision {
 	e := in.Event.Event
 	var p CommentPayload
@@ -532,7 +534,7 @@ func (r Route) commentNews(in extension.RouteInput, s Settings) extension.RouteD
 	}
 	if p.bareReview() {
 		// An approval (observedReview), which asks nothing of the Work.
-		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "an approval with no text"}
+		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Settles: p.closed(), Reason: "an approval with no text"}
 	}
 	if p.wroteBy(in.Work.ID) {
 		return ownHistory("the agent's own comment", p.Agent.Work != "")
@@ -543,7 +545,7 @@ func (r Route) commentNews(in extension.RouteInput, s Settings) extension.RouteD
 	return extension.RouteDecision{Match: true, Renew: e.Type == TypeCommentHuman && p.Standing == StandingAuthor,
 		// A bot is heard only because the operator named it, so no wait
 		// needs to list its comments.
-		Wake: e.Type == TypeCommentBot, Finishing: p.approves(), Reason: "a comment for the agent"}
+		Wake: e.Type == TypeCommentBot, Finishing: p.approves(), Topic: p.topic(), Settles: p.closed(), Reason: "a comment for the agent"}
 }
 
 // unheard says why a comment is not input, and the setting that would make

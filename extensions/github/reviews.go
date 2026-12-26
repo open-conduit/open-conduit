@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -18,11 +20,94 @@ import (
 // that it is a later version of one already delivered.
 const reviewNamespace = "github.reviews"
 
-// firstReview is a review as first observed: a digest of its payload and the
-// delivery that carried it.
+// firstReview is a review as first observed: a digest of its payload, the
+// delivery that carried it and what it closed (CommentPayload.Closes).
 type firstReview struct {
-	Payload  string `json:"payload"`
-	Delivery string `json:"delivery"`
+	Payload  string  `json:"payload"`
+	Delivery string  `json:"delivery"`
+	Closes   []int64 `json:"closes,omitempty"`
+}
+
+// reviewCloses is what the review item of an entry's namespace closed when it
+// was first observed, and whether it has been.
+func reviewCloses(ctx context.Context, store storage.Store, now time.Time, namespace, item string) (closes []int64, observed bool, err error) {
+	err = storage.View(ctx, store, now, func(tx storage.Tx) error {
+		closes, observed = nil, false
+		data, err := tx.Get(reviewNamespace, reviewKey(namespace, item))
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var first firstReview
+		if json.Unmarshal(data, &first) != nil {
+			return storage.ErrInvalid
+		}
+		closes, observed = first.Closes, true
+		return nil
+	})
+	return closes, observed, err
+}
+
+// closedReplies is the replies on PR number with which the author of review,
+// an approval, closed points of their own: each in a thread they opened and
+// which is resolved now, written by the time they approved. "Fixed,
+// resolving" says no more than the approval does, while a thread left open
+// and anyone else's words may ask for something. So may the comment that
+// opens a thread, which is never one of these.
+//
+// Only the slot the agent's next turn may use depends on it, so an approval
+// is never held up for it: when GitHub can't say, nothing is closed and the
+// replies wait for an ordinary slot.
+func (n *normalizer) closedReplies(ctx context.Context, number int, review rawComment) []int64 {
+	comments, err := n.c.PullComments(ctx, n.s.Repo, number)
+	if err != nil {
+		return nil
+	}
+	byID := map[int64]rawComment{}
+	for _, c := range comments {
+		byID[c.ID] = c
+	}
+	approved := firstTime(review.SubmittedAt, review.CreatedAt)
+	replies := map[int64]bool{}
+	for _, c := range comments {
+		// GitHub names the comment that opened the thread, whichever
+		// comment in it was answered.
+		root, ok := byID[c.InReplyTo]
+		if ok && sameHand(c, review) && sameHand(root, review) && !firstTime(c.CreatedAt).After(approved) {
+			replies[c.ID] = true
+		}
+	}
+	if len(replies) == 0 {
+		return nil
+	}
+	var closed []int64
+	if err := n.c.reviewThreads(ctx, n.s.Repo, number, func(t ReviewThread, comments []int64) bool {
+		for _, id := range comments {
+			if t.Resolved && replies[id] {
+				closed = append(closed, id)
+			}
+		}
+		return true
+	}); err != nil {
+		return nil
+	}
+	slices.Sort(closed)
+	return closed
+}
+
+// sameHand reports whether one person, or one agent, wrote both comments.
+// Agents share a connection's account, so only their marks tell them apart.
+func sameHand(a, b rawComment) bool {
+	if a.User.Login == "" || !strings.EqualFold(a.User.Login, b.User.Login) {
+		return false
+	}
+	x, y := ParseAgent(a.Body), ParseAgent(b.Body)
+	if x == nil || y == nil {
+		return x == y
+	}
+	return x.Work != "" && x.Work == y.Work
 }
 
 // approvalNamespace is the durable KV namespace of approvalsSince.
@@ -112,7 +197,7 @@ func (g *Ingress) settleReviews(ctx context.Context, n *normalizer, obs []extens
 			continue
 		}
 		reviews = append(reviews, seen{at: i, key: reviewKey(n.s.Namespace, o.ID), payload: p,
-			first: firstReview{Payload: digest(string(o.Event.Data.Data)), Delivery: o.Event.DeliveryID}})
+			first: firstReview{Payload: digest(string(o.Event.Data.Data)), Delivery: o.Event.DeliveryID, Closes: p.Closes}})
 	}
 	if len(reviews) == 0 {
 		return obs, nil
