@@ -303,6 +303,8 @@ type validator struct {
 	// slotOps the names each entry declares, by its declaring slot.
 	entryOps map[string]entryOperation
 	slotOps  map[[2]int][]string
+	// unasked are the extensions that couldn't be asked about an object.
+	unasked unasked
 }
 
 // entryOperation is an operation an extension entry declares, with the
@@ -336,19 +338,38 @@ func (v *validator) fail(path, code, msg string) {
 }
 
 // owned records an owner's refusal (err, nil for none) of the config
-// object at path (owned).
+// object at path (Owned).
 func (v *validator) owned(path string, err error, fallback string) {
 	if err != nil {
+		v.unasked.note(err)
 		v.diags = append(v.diags, Owned(path, err, fallback)...)
 	}
+}
+
+// refused records an owner's refusal (err, nil for none) whose text is a
+// fixed, secret-free reason, shown as code at path, or that the owner couldn't
+// be asked.
+func (v *validator) refused(path, code string, err error) {
+	if err == nil {
+		return
+	}
+	if e := v.unasked.note(err); e != nil {
+		code, err = ExtensionUnavailable, e
+	}
+	v.fail(path, code, err.Error())
 }
 
 // Owned are the diagnostics of an owner's refusal of the config object at
 // path: each diagnostic the owner authored (extension.ConfigError), at its
 // field's full path and with its own code and message, or invalid_config
 // at the object with fallback when it authored none. The owner's error
-// text is never echoed: it could quote configured values.
+// text is never echoed: it could quote configured values. An owner that
+// couldn't be asked (UnaskedError) is extension_unavailable at the object.
 func Owned(path string, err error, fallback string) []Diagnostic {
+	var down *UnaskedError
+	if errors.As(err, &down) {
+		return []Diagnostic{{path, ExtensionUnavailable, down.Error()}}
+	}
 	ds := extension.ConfigDiagnostics(err)
 	if len(ds) == 0 {
 		return []Diagnostic{{path, "invalid_config", fallback}}
@@ -368,8 +389,8 @@ func Owned(path string, err error, fallback string) []Diagnostic {
 func withGrant(p string, k int, g Grant, err error, fallback string) []Diagnostic {
 	grantPath := fmt.Sprintf("%s/grants/%d/config", p, k)
 	ds := extension.ConfigDiagnostics(err)
-	if len(ds) == 0 {
-		return []Diagnostic{{grantPath, "invalid_config", fallback}}
+	if len(ds) == 0 || errors.As(err, new(*UnaskedError)) {
+		return Owned(grantPath, err, fallback)
 	}
 	var set map[string]json.RawMessage
 	_ = json.Unmarshal(g.Config, &set)
@@ -447,7 +468,7 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 	}
 	v.policy()
 	if len(v.diags) > 0 {
-		return nil, invalid(v.diags)
+		return nil, invalid(v.diags, v.unasked...)
 	}
 	s := v.snapshot()
 	reg.Policy.clamp(s)
@@ -719,7 +740,7 @@ func (v *validator) check(i int, scopeID string, e *effective) {
 				caps = exec.Capabilities()
 			}
 			if err := check(extension.RouteBinding{Executor: rb.Executor, Capabilities: caps, Operations: rb.Operations, Config: rb.Config, Grants: rb.domainGrants()}); err != nil {
-				v.fail(p+"/binding", "binding_refused", fmt.Sprintf("route handler %s refuses this binding: %s. Change the binding (its executor, operations, grants or config) to meet that, or route to a handler that accepts it", r.Handler, err))
+				v.refused(p+"/binding", "binding_refused", fmt.Errorf("route handler %s refuses this binding: %w. Change the binding (its executor, operations, grants or config) to meet that, or route to a handler that accepts it", r.Handler, err))
 			}
 		}
 		exec, ok := v.reg.Executors[b.value.Executor]
@@ -901,6 +922,7 @@ func (v *validator) registration(p string, b Binding) {
 		for k, g := range b.Grants {
 			granted, _ := base.Granted([]string{g.Name})
 			if err := owner.ValidateConfig(granted.Config.Data, b.SecretNamesWith([]string{g.Name})); err != nil {
+				v.unasked.note(err)
 				v.diags = append(v.diags, withGrant(p, k, g, err, fmt.Sprintf("executor %s rejected this binding config with the grant applied; correct it against the executor's documented config", b.Executor))...)
 			}
 		}
@@ -1008,9 +1030,7 @@ func (v *validator) tunnel(t *Tunnel) {
 	if !ok {
 		v.fail(p+"/provider", "unknown_registration", "no installed or bundled package provides this tunnel type; install one, or use public_url for a static URL"+registeredNames(v.reg.Tunnels, t.Provider))
 	} else if check != nil {
-		if err := check(t.Config); err != nil {
-			v.fail(p+"/config", "invalid_config", err.Error())
-		}
+		v.refused(p+"/config", "invalid_config", check(t.Config))
 	}
 }
 
@@ -1023,9 +1043,7 @@ func (v *validator) backupDestinations(list []BackupDestination) {
 		if !ok {
 			v.fail(p+"/type", "unknown_registration", "no installed or bundled package provides this backup destination type"+registeredNames(v.reg.BackupDestinations, d.Type))
 		} else if check != nil {
-			if err := check(d.Config); err != nil {
-				v.fail(p+"/config", "invalid_config", err.Error())
-			}
+			v.refused(p+"/config", "invalid_config", check(d.Config))
 		}
 	}
 }
@@ -1056,9 +1074,7 @@ func (v *validator) sandboxed(p string, b Binding) {
 		if !ok {
 			v.fail(p+"/sandbox/provider", "unknown_registration", "sandbox provider is not registered; use a registered provider"+registeredNames(v.reg.Sandboxes, b.Sandbox.Provider))
 		} else if check != nil {
-			if err := check(b.Sandbox.Config); err != nil {
-				v.fail(p+"/sandbox/config", "invalid_config", err.Error())
-			}
+			v.refused(p+"/sandbox/config", "invalid_config", check(b.Sandbox.Config))
 		}
 	}
 	if owner, ok := v.reg.Executors[b.Executor].(SandboxChecker); ok && b.Container == nil {
@@ -1088,9 +1104,7 @@ func (v *validator) sandboxed(p string, b Binding) {
 	if m, ok := v.reg.Executors[b.Executor].(ResourceModer); ok {
 		mode = m.ResourceMode(b.Config)
 	}
-	if err := check(b.Resource.Config, mode); err != nil {
-		v.fail(p+"/resource/config", "sandbox_workspace", err.Error())
-	}
+	v.refused(p+"/resource/config", "sandbox_workspace", check(b.Resource.Config, mode))
 }
 
 // placed refuses a binding whose resource can only be made where its
@@ -1122,9 +1136,7 @@ func (v *validator) contained(p string, b Binding) {
 	if !ok {
 		v.fail(p+"/container/provider", "unknown_registration", "container provider is not registered; use a registered provider"+registeredNames(v.reg.Containers, b.Container.Provider))
 	} else if check != nil {
-		if err := check(b.Container.Config); err != nil {
-			v.fail(p+"/container/config", "invalid_config", err.Error())
-		}
+		v.refused(p+"/container/config", "invalid_config", check(b.Container.Config))
 	}
 	v.containerConnection(p, b)
 	if b.Sandbox == nil {
@@ -1206,9 +1218,7 @@ func (v *validator) entrySandbox(p string, x Extension, t ExtensionType) {
 		if !ok {
 			v.fail(p+"/sandbox/provider", "unknown_registration", "sandbox provider is not registered; use a registered provider"+registeredNames(v.reg.Sandboxes, x.Sandbox.Provider))
 		} else if check != nil {
-			if err := check(x.Sandbox.Config); err != nil {
-				v.fail(p+"/sandbox/config", "invalid_config", err.Error())
-			}
+			v.refused(p+"/sandbox/config", "invalid_config", check(x.Sandbox.Config))
 		}
 	}
 }

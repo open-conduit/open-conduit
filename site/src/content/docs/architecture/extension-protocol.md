@@ -460,7 +460,7 @@ The `extensions` check keeps the packages' own health (started, version, protoco
 **Offline validation.**
 `config check`, offline doctor and the removal check have no daemon, so a package whose types the config uses is started for `validate` alone: no coordination store (KV, state and event methods refuse), a temporary state directory removed afterwards, an empty `configure` that reports the KV layout as current so nothing migrates, and a 15 s start timeout.
 It is stopped once the document is checked.
-A package that cannot start refuses its objects, and the diagnostics add `extension_unavailable` naming it.
+Each object of a package that cannot start is refused as `extension_unavailable`, and one more diagnostic with that code names the package and says why.
 Offline doctor also runs a check declared `offline`, through that same process, and only for a package an enabled scope uses.
 The host asks the package rather than read a schema from the manifest, because validators check more than a schema can (secret names, cross-field rules, patterns that must compile).
 
@@ -834,15 +834,16 @@ A field the type's `settings` also declare takes its default from there when it 
 
 `validate` checks a config object of one of the package's types: `kind` says which check, `type` names the declared type and `config` is the object.
 For `binding`, `type` is the route handler and `binding` carries the binding; for the `executor` kinds, `type` is the executor and `config` the binding's executor config.
+A package that isn't running or doesn't answer in time refuses the object too, as `extension_unavailable`: nothing unchecked is accepted.
 Some kinds ask for more, and only of a declaration that says it answers:
 
 | Kind | Declared by | Asks | Answer | If it refuses or fails |
 | --- | --- | --- | --- | --- |
 | `extension` | `extensions[]` | whether an entry's config is valid | optionally `describe`, `operations` ([entry operations](#entry-operations)) and `bindings`, the binding names its config refers to | The entry is refused. A name in `bindings` with no enabled binding is refused as `missing_binding`, in each scope the entry applies to. |
 | `route` | `routes[]` | whether a route's config is valid | optionally `describe` and `work_kinds`, the kinds of child Work the route binds, each `{kind, description}` | The route is refused. Config validation reads `work_kinds` before letting a binding ask for a kind, and an asking agent's guidance shows them. |
-| `binding` | `routes[].binding` | whether a handler accepts the binding its route binds: its `executor`, the `capabilities` that executor declares, `operations`, executor `config` and `grants` | | `binding_refused` at the route's `binding`, with the reason, capped at 300 bytes. A failed call refuses too. An executor the host hasn't registered sends no capabilities, which reads as declaring nothing. |
+| `binding` | `routes[].binding` | whether a handler accepts the binding its route binds: its `executor`, the `capabilities` that executor declares, `operations`, executor `config` and `grants` | | `binding_refused` at the route's `binding`, with the reason, capped at 300 bytes. An executor the host hasn't registered sends no capabilities, which reads as declaring nothing. |
 | `resource_mode` | `resources[].mode_default` | the mode a resource `config` itself writes | `{mode}`, empty for none | |
-| `resource_sandbox` | `resources[].sandbox` | whether a resource suits a binding with a sandbox or container, given the `mode` its executor requests (empty for the config's default) | | `sandbox_workspace`, with the reason, capped at 300 bytes. A failed call refuses too. |
+| `resource_sandbox` | `resources[].sandbox` | whether a resource suits a binding with a sandbox or container, given the `mode` its executor requests (empty for the config's default) | | `sandbox_workspace`, with the reason, capped at 300 bytes. |
 | `resource_site` | `resources[].sites` | whether a resource `config` can only be made at a site | `{site}` | A failed call answers that it can. |
 | `executor` | `executors[]` | whether a binding's executor `config` is valid | optionally `{warnings}`, fixed sentences about a valid config that should change | The binding is refused. A failed call gives no warnings. |
 | `executor_mode` | `executors[].resource_mode` | the resource mode an executor `config` makes it request | `{mode}`, empty for the resource config's default | A failed call names no mode. |

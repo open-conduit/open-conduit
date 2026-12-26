@@ -30,7 +30,7 @@ func TestFilterRefusedRetriesNoAnswer(t *testing.T) {
 	}
 	// So is a refusal in its own words, whatever its code is spelled like.
 	for _, code := range []string{"bad_filter", protocol.CodeInvalid, protocol.CodeOverloaded} {
-		if err := fmt.Errorf("call: %w", &extension.OperationError{Code: code}); !filterRefused(err) || !filterAnswered(err) {
+		if err := fmt.Errorf("call: %w", &extension.OperationError{Code: code}); !filterRefused(err) || !answered(err) {
 			t.Errorf("the extension's own %s was taken for no answer", code)
 		}
 	}
@@ -57,11 +57,11 @@ func TestFilterAnsweredSeparatesFailureFromOutage(t *testing.T) {
 		protocol.Errorf(protocol.CodeReentrant, ""),
 		errors.New("broken pipe"),
 	} {
-		if filterAnswered(err) {
+		if answered(err) {
 			t.Errorf("%v counted as the extension's own failure; it is an outage", err)
 		}
 	}
-	if !filterAnswered(protocol.Errorf(protocol.CodeInternal, "")) {
+	if !answered(protocol.Errorf(protocol.CodeInternal, "")) {
 		t.Error("an internal error from the live extension counted as an outage")
 	}
 }

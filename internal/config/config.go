@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -38,7 +39,14 @@ type Diagnostic struct{ Path, Code, Message string }
 
 func (d Diagnostic) String() string { return d.Path + ": " + d.Code + ": " + d.Message }
 
-type ValidationError struct{ Diagnostics []Diagnostic }
+type ValidationError struct {
+	Diagnostics []Diagnostic
+	// Unasked names, sorted, the extensions that couldn't be asked about an
+	// object of theirs (UnaskedError). With any, the config is refused but not
+	// known to be wrong: other diagnostics may only follow from a missing
+	// answer, such as which operations an entry declares.
+	Unasked []string
+}
 
 func (e *ValidationError) Error() string {
 	parts := make([]string, len(e.Diagnostics))
@@ -47,7 +55,7 @@ func (e *ValidationError) Error() string {
 	}
 	return "invalid configuration: " + strings.Join(parts, "; ")
 }
-func invalid(diags []Diagnostic) error {
+func invalid(diags []Diagnostic, unasked ...string) error {
 	sort.Slice(diags, func(i, j int) bool {
 		if diags[i].Path != diags[j].Path {
 			return diags[i].Path < diags[j].Path
@@ -60,7 +68,41 @@ func invalid(diags []Diagnostic) error {
 			out = append(out, d)
 		}
 	}
-	return &ValidationError{Diagnostics: out}
+	return &ValidationError{Diagnostics: out, Unasked: unasked}
+}
+
+// ExtensionUnavailable is the code of a config object whose extension
+// couldn't be asked about it (UnaskedError).
+const ExtensionUnavailable = "extension_unavailable"
+
+// UnaskedError is what a registration's check returns when its extension
+// couldn't be asked, because it isn't running or didn't answer. The object is
+// refused, since nothing unchecked is accepted, but the diagnostic says that
+// rather than that the config is wrong.
+type UnaskedError struct {
+	Extension string
+	// Err is why, for the host's own use: no diagnostic shows it.
+	Err error
+}
+
+func (e *UnaskedError) Error() string {
+	return "the " + e.Extension + " extension isn't running or didn't answer, so this couldn't be checked; try again once it runs (open-conduit doctor says why it doesn't)"
+}
+func (e *UnaskedError) Unwrap() error { return e.Err }
+
+// unasked are the extensions that couldn't be asked, sorted.
+type unasked []string
+
+// note returns the UnaskedError in err, whose extension it records, or nil.
+func (u *unasked) note(err error) *UnaskedError {
+	var e *UnaskedError
+	if !errors.As(err, &e) {
+		return nil
+	}
+	if i, ok := slices.BinarySearch(*u, e.Extension); !ok {
+		*u = slices.Insert(*u, i, e.Extension)
+	}
+	return e
 }
 
 // ValidSecretRef is extension.ValidSecretRef. Whether an installed package

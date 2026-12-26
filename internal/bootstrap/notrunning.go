@@ -130,6 +130,19 @@ func (d *daemon) downPackages() []protocol.Manifest {
 	return out
 }
 
+// down reports whether the daemon should be running the named package and it
+// has no process that takes calls: it failed to start, or exited and hasn't
+// been started again.
+func (d *daemon) down(name string) bool {
+	x := &d.external
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if pkg := x.byName[name]; pkg != nil {
+		return !pkg.r.Process().Running()
+	}
+	return x.absent[name] != nil
+}
+
 // up reports whether a package that started can be asked for what a launch
 // needs.
 func (x *installed) up() bool {

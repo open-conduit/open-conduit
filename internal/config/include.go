@@ -59,7 +59,7 @@ func ValidateFile(data []byte, reg Registry, inc Includes) (*Snapshot, error) {
 		for i, d := range invalidErr.Diagnostics {
 			invalidErr.Diagnostics[i].Path = remap(d.Path, origins)
 		}
-		return nil, invalid(invalidErr.Diagnostics)
+		return nil, invalid(invalidErr.Diagnostics, invalidErr.Unasked...)
 	}
 	return s, err
 }
@@ -94,6 +94,7 @@ func compose(data []byte, reg Registry, inc Includes) (*Document, []string, erro
 		own[sc.ID] = true
 	}
 	c := &checker{fragment: true}
+	var down unasked
 	seen, included, names := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var submitted []ScopeConfig
 	var submittedOrigins []string
@@ -161,6 +162,7 @@ func compose(data []byte, reg Registry, inc Includes) (*Document, []string, erro
 					if fc, ok := reg.Executors[b.Executor].(FolderConfigurer); ok {
 						config, err := fc.FolderConfig(b.Config, folder, b.Resource != nil)
 						if err != nil {
+							down.note(err)
 							for _, d := range Owned(ptr(origin+"/bindings", k)+"/config", err, fmt.Sprintf("executor %s rejected this binding config; correct it against the executor's documented config", b.Executor)) {
 								c.fail(d.Path, d.Code, d.Message)
 							}
@@ -185,7 +187,7 @@ func compose(data []byte, reg Registry, inc Includes) (*Document, []string, erro
 		}
 	}
 	if len(c.diags) > 0 {
-		return nil, nil, invalid(c.diags)
+		return nil, nil, invalid(c.diags, down...)
 	}
 	doc.Includes = doc.Submitted()
 	return doc, origins, nil

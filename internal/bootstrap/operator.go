@@ -526,6 +526,9 @@ func OfflineChecks(ctx context.Context, configPath string, data []byte) []runtim
 	case errors.As(err, &invalid):
 		diags := append(invalid.Diagnostics, pkgs.diagnostics()...)
 		check := runtime.Check{Name: "config", Status: runtime.CheckFail, Code: "invalid", Detail: fmt.Sprintf("%s has %d problem(s); see open-conduit config check", configPath, len(diags))}
+		if len(invalid.Unasked) > 0 {
+			check.Code, check.Detail = "unchecked", fmt.Sprintf("%s couldn't be checked, because extensions it uses couldn't start or didn't answer: %s", configPath, strings.Join(invalid.Unasked, ", "))
+		}
 		for _, d := range diags {
 			check.Items = append(check.Items, fmt.Sprintf("%s: %s: %s", d.Path, d.Code, d.Message))
 		}

@@ -70,6 +70,11 @@ type ConfigService struct {
 	// Adopted is set when OpenConfig replaced a stored generation that no
 	// longer validates with the config file, so the host can log it.
 	Adopted *Adoption
+	// DiskRegistry are the registrations DiskStatus validates the file with,
+	// which answer at once: an extension that is down is said to be
+	// (config.UnaskedError), not waited for. OpenConfig sets those it was
+	// given.
+	DiskRegistry config.Registry
 	// OnApply lets the host rebuild generation-pinned components after commit.
 	OnApply func(context.Context, *config.Snapshot, uint64)
 }
@@ -170,7 +175,7 @@ func openConfigChecked(ctx context.Context, store storage.Store, now func() time
 
 // openConfig opens the committed generation. held is set on shared state.
 func openConfig(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, def []byte, held *heldConfig) (*ConfigService, error) {
-	c := &ConfigService{store: store, now: now, registry: registry, path: path, history: map[uint64]*config.Snapshot{}}
+	c := &ConfigService{store: store, now: now, registry: registry, DiskRegistry: registry, path: path, history: map[uint64]*config.Snapshot{}}
 	if def != nil {
 		if s, err := config.Validate(def, registry); err == nil {
 			c.defaultHash = s.Hash
@@ -353,53 +358,58 @@ func (c *ConfigService) Registry() config.Registry { return c.registry }
 // DiskStatus compares the config file with the committed generation without
 // applying it: "current", "pending_edit" (valid but not applied), "invalid",
 // "default" (no file, and the active generation is the default
-// configuration), "missing" (no file, and a generation whose file has gone)
-// or "unreadable". It never returns file
-// content or diagnostics text.
-func (c *ConfigService) DiskStatus() string {
+// configuration), "missing" (no file, and a generation whose file has gone),
+// "unreadable" or "unchecked": it can't be told whether the file is valid,
+// because the extensions named couldn't be asked about what it gives them. It
+// never returns file content or diagnostics text.
+func (c *ConfigService) DiskStatus() (status string, unasked []string) {
 	data, err := config.ReadFile(c.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		if current, _ := c.Current(); current != nil && c.defaultHash != "" && current.Hash == c.defaultHash {
-			return "default"
+			return "default", nil
 		}
-		return "missing"
+		return "missing", nil
 	}
 	if err != nil {
-		return "unreadable"
+		return "unreadable", nil
 	}
-	snapshot, err := c.Validate(data)
+	snapshot, err := c.validate(data, c.DiskRegistry, false)
+	var invalid *config.ValidationError
+	if errors.As(err, &invalid) && len(invalid.Unasked) > 0 {
+		return "unchecked", invalid.Unasked
+	}
 	if err != nil {
-		return "invalid"
+		return "invalid", nil
 	}
 	current, _ := c.Current()
 	if current == nil || snapshot.Hash != current.Hash {
-		return "pending_edit"
+		return "pending_edit", nil
 	}
-	return "current"
+	return "current", nil
 }
 
 // Validate is side-effect free. It composes the config file's includes from
 // their folders; a folder that has gone keeps the committed generation's
 // scopes, disabled.
 func (c *ConfigService) Validate(data []byte) (*config.Snapshot, error) {
-	return c.validate(data, false)
+	return c.validate(data, c.registry, false)
 }
 
 // ValidateCommitted is Validate for a caller who may not apply the config
 // file (every role but admin): it reads no included folder but those the
 // committed generation has scopes from.
 func (c *ConfigService) ValidateCommitted(data []byte) (*config.Snapshot, error) {
-	return c.validate(data, true)
+	return c.validate(data, c.registry, true)
 }
 
-func (c *ConfigService) validate(data []byte, committedOnly bool) (*config.Snapshot, error) {
+func (c *ConfigService) validate(data []byte, registry config.Registry, committedOnly bool) (*config.Snapshot, error) {
 	var previous []byte
 	if current, _ := c.Current(); current != nil {
 		previous = current.Normalized
 	}
 	inc := c.includes(previous)
 	inc.CommittedOnly = committedOnly
-	return config.ValidateFile(data, c.registry, inc)
+	return config.ValidateFile(data, registry, inc)
 }
 
 // includes resolves include paths against the config file's directory, as

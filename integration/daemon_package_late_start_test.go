@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/internal/extproc"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/protocol/examples/notes"
 )
@@ -131,6 +132,10 @@ func TestDaemonStartsAPackageThatFailedItsFirstStart(t *testing.T) {
 		}
 	}
 
+	if c := doctor("config"); c.Status != "warn" || c.Code != "disk_unchecked" || !slices.Equal(c.Items, []string{"notes", "runner"}) {
+		t.Fatalf("doctor on the config of packages that haven't started: %+v", c)
+	}
+
 	addr := listenerAddr.FindStringSubmatch(doctor("webhooks").Detail)
 	if addr == nil {
 		t.Fatal("no webhook listener")
@@ -218,6 +223,10 @@ func TestDaemonStartsAPackageThatFailedItsFirstStart(t *testing.T) {
 // killed and can't be started again. Until it can, doctor fails and says when
 // it stopped and why it isn't back, and neither the health endpoint nor the
 // extension list has it running. Once it is back, doctor says when.
+//
+// Its part of the config can't be checked meanwhile (#1619): doctor says that,
+// not that the config is wrong, without waiting for the package, and an apply
+// is refused.
 func TestDaemonSaysAPackageStoppedAndCannotStart(t *testing.T) {
 	if testing.Short() {
 		t.Skip("process drills")
@@ -247,12 +256,17 @@ func TestDaemonSaysAPackageStoppedAndCannotStart(t *testing.T) {
 		}
 		return h.Components["packages"], slices.ContainsFunc(listed, func(x client.ExtensionTitle) bool { return x.Name == "notes" && x.Running })
 	}
+	var disk client.Check
 	doctor := func() (c client.Check, item string) {
+		began := time.Now()
 		r, err := d.c.Doctor(ctx, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		c = check(r, "extensions")
+		if took := time.Since(began); took >= extproc.ValidateTimeout {
+			t.Fatalf("doctor took %s", took)
+		}
+		c, disk = check(r, "extensions"), check(r, "config")
 		if i := slices.IndexFunc(c.Items, func(i string) bool { return strings.HasPrefix(i, "notes ") }); i >= 0 {
 			item = c.Items[i]
 		}
@@ -263,6 +277,14 @@ func TestDaemonSaysAPackageStoppedAndCannotStart(t *testing.T) {
 	}
 	if c, item := doctor(); c.Status != "ok" || !strings.Contains(item, ": running, ") || !strings.Contains(item, ", 0 restart(s)") {
 		t.Fatalf("control: %q, %+v", item, c)
+	}
+	if disk.Code != "current" {
+		t.Fatalf("control: config %+v", disk)
+	}
+	cfg := lateConfig(service, true)
+	valid, err := d.c.ValidateConfig(ctx, cfg)
+	if err != nil || !valid.Valid {
+		t.Fatalf("control: validate: %+v %v", valid, err)
 	}
 
 	if err := os.Remove(gates[0]); err != nil {
@@ -275,6 +297,12 @@ func TestDaemonSaysAPackageStoppedAndCannotStart(t *testing.T) {
 	if c, item := doctor(); c.Status != "fail" || c.Code != "handshake_failed" || !strings.Contains(item, ": stopped at ") || !strings.Contains(item, " time(s); trying again at ") {
 		t.Fatalf("stopped: %q, %+v", item, c)
 	}
+	if disk.Status != "warn" || disk.Code != "disk_unchecked" || !slices.Equal(disk.Items, []string{"notes"}) {
+		t.Fatalf("stopped: config %+v", disk)
+	}
+	if _, err := d.c.ApplyConfig(ctx, cfg, valid.CandidateHash, "1", "while-stopped"); err == nil || !strings.Contains(err.Error(), "the notes extension isn't running or didn't answer") || strings.Contains(err.Error(), "rejected by") {
+		t.Fatalf("stopped: apply: %v", err)
+	}
 
 	if err := os.WriteFile(gates[0], nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -282,5 +310,8 @@ func TestDaemonSaysAPackageStoppedAndCannotStart(t *testing.T) {
 	d.until("the package back", 60*time.Second, func() bool { component, running := state(); return component == "ready" && running })
 	if c, item := doctor(); c.Status != "warn" || c.Code != "extension_restarted" || !strings.Contains(item, ": running, ") || !strings.Contains(item, ", 1 restart(s), 1 in the last hour, last at ") {
 		t.Fatalf("back: %q, %+v", item, c)
+	}
+	if disk.Code != "current" {
+		t.Fatalf("back: config %+v", disk)
 	}
 }

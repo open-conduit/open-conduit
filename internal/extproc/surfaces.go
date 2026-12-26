@@ -31,19 +31,49 @@ import (
 // rather than stalling it.
 const ValidateTimeout = 5 * time.Second
 
+// ErrUnasked is a validate call that got no answer: the extension isn't
+// running or didn't answer in time. It says nothing of the config object,
+// which is refused all the same.
+var ErrUnasked = errors.New("extproc: the extension could not be asked")
+
+// ask makes a validate call. Its error is the extension's own answer, or
+// ErrUnasked. A process that exited is waited for until ValidateTimeout after
+// it did, not for ValidateTimeout in every call: checking one config makes a
+// call for each object, and together they wait no longer than one would.
+func (r *Remote) ask(params protocol.ValidateParams, out any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), ValidateTimeout)
+	defer cancel()
+	patience := ValidateTimeout
+	if h := r.p.Health(); !h.Running && !h.Stopped.IsZero() {
+		patience -= r.p.o.Now().Sub(h.Stopped)
+	}
+	waiting, stop := context.WithTimeout(ctx, patience)
+	_, err := r.p.connection(waiting)
+	stop()
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrUnasked, err)
+	}
+	if err = r.p.Call(ctx, "validate", params, out); err != nil && !answered(err) {
+		return fmt.Errorf("%w: %w", ErrUnasked, err)
+	}
+	return err
+}
+
 // ErrInvalidConfig is the refusal a validator returns; the host never echoes
 // the extension's message into diagnostics.
 var ErrInvalidConfig = errors.New("extproc: the extension refused the config object")
 
 // Validator returns the config.Registry validator for one declared type of
-// kind protocol.Validate*. A refusal or a failed call (the process is down
-// or slow) refuses the object: an unvalidated config is never accepted.
+// kind protocol.Validate*. A refusal is ErrInvalidConfig. A call without an
+// answer (the process is down or slow) is ErrUnasked, which refuses the object
+// too: an unvalidated config is never accepted.
 func (r *Remote) Validator(kind, typ string) func(json.RawMessage, []string) error {
 	return func(config json.RawMessage, secretNames []string) error {
-		ctx, cancel := context.WithTimeout(context.Background(), ValidateTimeout)
-		defer cancel()
 		var out protocol.ValidateResult
-		if err := r.p.Call(ctx, "validate", protocol.ValidateParams{Kind: kind, Type: typ, Config: config, SecretNames: secretNames}, &out); err != nil {
+		if err := r.ask(protocol.ValidateParams{Kind: kind, Type: typ, Config: config, SecretNames: secretNames}, &out); err != nil {
+			if errors.Is(err, ErrUnasked) {
+				return err
+			}
 			// The package's own diagnostics (extension.ConfigError) pass
 			// through; any other refusal stays unexplained.
 			if ds := extension.ConfigDiagnostics(err); len(ds) > 0 {
@@ -187,16 +217,14 @@ func describeKey(kind, typ string, config json.RawMessage) string {
 
 // BindingCheck returns the binding check of a route handler declared with
 // binding: validate with kind binding. A refusal's message is the
-// package's reason, capped, which the binding_refused diagnostic shows; a
-// failed call is a refusal too, so an unreachable package never passes a
-// binding it was asked to check.
+// package's reason, capped, which the binding_refused diagnostic shows. A
+// call without an answer is ErrUnasked, an error too, so an unreachable
+// package never passes a binding it was asked to check.
 func (r *Remote) BindingCheck(handler string) func(extension.RouteBinding) error {
 	return func(b extension.RouteBinding) error {
-		ctx, cancel := context.WithTimeout(context.Background(), ValidateTimeout)
-		defer cancel()
-		err := r.p.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateBinding, Type: handler, Binding: protocol.WireBinding(b)}, nil)
-		if err == nil {
-			return nil
+		err := r.ask(protocol.ValidateParams{Kind: protocol.ValidateBinding, Type: handler, Binding: protocol.WireBinding(b)}, nil)
+		if err == nil || errors.Is(err, ErrUnasked) {
+			return err
 		}
 		if msg, ok := refusal(err); ok {
 			return errors.New(msg)
@@ -228,10 +256,8 @@ func (r *Remote) ExecutorResourceMode(name string) func(json.RawMessage) string 
 // for none or a failed call.
 func (r *Remote) ExecutorPlaybook(name string) func(json.RawMessage) string {
 	return func(config json.RawMessage) string {
-		ctx, cancel := context.WithTimeout(context.Background(), ValidateTimeout)
-		defer cancel()
 		var out protocol.ValidateResult
-		if err := r.p.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExecutorPlaybook, Type: name, Config: config}, &out); err != nil {
+		if err := r.ask(protocol.ValidateParams{Kind: protocol.ValidateExecutorPlaybook, Type: name, Config: config}, &out); err != nil {
 			return ""
 		}
 		return oneLine(out.Playbook)
@@ -243,10 +269,8 @@ func (r *Remote) ExecutorPlaybook(name string) func(json.RawMessage) string {
 // executor_probe, no argv for none or a failed call.
 func (r *Remote) ExecutorVersionProbe(name string) func(json.RawMessage) ([]string, []string) {
 	return func(config json.RawMessage) ([]string, []string) {
-		ctx, cancel := context.WithTimeout(context.Background(), ValidateTimeout)
-		defer cancel()
 		var out protocol.ValidateResult
-		if err := r.p.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExecutorProbe, Type: name, Config: config}, &out); err != nil || out.Probe == nil || len(out.Probe.Argv) == 0 {
+		if err := r.ask(protocol.ValidateParams{Kind: protocol.ValidateExecutorProbe, Type: name, Config: config}, &out); err != nil || out.Probe == nil || len(out.Probe.Argv) == 0 {
 			return nil, nil
 		}
 		return out.Probe.Argv, out.Probe.Env
@@ -258,10 +282,8 @@ func (r *Remote) ExecutorVersionProbe(name string) func(json.RawMessage) ([]stri
 // kind executor_needs, none for none or a failed call.
 func (r *Remote) ExecutorLaunchNeeds(name string) func(json.RawMessage) extension.SandboxNeeds {
 	return func(config json.RawMessage) extension.SandboxNeeds {
-		ctx, cancel := context.WithTimeout(context.Background(), ValidateTimeout)
-		defer cancel()
 		var out protocol.ValidateResult
-		if err := r.p.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExecutorNeeds, Type: name, Config: config}, &out); err != nil || out.Needs == nil {
+		if err := r.ask(protocol.ValidateParams{Kind: protocol.ValidateExecutorNeeds, Type: name, Config: config}, &out); err != nil || out.Needs == nil {
 			return extension.SandboxNeeds{}
 		}
 		return out.Needs.Extension()
@@ -274,11 +296,11 @@ func (r *Remote) ExecutorLaunchNeeds(name string) func(json.RawMessage) extensio
 // or a failed call is an error, so a binding is never stored unadapted.
 func (r *Remote) ExecutorFolderConfig(name string) func(json.RawMessage, string, bool) (json.RawMessage, error) {
 	return func(config json.RawMessage, folder string, resource bool) (json.RawMessage, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), ValidateTimeout)
-		defer cancel()
 		var out protocol.ValidateResult
 		p := protocol.ValidateParams{Kind: protocol.ValidateExecutorFolder, Type: name, Config: config, Folder: folder, Resource: resource}
-		if err := r.p.Call(ctx, "validate", p, &out); err != nil {
+		if err := r.ask(p, &out); errors.Is(err, ErrUnasked) {
+			return nil, err
+		} else if err != nil {
 			return nil, errors.New("the extension could not adapt the binding config to its folder")
 		}
 		if !json.Valid(out.Config) {
@@ -294,10 +316,8 @@ func (r *Remote) ExecutorFolderConfig(name string) func(json.RawMessage, string,
 // each warning is capped to one line.
 func (r *Remote) ExecutorWarnings(name string) func(json.RawMessage) []string {
 	return func(config json.RawMessage) []string {
-		ctx, cancel := context.WithTimeout(context.Background(), ValidateTimeout)
-		defer cancel()
 		var out protocol.ValidateResult
-		if err := r.p.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExecutor, Type: name, Config: config}, &out); err != nil {
+		if err := r.ask(protocol.ValidateParams{Kind: protocol.ValidateExecutor, Type: name, Config: config}, &out); err != nil {
 			return nil
 		}
 		var warnings []string
@@ -327,10 +347,8 @@ func oneLine(w string) string {
 }
 
 func (r *Remote) mode(p protocol.ValidateParams) string {
-	ctx, cancel := context.WithTimeout(context.Background(), ValidateTimeout)
-	defer cancel()
 	var out protocol.ValidateResult
-	if err := r.p.Call(ctx, "validate", p, &out); err != nil {
+	if err := r.ask(p, &out); err != nil {
 		return ""
 	}
 	return out.Mode
@@ -353,10 +371,8 @@ func (r *Remote) sites(typ string) bool {
 // passed.
 func (r *Remote) ResourceSite(typ string) func(json.RawMessage) bool {
 	return func(config json.RawMessage) bool {
-		ctx, cancel := context.WithTimeout(context.Background(), ValidateTimeout)
-		defer cancel()
 		var out protocol.ValidateResult
-		if err := r.p.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateResourceSite, Type: typ, Config: config}, &out); err != nil {
+		if err := r.ask(protocol.ValidateParams{Kind: protocol.ValidateResourceSite, Type: typ, Config: config}, &out); err != nil {
 			return true
 		}
 		return out.Site
@@ -366,15 +382,14 @@ func (r *Remote) ResourceSite(typ string) func(json.RawMessage) bool {
 // ResourceSandbox returns the sandbox check of a resource type declared
 // with sandbox: validate with kind resource_sandbox. A refusal's message is
 // the package's reason, capped, which the sandbox_workspace diagnostic
-// shows; a failed call is a refusal too, so an unreachable package never
-// passes a sandboxed workspace it was asked to check.
+// shows. A call without an answer is ErrUnasked, an error too, so an
+// unreachable package never passes a sandboxed workspace it was asked to
+// check.
 func (r *Remote) ResourceSandbox(typ string) func(json.RawMessage, string) error {
 	return func(config json.RawMessage, mode string) error {
-		ctx, cancel := context.WithTimeout(context.Background(), ValidateTimeout)
-		defer cancel()
-		err := r.p.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateResourceSandbox, Type: typ, Config: config, Mode: mode}, nil)
-		if err == nil {
-			return nil
+		err := r.ask(protocol.ValidateParams{Kind: protocol.ValidateResourceSandbox, Type: typ, Config: config, Mode: mode}, nil)
+		if err == nil || errors.Is(err, ErrUnasked) {
+			return err
 		}
 		if msg, ok := refusal(err); ok {
 			return errors.New(msg)
