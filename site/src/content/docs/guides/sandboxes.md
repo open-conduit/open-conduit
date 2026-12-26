@@ -205,7 +205,7 @@ Doctor's `docker` check runs for each Docker context and image your bindings use
 
 - the daemon is reachable and runs version 28 or later;
 - a file written in a container is owned by you;
-- the gateway image is present (if it's missing, the check says whether a pull is under way or why the last one failed);
+- the gateway image is present (if it's missing and Open Conduit will pull it before the next run, that is only a warning);
 - a container on a run's network can reach its gateway but can't resolve outside names or reach a port on your machine.
 
 Each failure names its fix. While any check fails, container bindings run nothing.

@@ -905,7 +905,8 @@ The `docker` check runs, for each context and image the enabled bindings use:
 - a server version of 28 or later;
 - a shared-path test, in which a container running as the operator writes a file into the provider's directory under the state directory the workspaces share, and the host checks its owner (a launch runs it on the run's records);
 - the gateway image present by digest (`gateway_unset`, `gateway_unpinned` or `gateway_missing`).
-  A missing one's detail says how it gets there: the provider is pulling it, or its last pull's error with the `docker pull` to run, or, with pulls off or a local image ID, what the operator does.
+  A missing one that the provider pulls itself, now or before the next run, is only a `warn`, and the preflight below doesn't run until it is there.
+  It is a `fail` when the last pull failed, pulls are off or the image is a local ID, and the detail says what the operator does.
   The check itself only looks;
 - the internal-network preflight, which makes a network as an execution's is made and probes from inside it.
   The probe must resolve `gateway`, must fail to resolve an outside name, and must not reach a port the host is listening on through `host.docker.internal`, the network's bridge address or the default bridge's.
@@ -916,7 +917,7 @@ The `docker` check runs, for each context and image the enabled bindings use:
 The check also counts the containers (gateways among them, and how many have stopped) and execution networks this daemon has made on each reachable context, with the `docker ps` that lists them.
 Reconcile removes those of ended and parked runs, so a count that grows run after run means that removal is failing, and the `containers` diagnostic says why.
 
-Any failure blocks the provider, on Docker Desktop as on anything else: a launch runs the same checks (a pass stands for ten minutes) and is refused as `sandbox_unavailable` when one fails.
+Any failure blocks the provider, on Docker Desktop as on anything else: a launch runs the same checks (a pass stands for ten minutes, or until doctor finds a problem) and is refused as `sandbox_unavailable` when one fails.
 
 When those pass, the check runs each binding's version probe in its image, when the executor gives one (`claude --version`, `codex --version`, `agy --version`), with no network, a read-only root, no capabilities, the operator's uid and gid and a scratch `/tmp` as its home.
 It runs once for each context, image and probe, with the `PATH` the executor's launches get.

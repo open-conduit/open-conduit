@@ -251,7 +251,8 @@ func Build() *sdk.Extension {
 // later; a file written under --user into a host directory (the
 // provider's own, under the state directory the workspaces share) owned by
 // the operator on the host; the gateway image there by digest; and the
-// internal-network preflight. Any failure blocks the provider. Then, for
+// internal-network preflight. Any failure blocks the provider; a missing
+// gateway image that the provider pulls itself is a warning. Then, for
 // each binding whose executor gave a version probe, it runs the probe in a
 // container from the binding's image, so an executor's program is checked
 // where the binding runs it; one that fails fails the check, naming the
@@ -287,7 +288,12 @@ func (x *provider) check(ctx context.Context, cfg protocol.CheckConfig) protocol
 		seen[u.context+"\x00"+u.image] = true
 		h := p.Health(ctx, u.context, u.image, x.dir, false)
 		out.Items = append(out.Items, h.Items...)
-		if h.Status != "ok" && out.OK {
+		switch {
+		case h.Status == "warn":
+			if out.Status == "ok" {
+				out.Status, out.Code = "warn", h.Code
+			}
+		case h.Status != "ok" && out.OK:
 			out.OK, out.Status, out.Code = false, "fail", h.Code
 		}
 		details = append(details, h.Detail)
