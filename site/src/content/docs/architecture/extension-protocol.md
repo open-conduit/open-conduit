@@ -1252,6 +1252,10 @@ With `run_environment`, `run.environment` answers an environment layer for each 
 - **Actions.**
   `work.actions` lists what a person may do on a scope or Work, and `work.act` authorises and plans one Event, which the host accepts under `core.action`.
   A provider goes by its package's name, or with `entry_named` by the name of its first entry on the scope, which its annotations' source takes too.
+- **What an action takes.**
+  `pattern` is a regular expression (RE2) the whole of any input the action takes matches.
+  When several extensions offer the same action, a command that names no provider, such as `open-conduit claim ENG-12`, goes to the one whose pattern matches.
+  The provider still checks the input.
 - **Actions that ask for a secret** (`secret`) are declared with manifest `secret_actions`.
   The web view stores the value with `PUT /v1/secrets/{name}` as that person and invokes the action with the name, and the host refuses any other input, so no value reaches the provider or an Event.
   A package that lists such an action without the declaration has its whole listing refused with `undeclared_secret_action`, which also refuses its invocations.

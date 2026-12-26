@@ -110,6 +110,10 @@
           "opening": {
             "type": "string"
           },
+          "pattern": {
+            "description": "A regular expression (RE2) the whole of any input the action takes matches. An action without one may take any input.",
+            "type": "string"
+          },
           "prompt": {
             "type": "string"
           },

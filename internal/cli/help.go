@@ -174,7 +174,7 @@ var helpGroups = []helpGroup{
   work wake ID --type T --delivery-id D --key-source S --key-external-id X [--revision N] [--schema S --data JSON] [--key K]`},
 		{"container", `  container attach ID [--stream]
                              attach to held Work's session in a container, as work attach does for Work that ran in one`},
-		{"claim", `  claim [SCOPE#]N [--scope S] [--entry NAME]   start work by hand on an issue, whatever its labels, or on an open PR a pull_requests route admits (the scope's claim action); SCOPE may be left out when only one scope offers a claim`},
+		{"claim", `  claim [SCOPE#]ITEM [--scope S] [--entry NAME]   start work by hand on an issue (12 on GitHub, ENG-12 on Linear or Jira), whatever its labels, or on an open PR a pull_requests route admits (the scope's claim action); SCOPE may be left out when only one scope's claim takes such an ITEM`},
 		{"actions", `  actions run PROVIDER ID (--scope S | --work W) [--input TEXT] [--opening TEXT] [--key K]   invoke one as the local operator`},
 		{"events", `  events skip ID [--reason TEXT] | events reroute ID [--reason TEXT]
   events emit --scope S --type T --delivery-id D [--key-source S --key-external-id X] [--work-id W] [--causation-id E] [--schema S --data JSON] [--key K]`},

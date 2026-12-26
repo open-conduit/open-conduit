@@ -48,7 +48,7 @@ func (a Actions) Actions(_ context.Context, t extension.ActionTarget) ([]extensi
 	case s.TrackPulls:
 		what, number = "a PR", "PR number"
 	}
-	return []extension.Action{{ID: ActionClaim, Label: "Claim " + what + " in " + s.Repo + " by hand", Prompt: number}}, nil
+	return []extension.Action{{ID: ActionClaim, Label: "Claim " + what + " in " + s.Repo + " by hand", Prompt: number, Pattern: "#?[0-9]+"}}, nil
 }
 
 func (a Actions) Invoke(ctx context.Context, c extension.ActionCall) (extension.ActionPlan, error) {

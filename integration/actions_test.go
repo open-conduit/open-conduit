@@ -122,6 +122,35 @@ func TestManagementActionOpening(t *testing.T) {
 	}
 }
 
+// patternProvider offers an action for each pattern, asking for input.
+type patternProvider struct {
+	approveProvider
+	patterns map[string]string
+}
+
+func (p patternProvider) Actions(context.Context, extension.ActionTarget) (out []extension.Action, err error) {
+	for id, pattern := range p.patterns {
+		out = append(out, extension.Action{ID: id, Label: "Take it", Prompt: "which", Pattern: pattern})
+	}
+	return out, nil
+}
+
+// An action's pattern reaches a client, and one no client could use is left
+// out without losing the action.
+func TestManagementActionPattern(t *testing.T) {
+	h := newManagementHarness(t)
+	h.actions = map[string]extension.ActionProvider{"fixture": patternProvider{patterns: map[string]string{
+		"keyed": "(?i:ENG)-[0-9]+", "broken": "ENG-(", "long": strings.Repeat("a", extension.MaxActionPattern+1)}}}
+	actions, err := h.operatorClient().Actions(context.Background(), client.ActionTarget{ScopeID: "ops"})
+	got := map[string]string{}
+	for _, a := range actions {
+		got[a.ID] = a.Pattern
+	}
+	if want := map[string]string{"keyed": "(?i:ENG)-[0-9]+", "broken": "", "long": ""}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("patterns: %v %v", got, err)
+	}
+}
+
 // panelProvider is approveProvider with panels on the ops scope: one with
 // buttons for a listed and an unlisted action, one over the limits, and a
 // second that repeats the first's ID.

@@ -676,14 +676,24 @@ test("an opening message reaches act only when given", async () => {
   const seen: (string | undefined)[] = [];
   const { provider: p } = await provider(
     reference({
-      list: () => [{ id: "decide", label: "Start", opening: "What first?" }],
+      list: () => [
+        {
+          id: "decide",
+          label: "Start",
+          prompt: "which",
+          pattern: "#?[0-9]+",
+          opening: "What first?",
+        },
+      ],
       act: (c) => {
         seen.push(c.opening);
         return { event: { type: "desk.decided" } };
       },
     }),
   );
-  assert.equal((await p.actions(on(open)))[0]?.opening, "What first?");
+  const [start] = await p.actions(on(open));
+  assert.equal(start?.opening, "What first?");
+  assert.equal(start?.pattern, "#?[0-9]+");
   const call = {
     target: on(open),
     action: "decide",

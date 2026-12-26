@@ -201,6 +201,7 @@ function action(a: Action): Action {
     label: a.label,
     ...(a.prompt ? { prompt: a.prompt } : {}),
     ...(a.choices?.length ? { choices: [...a.choices] } : {}),
+    ...(a.pattern ? { pattern: a.pattern } : {}),
     ...(a.detail ? { detail: a.detail } : {}),
     ...(a.awaited ? { awaited: true } : {}),
     ...(a.secret ? { secret: a.secret } : {}),

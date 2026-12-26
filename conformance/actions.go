@@ -33,7 +33,8 @@ var actionIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // CheckActions verifies, for an action provider:
 //   - listing is well-formed (stable ids, labels, no duplicates) and offers
-//     the action only where it is available;
+//     the action only where it is available, with a pattern, when it has one,
+//     that its valid input matches;
 //   - a granted invocation returns one Event of the expected family that
 //     carries only what a plan may (no identity, source or causation), and
 //     the same call plans the same Event, so a replay is safe;
@@ -57,7 +58,19 @@ func CheckActions(f ActionFixture) error {
 				return false, fmt.Errorf("duplicate action %q", a.ID)
 			}
 			seen[a.ID] = true
-			found = found || a.ID == f.Action
+			if a.ID != f.Action {
+				continue
+			}
+			found = true
+			if a.Pattern == "" {
+				continue
+			}
+			if _, err := regexp.Compile(a.Pattern); err != nil || a.Prompt == "" || len(a.Pattern) > extension.MaxActionPattern {
+				return false, fmt.Errorf("action %q has a pattern the host drops: %v", a.ID, err)
+			}
+			if !a.Takes(f.Input) {
+				return false, fmt.Errorf("action %q takes input %q, which its pattern doesn't match", a.ID, f.Input)
+			}
 		}
 		return found, nil
 	}

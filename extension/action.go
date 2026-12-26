@@ -2,6 +2,7 @@ package extension
 
 import (
 	"context"
+	"regexp"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -90,6 +91,14 @@ type Action struct {
 	Label   string
 	Prompt  string
 	Choices []string
+	// Pattern, when set with a Prompt, is a regular expression (RE2) the
+	// whole of any input the action takes matches, such as "#?[0-9]+". A
+	// person who names an action and not its provider or scope
+	// (`open-conduit claim ENG-12`) then reaches the one that takes what they
+	// gave. It promises nothing more: Invoke still checks the input. The host
+	// drops one that doesn't compile or is over MaxActionPattern bytes, and an
+	// action without one may take anything.
+	Pattern string
 	// Detail, when set, is what a person needs to decide (the question
 	// asked, or the call an approval is for), for a surface that shows the
 	// action away from the Work's own panels (a Slack prompt). Plain text,
@@ -121,6 +130,23 @@ type Action struct {
 	// that asks for a secret takes none. It is at most MaxActionOpening
 	// characters.
 	Opening string
+}
+
+// MaxActionPattern bounds an action's Pattern, in bytes.
+const MaxActionPattern = 2048
+
+// Takes reports whether input may be for a: it matches a's Pattern, or a has
+// none to say.
+func (a Action) Takes(input string) bool { return TakesInput(a.Pattern, input) }
+
+// TakesInput reports whether the whole of input matches an action's pattern.
+// One that is empty or doesn't compile says nothing, so any input may be.
+func TakesInput(pattern, input string) bool {
+	if pattern == "" {
+		return true
+	}
+	re, err := regexp.Compile(`\A(?:` + pattern + `)\z`)
+	return err != nil || re.MatchString(input)
 }
 
 // MaxActionOpening bounds an opening message, in characters (Unicode code

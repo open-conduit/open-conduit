@@ -14,13 +14,14 @@ import (
 // the operator, with input "yes". Each weakening drops one guarantee.
 type approver struct {
 	listAlways, grantStrangers, grantAnyInput, rawError, setsSource bool
+	pattern                                                         string
 }
 
 func (a approver) Actions(_ context.Context, t extension.ActionTarget) ([]extension.Action, error) {
 	if !a.listAlways && (t.Work == nil || t.Work.State.Terminal()) {
 		return nil, nil
 	}
-	return []extension.Action{{ID: "approve", Label: "Approve", Prompt: "type yes"}}, nil
+	return []extension.Action{{ID: "approve", Label: "Approve", Prompt: "type yes", Pattern: a.pattern}}, nil
 }
 
 func (a approver) Invoke(_ context.Context, c extension.ActionCall) (extension.ActionPlan, error) {
@@ -56,7 +57,9 @@ func approverFixture(p extension.ActionProvider) conformance.ActionFixture {
 }
 
 func TestReferenceActions(t *testing.T) {
-	conformance.RunActions(t, func() conformance.ActionFixture { return approverFixture(approver{}) })
+	for _, pattern := range []string{"", "yes|YES"} {
+		conformance.RunActions(t, func() conformance.ActionFixture { return approverFixture(approver{pattern: pattern}) })
+	}
 }
 
 func TestWeakenedActionProvidersAreRejected(t *testing.T) {
@@ -66,6 +69,8 @@ func TestWeakenedActionProvidersAreRejected(t *testing.T) {
 		"grants invalid input":     {grantAnyInput: true},
 		"unauthored refusal":       {rawError: true},
 		"sets host fields":         {setsSource: true},
+		"pattern misses its input": {pattern: "ye|s"},
+		"pattern isn't one":        {pattern: "yes("},
 	} {
 		if err := conformance.CheckActions(approverFixture(p)); err == nil {
 			t.Errorf("%s: accepted", name)

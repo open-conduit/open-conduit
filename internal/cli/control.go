@@ -11,11 +11,11 @@ import (
 	"os/signal"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // Operator controls added for engineering operation (03-05). Each is a thin
@@ -332,20 +332,17 @@ func (o *operator) reconcileScope(args []string) int {
 	return o.emit(c.ReconcileScope(cx, pos[0], rev, f.key()))
 }
 
-// claimRef is the claim syntax: [scope#]N, also #N.
-var claimRef = regexp.MustCompile(`^(?:([a-z][a-z0-9_-]{0,62})?#)?([0-9]{1,10})$`)
+// claimRef is the claim syntax: [scope#]ITEM, also #ITEM. What an item is
+// called (12, ENG-12) is the extension's to say, not this command's.
+var claimRef = regexp.MustCompile(`^(?:([a-z][a-z0-9_-]{0,62})?#)?([^\s#]{1,200})$`)
 
-// ParseClaim splits "scope#12", "#12" or "12".
-func ParseClaim(s string) (scope string, number int, ok bool) {
+// ParseClaim splits "scope#12", "#12", "12", "scope#ENG-12" or "ENG-12".
+func ParseClaim(s string) (scope, item string, ok bool) {
 	m := claimRef.FindStringSubmatch(strings.TrimSpace(s))
 	if m == nil {
-		return "", 0, false
+		return "", "", false
 	}
-	n, err := strconv.Atoi(m[2])
-	if err != nil || n <= 0 {
-		return "", 0, false
-	}
-	return m[1], n, true
+	return m[1], m[2], true
 }
 
 // ClaimAction is the scope action extensions offer for claiming an item
@@ -358,10 +355,16 @@ func providedBy(a client.Action, provider string) bool {
 	return provider == "" || a.Provider == provider || strings.HasSuffix(a.Provider, "/"+provider)
 }
 
+// taking are the actions that input may be for, by the patterns they give.
+func taking(actions []client.Action, input string) []client.Action {
+	return slices.DeleteFunc(slices.Clone(actions), func(a client.Action) bool { return !extension.TakesInput(a.Pattern, input) })
+}
+
 // InvokeNamed invokes action id on t through the provider named provider
-// (its full name or its last path segment), or the only provider that
-// offers the action when provider is empty. The extension authorises the
-// call and writes the Event; this only addresses it.
+// (its full name or its last path segment) or, when provider is empty, the
+// only one that offers the action, or the only one of several that takes such
+// an input. The extension authorises the call and writes the Event; this only
+// addresses it.
 func InvokeNamed(cx context.Context, c *client.Client, t client.ActionTarget, provider, id, input, key string) (client.ActionResult, error) {
 	actions, err := c.Actions(cx, t)
 	if err != nil {
@@ -377,21 +380,29 @@ func InvokeNamed(cx context.Context, c *client.Client, t client.ActionTarget, pr
 	if t.WorkID != "" {
 		where = "Work " + t.WorkID
 	}
+	if takes := taking(found, input); len(takes) > 0 {
+		found = takes
+	}
 	switch len(found) {
 	case 0:
 		return client.ActionResult{}, fmt.Errorf("%s offers no %s action%s", where, id, map[bool]string{true: "", false: " from " + provider}[provider == ""])
 	case 1:
 		return c.InvokeAction(cx, t, found[0].Provider, id, input, key)
 	}
-	return client.ActionResult{}, fmt.Errorf("%s has several %s actions; pass --entry with one of their providers", where, id)
+	var offers []string
+	for _, a := range found {
+		offers = append(offers, a.Provider+": "+a.Prompt)
+	}
+	return client.ActionResult{}, fmt.Errorf("%s has several %s actions (%s); pass --entry with one of their providers", where, id, strings.Join(offers, ", "))
 }
 
-// onlyClaimScope is the scope a claim of item n means when the operator
-// names none: the only enabled scope they may operate that offers a claim,
-// through provider when one is named. With several, item n could be any
-// one's, so the error names them and nothing is claimed.
-func onlyClaimScope(cx context.Context, c *client.Client, provider string, n int) (string, error) {
-	var offer []string
+// onlyClaimScope is the scope a claim of item means when the operator names
+// none: the only enabled scope they may operate that offers a claim, through
+// provider when one is named, or the only one of several whose claim takes such
+// an item. Otherwise the item could be any one's, so the error names them and
+// nothing is claimed.
+func onlyClaimScope(cx context.Context, c *client.Client, provider, item string) (string, error) {
+	var offer, takes, prompts []string
 	q := url.Values{"limit": {"200"}, "enabled": {"true"}, "may": {"operate"}}
 	for {
 		page, err := c.Scopes(cx, q)
@@ -403,8 +414,16 @@ func onlyClaimScope(cx context.Context, c *client.Client, provider string, n int
 			if err != nil {
 				return "", err
 			}
-			if slices.ContainsFunc(actions, func(a client.Action) bool { return a.ID == ClaimAction && providedBy(a, provider) }) {
-				offer = append(offer, sc.ID)
+			claims := slices.DeleteFunc(actions, func(a client.Action) bool { return a.ID != ClaimAction || !providedBy(a, provider) })
+			if len(claims) == 0 {
+				continue
+			}
+			offer = append(offer, sc.ID)
+			for _, a := range claims {
+				prompts = append(prompts, sc.ID+": "+a.Prompt)
+			}
+			if len(taking(claims, item)) > 0 {
+				takes = append(takes, sc.ID)
 			}
 		}
 		if page.NextCursor == "" {
@@ -412,24 +431,28 @@ func onlyClaimScope(cx context.Context, c *client.Client, provider string, n int
 		}
 		q.Set("cursor", page.NextCursor)
 	}
-	switch len(offer) {
-	case 0:
+	switch {
+	case len(offer) == 0:
 		return "", fmt.Errorf("no enabled scope you may operate offers a claim%s", map[bool]string{true: "", false: " from " + provider}[provider == ""])
-	case 1:
-		return offer[0], nil
+	case len(offer) == 1:
+		return offer[0], nil // whose extension says why, if it doesn't take the item
+	case len(takes) == 0:
+		return "", fmt.Errorf("no scope's claim takes %s (%s)", item, strings.Join(prompts, ", "))
+	case len(takes) == 1:
+		return takes[0], nil
 	}
-	return "", fmt.Errorf("several scopes offer a claim (%s); say which, for example open-conduit claim %s#%d", strings.Join(offer, ", "), offer[0], n)
+	return "", fmt.Errorf("several scopes offer a claim of %s (%s); say which, for example open-conduit claim %s#%s", item, strings.Join(takes, ", "), takes[0], item)
 }
 
 func (o *operator) claim(args []string) int {
 	f := newFlags("claim", "scope", "entry", "key")
 	pos, err := f.parse(args)
 	if err != nil || len(pos) != 1 {
-		return usageError(o.errOut, "expected claim [SCOPE#]N [--scope S] [--entry NAME]")
+		return usageError(o.errOut, "expected claim [SCOPE#]ITEM [--scope S] [--entry NAME]")
 	}
-	scope, n, ok := ParseClaim(pos[0])
+	scope, item, ok := ParseClaim(pos[0])
 	if !ok {
-		return usageError(o.errOut, "expected the number of an issue or PR, as N, #N or SCOPE#N")
+		return usageError(o.errOut, "expected an issue or PR, such as 12, #12, ENG-12 or SCOPE#12")
 	}
 	if scope == "" {
 		scope = f.get("scope")
@@ -441,11 +464,11 @@ func (o *operator) claim(args []string) int {
 	cx, cancel := ctx()
 	defer cancel()
 	if scope == "" {
-		if scope, err = onlyClaimScope(cx, c, f.get("entry"), n); err != nil {
+		if scope, err = onlyClaimScope(cx, c, f.get("entry"), item); err != nil {
 			return o.emit(nil, err)
 		}
 	}
-	return o.emit(InvokeNamed(cx, c, client.ActionTarget{ScopeID: scope}, f.get("entry"), ClaimAction, strconv.Itoa(n), f.key()))
+	return o.emit(InvokeNamed(cx, c, client.ActionTarget{ScopeID: scope}, f.get("entry"), ClaimAction, item, f.key()))
 }
 
 // actions lists or invokes the actions extensions offer on a scope or Work.
