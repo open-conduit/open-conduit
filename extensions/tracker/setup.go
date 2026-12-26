@@ -34,8 +34,8 @@ type ScopeSpec struct {
 	Namespace string
 	// Checkout is a git checkout for a work resource ("" means workspace-free).
 	Checkout string
-	// CodeHost optionally adds a code host (Bitbucket) to the scope: its
-	// connection, entry, route and the agent's tools.
+	// CodeHost optionally adds a code host (GitHub or Bitbucket) to the
+	// scope: its connection, entry, route and the agent's tools.
 	CodeHost *CodeHost
 	// Summary lines describe the choices.
 	Summary []string
@@ -57,6 +57,9 @@ type CodeHost struct {
 	// Entry is the code host's entry config (scope is filled in).
 	Entry      map[string]any
 	Operations []string
+	// WorkspaceOperations are granted besides when the agent has a git
+	// workspace.
+	WorkspaceOperations []string
 }
 
 // BitbucketOperations are the Bitbucket extension's tool operations (kept in
@@ -64,21 +67,87 @@ type CodeHost struct {
 // tracker packages cannot import the code host).
 var BitbucketOperations = []string{"bitbucket.context", "bitbucket.pr.list", "bitbucket.pr.view", "bitbucket.pr.create", "bitbucket.pr.comment", "bitbucket.pr.reply", "bitbucket.checks"}
 
-// BitbucketCodeHost is the Bitbucket Cloud code host for a tracker scope:
-// repo is workspace/slug, the PRs correlate with the tracker entry's issues
-// by its key prefixes, and issueRef is how a PR body refers to an issue.
-func BitbucketCodeHost(repo, username, token, connection, trackerNS string, keys []string, issueRef string) *CodeHost {
-	cfg := map[string]any{"username": username}
-	if username == "" {
+// GitHubOperations and GitHubWorkspaceOperations are the GitHub extension's
+// toolsets for Work tracked outside GitHub, and for its git (kept in step with
+// extensions/github.ToolsetPulls and ToolsetWorkspace as BitbucketOperations
+// are): a toolset brings the scope what a later release adds to it.
+var (
+	GitHubOperations          = []string{"@github.pulls"}
+	GitHubWorkspaceOperations = []string{"@github.workspace"}
+)
+
+// repoPattern is a repository as GitHub (owner/name) and Bitbucket
+// (workspace/slug) name it.
+var repoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+// CodeHost is the code host the flags name for the scope whose tracker entry
+// has the namespace trackerNS and reads keys, nil when they name none. refFor
+// is the tracker's (Kind.RefFor).
+func (f *SharedFlags) CodeHost(trackerNS string, keys []string, refFor func(key string) string) (*CodeHost, error) {
+	switch {
+	case f.GitHub != "" && f.Bitbucket != "":
+		return nil, SetupUsage("--github and --bitbucket are two places for an issue's pull request: give one")
+	case f.GitHub != "":
+		return f.gitHub()
+	case f.GitHubToken != "" || f.GitHubConnection != "":
+		return nil, SetupUsage("--github-token and --github-connection go with --github OWNER/REPO")
+	case f.Bitbucket != "":
+		return f.bitbucket(trackerNS, keys, refFor("{key}"))
+	}
+	return nil, nil
+}
+
+// gitHub is the GitHub code host: an entry for the repository that leaves its
+// issues alone. Its pull requests are the Work's that opened them, so it names
+// no tracker. The namespace is the scope's own, since a scope that works the
+// repository's issues (init github) has its plain one.
+func (f *SharedFlags) gitHub() (*CodeHost, error) {
+	if !repoPattern.MatchString(f.GitHub) {
+		return nil, SetupUsage("--github takes OWNER/REPO")
+	}
+	h := &CodeHost{Type: "github", Name: "code", Connection: f.GitHubConnection, ConnectionConfig: map[string]any{}, Secrets: map[string]string{"token": f.GitHubToken},
+		Entry:      map[string]any{"namespace": "github/github.com/" + f.GitHub + "/" + f.Scope, "repo": f.GitHub, "track_issues": false},
+		Operations: GitHubOperations, WorkspaceOperations: GitHubWorkspaceOperations}
+	if h.Connection == "" {
+		h.Connection = "github"
+	}
+	if h.Secrets["token"] == "" {
+		h.Secrets["token"] = "cmd:gh auth token"
+	}
+	if !RefPattern.MatchString(h.Secrets["token"]) {
+		return nil, SetupUsage("--github-token takes a reference (stored:NAME, keyring:NAME, file:NAME, env:VAR or cmd:COMMAND), never a token")
+	}
+	if !IDPattern.MatchString(h.Connection) {
+		return nil, SetupUsage("--github-connection must match [a-z][a-z0-9_-]*")
+	}
+	return h, nil
+}
+
+// bitbucket is the Bitbucket Cloud code host: its pull requests correlate with
+// the tracker entry's issues by its key prefixes, and issueRef is how a pull
+// request's body refers to one.
+func (f *SharedFlags) bitbucket(trackerNS string, keys []string, issueRef string) (*CodeHost, error) {
+	if !repoPattern.MatchString(f.Bitbucket) {
+		return nil, SetupUsage("--bitbucket takes workspace/slug")
+	}
+	if f.BitbucketToken == "" || !RefPattern.MatchString(f.BitbucketToken) {
+		return nil, SetupUsage("--bitbucket needs --bitbucket-token REF (stored:NAME, keyring:NAME, file:NAME, env:VAR or cmd:COMMAND)")
+	}
+	if f.BitbucketConnection != "" && !IDPattern.MatchString(f.BitbucketConnection) {
+		return nil, SetupUsage("--bitbucket-connection must match [a-z][a-z0-9_-]*")
+	}
+	cfg := map[string]any{"username": f.BitbucketUsername}
+	if f.BitbucketUsername == "" {
 		cfg = map[string]any{"auth": "bearer"}
 	}
+	connection := f.BitbucketConnection
 	if connection == "" {
 		connection = "bitbucket"
 	}
-	return &CodeHost{Type: "bitbucket", Name: "code", Connection: connection, ConnectionConfig: cfg, Secrets: map[string]string{"token": token},
-		Entry: map[string]any{"namespace": "bitbucket/" + strings.ToLower(repo), "repo": repo, "issue_ref": issueRef,
+	return &CodeHost{Type: "bitbucket", Name: "code", Connection: connection, ConnectionConfig: cfg, Secrets: map[string]string{"token": f.BitbucketToken},
+		Entry: map[string]any{"namespace": "bitbucket/" + strings.ToLower(f.Bitbucket), "repo": f.Bitbucket, "issue_ref": issueRef,
 			"tracker": map[string]any{"namespace": trackerNS, "keys": keys}},
-		Operations: BitbucketOperations}
+		Operations: BitbucketOperations}, nil
 }
 
 // ScopeConfig is the scope JSON.
@@ -87,6 +156,9 @@ func (g ScopeSpec) ScopeConfig() map[string]any {
 	connections := []string{g.Connection}
 	if g.CodeHost != nil {
 		ops = append(ops, g.CodeHost.Operations...)
+		if g.Checkout != "" {
+			ops = append(ops, g.CodeHost.WorkspaceOperations...)
+		}
 		connections = append(connections, g.CodeHost.Connection)
 	}
 	authOps := append([]string{"emit"}, ops...)
@@ -177,6 +249,7 @@ func (g ScopeSpec) Result() (extension.SetupResult, error) {
 // SharedFlags are the flags init linear and init jira share, as given.
 type SharedFlags struct {
 	Checkout, Scope, Token, Connection                                string
+	GitHub, GitHubToken, GitHubConnection                             string
 	Bitbucket, BitbucketUsername, BitbucketToken, BitbucketConnection string
 	NoWorkspace                                                       bool
 }
@@ -190,7 +263,10 @@ func (f *SharedFlags) Add(fs *flag.FlagSet, connection, service, scope string) {
 	fs.StringVar(&f.Scope, "scope", "", "the `ID` to give the scope this adds; left out, it is "+scope)
 	fs.StringVar(&f.Token, "token", "", "where to read the "+service+" token, never the token itself: a `REF` such as env:NAME or keyring:NAME; left out, init asks for the token and stores it")
 	fs.StringVar(&f.Connection, "connection", "", "the `ID` of the "+service+" connection to add, or to use if the config has it; left out, it is "+connection)
-	fs.StringVar(&f.Bitbucket, "bitbucket", "", "have agents open pull requests on the Bitbucket Cloud repository `WORKSPACE/SLUG`; without it they can't open any")
+	fs.StringVar(&f.GitHub, "github", "", "have agents open pull requests on the GitHub repository `OWNER/REPO`; without it or --bitbucket they can't open any")
+	fs.StringVar(&f.GitHubToken, "github-token", "", "with --github, where to read its token: a `REF`, as for --token; left out, it is the gh CLI's login")
+	fs.StringVar(&f.GitHubConnection, "github-connection", "", "with --github, the `ID` of the GitHub connection to add, or to use if the config has it; left out, it is github")
+	fs.StringVar(&f.Bitbucket, "bitbucket", "", "have agents open pull requests on the Bitbucket Cloud repository `WORKSPACE/SLUG` instead")
 	fs.StringVar(&f.BitbucketUsername, "bitbucket-username", "", "with --bitbucket, the `EMAIL` of the account its API token belongs to; left out, the token is an access token")
 	fs.StringVar(&f.BitbucketToken, "bitbucket-token", "", "with --bitbucket, where to read its token: a `REF`, as for --token")
 	fs.StringVar(&f.BitbucketConnection, "bitbucket-connection", "", "with --bitbucket, the `ID` of its connection; left out, it is bitbucket")
