@@ -312,3 +312,108 @@ func TestGitHubHoldCountsFromItsLastChange(t *testing.T) {
 		})
 	}
 }
+
+// A hold on a PR's checks is told how its head stands. When the head's checks
+// have finished more than once, that is the last result, not the first one
+// recorded for it (#1590).
+func TestGitHubHoldIsToldTheLastResultOfTheChecks(t *testing.T) {
+	fails := func(e *toolsEnv) { e.fake.SetCheck("h0", "test", "completed", "failure"); e.sync() }
+	passes := func(e *toolsEnv) { e.fake.SetCheck("h0", "test", "completed", "success"); e.sync() }
+	reruns := func(e *toolsEnv) { e.fake.RerunCheck("h0", "test"); e.sync() }
+	for name, c := range map[string]struct {
+		// before is what happens to the checks before the hold is set, and
+		// during while GitHub can't be read to register it.
+		before, during []func(*toolsEnv)
+		says           string
+	}{
+		"passed on a re-run": {before: []func(*toolsEnv){fails, reruns, passes}, says: "finished: passed"},
+		"failed on a re-run": {before: []func(*toolsEnv){passes, reruns, fails}, says: "finished: failed"},
+		"one result":         {before: []func(*toolsEnv){fails}, says: "finished: failed"},
+		"passed on a re-run after the hold was set":  {before: []func(*toolsEnv){fails}, during: []func(*toolsEnv){reruns, passes}, says: "finished: passed"},
+		"finished twice since the hold was set":      {during: []func(*toolsEnv){fails, reruns, passes}, says: "finished: passed"},
+		"finished twice since, and running again":    {during: []func(*toolsEnv){fails, reruns, passes, reruns}, says: "finished: passed"},
+		"finished twice since, then another push":    {during: []func(*toolsEnv){fails, reruns, passes, func(e *toolsEnv) { e.fake.PushPull(1, "h1"); e.sync() }}, says: "finished: passed"},
+		"finished twice since, then the PR's merge":  {during: []func(*toolsEnv){fails, reruns, passes, func(e *toolsEnv) { e.fake.MergePull(1); e.sync() }}, says: "finished: passed"},
+		"finished before the hold, and since pushed": {before: []func(*toolsEnv){fails}, during: []func(*toolsEnv){reruns, func(e *toolsEnv) { e.fake.PushPull(1, "h1"); e.sync() }}, says: "got a new push before its checks finished"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newToolsEnv(t)
+			if pr := e.fake.OpenPull("Feature", "", "feature", "h0", ghAlice); pr != 1 {
+				t.Fatalf("the PR is #%d", pr)
+			}
+			e.fake.SetCheck("h0", "test", "in_progress", "")
+			e.sync()
+			for _, happens := range c.before {
+				happens(e)
+			}
+			e.pass(time.Minute)
+			cond := "pr:1:checks"
+			n, held := e.heldClaim("Wave 2", "<!-- waitFor: "+cond+" -->")
+			why := ""
+			if c.during == nil {
+				why = e.registers(held.ID)
+			} else {
+				e.pass(time.Minute)
+				e.outage(n, held.ID, cond)
+				for _, happens := range c.during {
+					happens(e)
+				}
+				why = e.back(held.ID)
+			}
+			if !strings.Contains(why, "PR #1 "+c.says) {
+				t.Fatalf("release: %q", why)
+			}
+		})
+	}
+}
+
+// The same goes for a required check that reports late, once the head was said
+// to be missing it.
+func TestGitHubHoldIsToldOfARequiredCheckThatReportedLate(t *testing.T) {
+	e := newToolsEnv(t)
+	pr := e.fake.OpenPull("Feature", "", "feature", "h0", ghAlice)
+	e.fake.RequireChecks("main", "test", "deploy")
+	e.fake.SetCheck("h0", "test", "completed", "success")
+	e.pass(11 * time.Minute)
+	e.sync()
+	if n := e.countType(gh.TypeChecksMissing); n != 1 {
+		t.Fatalf("the missing check was recorded %d times", n)
+	}
+	e.fake.SetCheck("h0", "deploy", "completed", "success")
+	e.sync()
+	_, held := e.heldClaim("Wave 2", "<!-- waitFor: pr:"+itoa(pr)+":checks -->")
+	if why := e.registers(held.ID); !strings.Contains(why, "finished: passed") {
+		t.Fatalf("release: %q", why)
+	}
+}
+
+// A hold may read a result from GitHub before Open Conduit has recorded it. The
+// one recorded before it is out of date by then, so the hold waits for the
+// record of the new one, or for what overtakes it.
+func TestGitHubHoldOnAResultNotYetRecorded(t *testing.T) {
+	for name, c := range map[string]struct {
+		next func(*toolsEnv, int)
+		says string
+	}{
+		"recorded next":     {func(*toolsEnv, int) {}, "finished: passed"},
+		"pushed over first": {func(e *toolsEnv, pr int) { e.fake.PushPull(pr, "h1") }, "got a new push"},
+		"merged first":      {func(e *toolsEnv, pr int) { e.fake.MergePull(pr) }, "was merged"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newToolsEnv(t)
+			pr := e.fake.OpenPull("Feature", "", "feature", "h0", ghAlice)
+			e.fake.SetCheck("h0", "test", "completed", "failure")
+			e.sync()
+			_, held := e.heldClaim("Wave 2", "<!-- waitFor: pr:"+itoa(pr)+":checks -->")
+			e.fake.RerunCheck("h0", "test")
+			e.fake.SetCheck("h0", "test", "completed", "success")
+			e.tryHold(held.ID)
+			e.parked(held, "with only the earlier result recorded")
+			c.next(e, pr)
+			e.sync()
+			if why := e.runHold(held.ID); !strings.Contains(why, c.says) {
+				t.Fatalf("release: %q", why)
+			}
+		})
+	}
+}

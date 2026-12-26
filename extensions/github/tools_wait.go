@@ -54,9 +54,12 @@ type dependencyFilter struct {
 	// Past marks a hold's count of what is already recorded, from Since (when
 	// the hold was set) on: resolvedCond.countFrom. A PR's recorded versions
 	// don't say when they were pushed, so of those only Pushed counts, the
-	// head a push since then has given the PR ("" for none).
+	// head a push since then has given the PR ("" for none). A head's checks may
+	// have finished more than once, so of their results only Result counts, the
+	// delivery of the last ("" for none).
 	Past   bool   `json:"past,omitempty"`
 	Pushed string `json:"pushed,omitempty"`
+	Result string `json:"result,omitempty"`
 	// Item is the busy agent (busyItem) such a turn wait is on.
 	Item string `json:"item,omitempty"`
 }
@@ -100,10 +103,25 @@ func (f dependencyFilter) stale(e domain.Event) bool {
 	return f.Since != nil && e.OccurredAt.Before(*f.Since)
 }
 
+// notBefore has the filter count only from at on, when it counts from earlier.
+func (f *dependencyFilter) notBefore(at time.Time) {
+	if f.Since == nil || f.Since.Before(at) {
+		f.Since = &at
+	}
+}
+
 // pull is the PR e is about, when that is the one the filter names.
 func (f dependencyFilter) pull(e domain.Event) (p PullPayload, ok bool) {
 	ok = e.Data.Schema == SchemaPull && json.Unmarshal(e.Data.Data, &p) == nil && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo)
 	return p, ok
+}
+
+// result reports whether e is how the checks on the head the filter names
+// finished.
+func (f dependencyFilter) result(e domain.Event) bool {
+	var p ChecksPayload
+	return e.Type != TypeChecksPending && e.Data.Schema == SchemaChecks && json.Unmarshal(e.Data.Data, &p) == nil &&
+		p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo) && p.SHA == f.Head
 }
 
 // overtakes reports whether e, which is about the PR p, ends a wait for its
@@ -137,9 +155,7 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 	case "pr_checks":
 		// A result for the waited head, or what overtakes it.
 		if e.Data.Schema == SchemaChecks {
-			var p ChecksPayload
-			return json.Unmarshal(e.Data.Data, &p) == nil && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo) && p.SHA == f.Head &&
-				(!f.Past || !f.stale(e))
+			return f.result(e) && (!f.Past || e.DeliveryID == f.Result)
 		}
 		p, ok := f.pull(e)
 		return ok && f.overtakes(e, p)
@@ -207,12 +223,13 @@ func (r resolvedCond) deps() []extension.Dependency {
 // countFrom has a condition that waits for the next time something happens
 // also count what is recorded of it from set on, when its hold was set. The
 // hold may register long after that: GitHub couldn't be read, or an older
-// version of its issue woke it (#1557). pushed is as on dependencyFilter.
+// version of its issue woke it (#1557). pushed and result are as Pushed and
+// Result on dependencyFilter.
 //
 // It adds to what counts from now on rather than replacing it, since set is
 // GitHub's time and a turn or a job's run is timed by this host's clock: one
 // that ends once the hold has registered counts whatever the two clocks say.
-func (r *resolvedCond) countFrom(set time.Time, pushed string) {
+func (r *resolvedCond) countFrom(set time.Time, pushed, result string) {
 	for _, d := range r.deps() {
 		if !d.FromNow {
 			continue
@@ -221,10 +238,8 @@ func (r *resolvedCond) countFrom(set time.Time, pushed string) {
 		if d.Filter.Schema != "" {
 			_ = json.Unmarshal(d.Filter.Data, &f)
 		}
-		if f.Since == nil || f.Since.Before(set) {
-			f.Since = &set
-		}
-		f.Past, f.Pushed = true, pushed
+		f.notBefore(set)
+		f.Past, f.Pushed, f.Result = true, pushed, result
 		d.ID, d.FromNow, d.Filter = d.ID+"/since", false, filterPayload(f)
 		r.more = append(r.more, d)
 	}
@@ -395,7 +410,7 @@ func (t *Tools) resolveJob(ctx context.Context, b *bound, c Cond, set *time.Time
 	r.dep.ID, r.dep.Label, r.dep.AliasType = c.String(), c.String(), TypeDependencyMet
 	r.dep.SourceKey, r.dep.Types, r.dep.FromNow = key, types, true
 	if set != nil {
-		r.countFrom(*set, "")
+		r.countFrom(*set, "", "")
 	}
 	return r, nil
 }
@@ -407,7 +422,7 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Tim
 	if c.Kind == CondJob {
 		return t.resolveJob(ctx, b, c, set)
 	}
-	pushed := ""
+	pushed, result := "", ""
 	r := resolvedCond{cond: c}
 	issueSrc, codeSrc, scope, err := t.target(ctx, b, c)
 	if err != nil {
@@ -498,18 +513,22 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Tim
 					return r, err
 				}
 			}
+			// Only results from now count, never an earlier run's on the same
+			// head. An agent's wait on a head whose checks have finished is
+			// refused as met. A hold on one also counts the result the head has
+			// now, which is the next to be recorded if it isn't yet, and else
+			// the last one recorded since it was set.
+			f := dependencyFilter{Kind: "pr_checks", Repo: repo, Number: c.Number(), Head: head, Since: since}
 			r.dep.Types = []string{TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing, TypePullOpen, TypePullMerged, TypePullClosed}
-			r.dep.Filter = filterPayload(dependencyFilter{Kind: "pr_checks", Repo: repo, Number: c.Number(), Head: head, Since: since})
+			r.dep.FromNow, r.dep.Filter = true, filterPayload(f)
 			if finished && pushed == "" {
-				// Finished on this head: its result, in history, meets it
-				// (a hold keeps it; an agent's wait is refused as met).
-				// Earlier heads' pushes in history must not.
 				r.met = fmt.Sprintf("the checks on PR #%d have already finished (%s)", c.Number(), checksResult(o.Event.Type))
-				r.dep.Types = r.dep.Types[:4]
-			} else {
-				// Pending (perhaps re-run): only results from now count,
-				// never an earlier run's on the same head.
-				r.dep.FromNow = true
+				result = o.Event.DeliveryID
+			} else if set != nil {
+				f.notBefore(*set)
+				if result, err = t.lastResult(ctx, key, f); err != nil {
+					return r, err
+				}
 			}
 		default:
 			// The next turn of the PR's own agent ending in that state, not
@@ -587,9 +606,26 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Tim
 		}
 	}
 	if set != nil {
-		r.countFrom(*set, pushed)
+		r.countFrom(*set, pushed, result)
 	}
 	return r, nil
+}
+
+// lastResult is the delivery of the last result recorded on a PR's key for the
+// head f names, from f.Since on, "" for none.
+func (t *Tools) lastResult(ctx context.Context, key domain.CorrelationKey, f dependencyFilter) (delivery string, err error) {
+	err = storage.View(ctx, t.o.Store, t.o.Now(), func(tx storage.Tx) error {
+		delivery = ""
+		events, err := tx.CorrelationEvents(key, 0, 0)
+		for _, a := range slices.Backward(events) {
+			if f.result(a.Event) && !f.stale(a.Event) {
+				delivery = a.Event.DeliveryID
+				break
+			}
+		}
+		return err
+	})
+	return delivery, err
 }
 
 // recorded reports whether the host has accepted an observation's Event, whose
