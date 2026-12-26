@@ -1,6 +1,7 @@
 package inprocsdk_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -742,6 +743,39 @@ func TestLiveAndContainerAttachAreCarried(t *testing.T) {
 	defer x.live.mu.Unlock()
 	if x.live.attach.Work.ID != "work/1" || x.live.attach.Secrets["TOKEN"] != "s" || x.live.attach.Config.Schema != "operated.config.v1" {
 		t.Fatalf("attach request %+v", x.live.attach)
+	}
+}
+
+// A code reported on every pass is logged when it changes or comes back after
+// clearing, and not again while it stays the same (#1663).
+func TestReportIsLoggedOncePerChange(t *testing.T) {
+	x := &acme{}
+	b, err := inprocsdk.New(x, base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	b.LogTo(&log)
+	h := sdktest.New(t, b.Extension())
+	if _, err := h.Configure(context.Background(), protocol.ConfigureParams{}); err != nil {
+		t.Fatal(err)
+	}
+	x.mu.Lock()
+	report := x.host.Report
+	x.mu.Unlock()
+	for _, code := range []string{"", "restart_required", "restart_required", "restart_required", "restart_required,timer_failed", "restart_required,timer_failed", "restart_required", "", "", "restart_required", "restart_required"} {
+		report(code)
+	}
+	var got []string
+	for line := range strings.Lines(log.String()) {
+		var entry struct{ Msg, Code string }
+		if err := json.Unmarshal([]byte(line), &entry); err != nil || entry.Msg != "extension report" {
+			t.Fatalf("logged %q (%v)", line, err)
+		}
+		got = append(got, entry.Code)
+	}
+	if want := []string{"restart_required", "restart_required,timer_failed", "restart_required", "restart_required"}; !slices.Equal(got, want) {
+		t.Fatalf("logged %q, want %q", got, want)
 	}
 }
 

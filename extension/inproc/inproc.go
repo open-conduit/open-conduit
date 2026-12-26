@@ -177,8 +177,10 @@ type Host struct {
 	// to store. Names and safe codes only, never values. The host refuses
 	// any other binding, or a grant the binding doesn't offer.
 	UnresolvedBindingSecrets func(ctx context.Context, scope domain.ID, binding string, grants []string) ([]extension.UnresolvedSecret, error)
-	// Report records a safe diagnostic code for the extension (logged once
-	// per change; "" clears it).
+	// Report records a safe diagnostic code for the extension, so it may be
+	// called on every pass: it is logged once per change, and "" clears it.
+	// It reaches only the extension's log. What an operator has to act on
+	// belongs in a doctor check too (Checker), which can say what it is about.
 	Report func(code string)
 	// Nudge asks the host loop for an early pass, after the extension made
 	// something the loop acts on (an accepted Event, an armed timer).
