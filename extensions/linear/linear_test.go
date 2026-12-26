@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/open-conduit/open-conduit/extensions/linear"
 	"github.com/open-conduit/open-conduit/extensions/linear/lineartest"
 	"github.com/open-conduit/open-conduit/extensions/tracker"
+	"github.com/open-conduit/open-conduit/protocol"
 )
 
 const entry = `{"namespace":"linear/eng","scope":"eng","teams":["ENG"],"webhook_secret":"hook","transitions":{"claimed":"In Progress","review":"in review"}}`
@@ -474,5 +476,63 @@ func TestEnsureWebhookReplacesAHookScopedToOtherTeams(t *testing.T) {
 	}
 	if same, err := both.EnsureWebhook(context.Background(), url, "s3cret", ""); err != nil || same != again || len(f.Webhooks) != 2 {
 		t.Fatalf("restart: %s %v", same, err)
+	}
+}
+
+// A failed scan and a failed delivery say what happened, under a code of their
+// own, so the host records it: never the credential, nor what the service sent
+// beyond its own message.
+func TestFailedScanSaysWhy(t *testing.T) {
+	const token = "lin_api_s3cret"
+	var status int
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, strings.ReplaceAll(body, "CREDENTIAL", token+" "+r.Header.Get("Authorization")))
+	}))
+	defer srv.Close()
+	conn, err := linear.ParseConnection([]byte(`{"api_url":"` + srv.URL + `/graphql"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := linear.ParseExtension([]byte(entry), []string{"hook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := linear.NewClient(conn, s, func(context.Context, string) (string, error) { return token, nil }, linear.ClientOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := tracker.NewIngress(s.Settings, c, nil, tracker.IngressOptions{})
+	src := extension.Source{Namespace: "linear/eng", ScopeID: "eng"}
+	delivery := extension.Delivery{ID: "d1", ContentType: tracker.DeliveryContentType("linear"), Body: []byte(`{"id":"d1","event":"updated","issues":["ENG-1"]}`)}
+	for _, tc := range []struct {
+		name          string
+		status        int
+		body          string
+		code, message string
+	}{
+		{"a refused key", 401, `{"errors":[{"message":"bad key CREDENTIAL"}]}`, "credential_rejected", "linear refused the connection's credential; it may be wrong, expired or revoked"},
+		{"a refused key, as a GraphQL error", 400, `{"errors":[{"message":"bad key CREDENTIAL","extensions":{"code":"AUTHENTICATION_ERROR"}}]}`, "credential_rejected", "linear refused the connection's credential; it may be wrong, expired or revoked"},
+		{"no permission", 403, `{"errors":[{"message":"x","extensions":{"type":"forbidden","userPresentableMessage":"You need access to this team."}}]}`, "refused", "linear refused the request: You need access to this team."},
+		{"a proxy's error page", 502, `<html>proxy error CREDENTIAL</html>`, "http_502", "linear answered HTTP 502"},
+		{"its own failure", 500, `{"errors":[{"message":"internal CREDENTIAL"}]}`, "http_500", "linear answered HTTP 500"},
+		{"its own failure, on a 200", 200, `{"errors":[{"message":"internal CREDENTIAL"}]}`, "bad_answer", "linear gave an answer that could not be used: it reports errors of its own"},
+		{"a page that isn't JSON", 200, `<html>proxy error CREDENTIAL</html>`, "bad_answer", "linear gave an answer that could not be used: it is not the expected JSON"},
+		{"unreachable", 0, "", "unreachable", "linear could not be reached"},
+	} {
+		if status, body = tc.status, tc.body; status == 0 {
+			srv.Close()
+		}
+		_, scan := in.Reconcile(context.Background(), extension.Scan{Source: src})
+		_, push := in.Push(context.Background(), src, delivery)
+		for call, err := range map[string]error{"scan": scan, "delivery": push} {
+			if e := protocol.Encode(err); !e.Own || e.Code != tc.code || e.Message != tc.message {
+				t.Errorf("%s: a failed %s crossed as %+v (%v), want %s: %s", tc.name, call, e, err, tc.code, tc.message)
+			}
+		}
+		if tc.code == "credential_rejected" && !errors.Is(scan, tracker.ErrCredential) {
+			t.Errorf("%s: the cause is lost: %v", tc.name, scan)
+		}
 	}
 }
