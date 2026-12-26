@@ -273,18 +273,93 @@ func (e *unsavableError) Error() string {
 	return "git can't read all of the clone: " + e.why
 }
 
-// starved is git failing for want of something the machine may have again
-// later, which says nothing about the repository.
-var starved = regexp.MustCompile(`(?i)out of memory|cannot allocate memory|too many open files|resource temporarily unavailable|no space left|disk quota exceeded|input/output error`)
+// signOfDamage is a line in which git says that an object or a ref is missing or
+// damaged. A file it was kept from it can report in the same words (readable).
+var signOfDamage = regexp.MustCompile(`^(?:error|fatal|warning): (?:` + strings.Join([]string{
+	`object file .+ is empty`,
+	`(?:loose|packed) object .+ is corrupt`,
+	`inflate: data stream error.*`,
+	`unable to unpack [0-9a-f]+ header`,
+	`unable to read [0-9a-f]+`,
+	`unknown object type \d+ at offset \d+ in .+`,
+	`packfile .+ does not match index`,
+	`file .+ is far too short to be a packfile`,
+	`index file .+ is too small`,
+	`bad (?:tree )?object .+`,
+	`git show-ref: bad ref .+`,
+	`Could not read [0-9a-f]+`,
+	`Failed to traverse parents of commit [0-9a-f]+`,
+	`ignoring broken ref .+`,
+}, "|") + `)$`)
 
-// unreadable is err, which a git command in a clone failed with, as the
-// clone's own fault, unless git gave no answer or the machine is short of
-// something.
+// damaged reports whether what git wrote says that commits are past reading:
+// each line of it does. One that says anything else, of a format this git
+// doesn't know or a machine short of memory, may be the reason for the rest,
+// and can be put right.
+func damaged(said string) bool {
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(said), "\n") {
+		if signOfDamage.MatchString(line) {
+			found = true
+		} else if line != "error: pack-objects died" { // Of what it said before.
+			return false
+		}
+	}
+	return found
+}
+
+// unreadable is err, which a git command in a clone failed with, as an
+// unsavableError when git says why the commits are past reading.
 func unreadable(err error) error {
-	if err == nil || gitSilent(err) || starved.MatchString(err.Error()) {
+	var e *gitError
+	if !errors.As(err, &e) || e.code < 0 || !damaged(e.said) {
 		return err
 	}
 	return &unsavableError{keptUnreadable, firstLine(err.Error())}
+}
+
+// readable makes sure every file in the .git at dir can be opened. Git may say
+// no more of a pack it isn't allowed to open than that its commits are bad.
+func readable(dir string) error {
+	return filepath.WalkDir(dir, func(at string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return unlessMissing(err)
+		}
+		f, err := os.Open(at)
+		if err != nil {
+			return unlessMissing(err)
+		}
+		return f.Close()
+	})
+}
+
+// mend puts back what the .git at dir must have for git to take it for a
+// repository, so that the branches that are left can be saved, and returns
+// what was missing. HEAD is put on branch.
+func mend(dir, branch string) ([]string, error) {
+	var missing []string
+	for _, name := range []string{"objects", "refs"} {
+		if has, err := present(filepath.Join(dir, name)); err != nil {
+			return nil, err
+		} else if !has {
+			missing = append(missing, "its .git has no "+name)
+			if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+				return nil, err
+			}
+		}
+	}
+	head := filepath.Join(dir, "HEAD")
+	info, err := os.Lstat(head)
+	if unlessMissing(err) != nil {
+		return nil, err
+	}
+	if err != nil || info.Mode().IsRegular() && info.Size() == 0 {
+		missing = append(missing, "its .git has no HEAD")
+		if err := os.WriteFile(head, []byte("ref: refs/heads/"+branch+"\n"), 0o644); err != nil {
+			return nil, err
+		}
+	}
+	return missing, nil
 }
 
 // retainUnsavable retains a clone with commits that can't be saved, and logs
@@ -309,8 +384,9 @@ func isClone(l lease) bool {
 // commits no remote-tracking branch has, on any of its branches or on a
 // detached HEAD, are fetched into the checkout. Nil means nothing is lost by
 // removing the clone. An unsavableError means that what is lost can't be
-// helped. Any other error means git couldn't say, or the checkout didn't take
-// them, which someone can put right, so the clone must stay.
+// helped, which takes git's word that it is missing or damaged. Any other error
+// may be put right, by whoever has the checkout or the machine, so the clone
+// must stay.
 func (p *Provider) saveClone(ctx context.Context, l lease) error {
 	if why, err := notOwn(l.Path); err != nil {
 		return err
@@ -321,11 +397,15 @@ func (p *Provider) saveClone(ctx context.Context, l lease) error {
 		return nil
 	}
 	// Without a git directory there are no commits to keep.
-	if has, err := present(filepath.Join(l.Path, ".git")); err != nil || !has {
+	dir := filepath.Join(l.Path, ".git")
+	if has, err := present(dir); err != nil || !has {
+		return err
+	}
+	lost, err := mend(dir, l.Branch)
+	if err != nil {
 		return err
 	}
 	// A branch that can't be saved doesn't keep the others from it.
-	var lost []string
 	var refused []error
 	failed := func(err error) {
 		if e := (*unsavableError)(nil); errors.As(err, &e) {
@@ -334,7 +414,7 @@ func (p *Provider) saveClone(ctx context.Context, l lease) error {
 			refused = append(refused, err)
 		}
 	}
-	err := p.saveBranch(ctx, l)
+	err = p.saveBranch(ctx, l)
 	if gitSilent(err) {
 		return err
 	}
@@ -352,7 +432,7 @@ func (p *Provider) saveClone(ctx context.Context, l lease) error {
 		commit, ref, _ := strings.Cut(line, " ")
 		if !strings.HasPrefix(ref, "refs/heads/") {
 			// A warning, of a branch git can't read.
-			failed(unreadable(fmt.Errorf("git for-each-ref: %s", firstLine(line))))
+			failed(unreadable(&gitError{msg: "git for-each-ref: " + line, said: line}))
 			continue
 		}
 		if ref == "refs/heads/"+l.Branch {
@@ -391,9 +471,7 @@ func (p *Provider) saveClone(ctx context.Context, l lease) error {
 	if len(lost) == 0 {
 		return nil
 	}
-	// Git that fails in the checkout too, such as on the operator's own config,
-	// says nothing about the clone.
-	if _, err := p.git(ctx, l.Checkout, "for-each-ref", "--count=1"); err != nil {
+	if err := readable(dir); err != nil {
 		return err
 	}
 	return &unsavableError{keptUnreadable, strings.Join(lost, "; ")}

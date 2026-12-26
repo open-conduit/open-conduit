@@ -85,18 +85,36 @@ func TestRemovingALinkedCloneLeavesWhereItLeads(t *testing.T) {
 	}
 }
 
+// object is the path in the clone at dir of the file that holds one of its
+// objects, which can then be written.
+func object(t *testing.T, dir, name string) string {
+	t.Helper()
+	id := runGit(t, dir, "rev-parse", name)
+	path := filepath.Join(".git", "objects", id[:2], id[2:])
+	if err := os.Chmod(filepath.Join(dir, path), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// pack is the clone's one pack, or its index, which can then be written.
+func pack(t *testing.T, dir, ext string) string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(dir, ".git", "objects", "pack", "*."+ext))
+	if err != nil || len(found) != 1 {
+		t.Fatalf("packs %v, %v", found, err)
+	}
+	if err := os.Chmod(found[0], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return found[0]
+}
+
 // empty leaves a file of the clone's at dir with nothing in the object that
 // holds it, as a machine that lost power may.
 func empty(t *testing.T, dir, file string) {
 	t.Helper()
-	blob := runGit(t, dir, "rev-parse", file)
-	path := filepath.Join(dir, ".git", "objects", blob[:2], blob[2:])
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Truncate(path, 0); err != nil {
-		t.Fatal(err)
-	}
+	write(t, dir, object(t, dir, file), "")
 }
 
 const noCommit = "1234567890123456789012345678901234567890"
@@ -124,8 +142,28 @@ func TestUnreadableCloneIsSavedInPartThenRemoved(t *testing.T) {
 		"a file of another branch is empty": {"is empty", true, false, func(t *testing.T, dir string) {
 			empty(t, dir, "side:side")
 		}},
-		"no HEAD": {"not a git repository", false, false, func(t *testing.T, dir string) {
+		"a commit of another branch is corrupt": {"git bundle", true, false, func(t *testing.T, dir string) {
+			write(t, dir, object(t, dir, "side"), "not a commit")
+		}},
+		"the pack is cut short": {"does not match index", false, false, func(t *testing.T, dir string) {
+			runGit(t, dir, "gc", "-q")
+			path := pack(t, dir, "pack")
+			if err := os.Truncate(path, 200); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// The branches are all there, and need only a HEAD for git to see them.
+		"no HEAD": {"no HEAD", true, true, func(t *testing.T, dir string) {
 			rename(t, filepath.Join(dir, ".git", "HEAD"), filepath.Join(dir, ".git", "HEAD-gone"))
+		}},
+		"an empty HEAD": {"no HEAD", true, true, func(t *testing.T, dir string) {
+			write(t, dir, ".git/HEAD", "")
+		}},
+		"no objects": {"no objects", false, false, func(t *testing.T, dir string) {
+			rename(t, filepath.Join(dir, ".git", "objects"), filepath.Join(dir, "gone"))
+		}},
+		"no refs": {"no refs", false, false, func(t *testing.T, dir string) {
+			rename(t, filepath.Join(dir, ".git", "refs"), filepath.Join(dir, "gone"))
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -249,23 +287,110 @@ func TestCloneStaysWhileGitWorksNowhere(t *testing.T) {
 	f.wantBranches(before, map[string]string{"agent/work-w": own})
 }
 
-// Only git's own answer about the clone says its commits are past saving: not
-// git that gave none, or a machine that is short of something.
-func TestUnreadableIsOnlyTheClonesFault(t *testing.T) {
-	for msg, want := range map[string]bool{
-		"git rev-list: fatal: bad object refs/heads/gone":                                      true,
-		"git bundle: error: object file .git/objects/97/5fbec8 is empty":                       true,
-		"git bundle: fatal: Out of memory, malloc failed (tried to allocate 5 bytes)":          false,
-		"git bundle: error: open(\".git/objects/pack/x.pack\"): Too many open files":           false,
-		"git bundle: fatal: unable to create thread: Resource temporarily unavailable":         false,
-		"git bundle: fatal: packfile .git/objects/pack/x.pack cannot be mapped: No space left": false,
-	} {
-		var e *unsavableError
-		if got := errors.As(unreadable(&gitError{msg: msg, code: 128}), &e); got != want {
-			t.Errorf("%s: %v, want %v", msg, got, want)
+// A clone whose commits are whole stays however long this git can't read it, and
+// they are saved once it can.
+func TestIntactCloneStaysWhileGitCannotReadIt(t *testing.T) {
+	setting := func(key, value string) func(*testing.T, string) func() {
+		return func(t *testing.T, dir string) func() {
+			config := filepath.Join(dir, ".git", "config")
+			was := read(t, config)
+			runGit(t, filepath.Dir(dir), "config", "--file", config, "core.repositoryformatversion", "1")
+			runGit(t, filepath.Dir(dir), "config", "--file", config, key, value)
+			return func() { write(t, dir, ".git/config", was) }
 		}
-		if errors.As(unreadable(&gitError{msg: msg, code: -1, cause: context.Canceled}), &e) {
-			t.Errorf("%s: git gave no answer, so it says nothing of the clone", msg)
+	}
+	locked := func(find func(t *testing.T, dir string) string) func(*testing.T, string) func() {
+		return func(t *testing.T, dir string) func() {
+			if os.Geteuid() == 0 {
+				t.Skip("root opens a locked file")
+			}
+			path := find(t, dir)
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unlock := func() { _ = os.Chmod(path, info.Mode().Perm()) }
+			t.Cleanup(unlock)
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			return unlock
+		}
+	}
+	for name, alter := range map[string]func(t *testing.T, dir string) (putRight func()){
+		"an extension it doesn't know": setting("extensions.madeUp", "true"),
+		"a later format":               setting("core.repositoryformatversion", "9"),
+		"a later pack index": func(t *testing.T, dir string) func() {
+			runGit(t, dir, "gc", "-q")
+			path := pack(t, dir, "idx")
+			was := read(t, path)
+			if err := os.WriteFile(path, []byte(was[:7]+"\x09"+was[8:]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return func() { _ = os.WriteFile(path, []byte(was), 0o600) }
+		},
+		"a locked pack": locked(func(t *testing.T, dir string) string {
+			runGit(t, dir, "gc", "-q")
+			return pack(t, dir, "pack")
+		}),
+		"a locked commit": locked(func(t *testing.T, dir string) string { return filepath.Join(dir, object(t, dir, "HEAD")) }),
+		"a locked branch": locked(func(t *testing.T, dir string) string {
+			return filepath.Join(dir, ".git", "refs", "heads", "agent", "work-w")
+		}),
+		"locked branches": locked(func(t *testing.T, dir string) string { return filepath.Join(dir, ".git", "refs", "heads") }),
+		"a locked HEAD":   locked(func(t *testing.T, dir string) string { return filepath.Join(dir, ".git", "HEAD") }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			r, err := f.acquire(owner("w", "x"), cfg(map[string]any{"mode": "clone", "retain_failed_seconds": 3600}), "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			own := commitTo(t, r.Dir, "own")
+			before := f.branches()
+			putRight := alter(t, r.Dir)
+			for range 3 {
+				report, err := f.provider.Reconcile(t.Context(), func(context.Context, extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
+					return completed, nil
+				})
+				if err == nil || len(report.Attention) != 1 || report.Attention[0].Code != "cleanup_failed" || !exists(r.Dir) {
+					t.Fatalf("a clone git can't read: %+v, %v", report, err)
+				}
+				f.advance(48 * time.Hour)
+			}
+			putRight()
+			f.set("x", completed)
+			if report := f.reconcile(); report.Removed != 1 || exists(r.Dir) {
+				t.Fatalf("once it can: %+v", report)
+			}
+			f.wantBranches(before, map[string]string{"agent/work-w": own})
+		})
+	}
+}
+
+// Commits are past saving only when all that git says is that they are missing
+// or damaged.
+func TestDamaged(t *testing.T) {
+	const locked = "error: unable to open loose object 6ae5d4: Permission denied\n"
+	for said, want := range map[string]bool{
+		"fatal: bad object refs/heads/gone": true,
+		"error: object file .git/objects/97/5f is empty\nfatal: unable to read 975f\nerror: pack-objects died\n": true,
+		"":                         false,
+		"error: pack-objects died": false,
+		"error: git died of signal 9\nerror: pack-objects died":           false,
+		locked + "fatal: bad object refs/heads/main":                      false,
+		"fatal: bad object refs/heads/main\n" + locked:                    false,
+		"fatal: Out of memory, malloc failed (tried to allocate 5 bytes)": false,
+		"fatal: not a git repository: '.git'":                             false,
+		"fatal: unknown repository extension found:\n\tmadeup":            false,
+	} {
+		if got := damaged(said); got != want {
+			t.Errorf("%q: %v, want %v", said, got, want)
+		}
+		var e *unsavableError
+		if errors.As(unreadable(&gitError{msg: said, said: said, code: -1, cause: context.Canceled}), &e) {
+			t.Errorf("%q: git gave no answer, so it says nothing of the clone", said)
 		}
 	}
 }

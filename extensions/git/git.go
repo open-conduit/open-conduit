@@ -141,6 +141,8 @@ func (p *Provider) gitCommand(ctx context.Context, dir string, args ...string) (
 // which says nothing about what was asked.
 type gitError struct {
 	msg string
+	// said is all that git wrote, as it wrote it, for damaged to read.
+	said string
 	// code is git's exit code, -1 when it gave none of its own.
 	code int
 	// cause is what kept git from answering, nil when it answered.
@@ -152,7 +154,7 @@ func newGitError(ctx context.Context, name, out string, err error, env []string)
 	if msg == "" {
 		msg = err.Error()
 	}
-	e := &gitError{msg: fmt.Sprintf("git %s: %s%s", name, msg, authHint(msg, env)), code: -1, cause: err}
+	e := &gitError{msg: fmt.Sprintf("git %s: %s%s", name, msg, authHint(msg, env)), said: out, code: -1, cause: err}
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:

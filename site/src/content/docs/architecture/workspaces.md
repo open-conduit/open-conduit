@@ -123,12 +123,12 @@ A `clone` workspace is a repository of its own, so a sandbox can be given the wh
   A branch or `HEAD` whose commits the checkout already has adds nothing.
   Commits that only a tag, a stash or the reflog has are not saved.
   What happens when some can't be saved depends on why:
-  - **Git can't read them in the clone** (a commit or file is missing or damaged).
+  - **Git says they are missing or damaged in the clone.**
     Every branch it can read is saved.
     The clone is kept for `retain_failed_seconds` as `unreadable`, tried once more, then removed.
     Doctor's `resources` check lists it, and the git extension's log says which Work it was and what git couldn't read.
-  - **The checkout can't take them, or git gives no answer.**
-    The removal fails and is retried as `cleanup_failed` until it succeeds, so the clone stays until, say, the disk has room again or a branch in the way is renamed.
+  - **Anything else is in the way**, such as a branch in the checkout, a full disk, a file git isn't allowed to open, or a clone in a format this git doesn't know.
+    The removal fails and is retried as `cleanup_failed`, so the clone stays until someone puts that right.
 
   The sweep removes an orphaned clone (no lease) only when it has nothing unpushed on any branch.
 - **Host-side git never runs the clone's config.**
@@ -137,7 +137,7 @@ A `clone` workspace is a repository of its own, so a sandbox can be given the wh
   The git that serves a removed clone's commits to the checkout has none open either.
   The git directory is pinned to the clone's own `.git`, so a file the agent wrote can't point git at another repository's config.
   Its `status` ignores submodules.
-  A filter driver that can't be turned off makes the command fail, which leaves the clone unreadable.
+  A filter driver that can't be turned off makes the command fail, which leaves the clone unreadable, and so kept.
   Saving the commits fetches *from* the clone into the checkout, so the clone's side is `upload-pack`, which ignores repository-level hook config.
 - **Disk.**
   The [full-disk refusal](#disk-safety-and-the-spare-workspace-sweep) counts the checkout's whole object store as well as its files.
