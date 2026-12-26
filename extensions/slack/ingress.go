@@ -120,10 +120,12 @@ type threadMemo struct {
 	obs    []extension.Observation
 }
 
-// directMemo is a generation's listing of the app's direct messages.
+// directMemo is the direct messages a generation reads, and why Slack
+// wouldn't list the app's (unlistable), when it wouldn't.
 type directMemo struct {
 	scanID   string
 	channels []string
+	unread   []extension.UnreadItem
 }
 
 // pageMemo is the history page last read, or why Slack wouldn't return it
@@ -513,9 +515,10 @@ func (b *budget) take(obs []extension.Observation) (int, error) {
 // channel costs one history read per page. A page ends before it holds more
 // than the host accepts, inside a thread if need be. Slack has no snapshot
 // token: Complete certifies that every listing was read to its end within this
-// generation's window. A channel or thread Slack won't return is named in the
-// page's Unread and the rest are read (unreadable); any other failed read is an
-// error. Either way no absence is inferred.
+// generation's window. A channel or thread Slack won't return, or the list of
+// the app's direct messages, is named in the page's Unread and the rest are read
+// (unreadable, unlistable); any other failed read is an error. Either way no
+// absence is inferred.
 func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension.Snapshot, error) {
 	if err := g.checkSource(scan.Source); err != nil {
 		return extension.Snapshot{}, err
@@ -657,7 +660,9 @@ func (g *Ingress) nextChannel(ctx context.Context, scanID, after string, b *budg
 
 // nextDirect is the history cursor of the first direct message after
 // after (the first of all when empty), or done when there is none. The
-// DMs read are computed once per generation (directsFor).
+// DMs read are computed once per generation (directsFor). The page that comes
+// to the first of them names the list as unread if Slack refused it, each time
+// that page is asked for.
 func (g *Ingress) nextDirect(ctx context.Context, scanID, after string, b *budget) (cursor, bool, error) {
 	if !g.Settings().DirectMessages {
 		return cursor{}, true, nil
@@ -665,19 +670,20 @@ func (g *Ingress) nextDirect(ctx context.Context, scanID, after string, b *budge
 	g.mu.Lock()
 	memo := g.directs
 	g.mu.Unlock()
-	var list []string
-	if memo != nil && memo.scanID == scanID {
-		list = memo.channels
-	} else {
-		var err error
-		if list, err = g.directsFor(ctx, b); err != nil {
+	if memo == nil || memo.scanID != scanID {
+		list, unread, err := g.directsFor(ctx, b)
+		if err != nil {
 			return cursor{}, false, err
 		}
+		memo = &directMemo{scanID: scanID, channels: list, unread: unread}
 		g.mu.Lock()
-		g.directs = &directMemo{scanID: scanID, channels: list}
+		g.directs = memo
 		g.mu.Unlock()
 	}
-	for _, ch := range list {
+	if after == "" {
+		b.unread = append(b.unread, memo.unread...)
+	}
+	for _, ch := range memo.channels {
 		if IsDirect(ch) && ch > after {
 			return cursor{channel: ch, phase: phaseHistory}, false, nil
 		}
@@ -692,12 +698,15 @@ func (g *Ingress) nextDirect(ctx context.Context, scanID, after string, b *budge
 // person who ever wrote to the app. A listing longer than DirectPages
 // keeps what it read rather than failing the generation, so the watched
 // channels are still reconciled and live conversations still recovered;
-// DMs past the bound go unread and are recovered only by push.
-func (g *Ingress) directsFor(ctx context.Context, b *budget) ([]string, error) {
+// DMs past the bound go unread and are recovered only by push. So do those
+// no live Work owns when Slack refuses the listing, which unread then names.
+func (g *Ingress) directsFor(ctx context.Context, b *budget) (channels []string, unread []extension.UnreadItem, err error) {
 	listed, calls, _, err := g.c.DirectMessages(ctx, g.o.DirectPages)
 	b.units += calls
-	if err != nil {
-		return nil, err
+	if hole, ok := unlistable(err); ok {
+		listed, unread = nil, []extension.UnreadItem{hole}
+	} else if err != nil {
+		return nil, nil, err
 	}
 	seen := map[string]bool{}
 	var out []string
@@ -715,14 +724,14 @@ func (g *Ingress) directsFor(ctx context.Context, b *budget) ([]string, error) {
 	if g.o.ActiveThreads != nil {
 		active, err := g.o.ActiveThreads(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for ch := range active {
 			add(ch)
 		}
 	}
 	sort.Strings(out)
-	return out, nil
+	return out, unread, nil
 }
 
 // historyPage reads the page of a channel's history c names into b, and
@@ -960,6 +969,30 @@ func unreadable(channel, thread string, err error) (hole extension.UnreadItem, w
 	return hole, whole, true
 }
 
+// directList is the ID an unread listing of the app's direct messages has.
+const directList = "direct_messages"
+
+// unlistable names the app's direct messages when err is Slack refusing to
+// list them, and not about the token, the connection or Slack itself.
+func unlistable(err error) (hole extension.UnreadItem, ok bool) {
+	var refused *APIError
+	if !errors.As(err, &refused) {
+		return extension.UnreadItem{}, false
+	}
+	why, do := "", ""
+	switch refused.Code {
+	case "missing_scope", "invalid_types":
+		// Slack documents both for a type the token's scopes don't cover, and
+		// im is the only type asked for.
+		why, do = "the app lacks the scope to list its direct messages (im:read)", "reinstall it from the manifest (open-conduit init slack prints its URL)"
+	case "access_denied", "method_not_supported_for_channel_type":
+		why, do = "Slack won't let the app list its direct messages ("+refused.Code+")", "give it access"
+	default:
+		return extension.UnreadItem{}, false
+	}
+	return extension.UnreadItem{ID: directList, Code: refused.Code, Message: why + ": " + do + ", or turn direct_messages off"}, true
+}
+
 // Unread is what the last reconcile that ended couldn't read, of what the
 // entry still takes messages from.
 func (g *Ingress) Unread() []extension.UnreadItem {
@@ -969,7 +1002,8 @@ func (g *Ingress) Unread() []extension.UnreadItem {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.DeleteFunc(slices.Clone(g.unread), func(u extension.UnreadItem) bool {
-		return !g.Settings().Observes(strings.Split(u.ID, "/")[1])
+		// Turning direct_messages off takes a restart, which forgets the list.
+		return u.ID != directList && !g.Settings().Observes(strings.Split(u.ID, "/")[1])
 	})
 }
 

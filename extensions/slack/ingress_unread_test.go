@@ -242,6 +242,119 @@ func TestAnUnreadableThreadDoesNotStallAPacedScan(t *testing.T) {
 	}
 }
 
+// withoutListing are the manifest's scopes less im:read, as a token has them
+// when direct_messages is turned on and the app isn't reinstalled.
+func withoutListing() []string {
+	return append(slices.Clone(slack.BotScopes), "im:history")
+}
+
+// An app that may not list its direct messages still has its channels read,
+// and the direct messages live Work owns.
+func TestAnUnlistableDirectMessageCostsNoChannel(t *testing.T) {
+	f := newFixture(t, `,"direct_messages":{"anyone":true}`, slack.IngressOptions{})
+	f.fake.SetScopes(withoutListing())
+	f.fake.AddMember(dmAlice, alice)
+	f.fake.AddMember(dmBob, bob)
+	inChannel := f.fake.Post(chanA, alice, "a push missed this")
+	owned := f.fake.Post(dmAlice, alice, "live")
+	reply := f.fake.Reply(dmAlice, owned, alice, "a push missed this too")
+	unowned := f.fake.Post(dmBob, bob, "never listed")
+	f.active[dmAlice] = []string{owned}
+	f.sync()
+	got, err := f.generation(f.same)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{item(chanA, inChannel, inChannel), item(dmAlice, owned, reply)} {
+		if got.seen[id] != 1 {
+			t.Errorf("%s observed %d times, want once", id, got.seen[id])
+		}
+	}
+	if got.seen[item(dmBob, unowned, unowned)] != 0 {
+		t.Error("a direct message that couldn't be listed was read")
+	}
+	if len(got.unread) != 1 || got.unread[0].ID != "direct_messages" || got.unread[0].Code != "missing_scope" ||
+		!strings.Contains(got.unread[0].Message, "reinstall it from the manifest") || !strings.HasSuffix(got.unread[0].Message, ", or turn direct_messages off") {
+		t.Fatalf("unread %+v", got.unread)
+	}
+	if n := f.fake.Calls("users.conversations"); n != 1 {
+		t.Fatalf("a refused listing was asked for %d times in one generation", n)
+	}
+
+	// The next generation asks again.
+	f.fake.SetScopes(nil)
+	if got, err = f.generation(f.same); err != nil || len(got.unread) != 0 || got.seen[item(dmBob, unowned, unowned)] != 1 {
+		t.Fatalf("once the app may list them: %+v %v", got, err)
+	}
+}
+
+// The refusal is remembered for the generation: the page that came to it names
+// it each time it is asked for, and no page after it does.
+func TestAPageAskedForAgainStillNamesUnlistedDirectMessages(t *testing.T) {
+	f := newFixture(t, `,"direct_messages":{"anyone":true}`, slack.IngressOptions{})
+	f.fake.SetScopes(withoutListing())
+	owned := f.fake.Post(dmAlice, alice, "live")
+	f.active[dmAlice] = []string{owned}
+	f.sync()
+	ctx := context.Background()
+	scan := extension.Scan{Source: src}
+	named := 0
+	for i := 0; ; i++ {
+		page, err := f.in.Reconcile(ctx, scan)
+		if err != nil || i == 50 {
+			t.Fatalf("page %d: %+v %v", i, page, err)
+		}
+		if len(page.Unread) > 0 {
+			named++
+			// The host never got the answer, and asks again.
+			again, err := f.in.Reconcile(ctx, scan)
+			if err != nil || !slices.Equal(again.Unread, page.Unread) || again.NextCursor != page.NextCursor {
+				t.Fatalf("asked again: %+v %v, want %+v", again, err, page)
+			}
+		}
+		if page.Complete {
+			break
+		}
+		scan.ScanID, scan.Cursor, scan.Checkpoint = page.ScanID, page.NextCursor, page.Checkpoint
+	}
+	if named != 1 || f.fake.Calls("users.conversations") != 1 {
+		t.Fatalf("%d pages named the listing, which was asked for %d times", named, f.fake.Calls("users.conversations"))
+	}
+	if got := f.in.Unread(); len(got) != 1 {
+		t.Fatalf("doctor is given %+v", got)
+	}
+}
+
+// Slack refusing the listing names it. A fault of the token's, or of Slack's
+// own, fails the scan, as it does for a channel.
+func TestOnlyTheListingsOwnRefusalIsUnread(t *testing.T) {
+	for code, said := range map[string]string{
+		"missing_scope":  "the app lacks the scope to list its direct messages (im:read)",
+		"invalid_types":  "the app lacks the scope to list its direct messages (im:read)",
+		"access_denied":  "Slack won't let the app list its direct messages (access_denied)",
+		"internal_error": "",
+		"token_revoked":  "",
+		"no_permission":  "",
+	} {
+		t.Run(code, func(t *testing.T) {
+			f := newFixture(t, `,"direct_messages":{"anyone":true}`, slack.IngressOptions{})
+			f.fake.RefuseDirectList(code)
+			f.fake.Post(chanA, alice, "hello")
+			f.sync()
+			got, err := f.generation(f.same)
+			if said == "" {
+				if err == nil || len(got.unread) != 0 {
+					t.Fatalf("%+v, %v; want the scan to fail with %s", got, err, code)
+				}
+				return
+			}
+			if err != nil || len(got.unread) != 1 || got.unread[0].Code != code || !strings.HasPrefix(got.unread[0].Message, said) {
+				t.Fatalf("unread %+v %v", got.unread, err)
+			}
+		})
+	}
+}
+
 // The slack check names every channel the last scan couldn't read, not only
 // the first, until one reads it or the entry stops watching it.
 func TestDoctorNamesEachUnreadChannel(t *testing.T) {
@@ -284,5 +397,35 @@ func TestDoctorNamesEachUnreadChannel(t *testing.T) {
 	scan()
 	if c := l.doctor(); named() != "" || c.Code == "channels_unread" {
 		t.Fatalf("doctor after a whole scan: %+v", c)
+	}
+}
+
+// The slack check names direct messages it couldn't list until a scan can.
+func TestDoctorNamesUnlistedDirectMessages(t *testing.T) {
+	l := newLiveEntry(t)
+	l.fake.Join("C0A", bob)
+	l.configure(`,"direct_messages":{"anyone":true}`, "C0A")
+	const said = "the app lacks the scope to list its direct messages (im:read)"
+	for _, listed := range []bool{false, true} {
+		scopes := withoutListing()
+		if listed {
+			scopes = nil // the manifest's
+		}
+		l.fake.SetScopes(scopes)
+		scan := extension.Scan{Source: src}
+		for i := 0; ; i++ {
+			page, err := l.ingress(t).Reconcile(context.Background(), scan)
+			if err != nil || i == 50 {
+				t.Fatalf("page %d: %+v %v", i, page, err)
+			}
+			if page.Complete {
+				break
+			}
+			scan.ScanID, scan.Cursor, scan.Checkpoint = page.ScanID, page.NextCursor, page.Checkpoint
+		}
+		c := l.doctor()
+		if named := strings.Contains(strings.Join(c.Items, "\n"), said); named == listed || (c.Code == "channels_unread") == listed {
+			t.Fatalf("listed %v: doctor %+v", listed, c)
+		}
 	}
 }

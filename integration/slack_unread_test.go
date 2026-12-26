@@ -114,6 +114,52 @@ func TestSlackScanReadsPastAChannelItCannotRead(t *testing.T) {
 	}
 }
 
+// Direct messages turned on without reinstalling the app, so its token lacks
+// im:read, cost the channels nothing (#1577): a message no push delivered
+// starts its turn, and doctor says what to do.
+func TestSlackScanReadsPastDirectMessagesItCannotList(t *testing.T) {
+	e := newSlackEnv(t, `,"direct_messages":{"anyone":true}`, sl.IngressOptions{})
+	if res := e.scan(); !res.Complete {
+		t.Fatalf("first scan: %+v", res)
+	}
+	read := e.sourceStatus()
+
+	const dm = "D0ALICE"
+	e.fake.AddMember(dm, slAlice)
+	e.fake.SetScopes(sl.BotScopes)
+	missed := e.fake.Post(slChannel, slAlice, "is anybody there?")
+	unseen := e.fake.Post(dm, slAlice, "can I ask you something?")
+	e.sync()
+	if res := e.scan(); !res.Partial || len(res.Accepted) != 1 {
+		t.Fatalf("scan without im:read: %+v", res)
+	}
+	e.route()
+	if !e.owns(slChannel, missed) {
+		t.Fatal("the missed message in the channel got no turn")
+	}
+	if absent := e.events("core.ingress."); len(absent) != 0 {
+		t.Fatalf("the direct messages were taken as none: %+v", absent)
+	}
+	if s := e.sourceStatus(); s.Checkpoint != read.Checkpoint || s.LastError != "partial_snapshot" {
+		t.Fatalf("status: %+v, checkpoint was %s", s, read.Checkpoint)
+	}
+	items := strings.Join(e.scanCheck().Items, "\n")
+	for _, said := range []string{"direct_messages: the app lacks the scope to list its direct messages (im:read)", "reinstall it from the manifest", "or turn direct_messages off"} {
+		if !strings.Contains(items, said) {
+			t.Fatalf("doctor doesn't say %q: %s", said, items)
+		}
+	}
+
+	e.fake.SetScopes(nil) // the app is reinstalled
+	if res := e.scan(); !res.Complete || len(res.Accepted) != 1 {
+		t.Fatalf("scan once reinstalled: %+v", res)
+	}
+	e.route()
+	if !e.owns(dm, unseen) {
+		t.Fatal("the direct message missed in the meantime was never found")
+	}
+}
+
 // A revoked token is no one channel's fault: the scan fails, and accepts
 // nothing and names no channel.
 func TestSlackScanFailsOnARevokedToken(t *testing.T) {
