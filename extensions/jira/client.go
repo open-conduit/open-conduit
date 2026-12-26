@@ -753,7 +753,7 @@ var ErrNoTransition = errors.New("jira: no transition to that status from here")
 
 // Transition moves the issue to the named status (by the transition's target
 // status first, else by the transition's own name).
-func (c *Client) Transition(ctx context.Context, key, status string) error {
+func (c *Client) Transition(ctx context.Context, key, status string, record func(string) error) error {
 	if status == "" || c.dryRun {
 		return nil
 	}
@@ -770,23 +770,26 @@ func (c *Client) Transition(ctx context.Context, key, status string) error {
 	if err := c.do(ctx, http.MethodGet, path, nil, &res); err != nil {
 		return err
 	}
-	id := ""
+	id, lands := "", ""
 	for _, tr := range res.Transitions {
 		if strings.EqualFold(tr.To.Name, status) {
-			id = tr.ID
+			id, lands = tr.ID, tr.To.Name
 			break
 		}
 	}
 	if id == "" {
 		for _, tr := range res.Transitions {
 			if strings.EqualFold(tr.Name, status) {
-				id = tr.ID
+				id, lands = tr.ID, tr.To.Name
 				break
 			}
 		}
 	}
 	if id == "" {
 		return ErrNoTransition
+	}
+	if err := record(lands); err != nil {
+		return err
 	}
 	return c.do(ctx, http.MethodPost, path, map[string]any{"transition": map[string]string{"id": id}}, nil)
 }

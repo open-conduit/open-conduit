@@ -910,7 +910,7 @@ func (c *Client) workflowStates(ctx context.Context, team string) (map[string]ra
 var ErrNoState = errors.New("linear: the team has no such workflow state")
 
 // Transition moves the issue to the named workflow state of its team.
-func (c *Client) Transition(ctx context.Context, key, status string) error {
+func (c *Client) Transition(ctx context.Context, key, status string, record func(string) error) error {
 	if status == "" || c.dryRun {
 		return nil
 	}
@@ -930,6 +930,9 @@ func (c *Client) Transition(ctx context.Context, key, status string) error {
 	}
 	if issue.State != nil && issue.State.ID == target.ID {
 		return nil
+	}
+	if err := record(target.Name); err != nil {
+		return err
 	}
 	q := `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`
 	return c.query(ctx, q, map[string]any{"id": issue.ID, "input": map[string]any{"stateId": target.ID}}, nil)

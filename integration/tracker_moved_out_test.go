@@ -129,6 +129,39 @@ func TestTrackerReopeningAnIssueItselfStartsNoWork(t *testing.T) {
 	}
 }
 
+// A Jira entry's transitions can name a workflow's transition instead of the
+// status it leads to, which is what the issue and its history then say.
+func TestTrackerReopeningByATransitionsName(t *testing.T) {
+	for how, tell := range told {
+		for _, transitions := range []map[string]string{
+			{"claimed": "In Progress", "review": "Done", "building": "Move to To Do"},
+			{"claimed": "Move to In Progress", "review": "Move to Done", "building": "Move to To Do"},
+		} {
+			t.Run(how+"/review by "+transitions["review"], func(t *testing.T) {
+				s := &movesService{}
+				e, w := closedByReview(t, jiraFake, transitions, s)
+				key := e.f.key1
+				s.made = func() { e.push(key) }
+				for range 2 {
+					e.turn(w, key, domain.WorkReady, "building", "Done", "To Do")
+					tell(e, key)
+					e.only("moved back out", 1)
+					tell(e, key, e.f.comment(key, "Ada", "and another"))
+					e.news("commented on since", w, ".comment.human")
+					e.turn(w, key, domain.WorkReady, "review", "To Do", "Done")
+					tell(e, key)
+					e.news("closed again", w, ".issue.closed")
+				}
+				e.clock.Add(time.Minute)
+				e.f.move(key, "To Do")
+				reopened := e.clock.Now()
+				tell(e, key)
+				e.second(key, reopened)
+			})
+		}
+	}
+}
+
 // Someone reopening an issue that its agent's status closed starts new Work,
 // even in the status the agent's next one would have moved it to.
 func TestTrackerSomeoneReopensAnIssueItClosed(t *testing.T) {
@@ -165,15 +198,20 @@ type movesService struct {
 	hidden func(tracker.Reopen) bool
 }
 
-func (s *movesService) Transition(ctx context.Context, key, status string) error {
-	if s.drop {
-		s.drop = false
-		return &tracker.StatusError{Status: 502}
-	}
-	if s.sent != nil {
-		s.sent()
-	}
-	if err := s.Service.Transition(ctx, key, status); err != nil {
+func (s *movesService) Transition(ctx context.Context, key, status string, record func(string) error) error {
+	if err := s.Service.Transition(ctx, key, status, func(lands string) error {
+		if err := record(lands); err != nil {
+			return err
+		}
+		if s.drop {
+			s.drop = false
+			return &tracker.StatusError{Status: 502}
+		}
+		if s.sent != nil {
+			s.sent()
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	if s.made != nil {
@@ -196,9 +234,9 @@ func (s *movesService) History(ctx context.Context, key string) (tracker.History
 
 // closedByReview is a tracker by s whose one issue its agent's review has
 // closed, with a comment the agent has yet to answer.
-func closedByReview(t *testing.T, make func(*testing.T, *ghClock) *trackerFake, s *movesService) (*trEnv, domain.Work) {
+func closedByReview(t *testing.T, make func(*testing.T, *ghClock) *trackerFake, transitions map[string]string, s *movesService) (*trEnv, domain.Work) {
 	e := newTrackerEnv(t, func(t *testing.T, clock *ghClock) *trackerFake {
-		f := moving(make, backOut)(t, clock)
+		f := moving(make, transitions)(t, clock)
 		service := f.service
 		f.service = func(now func() time.Time) tracker.Service {
 			s.Service = service(now)
@@ -221,7 +259,7 @@ func TestTrackerWebhookBeatsTheAnswerToItsOwnReopening(t *testing.T) {
 	for name, make := range trackerKinds() {
 		t.Run(name, func(t *testing.T) {
 			s := &movesService{}
-			e, w := closedByReview(t, make, s)
+			e, w := closedByReview(t, make, backOut, s)
 			pushed := 0
 			s.made = func() { pushed++; e.push(e.f.key1) }
 			e.turn(w, e.f.key1, domain.WorkReady, "building", "Done", "In Progress")
@@ -243,7 +281,7 @@ func TestTrackerReopeningWhoseMoveFails(t *testing.T) {
 		for how, fail := range map[string]func(*movesService){"not made": func(s *movesService) { s.drop = true }, "answer lost": func(s *movesService) { s.lose = true }} {
 			t.Run(name+"/"+how, func(t *testing.T) {
 				s := &movesService{}
-				e, w := closedByReview(t, make, s)
+				e, w := closedByReview(t, make, backOut, s)
 				key := e.f.key1
 				x := e.startAttempt(w.ID)
 				e.finishAttempt(x, domain.WorkReady, &domain.TurnDeclaration{Status: "building"})
@@ -275,7 +313,7 @@ func TestTrackerSomeoneReopensAfterAMoveThatWasNotMade(t *testing.T) {
 	for name, make := range trackerKinds() {
 		t.Run(name, func(t *testing.T) {
 			s := &movesService{}
-			e, w := closedByReview(t, make, s)
+			e, w := closedByReview(t, make, backOut, s)
 			x := e.startAttempt(w.ID)
 			e.finishAttempt(x, domain.WorkReady, &domain.TurnDeclaration{Status: "building"})
 			s.drop = true
@@ -303,7 +341,7 @@ func TestTrackerSomeoneReopensAheadOfItsMove(t *testing.T) {
 	for name, make := range trackerKinds() {
 		t.Run(name, func(t *testing.T) {
 			s := &movesService{}
-			e, w := closedByReview(t, make, s)
+			e, w := closedByReview(t, make, backOut, s)
 			key := e.f.key1
 			var reopened time.Time
 			s.sent = func() {
@@ -331,7 +369,7 @@ func TestTrackerOwnReopeningTheHistoryDoesNotShow(t *testing.T) {
 		for how, late := range map[string]time.Duration{"late": 30 * time.Second, "never": 1000 * time.Hour} {
 			t.Run(name+"/"+how, func(t *testing.T) {
 				s := &movesService{}
-				e, w := closedByReview(t, make, s)
+				e, w := closedByReview(t, make, backOut, s)
 				// The service has its own time for the move.
 				key, made := e.f.key1, e.clock.Now().Add(time.Second)
 				s.sent = func() { e.clock.Add(time.Second) }
@@ -362,12 +400,38 @@ func TestTrackerOwnReopeningTheHistoryDoesNotShow(t *testing.T) {
 	}
 }
 
+// Someone who closes the issue again straight after the projector reopened it
+// has closed it, whether or not the history shows the reopening by then.
+func TestTrackerSomeoneClosesWhatItJustReopened(t *testing.T) {
+	for name, make := range trackerKinds() {
+		for _, hidden := range []bool{false, true} {
+			t.Run(name+"/hidden="+strconv.FormatBool(hidden), func(t *testing.T) {
+				s := &movesService{}
+				e, w := closedByReview(t, make, backOut, s)
+				key := e.f.key1
+				s.hidden = func(tracker.Reopen) bool { return hidden }
+				e.finishAttempt(e.startAttempt(w.ID), domain.WorkReady, &domain.TurnDeclaration{Status: "building"})
+				e.converge()
+				e.in("moved back out", key, "In Progress")
+				e.clock.Add(time.Second)
+				e.f.move(key, "Done")
+				for range 3 {
+					e.converge()
+					e.in("closed again by Ada", key, "Done")
+					e.sync()
+				}
+				e.only("closed again by Ada", 1)
+			})
+		}
+	}
+}
+
 // The projector's own reopening is still its own once the issue has a new key
 // in another team or project.
 func TestTrackerOwnReopeningOfAnIssueThatMoves(t *testing.T) {
 	for name, make := range trackerKinds() {
 		t.Run(name, func(t *testing.T) {
-			e, w := closedByReview(t, make, &movesService{})
+			e, w := closedByReview(t, make, backOut, &movesService{})
 			e.turn(w, e.f.key1, domain.WorkReady, "building", "Done", "In Progress")
 			e.clock.Add(time.Minute)
 			e.f.relocate(e.f.key1, "OPS-70")

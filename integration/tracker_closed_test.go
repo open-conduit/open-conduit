@@ -39,14 +39,20 @@ func (e *trEnv) claimed(key string) domain.Work {
 // issue must be in during, then in after.
 func (e *trEnv) turn(w domain.Work, key string, state domain.WorkState, status, during, after string) {
 	e.t.Helper()
+	pass := func() {
+		e.t.Helper()
+		if res := e.converge(); len(res.Codes) > 0 {
+			e.t.Fatalf("a pass on the turn that ends as %s failed: %v", status, res.Codes)
+		}
+	}
 	x := e.startAttempt(w.ID)
-	e.converge()
+	pass()
 	e.in("while the turn that ends as "+status+" runs", key, during)
 	e.finishAttempt(x, state, &domain.TurnDeclaration{Status: status})
-	e.converge()
+	pass()
 	e.in("after a turn that ended as "+status, key, after)
 	e.clock.Add(e.f.settings.VerifyInterval + time.Second)
-	e.converge()
+	pass()
 	e.in("verified after a turn that ended as "+status, key, after)
 }
 
@@ -127,8 +133,8 @@ type losingMoves struct {
 	lose bool
 }
 
-func (s *losingMoves) Transition(ctx context.Context, key, status string) error {
-	err := s.Service.Transition(ctx, key, status)
+func (s *losingMoves) Transition(ctx context.Context, key, status string, record func(string) error) error {
+	err := s.Service.Transition(ctx, key, status, record)
 	if s.lose {
 		s.lose = false
 		return &tracker.StatusError{Status: 502}

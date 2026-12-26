@@ -85,10 +85,12 @@ type projectionState struct {
 	Reopening *reopening  `json:"reopening,omitempty"`
 }
 
-// move is a workflow status an issue was moved to for a Work.
+// move is a workflow status an issue was moved to for a Work. Target is what
+// the entry's transitions called it, which in Jira may be a transition's name.
 type move struct {
 	Work   domain.ID `json:"work"`
 	Status string    `json:"status"`
+	Target string    `json:"target,omitempty"`
 }
 
 func sameStatus(a, b string) bool {
@@ -515,7 +517,7 @@ func (p *Projector) converge(ctx context.Context, key string, item projected, st
 		}
 	}
 	target := p.o.Settings.Transitions[state]
-	if target == "" || sameStatus(issue.Status, target) {
+	if target == "" || sameStatus(issue.Status, target) || next.Moved != nil && next.Moved.Target == target {
 		return next, false, nil
 	}
 	if next.Closed && (next.Moved == nil || item.work.State.Terminal() || item.stopped) {
@@ -525,32 +527,35 @@ func (p *Projector) converge(ctx context.Context, key string, item projected, st
 		// on only while its Work is still going.
 		return next, false, nil
 	}
+	var after time.Time
 	if next.Closed {
 		h, err := p.o.Service.History(ctx, item.issue)
 		if err != nil {
 			return next, false, err
 		}
-		next.Reopening = &reopening{Status: target, From: issue.Status, Made: p.o.Now().UTC()}
 		for _, r := range h.Reopens {
-			if r.At.After(next.Reopening.After) {
-				next.Reopening.After = r.At.UTC()
+			if r.At.After(after) {
+				after = r.At.UTC()
 			}
 		}
 	}
-	next.Moved = &move{Work: item.work.ID, Status: target}
-	st.Moved, st.Reopened, st.Reopening = next.Moved, next.Reopened, next.Reopening
-	if err := p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, key, st) }); err != nil {
-		return next, false, err
-	}
-	if err := p.o.Service.Transition(ctx, item.issue, target); err != nil {
+	if err := p.o.Service.Transition(ctx, item.issue, target, func(status string) error {
+		moved = true
+		if next.Closed {
+			next.Reopening = &reopening{After: after, Status: status, From: next.Moved, Made: p.o.Now().UTC()}
+		}
+		next.Moved = &move{Work: item.work.ID, Status: status, Target: target}
+		st.Moved, st.Reopened, st.Reopening = next.Moved, next.Reopened, next.Reopening
+		return p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, key, st) })
+	}); err != nil {
 		return next, false, err
 	}
 	if next.Reopening != nil {
 		made := *next.Reopening
-		made.From = ""
+		made.From = nil
 		next.Reopening = &made
 	}
-	return next, true, nil
+	return next, moved, nil
 }
 
 // Converge runs one bounded projection pass: labels and workflow statuses,

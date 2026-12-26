@@ -29,10 +29,10 @@ type reopening struct {
 	// After is the issue's last reopening before the move, by the service's
 	// clock, zero for none.
 	After time.Time `json:"after"`
-	// Status is where the move puts the issue. From is where the projector had
-	// it before, kept until the move is answered.
+	// Status is where the move puts the issue, as the history names it. From is
+	// the projector's move before it, kept until this one is answered.
 	Status string    `json:"status"`
-	From   string    `json:"from,omitempty"`
+	From   *move     `json:"from,omitempty"`
 	Made   time.Time `json:"made"`
 }
 
@@ -64,10 +64,9 @@ func (st *projectionState) settle(issue Issue, reopens []Reopen, now time.Time) 
 			return
 		}
 		st.Reopened = append(slices.Clone(st.Reopened), r.Made)
-	case r.From != "" && sameStatus(issue.Status, r.From) && st.Moved != nil:
-		// It wasn't made: the issue is where the projector's move before it
-		// put it.
-		st.Moved = &move{Work: st.Moved.Work, Status: r.From}
+	case r.From != nil && sameStatus(issue.Status, r.From.Status):
+		// It wasn't made: the issue is where the move before it put it.
+		st.Moved = r.From
 	}
 	st.Reopening = nil
 }
