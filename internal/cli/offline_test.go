@@ -60,6 +60,88 @@ func TestAStoppedOfflineCommandExitsAsOne(t *testing.T) {
 	}
 }
 
+// Only a signal ends an offline command. The time one takes grows with the
+// state, so one with a deadline is one that some state can never finish.
+func TestNoOfflineCommandHasATimeLimit(t *testing.T) {
+	for _, line := range []string{
+		"backup create b",
+		"backup verify b",
+		"backup restore b --to d",
+		"backup restore b --in-place",
+		"backup restore-replica db --to d",
+		"backup restore-replica db --in-place",
+		"backup list offsite",
+		"backup fetch offsite b d",
+		"backup prune offsite --keep 1",
+		"state check",
+		"config export --offline -",
+		"config apply --offline config.json",
+		"quiescence last-stop",
+		"quiescence last-stop --database-location l",
+		"quiescence release",
+		"quiescence release --database-location l",
+		"auth recover",
+		"serve --restore b",
+		"serve --restore-replica db",
+	} {
+		t.Run(line, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "config.json"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ran := 0
+			check := func(ctx context.Context) error {
+				ran++
+				if at, limited := ctx.Deadline(); limited {
+					t.Errorf("it would be ended at %s", at)
+				}
+				return ctx.Err()
+			}
+			backup := func(ctx context.Context) (BackupInfo, error) { return BackupInfo{}, check(ctx) }
+			replica := func(ctx context.Context) (ReplicaInfo, error) { return ReplicaInfo{}, check(ctx) }
+			stop := func(ctx context.Context) (LastStop, error) {
+				return LastStop{Stop: &client.QuiescenceStopRecord{}}, check(ctx)
+			}
+			var errOut bytes.Buffer
+			code := RunOperator("test", "none", strings.Fields(line), Env{
+				Getenv: func(k string) string { return map[string]string{"HOME": root}[k] }, Cwd: root,
+				Serve: func(ServeRequest) int { return 0 },
+				State: &StateOps{
+					Backup:         func(ctx context.Context, _, _, _ string, _ BackupOptions) (BackupInfo, error) { return backup(ctx) },
+					Verify:         func(ctx context.Context, _ string, _ RestoreOptions) (BackupInfo, error) { return backup(ctx) },
+					Restore:        func(ctx context.Context, _, _ string, _ RestoreOptions) (BackupInfo, error) { return backup(ctx) },
+					RestoreInPlace: func(ctx context.Context, _, _ string, _ RestoreOptions) (BackupInfo, error) { return backup(ctx) },
+					FetchBundle:    func(ctx context.Context, _, _, _ string, _ RestoreOptions) (BackupInfo, error) { return backup(ctx) },
+					RestoreReplica: func(ctx context.Context, _, _ string, _ ReplicaOptions) (ReplicaInfo, error) { return replica(ctx) },
+					RestoreReplicaInPlace: func(ctx context.Context, _, _ string, _ ReplicaOptions) (ReplicaInfo, error) {
+						return replica(ctx)
+					},
+					ListDestination: func(ctx context.Context, _ string, _ RestoreOptions) (DestinationBundles, error) {
+						return DestinationBundles{}, check(ctx)
+					},
+					PruneDestination: func(ctx context.Context, _ string, _ PruneOptions) (DestinationPrune, error) {
+						return DestinationPrune{}, check(ctx)
+					},
+					Check: func(ctx context.Context, _ string) (StateReport, error) { return StateReport{OK: true}, check(ctx) },
+					ExportConfig: func(ctx context.Context, _ string, _ StoreLocation) (StoredConfig, error) {
+						return StoredConfig{}, check(ctx)
+					},
+					ApplyConfig: func(ctx context.Context, _ string, _ StoreLocation, _ []byte, _ OfflineApply, _ func([]client.EndedWork)) (OfflineApplied, error) {
+						return OfflineApplied{}, check(ctx)
+					},
+					LastStop:        func(ctx context.Context, _ string) (LastStop, error) { return stop(ctx) },
+					LastStopIn:      func(ctx context.Context, _ StoreLocation) (LastStop, error) { return stop(ctx) },
+					ReleaseStop:     func(ctx context.Context, _ string) (LastStop, error) { return stop(ctx) },
+					ReleaseStopIn:   func(ctx context.Context, _ StoreLocation) (LastStop, error) { return stop(ctx) },
+					RecoverOperator: func(ctx context.Context, _, _ string) error { return check(ctx) },
+				}}, &bytes.Buffer{}, &errOut)
+			if code != 0 || ran != 1 {
+				t.Fatalf("exit %d, ran %d times: %s", code, ran, errOut.String())
+			}
+		})
+	}
+}
+
 // A signal during serve --restore is for the daemon it would start, even when
 // the restore finished.
 func TestASignalDuringServeRestoreStopsTheStart(t *testing.T) {

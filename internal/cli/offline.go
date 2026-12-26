@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -36,6 +35,10 @@ func (s stopSignal) Error() string { return "stopped by " + unix.SignalName(s.Si
 // dying with them on the disk, and emit then exits as a stopped command does.
 // First it removes what commands that couldn't do that have left, in the
 // temporary directory and in the directories in beside.
+//
+// Nothing else ends it. How long a command takes grows with the state, so a
+// fixed limit is one that some state outgrows, and a verify or restore could
+// then never finish. Whoever wants a limit sets one with a signal (timeout).
 func (o *operator) offline(beside ...string) (context.Context, context.CancelFunc) {
 	cx, end := untilStopped(context.Background())
 	o.stopped = func() (stopSignal, bool) {
@@ -44,8 +47,7 @@ func (o *operator) offline(beside ...string) (context.Context, context.CancelFun
 		return s, ok
 	}
 	o.clearLeftovers(beside)
-	cx, cancel := context.WithTimeout(cx, 30*time.Minute)
-	return cx, func() { cancel(); end() }
+	return cx, end
 }
 
 // untilStopped ends the context on the first signal to stop. The next one
