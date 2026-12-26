@@ -472,13 +472,13 @@ func TestShipmentOwedForALostBundleIsDropped(t *testing.T) {
 	}
 	d := start(dir)
 	owed := f.Clock.Now()
-	if !d.backups.shipDue.Equal(owed) || !d.backups.lostShipment.IsZero() {
-		t.Fatalf("with the bundle: due %v, lost %v", d.backups.shipDue, d.backups.lostShipment)
+	if !d.backups.shipDue.Equal(owed) || !d.backups.lostTaken.IsZero() {
+		t.Fatalf("with the bundle: due %v, lost %v", d.backups.shipDue, d.backups.lostTaken)
 	}
 	f.Clock.Advance(time.Minute)
 	d = start(t.TempDir())
-	if !d.backups.shipDue.IsZero() || !d.backups.lostShipment.Equal(owed) {
-		t.Fatalf("on an empty disk: due %v, lost %v, want nothing due and lost since %v", d.backups.shipDue, d.backups.lostShipment, owed)
+	if !d.backups.shipDue.IsZero() || !d.backups.lostTaken.Equal(owed) {
+		t.Fatalf("on an empty disk: due %v, lost %v, want nothing due and lost since %v", d.backups.shipDue, d.backups.lostTaken, owed)
 	}
 	q, err := d.quiescence(ctx)
 	if err != nil {
@@ -491,15 +491,15 @@ func TestShipmentOwedForALostBundleIsDropped(t *testing.T) {
 	// that the destinations are behind.
 	f.Clock.Advance(time.Minute)
 	d = start(t.TempDir())
-	if !d.backups.lostShipment.Equal(owed) {
-		t.Fatalf("after another restart: lost %v, want %v", d.backups.lostShipment, owed)
+	if !d.backups.lostTaken.Equal(owed) {
+		t.Fatalf("after another restart: lost %v, want %v", d.backups.lostTaken, owed)
 	}
 	// A shipment that lands everywhere clears it, across a restart too.
 	d.backups.targets = func() []shipTarget { return nil }
 	d.shipBundle(ctx, "conduit-none")
 	d = start(t.TempDir())
-	if !d.backups.lostShipment.IsZero() {
-		t.Fatalf("a landed shipment left the loss: %v", d.backups.lostShipment)
+	if !d.backups.lostTaken.IsZero() {
+		t.Fatalf("a landed shipment left the loss: %v", d.backups.lostTaken)
 	}
 }
 

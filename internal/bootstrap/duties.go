@@ -95,14 +95,19 @@ var hostDuties = []hostDuty{
 
 // dutyRecord is a durable duty's schedule. Deferred is when an overdue duty
 // was first put off at a start, so repeated starts can't put it off for ever.
-// Lost is when a backup shipment was owed for a bundle the backup directory
-// no longer held; it owes nothing, so it is no obligation, but doctor reports
-// it until a shipment lands.
+// Taken is when the bundle a backup shipment is owed for was taken. LostTaken
+// is when one the backup directory no longer held was; it owes nothing, so it
+// is no obligation, but doctor reports it until a shipment lands.
 type dutyRecord struct {
-	NextDue  time.Time `json:"next_due"`
-	LastRun  time.Time `json:"last_run,omitzero"`
-	Deferred time.Time `json:"deferred,omitzero"`
-	Lost     time.Time `json:"lost,omitzero"`
+	NextDue   time.Time `json:"next_due"`
+	LastRun   time.Time `json:"last_run,omitzero"`
+	Deferred  time.Time `json:"deferred,omitzero"`
+	Taken     time.Time `json:"taken,omitzero"`
+	LostTaken time.Time `json:"lost_taken,omitzero"`
+	// Lost is what versions before LostTaken stored for a loss: the
+	// shipment's NextDue, which after a failed upload was its next retry. It
+	// is read (bundleTimes) and never written.
+	Lost time.Time `json:"lost,omitzero"`
 }
 
 // dutyClock is the durable schedules, read through to storage on write. The
