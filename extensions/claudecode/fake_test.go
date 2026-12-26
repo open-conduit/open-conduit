@@ -28,7 +28,7 @@ import (
 // keeps it, and ends with a result whose totals are cumulative for the session
 // (0.50 USD and, by default, 10 uncached input, 5 output, 100 cache-read and 3
 // cache-write tokens per turn so far; FAKE_USAGE sets the four). The mode file
-// selects review, finished, limit, ratelimit, credit, badkey, error or wait (block until released);
+// selects review, finished, limit, ratelimit, credit, badkey, overloaded, down, timeout, cut, error or wait (block until released);
 // the tidy file, when there is one, is run before the turn ends; FAKE_PLAN is a
 // line it says before any turn ends;
 // the context file, the context its last main-thread call reports (1000 by
@@ -103,6 +103,13 @@ case "$mode" in
   credit) refuse 400 billing_error 'Credit balance is too low' ;;
   spendlimit) refuse 400 invalid_request 'API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.' ;;
   badrequest) refuse 400 invalid_request 'API Error: 400 messages: at least one message is required' ;;
+  overloaded) refuse 529 server_error 'API Error: 529 Overloaded' ;;
+  down) refuse 503 server_error 'API Error: 503 billing is down' ;;
+  timeout) refuse 408 unknown 'API Error: 408 Request Timeout' ;;
+  cut)
+    echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Connection dropped (ECONNRESET)"}]},"error":"server_error"}'
+    echo '{"type":"result","subtype":"success","is_error":true,"api_error":"connection_failed","api_error_status":null,"num_turns":1,"total_cost_usd":0,"session_id":"'"$session"'","result":"API Error: Connection dropped (ECONNRESET)"}'
+    exit 1 ;;
   badkey) refuse 401 authentication_failed 'Invalid API key · Fix external API key' ;;
   finished) state=finished ;;
   *) state=review ;;

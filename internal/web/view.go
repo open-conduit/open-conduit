@@ -137,11 +137,11 @@ func lifeOf(v workView, now time.Time) lifeView {
 	return l
 }
 
-// toneOf is how a run ended, for its colour. One a usage limit stopped is no
-// failure.
+// toneOf is how a run ended, for its colour. One a usage limit or an outage
+// stopped is no failure.
 func toneOf(r client.Run) string {
 	switch {
-	case r.State == "cancelled", r.UsageLimited():
+	case r.State == "cancelled", r.CarriesOn():
 		return "muted"
 	case r.State == "failed":
 		return "fail"
@@ -318,6 +318,8 @@ var coreWakes = map[string]string{
 	"core.work.source_moved": "Ended: its source moved to another scope",
 	"core.limit.held":        "Held at a usage limit",
 	"core.limit.released":    "Usage limit over",
+	"core.outage.held":       "Held for an outage",
+	"core.outage.released":   "Outage hold over",
 }
 
 // woke says what an Event of a type is, from the type's own words:

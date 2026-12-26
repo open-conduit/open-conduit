@@ -95,7 +95,9 @@ func TestStoryWithoutDescriptions(t *testing.T) {
 // failure before it what the next run to start came to.
 func TestFollowed(t *testing.T) {
 	const s = int64(1000)
-	fail, refused := stretch{A: 0, B: 10 * s, Tone: "fail"}, stretch{A: 40 * s, B: 41 * s, Refused: true}
+	fail, refused := stretch{A: 0, B: 10 * s, Tone: "fail"}, stretch{A: 40 * s, B: 41 * s, Refused: true, until: "a runner is free"}
+	unanswered := refused
+	unanswered.until = "the service answers"
 	for name, c := range map[string]struct {
 		runs []stretch
 		want []string
@@ -104,6 +106,7 @@ func TestFollowed(t *testing.T) {
 		"refused, and waiting":      {[]stretch{refused}, []string{""}},
 		"failed, refused, then run": {[]stretch{fail, refused, {A: 55 * s, B: 80 * s}}, []string{"It was tried again 45 seconds later, and that run finished.", "It was tried again 14 seconds later.", ""}},
 		"failed, and waiting":       {[]stretch{fail, refused}, []string{"It is to be tried again when a runner is free.", ""}},
+		"failed, then an outage":    {[]stretch{fail, unanswered}, []string{"It is to be tried again when the service answers.", ""}},
 	} {
 		followed(c.runs)
 		for i, r := range c.runs {

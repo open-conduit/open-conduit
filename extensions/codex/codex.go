@@ -239,6 +239,8 @@ type turnRecord struct {
 	// says of the plan before then is an earlier turn's, which may have signed
 	// in with another account. An older version recorded none.
 	StartedAt time.Time `json:"started_at,omitzero"`
+	// Service is what a sentence calls the provider the turn asks.
+	Service string `json:"service,omitempty"`
 }
 
 // workspaceRecord is the acquired resource's opaque lease reference and
@@ -335,6 +337,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 			// The binding's resource is misconfigured (a checkout that is
 			// not a work tree's root): every attempt would fail the same way.
 			return e.presetWith(ctx, rn, "workspace_unavailable", unavailable(err), true)
+		case errors.Is(err, extension.ErrOutage):
+			// The host holds the Work until the service answers.
+			return e.preset(ctx, rn, modelprovider.Unavailable, unavailable(err))
 		case err != nil || res.Dir == "" && !res.Unmade:
 			return e.preset(ctx, rn, "workspace_unavailable", unavailable(err))
 		}
@@ -481,7 +486,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	if err = writeJSON(filepath.Join(rn.records, specFile), spec); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Message: messageDigest(message), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asked: modelprovider.AskerOf(r.Work) != modelprovider.AskedByNobody, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true, StartedAt: in.StartedAt}
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Message: messageDigest(message), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asked: modelprovider.AskerOf(r.Work) != modelprovider.AskedByNobody, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true, StartedAt: in.StartedAt, Service: e.service(cfg, r)}
 	if err = writeJSON(filepath.Join(rn.records, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
@@ -547,7 +552,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	if err = cmd.Start(); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not start codex")
 	}
-	rn.pid, rn.done = cmd.Process.Pid, make(chan struct{})
+	rn.pid, rn.done, rn.answered = cmd.Process.Pid, make(chan struct{}), r.Answered
 	_ = writeJSON(filepath.Join(rn.records, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
 	go func() {
 		state, _ := cmd.Process.Wait()
@@ -826,7 +831,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		if r.Context.Container == nil || !errors.Is(err, os.ErrNotExist) || meta.Turn == nil {
 			return nil, extension.ErrNotAdoptable
 		}
-		found.epoch = epoch
+		found.epoch, found.answered = epoch, r.Answered
 		return e.reattach(ctx, r, state, found, meta, true)
 	}
 	if current, err := readLease(found.records); err != nil || current > epoch {
@@ -842,7 +847,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		rn = found
 	}
 	rn.mu.Lock()
-	rn.epoch = epoch
+	rn.epoch, rn.answered = epoch, r.Answered
 	rn.mu.Unlock()
 	e.mu.Unlock()
 	// adopt re-acknowledges the identical metadata under the new lease (the

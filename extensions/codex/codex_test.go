@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,7 +36,8 @@ func TestMain(m *testing.M) {
 // stdin and environment as call-N, stdin-N and env-N, starts thread-1 on a
 // fresh launch, waits on a fresh launch for FAKE_BARRIER when it is set (or
 // for its own removal, when a test ended without making it),
-// fails with FAKE_FAIL when set, fails a resumed launch before its turn starts,
+// writes FAKE_SAYS among its events first, fails with FAKE_FAIL when set, fails a
+// resumed launch before its turn starts,
 // once it has, or once its message is saved too with FAKE_FAIL_RESUMED "early",
 // "started" or "saved", and otherwise ends with FAKE_STATE (default
 // review) as the status its last message is, with the handoff "note N". The
@@ -84,6 +86,7 @@ if [ -n "$CODEX_HOME" ]; then
   printf '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"%s"}]}}\n' "$(sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' "$d/stdin-$n" | awk '{printf "%s\\n", $0}')" >> "$session"
 fi
 [ $resume = 1 ] && [ "$FAKE_FAIL_RESUMED" = saved ] && { echo "stream closed" >&2; exit 1; }
+[ -n "$FAKE_SAYS" ] && printf '%s\n' "$FAKE_SAYS"
 : > "$d/started-$n"
 if [ $resume = 0 ] && [ -n "$FAKE_BARRIER" ]; then
   while [ ! -e "$FAKE_BARRIER" ]; do [ -e "$0" ] || exit 1; sleep 0.02; done
@@ -449,8 +452,9 @@ func TestThreadWithoutATotal(t *testing.T) {
 }
 
 // TestProviderRefusals: what codex 0.164.0 says for each refusal. A brief
-// limit is retried on the runtime's delays, a usage limit waits, and what
-// only a person can fix says so and spends no retries.
+// limit is retried on the runtime's delays, a usage limit waits, a provider that
+// didn't answer is an outage, and what only a person can fix says so and spends
+// no retries.
 func TestProviderRefusals(t *testing.T) {
 	f := newFixture(t)
 	e := f.executor()
@@ -464,7 +468,15 @@ func TestProviderRefusals(t *testing.T) {
 		{"out of credit", "unexpected status 402 Payment Required: Insufficient credits, url: http://127.0.0.1/v1/responses", "no_credit", false, true},
 		{"bad key", "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-abcd1234., url: http://127.0.0.1/v1/responses", "auth", false, true},
 		{"usage limit", "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 5:46 PM.", "usage_limit", true, false},
-		{"server error", "unexpected status 503 Service Unavailable: billing is down, url: http://127.0.0.1/v1/responses", "error", false, false},
+		{"server error", "unexpected status 503 Service Unavailable: billing is down, url: http://127.0.0.1/v1/responses", "provider_unavailable", false, false},
+		{"overloaded", "unexpected status 529 <unknown status code>: Overloaded, url: http://127.0.0.1/v1/responses", "provider_unavailable", false, false},
+		{"timed out", "unexpected status 408 Request Timeout: slow, url: http://127.0.0.1/v1/responses", "provider_unavailable", false, false},
+		{"cut off", "stream disconnected before completion: error sending request", "provider_unavailable", false, false},
+		{"cut off mid-answer", "stream disconnected before completion: Transport error: network error: error decoding response body", "provider_unavailable", false, false},
+		{"at capacity", "Selected model is at capacity. Please try a different model.", "provider_unavailable", false, false},
+		{"stopped short", "stream disconnected before completion: Incomplete response returned, reason: content_filter", "error", false, false},
+		{"no such model", "unexpected status 404 Not Found: The model does not exist, url: http://127.0.0.1/v1/responses", "error", false, false},
+		{"another service's outage", "curl: (22) The requested URL returned error: 503", "error", false, false},
 		{"another error", "could not read billing/quota.go", "error", false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -476,6 +488,9 @@ func TestProviderRefusals(t *testing.T) {
 			if res.Outcome.Kind != domain.OutcomeFailed || d.Reason != c.reason || (res.RetryHint != nil) != c.hint || res.Permanent != c.permanent {
 				t.Fatalf("%+v, hint %v, permanent %v", res.Outcome, res.RetryHint, res.Permanent)
 			}
+			if (res.Outage != nil) != (c.reason == "provider_unavailable") || res.Outage != nil && res.Outage.Service != "OpenAI" {
+				t.Fatalf("outage %+v for %s", res.Outage, c.reason)
+			}
 			if explained := c.reason != "error" && c.reason != "usage_limit"; (d.Remedy != "") != explained || (d.Detail != "") != explained {
 				t.Fatalf("detail %q, remedy %q", d.Detail, d.Remedy)
 			}
@@ -483,6 +498,80 @@ func TestProviderRefusals(t *testing.T) {
 				t.Fatalf("the outcome holds the key: %+v", res.Outcome)
 			}
 		})
+	}
+}
+
+// steppedClock moves on by step each time it is read.
+func steppedClock(step time.Duration) func() time.Time {
+	var reads atomic.Int64
+	start := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+	return func() time.Time { return start.Add(time.Duration(reads.Add(1)) * step) }
+}
+
+const waitingForNetwork = `{"type":"error","message":"Reconnecting... waiting for network (Connection failed: error sending request)"}`
+
+// TestCodexWaitingForTheNetwork: codex waits for a provider it can't connect to
+// without end, so its turn is ended as an outage, and the next goes on in its
+// thread. One that got through meanwhile is left to finish.
+func TestCodexWaitingForTheNetwork(t *testing.T) {
+	f := newFixture(t)
+	barrier := filepath.Join(f.fake, "go")
+	env := map[string]string{"CODEX_HOME": filepath.Join(f.fake, "home"), "FAKE_SAYS": waitingForNetwork, "FAKE_BARRIER": barrier}
+	e := f.executorWith(func(o *codex.Options) { o.Now = steppedClock(5 * time.Second) })
+	r := request("work-n", "exec-n-1", f.config(nil, env))
+	r.Answered = func() { t.Error("it said the provider answered") }
+	res := run(t, e, r)
+	if d := data(t, res); res.Outcome.Kind != domain.OutcomeFailed || d.Reason != "provider_unavailable" || res.Outage == nil || res.Outage.Service != "OpenAI" {
+		t.Fatalf("%+v %s outage %+v", res.Outcome, res.Outcome.Data.Data, res.Outage)
+	}
+	if err := os.WriteFile(barrier, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res = run(t, e, request("work-n", "exec-n-2", f.config(nil, env))); res.Outcome.Kind != domain.OutcomeHandoff || res.Outage != nil {
+		t.Fatalf("one that got through: %+v outage %+v", res.Outcome, res.Outage)
+	}
+	if call := f.read("call-2"); !strings.HasPrefix(call, "exec\nresume\n") {
+		t.Fatalf("the next turn didn't go on in the thread:\n%s", call)
+	}
+}
+
+// TestCodexAnswered: the host hears that the provider answered while the turn
+// goes on, and a command that met another service's 503 is no outage of it.
+func TestCodexAnswered(t *testing.T) {
+	f := newFixture(t)
+	barrier := filepath.Join(f.fake, "go")
+	r := request("work-a", "exec-a", f.config(nil, map[string]string{"FAKE_BARRIER": barrier,
+		"FAKE_SAYS": `{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"curl: (22) The requested URL returned error: 503","exit_code":22}}`}))
+	answered := make(chan struct{}, 4)
+	r.Answered = func() { answered <- struct{}{} }
+	h, err := f.executor().Run(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type ended struct {
+		res extension.Result
+		err error
+	}
+	done := make(chan ended, 1)
+	go func() {
+		res, err := h.Wait(context.Background())
+		done <- ended{res, err}
+	}()
+	select {
+	case <-answered:
+	case got := <-done:
+		t.Fatalf("the turn ended first: %+v (%v)", got.res.Outcome, got.err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the host never heard")
+	}
+	if err = os.WriteFile(barrier, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-done; got.err != nil || got.res.Outcome.Kind != domain.OutcomeHandoff || got.res.Outage != nil {
+		t.Fatalf("%+v outage %+v (%v)", got.res.Outcome, got.res.Outage, got.err)
+	}
+	if len(answered) != 0 {
+		t.Fatal("it said so again")
 	}
 }
 

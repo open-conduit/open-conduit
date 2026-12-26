@@ -175,7 +175,7 @@ When each run happened, what triggered it and how it ended are never deleted.
 
 A failed job isn't retried automatically, because a job is often not safe to repeat (posting, deploying).
 Its next trigger is its retry.
-The exceptions are an executor that says when to try again, and an agent whose account is at its [usage limit](../execution-scheduling/#usage-limits), which carries on once that lifts.
+The exceptions are an executor that says when to try again, and a run stopped at its account's [usage limit](../execution-scheduling/#usage-limits) or by an [outage](../execution-scheduling/#outages), which carries on once that is over.
 Triggers that arrive meanwhile join that run.
 
 ### Detached long-running jobs

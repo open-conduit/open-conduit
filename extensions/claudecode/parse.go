@@ -511,10 +511,15 @@ func refusal(r *result, stdout string) (reason string, permanent bool) {
 	if f, ok := r.APIErrorStatus.(float64); ok {
 		status = int(f)
 	}
-	if status != 0 {
+	switch name := apiErrorName(stdout); {
+	case status != 0:
 		reason = modelprovider.Classify(status, text)
-	} else {
-		switch apiErrorName(stdout) {
+	case r.APIError == "connection_failed", name == "server_error", name == "overloaded":
+		// It couldn't connect, or the connection was cut off: claude has no
+		// status then.
+		reason = modelprovider.Unavailable
+	default:
+		switch name {
 		case "rate_limit":
 			reason = modelprovider.RateLimit
 		case "billing_error":

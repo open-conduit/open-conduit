@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -12,21 +13,29 @@ import (
 
 type opaqueBroker struct{ owner runtime.AttemptState }
 
-func (opaqueBroker) Acquire(context.Context, extension.ResourceRequest) (extension.Resource, error) {
-	return extension.Resource{}, nil
+func (b opaqueBroker) Acquire(context.Context, extension.ResourceRequest) (extension.Resource, error) {
+	return extension.Resource{Ref: string(b.owner.WorkID + "/" + b.owner.ExecutionID)}, nil
 }
 func (opaqueBroker) Lookup(context.Context, string) (extension.Resource, error) {
 	return extension.Resource{}, extension.ErrResourceNotFound
 }
 
-// TestProductionSchedulerResourceHook: core hands the host-bound broker to the
-// executor without inspecting it, gives none when the host binds none, and a
-// binding failure fails the attempt before any executor call.
+// TestProductionSchedulerResourceHook: the executor acquires through the
+// attempt's host-bound broker, has none when the host binds none, and a binding
+// failure fails the attempt before any executor call.
 func TestProductionSchedulerResourceHook(t *testing.T) {
 	f, executor := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
-	got := make(chan extension.ResourceBroker, 4)
+	got := make(chan string, 4)
 	executor.OnRun = func(ctx context.Context, r extension.RunRequest) (extension.RunHandle, error) {
-		got <- r.Context.Resources
+		acquired := "none"
+		if b := r.Context.Resources; b != nil {
+			res, err := b.Acquire(ctx, extension.ResourceRequest{})
+			if err != nil {
+				return nil, err
+			}
+			acquired = res.Ref
+		}
+		got <- acquired
 		if err := r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)}); err != nil {
 			return nil, err
 		}
@@ -53,11 +62,11 @@ func TestProductionSchedulerResourceHook(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if b, ok := (<-got).(opaqueBroker); !ok || b.owner.WorkID != bound || b.owner.ExecutionID == "" {
-		t.Fatalf("bound attempt got broker %#v", b)
+	if ref := <-got; !strings.HasPrefix(ref, string(bound)+"/") || ref == string(bound)+"/" {
+		t.Fatalf("bound attempt acquired %q", ref)
 	}
-	if b := <-got; b != nil {
-		t.Fatalf("attempt without a resource got %#v", b)
+	if ref := <-got; ref != "none" {
+		t.Fatalf("attempt without a resource acquired %q", ref)
 	}
 	before := len(executor.Runs)
 	a, err := s.Start(context.Background(), broken)

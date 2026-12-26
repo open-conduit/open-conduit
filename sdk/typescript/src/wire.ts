@@ -157,13 +157,16 @@ export type RetryStatus = Infer<typeof RetryStatus>;
 /**
  * What keeps a Work from starting, state.hold's answer (null for Work nothing
  * holds). kind is what placed the hold: usage_limit for Work whose account is
- * at its usage limit, budget, gate, admission or capacity, or absent for a
- * person's. With until, the Work is tried by itself then; without, something
- * else has to end the hold. resets_at is, for a usage limit, the reset the
- * provider gave, and for capacity when the cause ends, if who refused the
- * launch said. reason_code is, for capacity, that refusal's own word for why,
- * and detail its text, fit to show to the person who asked (reason is for an
- * operator); a refusal that named no code has neither.
+ * at its usage limit, outage for Work that a service it can't run without
+ * didn't answer, budget, gate, admission or capacity, or absent for a person's.
+ * With until, the Work is tried by itself then (for an outage, it or other Work
+ * held for it, and past while one is trying); without, something else has to end
+ * the hold. resets_at is, for a usage limit, the reset the provider gave, and
+ * for capacity when the cause ends, if who refused the launch said. reason_code
+ * is, for capacity, that refusal's own word for why, and detail its text, fit to
+ * show to the person who asked (reason is for an operator); a refusal that named
+ * no code has neither. An outage's are provider_unavailable and which service
+ * isn't answering.
  */
 export const HoldStatus = t.object(
   {
@@ -1936,8 +1939,9 @@ export type WorkKindTriggerResult = Infer<typeof WorkKindTriggerResult>;
 // executor.recover, or carries one on with executor.resume), observes it
 // through executor.wait on the handle the start returned, and drives it
 // with the controls the executor declares. The attempt persists its
-// continuity state through execution.persist_recovery, addressed by the run
-// ID of the call that started it.
+// continuity state through execution.persist_recovery, and says its account's
+// service has answered through execution.answered, both addressed by the run ID
+// of the call that started it.
 
 export const Lease = t.object(
   {
@@ -2076,6 +2080,14 @@ export const PersistRecoveryParams = t.object(
   open,
 );
 export type PersistRecoveryParams = Infer<typeof PersistRecoveryParams>;
+
+export const ExecutionAnsweredParams = t.object(
+  {
+    run_id: t.string(),
+  },
+  open,
+);
+export type ExecutionAnsweredParams = Infer<typeof ExecutionAnsweredParams>;
 
 /** What one segment of an attempt consumed, as its executor counts it (extension.Usage). */
 export const Usage = t.object(
@@ -2589,6 +2601,15 @@ export const UsageLimit = t.object(
 );
 export type UsageLimit = Infer<typeof UsageLimit>;
 
+/** Says the service a failed turn's account is with didn't answer (extension.Outage). */
+export const Outage = t.object(
+  {
+    service: t.optional(t.string()),
+  },
+  open,
+);
+export type Outage = Infer<typeof Outage>;
+
 /** One limit of a plan and how much of it is used (extension.PlanWindow). */
 export const PlanWindow = t.object(
   {
@@ -2624,6 +2645,7 @@ export const Result = t.object(
     retry_after: t.optional(t.boolean()),
     retry_reset_at: t.optional(t.string()),
     limit: t.optional(UsageLimit),
+    outage: t.optional(Outage),
     // How much of its account's plan the turn was told is used.
     plan: t.optional(PlanUsage),
     permanent: t.optional(t.boolean()),

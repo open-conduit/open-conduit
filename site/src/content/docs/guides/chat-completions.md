@@ -114,7 +114,9 @@ A figure that is missing isn't known. Neither is any limit when the check has no
 
 ## When the provider says no
 
-A rate limit or a provider outage ends the attempt. When the provider said when to come back (`Retry-After`), Open Conduit retries shortly after that time: seconds after it for a wait of seconds. If the retry fails too, the next one leaves two minutes past the time. Without a time, or on a timeout, it is an ordinary failure, retried on the runtime's retry delays (`settings.retry_delays_seconds`). A bad key or an unknown model fails at once without retrying: fix the config or the secret, then retry the Work. Nothing sleeps in the meantime, so a rate-limited provider holds no capacity.
+A provider that doesn't answer (no connection, a `408` or a `5xx`) doesn't fail the Work. It is held, spends no retry and [carries on by itself](../../architecture/execution-scheduling/#outages) once the provider answers.
+
+A rate limit ends the attempt. When the provider said when to come back (`Retry-After`), Open Conduit retries shortly after that time: seconds after it for a wait of seconds. If the retry fails too, the next one leaves two minutes past the time. Without a time, or on a timeout, it is an ordinary failure, retried on the runtime's retry delays (`settings.retry_delays_seconds`). A bad key or an unknown model fails at once without retrying: fix the config or the secret, then retry the Work. Nothing sleeps in the meantime, so a rate-limited provider holds no capacity.
 
 Each run keeps the conversation as its transcript artifact, and its data records every request's model, tokens and cost, where the provider reports one.
 

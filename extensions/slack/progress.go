@@ -170,7 +170,7 @@ type runView struct {
 	failure *failedRun
 	failed  bool
 	// held, set by syncReaction, is the hold the Work waits out, for a usage
-	// limit or for capacity (Projector.held).
+	// limit, for capacity or for an outage (Projector.held).
 	held *inproc.HoldStatus
 	// idle: the Work is ready, but with nothing to start on: its latest
 	// attempt handed back and has read everything.
@@ -767,6 +767,8 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 		pl.title = "Working"
 	case v.held != nil && v.held.Kind == inproc.HoldCapacity:
 		pl.title = "Waiting for a runner"
+	case v.held != nil && v.held.Kind == inproc.HoldOutage:
+		pl.title = clipRunes("Waiting: "+v.held.Detail, 150)
 	case v.held != nil:
 		pl.title = "Waiting for a usage limit to lift"
 	case v.failed:
@@ -1160,7 +1162,7 @@ func (p *Projector) message(ctx context.Context, v *runView) (changed int, settl
 		}
 	}
 	if st.State == IntentPosted && rec.Digest != d && !rec.Gone && (rec.Refused == nil || rec.Refused.Digest != d) {
-		err := p.o.Client.UpdateMessage(ctx, Update{Channel: rec.Channel, TS: st.TS, Text: pl.title, Blocks: raws(blocks)})
+		err := p.o.Client.UpdateMessage(ctx, Update{Channel: rec.Channel, TS: st.TS, Text: escape(pl.title), Blocks: raws(blocks)})
 		refused, isRefused := refusedBy(err)
 		switch {
 		case messageGone(err):

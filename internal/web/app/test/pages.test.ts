@@ -347,6 +347,15 @@ test("every state says what is happening and what to do", async () => {
   );
   has(limited, "action=carry-on", "binding=api");
   assert.ok(!text(limited).includes("No run starts until it is released"));
+  const outage = text(await page("outage"));
+  has(
+    outage,
+    `Held: Waiting for Anthropic to answer. Next try at ${clock(Date.parse("2026-10-28T12:09:00Z"), Date.parse("2026-10-28T12:00:00Z"))}.`,
+    "It signs in with claude-plan.",
+    "Release hold",
+    "Stopped: a service it needs didn't answer.",
+  );
+  assert.ok(!outage.includes("No run starts until it is released"));
   const idle = text(await page("idle"));
   has(
     idle,

@@ -25,4 +25,12 @@ const (
 	// time, because the account answered again, or because the Work signs in
 	// with another now.
 	EventLimitReleased = "core.limit.released"
+	// EventOutageHeld records Work held because a service it can't run
+	// without didn't answer.
+	EventOutageHeld = "core.outage.held"
+	// EventOutageReleased records an outage hold ending by itself: for the
+	// Work to try whether the service answers, because it does, because it has
+	// been away too long to wait for, or because the Work signs in with another
+	// account now.
+	EventOutageReleased = "core.outage.released"
 )

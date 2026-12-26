@@ -55,7 +55,7 @@ The last column names fields of the manifest's `provides`.
 | Wait targets | `target.resolve` | | `targets` |
 | Cross-scope authority | | `scope.authorize` | always |
 | Container segments | `segment.ended` | | `segment_end` |
-| Executors | `executor.run`, `executor.wait`, `executor.recover`, `executor.resume`, `executor.interrupt`, `executor.inject` | `execution.persist_recovery` | `executors`, and the capability for `resume`, `interrupt` and `inject` |
+| Executors | `executor.run`, `executor.wait`, `executor.recover`, `executor.resume`, `executor.interrupt`, `executor.inject` | `execution.persist_recovery`, `execution.answered` | `executors`, and the capability for `resume`, `interrupt` and `inject` |
 | [Executor controls](#public-executor-controls) | `executor.stop`, `executor.forget`, `executor.sweep`, `executor.attach`, `executor.container_attach`, `executor.interactive_launch`, `executor.taken_in`, `executor.account`, `executor.live`, `executor.continuity`, `executor.clear_continuity` | `executor.known` (with `sweep`) | the control of that name |
 | Workspaces for executors | | `resource.acquire`, `resource.lookup` | executor capability `workspace` |
 | Confinement for executors | | `sandbox.plan`, `sandbox.adopt`, `container.launch`, `container.adopt`, `container.reattach` | executor capabilities `sandbox`, `container` |
@@ -160,6 +160,7 @@ What would reverse the decision: a need for very high-throughput streaming, or a
 | `resource_not_found` | The owner has no such lease. |
 | `resource_version` | The version to make a resource at no longer exists. Nothing was made. |
 | `resource_exhausted` | Too little capacity to create a resource. The provider's message, which says what to free, crosses with it. |
+| `service_unavailable` | A service the request depends on didn't answer, with the reason and `data.service`, its name. From `provider.acquire`, the host [holds the Work](../execution-scheduling/#outages) until it does and spends no retry. The name is shown to people and tells the service from the provider's others. |
 | `sandbox_denied` | A launch needs something outside the policy. The message names the need. |
 | `sandbox_unavailable` | The sandbox or container can't run the launch, with the provider's reason. |
 | `container_running` | A container of the execution is still running, with the reason. |
@@ -596,7 +597,7 @@ The extension never supplies that identity.
   It is allowed only for a binding in an enabled, configured scope that a route of that scope binds to one of the extension's own route handlers.
   Another binding, a grant the binding doesn't offer or a disabled scope is refused.
   An extension that starts Work on its route's binding uses it to say which secret to store before it offers a start that couldn't run.
-- **`execution.persist_recovery`, `resource.*`, `sandbox.*` and `container.*`.**
+- **`execution.persist_recovery`, `execution.answered`, `resource.*`, `sandbox.*` and `container.*`.**
   Only through a run the host opened for this process ([executors across restarts](#executors-across-extension-restarts)).
   - `sandbox.entry_plan` is the exception: it plans with the sandbox of the package's own entry in a scope that uses it.
   - `sandbox.*` and `container.*` work only for a run whose binding has a sandbox or container.
@@ -650,9 +651,10 @@ The extension never supplies that identity.
   Ready Work with none pending has read everything; ready Work with some is about to start on it, which the Work's state alone can't tell apart.
 - **`state.retry`** is what the runtime will do about a Work's latest failed attempt, for a Work in the extension's scopes or of its own kinds: `execution_id`, `failures`, `blocked`, `exhausted` and `eligible_at`, or `null` when its latest attempt didn't fail.
 - **`state.hold`** is what keeps a Work from starting though it has input, for a Work in the extension's scopes or of its own kinds, or `null` when nothing does.
-  `kind` is what placed it (`usage_limit`, `budget`, `gate`, `admission`, `capacity`, or none for a person's), with `reason` and `at`.
-  `until` is when the Work is tried by itself, and `resets_at` a usage limit's reset, or when the cause of a capacity refusal ends, when the provider gave one.
+  `kind` is what placed it (`usage_limit`, `outage`, `budget`, `gate`, `admission`, `capacity`, or none for a person's), with `reason` and `at`.
+  `until` is when the Work is tried by itself (for an outage, when one of the Work held for it is, and past while one is trying), and `resets_at` a usage limit's reset, or when the cause of a capacity refusal ends, when the provider gave one.
   For a capacity refusal that named a code, `reason_code` is that code and `detail` the provider's message, which is fit to show to the person who asked.
+  For an outage they are `provider_unavailable` and which service isn't answering.
   `reason` is for an operator.
 - **Archived Events.**
   Once a daemon has an [event archive](../domain-storage/#event-archive), `state.event`, `state.events`, `state.delivery` and `state.work_events` answer archived Events too, whole and under the same scope limits, and a cursor pages across the live log and the archive without a gap.
@@ -1338,7 +1340,7 @@ One it doesn't declare answers `unsupported` without a call, which the operator 
 - **`taken_in`** lets the host tell injected input an attempt took in before it declared a wait or an outcome from input it took in after ([generic inject acknowledgement](../runtime-semantics/#generic-inject-acknowledgement)).
   `executor.taken_in` takes the execution and answers `{events}`.
   The attempt is inside its declaring call meanwhile, so the package must answer without waiting for it.
-- **`account`** says which account a binding's runs sign in with, so a [usage limit](../execution-scheduling/#usage-limits) (a result's `limit`) holds only the Work that shares it.
+- **`account`** says which account a binding's runs sign in with, so a [usage limit](../execution-scheduling/#usage-limits) (a result's `limit`) or an [outage](../execution-scheduling/#outages) (its `outage`) holds only the Work that shares it.
   `executor.account` takes the Work, its binding's config, secrets and environment, whether it runs in a container, and the host's `key`, and answers `id`, `name`, `agent` and `class`, or `no_account` when it can't be told.
   - The `id` is made with the key, so it can't be read back or checked against a guess (`extension.AccountRequest.ID`, or the request's `id` in TypeScript).
     It changes when another account's credential takes the place of this one's.

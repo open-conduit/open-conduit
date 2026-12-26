@@ -14,8 +14,9 @@ import (
 
 // The scheduler's own Events. Each is accepted in one transaction (its Timer
 // firing, an operator's request) and applied in another (ProcessRetry,
-// ProcessCapacityDue, ProcessLimitDue, ProcessExecutionTimeout), and in between it is durable
-// only as an unrouted Event. So only the scheduler may settle one: Route
+// ProcessCapacityDue, ProcessLimitDue, ProcessOutageDue,
+// ProcessExecutionTimeout), and in between it is durable only as an unrouted
+// Event. So only the scheduler may settle one: Route
 // leaves it alone, and Poll applies every one still unrouted, whichever
 // daemon accepted it (#1165).
 
@@ -32,7 +33,7 @@ const (
 )
 
 // schedulerEventTypes are the types Poll applies and Route leaves alone.
-var schedulerEventTypes = []string{retryDueType, typeRetryRequested, typeManualRetry, typeCapacityDue, typeLimitDue, domain.TypeExecutionTimeout}
+var schedulerEventTypes = []string{retryDueType, typeRetryRequested, typeManualRetry, typeCapacityDue, typeLimitDue, typeOutageDue, domain.TypeExecutionTimeout}
 
 // SchedulerEvent reports whether e is the scheduler's own, which routing
 // leaves for Scheduler.Poll. It is a control, never a Work's input until the
@@ -48,6 +49,8 @@ func (s *Scheduler) processEvent(ctx context.Context, e domain.Event) error {
 		return s.ProcessCapacityDue(ctx, e.ID)
 	case typeLimitDue:
 		return s.ProcessLimitDue(ctx, e.ID)
+	case typeOutageDue:
+		return s.ProcessOutageDue(ctx, e.ID)
 	case domain.TypeExecutionTimeout:
 		return s.ProcessExecutionTimeout(ctx, e.ID)
 	}

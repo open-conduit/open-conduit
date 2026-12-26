@@ -88,6 +88,12 @@ type RunRequest struct {
 	// PersistRecovery durably saves opaque executor-owned metadata before launch
 	// is acknowledged. It is fenced by this execution's current lease.
 	PersistRecovery func(domain.Payload) error
+	// Answered, when the host sets it, tells it that the service the run's
+	// account is with has answered this turn, so that Work held because it
+	// didn't (Result.Outage) goes on now rather than when the turn ends. An
+	// executor calls it at the first answer. Calling it again, or late,
+	// changes nothing; an executor that never does is known by its result.
+	Answered func()
 }
 
 // Usage is what one segment of an attempt consumed, as its executor counts
@@ -214,6 +220,13 @@ type Result struct {
 	// the account too. A hint beside it is for a host that knows no limits;
 	// one that does ignores it. Only failed outcomes may carry it.
 	Limit *UsageLimit `json:",omitempty"`
+	// Outage says a failed outcome is the service the run's account is with
+	// (AccountExecutor) not answering. As for a Limit, nothing is wrong with
+	// the Work: core holds it, with what the turn was given back in its
+	// queue, and spends no retry. It tries again by itself, one Work of the
+	// account at a time, until the service answers or has been away for a
+	// day. Only failed outcomes may carry it, and never with a Limit.
+	Outage *Outage `json:",omitempty"`
 	// Plan is how much of its account's plan the turn was told is used, nil
 	// when it wasn't told. Any outcome may carry it, and nothing in it is a
 	// reason to refuse the result.
@@ -240,8 +253,8 @@ type Result struct {
 	// what it had taken in by then (IntakeExecutor). An executor whose next
 	// attempt may start without the conversation that took an input in (it
 	// failed, and grew too long to go on with) keeps the input itself and
-	// shows it to the new one (MergeInputs). A turn stopped by a Limit
-	// consumes nothing: everything it was given is presented again.
+	// shows it to the new one (MergeInputs). A turn stopped by a Limit or an
+	// Outage consumes nothing: everything it was given is presented again.
 	//
 	// It names those of RunRequest.Inputs too, when the turn was given them
 	// and the Work's next attempt will still have them. That is how core
@@ -646,6 +659,12 @@ func ValidateResult(r Result) error {
 	}
 	if r.Limit != nil && (len(r.Limit.Class) > MaxAccountField || !plainText(r.Limit.Class)) {
 		return fmt.Errorf("%w: usage limit class", ErrInvalid)
+	}
+	if r.Outage != nil && (r.Outcome.Kind != domain.OutcomeFailed || r.Permanent || r.Limit != nil) {
+		return fmt.Errorf("%w: an outage on an outcome that isn't a failure to try again", ErrInvalid)
+	}
+	if r.Outage != nil && !shownText(r.Outage.Service) {
+		return fmt.Errorf("%w: outage service", ErrInvalid)
 	}
 	seen := map[domain.ID]bool{}
 	for _, id := range r.ConsumedInputs {

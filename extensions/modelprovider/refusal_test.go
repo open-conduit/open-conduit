@@ -27,7 +27,11 @@ func TestClassify(t *testing.T) {
 		{0, "You exceeded your current quota", NoCredit, true},
 		{401, "bad key", Auth, true},
 		{403, "forbidden", Auth, true},
-		{503, "the billing service is down", "", false},
+		// The provider's own fault, whatever it says of it.
+		{503, "the billing service is down", Unavailable, false},
+		{529, "Overloaded", Unavailable, false},
+		{500, "insufficient_quota", Unavailable, false},
+		{408, "Request Timeout", Unavailable, false},
 		{404, "no such model", "", false},
 		{400, "bad request", "", false},
 		{0, "stream lost", "", false},
@@ -39,6 +43,24 @@ func TestClassify(t *testing.T) {
 		summary, remedy := Explain(reason, "Set the key")
 		if (summary == "") != (reason == "") || (remedy == "") != (reason == "") {
 			t.Errorf("%q explained as %q, %q", reason, summary, remedy)
+		}
+	}
+}
+
+func TestServiceName(t *testing.T) {
+	for endpoint, want := range map[string]string{
+		"https://api.anthropic.com":          "Anthropic",
+		"https://API.OpenAI.com:443/v1":      "OpenAI",
+		"https://openrouter.ai/api/v1":       "OpenRouter",
+		"https://gateway.example.com/v1":     "gateway.example.com",
+		"https://gateway.example.com:443/v1": "gateway.example.com",
+		"http://localhost:11434/v1":          "localhost:11434",
+		"https://user:secret@example.com/":   "example.com",
+		"not an address":                     "",
+		"":                                   "",
+	} {
+		if got := ServiceName(endpoint); got != want {
+			t.Errorf("%q is %q, want %q", endpoint, got, want)
 		}
 	}
 }

@@ -261,6 +261,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		switch {
 		case errors.Is(err, extension.ErrResourceSetup):
 			return e.preset(ctx, rn, "workspace_setup_failed", "workspace setup failed")
+		case errors.Is(err, extension.ErrOutage):
+			// The host holds the Work until the service answers.
+			return e.preset(ctx, rn, extension.ReasonOutage, unavailable(err))
 		case errors.Is(err, extension.ErrResourceExhausted):
 			// Refused before anything was made (a full disk); the provider's
 			// message says what to free.

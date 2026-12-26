@@ -143,12 +143,17 @@ func limitReason(agent string, resets *time.Time, now time.Time) string {
 	if resets == nil {
 		return agent + " is at its usage limit. It's tried again every " + fmt.Sprint(int(limitRetry/time.Minute)) + " minutes."
 	}
-	at, today := resets.Local(), now.Local()
-	said := at.Format("15:04")
+	return agent + " is at its usage limit until " + clockText(*resets, now) + ". It carries on by itself then."
+}
+
+// clockText is at as a hold's reason says it: the daemon's own time, with the
+// date when it isn't today.
+func clockText(at, now time.Time) string {
+	at, today := at.Local(), now.Local()
 	if at.YearDay() != today.YearDay() || at.Year() != today.Year() {
-		said = at.Format("2 Jan, 15:04")
+		return at.Format("2 Jan, 15:04")
 	}
-	return agent + " is at its usage limit until " + said + ". It carries on by itself then."
+	return at.Format("15:04")
 }
 
 // accountCache keeps what executors answered for CarryOnBindings and
@@ -336,7 +341,12 @@ func limitEventInTx(tx storage.Tx, now time.Time, w domain.Work, typ string, n L
 func limitTimerID(work domain.ID) domain.ID { return domain.ID("limit/" + string(work)) }
 
 func disarmLimitTimerInTx(tx storage.Tx, work domain.ID) error {
-	old, err := tx.Timer(limitTimerID(work))
+	return disarmTimerInTx(tx, limitTimerID(work))
+}
+
+// disarmTimerInTx takes a Timer back, if it is armed.
+func disarmTimerInTx(tx storage.Tx, id domain.ID) error {
+	old, err := tx.Timer(id)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil
 	}
@@ -411,6 +421,11 @@ func endLimitHoldInTx(tx storage.Tx, now time.Time, w domain.Work, h Hold, reaso
 
 // limitHeldInTx is every Work held at a usage limit, with its hold.
 func limitHeldInTx(tx storage.Tx) (map[domain.ID]Hold, error) {
+	return heldWhereInTx(tx, func(h Hold) bool { return h.Kind == HoldKindUsageLimit && h.Limit != nil })
+}
+
+// heldWhereInTx is every Work whose hold is one of those which picks, with it.
+func heldWhereInTx(tx storage.Tx, which func(Hold) bool) (map[domain.ID]Hold, error) {
 	rows, err := tx.List(holdNamespace, "")
 	if err != nil {
 		return nil, err
@@ -421,7 +436,7 @@ func limitHeldInTx(tx storage.Tx) (map[domain.ID]Hold, error) {
 		if err = json.Unmarshal(row.Value, &h); err != nil {
 			return nil, err
 		}
-		if h.Kind != HoldKindUsageLimit || h.Limit == nil {
+		if !which(h) {
 			continue
 		}
 		// The hold is kept under the Work's identity, which its Event names.
@@ -438,30 +453,40 @@ func limitHeldInTx(tx storage.Tx) (map[domain.ID]Hold, error) {
 }
 
 // answered forgets the limits that covered a run on the account ref's attempt
-// signed in with, now that one has been answered, and ends every hold they
-// placed. It reads first, so a turn that ends with no account at a limit
-// costs no write.
+// signed in with, and the outage of the service it is with (outage.go), now
+// that one has been answered, and ends every hold they placed. It reads first,
+// so a turn with no account at either costs no write.
 func (s *Scheduler) answered(ctx context.Context, ref domain.LeaseRef) error {
 	var state AttemptState
-	stands := false
+	stands, away := false, false
 	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
-		state, stands = AttemptState{}, false
-		rows, err := tx.List(limitNamespace, "")
-		if err != nil || len(rows) == 0 {
+		state, stands, away = AttemptState{}, false, false
+		limits, err := tx.List(limitNamespace, "")
+		if err != nil {
 			return err
 		}
-		if state, err = attemptState(tx, ref.ExecutionID); err != nil || state.Account == nil {
+		outages, err := tx.List(outageNamespace, "")
+		if err != nil || len(limits)+len(outages) == 0 {
 			return err
 		}
-		for _, class := range []string{"", state.Account.Class} {
-			key := limitKey(state.Executor, state.Account.ID, class)
-			stands = stands || slices.ContainsFunc(rows, func(r storage.Entry) bool { return r.Key == key })
+		if state, err = attemptState(tx, ref.ExecutionID); err != nil {
+			return err
+		}
+		has := func(rows []storage.Entry, key string) bool {
+			return slices.ContainsFunc(rows, func(r storage.Entry) bool { return r.Key == key })
+		}
+		away = has(outages, attemptOutage(state))
+		if a := state.Account; a != nil {
+			stands = has(limits, limitKey(state.Executor, a.ID, "")) || has(limits, limitKey(state.Executor, a.ID, a.Class))
 		}
 		return nil
-	}); err != nil || !stands {
+	}); err != nil || !stands && !away {
 		return err
 	}
 	return s.transact(ctx, &ref, func(tx storage.Tx) error {
+		if err := endOutageInTx(tx, s.now(), attemptOutage(state)); err != nil || !stands {
+			return err
+		}
 		a := state.Account
 		for _, class := range slices.Compact([]string{"", a.Class}) {
 			if err := tx.Delete(limitNamespace, limitKey(state.Executor, a.ID, class)); err != nil && !errors.Is(err, storage.ErrNotFound) {
@@ -516,52 +541,13 @@ func (s *Scheduler) completeLimited(ctx context.Context, ref domain.LeaseRef, re
 func (s *Scheduler) holdForLimit(ctx context.Context, ref domain.LeaseRef, result extension.Result) error {
 	limit := *result.Limit
 	err := s.transact(ctx, &ref, func(tx storage.Tx) error {
-		result, now := result, s.now()
-		if err := withoutReleased(tx, ref.ExecutionID, &result); err != nil {
-			return err
-		}
-		x, err := tx.Execution(ref.ExecutionID)
+		now := s.now()
+		state, err := attemptState(tx, ref.ExecutionID)
 		if err != nil {
 			return err
 		}
-		state, err := attemptState(tx, x.ID)
+		w, err := s.handBackInTx(tx, now, ref.ExecutionID, result, limitLaunchState)
 		if err != nil {
-			return err
-		}
-		w, err := tx.Work(x.WorkID)
-		if err != nil {
-			return err
-		}
-		if err = CancelExecutionDeadlineInTx(tx, x.ID); err != nil {
-			return err
-		}
-		// What was injected and never proved to be handled is still queued.
-		if _, err = requeueInputsInTx(tx, w.ID, x.ID, state.InputEventIDs); err != nil {
-			return err
-		}
-		if err = refundBudgetInTx(tx, state.StartCharge, s.options.Budgets, w); err != nil {
-			return err
-		}
-		state.StartCharge, state.Excluded, state.LaunchState = nil, true, limitLaunchState
-		state.Result, state.landedAt = &result, now
-		state.turnOutput(result)
-		if err = putAttemptState(tx, state); err != nil {
-			return err
-		}
-		result.Outcome.Kind = domain.OutcomeFailed
-		x.State, x.Outcome = domain.ExecutionFailed, &result.Outcome
-		publishArtifacts(&x, result.Artifacts)
-		if err = tx.PutExecution(x, x.Revision); err != nil {
-			return err
-		}
-		if err = stageFinishedInTx(tx, x.ID); err != nil {
-			return err
-		}
-		w.State = domain.WorkReady
-		if err = tx.PutWork(w, w.Revision); err != nil {
-			return err
-		}
-		if err = s.turnEndedInTx(tx, x, now); err != nil {
 			return err
 		}
 		l, err := recordLimitInTx(tx, now, state.Executor, state.Account, limit)
@@ -573,15 +559,68 @@ func (s *Scheduler) holdForLimit(ctx context.Context, ref domain.LeaseRef, resul
 		if _, held, err := HoldInTx(tx, w.ID); err != nil || held {
 			return err
 		}
-		if w, err = tx.Work(w.ID); err != nil {
-			return err
-		}
-		return placeLimitHoldInTx(tx, now, w, x.ID, l, state.Account)
+		return placeLimitHoldInTx(tx, now, w, ref.ExecutionID, l, state.Account)
 	})
 	if err == nil {
 		s.watchLimits()
 	}
 	return err
+}
+
+// handBackInTx ends the attempt id, whose turn stopped for what is nobody's
+// failure, with launchState to say so, and gives its ready Work, for the caller
+// to hold. What the turn did is on record, everything it was given is back on
+// the queue, what its start was charged is refunded and the retry count is as
+// it was.
+func (s *Scheduler) handBackInTx(tx storage.Tx, now time.Time, id domain.ID, result extension.Result, launchState string) (domain.Work, error) {
+	if err := withoutReleased(tx, id, &result); err != nil {
+		return domain.Work{}, err
+	}
+	x, err := tx.Execution(id)
+	if err != nil {
+		return domain.Work{}, err
+	}
+	state, err := attemptState(tx, x.ID)
+	if err != nil {
+		return domain.Work{}, err
+	}
+	w, err := tx.Work(x.WorkID)
+	if err != nil {
+		return domain.Work{}, err
+	}
+	if err = CancelExecutionDeadlineInTx(tx, x.ID); err != nil {
+		return domain.Work{}, err
+	}
+	// What was injected and never proved to be handled is still queued.
+	if _, err = requeueInputsInTx(tx, w.ID, x.ID, state.InputEventIDs); err != nil {
+		return domain.Work{}, err
+	}
+	if err = refundBudgetInTx(tx, state.StartCharge, s.options.Budgets, w); err != nil {
+		return domain.Work{}, err
+	}
+	state.StartCharge, state.MetOutage, state.Excluded, state.LaunchState = nil, nil, true, launchState
+	state.Result, state.landedAt = &result, now
+	state.turnOutput(result)
+	if err = putAttemptState(tx, state); err != nil {
+		return domain.Work{}, err
+	}
+	result.Outcome.Kind = domain.OutcomeFailed
+	x.State, x.Outcome = domain.ExecutionFailed, &result.Outcome
+	publishArtifacts(&x, result.Artifacts)
+	if err = tx.PutExecution(x, x.Revision); err != nil {
+		return domain.Work{}, err
+	}
+	if err = stageFinishedInTx(tx, x.ID); err != nil {
+		return domain.Work{}, err
+	}
+	w.State = domain.WorkReady
+	if err = tx.PutWork(w, w.Revision); err != nil {
+		return domain.Work{}, err
+	}
+	if err = s.turnEndedInTx(tx, x, now); err != nil {
+		return domain.Work{}, err
+	}
+	return tx.Work(w.ID)
 }
 
 // noteLimit keeps the limit a turn met when the turn had already said how it
@@ -598,14 +637,10 @@ func (s *Scheduler) noteLimit(ctx context.Context, ref domain.LeaseRef, limit ex
 	})
 }
 
-// holdAtLimit holds ready Work, before it starts, when the account state's
-// binding signs in with is at a limit, and reports whether it did. state is
+// holdAtLimit holds ready Work, before it starts, when a, the account state's
+// binding signs in with, is at a limit, and reports whether it did. state is
 // the attempt a claim would make or resume.
-func (s *Scheduler) holdAtLimit(ctx context.Context, ready domain.Work, state AttemptState) (held bool, err error) {
-	a, ok := s.accountOf(ctx, state, ready)
-	if !ok {
-		return false, nil
-	}
+func (s *Scheduler) holdAtLimit(ctx context.Context, ready domain.Work, state AttemptState, a extension.Account) (held bool, err error) {
 	err = s.transact(ctx, nil, func(tx storage.Tx) error {
 		held = false
 		l, err := standingLimitInTx(tx, s.now(), state.Executor, a)
@@ -710,9 +745,9 @@ func (s *Scheduler) LimitsDue() bool {
 	return !s.limits.idle && !s.now().Before(s.limits.next)
 }
 
-// RecheckLimits ends the usage-limit hold of Work whose next start would sign
-// in with another account than the one at the limit: its credential was
-// replaced, or its binding's config changed. It asks executors and resolves
+// RecheckLimits ends the usage-limit or outage hold of Work whose next start
+// would sign in with another account than the one it waits on: its credential
+// was replaced, or its binding's config changed. It asks executors and resolves
 // secrets, outside transactions, so a host runs it off its loop.
 func (s *Scheduler) RecheckLimits(ctx context.Context) ([]domain.ID, error) {
 	type candidate struct {
@@ -724,7 +759,9 @@ func (s *Scheduler) RecheckLimits(ctx context.Context) ([]domain.ID, error) {
 	idle := false
 	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		candidates = nil
-		held, err := limitHeldInTx(tx)
+		held, err := heldWhereInTx(tx, func(h Hold) bool {
+			return h.Kind == HoldKindUsageLimit && h.Limit != nil || h.Kind == HoldKindOutage && h.Outage != nil && h.Outage.AccountID != ""
+		})
 		if err != nil {
 			return err
 		}
@@ -734,7 +771,7 @@ func (s *Scheduler) RecheckLimits(ctx context.Context) ([]domain.ID, error) {
 			if err != nil {
 				return err
 			}
-			if w.State != domain.WorkReady || h.Limit.AccountID == "" {
+			if w.State != domain.WorkReady || h.Limit != nil && h.Limit.AccountID == "" {
 				continue
 			}
 			state, ok, err := s.nextStartInTx(tx, w, "")
@@ -758,7 +795,7 @@ func (s *Scheduler) RecheckLimits(ctx context.Context) ([]domain.ID, error) {
 		if ctx.Err() != nil {
 			return ended, ctx.Err()
 		}
-		if !ok || c.state.Executor == c.hold.Limit.Executor && a.ID == c.hold.Limit.AccountID && a.Class == c.hold.Limit.RunClass {
+		if !ok || c.hold.waitsOn(c.state.Executor, a) {
 			continue
 		}
 		released := false
@@ -773,8 +810,12 @@ func (s *Scheduler) RecheckLimits(ctx context.Context) ([]domain.ID, error) {
 				return err
 			}
 			released = true
-			// Its start asks about the new account's own limit.
-			return endLimitHoldInTx(tx, s.now(), w, h, "It signs in with another credential now.")
+			// Its start asks about the new account's own limit or outage.
+			const why = "It signs in with another credential now."
+			if h.Kind == HoldKindOutage {
+				return endOutageHoldInTx(tx, s.now(), w, h, why)
+			}
+			return endLimitHoldInTx(tx, s.now(), w, h, why)
 		}); err != nil {
 			return ended, err
 		}

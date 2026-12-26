@@ -15,7 +15,13 @@ import assert from "node:assert/strict";
 import { createServer as createHTTPServer } from "node:http";
 import { type AddressInfo, type Server, createServer, connect } from "node:net";
 import { test } from "node:test";
-import { Code, ConfigError, OperationError, ProtocolError } from "./errors.ts";
+import {
+  Code,
+  ConfigError,
+  OperationError,
+  OutageError,
+  ProtocolError,
+} from "./errors.ts";
 import { extension } from "./extension.ts";
 import {
   type InstanceRequest,
@@ -928,6 +934,25 @@ test("a failed setup answers the resource with setup_failed, and refusals cross 
       return true;
     },
   );
+  const away = await testHost(
+    extension("x", { version: "0" }).resourceProvider("x", {
+      modes: ["fresh"],
+      acquire: () => {
+        throw new OutageError("git.example.com", "HTTP 503");
+      },
+      lookup: () => {
+        throw new ProtocolError(Code.ResourceNotFound);
+      },
+      reconcile: () => ({ active: 0, released: 0, removed: 0, retained: 0 }),
+    }),
+  );
+  await assert.rejects(away.resourceProvider("x").acquire(owner, {}), (err) => {
+    assert.ok(err instanceof OutageError);
+    assert.equal(err.code, Code.ServiceUnavailable);
+    assert.equal(err.service, "git.example.com");
+    assert.equal(err.detail, "HTTP 503");
+    return true;
+  });
   await assert.rejects(
     thrown.resourceProvider("x").lookup(owner, "r"),
     (err) => {

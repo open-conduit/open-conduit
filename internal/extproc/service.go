@@ -149,6 +149,7 @@ type Deps struct {
 // an attempt the host no longer serves through it.
 type run struct {
 	persist   func(domain.Payload) error
+	answered  func()
 	resources extension.ResourceBroker
 	sandbox   extension.SandboxBroker
 	container extension.ContainerBroker
@@ -532,6 +533,21 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 			return nil, protocol.Errorf(protocol.CodeConflict, "run is not served by this process")
 		}
 		return struct{}{}, r.persist(p.State.Domain())
+	case "execution.answered":
+		var p protocol.ExecutionAnsweredParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		r := s.runs[p.RunID]
+		s.mu.Unlock()
+		if r == nil || r.closed {
+			return nil, protocol.Errorf(protocol.CodeConflict, "run is not served by this process")
+		}
+		if r.answered != nil {
+			r.answered()
+		}
+		return struct{}{}, nil
 	case "resource.acquire", "resource.lookup":
 		return s.resource(ctx, method, raw)
 	case "sandbox.plan", "sandbox.adopt", "container.launch", "container.adopt", "container.reattach":
@@ -1193,6 +1209,10 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 				if c := h.Capacity; c != nil {
 					status.Until, status.ResetsAt = &c.RetryAt, c.EndsAt
 					status.ReasonCode, status.Detail = c.ReasonCode, c.Detail
+				}
+				if o := h.Outage; o != nil {
+					status.Until = &o.Until
+					status.ReasonCode, status.Detail = extension.ReasonOutage, o.Service+" isn't answering"
 				}
 			}
 			out = status

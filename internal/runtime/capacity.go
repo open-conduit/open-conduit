@@ -84,6 +84,8 @@ type StartCharge struct {
 	// LimitPass is the operator's release that let the start past its
 	// account's usage limit, if one did.
 	LimitPass domain.ID `json:",omitempty"`
+	// OutagePass is the outage the start was let past (outage.go), if one was.
+	OutagePass string `json:",omitempty"`
 	// FinishingSlot is the scope whose limit the start went over as a
 	// finishing turn (finishing.go), if it went over one.
 	FinishingSlot domain.ID `json:",omitempty"`
@@ -279,6 +281,11 @@ func (s *Scheduler) holdForCapacity(ctx context.Context, ref domain.LeaseRef, re
 		if c := state.StartCharge; c != nil && c.LimitPass != "" {
 			// The refused start never tried the limit it was let past.
 			if err = putJSON(tx, limitPassNamespace, identity(string(w.ID)), c.LimitPass); err != nil {
+				return err
+			}
+		}
+		if c := state.StartCharge; c != nil && c.OutagePass != "" {
+			if err = putJSON(tx, outagePassNamespace, identity(string(w.ID)), c.OutagePass); err != nil {
 				return err
 			}
 		}

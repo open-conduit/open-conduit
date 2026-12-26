@@ -20,8 +20,10 @@ import (
 
 // limitClaude is a fake Claude Code whose accounts can be at their limit: a
 // turn signed in with a credential listed in the limited file meets the usage
-// limit, resetting at the time in the reset file; one in the broken file fails
-// as any turn might; any other ends. Every one first says what is in the
+// limit, resetting at the time in the reset file; one in the away file finds its
+// provider overloaded; one in the broken file fails as any turn might; any other
+// ends, but that of the Work in the linger file waits for the let-go file once
+// the model has answered. Every one first says what is in the
 // credential's figures file, when there is one. Each launch is recorded with what it
 // signed in with, its session and whether it resumed it.
 const limitClaude = `#!/bin/sh
@@ -47,7 +49,16 @@ if grep -qx "$who" "$f/limited" 2>/dev/null; then
   echo '{"type":"result","subtype":"success","is_error":true,"api_error":"usage_limit_reached","num_turns":1,"total_cost_usd":0,"session_id":"'"$session"'","result":"You have hit your limit"}'
   exit 1
 fi
+if grep -qx "$who" "$f/away" 2>/dev/null; then
+  echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: 529 Overloaded"}]},"error":"server_error"}'
+  echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":529,"num_turns":1,"total_cost_usd":0,"session_id":"'"$session"'","result":"API Error: 529 Overloaded"}'
+  exit 1
+fi
 if grep -qx "$who" "$f/broken" 2>/dev/null; then echo boom >&2; exit 1; fi
+if grep -qx "$OS_WORK_ID" "$f/linger" 2>/dev/null; then
+  echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-x","role":"assistant","content":[{"type":"text","text":"Looking."}]}}'
+  while [ ! -e "$f/let-go" ]; do [ -d "$f" ] || exit 1; sleep 0.05; done
+fi
 printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"%s","num_turns":1,"total_cost_usd":0,"structured_output":{"state":"finished","summary":"done","handoff":""},"modelUsage":{}}\n' "$session"
 `
 
@@ -312,7 +323,8 @@ func TestUsageLimitOutlivesTheDaemon(t *testing.T) {
 	}
 }
 
-// limitCodex is a fake Codex at its usage limit until the free file is there.
+// limitCodex is a fake Codex at its usage limit until the free file is there, and
+// whose provider is overloaded while the codex-away file is.
 // Its session file has each turn's message, which Codex saves before it asks
 // the provider, and the plan's windows from the windows file, if any.
 const limitCodex = `#!/bin/sh
@@ -326,6 +338,10 @@ echo '{"type":"turn.started"}'
 day="$CODEX_HOME/sessions/2026/12/25"
 mkdir -p "$day"
 printf '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"%s"}]}}\n' "$message" >> "$day/rollout-2026-12-25T00-00-00-thread-1.jsonl"
+if [ -e "$FAKE_DIR/codex-away" ]; then
+  echo '{"type":"turn.failed","error":{"message":"unexpected status 529 <unknown status code>: Overloaded, url: http://127.0.0.1/v1/responses"}}'
+  exit 1
+fi
 if [ -e "$FAKE_DIR/free" ]; then
   printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"state\":\"finished\",\"summary\":\"done\",\"handoff\":\"\",\"report\":\"\"}"}}'
   echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'

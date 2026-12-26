@@ -28,12 +28,17 @@ export function clock(t: number, now: number): string {
   return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, ${hm}`;
 }
 
-/** A usage limit's reason, its time in the reader's own time zone. */
-export function limitReason(
-  h: { reason?: string; resets?: number },
+/** Why Work that goes on by itself is held, in the reader's own time zone. */
+export function heldReason(
+  h: { reason?: string; resets?: number; next?: number },
   now: number,
 ): string {
   const said = h.reason ?? "";
+  if (h.next)
+    return said.replace(
+      /Next try at [^.]+\./,
+      `Next try at ${clock(h.next, now)}.`,
+    );
   return h.resets
     ? said.replace(/ until [^.]+\./, ` until ${clock(h.resets, now)}.`)
     : said;

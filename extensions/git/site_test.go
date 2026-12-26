@@ -351,6 +351,33 @@ func TestPartialCloneFromAServerThatCannotFilter(t *testing.T) {
 	}
 }
 
+// A clone at a site its Git host didn't answer is an outage of that host too,
+// and a site that didn't answer is still the site's.
+func TestGitHostOutageAtSite(t *testing.T) {
+	for name, c := range refusals {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newSiteFixture(t)
+			h := f.serve()
+			config, _ := json.Marshal(map[string]any{"repository": h.URL + "/origin.git"})
+			at := domain.Payload{Schema: "core.config.resource.v1", Data: config}
+			h.status.Store(c.status)
+			_, err := f.acquireAt("ssh/one", owner("W1", "x1"), at, extension.ResourceRequest{})
+			outageOf(t, err, h.URL, c.outage)
+			h.status.Store(0)
+			if _, err = f.acquireAt("ssh/one", owner("W1", "x1"), at, extension.ResourceRequest{}); err != nil {
+				t.Fatalf("once it answers: %v", err)
+			}
+			f.sites["ssh/two"].setDown(true)
+			_, err = f.acquireAt("ssh/two", owner("W2", "x2"), at, extension.ResourceRequest{})
+			if !errors.Is(err, extension.ErrSiteUnavailable) {
+				t.Fatalf("a site that is down: %v", err)
+			}
+			outageOf(t, err, h.URL, false)
+		})
+	}
+}
+
 // A clone made before its repository was renamed follows the config's new
 // URL at the Work's next run, which pushes the same branch there.
 func TestCloneFollowsRenamedRepository(t *testing.T) {

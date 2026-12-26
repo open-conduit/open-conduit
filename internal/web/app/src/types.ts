@@ -276,6 +276,8 @@ export interface Detail extends Row {
     limit?: boolean;
     /** When the provider said that lifts, if it did. */
     resets?: number;
+    /** A service it needs isn't answering: when that is next tried. */
+    next?: number;
     account?: string;
     /** Bindings on another account it could go on with now. */
     carry_on?: MenuItem[];

@@ -450,8 +450,10 @@ export interface ResourceContext extends Context {
  * Refuse with a ProtocolError: Code.ResourceNotFound for a lease the
  * owner doesn't hold, Code.ResourceExhausted (saying what to free) when a
  * capacity the provider guards is too low, Code.ResourceVersion for a version
- * that no longer exists, Code.Unsupported for a mode it doesn't serve. Throw ResourceSetupError when the resource exists but its
- * setup failed. Anything else crosses as internal.
+ * that no longer exists, Code.Unsupported for a mode it doesn't serve. Throw
+ * OutageError when a service it depends on, such as a Git host, didn't answer:
+ * the Work waits for it and spends no retry. Throw ResourceSetupError when the
+ * resource exists but its setup failed. Anything else crosses as internal.
  *
  * The optional capabilities are declared by being given: modeDefault and
  * sandboxWorkspace answer config check, sweep removes spare resources no

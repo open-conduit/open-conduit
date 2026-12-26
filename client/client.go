@@ -68,19 +68,24 @@ type Work struct {
 // limit.
 const HoldUsageLimit = "usage_limit"
 
+// HoldOutage is the Kind of a hold on Work that a service it can't run without,
+// such as its model provider or its Git host, didn't answer.
+const HoldOutage = "outage"
+
 // Hold is what keeps Work from starting: an operator's hold, or one Open
 // Conduit placed.
 type Hold struct {
 	EventID string `json:"event_id"`
 	Reason  string `json:"reason,omitempty"`
 	At      string `json:"at"`
-	// Kind is what placed a hold no person did (HoldUsageLimit, "budget",
-	// "gate", "admission", "capacity").
+	// Kind is what placed a hold no person did (HoldUsageLimit, HoldOutage,
+	// "budget", "gate", "admission", "capacity").
 	Kind string `json:"kind,omitempty"`
-	// Until is when Work held at a usage limit is next tried by itself,
-	// ResetsAt the reset the provider gave, if any, Account what the Work
-	// signs in with, and CarryOn the bindings on another account it could be
-	// moved to and run on now.
+	// Until is when Work held at a usage limit is next tried by itself, or
+	// when one of the Work held for an outage is, which is past while one is
+	// trying. ResetsAt is the reset a limit's provider gave, if any, Account
+	// what the Work signs in with, and CarryOn the bindings on another account
+	// that Work at a limit could be moved to and run on now.
 	Until    string   `json:"until,omitempty"`
 	ResetsAt string   `json:"resets_at,omitempty"`
 	Account  string   `json:"account,omitempty"`
@@ -2531,6 +2536,16 @@ func (r Run) NoCapacity() bool { return r.LaunchState == "no_capacity" }
 // was spent, its input went back on the queue and the Work was held until the
 // limit lifts, to carry on in the same session with a new attempt.
 func (r Run) UsageLimited() bool { return r.LaunchState == "usage_limit" }
+
+// Unanswered says the run stopped because a service it couldn't do without,
+// such as its model provider or its Git host, didn't answer. Its State is
+// failed, but no retry was spent: its input went back on the queue and the Work
+// was held until the service answers, to carry on with a new attempt.
+func (r Run) Unanswered() bool { return r.LaunchState == "outage" }
+
+// CarriesOn says the run's State is failed though the Work goes on by itself
+// with no retry spent (UsageLimited, Unanswered).
+func (r Run) CarriesOn() bool { return r.UsageLimited() || r.Unanswered() }
 
 // OutputError is what the run's latest turn wrote that its artifacts leave
 // out, and why; "" when nothing is missing.

@@ -101,6 +101,10 @@ func (p *Provider) gitBy(ctx context.Context, grace time.Duration, dir string, a
 	cmd.Env, cmd.WaitDelay = env, grace
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		// A fetch from a path is between two directories here.
+		if (args[0] == "fetch" || args[0] == "ls-remote") && !slices.ContainsFunc(args, filepath.IsAbs) {
+			noteUnanswered(ctx, string(out))
+		}
 		return "", newGitError(ctx, args[0], string(out), err, env)
 	}
 	return strings.TrimSpace(string(out)), nil

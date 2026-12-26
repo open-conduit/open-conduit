@@ -13,12 +13,15 @@ import (
 )
 
 // Work the runtime holds and carries on with by itself: its account is at its
-// usage limit (issue #1404), whether its run met the limit or never started, or
-// its launch was refused for want of a runner (issue #1678). The person whose
-// message waits is told once, and the progress message says what it waits for.
-// A limit is told with the entry's failure reply for usage_limit. A refusal is
-// told only when it named a reason code, with the entry's reply for that code
-// or a built-in one: a pool that is only busy clears in minutes.
+// usage limit (issue #1404), whether its run met the limit or never started, its
+// launch was refused for want of a runner (issue #1678), or a service it can't
+// run without isn't answering (issue #1681). The person whose message waits is
+// told once, and the progress message says what it waits for. A limit is told
+// with the entry's failure reply for usage_limit. A refusal is told only when it
+// named a reason code, with the entry's reply for that code or a built-in one: a
+// pool that is only busy clears in minutes. An outage is told, with the reply
+// for provider_unavailable or a built-in one, only when the next try isn't
+// within a minute, as a failure is: many are over by the first.
 
 // HoldFunc is what keeps a Work from starting (inproc.Host.Hold).
 type HoldFunc func(ctx context.Context, work domain.ID) (inproc.HoldStatus, bool, error)
@@ -39,7 +42,8 @@ type heldAt struct {
 	hold     *inproc.HoldStatus
 }
 
-// held is w's hold for a usage limit or for capacity, nil when it has neither.
+// held is w's hold for a usage limit, for capacity or for an outage, nil when
+// it has none of them.
 // A hold's start and end each change the Work, so the host is asked once for
 // each revision.
 func (p *Projector) held(ctx context.Context, w domain.Work) (*inproc.HoldStatus, error) {
@@ -57,7 +61,7 @@ func (p *Projector) held(ctx context.Context, w domain.Work) (*inproc.HoldStatus
 		return nil, err
 	}
 	known = heldAt{revision: w.Revision}
-	if held && (h.Kind == inproc.HoldUsageLimit || h.Kind == inproc.HoldCapacity) {
+	if held && (h.Kind == inproc.HoldUsageLimit || h.Kind == inproc.HoldCapacity || h.Kind == inproc.HoldOutage) {
 		known.hold = &h
 	}
 	p.mu.Lock()
@@ -69,8 +73,11 @@ func (p *Projector) held(ctx context.Context, w domain.Work) (*inproc.HoldStatus
 	return known.hold, nil
 }
 
-// told reports whether the person whose message waits on h hears of it.
-func told(h inproc.HoldStatus) bool {
+// told reports whether the person whose message waits on h hears of it at now.
+func told(h inproc.HoldStatus, now time.Time) bool {
+	if h.Kind == inproc.HoldOutage {
+		return h.Until.Sub(now) > retrySoon
+	}
 	return h.Kind == inproc.HoldUsageLimit || h.ReasonCode != ""
 }
 
@@ -92,7 +99,7 @@ func (p *Projector) holdIntents(ctx context.Context, works []domain.Work) ([]Int
 			p.hostRefused("hold", err)
 			continue
 		}
-		if hold == nil || !told(*hold) || p.o.Now().Sub(hold.At) > failureWindow {
+		if hold == nil || !told(*hold, p.o.Now()) || p.o.Now().Sub(hold.At) > failureWindow {
 			continue
 		}
 		var in *Intent
@@ -156,7 +163,7 @@ func (p *Projector) failureText(reason string, resets time.Time) string {
 	return p.withReset(p.Settings().FailureReply(reason), resets, "when the limit resets")
 }
 
-// holdText is the reply for a message that waits on h. A refusal's code with no
+// holdText is the reply for a message that waits on h. A hold's code with no
 // words of the entry's gets a sentence of our own around the refusal's text,
 // never the entry's general text: nothing went wrong. That sentence is always in
 // Slack's own syntax (own), the one its quoted text is escaped for: in a
@@ -173,6 +180,10 @@ func (p *Projector) holdText(h inproc.HoldStatus) (text string, own bool) {
 	if d := strings.TrimRight(strings.Join(strings.Fields(h.Detail), " "), ". "); d != "" {
 		// The provider's plain text: nothing in it is a mention or a link.
 		why = ": " + escape(d)
+	}
+	if h.Kind == inproc.HoldOutage {
+		// Its run may have been under way.
+		return "I can't go on yet" + why + ". I'll carry on by myself once that changes.", true
 	}
 	if !h.ResetsAt.IsZero() {
 		when = dateToken(h.ResetsAt)

@@ -1,0 +1,143 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-outage",
+  "now": 1793188800000,
+  "title": "#228 Round the shipping estimate up",
+  "needs_you": 0,
+  "work": {
+    "asked": "1.1",
+    "id": "w-outage",
+    "title": "Round the shipping estimate up",
+    "ref": "#228",
+    "scope": "shop",
+    "scope_name": "Shop",
+    "requester": "Priya",
+    "group": "held",
+    "kind": "held",
+    "label": "Held",
+    "line": "Waiting for Anthropic to answer. Next try at 12:09.",
+    "since": 1793188440000,
+    "life": {
+      "start": 1793187960000,
+      "end": 0,
+      "ran": 478000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1793187962000,
+          "b": 1793188440000,
+          "tone": "muted"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "Only Work that failed or was cancelled by an operator can be retried"
+      },
+      {
+        "label": "Release hold",
+        "href": "/work/confirm?action=release\u0026back=%2Fwork%3Fid%3Dw-outage\u0026id=w-outage"
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "href": "/work/confirm?action=attach\u0026back=%2Fwork%3Fid%3Dw-outage\u0026id=w-outage"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "note": "No turn is running or parked",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-outage\u0026id=w-outage",
+        "destructive": true
+      }
+    ],
+    "primary": {
+      "label": "Release hold",
+      "href": "/work/confirm?action=release\u0026back=%2Fwork%3Fid%3Dw-outage\u0026id=w-outage"
+    },
+    "held": true,
+    "state": "ready",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1793187960000,
+    "keys": [
+      "acme/shop#228"
+    ],
+    "links": [
+      {
+        "label": "Issue #228",
+        "url": "https://example.com/issues/228"
+      }
+    ],
+    "summary": "API Error: 529 Overloaded",
+    "hold": {
+      "reason": "Waiting for Anthropic to answer. Next try at 12:09.",
+      "at": 1793188440000,
+      "next": 1793189340000,
+      "account": "claude-plan"
+    },
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Issue assigned",
+        "type": "github.issue.assigned",
+        "a": 1793187962000,
+        "b": 1793188440000,
+        "tone": "muted",
+        "summary": "Stopped: a service it needs didn't answer. It carries on once that does.",
+        "refused": true
+      }
+    ],
+    "request": {
+      "who": "Priya",
+      "text": "Round the shipping estimate up"
+    },
+    "came": {},
+    "story": [
+      {
+        "kind": "run",
+        "at": 1793187962000,
+        "text": "Issue assigned",
+        "turn": 1,
+        "segment": 1
+      }
+    ],
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-outage/1",
+        "state": "failed",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [],
+    "related": [],
+    "facts": {
+      "scope_name": "Shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}

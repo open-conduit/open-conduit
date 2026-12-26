@@ -74,12 +74,13 @@ What it means for a kind of Work, such as that `building` follows a push, belong
 | An error, no result, an interrupt or a brief rate limit (`rate_limit`) | failed | the retry policy applies |
 | No credit or a spend limit reached (`no_credit`), or a refused key or login (`auth`) | failed for good | no retry, because a person has to fix it |
 | A usage limit (`usage_limit`) | failed, spending no retry | [held until the limit lifts](../execution-scheduling/#usage-limits), then resumed in the same session |
+| The provider didn't answer: a connection that failed or was cut off, a `408` or a `5xx` (`provider_unavailable`) | failed, spending no retry | [held until it answers](../execution-scheduling/#outages), then resumed in the same session |
 
 - **A usage limit is the account's.**
   It holds the Work of every binding that signs in with the same credential, and no other: the secret or variable claude would use, at the endpoint it would send it to, else the Claude login on the daemon's machine.
   A weekly limit on Opus or Sonnet alone holds only bindings on that model.
   Other refusals hold no other turn.
-- **The turn after a limit resumes the session**, however long the limit lasted and however large the session is, because the last handoff note is from before the turn it stopped.
+- **The turn after a limit or an outage resumes the session**, however long that lasted and however large the session is, because the last handoff note is from before the turn it stopped.
 - **A refusal is explained.**
   The outcome says what happened in plain words, with `detail` and `remedy`, by the rules the [Chat Completions executor](../chat-completions-executor/#failures-and-retries) uses.
 - **A child's answer is kept whole.**

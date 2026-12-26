@@ -45,12 +45,12 @@ func TestUsageLimitIsReported(t *testing.T) {
 	}
 }
 
-// TestALimitedTurnCarriesOnInItsSession: however long the limit lasted and
-// however large the session, the turn after it resumes the session it stopped
-// in, rather than starting again from a note written before it. An ordinary
-// failure's next turn still follows cold_turns.
+// TestALimitedTurnCarriesOnInItsSession: however long the limit or the outage
+// lasted and however large the session, the turn after it resumes the session it
+// stopped in, rather than starting again from a note written before it. An
+// ordinary failure's next turn still follows cold_turns.
 func TestALimitedTurnCarriesOnInItsSession(t *testing.T) {
-	for _, mode := range []string{"limit", "error"} {
+	for _, mode := range []string{"limit", "overloaded", "error"} {
 		t.Run(mode, func(t *testing.T) {
 			h := newHarness(t)
 			e := h.executor()
@@ -64,10 +64,10 @@ func TestALimitedTurnCarriesOnInItsSession(t *testing.T) {
 			turn(2, mode)
 			h.clock.Advance(5 * 24 * time.Hour)
 			after := turn(3, "review")
-			if (after == session) != (mode == "limit") {
+			if (after == session) != (mode != "error") {
 				t.Fatalf("after a turn that ended in %s, session %s then %s", mode, session, after)
 			}
-			if mode != "limit" {
+			if mode == "error" {
 				return
 			}
 			if inv := h.invocations(); !strings.Contains(inv[2], "session="+session+" resume=1") {

@@ -236,8 +236,9 @@ func (r onDemandResources) acquire(ctx context.Context, req extension.ResourceRe
 			return res, nil
 		}
 		// What stops the whole launch says nothing of the resource, so the
-		// ask stands for the next.
-		if ctx.Err() != nil || errors.Is(err, extension.ErrSandboxUnavailable) || errors.Is(err, extension.ErrSiteUnavailable) || errors.Is(err, extension.ErrNoCapacity) {
+		// ask stands for the next. One whose host is down is made once that
+		// answers.
+		if ctx.Err() != nil || errors.Is(err, extension.ErrOutage) || errors.Is(err, extension.ErrSandboxUnavailable) || errors.Is(err, extension.ErrSiteUnavailable) || errors.Is(err, extension.ErrNoCapacity) {
 			return res, err
 		}
 		var code string

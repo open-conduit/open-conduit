@@ -163,6 +163,28 @@ func TestWorkAtAUsageLimit(t *testing.T) {
 	}
 }
 
+// Work held for an outage goes on by itself too.
+func TestWorkHeldForAnOutage(t *testing.T) {
+	hold := &client.Hold{EventID: "h", Kind: client.HoldOutage, Reason: "Waiting for Anthropic to answer. Next try at 10:42.", Until: "2026-12-26T10:42:00Z", Account: "claude-plan"}
+	work := client.Work{ID: "wrk_1", State: "ready", Revision: "7", ScopeID: "scope_a", Hold: hold}
+	stopped := boundRun("wrk_1", 1, "failed", "agent")
+	stopped.LaunchState = "outage"
+	v := newWork(work, []client.Run{stopped}, nil, time.Now())
+	if v.Disp.Kind != "held" || v.Disp.Detail != hold.Reason {
+		t.Fatalf("reads as %+v", v.Disp)
+	}
+	if got := enabled(controls(v, "")); !got["release"] || got["retry"] {
+		t.Fatalf("offered %v, want a release and no retry", got)
+	}
+	if d := attention([]workView{v}, time.Now()); len(d.Held) != 0 {
+		t.Fatal("Needs you lists Work that goes on by itself")
+	}
+	work.Hold = nil
+	if v := newWork(work, []client.Run{stopped}, nil, time.Now()); v.Disp.Kind == "repair" {
+		t.Fatalf("once released it reads as %+v", v.Disp)
+	}
+}
+
 func TestRebindOnlyForReadyWorkWhoseBindingIsGone(t *testing.T) {
 	bindings := []client.Binding{{Name: "agent-opus", Executor: "claude-code"}}
 	ready := viewWork("ready", false, boundRun("w1", 1, "failed", "agent-sonnet"))

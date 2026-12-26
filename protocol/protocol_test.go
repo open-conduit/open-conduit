@@ -78,6 +78,7 @@ var useCases = map[string][]string{
 	"executor.clear_continuity":    {"chat-completions"},
 	"executor.interactive_launch":  {"claude-code", "codex"},
 	"execution.persist_recovery":   {"shell", "claude-code", "github"},
+	"execution.answered":           {"claude-code", "codex", "chat-completions"},
 	"resource.acquire":             {"claude-code"},
 	"resource.lookup":              {"claude-code"},
 	"provider.acquire":             {"git"},
@@ -329,7 +330,7 @@ func TestCatalogueCoversThePublicContract(t *testing.T) {
 			t.Errorf("extension.Operation.%s is not carried", f)
 		}
 	}
-	for _, f := range []string{"PersistRecovery"} {
+	for _, f := range []string{"PersistRecovery", "Answered"} {
 		if !carried["extension.RunRequest."+f] {
 			t.Errorf("extension.RunRequest.%s is not carried", f)
 		}

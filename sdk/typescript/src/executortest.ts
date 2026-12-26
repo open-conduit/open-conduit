@@ -107,21 +107,30 @@ export interface TestRunHandle {
   wait(signal?: AbortSignal): Promise<ExecutorResult>;
 }
 
-/** One declared executor as the host reaches it: each call one executor.* request. */
+/**
+ * One declared executor as the host reaches it: each call one executor.* request.
+ * answered hears of each time the attempt says its account's service answered.
+ */
 export interface TestExecutor {
   readonly name: string;
   readonly capabilities: Capabilities;
   readonly controls: Controls;
-  run(r: RunRequest, persist?: Persist): Promise<TestRunHandle>;
+  run(
+    r: RunRequest,
+    persist?: Persist,
+    answered?: () => void,
+  ): Promise<TestRunHandle>;
   recover(
     r: RunRequest,
     state: Payload,
     persist?: Persist,
+    answered?: () => void,
   ): Promise<TestRunHandle>;
   resume(
     r: RunRequest,
     state: Payload,
     persist?: Persist,
+    answered?: () => void,
   ): Promise<TestRunHandle>;
   interrupt(execution: string): Promise<void>;
   inject(execution: string, event: Event): Promise<void>;
@@ -189,6 +198,7 @@ export interface ExecutorWiring {
   open(
     run: string,
     persist: Persist | undefined,
+    answered: (() => void) | undefined,
     confine: { sandbox: boolean; container: boolean },
   ): { persistErr: () => unknown };
   close(run: string): void;
@@ -234,9 +244,10 @@ export function testExecutor(name: string, w: ExecutorWiring): TestExecutor {
     r: RunRequest,
     state: Payload | undefined,
     persist: Persist | undefined,
+    answered: (() => void) | undefined,
   ): Promise<TestRunHandle> => {
     const run = `sdktest-run-${++runs}`;
-    const tracked = w.open(run, persist, {
+    const tracked = w.open(run, persist, answered, {
       sandbox: r.context.sandbox === true,
       container: r.context.container === true,
     });
@@ -309,12 +320,13 @@ export function testExecutor(name: string, w: ExecutorWiring): TestExecutor {
     name,
     capabilities: c,
     controls: x,
-    run: (r, persist) => start("executor.run", r, undefined, persist),
-    recover: (r, state, persist) =>
-      start("executor.recover", r, state, persist),
-    resume: async (r, state, persist) => {
+    run: (r, persist, answered) =>
+      start("executor.run", r, undefined, persist, answered),
+    recover: (r, state, persist, answered) =>
+      start("executor.recover", r, state, persist, answered),
+    resume: async (r, state, persist, answered) => {
       if (!c.resume) throw new ProtocolError(Code.Unsupported, "resume");
-      return start("executor.resume", r, state, persist);
+      return start("executor.resume", r, state, persist, answered);
     },
     interrupt: async (execution) => {
       await target("executor.interrupt", c.interrupt, {

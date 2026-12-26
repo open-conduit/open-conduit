@@ -26,6 +26,7 @@ export const Code = {
   ResourceNotFound: "resource_not_found",
   ResourceExhausted: "resource_exhausted",
   ResourceVersion: "resource_version",
+  ServiceUnavailable: "service_unavailable",
   SandboxDenied: "sandbox_denied",
   SandboxUnavailable: "sandbox_unavailable",
   ContainerRunning: "container_running",
@@ -107,6 +108,27 @@ export class NoCapacityError extends ProtocolError {
     this.inUse = inUse;
     this.reasonCode = reasonCode;
     this.endsAt = endsAt;
+  }
+}
+
+/**
+ * A service a request depends on didn't answer (extension.OutageError): it
+ * couldn't be reached, cut the connection off, or said the fault was its own (a
+ * 5xx). Throw one from a resource provider's acquire. The host holds the Work
+ * when its attempt fails, spends no retry and tries again until the service
+ * answers. One that refused what it was asked has answered.
+ *
+ * service is what tells it from the provider's others and what a sentence calls
+ * it, such as a Git host's name: Work that met the same one waits together. The
+ * reason is a line for the Work's history. Both are shown, so neither is ever a
+ * credential.
+ */
+export class OutageError extends ProtocolError {
+  readonly service: string;
+  constructor(service: string, reason = "") {
+    super(Code.ServiceUnavailable, reason);
+    this.name = "OutageError";
+    this.service = service;
   }
 }
 
@@ -242,7 +264,8 @@ export class TransportError extends Error {
  * Decode returns the error for an authored error received from the host.
  * own says the code is the sender's own (an OperationError's), even when it
  * is spelled like one of the protocol's (protocol.Error.Own). capacity is what
- * a no_capacity error carries besides its message and resetAt.
+ * a no_capacity error carries besides its message and resetAt, and service what
+ * a service_unavailable one does.
  */
 export function decode(
   code: string,
@@ -251,10 +274,13 @@ export function decode(
   diagnostics: ConfigDiagnostic[] = [],
   capacity: Omit<NoCapacityOptions, "resetAt"> = {},
   own = false,
+  service = "",
 ): Error {
   if (own) return new OperationError(code, message);
   if (code === Code.NoCapacity)
     return new NoCapacityError(message, { ...capacity, resetAt });
+  if (code === Code.ServiceUnavailable)
+    return new OutageError(service, message);
   return isProtocolCode(code)
     ? new ProtocolError(
         code,
@@ -287,6 +313,7 @@ export function encode(err: unknown): {
   inUse?: boolean;
   reasonCode?: string;
   endsAt?: string;
+  service?: string;
   diagnostics?: ConfigDiagnostic[];
 } {
   if (err instanceof ConfigError && err.diagnostics.length > 0)
@@ -302,6 +329,9 @@ export function encode(err: unknown): {
       message,
       ...(err.resetAt === undefined ? {} : { resetAt: err.resetAt }),
       ...(err instanceof NoCapacityError ? capacityOf(err) : {}),
+      ...(err instanceof OutageError && err.service
+        ? { service: err.service }
+        : {}),
     };
   }
   if (err instanceof OperationError)

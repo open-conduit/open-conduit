@@ -64,6 +64,21 @@ func TestParseUsageLimit(t *testing.T) {
 	}
 }
 
+// What the agent's own commands met is no outage of its provider's, whether the
+// turn went on or failed over it.
+func TestAToolsOutageIsNotTheProviders(t *testing.T) {
+	tool := `{"type":"assistant","message":{"model":"claude-x","content":[{"type":"tool_use","name":"Bash"}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"curl: (22) The requested URL returned error: 503 server_error connection_failed"}]}}
+`
+	ok, failed := 0, 1
+	if p := parse(tool+`{"type":"result","subtype":"success","result":"x"}`, "", &ok, false, now); !p.OK || p.Refusal != "" {
+		t.Fatalf("%+v", p)
+	}
+	if p := parse(tool+`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"The requested URL returned error: 503"}`, "", &failed, true, now); p.OK || p.Refusal != "" {
+		t.Fatalf("%+v", p)
+	}
+}
+
 // A limit on one model family says which; one on the whole account doesn't.
 func TestParseUsageLimitOfOneModel(t *testing.T) {
 	event := func(typ string) string {

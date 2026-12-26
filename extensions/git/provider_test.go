@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -950,6 +953,143 @@ func TestAuthHint(t *testing.T) {
 	}
 	if h := authHint("fatal: not a git repository", nil); h != "" {
 		t.Fatalf("another failure: %q", h)
+	}
+}
+
+// host serves the fixture's origin over HTTP, as a Git host does. status, when
+// it isn't 0, is what it answers everything with, and -1 cuts the connection
+// off.
+type host struct {
+	*httptest.Server
+	status atomic.Int32
+}
+
+func (f *fixture) serve() *host {
+	h := &host{}
+	files := http.FileServer(http.Dir(f.dir))
+	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch s := h.status.Load(); {
+		case s < 0:
+			panic(http.ErrAbortHandler)
+		case s > 0:
+			w.WriteHeader(int(s))
+		default:
+			files.ServeHTTP(w, r)
+		}
+	}))
+	f.t.Cleanup(h.Close)
+	runGit(f.t, f.origin, "update-server-info")
+	return h
+}
+
+// refusals are how a Git host can fail a request, and whether that is an
+// outage of it.
+var refusals = map[string]struct {
+	status int32
+	outage bool
+}{
+	"503":       {http.StatusServiceUnavailable, true},
+	"500":       {http.StatusInternalServerError, true},
+	"408":       {http.StatusRequestTimeout, true},
+	"cut off":   {-1, true},
+	"401":       {http.StatusUnauthorized, false},
+	"403":       {http.StatusForbidden, false},
+	"not there": {http.StatusNotFound, false},
+}
+
+// outageOf requires that err is an outage of the host at url, or isn't one.
+func outageOf(t *testing.T, err error, url string, want bool) {
+	t.Helper()
+	var outage *extension.OutageError
+	if err == nil || errors.As(err, &outage) != want {
+		t.Fatalf("%v: an outage %v, want %v", err, !want, want)
+	}
+	if want && (outage.Service != strings.TrimPrefix(url, "http://") || outage.Reason == "" || !errors.Is(err, extension.ErrOutage)) {
+		t.Fatalf("%+v, want one of %s with what git said", outage, url)
+	}
+}
+
+// A clone the Git host didn't answer is an outage of that host, which the Work
+// waits for, and one it refused is the failure it was. A workspace that is
+// already there needs nothing of the host.
+func TestGitHostOutage(t *testing.T) {
+	for name, c := range refusals {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			h := f.serve()
+			runGit(t, f.root, "remote", "set-url", "origin", h.URL+"/origin.git")
+			config := cfg(nil)
+			made, err := f.acquire(owner("w1", "x1"), config, ModeClone, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.push("a.txt", "v2")
+			runGit(t, f.origin, "update-server-info")
+			h.status.Store(c.status)
+			_, err = f.acquire(owner("w2", "x2"), config, extension.ResourceFresh, nil)
+			outageOf(t, err, h.URL, c.outage)
+			if again, err := f.acquire(owner("w1", "x1"), config, ModeClone, nil); err != nil || again.Dir != made.Dir {
+				t.Fatalf("a workspace that was there: %+v (%v)", again, err)
+			}
+			h.status.Store(0)
+			if r, err := f.acquire(owner("w2", "x2"), config, extension.ResourceFresh, nil); err != nil || read(t, filepath.Join(r.Dir, "a.txt")) != "v2" {
+				t.Fatalf("once it answers: %v", err)
+			}
+		})
+	}
+	t.Run("no such branch", func(t *testing.T) {
+		f := newFixture(t)
+		h := f.serve()
+		runGit(t, f.root, "remote", "set-url", "origin", h.URL+"/origin.git")
+		_, err := f.acquire(owner("w1", "x1"), cfg(map[string]any{"base": "gone"}), extension.ResourceFresh, nil)
+		outageOf(t, err, h.URL, false)
+	})
+	t.Run("a path", func(t *testing.T) {
+		f := newFixture(t)
+		if err := os.Rename(f.origin, f.origin+".gone"); err != nil {
+			t.Fatal(err)
+		}
+		_, err := f.acquire(owner("w1", "x1"), cfg(nil), extension.ResourceFresh, nil)
+		outageOf(t, err, "", false)
+	})
+}
+
+// How git, curl, ssh and a hosted run's git word a host that didn't answer, and
+// one that refused.
+func TestUnanswered(t *testing.T) {
+	for said, want := range map[string]bool{
+		"fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 503":                                  true,
+		"error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\nfatal: the remote end hung up unexpectedly":     true,
+		"fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com":                                     true,
+		"fatal: unable to access 'https://github.com/o/r/': Failed to connect to github.com port 443: Couldn't connect to server":   true,
+		"fatal: unable to access 'https://github.com/o/r/': Empty reply from server":                                                true,
+		"ssh: connect to host github.com port 22: Connection refused\nfatal: Could not read from remote repository.":                true,
+		"ssh: Could not resolve hostname github.com: nodename nor servname provided\nfatal: Could not read from remote repository.": true,
+		"os: git can't reach o/r: 502 git_unreachable: the host could not reach github.com: connection refused":                     true,
+		"os: git can't reach o/r: 502 git_upstream: github.com answered 503 Service Unavailable":                                    true,
+		"os: git can't reach o/r: 502 git_upstream: github.com answered 403 Forbidden":                                              false,
+		"fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403":                                  false,
+		"error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nfatal: the remote end hung up unexpectedly":     false,
+		"fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 429":                                  false,
+		"fatal: could not read Username for 'https://github.com': terminal prompts disabled":                                        false,
+		"remote: Repository not found.\nfatal: repository 'https://github.com/o/r/' not found":                                      false,
+		"git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.":                             false,
+		"fatal: couldn't find remote ref refs/heads/gone":                                                                           false,
+		"fatal: unable to access 'https://github.com/o/r/': SSL certificate problem: certificate has expired":                       false,
+	} {
+		if got := unanswered(said); got != want {
+			t.Errorf("%q is an outage %v, want %v", said, got, want)
+		}
+	}
+	for remote, want := range map[string]string{
+		"https://github.com/o/r.git": "github.com", "https://user:secret@Git.Example.com:8443/r": "git.example.com:8443",
+		"git@github.com:o/r.git": "github.com", "ssh://git@git.example.com:2222/r": "git.example.com:2222", "github.com:o/r": "github.com",
+		"file:///srv/r": "", "/srv/r": "", "../r": "", "./a:b": "", "": "",
+	} {
+		if got := hostOf(remote); got != want {
+			t.Errorf("the host of %q is %q, want %q", remote, got, want)
+		}
 	}
 }
 

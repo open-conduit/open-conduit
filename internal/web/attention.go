@@ -48,8 +48,9 @@ func attention(works []workView, now time.Time) attentionData {
 		if w.Disp.Kind == "repair" {
 			d.Repairs = append(d.Repairs, w)
 		}
-		// One at a usage limit goes on by itself, so it needs nobody.
-		if w.Hold != nil && w.Hold.Kind != client.HoldUsageLimit {
+		// One at a usage limit, or held for an outage, goes on by itself, so it
+		// needs nobody.
+		if w.Hold != nil && w.Hold.Kind != client.HoldUsageLimit && w.Hold.Kind != client.HoldOutage {
 			d.Held = append(d.Held, w)
 		}
 		waiting := w.Disp.Group == "waiting"
