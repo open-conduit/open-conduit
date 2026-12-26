@@ -557,6 +557,20 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Tim
 			}
 			r.dep.Types = []string{TypeIssueClosed}
 			r.dep.Filter = filterPayload(dependencyFilter{Kind: "issue", Repo: repo, Number: c.Number()})
+			if set != nil {
+				// The issue may have closed and been reopened since the hold was
+				// set, which ended the generation it had then.
+				was, _, _, err := n.generation(ctx, repo, i, *set)
+				if err != nil {
+					return r, err
+				}
+				if was != gen {
+					earlier := r.dep
+					earlier.ID += "/earlier"
+					earlier.SourceKey.ExternalID = IssueKey(c.Number(), was)
+					r.more = append(r.more, earlier)
+				}
+			}
 		} else {
 			// The next turn ending in that state, not an earlier one, or
 			// since a work_active refusal this turn saw the agent busy.
@@ -649,6 +663,9 @@ func (t *Tools) waitPlan(hold bool) func(context.Context, extension.Authority, d
 			return plan, nil
 		}
 		if err = t.watchChecks(ctx, b.work.ID, plan); err != nil {
+			return extension.WaitPlan{}, err
+		}
+		if err = t.awaitCloses(ctx, b.work.ID, plan); err != nil {
 			return extension.WaitPlan{}, err
 		}
 		if err = t.parkedOn(ctx, b, plan); err != nil {
