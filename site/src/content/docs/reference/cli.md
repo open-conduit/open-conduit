@@ -716,7 +716,8 @@ work wait ID [--timeout D] [--cancel-on-timeout] [--accept-handoff] [--fail-fast
                            A retry that is due, or a wait on an event, is still in progress; a
                            failed attempt ends it with 1 once its retries are exhausted or
                            blocked, or at once with --fail-fast. Handed back is the latest run's
-                           outcome handoff with the Work waiting; --accept-handoff exits 0 for it.
+                           outcome handoff with the Work ready and no input for it to read, so
+                           nothing runs until more arrives; --accept-handoff exits 0 for it.
                            --timeout (e.g. 30m) exits 3, and --cancel-on-timeout cancels the Work
                            first. An unreachable daemon is ridden out for 2m before exiting 7
 work cancel|retry|hold|release ID [--revision N] [--reason TEXT] [--key K]

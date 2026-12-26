@@ -32,7 +32,12 @@ type waitDaemon struct {
 type waitStep struct {
 	work string
 	run  *client.Run
+	// inputs is how much unread input the Work has, or unsaid for a daemon
+	// that doesn't say.
+	inputs int
 }
+
+const unsaid = -1
 
 func (d *waitDaemon) serve() string {
 	dir, err := os.MkdirTemp("/tmp", "oc-sock")
@@ -64,7 +69,11 @@ func (d *waitDaemon) serve() string {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs" && d.hang:
 			<-r.Context().Done()
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/work/w1":
-			reply(w, client.Work{ID: "w1", State: step.work, Revision: "1"})
+			work := client.Work{ID: "w1", State: step.work, Revision: "1"}
+			if step.inputs != unsaid {
+				work.Inputs = &step.inputs
+			}
+			reply(w, work)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs":
 			d.polls++
 			if q := r.URL.Query(); q.Get("sort") != "-created" || q.Get("limit") != "1" || q.Get("work_id") != "w1" {
@@ -115,9 +124,13 @@ func failedRun(retry *client.RetryStatus) *client.Run {
 
 func TestWorkWaitExitCodes(t *testing.T) {
 	running := waitStep{work: "running", run: &client.Run{Execution: client.Execution{ID: "x1", State: "running"}}}
-	retryDue := waitStep{work: "ready", run: failedRun(&client.RetryStatus{FailureCount: 1, Blocked: true, EligibleAt: "2026-12-04T09:01:00Z"})}
+	retryDue := waitStep{work: "ready", inputs: 1, run: failedRun(&client.RetryStatus{FailureCount: 1, Blocked: true, EligibleAt: "2026-12-04T09:01:00Z"})}
 	waitingOnEvent := waitStep{work: "waiting", run: &client.Run{Execution: client.Execution{ID: "x1", State: "completed", Outcome: &client.Outcome{Kind: "waiting"}}}}
-	handoff := waitStep{work: "waiting", run: &client.Run{Execution: client.Execution{ID: "x1", State: "completed", Outcome: &client.Outcome{Kind: "handoff"}}}}
+	// A run that hands back leaves its Work ready, as every daemon does
+	// (TestDaemonWorkWaitHandedBack).
+	handoff := waitStep{work: "ready", run: &client.Run{Execution: client.Execution{ID: "x1", State: "handoff", Outcome: &client.Outcome{Kind: "handoff"}}}}
+	moreCame, handoffUnsaid := handoff, handoff
+	moreCame.inputs, handoffUnsaid.inputs = 1, unsaid
 	limited := waitStep{work: "ready", run: failedRun(nil)}
 	limited.run.LaunchState = "usage_limit"
 	unanswered := waitStep{work: "ready", run: failedRun(nil)}
@@ -142,11 +155,14 @@ func TestWorkWaitExitCodes(t *testing.T) {
 		{"waiting on an event keeps waiting", []waitStep{waitingOnEvent, {work: "completed"}}, nil, 0, 2, "completed"},
 		{"handed back", []waitStep{running, handoff}, nil, 4, 2, "handed_back"},
 		{"handoff accepted", []waitStep{handoff}, []string{"--accept-handoff"}, 0, 1, "handed_back"},
+		{"handed back with more to read keeps waiting", []waitStep{moreCame, running, {work: "completed"}}, []string{"--accept-handoff"}, 0, 3, "completed"},
+		{"handed back with its input unsaid keeps waiting", []waitStep{handoffUnsaid, {work: "completed"}}, nil, 0, 2, "completed"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			d := &waitDaemon{t: t, steps: c.steps}
-			out, errOut, code, _ := runWait(t, d, append([]string{"work", "wait", "w1"}, c.args...)...)
+			// The timeout is on a fake clock: it ends a wait that misses its end.
+			out, errOut, code, _ := runWait(t, d, append([]string{"work", "wait", "w1", "--timeout", "1m"}, c.args...)...)
 			if code != c.code || d.polls != c.polls {
 				t.Fatalf("exit %d after %d polls, want %d after %d: %s%s", code, d.polls, c.code, c.polls, out, errOut)
 			}
