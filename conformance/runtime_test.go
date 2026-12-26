@@ -230,6 +230,30 @@ func (h attachesSkipped) Match(ctx context.Context, in extension.RouteInput) (ex
 	return d, err
 }
 
+// marksRouteOnly is a runtime that takes every Event as marked, or as not, for
+// only a route to make input.
+type marksRouteOnly struct {
+	conformance.RuntimeDriver
+	as bool
+}
+
+func (d marksRouteOnly) Accept(e domain.Event) error {
+	e.RouteOnly = d.as
+	return d.RuntimeDriver.Accept(e)
+}
+
+// shutsOutMarked is a runtime that files an Event marked for only a route to make
+// input as history, without asking the routes.
+type shutsOutMarked struct{ extension.RouteHandler }
+
+func (h shutsOutMarked) Match(ctx context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
+	d, err := h.RouteHandler.Match(ctx, in)
+	if in.Event.Event.RouteOnly {
+		d.Match, d.Deliver = true, extension.DeliverNone
+	}
+	return d, err
+}
+
 // holdsForFailedRoute is a runtime that leaves waiting Work's input unrouted
 // while its route fails.
 type holdsForFailedRoute struct{ conformance.RuntimeDriver }
@@ -383,6 +407,9 @@ func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 			return refusesForever{d, f.Store, f.Clock.Now}
 		}, nil},
 		{"attached_event_wakes_no_wait", "an attached event woke a wait", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return deliverAlways{h} })},
+		{"route_only_event_wakes_by_a_route", `declined event, routed before the wait false: the wait is woken by "declined"`, func(d conformance.RuntimeDriver) conformance.RuntimeDriver { return marksRouteOnly{d, false} }, nil, nil},
+		{"route_only_event_wakes_by_a_route", "taken event, routed before the wait false: the wait is active", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return shutsOutMarked{h} })},
+		{"route_only_event_wakes_by_a_route", "unmarked event, routed before the wait false: the wait is active", func(d conformance.RuntimeDriver) conformance.RuntimeDriver { return marksRouteOnly{d, true} }, nil, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			found := false

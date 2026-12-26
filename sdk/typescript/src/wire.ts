@@ -60,6 +60,11 @@ export const Event = t.object(
     // before under the same correlation key; absent, this is the first the
     // host heard of the item there. The host sets it.
     revises: t.optional(t.boolean()),
+    // Whether only a route may make the Event a Work's input: one that no
+    // route takes stays in its Work's history and ends no Wait. The source
+    // sets it on what its Work shouldn't hear unless a route says so, such as
+    // words by someone its config doesn't let in.
+    route_only: t.optional(t.boolean()),
   },
   open,
 );

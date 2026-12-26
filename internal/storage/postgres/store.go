@@ -54,7 +54,8 @@ const SchemaVersion uint32 = 1
 // Format 4 adds its Revises. Format 5 adds a Work's Route. Format 6 changes
 // no record: it keeps an attempt's scope, state and creation in columns
 // (executions.go), which an older binary's writes would leave behind.
-const RecordFormat uint32 = 6
+// Format 7 adds an Event's RouteOnly.
+const RecordFormat uint32 = 7
 
 // minServerVersion is the oldest PostgreSQL the store runs on (13). It uses
 // nothing newer, and refuses an older server rather than run on one it was

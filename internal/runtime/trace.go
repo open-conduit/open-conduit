@@ -32,7 +32,9 @@ const (
 	EffectWake      = "wake"
 	EffectDrop      = "drop"
 	// EffectAttach: the route attached keys to the Work and recorded the
-	// Event in its history without making it input (extension.DeliverNone).
+	// Event in its history without making it input (extension.DeliverNone),
+	// or no route took one that only a route may make input
+	// (domain.Event.RouteOnly).
 	EffectAttach    = extension.DispositionAttach
 	EffectUnmatched = "unmatched"
 	// EffectHeld: a dependency subscription's filter could not answer
@@ -135,6 +137,15 @@ func (t candidateTx) Scope(id domain.ID) (domain.Scope, error) {
 	return domain.Scope{}, storage.ErrNotFound
 }
 
+// attachDetail says how the Event comes to be in work's history without being
+// its input.
+func (p routePlan) attachDetail(work domain.ID) string {
+	if p.kept {
+		return "no route matched, and only a route may make this event input; it is recorded in the history of " + string(work)
+	}
+	return p.selected.Name + " attaches its keys to " + string(work) + " and records the event in its history"
+}
+
 func (r *Router) trace(ctx context.Context, scopeID domain.ID, e domain.Event, filter func(string, domain.Payload, domain.Event) (bool, error), candidate map[domain.ID]domain.Scope) (RouteTrace, error) {
 	out := RouteTrace{Generation: r.options.Generation}
 	if candidate != nil {
@@ -208,7 +219,7 @@ func (r *Router) trace(ctx context.Context, scopeID domain.ID, e domain.Event, f
 		p, err := r.evaluate(ctx, s, traceVerdicts(steps))
 		if err == nil && p.selected != nil && p.decision.Deliver == extension.DeliverNone {
 			out.Routes = steps
-			out.Effect = RouteEffect{Kind: EffectAttach, WorkID: waiting.work.ID, Detail: p.selected.Name + " attaches its keys to " + string(waiting.work.ID) + " and records the event in its history; it is not input, and " + string(waiting.work.ID) + " keeps waiting" + waitingFor(waiting.wait)}
+			out.Effect = RouteEffect{Kind: EffectAttach, WorkID: waiting.work.ID, Detail: p.attachDetail(waiting.work.ID) + "; it is not input, and " + string(waiting.work.ID) + " keeps waiting" + waitingFor(waiting.wait)}
 			return out, nil
 		}
 	}
@@ -314,7 +325,7 @@ func (r *Router) trace(ctx context.Context, scopeID domain.ID, e domain.Event, f
 			out.Effect = RouteEffect{Kind: EffectUnmatched, Detail: route.Name + " matched, but it only attaches keys and there is no Work to attach them to"}
 			return out, nil
 		}
-		out.Effect = RouteEffect{Kind: EffectAttach, WorkID: s.work.ID, Detail: route.Name + " attaches its keys to " + string(s.work.ID) + " and records the event in its history; it is not input and starts no turn"}
+		out.Effect = RouteEffect{Kind: EffectAttach, WorkID: s.work.ID, Detail: p.attachDetail(s.work.ID) + "; it is not input and starts no turn"}
 		return out, nil
 	}
 	if s.work == nil {

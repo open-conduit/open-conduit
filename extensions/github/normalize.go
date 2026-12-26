@@ -313,6 +313,7 @@ func (n *normalizer) withPullCopies(obs []extension.Observation) ([]extension.Ob
 		if err != nil {
 			return nil, err
 		}
+		c.Event.RouteOnly = o.Event.RouteOnly
 		out = append(out, c)
 	}
 	return out, nil
@@ -1263,7 +1264,10 @@ func (n *normalizer) commentObservation(ctx context.Context, kind string, number
 	as := func(at Standing, edited bool) (extension.Observation, error) {
 		v := p
 		v.Standing, v.Edited = at, p.Edited || edited
-		return n.observation(item, typ, key, updated, SchemaComment, v)
+		o, err := n.observation(item, typ, key, updated, SchemaComment, v)
+		// Only a route can say that the Work's own names them (heard).
+		o.Event.RouteOnly = at == StandingNone
+		return o, err
 	}
 	at, accepted, err := n.acceptedStanding(ctx, kind, as)
 	if err == nil && !accepted {

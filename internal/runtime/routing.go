@@ -66,8 +66,9 @@ type RouteRecord struct {
 	// open a successor.
 	Error    string `json:",omitempty"`
 	Attempts int    `json:",omitempty"`
-	// Refusals is, for an Event no route selected (Policy "unmatched"),
-	// each route that declined it and why, in route order. For input of
+	// Refusals is, for an Event no route selected (Policy "unmatched", or
+	// "attach" with ReasonRouteOnly), each route that declined it and why, in
+	// route order. For input of
 	// finished Work (Policy "terminal"), it is each route asked and why it
 	// opened no successor.
 	Refusals []RouteRefusal `json:",omitempty"`
@@ -99,6 +100,11 @@ const ReasonAwaited = "awaited"
 // Work whose automatic retries were spent and gave it a fresh retry budget
 // (extension.RouteDecision.Renew).
 const ReasonRetryRenewed = "retry_renewed"
+
+// ReasonRouteOnly is a RouteRecord's reason when no route took an Event that only
+// a route may make input (domain.Event.RouteOnly), so that it is in its Work's
+// history and no Wait's to take.
+const ReasonRouteOnly = "route_only"
 
 type QueuedInput struct {
 	EventID  domain.ID
@@ -667,6 +673,10 @@ type routePlan struct {
 	// all the same (routeSnapshot.addressed); selected then names no
 	// route, only the Work's binding.
 	addressed bool
+	// kept says no route took the Event and only a route may make it input
+	// (domain.Event.RouteOnly), so it is its Work's history and nothing more,
+	// as a DeliverNone match makes it; selected then names no route.
+	kept bool
 }
 
 // terminalPlan is the plan for input of finished Work that opens no
@@ -790,6 +800,10 @@ func (r *Router) evaluate(ctx context.Context, s routeSnapshot, record func(doma
 		if _, err := r.binding(s.scope, s.addressed); err == nil {
 			p.selected, p.addressed = &domain.Route{Binding: s.addressed}, true
 		}
+	}
+	if p.selected == nil && s.event.Event.RouteOnly && s.work != nil && !s.work.State.Terminal() {
+		// Left unmatched, it would be the Wait's to take.
+		p.selected, p.decision, p.kept = &domain.Route{}, extension.RouteDecision{Match: true, Deliver: extension.DeliverNone}, true
 	}
 	if e := s.event.Event; p.selected != nil && e.Source == ManualSource && e.Type == extension.TypeOperatorMessage {
 		// Whoever takes a person's message to the Work, the Work hears it.
@@ -1419,6 +1433,9 @@ func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.
 		// Only the keys were for the Work; the Event is in its history
 		// but is not its input.
 		rec.Policy, rec.Reason = extension.DispositionAttach, "attached"
+		if p.kept {
+			rec.Reason, rec.Refusals = ReasonRouteOnly, p.refusals
+		}
 		if w == nil {
 			rec.Policy, rec.Reason = "unmatched", "nothing_to_attach"
 		}

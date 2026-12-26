@@ -1590,6 +1590,13 @@ Without it, input a Wait doesn't match is kept as context until something else w
 It lifts no hold and no causal refusal, and means nothing with `deliver: "none"` or on Work that isn't waiting.
 A host from before it ignores it, so a Wait should still list the types it expects.
 
+**Input only a route may take.**
+An Event no route takes still ends a Wait it matches, so `route.match` can't be all that keeps something from the Work: the config may have no route left to ask.
+An ingress marks such an Event with `route_only: true`, for example a comment by someone its entry doesn't admit.
+If no route takes it, it stays in the Work's history with the `attach` disposition and ends no Wait.
+A route that takes it decides as it would without the mark.
+The mark is no part of an observation's identity, so the same version may be sent with another one once the config changes, and the host keeps the one it first accepted.
+
 **Work grants.**
 A match that creates Work may carry `grants`: the names of the bound binding's [grants](../config-management/#binding-grants) the new Work opts into.
 They are stored on the Work and never change.

@@ -33,7 +33,8 @@ const (
 	// anyone but a bot. They are heard, and start nothing.
 	StandingCommenter Standing = "commenter"
 	// StandingNone is anyone else, heard only where the Work's route names
-	// them (CommentPayload.heard).
+	// them (CommentPayload.heard). So only a route may make their comment
+	// input (domain.Event.RouteOnly).
 	StandingNone Standing = "none"
 )
 
