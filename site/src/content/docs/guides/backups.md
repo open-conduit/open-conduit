@@ -15,8 +15,6 @@ open-conduit service start
 
 `backup create` and `state check` need the daemon stopped. A running daemon takes a bundle every `--backup-interval` (a day by default), and [on request](#take-one-now). A backup is a verified bundle of the state directory; `backup verify` checks it without restoring anything.
 
-`backup verify` exits 1 when the bundle fails its checks. Stopped before it finishes, by Ctrl-C or a time limit, it exits 128 plus the signal's number (143 for SIGTERM), which says nothing about the bundle, and removes the copy of the state it was checking. One that is killed outright can't: `doctor` names what it left (`leftover_copies`), and the next `backup` command removes it.
-
 ## Restore
 
 Restore a bundle into the daemon's own state directory with the daemon stopped:
