@@ -274,8 +274,9 @@ func NewServer(ext *Extension, r io.Reader, w io.Writer) *Server {
 		return s.handle(ctx, method, raw)
 	}, jsonrpc.Options{Lane: protocol.LaneOf, OnUnauthored: func(method string, err error) {
 		// The host sees only "internal"; the reason stays in this
-		// process's log, which the host keeps as the extension's log.
-		fmt.Fprintf(os.Stderr, "open-conduit extension: %s failed: %v\n", method, err)
+		// process's log, which the host keeps as the extension's log. The
+		// time is what matches it to the host's own line about the call.
+		fmt.Fprintf(os.Stderr, "%s open-conduit extension: %s failed: %v\n", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), method, err)
 	}})
 	s.host = &Host{conn: s.conn, srv: s}
 	// A provider that makes resources at sites reaches them later through

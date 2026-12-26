@@ -648,3 +648,46 @@ func TestExternalOperationRefusalsKeepTheirCode(t *testing.T) {
 		}
 	}
 }
+
+// TestExtensionFailureNamesTheLogThatExplainsIt: an operation that fails with
+// an error its extension didn't write for the host crosses as "internal
+// error", so the error names the extension's log, where the reason is, with
+// its time. A refusal the extension authored explains itself and names no
+// log (#1709).
+func TestExtensionFailureNamesTheLogThatExplainsIt(t *testing.T) {
+	notesPath, _ := extensionBinaries(t)
+	e := newExtEnv(t)
+	var failing error
+	deps, o := e.deps(), e.options(notes.Name)
+	deps.Store = brokenStore{e.store, &failing}
+	r := e.load(e.install(notes.Manifest(notes.Options{Release: 2}), notesPath), deps, o)
+	lookup := func() error {
+		_, err := r.Registration().Operations[0].Handler(context.Background(), extension.Authority{}, domain.Payload{Schema: "notes.lookup.request.v1", Data: []byte(`{"id":"missing"}`)})
+		return err
+	}
+	var refusal *extension.OperationError
+	var kept *extproc.KeptError
+	if err := lookup(); !errors.As(err, &refusal) || errors.As(err, &kept) {
+		t.Fatalf("a refusal of the extension's own: %v", err)
+	}
+	failing = errors.New("disk I/O error")
+	err := lookup()
+	if protocol.ErrorCode(err) != protocol.CodeInternal || !errors.As(err, &kept) || kept.Extension != notes.Name || kept.Log != filepath.Join(o.LogDir, notes.Name+".log") {
+		t.Fatalf("an unexpected failure: %v, kept %+v", err, kept)
+	}
+	if strings.Contains(err.Error(), o.LogDir) {
+		t.Fatalf("the error's text gives the host's paths: %v", err)
+	}
+	// Written before the answer was, so it is there by now.
+	raw, err := os.ReadFile(kept.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		at, said, _ := strings.Cut(line, " ")
+		if _, err := time.Parse(time.RFC3339, at); err == nil && strings.HasPrefix(said, "open-conduit extension: operation.call failed: ") {
+			return
+		}
+	}
+	t.Fatalf("no timed reason in the extension's log: %s", raw)
+}

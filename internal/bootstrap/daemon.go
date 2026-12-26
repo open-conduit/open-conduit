@@ -35,6 +35,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/config"
+	"github.com/open-conduit/open-conduit/internal/extproc"
 	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/internal/telemetry"
@@ -1107,8 +1108,9 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 
 // unexplained logs the error behind a request answered with a bare 503, under
 // the request ID its caller was given, so the answer can be explained
-// afterwards. The error may quote what an operation was served, so it is
-// scrubbed of that.
+// afterwards. An extension that runs as its own process keeps the reason in
+// its own log, which the line then names. The error may quote what an
+// operation was served, so it is scrubbed of that.
 func (d *daemon) unexplained(x management.Unexplained) {
 	attrs := []any{"request_id", x.RequestID, "route", x.Route}
 	if x.Operation != "" {
@@ -1116,6 +1118,10 @@ func (d *daemon) unexplained(x management.Unexplained) {
 	}
 	if x.Execution != "" {
 		attrs = append(attrs, "execution", string(x.Execution))
+	}
+	var kept *extproc.KeptError
+	if errors.As(x.Err, &kept) && kept.Log != "" {
+		attrs = append(attrs, "reason_in", kept.Log)
 	}
 	d.log.Warn("a request failed with an unexpected error; its caller was told only that storage or the runtime is unavailable", append(attrs, "error", runtime.ScrubString(x.Err.Error(), d.served.All()))...)
 }

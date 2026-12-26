@@ -45,6 +45,20 @@ var (
 	ErrKV = errors.New("extproc: extension KV layout not read or recorded")
 )
 
+// KeptError is a call an extension failed with an error it hadn't written for
+// the host. All that crosses is "internal error": the reason is in the
+// extension's own log, which this names. Its text is the wrapped error's, so
+// the log's path goes only where a reader asks for it.
+type KeptError struct {
+	Extension string
+	// Log is the extension's log, "" when the host keeps none.
+	Log string
+	Err error
+}
+
+func (e *KeptError) Error() string { return e.Err.Error() }
+func (e *KeptError) Unwrap() error { return e.Err }
+
 // KVMarker records the KV layout version an extension last reported.
 type KVMarker interface {
 	StoredKV(ctx context.Context, name string) (int, error)
@@ -308,7 +322,7 @@ func (p *Process) stderr() io.Writer {
 	if p.o.LogDir == "" {
 		return io.Discard
 	}
-	f, err := os.OpenFile(filepath.Join(p.o.LogDir, p.name+".log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(p.logPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return io.Discard
 	}
@@ -318,6 +332,14 @@ func (p *Process) stderr() io.Writer {
 		size = info.Size()
 	}
 	return &boundedLog{f: f, max: p.o.MaxLogBytes, size: size}
+}
+
+// logPath is the extension's log, "" when the host keeps none.
+func (p *Process) logPath() string {
+	if p.o.LogDir == "" {
+		return ""
+	}
+	return filepath.Join(p.o.LogDir, p.name+".log")
 }
 
 // granted adds to env the variables of environ that names grant, those
@@ -737,7 +759,10 @@ func (p *Process) Call(ctx context.Context, method string, params, out any) erro
 	if err != nil {
 		return err
 	}
-	return conn.Call(ctx, method, params, out)
+	if err = conn.Call(ctx, method, params, out); protocol.ErrorCode(err) == protocol.CodeInternal {
+		return &KeptError{Extension: p.name, Log: p.logPath(), Err: err}
+	}
+	return err
 }
 
 // overloadWindow bounds how long CallAdmitted asks again of an extension

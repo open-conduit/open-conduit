@@ -2,10 +2,12 @@ package bootstrap
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/internal/extproc"
 	"github.com/open-conduit/open-conduit/internal/management"
 )
 
@@ -28,7 +30,12 @@ func TestUnexplainedErrorIsLogged(t *testing.T) {
 	}
 	out.Reset()
 	d.unexplained(management.Unexplained{RequestID: "req_2", Route: "GET /v1/scopes", Err: errors.New("disk I/O error")})
-	if got := out.String(); strings.Contains(got, "operation=") || strings.Contains(got, "execution=") {
-		t.Errorf("an operator's request logged as a run's: %s", got)
+	if got := out.String(); strings.Contains(got, "operation=") || strings.Contains(got, "execution=") || strings.Contains(got, "reason_in=") {
+		t.Errorf("an operator's request logged as a run's, or as an extension's failure: %s", got)
+	}
+	out.Reset()
+	d.unexplained(management.Unexplained{RequestID: "req_3", Route: "POST /v1/toolbelt/call", Err: fmt.Errorf("asking: %w", &extproc.KeptError{Extension: "tracker", Log: "/state/logs/extensions/tracker.log", Err: errors.New("internal error")})})
+	if got := out.String(); !strings.Contains(got, "reason_in=/state/logs/extensions/tracker.log") {
+		t.Errorf("the log that has the reason isn't named: %s", got)
 	}
 }
