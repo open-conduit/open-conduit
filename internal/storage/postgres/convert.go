@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -229,7 +230,7 @@ func (b backend) Import(ctx context.Context, destination string, now time.Time, 
 		t := &transaction{tx: tx, ctx: ctx, now: now.UTC(), live: true}
 		defer func() { t.live = false }()
 		var again storage.DumpChecker
-		if err := dump(func(r storage.Record) error {
+		if err := t.speaking(dump)(func(r storage.Record) error {
 			if err := again.Check(r); err != nil {
 				return err
 			}
@@ -248,6 +249,56 @@ func (b backend) Import(ctx context.Context, destination string, now time.Time, 
 		}
 		return nil
 	})
+}
+
+// speaking is dump with a statement sent on t's session every quarter of
+// idleTimeout while it runs, so that the server doesn't end the session
+// however long the source takes to give a record: SQLite's verifies and
+// copies its whole snapshot before it gives the first. Nothing else may use
+// t meanwhile but emit, which never runs beside such a statement.
+//
+// The limit stays, where mayIdle would lift it, because an import holds a
+// lock: the one on the schema it writes. Were its host cut off with no
+// limit, the server would keep that lock until TCP gave up, and a second try
+// at the schema would wait for it.
+func (t *transaction) speaking(dump storage.Dump) storage.Dump {
+	return func(emit func(storage.Record) error) error {
+		var mu sync.Mutex
+		tick := time.NewTicker(idleTimeout / 4)
+		defer tick.Stop()
+		stop, stopped := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(stopped)
+			for {
+				select {
+				case <-stop:
+					return
+				case <-tick.C:
+				}
+				mu.Lock()
+				_, err := t.exec("SELECT 1")
+				mu.Unlock()
+				if err != nil {
+					// t keeps the error, so the next record fails with it.
+					return
+				}
+			}
+		}()
+		defer func() {
+			close(stop)
+			<-stopped
+		}()
+		if err := dump(func(r storage.Record) error {
+			mu.Lock()
+			defer mu.Unlock()
+			return emit(r)
+		}); err != nil {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return t.usable()
+	}
 }
 
 // importRecord writes r's row as it stands, with the columns a write keeps
