@@ -441,7 +441,8 @@ type ResourceReport struct {
 
 // ResourceSpare is one spare resource a sweep found: why it was spare
 // (Spare: finished_work, owner_unknown or orphaned) and, when the sweep kept
-// it, why (Kept: uncommitted, unpushed, in_use, unreadable or remove_failed).
+// it, why (Kept: uncommitted, unpushed, in_use, unreadable, remove_failed or the
+// provider's own word).
 type ResourceSpare struct {
 	Ref, Mode, Spare, Kept string
 }
@@ -463,8 +464,8 @@ type ResourceSweeper interface {
 
 // ResourceUnsaved is a resource holding work that exists only where it is:
 // Kept says why (uncommitted, unpushed, unreadable, at_site for one at a
-// remote site the provider didn't inspect, or set_aside for one no lease
-// holds any more). Path is where it is.
+// remote site the provider didn't inspect, set_aside for one no lease holds
+// any more, or the provider's own word). Path is where it is.
 type ResourceUnsaved struct {
 	Ref, Mode, Path, Site, Kept string
 }

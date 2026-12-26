@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/git"
@@ -85,7 +86,7 @@ func (x *provider) get(ctx context.Context) (*git.Provider, error) {
 			x.err = errors.New("git extension: the host named no resource directory")
 			return
 		}
-		x.p, x.err = git.New(git.Options{StateDir: dir, BaseDir: h.ConfigDir()})
+		x.p, x.err = git.New(git.Options{StateDir: dir, BaseDir: h.ConfigDir(), Log: stderrLog})
 		x.mu.Lock()
 		if x.p != nil && x.sites != nil {
 			x.p.UseSites(x.sites)
@@ -93,6 +94,12 @@ func (x *provider) get(ctx context.Context) (*git.Provider, error) {
 		x.mu.Unlock()
 	})
 	return x.p, x.err
+}
+
+// stderrLog writes a line to the package's log: its stderr, which the host
+// keeps beside its own logs.
+func stderrLog(msg string) {
+	fmt.Fprintf(os.Stderr, "%s git: %s\n", time.Now().UTC().Format(time.RFC3339), msg)
 }
 
 func (x *provider) Acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {

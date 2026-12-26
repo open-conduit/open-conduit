@@ -100,6 +100,12 @@ func (p *Provider) setAside(ctx context.Context, checkout string, l lease, log i
 	} else if info.IsDir() && os.Remove(l.Path) == nil {
 		return nil
 	}
+	reason := ""
+	if l.Mode == ModeClone {
+		if why, err := notOwn(l.Path); err == nil && why != "" {
+			reason = " (" + why + ")"
+		}
+	}
 	if err := os.MkdirAll(p.asideDir(), 0o700); err != nil {
 		return err
 	}
@@ -112,7 +118,7 @@ func (p *Provider) setAside(ctx context.Context, checkout string, l lease, log i
 	if err := os.Rename(l.Path, to); err != nil {
 		return err
 	}
-	logf(log, "what was at %s is no longer this lease's workspace; kept it at %s", l.Path, to)
+	logf(log, "what was at %s is no longer this lease's workspace%s; kept it at %s", l.Path, reason, to)
 	l.State, l.Code, l.UpdatedAt = stateSetAside, stateSetAside, p.o.Now().UTC()
 	l.Path = to
 	b, err := json.MarshalIndent(l, "", "  ")

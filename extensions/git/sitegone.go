@@ -167,7 +167,8 @@ func (p *Provider) settleSite(ctx context.Context, l *lease, status extension.Re
 
 // retainChecked retains a finished owner's workspace under code, looking
 // at one at a site first: it may be gone, and if it goes later Reconcile
-// can say what went.
+// can say what went. A clone on the host that nothing will be saved from is
+// retained as that instead, so it is known for all of its retention.
 func (p *Provider) retainChecked(ctx context.Context, l *lease, code string, retain func(string) error, report *extension.ResourceReport) error {
 	if l.Site != "" && l.Checked == nil {
 		err := p.check(ctx, l)
@@ -176,6 +177,12 @@ func (p *Provider) retainChecked(ctx context.Context, l *lease, code string, ret
 		}
 		if err != nil {
 			l.Leaving = true // Asked again until it answers.
+		}
+	}
+	if l.Site == "" && isClone(*l) {
+		// One that can't be told now is checked again before it is removed.
+		if why, err := notOwn(l.Path); err == nil && why != "" {
+			return p.retainNotOwn(l, why, retain)
 		}
 	}
 	return retain(code)

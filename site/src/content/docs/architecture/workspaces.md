@@ -105,7 +105,12 @@ A `clone` workspace is a repository of its own, so a sandbox can be given the wh
 - **The branch is chosen as for `work`.**
   A new branch's upstream is set when the clone is made, because in a sandbox the clone's config is read-only.
   The checkout's other local branches are not copied.
-- **A reused clone must still be a repository of its own**, with its git directory in its `.git` and no alternates.
+- **A clone must still be a repository of its own to be reused or saved.**
+  Its `.git` must be a directory, with no `commondir` file, no alternates and no link among its objects.
+  - The next acquire [sets aside](#when-git-doesnt-answer) one that isn't, and makes a new clone.
+  - Once its Work is over, it is kept for `retain_failed_seconds` as `not_own_repository`, then removed without saving its commits.
+    Doctor's `resources` check lists it, and the git extension's log says where it is and what is wrong.
+    To have its commits saved, put its `.git` right before then.
 - **Copy, setup, `.env`, signing, retention and the sweep** behave as for `work`.
 - **Removal keeps the commits.**
   A clone's branches live only in the clone.
@@ -245,7 +250,7 @@ With a `checkout`, the provider ignores the site and makes the workspace on the 
   A filter applies to clones made after it is set. A server that can't filter sends everything.
 - **Reading it.**
   Every other command in the clone distrusts its config, as [host-side git does in a clone](#clone-workspaces).
-  A clone with a `.git` that is a link, a `commondir` file or alternates is not the provider's, and a new one is made.
+  A clone that is no longer [a repository of its own](#clone-workspaces) is not the provider's, and a new one is made.
   What was there is moved beside it under a lease of its own, retained for `retain_failed_seconds` as `set_aside`.
   If the Work finishes or moves to another site first, it is retained where it is as `unreadable`.
   A script git gives no answer to never reads as an empty clone: the clone is `unreadable` and stays.
@@ -310,7 +315,7 @@ Per-lease and per-repository locks serialise concurrent users and git's worktree
   Removal first stops stray processes whose command line names the workspace or whose working directory is inside it, with their descendants.
   It spares the daemon and its ancestors, and is the backstop for anything that escaped the execution's process group.
   It deletes only inside the provider's root.
-  A clone is deleted once its [commits are saved](#clone-workspaces).
+  A clone is deleted once its [commits are saved](#clone-workspaces), or its retention as `not_own_repository` is over.
   A worktree's branches are the checkout's and stay, and commits only its detached `HEAD` has are first kept on the checkout's branch `detached-<ref>`.
 - **Failed cleanup.**
   A failed removal becomes `cleanup_failed`, is reported by doctor's `resources` check (`warn`), and is retried on every pass, including after a restart.
@@ -386,8 +391,8 @@ It removes:
 - workspaces whose owner no record holds, once idle for a day (by the directory's modification time);
 - directories under its workspace root that no lease holds, once idle for a day in the same way.
 
-The sweep never removes a workspace that has uncommitted changes (copied files aside), that has commits no remote-tracking branch has on `HEAD` or, in a clone, on any branch (with no remote, every commit counts), that git can't read, or that a running process uses (by command line or working directory).
-It reports each of these as kept, with `uncommitted`, `unpushed`, `unreadable` or `in_use`.
+The sweep never removes a workspace that has uncommitted changes (copied files aside), that has commits no remote-tracking branch has on `HEAD` or, in a clone, on any branch (with no remote, every commit counts), that git can't read, that is a clone but no longer [a repository of its own](#clone-workspaces), or that a running process uses (by command line or working directory).
+It reports each of these as kept, with `uncommitted`, `unpushed`, `unreadable`, `not_own_repository` or `in_use`.
 Leases that are acquiring or failed cleanup, and shared checkouts, are left to `Reconcile`.
 
 Doctor's `resources` check gives the last sweep's time and counts, with an item for each workspace removed (`swept <mode> <ref> <reason>`) or kept (`kept <mode> <ref> <reason>: <why>`).
