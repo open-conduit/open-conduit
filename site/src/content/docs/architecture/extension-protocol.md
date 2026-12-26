@@ -174,7 +174,7 @@ The protocol also has its own codes: `unsupported_protocol_version`, `method_not
 
 ### Config diagnostics
 
-An extension that refuses a config object it owns in `validate` (an entry's, a connection's, a route's, a binding's executor config or a resource's) may say why.
+An extension that refuses a config object it owns in `validate` (an entry's, a connection's, a route's, a binding's executor config, or a resource's, sandbox's, container's, tunnel's or backup destination's) may say why.
 It refuses with `invalid` and `data.diagnostics`, a list of `{path, code, message}`:
 
 - `path` is the JSON pointer of the field within the object (`/jobs/1/cron`, empty for the object);

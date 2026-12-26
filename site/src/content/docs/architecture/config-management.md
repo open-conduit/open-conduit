@@ -111,7 +111,7 @@ Effective config maps onto `domain.Scope` and adds no primitive.
 - Owner validation must reject undeclared secret fields and literals in opaque config, and must not infer secret fields from string prefixes alone.
 
 **Diagnostics.**
-Owners (executors, route handlers, resource providers and extension types) validate their opaque config at load and apply.
+Owners (executors, route handlers, extension types, and resource, sandbox, container, tunnel and backup destination providers) validate their opaque config at load and apply.
 
 - An owner that refuses with an `*extension.ConfigError` has each of its diagnostics reported at the field's full path, with its own code and message (`scopes/0/extensions/0/config/jobs/1/cron: invalid_cron: …`).
   [Config diagnostics](../extension-protocol/#config-diagnostics) gives the contract and its limits.

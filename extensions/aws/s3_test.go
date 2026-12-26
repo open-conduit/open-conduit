@@ -14,6 +14,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/aws/awstest"
+	"github.com/open-conduit/open-conduit/protocol"
 )
 
 func s3Harness(t *testing.T) (*s3Store, extension.BackupTarget, *awstest.Server) {
@@ -128,6 +129,15 @@ func TestS3Config(t *testing.T) {
 		if _, err := ParseS3Config([]byte(body)); (err == nil) != ok {
 			t.Errorf("%s: err = %v", body, err)
 		}
+	}
+}
+
+// A destination's refusal is about its config object, whose own pointer the host
+// puts before the path, so the path must not name the object again.
+func TestS3ConfigRefusalIsAtTheConfig(t *testing.T) {
+	err := Build(Options{}).Validate(context.Background(), protocol.ValidateParams{Kind: protocol.ValidateBackupDestination, Type: S3Destination, Config: json.RawMessage(`{"bucket":"my-backups"}`)})
+	if ds := extension.ConfigDiagnostics(err); len(ds) != 1 || ds[0].Path != "" || ds[0].Code != "invalid_s3_destination" {
+		t.Fatalf("%+v (%v)", ds, err)
 	}
 }
 
