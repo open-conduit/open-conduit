@@ -152,7 +152,7 @@ func (e *slEnv) open() {
 			works, err := tx.ListWorks()
 			for _, w := range works {
 				for _, k := range w.CorrelationKeys {
-					if c, th, ok := sl.ParseThreadKey(k.ExternalID); ok && !w.State.Terminal() {
+					if c, th, ok := sl.ParseOwnedKey(k.ExternalID); ok && !w.State.Terminal() {
 						out[c] = append(out[c], th)
 					}
 				}

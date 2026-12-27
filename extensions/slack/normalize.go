@@ -238,7 +238,8 @@ func ParseThreadKey(key string) (channel, thread string, ok bool) {
 
 // JoinedKey says that a conversation joined its thread partway, at the reply
 // ts that started it (a mention): the conversation holds it beside the
-// thread's key. No message carries it.
+// thread's key, or alone when it succeeds one that ended in the thread, whose
+// Work keeps the thread's key and leads there. No message carries it.
 func JoinedKey(channel, thread, ts string) string {
 	return ThreadKey(channel, thread) + "/joined/" + ts
 }
@@ -283,9 +284,12 @@ func ParsePostedKey(key string) (channel, thread, binding string, generation int
 }
 
 // ParseOwnedKey is the thread a key of a thread's owner names: a
-// ThreadKey, a PostedKey, or a GenerationKey of a successor.
+// ThreadKey, a PostedKey, or a successor's GenerationKey or JoinedKey.
 func ParseOwnedKey(key string) (channel, thread string, ok bool) {
 	if channel, thread, _, _, ok = ParsePostedKey(key); ok {
+		return channel, thread, true
+	}
+	if channel, thread, _, ok = ParseJoinedKey(key); ok {
 		return channel, thread, true
 	}
 	return ParseThreadKey(key)

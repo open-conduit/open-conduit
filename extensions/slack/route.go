@@ -79,14 +79,63 @@ func settingsFor(scope domain.Scope, source string) (Settings, bool) {
 // starts one, whatever start says, when direct_messages admits its sender.
 // Its author must be one the entry admits (Admits).
 func (s Settings) Starts(e domain.Event, p MessagePayload) bool {
-	if e.Type != TypeMessageHuman || p.Deleted {
-		return false
+	return s.untimely(e, p) == "" && s.asks(p)
+}
+
+// untimely says why a message may start nothing whatever it says ("" when it
+// may): it isn't a person's, was deleted, or was first received later than
+// start_window after it was written.
+func (s Settings) untimely(e domain.Event, p MessagePayload) string {
+	if e.Type != TypeMessageHuman {
+		return "only a person's message starts a conversation"
+	}
+	if p.Deleted {
+		return "the message was deleted"
 	}
 	written, ok := TSTime(p.TS)
-	if !ok || e.ReceivedAt.Sub(written) > s.StartWindow {
-		return false
+	if !ok {
+		return "the message has no readable time"
 	}
-	return s.asks(p)
+	if e.ReceivedAt.Sub(written) > s.StartWindow {
+		return "the message is older than the start window"
+	}
+	return ""
+}
+
+// Reopens is the start policy for a message in the thread of a conversation
+// that has ended: a person's new message that asks the app for something. In a
+// channel that is one that mentions the app, whatever start says, so a "cheers"
+// starts no agent. In a direct message, where nobody mentions the app, it is
+// any. Who may ask, and how late their message may be found, is as for Starts.
+func (s Settings) Reopens(e domain.Event, p MessagePayload) bool {
+	return s.reopenRefusal(e, p) == ""
+}
+
+// reopenRefusal says why Reopens refuses the message ("" when it admits it).
+func (s Settings) reopenRefusal(e domain.Event, p MessagePayload) string {
+	if refusal := s.untimely(e, p); refusal != "" {
+		return refusal
+	}
+	direct := IsDirect(p.Channel)
+	switch {
+	case e.Revises:
+		return "the message was seen before, and an edit asks for nothing new"
+	case !direct && s.BotUser == "":
+		return "the entry has no bot_user_id, so it can't tell whether the message mentions the app"
+	case !direct && !s.mentioned(p):
+		return "the message does not mention the app"
+	case !s.Admits(p):
+		return s.notAdmitted(p) + " to start conversations for them"
+	case direct:
+		return s.directRefusal(p.User)
+	}
+	return ""
+}
+
+// mentioned reports whether p mentions the app: never when the entry doesn't
+// say which user the app is.
+func (s Settings) mentioned(p MessagePayload) bool {
+	return s.BotUser != "" && slices.Contains(p.Mentions, s.BotUser)
 }
 
 // asks reports whether a person's message is one the start policy starts a
@@ -106,7 +155,7 @@ func (s Settings) invites(p MessagePayload) bool {
 		return p.Root && s.AdmitsDirect(p.User)
 	}
 	if s.Start == StartMention {
-		return slices.Contains(p.Mentions, s.BotUser)
+		return s.mentioned(p)
 	}
 	return p.Root
 }
@@ -127,6 +176,8 @@ func (s Settings) invites(p MessagePayload) bool {
 //     starts nothing and is kept in the Work's history (DeliverNone).
 //   - What was written before a conversation joined its thread is kept in
 //     its history (DeliverNone), however late it is found (predates).
+//   - Once a conversation has ended, a person's new message that asks the app
+//     for something (Reopens) opens another in its thread (reopen).
 //
 // A thread a Work posted (TypeThreadOpened, which the projector accepts when a post is made) is
 // attached to that Work without being its input. Later messages in a thread
@@ -134,6 +185,10 @@ func (s Settings) invites(p MessagePayload) bool {
 // are input on the binding that Work runs on, not this route's, so the
 // agent that wrote the post answers; once that Work has finished, a
 // person's message opens its successor (followUp).
+//
+// A successor answers the thread it was opened in, not every thread that the
+// Work it succeeds held. That Work's keys all lead to it, so a message in
+// another of them only joins its history.
 func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
 	e := in.Event.Event
 	if e.Type == TypeThreadOpened {
@@ -167,17 +222,6 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 	// thread a posting Work owns runs on that Work's binding instead, so
 	// every slack route takes its messages.
 	posted := in.Work != nil && in.Work.Kind != WorkKind
-	var poster string
-	if posted {
-		// Only a thread the Work itself holds a key for: a successor
-		// answers the thread that opened it, and the Slack tools act on
-		// that thread, so a message in another thread of its
-		// predecessor's would be answered in the wrong one.
-		var answers bool
-		if answers, poster = holds(*in.Work, e.Source, channel, thread); !answers {
-			return extension.Skip("a thread of an earlier generation's post, which this Work does not answer"), nil
-		}
-	}
 	if len(in.Route.Config.Data) > 0 && !posted {
 		rc, err := ParseRoute(in.Route.Config.Data)
 		if err != nil {
@@ -226,14 +270,24 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		}
 		return d, nil
 	}
+	answers, poster := holds(*in.Work, e.Source, channel, thread)
+	if !answers {
+		// The Slack tools act in a thread the Work itself holds a key for, so
+		// this would be answered in the wrong one. Not a skip, which the Wait
+		// of Work that is parked would take.
+		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "a thread of the Work this one succeeds, which it does not answer"}, nil
+	}
 	before := predates(p, *in.Work, e.Source, channel, thread)
 	switch e.Type {
 	case TypeMessageHuman:
 		if p.Deleted {
 			return extension.Skip("the message was deleted"), nil
 		}
-		if posted && in.Work.State.Terminal() {
-			return s.followUp(in.Work, e, channel, thread, poster, p, r.name(e.Source, p.User)), nil
+		if in.Work.State.Terminal() {
+			if posted {
+				return s.followUp(in.Work, e, channel, thread, poster, p, r.name(e.Source, p.User)), nil
+			}
+			return s.reopen(in.Work, e, channel, thread, p, before, r.name(e.Source, p.User)), nil
 		}
 		d := extension.RouteDecision{Match: true, Renew: s.renews(p, posted, poster), Reason: "a person wrote in the thread"}
 		if posted {
@@ -335,8 +389,7 @@ func (s Settings) renews(p MessagePayload, posted bool, binding string) bool {
 // The post is its handoff: it is the thread's first message, which
 // slack.thread reads, marked with the Work that wrote it. An edit of an
 // earlier reply opens nothing: only a new message is a question. A
-// finished conversation (slack.conversation) is never succeeded: its
-// thread ended when a person said it was resolved.
+// conversation (slack.conversation) that has ended is reopen's.
 func (s Settings) followUp(w *domain.Work, e domain.Event, channel, thread, binding string, p MessagePayload, name string) extension.RouteDecision {
 	if p.Edited != "" {
 		return extension.Skip("an edit in the thread of a finished Work's post")
@@ -357,8 +410,44 @@ func (s Settings) followUp(w *domain.Work, e domain.Event, channel, thread, bind
 		Display:    Display(p, name), Deliver: extension.DeliverCurrent, Reason: "a person replied to a post of Work that has finished"}
 }
 
-// holds reports whether Work w holds a key for the thread (its own thread
-// key, the key saying it posted it, or a generation key naming it), and
+// reopen opens a new conversation in the thread of conversation w, which has
+// ended (finished, failed or cancelled), when a person's new message there asks
+// the app for something (Reopens). A person ended w, or an operator did, and
+// that is a reason to ignore a "cheers" and none to ignore somebody who asks
+// again.
+//
+// It is started as any conversation is, on this route's binding and with none
+// of w's context or grants, and joins the thread partway (JoinedKey): its agent
+// reads what came before, and hears what follows. That key is the one it owns.
+// The thread's own stays with w and leads to it, so it hears a later reply
+// without a mention, and once it has ended too, the next is opened in the same
+// way.
+//
+// Only w's own thread is opened again. One that w posted elsewhere stays as
+// w left it, as a post does whose binding has no follow_up: a Work has one
+// successor, and one opened there would take w's own thread from whoever
+// asks in it.
+func (s Settings) reopen(w *domain.Work, e domain.Event, channel, thread string, p MessagePayload, before bool, name string) extension.RouteDecision {
+	const ended = "the conversation has ended, and "
+	if home(*w, heldThreads(*w, e.Source)) != (heldThread{e.Source, channel, thread}) {
+		return extension.Skip(ended + "this is a thread it posted, not its own")
+	}
+	if before {
+		return extension.Skip(beforeJoining)
+	}
+	if refusal := s.reopenRefusal(e, p); refusal != "" {
+		return extension.Skip(ended + refusal)
+	}
+	what := "a mention"
+	if IsDirect(channel) {
+		what = "a direct message"
+	}
+	return extension.RouteDecision{Match: true, Successor: true, Kind: WorkKind,
+		AttachKeys: []domain.CorrelationKey{{Source: e.Source, ExternalID: JoinedKey(channel, thread, p.TS)}},
+		Display:    Display(p, name), Reason: what + " in the thread of a conversation that has ended"}
+}
+
+// holds reports whether Work w holds a key for the thread (ParseOwnedKey), and
 // the binding whose Work posted it when a key says.
 func holds(w domain.Work, source, channel, thread string) (bool, string) {
 	held, binding := false, ""
@@ -366,10 +455,12 @@ func holds(w domain.Work, source, channel, thread string) (bool, string) {
 		if k.Source != source {
 			continue
 		}
-		if c, t, b, _, ok := ParsePostedKey(k.ExternalID); ok && c == channel && t == thread {
-			held, binding = true, b
-		} else if c, t, ok := ParseThreadKey(k.ExternalID); ok && c == channel && t == thread {
-			held = true
+		if c, t, ok := ParseOwnedKey(k.ExternalID); !ok || c != channel || t != thread {
+			continue
+		}
+		held = true
+		if _, _, b, _, ok := ParsePostedKey(k.ExternalID); ok {
+			binding = b
 		}
 	}
 	return held, binding
@@ -485,37 +576,34 @@ func (s Settings) startReason(channel string) string {
 
 // startRefusal says why Starts refuses the message ("" when it admits it).
 func (s Settings) startRefusal(e domain.Event, p MessagePayload) string {
-	if e.Type != TypeMessageHuman {
-		return "only a person's message starts a conversation"
-	}
-	if p.Deleted {
-		return "the message was deleted"
-	}
-	written, ok := TSTime(p.TS)
-	if !ok {
-		return "the message has no readable time"
-	}
-	if e.ReceivedAt.Sub(written) > s.StartWindow {
-		return "the message is older than the start window"
+	if refusal := s.untimely(e, p); refusal != "" {
+		return refusal
 	}
 	if s.invites(p) && !s.Admits(p) {
 		return s.notAdmitted(p) + " to start conversations for them"
 	}
 	if IsDirect(p.Channel) {
-		switch {
-		case !p.Root:
+		if !p.Root {
 			return "a reply, not a top-level message"
-		case !s.DirectMessages:
-			return "the entry does not turn direct messages on"
-		case !s.AdmitsDirect(p.User):
-			return "user " + p.User + " is not one direct_messages admits"
 		}
-		return ""
+		return s.directRefusal(p.User)
 	}
 	if s.Start == StartMention {
 		return "the message does not mention the bot"
 	}
 	return "a reply, not a top-level message"
+}
+
+// directRefusal says why user may not start Work by direct message ("" when
+// they may, AdmitsDirect).
+func (s Settings) directRefusal(user string) string {
+	switch {
+	case !s.DirectMessages:
+		return "the entry does not turn direct messages on"
+	case !s.AdmitsDirect(user):
+		return "user " + user + " is not one direct_messages admits"
+	}
+	return ""
 }
 
 // mentionRe matches Slack's user, channel and group mention tokens.
