@@ -640,15 +640,6 @@ func (x *installed) SegmentEnded(ctx context.Context, execution domain.ID) {
 	}
 }
 
-// eraser is the package as an erasure tells it (extension.WorkEraser), nil
-// when its manifest doesn't ask to be told or it isn't running.
-func (x *installed) eraser() func(context.Context, extension.WorkErasure) error {
-	if x.r == nil || !x.r.ErasesWork() {
-		return nil
-	}
-	return x.r.EraseWork
-}
-
 // Stop shuts the package down (shutdown, stdin closed, then signals to its
 // process group). Executor jobs it detached keep running and are adopted by
 // the next daemon through executor.recover.

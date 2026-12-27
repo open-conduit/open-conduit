@@ -335,7 +335,7 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 			defer h.unexplainedMu.Unlock()
 			h.unexplained = append(h.unexplained, x)
 		},
-		Continuity: harnessContinuity{h},
+		Continuity: harnessContinuity{h}, Eraser: harnessEraser{h},
 		ConfigCandidate: func(_ context.Context, w domain.Work) (management.ConfigCandidate, error) {
 			if h.candidate == nil {
 				return management.ConfigCandidate{}, storage.ErrNotFound

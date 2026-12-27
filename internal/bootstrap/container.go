@@ -446,7 +446,7 @@ func (d *daemon) sweepHomes(ctx context.Context) error {
 	var errs []error
 	for name, id := range works {
 		if done[id] {
-			errs = append(errs, os.RemoveAll(strings.TrimSuffix(name, ".work")), os.Remove(name), ignoreMissing(os.Remove(strings.TrimSuffix(name, ".work")+".site")), ignoreMissing(os.Remove(strings.TrimSuffix(name, ".work")+homeSavedSuffix)), os.RemoveAll(strings.TrimSuffix(name, ".work")+homeRestoringSuffix))
+			errs = append(errs, os.RemoveAll(strings.TrimSuffix(name, ".work")), ignoreMissing(os.Remove(name)), ignoreMissing(os.Remove(strings.TrimSuffix(name, ".work")+".site")), ignoreMissing(os.Remove(strings.TrimSuffix(name, ".work")+homeSavedSuffix)), os.RemoveAll(strings.TrimSuffix(name, ".work")+homeRestoringSuffix))
 		}
 	}
 	return errors.Join(errs...)

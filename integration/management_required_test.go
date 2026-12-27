@@ -244,6 +244,13 @@ func TestManagementRequiredFields(t *testing.T) {
 		func() requiredCase {
 			return requiredCase{op: "POST /v1/work/{id}/cancel", path: workPath(work(), "cancel"), want: 202, sample: map[string]any{"reason": "moot"}}
 		},
+		func() requiredCase {
+			ended := work()
+			if r := api.send("POST", workPath(ended, "cancel"), map[string]any{"reason": "moot"}, ""); r.status != 202 {
+				t.Fatalf("cancel: %d %s", r.status, r.raw)
+			}
+			return requiredCase{op: "POST /v1/work/{id}/erase", path: workPath(ended, "erase"), want: 200, sample: map[string]any{"shared": true}}
+		},
 		// An Event accepted but not yet routed, skipped, then routed again.
 		func() requiredCase {
 			now := h.clock.Now()

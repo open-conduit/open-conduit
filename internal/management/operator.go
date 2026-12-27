@@ -204,12 +204,21 @@ type workDetail struct {
 	Hold        *wireHold    `json:"hold,omitempty"`
 	Inputs      int          `json:"inputs"`
 	Annotations []Annotation `json:"annotations,omitempty"`
+	// Erasure is how the Work's erasure stands, when it was asked for.
+	Erasure *wireErasure `json:"erasure,omitempty"`
 }
 
 func (s *Server) detail(ctx context.Context, w domain.Work, extensions bool) (workDetail, error) {
 	out := workDetail{wireWork: toWork(w)}
 	err := s.read(ctx, func(tx storage.Tx) error {
-		out.Hold, out.Inputs = nil, 0
+		out.Hold, out.Inputs, out.Erasure = nil, 0, nil
+		if w.Erased != nil {
+			if e, ok, err := runtime.ErasureInTx(tx, w.ID); err != nil {
+				return err
+			} else if ok {
+				out.Erasure = ptr(toErasure(e))
+			}
+		}
 		h, held, e := runtime.HoldInTx(tx, w.ID)
 		if held {
 			out.Hold = toHold(h)

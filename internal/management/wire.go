@@ -30,6 +30,7 @@ type wireWork struct {
 	Context         *wirePayload `json:"context,omitempty"`
 	ParentID        string       `json:"parent_id,omitempty"`
 	Display         *wireDisplay `json:"display,omitempty"`
+	Erased          *wireErased  `json:"erased,omitempty"`
 	Revision        string       `json:"revision"`
 	CreatedAt       string       `json:"created_at"`
 	UpdatedAt       string       `json:"updated_at"`
@@ -151,6 +152,7 @@ type wireEvent struct {
 	Disposition    string       `json:"disposition,omitempty"`
 	Actor          string       `json:"actor,omitempty"`
 	Via            string       `json:"via,omitempty"`
+	Erased         *wireErased  `json:"erased,omitempty"`
 }
 type wireOutcome struct {
 	Kind    string       `json:"kind"`
@@ -188,6 +190,7 @@ type wireExecution struct {
 	TraceID         string         `json:"trace_id,omitempty"`
 	StartedAt       string         `json:"started_at,omitempty"`
 	FinishedAt      string         `json:"finished_at,omitempty"`
+	Erased          *wireErased    `json:"erased,omitempty"`
 	Revision        string         `json:"revision"`
 	CreatedAt       string         `json:"created_at"`
 	UpdatedAt       string         `json:"updated_at"`
@@ -197,20 +200,21 @@ type wireMatch struct {
 	Types []string  `json:"types"`
 }
 type wireWait struct {
-	ID             string    `json:"id"`
-	WorkID         string    `json:"work_id"`
-	ExecutionID    string    `json:"execution_id"`
-	State          string    `json:"state"`
-	Match          wireMatch `json:"match"`
-	TimeoutTimerID string    `json:"timeout_timer_id,omitempty"`
-	AfterSequence  string    `json:"after_sequence"`
-	WakeEventID    string    `json:"wake_event_id,omitempty"`
-	Description    string    `json:"description,omitempty"`
-	Progress       string    `json:"progress,omitempty"`
-	DueAt          string    `json:"due_at,omitempty"`
-	Revision       string    `json:"revision"`
-	CreatedAt      string    `json:"created_at,omitempty"`
-	UpdatedAt      string    `json:"updated_at,omitempty"`
+	ID             string      `json:"id"`
+	WorkID         string      `json:"work_id"`
+	ExecutionID    string      `json:"execution_id"`
+	State          string      `json:"state"`
+	Match          wireMatch   `json:"match"`
+	TimeoutTimerID string      `json:"timeout_timer_id,omitempty"`
+	AfterSequence  string      `json:"after_sequence"`
+	WakeEventID    string      `json:"wake_event_id,omitempty"`
+	Description    string      `json:"description,omitempty"`
+	Progress       string      `json:"progress,omitempty"`
+	DueAt          string      `json:"due_at,omitempty"`
+	Erased         *wireErased `json:"erased,omitempty"`
+	Revision       string      `json:"revision"`
+	CreatedAt      string      `json:"created_at,omitempty"`
+	UpdatedAt      string      `json:"updated_at,omitempty"`
 }
 type wireRequires struct {
 	Interrupt bool   `json:"interrupt"`
@@ -335,7 +339,7 @@ func keys(ks []domain.CorrelationKey) []wireKey {
 	return out
 }
 func toWork(w domain.Work) wireWork {
-	return wireWork{ID: string(w.ID), Kind: w.Kind, ScopeID: string(w.ScopeID), State: string(w.State), CorrelationKeys: keys(w.CorrelationKeys), Context: payload(w.Context), ParentID: string(w.ParentID), Display: toDisplay(w.Display), Revision: u64(uint64(w.Revision)), CreatedAt: ts(w.CreatedAt), UpdatedAt: ts(w.UpdatedAt)}
+	return wireWork{ID: string(w.ID), Kind: w.Kind, ScopeID: string(w.ScopeID), State: string(w.State), CorrelationKeys: keys(w.CorrelationKeys), Context: payload(w.Context), ParentID: string(w.ParentID), Display: toDisplay(w.Display), Erased: toErased(w.Erased), Revision: u64(uint64(w.Revision)), CreatedAt: ts(w.CreatedAt), UpdatedAt: ts(w.UpdatedAt)}
 }
 func toDisplay(d *domain.WorkDisplay) *wireDisplay {
 	if d == nil {
@@ -349,7 +353,7 @@ func toDisplay(d *domain.WorkDisplay) *wireDisplay {
 }
 func toEvent(a domain.AcceptedEvent, scope domain.ID) wireEvent {
 	e := a.Event
-	out := wireEvent{ID: string(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: ts(e.OccurredAt), ReceivedAt: ts(e.ReceivedAt), CausationID: string(e.CausationID), WorkID: string(e.WorkID), ExecutionID: string(e.ExecutionID), Data: payload(e.Data), ScopeID: string(scope), Sequence: u64(a.Sequence), Routed: a.Routed, RoutedWorkID: string(a.RoutedWorkID), Disposition: a.Disposition, Actor: e.Actor, Via: e.Via}
+	out := wireEvent{ID: string(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: ts(e.OccurredAt), ReceivedAt: ts(e.ReceivedAt), CausationID: string(e.CausationID), WorkID: string(e.WorkID), ExecutionID: string(e.ExecutionID), Data: payload(e.Data), ScopeID: string(scope), Sequence: u64(a.Sequence), Routed: a.Routed, RoutedWorkID: string(a.RoutedWorkID), Disposition: a.Disposition, Actor: e.Actor, Via: e.Via, Erased: toErased(a.Erased)}
 	if e.CorrelationKey != nil {
 		out.CorrelationKey = &wireKey{e.CorrelationKey.Source, e.CorrelationKey.ExternalID}
 	}
@@ -362,7 +366,7 @@ func toOutcome(o *domain.Outcome) *wireOutcome {
 	return &wireOutcome{Kind: string(o.Kind), Summary: o.Summary, Data: payload(o.Data)}
 }
 func toExecution(x domain.Execution, scope domain.ID) wireExecution {
-	out := wireExecution{ID: string(x.ID), WorkID: string(x.WorkID), ScopeID: string(scope), ExecutorBinding: x.ExecutorBinding, Attempt: x.Attempt, State: string(x.State), TriggerID: string(x.TriggerID), Lease: wireLease{Owner: x.Lease.Owner, Epoch: u64(x.Lease.Epoch), ExpiresAt: ts(x.Lease.ExpiresAt)}, Outcome: toOutcome(x.Outcome), Artifacts: []wireArtifact{}, TraceID: x.TraceID, StartedAt: tsPtr(x.StartedAt), FinishedAt: tsPtr(x.FinishedAt), Revision: u64(uint64(x.Revision)), CreatedAt: ts(x.CreatedAt), UpdatedAt: ts(x.UpdatedAt)}
+	out := wireExecution{ID: string(x.ID), WorkID: string(x.WorkID), ScopeID: string(scope), ExecutorBinding: x.ExecutorBinding, Attempt: x.Attempt, State: string(x.State), TriggerID: string(x.TriggerID), Lease: wireLease{Owner: x.Lease.Owner, Epoch: u64(x.Lease.Epoch), ExpiresAt: ts(x.Lease.ExpiresAt)}, Outcome: toOutcome(x.Outcome), Artifacts: []wireArtifact{}, TraceID: x.TraceID, StartedAt: tsPtr(x.StartedAt), FinishedAt: tsPtr(x.FinishedAt), Erased: toErased(x.Erased), Revision: u64(uint64(x.Revision)), CreatedAt: ts(x.CreatedAt), UpdatedAt: ts(x.UpdatedAt)}
 	for _, a := range x.Artifacts {
 		out.Artifacts = append(out.Artifacts, wireArtifact{ID: a.ID, Size: a.Size, MediaType: a.MediaType, SHA256: a.SHA256})
 	}
@@ -373,7 +377,7 @@ func toExecution(x domain.Execution, scope domain.ID) wireExecution {
 // it has none or the timer has gone.
 func toWait(w domain.Wait, due time.Time) wireWait {
 	types := append([]string{}, w.Match.Types...)
-	return wireWait{ID: string(w.ID), WorkID: string(w.WorkID), ExecutionID: string(w.ExecutionID), State: string(w.State), Match: wireMatch{Keys: keys(w.Match.Keys), Types: types}, TimeoutTimerID: string(w.TimeoutTimerID), AfterSequence: u64(w.AfterSequence), WakeEventID: string(w.WakeEventID), Description: w.Description, Progress: w.Progress, DueAt: ts(due), Revision: u64(uint64(w.Revision)), CreatedAt: ts(w.CreatedAt), UpdatedAt: ts(w.UpdatedAt)}
+	return wireWait{ID: string(w.ID), WorkID: string(w.WorkID), ExecutionID: string(w.ExecutionID), State: string(w.State), Match: wireMatch{Keys: keys(w.Match.Keys), Types: types}, TimeoutTimerID: string(w.TimeoutTimerID), AfterSequence: u64(w.AfterSequence), WakeEventID: string(w.WakeEventID), Description: w.Description, Progress: w.Progress, DueAt: ts(due), Erased: toErased(w.Erased), Revision: u64(uint64(w.Revision)), CreatedAt: ts(w.CreatedAt), UpdatedAt: ts(w.UpdatedAt)}
 }
 func toScope(s domain.Scope, enabled bool) wireScope {
 	out := wireScope{ID: string(s.ID), Name: s.Name, ParentID: string(s.ParentID), Enabled: enabled, Bindings: []wireBinding{}, Routes: []wireRoute{}, SecretRefs: map[string]string{}, Revision: u64(uint64(s.Revision)), CreatedAt: ts(s.CreatedAt), UpdatedAt: ts(s.UpdatedAt)}

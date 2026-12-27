@@ -197,6 +197,8 @@ func (o *operator) workControl(sub string, args []string) int {
 		}))
 	case "continuity":
 		return o.continuity(args)
+	case "erase":
+		return o.erase(args)
 	case "attach":
 		f := newFlags("attach")
 		keep := f.fs.Bool("keep-held", false, "")
@@ -270,6 +272,35 @@ func (o *operator) continuity(args []string) int {
 		fmt.Fprint(o.out, out.Content)
 	}
 	return 0
+}
+
+// erase is `work erase ID`, which says on stderr what it can't tell in codes:
+// whether it is done, and who wasn't asked.
+func (o *operator) erase(args []string) int {
+	f := newFlags("erase")
+	shared := f.fs.Bool("shared", false, "")
+	pos, err := f.parse(args)
+	if err != nil || len(pos) != 1 {
+		return usageError(o.errOut, "expected work erase ID [--shared]")
+	}
+	c, _, err := o.client()
+	if err != nil {
+		return o.emit(nil, err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	e, err := c.EraseWork(cx, pos[0], *shared)
+	if err == nil && e.State != client.ErasureDone {
+		held := ""
+		if len(e.Waiting) > 0 {
+			held = " (held up by " + strings.Join(e.Waiting, ", ") + ")"
+		}
+		fmt.Fprintf(o.errOut, "open-conduit: %s isn't all erased yet%s; the daemon goes on by itself, and `open-conduit work show %s` says when it is done\n", pos[0], held, pos[0])
+	}
+	if err == nil && len(e.NotAsked) > 0 {
+		fmt.Fprintf(o.errOut, "open-conduit: these extensions don't say they erase what they keep: %s\n", strings.Join(e.NotAsked, ", "))
+	}
+	return o.emit(e, err)
 }
 
 // container is `container attach ID` (the hidden `container run` is the

@@ -44,7 +44,12 @@ type Work struct {
 	ParentID        string   `json:"parent_id,omitempty"`
 	// Display is what the Work is, as its source said; nil when the source
 	// said nothing, and a view shows its own label.
-	Display   *Display `json:"display,omitempty"`
+	Display *Display `json:"display,omitempty"`
+	// Erased says who had the Work's words erased, and when; nil when nobody
+	// has. Display and Context are then gone. Erasure is how far that has got,
+	// on GET /work/{id} only.
+	Erased    *Erased  `json:"erased,omitempty"`
+	Erasure   *Erasure `json:"erasure,omitempty"`
 	Revision  string   `json:"revision"`
 	CreatedAt string   `json:"created_at"`
 	UpdatedAt string   `json:"updated_at"`
@@ -63,6 +68,50 @@ type Work struct {
 	// Runs are the Work's latest runs (up to 200), oldest first, on a list
 	// asked for them (WorksWithRuns).
 	Runs []Run `json:"runs,omitempty"`
+}
+
+// Erased says who had a record's words erased, and when. The record stays, with
+// its times and how it ended.
+type Erased struct {
+	// By is the operator, as kind:id ("operator:alice").
+	By string `json:"by"`
+	At string `json:"at"`
+}
+
+// String is "Erased by alice on 2026-12-27", in place of what was erased.
+func (e *Erased) String() string {
+	on := e.At
+	if at, err := time.Parse(time.RFC3339Nano, e.At); err == nil {
+		on = at.UTC().Format(time.DateOnly)
+	}
+	return "Erased by " + strings.TrimPrefix(e.By, "operator:") + " on " + on
+}
+
+// The states of an Erasure.
+const (
+	ErasureGoing = "erasing"
+	ErasureDone  = "erased"
+)
+
+// Erasure is how far erasing a Work has got: ErasureGoing until everything the
+// daemon held for it has gone, then ErasureDone.
+type Erasure struct {
+	State  string `json:"state"`
+	By     string `json:"by"`
+	At     string `json:"at"`
+	DoneAt string `json:"done_at,omitempty"`
+	// Waiting is what the last try was held up by, as codes. The daemon tries
+	// again by itself.
+	Waiting []string `json:"waiting,omitempty"`
+}
+
+// ErasedWork is what EraseWork answers.
+type ErasedWork struct {
+	WorkID string `json:"work_id"`
+	Erasure
+	// NotAsked are the running extension packages that don't say they erase
+	// what they keep of a Work in records of their own.
+	NotAsked []string `json:"not_asked,omitempty"`
 }
 
 // HoldUsageLimit is the Kind of a hold on Work whose account is at its usage
@@ -140,6 +189,8 @@ type Event struct {
 	// Via is the client the Actor acted through ("operator:acme-ui"),
 	// when a client credential acted for the Actor.
 	Via string `json:"via,omitempty"`
+	// Erased says who had what the Event carried erased, and when.
+	Erased *Erased `json:"erased,omitempty"`
 	// Route is present on a list asked for it (EventsWithRoutes).
 	Route *EventRoute `json:"route,omitempty"`
 	// Description is present on a list asked for it (EventsDescribed), for
@@ -194,6 +245,7 @@ type Execution struct {
 	TraceID         string     `json:"trace_id,omitempty"`
 	StartedAt       string     `json:"started_at,omitempty"`
 	FinishedAt      string     `json:"finished_at,omitempty"`
+	Erased          *Erased    `json:"erased,omitempty"`
 	Revision        string     `json:"revision"`
 	CreatedAt       string     `json:"created_at"`
 	UpdatedAt       string     `json:"updated_at"`
@@ -229,11 +281,12 @@ type Wait struct {
 	// Progress is its owner's latest note on how the wait is going ("3 of
 	// 7 checks finished"), kept as it was once the Wait is woken or
 	// cancelled.
-	Progress  string `json:"progress,omitempty"`
-	DueAt     string `json:"due_at,omitempty"`
-	Revision  string `json:"revision"`
-	CreatedAt string `json:"created_at,omitempty"`
-	UpdatedAt string `json:"updated_at,omitempty"`
+	Progress  string  `json:"progress,omitempty"`
+	DueAt     string  `json:"due_at,omitempty"`
+	Erased    *Erased `json:"erased,omitempty"`
+	Revision  string  `json:"revision"`
+	CreatedAt string  `json:"created_at,omitempty"`
+	UpdatedAt string  `json:"updated_at,omitempty"`
 }
 type Requires struct {
 	Interrupt bool   `json:"interrupt"`
@@ -1671,6 +1724,19 @@ func (c *Client) WorkContinuity(ctx context.Context, id string, tail int64) (out
 // first did. It is refused while an attempt is pending or running.
 func (c *Client) ClearContinuity(ctx context.Context, id, revision, reason, key string) (out ControlResult, err error) {
 	err = c.Do(ctx, "POST", "work/"+esc(id)+"/clear-continuity", nil, controlRequest{revision, reason}, key, &out)
+	return
+}
+
+// EraseWork erases every word and file the daemon holds for ended Work, and
+// keeps its records: IDs, times, states and usage. It can't be undone. With
+// shared it erases the Events that other Work holds too; without it, Work with
+// any is refused (409 events_shared) and nothing changes. The answer may say it
+// is still going, and the daemon finishes it by itself. Erasing twice is no
+// error.
+func (c *Client) EraseWork(ctx context.Context, id string, shared bool) (out ErasedWork, err error) {
+	err = c.Do(ctx, "POST", "work/"+esc(id)+"/erase", nil, struct {
+		Shared bool `json:"shared"`
+	}{shared}, "", &out)
 	return
 }
 
