@@ -8,7 +8,6 @@
 package backup
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -184,32 +183,34 @@ const snapshotName = "conduit.db"
 // the name db's Backend is registered under; Restore looks it up again.
 // Content a reference names that is missing anyway fails the backup, which
 // then publishes nothing. With a key, the manifest is signed (sign.go); nil
-// publishes an unsigned bundle.
+// publishes an unsigned bundle. The bundle is read back as a restore reads it
+// before it is published, so one that couldn't be restored fails here
+// (ErrUnreadable) rather than when it is needed.
 func Create(ctx context.Context, destination string, key ed25519.PrivateKey, backend string, db storage.Database, files storage.ArtifactStore, build string, retention Retention) error {
-	return CreateWithArchive(ctx, destination, key, backend, db, files, nil, build, retention)
+	return CreateWithArchive(ctx, destination, key, backend, db, files, nil, build, retention, ReadBack{})
 }
 
 // CreateWithArchive is Create for a daemon with an event archive: the bundle
 // also names the archive's records up to the snapshot's latest sequence, in
 // segments stored beside it (archive.go). Create refuses a snapshot with retired Events, whose payloads
 // only the archive holds.
-func CreateWithArchive(ctx context.Context, destination string, key ed25519.PrivateKey, backend string, db storage.Database, files storage.ArtifactStore, events storage.EventArchive, build string, retention Retention) error {
-	return create(ctx, destination, key, backend, db, files, events, build, retention, false)
+func CreateWithArchive(ctx context.Context, destination string, key ed25519.PrivateKey, backend string, db storage.Database, files storage.ArtifactStore, events storage.EventArchive, build string, retention Retention, back ReadBack) error {
+	return create(ctx, destination, key, backend, db, files, events, build, retention, back, false)
 }
 
 // CreateScheduled is CreateWithArchive for a bundle that stays in a directory
 // of bundles: its artifacts are objects stored once beside it (objects.go), so
 // it costs the database plus what is new. Moving it alone would leave them
 // behind, so a bundle made to be carried elsewhere uses CreateWithArchive.
-func CreateScheduled(ctx context.Context, destination string, key ed25519.PrivateKey, backend string, db storage.Database, files storage.ArtifactStore, events storage.EventArchive, build string, retention Retention) error {
-	return create(ctx, destination, key, backend, db, files, events, build, retention, true)
+func CreateScheduled(ctx context.Context, destination string, key ed25519.PrivateKey, backend string, db storage.Database, files storage.ArtifactStore, events storage.EventArchive, build string, retention Retention, back ReadBack) error {
+	return create(ctx, destination, key, backend, db, files, events, build, retention, back, true)
 }
 
-func create(ctx context.Context, destination string, key ed25519.PrivateKey, backend string, db storage.Database, files storage.ArtifactStore, events storage.EventArchive, build string, retention Retention, share bool) error {
+func create(ctx context.Context, destination string, key ed25519.PrivateKey, backend string, db storage.Database, files storage.ArtifactStore, events storage.EventArchive, build string, retention Retention, back ReadBack, share bool) error {
 	if backend == "" || files == nil {
 		return storage.ErrInvalid
 	}
-	_, err := publish(ctx, destination, func(stage string) (err error) {
+	held := func(stage string) (err error) {
 		ctx, release, err := retention.hold(ctx, db)
 		if err != nil {
 			return err
@@ -226,6 +227,14 @@ func create(ctx context.Context, destination string, key ed25519.PrivateKey, bac
 			return err
 		}
 		return compose(ctx, stage, key, backend, db.Snapshot, db.SchemaVersion(), files, events, share, retention.Expired, retention.now(), func(storage.Tx) (string, error) { return recordsBuild(build, stored.Records), nil })
+	}
+	_, err := publish(ctx, destination, func(stage string) error {
+		if err := held(stage); err != nil {
+			return err
+		}
+		// The bundle no longer needs the live state, so nor does this need
+		// the hold.
+		return back.check(ctx, stage, key, retention.now(), retention.Expired)
 	})
 	return err
 }
@@ -238,19 +247,22 @@ func create(ctx context.Context, destination string, key ed25519.PrivateKey, bac
 // build that last ran on the state ("" when it recorded none). events is the
 // state's event archive, nil when it has none; a state with retired Events
 // can't be bundled without it.
-func CreatePrior(ctx context.Context, destination string, key ed25519.PrivateKey, backend string, prior storage.Prior, files storage.ArtifactStore, events storage.EventArchive, build string, expired Expired, now time.Time, fromBuild func(storage.Tx) (string, error)) error {
+func CreatePrior(ctx context.Context, destination string, key ed25519.PrivateKey, backend string, prior storage.Prior, files storage.ArtifactStore, events storage.EventArchive, build string, expired Expired, now time.Time, fromBuild func(storage.Tx) (string, error), back ReadBack) error {
 	if backend == "" || files == nil || prior == nil {
 		return storage.ErrInvalid
 	}
 	stored := prior.Stored()
 	_, err := publish(ctx, destination, func(stage string) error {
-		return compose(ctx, stage, key, backend, prior.Snapshot, stored.Schema, files, events, false, expired, now.UTC(), func(tx storage.Tx) (string, error) {
+		if err := compose(ctx, stage, key, backend, prior.Snapshot, stored.Schema, files, events, false, expired, now.UTC(), func(tx storage.Tx) (string, error) {
 			from, err := fromBuild(tx)
 			if err != nil {
 				return "", err
 			}
 			return preUpgradeBuild(build, stored, from), nil
-		})
+		}); err != nil {
+			return err
+		}
+		return back.check(ctx, stage, key, now.UTC(), expired)
 	})
 	return err
 }
@@ -355,7 +367,10 @@ func compose(ctx context.Context, stage string, key ed25519.PrivateKey, backend 
 	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(m, "", "  ")
+	// Compact, about a fifth smaller than indented: releases up to v11.4.0
+	// refuse a manifest over 16 MiB, and one of them may be what has to
+	// restore this bundle.
+	data, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
@@ -479,6 +494,9 @@ type Target struct {
 	// state on a server, where there is no private place to restore it to.
 	// Database must be empty.
 	CheckOnly bool
+	// staged says the bundle is one this process is making, in a directory
+	// of its own, so a check may link its files rather than copy them.
+	staged bool
 	// Read, when set, is called once inside the snapshot read, after the
 	// bundle's references have been checked, over the state the restore
 	// would publish.
@@ -513,7 +531,7 @@ type Target struct {
 // overwritten. The bundle must pass trust first, checked on the same manifest
 // bytes the restore then acts on.
 func Restore(ctx context.Context, bundle, destination string, trust Trust, now time.Time, expired Expired, backends Backends, target Target, record Record) (err error) {
-	if now.IsZero() || target.Artifacts == nil {
+	if now.IsZero() || target.Artifacts == nil && !target.CheckOnly || target.staged && !target.CheckOnly {
 		return storage.ErrInvalid
 	}
 	m, raw, err := readManifestBytes(filepath.Join(bundle, "manifest.json"))
@@ -571,7 +589,11 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 	defer scratch.Remove()
 	private := scratch.Path
 	database := filepath.Join(private, snapshotName)
-	hash, err := copyDigest(ctx, filepath.Join(bundle, snapshotName), database)
+	take := copyDigest
+	if target.staged {
+		take = linkDigest
+	}
+	hash, err := take(ctx, filepath.Join(bundle, snapshotName), database)
 	if err != nil {
 		return err
 	}
@@ -582,10 +604,10 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 	// same reason.
 	var archiveCopies []string
 	if m.Archive != nil {
-		if target.EventArchive == nil {
+		if target.EventArchive == nil && !target.CheckOnly {
 			return fmt.Errorf("backup: the bundle holds an event archive this restore has nowhere to put: %w", storage.ErrInvalid)
 		}
-		if archiveCopies, err = copyBundleSegments(ctx, bundle, private, m.Archive); err != nil {
+		if archiveCopies, err = copyBundleSegments(ctx, take, bundle, private, m.Archive); err != nil {
 			return err
 		}
 	}
@@ -660,7 +682,7 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 		seen := map[string]bool{}
 		restoreItem := func(item entry, open func() (io.ReadCloser, error)) error {
 			if seen[item.Ref.ID] {
-				return fmt.Errorf("backup: duplicate artifact")
+				return duplicated(item.Ref)
 			}
 			seen[item.Ref.ID] = true
 			// A ref recorded with a digest must name the bytes the
@@ -668,11 +690,11 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 			// both verify the bytes against it. One from before digests
 			// is checked against the manifest's.
 			if item.Ref.SHA256 != "" && item.Ref.SHA256 != item.SHA256 {
-				return fmt.Errorf("backup: artifact digest mismatch")
+				return mismatched(item.Ref)
 			}
 			r, err := open()
 			if err != nil {
-				return err
+				return unopened(item.Ref, err)
 			}
 			h := sha256.New()
 			err = output.Import(ctx, item.Ref, io.TeeReader(r, h))
@@ -681,7 +703,7 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 				imported = append(imported, item.Ref)
 			}
 			if errors.Is(err, storage.ErrCorrupt) {
-				return fmt.Errorf("backup: artifact digest mismatch: %w", err)
+				return mismatched(item.Ref)
 			}
 			if err != nil {
 				return err
@@ -690,7 +712,7 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 				return closeErr
 			}
 			if item.Ref.SHA256 == "" && hex.EncodeToString(h.Sum(nil)) != item.SHA256 {
-				return fmt.Errorf("backup: artifact digest mismatch")
+				return mismatched(item.Ref)
 			}
 			return nil
 		}
@@ -701,7 +723,7 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 			for _, items := range [][]entry{m.Artifacts, m.SharedArtifacts} {
 				for _, item := range items {
 					if seen[item.Ref.ID] {
-						return fmt.Errorf("backup: duplicate artifact")
+						return duplicated(item.Ref)
 					}
 					seen[item.Ref.ID] = true
 				}
@@ -721,7 +743,7 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 		omitted := map[string]domain.ArtifactRef{}
 		for _, ref := range m.Omitted {
 			if seen[ref.ID] {
-				return fmt.Errorf("backup: duplicate artifact")
+				return duplicated(ref)
 			}
 			seen[ref.ID] = true
 			omitted[ref.ID] = ref
@@ -768,7 +790,7 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 					if (gone || lost) && omitted[ref.ID] == ref {
 						continue
 					}
-					return fmt.Errorf("backup: referenced artifact omitted or changed")
+					return fmt.Errorf("backup: referenced artifact %s omitted or changed", ref.ID)
 				}
 			}
 			if target.Read != nil {
@@ -816,6 +838,21 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 		return fmt.Errorf("backup: %s now holds the restored database but the restore failed after writing it; nothing uses it, so clear it before restoring there again: %w", target.Database, err)
 	}
 	return err
+}
+
+// These name the artifact a manifest is wrong about: one whose content isn't
+// what the manifest says, one that can't be opened as the manifest describes
+// it, and one it lists twice.
+func mismatched(ref domain.ArtifactRef) error {
+	return fmt.Errorf("backup: artifact digest mismatch: %.80q is not the %d bytes the manifest describes: %w", ref.ID, ref.Size, storage.ErrCorrupt)
+}
+
+func unopened(ref domain.ArtifactRef, err error) error {
+	return fmt.Errorf("backup: opening artifact %.80q, %d bytes by the manifest: %w", ref.ID, ref.Size, err)
+}
+
+func duplicated(ref domain.ArtifactRef) error {
+	return fmt.Errorf("backup: duplicate artifact %.80q", ref.ID)
 }
 
 // conversion publishes a snapshot of one backend at a location of another.
@@ -887,63 +924,6 @@ func (m manifest) backend() string {
 		return DefaultBackend
 	}
 	return m.Backend
-}
-
-func readManifest(path string) (manifest, error) {
-	m, _, err := readManifestBytes(path)
-	return m, err
-}
-
-// readManifestBytes reads a manifest and the exact bytes it was parsed from,
-// which are what a signature covers.
-func readManifestBytes(path string) (manifest, []byte, error) {
-	var m manifest
-	f, err := os.Open(path)
-	if err != nil {
-		return m, nil, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return m, nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > MaxManifest {
-		return m, nil, fmt.Errorf("backup: invalid manifest size or type")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, MaxManifest+1))
-	if err != nil {
-		return m, nil, err
-	}
-	m, err = parseManifest(raw)
-	if err != nil {
-		return m, nil, err
-	}
-	return m, raw, nil
-}
-
-// MaxManifest is the largest manifest a bundle may hold.
-const MaxManifest = 16 << 20
-
-// parseManifest reads a manifest's bytes, refusing one this binary can't
-// fully understand.
-func parseManifest(raw []byte) (manifest, error) {
-	var m manifest
-	if len(raw) > MaxManifest {
-		return m, fmt.Errorf("backup: invalid manifest size or type")
-	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&m); err != nil {
-		return m, err
-	}
-	var extra any
-	if err := d.Decode(&extra); !errors.Is(err, io.EOF) {
-		return m, fmt.Errorf("backup: trailing manifest data")
-	}
-	if m.Version != 1 || m.Schema != 1 || m.CreatedAt.IsZero() || len(m.DatabaseSHA256) != 64 {
-		return m, fmt.Errorf("backup: unsupported or incomplete manifest")
-	}
-	return m, nil
 }
 
 func publish(ctx context.Context, destination string, create func(string) error) (published bool, err error) {

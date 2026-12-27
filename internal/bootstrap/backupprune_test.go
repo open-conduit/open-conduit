@@ -86,7 +86,7 @@ func prunedDestination(t *testing.T, now time.Time) (*memoryDestination, []strin
 		made := time.Date(2026, 11, 1+i, 9, 0, 0, 0, time.UTC)
 		name := bundlePrefix + made.Format(bundleLayout)
 		bundle := filepath.Join(parent, name)
-		if err := backup.CreateScheduled(ctx, bundle, key, c.name, store, files, nil, "test", retention(func() time.Time { return made })); err != nil {
+		if err := backup.CreateScheduled(ctx, bundle, key, c.name, store, files, nil, "test", retention(func() time.Time { return made }), backup.ReadBack{}); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := putBundle(ctx, target, bundle, name, shipStallLimit); err != nil {
@@ -260,5 +260,29 @@ func TestPruneCountsAReplayedManifestOnce(t *testing.T) {
 	options := cli.RestoreOptions{ConfigPath: filepath.Join(t.TempDir(), "absent.json"), AcceptUnsigned: true}
 	if _, err := fetchBundle(ctx, m, extension.BackupTarget{}, names[2], filepath.Join(t.TempDir(), "fetched"), options); err != nil {
 		t.Fatalf("fetching the genuine newest bundle: %v", err)
+	}
+}
+
+// A manifest grows with an install, so a prune reads one larger than the
+// 16 MiB releases up to v11.4.0 stopped at, and takes no more of it than the
+// destination says there is.
+func TestPruneReadsALargeManifest(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	m, names, _ := prunedDestination(t, now)
+	newest := names[2] + "/" + extension.BackupManifest
+	entry := `{"ID":"` + strings.Repeat("e", 64) + `","Size":1,"MediaType":"text/plain; note=` + strings.Repeat("x", 4000) + `"},`
+	large := strings.Replace(string(m.files[newest]), `"SharedArtifacts":[`, `"Omitted":[`+strings.TrimSuffix(strings.Repeat(entry, (17<<20)/len(entry)+1), ",")+`],"SharedArtifacts":[`, 1)
+	if len(large) < 17<<20 {
+		t.Fatalf("the manifest is only %d bytes", len(large))
+	}
+	m.files[newest] = []byte(large)
+	delete(m.files, names[2]+"/"+backup.SignatureFile)
+	if _, err := destinationFile(ctx, m, extension.BackupTarget{}, names[2], extension.BackupManifest, int64(len(large))-1); err == nil {
+		t.Fatal("took more than the destination stated")
+	}
+	out, err := pruneDestination(ctx, m, m, extension.BackupTarget{}, backup.Trust{AcceptUnsigned: true}, cli.PruneOptions{Keep: 1}, now, pruneGrace)
+	if err != nil || !slices.Equal(out.Kept, names[2:]) || !slices.Equal(out.Removed, names[:2]) {
+		t.Fatalf("prune = %+v, %v", out, err)
 	}
 }

@@ -158,7 +158,7 @@ func TestUpgradeBundleOfAStoreFromBeforeTombstones(t *testing.T) {
 	}
 	defer files.Close()
 	bundle := filepath.Join(t.TempDir(), "bundle")
-	if err := backup.CreatePrior(ctx, bundle, nil, c.name, prior, files, nil, "v2", retentionExpired, upgradeStart, lastBuild); err != nil {
+	if err := backup.CreatePrior(ctx, bundle, nil, c.name, prior, files, nil, "v2", retentionExpired, upgradeStart, lastBuild, backup.ReadBack{}); err != nil {
 		t.Fatalf("the upgrade bundle failed: %v", err)
 	}
 }
@@ -345,7 +345,7 @@ func TestUpgradeBundleVerifiesBesideTheBundle(t *testing.T) {
 func TestUpgradeBundleVerifiesOffANetworkBackupDir(t *testing.T) {
 	state := olderState(t)
 	d := upgradeDaemon(state, upgradeStart)
-	stale := filepath.Join(state, upgradeVerifyPrefix+"crashed")
+	stale := filepath.Join(state, backup.ReadBackScratch+"crashed")
 	if err := os.Mkdir(stale, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,33 @@ func TestUpgradeBundleVerifiesOffANetworkBackupDir(t *testing.T) {
 	if names, _ := upgradeBundles(d.o.BackupDir); len(names) != 1 {
 		t.Fatalf("bundles %v", names)
 	}
-	if left, _ := filepath.Glob(filepath.Join(state, upgradeVerifyPrefix+"*")); len(left) != 0 {
+	if left, _ := filepath.Glob(filepath.Join(state, backup.ReadBackScratch+"*")); len(left) != 0 {
 		t.Fatalf("verification stages left in the state directory: %v", left)
+	}
+}
+
+// A pre-upgrade bundle is for the older binary to restore, and releases up to
+// v11.4.0 refuse a manifest over 16 MiB, so the start says when it is over.
+func TestUpgradeBundleSaysWhenAnOlderReleaseCannotReadIt(t *testing.T) {
+	bundle := t.TempDir()
+	path := filepath.Join(bundle, "manifest.json")
+	for _, c := range []struct {
+		size    int64
+		records uint32
+		want    bool
+	}{
+		{oldManifestLimit, oldManifestRecords, false},
+		{oldManifestLimit + 1, oldManifestRecords, true},
+		{oldManifestLimit + 1, oldManifestRecords + 1, false},
+	} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(path, c.size); err != nil {
+			t.Fatal(err)
+		}
+		if size, got := beyondOlderReleases(bundle, storage.StoredVersion{Records: c.records}); got != c.want || size != c.size {
+			t.Fatalf("%d bytes at format %d: %v, %d", c.size, c.records, got, size)
+		}
 	}
 }

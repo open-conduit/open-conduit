@@ -98,6 +98,7 @@ A running daemon publishes a bundle of its own state on a schedule, while runs g
   A backup already overdue at a start waits for the daemon's first request, for up to ten minutes.
   If a bundle still owed to a [destination](../backup-bundles/#backup-destinations) was lost with the directory, the next backup is due at once, after the same wait.
 - **A failed backup is tried again 15 minutes later,** and raises the `backup` diagnostic.
+  A bundle that was made but couldn't be read back is a failed one (`backup_unreadable`): it isn't kept, and earlier bundles stay.
 
 To take a bundle now, ask the daemon with `POST /v1/backups` and follow it with `GET /v1/backups/{bundle}` ([HTTP API](../../reference/http-api/#requests-that-change-something)).
 A request joins a bundle already being taken or first shipped, and the next scheduled one is then due an interval later.
@@ -112,7 +113,7 @@ Upgrading therefore needs no backup step.
 
 - **The bundle is verified before it counts.**
   It is published as `pre-upgrade-<UTC time>` in `--backup-dir` only after everything a restore reads has been checked.
-  The check needs room for two more copies of the database, or almost none on a filesystem with copy-on-write clones (APFS, Btrfs, XFS).
+  The check needs room for one more copy of the database, or almost none on a filesystem with copy-on-write clones (APFS, Btrfs, XFS).
 - **Without one, the daemon doesn't start.**
   The error says why, and the database is unchanged.
   Fix the backup directory, or run `open-conduit serve --no-upgrade-bundle` once to go ahead with no way back.
@@ -220,6 +221,8 @@ open-conduit service start
 **To go back a release, install the older binary first** and run these commands with it, on the `pre-upgrade-<time>` bundle.
 A restore raises what it restores to the format of the binary doing it, so a restore run by the newer binary leaves a database the older one refuses.
 A scheduled bundle the newer binary took may be refused too (`records_newer`).
+Releases up to v11.4.0 also refuse a bundle whose `manifest.json` is over 16 MiB, so with one that large there is no going back to them.
+The daemon logs a warning when it takes such a `pre-upgrade` bundle.
 
 **Which config the daemon starts from.**
 The restored generation wins while it validates, whatever the config file says, and doctor reports the file as out of step (`pending_edit`).

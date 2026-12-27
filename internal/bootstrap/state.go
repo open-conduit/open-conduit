@@ -85,6 +85,7 @@ func BackupState(ctx context.Context, stateDir, destination, build string, o cli
 	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
 		return cli.BackupInfo{}, err
 	}
+	back := readBackIn(filepath.Dir(destination), stateDir)
 	// A newer binary's bundle of a database it hasn't started on yet holds
 	// it as it stands, and leaves its format for the daemon's first start.
 	pending, err := coordinationOf(stateDir)
@@ -97,7 +98,7 @@ func BackupState(ctx context.Context, stateDir, destination, build string, o cli
 	}
 	if prior != nil {
 		defer prior.Close()
-		if err := backup.CreatePrior(ctx, destination, key, pending.name, prior, files, events, build, retentionExpired, time.Now(), lastBuild); err != nil {
+		if err := backup.CreatePrior(ctx, destination, key, pending.name, prior, files, events, build, retentionExpired, time.Now(), lastBuild, back); err != nil {
 			return cli.BackupInfo{}, err
 		}
 		return bundleInfo(destination)
@@ -107,7 +108,7 @@ func BackupState(ctx context.Context, stateDir, destination, build string, o cli
 		return cli.BackupInfo{}, err
 	}
 	defer store.Close()
-	if err := backup.CreateWithArchive(ctx, destination, key, c.name, store, files, events, build, retention(time.Now)); err != nil {
+	if err := backup.CreateWithArchive(ctx, destination, key, c.name, store, files, events, build, retention(time.Now), back); err != nil {
 		return cli.BackupInfo{}, err
 	}
 	return bundleInfo(destination)

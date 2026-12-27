@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/internal/backup"
 	"github.com/open-conduit/open-conduit/internal/cli"
 	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 )
@@ -221,7 +222,7 @@ func TestAnInterruptedUpgradeBundleLeavesNothing(t *testing.T) {
 		"skipped": func(d *daemon) error { d.o.BackupInterval = -1; return d.startBackups(sqlite.Name, nil) },
 	} {
 		d := upgradeDaemon(olderState(t), upgradeStart)
-		for _, stage := range []string{".conduit-snapshot-123", ".conduit-snapshot-upgrade-20261102T090000Z", upgradeVerifyPrefix + "1/.conduit-snapshot-2"} {
+		for _, stage := range []string{".conduit-snapshot-123", ".conduit-snapshot-upgrade-20261102T090000Z", backup.ReadBackScratch + "1/.conduit-snapshot-2"} {
 			if err := os.MkdirAll(filepath.Join(d.o.BackupDir, stage, "artifacts"), 0o700); err != nil {
 				t.Fatal(err)
 			}

@@ -45,7 +45,7 @@ func (s archiveState) attach(t *testing.T, id, content string) domain.ArtifactRe
 func (s archiveState) scheduled(t *testing.T, parent, name string) string {
 	t.Helper()
 	bundle := filepath.Join(parent, name)
-	if err := CreateScheduled(context.Background(), bundle, nil, DefaultBackend, s.db, s.files, s.archive, "v1", kvRetention()); err != nil {
+	if err := CreateScheduled(context.Background(), bundle, nil, DefaultBackend, s.db, s.files, s.archive, "v1", kvRetention(), ReadBack{}); err != nil {
 		t.Fatal(err)
 	}
 	return bundle
@@ -155,7 +155,7 @@ func TestScheduledBundleRefusesMissingLiveContent(t *testing.T) {
 	if err := s.files.Delete(context.Background(), ref); err != nil {
 		t.Fatal(err)
 	}
-	err := CreateScheduled(context.Background(), filepath.Join(parent, "second"), nil, DefaultBackend, s.db, s.files, s.archive, "v1", kvRetention())
+	err := CreateScheduled(context.Background(), filepath.Join(parent, "second"), nil, DefaultBackend, s.db, s.files, s.archive, "v1", kvRetention(), ReadBack{})
 	if !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}

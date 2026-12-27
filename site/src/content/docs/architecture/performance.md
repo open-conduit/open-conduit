@@ -156,12 +156,12 @@ As a guide to size, one install took in about 20,000 Events in its first week.
 | Retention sweep | 2.2 ms | 2.3 ms | 2.3 ms |
 | List one Work's Events | 343 µs | 389 µs | 397 µs |
 | List every Work | 241 µs | 7.1 ms | 159 ms |
-| Whole backup | 42 ms | 1.94 s | 41.4 s |
+| Make a backup, before it is read back | 42 ms | 1.94 s | 41.4 s |
 
 What the daemon does on every pass follows the Work that is open, not the Work ever made.
 These grow with history:
 
-- **A backup,** at about 41 ms for each thousand Events.
+- **A backup,** at about 41 ms for each thousand Events, and about as long again to read it back.
   It runs beside the loop.
 - **Start-up,** at about 5 ms for each thousand Events.
 - **Listing or searching all Work.**

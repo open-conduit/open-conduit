@@ -438,7 +438,7 @@ func TestFetchBringsBackTheEventArchive(t *testing.T) {
 	}
 	defer files.Close()
 	source := filepath.Join(t.TempDir(), "bundle")
-	if err := backup.CreateWithArchive(ctx, source, nil, c.name, store, files, archive, "test", retention(time.Now)); err != nil {
+	if err := backup.CreateWithArchive(ctx, source, nil, c.name, store, files, archive, "test", retention(time.Now), backup.ReadBack{}); err != nil {
 		t.Fatal(err)
 	}
 	m := newMemoryDestination()
@@ -536,7 +536,7 @@ func TestShipmentSendsOnlyNewArtifacts(t *testing.T) {
 	create := func(name string) string {
 		t.Helper()
 		bundle := filepath.Join(parent, name)
-		if err := backup.CreateScheduled(ctx, bundle, nil, c.name, store, files, nil, "test", retention(time.Now)); err != nil {
+		if err := backup.CreateScheduled(ctx, bundle, nil, c.name, store, files, nil, "test", retention(time.Now), backup.ReadBack{}); err != nil {
 			t.Fatal(err)
 		}
 		return bundle

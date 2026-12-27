@@ -347,7 +347,11 @@ func (d *daemon) scheduleBackup(ctx context.Context) {
 			r.NextDue = next
 			d.setDuty(ctx, dutyBackup, r)
 			if ctx.Err() == nil {
-				d.report("backup", "", errorCode(err), err.Error())
+				about := diagnosis{}
+				if errors.Is(err, backup.ErrUnreadable) {
+					about.detail = "the bundle was made but couldn't be read back, so it wasn't kept; earlier bundles are untouched, and the daemon's log says what was wrong with it"
+				}
+				d.reportIn("backup", "", about, errorCode(err), err.Error())
 			}
 			return
 		}
@@ -371,7 +375,7 @@ func (d *daemon) backupNow(ctx context.Context, now time.Time) error {
 	ledger.Unreleased = func(err error) {
 		d.log.Warn("backup left its retention hold, which delays retention until it lapses", "path", destination, "error", err.Error())
 	}
-	if err := backup.CreateScheduled(ctx, destination, d.signingKey(ctx), d.backups.name, d.backups.db, d.artifacts, d.eventArchive(), d.o.Version+" ("+d.o.Commit+")", ledger); err != nil {
+	if err := backup.CreateScheduled(ctx, destination, d.signingKey(ctx), d.backups.name, d.backups.db, d.artifacts, d.eventArchive(), d.o.Version+" ("+d.o.Commit+")", ledger, readBackIn(d.o.BackupDir, d.o.StateDir)); err != nil {
 		return err
 	}
 	d.log.Info("backup published", "path", destination, "bytes", localfs.TreeSize(destination))

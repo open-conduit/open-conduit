@@ -87,7 +87,7 @@ func newArchiveState(t *testing.T) archiveState {
 func (s archiveState) create(t *testing.T, events storage.EventArchive) string {
 	t.Helper()
 	bundle := filepath.Join(t.TempDir(), "bundle")
-	if err := CreateWithArchive(context.Background(), bundle, nil, DefaultBackend, s.db, s.files, events, "v1", kvRetention()); err != nil {
+	if err := CreateWithArchive(context.Background(), bundle, nil, DefaultBackend, s.db, s.files, events, "v1", kvRetention(), ReadBack{}); err != nil {
 		t.Fatal(err)
 	}
 	return bundle
@@ -138,7 +138,7 @@ func TestBackupRefusesTombstonesItCannotBack(t *testing.T) {
 	defer empty.Close()
 	for name, events := range map[string]storage.EventArchive{"no archive": nil, "an archive without the record": empty} {
 		bundle := filepath.Join(t.TempDir(), "bundle")
-		err := CreateWithArchive(ctx, bundle, nil, DefaultBackend, s.db, s.files, events, "v1", kvRetention())
+		err := CreateWithArchive(ctx, bundle, nil, DefaultBackend, s.db, s.files, events, "v1", kvRetention(), ReadBack{})
 		if err == nil || !strings.Contains(err.Error(), "not in the event archive") {
 			t.Fatalf("%s: got %v", name, err)
 		}
@@ -180,7 +180,7 @@ func TestBackupRefusesAnArchiveThatMissesATombstoneMidway(t *testing.T) {
 				t.Fatal(err)
 			}
 			bundle := filepath.Join(t.TempDir(), "bundle")
-			err = CreateWithArchive(ctx, bundle, nil, DefaultBackend, s.db, s.files, archive, "v1", kvRetention())
+			err = CreateWithArchive(ctx, bundle, nil, DefaultBackend, s.db, s.files, archive, "v1", kvRetention(), ReadBack{})
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("got %v, want %q", err, c.want)
 			}
