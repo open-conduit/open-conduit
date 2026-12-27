@@ -2,11 +2,12 @@ package slack
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // Who may start a conversation and be heard in one (issue #1374). A channel
@@ -30,31 +31,35 @@ type Admit struct {
 	Authors []string `json:"authors,omitempty"`
 }
 
-// external reads whether a admits external people.
-func (a *Admit) external() (bool, error) {
+// external reads whether a admits external people, and adds to ce what is wrong
+// with admit.authors.
+func (a *Admit) external(ce *extension.ConfigError) bool {
 	if a == nil || a.Authors == nil {
-		return false, nil
+		return false
 	}
 	if len(a.Authors) == 0 {
-		return false, errors.New("slack extension: admit.authors must name at least one kind of author, or \"*\" for anyone")
+		ce.Add("/admit/authors", "missing_authors", "admit.authors must name at least one kind of author, or \"*\" for anyone")
+		return false
 	}
 	var kinds []string
-	for _, k := range a.Authors {
+	known := true
+	for i, k := range a.Authors {
 		k = strings.ToLower(strings.TrimSpace(k))
 		if k != KindMember && k != KindExternal && k != AnyAuthor {
-			return false, fmt.Errorf("slack extension: admit.authors: %q is not one of member, external or \"*\"", k)
+			ce.Add(extension.ConfigPointer("admit", "authors", i), "unknown_author", "admit.authors takes member, external or \"*\"")
+			known = false
 		}
 		kinds = append(kinds, k)
 	}
 	if slices.Contains(kinds, AnyAuthor) {
-		return true, nil
+		return true
 	}
-	if !slices.Contains(kinds, KindMember) {
+	if known && !slices.Contains(kinds, KindMember) {
 		// Slack doesn't always say whose a message is, and one it says
 		// nothing about is taken for a member's, so this couldn't be kept.
-		return false, errors.New("slack extension: admit.authors must include \"member\": the workspace's own people are always heard")
+		ce.Add("/admit/authors", "members_not_admitted", "admit.authors must include \"member\": the workspace's own people are always heard")
 	}
-	return slices.Contains(kinds, KindExternal), nil
+	return slices.Contains(kinds, KindExternal)
 }
 
 // Admits reports whether a person's message p may start a conversation, or be
