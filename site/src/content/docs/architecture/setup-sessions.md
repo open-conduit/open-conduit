@@ -225,4 +225,4 @@ A binding with `args: session` runs it in session mode, which keeps the ground r
 | `config validate` and `config apply` | asks you to approve and apply, and waits on `setup.await_apply` |
 | asks you to run `secret set` | `setup.ask_secret` |
 | uses `gh` for GitHub | with no `gh`, asks for the repository and a token or App key, then lists repositories through the applied connection |
-| suggests labelling a real issue to see it work | `setup.trace` with a sample, then asks you to run doctor with secrets checked |
+| has you start the daemon, checks it with doctor, then has you start one issue with `open-conduit claim` | the daemon already runs, so the apply starts agents on the issues the scope picks up, and it says which before you apply. Afterwards it asks you to run doctor with secrets checked, then to claim one issue on the Configuration page |
