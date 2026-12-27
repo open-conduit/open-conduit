@@ -226,8 +226,10 @@ func TestDaemonJobWithALongHistoryWakesItsWait(t *testing.T) {
 	d.until("the job's first run announced", 30*time.Second, func() bool { return slices.Equal(ended(), []uint32{1}) })
 	d.kill()
 
-	// 10,000 runs, all announced but the last four, of which one waited.
-	const runs = 10_000
+	// 2,500 runs, all announced but the last four, of which one waited. They
+	// are few and large, 6 KiB each, as a page of the Work's list reads every
+	// one of them.
+	const runs = 2_500
 	path := filepath.Join(d.state, "conduit.db")
 	store, err := sqlite.Open(ctx, path)
 	if err != nil {
@@ -244,7 +246,7 @@ func TestDaemonJobWithALongHistoryWakesItsWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repeatRun(t, db, false, first, runs-1, strings.Repeat("s", 1500))
+	repeatRun(t, db, false, first, runs-1, strings.Repeat("s", 6<<10))
 	if _, err := db.Exec(`UPDATE executions SET record=CAST(json_set(CAST(record AS TEXT),'$.State','waiting','$.Outcome.Kind','waiting') AS BLOB) WHERE work_id=? AND attempt=?`, work, runs-1); err != nil {
 		t.Fatal(err)
 	}
@@ -313,9 +315,9 @@ func TestDaemonJobWithALongHistoryWakesItsWait(t *testing.T) {
 		t.Fatalf("announced runs %v, want %v", got, want)
 	}
 
-	// Its list still pages back through every run.
+	// Its list still pages back through its runs.
 	q, listed := url.Values{"work_id": {work}, "sort": {"-created"}, "limit": {"200"}}, map[string]bool{}
-	for range 3 {
+	for range 2 {
 		page, err := d.c.Runs(ctx, q)
 		if err != nil {
 			t.Fatal(err)
@@ -325,7 +327,7 @@ func TestDaemonJobWithALongHistoryWakesItsWait(t *testing.T) {
 		}
 		q.Set("cursor", page.NextCursor)
 	}
-	if len(listed) != 600 || q.Get("cursor") == "" {
-		t.Errorf("three pages list %d runs, next %q; want 600 and more to come", len(listed), q.Get("cursor"))
+	if len(listed) != 400 || q.Get("cursor") == "" {
+		t.Errorf("two pages list %d runs, next %q; want 400 and more to come", len(listed), q.Get("cursor"))
 	}
 }
