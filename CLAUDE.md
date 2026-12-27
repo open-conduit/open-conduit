@@ -51,7 +51,7 @@ This repository is public. Some projects you can read through the toolbelt (`mar
 
 # Commit messages and PR titles (commitlint)
 
-The commitlint workflow lints **the PR title and every commit on the branch** with `@commitlint/config-conventional` (`.commitlintrc.json`). semantic-release reads them to pick the next version, so a bad message fails CI and a wrong type ships the wrong release.
+The commitlint workflow lints **the PR title and every commit on the branch** with `@commitlint/config-conventional` (`.commitlintrc.mjs`). semantic-release reads them to pick the next version, so a bad message fails CI and a wrong type ships the wrong release.
 
 The header is `type(scope): summary`:
 

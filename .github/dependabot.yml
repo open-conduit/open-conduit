@@ -4,7 +4,8 @@
 #
 # The prefix is written out whole, rather than as "chore" with include:
 # scope, because that would say chore(deps-dev) for a development dependency.
-# Either passes commitlint, and neither cuts a release.
+# .commitlintrc.mjs lets this prefix through with the capital Dependabot may
+# put after it, so change both together.
 #
 # protocol/examples is left out: each example has a lockfile of its own.
 version: 2
