@@ -798,7 +798,7 @@ type commentView struct {
 }
 
 func view(kind string, c rawComment, reply string) commentView {
-	v := commentView{user: c.User, association: c.Association, ID: c.ID, Kind: kind, Author: c.User.Login, NotAdmitted: true, Bot: c.User.Type == "Bot", URL: c.HTMLURL, Path: c.Path, State: c.State, Reply: reply, Body: strings.TrimSpace(c.Body)}
+	v := commentView{user: c.User, association: c.Association, ID: c.ID, Kind: kind, Author: c.User.Login, NotAdmitted: true, Bot: c.User.Type == "Bot", URL: c.HTMLURL, Path: c.Path, State: c.State, Reply: reply, Body: strings.TrimSpace(unsigned(c.Body))}
 	if a := ParseAgent(c.Body); a != nil {
 		v.Agent = "agent"
 		if a.Work != "" {
@@ -886,7 +886,7 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	for _, c := range comments {
 		views = append(views, view(KindIssue, c, fmt.Sprintf("call %s {%s\"body\": …}", OpIssueComment, reply)))
 	}
-	return (&thread{op: OpIssueView, repo: repo, number: n, about: about, body: strings.TrimSpace(i.Body), comments: views, admits: admits}).reply(in.Next)
+	return (&thread{op: OpIssueView, repo: repo, number: n, about: about, body: strings.TrimSpace(unsigned(i.Body)), comments: views, admits: admits}).reply(in.Next)
 }
 
 func (t *Tools) post(ctx context.Context, b *bound, src Source, intent Intent) (any, error) {
@@ -894,7 +894,7 @@ func (t *Tools) post(ctx context.Context, b *bound, src Source, intent Intent) (
 	if err != nil {
 		return nil, err
 	}
-	intent.Writer = writer
+	intent.Writer, intent.Agent = writer, isAgent(b.work.LatestExecutor)
 	state, err := src.Projector.Deliver(ctx, intent)
 	if errors.Is(err, ErrWriter) || err != nil && state != intentAttempted && state != intentPending {
 		return nil, err
@@ -1152,7 +1152,7 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 		body += "\n\n" + h.Marker()
 		labels = []string{src.Settings.Labels.Scheduled}
 	}
-	issue, state, err := src.Projector.CreateIssue(ctx, IssueIntent{ID: intentID(ctx, b, OpIssueCreate, data), Work: b.work.ID, Title: in.Title, Body: body, Labels: labels})
+	issue, state, err := src.Projector.CreateIssue(ctx, IssueIntent{ID: intentID(ctx, b, OpIssueCreate, data), Work: b.work.ID, Title: in.Title, Body: body, Labels: labels, Agent: isAgent(b.work.LatestExecutor)})
 	if err != nil && state != intentAttempted && state != intentPending {
 		return nil, err
 	}
@@ -1421,7 +1421,7 @@ func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any
 			views = append(views, view(of.kind, x, reply))
 		}
 	}
-	return (&thread{op: OpPRView, repo: repo, number: p.Number, about: about, body: strings.TrimSpace(p.Body), comments: views, admits: admits}).reply(in.Next)
+	return (&thread{op: OpPRView, repo: repo, number: p.Number, about: about, body: strings.TrimSpace(unsigned(p.Body)), comments: views, admits: admits}).reply(in.Next)
 }
 
 type prCreateInput struct {
@@ -1458,7 +1458,7 @@ func (t *Tools) prCreate(ctx context.Context, b *bound, data json.RawMessage) (a
 		body = linkBody(b.code.Settings, b.number, body, in.ClosesIssue == nil || *in.ClosesIssue)
 	}
 	// The marker is how github.pr.edit knows the PR as this Work's own.
-	body = withPullMarker(body, string(b.work.ID))
+	body = withPullMarker(body, string(b.work.ID), b.code.Client.Signs(), isAgent(b.work.LatestExecutor))
 	base := in.Base
 	if base == "" {
 		var err error
@@ -1570,7 +1570,9 @@ func (t *Tools) prEdit(ctx context.Context, b *bound, data json.RawMessage) (any
 		} else if ref, ok := itemRef(src.Settings, b.work); ok && ref.In(p.Body) {
 			body = ref.AddTo(body)
 		}
-		if body = withPullMarker(body, string(b.work.ID)); !sameBody(body, p.Body) {
+		// A signature the PR lacks, or no longer should have, is no change of
+		// its own: it comes with the next one.
+		if body = withPullMarker(body, string(b.work.ID), c.Signs(), isAgent(b.work.LatestExecutor)); !sameBody(unsigned(body), unsigned(p.Body)) {
 			fields["body"] = body
 			changed = append(changed, "body")
 		}

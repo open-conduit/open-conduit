@@ -3,7 +3,7 @@ title: Give agents their own GitHub account
 description: Create a GitHub App for your agents, so their comments, labels, PRs and reviews show as the bot rather than as you.
 ---
 
-A GitHub connection signed in with your token, such as `cmd:gh auth token`, writes as you. Every comment, label, PR and review an agent makes then looks like your own, and you can't approve a PR an agent opened, because GitHub sees it as yours.
+A GitHub connection signed in with your token, such as `cmd:gh auth token`, writes as you. Every comment, label, PR and review an agent makes then appears under your name, and you can't approve a PR an agent opened, because GitHub sees it as yours.
 
 A bot App fixes that. Add one to the connection and Open Conduit makes every write as the App, shown as `your-app[bot]`. Reads stay on your existing sign-in, so nothing else in the config changes, and agents work exactly as before.
 

@@ -41,7 +41,10 @@ func (e *toolsEnv) shows(when string, n int, labels []string, comments ...string
 	}
 	var got []string
 	for _, c := range e.agentComments(n) {
-		text, _, _ := strings.Cut(c.Body, "\n\n<!--")
+		text, signed := strings.CutSuffix(strings.Split(c.Body, "\n\n<!--")[0], byConduit)
+		if !signed {
+			e.t.Fatalf("%s: the daemon's comment isn't signed as its own: %q", when, c.Body)
+		}
 		got = append(got, text)
 	}
 	if !slices.Equal(got, comments) {

@@ -188,7 +188,7 @@ func TestTrackerIssueEndsInAPullRequestOnGitHub(t *testing.T) {
 		names := func(want string) {
 			t.Helper()
 			body, _, _ := strings.Cut(e.gh.fake.Issue(pr).Body, "\n\n<!--")
-			if body != want {
+			if want += pullByConduit; body != want {
 				t.Fatalf("the pull request says %q, want %q", body, want)
 			}
 		}

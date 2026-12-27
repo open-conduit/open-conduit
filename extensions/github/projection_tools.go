@@ -20,6 +20,8 @@ type IssueIntent struct {
 	Title  string
 	Body   string
 	Labels []string
+	// Agent is as Intent's.
+	Agent bool
 }
 
 // PostedIssue identifies an issue CreateIssue opened.
@@ -41,6 +43,7 @@ type issueRecord struct {
 	AttemptedAt time.Time `json:"attempted_at,omitempty"`
 	Number      int       `json:"number,omitempty"`
 	URL         string    `json:"url,omitempty"`
+	Agent       bool      `json:"agent,omitempty"`
 }
 
 // CreateIssue opens an issue in the tracker repository at most once per
@@ -70,7 +73,7 @@ func (p *Projector) createIssue(ctx context.Context, in IssueIntent) (PostedIssu
 			return err
 		}
 		if !found {
-			rec = issueRecord{ID: in.ID, Work: in.Work, Repo: repo, Title: in.Title, Body: in.Body, Labels: in.Labels, State: intentPending, CreatedAt: p.o.Now().UTC()}
+			rec = issueRecord{ID: in.ID, Work: in.Work, Repo: repo, Title: in.Title, Body: in.Body, Labels: in.Labels, Agent: in.Agent, State: intentPending, CreatedAt: p.o.Now().UTC()}
 			if p.o.Settings.Projection.DryRun {
 				return nil // as in deliver
 			}
@@ -132,7 +135,11 @@ func (p *Projector) openIssue(ctx context.Context, key string, rec issueRecord) 
 		// not a failure.
 		return PostedIssue{Number: cur.Number, URL: cur.URL}, cur.State, nil
 	}
-	i, err := p.o.Client.CreateIssue(ctx, rec.Repo, rec.Title, WithMarker(rec.Body, string(rec.Work), marker), rec.Labels)
+	body := rec.Body
+	if p.o.Client.Signs() {
+		body = sign(body, rec.Agent)
+	}
+	i, err := p.o.Client.CreateIssue(ctx, rec.Repo, rec.Title, WithMarker(body, string(rec.Work), marker), rec.Labels)
 	if err != nil {
 		state, err := p.settle(ctx, key, false, err, func(tx storage.Tx, state string) error {
 			var cur issueRecord

@@ -60,6 +60,14 @@ With holds on, an issue carrying the `scheduled` label waits for whatever its ma
 
 The issue's status labels follow the state the agent reports at the end of each turn. `agent-needs-help` is there when the agent asked for help, and also when its run failed and nothing will try it again.
 
+### How people know an agent wrote it
+
+What an agent posts, and the description of a pull request it opens, ends with a line that says so, even when it goes out under your own login:
+
+> <sub>Written by an agent running on [Open Conduit](https://openconduit.net/written-by-an-agent/)</sub>
+
+To leave the line out, set `"attribution": false` in the `github` connection's `config`.
+
 ### When the agent stops for good
 
 When a run fails and nothing is due to try it again, the issue gets `agent-needs-help` beside `agent-in-progress`, and one comment:

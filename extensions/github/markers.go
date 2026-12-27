@@ -49,12 +49,16 @@ func WithMarker(body, work, intent string) string {
 }
 
 // withPullMarker marks a PR body as opened by work, which is how
-// github.pr.edit recognises the Work's own PRs. Any Open Conduit marker
-// already in body (one copied from github.pr.view, say) is dropped first,
-// so the body carries exactly one. A PR body takes no intent: it is not a
-// comment, and it can become a squash commit's message.
-func withPullMarker(body, work string) string {
-	body = strings.TrimRight(conduitMark.ReplaceAllString(body, ""), "\n ")
+// github.pr.edit recognises the Work's own PRs, and signs it when signs says
+// to (signPull). Any Open Conduit marker or signature already in body (one
+// copied from the PR, say) is dropped first, so the body carries at most one
+// of each. A PR body takes no intent: it is not a comment, and it can become a
+// squash commit's message.
+func withPullMarker(body, work string, signs, agent bool) string {
+	body = strings.TrimRight(conduitMark.ReplaceAllString(unsigned(body), ""), "\n ")
+	if signs {
+		body = signPull(body, agent)
+	}
 	if !markValue.MatchString(work) {
 		return body
 	}

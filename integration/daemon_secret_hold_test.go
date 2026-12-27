@@ -140,7 +140,10 @@ func TestMissingSecretHoldsWorkUntilItIsStored(t *testing.T) {
 
 	told := func() (out []string) {
 		for _, c := range withoutFinishedNotice(fake.Comments(issue)) {
-			text, _, _ := strings.Cut(c.Body, "\n\n<!--")
+			text, signed := strings.CutSuffix(strings.Split(c.Body, "\n\n<!--")[0], byConduit)
+			if !signed {
+				t.Errorf("the daemon's comment isn't signed as its own: %q", c.Body)
+			}
 			out = append(out, text)
 		}
 		return out

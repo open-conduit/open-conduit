@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -58,8 +59,11 @@ type toolsEnv struct {
 	// connection is the connection the agent binding names, pinned on each
 	// new attempt's authority as the runtime pins it from the config.
 	connection string
-	mu         sync.Mutex
-	tokens     map[domain.ID]string
+	// executor is the agent binding's, one of agentExecutors, as of the next
+	// putScope; "" is "fixture".
+	executor string
+	mu       sync.Mutex
+	tokens   map[domain.ID]string
 	// configs, when set, grants and authorizes the agent binding's
 	// toolbelt from a config document, as the daemon does, in place of
 	// agentOps.
@@ -75,6 +79,10 @@ type toolsEnv struct {
 }
 
 var agentOps = append([]string{extension.ReadContext, extension.Emit, extension.Wait, extension.DeclareOutcome}, gh.Operations()...)
+
+// agentExecutors are the names the agent's fixture executor is known by: its
+// own, and some whose name says what wrote a comment.
+var agentExecutors = []string{"fixture", "claude-code", "chat-completions", "shell"}
 
 func newToolsEnv(t *testing.T) *toolsEnv {
 	t.Helper()
@@ -124,7 +132,7 @@ func (e *toolsEnv) putScope(id domain.ID, ext string) {
 		if old, err := tx.Scope(id); err == nil {
 			rev = old.Revision
 		}
-		return tx.PutScope(domain.Scope{ID: id, Name: string(id), Bindings: []domain.Binding{{Name: "agent", Executor: "fixture", Requires: domain.Capabilities{Toolbelt: extension.ToolbeltCLI}}, {Name: "hold", Executor: gh.HoldExecutor, Requires: domain.Capabilities{Toolbelt: extension.ToolbeltSDK}}},
+		return tx.PutScope(domain.Scope{ID: id, Name: string(id), Bindings: []domain.Binding{{Name: "agent", Executor: cmp.Or(e.executor, "fixture"), Requires: domain.Capabilities{Toolbelt: extension.ToolbeltCLI}}, {Name: "hold", Executor: gh.HoldExecutor, Requires: domain.Capabilities{Toolbelt: extension.ToolbeltSDK}}},
 			Routes: []domain.Route{{Name: "held", Handler: gh.HoldHandler, Binding: "hold", ActivePolicy: "queue"}, {Name: "issues", Handler: "github", Binding: "agent", ActivePolicy: "queue"},
 				{Name: "requests", Handler: "request", Binding: "agent", ActivePolicy: "queue"}},
 			Config: domain.Payload{Schema: "core.config.scope.v1", Data: meta}}, rev)
@@ -146,11 +154,15 @@ func (e *toolsEnv) compose() {
 		return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff}}}, nil
 	}
 	e.hold = gh.NewHoldExecutor()
-	executors := map[string]extension.Executor{"fixture": e.agent, gh.HoldExecutor: e.hold}
+	executors := map[string]extension.Executor{gh.HoldExecutor: e.hold}
+	bindings := map[string]runtime.RouteBinding{gh.HoldExecutor: {Executor: e.hold}}
+	for _, name := range agentExecutors {
+		executors[name], bindings[name] = e.agent, runtime.RouteBinding{Executor: e.agent}
+	}
 	var err error
 	e.router, err = runtime.NewRouter(e.store, e.clock.Now, runtime.RouterOptions{Generation: "1",
 		Handlers: map[string]extension.RouteHandler{"github": gh.Route{}, gh.HoldHandler: gh.HoldRoute{}, "request": requestRoute},
-		Bindings: map[string]runtime.RouteBinding{"fixture": {Executor: e.agent}, gh.HoldExecutor: {Executor: e.hold}}})
+		Bindings: bindings})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -74,6 +74,11 @@ var (
 // token when the App's installation doesn't hold it (doctor warns
 // git_permission_missing). A binding gets its own by naming its own
 // connection. They need git "bot", the only setting that mints tokens.
+//
+// Attribution false leaves out the line at the end of the comments, reviews,
+// issues and PR descriptions written as the connection that says Open Conduit
+// wrote them. Left out, it is there: under the operator's own login nothing
+// else a reader can see tells an agent's words from theirs.
 type ConnectionConfig struct {
 	APIURL         string            `json:"api_url,omitempty"`
 	Auth           string            `json:"auth,omitempty"`
@@ -82,6 +87,7 @@ type ConnectionConfig struct {
 	AppAPIURL      string            `json:"app_api_url,omitempty"`
 	Git            string            `json:"git,omitempty"`
 	GitPermissions map[string]string `json:"git_permissions,omitempty"`
+	Attribution    *bool             `json:"attribution,omitempty"`
 }
 
 // Brokered reports whether the connection's App calls go to a broker

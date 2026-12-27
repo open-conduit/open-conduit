@@ -79,12 +79,13 @@ type Client struct {
 }
 
 // signIn is who a client acts as: the reader, the writer (the bot App, or
-// the reader again), whether git works as the bot and what the operator
-// adds to its tokens.
+// the reader again), whether git works as the bot, what the operator adds to
+// its tokens and whether what it writes is signed.
 type signIn struct {
 	read, write tokenSource
 	gitBot      bool
 	gitPerms    []Permission // GitPermissions
+	signs       bool         // Signs
 	writer      string       // Writer
 	reader      string       // Reader
 
@@ -129,7 +130,7 @@ func NewClient(cfg ConnectionConfig, secrets SecretFunc, o ClientOptions) (*Clie
 }
 
 func (c *Client) signIn(cfg ConnectionConfig, secrets SecretFunc) (*signIn, error) {
-	who := &signIn{gitBot: cfg.Git == GitBot}
+	who := &signIn{gitBot: cfg.Git == GitBot, signs: cfg.Attribution == nil || *cfg.Attribution}
 	for name, level := range cfg.GitPermissions {
 		who.gitPerms = append(who.gitPerms, Permission{name, level})
 	}
@@ -169,6 +170,10 @@ func (c *Client) Writer() string { return c.who.Load().writer }
 // Reader names who the client signs in and reads as: "App <id>" or "the
 // connection's token".
 func (c *Client) Reader() string { return c.who.Load().reader }
+
+// Signs reports whether what the client writes ends with a line saying that
+// Open Conduit wrote it (ConnectionConfig.Attribution).
+func (c *Client) Signs() bool { return c.who.Load().signs }
 
 // ErrReconfigure is Reconfigure's refusal of a connection on another GitHub
 // (api_url) than the client's: the client's host can't change in place.

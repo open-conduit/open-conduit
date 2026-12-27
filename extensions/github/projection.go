@@ -139,6 +139,9 @@ type intentRecord struct {
 	// Writer is the connection the write goes out as, when it isn't the
 	// entry's own.
 	Writer string `json:"writer,omitempty"`
+	// Agent is the intent's (Intent.Agent), kept because the Work may be
+	// another executor's by the time a pass finishes the delivery.
+	Agent bool `json:"agent,omitempty"`
 }
 
 const (
@@ -210,6 +213,9 @@ type Intent struct {
 	// (ProjectorOptions.Writers resolves it); empty posts as the entry's
 	// connection.
 	Writer string
+	// Agent says the words are an agent's (isAgent), for the signature.
+	// Others, such as the daemon's own notices, are signed without it.
+	Agent bool
 }
 
 func (p *Projector) get(tx storage.Tx, key string, v any) (bool, error) {
@@ -377,7 +383,7 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 			return err
 		}
 		if !found {
-			rec = intentRecord{ID: in.ID, Work: in.Work, Repo: repo, Number: in.Number, BodyDigest: bodyDigest, State: intentPending, CreatedAt: p.o.Now().UTC(), ReplyTo: in.ReplyTo, Derived: in.Derived, Stopped: in.Stopped, Waiting: in.Waiting, Writer: in.Writer}
+			rec = intentRecord{ID: in.ID, Work: in.Work, Repo: repo, Number: in.Number, BodyDigest: bodyDigest, State: intentPending, CreatedAt: p.o.Now().UTC(), ReplyTo: in.ReplyTo, Derived: in.Derived, Stopped: in.Stopped, Waiting: in.Waiting, Writer: in.Writer, Agent: in.Agent}
 			if in.Durable {
 				rec.Body, rec.Review = in.Body, in.Review
 			}
@@ -462,14 +468,21 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 		// this intent, or has: that is its state, not a failure.
 		return cur.State, nil
 	}
+	// Signed at the write, like the marker, so neither is in the digest and a
+	// retry still matches. A reply in a review thread isn't signed, nor are a
+	// review's inline comments: the review is, once.
+	signed := in
+	if in.ReplyTo == 0 && writer.Signs() {
+		signed.Body = sign(in.Body, in.Agent)
+	}
 	var posted PostedComment
 	switch {
 	case in.Review != nil:
-		posted, err = writer.CreateReview(ctx, repo, in.Number, markReview(in, marker))
+		posted, err = writer.CreateReview(ctx, repo, in.Number, markReview(signed, marker))
 	case in.ReplyTo != 0:
 		posted, err = writer.ReplyReview(ctx, repo, in.Number, in.ReplyTo, WithMarker(in.Body, string(in.Work), marker))
 	default:
-		posted, err = writer.Comment(ctx, repo, in.Number, WithMarker(in.Body, string(in.Work), marker))
+		posted, err = writer.Comment(ctx, repo, in.Number, WithMarker(signed.Body, string(in.Work), marker))
 	}
 	if err != nil {
 		return p.settle(ctx, key, in.Derived, err, func(tx storage.Tx, state string) error {
@@ -743,7 +756,7 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 					item.latest = &x
 				}
 				if d, ok := declaration(&x); ok && strings.TrimSpace(d.Comment) != "" {
-					item.intents = append(item.intents, Intent{ID: "outcome/" + string(x.ID), Work: w.ID, Number: number, Body: d.Comment, Derived: true})
+					item.intents = append(item.intents, Intent{ID: "outcome/" + string(x.ID), Work: w.ID, Number: number, Body: d.Comment, Derived: true, Agent: isAgent(x.Executor)})
 				}
 			}
 			if n := len(xs); n > 0 && (xs[n-1].State == domain.ExecutionPending || xs[n-1].State == domain.ExecutionRunning) {
@@ -1020,7 +1033,7 @@ func (p *Projector) finishPosts(ctx context.Context, limit, spent int, res *Proj
 		return err
 	}
 	for _, rec := range pending[:min(len(pending), max(limit-spent, 0))] {
-		state, err := p.Deliver(ctx, Intent{ID: rec.ID, Work: rec.Work, Number: rec.Number, Body: rec.Body, ReplyTo: rec.ReplyTo, Review: rec.Review, Durable: true, Derived: rec.Derived, Stopped: rec.Stopped, Waiting: rec.Waiting, Writer: rec.Writer})
+		state, err := p.Deliver(ctx, Intent{ID: rec.ID, Work: rec.Work, Number: rec.Number, Body: rec.Body, ReplyTo: rec.ReplyTo, Review: rec.Review, Durable: true, Derived: rec.Derived, Stopped: rec.Stopped, Waiting: rec.Waiting, Writer: rec.Writer, Agent: rec.Agent})
 		switch {
 		case err != nil:
 			if stop := res.fail("comment", err); stop != nil {

@@ -43,8 +43,10 @@ func (x *Extension) DescribeEvents(ctx context.Context, work domain.Work, events
 // the marks that say whose a comment is.
 var hidden = regexp.MustCompile(`(?s)<!--.*?-->`)
 
+// shown is what a person is shown of a body: the event already says who wrote
+// it, so the signature is left out too.
 func shown(body string) string {
-	return extension.ClipText(hidden.ReplaceAllString(body, ""), extension.MaxEventText)
+	return extension.ClipText(hidden.ReplaceAllString(unsigned(body), ""), extension.MaxEventText)
 }
 
 func linkTo(label, url string) []domain.Link {
