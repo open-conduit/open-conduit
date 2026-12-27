@@ -372,7 +372,7 @@ func (t *Tools) thread(ctx context.Context, b *bound, data json.RawMessage) (any
 		return nil, err
 	}
 	views := []MessageView{}
-	lacks := sync.OnceValue(func() bool { return b.src.Client.lacksFiles(ctx) })
+	lacks := sync.OnceValue(func() bool { return b.src.Client.lacksFiles(ctx, deniedTTL) })
 	for _, m := range messages {
 		if m.ThreadTS == "" {
 			m.ThreadTS = b.thread

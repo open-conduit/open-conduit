@@ -129,14 +129,17 @@ const identityRetry = time.Minute
 
 // identity is Self, or what it last was when Slack can't say now: who an app
 // is doesn't change while its token stands.
-func (c *Client) identity(ctx context.Context) Identity {
+func (c *Client) identity(ctx context.Context) Identity { return c.identityWithin(ctx, selfTTL) }
+
+// identityWithin is identity from an answer less than ttl old, as selfWithin.
+func (c *Client) identityWithin(ctx context.Context, ttl time.Duration) Identity {
 	c.mu.Lock()
 	known, wait := c.self, c.now().Before(c.selfRetry)
 	c.mu.Unlock()
 	if wait {
 		return known
 	}
-	id, err := c.Self(ctx)
+	id, err := c.selfWithin(ctx, ttl)
 	if err != nil {
 		c.mu.Lock()
 		c.selfRetry = c.now().Add(identityRetry)

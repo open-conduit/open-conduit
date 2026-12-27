@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -310,6 +311,17 @@ func TestSlackFileNeedsTheScope(t *testing.T) {
 	e.fake.SetScopes(slWithout(sl.FilesReadScope))
 	if code := a.refused(shot); code != "file_refused" {
 		t.Fatalf("taken away: %s", code)
+	}
+	// slack.thread offers the file too, before the answer that the scope was
+	// missing would have been read again for its age.
+	e.clock.Add(11 * time.Minute)
+	if v := a.shown()[shot]; v.Read != "" {
+		t.Fatalf("without it again: %+v", v)
+	}
+	e.fake.SetScopes(nil)
+	e.clock.Add(time.Minute)
+	if v := a.shown()[shot]; v.Read == "" || v.Unreadable != "" {
+		t.Fatalf("added again: %+v", v)
 	}
 }
 

@@ -173,7 +173,7 @@ func (x *Extension) Render(ctx context.Context, e domain.Event) (string, bool) {
 		}
 		ctx, cancel := context.WithTimeout(ctx, renderLimit)
 		defer cancel()
-		if s.client.lacksFiles(ctx) {
+		if s.client.lacksFiles(ctx, deniedTTL) {
 			return noFilesScope
 		}
 		return ""
