@@ -129,6 +129,23 @@ func TestExecutionQueriesReadOnlyTheirPage(t *testing.T) {
 			}
 		}
 	}
+	// By ID, a page of every attempt or of each scope is a range of an index.
+	byID := []struct {
+		q     storage.ExecutionQuery
+		pages int
+	}{
+		{storage.ExecutionQuery{}, 1},
+		{storage.ExecutionQuery{After: middle}, 1},
+		{storage.ExecutionQuery{ScopeID: "small"}, 1},
+		{storage.ExecutionQuery{ScopeID: "small", After: &storage.ExecutionKey{ID: "x2400"}}, 1},
+		{storage.ExecutionQuery{Within: []domain.ID{"small", "big"}, After: middle}, 2},
+	}
+	for _, q := range byID {
+		q.q.Order, q.q.Limit = storage.ExecutionByID, limit
+		if rows, n, plan := read(q.q); rows != limit || n > (q.pages+1)*limit {
+			t.Errorf("%+v returned %d rows and read %d, want %d and at most %d\n%s", q.q, rows, n, limit, (q.pages+1)*limit, plan)
+		}
+	}
 	// One Work's attempts by number are a range of the key that keeps them
 	// unique: its latest is one row, however many it has had (#1700).
 	raw(t, location, `INSERT INTO works SELECT 'job', 'small', NULL, 'ready', 'test.job', 'test', '', 0, 0, '{}'`,
@@ -147,7 +164,10 @@ func TestExecutionQueriesReadOnlyTheirPage(t *testing.T) {
 		}
 	}
 	raw(t, location, "DELETE FROM executions WHERE work_id='job'")
-	raw(t, location, "DROP INDEX executions_created, executions_state_created, executions_scope_created, executions_scope_state_created")
+	raw(t, location, "DROP INDEX executions_created, executions_state_created, executions_scope_created, executions_scope_state_created, executions_scope_id")
+	if _, n, _ := read(storage.ExecutionQuery{ScopeID: "small", Order: storage.ExecutionByID, Limit: limit}); n <= 2*limit {
+		t.Errorf("control: with no index a scope's page by ID read %d rows, want more than the page", n)
+	}
 	for _, q := range queries {
 		q.q.Limit = limit
 		if _, n, _ := read(q.q); n < 5000 {

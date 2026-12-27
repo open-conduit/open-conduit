@@ -3092,8 +3092,8 @@ func attemptPages(s storage.Store) error {
 }
 
 // executionQueries checks QueryExecutions against the attempts it selects:
-// each filter and both orders, attempts of one instant in ID order either
-// way, times compared across zones and keyset paging; and that a query
+// each filter and every order but by attempt, attempts of one instant in ID
+// order either way, times compared across zones and keyset paging; and that a query
 // follows an attempt's state as it changes and a transaction's own writes.
 func executionQueries(s storage.Store) error {
 	c := NewClock()
@@ -3178,7 +3178,7 @@ func executionQueries(s storage.Store) error {
 		for i := range 600 {
 			many = append(many, domain.ID(fmt.Sprintf("absent/%d", i)))
 		}
-		desc := storage.ExecutionCreatedDesc
+		desc, byID := storage.ExecutionCreatedDesc, storage.ExecutionByID
 		for _, q := range []struct {
 			q           storage.ExecutionQuery
 			want, label string
@@ -3211,6 +3211,15 @@ func executionQueries(s storage.Store) error {
 			{storage.ExecutionQuery{Order: desc, After: key("a/2"), States: cancelled, Within: []domain.ID{"scope", "other"}, Limit: 1}, "a/1", "a page of every filter"},
 			{storage.ExecutionQuery{WorkID: "a", After: key("a/1")}, "a/2", "a Work's page"},
 			{storage.ExecutionQuery{After: key("c/1")}, "", "the page after the last"},
+			{storage.ExecutionQuery{Order: byID}, "a/1 a/2 b/1 c/1 execution", "every attempt by ID"},
+			{storage.ExecutionQuery{Order: byID, Limit: 2}, "a/1 a/2", "a first page by ID"},
+			{storage.ExecutionQuery{Order: byID, After: &storage.ExecutionKey{ID: "a/2"}, Limit: 2}, "b/1 c/1", "the page after one by ID"},
+			{storage.ExecutionQuery{Order: byID, After: &storage.ExecutionKey{ID: "a/3"}}, "b/1 c/1 execution", "the page after an ID nothing has"},
+			{storage.ExecutionQuery{Order: byID, ScopeID: "scope"}, "a/1 a/2 execution", "of a scope by ID"},
+			{storage.ExecutionQuery{Order: byID, Within: []domain.ID{"third", "other"}, Limit: 1}, "b/1", "within scopes, a page by ID"},
+			{storage.ExecutionQuery{Order: byID, Within: []domain.ID{"scope", "third"}, After: &storage.ExecutionKey{ID: "a/1"}, Limit: 2}, "a/2 c/1", "within scopes, the page after one by ID"},
+			{storage.ExecutionQuery{Order: byID, Within: []domain.ID{}}, "", "within no scope by ID"},
+			{storage.ExecutionQuery{Order: byID, WorkID: "a", After: &storage.ExecutionKey{ID: "a/1"}}, "a/2", "a Work's page by ID"},
 		} {
 			if got, err := ids(tx, q.q); err != nil || got != q.want {
 				return fmt.Errorf("execution queries %s: got %q (%v), want %q", q.label, got, err, q.want)
@@ -3219,6 +3228,9 @@ func executionQueries(s storage.Store) error {
 		for _, work := range []domain.ID{"", "a"} {
 			if _, err := tx.QueryExecutions(storage.ExecutionQuery{Order: "sideways", WorkID: work}); !errors.Is(err, storage.ErrInvalid) {
 				return fmt.Errorf("execution queries in an unknown order: %v, want %v", err, storage.ErrInvalid)
+			}
+			if _, err := tx.QueryExecutions(storage.ExecutionQuery{Order: byID, WorkID: work, States: pending}); !errors.Is(err, storage.ErrInvalid) {
+				return fmt.Errorf("execution queries by ID of a state: %v, want %v", err, storage.ErrInvalid)
 			}
 		}
 		return nil

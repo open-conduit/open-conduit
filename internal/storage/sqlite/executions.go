@@ -17,14 +17,16 @@ import (
 // execution_artifacts, so every binary that writes an attempt keeps it
 // current, and a rewrite fills it for attempts written before it.
 //
-// It has an index for each way a query can narrow, all in creation order,
-// so a page is read from its first row to its last and no other attempt's.
+// It has an index for each way a query can narrow, in creation order, and
+// one for a scope's attempts in ID order (its key has every attempt's), so a
+// page is read from its first row to its last and no other attempt's.
 var executionIndexes = []string{
 	`CREATE TABLE IF NOT EXISTS execution_index (execution_id TEXT PRIMARY KEY, scope_id TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL) WITHOUT ROWID`,
 	`CREATE INDEX IF NOT EXISTS execution_index_created ON execution_index(created_at, execution_id)`,
 	`CREATE INDEX IF NOT EXISTS execution_index_state ON execution_index(state, created_at, execution_id)`,
 	`CREATE INDEX IF NOT EXISTS execution_index_scope ON execution_index(scope_id, created_at, execution_id)`,
 	`CREATE INDEX IF NOT EXISTS execution_index_scope_state ON execution_index(scope_id, state, created_at, execution_id)`,
+	`CREATE INDEX IF NOT EXISTS execution_index_scope_id ON execution_index(scope_id, execution_id)`,
 	`CREATE TRIGGER IF NOT EXISTS execution_index_insert AFTER INSERT ON executions BEGIN INSERT OR REPLACE INTO ` + indexExecution("NEW", "") + `; END`,
 	// A lease renewal rewrites the record and leaves the state alone.
 	`CREATE TRIGGER IF NOT EXISTS execution_index_update AFTER UPDATE OF record ON executions ` +
@@ -96,7 +98,10 @@ func queryExecutions(q storage.ExecutionQuery) (string, []any) {
 		return attemptPage(q)
 	}
 	order, limit := " ORDER BY created_at, execution_id", ""
-	if q.Order.Descending() {
+	switch {
+	case q.Order == storage.ExecutionByID:
+		order = " ORDER BY execution_id"
+	case q.Order.Descending():
 		order = " ORDER BY created_at DESC, execution_id"
 	}
 	if q.Limit > 0 {
@@ -123,7 +128,11 @@ func queryExecutions(q storage.ExecutionQuery) (string, []any) {
 			if len(q.States) > 0 {
 				conds, args = append(conds, "state=?"), append(args, string(state))
 			}
-			if q.After != nil {
+			switch {
+			case q.After == nil:
+			case q.Order == storage.ExecutionByID:
+				conds, args = append(conds, "execution_id>?"), append(args, string(q.After.ID))
+			default:
 				// The first condition bounds the index's range and the
 				// second leaves out, at the cursor's instant, the IDs up
 				// to it.

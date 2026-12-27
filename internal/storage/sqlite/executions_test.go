@@ -112,6 +112,28 @@ func TestExecutionQueriesReadOnlyTheirPage(t *testing.T) {
 			}
 		}
 	}
+	// By ID, a page ends at no instant, so it visits its own rows alone.
+	for _, q := range []struct {
+		q     storage.ExecutionQuery
+		pages int
+	}{
+		{storage.ExecutionQuery{}, 1},
+		{storage.ExecutionQuery{After: middle}, 1},
+		{storage.ExecutionQuery{ScopeID: "small"}, 1},
+		{storage.ExecutionQuery{ScopeID: "small", After: &storage.ExecutionKey{ID: "x2400"}}, 1},
+		{storage.ExecutionQuery{Within: []domain.ID{"small", "big"}, After: middle}, 2},
+	} {
+		q.q.Order, q.q.Limit = storage.ExecutionByID, limit
+		if rows, seen := visited(q.q); rows != limit || seen > q.pages*(limit+1) {
+			t.Errorf("%+v returned %d rows and visited %d, want %d and at most %d", q.q, rows, seen, limit, q.pages*(limit+1))
+		}
+	}
+	if _, err = db.Exec("DROP INDEX execution_index_scope_id"); err != nil {
+		t.Fatal(err)
+	}
+	if _, seen := visited(storage.ExecutionQuery{ScopeID: "small", Order: storage.ExecutionByID, Limit: limit}); seen <= limit+1 {
+		t.Errorf("control: with no index a scope's page by ID visited %d rows, want more than the page", seen)
+	}
 	for _, index := range []string{"created", "state", "scope", "scope_state"} {
 		if _, err = db.Exec("DROP INDEX execution_index_" + index); err != nil {
 			t.Fatal(err)

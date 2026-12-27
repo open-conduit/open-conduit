@@ -551,7 +551,8 @@ func (b unboundedWithinTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error
 // ("within"), a cursor takes in every attempt of its instant ("cursor"), or,
 // of one Work's attempts by number, they are put in the order they were
 // created ("number"), the one a page comes after is on it ("after") or no
-// Work need be named ("workless").
+// Work need be named ("workless"), or the order by ID is by creation ("id") or
+// answers for a state it can't page ("id_state").
 type brokenExecutionQueries struct {
 	storage.Store
 	weaken string
@@ -594,6 +595,14 @@ func (b brokenExecutionQueriesTx) QueryExecutions(q storage.ExecutionQuery) ([]d
 	case "workless":
 		if q.Order.ByAttempt() && q.WorkID == "" {
 			return []domain.Execution{}, nil
+		}
+	case "id":
+		if q.Order == storage.ExecutionByID {
+			q.Order = storage.ExecutionCreated
+		}
+	case "id_state":
+		if q.Order == storage.ExecutionByID {
+			q.States = nil
 		}
 	}
 	return b.Tx.QueryExecutions(q)
@@ -1145,6 +1154,8 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"execution_queries_select_order_and_page", "of the state attempts moved to", func() storage.Store { return brokenExecutionQueries{reference.New(), "state"} }},
 		{"execution_queries_select_order_and_page", "within scopes", func() storage.Store { return brokenExecutionQueries{reference.New(), "within"} }},
 		{"execution_queries_select_order_and_page", "the page after one of an instant", func() storage.Store { return brokenExecutionQueries{reference.New(), "cursor"} }},
+		{"execution_queries_select_order_and_page", "every attempt by ID", func() storage.Store { return brokenExecutionQueries{reference.New(), "id"} }},
+		{"execution_queries_select_order_and_page", "by ID of a state", func() storage.Store { return brokenExecutionQueries{reference.New(), "id_state"} }},
 		{"attempts_page_by_number", "first to last", func() storage.Store { return brokenExecutionQueries{reference.New(), "number"} }},
 		{"attempts_page_by_number", "after one", func() storage.Store { return brokenExecutionQueries{reference.New(), "after"} }},
 		{"attempts_page_by_number", "of no Work", func() storage.Store { return brokenExecutionQueries{reference.New(), "workless"} }},

@@ -292,18 +292,8 @@ func targetScopeIn(tx storage.Tx, t target, c *call) (domain.ID, error) {
 		}
 		return scope, err
 	case targetArtifact:
-		xs, err := tx.ListExecutions("")
-		if err != nil {
-			return "", err
-		}
-		for _, x := range xs {
-			for _, a := range x.AllArtifacts() {
-				if a.ID == id {
-					return workScope(x.WorkID)
-				}
-			}
-		}
-		return "", storage.ErrNotFound
+		_, scope, err := artifactHolder(tx, id, func(domain.ID) bool { return true })
+		return scope, err
 	case targetBodyScope:
 		var in struct {
 			ScopeID string `json:"scope_id"`

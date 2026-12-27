@@ -655,6 +655,7 @@ var derived = []derivedObject{
 	index("executions_state_created", `executions(state, created_at, id)`),
 	index("executions_scope_created", `executions(scope_id, created_at, id)`),
 	index("executions_scope_state_created", `executions(scope_id, state, created_at, id)`),
+	index("executions_scope_id", `executions(scope_id, id)`),
 	index("execution_artifacts_execution", `execution_artifacts(execution_id)`),
 	index("waits_work", `waits(work_id, id)`),
 	index("waits_active", `waits(id) WHERE active`),

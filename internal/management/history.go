@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"fmt"
+	"iter"
 	"math"
 	"sort"
 	"strconv"
@@ -332,26 +333,37 @@ func executionPage[T any](s *Server, tx storage.Tx, c *call, endpoint string, q 
 		sq.After = &storage.ExecutionKey{At: time.Unix(0, at), ID: domain.ID(id)}
 	}
 	return lazyPage(s, endpoint, q, bound, func(yield func(lazyKeyed[T], error) bool) {
+		for x, err := range executionsFrom(tx, sq) {
+			if !yield(lazyKeyed[T]{key: key(x), build: func() (T, bool, error) { return build(x) }}, err) {
+				return
+			}
+		}
+	})
+}
+
+// executionsFrom is every attempt from q's page on, read from storage as they
+// are asked for. The first read is q's page; a list wants more only when it
+// drops attempts, so each one after is larger, as it may drop most.
+func executionsFrom(tx storage.Tx, q storage.ExecutionQuery) iter.Seq2[domain.Execution, error] {
+	return func(yield func(domain.Execution, error) bool) {
 		for {
-			xs, err := tx.QueryExecutions(sq)
+			xs, err := tx.QueryExecutions(q)
 			if err != nil {
-				yield(lazyKeyed[T]{}, err)
+				yield(domain.Execution{}, err)
 				return
 			}
 			for _, x := range xs {
-				if !yield(lazyKeyed[T]{key: key(x), build: func() (T, bool, error) { return build(x) }}, nil) {
+				if !yield(x, nil) {
 					return
 				}
 			}
-			if len(xs) < sq.Limit {
+			if len(xs) < q.Limit {
 				return
 			}
-			// The page wants more only when build drops attempts: read on
-			// in larger batches, as it may drop most.
 			last := storage.KeyOf(xs[len(xs)-1])
-			sq.After, sq.Limit = &last, min(2*sq.Limit, maxExecutionBatch)
+			q.After, q.Limit = &last, min(2*q.Limit, maxExecutionBatch)
 		}
-	})
+	}
 }
 
 func (s *Server) getRun(c *call) (int, *wireRun, error) {

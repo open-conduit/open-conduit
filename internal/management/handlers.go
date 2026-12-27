@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"regexp"
 	"slices"
@@ -867,75 +868,128 @@ func waitDue(tx storage.Tx, w domain.Wait) time.Time {
 
 // ---- artifacts (logs/outputs) ----
 
-// artifacts lists every artifact of the executions keep accepts, each
-// attempt's earlier turns' first.
-func (s *Server) artifacts(c *call, keep func(domain.Execution) bool) ([]wireArtifact, []domain.Execution, error) {
-	var out []wireArtifact
-	var xs []domain.Execution
-	err := s.read(c.ctx, func(tx storage.Tx) error {
-		out = nil
-		var e error
-		xs, e = tx.ListExecutions("")
-		if e != nil {
-			return e
+// artifactHolder is the first run, by ID, that holds the artifact id and
+// whose scope may accepts, with that scope.
+func artifactHolder(tx storage.Tx, id string, may func(scope domain.ID) bool) (domain.Execution, domain.ID, error) {
+	if id == "" {
+		return domain.Execution{}, "", storage.ErrNotFound
+	}
+	holders, err := tx.ArtifactHolders(id)
+	if err != nil {
+		return domain.Execution{}, "", err
+	}
+	for _, holder := range holders {
+		x, err := tx.Execution(holder)
+		if err != nil {
+			return domain.Execution{}, "", err
 		}
-		scopes := map[domain.ID]domain.ID{}
-		for _, x := range xs {
-			if len(x.AllArtifacts()) == 0 || !keep(x) {
-				continue
-			}
-			// A list holds only the runs of scopes the operator's grants
-			// cover.
-			if c.reach != nil {
-				scope, ok := scopes[x.WorkID]
-				if !ok {
-					w, e := tx.Work(x.WorkID)
-					if e != nil {
-						return e
-					}
-					scope, scopes[x.WorkID] = w.ScopeID, w.ScopeID
-				}
-				if !c.sees(scope) {
-					continue
-				}
-			}
-			refs, e := runtime.ArtifactsInTx(tx, x)
-			if e != nil {
-				return e
-			}
-			for _, a := range refs {
-				out = append(out, wireArtifact{ID: a.ID, Size: a.Size, MediaType: a.MediaType, SHA256: a.SHA256, WorkID: string(x.WorkID), ExecutionID: string(x.ID), Segment: a.Segment})
-			}
+		w, err := tx.Work(x.WorkID)
+		if err != nil {
+			return domain.Execution{}, "", err
 		}
-		return nil
-	})
-	return out, xs, err
+		if may(w.ScopeID) {
+			return x, w.ScopeID, nil
+		}
+	}
+	return domain.Execution{}, "", storage.ErrNotFound
 }
+
 func (s *Server) listArtifacts(c *call) (int, *wireList[wireArtifact], error) {
 	q, err := s.query(c, "artifacts", listFilters["artifacts"]...)
 	if err != nil {
 		return 0, nil, err
 	}
-	// Only the runs the filters keep have their attempt state read.
-	all, _, err := s.artifacts(c, func(x domain.Execution) bool {
-		return match(q, "work_id", string(x.WorkID)) && match(q, "execution_id", string(x.ID))
+	var out *wireList[wireArtifact]
+	err = s.read(c.ctx, func(tx storage.Tx) error {
+		var e error
+		out, e = lazyPage(s, "artifacts", q, "\xff", artifactItems(tx, artifactRuns(tx, c, q), q))
+		return e
 	})
 	if err != nil {
 		return 0, nil, err
 	}
-	// The cursor's key is the artifact's place within its own run, which a
-	// change to another run's artifacts between pages doesn't move.
-	var items []keyed[wireArtifact]
-	place := map[string]int{}
-	for _, a := range all {
-		i := place[a.ExecutionID]
-		place[a.ExecutionID]++
-		if !match(q, "work_id", a.WorkID) || !match(q, "execution_id", a.ExecutionID) || !match(q, "kind", a.MediaType) {
-			continue
+	return 200, out, nil
+}
+
+// artifactRuns is the runs the page q asks for reads its artifacts from, in
+// ID order and from the one its cursor stopped in: those c may see of the
+// run and Work q names, read a page at a time.
+func artifactRuns(tx storage.Tx, c *call, q listQuery) iter.Seq2[domain.Execution, error] {
+	// run is the one run id, if it is among them.
+	run := func(id domain.ID) ([]domain.Execution, error) {
+		x, err := tx.Execution(id)
+		if errors.Is(err, storage.ErrNotFound) || err == nil && !match(q, "work_id", string(x.WorkID)) {
+			return nil, nil
 		}
-		items = append(items, keyed[wireArtifact]{fmt.Sprintf("%s/%010d", a.ExecutionID, i), a})
+		if err != nil {
+			return nil, err
+		}
+		w, err := tx.Work(x.WorkID)
+		if err != nil || !c.sees(w.ScopeID) {
+			return nil, err
+		}
+		return []domain.Execution{x}, nil
 	}
-	return 200, page(s, "artifacts", q, "\xff", items), nil
+	return func(yield func(domain.Execution, error) bool) {
+		sq := storage.ExecutionQuery{WorkID: domain.ID(q.filters["work_id"]), Within: c.scopes(), Order: storage.ExecutionByID, Limit: q.limit + 1}
+		if work, ok := q.filters["work_id"]; ok && work == "" {
+			return // Storage would read it as every Work.
+		}
+		first, one := q.filters["execution_id"]
+		if !one && q.cursor != nil {
+			first = q.cursor.Last[:max(0, strings.LastIndexByte(q.cursor.Last, '/'))]
+			sq.After = &storage.ExecutionKey{ID: domain.ID(first)}
+		}
+		if first != "" {
+			xs, err := run(domain.ID(first))
+			if err != nil {
+				yield(domain.Execution{}, err)
+				return
+			}
+			for _, x := range xs {
+				if !yield(x, nil) {
+					return
+				}
+			}
+		}
+		if one {
+			return
+		}
+		for x, err := range executionsFrom(tx, sq) {
+			if !yield(x, err) {
+				return
+			}
+		}
+	}
+}
+
+// artifactItems lists the artifacts of runs that q keeps, each run's earlier
+// turns' first. An item's key is its run and its place among all of that
+// run's, which a change to another run's artifacts between pages doesn't
+// move. The keys sort as the runs do: an ID ends in its attempt's number, so
+// one that goes on from another does so with a digit, which is after the slash.
+func artifactItems(tx storage.Tx, runs iter.Seq2[domain.Execution, error], q listQuery) iter.Seq2[lazyKeyed[wireArtifact], error] {
+	return func(yield func(lazyKeyed[wireArtifact], error) bool) {
+		for x, err := range runs {
+			var refs []runtime.RunArtifact
+			if err == nil {
+				refs, err = runtime.ArtifactsInTx(tx, x)
+			}
+			if err != nil {
+				yield(lazyKeyed[wireArtifact]{}, err)
+				return
+			}
+			for i, a := range refs {
+				if !match(q, "kind", a.MediaType) {
+					continue
+				}
+				item := wireArtifact{ID: a.ID, Size: a.Size, MediaType: a.MediaType, SHA256: a.SHA256, WorkID: string(x.WorkID), ExecutionID: string(x.ID), Segment: a.Segment}
+				if !yield(lazyKeyed[wireArtifact]{key: fmt.Sprintf("%s/%010d", x.ID, i), build: func() (wireArtifact, bool, error) { return item, true, nil }}, nil) {
+					return
+				}
+			}
+		}
+	}
 }
 
 var rangePattern = regexp.MustCompile(`^bytes=(\d*)-(\d*)$`)
@@ -947,33 +1001,20 @@ func (s *Server) artifactContent(c *call) (int, any, error) {
 	if s.o.Artifacts == nil {
 		return 0, nil, storage.ErrNotFound
 	}
-	all, _, err := s.artifacts(c, func(x domain.Execution) bool {
+	var ref domain.ArtifactRef
+	var retention runtime.RetentionStatus
+	if err := s.read(c.ctx, func(tx storage.Tx) error {
+		x, _, e := artifactHolder(tx, c.params[0], c.sees)
+		if e != nil {
+			return e
+		}
 		for _, a := range x.AllArtifacts() {
 			if a.ID == c.params[0] {
-				return true
+				ref = a
+				break
 			}
 		}
-		return false
-	})
-	if err != nil {
-		return 0, nil, err
-	}
-	var ref *domain.ArtifactRef
-	owner := ""
-	for _, a := range all {
-		if a.ID == c.params[0] {
-			ref = &domain.ArtifactRef{ID: a.ID, Size: a.Size, MediaType: a.MediaType, SHA256: a.SHA256}
-			owner = a.ExecutionID
-			break
-		}
-	}
-	if ref == nil {
-		return 0, nil, storage.ErrNotFound
-	}
-	var retention runtime.RetentionStatus
-	if err = s.read(c.ctx, func(tx storage.Tx) error {
-		var e error
-		retention, e = runtime.RetentionInTx(tx, domain.ID(owner))
+		retention, e = runtime.RetentionInTx(tx, x.ID)
 		return e
 	}); err != nil {
 		return 0, nil, err
@@ -1010,7 +1051,7 @@ func (s *Server) artifactContent(c *call) (int, any, error) {
 		}
 		partial = true
 	}
-	r, err := s.o.Artifacts.Open(c.ctx, *ref)
+	r, err := s.o.Artifacts.Open(c.ctx, ref)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			return 0, nil, storage.ErrNotFound
