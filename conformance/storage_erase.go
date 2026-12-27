@@ -232,7 +232,7 @@ func erasedRecords(s storage.Store) error {
 			return fmt.Errorf("the erased event still names %q", a.Event.Actor)
 		}
 		a.Erased = nil
-		if strings.Contains(fmt.Sprintf("%s", a.Event.Data.Data), secretWord) {
+		if strings.Contains(string(a.Event.Data.Data), secretWord) {
 			return fmt.Errorf("the erased event %s still says %s", a.Event.ID, a.Event.Data.Data)
 		}
 	}
