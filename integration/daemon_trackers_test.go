@@ -18,6 +18,7 @@ import (
 	"github.com/open-conduit/open-conduit/extensions/bitbucket/bitbuckettest"
 	"github.com/open-conduit/open-conduit/extensions/jira/jiratest"
 	"github.com/open-conduit/open-conduit/extensions/linear/lineartest"
+	"github.com/open-conduit/open-conduit/extensions/tracker"
 )
 
 // posthogFake records captured events (no real PostHog is ever called).
@@ -157,15 +158,20 @@ func TestDaemonTrackersAndPostHog(t *testing.T) {
 	})
 	d.until("linear labels, status and comments", 30*time.Second, func() bool {
 		labels, state, comments := lf.Snapshot("ENG-1")
-		return equal(labels, "agent-in-progress", "bug", "ready-for-review") && state == "In Review" && len(comments) == 2
+		return equal(labels, "bug", "ready-for-review") && state == "In Review" && len(comments) == 3
 	})
 	d.until("jira labels, status and comments", 30*time.Second, func() bool {
 		labels, state, comments := jf.Snapshot("PROJ-1")
-		return equal(labels, "agent-in-progress", "might-be-done") && state == "Done" && len(comments) == 2
+		return equal(labels, "might-be-done") && state == "Done" && len(comments) == 2
 	})
 	_, _, lc := lf.Snapshot("ENG-1")
 	if !strings.Contains(lc[0].Body+lc[1].Body, "Ready for review.") || !strings.Contains(lc[1].Body, "*open-conduit work=") {
 		t.Fatalf("linear comments: %+v", lc)
+	}
+	// Its Work completed in In Review, which leaves the issue open; PROJ-1's
+	// moved to Done, which closed it.
+	if !strings.HasPrefix(lc[2].Body, tracker.FinishedNotice) {
+		t.Fatalf("an issue left open doesn't say that nobody is listening: %+v", lc[2])
 	}
 	if prc := bf.PRComments(1); len(prc) != 1 || !strings.Contains(prc[0].Body, "Pushed the fix.") || !strings.Contains(prc[0].Body, "open-conduit:agent") {
 		t.Fatalf("bitbucket comment: %+v", prc)
@@ -261,7 +267,7 @@ func TestDaemonTrackersAndPostHog(t *testing.T) {
 	d.settle()
 	_, _, lc = lf.Snapshot("ENG-1")
 	_, _, jc := jf.Snapshot("PROJ-1")
-	if s := works("eng"); len(s) != 1 || len(lc) != 2 || len(jc) != 2 || len(bf.PRComments(1)) != 1 {
+	if s := works("eng"); len(s) != 1 || len(lc) != 3 || len(jc) != 2 || len(bf.PRComments(1)) != 1 {
 		t.Fatalf("after restart: works %v comments %d/%d/%d", s, len(lc), len(jc), len(bf.PRComments(1)))
 	}
 	// An operator claims the skipped issue by its key. Both scopes offer a
@@ -290,7 +296,7 @@ func TestDaemonTrackersAndPostHog(t *testing.T) {
 	op.must(nil, "drain", "end")
 	d.until("the claimed issue worked", 30*time.Second, func() bool {
 		_, _, comments := lf.Snapshot("ENG-2")
-		return len(comments) == 2 && len(works("eng")) == 2
+		return len(comments) == 3 && len(works("eng")) == 2
 	})
 }
 

@@ -918,7 +918,7 @@ func (c *Client) workflowStates(ctx context.Context, team string) (map[string]ra
 }
 
 // ErrNoState means the team has no workflow state with the configured name.
-var ErrNoState = errors.New("linear: the team has no such workflow state")
+var ErrNoState = fmt.Errorf("linear: the team has no such workflow state: %w", tracker.ErrNoStatus)
 
 // Transition moves the issue to the named workflow state of its team.
 func (c *Client) Transition(ctx context.Context, key, status string, record func(string) error) error {

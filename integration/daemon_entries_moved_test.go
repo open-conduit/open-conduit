@@ -219,13 +219,13 @@ func TestDaemonEntriesFollowAnApply(t *testing.T) {
 	t.Run("linear", func(t *testing.T) {
 		d.until("the issue's Work and labels", 30*time.Second, func() bool {
 			labels, _, _ := linear.Snapshot("OLD-1")
-			return len(works("new", "linear.issue")) == 1 && equal(labels, "agent-in-progress", "might-be-done")
+			return len(works("new", "linear.issue")) == 1 && equal(labels, "might-be-done")
 		})
 	})
 	t.Run("jira", func(t *testing.T) {
 		d.until("the issue's Work and labels", 30*time.Second, func() bool {
 			labels, _, _ := jira.Snapshot("OLD-1")
-			return len(works("new", "jira.issue")) == 1 && equal(labels, "agent-in-progress", "might-be-done")
+			return len(works("new", "jira.issue")) == 1 && equal(labels, "might-be-done")
 		})
 	})
 	t.Run("bitbucket", func(t *testing.T) {

@@ -62,7 +62,7 @@ It also reads each issue that unfinished Work owns and that listing left out, on
 
 - **Labels.**
   The claimed label, and at most one of help, review or done, with none of those three while an attempt runs.
-  The claimed label comes off once the Work has completed and its issue is closed.
+  The claimed label comes off once the Work has completed and its issue is closed, or is still open with no status left to move it to.
   Failed and cancelled Work keep it.
   Help is also the label and the status of Work whose latest run failed with nothing due to try it again.
 - **Workflow status**, only for the states the entry's `transitions` name.
@@ -71,6 +71,9 @@ It also reads each issue that unfinished Work owns and that listing left out, on
 
 **Work that stopped for good gets one comment each time it does**, by the [same rules as on GitHub](../github-extension/#projections-and-marked-comments).
 No tracker route renews spent retries, so it doesn't ask for a comment.
+
+**An issue still open when its Work completes gets one notice**, after any move its `transitions` give for `finished`: the agent has finished, a comment won't reach one, and claiming the issue by hand, or closing and reopening it, brings one back.
+It is posted too when the service refuses that move, which is then tried again.
 
 **Comments are posted once.**
 Each is recorded before it is sent and carries a mark, so one whose answer was lost is looked for before it is posted again.
@@ -176,7 +179,7 @@ A daemon dry run sends nothing.
 ## Limitations
 
 - **Deleted issues** aren't reported as closed.
-- **Scopes that share a tracker** need route matches that don't overlap, or both can claim a reopened issue.
+- **Scopes that share a tracker** need route matches that don't overlap, or both can claim an issue that is reopened, or that finished Work left open.
 - **Waiting on an issue or PR, and scheduled holds,** are GitHub-only.
   Tracker agents use the built-in `wait`.
 - **Bitbucket comments** aren't sent again in the background.

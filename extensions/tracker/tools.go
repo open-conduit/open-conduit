@@ -37,7 +37,7 @@ func Operations(typ string) []string { return extension.OperationNames(Declared(
 // operations both.
 func Declared(typ string) []extension.Operation {
 	return []extension.Operation{
-		{Name: typ + OpContext, Summary: "Show the tracker, this Work's issue and its URL, the branch to push, how a PR refers to the issue and where the rules are.",
+		{Name: typ + OpContext, Summary: "Show the tracker, this Work's issue and its URL, the branch to push, how a PR refers to the issue, the status finishing moves the issue to and where the rules are.",
 			Input: extension.InputSchema[struct{}]()},
 		{Name: typ + OpIssueView, Summary: "Read an issue with its status, labels and every comment, saying which are by people outside the organisation; this Work's issue unless another is named.",
 			Input: extension.InputSchema[issueViewInput]()},
@@ -235,9 +235,16 @@ func (t *Tools) context(_ context.Context, b *bound, data json.RawMessage) (any,
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
-	return map[string]any{"tracker": t.o.Type, "issue": b.issue, "issue_url": b.src.Service.IssueURL(b.issue),
+	out := map[string]any{"tracker": t.o.Type, "issue": b.issue, "issue_url": b.src.Service.IssueURL(b.issue),
 		"ref": b.src.Service.RefFor(b.issue), "branch": Branch(b.work), "work": string(b.work.ID), "scope": string(b.work.ScopeID),
-		"rules": "the repository's CLAUDE.md or AGENTS.md (and any rule skills they list)"}, nil
+		"rules": "the repository's CLAUDE.md or AGENTS.md (and any rule skills they list)"}
+	// Whether a merge that leaves the issue open is the agent's to finish on:
+	// with a status to move it to, finishing is what moves it. Without one the
+	// agent stays, or a comment there would reach nobody.
+	if to := b.src.Settings.Transitions["finished"]; to != "" && !b.src.Settings.Projection.Disabled {
+		out["finished_status"] = to
+	}
+	return out, nil
 }
 
 // authorView says who wrote an issue or a comment when they are outside the
