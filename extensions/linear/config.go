@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/tracker"
 )
 
@@ -36,23 +37,31 @@ type ConnectionConfig struct {
 	AgentAccount string `json:"agent_account,omitempty"`
 }
 
-// ParseConnection decodes and defaults connection config.
+// What a refused config is of, before what is wrong with it.
+var (
+	errConnection = errors.New("linear connection")
+	errExtension  = errors.New("linear extension")
+)
+
+// ParseConnection decodes and defaults connection config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseConnection(data []byte) (ConnectionConfig, error) {
 	var c ConnectionConfig
-	if err := tracker.Strict(data, &c); err != nil {
-		return c, fmt.Errorf("linear connection: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return c, fmt.Errorf("%w: %w", errConnection, err)
 	}
+	ce := &extension.ConfigError{}
 	if c.APIURL == "" {
 		c.APIURL = DefaultAPIURL
 	}
 	u, err := url.Parse(c.APIURL)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
-		return c, errors.New("linear connection: api_url must be an http(s) URL without credentials")
+		ce.Add("/api_url", "invalid_url", "api_url must be an http(s) URL without credentials")
 	}
 	if len(c.AgentAccount) > 200 || strings.ContainsAny(c.AgentAccount, "\r\n") {
-		return c, errors.New("linear connection: agent_account is a name, email or id")
+		ce.Add("/agent_account", "invalid_account", "agent_account must be a user's name, email or id, on one line")
 	}
-	return c, nil
+	return c, ce.RefusedAs(errConnection)
 }
 
 // ValidateConnection is the config.Registry connection validator.
@@ -81,26 +90,18 @@ type Settings struct {
 	States []string
 }
 
-// ParseExtension decodes, validates and defaults an entry.
+// ParseExtension decodes, validates and defaults an entry. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseExtension(data []byte, secretNames []string) (Settings, error) {
 	var c ExtensionConfig
-	var s Settings
-	if err := tracker.Strict(data, &c); err != nil {
-		return s, fmt.Errorf("linear extension: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return Settings{}, fmt.Errorf("%w: %w", errExtension, err)
 	}
-	common, err := c.Common.Settings(Type, secretNames, true)
-	if err != nil {
-		return s, err
-	}
-	if err := authorKinds().Check(Type, common.Authors); err != nil {
-		return s, err
-	}
-	teams, err := tracker.SplitKeys(c.Teams, teamPattern)
-	if err != nil {
-		return s, errors.New("linear extension: teams must list Linear team keys (ENG)")
-	}
-	common.Keys = teams
-	s = Settings{Settings: common, Teams: teams, States: []string{"unstarted", "started"}}
+	ce := &extension.ConfigError{}
+	common := c.Common.Settings(ce, Type, secretNames, true)
+	authorKinds().Check(ce, common.Authors)
+	common.Keys = tracker.ConfigKeys(ce, "/teams", c.Teams, teamPattern, "teams must list Linear team keys (ENG)")
+	s := Settings{Settings: common, Teams: common.Keys, States: []string{"unstarted", "started"}}
 	if len(c.States) > 0 {
 		s.States = nil
 		for _, st := range c.States {
@@ -109,10 +110,10 @@ func ParseExtension(data []byte, secretNames []string) (Settings, error) {
 			}
 		}
 		if len(s.States) == 0 {
-			return s, errors.New("linear extension: states must name state types or names")
+			ce.Add("/states", "missing_states", "states must name state types or names")
 		}
 	}
-	return s, nil
+	return s, ce.RefusedAs(errExtension)
 }
 
 // ValidateExtension is the config.Registry extension validator.

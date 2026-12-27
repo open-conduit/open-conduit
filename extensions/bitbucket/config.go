@@ -16,9 +16,11 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/tracker"
 )
 
@@ -46,19 +48,27 @@ type ConnectionConfig struct {
 	Username string `json:"username,omitempty"`
 }
 
-// ParseConnection decodes and defaults connection config.
+// What a refused config is of, before what is wrong with it.
+var (
+	errConnection = errors.New("bitbucket connection")
+	errExtension  = errors.New("bitbucket extension")
+)
+
+// ParseConnection decodes and defaults connection config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseConnection(data []byte) (ConnectionConfig, error) {
 	var c ConnectionConfig
-	if err := tracker.Strict(data, &c); err != nil {
-		return c, fmt.Errorf("bitbucket connection: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return c, fmt.Errorf("%w: %w", errConnection, err)
 	}
+	ce := &extension.ConfigError{}
 	if c.APIURL == "" {
 		c.APIURL = DefaultAPIURL
 	}
 	c.APIURL = strings.TrimRight(c.APIURL, "/")
 	u, err := url.Parse(c.APIURL)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
-		return c, errors.New("bitbucket connection: api_url must be an http(s) URL without credentials")
+		ce.Add("/api_url", "invalid_url", "api_url must be an http(s) URL without credentials")
 	}
 	if c.Auth == "" {
 		c.Auth = "basic"
@@ -66,13 +76,13 @@ func ParseConnection(data []byte) (ConnectionConfig, error) {
 	switch c.Auth {
 	case "basic":
 		if c.Username == "" || strings.ContainsAny(c.Username, " \r\n:") || len(c.Username) > 254 {
-			return c, errors.New("bitbucket connection: basic auth needs the account email or username")
+			ce.Add("/username", "invalid_username", "basic auth needs the account email or username")
 		}
 	case "bearer":
 	default:
-		return c, errors.New("bitbucket connection: auth must be basic or bearer")
+		ce.Add("/auth", "unknown_auth", "auth must be basic or bearer")
 	}
-	return c, nil
+	return c, ce.RefusedAs(errConnection)
 }
 
 // ValidateConnection is the config.Registry connection validator.
@@ -136,37 +146,35 @@ func validNamespace(ns string) bool {
 	return ns != "" && len(ns) <= 1024 && !strings.HasPrefix(ns, "core.") && !strings.ContainsAny(ns, " \t\r\n")
 }
 
-// ParseExtension decodes, validates and defaults an entry.
+// ParseExtension decodes, validates and defaults an entry. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseExtension(data []byte, secretNames []string) (Settings, error) {
 	return parseSettings(data, secretNames, true)
 }
 
 func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settings, error) {
 	var c ExtensionConfig
-	var s Settings
-	if err := tracker.Strict(data, &c); err != nil {
-		return s, fmt.Errorf("bitbucket extension: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return Settings{}, fmt.Errorf("%w: %w", errExtension, err)
 	}
+	ce := &extension.ConfigError{}
 	if !validNamespace(c.Namespace) {
-		return s, errors.New("bitbucket extension: namespace must be a stable secret-free identifier outside core.*")
+		ce.Add("/namespace", "invalid_namespace", "namespace must be a stable secret-free identifier outside core.*")
 	}
 	if !idPattern.MatchString(c.Scope) {
-		return s, errors.New("bitbucket extension: scope must be a scope id")
+		ce.Add("/scope", "invalid_scope", "scope must be a scope id")
 	}
 	if !repoPattern.MatchString(c.Repo) {
-		return s, errors.New("bitbucket extension: repo must be workspace/slug")
+		ce.Add("/repo", "invalid_repo", "repo must be workspace/slug")
 	}
 	ws, slug, _ := strings.Cut(c.Repo, "/")
-	s = Settings{Namespace: c.Namespace, Scope: c.Scope, Repo: c.Repo, Workspace: ws, Slug: slug, IssueRef: "{key}",
+	s := Settings{Namespace: c.Namespace, Scope: c.Scope, Repo: c.Repo, Workspace: ws, Slug: slug, IssueRef: "{key}",
 		ClosedHorizon: 168 * time.Hour, BaseBranch: c.BaseBranch, WebhookSecret: c.WebhookSecret, ManageWebhook: c.ManageWebhook, DryRun: c.DryRun}
 	if c.Tracker != nil {
 		if !validNamespace(c.Tracker.Namespace) {
-			return s, errors.New("bitbucket extension: tracker needs its entry's namespace")
+			ce.Add("/tracker/namespace", "invalid_namespace", "tracker needs its entry's namespace")
 		}
-		keys, err := tracker.SplitKeys(c.Tracker.Keys, keyPrefix)
-		if err != nil {
-			return s, errors.New("bitbucket extension: tracker keys are project or team keys (PROJ, ENG)")
-		}
+		keys := tracker.ConfigKeys(ce, "/tracker/keys", c.Tracker.Keys, keyPrefix, "tracker keys are project or team keys (PROJ, ENG)")
 		s.TrackerNS, s.TrackerKeys = c.Tracker.Namespace, keys
 		quoted := make([]string, len(keys))
 		for i, k := range keys {
@@ -181,7 +189,7 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 	if branch != "" {
 		re, err := regexp.Compile(branch)
 		if err != nil || re.NumSubexp() < 1 {
-			return s, errors.New("bitbucket extension: branch_pattern must be a regex capturing the issue key")
+			ce.Add("/branch_pattern", "invalid_pattern", "branch_pattern must be a regex capturing the issue key")
 		}
 		s.Branch = re
 	}
@@ -192,45 +200,40 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 	if preview != "" {
 		re, err := regexp.Compile("(?i)" + preview)
 		if err != nil {
-			return s, errors.New("bitbucket extension: preview_pattern must be a regex")
+			ce.Add("/preview_pattern", "invalid_pattern", "preview_pattern must be a regex")
 		}
 		s.Preview = re
 	}
 	if c.IssueRef != "" {
 		if !strings.Contains(c.IssueRef, "{key}") || len(c.IssueRef) > 200 || strings.ContainsAny(c.IssueRef, "\r\n") {
-			return s, errors.New("bitbucket extension: issue_ref must contain {key}")
+			ce.Add("/issue_ref", "invalid_issue_ref", "issue_ref must contain {key}, on one line of at most 200 bytes")
 		}
 		s.IssueRef = c.IssueRef
 	}
 	if c.ClosedHorizonHours != 0 {
 		if c.ClosedHorizonHours < 1 || c.ClosedHorizonHours > 24*365 {
-			return s, errors.New("bitbucket extension: closed_horizon_hours must be 1-8760")
+			ce.Add("/closed_horizon_hours", "out_of_range", "closed_horizon_hours must be 1-8760")
+		} else {
+			s.ClosedHorizon = time.Duration(c.ClosedHorizonHours) * time.Hour
 		}
-		s.ClosedHorizon = time.Duration(c.ClosedHorizonHours) * time.Hour
 	}
 	if c.ReconcileSeconds != 0 {
 		// A pass looks back only the horizon, so a longer gap loses closes.
 		if c.ReconcileSeconds < 1 || c.ReconcileSeconds > 365*24*3600 || time.Duration(c.ReconcileSeconds)*time.Second > s.ClosedHorizon {
-			return s, errors.New("bitbucket extension: reconcile_seconds must be at least 1 and within closed_horizon_hours")
+			ce.Add("/reconcile_seconds", "out_of_range", "reconcile_seconds must be at least 1 and within closed_horizon_hours")
 		}
 		s.Reconcile = time.Duration(c.ReconcileSeconds) * time.Second
 	}
 	if c.BaseBranch != "" && (strings.ContainsAny(c.BaseBranch, " \t\r\n~^:?*[\\") || len(c.BaseBranch) > 255) {
-		return s, errors.New("bitbucket extension: base_branch must be a branch name")
+		ce.Add("/base_branch", "invalid_branch", "base_branch must be a branch name")
 	}
 	if c.ManageWebhook && c.WebhookSecret == "" {
-		return s, errors.New("bitbucket extension: manage_webhook needs webhook_secret")
+		ce.Add("/webhook_secret", "missing_webhook_secret", "manage_webhook needs webhook_secret")
 	}
-	if c.WebhookSecret != "" && checkSecrets {
-		found := false
-		for _, n := range secretNames {
-			found = found || n == c.WebhookSecret
-		}
-		if !found {
-			return s, errors.New("bitbucket extension: webhook_secret must name a selected secret")
-		}
+	if c.WebhookSecret != "" && checkSecrets && !slices.Contains(secretNames, c.WebhookSecret) {
+		ce.Add("/webhook_secret", "secret_not_selected", "webhook_secret must name a selected secret (secret_names)")
 	}
-	return s, nil
+	return s, ce.RefusedAs(errExtension)
 }
 
 // ValidateExtension is the config.Registry extension validator.

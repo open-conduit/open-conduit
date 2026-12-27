@@ -2,12 +2,12 @@ package tracker
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
@@ -44,11 +44,10 @@ type FailureComment struct {
 // maxFailureText bounds FailureComment.Text, in characters.
 const maxFailureText = 3000
 
-func (c FailureComment) validate() error {
+func (c FailureComment) check(ce *extension.ConfigError) {
 	if c.Text != "" && strings.TrimSpace(c.Text) == "" || utf8.RuneCountInString(c.Text) > maxFailureText {
-		return errors.New("failure_comment.text must be 1-3000 characters")
+		ce.Add("/failure_comment/text", "invalid_text", "failure_comment.text must be 1-3000 characters")
 	}
-	return nil
 }
 
 // failuresKey keys the time from which a failure gets a comment.

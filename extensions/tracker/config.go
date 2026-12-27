@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 var (
@@ -67,6 +71,22 @@ func (l Labels) merge(base Labels) Labels {
 // Statuses are the projected status labels; they are excluded from issue
 // observations so status projection never generates input.
 func (l Labels) Statuses() []string { return []string{l.Help, l.Review, l.Done} }
+
+// Named is one label and the config field that gives it, as a JSON pointer
+// within the entry's config.
+type Named struct{ Path, Label string }
+
+// Named are all the labels, for a tracker to check against its own rules.
+func (l Labels) Named() []Named {
+	out := []Named{{"/labels/claimed", l.Claimed}, {"/labels/help", l.Help}, {"/labels/review", l.Review}, {"/labels/done", l.Done}}
+	for i, s := range l.Skip {
+		out = append(out, Named{extension.ConfigPointer("labels", "skip", i), s})
+	}
+	for i, s := range l.Require {
+		out = append(out, Named{extension.ConfigPointer("labels", "require", i), s})
+	}
+	return out
+}
 
 // Status maps a projected status onto its label.
 func (l Labels) Status(status string) string {
@@ -149,79 +169,68 @@ func validNamespace(ns string) bool {
 	return ns != "" && len(ns) <= 1024 && !strings.HasPrefix(ns, "core.") && !strings.ContainsAny(ns, " \t\r\n")
 }
 
-// Settings validates and defaults the common part of an entry. With
-// checkSecrets, webhook_secret must name one of secretNames.
-func (c Common) Settings(typ string, secretNames []string, checkSecrets bool) (Settings, error) {
-	var s Settings
+// Settings validates and defaults the common part of an entry, and adds to ce
+// each of its fields that is wrong. With checkSecrets, webhook_secret must name
+// one of secretNames.
+func (c Common) Settings(ce *extension.ConfigError, typ string, secretNames []string, checkSecrets bool) Settings {
 	if !validNamespace(c.Namespace) {
-		return s, fmt.Errorf("%s extension: namespace must be a stable secret-free identifier outside core.*", typ)
+		ce.Add("/namespace", "invalid_namespace", "namespace must be a stable secret-free identifier outside core.*")
 	}
 	if !idPattern.MatchString(c.Scope) {
-		return s, fmt.Errorf("%s extension: scope must be a scope id", typ)
+		ce.Add("/scope", "invalid_scope", "scope must be a scope id")
 	}
-	s = Settings{Type: typ, Namespace: c.Namespace, Scope: c.Scope, Labels: DefaultLabels(), ClosedHorizon: 168 * time.Hour,
+	s := Settings{Type: typ, Namespace: c.Namespace, Scope: c.Scope, Labels: DefaultLabels(), ClosedHorizon: 168 * time.Hour,
 		Projection: c.Projection, FailureComment: c.FailureComment, VerifyInterval: 15 * time.Minute, WebhookSecret: c.WebhookSecret, ManageWebhook: c.ManageWebhook,
 		Transitions: map[string]string{}}
-	var err error
-	if s.Authors, err = c.Admit.parse(typ); err != nil {
-		return s, err
-	}
+	s.Authors = c.Admit.parse(ce)
 	if c.Labels != nil {
 		s.Labels = c.Labels.merge(DefaultLabels())
 	}
-	for _, l := range append(append([]string{s.Labels.Claimed}, s.Labels.Statuses()...), append(s.Labels.Skip, s.Labels.Require...)...) {
-		if strings.TrimSpace(l) == "" || len(l) > 100 {
-			return s, fmt.Errorf("%s extension: labels must be nonempty names", typ)
+	for _, l := range s.Labels.Named() {
+		if strings.TrimSpace(l.Label) == "" || len(l.Label) > 100 {
+			ce.Add(l.Path, "invalid_label", "labels must be nonempty names of at most 100 bytes")
 		}
 	}
-	for state, status := range c.Transitions {
-		known := false
-		for _, t := range TransitionStates {
-			known = known || t == state
+	for _, state := range slices.Sorted(maps.Keys(c.Transitions)) {
+		at := extension.ConfigPointer("transitions", state)
+		if !slices.Contains(TransitionStates, state) {
+			ce.Add(at, "unknown_state", "transitions keys are "+strings.Join(TransitionStates, ", "))
+			continue
 		}
-		if !known {
-			return s, fmt.Errorf("%s extension: transitions keys are %s", typ, strings.Join(TransitionStates, ", "))
-		}
-		if status = strings.TrimSpace(status); status == "" || len(status) > 200 {
-			return s, fmt.Errorf("%s extension: a transition names a workflow status", typ)
+		status := strings.TrimSpace(c.Transitions[state])
+		if status == "" || len(status) > 200 {
+			ce.Add(at, "invalid_status", "a transition names a workflow status, of at most 200 bytes")
 		}
 		s.Transitions[state] = status
 	}
 	if c.ClosedHorizonHours != 0 {
 		if c.ClosedHorizonHours < 1 || c.ClosedHorizonHours > 24*365 {
-			return s, fmt.Errorf("%s extension: closed_horizon_hours must be 1-8760", typ)
+			ce.Add("/closed_horizon_hours", "out_of_range", "closed_horizon_hours must be 1-8760")
+		} else {
+			s.ClosedHorizon = time.Duration(c.ClosedHorizonHours) * time.Hour
 		}
-		s.ClosedHorizon = time.Duration(c.ClosedHorizonHours) * time.Hour
 	}
 	if c.ReconcileSeconds != 0 {
 		// A pass looks back only the horizon, so a longer gap loses closes.
 		if c.ReconcileSeconds < 1 || c.ReconcileSeconds > 365*24*3600 || time.Duration(c.ReconcileSeconds)*time.Second > s.ClosedHorizon {
-			return s, fmt.Errorf("%s extension: reconcile_seconds must be at least 1 and within closed_horizon_hours", typ)
+			ce.Add("/reconcile_seconds", "out_of_range", "reconcile_seconds must be at least 1 and within closed_horizon_hours")
 		}
 		s.Reconcile = time.Duration(c.ReconcileSeconds) * time.Second
 	}
 	if c.Projection.VerifySeconds != 0 {
 		if c.Projection.VerifySeconds < 10 || c.Projection.VerifySeconds > 86400 {
-			return s, fmt.Errorf("%s extension: projection.verify_seconds must be 10-86400", typ)
+			ce.Add("/projection/verify_seconds", "out_of_range", "projection.verify_seconds must be 10-86400")
 		}
 		s.VerifyInterval = time.Duration(c.Projection.VerifySeconds) * time.Second
 	}
-	if err := c.FailureComment.validate(); err != nil {
-		return s, fmt.Errorf("%s extension: %w", typ, err)
-	}
+	c.FailureComment.check(ce)
 	if c.ManageWebhook && c.WebhookSecret == "" {
-		return s, fmt.Errorf("%s extension: manage_webhook needs webhook_secret", typ)
+		ce.Add("/webhook_secret", "missing_webhook_secret", "manage_webhook needs webhook_secret")
 	}
-	if c.WebhookSecret != "" && checkSecrets {
-		found := false
-		for _, n := range secretNames {
-			found = found || n == c.WebhookSecret
-		}
-		if !found {
-			return s, fmt.Errorf("%s extension: webhook_secret must name a selected secret", typ)
-		}
+	if c.WebhookSecret != "" && checkSecrets && !slices.Contains(secretNames, c.WebhookSecret) {
+		ce.Add("/webhook_secret", "secret_not_selected", "webhook_secret must name a selected secret (secret_names)")
 	}
-	return s, nil
+	return s
 }
 
 // ParseLenient reads only the common part of an entry (ignoring the tracker's
@@ -231,7 +240,9 @@ func ParseLenient(typ string, data []byte) (Settings, error) {
 	if err := json.Unmarshal(data, &c); err != nil {
 		return Settings{}, err
 	}
-	return c.Settings(typ, nil, false)
+	ce := &extension.ConfigError{}
+	s := c.Settings(ce, typ, nil, false)
+	return s, ce.Err()
 }
 
 // RouteConfig is the opaque config of a tracker route. Match narrows the
@@ -244,23 +255,29 @@ type RouteConfig struct {
 	Match map[string][]string `json:"match,omitempty"`
 }
 
-// ParseRoute decodes and validates a route config.
+// ParseRoute decodes and validates a route config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseRoute(data []byte) (RouteConfig, error) {
 	var r RouteConfig
-	if err := Strict(data, &r); err != nil {
+	if err := extension.DecodeConfig(data, &r); err != nil {
 		return r, err
 	}
-	for name, values := range r.Match {
-		if !attrPattern.MatchString(name) || len(values) == 0 {
-			return r, errors.New("match takes attribute names and nonempty value lists")
+	ce := &extension.ConfigError{}
+	for _, name := range slices.Sorted(maps.Keys(r.Match)) {
+		if !attrPattern.MatchString(name) {
+			ce.Add(extension.ConfigPointer("match", name), "invalid_attribute", "match is keyed by attribute names, lower-case letters, digits and _, such as labels or status")
+			continue
 		}
-		for _, v := range values {
+		if len(r.Match[name]) == 0 {
+			ce.Add(extension.ConfigPointer("match", name), "missing_values", "an attribute to match needs at least one value")
+		}
+		for i, v := range r.Match[name] {
 			if strings.TrimSpace(v) == "" || len(v) > 200 {
-				return r, errors.New("match values must be nonempty")
+				ce.Add(extension.ConfigPointer("match", name, i), "invalid_value", "match values must be 1-200 bytes and not blank")
 			}
 		}
 	}
-	return r, nil
+	return r, ce.Err()
 }
 
 // ValidateRoute is the config.Registry route-config validator.
@@ -322,4 +339,25 @@ func SplitKeys(keys []string, pattern *regexp.Regexp) ([]string, error) {
 		return nil, errors.New("no keys")
 	}
 	return out, nil
+}
+
+// ConfigKeys is SplitKeys for the list of keys at path of an entry's config. It
+// adds to ce each that is wrong, and a list without any; what says what the
+// list takes.
+func ConfigKeys(ce *extension.ConfigError, path string, keys []string, pattern *regexp.Regexp, what string) []string {
+	var good []string
+	bad := false
+	for i, k := range keys {
+		if k = strings.ToUpper(strings.TrimSpace(k)); k != "" && !pattern.MatchString(k) {
+			ce.Add(path+extension.ConfigPointer(i), "invalid_key", what)
+			bad = true
+			continue
+		}
+		good = append(good, k)
+	}
+	out, err := SplitKeys(good, pattern)
+	if err != nil && !bad {
+		ce.Add(path, "missing_keys", what)
+	}
+	return out
 }
