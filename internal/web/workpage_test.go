@@ -404,3 +404,28 @@ func TestFailedRunSaysWhyAndWhatToDo(t *testing.T) {
 		t.Fatalf("a failure without a detail or remedy shows one: %+v", r.Failure)
 	}
 }
+
+// TestActivityOfAnExecutorWithNoLiveOutput: a running turn whose executor
+// shows nothing until it ends, such as shell, says so instead of waiting for
+// output that won't come (#1948). One that has yet to write is waited for.
+func TestActivityOfAnExecutorWithNoLiveOutput(t *testing.T) {
+	f, s, h := setup(t)
+	const waiting, atEnd = "Waiting for the first output", "Its output comes when the run ends."
+	delete(f.live, "exe_3")
+	if a := activityAt(t, h, s, "/run/activity?run=exe_3"); !a.Live || !strings.Contains(a.HTML, waiting) {
+		t.Errorf("before its first output: live %v, %s", a.Live, a.HTML)
+	}
+	f.unsupported = true
+	// A resumed run has what its last stretch left, which isn't this one's.
+	f.runs[2].Artifacts = []client.Artifact{{ID: "art_log", MediaType: "text/plain", Size: 5}}
+	if a := activityAt(t, h, s, "/run/activity?run=exe_3"); !a.Live || !strings.Contains(a.HTML, atEnd) || strings.Contains(a.HTML, waiting) {
+		t.Errorf("while it runs: live %v, %s", a.Live, a.HTML)
+	}
+	if body := do(h, "GET", "/output?run=exe_3", nil, s).Body.String(); !strings.Contains(body, "it comes when the run ends") {
+		t.Errorf("its log page doesn't say when there is one:\n%s", body)
+	}
+	f.runs[2].State = "completed"
+	if a := activityAt(t, h, s, "/run/activity?run=exe_3"); a.Live || strings.Contains(a.HTML, atEnd) || !strings.Contains(a.HTML, "pick=log") {
+		t.Errorf("once it ended: live %v, %s", a.Live, a.HTML)
+	}
+}

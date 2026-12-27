@@ -58,6 +58,8 @@ type fake struct {
 	// before the Work list's runs and query (#544).
 	old    bool
 	noRuns bool
+	// unsupported is a daemon whose executors have no live output.
+	unsupported bool
 	// refuse are the list calls, as calls records them, the daemon fails.
 	refuse map[string]bool
 	// runtimeReads counts WorkRuntime reads (holds runs them concurrently).
@@ -144,6 +146,9 @@ func (f *fake) ArtifactContent(_ context.Context, id, _ string, w io.Writer) err
 	return err
 }
 func (f *fake) RunLive(_ context.Context, id string, _ int64) (client.LiveRun, error) {
+	if f.unsupported {
+		return client.LiveRun{}, &client.Error{Status: 422, Code: "live_unsupported"}
+	}
 	if l, ok := f.live[id]; ok {
 		return l, nil
 	}

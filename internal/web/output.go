@@ -71,9 +71,14 @@ func parsePick(v string) int {
 	return pickLog
 }
 
+// errAtEnd is why a running run has no output to show: its executor has no
+// live output, so there is none until the run ends.
+var errAtEnd = errors.New("this executor doesn't show its output while it runs; it comes when the run ends")
+
 // fetchOutput reads at most the last tail bytes of the output want of run
 // id: the live output while it runs, else its artifact, settling on the
-// artifacts once it ends.
+// artifacts once it ends. It fails with errAtEnd for a running run whose
+// executor has no live output.
 func (s *Server) fetchOutput(ctx context.Context, id string, want int, tail int64) (output, error) {
 	live, err := s.src.RunLive(ctx, id, tail)
 	var e *client.Error
@@ -98,6 +103,9 @@ func (s *Server) fetchOutput(ctx context.Context, id string, want int, tail int6
 	run, err := s.src.Run(ctx, id)
 	if err != nil {
 		return output{}, err
+	}
+	if e.Code == "live_unsupported" && runview.Running(run) {
+		return output{}, errAtEnd
 	}
 	return s.artifactOutput(ctx, run, want, tail)
 }
