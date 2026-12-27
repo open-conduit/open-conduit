@@ -92,7 +92,7 @@ func TestDaemonIssuesSayTheirAgentStopped(t *testing.T) {
 	}
 	d.until("each issue saying its agent stopped", 60*time.Second, check)
 	_, _, comments := shown()
-	for i, want := range []string{gh.StoppedNotice + gh.RetryNotice, tracker.StoppedNotice, tracker.StoppedNotice} {
+	for i, want := range []string{gh.StoppedNotice + gh.RetryNotice, tracker.StoppedNotice + tracker.RetryNotice, tracker.StoppedNotice + tracker.RetryNotice} {
 		if !strings.HasPrefix(comments[i][0], want) || strings.Contains(comments[i][0], "corp.internal") {
 			t.Fatalf("comment %q, want %q", comments[i][0], want)
 		}

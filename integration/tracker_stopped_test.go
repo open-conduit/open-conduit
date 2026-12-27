@@ -102,8 +102,11 @@ func (e *failing) fails(work domain.ID, after time.Duration, r *extension.Result
 	e.route()
 }
 
+// trackerStopped is all an issue says when a comment has its agent try again.
+const trackerStopped = tracker.StoppedNotice + tracker.RetryNotice
+
 // shows is what an issue must carry: these labels, this status, and these
-// comments of agents'.
+// comments, whose marks follow them. Only one that asks for a comment may.
 func (e *failing) shows(when, key string, labels []string, status string, comments ...string) {
 	e.t.Helper()
 	gotLabels, gotStatus, bodies := e.f.snapshot(key)
@@ -115,16 +118,16 @@ func (e *failing) shows(when, key string, labels []string, status string, commen
 		e.t.Fatalf("%s: comments %q, want %q", when, bodies, comments)
 	}
 	for i, c := range comments {
-		if !strings.HasPrefix(bodies[i], c) || strings.Contains(bodies[i], "comment here") || strings.Contains(bodies[i], "corp.internal") {
+		if !strings.HasPrefix(bodies[i], c) || strings.Contains(bodies[i], "comment here") != strings.Contains(c, "comment here") || strings.Contains(bodies[i], "corp.internal") {
 			e.t.Fatalf("%s: comment %q, want %q", when, bodies[i], c)
 		}
 	}
 }
 
 // A Linear or Jira issue whose agent fails on every try goes to help once the
-// last has failed, and gets one comment. No comment starts it again there, so
-// it doesn't ask for one; a manual retry does, and stopping again says so
-// again.
+// last has failed, and gets one comment, which asks for one to try again. A
+// person's has it start again, which takes the issue out of help, and stopping
+// again says so again. A manual retry does as much.
 func TestTrackerIssueSaysItsAgentStoppedForGood(t *testing.T) {
 	for name, make := range trackerKinds() {
 		t.Run(name, func(t *testing.T) {
@@ -140,18 +143,22 @@ func TestTrackerIssueSaysItsAgentStoppedForGood(t *testing.T) {
 				e.fails(w.ID, after, failedRun(false))
 			}
 			e.converge()
-			e.shows("after the last try", key, needsHelp, "In Review", tracker.StoppedNotice)
+			e.shows("after the last try", key, needsHelp, "In Review", trackerStopped)
+
+			// Its own comment is no news, and nothing says it again.
+			e.sync()
 			e.restart()
 			e.clock.Add(time.Hour)
 			e.converge()
-			e.shows("after a restart", key, needsHelp, "In Review", tracker.StoppedNotice)
+			e.shows("after a restart", key, needsHelp, "In Review", trackerStopped)
 
 			e.f.comment(key, "Ada", "try again")
-			e.reconcile(e.source)
-			e.route()
-			if _, err := e.scheduler.Start(context.Background(), w.ID); err == nil {
-				t.Fatal("a comment started it again, so the notice should ask for one")
-			}
+			e.sync()
+			e.converge()
+			e.shows("once someone asked", key, atWork, "In Progress", trackerStopped, "try again")
+			e.fails(w.ID, 0, failedRun(true))
+			e.converge()
+			e.shows("stopped again", key, needsHelp, "In Review", trackerStopped, "try again", trackerStopped)
 
 			control, err := runtime.NewControl(e.store, e.clock.Now, e.router, e.scheduler, runtime.CausalLimits{})
 			if err != nil {
@@ -163,10 +170,10 @@ func TestTrackerIssueSaysItsAgentStoppedForGood(t *testing.T) {
 			}
 			e.route()
 			e.converge()
-			e.shows("once retried", key, atWork, "In Progress", tracker.StoppedNotice, "try again")
+			e.shows("once retried", key, atWork, "In Progress", trackerStopped, "try again", trackerStopped)
 			e.fails(w.ID, 0, failedRun(true))
 			e.converge()
-			e.shows("stopped again", key, needsHelp, "In Review", tracker.StoppedNotice, "try again", tracker.StoppedNotice)
+			e.shows("stopped once more", key, needsHelp, "In Review", trackerStopped, "try again", trackerStopped, trackerStopped)
 		})
 	}
 }
@@ -208,7 +215,7 @@ func TestTrackerHeldWorkChangesNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.converge()
-			e.shows("once released", key, needsHelp, "In Review", tracker.StoppedNotice)
+			e.shows("once released", key, needsHelp, "In Review", trackerStopped)
 		})
 	}
 }
@@ -237,7 +244,7 @@ func TestTrackerStoppedNoticeIsPostedOnce(t *testing.T) {
 				if res := e.converge(); res.Recovered != 1 || res.Posted != 0 {
 					t.Fatalf("recovery: %+v", res)
 				}
-				e.shows("after the restart", e.f.key1, needsHelp, "In Review", tracker.StoppedNotice)
+				e.shows("after the restart", e.f.key1, needsHelp, "In Review", trackerStopped)
 			})
 		}
 	}
