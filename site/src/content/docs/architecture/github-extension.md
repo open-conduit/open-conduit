@@ -26,6 +26,7 @@ An entry that is removed, renamed, moved to another scope or given another `name
 Any other change to an entry, its move to another connection, or a new `api_url` reports `restart_required` until the daemon restarts.
 Routes read the current config, and so do the issue and hold operations for `labels`, so those take effect there at once.
 So does all of `admit`, everywhere: it applies to what is observed after the change, and a comment already accepted stays as it was judged.
+`read_repos` takes effect at each run's next git command, though a repository's SSH addresses are signed in only in runs that start after it is listed.
 
 **Entry fields the reference doesn't list:**
 
@@ -113,6 +114,13 @@ With `git` `bot`:
 - **A token is narrow and short-lived.**
   It covers one repository, with `contents: write`, what the run's granted operations need and any `git_permissions` you add, and is revoked when the segment ends.
   It is handed out once GitHub's git service accepts it for push, because a new token can be refused for a few seconds.
+- **Other repositories are read only if the entry lists them.**
+  `read_repos` (`["acme/shared"]`) lets any Work of the entry fetch a private submodule or dependency, by its `https` or SSH address.
+  Without an issue or PR of its own, Work may read what any entry in its scope lists.
+  - The token is for that one repository, with `contents: read` whatever else the run's own has, and the host refuses pushes as well.
+    The App must be installed on each repository, and a broker must allow it.
+  - It is empty by default, because someone who can start an agent here may not be allowed to see the other repository, and the agent could show them its code.
+  - The Work's own repository keeps its write access if it is listed too.
 - **Commits are the App's.**
   Its bot user is author and committer, and signing is off, because your signing key isn't the bot's.
 

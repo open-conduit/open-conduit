@@ -166,6 +166,7 @@ Grant that operation (or `@github.workspace`) to a binding that pushes, with `gi
 - **The token carries no more than the grants.**
   It covers one repository, with Contents write, the issue or PR write that the execution's granted operations already allow, and any `git_permissions` the connection adds.
   What the App's installation doesn't hold is left out, and doctor warns `git_permission_missing`.
+  A repository the entry's `read_repos` lists gets a token of its own, with Contents read alone.
 - **It is revoked** when the execution's segment ends.
 - **It needs a GitHub App.**
   A token connection is refused `github_static_token`.

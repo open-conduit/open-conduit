@@ -214,6 +214,8 @@ func gitBotCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResu
 // `github` connection or is granted a GitHub operation), which
 // repositories its runs may use and where each comes from: an entry of its
 // scope, or its own git resource on its `github` connection (granted.go).
+// Those an entry's read_repos lists are named as read only, for a binding
+// whose git signs in as the bot.
 // It warns about a binding whose git resource names a GitHub repository it
 // can't use: one on another host than its connection's, or one with no
 // `github` connection to act as and no entry registering it.
@@ -225,13 +227,13 @@ func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult
 		}
 		check.Items = append(check.Items, item)
 	}
-	hosts := map[string]string{}
+	hosts, bots := map[string]string{}, map[string]bool{}
 	for _, c := range cfg.Connections {
 		if c.Type != Type {
 			continue
 		}
 		if conn, err := ParseConnection(c.Config); err == nil {
-			hosts[c.ID] = webHost(conn.APIURL)
+			hosts[c.ID], bots[c.ID] = webHost(conn.APIURL), conn.Git == GitBot
 		}
 	}
 	n := 0
@@ -271,6 +273,17 @@ func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult
 				continue
 			}
 			n++
+			if slices.Contains(b.Operations, OpGitCredential) {
+				for _, x := range scope.Entries {
+					s, err := ParseExtension(x.Config, x.SecretNames)
+					if x.Type != Type || err != nil || !own && !bots[x.Connection] || own && !bots[b.Connection] {
+						continue
+					}
+					for _, r := range s.ReadRepos {
+						repos = append(repos, r+" (read only, entry "+x.Name+")")
+					}
+				}
+			}
 			if len(repos) == 0 {
 				check.Items = append(check.Items, name+": may use no GitHub repository")
 				continue

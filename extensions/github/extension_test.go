@@ -448,6 +448,89 @@ func TestExtensionDoctorGitPermissions(t *testing.T) {
 	}
 }
 
+// TestExtensionDoctorReadRepos: doctor warns about a listed repository that the
+// App git signs in as isn't installed on, or can't read, and about a list on a
+// connection whose git is no App's. Each connection the scope's git signs in as
+// is checked. Negative controls: an App installed on it, and no list.
+func TestExtensionDoctorReadRepos(t *testing.T) {
+	fake := githubtest.New("octo/widgets", "tok")
+	t.Cleanup(fake.Close)
+	fake.SetPermissions(map[string]bool{"pull": true, "push": true})
+	fake.RequireRulesetChecks("main", "ci")
+	fake.SetInstallationPermissions(map[string]string{"contents": "write", "issues": "write", "pull_requests": "write", "metadata": "read"})
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.AddApp("7", &key.PublicKey)
+	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	entry := func(more string) json.RawMessage {
+		return json.RawMessage(`{"namespace":"github/w","scope":"eng","repo":"octo/widgets","base_branch":"main"` + more + `}`)
+	}
+	settings, err := gh.ParseExtension(entry(""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := json.RawMessage(`{"api_url":"` + fake.URL + `"}`)
+	bot := json.RawMessage(`{"api_url":"` + fake.URL + `","bot_app_id":"7","git":"bot"}`)
+	// check runs the connection test for an entry on connection main and a
+	// coder on connection, with the current config listing list.
+	check := func(main json.RawMessage, connection, list string) (string, string) {
+		t.Helper()
+		x := gh.NewExtension(func(context.Context) gh.View {
+			return gh.View{Entries: []gh.ViewEntry{{Name: "github/eng/main", Scope: "eng", Connection: "main", Settings: settings}}}
+		})
+		if err := x.Start(context.Background(), inproc.Host{Now: fake.Now, Secrets: func(_ context.Context, _ domain.ID, _ string, names []string) (map[string]string, error) {
+			out := map[string]string{}
+			for _, n := range names {
+				out[n] = map[string]string{gh.SecretToken: "tok", gh.SecretBotPrivateKey: pemText}[n]
+			}
+			return out, nil
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		secrets := []string{gh.SecretToken, gh.SecretBotPrivateKey}
+		conns := []protocol.ConnectionEntry{{ID: "main", Type: gh.Type, Config: main, Secrets: secrets}, {ID: "pusher", Type: gh.Type, Config: bot, Secrets: secrets}}
+		x.Configure(context.Background(), protocol.ConfigureParams{Entries: []protocol.ConfigEntry{{ScopeID: "eng", Type: gh.Type, Name: "main", Connection: &conns[0], BindingConnections: conns}}})
+		cfg := protocol.CheckConfig{Connections: []protocol.CheckConnection{{ID: "main", Type: gh.Type, Config: main}, {ID: "pusher", Type: gh.Type, Config: bot}},
+			Scopes: []protocol.CheckScope{{ID: "eng", Entries: []protocol.CheckEntry{{Name: "main", Type: gh.Type, Connection: "main", Config: entry(list)}},
+				Bindings: []protocol.CheckBinding{{Name: "coder", Executor: "claude-code", Connection: connection, Operations: []string{gh.OpGitCredential}}}}}}
+		for _, c := range x.Checks() {
+			if c.Deep {
+				r := c.Run(context.Background(), cfg)
+				return r.Code, strings.Join(r.Items, "\n")
+			}
+		}
+		t.Fatal("no connection test")
+		return "", ""
+	}
+	const list = `,"read_repos":["octo/shared"]`
+	missing := func(conn string) string {
+		return "github/w: read_repos lists octo/shared, but bot App 7 isn't installed on it, so runs on connection " + conn
+	}
+	unused := "github/w: read_repos does nothing for runs on connection main"
+	if code, items := check(bot, "", list); code != "read_repo_unavailable" || !strings.Contains(items, missing("main")) || strings.Contains(items, unused) {
+		t.Errorf("not installed: %s\n%s", code, items)
+	}
+	if code, items := check(token, "", list); code != "read_repos_unused" || !strings.Contains(items, unused) || strings.Contains(items, "isn't installed") {
+		t.Errorf("a token's: %s\n%s", code, items)
+	}
+	if _, items := check(token, "pusher", list); !strings.Contains(items, unused) || !strings.Contains(items, missing("pusher")) {
+		t.Errorf("a binding's own App:\n%s", items)
+	}
+	fake.InstallOn("octo/shared")
+	if _, items := check(bot, "", list); strings.Contains(items, "read_repos") {
+		t.Errorf("installed:\n%s", items)
+	}
+	fake.SetInstallationPermissions(map[string]string{"issues": "write", "pull_requests": "write", "metadata": "read"})
+	if _, items := check(bot, "", list); !strings.Contains(items, "read_repos lists octo/shared, but bot App 7 has Contents none on it") {
+		t.Errorf("without Contents:\n%s", items)
+	}
+	if _, items := check(token, "", ""); strings.Contains(items, "read_repos") {
+		t.Errorf("nothing listed:\n%s", items)
+	}
+}
+
 // TestExtensionDoctorAppInstallation: for a connection signing in as a
 // GitHub App, the connection test reads the installation's own
 // permissions, not the user-role permissions GET /repos/<repo> answers an

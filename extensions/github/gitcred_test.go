@@ -26,16 +26,27 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// workStore serves one Work to the tools' binding.
-type workStore struct{ w domain.Work }
+// workStore serves one Work to the tools' binding, and its scope as the config
+// has it now when scope is set.
+type workStore struct {
+	w     domain.Work
+	scope *domain.Scope
+}
 
 type workTx struct {
 	storage.Tx
-	w domain.Work
+	workStore
 }
 
 func (s workStore) Transact(_ context.Context, _ storage.Guard, f func(storage.Tx) error) error {
-	return f(workTx{w: s.w})
+	return f(workTx{workStore: s})
+}
+
+func (t workTx) Scope(id domain.ID) (domain.Scope, error) {
+	if t.scope == nil || id != t.scope.ID {
+		return domain.Scope{}, storage.ErrNotFound
+	}
+	return *t.scope, nil
 }
 
 func (t workTx) Work(id domain.ID) (domain.Work, error) {
@@ -127,7 +138,8 @@ func gitCredLabFor(t *testing.T, auth string, conns map[string]string, work doma
 		c, ok := conns[id]
 		return json.RawMessage(c), secrets, ok && scope == "eng"
 	}, fake.Now)
-	tools, err := gh.NewTools(gh.ToolsOptions{Store: workStore{work}, Sources: func() []gh.Source { return sources }, Now: fake.Now, Writers: writers})
+	scope := &domain.Scope{ID: "eng"}
+	tools, err := gh.NewTools(gh.ToolsOptions{Store: workStore{work, scope}, Sources: func() []gh.Source { return sources }, Now: fake.Now, Writers: writers})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +149,7 @@ func gitCredLabFor(t *testing.T, auth string, conns map[string]string, work doma
 			op = o
 		}
 	}
-	call := credCall{op: op, work: work.ID}
+	call := credCall{op: op, work: work.ID, scope: scope}
 	return fake, tools, call
 }
 
@@ -148,6 +160,14 @@ type credCall struct {
 	work       domain.ID
 	connection string
 	ops        []string
+	scope      *domain.Scope
+}
+
+// lists applies a config in which the entry for entry (owner/name) has
+// read_repos repos, and the scope no other entry.
+func (c credCall) lists(entry string, repos ...string) {
+	type x = map[string]any
+	c.scope.Config.Data, _ = json.Marshal(x{"extensions": []x{{"type": gh.Type, "config": x{"namespace": "github/github.com/" + entry, "scope": "eng", "repo": entry, "read_repos": repos}}}})
 }
 
 func (c credCall) as(connection string) credCall {
@@ -176,6 +196,9 @@ func (c credCall) withRequestID(exec domain.ID, in string) (domain.Payload, erro
 type credential struct {
 	Username, Password string
 	ExpiresAt          string `json:"expires_at"`
+	URL                string
+	PushRefused        string `json:"push_refused"`
+	NoCredential       string `json:"no_credential"`
 }
 
 func credentialOf(t *testing.T, p domain.Payload) credential {
@@ -238,7 +261,7 @@ func TestGitCredential(t *testing.T) {
 		`{"protocol":"https","host":"github.com","path":"octo/other.git"}`,
 	} {
 		out, err := call.do("x/1", in)
-		if err != nil || credentialOf(t, out) != (credential{}) {
+		if err != nil || credentialOf(t, out).Password != "" {
 			t.Errorf("%s: %s %v, want no credential", in, out.Data, err)
 		}
 	}
@@ -332,7 +355,7 @@ func TestGitCredentialWithoutAnIssue(t *testing.T) {
 	if out, err := call.do("x/1", `{"protocol":"https","host":"github.com","path":"octo/widgets.git"}`); err != nil || credentialOf(t, out).Password == "" {
 		t.Fatalf("named among several: %s %v", out.Data, err)
 	}
-	if out, err := call.do("x/1", `{"protocol":"https","host":"github.com","path":"octo/elsewhere.git"}`); err != nil || credentialOf(t, out) != (credential{}) {
+	if out, err := call.do("x/1", `{"protocol":"https","host":"github.com","path":"octo/elsewhere.git"}`); err != nil || credentialOf(t, out).Password != "" {
 		t.Fatalf("unregistered: %s %v, want no credential", out.Data, err)
 	}
 	var op *extension.OperationError

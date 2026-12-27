@@ -123,7 +123,7 @@ func TestDryRunRefusesPushesWithoutOneRepository(t *testing.T) {
 			s.Projection.DryRun = c.dry[i]
 			sources = append(sources, gh.Source{Settings: s, Connection: "github", Client: client})
 		}
-		tools, err := gh.NewTools(gh.ToolsOptions{Store: workStore{thread}, Sources: func() []gh.Source { return sources }})
+		tools, err := gh.NewTools(gh.ToolsOptions{Store: workStore{w: thread}, Sources: func() []gh.Source { return sources }})
 		if err != nil {
 			t.Fatal(err)
 		}

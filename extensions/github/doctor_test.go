@@ -152,6 +152,18 @@ func TestAccessCheck(t *testing.T) {
 	if c.Name != "github_access" || c.Status != inproc.CheckWarn || c.Code != "resource_other_host" || strings.Join(c.Items, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("%s %s %s:\n%s", c.Name, c.Status, c.Code, strings.Join(c.Items, "\n"))
 	}
+	// What an entry lists for reading, only for a binding whose git signs in as
+	// the bot, on its own connection or else the entry's.
+	reads := protocol.CheckEntry{Name: "widgets", Type: Type, Connection: "bot", Config: json.RawMessage(`{"namespace":"github/w","scope":"eng","repo":"octo/widgets","read_repos":["octo/shared"]}`)}
+	bots := protocol.CheckConfig{Connections: append(conns, protocol.CheckConnection{ID: "bot", Type: Type, Config: json.RawMessage(`{"auth":"app","app_id":"42","git":"bot"}`)}), Scopes: []protocol.CheckScope{
+		{ID: "eng", Entries: []protocol.CheckEntry{reads}, Bindings: []protocol.CheckBinding{
+			{Name: "coder", Operations: []string{OpGitCredential}},
+			{Name: "owner", Connection: "github", Operations: []string{OpGitCredential}},
+			{Name: "ungranted", Operations: []string{OpContext}},
+		}}}}
+	if got, want := strings.Join(accessCheck(context.Background(), bots).Items, "\n"), "eng/coder: may use octo/shared (read only, entry widgets), octo/widgets (entry widgets)\neng/owner: may use octo/widgets (entry widgets)\neng/ungranted: may use octo/widgets (entry widgets)"; got != want {
+		t.Fatalf("read_repos:\n%s", got)
+	}
 	// A git resource on GitHub with no github connection to act as.
 	cfg.Scopes = []protocol.CheckScope{{ID: "chat", Bindings: []protocol.CheckBinding{{Name: "cloner", Resource: git("git@github.com:octo/web.git")}}}}
 	if c := accessCheck(context.Background(), cfg); c.Code != "resource_no_connection" || len(c.Items) != 1 || !strings.Contains(c.Items[0], "chat/cloner: clones octo/web") {

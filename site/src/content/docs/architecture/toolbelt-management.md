@@ -153,6 +153,10 @@ The daemon signs git's requests in itself, over the execution's socket, so git w
   On each request it checks again that the token is live and the grant still stands.
 - **Without a credential, git goes direct.**
   A repository no granted operation gives a credential for is reached unsigned, by git itself, within whatever network the sandbox allows.
+  If that fails, git also prints why there was no credential, in the extension's words: for GitHub, how an operator can [let the run read it](../github-extension/#git-as-the-bot).
+- **SSH addresses mostly stay on SSH.**
+  An extension names the repositories whose `git@host:` and `ssh://git@host/` addresses come through the transport too, and the daemon signs in to those over `https`.
+  Git matches only the start of an address, so `acme/shared` also brings `acme/shared-tools`; without a credential, `os` connects it with git's own SSH command, as git would have.
 
 If the daemon is slow to answer, `os git-remote` asks again for the session and the repository's refs, which change nothing.
 If the daemon restarts, it opens a new session and goes on.

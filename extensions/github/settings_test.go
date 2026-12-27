@@ -26,6 +26,10 @@ func TestExtensionSettings(t *testing.T) {
 			t.Fatalf("workflows %s accepted", bad)
 		}
 	}
+	got = ExtensionSettings(json.RawMessage(`{"namespace":"github/o/r","scope":"eng","repo":"o/r","read_repos":["o/shared","O/Shared","p/base"]}`))
+	if last := got[len(got)-1]; last != (extension.Setting{Name: "read_repos", Value: "o/shared, p/base"}) {
+		t.Fatalf("read_repos setting: %+v", last)
+	}
 	for text, ok := range map[string]bool{"Ask in #web.": true, "": true, "  ": false, strings.Repeat("é", maxFailureText): true, strings.Repeat("é", maxFailureText+1): false} {
 		data, _ := json.Marshal(map[string]any{"namespace": "github/o/r", "scope": "eng", "repo": "o/r", "failure_comment": FailureComment{Text: text}})
 		if s, err := ParseExtension(data, nil); (err == nil) != ok || ok && s.FailureComment.Text != text {

@@ -40,5 +40,6 @@ func entryFields() []protocol.FieldDecl {
 		{Name: "base_branch"},
 		{Name: "no_checks_minutes", Help: "-1 disables", Default: "10"},
 		{Name: "workflows", Help: "workflow files github.workflow.run may start, such as release.yml (none by default)"},
+		{Name: "read_repos", Help: "other repositories, as owner/name, that git may fetch but not push to in this repository's runs, with git bot; the connection's App must be installed on each (none by default)"},
 	}
 }
