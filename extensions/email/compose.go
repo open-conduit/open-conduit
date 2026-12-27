@@ -12,8 +12,8 @@ import (
 	"github.com/emersion/go-message/mail"
 )
 
-// answer is a message the entry sends: an agent's answer to a message, or an
-// acknowledgement.
+// answer is a message the entry sends: an agent's answer to a message, or the
+// entry's own (an acknowledgement, a failure reply).
 type answer struct {
 	from    string
 	to, cc  []Person

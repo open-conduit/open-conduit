@@ -443,6 +443,7 @@ Extension entry `config`:
 | `daily_limit` | `100` | how many messages from one sender are heard in a day |
 | `acknowledge` |  | {"enabled": true, "text": "…"}: a short answer, once a day, to people who aren't admitted; never to automatic mail |
 | `reply_all` | `true` | whether an answer is copied to everyone on the message it answers; false answers its sender alone |
+| `failure_replies` |  | {"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one answer, to its sender alone, for a message whose run failed and isn't retried within a minute, by the failure's reason, else text; or that waits on a usage limit (usage_limit), a secret (secret_unavailable), an outage (provider_unavailable) or a runner refused by code (that code). {resets_at} is when that ends, in UTC |
 | `history_hours` | `336` | how long the log of mail is kept, and how far back email.list reads, up to 2160 |
 | `reconcile_seconds` | `60, or 600 while the server says so (IDLE)` | how often the mailbox is read besides when its server says there is new mail |
 | `projection` |  | {"dry_run": true}: send nothing |

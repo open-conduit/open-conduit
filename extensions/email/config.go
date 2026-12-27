@@ -20,13 +20,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 )
 
@@ -207,6 +210,26 @@ type AcknowledgeConfig struct {
 // entry gives no text of its own.
 const DefaultAcknowledgement = "This address is read by an automated assistant that only works for people its owner has listed, and you aren't one of them. Nobody has acted on your message."
 
+// FailureRepliesConfig turns on replies for failed runs and gives their text.
+type FailureRepliesConfig struct {
+	Enabled bool `json:"enabled"`
+	// Text is the reply for a failure Reasons doesn't list; default
+	// DefaultFailureText.
+	Text string `json:"text,omitempty"`
+	// Reasons is the reply by the failure's reason code
+	// (domain.FailureReason): the host's, such as secret_unavailable, or the
+	// executor's own, such as chat-completions' auth and no_credit. A message
+	// that waits is told by usage_limit, by secret_unavailable until a secret
+	// its run needs is stored, by provider_unavailable while a service its run
+	// needs isn't answering, or by the code a container provider refused its
+	// launch with.
+	Reasons map[string]string `json:"reasons,omitempty"`
+}
+
+// DefaultFailureText is the reply for a failed run when the entry gives no text
+// of its own.
+const DefaultFailureText = "Something went wrong and I couldn't finish this. The people who run me can see why."
+
 // Projection controls what the entry sends.
 type Projection struct {
 	DryRun bool `json:"dry_run,omitempty"`
@@ -240,6 +263,9 @@ type ExtensionConfig struct {
 	// answers, as a mail client's Reply all does (default true), or goes to
 	// its sender alone.
 	ReplyAll *bool `json:"reply_all,omitempty"`
+	// FailureReplies, when enabled, sends one answer to whoever wrote a message
+	// whose run failed and won't be tried again soon. Off by default.
+	FailureReplies *FailureRepliesConfig `json:"failure_replies,omitempty"`
 	// HistoryHours is how long the log of mail is kept, and so how far back
 	// email.list reads (default 336, 14 days).
 	HistoryHours int `json:"history_hours,omitempty"`
@@ -262,6 +288,8 @@ const (
 	maxDailyLimit = 10000
 	maxHistory    = 90 * 24 * time.Hour
 	maxAckText    = 3000
+	// maxFailureText bounds a failure reply's text, in characters.
+	maxFailureText = 3000
 )
 
 // Settings is a parsed, defaulted extension entry.
@@ -279,7 +307,12 @@ type Settings struct {
 	Acknowledgement string
 	// SenderOnly is that answers are copied to nobody.
 	SenderOnly bool
-	History    time.Duration
+	// FailureReplies turns on replies for failed runs; FailureTexts is their
+	// text by reason code, and FailureText any other's.
+	FailureReplies bool
+	FailureText    string
+	FailureTexts   map[string]string
+	History        time.Duration
 	// Poll is the entry's own reading interval, zero for the default.
 	Poll   time.Duration
 	DryRun bool
@@ -341,7 +374,48 @@ func ParseExtension(data []byte) (Settings, error) {
 			ce.Add("/acknowledge/text", "too_long", "acknowledge.text must be at most 3000 bytes")
 		}
 	}
+	s.readFailureReplies(ce, c.FailureReplies)
 	return s, ce.RefusedAs(errExtension)
+}
+
+func (s *Settings) readFailureReplies(ce *extension.ConfigError, fr *FailureRepliesConfig) {
+	if fr == nil {
+		return
+	}
+	if !fr.Enabled && (fr.Text != "" || len(fr.Reasons) > 0) {
+		ce.Add("/failure_replies", "failure_replies_not_enabled", "failure_replies.text and reasons need failure_replies enabled")
+	}
+	if len(fr.Reasons) > 100 {
+		ce.Add("/failure_replies/reasons", "too_many_reasons", "failure_replies.reasons must list at most 100 reasons")
+	}
+	s.FailureReplies, s.FailureText, s.FailureTexts = fr.Enabled, DefaultFailureText, map[string]string{}
+	says := fmt.Sprintf("a failure reply must be 1-%d characters", maxFailureText)
+	valid := func(text string) bool {
+		return strings.TrimSpace(text) != "" && utf8.RuneCountInString(text) <= maxFailureText
+	}
+	if fr.Text != "" {
+		if s.FailureText = fr.Text; !valid(fr.Text) {
+			ce.Add("/failure_replies/text", "invalid_text", says)
+		}
+	}
+	for _, reason := range slices.Sorted(maps.Keys(fr.Reasons)) {
+		at := extension.ConfigPointer("failure_replies", "reasons", reason)
+		if !domain.ValidTurnStatus(reason) {
+			ce.Add(at, "invalid_reason", "failure_replies.reasons is keyed by reason codes, each a lower-case word such as secret_unavailable")
+		}
+		if s.FailureTexts[reason] = fr.Reasons[reason]; !valid(fr.Reasons[reason]) {
+			ce.Add(at, "invalid_text", says)
+		}
+	}
+}
+
+// FailureReply is the reply for a run that failed for reason ("" when it gave
+// none): the operator's text, never anything of the run's.
+func (s Settings) FailureReply(reason string) string {
+	if t, ok := s.FailureTexts[reason]; ok {
+		return t
+	}
+	return s.FailureText
 }
 
 // authservPattern is an authentication service identifier (RFC 8601 section
