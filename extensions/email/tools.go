@@ -448,24 +448,10 @@ func (b *bound) answers(ctx context.Context, name string) (record, error) {
 		return record{}, refuse("message_not_in_thread", "no message of this Work's thread that was heard is called %.40q: %s lists them", name, OpThread)
 	}
 	var led string
-	err = storage.View(ctx, b.e.x.h.Store, b.e.x.now(), func(tx storage.Tx) error {
-		led = ""
-		for _, id := range []domain.ID{b.a.TriggerID, b.x.TriggerID} {
-			ev, err := tx.Event(id)
-			if id == "" || errors.Is(err, storage.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if p, ok := payloadOf(ev.Event); ok {
-				led = p.Message
-				return nil
-			}
-		}
-		return nil
-	})
-	if err != nil {
+	if err := b.e.view(ctx, func(tx storage.Tx) (err error) {
+		led, err = b.e.ledTo(tx, b.x)
+		return err
+	}); err != nil {
 		return record{}, err
 	}
 	if i := slices.IndexFunc(heard, func(r record) bool { return r.Message == led }); i >= 0 {
