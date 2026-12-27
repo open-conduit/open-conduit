@@ -66,7 +66,7 @@ func TestNewPackageRefusesNames(t *testing.T) {
 
 // What a new package's go.mod requires is the commit the binary was built
 // from, never the release's number, which Go refuses from v2 on (#1331).
-// TestExtensionNewRelease has Go read the result.
+// TestScaffoldedRepositories has Go read the result.
 func TestCoreVersion(t *testing.T) {
 	const pseudo = "v1.14.1-0.20261225042407-24778bfc3ae3"
 	built := func(path, version string) *debug.BuildInfo {

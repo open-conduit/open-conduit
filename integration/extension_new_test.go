@@ -10,14 +10,16 @@ import (
 	"testing"
 )
 
-// TestScaffoldedRepositories runs the two tests that run a new package
-// repository's own `make check`, and with it the daemon that repository
-// builds, without the race detector. They are one test so that one of CI's
-// runners has both and builds that daemon once: a minute of processor time,
-// which on a runner each they both spent, and which the durations file,
-// measured on one machine, showed for only one of them (#1821).
+// TestScaffoldedRepositories runs the tests that build the daemon without the
+// race detector: two run a new package repository's own `make check`, which
+// builds it, and one builds it as a release does. They are one test so that one
+// of CI's runners has them all and compiles that daemon once: a minute of
+// processor time when a core package has changed, which on a runner each they
+// all spent, and which the durations file, measured on one machine, showed for
+// only one of them (#1821).
 func TestScaffoldedRepositories(t *testing.T) {
 	t.Run("extension new", testExtensionNew)
+	t.Run("extension new of a release", testExtensionNewRelease)
 	t.Run("the first tutorial", testTutorialFirstExtension)
 }
 

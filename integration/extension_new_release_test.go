@@ -14,14 +14,14 @@ import (
 
 const coreModule = "github.com/open-conduit/open-conduit"
 
-// TestExtensionNewRelease runs `extension new` as a released binary does,
+// testExtensionNewRelease runs `extension new` as a released binary does,
 // with no --replace: the go.mod it writes has to name a version of this
 // module that Go accepts, which a release's own number (v7.18.0) isn't
 // (#1331). Go then fetches that version as it would from the module proxy,
 // here a directory that serves this checkout under the version the binary
 // was stamped with, and tidies, builds and vets the package.
-// TestScaffoldedRepositories runs the rest of the repository's make check.
-func TestExtensionNewRelease(t *testing.T) {
+// testExtensionNew runs the rest of the repository's make check.
+func testExtensionNewRelease(t *testing.T) {
 	root, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
@@ -33,8 +33,8 @@ func TestExtensionNewRelease(t *testing.T) {
 
 	// Stamped with a release number, as .goreleaser.yaml does, and with no
 	// commit, so what the package requires can only come from Go's own
-	// stamp. Built without the race flags, which the other tests' package
-	// repositories do too, so the compile is shared.
+	// stamp. Built without the race flags, as the package repositories of
+	// TestScaffoldedRepositories' other tests do, so the compile is shared.
 	bin := filepath.Join(tmp, "open-conduit")
 	build := exec.Command("go", "build", "-ldflags", "-X main.version=7.18.0 -X main.commit=unknown", "-o", bin, "./cmd/open-conduit")
 	build.Dir, build.Env = root, append(offlineEnv(), "GOFLAGS=")

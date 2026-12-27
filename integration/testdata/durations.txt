@@ -209,7 +209,6 @@ TestEventHistoryReadsAcrossTheArchive 0.12
 TestEventHistoryWithoutAnArchiveReadsTheLiveLog 0.02
 TestExtensionCheckCommand 1.35
 TestExtensionFailureNamesTheLogThatExplainsIt 0.15
-TestExtensionNewRelease 16.41
 TestExtensionNewTS 0.00
 TestExtensionOriginatedReportChain 0.16
 TestExtensionStateReadsAcrossTheArchiveInScope 0.06
@@ -707,7 +706,7 @@ TestSandboxShellIsolation 0.00
 TestSandboxUnsandboxedControl 0.00
 TestSandboxedBotFolderInDaemon 0.00
 TestSandboxedShellPackageInDaemon 0.00
-TestScaffoldedRepositories 104.94
+TestScaffoldedRepositories 121.35
 TestScaleHoldStep 39.48
 TestScheduleClockChanges 0.24
 TestScheduleConfigEditsAndRemoval 0.22
