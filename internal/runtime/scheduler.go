@@ -194,7 +194,8 @@ type SchedulerOptions struct {
 	LookupEnv func(string) (string, bool)
 	// Secrets resolves only the attempt's binding-selected secrets immediately
 	// before Run/Recover/Resume, outside coordination transactions. Values are
-	// never persisted; failure blocks this attempt with a safe diagnostic. As
+	// never persisted; failure blocks this attempt with a safe diagnostic, but
+	// for a MissingSecretError, which holds the Work until it is stored. As
 	// for every hook asked before Recover but Isolation, a failure there leaves
 	// the run to be recovered again (ErrAdoptionPending).
 	Secrets func(context.Context, AttemptState) (map[string]string, error)
@@ -2115,6 +2116,10 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 	if s.options.Secrets != nil {
 		var secrets map[string]string
 		secretErr := trail.phase("secrets", func() (e error) { secrets, e = s.options.Secrets(ctx, state); return e })
+		var missing *MissingSecretError
+		if errors.As(secretErr, &missing) && !recovering {
+			return attempt, errors.Join(ErrSecretHeld, s.holdForSecret(ctx, attempt.Lease, missing.Name))
+		}
 		if secretErr != nil {
 			return attempt, unavailable(domain.FailureSecret, "secret resolution failed", ErrSecretUnavailable)
 		}

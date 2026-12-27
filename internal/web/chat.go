@@ -280,6 +280,8 @@ func (ch *chat) orchestrate(run client.Run) {
 		switch {
 		case run.NoCapacity():
 			text, tone = "Not started: no runner was free. The Work waits for one and is tried again", "park"
+		case run.NoSecret():
+			text, tone = "Not started: a secret it needs wasn't stored. The Work waits for it and starts by itself", "park"
 		case run.TurnTimeLimit():
 			text = "Turn ended at its time limit; the next turn carries on"
 		case run.InterruptEventID != "":

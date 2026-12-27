@@ -29,8 +29,8 @@ func (d *daemon) inContainer(state runtime.AttemptState) bool {
 type limitRecheck struct{ running atomic.Bool }
 
 // recheckLimits looks, off the loop, for Work held at a usage limit or for an
-// outage whose credential was replaced meanwhile, and starts it. It waits on
-// executors and secret stores.
+// outage whose credential was replaced meanwhile, or for a secret stored since,
+// and starts it. It waits on executors and secret stores.
 func (d *daemon) recheckLimits(ctx context.Context, c *components) {
 	//duty:limit_recheck
 	if !c.scheduler.LimitsDue() || !d.limitRecheck.running.CompareAndSwap(false, true) {
@@ -43,7 +43,7 @@ func (d *daemon) recheckLimits(ctx context.Context, c *components) {
 			d.report("limit_recheck", "", errorCode(err))
 		}
 		for _, id := range released {
-			d.log.Info("work no longer held: it signs in with another credential now", "work", string(id))
+			d.log.Info("work no longer held: a credential it needs was stored or replaced", "work", string(id))
 		}
 		if len(released) > 0 {
 			d.poke()

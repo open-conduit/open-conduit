@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 type fakeKeyring map[string]string
@@ -78,6 +80,65 @@ func TestSecretsFile(t *testing.T) {
 	failure(t, err, "file_unavailable")
 	_, err = (&Resolver{}).Resolve(ctx, "file:code_token")
 	failure(t, err, "file_unavailable")
+	// Nothing is stored in a file nobody has made yet.
+	_, err = (&Resolver{SecretsFile: filepath.Join(t.TempDir(), "none.json")}).Resolve(ctx, "file:code_token")
+	failure(t, err, "file_missing", "none.json")
+}
+
+// Only a secret nothing is stored for is missing, and it is told by its name in
+// the config. One that is refused, or whose store didn't answer, isn't.
+func TestMissingSecret(t *testing.T) {
+	ctx := context.Background()
+	refuse := func(code string) funcProvider {
+		return func(context.Context, extension.SecretRequest) (string, error) {
+			return "", &extension.SecretRefusal{Code: code}
+		}
+	}
+	providers := map[string]extension.SecretProvider{
+		"none": refuse("not_found"), "blank": funcProvider(func(context.Context, extension.SecretRequest) (string, error) { return "", nil }),
+		"denied": refuse("denied"), "broken": funcProvider(func(context.Context, extension.SecretRequest) (string, error) { return "", errors.New("hunter2") }),
+		"slow": funcProvider(func(ctx context.Context, _ extension.SecretRequest) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}),
+	}
+	r := &Resolver{SecretsFile: secretsFile(t, 0o600, `{"there":"hunter2","empty":""}`), CommandTimeout: 50 * time.Millisecond,
+		Keyring:   fakeKeyring{},
+		LookupEnv: func(string) (string, bool) { return "", false },
+		Providers: func(scheme string) (extension.SecretProvider, string, bool) {
+			p, ok := providers[scheme]
+			return p, scheme, ok
+		}}
+	for ref, want := range map[string]struct {
+		code    string
+		missing bool
+	}{
+		"stored:absent":  {"stored_missing", true},
+		"file:absent":    {"file_missing", true},
+		"file:empty":     {"empty", true},
+		"env:ABSENT":     {"env_missing", true},
+		"none:kv/app":    {"not_found", true},
+		"blank:kv/app":   {"empty", true},
+		"denied:kv/app":  {"denied", false},
+		"slow:kv/app":    {"timeout", false},
+		"broken:kv/app":  {"provider_failed", false},
+		"other:kv/app":   {"provider_unavailable", false},
+		"keyring:absent": {"keyring_unavailable", false},
+		"cmd:false":      {"command_failed", false},
+		"":               {"unknown_secret", false},
+	} {
+		_, err := r.ResolveNames(ctx, &EffectiveScope{SecretRefs: map[string]string{"model-key": ref}}, []string{"model-key"})
+		if SecretCode(err) != want.code {
+			t.Errorf("%q: %v, want %s", ref, err, want.code)
+		}
+		name, missing := MissingSecret(err)
+		if missing != want.missing || missing != (name == "model-key") {
+			t.Errorf("%q (%s): missing %v as %q, want %v", ref, want.code, missing, name, want.missing)
+		}
+	}
+	if _, missing := MissingSecret(nil); missing {
+		t.Error("a secret that resolved is missing")
+	}
 }
 
 func TestEnv(t *testing.T) {

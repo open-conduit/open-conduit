@@ -43,6 +43,7 @@ type waitStep struct {
 	// then is how much it has once its run has been read, when more came as
 	// the wait looked.
 	then int
+	hold *client.Hold
 }
 
 const unsaid = -1
@@ -78,7 +79,7 @@ func (d *waitDaemon) serve() string {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs" && d.hang:
 			<-r.Context().Done()
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/work/w1":
-			work := client.Work{ID: "w1", State: step.work, Revision: "1"}
+			work := client.Work{ID: "w1", State: step.work, Revision: "1", Hold: step.hold}
 			if d.ran.Load() > pauses && step.then != 0 {
 				step.inputs = step.then
 			}
@@ -230,6 +231,18 @@ func TestWorkWaitExitCodes(t *testing.T) {
 				t.Fatalf("result %+v (%v), want %s: %s", r, err, c.result, out)
 			}
 		})
+	}
+}
+
+// Work held for a secret that isn't stored is waited for however long that takes,
+// and the wait says once what it is, on stderr.
+func TestWorkWaitSaysWhichSecretIsMissing(t *testing.T) {
+	refused := client.Run{Execution: client.Execution{ID: "x1", State: "cancelled"}, LaunchState: "no_secret"}
+	held := waitStep{work: "ready", inputs: 1, run: &refused, hold: &client.Hold{Kind: client.HoldSecret, Reason: "Waiting for the secret `openrouter` to be stored."}}
+	d := &waitDaemon{t: t, steps: []waitStep{{work: "ready", inputs: 1}, held, held, held, {work: "completed"}}}
+	out, errOut, code, _ := runWait(t, d, "work", "wait", "w1", "--fail-fast", "--timeout", "1m")
+	if want := "open-conduit: w1 is held. Waiting for the secret `openrouter` to be stored.\n"; code != exitCompleted || errOut != want {
+		t.Fatalf("exit %d, stderr %q, want %q: %s", code, errOut, want, out)
 	}
 }
 

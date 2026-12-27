@@ -96,11 +96,15 @@ func TestAnswer(t *testing.T) {
 	}
 }
 
-// TestOutcomeOfARefusedRun: a run no runner was free for says so, where its
-// state alone reads as cancelled. The control: a cancelled run says nothing.
+// TestOutcomeOfARefusedRun: a run no runner was free for, or whose secret wasn't
+// stored, says so, where its state alone reads as cancelled. The control: a cancelled run says nothing.
 func TestOutcomeOfARefusedRun(t *testing.T) {
 	r := client.Run{Execution: client.Execution{State: "cancelled"}, LaunchState: "no_capacity"}
 	if got := Outcome(r); got != NoCapacity {
+		t.Fatalf("outcome %q", got)
+	}
+	r.LaunchState = "no_secret"
+	if got := Outcome(r); got != NoSecret {
 		t.Fatalf("outcome %q", got)
 	}
 	r.LaunchState = "cancelled"

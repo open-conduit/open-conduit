@@ -133,8 +133,9 @@ type intentRecord struct {
 	Review  *Review `json:"review,omitempty"`
 	// Derived is the intent's (Intent.Derived).
 	Derived bool `json:"derived,omitempty"`
-	// Stopped is the intent's (Intent.Stopped).
+	// Stopped is the intent's (Intent.Stopped), and Waiting (Intent.Waiting).
 	Stopped domain.ID `json:"stopped,omitempty"`
+	Waiting bool      `json:"waiting,omitempty"`
 	// Writer is the connection the write goes out as, when it isn't the
 	// entry's own.
 	Writer string `json:"writer,omitempty"`
@@ -150,7 +151,7 @@ const (
 	// connection, not the comment. Any other refused intent is forgotten.
 	intentRefused = "refused"
 	// intentOvertaken is what Deliver answers for one it forgot because it
-	// was no longer true (Intent.Stopped). No record holds it.
+	// was no longer true (Intent.Stopped, Intent.Waiting). No record holds it.
 	intentOvertaken = "overtaken"
 )
 
@@ -202,6 +203,9 @@ type Intent struct {
 	// Stopped is the failed attempt an intent says its Work stopped at. It
 	// is forgotten, unposted, once the Work has started again.
 	Stopped domain.ID
+	// Waiting marks an intent that says what its Work waits for. It is
+	// forgotten, unposted, once the Work no longer does.
+	Waiting bool
 	// Writer names the binding's own `github` connection to post as
 	// (ProjectorOptions.Writers resolves it); empty posts as the entry's
 	// connection.
@@ -373,7 +377,7 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 			return err
 		}
 		if !found {
-			rec = intentRecord{ID: in.ID, Work: in.Work, Repo: repo, Number: in.Number, BodyDigest: bodyDigest, State: intentPending, CreatedAt: p.o.Now().UTC(), ReplyTo: in.ReplyTo, Derived: in.Derived, Stopped: in.Stopped, Writer: in.Writer}
+			rec = intentRecord{ID: in.ID, Work: in.Work, Repo: repo, Number: in.Number, BodyDigest: bodyDigest, State: intentPending, CreatedAt: p.o.Now().UTC(), ReplyTo: in.ReplyTo, Derived: in.Derived, Stopped: in.Stopped, Waiting: in.Waiting, Writer: in.Writer}
 			if in.Durable {
 				rec.Body, rec.Review = in.Body, in.Review
 			}
@@ -552,6 +556,9 @@ type projected struct {
 	// can't be said now and the labels stay as they are.
 	failure        *failure
 	stopped, leave bool
+	// mayWait: a secret may be what keeps the Work from starting, which
+	// settleWaits asks the host.
+	mayWait bool
 }
 
 // labels are the managed labels the item's Work projects. An issue whose
@@ -643,11 +650,14 @@ type changeCursor struct {
 }
 
 // pass is what one projection pass read: the issues to project, the Work
-// it read for them, and the cursor it read them from.
+// it read for them, and the cursor it read them from. commented and comments
+// are commentsSince's.
 type pass struct {
-	items []projected
-	works []domain.Work
-	since time.Time
+	items     []projected
+	works     []domain.Work
+	since     time.Time
+	commented time.Time
+	comments  bool
 }
 
 // snapshot reads the Work of the projector's scope that is live or changed
@@ -666,6 +676,7 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 		if err != nil {
 			return err
 		}
+		out.commented, out.comments = commented, comments
 		works, err := storage.LiveOrChanged(tx, storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope)}, cur.Since)
 		if err != nil {
 			return err
@@ -700,8 +711,9 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 					if item.failure, err = p.failureInTx(tx, w, xs, commented, comments); err != nil {
 						return err
 					}
+					item.mayWait = mayWait(w, xs)
 				}
-				if item.moved || item.failure != nil {
+				if item.moved || item.failure != nil || item.mayWait {
 					out.items = append(out.items, item)
 				}
 				continue
@@ -748,6 +760,8 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 				item.intents = append(item.intents, movedIntent(w.ID, number, MovedNotice))
 			} else if item.failure, err = p.failureInTx(tx, w, xs, commented, comments); err != nil {
 				return err
+			} else {
+				item.mayWait = mayWait(w, xs)
 			}
 			prev, ok := byIssue[number]
 			switch {
@@ -858,6 +872,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 	unsettled := map[domain.ID]bool{}
 	fail := res.fail
 	p.settleFailures(ctx, items, &res, unsettled)
+	p.settleWaits(ctx, items, read, &res, unsettled)
 	budget := limit
 	if p.o.Settings.TrackIssues {
 		for _, item := range items {
@@ -1005,7 +1020,7 @@ func (p *Projector) finishPosts(ctx context.Context, limit, spent int, res *Proj
 		return err
 	}
 	for _, rec := range pending[:min(len(pending), max(limit-spent, 0))] {
-		state, err := p.Deliver(ctx, Intent{ID: rec.ID, Work: rec.Work, Number: rec.Number, Body: rec.Body, ReplyTo: rec.ReplyTo, Review: rec.Review, Durable: true, Derived: rec.Derived, Stopped: rec.Stopped, Writer: rec.Writer})
+		state, err := p.Deliver(ctx, Intent{ID: rec.ID, Work: rec.Work, Number: rec.Number, Body: rec.Body, ReplyTo: rec.ReplyTo, Review: rec.Review, Durable: true, Derived: rec.Derived, Stopped: rec.Stopped, Waiting: rec.Waiting, Writer: rec.Writer})
 		switch {
 		case err != nil:
 			if stop := res.fail("comment", err); stop != nil {

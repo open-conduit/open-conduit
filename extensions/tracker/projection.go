@@ -110,7 +110,15 @@ type Intent struct {
 	// Stopped is the failed attempt an intent says its Work stopped at
 	// (OutboxItem.Stopped).
 	Stopped domain.ID
+	// Waiting marks an intent that says what its Work waits for
+	// (OutboxItem.Waiting).
+	Waiting bool
 }
+
+// checked reports whether in is dropped, unposted, once it is no longer true
+// (Outbox.Overtaken). One is kept with its body, so a pass that no
+// longer derives it finds that out.
+func (in Intent) checked() bool { return in.Stopped != "" || in.Waiting }
 
 func (p *Projector) get(tx storage.Tx, key string, v any) (bool, error) {
 	data, err := tx.Get(p.ns, key)
@@ -147,7 +155,7 @@ func (p *Projector) Deliver(ctx context.Context, in Intent) (string, error) {
 	if !ValidKey(in.Issue) {
 		return "", storage.ErrInvalid
 	}
-	return p.outbox.Deliver(ctx, OutboxItem{ID: in.ID, Work: in.Work, Target: in.Issue, Body: in.Body, Durable: in.Durable || in.Stopped != "", Derived: !in.Durable || in.Stopped != "", Stopped: in.Stopped},
+	return p.outbox.Deliver(ctx, OutboxItem{ID: in.ID, Work: in.Work, Target: in.Issue, Body: in.Body, Durable: in.Durable || in.checked(), Derived: !in.Durable || in.checked(), Stopped: in.Stopped, Waiting: in.Waiting},
 		func(ctx context.Context, mark string) (Posted, error) {
 			return p.o.Service.PostComment(ctx, in.Issue, in.Body, Mark{Work: string(in.Work), Intent: mark})
 		},
@@ -196,6 +204,9 @@ type projected struct {
 	// can't be said now and the issue stays as it is.
 	failure        *failure
 	stopped, leave bool
+	// mayWait: a secret may be what keeps the Work from starting, which
+	// settleWaits asks the host.
+	mayWait bool
 }
 
 // MovedNotice is posted once on an issue whose Work ended because its entry
@@ -293,11 +304,14 @@ type changeCursor struct {
 }
 
 // pass is what one projection pass read: the issues to project, the Work
-// it read for them, and the cursor it read them from.
+// it read for them, and the cursor it read them from. commented and comments
+// are commentsSince's.
 type pass struct {
-	items []projected
-	works []domain.Work
-	since time.Time
+	items     []projected
+	works     []domain.Work
+	since     time.Time
+	commented time.Time
+	comments  bool
 }
 
 // snapshot reads the Work of the projector's scope that is live, changed
@@ -317,6 +331,7 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 		if err != nil {
 			return err
 		}
+		out.commented, out.comments = commented, comments
 		works, err := storage.LiveOrChanged(tx, storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope)}, cur.Since)
 		if err != nil {
 			return err
@@ -402,6 +417,8 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 				item.intents = append(item.intents, Intent{ID: "moved/" + string(w.ID), Work: w.ID, Issue: issue, Body: MovedNotice})
 			} else if item.failure, err = p.failureInTx(tx, w, xs, commented, comments); err != nil {
 				return err
+			} else {
+				item.mayWait = mayWait(w, xs)
 			}
 			prev, ok := byIssue[issue]
 			switch {
@@ -586,6 +603,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 		return nil
 	}
 	p.settleFailures(ctx, items, &res, unsettled)
+	p.settleWaits(ctx, items, read, &res, unsettled)
 	budget := limit
 	for _, item := range items {
 		if budget <= 0 {
@@ -720,7 +738,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 		if intents >= limit {
 			break
 		}
-		if stop := deliver(Intent{ID: it.ID, Work: it.Work, Issue: it.Target, Body: it.Body, Durable: it.Durable, Stopped: it.Stopped}); stop != nil {
+		if stop := deliver(Intent{ID: it.ID, Work: it.Work, Issue: it.Target, Body: it.Body, Durable: it.Durable, Stopped: it.Stopped, Waiting: it.Waiting}); stop != nil {
 			return res, stop
 		}
 	}

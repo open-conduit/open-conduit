@@ -265,8 +265,9 @@ func dispositionOf(v workView, now time.Time) disposition {
 		}
 		// An interrupted turn (by an operator, an input or its time limit)
 		// was cancelled, but the Work carries on: no repair is needed. Nor is
-		// one after a run no runner was free for, which is tried again.
-		if last.State == "cancelled" && last.InterruptEventID == "" && !last.NoCapacity() {
+		// one after a run that never started, for want of a runner or a secret,
+		// which is tried again.
+		if last.State == "cancelled" && last.InterruptEventID == "" && !last.NotStarted() {
 			return disposition{Group: "attention", Kind: "repair", Label: "Run cancelled", Detail: "An operator cancelled run " + itoa(last.Number) + ". Run it again, or cancel the Work.", Since: parseTime(last.FinishedAt)}
 		}
 	}

@@ -320,6 +320,8 @@ var coreWakes = map[string]string{
 	"core.limit.released":    "Usage limit over",
 	"core.outage.held":       "Held for an outage",
 	"core.outage.released":   "Outage hold over",
+	"core.secret.held":       "Held for a secret",
+	"core.secret.released":   "Secret stored",
 }
 
 // woke says what an Event of a type is, from the type's own words:

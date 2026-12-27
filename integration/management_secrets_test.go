@@ -338,8 +338,9 @@ func TestManagementStoredReference(t *testing.T) {
 }
 
 // TestManagementGrantSecrets: a secret a grant selects reaches only the runs
-// of a Work that took the grant, so a credential that isn't stored yet fails
-// only those, and a grant the config later withdraws stops supplying it.
+// of a Work that took the grant, so a credential that isn't stored yet holds
+// only those, by its config name, and a grant the config later withdraws stops
+// supplying it.
 func TestManagementGrantSecrets(t *testing.T) {
 	ctx := context.Background()
 	const from = `"operations": ["emit", "read_context", "declare_outcome", "create_work", "wait"], "secret_names": ["api"], "config": {}`
@@ -357,7 +358,8 @@ func TestManagementGrantSecrets(t *testing.T) {
 	if got, err := secrets(ctx, attempt()); err != nil || len(got) != 1 || got["api"] == "" {
 		t.Fatalf("a Work without the grant, before the secret is stored: %v %v", got, err)
 	}
-	if _, err := secrets(ctx, attempt("model")); config.SecretCode(err) != "stored_missing" {
+	var missing *runtime.MissingSecretError
+	if _, err := secrets(ctx, attempt("model")); !errors.As(err, &missing) || missing.Name != "other" {
 		t.Fatalf("a Work with the grant, before the secret is stored: %v", err)
 	}
 	if _, err := admin.SetSecret(ctx, "model-key", "sk-canary", ""); err != nil {

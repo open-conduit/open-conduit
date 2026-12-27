@@ -295,9 +295,10 @@ A failure atomically ends the attempt, leaves the Work ready, records eligibilit
   The failure count is policy state, separate from `Execution.Attempt`, which is never reset.
   A successful continuation or an explicit manual retry resets the budget by configured policy.
 - **What isn't a failure.**
-  A launch refused for capacity, a turn stopped at its account's usage limit and an attempt stopped by an outage spend no retry.
+  A launch refused for capacity or for want of a secret that isn't stored, a turn stopped at its account's usage limit and an attempt stopped by an outage spend no retry.
   An outage is a service the attempt can't do without that didn't answer: its account's (`Result.Outage`), or one its resource provider needs (`OutageError`).
   Ending the attempt puts all its input back in the queue, leaves the failure count alone and holds the Work, in one transaction, and a durable timer has it tried again.
+  A hold for a secret has no timer: it ends once the secret is found stored.
   An attempt that had already declared a wait or an outcome ends as it declared.
 - **Outages are tried by one Work at a time.**
   An outage is kept for the account, or for the service a resource provider names, and all the Work held for it shares one timer.

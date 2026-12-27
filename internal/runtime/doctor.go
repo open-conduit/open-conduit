@@ -105,13 +105,13 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 	}
 	checks = append(checks, storageCheck)
 
-	var expired, pending, holds, retention, overBudget, atLimit, unanswered []string
+	var expired, pending, holds, retention, overBudget, atLimit, unanswered, noSecret []string
 	parked := 0
 	// The rest only reads, so it runs as a View and never queues behind the
 	// daemon's writes. Its cost follows what is outstanding (live attempts,
 	// unconfirmed holds, unreleased retention), not the whole history.
 	err := storage.View(ctx, store, now, func(tx storage.Tx) error {
-		expired, pending, holds, retention, overBudget, atLimit, unanswered, parked = nil, nil, nil, nil, nil, nil, nil, 0
+		expired, pending, holds, retention, overBudget, atLimit, unanswered, noSecret, parked = nil, nil, nil, nil, nil, nil, nil, nil, 0
 		xs, err := heldCandidates(tx)
 		if err != nil {
 			return err
@@ -157,7 +157,7 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 			if err = json.Unmarshal(row.Value, &h); err != nil {
 				return err
 			}
-			if h.Kind != HoldKindBudget && h.Kind != HoldKindOutage && (h.Kind != HoldKindUsageLimit || h.Limit == nil) {
+			if h.Kind != HoldKindBudget && h.Kind != HoldKindOutage && h.Kind != HoldKindSecret && (h.Kind != HoldKindUsageLimit || h.Limit == nil) {
 				continue
 			}
 			a, err := tx.Event(h.EventID)
@@ -171,6 +171,8 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 				overBudget = append(overBudget, item)
 			} else if h.Kind == HoldKindOutage {
 				unanswered = append(unanswered, item)
+			} else if h.Kind == HoldKindSecret {
+				noSecret = append(noSecret, item)
 			} else {
 				atLimit = append(atLimit, item+" Next tried "+h.Limit.Until.UTC().Format(time.RFC3339)+".")
 			}
@@ -220,6 +222,12 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 		checks = append(checks, Check{Name: "outages", Status: CheckWarn, Code: "held", Detail: fmt.Sprintf("%d Work held because a service isn't answering; one at a time tries again, and all carry on once it does, or release a hold (open-conduit work release) to try that Work now", len(unanswered)), Items: limit(unanswered)})
 	} else {
 		checks = append(checks, Check{Name: "outages", Status: CheckOK, Code: "clear", Detail: "no Work is held for a service that isn't answering"})
+	}
+
+	if len(noSecret) > 0 {
+		checks = append(checks, Check{Name: "missing_secrets", Status: CheckWarn, Code: "held", Detail: fmt.Sprintf("%d Work held for a secret that isn't stored; store it (open-conduit secret set) and each starts by itself", len(noSecret)), Items: limit(noSecret)})
+	} else {
+		checks = append(checks, Check{Name: "missing_secrets", Status: CheckOK, Code: "clear", Detail: "no Work is held for a secret that isn't stored"})
 	}
 
 	checks = append(checks, disabledScopesCheck(ctx, store, now, limit))

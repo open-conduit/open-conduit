@@ -14,10 +14,12 @@ import (
 
 // Work the runtime holds and carries on with by itself: its account is at its
 // usage limit (issue #1404), whether its run met the limit or never started, its
-// launch was refused for want of a runner (issue #1678), or a service it can't
-// run without isn't answering (issue #1681). The person whose message waits is
+// launch was refused for want of a runner (issue #1678), a service it can't run
+// without isn't answering (issue #1681), or a secret it needs isn't stored yet
+// (issue #1823). The person whose message waits is
 // told once, and the progress message says what it waits for. A limit is told
-// with the entry's failure reply for usage_limit. A refusal is told only when it
+// with the entry's failure reply for usage_limit, and a missing secret with the
+// one a run that failed on it gets, for secret_unavailable. A refusal is told only when it
 // named a reason code, with the entry's reply for that code or a built-in one: a
 // pool that is only busy clears in minutes. An outage is told, with the reply
 // for provider_unavailable or a built-in one, only when the next try isn't
@@ -42,8 +44,8 @@ type heldAt struct {
 	hold     *inproc.HoldStatus
 }
 
-// held is w's hold for a usage limit, for capacity or for an outage, nil when
-// it has none of them.
+// held is w's hold for a usage limit, for capacity, for an outage or for a
+// secret, nil when it has none of them.
 // A hold's start and end each change the Work, so the host is asked once for
 // each revision.
 func (p *Projector) held(ctx context.Context, w domain.Work) (*inproc.HoldStatus, error) {
@@ -61,7 +63,7 @@ func (p *Projector) held(ctx context.Context, w domain.Work) (*inproc.HoldStatus
 		return nil, err
 	}
 	known = heldAt{revision: w.Revision}
-	if held && (h.Kind == inproc.HoldUsageLimit || h.Kind == inproc.HoldCapacity || h.Kind == inproc.HoldOutage) {
+	if held && (h.Kind == inproc.HoldUsageLimit || h.Kind == inproc.HoldCapacity || h.Kind == inproc.HoldOutage || h.Kind == inproc.HoldSecret) {
 		known.hold = &h
 	}
 	p.mu.Lock()
@@ -78,7 +80,7 @@ func told(h inproc.HoldStatus, now time.Time) bool {
 	if h.Kind == inproc.HoldOutage {
 		return h.Until.Sub(now) > retrySoon
 	}
-	return h.Kind == inproc.HoldUsageLimit || h.ReasonCode != ""
+	return h.Kind == inproc.HoldUsageLimit || h.Kind == inproc.HoldSecret || h.ReasonCode != ""
 }
 
 // holdIntents derives the reply for each of works whose hold is told, for the
@@ -169,8 +171,11 @@ func (p *Projector) failureText(reason string, resets time.Time) string {
 // Slack's own syntax (own), the one its quoted text is escaped for: in a
 // markdown block the refusal could make a link.
 func (p *Projector) holdText(h inproc.HoldStatus) (text string, own bool) {
-	if h.Kind == inproc.HoldUsageLimit {
+	switch h.Kind {
+	case inproc.HoldUsageLimit:
 		return p.failureText(reasonUsageLimit, h.ResetsAt), false
+	case inproc.HoldSecret:
+		return p.failureText(domain.FailureSecret, time.Time{}), false
 	}
 	const unknown = "when that changes"
 	if text, ok := p.Settings().FailureTexts[h.ReasonCode]; ok {

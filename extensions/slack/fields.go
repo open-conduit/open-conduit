@@ -40,7 +40,7 @@ func entryFields() []protocol.FieldDecl {
 		{Name: "request_messages", Help: `{"enabled": true}: a direct message to each Slack person a request names as a responder, with its buttons, changed to the result once it settles`},
 		{Name: "uploads", Help: "turns slack.upload on: {max_bytes (default and at most 1 GiB, what Slack takes), media_types: [\"image/png\", \"image/*\" or \"*/*\"]}, checked before anything is sent"},
 		{Name: "feedback", Help: `{"enabled": true, "bindings": ["…"]}: thumbs up and down below replies, of the bindings listed or of every binding`},
-		{Name: "failure_replies", Help: `{"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one reply in the thread for a person's message whose run failed and isn't retried within a minute, by the failure's reason, else text; or waits on a usage limit (usage_limit), a service that isn't answering (provider_unavailable) or a runner refused with a reason code (that code). {resets_at} is when that ends, in the reader's time zone`},
+		{Name: "failure_replies", Help: `{"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one reply in the thread for a person's message whose run failed and isn't retried within a minute, by the failure's reason, else text; or waits on a usage limit (usage_limit), a secret (secret_unavailable), an outage (provider_unavailable) or a runner refused by code (that code). {resets_at} is when that ends, in the reader's time zone`},
 		{Name: "child_requests", Help: "true shows the requests of a conversation's child Work (an approval, a question) in its thread, with buttons when a Slack person may answer", Default: "false"},
 	}
 }

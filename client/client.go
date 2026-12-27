@@ -73,6 +73,10 @@ const HoldUsageLimit = "usage_limit"
 // such as its model provider or its Git host, didn't answer.
 const HoldOutage = "outage"
 
+// HoldSecret is the Kind of a hold on Work whose binding needs a secret that
+// isn't stored yet. It ends by itself once it is, however long that takes.
+const HoldSecret = "secret"
+
 // Hold is what keeps Work from starting: an operator's hold, or one Open
 // Conduit placed.
 type Hold struct {
@@ -80,7 +84,7 @@ type Hold struct {
 	Reason  string `json:"reason,omitempty"`
 	At      string `json:"at"`
 	// Kind is what placed a hold no person did (HoldUsageLimit, HoldOutage,
-	// "budget", "gate", "admission", "capacity").
+	// HoldSecret, "budget", "gate", "admission", "capacity").
 	Kind string `json:"kind,omitempty"`
 	// Until is when Work held at a usage limit is next tried by itself, or
 	// when one of the Work held for an outage is, which is past while one is
@@ -2562,6 +2566,15 @@ func (r Run) TurnTimeLimit() bool {
 // it and nothing failed: its input went back on the queue and the Work was
 // held, to be tried again with a new attempt.
 func (r Run) NoCapacity() bool { return r.LaunchState == "no_capacity" }
+
+// NoSecret says the run never started, because a secret its binding needs wasn't
+// stored yet. As with NoCapacity, its State is cancelled, but nothing failed and
+// the Work is held until the secret is stored, to start with a new attempt.
+func (r Run) NoSecret() bool { return r.LaunchState == "no_secret" }
+
+// NotStarted says the run's State is cancelled though nobody cancelled it: it
+// never started, and the Work is tried again by itself (NoCapacity, NoSecret).
+func (r Run) NotStarted() bool { return r.NoCapacity() || r.NoSecret() }
 
 // UsageLimited says the run's turn stopped because the account it signs in with
 // is at its usage limit. Its State is failed, but nothing went wrong: no retry

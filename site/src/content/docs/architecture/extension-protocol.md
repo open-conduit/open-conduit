@@ -651,10 +651,10 @@ The extension never supplies that identity.
   Ready Work with none pending has read everything; ready Work with some is about to start on it, which the Work's state alone can't tell apart.
 - **`state.retry`** is what the runtime will do about a Work's latest failed attempt, for a Work in the extension's scopes or of its own kinds: `execution_id`, `failures`, `blocked`, `exhausted` and `eligible_at`, or `null` when its latest attempt didn't fail.
 - **`state.hold`** is what keeps a Work from starting though it has input, for a Work in the extension's scopes or of its own kinds, or `null` when nothing does.
-  `kind` is what placed it (`usage_limit`, `outage`, `budget`, `gate`, `admission`, `capacity`, or none for a person's), with `reason` and `at`.
+  `kind` is what placed it (`usage_limit`, `outage`, `secret`, `budget`, `gate`, `admission`, `capacity`, or none for a person's), with `reason` and `at`.
   `until` is when the Work is tried by itself (for an outage, when one of the Work held for it is, and past while one is trying), and `resets_at` a usage limit's reset, or when the cause of a capacity refusal ends, when the provider gave one.
   For a capacity refusal that named a code, `reason_code` is that code and `detail` the provider's message, which is fit to show to the person who asked.
-  For an outage they are `provider_unavailable` and which service isn't answering.
+  For an outage they are `provider_unavailable` and which service isn't answering, and for a secret that isn't stored yet, `secret_unavailable` and which one, by its name in the config.
   `reason` is for an operator.
 - **`state.start_delay`** is why ready Work that nothing holds hasn't started, for a Work in the extension's scopes or of its own kinds, or `null` when nothing is known to keep it back.
   `code` is the host's own code for what kept its last start back, such as those under [Waiting for a slot](../execution-scheduling/#waiting-for-a-slot), or `scope_inactive`.

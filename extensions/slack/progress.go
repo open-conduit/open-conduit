@@ -769,6 +769,8 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 		pl.title = "Waiting for a runner"
 	case v.held != nil && v.held.Kind == inproc.HoldOutage:
 		pl.title = clipRunes("Waiting: "+v.held.Detail, 150)
+	case v.held != nil && v.held.Kind == inproc.HoldSecret:
+		pl.title = "Waiting for a secret to be stored"
 	case v.held != nil:
 		pl.title = "Waiting for a usage limit to lift"
 	case v.failed:

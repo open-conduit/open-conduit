@@ -48,6 +48,22 @@ func SecretCode(err error) string {
 	return ""
 }
 
+// MissingSecret returns the name of the secret nothing is stored for, when that
+// is why err's resolution failed: storing it is all that's needed. Every other
+// failure (a refusal, a store or provider that didn't answer) is something
+// waiting for a value wouldn't mend.
+func MissingSecret(err error) (name string, missing bool) {
+	var se *secretError
+	if !errors.As(err, &se) {
+		return "", false
+	}
+	switch se.code {
+	case "stored_missing", "file_missing", "env_missing", "empty", "not_found":
+		return se.name, se.name != ""
+	}
+	return "", false
+}
+
 type Keyring interface {
 	Get(service, name string) (string, error)
 }
@@ -271,6 +287,9 @@ func (r *Resolver) ProviderOf(ctx context.Context, ref string) string {
 
 // fromFile is the value the secrets file holds under name, or a safe code.
 func (r *Resolver) fromFile(name string) (string, string) {
+	if _, err := os.Lstat(r.SecretsFile); r.SecretsFile != "" && errors.Is(err, fs.ErrNotExist) {
+		return "", "file_missing" // storing the first value makes the file
+	}
 	data, err := ReadFile(r.SecretsFile)
 	if err != nil || r.SecretsFile == "" {
 		return "", "file_unavailable"

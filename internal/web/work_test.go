@@ -375,6 +375,7 @@ func TestRefusedRunShown(t *testing.T) {
 		refused, retry    bool
 	}{
 		"no_capacity": {"No runner was free, so it waited for one.", "Not started: no runner was free. The Work waits for one and is tried again", true, false},
+		"no_secret":   {"A secret it needs wasn't stored, so it waited for it.", "Not started: a secret it needs wasn't stored. The Work waits for it and starts by itself", true, false},
 		"cancelled":   {"Cancelled", "Cancelled", false, true},
 	} {
 		r := turnRun(1, "cancelled", time.Hour, 2*time.Hour)

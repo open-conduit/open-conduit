@@ -476,7 +476,7 @@ Extension entry `config`:
 | `branch_pattern` | `^agent/issue-(\d+)$` |  |
 | `preview_pattern` | `deploy-preview` |  |
 | `projection` |  | disabled, verify_seconds (default 900), dry_run |
-| `failure_comment` |  | the comment left on an issue or pull request when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none |
+| `failure_comment` |  | the comment left on an issue or pull request when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the one that says it waits for a secret that isn't stored yet |
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the repository webhook at the listener's public URL (needs admin) |
 | `base_branch` |  |  |
@@ -548,7 +548,7 @@ Extension entry `config`:
 | `closed_horizon_hours` | `168` | how long closed issues stay observed |
 | `reconcile_seconds` |  | this entry's reconcile interval, up to closed_horizon_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer |
 | `projection` |  | disabled, verify_seconds (default 900), dry_run |
-| `failure_comment` |  | the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none |
+| `failure_comment` |  | the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the one that says it waits for a secret that isn't stored yet |
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the service webhook at the listener's public URL (needs admin) |
 | `projects` |  | Required. project keys (PROJ) |
@@ -591,7 +591,7 @@ Extension entry `config`:
 | `closed_horizon_hours` | `168` | how long closed issues stay observed |
 | `reconcile_seconds` |  | this entry's reconcile interval, up to closed_horizon_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer |
 | `projection` |  | disabled, verify_seconds (default 900), dry_run |
-| `failure_comment` |  | the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none |
+| `failure_comment` |  | the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the one that says it waits for a secret that isn't stored yet |
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the service webhook at the listener's public URL (needs admin) |
 | `teams` |  | Required. team keys (ENG) |
@@ -808,7 +808,7 @@ Extension entry `config`:
 | `request_messages` |  | {"enabled": true}: a direct message to each Slack person a request names as a responder, with its buttons, changed to the result once it settles |
 | `uploads` |  | turns slack.upload on: {max_bytes (default and at most 1 GiB, what Slack takes), media_types: ["image/png", "image/*" or "*/*"]}, checked before anything is sent |
 | `feedback` |  | {"enabled": true, "bindings": ["…"]}: thumbs up and down below replies, of the bindings listed or of every binding |
-| `failure_replies` |  | {"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one reply in the thread for a person's message whose run failed and isn't retried within a minute, by the failure's reason, else text; or waits on a usage limit (usage_limit), a service that isn't answering (provider_unavailable) or a runner refused with a reason code (that code). {resets_at} is when that ends, in the reader's time zone |
+| `failure_replies` |  | {"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one reply in the thread for a person's message whose run failed and isn't retried within a minute, by the failure's reason, else text; or waits on a usage limit (usage_limit), a secret (secret_unavailable), an outage (provider_unavailable) or a runner refused by code (that code). {resets_at} is when that ends, in the reader's time zone |
 | `child_requests` | `false` | true shows the requests of a conversation's child Work (an approval, a question) in its thread, with buttons when a Slack person may answer |
 
 ### Amazon SNS (`sns`)

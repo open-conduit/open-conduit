@@ -38,13 +38,15 @@ type Hold struct {
 	// beyond its scope's admission limit, "capacity" (HoldKindCapacity) for
 	// Work whose container provider had no room, "usage_limit"
 	// (HoldKindUsageLimit) for Work whose account is at its usage limit,
-	// "outage" (HoldKindOutage) for Work a service it needs didn't answer. ""
-	// is an operator's hold or a blocked wait's.
+	// "outage" (HoldKindOutage) for Work a service it needs didn't answer,
+	// "secret" (HoldKindSecret) for Work whose binding needs a secret that
+	// isn't stored. "" is an operator's hold or a blocked wait's.
 	Kind string `json:"kind,omitempty"`
-	// Limit is what a usage-limit hold waits for, and Outage what an outage
-	// hold does.
+	// Limit is what a usage-limit hold waits for, Outage what an outage hold
+	// does and Secret what a secret hold does.
 	Limit  *LimitHold  `json:"limit,omitempty"`
 	Outage *OutageHold `json:"outage,omitempty"`
+	Secret *SecretHold `json:"secret,omitempty"`
 	// Capacity is what a capacity hold waits for; nil on one an earlier
 	// version placed.
 	Capacity *CapacityHold `json:"capacity,omitempty"`
@@ -68,6 +70,26 @@ func (h Hold) waitsOn(executor string, a extension.Account) bool {
 		return h.Outage.Executor == executor && h.Outage.AccountID == a.ID
 	}
 	return h.Limit != nil && h.Limit.Executor == executor && h.Limit.AccountID == a.ID && h.Limit.RunClass == a.Class
+}
+
+// endInTx ends h, the usage-limit, outage or secret hold on w, for reason, and
+// reports whether h is one: those the runtime ends by itself, so an operator
+// who holds or moves the Work meanwhile takes their place.
+func (h Hold) endInTx(tx storage.Tx, now time.Time, w domain.Work, reason string) (bool, error) {
+	switch h.Kind {
+	case HoldKindUsageLimit:
+		return true, endLimitHoldInTx(tx, now, w, h, reason)
+	case HoldKindOutage:
+		return true, endOutageHoldInTx(tx, now, w, h, reason)
+	case HoldKindSecret:
+		return true, endSecretHoldInTx(tx, now, w, h, reason)
+	}
+	return false, nil
+}
+
+// endsItself reports whether h is one endInTx ends.
+func (h Hold) endsItself() bool {
+	return h.Kind == HoldKindUsageLimit || h.Kind == HoldKindOutage || h.Kind == HoldKindSecret
 }
 
 // HoldInTx returns a Work's operator hold, if any.
@@ -161,10 +183,11 @@ func noLiveAttempt(tx storage.Tx, work domain.ID, allowParked bool) error {
 // scope. The control Event records the binding, the previous bindings and the
 // scheduler's current configuration generation.
 //
-// Work held at a usage limit or for an outage is rebound to carry on elsewhere,
-// so its hold ends with the move and it starts: the new binding's account is
-// asked about its own. A parked attempt of it that was about to resume ends, and
-// what woke it starts the first attempt on the new binding.
+// Work held at a usage limit, for an outage or for a secret is rebound to carry
+// on elsewhere, so its hold ends with the move and it starts: the new binding's
+// account and secrets are asked about as its own. A parked attempt of it that was
+// about to resume ends, and what woke it starts the first attempt on the new
+// binding.
 func (c *Control) Rebind(ctx context.Context, workID domain.ID, expected domain.Revision, binding, reason, key string) (event domain.ID, err error) {
 	if !validDelivery(key) || binding == "" {
 		return "", storage.ErrInvalid
@@ -193,8 +216,8 @@ func (c *Control) Rebind(ctx context.Context, workID domain.ID, expected domain.
 		if e != nil {
 			return e
 		}
-		limited, away := held && h.Kind == HoldKindUsageLimit, held && h.Kind == HoldKindOutage
-		if e = noLiveAttempt(tx, w.ID, limited || away); e != nil {
+		carriesOn := held && h.endsItself()
+		if e = noLiveAttempt(tx, w.ID, carriesOn); e != nil {
 			return e
 		}
 		if _, e = effectiveBinding(tx, w.ScopeID, binding); e != nil {
@@ -242,14 +265,12 @@ func (c *Control) Rebind(ctx context.Context, workID domain.ID, expected domain.
 		} else if !errors.Is(er, storage.ErrNotFound) {
 			return er
 		}
-		if limited || away {
+		if carriesOn {
 			if e = retireParkedInTx(tx, w.ID, event); e != nil {
 				return e
 			}
-			if away {
-				return endOutageHoldInTx(tx, c.now(), w, h, "Moved to "+binding+".")
-			}
-			return endLimitHoldInTx(tx, c.now(), w, h, "Moved to "+binding+".")
+			_, e = h.endInTx(tx, c.now(), w, "Moved to "+binding+".")
+			return e
 		}
 		// Advance the revision so a concurrent control sees the change.
 		return tx.PutWork(w, w.Revision)
@@ -311,20 +332,16 @@ func (c *Control) HoldWork(ctx context.Context, workID domain.ID, expected domai
 		}
 		if h, held, e := HoldInTx(tx, w.ID); e != nil {
 			return e
-		} else if held && (h.Kind == HoldKindUsageLimit || h.Kind == HoldKindOutage) {
-			// That one ends by itself, which this one must not.
-			end := endLimitHoldInTx
-			if h.Kind == HoldKindOutage {
-				end = endOutageHoldInTx
-			}
-			if e = end(tx, c.now(), w, h, "An operator holds it now."); e != nil {
+		} else if held {
+			// One that ends by itself gives way to this one, which must not.
+			if ended, e := h.endInTx(tx, c.now(), w, "An operator holds it now."); e != nil {
 				return e
+			} else if !ended {
+				return ErrHeld
 			}
 			if w, e = tx.Work(workID); e != nil {
 				return e
 			}
-		} else if held {
-			return ErrHeld
 		}
 		if e = noLiveAttempt(tx, w.ID, true); e != nil {
 			return e

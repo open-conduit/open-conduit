@@ -149,8 +149,9 @@ type wireHold struct {
 	At      string `json:"at"`
 	// Kind is what placed a hold no person did: "budget", "gate",
 	// "admission", "capacity", "usage_limit" for Work whose account is at its
-	// usage limit, or "outage" for Work that a service it can't run without
-	// didn't answer.
+	// usage limit, "outage" for Work that a service it can't run without
+	// didn't answer, or "secret" for Work whose binding needs a secret that
+	// isn't stored yet, which Reason names.
 	Kind string `json:"kind,omitempty"`
 	// Until is when Work held at a usage limit is next tried by itself, or,
 	// for an outage, when one of the Work held for it is, past while one is

@@ -369,6 +369,9 @@ func (m rowMaker) stretches(t turnInfo, types map[string]string, waits []client.
 	case t.NoCapacity():
 		last.Refused, last.until = true, "a runner is free"
 		last.Summary = "No runner was free, so it waited for one."
+	case t.NoSecret():
+		last.Refused, last.until = true, "the secret is stored"
+		last.Summary = "A secret it needs wasn't stored, so it waited for it."
 	case t.UsageLimited():
 		last.Refused, last.until = true, "the usage limit lifts"
 		last.Summary = "Stopped at the account's usage limit. It carries on once that lifts."

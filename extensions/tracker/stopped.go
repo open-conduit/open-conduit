@@ -175,9 +175,63 @@ func (p *Projector) settleFailures(ctx context.Context, items []projected, res *
 	}
 }
 
+// waitingPrefix starts the IDs of the comments that say what Work waits for.
+const waitingPrefix = "waiting/"
+
+// WaitingNotice follows what a comment says the agent waits for.
+const WaitingNotice = " I'll carry on by myself once it is."
+
+// mayWait reports whether a secret may be what keeps w, whose attempts are xs
+// (in order), from starting: a launch without one gives its claim back, which
+// leaves the attempt cancelled, or parked as it was (runtime.ErrSecretHeld). It
+// keeps a pass from asking the host about all the Work that is only idle.
+func mayWait(w domain.Work, xs []domain.Execution) bool {
+	if w.State != domain.WorkReady || len(xs) == 0 {
+		return false
+	}
+	last := xs[len(xs)-1].State
+	return last == domain.ExecutionCancelled || last == domain.ExecutionParked
+}
+
+// settleWaits adds, to each of items that waits for a secret somebody has yet
+// to store (issue #1823), the comment that says so, where a run that failed on
+// it would have had one. It names the secret, as the config does: that is what
+// has to be stored, and a name the config chose holds no value or address. The
+// comment is one for the Work and the secret, so Work held again for the same
+// one says nothing more.
+func (p *Projector) settleWaits(ctx context.Context, items []projected, read pass, res *ProjectionResult, unsettled map[domain.ID]bool) {
+	if p.o.Hold == nil || !read.comments {
+		return
+	}
+	for i := range items {
+		item := &items[i]
+		if !item.mayWait {
+			continue
+		}
+		h, held, err := p.o.Hold(ctx, item.work.ID)
+		if err = unsupported(err); err != nil {
+			res.Codes = append(res.Codes, "hold:"+ErrorCode(err))
+			unsettled[item.work.ID] = true
+			continue
+		}
+		if !held || h.Kind != inproc.HoldSecret || h.At.Before(read.commented) {
+			continue
+		}
+		item.intents = append(item.intents, Intent{ID: waitingPrefix + string(item.work.ID) + "/" + digest(h.Reason)[:16], Work: item.work.ID, Issue: item.issue, Body: h.Reason + WaitingNotice, Waiting: true})
+	}
+}
+
 // overtaken reports whether it says that Work stopped which has started again
-// since, so that saying so now would be wrong.
+// since, or waits for what it no longer does, so that saying so now would be
+// wrong.
 func (p *Projector) overtaken(ctx context.Context, it OutboxItem) (bool, error) {
+	if it.Waiting {
+		if p.o.Hold == nil {
+			return false, nil
+		}
+		h, held, err := p.o.Hold(ctx, it.Work)
+		return !held || h.Kind != inproc.HoldSecret || h.Reason+WaitingNotice != it.Body, err
+	}
 	var w domain.Work
 	if err := p.transact(ctx, func(tx storage.Tx) error {
 		var err error

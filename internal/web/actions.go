@@ -65,10 +65,10 @@ func controls(w workView, pinned string) []control {
 	terminal := !w.Open()
 	last := w.Last()
 	// RetryWork needs ready Work with retry state (a failure, or an
-	// operator's cancellation of a turn) and every attempt ended. A run no
-	// runner was free for, or a usage limit or an outage stopped, leaves none:
-	// releasing its hold tries again.
-	retryable := w.State == "ready" && live == nil && parked == nil && last != nil && (last.Retry != nil || last.State == "failed" && !last.CarriesOn() || last.State == "cancelled" && !last.NoCapacity())
+	// operator's cancellation of a turn) and every attempt ended. A run that
+	// never started, for want of a runner or a secret, or that a usage limit or
+	// an outage stopped, leaves none: releasing its hold tries again.
+	retryable := w.State == "ready" && live == nil && parked == nil && last != nil && (last.Retry != nil || last.State == "failed" && !last.CarriesOn() || last.State == "cancelled" && !last.NotStarted())
 	retry := control{ID: "retry", Label: "Run again", Enabled: retryable && pinned == ""}
 	switch {
 	case terminal:
