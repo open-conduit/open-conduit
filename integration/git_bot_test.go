@@ -64,6 +64,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","ses
 type gitBotLab struct {
 	t                  *testing.T
 	root, bare, bin    string
+	listener           string // GitHub's loopback address
 	gitconfig, remote  string
 	fake               *githubtest.Server
 	tools, ownerTools  *gh.Tools
@@ -74,6 +75,8 @@ type gitBotLab struct {
 	// github-reviewer connection a binding may name, with git "bot".
 	reviewerLogin, reviewerEmail string
 	connections                  sync.Map // execution → the connection its binding names
+	// resource is the git resource every execution's binding has, if any.
+	resource *extension.BindingResource
 	// scope is the Work's as the config has it now (lists), and gitAsked what
 	// GitHub's git service was asked, as "<path> <service>".
 	scope    atomic.Pointer[domain.Scope]
@@ -94,6 +97,17 @@ func newGitBotLab(t *testing.T, root string) *gitBotLab {
 // newGitBotLabWith is newGitBotLab with more of the repository entry's
 // config (",\"projection\":{...}").
 func newGitBotLabWith(t *testing.T, root, entry string) *gitBotLab {
+	t.Helper()
+	return newGitBotLabAt(t, root, entry, "", domain.Work{ID: "work", ScopeID: "scope", CorrelationKeys: []domain.CorrelationKey{{Source: gitBotNS, ExternalID: gh.IssueKey(3, "")}}})
+}
+
+// gitBotNS is the namespace of the lab's entry, for octo/widgets in "scope".
+const gitBotNS = "github/github.com/octo/widgets"
+
+// newGitBotLabAt is newGitBotLabWith for work, with GitHub at host: its
+// loopback address when "", or example.com, where the test server's own client
+// reaches it.
+func newGitBotLabAt(t *testing.T, root, entry, host string, work domain.Work) *gitBotLab {
 	t.Helper()
 	l := &gitBotLab{t: t, root: root, bare: filepath.Join(root, "github"), bin: filepath.Join(root, "bin"), gitconfig: filepath.Join(root, "gitconfig"),
 		ownerName: "Owner", ownerMail: "owner@example.com"}
@@ -147,34 +161,44 @@ func newGitBotLabWith(t *testing.T, root, entry string) *gitBotLab {
 		gitHTTP.ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	host := strings.TrimPrefix(srv.URL, "https://")
-	l.remote = srv.URL + "/octo/widgets.git"
+	if host == "" {
+		host = strings.TrimPrefix(srv.URL, "https://")
+	}
+	web := "https://" + host
+	l.listener, l.remote = srv.Listener.Addr().String(), web+"/octo/widgets.git"
 	l.botLogin, l.botEmail = login, fmt.Sprintf("%d+%s@users.noreply.%s", id, login, host)
 	_, rlogin, rid := githubtest.AppBot("44")
 	l.reviewerLogin, l.reviewerEmail = rlogin, fmt.Sprintf("%d+%s@users.noreply.%s", rid, rlogin, host)
 
 	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	const ns = "github/github.com/octo/widgets"
-	settings, err := gh.ParseExtension([]byte(`{"namespace":"`+ns+`","scope":"scope","repo":"octo/widgets"`+entry+`}`), nil)
+	settings, err := gh.ParseExtension([]byte(`{"namespace":"`+gitBotNS+`","scope":"scope","repo":"octo/widgets"`+entry+`}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.work = domain.Work{ID: "work", ScopeID: "scope", CorrelationKeys: []domain.CorrelationKey{{Source: ns, ExternalID: gh.IssueKey(3, "")}}}
+	l.work = work
 	secrets := func(_ context.Context, name string) (string, error) {
 		if name == gh.SecretToken {
 			return "pat", nil
 		}
 		return keyPEM, nil
 	}
-	// A binding may name github-reviewer, App 44 with git "bot".
+	config := func(git string) string {
+		return `{"api_url":"` + web + `/api/v3","auth":"token","bot_app_id":"43","git":"` + git + `"}`
+	}
+	// A binding may name github-reviewer, App 44 with git "bot", and in another
+	// scope than the entry's its connection.
 	writers := gh.NewWriters(func(scope domain.ID, id string) (json.RawMessage, gh.SecretFunc, bool) {
-		if scope != "scope" || id != "github-reviewer" {
-			return nil, nil, false
+		switch {
+		case scope == "scope" && id == "github-reviewer":
+			return json.RawMessage(`{"api_url":"` + web + `/api/v3","auth":"app","app_id":"44","git":"bot"}`), secrets, true
+		case scope != "scope" && id == "github":
+			return json.RawMessage(config(gh.GitBot)), secrets, true
 		}
-		return json.RawMessage(`{"api_url":"` + srv.URL + `/api/v3","auth":"app","app_id":"44","git":"bot"}`), secrets, true
+		return nil, nil, false
 	}, l.fake.Now)
+	writers.UseHTTP(srv.Client())
 	tools := func(git string) *gh.Tools {
-		conn, err := gh.ParseConnection([]byte(`{"api_url":"` + srv.URL + `/api/v3","auth":"token","bot_app_id":"43","git":"` + git + `"}`))
+		conn, err := gh.ParseConnection([]byte(config(git)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,11 +224,7 @@ func newGitBotLabWith(t *testing.T, root, entry string) *gitBotLab {
 	// git transport, which signs git in with what it answers.
 	transport := management.NewGitTransport(srv.Client().Transport, l.fake.Now)
 	l.endpoints, err = management.NewEndpoints(nil, filepath.Join(root, "state"), filepath.Join(root, "s"), func(exec domain.ID) http.Handler {
-		git := transport.Handler(exec, testGitBelt{exec: exec, ops: ops, valid: func(token string) bool { return token == "belt-"+string(exec) }, connection: func() string {
-			conn, _ := l.connections.Load(exec)
-			connection, _ := conn.(string)
-			return connection
-		}})
+		git := transport.Handler(exec, testGitBelt{exec: exec, ops: ops, valid: func(token string) bool { return token == "belt-"+string(exec) }, authority: l.authority})
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/v1/toolbelt/git") {
 				git.ServeHTTP(w, r)
@@ -226,9 +246,7 @@ func newGitBotLabWith(t *testing.T, root, entry string) *gitBotLab {
 				fmt.Fprint(w, `{"error":{"code":"unauthorized","message":"execution authority rejected"}}`)
 				return
 			}
-			conn, _ := l.connections.Load(exec)
-			connection, _ := conn.(string)
-			out, err := op.Handler(r.Context(), extension.Authority{ScopeID: "scope", WorkID: "work", ExecutionID: exec, Connection: connection}, domain.Payload{Schema: call.Input.Schema, Data: call.Input.Data})
+			out, err := op.Handler(r.Context(), l.authority(exec), domain.Payload{Schema: call.Input.Schema, Data: call.Input.Data})
 			var refused *extension.OperationError
 			if errors.As(err, &refused) {
 				w.WriteHeader(http.StatusConflict)
@@ -249,15 +267,22 @@ func newGitBotLabWith(t *testing.T, root, entry string) *gitBotLab {
 	return l
 }
 
+// authority is what the host gives an operation that exec calls.
+func (l *gitBotLab) authority(exec domain.ID) extension.Authority {
+	conn, _ := l.connections.Load(exec)
+	connection, _ := conn.(string)
+	return extension.Authority{ScopeID: l.work.ScopeID, WorkID: l.work.ID, ExecutionID: exec, Connection: connection, Resource: l.resource}
+}
+
 // testGitBelt is an execution's toolbelt as the git transport asks it:
 // the operations serving git.credential, granted to the execution's token
 // while valid says it is live, called as the host calls them, with the
-// connection the execution's binding names.
+// authority of the execution's binding (of a plain one when nil).
 type testGitBelt struct {
-	exec       domain.ID
-	ops        map[string]extension.Operation
-	valid      func(token string) bool
-	connection func() string
+	exec      domain.ID
+	ops       map[string]extension.Operation
+	valid     func(token string) bool
+	authority func(exec domain.ID) extension.Authority
 }
 
 func (b testGitBelt) Serving(_ context.Context, token string, exec domain.ID, capability string) ([]string, error) {
@@ -278,11 +303,11 @@ func (b testGitBelt) CallRequest(ctx context.Context, token, _ string, c extensi
 	if !ok || !b.valid(token) || c.Capability != op.Serves {
 		return extension.ToolResult{}, extension.ErrUnauthorized
 	}
-	connection := ""
-	if b.connection != nil {
-		connection = b.connection()
+	a := extension.Authority{ScopeID: "scope", WorkID: "work", ExecutionID: b.exec}
+	if b.authority != nil {
+		a = b.authority(b.exec)
 	}
-	out, err := op.Handler(ctx, extension.Authority{ScopeID: "scope", WorkID: "work", ExecutionID: b.exec, Connection: connection}, c.Input)
+	out, err := op.Handler(ctx, a, c.Input)
 	return extension.ToolResult{Output: out}, err
 }
 

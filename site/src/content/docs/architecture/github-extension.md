@@ -114,9 +114,10 @@ With `git` `bot`:
 - **A token is narrow and short-lived.**
   It covers one repository, with `contents: write`, what the run's granted operations need and any `git_permissions` you add, and is revoked when the segment ends.
   It is handed out once GitHub's git service accepts it for push, because a new token can be refused for a few seconds.
-- **Other repositories are read only if the entry lists them.**
+- **Other repositories are read only if the repository's entry lists them.**
   `read_repos` (`["acme/shared"]`) lets any Work of the entry fetch a private submodule or dependency, by its `https` or SSH address.
   Without an issue or PR of its own, Work may read what any entry in its scope lists.
+  For a repository [only its binding grants](../engineering-tools/#which-repositories-a-work-may-use), it may read what the entries that register that repository on the binding's connection list, in whichever scope they are.
   - The token is for that one repository, with `contents: read` whatever else the run's own has, and the host refuses pushes as well.
     The App must be installed on each repository, and a broker must allow it.
   - It is empty by default, because someone who can start an agent here may not be allowed to see the other repository, and the agent could show them its code.

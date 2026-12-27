@@ -205,6 +205,105 @@ func TestRunEnvironmentReadRepos(t *testing.T) {
 	}
 }
 
+// TestGrantedRepositoryReadRepos: Work whose repository only its binding
+// grants reads what read_repos lists for that repository on the entry that
+// registers it, in another scope, on the binding's connection: with a token for
+// the listed repository alone that can only read, its pushes refused, revoked
+// with the run, and refused at the next ask once it is off the list. Its SSH
+// address goes through the transport. What isn't listed gets nothing, and the
+// reason names the entry to add it to. Negative controls: a binding that grants
+// another repository, or the same one on another connection, has nothing of the
+// list, and nor has one whose repository no entry registers.
+func TestGrantedRepositoryReadRepos(t *testing.T) {
+	const hint = "octo/shared isn't a repository this run may use"
+	l := newGrantLab(t)
+	l.fake.InstallOn("octo/shared")
+	web := binding{"github", "https://github.com/octo/widgets.git"}
+	entry := func(repo string) gh.Source {
+		s, err := gh.ParseExtension([]byte(`{"namespace":"github/github.com/`+repo+`","scope":"web","repo":"`+repo+`"}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, _ := gh.ParseConnection([]byte(`{"auth":"app","app_id":"42","git":"bot"}`))
+		client, err := gh.NewClient(cfg, func(context.Context, string) (string, error) { return "", nil }, gh.ClientOptions{Now: l.fake.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gh.Source{Settings: s, Connection: "github", Client: client}
+	}
+	var sources []gh.Source
+	l.opts.Sources = func() []gh.Source { return sources }
+	l = l.as(t, l.work)
+	lists := func(repos ...string) {
+		type x = map[string]any
+		data, _ := json.Marshal(x{"extensions": []x{{"type": gh.Type, "config": x{"namespace": "github/github.com/" + repo, "scope": "web", "repo": repo, "read_repos": repos}}}})
+		l.kv.scope = &domain.Scope{ID: "web", Config: domain.Payload{Data: data}}
+	}
+	ask := func(b binding, in string) credential {
+		t.Helper()
+		out, err := l.ops[gh.OpGitCredential].Handler(context.Background(), b.authority(l.work.ID, "x/1"), domain.Payload{Data: json.RawMessage(in)})
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		return credentialOf(t, out)
+	}
+	overSSH := func(b binding) (n int) {
+		t.Helper()
+		env, err := l.tools.RunEnvironment(context.Background(), extension.RunEnvironmentRequest{Owner: extension.ResourceOwner{ScopeID: "eng", WorkID: l.work.ID, ExecutionID: "x/1"}, Connection: b.connection, Resource: b.authority(l.work.ID, "x/1").Resource})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range env {
+			if strings.HasSuffix(v, "git@github.com:octo/shared") || strings.HasSuffix(v, "git@github.com/octo/shared") {
+				n++
+			}
+		}
+		return n
+	}
+	none := func(name string, b binding, why string) {
+		t.Helper()
+		for _, in := range []string{gitShared, gitSharedSSH} {
+			if cred := ask(b, in); cred.Password != "" || !strings.Contains(cred.NoCredential, hint) || !strings.Contains(cred.NoCredential, "add octo/shared to read_repos on "+why) {
+				t.Errorf("%s, %s: %+v, want no credential, and to add it on %s", name, in, cred, why)
+			}
+		}
+		if n := overSSH(b); n != 0 {
+			t.Errorf("%s: %d of octo/shared's SSH addresses go through the transport", name, n)
+		}
+	}
+
+	lists("octo/shared")
+	none("no entry", web, "a github entry for octo/widgets on connection github (there is none)")
+
+	sources = []gh.Source{entry("octo/gadgets"), entry(repo)}
+	cred := ask(web, gitShared)
+	if scope, _ := l.fake.Scope(cred.Password); !sameScope(scope, readShared) || !strings.Contains(cred.PushRefused, "octo/shared is only for reading") {
+		t.Errorf("listed: %+v minted for %+v, want %+v and its pushes refused", cred, scope, readShared)
+	}
+	if ssh := ask(web, gitSharedSSH); ssh.Password != cred.Password || ssh.URL != "https://github.com/octo/shared.git" {
+		t.Errorf("over SSH: %+v", ssh)
+	}
+	if n := overSSH(web); n != 2 {
+		t.Errorf("%d of octo/shared's SSH addresses go through the transport, want both", n)
+	}
+	// Its own repository is still written to.
+	if own := ask(web, gitOwn); own.Password == cred.Password || own.PushRefused != "" {
+		t.Errorf("own repository: %+v", own)
+	}
+
+	none("another repository", binding{"github", "https://github.com/octo/tools.git"}, "a github entry for octo/tools on connection github (there is none)")
+	none("another connection", binding{"github-other", web.repository}, "a github entry for octo/widgets on connection github-other (there is none)")
+
+	lists()
+	none("off the list", web, "the github entry for octo/widgets in project web")
+	if err := l.tools.RevokeGitTokens(context.Background(), "x/1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, live := l.fake.Scope(cred.Password); live {
+		t.Error("octo/shared's token outlived the run")
+	}
+}
+
 // TestReadReposNeedNoRestart: a changed read_repos doesn't make the registered
 // entry wait for a restart, since each use reads the stored config. Any other
 // change still does: negative control.

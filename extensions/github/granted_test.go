@@ -22,7 +22,7 @@ import (
 
 // grantLab is a Slack thread's Work in scope eng, the tools over the
 // scope's entries (none unless entries names them) and a GitHub App
-// connection `github` its binding may act as.
+// connection `github` its binding may act as, or `github-other`, the same.
 type grantLab struct {
 	fake  *githubtest.Server
 	kv    *kvStore
@@ -76,9 +76,10 @@ func newGrantLabWith(t *testing.T, dryRun bool, entries ...string) *grantLab {
 	to, _ := url.Parse(fake.URL)
 	httpc := &http.Client{Transport: apiOnly{to}}
 	conns := map[string]string{
-		"github":     `{"auth":"app","app_id":"42","git":"bot"}`,
-		"github-ghe": `{"api_url":"https://ghe.example/api/v3","auth":"app","app_id":"42"}`,
-		"slack":      `{}`,
+		"github":       `{"auth":"app","app_id":"42","git":"bot"}`,
+		"github-other": `{"auth":"app","app_id":"42","git":"bot"}`,
+		"github-ghe":   `{"api_url":"https://ghe.example/api/v3","auth":"app","app_id":"42"}`,
+		"slack":        `{}`,
 	}
 	writers := gh.NewWriters(func(scope domain.ID, id string) (json.RawMessage, gh.SecretFunc, bool) {
 		c, ok := conns[id]

@@ -29,6 +29,8 @@ type kvStore struct {
 	mu   sync.Mutex
 	work domain.Work
 	kv   map[string][]byte
+	// scope is a scope as the config has it now, if any.
+	scope *domain.Scope
 }
 
 func (s *kvStore) Transact(ctx context.Context, _ storage.Guard, fn func(storage.Tx) error) error {
@@ -105,7 +107,12 @@ func (t *kvTx) WorkByCorrelation(k domain.CorrelationKey) (domain.Work, error) {
 	return t.s.work, nil
 }
 
-func (t *kvTx) Scope(domain.ID) (domain.Scope, error) { return domain.Scope{}, storage.ErrNotFound }
+func (t *kvTx) Scope(id domain.ID) (domain.Scope, error) {
+	if t.s.scope == nil || id != t.s.scope.ID {
+		return domain.Scope{}, storage.ErrNotFound
+	}
+	return *t.s.scope, nil
+}
 
 func (t *kvTx) QueryEvents(storage.EventQuery) ([]domain.AcceptedEvent, error) { return nil, nil }
 
