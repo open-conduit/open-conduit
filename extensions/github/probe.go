@@ -17,12 +17,13 @@ import (
 const maxProbeRepos = 200
 
 // Probes are the extension's probes for setup sessions: `github.accounts`
-// (who gh, or a connection, is signed in as) and `github.repos` (an owner's
-// repositories). Without a `connection` argument they run gh on the daemon's
-// machine. With one they read through that applied connection, which the
-// host grants only to a scope authorized for it, so a daemon with no gh can
-// answer. Gh runs gh with args and returns its standard output (exec, unless
-// set in tests); HTTP is the connection client's transport (tests).
+// (who gh, or a connection, is signed in as), `github.repos` (an owner's
+// repositories) and `github.issues` (how many issues a scope would pick up).
+// Without a `connection` argument they run gh on the daemon's machine. With one
+// they read through that applied connection, which the host grants only to a
+// scope authorized for it, so a daemon with no gh can answer. Gh runs gh with
+// args and returns its standard output (exec, unless set in tests); HTTP is the
+// connection client's transport (tests).
 type Probes struct {
 	Gh   func(ctx context.Context, args ...string) ([]byte, error)
 	HTTP *http.Client
@@ -181,5 +182,6 @@ func (p Probes) SetupProbes() []extension.SetupProbe {
 			Args: []extension.ProbeArg{connectionArg}, Run: p.accounts},
 		{Name: "repos", Summary: "an owner's repositories, by name (up to 200), through gh or a named connection",
 			Args: []extension.ProbeArg{{Name: "owner", Summary: "a user or organisation login", Required: true}, connectionArg}, Run: p.repos},
+		p.issuesProbe(),
 	}
 }

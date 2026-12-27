@@ -77,6 +77,72 @@ func TestSetupGuideExampleConfigValidates(t *testing.T) {
 	}
 }
 
+// The setup guide tells the owner which issues a new scope would pick up, and
+// whose, before it has the agent write one. What it says is what the code
+// does: the default labels and authors, and the fields the github extension's
+// issues probe answers.
+func TestSetupGuideSaysWhichIssuesArePickedUp(t *testing.T) {
+	g := setupPlaybook(t, "open-conduit")
+	item := func(start string) string {
+		t.Helper()
+		_, rest, ok := strings.Cut(g, "\n- "+start)
+		if !ok {
+			t.Fatalf("the guide has no item %q", start)
+		}
+		rest, _, _ = strings.Cut(rest, "\n")
+		return rest
+	}
+	says := func(where, text string, wants ...string) {
+		t.Helper()
+		for _, want := range wants {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s doesn't say %s: %s", where, want, text)
+			}
+		}
+	}
+	l := gh.DefaultLabels()
+	skip := "(`" + strings.Join(l.Skip, "`, `") + "`)"
+	says("What gets claimed", item("**What gets claimed.**"), "every skip label "+skip, "claimed label (`"+l.Claimed+"`)", "labelled `"+l.Scheduled+"`")
+	says("the labels field", item("`labels`:"), "`skip[]` "+skip, "`"+l.Claimed+"`", "`"+l.Scheduled+"`", "`"+l.Help+"`", "`"+l.Review+"`", "`"+l.Done+"`")
+	says("the admit.authors field", item("`admit.authors`:"), `["`+strings.Join(gh.DefaultAdmitAuthors, `", "`)+`"]`)
+	if strings.Contains(g, "Open Supervisor") {
+		t.Error("the guide names Open Supervisor, which its reader has never heard of")
+	}
+
+	before, _, ok := strings.Cut(g, "\n## Write the config\n")
+	_, question, asked := strings.Cut(before, "**Which issues.**")
+	if !ok || !asked {
+		t.Fatal("the guide doesn't ask which issues to pick up before it writes the config")
+	}
+	says("the question", question, "every open issue", "`--require LABEL`", `"labels": {"require": ["LABEL"]}`, "the GitHub `issues` probe", "`truncated`")
+	probes := gh.Probes{Gh: func(context.Context, ...string) ([]byte, error) { return []byte("[]"), nil }}.SetupProbes()
+	i := slices.IndexFunc(probes, func(p extension.SetupProbe) bool { return p.Name == "issues" })
+	if i < 0 {
+		t.Fatal("the github extension has no issues probe")
+	}
+	for _, a := range probes[i].Args {
+		says("the question", question, "`"+a.Name+"`")
+	}
+	res, err := probes[i].Run(context.Background(), map[string]string{"repo": "acme/web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(res.Output)
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) == 0 {
+		t.Fatalf("the probe answered %s: %v", raw, err)
+	}
+	for field := range fields {
+		says("the question", question, "`"+field+"`")
+	}
+
+	_, finish, ok := strings.Cut(g, "\n## Finish\n")
+	if !ok {
+		t.Fatal("the guide has no Finish section")
+	}
+	says("Finish", finish, "Don't start the daemon", "`open-conduit claim SCOPE#12`", "**Configuration** page", "`"+l.Claimed+"` label")
+}
+
 // The daemon's own offline validator (what `config check`, `init` and
 // `config set` use) accepts the setup guide's example and every scope shape
 // `init` writes: with a checkout, workspace-free, and with holds.
