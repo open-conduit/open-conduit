@@ -28,10 +28,12 @@ See rerun for when it doesn't.
 
 What has been said is kept in the issue, in comments HTML hides (MARK), so a
 report run twice says nothing twice. Only this script's own posts are read
-for them: anyone can comment on a public repository's issue. GitHub's docs
-don't say whether a re-run started with a workflow's own token starts this
-workflow again when it finishes, so every report also looks at how the runs
-the issue names have ended since.
+for them: anyone can comment on a public repository's issue.
+
+A re-run started with a workflow's own token does start this workflow again
+when it finishes. GitHub's docs don't say so, but both of the first two did
+(issues 1730 and 1843). In case that report fails or never starts, every
+report also looks at how the runs the issue names have ended since.
 
 It needs gh, GITHUB_REPOSITORY and a GH_TOKEN that can write issues and
 actions. --dry-run reads the same and prints what it would write.
