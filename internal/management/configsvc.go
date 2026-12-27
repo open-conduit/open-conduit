@@ -810,16 +810,15 @@ func scopesEnabled(s *config.Snapshot) map[domain.ID]bool {
 }
 
 func scopeIdle(tx storage.Tx, scope domain.ID) error {
-	works, err := tx.ListWorks()
+	works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: scope, States: storage.LiveWorkStates})
 	if err != nil {
 		return err
 	}
-	var open []domain.ID
-	for _, w := range works {
-		if w.ScopeID == scope && !w.State.Terminal() {
-			open = append(open, w.ID)
-		}
+	open := make([]domain.ID, len(works))
+	for i, w := range works {
+		open[i] = w.ID
 	}
+	slices.Sort(open)
 	if len(open) > 0 {
 		return &ScopeInUseError{Scope: scope, Work: open}
 	}
