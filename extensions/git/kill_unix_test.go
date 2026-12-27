@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -56,5 +57,42 @@ func TestKillWithinFindsProcessesByWorkingDirectory(t *testing.T) {
 	}
 	if !alive(other.Process.Pid) {
 		t.Error("a process outside the workspace was killed")
+	}
+}
+
+// A process that starts another as it is stopped leaves one that wasn't there
+// when the workspace's processes were listed, as srt does when it is stopped
+// while starting its command. That one has to go too.
+func TestKillWithinFindsWhatStartsWhileItStops(t *testing.T) {
+	path := t.TempDir()
+	parent := exec.Command("sh", "-c", `trap 'sleep 63 & echo $! > late.tmp; mv late.tmp late.pid; exit' TERM; sleep 64 & : > ready; wait`)
+	parent.Dir = path
+	if err := parent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reaped := make(chan struct{})
+	go func() { _ = parent.Wait(); close(reaped) }()
+	for deadline := time.Now().Add(30 * time.Second); !exists(filepath.Join(path, "ready")); {
+		if time.Now().After(deadline) {
+			t.Fatal("the process never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !inUse(path) {
+		t.Fatal("the process was not found in the workspace")
+	}
+	killWithin(path)
+	<-reaped
+	data, err := os.ReadFile(filepath.Join(path, "late.pid"))
+	if err != nil {
+		t.Fatal("nothing was started while the process stopped:", err)
+	}
+	late, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Kill(late, syscall.SIGKILL) }()
+	if inUse(path) {
+		t.Fatal("what the process started as it stopped is still running")
 	}
 }

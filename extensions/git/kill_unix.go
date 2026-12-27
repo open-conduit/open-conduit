@@ -42,13 +42,32 @@ func runGroup(ctx context.Context, cmd *exec.Cmd) error {
 
 func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
+// killRounds is how often killWithin looks again for what is still running, so
+// that something which keeps coming back can't hold a removal up for good.
+const killRounds = 5
+
 // killWithin stops processes left running from a workspace being removed (a
 // dev server keeps writing into it after the delete), with their descendants.
 // A process counts when the path is in its command line or its working
 // directory is inside the workspace. The caller and its ancestors are spared.
 // Removal only follows a confirmed stop of the owning execution; this is the
 // backstop for processes that escaped its process group.
+//
+// It looks again after each round, until it finds nothing: a process can start
+// another between being listed and being stopped (srt starting its command, a
+// handler for SIGTERM), and what it started outlives it.
 func killWithin(path string) {
+	for range killRounds {
+		pids := runningFrom(path)
+		if len(pids) == 0 {
+			return
+		}
+		stop(pids)
+	}
+}
+
+// runningFrom lists what killWithin stops, parents first.
+func runningFrom(path string) []int {
 	roots := map[int]bool{}
 	for _, pid := range naming(path) {
 		roots[pid] = true
@@ -57,7 +76,7 @@ func killWithin(path string) {
 		roots[pid] = true
 	}
 	if len(roots) == 0 {
-		return
+		return nil
 	}
 	parents := processTable()
 	spared := map[int]bool{}
@@ -70,6 +89,12 @@ func killWithin(path string) {
 			pids = append(pids, pid)
 		}
 	}
+	return pids
+}
+
+// stop sends each process SIGTERM, and SIGKILL to those still there after
+// killGrace.
+func stop(pids []int) {
 	for _, pid := range pids {
 		_ = syscall.Kill(pid, syscall.SIGTERM)
 	}
