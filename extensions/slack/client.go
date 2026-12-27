@@ -633,9 +633,12 @@ func (c *Client) AuthTest(ctx context.Context) (Identity, error) {
 // Self is the bot token's identity and granted scopes, read with auth.test
 // and kept for selfTTL, so a post that needs a scope is checked before it
 // is made without a call per post.
-func (c *Client) Self(ctx context.Context) (Identity, error) {
+func (c *Client) Self(ctx context.Context) (Identity, error) { return c.selfWithin(ctx, selfTTL) }
+
+// selfWithin is Self from an answer less than ttl old; 0 always asks Slack.
+func (c *Client) selfWithin(ctx context.Context, ttl time.Duration) (Identity, error) {
 	c.mu.Lock()
-	if !c.selfAt.IsZero() && c.now().Sub(c.selfAt) < selfTTL {
+	if !c.selfAt.IsZero() && c.now().Sub(c.selfAt) < ttl {
 		id := c.self
 		c.mu.Unlock()
 		return id, nil

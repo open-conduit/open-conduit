@@ -282,3 +282,50 @@ func TestRenderSaysWhenNoFileCanBeRead(t *testing.T) {
 		x.Stop()
 	}
 }
+
+// An agent is told that the app lacks files:read only while that is so: the
+// scope added between two messages, well within the time an answer is kept, has
+// the second one's file offered. An app that does lack it isn't asked about for
+// every message, nor one Slack can't answer for, and one that has it is asked
+// about no more than before.
+func TestAFileIsOfferedOnceItsScopeIsAdded(t *testing.T) {
+	now, scopes, status, asked := time.Unix(1790856000, 0), "chat:write", http.StatusOK, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		w.Header().Set("X-OAuth-Scopes", scopes)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"ok":true,"team_id":"T1","user_id":"UBOT"}`)
+	}))
+	defer srv.Close()
+	c := fileClient(t, srv.URL)
+	c.now = func() time.Time { return now }
+	x := New()
+	defer x.Stop()
+	x.sources["slack/T1"] = &source{client: c}
+	data, _ := json.Marshal(MessagePayload{Thread: "1.2", TS: "1.2", User: "UALICE", Text: "This", Files: []File{{ID: "F1", Name: "a.png"}}})
+	// message is a message with a file, after a while: whether its file is
+	// offered, and how often Slack has been asked in all.
+	message := func(name string, after time.Duration, offered bool, calls int) {
+		t.Helper()
+		now = now.Add(after)
+		text, ok := x.Render(context.Background(), domain.Event{Type: TypeMessageHuman, Source: "slack/T1", Data: domain.Payload{Schema: SchemaMessage, Data: data}})
+		if !ok || strings.Contains(text, `"file_id": "F1"`) != offered || strings.Contains(text, "lacks the files:read scope") == offered {
+			t.Errorf("%s: offered should be %v:\n%s", name, offered, text)
+		}
+		if asked != calls {
+			t.Errorf("%s: Slack was asked %d times, want %d", name, asked, calls)
+		}
+	}
+
+	message("without the scope", 0, false, 1)
+	for range 5 {
+		message("a burst without it", time.Second, false, 1)
+	}
+	message("still without it", time.Minute, false, 2)
+	status = http.StatusBadGateway
+	message("Slack can't say", time.Minute, false, 3)
+	message("so soon after that", 30*time.Second, false, 3)
+	status, scopes = http.StatusOK, "chat:write,files:read"
+	message("once it is added", time.Minute, true, 4)
+	message("with the scope", 9*time.Minute, true, 4)
+}

@@ -214,10 +214,21 @@ func (c *Client) limited(method string, h http.Header) *RateLimitError {
 	return &RateLimitError{Method: method, Until: until}
 }
 
-// lacksFiles reports whether the app's token is known to lack FilesReadScope,
-// from what Slack last said of it. A token Slack reports no scopes for may
-// have it.
-func (c *Client) lacksFiles(ctx context.Context) bool { return deniesFiles(c.identity(ctx)) }
+// deniedTTL bounds how long an agent is told that the app lacks FilesReadScope
+// without Slack being asked again (issue #1814): an agent that is told so
+// doesn't try, and sends the person to add a scope they may just have added. It
+// is less than it takes to add the scope, reinstall the app and attach a file
+// again. An app that does lack the scope costs at most one call in this time,
+// however many messages with files arrive, and one that has it costs none.
+const deniedTTL = 10 * time.Second
+
+// lacksFiles reports whether the app's token is known to lack FilesReadScope.
+// That it has the scope is taken from what Slack last said, and that it lacks
+// it only from an answer less than ttl old, or the last one when Slack can't
+// say now. A token Slack reports no scopes for may have it.
+func (c *Client) lacksFiles(ctx context.Context, ttl time.Duration) bool {
+	return deniesFiles(c.identity(ctx)) && deniesFiles(c.identityWithin(ctx, ttl))
+}
 
 func deniesFiles(id Identity) bool { return id.Scopes != nil && !id.Grants(FilesReadScope) }
 
@@ -334,14 +345,7 @@ func (t *Tools) file(ctx context.Context, b *bound, data json.RawMessage) (any, 
 	if !ok {
 		return nil, refuse("file_not_in_thread", "no message in thread %s carries file %.40q: %s lists the files of a thread this Work holds", b.thread, in.FileID, OpThread)
 	}
-	lacks := c.lacksFiles(ctx)
-	if lacks {
-		// The owner may have added the scope since Slack last said.
-		if id, err := c.readSelf(ctx); err == nil {
-			lacks = deniesFiles(id)
-		}
-	}
-	if u := t.whyUnread(c, f, lacks); u != nil {
+	if u := t.whyUnread(c, f, c.lacksFiles(ctx, 0)); u != nil {
 		return nil, refuse(u.code, "nothing was saved: %s", u.why)
 	}
 	limited, cancel := context.WithTimeout(ctx, downloadTimeout)
