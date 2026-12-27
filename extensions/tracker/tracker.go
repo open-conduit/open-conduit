@@ -210,6 +210,9 @@ var (
 	ErrUnreachable = errors.New("tracker service unreachable")
 	// ErrNotFound means the item is gone (or the connection cannot see it).
 	ErrNotFound = errors.New("tracker item not found")
+	// ErrNoStatus means an issue can't be moved to the status asked for: its
+	// workflow has none of that name, or no way there from where it is.
+	ErrNoStatus = errors.New("tracker has no way to move the issue to that status")
 	// ErrSignature means a webhook delivery failed verification; its body is
 	// never parsed or retained.
 	ErrSignature = errors.New("tracker delivery signature rejected")
@@ -263,7 +266,7 @@ func Refused(err error) bool {
 	var refused *RefusedError
 	var s *StatusError
 	switch {
-	case errors.As(err, &refused), errors.Is(err, ErrNotFound):
+	case errors.As(err, &refused), errors.Is(err, ErrNotFound), errors.Is(err, ErrNoStatus):
 		return true
 	case errors.As(err, &s):
 		return s.Status >= 400 && s.Status < 500 && s.Status != http.StatusRequestTimeout && s.Status != http.StatusTooManyRequests

@@ -749,7 +749,7 @@ func (c *Client) EditLabels(ctx context.Context, key string, add, remove []strin
 }
 
 // ErrNoTransition means the issue's workflow offers no transition to the status.
-var ErrNoTransition = errors.New("jira: no transition to that status from here")
+var ErrNoTransition = fmt.Errorf("jira: no transition to that status from here: %w", tracker.ErrNoStatus)
 
 // Transition moves the issue to the named status (by the transition's target
 // status first, else by the transition's own name).

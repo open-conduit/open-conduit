@@ -61,21 +61,26 @@ func (p *Projector) commentsSince(tx storage.Tx) (since time.Time, ok bool, err 
 	if p.o.Settings.Projection.DryRun {
 		return time.Time{}, false, nil
 	}
-	var cur changeCursor
-	found, err := p.get(tx, failuresKey, &cur)
-	switch {
-	case err != nil:
-		return time.Time{}, false, err
-	case p.o.Settings.FailureComment.Disabled:
-		if found {
+	if p.o.Settings.FailureComment.Disabled {
+		found, err := p.get(tx, failuresKey, &changeCursor{})
+		if err == nil && found {
 			err = tx.Delete(p.ns, failuresKey)
 		}
 		return time.Time{}, false, err
-	case !found:
-		cur.Since = p.o.Now().UTC()
-		err = p.put(tx, failuresKey, cur)
 	}
-	return cur.Since, err == nil, err
+	since, err = p.firstPass(tx, failuresKey)
+	return since, err == nil, err
+}
+
+// firstPass is the time of the first pass to ask under key.
+func (p *Projector) firstPass(tx storage.Tx, key string) (time.Time, error) {
+	var cur changeCursor
+	found, err := p.get(tx, key, &cur)
+	if err != nil || found {
+		return cur.Since, err
+	}
+	cur.Since = p.o.Now().UTC()
+	return cur.Since, p.put(tx, key, cur)
 }
 
 // failure is a Work's latest attempt when it failed without a status of the

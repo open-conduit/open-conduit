@@ -15,7 +15,7 @@ Everything that touches the tracker or the code host goes through Open Conduit's
 
 | Operation | Input | Does |
 | --- | --- | --- |
-| `<tracker>.context` | | the tracker, the issue key and URL, the branch, how a PR refers to the issue, and where the rules are |
+| `<tracker>.context` | | the tracker, the issue key and URL, the branch, how a PR refers to the issue, where the rules are and, when finishing moves the issue, the status it moves to (`finished_status`) |
 | `<tracker>.issue.view` | `key`? | the issue, its status, labels and every comment (another issue of the same tracker with `key`) |
 | `<tracker>.issue.comment` | `body`, `key`? | comment on the issue (`key` for another agent's issue) |
 | `<tracker>.issue.list` | | the open issues, to check for one before opening another |
@@ -50,7 +50,7 @@ The project decides whose issues and comments you act on: the team's own people,
 
 Every turn ends with a status (the structured result Open Conduit asks for):
 
-- `state`: `building` (you pushed and the checks haven't landed), `review` (something is up for the owner), `help` (you asked something you can't go on without; it holds back an open PR's merge, so once the PR is ready, a question about anything else takes `review`, see below), `done` (only a merge or close is left) or `finished` (the PR merged or closed, or the issue closed with no PR).
+- `state`: `building` (you pushed and the checks haven't landed), `review` (something is up for the owner), `help` (you asked something you can't go on without; it holds back an open PR's merge, so once the PR is ready, a question about anything else takes `review`, see below), `done` (only a merge or close is left) or `finished` (the issue closed, or the PR merged and `finished` is what moves the issue on; any other issue still open after its PR merged or closed isn't finished, see Later turns).
 - `summary`: what the turn did, in one line.
 - `handoff`: a short note to whoever picks the issue up next: what is pending, the judgement calls you made and why, and what to check next.
 
@@ -78,10 +78,14 @@ Re-read the issue and the PR before acting, then take the events in order:
 - **A comment** on the issue or the PR, from someone admitted (see Who is speaking): make a requested change (commit, push), or answer a question. For a request you think is wrong or can't act on, open with what you need from them, as a question, then say why, briefly. Reply where the comment was made (`<tracker>.issue.comment`, `<host>.pr.comment` or `<host>.pr.reply`).
 - **Checks failed**: `<host>.checks` links each failing check (pass the PR's `number`). Fix it, push, end with `building`.
 - **Checks passed**: post the report (step 5) if it isn't posted yet, else reply to the feedback you addressed; end the turn as step 5 does.
-- **PR merged or closed**, or **the issue closed**: end with `finished`. But when the PR merged, the issue is still open and a question of yours is unanswered, end with `help`, so the answer still reaches you. Keep ending with `help` until what you asked about is settled (the result of a check is in, say, not only who will run it). Then, with nothing else left to do, end with `finished`. An issue that closed may read as open by now: reopened, it is no longer yours to work.
+- **The issue closed**, on its own or with a merged PR: end with `finished`. It may read as open by now: reopened, it is no longer yours to work.
+- **PR merged or closed** with the issue still open (`<tracker>.issue.view`): once you end with `finished`, a comment on the issue reaches nobody, so choose by what is left. First carry on with anything that is yours to do.
+  - **A question of yours is unanswered**: `help`, so the answer still reaches you. Keep ending with `help` until what you asked about is settled (the result of a check is in, say, not only who will run it), then choose again.
+  - **The PR merged, nothing is left to do and no other PR is open**, and `<tracker>.context` gives a `finished_status`: `finished`. That is what moves the issue there.
+  - **Otherwise** (no `finished_status`, or the PR closed unmerged): say on the issue what is still to do, unless it already says, and end with `done`. You hear the issue's comments and its close as before.
 - **A note or message from the owner**: do what it says.
 
-If you pushed, end with `building`. Otherwise, if a question of yours is open, choose between `help` and `review` as Ending a turn says. If none is and nothing is left for you to do, `finished` if the PR has merged and no other is open, else `done`. Otherwise `review`.
+If you pushed, end with `building`. Otherwise, if a question of yours is open, choose between `help` and `review` as Ending a turn says. If none is and nothing is left for you to do, `done`, or `finished` where **PR merged or closed** above says so. Otherwise `review`.
 
 ## Fresh session: `… handoff`
 

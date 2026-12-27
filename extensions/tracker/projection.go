@@ -71,9 +71,12 @@ type projectionState struct {
 	Work       domain.ID `json:"work"`
 	Applied    string    `json:"applied"`
 	VerifiedAt time.Time `json:"verified_at"`
-	// Closed is the issue's state when the projection was last applied: a
-	// completed Work's issue is verified until it closes.
-	Closed bool `json:"closed,omitempty"`
+	// Closed is the issue's state when the projection was last applied, and
+	// LeftOpen that completed Work left the issue open: it is where the
+	// entry's transitions put it, so no move of the projector's will close it.
+	// Either settles the projection of completed Work.
+	Closed   bool `json:"closed,omitempty"`
+	LeftOpen bool `json:"left_open,omitempty"`
 	// Moved is the projector's last move of the issue, while the issue is
 	// still where that put it. It tells a close the projector made from
 	// anyone else's. It is recorded before the move, so that one whose
@@ -92,6 +95,9 @@ type move struct {
 	Status string    `json:"status"`
 	Target string    `json:"target,omitempty"`
 }
+
+// settled reports whether completed Work's issue is as it will stay.
+func (st projectionState) settled() bool { return st.Closed || st.LeftOpen }
 
 func sameStatus(a, b string) bool {
 	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
@@ -214,14 +220,28 @@ type projected struct {
 const MovedNotice = "The agent working on this issue has stopped: this tracker moved to another project in Open Conduit, and an agent's work can't move with it. " +
 	"A comment here won't reach an agent. To have one pick the issue up in the new project, close and reopen it."
 
+// FinishedNotice is posted once on an issue its completed Work left open.
+const FinishedNotice = "The agent's work on this issue has finished, so nothing is listening here any more: " +
+	"a comment won't reach an agent. To have an agent pick the issue up again, claim it by hand in Open Conduit, or close and reopen it."
+
+// finished is the item's intents with the notice that its completed Work left
+// the issue open. Work that completed before a version that says so
+// (pass.finishing) gets none, or an upgrade would write on every such issue.
+func (item projected) finished(read pass) []Intent {
+	if !read.notices || item.work.UpdatedAt.Before(read.finishing) {
+		return item.intents
+	}
+	return append(item.intents, Intent{ID: "finished/" + string(item.work.ID), Work: item.work.ID, Issue: item.issue, Body: FinishedNotice})
+}
+
 // project is what the item's Work projects (desired). An issue whose Work the
 // entry's move ended has no agent, so it keeps no label, and its workflow
 // status is left alone.
-func (p *Projector) project(item projected, closed bool) (labels []string, state string) {
+func (p *Projector) project(item projected, settled bool) (labels []string, state string) {
 	if item.moved {
 		return nil, ""
 	}
-	return p.desired(item, closed)
+	return p.desired(item, settled)
 }
 
 // declaration is an execution's declared turn (domain.TurnSchema): the
@@ -243,17 +263,20 @@ func (p *Projector) declaration(x *domain.Execution) (domain.TurnDeclaration, bo
 // "claimed" before any, kept while a turn runs; cancelled Work leaves the
 // workflow status alone. latest is nil while the newest attempt is live;
 // last is the newest declared status whether or not an attempt is live.
-// It assumes the issue is open.
+// It assumes the issue is open and not yet settled.
 func (p *Projector) Desired(w domain.Work, latest *domain.Execution, last string) (labels []string, state string) {
 	return p.desired(projected{work: w, latest: latest, last: last}, false)
 }
 
-// desired drops the claimed label from a completed Work's closed issue:
-// admission never claims a closed issue, and a reopening starts a new
-// generation, which is admitted with or without it.
-func (p *Projector) desired(item projected, closed bool) (labels []string, state string) {
+// desired drops the claimed label from a completed Work's issue once that is
+// settled, closed or left open: nothing hears the issue any more, so the label
+// would promise an agent who isn't there. The Work still owns the issue's
+// generation, so admission never claims it again; a reopening starts a new
+// one, which is admitted with or without the label. Until then the label keeps
+// another Open Conduit from claiming an issue that is about to close.
+func (p *Projector) desired(item projected, settled bool) (labels []string, state string) {
 	l, w, last := p.o.Settings.Labels, item.work, item.last
-	if !closed || w.State != domain.WorkCompleted {
+	if !settled || w.State != domain.WorkCompleted {
 		labels = append(labels, l.Claimed)
 	}
 	switch w.State {
@@ -292,11 +315,13 @@ func (p *Projector) desired(item projected, closed bool) (labels []string, state
 
 // worksCursor keys the projection's change cursor, the since of its next
 // read of Work (storage.LiveOrChanged), and watchPrefix the completed Work
-// whose issue was still open when last projected, which every pass reads
-// until the issue closes, whatever the cursor.
+// whose issue wasn't settled when last projected, which every pass reads
+// until it is, whatever the cursor. finishedKey keys the time from which Work
+// that leaves its issue open gets a notice.
 const (
 	worksCursor = "works/cursor"
 	watchPrefix = "watch/"
+	finishedKey = "finished/since"
 )
 
 type changeCursor struct {
@@ -305,13 +330,16 @@ type changeCursor struct {
 
 // pass is what one projection pass read: the issues to project, the Work
 // it read for them, and the cursor it read them from. commented and comments
-// are commentsSince's.
+// are commentsSince's; finishing is the first pass that could leave a
+// FinishedNotice, with notices whether this one can.
 type pass struct {
 	items     []projected
 	works     []domain.Work
 	since     time.Time
 	commented time.Time
 	comments  bool
+	finishing time.Time
+	notices   bool
 }
 
 // snapshot reads the Work of the projector's scope that is live, changed
@@ -332,6 +360,11 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 			return err
 		}
 		out.commented, out.comments = commented, comments
+		if out.notices = !p.o.Settings.Projection.DryRun; out.notices {
+			if out.finishing, err = p.firstPass(tx, finishedKey); err != nil {
+				return err
+			}
+		}
 		works, err := storage.LiveOrChanged(tx, storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope)}, cur.Since)
 		if err != nil {
 			return err
@@ -462,15 +495,15 @@ func (p *Projector) saveWorksCursor(ctx context.Context, read pass, unsettled ma
 	return p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, worksCursor, changeCursor{Since: next}) })
 }
 
-// watch keeps w on the watch list while it is completed on an issue still
-// open, and takes it off otherwise, writing only when that changes.
-func (p *Projector) watch(tx storage.Tx, w domain.Work, closed bool) error {
+// watch keeps w on the watch list while it is completed and its issue isn't
+// settled, and takes it off otherwise, writing only when that changes.
+func (p *Projector) watch(tx storage.Tx, w domain.Work, settled bool) error {
 	key := watchPrefix + string(w.ID)
 	_, err := tx.Get(p.ns, key)
 	if err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return err
 	}
-	switch want, has := w.State == domain.WorkCompleted && !closed, err == nil; {
+	switch want, has := w.State == domain.WorkCompleted && !settled, err == nil; {
 	case want && !has:
 		return tx.Put(p.ns, key, []byte("{}"))
 	case !want && has:
@@ -501,8 +534,6 @@ func (p *Projector) converge(ctx context.Context, key string, item projected, st
 		return next, false, err
 	}
 	next.Closed = !issue.Open
-	desired, state := p.project(item, next.Closed)
-	next.Applied = projectionDigest(desired, state)
 	if next.Reopening != nil {
 		h, err := p.o.Service.History(ctx, item.issue)
 		if err != nil {
@@ -513,6 +544,12 @@ func (p *Projector) converge(ctx context.Context, key string, item projected, st
 	if next.Moved != nil && (next.Moved.Work != item.work.ID || !sameStatus(next.Moved.Status, issue.Status)) {
 		next.Moved = nil
 	}
+	_, state := p.project(item, next.Closed)
+	target := p.o.Settings.Transitions[state]
+	there := target == "" || sameStatus(issue.Status, target) || next.Moved != nil && next.Moved.Target == target
+	next.LeftOpen = item.work.State == domain.WorkCompleted && !next.Closed && there
+	desired, _ := p.project(item, next.settled())
+	next.Applied = projectionDigest(desired, state)
 	l := p.o.Settings.Labels
 	managed := append([]string{l.Claimed}, l.Statuses()...)
 	var add, remove []string
@@ -533,8 +570,7 @@ func (p *Projector) converge(ctx context.Context, key string, item projected, st
 			return next, false, err
 		}
 	}
-	target := p.o.Settings.Transitions[state]
-	if target == "" || sameStatus(issue.Status, target) || next.Moved != nil && next.Moved.Target == target {
+	if there {
 		return next, false, nil
 	}
 	if next.Closed && (next.Moved == nil || item.work.State.Terminal() || item.stopped) {
@@ -565,6 +601,9 @@ func (p *Projector) converge(ctx context.Context, key string, item projected, st
 		st.Moved, st.Reopened, st.Reopening = next.Moved, next.Reopened, next.Reopening
 		return p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, key, st) })
 	}); err != nil {
+		// A move the service turned down is tried again, but until someone
+		// changes the workflow or the entry the issue stays open.
+		next.LeftOpen = item.work.State == domain.WorkCompleted && !next.Closed && Refused(err)
 		return next, false, err
 	}
 	if next.Reopening != nil {
@@ -605,7 +644,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 	p.settleFailures(ctx, items, &res, unsettled)
 	p.settleWaits(ctx, items, read, &res, unsettled)
 	budget := limit
-	for _, item := range items {
+	for i, item := range items {
 		if budget <= 0 {
 			unsettled[item.work.ID] = true
 			continue
@@ -635,24 +674,31 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			if !item.work.State.Terminal() || st.Work != item.work.ID || p.o.Settings.Projection.DryRun {
 				return nil
 			}
-			return p.watch(tx, item.work, st.Closed)
+			return p.watch(tx, item.work, st.settled())
 		}); err != nil {
 			return res, err
 		}
 		if superseded || item.leave && st.Work == item.work.ID {
 			continue
 		}
-		want := projectionDigest(p.project(item, st.Work == item.work.ID && st.Closed))
-		// Terminal Work is settled, except a completed Work whose issue is
-		// still open: it drops the claimed label once the issue closes, so
-		// it stays on the watch list until then.
-		watch := !item.work.State.Terminal() || item.work.State == domain.WorkCompleted && !st.Closed
+		if st.Work == item.work.ID && st.LeftOpen {
+			// Said when the issue was settled, unless that pass couldn't.
+			items[i].intents = item.finished(read)
+		}
+		want := projectionDigest(p.project(item, st.Work == item.work.ID && st.settled()))
+		// Terminal Work is settled, except a completed Work whose issue the
+		// projector may yet move: it drops the claimed label once that is
+		// done, so it stays on the watch list until then.
+		watch := !item.work.State.Terminal() || item.work.State == domain.WorkCompleted && !st.settled()
 		verifyDue := watch && p.o.Now().Sub(st.VerifiedAt) >= p.o.Settings.VerifyInterval
 		if st.Applied == want && st.Work == item.work.ID && !verifyDue && st.Reopening == nil {
 			continue
 		}
 		budget--
 		next, moved, err := p.converge(ctx, key, item, st)
+		if next.LeftOpen {
+			items[i].intents = item.finished(read)
+		}
 		if err != nil {
 			unsettled[item.work.ID] = true
 			if stop := fail("labels", err); stop != nil {
@@ -680,7 +726,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			if err := p.put(tx, key, next); err != nil {
 				return err
 			}
-			return p.watch(tx, item.work, next.Closed)
+			return p.watch(tx, item.work, next.settled())
 		}); err != nil {
 			return res, err
 		}

@@ -781,9 +781,10 @@ func TestTrackerClaimsAMovedIssueByItsCurrentKey(t *testing.T) {
 // Work's end projects, for Linear and Jira: a completed Work's closed issue
 // no longer reads as claimed, and is still never claimed again.
 func TestTrackerCompletedClosedIssueDropsTheClaim(t *testing.T) {
+	transitions := map[string]string{"claimed": "In Progress", "review": "In Review", "done": "Done", "finished": "Done"}
 	for name, make := range trackerKinds() {
 		t.Run(name, func(t *testing.T) {
-			e := newTrackerEnv(t, make, false)
+			e := newTrackerEnv(t, moving(make, transitions), false)
 			f := e.f
 			l := f.settings.Labels
 			done, finished, failed := f.key1, f.key2, f.key3
@@ -804,6 +805,18 @@ func TestTrackerCompletedClosedIssueDropsTheClaim(t *testing.T) {
 			end(done, domain.WorkReady, "done")
 			end(finished, domain.WorkCompleted, "finished")
 			end(failed, domain.WorkFailed, "")
+			// A later change moves the projection's change cursor past the
+			// finished Work in the pass that closes its issue (#707): the
+			// completed Work is still read, from the watch list, until its
+			// issue is seen where it was moved.
+			e.clock.Add(2 * storage.ChangeLag)
+			e.read(func(tx storage.Tx) error {
+				w, err := tx.Work(works[done])
+				if err != nil {
+					return err
+				}
+				return tx.PutWork(w, w.Revision)
+			})
 			e.converge()
 			labelled := func(key string, want ...string) {
 				t.Helper()
@@ -816,25 +829,13 @@ func TestTrackerCompletedClosedIssueDropsTheClaim(t *testing.T) {
 				}
 			}
 			labelled(done, l.Claimed, l.Status("done"))
-			// Finished while the issue is open (its PR merged, the close not
-			// yet landed): still claimed, so nobody else picks it up.
+			// That pass read the issue open: still claimed, so nobody else
+			// picks it up.
 			labelled(finished, l.Claimed)
 			labelled(failed, l.Claimed, l.Status("help"))
-			// A later change moves the projection's change cursor past the
-			// finished Work (#707): the completed Work on an open issue is
-			// still read, from the watch list, until its issue closes.
-			e.clock.Add(2 * storage.ChangeLag)
-			e.read(func(tx storage.Tx) error {
-				w, err := tx.Work(works[done])
-				if err != nil {
-					return err
-				}
-				return tx.PutWork(w, w.Revision)
-			})
 			e.converge()
-			for _, key := range []string{finished, failed} {
-				f.move(key, f.done)
-			}
+			labelled(finished)
+			f.move(failed, f.done)
 			e.reconcile(e.source)
 			e.route()
 			e.clock.Add(f.settings.VerifyInterval + time.Second)

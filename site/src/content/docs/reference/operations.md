@@ -886,7 +886,7 @@ Works Jira issues: ingests issues and comments, gives each claimed issue Work, a
 
 #### `jira.context`
 
-Show the tracker, this Work's issue and its URL, the branch to push, how a PR refers to the issue and where the rules are.
+Show the tracker, this Work's issue and its URL, the branch to push, how a PR refers to the issue, the status finishing moves the issue to and where the rules are.
 
 Takes no input.
 
@@ -929,7 +929,7 @@ Works Linear issues: ingests issues and comments, gives each claimed issue Work,
 
 #### `linear.context`
 
-Show the tracker, this Work's issue and its URL, the branch to push, how a PR refers to the issue and where the rules are.
+Show the tracker, this Work's issue and its URL, the branch to push, how a PR refers to the issue, the status finishing moves the issue to and where the rules are.
 
 Takes no input.
 
