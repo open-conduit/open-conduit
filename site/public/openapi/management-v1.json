@@ -4357,8 +4357,20 @@
           "from": {
             "type": "string"
           },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/UsageRun"
+            },
+            "type": "array"
+          },
           "to": {
             "type": "string"
+          },
+          "work": {
+            "items": {
+              "$ref": "#/components/schemas/UsageWork"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -4366,6 +4378,115 @@
           "days",
           "from",
           "to"
+        ],
+        "type": "object"
+      },
+      "UsageRun": {
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "scope_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "uses": {
+            "items": {
+              "$ref": "#/components/schemas/UsageUse"
+            },
+            "type": "array"
+          },
+          "work_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "scope_id",
+          "uses",
+          "work_id"
+        ],
+        "type": "object"
+      },
+      "UsageUse": {
+        "properties": {
+          "amounts": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "attribution": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "binding": {
+            "type": "string"
+          },
+          "executor": {
+            "type": "string"
+          },
+          "turns": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "amounts",
+          "turns"
+        ],
+        "type": "object"
+      },
+      "UsageWork": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "runs": {
+            "type": "integer"
+          },
+          "scope_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "uses": {
+            "items": {
+              "$ref": "#/components/schemas/UsageUse"
+            },
+            "type": "array"
+          },
+          "work_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runs",
+          "scope_id",
+          "uses",
+          "work_id"
         ],
         "type": "object"
       },
@@ -8478,6 +8599,15 @@
             "description": "The last UTC day, `YYYY-MM-DD` (today by default).",
             "in": "query",
             "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many of the Work, and of the runs, that cost the most in that time to list too, the dearest first (1 to 100; none by default).",
+            "in": "query",
+            "name": "top",
             "required": false,
             "schema": {
               "type": "string"

@@ -2603,7 +2603,41 @@ export interface components {
       budgets: components["schemas"]["UsageBudget"][];
       days: components["schemas"]["UsageDay"][];
       from: string;
+      runs?: components["schemas"]["UsageRun"][];
       to: string;
+      work?: components["schemas"]["UsageWork"][];
+    };
+    UsageRun: {
+      attempt?: number;
+      kind?: string;
+      ref?: string;
+      run_id: string;
+      scope_id: string;
+      state?: string;
+      title?: string;
+      uses: components["schemas"]["UsageUse"][];
+      work_id: string;
+    };
+    UsageUse: {
+      amounts: {
+        [key: string]: number;
+      };
+      attribution?: {
+        [key: string]: string;
+      };
+      binding?: string;
+      executor?: string;
+      turns: number;
+    };
+    UsageWork: {
+      kind?: string;
+      ref?: string;
+      runs: number;
+      scope_id: string;
+      state?: string;
+      title?: string;
+      uses: components["schemas"]["UsageUse"][];
+      work_id: string;
     };
     ValidateConfigRequest: {
       /** @description Any JSON value. */
@@ -4786,6 +4820,8 @@ export interface operations {
         from?: string;
         /** @description The last UTC day, `YYYY-MM-DD` (today by default). */
         to?: string;
+        /** @description How many of the Work, and of the runs, that cost the most in that time to list too, the dearest first (1 to 100; none by default). */
+        top?: string;
       };
       header?: {
         /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */

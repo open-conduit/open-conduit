@@ -38,6 +38,14 @@
   {{- with $d.Notes}}
   <div class="spend-notes">{{range .}}<p class="note">{{.}}</p>{{end}}</div>
   {{- end}}
+  {{- range $t := $d.Tops}}
+  <h2 class="section-rule">{{$t.Title}}</h2>
+  <table class="xpanel-table stack-table spend-table spend-top" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">{{$t.Head}}</th><th role="columnheader" class="spend-model">Model</th>{{template "spend-heads" $d}}</tr></thead><tbody role="rowgroup">
+  {{- range $t.Items}}
+    <tr role="row"><td role="cell" data-label="{{$t.Head}}"><div><a href="{{.Href}}">{{.Label}}</a></div></td><td role="cell" data-label="Model"><div>{{range $i, $m := .Models}}{{if $i}}, {{end}}<span>{{$m}}</span>{{end}}</div></td>{{template "spend-cells" (dict "Costs" $d.Costs "Total" .Total)}}</tr>
+  {{- end}}
+  </tbody></table>
+  {{- end}}
   <h2 class="section-rule">By {{if $d.Months}}month{{else}}day{{end}}</h2>
   <table class="xpanel-table stack-table spend-table" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">{{if $d.Months}}Month{{else}}Day{{end}}</th><th role="columnheader">Model</th>{{template "spend-heads" $d}}</tr></thead>
   {{- range $p := $d.Periods}}
