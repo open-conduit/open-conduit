@@ -343,6 +343,24 @@ func TestSummaryJudgesADurationsFileOnlyWhenThereIsOne(t *testing.T) {
 	}
 }
 
+// A run names its slowest tests, the slowest first, and no more than its limit.
+func TestARunNamesItsSlowestTests(t *testing.T) {
+	var out bytes.Buffer
+	p := &report{w: &out, measured: durations{}, walls: durations{}}
+	var want []string
+	for i := range slowestNamed + 1 {
+		name := fmt.Sprintf("Test%02d", i)
+		p.walls[name] = float64(100 - i)
+		if i < slowestNamed {
+			want = append(want, fmt.Sprintf("%s %d.0s", name, 100-i))
+		}
+	}
+	p.summary("./pkg", 0, time.Second, 1)
+	if line := "    slowest: " + strings.Join(want, ", ") + "\n"; !strings.Contains(out.String(), line) {
+		t.Errorf("the summary doesn't name exactly the slowest %d in order:\n%s", slowestNamed, out.String())
+	}
+}
+
 // The same through the command: a file with a test's cost wrong is said to
 // be off by a run of the whole package, a slice only says what the file
 // expected, and a package without a file is told nothing about one.
