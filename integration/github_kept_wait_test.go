@@ -438,3 +438,201 @@ func TestGitHubKeptConditionDoesNotGrow(t *testing.T) {
 		return err
 	})
 }
+
+// ending is how something an agent waits for ends, once.
+type ending struct {
+	on, says string
+	open     func(e *toolsEnv) int
+	end      func(e *toolsEnv, n int)
+}
+
+func endings() map[string]ending {
+	pull := func(e *toolsEnv) int { return e.fake.OpenPull("Feature", "", "feature", "h0", ghAlice) }
+	return map[string]ending{
+		"an issue closes": {on: "issue:%d:closed", says: "to close. That has happened",
+			open: func(e *toolsEnv) int { return e.fake.OpenIssue("Wave 1", "", ghAlice, "backlog") },
+			end:  func(e *toolsEnv, n int) { e.fake.CloseIssue(n, "completed") }},
+		"a PR merges": {on: "pr:%d:merged", says: "was merged", open: pull, end: func(e *toolsEnv, n int) { e.fake.MergePull(n) }},
+		"a PR closes": {on: "pr:%d:closed", says: "was closed", open: pull, end: func(e *toolsEnv, n int) { e.fake.CloseIssue(n, "") }},
+	}
+}
+
+// waitsAgain ends the agent's next turn, which between runs in, waiting only
+// until a time, and returns the conditions the new wait keeps.
+func (e *toolsEnv) waitsAgain(w domain.Work, request string, between func()) any {
+	e.t.Helper()
+	a := e.start(w.ID)
+	between()
+	out := e.must(a, gh.OpWait, request, map[string]any{"until": e.later(), "reason": "Paused."})
+	e.finish(a, handoff("done"))
+	e.sync()
+	return out["kept"]
+}
+
+// An issue or a PR that is relabelled or edited after it closed is recorded
+// again, still closed. An agent told of the close isn't woken by it again, and
+// no longer waits for it, however the wait came to be on it (#1894).
+func TestGitHubKeptConditionHearsAnEditedCloseOnce(t *testing.T) {
+	for how, wait := range map[string]func(e *toolsEnv, cond string) (domain.Work, func(says string)){
+		"its last wait named it": func(e *toolsEnv, cond string) (domain.Work, func(string)) {
+			_, w := e.claim("Wave 2", "", "bug")
+			e.park(w.ID, cond)
+			return w, func(says string) {
+				if got := e.lastWoke(w); !strings.Contains(got, says) {
+					e.t.Fatalf("woken by: %q", got)
+				}
+			}
+		},
+		"an earlier wait did, and its time came first": func(e *toolsEnv, cond string) (domain.Work, func(string)) {
+			_, w := e.claim("Wave 2", "", "bug")
+			a := e.start(w.ID)
+			e.must(a, gh.OpWait, "first", map[string]any{"conditions": []string{cond}, "until": e.clock.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339), "reason": "After wave 1."})
+			e.finish(a, handoff("done"))
+			e.sync()
+			e.pass(31 * time.Minute)
+			if got := e.tick(0, w.ID); got != domain.WorkReady {
+				e.t.Fatalf("its time left the agent %s", got)
+			}
+			if kept := e.waitsAgain(w, "second", func() {}); !slices.Equal(kept.([]any), []any{cond}) {
+				e.t.Fatalf("carried over: %v", kept)
+			}
+			e.parked(w, "with the condition carried over")
+			return w, func(says string) {
+				if got := e.lastWoke(w); !strings.Contains(got, says) {
+					e.t.Fatalf("woken by: %q", got)
+				}
+			}
+		},
+		"its issue was opened with it": func(e *toolsEnv, cond string) (domain.Work, func(string)) {
+			_, w := e.heldClaim("Wave 2", "<!-- waitFor: "+cond+" -->")
+			if why := e.runHold(w.ID); why != "" {
+				e.t.Fatalf("released early: %q", why)
+			}
+			return w, func(says string) {
+				if why := e.runHold(w.ID); !strings.Contains(why, says) {
+					e.t.Fatalf("release: %q", why)
+				}
+			}
+		},
+	} {
+		for what, o := range endings() {
+			t.Run(what+", "+how, func(t *testing.T) {
+				e := newToolsEnv(t)
+				n := o.open(e)
+				e.sync()
+				w, told := wait(e, strings.ReplaceAll(o.on, "%d", itoa(n)))
+				o.end(e, n)
+				e.sync()
+				told(o.says)
+
+				e.pass(time.Minute)
+				if kept := e.waitsAgain(w, "again", func() {
+					e.fake.SetLabels(n, "shipped")
+					e.sync()
+					e.fake.DescribeIssue(n, "Shipped in 1.2.")
+					e.sync()
+				}); kept != nil {
+					t.Errorf("kept once it had happened and the agent knew: %v", kept)
+				}
+				e.parked(w, "having been told")
+				e.fake.SetLabels(n, "shipped", "announced")
+				e.sync()
+				e.parked(w, "having been told, after another edit")
+			})
+		}
+	}
+}
+
+// Closing again once reopened is news, though: whether it is reopened in the
+// turn and closes later, or does both in the turn, and though an edit of what
+// closed first is heard of only after the second close.
+func TestGitHubKeptConditionHearsTheNextClose(t *testing.T) {
+	for what, o := range endings() {
+		if what == "a PR merges" {
+			continue // for good
+		}
+		t.Run(what, func(t *testing.T) {
+			e := newToolsEnv(t)
+			n := o.open(e)
+			e.sync()
+			cond := strings.ReplaceAll(o.on, "%d", itoa(n))
+			_, w := e.claim("Wave 2", "", "bug")
+			e.park(w.ID, cond)
+			o.end(e, n)
+			e.sync()
+
+			kept := e.waitsAgain(w, "second", func() {
+				e.fake.SetLabels(n, "shipped")
+				e.sync()
+				e.pass(time.Minute)
+				e.fake.ReopenIssue(n)
+				e.sync()
+			})
+			if got, _ := kept.([]any); !slices.Equal(got, []any{cond}) {
+				t.Fatalf("kept while it is open again: %v", kept)
+			}
+			e.parked(w, "with only the first close, which it was told of")
+			e.pass(time.Minute)
+			o.end(e, n)
+			e.sync()
+			if got := e.lastWoke(w); !strings.Contains(got, o.says) {
+				t.Fatalf("woken by the second close: %q", got)
+			}
+
+			e.waitsAgain(w, "third", func() {
+				e.fake.SetLabels(n, "reverted")
+				late := e.fake.IssuesHook("labeled", n)
+				event := "issues"
+				if what != "an issue closes" {
+					late, event = e.fake.PullHook("labeled", n), "pull_request"
+				}
+				e.pass(time.Minute)
+				e.fake.ReopenIssue(n)
+				e.sync()
+				e.pass(time.Minute)
+				o.end(e, n)
+				e.sync()
+				e.hook(event, "late", late)
+			})
+			if got := e.lastWoke(w); !strings.Contains(got, o.says) {
+				t.Fatalf("woken by the third close, in its turn: %q", got)
+			}
+			if kept := e.waitsAgain(w, "fourth", func() {}); kept != nil {
+				t.Fatalf("kept once it had been told of all three: %v", kept)
+			}
+			e.parked(w, "having been told of all three")
+		})
+	}
+}
+
+// A PR edited after a push is recorded again, on the same head. An agent told
+// of the push, which ended its wait for the checks, waits for those of the
+// head there is now.
+func TestGitHubKeptConditionHearsAnEditedPushOnce(t *testing.T) {
+	e := newToolsEnv(t)
+	pr := e.fake.OpenPull("Feature", "", "feature", "h0", ghAlice)
+	e.fake.SetCheck("h0", "test", "in_progress", "")
+	e.sync()
+	push := func(head string) {
+		e.fake.PushPull(pr, head)
+		e.fake.SetCheck(head, "test", "in_progress", "")
+		e.sync()
+	}
+	_, w := e.claim("Wave 2", "", "bug")
+	e.park(w.ID, "pr:"+itoa(pr)+":checks")
+	push("h1")
+	if got := e.lastWoke(w); !strings.Contains(got, "got a new push before its checks finished") {
+		t.Fatalf("woken by: %q", got)
+	}
+	e.waitsAgain(w, "second", func() {
+		e.fake.DescribePull(pr, "Now with tests.")
+		e.sync()
+		push("h2")
+	})
+	e.parked(w, "having been told of the push that was then edited")
+	e.fake.SetCheck("h2", "test", "completed", "success")
+	e.sync()
+	if got := e.lastWoke(w); !strings.Contains(got, "finished: passed") {
+		t.Fatalf("woken by: %q", got)
+	}
+}
