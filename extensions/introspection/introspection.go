@@ -124,17 +124,18 @@ type RouteConfig struct {
 	Work string `json:"work,omitempty"`
 }
 
-// ParseRoute decodes a route's config.
+// ParseRoute decodes a route's config. Its refusal is an
+// *extension.ConfigError.
 func ParseRoute(config json.RawMessage) (RouteConfig, error) {
 	var c RouteConfig
-	if err := strict(config, &c); err != nil {
+	if err := extension.DecodeConfig(config, &c); err != nil {
 		return c, err
 	}
 	if c.Work == "" {
 		c.Work = WorkReport
 	}
 	if _, ok := works[c.Work]; !ok {
-		return c, errors.New("work must be report, sweep, triage or fix")
+		return c, extension.Invalid("/work", "unknown_work", "work must be report, sweep, triage or fix")
 	}
 	return c, nil
 }
