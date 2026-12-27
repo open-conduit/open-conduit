@@ -397,3 +397,6 @@ A [setup session](../setup-sessions/) can ask which accounts and repositories Gi
 The answer never includes a token or GitHub's own error text.
 A connection the host didn't grant is refused, because falling back to `gh` would answer as another account.
 An App behind a broker can't list repositories, so name them.
+
+It can also ask what a repository is written in, by name, when an applied entry has it as its `repo`.
+That is read through the entry's own connection, which the session's scope needn't be authorized for.

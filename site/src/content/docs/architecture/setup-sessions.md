@@ -134,6 +134,7 @@ Each probe belongs to the extension that knows its subject, runs without a shell
 | `open-conduit.runs` | the Work whose last run failed or handed back, newest first, in every scope or the one given as `scope`. With `work`, a Work's ID, what holds it and its latest five runs: when each ran, how it ended, the failure's code and whether another try is due. |
 | `claude-code.status` | whether `claude` is installed, its version, and which kind of credential a turn would use, with no account detail or key |
 | `github.accounts`, `github.repos` | who is signed in to GitHub, and an owner's repositories |
+| `github.repository` | what the repository given as `repo` is written in: its default branch, its languages by share, and the names of the files and directories at its top level, never what is in them. Only a repository that a `github` entry in the applied configuration has as its `repo` can be asked for. |
 
 **No probe reveals a secret.**
 Nothing reads an arbitrary file, prints the environment, runs a `cmd:` reference or returns a secret.
@@ -148,6 +149,8 @@ Secrets the daemon served, and text with the shape of a key, show as redacted.
 The session's scope must list the connection in `authorization.connections`, which is a change you approved and applied.
 The agent sees the result and never the credential.
 A connection still being proposed never qualifies, because the agent chose its `api_url` and could send the stored credential anywhere.
+`github.repository` is the exception: it takes no connection, and the session's scope needn't list one.
+It reads a repository through the connection of that repository's own `github` entry, whichever scope the entry is in, so it sees nothing that entry's agents can't.
 
 **Checking a credential is yours.**
 The agent asks you to run `open-conduit doctor --check-secrets`, or the web view's Doctor page as an admin, and to say how it went.

@@ -205,6 +205,13 @@ func (s *Server) AddCommit(branch string, c Commit) {
 // GitHub's is past 100,000 (0: never).
 func (s *Server) SetTreeLimit(n int) { s.mu.Lock(); s.treeLimit = n; s.mu.Unlock() }
 
+// SetLanguages is how many bytes of each language the repository holds.
+func (s *Server) SetLanguages(bytes map[string]int64) {
+	s.mu.Lock()
+	s.languages = bytes
+	s.mu.Unlock()
+}
+
 // ForgetCommit takes a commit out of the repository again.
 func (s *Server) ForgetCommit(sha string) {
 	s.mu.Lock()
@@ -312,6 +319,11 @@ func (s *Server) readRepository(rest string, q url.Values, r *http.Request) (sta
 		return http.StatusOK, map[string]any{"sha": sha}, true
 	}
 	if id, found := strings.CutPrefix(rest, "/git/trees/"); found {
+		if id == "HEAD" {
+			if id = s.heads["main"]; id == "" {
+				return http.StatusConflict, map[string]any{"message": "Git Repository is empty."}, true
+			}
+		}
 		sha, dir, _ := strings.Cut(id, "-")
 		path, _ := hex.DecodeString(dir)
 		c, known := s.history[sha]
@@ -530,6 +542,8 @@ type Server struct {
 	history   map[string]Commit
 	heads     map[string]string
 	treeLimit int
+	// languages are the bytes of each language (SetLanguages).
+	languages map[string]int64
 	// compares are the comparisons SetCompare set, by "<from>...<to>".
 	compares map[string]comparison
 	secrets  *[2]int
@@ -2623,6 +2637,10 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		if s.perms != nil {
 			out["permissions"] = s.perms
 		}
+		return http.StatusOK, out
+	case get && rest == "/languages":
+		out := map[string]int64{}
+		maps.Copy(out, s.languages)
 		return http.StatusOK, out
 	case get && strings.HasPrefix(rest, "/collaborators/") && strings.HasSuffix(rest, "/permission"):
 		login := strings.TrimSuffix(strings.TrimPrefix(rest, "/collaborators/"), "/permission")

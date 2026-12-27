@@ -48,6 +48,14 @@ func (c *Client) DefaultBranch(ctx context.Context, repo string) (string, error)
 	return out.DefaultBranch, nil
 }
 
+// Languages is how many bytes of each language GitHub counts in the
+// repository, none for an empty one.
+func (c *Client) Languages(ctx context.Context, repo string) (map[string]int64, error) {
+	var out map[string]int64
+	_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/languages"), nil, &out)
+	return out, err
+}
+
 // OpenIssues lists a repository's open issues (not PRs), oldest first.
 func (c *Client) OpenIssues(ctx context.Context, repo string) ([]rawIssue, error) {
 	items, err := all[rawIssue](ctx, c, repo, repoPath(repo, "/issues?state=open&sort=created&direction=asc"))
