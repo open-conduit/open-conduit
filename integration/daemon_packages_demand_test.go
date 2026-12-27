@@ -143,8 +143,8 @@ func TestDaemonStartsOnlyUsedPackages(t *testing.T) {
 
 	// A candidate naming the stopped Linear package is validated by it:
 	// it accepts a valid entry and refuses an invalid one, with its
-	// diagnostic at the entry's config.
-	if v, err := d.c.ValidateConfig(ctx, demandConfig(lf.URL(), []string{})); err == nil || v.Valid || !strings.Contains(err.Error(), "scopes/0/extensions/4/config") || !strings.Contains(err.Error(), "rejected by its registered owner") {
+	// own diagnostic at the setting that is wrong.
+	if v, err := d.c.ValidateConfig(ctx, demandConfig(lf.URL(), []string{})); err == nil || v.Valid || !strings.Contains(err.Error(), "scopes/0/extensions/4/config/teams: missing_keys") {
 		t.Fatalf("invalid Linear entry: %+v %v", v, err)
 	}
 	with := demandConfig(lf.URL(), []string{"ENG"})

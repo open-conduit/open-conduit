@@ -1044,7 +1044,7 @@ func TestSlackRouteChannelsValidateAtLoad(t *testing.T) {
 		t.Fatal("route config not found in the example")
 	}
 	diags, err := bootstrap.ValidateConfig([]byte(bad))
-	if err != nil || len(diags) != 1 || diags[0].Path != "scopes/0/routes/0/config" || diags[0].Code != "invalid_config" {
+	if err != nil || len(diags) != 1 || diags[0].Path != "scopes/0/routes/0/config/channels/0" || diags[0].Code != "invalid_channel" {
 		t.Fatalf("diagnostics %+v %v", diags, err)
 	}
 }
