@@ -94,6 +94,10 @@ type RunRequest struct {
 	// executor calls it at the first answer. Calling it again, or late,
 	// changes nothing; an executor that never does is known by its result.
 	Answered func()
+	// Render words an Event as the extension that owns its family does. The
+	// host sets it. An executor that shows Events to an agent hands it to
+	// RenderInputs, for the inputs and for what is injected later alike.
+	Render RenderFunc
 }
 
 // Usage is what one segment of an attempt consumed, as its executor counts

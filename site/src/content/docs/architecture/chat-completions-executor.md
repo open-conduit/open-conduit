@@ -195,7 +195,5 @@ The config is checked when it loads:
 - **No streaming.**
   Each request waits for the whole reply, so the live view grows a message at a time and an interrupt cuts off a request, not a reply.
 - **Reasoning content** that some providers return beside a reply isn't kept in the conversation.
-- **Plainer inputs.**
-  Events are shown by a generic renderer, without the reply hints Claude Code gets.
 - **One concurrency pool.**
   Its runs count against `settings.concurrency` like any other agent turn.

@@ -206,10 +206,6 @@ type Host struct {
 	// contained run's directory, in process or out. Nil or empty: the
 	// executor uses StateDir/executors/<name>.
 	ExecutorDir func(name string) string
-	// Render renders an input Event for an agent's prompt through the
-	// extension that owns its family (Renderer); false leaves it to the
-	// caller's own generic rendering.
-	Render func(ctx context.Context, e domain.Event) (string, bool)
 	// OpenLog opens the extension's own JSON-lines log, <state>/logs/
 	// <name>.jsonl, rotated by size like the host's logs. Each Write must be
 	// one whole line.

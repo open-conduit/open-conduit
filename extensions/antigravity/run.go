@@ -43,6 +43,9 @@ type run struct {
 	answered func()
 	offset   int64
 	partial  []byte
+
+	// render words what is injected (extension.RunRequest.Render).
+	render extension.RenderFunc
 }
 
 // watch reads what the CLI has written since it last looked, until it shows

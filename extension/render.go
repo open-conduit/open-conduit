@@ -1,6 +1,7 @@
 package extension
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -9,8 +10,21 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 )
 
-// RenderEvent is an Event as an agent reads it, in Markdown, when no extension
-// words it better. The host's own Events that carry something for the agent (its
+// RenderFunc is an Event in the words of the extension that owns its family,
+// false when none has any for it. Each run is given one (RunRequest.Render).
+type RenderFunc func(ctx context.Context, e domain.Event) (string, bool)
+
+// renderTimeout is how long an Event's owner has to word it.
+const renderTimeout = 5 * time.Second
+
+// RenderEvent is an Event as an agent reads it, in Markdown: in the words of the
+// extension that owns it, which own asks, else in general ones. Only the owner
+// knows what an agent needs to be told of its Event, such as who wrote a message
+// and how to open the file that came with it, so the general words are had only
+// by asking it first. An executor that used them alone left all that out
+// (#1891). A nil own is for a run whose host has no extensions to ask.
+//
+// In general words, the host's own Events that carry something for the agent (its
 // task, the answer of Work it handed over, a turn cut off) are told in words and
 // in full. Any other Event is read by the common fields many payloads carry
 // (author, kind, number, path, line, state, url, title, body or text), and
@@ -19,7 +33,14 @@ import (
 // Every bundled executor for agents words Events with it, so an Event the host
 // adds is worded here once. When each had a copy, one gave its agents a long
 // task whole and the others cut it (#1781).
-func RenderEvent(e domain.Event) string {
+func RenderEvent(ctx context.Context, own RenderFunc, e domain.Event) string {
+	if own != nil {
+		ctx, cancel := context.WithTimeout(ctx, renderTimeout)
+		defer cancel()
+		if text, ok := own(ctx, e); ok {
+			return text
+		}
+	}
 	if note := hostNote(e); note != "" {
 		return note
 	}

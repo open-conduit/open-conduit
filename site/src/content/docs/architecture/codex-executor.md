@@ -210,8 +210,6 @@ Codex can't be given a list of allowed commands ahead of time, so it asks before
 
 ## Limitations
 
-- **Plainer inputs.**
-  Events are shown by a generic renderer, without the reply hints Claude Code gets from the extension that owns them.
 - **No attach.**
   `open-conduit work attach` can't take over a Codex thread.
 - **The reset time is read from Codex's own session file.**

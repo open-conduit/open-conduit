@@ -970,7 +970,7 @@ type ExecutionContext struct {
 // RunRequest is extension.RunRequest without its callbacks: PersistRecovery
 // is execution.persist_recovery, Answered is execution.answered and the
 // resource broker is resource.*, all addressed by the run ID the host assigns
-// to this call.
+// to this call. Render is event.render_owned, which is the same for every run.
 type RunRequest struct {
 	Work      Work             `json:"work"`
 	Execution Execution        `json:"execution"`
@@ -984,7 +984,7 @@ func FromRunRequest(r extension.RunRequest) RunRequest {
 }
 
 // Extension returns the request without callbacks; the receiving side
-// installs PersistRecovery, Answered and Resources.
+// installs PersistRecovery, Answered, Render and Resources.
 func (r RunRequest) Extension() extension.RunRequest {
 	return extension.RunRequest{Work: r.Work.Domain(), Execution: r.Execution.Domain(), Trigger: r.Trigger.Domain(), Inputs: ToEvents(r.Inputs), Context: extension.ExecutionContext{Config: r.Context.Config.Domain(), Secrets: r.Context.Secrets, ContainerHome: r.Context.ContainerHome, ToolbeltEndpoint: r.Context.ToolbeltEndpoint, ToolbeltToken: r.Context.ToolbeltToken, ToolbeltTokenFile: r.Context.ToolbeltTokenFile, ToolbeltDir: r.Context.ToolbeltDir, PlaybookDir: r.Context.PlaybookDir, Env: r.Context.Env, HostEnv: r.Context.HostEnv}}
 }

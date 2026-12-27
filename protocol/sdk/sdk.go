@@ -875,6 +875,12 @@ func (s *Server) executor(ctx context.Context, method string, raw json.RawMessag
 			// from the result.
 			_ = s.conn.Call(context.Background(), "execution.answered", protocol.ExecutionAnsweredParams{RunID: run}, nil)
 		}
+		r.Render = func(ctx context.Context, e domain.Event) (string, bool) {
+			// An Event that couldn't be asked about is worded in general
+			// terms, as one nothing owns is.
+			text, ok, err := s.host.RenderOwned(ctx, e)
+			return text, ok && err == nil
+		}
 		if p.Request.Context.Resources {
 			r.Context.Resources = &broker{conn: s.conn, run: run}
 		}

@@ -1,7 +1,6 @@
 package claudecode
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,11 +46,11 @@ func TestProjectAdditions(t *testing.T) {
 // other Event renders as before.
 func TestRenderTurnLimit(t *testing.T) {
 	e := domain.Event{Type: "core.execution.timeout", Data: domain.Payload{Schema: "core.execution.timeout.v1", Data: []byte(`{"ExecutionID":"x","TimeoutSeconds":3600}`)}}
-	got := RenderEvents([]domain.Event{e})
+	got := extension.RenderEvent(t.Context(), withTasks(nil), e)
 	if !strings.HasPrefix(got, "### Your last turn ended at its time limit") || !strings.Contains(got, "time limit of 1 hour") || !strings.Contains(got, "If your toolbelt lists `"+OpTaskStart+"`") {
 		t.Fatalf("turn limit rendered as %q", got)
 	}
-	if other := RenderEvents([]domain.Event{{Type: "chat.message"}}); strings.Contains(other, "time limit") {
+	if other := extension.RenderEvent(t.Context(), withTasks(nil), domain.Event{Type: "chat.message"}); strings.Contains(other, "time limit") {
 		t.Fatalf("another Event rendered as a turn limit: %q", other)
 	}
 }
@@ -89,38 +88,5 @@ func TestProjectAdditionsStayInTheWorkspace(t *testing.T) {
 	}
 	if got := projectAdditions(root, "long"); !strings.HasPrefix(got, "(Not loaded: ") {
 		t.Fatalf("over the limit: %d bytes", len(got))
-	}
-}
-
-// What an agent asked to have made is told in words, not as its payload.
-func TestRenderResourceSettled(t *testing.T) {
-	got := RenderEvents([]domain.Event{{Type: domain.TypeResourceSettled, Data: domain.Payload{Schema: domain.SchemaResourceSettled, Data: []byte(`{"resource":"db","access":"connect","state":"ready"}`)}}})
-	if !strings.Contains(got, "Your resource `db` is ready") || strings.Contains(got, "{") {
-		t.Errorf("rendered as %q", got)
-	}
-}
-
-// An agent is told in words that an event for its Work never reached it.
-func TestRenderInputFailed(t *testing.T) {
-	got := RenderEvents([]domain.Event{{Type: domain.TypeInputFailed, Source: domain.LineageSource, Data: domain.Payload{Schema: domain.SchemaInputFailed, Data: []byte(`{"type":"core.work.child.ended","sequence":12,"reason":"handler_failed"}`)}}})
-	if !strings.Contains(got, "An event didn't reach you: `core.work.child.ended`") || strings.Contains(got, "{") {
-		t.Errorf("rendered as %q", got)
-	}
-}
-
-// The renderer the daemon runs with, which asks the extension that owns an
-// Event first, tells retries in words too (#1725, #1757).
-func TestRenderViaTellsRetriesInWords(t *testing.T) {
-	own := func(_ context.Context, e domain.Event) (string, bool) { return "owned", e.Type == "github.comment" }
-	again := domain.Event{Type: extension.TypeManualRetry, Source: extension.ManualSource, Data: domain.Payload{Data: []byte(`{"reason":"","expected_revision":7}`)}}
-	if got := renderVia(own, []domain.Event{again, again}); got != extension.RanAgain {
-		t.Errorf("retries alone rendered as %q", got)
-	}
-	due := domain.Event{Type: extension.TypeRetryDue, Source: extension.RetrySource, Data: domain.Payload{Data: []byte(`{"WorkID":"w","FailedExecutionID":"x"}`)}}
-	if got := renderVia(own, []domain.Event{due}); got != extension.TriedAgain {
-		t.Errorf("an automatic retry alone rendered as %q", got)
-	}
-	if got := renderVia(own, []domain.Event{{Type: "github.comment"}, again, due, {Type: "chat.message"}}); got != "owned\n\n### chat.message" {
-		t.Errorf("a retry beside news rendered as %q", got)
 	}
 }

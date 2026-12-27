@@ -59,6 +59,12 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 	if rn == nil {
 		return extension.ErrNotAccepting
 	}
+	// The words are asked for before the lock, which the result waits for. An
+	// Event whose Inject is given up on is delivered by its retry instead.
+	text := rn.words(ctx, ev)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// The finalize lock orders every delivery before or after the result.
 	unlock, err := lockFile(filepath.Join(rn.records, "finalize.lock"))
 	if err != nil {
@@ -98,10 +104,18 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 	// The event as the follow-up turn shows it goes first, for a driver
 	// that can't render it (a container's): an entry is delivered once its
 	// .json is there.
-	if err := deliver(rn.dir, inboxDir+"/"+name+".md", []byte(extension.RenderEvent(ev))); err != nil {
+	if err := deliver(rn.dir, inboxDir+"/"+name+".md", []byte(text)); err != nil {
 		return err
 	}
 	return deliver(rn.dir, inboxDir+"/"+name+".json", data)
+}
+
+// words is an injected Event as the follow-up turn is told it.
+func (rn *run) words(ctx context.Context, ev domain.Event) string {
+	rn.mu.Lock()
+	own := rn.render
+	rn.mu.Unlock()
+	return extension.RenderInputs(ctx, own, []domain.Event{ev})
 }
 
 // TakenIn implements extension.IntakeExecutor: the delivered

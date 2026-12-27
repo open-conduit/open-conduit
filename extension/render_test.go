@@ -1,6 +1,7 @@
 package extension_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -9,10 +10,48 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 )
 
+// general is an Event in the words it has when no extension owns it.
+func general(e domain.Event) string { return extension.RenderEvent(context.Background(), nil, e) }
+
+// An Event is told in the words of the extension that owns it, which is given a
+// bounded time to find them, and in general ones when none has any (#1891).
+func TestRenderEventAsksItsOwner(t *testing.T) {
+	e := domain.Event{Type: "chat.message", Data: domain.Payload{Data: []byte(`{"text":"hello"}`)}}
+	for name, c := range map[string]struct {
+		own  extension.RenderFunc
+		want string
+	}{
+		"owned": {func(ctx context.Context, got domain.Event) (string, bool) {
+			if _, bounded := ctx.Deadline(); !bounded || got.Type != e.Type {
+				t.Errorf("asked about %q with a deadline: %t", got.Type, bounded)
+			}
+			return "### Hello from sam", true
+		}, "### Hello from sam"},
+		"not owned": {func(context.Context, domain.Event) (string, bool) { return "ignored", false }, "### chat.message\n\nhello"},
+		"no host":   {nil, "### chat.message\n\nhello"},
+	} {
+		if got := extension.RenderEvent(t.Context(), c.own, e); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// What the host itself has to tell an agent is told in words, not as a payload.
+func TestRenderHostNotes(t *testing.T) {
+	for want, e := range map[string]domain.Event{
+		"Your resource `db` is ready":                        {Type: domain.TypeResourceSettled, Data: domain.Payload{Schema: domain.SchemaResourceSettled, Data: []byte(`{"resource":"db","access":"connect","state":"ready"}`)}},
+		"An event didn't reach you: `core.work.child.ended`": {Type: domain.TypeInputFailed, Source: domain.LineageSource, Data: domain.Payload{Schema: domain.SchemaInputFailed, Data: []byte(`{"type":"core.work.child.ended","sequence":12,"reason":"handler_failed"}`)}},
+	} {
+		if got := general(e); !strings.Contains(got, want) || strings.Contains(got, "{") {
+			t.Errorf("%s rendered as %q", e.Type, got)
+		}
+	}
+}
+
 // A turn cut off at its time limit is told how long it had, in words.
 func TestRenderTurnLimit(t *testing.T) {
 	for seconds, want := range map[string]string{"0": "for its time limit and", "3600": "of 1 hour and", "7200": "of 2 hours and", "5400": "of 90 minutes and", "45": "of 45s and"} {
-		out := extension.RenderEvent(domain.Event{Type: domain.TypeExecutionTimeout, Data: domain.Payload{Data: []byte(`{"TimeoutSeconds":` + seconds + `}`)}})
+		out := general(domain.Event{Type: domain.TypeExecutionTimeout, Data: domain.Payload{Data: []byte(`{"TimeoutSeconds":` + seconds + `}`)}})
 		if !strings.HasPrefix(out, "### Your last turn ended at its time limit\n") || !strings.Contains(out, want) {
 			t.Errorf("a limit of %s seconds lacks %q:\n%s", seconds, want, out)
 		}
@@ -29,7 +68,7 @@ func TestRenderChildEnded(t *testing.T) {
 		`"state":"failed"`: head + "failed\n\nIt returned no result.",
 	} {
 		e := domain.Event{Type: domain.TypeChildEnded, Data: domain.Payload{Schema: domain.SchemaChildEnded, Data: []byte(`{"work":"child/1","kind":"agent.task",` + data + `}`)}}
-		if got := extension.RenderEvent(e); got != want {
+		if got := general(e); got != want {
 			t.Errorf("%s rendered\n%s\nwant\n%s", data, got, want)
 		}
 	}
@@ -40,7 +79,7 @@ func TestRenderChildEnded(t *testing.T) {
 func TestRenderChildReported(t *testing.T) {
 	e := domain.Event{Type: domain.TypeChildReported, Data: domain.Payload{Schema: domain.SchemaChildReported,
 		Data: []byte(`{"work":"child/1","kind":"agent.task.engineer","state":"ready","status":"review","summary":"PR opened","result":"https://example.test/pr/1"}`)}}
-	out := extension.RenderEvent(e)
+	out := general(e)
 	for _, want := range []string{"agent.task.engineer Work you asked for (child/1) reported (review)", "still open", "Summary: PR opened", "https://example.test/pr/1"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("the report lacks %q:\n%s", want, out)
@@ -78,7 +117,7 @@ func TestRenderAsked(t *testing.T) {
 		{"agent child", created("execution/1", `{"WorkID":"child/1","ParentID":"work/1","Kind":"agent.task.engineer","Context":{"Schema":"task.v1","Data":{"task":"Fix the bug"}}}`),
 			[]string{"### Another agent asked for this agent.task.engineer Work. The task:\n\nFix the bug"}},
 	} {
-		out := extension.RenderEvent(c.e)
+		out := general(c.e)
 		for _, want := range c.want {
 			if !strings.Contains(out, want) {
 				t.Errorf("%s: the turn lacks %q:\n%s", c.name, want, out)
@@ -92,7 +131,7 @@ func TestRenderAsked(t *testing.T) {
 func TestRenderAskedLeavesUnaskedWork(t *testing.T) {
 	for _, data := range []string{`{"WorkID":"w/g2","ParentID":"","PredecessorID":"w"}`, `{"WorkID":"manual/1","ParentID":""}`} {
 		for _, source := range []string{"core.work", "core.manual"} {
-			out := extension.RenderEvent(domain.Event{Type: "core.work.created", Source: source, Data: domain.Payload{Schema: "core.work.created.v1", Data: []byte(data)}})
+			out := general(domain.Event{Type: "core.work.created", Source: source, Data: domain.Payload{Schema: "core.work.created.v1", Data: []byte(data)}})
 			if strings.Contains(out, "started this") || strings.Contains(out, "asked for this") {
 				t.Fatalf("Work nobody asked for read as asked (%s):\n%s", source, out)
 			}
@@ -111,15 +150,15 @@ func TestRenderUnknownPayload(t *testing.T) {
 	ev := func(data string) domain.Event {
 		return domain.Event{Type: "chat.message", Source: "core.manual", OccurredAt: at, Data: domain.Payload{Schema: "chat.v1", Data: []byte(data)}}
 	}
-	got := extension.RenderEvent(ev(`{"message": "ship it & tell <me>", "author": "sam", "id": 12345678901234567890}`))
+	got := general(ev(`{"message": "ship it & tell <me>", "author": "sam", "id": 12345678901234567890}`))
 	want := "### chat.message by sam (2026-11-13T16:26:34Z)\n\n{\"id\":12345678901234567890,\"message\":\"ship it & tell <me>\"}"
 	if got != want {
 		t.Fatalf("rendered\n%s\nwant\n%s", got, want)
 	}
-	if got := extension.RenderEvent(ev(`{"body": "hello", "extra": 1}`)); strings.Contains(got, "extra") || !strings.HasSuffix(got, "\n\nhello") {
+	if got := general(ev(`{"body": "hello", "extra": 1}`)); strings.Contains(got, "extra") || !strings.HasSuffix(got, "\n\nhello") {
 		t.Fatalf("a body rendered as %q", got)
 	}
-	if got := extension.RenderEvent(ev(`{"author": "sam"}`)); strings.Contains(got, "{") {
+	if got := general(ev(`{"author": "sam"}`)); strings.Contains(got, "{") {
 		t.Fatalf("only common fields rendered as %q", got)
 	}
 	// A common field the heading can't word is kept, not dropped.
@@ -129,18 +168,18 @@ func TestRenderUnknownPayload(t *testing.T) {
 		`{"line": 12, "message": "x"}`:                 `{"line":12,"message":"x"}`,
 		`{"number": 0, "note": "x"}`:                   `{"note":"x","number":0}`,
 	} {
-		if got := extension.RenderEvent(ev(data)); !strings.HasSuffix(got, "\n\n"+want) {
+		if got := general(ev(data)); !strings.HasSuffix(got, "\n\n"+want) {
 			t.Errorf("%s rendered as %q", data, got)
 		}
 	}
-	if got := extension.RenderEvent(ev(`"plain"`)); !strings.HasSuffix(got, "\n\n\"plain\"") {
+	if got := general(ev(`"plain"`)); !strings.HasSuffix(got, "\n\n\"plain\"") {
 		t.Fatalf("a non-object payload rendered as %q", got)
 	}
-	long := extension.RenderEvent(ev(`{"message": "` + strings.Repeat("x", 3000) + `"}`))
+	long := general(ev(`{"message": "` + strings.Repeat("x", 3000) + `"}`))
 	if !strings.Contains(long, "(clipped: the payload has 3014 bytes)") || len(long) > 2200 {
 		t.Fatalf("a long payload rendered with %d bytes: %q", len(long), long[len(long)-80:])
 	}
-	if got := extension.RenderEvent(domain.Event{Type: "chat.message"}); got != "### chat.message" {
+	if got := general(domain.Event{Type: "chat.message"}); got != "### chat.message" {
 		t.Fatalf("an empty payload rendered as %q", got)
 	}
 }

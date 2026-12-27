@@ -89,7 +89,7 @@ func RunSegment(args []string) int {
 		if code != 0 || thread == "" || followUps >= maxFollowUp {
 			return code
 		}
-		pending, digests := pendingInbox(filepath.Join(dir, inboxDir), had)
+		pending, digests := pendingInbox(filepath.Join(dir, inboxDir), filepath.Join(records, inboxDir), had)
 		if len(pending) == 0 {
 			return 0
 		}

@@ -66,6 +66,8 @@ type run struct {
 	// answered tells the host that the model provider has answered
 	// (extension.RunRequest.Answered), nil once it has.
 	answered func()
+	// render words what is injected (extension.RunRequest.Render).
+	render extension.RenderFunc
 
 	// space is where the segment's tasks run (tasks.go): known only to
 	// the instance that launched it, so an adopted segment starts none.
@@ -317,7 +319,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	if err != nil {
 		return e.preset(ctx, rn, cfg.StatusSchema, "invalid_config", "invalid claude code binding config")
 	}
-	rn.space, rn.answered = newTaskSpace(r, cfg, workdir, env), r.Answered
+	rn.space, rn.answered, rn.render = newTaskSpace(r, cfg, workdir, env), r.Answered, withTasks(r.Render)
 	if cfg.PluginDir == "" && cfg.Playbook != "-" {
 		cfg.PluginDir = e.pluginDir(r)
 	}
@@ -395,7 +397,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	if !d.Resume {
 		inputs = extension.MergeInputs(inputs, rec.Taken)
 	}
-	args, text := body(d.Kind, expand(cfg.Args, r.Work), rec.Handoff, e.o.Render(inputs))
+	args, text := body(d.Kind, expand(cfg.Args, r.Work), rec.Handoff, extension.RenderInputs(ctx, rn.render, inputs))
 	if d.Resume {
 		text = strings.TrimSpace(cutOffNote(rec.Taken, inputs) + "\n\n" + text)
 	}

@@ -174,7 +174,7 @@ var useCases = map[string][]string{
 	"config.trace":                 {"setup"},
 	"check.run":                    {"github", "slack", "linear", "jira", "bitbucket", "schedule", "introspection", "posthog", "git", "claude-code", "srt", "docker", "ssh", "ngrok", "cloudflared"},
 	"run.environment":              {"github"},
-	"event.render_owned":           {"claude-code"},
+	"event.render_owned":           {"claude-code", "chat-completions", "codex", "antigravity"},
 	"target.resolve":               {"schedule"},
 	"wait.target":                  {"github"},
 	"scope.authorize":              {"github"},
@@ -332,7 +332,7 @@ func TestCatalogueCoversThePublicContract(t *testing.T) {
 			t.Errorf("extension.Operation.%s is not carried", f)
 		}
 	}
-	for _, f := range []string{"PersistRecovery", "Answered"} {
+	for _, f := range []string{"PersistRecovery", "Answered", "Render"} {
 		if !carried["extension.RunRequest."+f] {
 			t.Errorf("extension.RunRequest.%s is not carried", f)
 		}

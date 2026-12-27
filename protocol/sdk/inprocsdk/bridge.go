@@ -773,10 +773,6 @@ func (b *Bridge) host(h *sdk.Host) inproc.Host {
 		ExecutorDir: h.ExecutorDir,
 		DryRun:      b.isDryRun(),
 		Artifacts:   sdk.NewArtifacts(h),
-		Render: func(ctx context.Context, e domain.Event) (string, bool) {
-			text, ok, err := h.RenderOwned(ctx, e)
-			return text, ok && err == nil
-		},
 		// Rotated by size, as the daemon's own logs are.
 		OpenLog: func(name string) (io.WriteCloser, error) {
 			return sdk.OpenLog(filepath.Join(h.StateDir(), "logs", name+".jsonl"))

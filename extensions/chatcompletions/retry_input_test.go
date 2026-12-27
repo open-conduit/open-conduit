@@ -8,7 +8,6 @@ import (
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
-	"github.com/open-conduit/open-conduit/extensions/chatcompletions"
 )
 
 // TestRetryIsShownAFailedTurnsInputOnce (#1409): core gives a retry the
@@ -100,7 +99,7 @@ func TestRunAgainIsToldInWords(t *testing.T) {
 
 	h := newHarness(t, calls(completes))
 	h.run(h.request(nil, asked, again("a1", ""), again("a2", "")))
-	if got, want := last(h), "## Already waiting\n\n"+chatcompletions.RenderEvents([]domain.Event{asked}); !strings.HasSuffix(got, want) {
+	if got, want := last(h), "## Already waiting\n\n"+extension.RenderEvent(t.Context(), nil, asked); !strings.HasSuffix(got, want) {
 		t.Errorf("a first turn was sent %q, want it to end %q", got, want)
 	}
 	h.run(h.request(nil, again("a3", "")))
@@ -157,7 +156,7 @@ func TestAutomaticRetryIsToldInWords(t *testing.T) {
 	if res := h.run(h.request(nil, asked, due("d2"))); res.Outcome.Kind != domain.OutcomeCompleted {
 		t.Fatalf("the last run: %+v", res.Outcome)
 	}
-	if got, want := users(h), "## Already waiting\n\n"+chatcompletions.RenderEvents([]domain.Event{asked}); len(got) != 1 || !strings.HasSuffix(got[0], want) {
+	if got, want := users(h), "## Already waiting\n\n"+extension.RenderEvent(t.Context(), nil, asked); len(got) != 1 || !strings.HasSuffix(got[0], want) {
 		t.Errorf("a turn tried again twice was sent %q, want only the task", got)
 	}
 	h.run(h.request(nil, due("d3")))
@@ -166,7 +165,7 @@ func TestAutomaticRetryIsToldInWords(t *testing.T) {
 	}
 	limit := event("limit", domain.TypeExecutionTimeout, `{"TimeoutSeconds":3600}`)
 	h.run(h.request(nil, limit, due("d4")))
-	if got, want := last(h), chatcompletions.RenderEvents([]domain.Event{limit}); !strings.Contains(want, "time limit of 1 hour") || !strings.HasSuffix(got, "## Since your last turn\n\n"+want) {
+	if got, want := last(h), extension.RenderEvent(t.Context(), nil, limit); !strings.Contains(want, "time limit of 1 hour") || !strings.HasSuffix(got, "## Since your last turn\n\n"+want) {
 		t.Errorf("a turn after a time limit was sent %q", got)
 	}
 
