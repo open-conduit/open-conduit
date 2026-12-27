@@ -34,6 +34,17 @@ func ForgetOrigin(tx storage.Tx, id domain.ID) error {
 	return putAttemptState(tx, state)
 }
 
+// DeclareUnchecked records the outcome ref's agent declared, as a release
+// before #1938 did: whatever its data.
+func DeclareUnchecked(tx storage.Tx, ref domain.LeaseRef, outcome domain.Outcome) error {
+	state, err := attemptState(tx, ref.ExecutionID)
+	if err != nil {
+		return err
+	}
+	state.Declaration = &ToolbeltDeclaration{Epoch: ref.Epoch, Outcome: &outcome}
+	return putAttemptState(tx, state)
+}
+
 // PutLegacyAttemptState records an attempt's state naming its executor, as
 // a release from before attempts recorded it on the Execution did.
 func PutLegacyAttemptState(tx storage.Tx, execution, work domain.ID, executor string) error {

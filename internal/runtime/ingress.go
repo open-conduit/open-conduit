@@ -493,7 +493,7 @@ func releaseName(tx storage.Tx, name, namespace string) error {
 	return tx.Delete("core.ingress.registration", identity(name))
 }
 func validType(s string) bool {
-	if !strings.Contains(s, ".") || strings.ContainsAny(s, " \t\r\n") {
+	if !strings.Contains(s, ".") || strings.TrimSpace(s) != s || strings.ContainsAny(s, " \t\r\n") {
 		return false
 	}
 	for _, p := range strings.Split(s, ".") {

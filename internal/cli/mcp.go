@@ -36,7 +36,8 @@ func object(props map[string]any, required ...string) map[string]any {
 
 var (
 	payloadSchema = map[string]any{"type": "object", "description": "A payload: {schema, data}.", "properties": map[string]any{
-		"schema": map[string]any{"type": "string"}, "data": map[string]any{"description": "Any JSON value."},
+		"schema": map[string]any{"type": "string", "description": "What the data is: a name with a namespace before a dot and no spaces, such as operator.task.v1. A media type such as text/plain is refused."},
+		"data":   map[string]any{"description": "Any JSON value."},
 	}}
 	keySchema = map[string]any{"type": "object", "properties": map[string]any{
 		"source": map[string]any{"type": "string"}, "external_id": map[string]any{"type": "string"},
@@ -79,7 +80,7 @@ var mcpTools = []mcpTool{
 	{Name: "declare_outcome", Description: "Declare how this attempt ends (completed, failed or handoff); it applies when your turn finishes.", InputSchema: object(map[string]any{
 		"kind":    map[string]any{"type": "string", "enum": []string{"completed", "failed", "handoff"}},
 		"summary": map[string]any{"type": "string"},
-		"data":    payloadSchema,
+		"data":    map[string]any{"type": "object", "description": "What you hand back, as a payload: {schema, data}. Give an answer to whoever asked for this Work as {\"schema\": \"core.turn.v1\", \"data\": {\"result\": \"…\"}}. Any other schema must be a name like that one, with a namespace before a dot and no spaces: text/plain is refused. Leave data out to keep what your turn reports by itself.", "properties": payloadSchema["properties"]},
 	}, "kind")},
 	{Name: "call", Description: "Call an operation an extension registered on the toolbelt (for example github.issue.comment); `guide` lists yours and says how to use them. A file_path in the input is sent to the host and named as the input's file; a downloaded file is written to the input's save_to.", InputSchema: object(map[string]any{
 		"operation": map[string]any{"type": "string"},
