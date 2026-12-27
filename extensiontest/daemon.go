@@ -192,6 +192,9 @@ func Daemon(t testing.TB, options ...Option) *Instance {
 	}
 	t.Cleanup(func() { os.RemoveAll(root) })
 	d := &Instance{t: t, opts: opts, root: root, state: filepath.Join(root, "state"), config: filepath.Join(root, "config.json")}
+	if err := os.Mkdir(d.temp(), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	var manifests []protocol.Manifest
 	for _, src := range set.packages {
 		dir, m, err := buildPackage(src)
@@ -271,6 +274,11 @@ func (d *Instance) ConfigPath() string { return d.config }
 // token.
 func (d *Instance) Socket() string { return "unix://" + filepath.Join(d.state, "management.sock") }
 
+// temp is the daemon's temp directory. It is killed rather than stopped, so
+// it never removes what it keeps there (a package it started to validate a
+// config, say), which goes with the instance's directory instead.
+func (d *Instance) temp() string { return filepath.Join(d.root, "tmp") }
+
 // Log is the daemon's output so far, every start included.
 func (d *Instance) Log() string {
 	b, _ := os.ReadFile(filepath.Join(d.root, "daemon.log"))
@@ -294,7 +302,7 @@ func (d *Instance) start() {
 	fmt.Fprintf(d.log, "--- start %d\n", d.starts)
 	args := append([]string{"--data-dir", d.state, "serve", "--config", d.config, "--poll-interval", poll.String(), "--lease-duration", lease.String()}, d.opts.Args...)
 	cmd := exec.Command(filepath.Join(dir, "open-conduit"), args...)
-	cmd.Env = append(os.Environ(), d.opts.Env...)
+	cmd.Env = append(append(os.Environ(), "TMPDIR="+d.temp()), d.opts.Env...)
 	if raceEnabled {
 		cmd.Env = append(cmd.Env, "GORACE="+shortRaceExit(lastEnv(cmd.Env, "GORACE")))
 	}
