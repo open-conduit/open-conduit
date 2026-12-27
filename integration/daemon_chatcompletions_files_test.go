@@ -2,18 +2,23 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/domain"
 	sl "github.com/open-conduit/open-conduit/extensions/slack"
 	"github.com/open-conduit/open-conduit/extensions/slack/slacktest"
 )
@@ -113,15 +118,26 @@ func TestDaemonChatCompletionsSeesAttachedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.start("")
-	d.until("both agents reply", 60*time.Second, func() bool {
-		for name, c := range channels {
-			if len(fake.AgentReplies(c, roots[name])) == 0 {
+	// A turn ends after its reply, with a request more, so it is the attempts'
+	// ends that say every request has been made.
+	d.until("both agents' turns end", 60*time.Second, func() bool {
+		page, err := d.c.Works(context.Background(), url.Values{"scope_id": {"support"}})
+		if err != nil || len(page.Items) != len(channels) {
+			return false
+		}
+		for _, w := range page.Items {
+			xs := d.executions(w.ID)
+			if len(xs) == 0 || slices.ContainsFunc(xs, func(x client.Execution) bool { return !domain.ExecutionState(x.State).Terminal() }) {
 				return false
 			}
 		}
 		return true
 	})
-	d.settle()
+	for name, c := range channels {
+		if len(fake.AgentReplies(c, roots[name])) != 1 {
+			t.Errorf("the %s agent didn't reply once", name)
+		}
+	}
 
 	mu.Lock()
 	defer mu.Unlock()
