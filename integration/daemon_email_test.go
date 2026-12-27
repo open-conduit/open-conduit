@@ -309,7 +309,9 @@ func TestDaemonEmailAnEndedThreadIsAnsweredAgain(t *testing.T) {
 			endsIn("finished")
 			old, answer = writes(i+1, emailtest.Answer(answer, ana, id("thanks"), "Thanks, that's all I needed."), "completed")
 		} else {
-			if _, err := d.c.CancelWork(context.Background(), old.ID, old.Revision, "not needed", "cancel"); err != nil {
+			// Whatever its revision: the answer joins the Work's history once it
+			// has been sent, which may be after the turn has left the Work waiting.
+			if _, err := d.c.CancelWork(context.Background(), old.ID, "", "not needed", "cancel"); err != nil {
 				t.Fatal(err)
 			}
 			d.until("the Work to be cancelled", 30*time.Second, func() bool {
