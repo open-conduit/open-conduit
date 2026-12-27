@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { build } from "esbuild";
+import { unanswered } from "../src/page.ts";
 import type { List, Panel, View } from "../src/types.ts";
 import {
   ago,
@@ -633,4 +634,11 @@ test("times and counts", () => {
       "none have finished",
     ],
   );
+});
+
+test("a proxy's gateway error reads as the view not answering yet", () => {
+  for (const status of [502, 503, 504])
+    assert.match(unanswered(status), /may be restarting\. Trying again\.$/);
+  assert.match(unanswered(401), /Sign in again/);
+  assert.match(unanswered(500), /could not refresh \(500\)/);
 });
