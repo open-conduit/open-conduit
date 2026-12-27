@@ -1093,6 +1093,17 @@ details.menu-wrap > summary::-webkit-details-marker {
 }
 
 /* update */
+.update-now,
+.update-now > div,
+.update-how {
+  display: grid;
+  gap: 14px;
+}
+.update-now h1 {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
 .status a.st-update {
   color: #fff;
 }

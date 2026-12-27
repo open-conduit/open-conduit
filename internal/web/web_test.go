@@ -104,6 +104,8 @@ type fake struct {
 	// installErr is the daemon's refusal.
 	installed  []string
 	installErr error
+	// installing, when set, is called while the daemon installs.
+	installing func(context.Context)
 	// runReads are the work_id each runs list was read for; runs are read
 	// concurrently, so rmu guards it.
 	rmu      sync.Mutex

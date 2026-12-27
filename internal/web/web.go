@@ -204,8 +204,8 @@ type Server struct {
 
 	mu     sync.Mutex
 	labels map[string]string
-	// restartErr is a failed post-update restart, for the next update page.
-	restartErr string
+	// updating is the update under way (update.go).
+	updating updating
 
 	// wmu guards the short-lived read of the open Work (cachedWorld).
 	wmu    sync.Mutex
