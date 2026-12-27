@@ -24,6 +24,10 @@ func (askingSetup) Setup(ctx context.Context, host extension.SetupHost, args []s
 		if _, err := host.Prompt("Bot token (xoxb-…)", extension.Prompt{Secret: true}); err != nil {
 			return extension.SetupResult{}, err
 		}
+	case args[0] == "--user":
+		if _, err := host.Prompt("Password for "+args[1], extension.Prompt{Secret: true}); err != nil {
+			return extension.SetupResult{}, err
+		}
 	case args[0] == "--bad":
 		return extension.SetupResult{}, fmt.Errorf("%w: --bad is no flag of init chat", extension.ErrSetupUsage)
 	case args[0] == "--login":
@@ -41,7 +45,8 @@ func (askingSetup) Setup(ctx context.Context, host extension.SetupHost, args []s
 
 // TestInitProbeSaysWhatTheFlowNeeds: the init probe answers each way an
 // init flow fails with a code and a reason the agent can act on: the
-// question it couldn't answer, named, with init's usage (needs_input), a
+// question it couldn't answer, named, any quote in it escaped, with init's
+// usage (needs_input), a
 // usage error with that usage (invalid_input), running out of time
 // (timeout), and anything else as
 // failed with the flow's reason. The control: a flow given what it needs
@@ -59,6 +64,7 @@ func TestInitProbeSaysWhatTheFlowNeeds(t *testing.T) {
 		code, want string
 	}{
 		{nil, extension.ProbeNeedsInput, `init chat asked "Bot token (xoxb-…)", which the probe can't answer: give it in flags, as in init chat [--bot-token REF] [--team T…]`},
+		{[]string{"--user", `ana" or "bo`}, extension.ProbeNeedsInput, `init chat asked "Password for ana\" or \"bo", which the probe can't answer`},
 		{[]string{"--login"}, extension.ProbeNeedsInput, "init chat needs an answer the probe can't ask for: give it in flags"},
 		{[]string{"--bad"}, extension.ProbeInvalidInput, "--bad is no flag of init chat; usage: init chat [--bot-token REF] [--team T…]"},
 		{[]string{"--archived"}, extension.ProbeFailed, "init chat failed: the workspace is archived"},
