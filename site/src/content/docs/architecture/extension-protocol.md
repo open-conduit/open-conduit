@@ -336,6 +336,7 @@ The host holds it as an artifact, and the call names it.
   An operation that hands the caller a file (`save_to`) writes it with `artifact.create`, `.write` and `.commit` and answers an `open-conduit.toolbelt.file.v1` output naming it as `file`.
   The host accepts only content the extension committed within the hour, each once, and records the file as one the execution holds.
   The `os` client reads it from `GET /v1/toolbelt/files/{id}` and writes it to `save_to`.
+  An executor that calls the toolbelt itself reads it there too.
   An output that carries the content inline as `base64` is still saved.
 - **Lifetime.**
   The record that an execution holds a file keeps its content from collection, however long the execution runs, waits or parks.

@@ -1029,7 +1029,7 @@ Takes no input.
 
 #### `slack.file`
 
-Save a file someone attached in this Work's Slack thread (a screenshot, a log) of up to 100 MiB to a path you choose, to open it.
+Open a file someone attached in this Work's Slack thread (a screenshot, a log) of up to 100 MiB: saved to a path you choose or, if you have no disk, shown to you.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -1146,7 +1146,7 @@ Takes no input.
 
 #### `slack.file`
 
-Save a file someone attached in this Work's Slack thread (a screenshot, a log) of up to 100 MiB to a path you choose, to open it.
+Open a file someone attached in this Work's Slack thread (a screenshot, a log) of up to 100 MiB: saved to a path you choose or, if you have no disk, shown to you.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |

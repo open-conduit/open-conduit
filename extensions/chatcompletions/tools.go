@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ import (
 type Toolbelt interface {
 	ToolbeltGuide(context.Context) (client.ToolbeltGuide, error)
 	ToolbeltCall(context.Context, client.ToolCall) (client.ToolResult, error)
+	OpenToolbeltFile(ctx context.Context, id string) (io.ReadCloser, error)
 }
 
 // toolset is the attempt's tools: one per granted operation the binding
@@ -88,6 +90,7 @@ func buildTools(guide client.ToolbeltGuide, c Config) toolset {
 		b := builtinTools[op]
 		add(op, b.description, b.parameters)
 	}
+	files := false
 	for _, name := range granted {
 		if extension.BuiltinOperation(name) || !c.offers(name) {
 			continue
@@ -97,9 +100,14 @@ func buildTools(guide client.ToolbeltGuide, c Config) toolset {
 		if description == "" {
 			description = "The toolbelt operation " + name + "."
 		}
-		add(name, description, objectSchema(op.Input))
+		params, saves := withoutDisk(objectSchema(op.Input))
+		files = files || saves
+		add(name, description, params)
 	}
 	parts := []string{systemBase}
+	if files {
+		parts = append(parts, filesNote)
+	}
 	parts = append(parts, guide.Guidance...)
 	ts.system = strings.Join(parts, "\n\n")
 	return ts
@@ -198,6 +206,8 @@ type callOutcome struct {
 	summary string
 	status  string
 	result  json.RawMessage
+	// picture is an image the call handed back, to show the model.
+	picture *picture
 }
 
 // requestID is a tool call's idempotency key: the Work, the turn (which
@@ -301,9 +311,15 @@ func call(ctx context.Context, tb Toolbelt, ts toolset, tc ToolCall, key string)
 	default:
 		shown = map[string]any{}
 		if result.Output != nil {
-			if len(result.Output.Data) > 0 {
+			switch {
+			case result.Output.Schema == extension.FileSchema:
+				shown, out.picture = showFile(ctx, tb, tc.Function.Name, result.Output.Data)
+				if ctx.Err() != nil {
+					return "", callOutcome{ended: cutOff}
+				}
+			case len(result.Output.Data) > 0:
 				shown = result.Output.Data
-			} else {
+			default:
 				shown = result.Output
 			}
 		}

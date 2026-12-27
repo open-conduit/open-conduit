@@ -17,7 +17,7 @@ Everything that touches Slack goes through Open Conduit's toolbelt, which alread
 | --- | --- | --- |
 | `slack.context` | | the team, channel, thread and the exact `wait` input for this thread |
 | `slack.thread` | `limit`? | the whole thread, oldest first, each message classed as human, agent or bot, with the files attached to it |
-| `slack.file` | `file_id`, `save_to` | when your toolbelt offers it: save a file someone attached to the thread, such as a screenshot, to a path of yours, to open it |
+| `slack.file` | `file_id`, `save_to`? | when your toolbelt offers it: open a file someone attached to the thread, such as a screenshot: saved to a path of yours, or shown to you if you have no disk |
 | `slack.reply` | `text`, `blocks`?, `broadcast`? | reply in the thread (`blocks` adds tables, charts or cards after the text; `broadcast` also posts it to the channel) |
 | `slack.upload` | `file_path`, `title`? | when your toolbelt offers it: put a file from your directory, such as a screenshot, in the thread |
 
@@ -38,8 +38,9 @@ The entry decides whose messages you act on: people in its own workspace, and an
 
 A message shows you only the names of the files attached to it. Open a file before you answer anything that turns on it: a screenshot often is the question.
 
-- The message, and `slack.thread`, give the call that saves each file (`read`). Save it to a temporary path rather than the folder you run in, then open it as you would any file; an image you can look at.
-- When a file is marked `unreadable`, you have no `slack.file`, or you can't open what you saved, say in your reply that you can't see it and why, and ask the person to describe it or paste the part that matters.
+- The message, and `slack.thread`, give the call that reads each file (`read`). Save it to a temporary path rather than the folder you run in, then open it as you would any file; an image you can look at.
+- If you have no disk to save a file to, leave out `save_to`: `slack.file` then shows you the image or the text itself, or says why it can't.
+- When a file is marked `unreadable`, you have no `slack.file`, or you can't see what is in the file, say in your reply that you can't see it and why, and ask the person to describe it or paste the part that matters.
 - Never guess what a file shows from its name or from the conversation around it.
 
 ## A turn

@@ -464,6 +464,9 @@ type attemptState struct {
 	keyed    bool
 	d        data
 	consumed []domain.ID
+	// pictures are the images the next requests carry (files.go), in the
+	// conversation's order.
+	pictures []picture
 	// publish writes the conversation as the attempt's transcript, once
 	// there is one, or says why it could not.
 	publish func() (*domain.ArtifactRef, string)
@@ -629,11 +632,20 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		if round == cfg.MaxRounds {
 			return s.fail(rn, reasonMaxRounds, fmt.Sprintf("the turn did not end within %d requests", cfg.MaxRounds), nil, false)
 		}
-		messages := th.Messages
-		if ts.system != "" {
-			messages = append([]Message{{Role: "system", Content: ts.system}}, th.Messages...)
+		rep, err := ep.complete(ctx, wire(ts.system, th.Messages, s.pictures), ts.tools)
+		if re, ok := asRequestError(err); ok && len(s.pictures) > 0 && re.maybeImages() {
+			// Ask again without the images, telling the model so: only an
+			// answer to that says the images were the fault. Nothing is
+			// saved until then, so a refusal for any other reason leaves
+			// the conversation as it was.
+			n := len(th.Messages)
+			th.Messages = append(th.Messages, Message{Role: "user", Content: imagesRefused(s.pictures, re)})
+			if rep, err = ep.complete(ctx, wire(ts.system, th.Messages, nil), ts.tools); err == nil {
+				s.pictures = nil
+			} else {
+				th.Messages = th.Messages[:n]
+			}
 		}
-		rep, err := ep.complete(ctx, messages, ts.tools)
 		if err != nil {
 			if cause := context.Cause(ctx); ctx.Err() != nil {
 				return s.cancelled(rn, cause)
@@ -837,6 +849,10 @@ func (e *Executor) finishCalls(ctx context.Context, tb Toolbelt, ts toolset, th 
 			s.d.ToolCalls++
 			if out.ended == cutOff {
 				return callOutcome{}, false
+			}
+			if out.picture != nil {
+				out.picture.index = len(th.Messages)
+				s.show(*out.picture)
 			}
 			if out.ended != "" {
 				ended = out
