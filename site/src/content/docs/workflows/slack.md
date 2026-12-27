@@ -42,12 +42,12 @@ Every thread's agent then runs in that folder as it is: no git, no copy. Claude 
 
 ## Let the agent open files people attach
 
-An agent sees only the name of a file attached to a message until it saves the file with `slack.file` and opens it. `init slack` sets that up. For an app and a scope made before it did:
+An agent sees only the name of a file attached to a message until it opens the file with `slack.file`. `init slack` sets that up. For an app and a scope made before it did:
 
 1. Add the `files:read` scope to the app, on its **OAuth & Permissions** page, and reinstall it to the workspace. `open-conduit doctor --check-secrets` warns until the token has the scope.
 2. Add `slack.file` to the `operations` of the scope and of the binding.
 
-The daemon hands an agent only files from threads its own Work holds, of up to 100 MiB each. A file kept outside Slack, such as one shared from Google Drive, is shown to the agent as a link instead.
+The daemon hands an agent only files from threads its own Work holds, of up to 100 MiB each. A file kept outside Slack, such as one shared from Google Drive, is shown to the agent as a link instead. An agent on `chat-completions` has no disk, so it is [shown the image or text itself](/open-conduit/architecture/chat-completions-executor/#files), within limits.
 
 ## Example config
 

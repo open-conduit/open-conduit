@@ -131,10 +131,10 @@ type endpoint struct {
 // maxReply bounds a reply body.
 const maxReply = 16 << 20
 
-// complete sends one request and decodes its reply. ctx cancelling is
-// returned as ctx's error, so the caller can tell an interrupt from a
-// request that ran out of time.
-func (p *endpoint) complete(ctx context.Context, messages []Message, tools []Tool) (reply, error) {
+// complete sends one request, of the messages wire gives, and decodes its
+// reply. ctx cancelling is returned as ctx's error, so the caller can tell an
+// interrupt from a request that ran out of time.
+func (p *endpoint) complete(ctx context.Context, messages []any, tools []Tool) (reply, error) {
 	body := map[string]any{}
 	for k, v := range p.extra {
 		body[k] = v

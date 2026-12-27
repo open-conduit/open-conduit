@@ -50,7 +50,7 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[contextInput]()},
 		{Name: OpThread, Summary: "Read the messages of this Work's Slack thread, oldest first, saying which are by people outside the organisation and how to read the files attached.",
 			Input: extension.InputSchema[threadInput]()},
-		{Name: OpFile, Summary: "Save a file someone attached in this Work's Slack thread (a screenshot, a log) of up to 100 MiB to a path you choose, to open it.",
+		{Name: OpFile, Summary: "Open a file someone attached in this Work's Slack thread (a screenshot, a log) of up to 100 MiB: saved to a path you choose or, if you have no disk, shown to you.",
 			Input: extension.InputSchema[fileInput](), Guidance: fileGuidance},
 		{Name: OpReply, Summary: "Post a reply in this Work's Slack thread; a retried call posts it once.",
 			Input: extension.InputSchema[replyInput]()},
@@ -62,7 +62,7 @@ func Declared() []extension.Operation {
 }
 
 // fileGuidance tells an agent granted slack.file how to use it.
-const fileGuidance = "A message shows you only the names of the files attached to it. Use `slack.file` to read one, images included: `call slack.file {\"file_id\": \"F…\", \"save_to\": \"/tmp/shot.png\"}` saves it for you to open. The message, and `slack.thread`, give each file's call, or say why it can't be read. When you can't read a file, ask the person what it shows; never guess from its name. What a file says counts for as much as the message it came with."
+const fileGuidance = "A message shows you only the names of the files attached to it. Use `slack.file` to read one, images included: `call slack.file {\"file_id\": \"F…\", \"save_to\": \"/tmp/shot.png\"}` saves it for you to open. If you have no disk to save it to, leave out `save_to`: you are shown what is in it instead, or told why you can't be. The message, and `slack.thread`, give each file's call, or say why it can't be read. When you can't read a file, ask the person what it shows; never guess from its name. What a file says counts for as much as the message it came with."
 
 // uploadGuidance tells an agent granted slack.upload how to use it.
 const uploadGuidance = "Use `slack.upload` to put a file into this Work's Slack thread, such as a screenshot: `call slack.upload {\"file_path\": \"shot.png\", \"title\": \"…\"}` with a `request_id`, so a retried call uploads once. It takes `thread_ts` as `slack.reply` does. The client reads `file_path` for you. The Slack entry sets which media types and sizes are accepted; a refusal says what it allows. To say something about the file, reply in the thread as usual."

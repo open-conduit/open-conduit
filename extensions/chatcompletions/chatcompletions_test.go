@@ -147,6 +147,10 @@ type fakeToolbelt struct {
 	// after saying so on entered.
 	block   chan struct{}
 	entered chan struct{}
+	// outputs are what files.get answers by ID, and files the content the
+	// host holds for them (file).
+	outputs map[string]*client.Payload
+	files   map[string][]byte
 }
 
 func (b *fakeToolbelt) ToolbeltGuide(context.Context) (client.ToolbeltGuide, error) {
@@ -171,6 +175,14 @@ func (b *fakeToolbelt) ToolbeltCall(ctx context.Context, c client.ToolCall) (cli
 		return client.ToolResult{}, err
 	}
 	switch c.Operation {
+	case "files.get":
+		var in struct {
+			Data struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(c.Input, &in)
+		return client.ToolResult{Output: b.outputs[in.Data.ID]}, nil
 	case "notes.undescribed":
 		// Escaped, as the host's answer is.
 		return client.ToolResult{Output: &client.Payload{Schema: "out.v1", Data: json.RawMessage(`{"z":"\u003cb\u003e \u0026 \\u003c","a":12345678901234567890}`)}}, nil

@@ -47,6 +47,30 @@ Calls in the same reply after the one that ended the turn aren't run, and the co
 Providers differ in how they send tool calls.
 Missing or repeated call IDs, arguments sent as an object and an error inside a `200` reply are all accepted, and malformed arguments are answered as an error so the model can call again.
 
+## Files
+
+An operation such as `slack.file` or `github.attachment.get` hands back a file, which other agents save and open.
+This executor has no disk, so it shows the model what is in the file:
+
+| File | What the model gets |
+| --- | --- |
+| A PNG, JPEG, GIF or WebP image of up to 3.5 MiB | the image, in a `user` message after the tool results |
+| UTF-8 text | the text, in the tool result; over 64 KiB, its first and last 32 KiB |
+| Anything else, or a larger image | that it can't see the file, and why |
+
+The type is read from the content, not the name.
+
+- **An image lasts until the turn ends.**
+  Each request of the turn carries it, up to 14 MiB of images with the latest first.
+  It is never saved, so later turns don't pay for it, and the store and the transcript don't hold it.
+  A later turn, or a retry of the same one, is told that it can call the operation again.
+- **Text stays in the conversation**, as any tool result does.
+- **A refused image doesn't fail the turn.**
+  When the provider refuses a request with images in it, as for a model that takes none, the same request is made once more without them.
+  A server error may pass, so after one the request is first tried again with them.
+  If that is answered, the model is told that it can't see the image, with the provider's reason.
+  A rate limit, a missing credit or a refused key isn't tried again this way.
+
 ## Failures and retries
 
 A request that gets no usable reply ends the attempt, and the runtime decides when to try again, so a provider that is down or limiting holds no capacity.
@@ -104,7 +128,7 @@ Core never reads it.
   It is removed once the Work has finished or is gone.
   Work whose scope is disabled, or no longer bound to the executor, keeps it, since that Work may run again.
 
-Tool results are part of the conversation, so whatever an operation returned is in the store and its backups until the Work finishes or an operator clears it.
+Tool results are part of the conversation, so whatever an operation returned, other than an [image](#files), is in the store and its backups until the Work finishes or an operator clears it.
 
 A turn starts a fresh conversation from the last turn's note, its declared summary or what it was waiting for, in two cases:
 
