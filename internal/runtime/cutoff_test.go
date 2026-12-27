@@ -125,6 +125,7 @@ func TestProductionTurnCutOffByTheHostIsTriedAgain(t *testing.T) {
 				if x.State != domain.ExecutionFailed || failure.Reason != domain.FailureToolbelt {
 					t.Errorf("ended %s (%+v), want failed as %s", x.State, x.Outcome, domain.FailureToolbelt)
 				}
+				requireOrigin(t, tx, x.ID, runtime.OutcomeOrigin{HostSaid: true})
 				return nil
 			})
 		})

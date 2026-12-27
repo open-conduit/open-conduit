@@ -277,11 +277,11 @@ func probeRun(tx storage.Tx, x domain.Execution, latest bool, text func(string, 
 		out.Result = "handed_back"
 	case x.State == domain.ExecutionCancelled && r.Interrupt != nil && r.Interrupt.Type == domain.TypeExecutionTimeout:
 		out.Code = domain.FailureTimeout
-	case !r.AgentData:
+	case !r.Origin.AgentData:
 		// A code the agent declared is its word, not the daemon's record.
 		out.Code = domain.FailureReason(x.Outcome)
 	}
-	if x.Outcome != nil && r.HostSaid() {
+	if x.Outcome != nil && r.Origin.HostSaid {
 		out.DaemonSaid = text(x.Outcome.Summary, maxProbedText)
 	} else if x.Outcome != nil {
 		out.AgentSaid = text(x.Outcome.Summary, maxProbedText)

@@ -283,6 +283,7 @@ func TestChildWithoutResultFails(t *testing.T) {
 		if x.Outcome == nil || x.Outcome.Kind != domain.OutcomeFailed || x.Outcome.Summary != runtime.MissingResultSummary || w.State == domain.WorkCompleted {
 			t.Fatalf("a child without a result completed: execution %+v, work %s", x.Outcome, w.State)
 		}
+		requireOrigin(t, tx, x.ID, runtime.OutcomeOrigin{HostSaid: true})
 		if w.State == domain.WorkFailed {
 			return nil
 		}

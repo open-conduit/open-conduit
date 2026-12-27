@@ -143,7 +143,7 @@ func rejectExecutionTimeoutInTx(tx storage.Tx, now time.Time, event domain.Event
 		return err
 	}
 	state.Excluded = false
-	state.LaunchState = "timed_out"
+	state.LaunchState, state.Origin = "timed_out", &byHost
 	state.carryUsage()
 	state.Result = &result
 	if err = putAttemptState(tx, state); err != nil {
@@ -335,7 +335,7 @@ func (s *Scheduler) expireInTx(tx storage.Tx, x domain.Execution, state AttemptS
 	if !s.endsTurnAtLimit(state) {
 		result := extension.Result{Outcome: domain.FailedOutcome(domain.FailureTimeout, "execution timed out")}
 		state.Excluded = false
-		state.LaunchState = "timed_out"
+		state.LaunchState, state.Origin = "timed_out", &byHost
 		state.carryUsage()
 		state.Result = &result
 		if err := putAttemptState(tx, state); err != nil {

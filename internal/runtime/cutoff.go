@@ -149,5 +149,5 @@ func (s *Scheduler) retryCutOff(ctx context.Context, ref domain.LeaseRef, result
 	}
 	result.Outcome = domain.FailedOutcome(domain.FailureToolbelt, "Open Conduit stopped answering this run (its last call, "+cut.operation+", had no answer), so the turn is tried again.")
 	at := s.now().Add(cutOffDelay)
-	return true, s.fail(ctx, ref, result, true, resultHint{RetryHint{ResetAt: &at}})
+	return true, s.fail(ctx, ref, result, byHost, true, resultHint{RetryHint{ResetAt: &at}})
 }

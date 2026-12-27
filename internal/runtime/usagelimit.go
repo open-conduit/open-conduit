@@ -599,6 +599,9 @@ func (s *Scheduler) handBackInTx(tx storage.Tx, now time.Time, id domain.ID, res
 		return domain.Work{}, err
 	}
 	state.StartCharge, state.MetOutage, state.Excluded, state.LaunchState = nil, nil, true, launchState
+	// A turn that declared an outcome is never handed back, so what it says
+	// is its executor's.
+	state.Origin = &OutcomeOrigin{}
 	state.Result, state.landedAt = &result, now
 	state.turnOutput(result)
 	if err = putAttemptState(tx, state); err != nil {

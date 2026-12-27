@@ -439,6 +439,7 @@ func TestDurableTimerExecutionTimeoutUsesAcceptedEvent(t *testing.T) {
 				if x.State != domain.ExecutionFailed || x.Lease.Owner != "" {
 					return fmt.Errorf("deadline didn't fence attempt: %+v", x)
 				}
+				requireOrigin(t, tx, x.ID, runtime.OutcomeOrigin{HostSaid: true})
 				if !refuse {
 					event, e := tx.Event(polled.Timers[0].Event.Event.ID)
 					if e != nil {

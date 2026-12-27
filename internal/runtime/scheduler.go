@@ -412,6 +412,10 @@ type AttemptState struct {
 	// the segment's start plus it; recovery keeps both.
 	TurnTimeout time.Duration `json:",omitempty"`
 	Declaration *ToolbeltDeclaration
+	// Origin is whose the attempt's outcome is, recorded as it is decided. It
+	// is nil until the attempt ends, and on one that ended before origins
+	// were recorded.
+	Origin *OutcomeOrigin `json:",omitempty"`
 	// Segments are the attempt's active stretches, the time it held a lease:
 	// the first start (with the waking event's ID when a wake started it),
 	// each resume after a wake, each recovery by a new owner (no gap:
@@ -451,6 +455,22 @@ type AttemptState struct {
 	// its last segment's artifacts are final.
 	StoppedTurnRecorded bool `json:",omitempty"`
 }
+
+// OutcomeOrigin says whose an attempt's outcome is. Nothing in the outcome
+// does: an agent may declare any summary, schema and code, the host's own
+// included.
+type OutcomeOrigin struct {
+	// HostSaid says the host failed the attempt itself and the summary is
+	// its own. Any other is what the attempt's agent, or the executor that
+	// ran it, reported.
+	HostSaid bool `json:",omitempty"`
+	// AgentData says the data is what the agent declared (declare_outcome),
+	// so the code in it is the agent's word.
+	AgentData bool `json:",omitempty"`
+}
+
+// byHost is the origin of a failure the host records itself.
+var byHost = OutcomeOrigin{HostSaid: true}
 
 // Usage is the attempt's usage across all its segments.
 func (state AttemptState) Usage() extension.Usage {
@@ -2064,7 +2084,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		if recovering {
 			return s.deferAdoption(ctx, attempt.Lease, code, cause)
 		}
-		return errors.Join(cause, s.fail(ctx, attempt.Lease, extension.Result{Outcome: domain.FailedOutcome(code, summary)}, true, nil))
+		return errors.Join(cause, s.fail(ctx, attempt.Lease, extension.Result{Outcome: domain.FailedOutcome(code, summary)}, byHost, true, nil))
 	}
 	var handle extension.RunHandle
 	var err error
@@ -2105,7 +2125,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		envErr := trail.phase("environment", func() (e error) { env, e = s.options.Environment(ctx, state); return e })
 		if envErr != nil {
 			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureEnvironment, "run environment unavailable")}
-			return attempt, errors.Join(ErrEnvironmentUnavailable, envErr, s.fail(ctx, attempt.Lease, failure, true, nil))
+			return attempt, errors.Join(ErrEnvironmentUnavailable, envErr, s.fail(ctx, attempt.Lease, failure, byHost, true, nil))
 		}
 		attempt.Request.Context.Env = env
 	}
@@ -2211,7 +2231,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 				summary = "scope " + string(required) + " requires a sandbox or container"
 			}
 			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureIsolation, summary)}
-			return attempt, errors.Join(ErrIsolationRequired, isolationErr, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
+			return attempt, errors.Join(ErrIsolationRequired, isolationErr, s.fail(ctx, attempt.Lease, failure, byHost, !recovering, nil))
 		}
 	}
 	if b := attempt.Request.Context.Resources; b != nil && !recovering {
@@ -2278,7 +2298,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 	}
 	if err != nil {
 		failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureExecutor, "executor operation failed")}
-		commitErr := s.fail(ctx, attempt.Lease, failure, false, err)
+		commitErr := s.fail(ctx, attempt.Lease, failure, byHost, false, err)
 		if errors.Is(err, extension.ErrNotAdoptable) {
 			return attempt, errors.Join(extension.ErrNotAdoptable, commitErr)
 		}
@@ -2289,7 +2309,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		return attempt, errors.Join(failed, commitErr)
 	}
 	if handle == nil || !persisted.Load() {
-		commitErr := s.fail(ctx, attempt.Lease, extension.Result{Outcome: domain.FailedOutcome(domain.FailureExecutor, "executor did not durably acknowledge launch")}, false, nil)
+		commitErr := s.fail(ctx, attempt.Lease, extension.Result{Outcome: domain.FailedOutcome(domain.FailureExecutor, "executor did not durably acknowledge launch")}, byHost, false, nil)
 		return attempt, errors.Join(extension.ErrInvalid, commitErr)
 	}
 	err = s.transact(ctx, &attempt.Lease, func(tx storage.Tx) error {
@@ -2559,7 +2579,7 @@ func (s *Scheduler) Await(ctx context.Context, attempt Attempt) (extension.Resul
 			summary += ": " + cause
 			failed = errors.Join(ErrExecutorCall, failureCause(cause))
 		}
-		return extension.Result{}, errors.Join(failed, s.fail(ctx, attempt.Lease, extension.Result{Outcome: domain.FailedOutcome(domain.FailureExecutor, summary)}, false, err))
+		return extension.Result{}, errors.Join(failed, s.fail(ctx, attempt.Lease, extension.Result{Outcome: domain.FailedOutcome(domain.FailureExecutor, summary)}, byHost, false, err))
 	}
 	return result, nil
 }
@@ -2615,7 +2635,9 @@ func ExecutorCause(err error) string {
 	return ""
 }
 
-func (s *Scheduler) fail(ctx context.Context, ref domain.LeaseRef, result extension.Result, excluded bool, cause error) error {
+// fail ends the attempt as failed. origin says whose result.Outcome is: byHost
+// only for one the host made itself, never for one that was reported to it.
+func (s *Scheduler) fail(ctx context.Context, ref domain.LeaseRef, result extension.Result, origin OutcomeOrigin, excluded bool, cause error) error {
 	var hint *RetryHint
 	var provider RetryHintProvider
 	if errors.As(cause, &provider) {
@@ -2641,6 +2663,7 @@ func (s *Scheduler) fail(ctx context.Context, ref domain.LeaseRef, result extens
 		state.Excluded = excluded
 		// Whatever failed it came after its lookups.
 		state.LaunchState, state.Adoption = "failed", nil
+		state.Origin = &origin
 		state.Result, state.landedAt = &result, s.now()
 		state.turnOutput(result)
 		if err = putAttemptState(tx, state); err != nil {
@@ -2660,7 +2683,12 @@ func (s *Scheduler) fail(ctx context.Context, ref domain.LeaseRef, result extens
 		return s.failureInTx(tx, x, result, s.now())
 	})
 }
+
+// Fail applies a failure the attempt's executor reported.
 func (s *Scheduler) Fail(ctx context.Context, ref domain.LeaseRef, result extension.Result) error {
+	return s.failReported(ctx, ref, result, OutcomeOrigin{})
+}
+func (s *Scheduler) failReported(ctx context.Context, ref domain.LeaseRef, result extension.Result, origin OutcomeOrigin) error {
 	if result.Outcome.Kind != domain.OutcomeFailed {
 		return extension.ErrInvalid
 	}
@@ -2671,7 +2699,7 @@ func (s *Scheduler) Fail(ctx context.Context, ref domain.LeaseRef, result extens
 	if result.RetryHint != nil {
 		cause = resultHint{*result.RetryHint}
 	}
-	return s.fail(ctx, ref, result, true, cause)
+	return s.fail(ctx, ref, result, origin, true, cause)
 }
 
 // resultHint presents a structured result's retry hint to the failure path
@@ -2696,12 +2724,14 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 	// account's latest reading is kept, so the run's record has none.
 	_ = s.notePlanUsage(ctx, ref, result.Plan)
 	result.Plan = nil
+	var origin OutcomeOrigin
 	if !storage.ValidDepth(result.Outcome.Data.Data) {
 		// The store would refuse it each time, and the run would never
 		// finish. The rest of the result is recorded.
 		result.Outcome.Data = domain.Payload{}
 		if result.Outcome.Kind == domain.OutcomeCompleted {
 			result.Outcome.Kind, result.Outcome.Summary = domain.OutcomeFailed, UnstorableResultSummary
+			origin = byHost
 		}
 	}
 	var met *MetOutage
@@ -2756,7 +2786,7 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 	}
 	retried, err := s.retryCutOff(ctx, ref, result)
 	if err == nil && !retried {
-		err = s.complete(ctx, ref, result)
+		err = s.complete(ctx, ref, result, origin)
 	}
 	if err != nil {
 		return s.recordLate(ctx, ref, result, err)
@@ -2766,7 +2796,11 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 	}
 	return nil
 }
-func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result extension.Result) error {
+
+// complete applies a result that ends the attempt or parks it. origin is whose
+// its outcome is so far: a declared outcome, or the host's refusal of one
+// without the result it owes, takes its place here.
+func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result extension.Result, origin OutcomeOrigin) error {
 	if result.Outcome.Kind != domain.OutcomeFailed || result.Permanent {
 		// A hint where it means nothing is the executor's mistake, but it
 		// is no reason to lose the result.
@@ -2803,8 +2837,9 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		// reported (its status, report and result) unless it gave its own,
 		// so it has the same shape whoever declared it.
 		outcome := *declared.Outcome
+		origin = OutcomeOrigin{AgentData: true}
 		if outcome.Data.Schema == "" && len(outcome.Data.Data) == 0 {
-			outcome.Data = result.Outcome.Data
+			outcome.Data, origin.AgentData = result.Outcome.Data, false
 		}
 		result.Outcome = outcome
 	}
@@ -2821,13 +2856,14 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 			// The parent would hear an empty success: fail the attempt
 			// instead, so the retry policy runs it again or the Work fails.
 			result.Outcome = domain.Outcome{Kind: domain.OutcomeFailed, Summary: MissingResultSummary, Data: result.Outcome.Data}
+			origin.HostSaid = true
 		}
 	}
 	if result.Outcome.Kind == domain.OutcomeWaiting {
 		return s.acknowledgeWaiting(ctx, ref, result)
 	}
 	if result.Outcome.Kind == domain.OutcomeFailed {
-		return s.Fail(ctx, ref, result)
+		return s.failReported(ctx, ref, result, origin)
 	}
 	return s.transact(ctx, &ref, func(tx storage.Tx) error {
 		result := result
@@ -2863,6 +2899,7 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		}
 		state.Excluded = true
 		state.LaunchState = string(x.State)
+		state.Origin = &origin
 		state.Result, state.landedAt = &result, s.now()
 		state.turnOutput(result)
 		if err = putAttemptState(tx, state); err != nil {
