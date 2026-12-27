@@ -91,6 +91,7 @@ func TestBudgetSaysWhatItCouldNotCount(t *testing.T) {
 	// The records say the same: a cost of nothing is one.
 	priced := 0
 	routingRead(t, f, func(tx storage.Tx) error {
+		priced = 0 // A rerun starts again.
 		records, _ := usageFeed(t, func(fn func(storage.Tx) error) { _ = fn(tx) }, 0)
 		for _, r := range records {
 			if _, ok := r.Amounts["usd"]; ok {
