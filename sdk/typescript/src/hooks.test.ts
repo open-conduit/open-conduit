@@ -497,6 +497,39 @@ test("a segment end is declared and told each execution, and what it throws neve
   plain.close();
 });
 
+test("a Work erasure is declared and told the Work, its keys and its attempts, and a failure reaches the host", async () => {
+  const told: unknown[] = [];
+  const ext = base().onWorkErased((erased) => {
+    told.push(erased);
+    if (erased.workId === "w2") throw new Error("the disk is full");
+  });
+  assert.equal(ext.manifest.provides.work_erased, true);
+  const h = await testHost(ext);
+  const keys = [{ source: "tick", external_id: "thread" }];
+  assert.equal(
+    await h.workErased({
+      workId: "w1",
+      scopeId: "s1",
+      keys,
+      executionIds: ["e1"],
+    }),
+    true,
+  );
+  await assert.rejects(h.workErased({ workId: "w2", scopeId: "s1" }));
+  assert.deepEqual(told, [
+    { workId: "w1", scopeId: "s1", keys, executionIds: ["e1"] },
+    { workId: "w2", scopeId: "s1", keys: [], executionIds: [] },
+  ]);
+  h.close();
+  const plain = await testHost(base());
+  assert.equal(await plain.workErased({ workId: "w1", scopeId: "s1" }), false);
+  await assert.rejects(
+    plain.call("work.erased", { work_id: "w1", scope_id: "s1" }),
+    refusedWith(Code.MethodNotFound),
+  );
+  plain.close();
+});
+
 test("render is declared and renders its own families, falling back to the host's rendering otherwise", async () => {
   const ext = base()
     .render((e) =>

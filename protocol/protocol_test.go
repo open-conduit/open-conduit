@@ -179,6 +179,7 @@ var useCases = map[string][]string{
 	"wait.target":                  {"github"},
 	"scope.authorize":              {"github"},
 	"segment.ended":                {"github"},
+	"work.erased":                  {"github", "slack", "linear", "jira", "bitbucket", "human", "introspection", "mcp", "git", "claude-code", "codex", "antigravity", "chat-completions"},
 	"work.annotate":                {"github"},
 	"work.actions":                 {"github"},
 	"work.act":                     {"github"},
@@ -400,7 +401,7 @@ func TestEveryMethodIsReachable(t *testing.T) {
 	m.Provides.Pages = []protocol.PageDecl{{ID: "chat", Title: "Chat", Entry: "chat", WorkKind: "chat.conversation", Start: "start", Compose: []string{"message"}, Route: "chat"}}
 	m.Provides.Routes[0].Samples, m.Provides.Addresses = true, true
 	m.Provides.Extensions[0].Choices = []string{"channels"}
-	m.Provides.Targets, m.Provides.SegmentEnd = []string{"chat"}, true
+	m.Provides.Targets, m.Provides.SegmentEnd, m.Provides.WorkErased = []string{"chat"}, true, true
 	m.Provides.Sandboxes = []protocol.SandboxDecl{{Type: "chat-jail"}}
 	m.Provides.Extensions[0].Sandbox = protocol.EntrySandboxOptional
 	m.Provides.Containers = []protocol.ContainerDecl{{Type: "chat-pod", Forward: true, Place: true, Store: true, Collect: true, Reattach: true, DeliverForward: true}}

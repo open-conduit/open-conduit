@@ -24,6 +24,7 @@ import type {
   DescribeFn,
   RenderFn,
   SegmentEndFn,
+  WorkErasedFn,
   StartGateFn,
   TargetFn,
 } from "./hooks.ts";
@@ -192,6 +193,7 @@ import {
   OperationGateParams,
   RecurrenceNextParams,
   SegmentEndedParams,
+  WorkErasedParams,
   TargetResolveParams,
   WorkAdmitParams,
 } from "./wire.ts";
@@ -1085,6 +1087,7 @@ export class Extension {
   #gate: OperationGateFn | undefined;
   #startGate: StartGateFn | undefined;
   #segmentEnd: SegmentEndFn | undefined;
+  #workErased: WorkErasedFn | undefined;
   #render: RenderFn | undefined;
   #describe: DescribeFn | undefined;
   #migrate: MigrateFn | undefined;
@@ -1958,6 +1961,20 @@ export class Extension {
   }
 
   /**
+   * Registers how the extension takes the words out of what it keeps of
+   * ended Work an operator had erased, and declares it (manifest
+   * work_erased; work.erased). One that keeps none registers a function that
+   * does nothing: the host names each running package that isn't told.
+   */
+  onWorkErased(fn: WorkErasedFn): this {
+    if (this.#workErased !== undefined)
+      throw new Error("sdk: a Work erasure is registered twice");
+    this.#workErased = fn;
+    this.manifest.provides.work_erased = true;
+    return this;
+  }
+
+  /**
    * Registers how the extension renders Events of its own families for an
    * agent's prompt and declares it (manifest render; event.render). The
    * host bounds each call and falls back to its generic rendering when fn
@@ -2144,6 +2161,7 @@ export class Extension {
     gate: OperationGateFn | undefined;
     startGate: StartGateFn | undefined;
     segmentEnd: SegmentEndFn | undefined;
+    workErased: WorkErasedFn | undefined;
     render: RenderFn | undefined;
     describe: DescribeFn | undefined;
     migrate: MigrateFn | undefined;
@@ -2179,6 +2197,7 @@ export class Extension {
       gate: this.#gate,
       startGate: this.#startGate,
       segmentEnd: this.#segmentEnd,
+      workErased: this.#workErased,
       render: this.#render,
       describe: this.#describe,
       migrate: this.#migrate,
@@ -2824,6 +2843,20 @@ export class Server {
         const p = params(SegmentEndedParams, raw);
         if (served.segmentEnd === undefined) throw notFound(method);
         await served.segmentEnd(p.execution_id, { host: this.host, signal });
+        return {};
+      }
+      case "work.erased": {
+        const p = params(WorkErasedParams, raw);
+        if (served.workErased === undefined) throw notFound(method);
+        await served.workErased(
+          {
+            workId: p.work_id,
+            scopeId: p.scope_id,
+            keys: p.keys ?? [],
+            executionIds: p.execution_ids ?? [],
+          },
+          { host: this.host, signal },
+        );
         return {};
       }
       case "event.render": {

@@ -70,6 +70,16 @@ export const Event = t.object(
 );
 export type Event = Infer<typeof Event>;
 
+/** Who erased a record's words, and when. The record and its place stay. */
+export const Erasure = t.object(
+  {
+    by: t.string(),
+    at: t.string(),
+  },
+  open,
+);
+export type Erasure = Infer<typeof Erasure>;
+
 export const AcceptedEvent = t.object(
   {
     event: Event,
@@ -81,6 +91,7 @@ export const AcceptedEvent = t.object(
     // A tombstone: the Event's payload has left the live log, so empty data
     // says nothing about what it carried.
     retired: t.optional(t.boolean()),
+    erased: t.optional(Erasure),
   },
   open,
 );
@@ -120,6 +131,7 @@ export const Work = t.object(
     route: t.optional(t.string()),
     // The executor of the Work's latest attempt, when recorded.
     latest_executor: t.optional(t.string()),
+    erased: t.optional(Erasure),
     revision: t.integer(),
     created_at: t.string(),
     updated_at: t.string(),
@@ -2010,6 +2022,7 @@ export const Execution = t.object(
     trace_id: t.optional(t.string()),
     started_at: t.optional(t.string()),
     finished_at: t.optional(t.string()),
+    erased: t.optional(Erasure),
     revision: t.integer(),
     created_at: t.string(),
     updated_at: t.string(),
@@ -4225,6 +4238,8 @@ export const Provides = t.object(
     targets: t.optional(t.array(t.string())),
     // Told when an execution's container segment ends (segment.ended).
     segment_end: t.optional(t.boolean()),
+    // Told when an operator has a piece of Work erased (work.erased).
+    work_erased: t.optional(t.boolean()),
   },
   open,
 );
@@ -4531,6 +4546,17 @@ export const SegmentEndedParams = t.object(
   open,
 );
 export type SegmentEndedParams = Infer<typeof SegmentEndedParams>;
+
+export const WorkErasedParams = t.object(
+  {
+    work_id: t.string(),
+    scope_id: t.string(),
+    keys: t.optional(t.array(Key)),
+    execution_ids: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type WorkErasedParams = Infer<typeof WorkErasedParams>;
 
 export const EventRenderParams = t.object(
   {

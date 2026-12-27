@@ -112,6 +112,7 @@ var Methods = []Method{
 	{Name: "wait.target", Direction: ExtensionToHost, Provides: "operations.wait", Contract: []string{"inproc.Host.WaitTarget"}},
 	{Name: "scope.authorize", Direction: ExtensionToHost, Contract: []string{"inproc.Host.Authorize"}},
 	{Name: "segment.ended", Direction: HostToExtension, Provides: "segment_end", Contract: []string{"inproc.SegmentEnder.SegmentEnded"}},
+	{Name: "work.erased", Direction: HostToExtension, Provides: "work_erased", Contract: []string{"extension.WorkEraser.EraseWork", "extension.WorkErasure"}},
 
 	// Executors.
 	{Name: "executor.run", Direction: HostToExtension, Provides: "executors", Contract: []string{"extension.Executor.Run", "extension.RunRequest", "extension.ExecutionContext"}},

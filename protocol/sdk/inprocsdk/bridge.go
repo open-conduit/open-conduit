@@ -312,6 +312,7 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 	_, p.Actions = b.x.(inproc.Actor)
 	_, p.RunEnvironment = b.x.(extension.RunEnvironment)
 	_, p.SegmentEnd = b.x.(inproc.SegmentEnder)
+	_, p.WorkErased = b.x.(extension.WorkEraser)
 	_, p.Exporters = b.x.(inproc.Exporting)
 	return m, nil
 }
@@ -523,6 +524,11 @@ func (b *Bridge) wire() {
 	}
 	if s, ok := b.x.(inproc.SegmentEnder); ok {
 		e.SegmentEnded = func(ctx context.Context, _ *sdk.Host, execution domain.ID) { s.SegmentEnded(ctx, execution) }
+	}
+	if w, ok := b.x.(extension.WorkEraser); ok {
+		e.WorkErased = func(ctx context.Context, _ *sdk.Host, erased extension.WorkErasure) error {
+			return w.EraseWork(ctx, erased)
+		}
 	}
 }
 

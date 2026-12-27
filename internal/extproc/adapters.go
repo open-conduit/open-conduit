@@ -626,6 +626,25 @@ func (r *Remote) SegmentEnded(_ context.Context, execution domain.ID) {
 	}()
 }
 
+// eraseTimeout bounds one work.erased: an extension may have many records to
+// go through, and one that runs out is told again on a later pass.
+const eraseTimeout = 2 * time.Minute
+
+// ErasesWork says whether the package takes part when Work is erased.
+func (r *Remote) ErasesWork() bool { return r.m.Provides.WorkErased }
+
+// EraseWork has the package take the words out of what it keeps of Work an
+// operator had erased (work.erased). One that doesn't take part is
+// extension.ErrUnsupported.
+func (r *Remote) EraseWork(ctx context.Context, e extension.WorkErasure) error {
+	if !r.ErasesWork() {
+		return extension.ErrUnsupported
+	}
+	ctx, cancel := context.WithTimeout(ctx, eraseTimeout)
+	defer cancel()
+	return r.p.Call(ctx, "work.erased", protocol.FromWorkErasure(e), nil)
+}
+
 // Task runs one declared background pass.
 func (r *Remote) Task(ctx context.Context, task string) error {
 	_, err := r.RunTask(ctx, task)
