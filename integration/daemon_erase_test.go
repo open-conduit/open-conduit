@@ -239,6 +239,9 @@ type listed struct {
 	work   client.Work
 	events []client.Event
 	runs   []client.Run
+	// spent is its line, and its runs', in the lists of what cost the most.
+	spent     []client.UsageWork
+	runsSpent []client.UsageRun
 }
 
 func (d *eraseDrill) listed(id string) listed {
@@ -247,10 +250,14 @@ func (d *eraseDrill) listed(id string) listed {
 	w, err := d.c.Work(ctx, id)
 	events, eventsErr := d.c.Events(ctx, url.Values{"work_id": {id}, "limit": {"200"}})
 	runs, runsErr := d.c.Runs(ctx, url.Values{"work_id": {id}})
-	if err = errors.Join(err, eventsErr, runsErr); err != nil {
+	now := time.Now().UTC()
+	spent, spentErr := d.c.UsageTop(ctx, now.AddDate(0, 0, -1).Format(time.DateOnly), now.AddDate(0, 0, 1).Format(time.DateOnly), 100)
+	if err = errors.Join(err, eventsErr, runsErr, spentErr); err != nil {
 		d.t.Fatal(err)
 	}
-	return listed{w, events.Items, runs.Items}
+	return listed{w, events.Items, runs.Items,
+		slices.DeleteFunc(spent.Work, func(u client.UsageWork) bool { return u.WorkID != id }),
+		slices.DeleteFunc(spent.Runs, func(u client.UsageRun) bool { return u.WorkID != id })}
 }
 
 // places is l without its words, and without what erasing adds: one line for
@@ -266,6 +273,12 @@ func (l listed) places(t *testing.T) string {
 	for _, r := range l.runs {
 		usage, _ := json.Marshal(r.Usage)
 		line("run", r.ID, r.Attempt, r.State, r.TriggerID, r.Executor, r.StartedAt, r.FinishedAt, r.DurationMS, r.Outcome.Kind, string(usage))
+	}
+	for _, u := range l.spent {
+		line("spent", u.Kind, u.State, u.Runs, fmt.Sprint(u.Uses))
+	}
+	for _, u := range l.runsSpent {
+		line("run spent", u.RunID, u.Attempt, u.State, fmt.Sprint(u.Uses))
 	}
 	return out.String()
 }
@@ -391,6 +404,9 @@ func drillErase(t *testing.T, d *eraseDrill, archive bool) {
 			t.Errorf("run %s isn't erased: %+v", r.ID, r.Outcome)
 		}
 	}
+	if len(after.spent) != 1 || after.spent[0].Erased == nil || len(after.runsSpent) == 0 || after.runsSpent[0].Erased == nil {
+		t.Errorf("what the Work cost isn't marked as erased: %+v %+v", after.spent, after.runsSpent)
+	}
 	sameJSON(t, "the other Work", others, d.listed(otherID))
 
 	// Reading the same issue again brings nothing back, and asking again is no
@@ -468,7 +484,7 @@ func drillErase(t *testing.T, d *eraseDrill, archive bool) {
 
 func sameJSON(t *testing.T, what string, want, got listed) {
 	t.Helper()
-	for _, part := range [][2]any{{want.work, got.work}, {want.events, got.events}, {want.runs, got.runs}} {
+	for _, part := range [][2]any{{want.work, got.work}, {want.events, got.events}, {want.runs, got.runs}, {want.spent, got.spent}, {want.runsSpent, got.runsSpent}} {
 		a, _ := json.Marshal(part[0])
 		b, _ := json.Marshal(part[1])
 		if !bytes.Equal(a, b) {

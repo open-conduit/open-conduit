@@ -192,12 +192,12 @@ func New(u client.UsageReport, months bool) Report {
 	slices.SortFunc(r.Periods, func(a, b Period) int { return strings.Compare(b.Name, a.Name) })
 	for _, w := range u.Work {
 		i := item(w.Uses)
-		i.ID, i.WorkID, i.Name = w.WorkID, w.WorkID, called(w.Title, w.Ref, w.Kind, w.WorkID)
+		i.ID, i.WorkID, i.Name = w.WorkID, w.WorkID, called(w.Title, w.Ref, w.Kind, w.WorkID, w.Erased)
 		r.Work = append(r.Work, i)
 	}
 	for _, x := range u.Runs {
 		i := item(x.Uses)
-		i.ID, i.WorkID, i.Name, i.Run = x.RunID, x.WorkID, called(x.Title, x.Ref, x.Kind, x.WorkID), int(x.Attempt)
+		i.ID, i.WorkID, i.Name, i.Run = x.RunID, x.WorkID, called(x.Title, x.Ref, x.Kind, x.WorkID, x.Erased), int(x.Attempt)
 		r.Runs = append(r.Runs, i)
 	}
 	return r
@@ -224,8 +224,12 @@ func item(uses []client.UsageUse) (i Item) {
 }
 
 // called is a Work's ref and title as one line, else its kind, else its ID. Some
-// titles start with the ref.
-func called(title, ref, kind, id string) string {
+// titles start with the ref. One whose words were erased is called by its key,
+// which its title is then, and says who erased them.
+func called(title, ref, kind, id string, erased *client.Erased) string {
+	if erased != nil {
+		title, ref = erased.String(), title
+	}
 	if !strings.HasPrefix(title, ref) {
 		title = strings.TrimSpace(ref + " " + title)
 	}

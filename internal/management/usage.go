@@ -69,8 +69,9 @@ type usageWork struct {
 	State   string `json:"state,omitempty"`
 	// Title and Ref are what the Work is called, as its source said, else by its
 	// key or its task's title.
-	Title string `json:"title,omitempty"`
-	Ref   string `json:"ref,omitempty"`
+	Title  string      `json:"title,omitempty"`
+	Ref    string      `json:"ref,omitempty"`
+	Erased *wireErased `json:"erased,omitempty"`
 	// Runs is how many of its runs used something in that time.
 	Runs int        `json:"runs"`
 	Uses []usageUse `json:"uses"`
@@ -83,11 +84,12 @@ type usageRun struct {
 	ScopeID string `json:"scope_id"`
 	Attempt uint32 `json:"attempt,omitempty"`
 	State   string `json:"state,omitempty"`
-	// Kind, Title and Ref are its Work's.
-	Kind  string     `json:"kind,omitempty"`
-	Title string     `json:"title,omitempty"`
-	Ref   string     `json:"ref,omitempty"`
-	Uses  []usageUse `json:"uses"`
+	// Kind, Title, Ref and Erased are its Work's.
+	Kind   string      `json:"kind,omitempty"`
+	Title  string      `json:"title,omitempty"`
+	Ref    string      `json:"ref,omitempty"`
+	Erased *wireErased `json:"erased,omitempty"`
+	Uses   []usageUse  `json:"uses"`
 }
 
 // usageUse is what some turns of one binding used, for one attribution.
@@ -217,7 +219,7 @@ func (s *Server) usageTop(c *call, out *usageReport, n int) error {
 				return err
 			}
 			title, ref := workTitle(w)
-			out.Work = append(out.Work, usageWork{WorkID: string(u.WorkID), ScopeID: string(u.ScopeID), Kind: w.Kind, State: string(w.State), Title: title, Ref: ref, Runs: u.Runs, Uses: toUses(u.Uses)})
+			out.Work = append(out.Work, usageWork{WorkID: string(u.WorkID), ScopeID: string(u.ScopeID), Kind: w.Kind, State: string(w.State), Title: title, Ref: ref, Erased: toErased(w.Erased), Runs: u.Runs, Uses: toUses(u.Uses)})
 		}
 		for _, u := range runs {
 			w, err := named(u.WorkID)
@@ -229,7 +231,7 @@ func (s *Server) usageTop(c *call, out *usageReport, n int) error {
 				return err
 			}
 			title, ref := workTitle(w)
-			out.Runs = append(out.Runs, usageRun{RunID: string(u.ExecutionID), WorkID: string(u.WorkID), ScopeID: string(u.ScopeID), Attempt: x.Attempt, State: string(x.State), Kind: w.Kind, Title: title, Ref: ref, Uses: toUses(u.Uses)})
+			out.Runs = append(out.Runs, usageRun{RunID: string(u.ExecutionID), WorkID: string(u.WorkID), ScopeID: string(u.ScopeID), Attempt: x.Attempt, State: string(x.State), Kind: w.Kind, Title: title, Ref: ref, Erased: toErased(w.Erased), Uses: toUses(u.Uses)})
 		}
 		return nil
 	})

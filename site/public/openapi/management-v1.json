@@ -4489,6 +4489,9 @@
           "attempt": {
             "type": "integer"
           },
+          "erased": {
+            "$ref": "#/components/schemas/Erased"
+          },
           "kind": {
             "type": "string"
           },
@@ -4557,6 +4560,9 @@
       },
       "UsageWork": {
         "properties": {
+          "erased": {
+            "$ref": "#/components/schemas/Erased"
+          },
           "kind": {
             "type": "string"
           },

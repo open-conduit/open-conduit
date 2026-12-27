@@ -429,12 +429,13 @@ type UsageWork struct {
 	State   string     `json:"state,omitempty"`
 	Title   string     `json:"title,omitempty"`
 	Ref     string     `json:"ref,omitempty"`
+	Erased  *Erased    `json:"erased,omitempty"`
 	Runs    int        `json:"runs"`
 	Uses    []UsageUse `json:"uses"`
 }
 
-// UsageRun is what one run used over some days, in all its turns. Kind, Title and
-// Ref are its Work's.
+// UsageRun is what one run used over some days, in all its turns. Kind, Title,
+// Ref and Erased are its Work's.
 type UsageRun struct {
 	RunID   string     `json:"run_id"`
 	WorkID  string     `json:"work_id"`
@@ -444,6 +445,7 @@ type UsageRun struct {
 	Kind    string     `json:"kind,omitempty"`
 	Title   string     `json:"title,omitempty"`
 	Ref     string     `json:"ref,omitempty"`
+	Erased  *Erased    `json:"erased,omitempty"`
 	Uses    []UsageUse `json:"uses"`
 }
 

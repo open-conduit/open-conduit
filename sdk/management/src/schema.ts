@@ -2657,6 +2657,7 @@ export interface components {
     };
     UsageRun: {
       attempt?: number;
+      erased?: components["schemas"]["Erased"];
       kind?: string;
       ref?: string;
       run_id: string;
@@ -2678,6 +2679,7 @@ export interface components {
       turns: number;
     };
     UsageWork: {
+      erased?: components["schemas"]["Erased"];
       kind?: string;
       ref?: string;
       runs: number;
