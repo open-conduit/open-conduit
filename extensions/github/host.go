@@ -172,7 +172,9 @@ func (*Extension) Executors() map[string]inproc.Executor {
 }
 
 // SetupProbes are the GitHub probes a setup session may run.
-func (*Extension) SetupProbes() []extension.SetupProbe { return Probes{}.SetupProbes() }
+func (x *Extension) SetupProbes() []extension.SetupProbe {
+	return append(Probes{}.SetupProbes(), x.repositoryProbe())
+}
 
 // Playbooks are the GitHub playbooks (work-issue), which the host writes
 // into the plugin agents load.
