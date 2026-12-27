@@ -477,9 +477,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	text = withAdditions(text, additions)
 	spec := segmentSpec{Binary: cfg.Binary, Thread: thread}
 	if *cfg.Structured {
-		schema, _ := json.Marshal(statusSchema(modelprovider.AskerOf(r.Work)))
+		status := statusSchema(modelprovider.AskerOf(r.Work))
+		schema, _ := json.Marshal(status)
+		shown, _ := json.Marshal(promptSchema(status))
 		spec.Schema, spec.Ask = string(schema), askForStatus(string(schema))
-		text = strings.TrimSpace(text + "\n\n" + endWithStatus(string(schema)))
+		text = strings.TrimSpace(text + "\n\n" + endWithStatus(string(shown)))
 	}
 	message := prompt(playbook, args, text)
 	if err = writeFile(filepath.Join(dir, promptFile), []byte(message)); err != nil {

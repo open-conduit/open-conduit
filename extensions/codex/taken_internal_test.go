@@ -156,8 +156,12 @@ func TestDriversAskForAMissingStatus(t *testing.T) {
 		{name: "a status", says: []string{status}, held: []string{working}},
 		{name: "a status in a fence", says: []string{"```json\n" + status + "\n```\n"}, held: []string{working}},
 		{name: "a spaced status", says: []string{"\n { \"summary\": \"ok\", \"state\" : \"done\" } \n"}, held: []string{working}},
+		{name: "a status with escapes", says: []string{`{"state":"done","summary":"C:\\\\, \"q\",\n\u00e9 é {\"a\":1}, [x]","report":"# a/b\\\\"}`}, held: []string{working}},
 		{name: "a status over lines", says: []string{"{\n  \"state\": \"done\",\n  \"summary\": \"ok\"\n}", status}, held: []string{working}, shell: []string{working, asking}},
 		{name: "a broken status", says: []string{"{\"state\":\"done\",\"summary\":\"two\nlines\"}", status}, held: []string{working, asking}},
+		// As gpt-6-luna ends turns that leave the last fields empty (#1972).
+		{name: "a status and a stray string", says: []string{`{"state":"building","summary":"ok","handoff":"","report":"",""}`, status}, held: []string{working, asking}},
+		{name: "a status and a stray quote", says: []string{`{"state":"building","summary":"ok","handoff":"","report":"","}`, status}, held: []string{working, asking}},
 		{name: "words", says: []string{"DONE", status}, held: []string{working, asking}},
 		{name: "words and a status", says: []string{"All done.\n\n" + status, status}, held: []string{working, asking}},
 		{name: "a status it quotes", says: []string{`{"summary":"it said {\"state\":\"done\"}"}`, status}, held: []string{working, asking}},

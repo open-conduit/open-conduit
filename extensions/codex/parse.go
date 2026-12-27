@@ -83,6 +83,16 @@ func statusSchema(asker modelprovider.Asker) map[string]any {
 	return schema
 }
 
+// promptSchema is a statusSchema as a turn's message shows it. Nothing holds the
+// turn to that one, so it needn't require every field, and a field with nothing to
+// say is left out: made to write several empty ones in a row, a model may lose
+// count and end the object with a stray quote, which is no status (#1972).
+func promptSchema(schema map[string]any) map[string]any {
+	loose := maps.Clone(schema)
+	loose["required"] = []string{"state", "summary"}
+	return loose
+}
+
 // Status is a structured turn's end.
 type Status struct {
 	State   string `json:"state"`

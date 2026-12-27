@@ -82,12 +82,13 @@ func prompt(playbookText, args, body string) string {
 // --output-schema: codex sends that with every call to the model, and a provider
 // that holds the model to it leaves it no way to call a tool, so the turn would
 // end at once on a status with nothing done (#1970). Which providers do can't be
-// told from here.
+// told from here. schema is the promptSchema.
 func endWithStatus(schema string) string {
 	return "## How to end this turn\n\n" +
 		"Do the work first, with every tool call it takes. A message with no tool call ends the turn, so don't stop to say what you are about to do.\n\n" +
 		"When there is nothing left to do this turn, end it with your status. " +
-		"It is your last message: one JSON object on one line that matches this JSON Schema, with nothing before or after it and no code fence.\n\n" + schema
+		"It is your last message: one JSON object on one line that matches this JSON Schema, with nothing before or after it and no code fence. " +
+		"Leave out a field that would be empty.\n\n" + schema
 }
 
 // askForStatus is the message of the turn that asks for the status of one that
