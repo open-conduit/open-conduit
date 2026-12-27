@@ -6,6 +6,19 @@
     <p class="page-sub">What the agents used from {{$d.From}} to {{$d.To}}, in UTC days.</p>
   </div></header>
   {{- if .Page.GroupTabs}}{{template "group-tabs" .Page}}{{end}}
+  {{- with $d.Budgets}}
+  <h2 class="section-rule">Budgets now</h2>
+  <table class="xpanel-table stack-table spend-table" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Budget</th><th role="columnheader">For</th><th role="columnheader" class="num">Used</th><th role="columnheader" class="num">Of limit</th><th role="columnheader">Resets</th></tr></thead>
+  {{- range $b := .}}
+  <tbody role="rowgroup">
+  {{- range $i, $c := $b.Rows}}
+    <tr role="row">{{if eq $i 0}}<th role="rowheader" scope="rowgroup" rowspan="{{len $b.Rows}}">{{$b.Limit}}</th>{{end}}<td role="cell" data-label="For"><div>{{if $c.WorkID}}<a href="{{workHref $c.WorkID 0}}">{{$c.For}}</a>{{else}}{{$c.For}}{{end}}</div></td><td role="cell" class="num{{if eq $c.Used "–"}} is-none{{end}}" data-label="Used"><div>{{$c.Used}}</div></td><td role="cell" class="num{{if eq $c.Share "–"}} is-none{{end}}" data-label="Of limit"><div>{{$c.Share}}</div></td><td role="cell" data-label="Resets"><div>{{$b.Resets}}</div></td></tr>
+  {{- end}}
+  </tbody>
+  {{- end}}
+  </table>
+  <div class="spend-notes">{{range $d.BudgetNotes}}<p class="note">{{.}}</p>{{end}}</div>
+  {{- end}}
   <nav class="tabs" aria-label="Period">
     <a href="/spend"{{if not $d.Months}} class="is-on" aria-current="page"{{end}}>Last 30 days</a>
     <a href="/spend?per=month"{{if $d.Months}} class="is-on" aria-current="page"{{end}}>Last 12 months</a>

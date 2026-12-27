@@ -2567,6 +2567,24 @@ export interface components {
         [key: string]: number;
       };
     };
+    UsageBudget: {
+      counts: components["schemas"]["UsageBudgetCount"][];
+      counts_left_out?: number;
+      max: number;
+      per: string;
+      period?: string;
+      resets_at?: string;
+      scope_id?: string;
+      unit: string;
+      warn_at?: number;
+      withheld?: boolean;
+    };
+    UsageBudgetCount: {
+      display?: components["schemas"]["Display"];
+      scope_id?: string;
+      used: number;
+      work_id?: string;
+    };
     UsageDay: {
       amounts: {
         [key: string]: number;
@@ -2582,6 +2600,7 @@ export interface components {
     };
     UsageReport: {
       behind?: boolean;
+      budgets: components["schemas"]["UsageBudget"][];
       days: components["schemas"]["UsageDay"][];
       from: string;
       to: string;

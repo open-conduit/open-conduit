@@ -32,9 +32,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
 // planDrill is a daemon whose one team, claude, has an agent on a Claude plan
 // and one on an API key, and whose other, codex, has one on a Codex login. Two
 // teams under claude inherit its agents: same as they are, and own with a plan
-// of its own behind the secret's name. A job in each of ops, which reads
+// of its own behind the secret's name. budgets are its settings.budgets. A job in each of ops, which reads
 // claude's scope, and nosy, which reads no other, asks for the plans.
-func planDrill(t *testing.T) *limitDrill {
+func planDrill(t *testing.T, budgets ...map[string]any) *limitDrill {
 	t.Helper()
 	d := &limitDrill{drill: newDrill(t), reset: time.Now().Add(50 * time.Hour).Truncate(time.Second)}
 	claude, codex := filepath.Join(d.root, "claude"), filepath.Join(d.root, "codex")
@@ -62,7 +62,7 @@ func planDrill(t *testing.T) *limitDrill {
 	}
 	under := func(parent string, scope map[string]any) map[string]any { scope["parent"] = parent; return scope }
 	cfg, _ := json.Marshal(map[string]any{
-		"version": 1, "settings": map[string]any{"retry_delays_seconds": []int{}, "secret_store": map[string]any{"scheme": "file"}}, "connections": []any{},
+		"version": 1, "settings": map[string]any{"retry_delays_seconds": []int{}, "secret_store": map[string]any{"scheme": "file"}, "budgets": append([]map[string]any{}, budgets...)}, "connections": []any{},
 		"scopes": []any{
 			scope("claude", []string{}, map[string]any{"claude-plan": "stored:claude-plan", "claude-key": "stored:claude-key"},
 				agent("plan", "claude-code", map[string]string{"claude-plan": "CLAUDE_CODE_OAUTH_TOKEN"}, map[string]any{"binary": claude, "env": env}),

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -60,7 +61,7 @@ var ErrBudgetHeld = fmt.Errorf("%w: over budget", ErrNotEligible)
 
 // Budget is one usage limit: at most Max of Unit per Work, per scope or
 // across every scope (Per), over the ledger's life ("" Period) or each UTC
-// "day" or "week" (from Monday). ScopeID narrows a per-Work or per-scope
+// "day", "week" (from Monday) or calendar "month". ScopeID narrows a per-Work or per-scope
 // budget to Work in one scope (config refuses it with Per all, whose one
 // ledger every scope shares);
 // with Per scope and no ScopeID every scope has its own ledger. WarnAt is
@@ -107,17 +108,30 @@ func overPinnedInTx(tx storage.Tx, now time.Time, budgets []Budget, w domain.Wor
 
 func (b Budget) applies(scope domain.ID) bool { return b.ScopeID == "" || b.ScopeID == scope }
 
-// window names the ledger window a time falls in.
-func (b Budget) window(at time.Time) string {
-	at = at.UTC()
+// span is the ledger window a time falls in: when it began and when the next
+// one begins, both zero for a budget whose count never resets.
+func (b Budget) span(at time.Time) (from, to time.Time) {
+	y, m, d := at.UTC().Date()
+	day := func(m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
 	switch b.Period {
 	case "day":
-		return "day-" + at.Format("2006-01-02")
+		return day(m, d), day(m, d+1)
 	case "week":
-		back := (int(at.Weekday()) + 6) % 7
-		return "week-" + at.AddDate(0, 0, -back).Format("2006-01-02")
+		monday := d - (int(at.UTC().Weekday())+6)%7
+		return day(m, monday), day(m, monday+7)
+	case "month":
+		return day(m, 1), day(m+1, 1)
 	}
-	return "total"
+	return time.Time{}, time.Time{}
+}
+
+// window names the ledger window a time falls in.
+func (b Budget) window(at time.Time) string {
+	from, _ := b.span(at)
+	if from.IsZero() {
+		return "total"
+	}
+	return b.Period + "-" + from.Format(time.DateOnly)
 }
 
 // ledgerKey is the ledger a charge to work in scope at a time lands in.
@@ -462,13 +476,6 @@ func passBudgetInTx(tx storage.Tx, work, release domain.ID) error {
 	return putJSON(tx, budgetPassNamespace, identity(string(work)), release)
 }
 
-// BudgetUsage is one budget's ledger for one Work at a time.
-type BudgetUsage struct {
-	Budget
-	Window string
-	Used   float64
-}
-
 // SettleBudgets charges staged usage to the ledgers, so warnings fire while
 // no turn is starting. The daemon runs it with its other passes.
 func (s *Scheduler) SettleBudgets(ctx context.Context) error {
@@ -488,26 +495,97 @@ func (s *Scheduler) SettleBudgets(ctx context.Context) error {
 	return s.transact(ctx, nil, func(tx storage.Tx) error { return settleUsageInTx(tx, s.now(), s.options.Budgets) })
 }
 
-// BudgetsFor reports every budget that applies to the Work and what its
-// current ledger window has used.
-func (s *Scheduler) BudgetsFor(ctx context.Context, work domain.ID) (out []BudgetUsage, err error) {
+// BudgetUsage is a budget and how much of it is used in its window now.
+type BudgetUsage struct {
+	Budget
+	// ResetsAt is when the next window begins, zero for a count that never
+	// resets.
+	ResetsAt time.Time
+	// Counts are the budget's counts, the most used first: the one of a budget
+	// across every scope or of one scope, else each scope's or open Work's that
+	// has used something. LeftOut is how many more there are.
+	Counts  []BudgetCount
+	LeftOut int
+}
+
+// BudgetCount is one of the counts a budget keeps: a Work's, a scope's (WorkID
+// is empty) or that of every scope (both are).
+type BudgetCount struct {
+	ScopeID, WorkID domain.ID
+	// Display is what the Work is, in its source's words.
+	Display *domain.WorkDisplay
+	Used    float64
+}
+
+// budgetCounts is the most counts BudgetUsage gives of one budget.
+const budgetCounts = 10
+
+// Budgets reports how much of each budget is used, of the scopes sees allows:
+// a budget of another scope is left out. The count of one across every scope is
+// there whoever asks, so it is the caller's to withhold.
+func (s *Scheduler) Budgets(ctx context.Context, sees func(domain.ID) bool) (out []BudgetUsage, err error) {
+	if len(s.options.Budgets) == 0 {
+		return nil, nil
+	}
 	now := s.now()
-	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
-		w, e := tx.Work(work)
-		if e != nil {
-			return e
-		}
+	err = storage.View(ctx, s.store, now, func(tx storage.Tx) error {
 		out = nil
+		scopes, err := tx.ListScopes()
+		if err != nil {
+			return err
+		}
+		// Work that has ended starts no more turns, so its count limits nothing.
+		var works []domain.Work
+		if slices.ContainsFunc(s.options.Budgets, func(b Budget) bool { return b.Per == BudgetPerWork }) {
+			if works, err = tx.LiveWorks(); err != nil {
+				return err
+			}
+		}
 		for _, b := range s.options.Budgets {
-			if !b.applies(w.ScopeID) {
+			if b.ScopeID != "" && !sees(b.ScopeID) {
 				continue
 			}
-			key := b.ledgerKey(w.ID, w.ScopeID, now)
-			l, e := ledgerInTx(tx, key)
-			if e != nil {
-				return e
+			var counts []BudgetCount
+			switch b.Per {
+			case BudgetPerWork:
+				for _, w := range works {
+					if b.applies(w.ScopeID) && sees(w.ScopeID) {
+						counts = append(counts, BudgetCount{ScopeID: w.ScopeID, WorkID: w.ID, Display: w.Display})
+					}
+				}
+			case BudgetPerScope:
+				for _, sc := range scopes {
+					if !b.applies(sc.ID) || !sees(sc.ID) {
+						continue
+					}
+					// A scope the configuration no longer has starts nothing.
+					if state, err := ScopeStateInTx(tx, sc.ID); err != nil {
+						return err
+					} else if state != ScopeRemoved {
+						counts = append(counts, BudgetCount{ScopeID: sc.ID})
+					}
+				}
+			default:
+				counts = []BudgetCount{{}}
 			}
-			out = append(out, BudgetUsage{Budget: b, Window: key[strings.LastIndex(key, "/")+1:], Used: l[b.Unit]})
+			for i := range counts {
+				l, err := ledgerInTx(tx, b.ledgerKey(counts[i].WorkID, counts[i].ScopeID, now))
+				if err != nil {
+					return err
+				}
+				counts[i].Used = l[b.Unit]
+			}
+			// A budget that keeps many counts names those with something in them.
+			if b.Per == BudgetPerWork || b.Per == BudgetPerScope && b.ScopeID == "" {
+				counts = slices.DeleteFunc(counts, func(c BudgetCount) bool { return c.Used <= 0 })
+			}
+			slices.SortStableFunc(counts, func(x, y BudgetCount) int { return cmp.Compare(y.Used, x.Used) })
+			u := BudgetUsage{Budget: b, Counts: counts}
+			_, u.ResetsAt = b.span(now)
+			if n := len(counts) - budgetCounts; n > 0 {
+				u.Counts, u.LeftOut = counts[:budgetCounts], n
+			}
+			out = append(out, u)
 		}
 		return nil
 	})

@@ -224,7 +224,7 @@
           "description": "How many Events one causal chain may add per minute; a burst past it is refused. Takes effect when the next config generation is applied with open-conduit config apply; editing the file or restarting serve alone changes nothing."
         },
         "budgets": {
-          "description": "Usage limits the host enforces before it starts a turn: at most max of unit per Work, per scope or across every scope, over the Work's life or each UTC day or week. Work over a limit is held with the reason.",
+          "description": "Usage limits the host enforces before it starts a turn: at most max of unit per Work, per scope or across every scope, over the Work's life or each UTC day, week or calendar month. Work over a limit is held with the reason.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -265,7 +265,8 @@
               "period": {
                 "enum": [
                   "day",
-                  "week"
+                  "week",
+                  "month"
                 ]
               },
               "max": {

@@ -2391,7 +2391,8 @@ a.token {
 .spend-notes {
   margin: 12px 0 0;
 }
-.spend .section-rule {
+.spend .section-rule,
+.spend-notes + .tabs {
   margin-top: 26px;
 }
 @media (max-width: 720px) {

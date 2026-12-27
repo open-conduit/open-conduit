@@ -66,6 +66,40 @@ opus 2 1k 0 200 $2.50 –
 	}
 }
 
+// TestSpendPageBudgets (#1834): each budget with what is used of it and when it
+// resets, whatever was used, and what a plan's turns count for.
+func TestSpendPageBudgets(t *testing.T) {
+	f := newFake()
+	s, err := New(f, Options{Addr: addr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := get(t, s, "/spend"); strings.Contains(body, "Budget") {
+		t.Error("a daemon with no budgets shows some")
+	}
+	f.budgets = []client.UsageBudget{
+		{Unit: "usd", Per: "all", Period: "month", Max: 50, ResetsAt: "2026-11-01T00:00:00Z", Counts: []client.UsageBudgetCount{{Used: 12.5}}},
+		{Unit: "usd", Per: "work", Max: 5, Counts: []client.UsageBudgetCount{{ScopeID: "scope_a", WorkID: "wrk_1", Display: &client.Display{Title: "<i>Fix</i>"}, Used: 6}, {ScopeID: "scope_a", WorkID: "wrk_2", Used: 1}}},
+		{Unit: "turns", Per: "scope", Period: "day", Max: 10, ResetsAt: "2026-10-29T00:00:00Z", Counts: []client.UsageBudgetCount{{ScopeID: "scope_a", Used: 4}}},
+	}
+	for _, path := range []string{"/spend", "/spend?per=month"} {
+		body := get(t, s, path)
+		want := `Budget For Used Of limit Resets
+$50.00 per month every scope $12.50 25% 2026-11-01 00:00 UTC
+$5.00 per Work &lt;i&gt;Fix&lt;/i&gt; $6.00 120%, used up never
+wrk_2 $1.00 20% never
+10 turns per scope per day Open Conduit 4 40% 2026-10-29 00:00 UTC`
+		if rows := strings.Join(spendRows(body), "\n"); rows != want {
+			t.Errorf("%s:\n%s\nwant\n%s", path, rows, want)
+		}
+		for _, want := range []string{`href="/work?id=wrk_1"`, "used isn&#39;t a bill", "No turn reported tokens or a cost"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s lacks %q", path, want)
+			}
+		}
+	}
+}
+
 // A Work's cost says which part of it nobody was charged.
 func TestCostOnAPlanIsNotCalledACharge(t *testing.T) {
 	turn := func(billing string, usd float64) *client.Usage {

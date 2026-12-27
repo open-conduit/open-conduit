@@ -333,6 +333,34 @@ type UsageReport struct {
 	To     string     `json:"to"`
 	Behind bool       `json:"behind,omitempty"`
 	Days   []UsageDay `json:"days"`
+	// Budgets are the limits on use as they stand now, whatever From and To
+	// are. A daemon from before they were given leaves them out.
+	Budgets []UsageBudget `json:"budgets,omitempty"`
+}
+
+// UsageBudget is a limit on use (settings.budgets) and how much of it is used.
+// Counts are the most used first, with CountsLeftOut more. Withheld says that
+// its count takes in scopes the caller may not read, so it isn't given.
+type UsageBudget struct {
+	Unit          string             `json:"unit"`
+	Per           string             `json:"per"`
+	Period        string             `json:"period,omitempty"`
+	ScopeID       string             `json:"scope_id,omitempty"`
+	Max           float64            `json:"max"`
+	WarnAt        float64            `json:"warn_at,omitempty"`
+	ResetsAt      string             `json:"resets_at,omitempty"`
+	Counts        []UsageBudgetCount `json:"counts"`
+	CountsLeftOut int                `json:"counts_left_out,omitempty"`
+	Withheld      bool               `json:"withheld,omitempty"`
+}
+
+// UsageBudgetCount is one of a budget's counts: a Work's, a scope's or, with
+// neither, that of every scope.
+type UsageBudgetCount struct {
+	ScopeID string   `json:"scope_id,omitempty"`
+	WorkID  string   `json:"work_id,omitempty"`
+	Display *Display `json:"display,omitempty"`
+	Used    float64  `json:"used"`
 }
 
 // UsageDay is one day's use by one binding, for one attribution: the executor's

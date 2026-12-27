@@ -34,3 +34,27 @@ Nobody is charged for a turn on a plan. Its figure is what the turn would have c
 		t.Errorf("nothing used prints %q", got)
 	}
 }
+
+func TestBudgetText(t *testing.T) {
+	same := func(id string) string { return id }
+	got := budgetText(spend.Budgets([]client.UsageBudget{
+		{Unit: "usd", Per: "all", Period: "month", Max: 50, ResetsAt: "2027-01-01T00:00:00Z", Counts: []client.UsageBudgetCount{{Used: 12.5}}},
+		{Unit: "attempts", Per: "work", Max: 20, Counts: []client.UsageBudgetCount{
+			{WorkID: "work/1", Display: &client.Display{Ref: "#12", Title: "A title that goes on\x1b[31m for longer than a line has room for"}, Used: 20}, {WorkID: "work/2", Used: 3}}},
+	}, same))
+	want := `
+BUDGET NOW            RESETS                FOR                                                 USED       OF LIMIT
+$50.00 per month      2027-01-01 00:00 UTC  every scope                                       $12.50            25%
+20 attempts per Work  never                 #12 A title that goes on for longer than a line…      20  100%, used up
+                                            work/2                                                 3            15%
+
+What a budget in dollars has used isn't a bill. It counts a turn on a plan at what the turn would have cost at API prices, though nobody is charged for it, and a turn that gave no cost adds nothing.
+A budget counts from when it was first set, so it can show less than the turns of the same days cost.
+`
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	if got := budgetText(nil); got != "" {
+		t.Errorf("no budgets print %q", got)
+	}
+}

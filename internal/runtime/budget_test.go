@@ -1,11 +1,14 @@
 package runtime_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
@@ -101,14 +104,8 @@ func TestProductionSchedulerBudgets(t *testing.T) {
 		w, err = tx.Work(work)
 		return err
 	})
-	uses, err := s.BudgetsFor(ctx, work)
-	if err != nil || len(uses) != 2 {
-		t.Fatalf("budgets for the Work: %+v %v", uses, err)
-	}
-	for _, u := range uses {
-		if u.Unit == "attempts" && u.Used != 2 {
-			t.Fatalf("attempts counted %v, want 2", u.Used)
-		}
+	if got := budgetsUsed(t, s, everyScope); got != "usd per work: work/budget 1.2 | attempts per work: work/budget 2" {
+		t.Fatalf("the budgets: %s", got)
 	}
 	if _, err := control.ReleaseWork(ctx, work, w.Revision, "one more", "budget-release"); err != nil {
 		t.Fatal(err)
@@ -445,5 +442,186 @@ func TestProductionSchedulerStricterConfigBudgetIsReleased(t *testing.T) {
 	}
 	if _, err := control.ReleaseWork(ctx, work, revision(), "again", "stricter-release-2"); !errors.Is(err, runtime.ErrBudgetPinned) {
 		t.Fatalf("a release past the policy's ceiling: %v", err)
+	}
+}
+
+// budgetsUsed is each budget and its counts, as somebody sees allows is shown
+// them.
+func budgetsUsed(t *testing.T, s *runtime.Scheduler, sees func(domain.ID) bool) string {
+	t.Helper()
+	budgets, err := s.Budgets(context.Background(), sees)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, b := range budgets {
+		var counts []string
+		for _, c := range b.Counts {
+			name := cmp.Or(c.WorkID, c.ScopeID, "every scope")
+			counts = append(counts, fmt.Sprintf("%s %.4g", name, c.Used))
+		}
+		if b.LeftOut > 0 {
+			counts = append(counts, fmt.Sprintf("and %d more", b.LeftOut))
+		}
+		out = append(out, b.Unit+" per "+b.Per+": "+strings.Join(counts, ", "))
+	}
+	return strings.Join(out, " | ")
+}
+
+// TestProductionSchedulerMonthlyBudget (#1834): a month's budget holds Work
+// until the first of the next month in UTC, when its count starts again.
+func TestProductionSchedulerMonthlyBudget(t *testing.T) {
+	f, s, _, a, b := budgetFixture(t, 2, []runtime.Budget{{Unit: "usd", Per: runtime.BudgetPerAll, Period: "month", Max: 3}})
+	ctx := context.Background()
+	f.Clock.Advance(time.Date(2027, 1, 31, 23, 0, 0, 0, time.UTC).Sub(f.Clock.Now()))
+	turn := func(work domain.ID, next string) error {
+		t.Helper()
+		x, err := s.Start(ctx, work)
+		if err != nil {
+			return err
+		}
+		if next != "" {
+			requeue(t, f, "scope-a", next)
+		}
+		if err = s.Observe(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+		return s.SettleBudgets(ctx)
+	}
+	for i, next := range []string{"month-2", "month-3"} {
+		if err := turn(a, next); err != nil {
+			t.Fatalf("turn %d: %v", i+1, err)
+		}
+	}
+	if got := budgetsUsed(t, s, everyScope); got != "usd per all: every scope 4" {
+		t.Fatalf("in January: %s", got)
+	}
+	if err := turn(a, ""); !errors.Is(err, runtime.ErrBudgetHeld) {
+		t.Fatalf("a third turn in January: %v", err)
+	}
+	routingRead(t, f, func(tx storage.Tx) error {
+		h, _, err := runtime.HoldInTx(tx, a)
+		if !strings.Contains(h.Reason, "4 usd used of 3 usd across every scope per month") {
+			t.Fatalf("held with %q", h.Reason)
+		}
+		return err
+	})
+	f.Clock.Advance(time.Hour)
+	if got := budgetsUsed(t, s, everyScope); got != "usd per all: every scope 0" {
+		t.Fatalf("on the first of February: %s", got)
+	}
+	if err := turn(b, ""); err != nil {
+		t.Fatalf("a turn in February: %v", err)
+	}
+	if got := budgetsUsed(t, s, everyScope); got != "usd per all: every scope 2" {
+		t.Fatalf("in February: %s", got)
+	}
+}
+
+// A count starts again at midnight UTC, on a Monday or on the first of a month,
+// whatever zone the daemon's clock is in, and one with no period never does.
+func TestBudgetResets(t *testing.T) {
+	f, e := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+	o := schedulerDefaultOptions(f, e)
+	for _, period := range []string{"day", "week", "month", ""} {
+		o.Budgets = append(o.Budgets, runtime.Budget{Unit: "usd", Per: runtime.BudgetPerAll, Period: period, Max: 1})
+	}
+	for _, c := range []struct{ now, want string }{
+		{"2026-12-27T23:59:59Z", "2026-12-28 2026-12-28 2027-01-01"}, // a Sunday
+		{"2026-12-28T00:00:00Z", "2026-12-29 2027-01-04 2027-01-01"},
+		{"2026-12-31T23:30:00-05:00", "2027-01-02 2027-01-04 2027-02-01"},
+		{"2028-02-28T12:00:00Z", "2028-02-29 2028-03-06 2028-03-01"},
+		{"2027-01-31T12:00:00Z", "2027-02-01 2027-02-01 2027-02-01"},
+	} {
+		now, err := time.Parse(time.RFC3339, c.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := runtime.NewScheduler(f.Store, func() time.Time { return now }, f.Driver.(*schedulerDriver).Router, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		budgets, err := s.Budgets(context.Background(), everyScope)
+		if err != nil || len(budgets) != 4 || !budgets[3].ResetsAt.IsZero() {
+			t.Fatalf("at %s: %+v, %v", c.now, budgets, err)
+		}
+		var got []string
+		for _, b := range budgets[:3] {
+			if b.ResetsAt.Hour() != 0 || b.ResetsAt.Location() != time.UTC {
+				t.Errorf("at %s a %s resets at %s", c.now, b.Period, b.ResetsAt)
+			}
+			got = append(got, b.ResetsAt.Format(time.DateOnly))
+		}
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("at %s the budgets reset on %v, want %s", c.now, got, c.want)
+		}
+	}
+}
+
+// TestBudgetsShowWhatTheReaderSees: somebody who may read one scope is told of
+// its counts and of no other's, and nothing of a budget on another scope alone.
+func TestBudgetsShowWhatTheReaderSees(t *testing.T) {
+	f, s, _, a, b := budgetFixture(t, 2, []runtime.Budget{
+		{Unit: "usd", Per: runtime.BudgetPerScope, Max: 50},
+		{Unit: "usd", Per: runtime.BudgetPerWork, Max: 50},
+		{Unit: "tokens", Per: runtime.BudgetPerScope, ScopeID: "other-scope", Max: 50},
+	})
+	ctx := context.Background()
+	for i, work := range []domain.ID{a, a, b} {
+		x, err := s.Start(ctx, work)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Each has input left, so its Work stays open.
+		requeue(t, f, strings.TrimPrefix(string(work), "work/"), fmt.Sprintf("seen-%d", i))
+		if err = s.Observe(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SettleBudgets(ctx); err != nil {
+		t.Fatal(err)
+	}
+	only := func(scope domain.ID) func(domain.ID) bool { return func(id domain.ID) bool { return id == scope } }
+	for _, c := range []struct {
+		who, want string
+		sees      func(domain.ID) bool
+	}{
+		{"everyone", "usd per scope: routing-scope 4, other-scope 2 | usd per work: work/scope-a 4, work/scope-b 2 | tokens per scope: other-scope 0", everyScope},
+		{"routing-scope", "usd per scope: routing-scope 4 | usd per work: work/scope-a 4", only("routing-scope")},
+		{"other-scope", "usd per scope: other-scope 2 | usd per work: work/scope-b 2 | tokens per scope: other-scope 0", only("other-scope")},
+		{"nobody", "usd per scope:  | usd per work: ", only("")},
+	} {
+		if got := budgetsUsed(t, s, c.sees); got != c.want {
+			t.Errorf("%s:\n%s\nwant\n%s", c.who, got, c.want)
+		}
+	}
+	// A scope the configuration no longer has starts nothing, so isn't counted.
+	if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
+		return runtime.SyncScopeStatesInTx(tx, map[domain.ID]bool{"routing-scope": true})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := budgetsUsed(t, s, everyScope); !strings.HasPrefix(got, "usd per scope: routing-scope 4 |") {
+		t.Errorf("with a scope removed: %s", got)
+	}
+}
+
+// With a budget on each Work, the ones that used the most are named and the rest
+// are counted.
+func TestBudgetsNameTheMostUsed(t *testing.T) {
+	f, e := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+	o := schedulerDefaultOptions(f, e)
+	o.Budgets = []runtime.Budget{{Unit: "turns", Per: runtime.BudgetPerWork, Max: 5}}
+	o.GlobalLimit = 12
+	s := newTestScheduler(t, f, o)
+	for i := range 12 {
+		if _, err := s.Start(context.Background(), seedSchedulerWork(t, f, fmt.Sprintf("many-%02d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedSchedulerWork(t, f, "not-started")
+	budgets, err := s.Budgets(context.Background(), everyScope)
+	if err != nil || len(budgets) != 1 || len(budgets[0].Counts) != 10 || budgets[0].LeftOut != 2 || budgets[0].Counts[9].Used != 1 {
+		t.Fatalf("%+v, %v", budgets, err)
 	}
 }

@@ -261,8 +261,8 @@ type StartFirst struct{ Scope, Binding string }
 const MaxStartFirst = 64
 
 // Budget is one usage limit: at most Max of Unit per Work, per scope or
-// across every scope (Per), over the Work's life or each UTC day or week
-// (Period, "" for no window). Scope narrows it to Work in that one scope.
+// across every scope (Per), over the Work's life or each UTC day, week or
+// month (Period, "" for no window). Scope narrows it to Work in that one scope.
 // WarnAt is the fraction of Max at which a warning event fires.
 type Budget struct {
 	Unit, Per, Period, Scope string
@@ -995,7 +995,7 @@ func (c *checker) budgets(n *node) []Budget {
 		b.Unit, _ = c.str(item.field("unit"), p+"/unit", extension.UnitPattern)
 		b.Per, _ = c.enum(item.field("per"), p+"/per", "work", "scope", "all")
 		if v := item.field("period"); v != nil {
-			b.Period, _ = c.enum(v, p+"/period", "day", "week")
+			b.Period, _ = c.enum(v, p+"/period", "day", "week", "month")
 		}
 		if v := item.field("scope"); v != nil {
 			b.Scope, _ = c.str(v, p+"/scope", idPattern)
