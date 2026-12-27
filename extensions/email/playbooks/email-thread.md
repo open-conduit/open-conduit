@@ -21,6 +21,7 @@ Everything that touches the mail goes through Open Conduit's toolbelt, which alr
 | `email.reply` | `text`, `message`? | answer by email, to the sender of the message and everyone else on it (`message` when it isn't the latest you were handed) |
 | `email.file` | `message`, `file_id`, `save_to` | when your toolbelt offers it: save a file attached to a message to a path of yours, to open it |
 | `email.list`, `email.read` | `since`?, `address`?; `message` | when your toolbelt offers them: other mail that arrived for the address, whoever sent it |
+| `email.send` | `to`, `subject`, `text` | when your toolbelt offers it: write to somebody outside this thread whom the operator lets you write to. Their answer doesn't come to you |
 
 Send every answer with `email.reply`: it keeps the answer in the thread, quotes the message you answer below it, and never sends it twice when a call is retried (give the same `request_id` when you retry). Never send mail through any other route.
 

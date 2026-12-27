@@ -2,6 +2,7 @@ package email
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -44,9 +45,39 @@ func (x *Extension) EraseWork(ctx context.Context, e extension.WorkErasure) ([]d
 				eventsOn = append(eventsOn, k)
 			}
 		}
+		// The threads it began (email.send) are under none of its keys.
+		begun, err := x.begun(ctx, source, e.Work, threads)
+		if err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		for _, id := range begun {
+			threads = append(threads, id)
+			eventsOn = append(eventsOn, domain.CorrelationKey{Source: source, ExternalID: ThreadKey(id)})
+		}
 		failed = errors.Join(failed, x.eraseMail(ctx, source, entries[source], e.Work, threads))
 	}
 	return eventsOn, failed
+}
+
+// begun are the threads the Work's agents wrote in, but for those in known.
+func (x *Extension) begun(ctx context.Context, namespace string, work domain.ID, known []string) (out []string, err error) {
+	b := newBook(namespace)
+	err = storage.View(ctx, x.h.Store, x.now(), func(tx storage.Tx) error {
+		out = nil
+		rows, err := tx.List(b.ns, "out/")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			var o outgoing
+			if json.Unmarshal(row.Value, &o) == nil && o.Work == work && !slices.Contains(known, o.Thread) && !slices.Contains(out, o.Thread) {
+				out = append(out, o.Thread)
+			}
+		}
+		return nil
+	})
+	return out, err
 }
 
 // errNotTaken is mail of the Work's thread that the host may yet take.

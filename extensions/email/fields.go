@@ -26,6 +26,7 @@ func entryFields() []protocol.FieldDecl {
 		{Name: "acknowledge", Help: `{"enabled": true, "text": "…"}: a short answer, once a day, to people who aren't admitted; never to automatic mail`},
 		{Name: "reply_all", Help: "whether an answer is copied to everyone on the message it answers; false answers its sender alone", Default: "true"},
 		{Name: "failure_replies", Help: `{"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one answer, to its sender alone, for a message whose run failed and isn't retried within a minute, by the failure's reason, else text; or that waits on a usage limit (usage_limit), a secret (secret_unavailable), an outage (provider_unavailable) or a runner refused by code (that code). {resets_at} is when that ends, in UTC`},
+		{Name: "send", Help: `[{"binding": "agent", "to": ["ana@example.com"]}]: the bindings whose agent may write a new email (email.send), and the addresses each may write to; without it, only answers are sent`},
 		{Name: "history_hours", Help: "how long the log of mail is kept, and how far back email.list reads, up to 2160", Default: "336"},
 		{Name: "reconcile_seconds", Help: "how often the mailbox is read besides when its server says there is new mail", Default: "60, or 600 while the server says so (IDLE)"},
 		{Name: "projection", Help: `{"dry_run": true}: send nothing`},

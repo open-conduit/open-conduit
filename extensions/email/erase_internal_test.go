@@ -39,7 +39,7 @@ func TestEraseWork(t *testing.T) {
 			names = append(names, "m-new")
 		}
 		sent, told := conformance.Said[outgoing](word), conformance.Said[outgoing](word)
-		sent.Work, sent.State, sent.Erased = "work", statePending, false
+		sent.Work, sent.Thread, sent.State, sent.Erased = "work", id, statePending, false
 		told.ID, told.Work, told.State, told.Erased = "told/m-nobody", "", stateSent, false
 		if err := store.Transact(ctx, storage.Guard{}, func(tx storage.Tx) error {
 			for _, name := range names {
@@ -72,7 +72,7 @@ func TestEraseWork(t *testing.T) {
 				want = append(want, key+": "+f)
 			}
 		}
-		says("out/sent", "address", "execution", "from", "id", "message_id", "refs", "thread")
+		says("out/sent", "address", "execution", "from", "id", "message_id", "refs")
 		says("out/told", "address", "execution", "from", "message_id", "refs", "thread")
 		at := func(name string) string {
 			return record{MessagePayload: MessagePayload{Message: name}, Arrived: now}.key()

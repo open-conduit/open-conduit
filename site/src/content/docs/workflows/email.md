@@ -77,6 +77,16 @@ An agent sees its own thread. To let one pick up mail that isn't in it, such as 
 
 Attachments work as in Slack: a message shows only their names until the agent saves one with `email.file`, which `init email` grants for the agent's own thread.
 
+## Let an agent write first
+
+An agent only answers, unless you say whom it may write to. To let one send a new email, such as [a weekly report](../spend-review/), add `email.send` to the `operations` of the scope and of its binding, and list the addresses in the extension entry's `config`:
+
+```json
+"send": [{"binding": "review-spend", "to": ["ana@example.com"]}]
+```
+
+Any other address is refused. The email comes from the first address in `addresses`. An answer to it is a message like any other: if `admit` lets its sender in, it starts a conversation with the agent your route names, which sees the email it answers.
+
 ## When a message gets no answer
 
 The provider took it for spam, its run failed, or the message wasn't heard.

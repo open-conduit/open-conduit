@@ -12,8 +12,8 @@ import (
 	"github.com/emersion/go-message/mail"
 )
 
-// answer is a message the entry sends: an agent's answer to a message, or the
-// entry's own (an acknowledgement, a failure reply).
+// answer is a message the entry sends: an agent's answer to a message, the
+// entry's own (an acknowledgement, a failure reply), or one that answers none.
 type answer struct {
 	from    string
 	to, cc  []Person
@@ -22,7 +22,7 @@ type answer struct {
 	text      string
 	messageID string
 	at        time.Time
-	// parent is the message it answers.
+	// parent is the message it answers, the zero record for none.
 	parent record
 }
 
@@ -74,7 +74,11 @@ func (a answer) raw() ([]byte, error) {
 	h.SetContentType("multipart/alternative", nil)
 	h.Set("Mime-Version", "1.0")
 	h.Set("X-Auto-Response-Suppress", "All")
-	h.Set("Auto-Submitted", "auto-replied")
+	if a.parent.Message == "" {
+		h.Set("Auto-Submitted", "auto-generated")
+	} else {
+		h.Set("Auto-Submitted", "auto-replied")
+	}
 	if refs := references(a.parent); len(refs) > 0 {
 		h.SetMsgIDList("References", refs)
 	}

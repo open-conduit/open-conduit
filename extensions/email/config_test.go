@@ -45,6 +45,8 @@ func TestConfigRefusals(t *testing.T) {
 		{"failure replies", asEntry, entry(`{"failure_replies":{"enabled":true,"text":"Sorry","reasons":{"no_credit":"Top up"}}}`), ""},
 		{"failure replies nobody is sent", asEntry, entry(`{"failure_replies":{"text":"Sorry"}}`), "/failure_replies"},
 		{"wrong failure replies", asEntry, entry(`{"failure_replies":{"enabled":true,"text":" ","reasons":{"Bad key!":"x","auth":""}}}`), "/failure_replies/text /failure_replies/reasons/Bad key! /failure_replies/reasons/auth"},
+		{"somebody to write to", asEntry, entry(`{"send":[{"binding":"review","to":["ana@example.com"]}]}`), ""},
+		{"wrong senders", asEntry, entry(`{"send":[{"binding":"review","to":["example.com"]},{"binding":"review","to":["a@b.example"]},{"binding":"No","to":[]}]}`), "/send/0/to/0 /send/1/binding /send/2/binding /send/2/to"},
 		{"several at once", asEntry, entry(`{"namespace":"core.x","scope":"No","authentication_results":"a b"}`), "/namespace /scope /authentication_results"},
 
 		{"a mailbox", asConnection, `{"username":"a",` + imap + `,` + smtp + `}`, ""},
@@ -95,7 +97,7 @@ func TestFieldsAreTheConfigs(t *testing.T) {
 		return out
 	}
 	yes := true
-	entry := keys(ExtensionConfig{Admit: &Admit{}, AuthenticationResults: "x", DailyLimit: 1, Acknowledge: &AcknowledgeConfig{}, ReplyAll: &yes, FailureReplies: &FailureRepliesConfig{}, HistoryHours: 1, ReconcileSeconds: 1})
+	entry := keys(ExtensionConfig{Admit: &Admit{}, AuthenticationResults: "x", DailyLimit: 1, Acknowledge: &AcknowledgeConfig{}, ReplyAll: &yes, FailureReplies: &FailureRepliesConfig{}, HistoryHours: 1, ReconcileSeconds: 1, Send: []SendGrant{{}}})
 	conn := keys(ConnectionConfig{Username: "x", IMAP: &IMAPConfig{}, SMTP: &ServerConfig{}, Platform: &PlatformConfig{}})
 	conn[SecretPassword], conn[SecretSigning] = true, true
 	for _, f := range entryFields() {

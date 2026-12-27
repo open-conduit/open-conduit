@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -18,11 +19,12 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// The agent-facing operations, of two kinds. context, thread, reply and file
+// The agent-facing operations, of three kinds. context, thread, reply and file
 // act on the thread the calling Work holds. list and read are for the mail that
 // arrived for the scope's entries, whichever thread it is in, and are for an
 // agent whose binding is granted them. Both read the log, which holds only mail
 // for the entries' own addresses, so nothing else in a mailbox can be asked for.
+// send begins a thread, with nobody but those the entry lets the binding write to.
 
 // Operation names.
 const (
@@ -32,6 +34,7 @@ const (
 	OpFile    = "email.file"
 	OpList    = "email.list"
 	OpRead    = "email.read"
+	OpSend    = "email.send"
 )
 
 // Operations lists every tool operation (for binding operation lists).
@@ -52,8 +55,12 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[listInput](), Guidance: listGuidance},
 		{Name: OpRead, Summary: "Read one message that email.list gave, with how to save the files attached to it.",
 			Input: extension.InputSchema[readInput]()},
+		{Name: OpSend, Summary: "Write a new email to somebody your binding may write to; a retried call sends it once.",
+			Input: extension.InputSchema[sendInput](), Guidance: sendGuidance},
 	}
 }
+
+const sendGuidance = "Use `email.send` for an email that answers nothing, such as a report you were asked to send: `call email.send {\"to\": [\"ana@example.com\"], \"subject\": \"…\", \"text\": \"…\"}`, with the text in Markdown. The operator lists who you may write to, and anybody else is refused. If they answer, the answer starts Work of its own and doesn't come to you, so don't wait for one. Give a `request_id`, so a retried call sends it once."
 
 const replyGuidance = "Write `email.reply`'s text in Markdown: it is sent as a formatted email, with a plain text copy, and the message you answer is quoted below it for you. Don't write a subject line or quote earlier messages yourself. Everyone on the message gets the answer, as with a mail client's Reply all. Give a `request_id`, so a retried call sends it once, and answer once in a turn: each reply is another email in somebody's inbox."
 
@@ -89,6 +96,7 @@ func (x *Extension) Registration() extension.Registration {
 			{Name: OpFile, Handler: h(x.file)},
 			{Name: OpList, Handler: h(x.listMail)},
 			{Name: OpRead, Handler: h(x.readMail)},
+			{Name: OpSend, Handler: h(x.sendNew)},
 		}}
 }
 
@@ -324,12 +332,19 @@ func (x *Extension) reply(ctx context.Context, a extension.Authority, data json.
 		return nil, err
 	}
 	o.Work, o.Execution, o.Digest = b.work.ID, a.ExecutionID, digest(in.Text, to.Message)
+	return x.sendOut(ctx, b.e, o)
+}
+
+// sendOut sends a message a call asked for, or keeps it to be sent, and says how it
+// stands.
+func (x *Extension) sendOut(ctx context.Context, e *entry, o outgoing) (any, error) {
 	who := map[string]any{"from": o.From, "to": names(o.To), "cc": names(o.Cc)}
-	if x.dry(set) {
+	if x.dry(e.settings()) {
 		who["state"], who["note"] = "dry_run", "dry run: nothing was sent"
 		return who, nil
 	}
-	if o, err = b.e.submit(ctx, o); err != nil {
+	o, err := e.submit(ctx, o)
+	if err != nil {
 		return nil, err
 	}
 	who["state"] = o.State
@@ -339,7 +354,7 @@ func (x *Extension) reply(ctx context.Context, a extension.Authority, data json.
 			who["note"] = o.Detail
 		}
 	case stateFailed:
-		return nil, refuse("email_refused", "the answer wasn't sent: %s", o.Detail)
+		return nil, refuse("email_refused", "the email wasn't sent: %s", o.Detail)
 	case stateUncertain:
 		who["note"] = o.Detail + ". It won't be sent again by itself. Don't repeat it unless the person says it never came"
 	case statePending, stateAttempted:
@@ -347,6 +362,72 @@ func (x *Extension) reply(ctx context.Context, a extension.Authority, data json.
 		x.wakeTask(taskSend)
 	}
 	return who, nil
+}
+
+type sendInput struct {
+	To      []string `json:"to" doc:"who it goes to: plain email addresses, each one your binding may write to"`
+	Subject string   `json:"subject" doc:"the subject, one line of at most 200 characters"`
+	Text    string   `json:"text" doc:"what it says, not blank and at most 40000 bytes, in Markdown"`
+}
+
+// maxSubject bounds a new email's subject, in characters.
+const maxSubject = 200
+
+// sendNew begins a thread. It belongs to nobody's Work: an answer to it is a
+// message like any other, for the entry's admit and routes to decide on.
+func (x *Extension) sendNew(ctx context.Context, a extension.Authority, data json.RawMessage) (any, error) {
+	var in sendInput
+	if err := decode(data, &in); err != nil {
+		return nil, err
+	}
+	in.Subject = strings.TrimSpace(in.Subject)
+	switch {
+	case strings.TrimSpace(in.Text) == "":
+		return nil, refuse("empty_text", "the text is empty")
+	case len(in.Text) > maxText:
+		return nil, refuse("text_too_long", "the text is longer than %d bytes", maxText)
+	case in.Subject == "" || utf8.RuneCountInString(in.Subject) > maxSubject || strings.ContainsAny(in.Subject, "\r\n"):
+		return nil, refuse("invalid_subject", "the subject must be one line of 1 to %d characters", maxSubject)
+	case len(in.To) == 0 || len(in.To) > maxRecipients:
+		return nil, refuse("invalid_recipients", "to must list 1 to %d addresses", maxRecipients)
+	}
+	w, ex, err := x.caller(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	var to []Person
+	for _, address := range in.To {
+		p := Person{Address: canonicalAddress(address)}
+		if p.Address == "" {
+			return nil, refuse("invalid_recipients", "%.100q is not a plain email address", address)
+		}
+		if !slices.Contains(to, p) {
+			to = append(to, p)
+		}
+	}
+	entries := x.scoped(w.ScopeID)
+	if len(entries) == 0 {
+		return nil, refuse("no_email_entry", "this scope has no email entry to send through")
+	}
+	i := slices.IndexFunc(entries, func(e *entry) bool {
+		set := e.settings()
+		return !slices.ContainsFunc(to, func(p Person) bool { return !set.MayWrite(ex.ExecutorBinding, p.Address) })
+	})
+	if i < 0 {
+		return nil, refuse("recipient_not_allowed", "binding %s may not write to %s; the email entry's send config lists who each binding may write to", ex.ExecutorBinding, names(to))
+	}
+	e := entries[i]
+	// The identity is the call's, as a reply's is.
+	id := "send/" + string(a.ExecutionID) + "/" + digest(string(data))[:24]
+	if r := extension.CallRequestID(ctx); r != "" {
+		id = "send/" + string(a.ExecutionID) + "/" + r
+	}
+	o, err := begin(id, e.settings(), to, in.Subject, in.Text, x.now())
+	if err != nil {
+		return nil, err
+	}
+	o.Work, o.Execution, o.Digest = w.ID, a.ExecutionID, digest(in.Subject, in.Text, names(to))
+	return x.sendOut(ctx, e, o)
 }
 
 // answers is the message a reply answers: the one named, or the one that led

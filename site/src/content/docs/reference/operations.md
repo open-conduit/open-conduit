@@ -431,6 +431,16 @@ Answer a message in this Work's email thread, to its sender and everyone else on
 | `message` | string |  | the message to answer (m-…), one of this thread's that was heard; default the one that led to this turn, or the latest |
 | `text` | string | yes | the answer, not blank and at most 40000 bytes, in Markdown; the message it answers is quoted below it for you |
 
+#### `email.send`
+
+Write a new email to somebody your binding may write to; a retried call sends it once.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `subject` | string | yes | the subject, one line of at most 200 characters |
+| `text` | string | yes | what it says, not blank and at most 40000 bytes, in Markdown |
+| `to` | array of string | yes | who it goes to: plain email addresses, each one your binding may write to |
+
 #### `email.thread`
 
 Read the messages of this Work's email thread, oldest first, saying which weren't heard and how to read the files attached.
