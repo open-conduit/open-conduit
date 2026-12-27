@@ -386,7 +386,7 @@ var helpGroups = []helpGroup{
                              executors and extensions keep. Its records stay, with their times,
                              states and usage. Needs the admin role. --shared also erases the
                              Events that other Work holds; without it, Work with any is refused.
-                             Prints whether it is done or still going, which work show ID says too
+                             Prints whether it is done or still going, which work get ID says too
   work wake ID --type T --delivery-id D --key-source S --key-external-id X [--revision N]
             [--schema S --data JSON] [--key K]
                              wake it with an Event

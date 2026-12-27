@@ -295,7 +295,7 @@ func (o *operator) erase(args []string) int {
 		if len(e.Waiting) > 0 {
 			held = " (held up by " + strings.Join(e.Waiting, ", ") + ")"
 		}
-		fmt.Fprintf(o.errOut, "open-conduit: %s isn't all erased yet%s; the daemon goes on by itself, and `open-conduit work show %s` says when it is done\n", pos[0], held, pos[0])
+		fmt.Fprintf(o.errOut, "open-conduit: %s isn't all erased yet%s; the daemon goes on by itself, and `open-conduit work get %s` says when it is done\n", pos[0], held, pos[0])
 	}
 	if err == nil && len(e.NotAsked) > 0 {
 		fmt.Fprintf(o.errOut, "open-conduit: these extensions don't say they erase what they keep: %s\n", strings.Join(e.NotAsked, ", "))

@@ -64,7 +64,7 @@ func TestWorkErase(t *testing.T) {
 	if code != 0 || !strings.Contains(asked, `{"shared":true}`) {
 		t.Fatalf("exit %d, asked %s", code, asked)
 	}
-	for _, words := range []string{"isn't all erased yet (held up by database)", "work show work/1", "don't say they erase what they keep: shelf"} {
+	for _, words := range []string{"isn't all erased yet (held up by database)", "work get work/1", "don't say they erase what they keep: shelf"} {
 		if !strings.Contains(errOut, words) {
 			t.Errorf("stderr doesn't say %q: %s", words, errOut)
 		}
