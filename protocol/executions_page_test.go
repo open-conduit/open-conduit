@@ -3,7 +3,6 @@ package protocol_test
 import (
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -26,7 +25,7 @@ func (n *numbered) query(q storage.ExecutionQuery) ([]domain.Execution, error) {
 func (n *numbered) ListExecutions(work domain.ID) ([]domain.Execution, error) {
 	var xs []domain.Execution
 	for i, size := range n.sizes {
-		xs = append(xs, domain.Execution{WorkID: work, Attempt: uint32(i + 1), State: domain.ExecutionCompleted, Outcome: &domain.Outcome{Kind: domain.OutcomeCompleted, Summary: strings.Repeat("x", size)}})
+		xs = append(xs, domain.Execution{WorkID: work, Attempt: uint32(i + 1), State: domain.ExecutionCompleted, Outcome: &domain.Outcome{Kind: domain.OutcomeCompleted, Summary: padding[:size]}})
 	}
 	return xs, nil
 }
@@ -36,10 +35,11 @@ func (*numbered) Work(domain.ID) (domain.Work, error) { return domain.Work{}, st
 // that on its own, and says where the next starts whenever it stopped short of
 // what was asked; following it reads every attempt once, either way.
 func TestExecutionsPagesFitAMessage(t *testing.T) {
+	const attempts, large = 10, 9 // 17 MiB, more than a message holds
 	n := &numbered{}
-	for i := range 40 {
+	for i := range attempts {
 		size := 1 << 20
-		if i == 20 {
+		if i == large-1 {
 			size = protocol.MaxExecutionsPageBytes + 1
 		}
 		n.sizes = append(n.sizes, size)
@@ -53,16 +53,16 @@ func TestExecutionsPagesFitAMessage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			raw, err := json.Marshal(page)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(raw) > protocol.MaxExecutionsPageBytes+4096 && len(page.Executions) != 1 {
-				t.Fatalf("%s: page %d of %d attempts is %d bytes", order, pages, len(page.Executions), len(raw))
+			var padded []*string
+			for _, x := range page.Executions {
+				padded = append(padded, &x.Outcome.Summary)
 			}
 			var back protocol.ExecutionsPage
-			if err := json.Unmarshal(raw, &back); err != nil || back.Next != page.Next || len(back.Executions) != len(page.Executions) {
-				t.Fatalf("%s: page %d read back as %d attempts and next %d: %v", order, pages, len(back.Executions), back.Next, err)
+			if size := sentSize(t, page, &back, padded...); size > protocol.MaxExecutionsPageBytes+4096 && len(page.Executions) != 1 {
+				t.Fatalf("%s: page %d of %d attempts is %d bytes", order, pages, len(page.Executions), size)
+			}
+			if back.Next != page.Next || len(back.Executions) != len(page.Executions) {
+				t.Fatalf("%s: page %d read back as %d attempts and next %d", order, pages, len(back.Executions), back.Next)
 			}
 			pages++
 			for _, x := range page.Executions {
@@ -76,14 +76,14 @@ func TestExecutionsPagesFitAMessage(t *testing.T) {
 		for i, attempt := range got {
 			want := uint32(i + 1)
 			if order.Descending() {
-				want = uint32(40 - i)
+				want = uint32(attempts - i)
 			}
 			if attempt != want {
 				t.Fatalf("%s: attempt %d came at %d, want %d: %v", order, attempt, i, want, got)
 			}
 		}
-		if len(got) != 40 || pages < 6 {
-			t.Fatalf("%s: %d attempts in %d pages, want all 40 in several", order, len(got), pages)
+		if len(got) != attempts || pages != 4 {
+			t.Fatalf("%s: %d attempts in %d pages, want all %d in 4", order, len(got), pages, attempts)
 		}
 	}
 }

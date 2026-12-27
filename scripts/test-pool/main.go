@@ -437,6 +437,12 @@ func (p *report) add(r *ran) {
 	}
 }
 
+// slowestNamed is how many of a run's slowest tests its summary names. In a
+// quarter of the integration package that reaches down to tests of a few
+// seconds, so whether a test has stayed quick can be read from CI's logs: one
+// that isn't named took less than the last that is.
+const slowestNamed = 15
+
 // summary is the run's last lines: how long it took and what it cost, the
 // slowest tests and, for a package with a durations file, what the file
 // expected the run to cost and the processes whose time it had wrong enough
@@ -458,7 +464,7 @@ func (p *report) summary(what string, expect float64, wall time.Duration, procs 
 	}
 	fmt.Fprintf(p.w, "--- %s: %s in %s: %d tests in %d processes' turns, %d at a time, used %.0fs of processor time%s\n", what, verdict, wall.Round(time.Second), len(p.measured), p.batches, procs, measured, expected)
 	var slowest []string
-	for _, name := range byCost(p.walls)[:min(5, len(p.walls))] {
+	for _, name := range byCost(p.walls)[:min(slowestNamed, len(p.walls))] {
 		slowest = append(slowest, fmt.Sprintf("%s %.1fs", name, p.walls[name]))
 	}
 	fmt.Fprintf(p.w, "    slowest: %s\n", strings.Join(slowest, ", "))

@@ -226,8 +226,10 @@ func TestDaemonJobWithALongHistoryWakesItsWait(t *testing.T) {
 	d.until("the job's first run announced", 30*time.Second, func() bool { return slices.Equal(ended(), []uint32{1}) })
 	d.kill()
 
-	// 10,000 runs, all announced but the last four, of which one waited.
-	const runs = 10_000
+	// 1,250 runs, all announced but the last four, of which one waited: more
+	// than a page of them holds, and few and large, as the store's triggers read
+	// each as it is written and a page of the Work's list reads every one.
+	const runs = 1_250
 	path := filepath.Join(d.state, "conduit.db")
 	store, err := sqlite.Open(ctx, path)
 	if err != nil {
@@ -244,7 +246,7 @@ func TestDaemonJobWithALongHistoryWakesItsWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repeatRun(t, db, false, first, runs-1, strings.Repeat("s", 1500))
+	repeatRun(t, db, false, first, runs-1, strings.Repeat("s", 13<<10))
 	if _, err := db.Exec(`UPDATE executions SET record=CAST(json_set(CAST(record AS TEXT),'$.State','waiting','$.Outcome.Kind','waiting') AS BLOB) WHERE work_id=? AND attempt=?`, work, runs-1); err != nil {
 		t.Fatal(err)
 	}
@@ -313,19 +315,13 @@ func TestDaemonJobWithALongHistoryWakesItsWait(t *testing.T) {
 		t.Fatalf("announced runs %v, want %v", got, want)
 	}
 
-	// Its list still pages back through every run.
-	q, listed := url.Values{"work_id": {work}, "sort": {"-created"}, "limit": {"200"}}, map[string]bool{}
-	for range 3 {
-		page, err := d.c.Runs(ctx, q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range page.Items {
-			listed[r.ID] = true
-		}
-		q.Set("cursor", page.NextCursor)
+	// Its list still answers, a page at a time (TestRunPagesReadOnlyTheirRuns
+	// follows one Work's pages to the end).
+	page, err := d.c.Runs(ctx, url.Values{"work_id": {work}, "sort": {"-created"}, "limit": {"200"}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(listed) != 600 || q.Get("cursor") == "" {
-		t.Errorf("three pages list %d runs, next %q; want 600 and more to come", len(listed), q.Get("cursor"))
+	if len(page.Items) != 200 || page.NextCursor == "" {
+		t.Errorf("a page lists %d runs, next %q; want 200 and more to come", len(page.Items), page.NextCursor)
 	}
 }

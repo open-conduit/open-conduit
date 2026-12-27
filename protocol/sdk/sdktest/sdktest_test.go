@@ -170,6 +170,22 @@ func TestUnresolvedBindingSecrets(t *testing.T) {
 	}
 }
 
+// The host keeps an Event once, whether it is its ID or its delivery that has
+// been accepted before. One without a delivery ID is only known by its ID.
+func TestAcceptsAnEventOnce(t *testing.T) {
+	event := func(id domain.ID, delivery string) domain.Event {
+		return domain.Event{ID: id, Type: "acme.thing.changed", Source: "acme", DeliveryID: delivery}
+	}
+	h := sdktest.New(t, task(nil), sdktest.WithEvents("eng", event("a", "1"), event("a", "2"), event("b", "1"), event("c", ""), event("d", ""), event("e", "2")))
+	var got []domain.ID
+	for _, a := range h.Events() {
+		got = append(got, a.Event.ID)
+	}
+	if want := []domain.ID{"a", "c", "d", "e"}; !slices.Equal(got, want) {
+		t.Fatalf("kept %v, want %v", got, want)
+	}
+}
+
 func TestAcceptRequiresAParentInScope(t *testing.T) {
 	var root, wrongScope, added error
 	h := sdktest.New(t, task(func(ctx context.Context, h *sdk.Host) error {
@@ -425,10 +441,17 @@ func TestStoreWorkReadsFollowWhatTheySelect(t *testing.T) {
 
 // sdk.Store reads every Event and every Work of more than one message holds,
 // as the host sends them in pages bounded by their size (#1710). An extension
-// that asks without pages is refused, not sent some of them.
+// that asks without pages is refused, not sent some of them. Under the race
+// detector the rows are small and fit a message: it follows every read this
+// makes, but every byte of 100 MiB of JSON took it most of a minute (#1821).
+// make test-rerun runs this without it, at the size that needs pages.
 func TestStoreReadsMoreEventsAndWorkThanAMessageHolds(t *testing.T) {
 	const rows = 18
-	large := domain.Payload{Schema: "acme.v1", Data: json.RawMessage(`"` + strings.Repeat("x", protocol.MaxMessageBytes/16) + `"`)}
+	size, refused := protocol.MaxMessageBytes/16, true
+	if raceEnabled {
+		size, refused = size/64, false
+	}
+	large := domain.Payload{Schema: "acme.v1", Data: json.RawMessage(`"` + strings.Repeat("x", size) + `"`)}
 	var events []domain.Event
 	var works []domain.Work
 	for i := range rows {
@@ -437,8 +460,8 @@ func TestStoreReadsMoreEventsAndWorkThanAMessageHolds(t *testing.T) {
 	}
 	h := sdktest.New(t, task(func(ctx context.Context, h *sdk.Host) error {
 		for method, p := range map[string]protocol.StateParams{"state.events": {}, "state.work_events": {ID: "w-00"}, "state.works": {}} {
-			if err := h.Call(ctx, method, p, nil); protocol.ErrorCode(err) != protocol.CodeInvalid {
-				t.Errorf("%s without pages: %v, want it refused as invalid", method, err)
+			if err := h.Call(ctx, method, p, nil); (err != nil) != refused || refused && protocol.ErrorCode(err) != protocol.CodeInvalid {
+				t.Errorf("%s without pages: %v, want it refused as invalid: %v", method, err, refused)
 			}
 		}
 		return sdk.NewStore(h).Transact(ctx, storage.Guard{}, func(tx storage.Tx) error {
@@ -471,9 +494,11 @@ func TestStoreReadsMoreEventsAndWorkThanAMessageHolds(t *testing.T) {
 // the host sends those asked for, however many the Work has had, and every one
 // of more than fit a message when all are (#1700). A host that predates the
 // pages sends them all whatever it is asked, and gets the same answers: it is
-// the negative control, and fails the bound.
+// the negative control, and fails the bound. Only the cases that read more than
+// a page have more attempts than one holds. The rest ask for a few of 50, where
+// a host that sent the others would fail the bound as it would with thousands.
 func TestStorePagesAttempts(t *testing.T) {
-	const attempts = 2500
+	const few, overOnePage, overTwo = 50, protocol.MaxExecutionsPage + 250, 2*protocol.MaxExecutionsPage + 250
 	numbers := func(from, to uint32) (out []uint32) {
 		for n := from; n <= to; n++ {
 			out = append(out, n)
@@ -482,24 +507,26 @@ func TestStorePagesAttempts(t *testing.T) {
 	}
 	latest := storage.ExecutionQuery{Order: storage.ExecutionAttemptDesc, Limit: 1}
 	for _, c := range []struct {
-		name string
-		q    storage.ExecutionQuery
-		want []uint32
+		name     string
+		attempts int
+		q        storage.ExecutionQuery
+		want     []uint32
 	}{
-		{"the latest", latest, []uint32{attempts}},
-		{"those after one", storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: attempts - 3}}, numbers(attempts-2, attempts)},
-		{"a page after one", storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: 7}, Limit: 5}, numbers(8, 12)},
-		{"none after the last", storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: attempts}}, nil},
-		{"none before the first", storage.ExecutionQuery{Order: storage.ExecutionAttemptDesc, After: &storage.ExecutionKey{}}, nil},
-		{"more than a page of the host's", storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: 10}, Limit: 1200}, numbers(11, 1210)},
-		{"every one", storage.ExecutionQuery{Order: storage.ExecutionAttempt}, numbers(1, attempts)},
+		{"the latest", few, latest, []uint32{few}},
+		{"those after one", few, storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: few - 3}}, numbers(few-2, few)},
+		{"a page after one", few, storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: 7}, Limit: 5}, numbers(8, 12)},
+		{"none after the last", few, storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: few}}, nil},
+		{"none before the first", few, storage.ExecutionQuery{Order: storage.ExecutionAttemptDesc, After: &storage.ExecutionKey{}}, nil},
+		{"more than a page of the host's", overOnePage, storage.ExecutionQuery{Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: 10}, Limit: 1200}, numbers(11, 1210)},
+		{"every one", overTwo, storage.ExecutionQuery{Order: storage.ExecutionAttempt}, numbers(1, overTwo)},
 	} {
+		every := len(c.want) == c.attempts
 		for _, unpaged := range []bool{false, true} {
 			var got []uint32
 			var listed int
 			opts := []sdktest.Option{sdktest.WithScopes(domain.Scope{ID: "s1"}), sdktest.WithWorks(domain.Work{ID: "job", Kind: "acme.job", ScopeID: "s1", State: domain.WorkReady}, domain.Work{ID: "other", Kind: "acme.job", ScopeID: "s1", State: domain.WorkReady}),
 				sdktest.WithExecutions(domain.Execution{ID: "other/1", WorkID: "other", Attempt: 1, State: domain.ExecutionPending})}
-			for n := uint32(1); n <= attempts; n++ {
+			for _, n := range numbers(1, uint32(c.attempts)) {
 				opts = append(opts, sdktest.WithExecutions(domain.Execution{ID: domain.ID(fmt.Sprintf("job/%d", n)), WorkID: "job", Attempt: n, State: domain.ExecutionCompleted}))
 			}
 			if unpaged {
@@ -513,7 +540,7 @@ func TestStorePagesAttempts(t *testing.T) {
 					for _, x := range xs {
 						got = append(got, x.Attempt)
 					}
-					if err != nil || len(c.want) < attempts {
+					if err != nil || !every {
 						return err
 					}
 					all, err := tx.ListExecutions("job")
@@ -527,15 +554,15 @@ func TestStorePagesAttempts(t *testing.T) {
 			if !slices.Equal(got, c.want) {
 				t.Errorf("%s, unpaged %v: got %d attempts %v, want %d", c.name, unpaged, len(got), got, len(c.want))
 			}
-			if len(c.want) == attempts {
-				if listed != attempts {
-					t.Errorf("unpaged %v: ListExecutions listed %d attempts, want all %d", unpaged, listed, attempts)
+			if every {
+				if listed != c.attempts {
+					t.Errorf("unpaged %v: ListExecutions listed %d attempts, want all %d", unpaged, listed, c.attempts)
 				}
 				continue
 			}
 			if read := h.RecordsRead(); !unpaged && read != len(c.want) {
 				t.Errorf("%s: the host sent %d attempts, want the %d asked for", c.name, read, len(c.want))
-			} else if unpaged && read < attempts && c.name != "none before the first" {
+			} else if unpaged && read < c.attempts && c.name != "none before the first" {
 				t.Errorf("negative control: %s: a host without pages sent only %d attempts; the bound catches nothing", c.name, read)
 			}
 		}

@@ -14,6 +14,32 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
+// padding is what a row is made large with, cut to size.
+var padding = strings.Repeat("x", protocol.MaxStatePageBytes+1)
+
+// sentSize is how many bytes page is as it is sent. It leaves an x of each of
+// its rows' padding and reads the rest into back as its reader would: padding
+// is sent as it is, a byte to a byte, and under the race detector encoding and
+// reading tens of MiB of it again is most of what a test costs (#1821).
+func sentSize(t *testing.T, page, back any, padded ...*string) int {
+	t.Helper()
+	cut := 0
+	for _, p := range padded {
+		if len(*p) > 1 {
+			cut += len(*p) - 1
+			*p = "x"
+		}
+	}
+	raw, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, back); err != nil {
+		t.Fatal(err)
+	}
+	return cut + len(raw)
+}
+
 // stateRows is a log and a list of Work whose records are of these sizes, and
 // how many of them were read.
 type stateRows struct {
@@ -24,7 +50,7 @@ type stateRows struct {
 func (r *stateRows) events(after uint64, limit int) ([]protocol.AcceptedEvent, error) {
 	var out []protocol.AcceptedEvent
 	for i := int(after); i < len(r.sizes) && len(out) < limit; i++ {
-		out = append(out, protocol.AcceptedEvent{Sequence: uint64(i + 1), Event: protocol.Event{DeliveryID: strings.Repeat("x", r.sizes[i])}})
+		out = append(out, protocol.AcceptedEvent{Sequence: uint64(i + 1), Event: protocol.Event{DeliveryID: padding[:r.sizes[i]]}})
 	}
 	r.read += len(out)
 	return out, nil
@@ -34,7 +60,7 @@ func (r *stateRows) works(q storage.WorkQuery) ([]domain.Work, error) {
 	var all []domain.Work
 	for i, size := range r.sizes {
 		// In pairs of one time, which the ID then orders.
-		all = append(all, domain.Work{ID: domain.ID(fmt.Sprintf("%05d", i+1)), CreatedAt: time.Unix(int64(i/2), 0).UTC(), LatestExecutor: strings.Repeat("x", size)})
+		all = append(all, domain.Work{ID: domain.ID(fmt.Sprintf("%05d", i+1)), CreatedAt: time.Unix(int64(i/2), 0).UTC(), LatestExecutor: padding[:size]})
 	}
 	page, _ := storage.SelectWorks(all, q)
 	r.read += len(page)
@@ -50,23 +76,17 @@ type statePage struct {
 }
 
 func stateReads(t *testing.T, r *stateRows) map[string]func(protocol.StateParams) statePage {
-	sent := func(page, back any) int {
-		raw, err := json.Marshal(page)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(raw, back); err != nil {
-			t.Fatal(err)
-		}
-		return len(raw)
-	}
 	works := func(p protocol.StateParams) (out statePage) {
 		page, err := p.WorksPage(r.works)
 		if err != nil {
 			t.Fatal(err)
 		}
+		var padded []*string
+		for i := range page.Works {
+			padded = append(padded, &page.Works[i].LatestExecutor)
+		}
 		var back protocol.WorksPage
-		out.size = sent(page, &back)
+		out.size = sentSize(t, page, &back, padded...)
 		for _, w := range back.Works {
 			var n int
 			_, _ = fmt.Sscanf(w.ID, "%d", &n)
@@ -84,8 +104,12 @@ func stateReads(t *testing.T, r *stateRows) map[string]func(protocol.StateParams
 			if err != nil {
 				t.Fatal(err)
 			}
+			var padded []*string
+			for i := range page.Events {
+				padded = append(padded, &page.Events[i].Event.DeliveryID)
+			}
 			var back protocol.EventsPage
-			out.size = sent(page, &back)
+			out.size = sentSize(t, page, &back, padded...)
 			for _, e := range back.Events {
 				out.rows = append(out.rows, int(e.Sequence))
 			}
@@ -108,7 +132,7 @@ func stateReads(t *testing.T, r *stateRows) map[string]func(protocol.StateParams
 // may be more; following that reads every row once, in order (#1710).
 func TestStatePagesFitAMessage(t *testing.T) {
 	r := &stateRows{}
-	const rows, large = 40, 20
+	const rows, large = 10, 9 // 17 MiB, more than a message holds
 	for i := range rows {
 		size := 1 << 20
 		if i == large-1 {
@@ -135,8 +159,8 @@ func TestStatePagesFitAMessage(t *testing.T) {
 			if strings.Contains(name, "latest") {
 				slices.Reverse(want)
 			}
-			if !slices.Equal(got, want) || pages < 6 {
-				t.Errorf("%d pages read %v, want %v in several", pages, got, want)
+			if !slices.Equal(got, want) || pages != 4 {
+				t.Errorf("%d pages read %v, want %v in 4", pages, got, want)
 			}
 		})
 	}

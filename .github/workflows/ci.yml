@@ -204,14 +204,15 @@ jobs:
         with:
           cache: integration
       - run: make test-integration INTEGRATION_SLICE=${{ matrix.slice }}/${{ strategy.job-total }}
-      # Slice 2 saves for all four, because TestTutorialFirstExtension,
+      # Slice 1 saves for all four, because TestScaffoldedRepositories,
       # which builds the daemon without the race detector, is one of its
       # tests. The slice that has that test builds everything the others do
       # (measured with three slices: each of the others added 2 MB to what
-      # it left). If a new durations file or another number of slices moves
-      # the test, the slice that then has it should save.
+      # it left). It costs more than any other, so it is dealt first, to
+      # slice 1. If another test ever costs more, the slice that then has it
+      # should save.
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && matrix.slice == 2
+        if: github.event_name == 'push' && matrix.slice == 1
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}

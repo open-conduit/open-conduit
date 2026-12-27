@@ -32,21 +32,15 @@ func TestGitHubAcknowledgesANewRepositoryOverALongLog(t *testing.T) {
 	e := newGitHubEnv(t)
 	fk, ctx := e.fake, context.Background()
 	now := e.clock.Now()
-	e.read(func(tx storage.Tx) error {
-		for i := range history {
-			id, typ := "first-"+strconv.Itoa(i), gh.TypeDelivery
-			if i%10 == 0 {
-				typ = gh.TypeCommentHuman
-			}
-			if _, _, err := runtime.AcceptInTx(tx, ghScope, domain.Event{ID: domain.ID(id), Type: typ, Source: "github/github.com/octo/first", DeliveryID: id, OccurredAt: now, ReceivedAt: now}); err != nil {
-				return err
-			}
-			if err := tx.MarkRouted(domain.ID(id), "", "test"); err != nil {
-				return err
-			}
+	var ten []domain.Event
+	for i := range 10 {
+		id, typ := "first-"+strconv.Itoa(i), gh.TypeDelivery
+		if i == 0 {
+			typ = gh.TypeCommentHuman
 		}
-		return nil
-	})
+		ten = append(ten, domain.Event{ID: domain.ID(id), Type: typ, Source: "github/github.com/octo/first", DeliveryID: id})
+	}
+	longLog(t, e.store, e.path, storage.Guard{Now: now}, ghScope, history, ten...)
 
 	sent := sentEvents{}
 	acts := 0
@@ -230,19 +224,7 @@ func (p *githubProcess) pass() {
 // repository of the daemon's.
 func (e *ghEnv) othersComments(repo, name string, n int) {
 	e.t.Helper()
-	now := e.clock.Now()
-	e.read(func(tx storage.Tx) error {
-		for i := range n {
-			id := name + "-" + strconv.Itoa(i)
-			if _, _, err := runtime.AcceptInTx(tx, ghScope, domain.Event{ID: domain.ID(id), Type: gh.TypeCommentHuman, Source: "github/github.com/" + repo, DeliveryID: id, OccurredAt: now, ReceivedAt: now}); err != nil {
-				return err
-			}
-			if err := tx.MarkRouted(domain.ID(id), "", "test"); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	longLog(e.t, e.store, e.path, storage.Guard{Now: e.clock.Now()}, ghScope, n, domain.Event{ID: domain.ID(name), Type: gh.TypeCommentHuman, Source: "github/github.com/" + repo, DeliveryID: name})
 }
 
 // answers has e's host take "/answer approve" and counts those it took.
