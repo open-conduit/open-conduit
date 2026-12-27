@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -117,12 +118,21 @@ func strict(data []byte, out any) error {
 	return nil
 }
 
-// ParseConnection decodes and defaults connection config.
+// What a refused config is of, before what is wrong with it.
+var (
+	errConnection = errors.New("github connection")
+	errExtension  = errors.New("github extension")
+	errRoute      = errors.New("github route")
+)
+
+// ParseConnection decodes and defaults connection config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseConnection(data []byte) (ConnectionConfig, error) {
 	var c ConnectionConfig
-	if err := strict(data, &c); err != nil {
-		return c, fmt.Errorf("github connection: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return c, fmt.Errorf("%w: %w", errConnection, err)
 	}
+	ce := &extension.ConfigError{}
 	if c.APIURL == "" {
 		c.APIURL = "https://api.github.com"
 	}
@@ -131,57 +141,59 @@ func ParseConnection(data []byte) (ConnectionConfig, error) {
 		c.Auth = "token"
 	}
 	if !httpURL(c.APIURL) {
-		return c, errors.New("github connection: api_url must be an http(s) URL without credentials")
+		ce.Add("/api_url", "invalid_url", "api_url must be an http(s) URL without credentials")
 	}
+	app := c.Auth == "app" || c.BotAppID != ""
 	appID, idRule := digitPattern, "numeric"
 	if c.AppAPIURL != "" {
 		c.AppAPIURL = strings.TrimRight(c.AppAPIURL, "/")
 		if !httpURL(c.AppAPIURL) || strings.ContainsAny(c.AppAPIURL, "?#") {
-			return c, errors.New("github connection: app_api_url must be an http(s) URL without credentials, a query or a fragment")
+			ce.Add("/app_api_url", "invalid_url", "app_api_url must be an http(s) URL without credentials, a query or a fragment")
 		}
-		if c.Auth != "app" && c.BotAppID == "" {
-			return c, errors.New(`github connection: app_api_url brokers a GitHub App's calls: set auth "app" or bot_app_id`)
+		if !app {
+			ce.Add("/app_api_url", "app_required", `app_api_url brokers a GitHub App's calls: set auth "app" or bot_app_id`)
 		}
 		appID, idRule = brokerIDPattern, "the ID the broker knows this daemon by (letters, digits and _.:-)"
 	}
 	switch c.Auth {
 	case "token":
 		if c.AppID != "" {
-			return c, errors.New("github connection: app_id requires auth app")
+			ce.Add("/app_id", "app_required", "app_id requires auth app")
 		}
 	case "app":
 		if !appID.MatchString(c.AppID) {
-			return c, fmt.Errorf("github connection: auth app requires app_id, %s", idRule)
+			ce.Add("/app_id", "invalid_app_id", "auth app requires app_id, "+idRule)
 		}
 	default:
-		return c, errors.New("github connection: auth must be token or app")
+		ce.Add("/auth", "unknown_auth", "auth must be token or app")
 	}
 	if c.BotAppID != "" && !appID.MatchString(c.BotAppID) {
-		return c, fmt.Errorf("github connection: bot_app_id must be %s", idRule)
+		ce.Add("/bot_app_id", "invalid_app_id", "bot_app_id must be "+idRule)
 	}
 	switch c.Git {
 	case "":
 		c.Git = GitOwner
 	case GitOwner:
 	case GitBot:
-		if c.Auth != "app" && c.BotAppID == "" {
-			return c, errors.New(`github connection: git "bot" pushes and commits as a GitHub App: set bot_app_id (or auth "app")`)
+		if !app {
+			ce.Add("/git", "app_required", `git "bot" pushes and commits as a GitHub App: set bot_app_id (or auth "app")`)
 		}
 	default:
-		return c, errors.New("github connection: git must be owner or bot")
+		ce.Add("/git", "unknown_git", "git must be owner or bot")
 	}
-	if len(c.GitPermissions) > 0 && c.Git != GitBot {
-		return c, errors.New(`github connection: git_permissions are added to the tokens git "bot" mints: set git "bot"`)
+	if len(c.GitPermissions) > 0 && c.Git == GitOwner {
+		ce.Add("/git_permissions", "bot_required", `git_permissions are added to the tokens git "bot" mints: set git "bot"`)
 	}
-	for name, level := range c.GitPermissions {
+	for _, name := range slices.Sorted(maps.Keys(c.GitPermissions)) {
+		at := extension.ConfigPointer("git_permissions", name)
 		if !permissionPattern.MatchString(name) {
-			return c, fmt.Errorf("github connection: git_permissions: %q is not a GitHub permission name (lower case and _, as in workflows or pull_requests)", name)
+			ce.Add(at, "unknown_permission", "git_permissions is keyed by GitHub permission names (lower case and _, as in workflows or pull_requests)")
 		}
-		if levels[level] == 0 {
-			return c, fmt.Errorf("github connection: git_permissions: %s must be read, write or admin, not %q", name, level)
+		if levels[c.GitPermissions[name]] == 0 {
+			ce.Add(at, "unknown_level", "a git permission must be read, write or admin")
 		}
 	}
-	return c, nil
+	return c, ce.RefusedAs(errConnection)
 }
 
 // httpURL reports whether s is an absolute http(s) URL without credentials.
@@ -397,54 +409,58 @@ func validNamespace(ns string) bool {
 	return ns != "" && len(ns) <= 1024 && !strings.HasPrefix(ns, "core.") && !strings.ContainsAny(ns, " \t\r\n")
 }
 
-// ParseExtension decodes, validates and defaults an extension entry.
+// ParseExtension decodes, validates and defaults an extension entry. Its
+// refusal is an *extension.ConfigError naming every field that is wrong.
 func ParseExtension(data []byte, secretNames []string) (Settings, error) {
 	return parseSettings(data, secretNames, true)
 }
 
 func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settings, error) {
 	var c ExtensionConfig
-	var s Settings
-	if err := strict(data, &c); err != nil {
-		return s, fmt.Errorf("github extension: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return Settings{}, fmt.Errorf("%w: %w", errExtension, err)
 	}
+	ce := &extension.ConfigError{}
 	if !validNamespace(c.Namespace) {
-		return s, errors.New("github extension: namespace must be a stable secret-free identifier outside core.*")
+		ce.Add("/namespace", "invalid_namespace", "namespace must be a stable secret-free identifier outside core.*")
 	}
 	if !idPattern.MatchString(c.Scope) {
-		return s, errors.New("github extension: scope must be a scope id")
+		ce.Add("/scope", "invalid_scope", "scope must be a scope id")
 	}
 	if !repoPattern.MatchString(c.Repo) {
-		return s, errors.New("github extension: repo must be owner/name")
+		ce.Add("/repo", "invalid_repo", "repo must be owner/name")
 	}
-	s = Settings{Namespace: c.Namespace, Scope: c.Scope, Repo: c.Repo, TrackerRepo: c.Repo, TrackerNS: c.Namespace, TrackIssues: true,
+	s := Settings{Namespace: c.Namespace, Scope: c.Scope, Repo: c.Repo, TrackerRepo: c.Repo, TrackerNS: c.Namespace, TrackIssues: true,
 		Labels: DefaultLabels(), ClosedHorizon: time.Hour, Projection: c.Projection, FailureComment: c.FailureComment, WebhookSecret: c.WebhookSecret, ManageWebhook: c.ManageWebhook,
 		TrackPulls: c.TrackPullRequests, AckIssues: c.AcknowledgeIssues, Authors: DefaultAdmitAuthors}
 	if c.Admit != nil {
 		s.Forks = c.Admit.Forks
-		for _, login := range c.Admit.Commenters {
+		for i, login := range c.Admit.Commenters {
 			if login != AnyAuthor && !validLogin(login) {
-				return s, fmt.Errorf("github extension: admit.commenters: %q is not a GitHub login, such as octocat or dependabot[bot], or \"*\" for anyone", login)
+				ce.Add(extension.ConfigPointer("admit", "commenters", i), "invalid_login", "admit.commenters takes GitHub logins, such as octocat or dependabot[bot], or \"*\" for anyone")
 			}
 			s.Commenters = append(s.Commenters, login)
 		}
 		if c.Admit.Authors != nil {
 			if len(c.Admit.Authors) == 0 {
-				return s, errors.New("github extension: admit.authors must name at least one association, or \"*\" for anyone")
+				ce.Add("/admit/authors", "missing_authors", "admit.authors must name at least one association, or \"*\" for anyone")
 			}
 			s.Authors = nil
-			for _, a := range c.Admit.Authors {
+			for i, a := range c.Admit.Authors {
 				a = strings.ToUpper(strings.TrimSpace(a))
 				if a != AnyAuthor && !slices.Contains(associations, a) {
-					return s, fmt.Errorf("github extension: admit.authors: %q is not one of %s or \"*\"", a, strings.Join(associations, ", "))
+					ce.Add(extension.ConfigPointer("admit", "authors", i), "unknown_author", "admit.authors takes "+strings.Join(associations, ", ")+" or \"*\"")
 				}
 				s.Authors = append(s.Authors, a)
 			}
 		}
 	}
 	if c.Tracker != nil {
-		if !repoPattern.MatchString(c.Tracker.Repo) || !validNamespace(c.Tracker.Namespace) {
-			return s, errors.New("github extension: tracker needs repo owner/name and a namespace")
+		if !repoPattern.MatchString(c.Tracker.Repo) {
+			ce.Add("/tracker/repo", "invalid_repo", "tracker.repo must be owner/name")
+		}
+		if !validNamespace(c.Tracker.Namespace) {
+			ce.Add("/tracker/namespace", "invalid_namespace", "tracker.namespace must be the namespace of the tracker's own entry")
 		}
 		s.TrackerRepo, s.TrackerNS = c.Tracker.Repo, c.Tracker.Namespace
 		s.SharedTracker = !strings.EqualFold(c.Tracker.Repo, c.Repo) || c.Tracker.Namespace != c.Namespace
@@ -455,20 +471,16 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 	if c.Labels != nil {
 		s.Labels = c.Labels.merge(DefaultLabels())
 	}
-	for _, l := range append(append([]string{s.Labels.Claimed, s.Labels.Scheduled}, s.Labels.Statuses()...), append(s.Labels.Skip, s.Labels.Require...)...) {
-		if strings.TrimSpace(l) == "" || len(l) > 100 {
-			return s, errors.New("github extension: labels must be nonempty names")
-		}
-	}
+	s.Labels.check(ce)
 	if c.ClosedHorizonHours != 0 {
 		if c.ClosedHorizonHours < 1 || c.ClosedHorizonHours > 24*365 {
-			return s, errors.New("github extension: closed_horizon_hours must be 1-8760")
+			ce.Add("/closed_horizon_hours", "out_of_range", "closed_horizon_hours must be 1-8760")
 		}
 		s.ClosedHorizon = time.Duration(c.ClosedHorizonHours) * time.Hour
 	}
 	if c.ReconcileSeconds != 0 {
 		if c.ReconcileSeconds < 1 || c.ReconcileSeconds > 365*24*3600 {
-			return s, errors.New("github extension: reconcile_seconds must be 1-31536000")
+			ce.Add("/reconcile_seconds", "out_of_range", "reconcile_seconds must be 1-31536000")
 		}
 		s.Reconcile = time.Duration(c.ReconcileSeconds) * time.Second
 	}
@@ -479,7 +491,7 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 	if branch != "" {
 		re, err := regexp.Compile(branch)
 		if err != nil || re.NumSubexp() < 1 {
-			return s, errors.New("github extension: branch_pattern must be a regex capturing the issue number")
+			ce.Add("/branch_pattern", "invalid_pattern", "branch_pattern must be a regex capturing the issue number")
 		}
 		s.Branch = re
 	}
@@ -490,23 +502,21 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 	if preview != "" {
 		re, err := regexp.Compile(preview)
 		if err != nil {
-			return s, errors.New("github extension: preview_pattern must be a regex")
+			ce.Add("/preview_pattern", "invalid_pattern", "preview_pattern must be a regex")
 		}
 		s.Preview = re
 	}
 	s.VerifyInterval = 15 * time.Minute
 	if c.Projection.VerifySeconds != 0 {
 		if c.Projection.VerifySeconds < 10 || c.Projection.VerifySeconds > 86400 {
-			return s, errors.New("github extension: projection.verify_seconds must be 10-86400")
+			ce.Add("/projection/verify_seconds", "out_of_range", "projection.verify_seconds must be 10-86400")
 		}
 		s.VerifyInterval = time.Duration(c.Projection.VerifySeconds) * time.Second
 	}
-	if err := c.FailureComment.validate(); err != nil {
-		return s, fmt.Errorf("github extension: %w", err)
-	}
+	c.FailureComment.check(ce)
 	if c.BaseBranch != "" {
 		if strings.ContainsAny(c.BaseBranch, " \t\r\n~^:?*[\\") || len(c.BaseBranch) > 255 {
-			return s, errors.New("github extension: base_branch must be a branch name")
+			ce.Add("/base_branch", "invalid_branch", "base_branch must be a branch name")
 		}
 		s.BaseBranch = c.BaseBranch
 	}
@@ -515,34 +525,46 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 	case c.NoChecksMinutes == -1:
 		s.NoChecks = 0
 	case c.NoChecksMinutes < -1 || c.NoChecksMinutes > 24*60:
-		return s, errors.New("github extension: no_checks_minutes must be 1-1440, or -1 to disable")
+		ce.Add("/no_checks_minutes", "out_of_range", "no_checks_minutes must be 1-1440, or -1 to disable")
 	case c.NoChecksMinutes > 0:
 		s.NoChecks = time.Duration(c.NoChecksMinutes) * time.Minute
 	}
-	for _, w := range c.Workflows {
+	for i, w := range c.Workflows {
 		if !workflowPattern.MatchString(w) {
-			return s, fmt.Errorf("github extension: workflows: %q must be a workflow file name in .github/workflows, such as release.yml", w)
+			ce.Add(extension.ConfigPointer("workflows", i), "invalid_workflow", "workflows takes workflow file names in .github/workflows, such as release.yml")
 		}
 		if !slices.Contains(s.Workflows, w) {
 			s.Workflows = append(s.Workflows, w)
 		}
 	}
 	if s.AckIssues && !s.TrackIssues {
-		return s, errors.New("github extension: acknowledge_issues needs track_issues")
+		ce.Add("/acknowledge_issues", "needs_track_issues", "acknowledge_issues needs track_issues")
 	}
 	if c.ManageWebhook && c.WebhookSecret == "" {
-		return s, errors.New("github extension: manage_webhook needs webhook_secret")
+		ce.Add("/webhook_secret", "missing_webhook_secret", "manage_webhook needs webhook_secret")
 	}
-	if c.WebhookSecret != "" && checkSecrets {
-		found := false
-		for _, n := range secretNames {
-			found = found || n == c.WebhookSecret
-		}
-		if !found {
-			return s, errors.New("github extension: webhook_secret must name a selected secret")
+	if c.WebhookSecret != "" && checkSecrets && !slices.Contains(secretNames, c.WebhookSecret) {
+		ce.Add("/webhook_secret", "secret_not_selected", "webhook_secret must name a selected secret (secret_names)")
+	}
+	return s, ce.RefusedAs(errExtension)
+}
+
+// check adds to ce each label that is no label's name.
+func (l Labels) check(ce *extension.ConfigError) {
+	name := func(path, label string) {
+		if strings.TrimSpace(label) == "" || len(label) > 100 {
+			ce.Add(path, "invalid_label", "labels must be nonempty names of at most 100 bytes")
 		}
 	}
-	return s, nil
+	for _, f := range [][2]string{{"claimed", l.Claimed}, {"scheduled", l.Scheduled}, {"help", l.Help}, {"review", l.Review}, {"done", l.Done}} {
+		name(extension.ConfigPointer("labels", f[0]), f[1])
+	}
+	for i, s := range l.Skip {
+		name(extension.ConfigPointer("labels", "skip", i), s)
+	}
+	for i, s := range l.Require {
+		name(extension.ConfigPointer("labels", "require", i), s)
+	}
 }
 
 // ValidateExtension is the config.Registry extension validator.
