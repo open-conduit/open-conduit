@@ -1,0 +1,122 @@
+package integration_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"regexp"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/client"
+	sl "github.com/open-conduit/open-conduit/extensions/slack"
+	"github.com/open-conduit/open-conduit/extensions/slack/slacktest"
+)
+
+func TestTmp1878(t *testing.T) {
+	model, upstream, out := os.Getenv("T_MODEL"), os.Getenv("T_UPSTREAM"), os.Getenv("T_OUT")
+	image, err := os.ReadFile(os.Getenv("T_IMAGE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, _ := os.Create(out)
+	defer log.Close()
+	var mu sync.Mutex
+	elide := regexp.MustCompile(`data:image/png;base64,[A-Za-z0-9+/=]+`)
+	note := func(v any) {
+		b, _ := json.Marshal(v)
+		mu.Lock()
+		defer mu.Unlock()
+		_, _ = log.Write(append(b, '\n'))
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		start := time.Now()
+		req, _ := http.NewRequestWithContext(r.Context(), r.Method, upstream+r.URL.Path, bytes.NewReader(raw))
+		req.Header = r.Header.Clone()
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			note(map[string]any{"error": err.Error()})
+			w.WriteHeader(502)
+			return
+		}
+		defer res.Body.Close()
+		ans, _ := io.ReadAll(res.Body)
+		n := bytes.Count(raw, []byte("data:image/"))
+		note(map[string]any{"images": n, "status": res.StatusCode, "secs": time.Since(start).Seconds(), "request": json.RawMessage(elide.ReplaceAll(raw, []byte("data:image/png;base64,ELIDED"))), "response": string(ans)})
+		if os.Getenv("T_RENAME") != "" {
+			ans = regexp.MustCompile(`"name":"slack\.(\w+)"`).ReplaceAll(ans, []byte(`"name":"slack_$1"`))
+		}
+		w.Header().Set("Content-Type", res.Header.Get("Content-Type"))
+		w.WriteHeader(res.StatusCode)
+		_, _ = w.Write(ans)
+	}))
+	defer proxy.Close()
+
+	fake := slacktest.New("T0TEAM", "xoxb-test")
+	defer fake.Close()
+	fake.AddAppToken("xapp-test")
+	fake.SetClock(time.Now().Add(-time.Minute))
+	fake.Join("C0SUPPORT", "UBOB")
+	root := fake.Post("C0SUPPORT", "UALICE", "I attached a screenshot. What does it say?")
+	fake.Attach("C0SUPPORT", root, "shot.png", "image/png", image)
+	t.Setenv("OC_TEST_SLACK_BOT_TOKEN", "xoxb-test")
+	t.Setenv("OC_TEST_SLACK_APP_TOKEN", "xapp-test")
+	var cfg map[string]any
+	_ = json.Unmarshal(slackDaemonConfig(fake.URL), &cfg)
+	scope := cfg["scopes"].([]any)[0].(map[string]any)
+	auth := scope["authorization"].(map[string]any)
+	ops := append(auth["operations"].([]any), sl.OpFile, "wait")
+	auth["operations"] = ops
+	scope["bindings"] = []any{map[string]any{"name": "run", "executor": "chat-completions", "requires": map[string]any{"toolbelt": "sdk"}, "operations": ops, "secret_names": []any{},
+		"config": map[string]any{"base_url": proxy.URL + "/v1", "model": model, "playbook": "slack-thread", "args": "{key}", "request": map[string]any{"max_tokens": 700, "temperature": 0}}}}
+	raw, _ := json.Marshal(cfg)
+	d := newDrillOf(t, os.Getenv("T_DAEMON")+"/open-conduit")
+	if err := os.WriteFile(d.config, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.start("")
+	theWork := func() (w client.Work, ok bool) {
+		page, err := d.c.Works(context.Background(), url.Values{"scope_id": {"support"}})
+		if err != nil || len(page.Items) == 0 {
+			return w, false
+		}
+		return page.Items[0], true
+	}
+	idle := func(turns int) func() bool {
+		return func() bool {
+			w, ok := theWork()
+			if !ok {
+				return false
+			}
+			xs := d.executions(w.ID)
+			if len(xs) < turns {
+				return false
+			}
+			for _, x := range xs {
+				if x.State == "running" || x.State == "starting" || x.State == "queued" || x.State == "pending" {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	report := func(when string) {
+		w, _ := theWork()
+		note(map[string]any{"when": when, "work": w.State, "executions": d.executions(w.ID), "replies": fake.AgentReplies("C0SUPPORT", root)})
+	}
+	d.until("turn 1 ends", 200*time.Second, idle(1))
+	report("turn 1")
+	next := fake.Reply("C0SUPPORT", root, "UALICE", "Thanks. Which reference was on it?")
+	if fake.SocketSend(fake.MessageEvent("C0SUPPORT", next)) == "" {
+		t.Fatal("no socket")
+	}
+	d.until("turn 2 ends", 200*time.Second, idle(2))
+	report("turn 2")
+}
