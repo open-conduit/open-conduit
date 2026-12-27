@@ -156,6 +156,14 @@ func TestWaitSaysWhatEndsIt(t *testing.T) {
 	if got := m.wait(nil); got.Said != "" || got.Types != nil {
 		t.Errorf("no wait %+v", got)
 	}
+	// A wait for a time alone names only its own timeout, which is no news.
+	timed := client.Wait{Description: "until 28 Oct 2026 09:00 UTC", DueAt: "2026-10-28T09:00:00Z", TimeoutTimerID: "t", Match: client.Match{Types: []string{"core.wait.timeout"}}}
+	if got := m.wait(&timed); got.Said != "Waiting until 28 Oct 2026 09:00 UTC" || got.Types != nil || got.Due == 0 {
+		t.Errorf("a wait for a time %+v", got)
+	}
+	if on := waitingOn(timed); on != "time" {
+		t.Errorf("a wait for a time waits on %q", on)
+	}
 }
 
 func TestRelatedWork(t *testing.T) {

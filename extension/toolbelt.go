@@ -207,6 +207,10 @@ const MaxCancelReason = 1024
 // the child Work has already ended.
 const CodeWorkEnded = "work_ended"
 
+// WaitRequest is what a Wait ends with: an Event Match selects, or Timeout,
+// whichever comes first. A Match with no keys means every key the Work owns,
+// and one with no types any Event on its keys. One with neither, and a Timeout,
+// waits for the time alone; with neither and no Timeout it is refused.
 type WaitRequest struct {
 	Match         domain.EventMatch
 	Timeout       *time.Time
@@ -551,8 +555,8 @@ type Record struct {
 	Value          []byte
 }
 
-// WaitPlan is a translated wait. Wait matches the current Work's own keys
-// (empty keys mean every key the Work owns); a dependency's AliasType must
+// WaitPlan is a translated wait. Wait matches the current Work's own keys, as
+// WaitRequest says; a dependency's AliasType must
 // pass its type filter. Output is returned to the caller.
 //
 // Answered says there is nothing to wait for: Output is the answer, the plan

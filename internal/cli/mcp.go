@@ -68,15 +68,15 @@ var mcpTools = []mcpTool{
 		"work_id": map[string]any{"type": "string", "description": "The child Work's ID, as create_work returned it."},
 		"reason":  map[string]any{"type": "string", "description": "Why you no longer need it, in a few words; recorded on the child's history."},
 	}, "work_id")},
-	{Name: "wait", Description: "Suspend this Work until an event matching the types and/or correlation keys arrives, or the timeout passes. wait is the last call of a turn: after it, every other call is refused, so finish your turn. To hand a task over, call create_work first, then wait; a wait only for core.work.child.ended or core.work.child.reported with no child in progress is refused.", InputSchema: object(map[string]any{
-		"match": map[string]any{"type": "object", "properties": map[string]any{
-			"types": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"keys":  map[string]any{"type": "array", "items": keySchema},
+	{Name: "wait", Description: "Suspend this Work until an event matching the types and/or correlation keys arrives, or the timeout passes, whichever comes first. To wait for a time alone, give timeout_seconds and leave match out; with neither, the call is refused. wait is the last call of a turn: after it, every other call is refused, so finish your turn. To hand a task over, call create_work first, then wait; a wait only for core.work.child.ended or core.work.child.reported with no child in progress is refused.", InputSchema: object(map[string]any{
+		"match": map[string]any{"type": "object", "description": "The events that end the wait. Leave it out to wait for a time alone.", "properties": map[string]any{
+			"types": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Exact event types, such as operator.reply: any one of them ends the wait. No wildcards: \"*\" is refused. With keys and no types, any event on those keys ends it."},
+			"keys":  map[string]any{"type": "array", "items": keySchema, "description": "Correlation keys this Work owns; every one it owns if omitted."},
 		}},
-		"timeout_seconds": map[string]any{"type": "integer", "minimum": 1},
+		"timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 31536000, "description": "End the wait after this many seconds if no event has ended it. Enough by itself, without match."},
 		"after_sequence":  map[string]any{"type": "string"},
 		"description":     map[string]any{"type": "string", "description": "What you are waiting for, in a few words (\"a reply in the thread\"). Shown to operators; its first line is kept, cut to 200 bytes."},
-	}, "match")},
+	})},
 	{Name: "declare_outcome", Description: "Declare how this attempt ends (completed, failed or handoff); it applies when your turn finishes.", InputSchema: object(map[string]any{
 		"kind":    map[string]any{"type": "string", "enum": []string{"completed", "failed", "handoff"}},
 		"summary": map[string]any{"type": "string"},

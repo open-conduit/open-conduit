@@ -659,7 +659,7 @@ func (s *Server) confirmPage(w http.ResponseWriter, r *http.Request) {
 		d.Turn = d.Parked
 	}
 	if wait != nil {
-		d.WaitTypes = wait.Match.Types
+		d.WaitTypes = awaitedTypes(*wait)
 	}
 	d.WakeKeys = wakeKeys(work, wait)
 	bindings := s.scopeBindings(ctx, v.ScopeID)

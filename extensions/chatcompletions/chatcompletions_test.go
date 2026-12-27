@@ -728,6 +728,13 @@ func TestWaitCarriesStatus(t *testing.T) {
 		t.Fatalf("toolbelt calls: %+v", belt)
 	}
 
+	// A wait for a time alone goes to the host as it was given.
+	h = newHarness(t, calls([3]string{"c1", "wait", `{"timeout_seconds":15}`}))
+	h.run(h.request(nil))
+	if belt := h.belt.recorded(); len(belt) != 1 || string(belt[0].Input) != `{"timeout_seconds":15}` {
+		t.Fatalf("a wait for a time alone: %+v", belt)
+	}
+
 	// A wait that names no status declares none.
 	h = newHarness(t, calls([3]string{"c1", "wait", `{"match":{"types":["drill.more"]}}`}))
 	res = h.run(h.request(nil))

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -59,6 +60,28 @@ func outcomeData(p domain.Payload) (domain.Payload, error) {
 		return p, &InputError{"data.data must nest at most " + strconv.Itoa(storage.MaxPayloadDepth) + " arrays and objects"}
 	}
 	return p, checkPayload("data", domain.TurnSchema, p)
+}
+
+// maxWaitTimeout is the longest a Wait's timeout may be.
+const maxWaitTimeout = 365 * 24 * time.Hour
+
+// checkWait refuses an agent's wait that could never end or that names no
+// Event type there could be. No type is a pattern: one with a "*" in it would
+// be waited for and never arrive. It isn't asked about a wait an extension
+// planned, whose caller never gave these fields.
+func checkWait(r extension.WaitRequest, now time.Time) error {
+	if len(r.Match.Keys) == 0 && len(r.Match.Types) == 0 && r.Timeout == nil {
+		return &InputError{"give timeout_seconds alone to wait for a time, match.types or match.keys to wait for an event, or both to wait for whichever comes first"}
+	}
+	for _, name := range r.Match.Types {
+		if !validType(name) || strings.Contains(name, "*") {
+			return &InputError{"each of match.types " + namespacedLike("operator.reply") + `, and can't have a wildcard such as "*". To wait for a time alone, leave match out and give timeout_seconds`}
+		}
+	}
+	if r.Timeout != nil && (!r.Timeout.After(now) || r.Timeout.Sub(now) > maxWaitTimeout) {
+		return &InputError{"timeout_seconds must be 1 to " + strconv.Itoa(int(maxWaitTimeout/time.Second))}
+	}
+	return nil
 }
 
 // check refuses Work whose fields can't make a record, before anything is

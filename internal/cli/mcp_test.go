@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -98,5 +99,23 @@ func TestMCPCallOfBuiltinActsAsItsTool(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := RunToolbelt("t", "c", []string{"call", "read_context"}, env, strings.NewReader(""), &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "use os context") {
 		t.Fatalf("os call read_context exited %d: %q %q", code, out.String(), errOut.String())
+	}
+}
+
+// The wait tool's schema lets an agent wait for a time alone: nothing is
+// required, and match and types say what they take (#1974).
+func TestMCPWaitSchemaTakesATimeAlone(t *testing.T) {
+	i := slices.IndexFunc(mcpTools, func(tool mcpTool) bool { return tool.Name == "wait" })
+	wait := mcpTools[i]
+	if required, ok := wait.InputSchema["required"]; ok {
+		t.Errorf("wait requires %v", required)
+	}
+	if !strings.Contains(wait.Description, "To wait for a time alone, give timeout_seconds and leave match out") {
+		t.Errorf("wait says %q", wait.Description)
+	}
+	match := wait.InputSchema["properties"].(map[string]any)["match"].(map[string]any)
+	types := match["properties"].(map[string]any)["types"].(map[string]any)
+	if says, _ := types["description"].(string); !strings.Contains(says, `"*" is refused`) {
+		t.Errorf("match.types says %q", says)
 	}
 }

@@ -124,6 +124,7 @@ func TestToolbeltTakesRepeatedTypesAndKeys(t *testing.T) {
 		{[]string{"--type", "a", "--type", "b"}, match{[]string{"a", "b"}, []client.Key{}}},
 		{[]string{"--type", "a,b", "--timeout", "60", "--type", "c"}, match{[]string{"a", "b", "c"}, []client.Key{}}},
 		{keyFlags, match{[]string{}, keys}},
+		{[]string{"--timeout", "15"}, match{[]string{}, []client.Key{}}},
 		{append([]string{"--type", "a", "--type", "b"}, keyFlags...), match{[]string{"a", "b"}, keys}},
 	} {
 		h := newFlagHost(t)
