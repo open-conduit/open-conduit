@@ -246,18 +246,23 @@ func TestConfigAndRouteValidation(t *testing.T) {
 			t.Errorf("route %s accepted", bad)
 		}
 	}
+	settings := func(c Common) (Settings, error) {
+		ce := &extension.ConfigError{}
+		s := c.Settings(ce, "linear", nil, true)
+		return s, ce.Err()
+	}
 	c := Common{Namespace: "linear/eng", Scope: "eng", ManageWebhook: true}
-	if _, err := c.Settings("linear", nil, true); err == nil {
+	if _, err := settings(c); err == nil {
 		t.Error("manage_webhook without a secret")
 	}
 	c = Common{Namespace: "linear/eng", Scope: "eng", Transitions: map[string]string{"review": " In Review "}, ClosedHorizonHours: 24}
-	s, err := c.Settings("linear", nil, true)
+	s, err := settings(c)
 	if err != nil || s.Transitions["review"] != "In Review" || s.ClosedHorizon != 24*time.Hour || s.Labels.Claimed != "agent-in-progress" {
 		t.Fatal(s, err)
 	}
 	for text, ok := range map[string]bool{"Ask in #web.": true, "": true, "  ": false, strings.Repeat("é", maxFailureText+1): false} {
 		c = Common{Namespace: "linear/eng", Scope: "eng", FailureComment: FailureComment{Text: text}}
-		if s, err := c.Settings("linear", nil, true); (err == nil) != ok || ok && s.FailureComment.Text != text {
+		if s, err := settings(c); (err == nil) != ok || ok && s.FailureComment.Text != text {
 			t.Errorf("failure_comment of %d bytes: %+v %v", len(text), s.FailureComment, err)
 		}
 	}
@@ -270,18 +275,18 @@ func TestAdmitValidation(t *testing.T) {
 	for list, want := range map[string]string{
 		`{}`: "", `{"authors":["member"]}`: "", `{"authors":[" Member ","GUEST"]}`: "", `{"authors":["*"]}`: "",
 		`{"authors":[]}`:                     "at least one kind",
-		`{"authors":["member","customer"]}`:  `"customer" is not one of member, guest, app or "*"`,
+		`{"authors":["member","customer"]}`:  `/admit/authors/1: unknown_author: admit.authors takes member, guest, app or "*"`,
 		`{"authors":["guest"]}`:              `must include "member"`,
-		`{"authors":["member","ada@x.com"]}`: "is not one of",
+		`{"authors":["member","ada@x.com"]}`: "/admit/authors/1: unknown_author",
 	} {
 		var a Admit
 		if err := json.Unmarshal([]byte(list), &a); err != nil {
 			t.Fatal(err)
 		}
-		s, err := Common{Namespace: "linear/eng", Scope: "eng", Admit: &a}.Settings("linear", nil, true)
-		if err == nil {
-			err = kinds.Check("linear", s.Authors)
-		}
+		ce := &extension.ConfigError{}
+		s := Common{Namespace: "linear/eng", Scope: "eng", Admit: &a}.Settings(ce, "linear", nil, true)
+		kinds.Check(ce, s.Authors)
+		err := ce.Err()
 		if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", list, err, want)
 		}

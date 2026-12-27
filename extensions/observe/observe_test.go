@@ -15,8 +15,8 @@ func TestParseConfig(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"sources":[{"name":"slack-help","reporters":["watcher","poller"]}]}`: "",
 		`{}`: "name at least one source",
-		`{"sources":[{"name":"Slack Help","reporters":["w"]}]}`:                       "not a source name",
-		`{"sources":[{"name":"a","reporters":["w"]},{"name":"a","reporters":["x"]}]}`: "declared twice",
+		`{"sources":[{"name":"Slack Help","reporters":["w"]}]}`:                       "/sources/0/name: invalid_name",
+		`{"sources":[{"name":"a","reporters":["w"]},{"name":"a","reporters":["x"]}]}`: "/sources/1/name: duplicate_name",
 		`{"sources":[{"name":"a","reporters":[]}]}`:                                   "at least one binding",
 		`{"sources":[{"name":"a","reporters":["w"]}],"extra":1}`:                      "unknown field",
 	} {

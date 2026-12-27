@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -143,158 +144,149 @@ const maxGateTimeout = 365 * 24 * time.Hour
 
 var gateOperation = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,127}$`)
 
-// ParseConfig parses and checks an entry's config, filling defaults.
+// ParseConfig parses and checks an entry's config, filling defaults. Its
+// refusal is an *extension.ConfigError naming every field that is wrong.
 func ParseConfig(data json.RawMessage) (Config, error) {
 	var c Config
-	if len(bytes.TrimSpace(data)) == 0 {
-		data = []byte("{}")
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&c); err != nil {
+	if err := extension.DecodeConfig(data, &c); err != nil {
 		return c, err
 	}
-	if d.More() {
-		return c, errors.New("trailing data")
-	}
+	ce := &extension.ConfigError{}
 	if len(c.Responders) == 0 {
 		c.Responders = []string{DefaultResponder}
 	}
-	if err := checkResponders("responders", c.Responders); err != nil {
-		return c, err
-	}
+	checkResponders(ce, "/responders", c.Responders)
 	for i := range c.Gates {
-		g := &c.Gates[i]
-		where := fmt.Sprintf("gates[%d]", i)
-		if len(g.Operations) == 0 && len(g.Kinds) == 0 && len(g.Bindings) == 0 {
-			return c, fmt.Errorf("%s: name at least one of operations, kinds or bindings", where)
-		}
-		for _, k := range g.Kinds {
-			name := strings.TrimSuffix(k, ".*")
-			if !gateOperation.MatchString(name) || strings.HasSuffix(name, ".") {
-				return c, fmt.Errorf("%s: kinds: %q is not a Work kind or a prefix ending in .* (for example github.issue or github.*)", where, k)
-			}
-		}
-		for _, b := range g.Bindings {
-			if !validPart(b) {
-				return c, fmt.Errorf("%s: bindings: %q is not a binding name", where, b)
-			}
-		}
-		if len(g.ForBindings) > 0 && len(g.Operations) == 0 {
-			return c, fmt.Errorf("%s: for_bindings: name the operations it narrows; a binding's Work that needs approval to start goes in bindings", where)
-		}
-		for _, b := range g.ForBindings {
-			if !validPart(b) {
-				return c, fmt.Errorf("%s: for_bindings: %q is not a binding name", where, b)
-			}
-		}
-		if len(g.Input) > 0 && len(g.Operations) == 0 {
-			return c, fmt.Errorf("%s: input: name the operations whose input it matches", where)
-		}
-		for field, v := range g.Input {
-			if field == "" {
-				return c, fmt.Errorf("%s: input: a field needs a name", where)
-			}
-			canon, err := canonical(v)
-			if err != nil {
-				return c, fmt.Errorf("%s: input: %q is not a JSON value", where, field)
-			}
-			g.Input[field] = canon
-		}
-		for _, op := range g.Operations {
-			name := strings.TrimSuffix(op, ".*")
-			if !gateOperation.MatchString(name) || strings.HasSuffix(name, ".") {
-				return c, fmt.Errorf("%s: operations: %q is not an operation name or a prefix ending in .* (for example github.pr.create or deploy.*)", where, op)
-			}
-			if extension.BuiltinOperation(name) {
-				return c, fmt.Errorf("%s: operations: %q is a builtin toolbelt operation, which a gate can't hold; name an extension's operation", where, op)
-			}
-			if name == Type || strings.HasPrefix(name, Type+".") {
-				return c, fmt.Errorf("%s: operations: %q is human's own; its operations can't need approval", where, op)
-			}
-		}
-		if len(g.Responders) == 0 {
-			g.Responders = c.Responders
-		}
-		if err := checkResponders(where+": responders", g.Responders); err != nil {
-			return c, err
-		}
-		var err error
-		if g.timeout, err = gateTimeout(where+": timeout", g.Timeout); err != nil {
-			return c, err
-		}
-		if g.ValidFor != "" {
-			if len(g.Operations) == 0 {
-				return c, fmt.Errorf("%s: valid_for: name the operations whose approval it lengthens", where)
-			}
-			d, err := time.ParseDuration(g.ValidFor)
-			if err != nil || d < time.Minute || d > maxGrant {
-				return c, fmt.Errorf("%s: valid_for: %q must be a duration from 1m to 24h, such as 15m", where, g.ValidFor)
-			}
-			g.validFor = d
-		}
-		if len(g.Label) > maxLabel || strings.ContainsAny(g.Label, "\r\n") {
-			return c, fmt.Errorf("%s: label: must be one line of at most %d bytes", where, maxLabel)
-		}
-		if len(g.Fields) > 0 && len(g.Operations) == 0 {
-			return c, fmt.Errorf("%s: fields: name the operations whose input it shows", where)
-		}
-		for field, name := range g.Fields {
-			if field == "" || len(name) > maxFieldName || strings.ContainsAny(name, "\r\n") {
-				return c, fmt.Errorf("%s: fields: %q needs a field name and a name of one line of at most %d bytes", where, field, maxFieldName)
-			}
-		}
-		if g.Confirm != "" && g.Confirm != OptionApprove && g.Confirm != OptionRefuse {
-			return c, fmt.Errorf("%s: confirm: %q must be %s or %s", where, g.Confirm, OptionApprove, OptionRefuse)
-		}
-		if e := g.Escalate; e != nil {
-			if len(e.Responders) == 0 {
-				return c, fmt.Errorf("%s: escalate: responders: name who an unanswered request goes to next", where)
-			}
-			if err = checkResponders(where+": escalate: responders", e.Responders); err != nil {
-				return c, err
-			}
-			if e.timeout, err = gateTimeout(where+": escalate: timeout", e.Timeout); err != nil {
-				return c, err
-			}
-			if g.timeout+e.timeout > maxGateTimeout {
-				return c, fmt.Errorf("%s: timeout and escalate.timeout together must be at most 8760h", where)
-			}
+		c.Gates[i].check(ce, extension.ConfigPointer("gates", i), c.Responders)
+	}
+	for i, s := range c.Surfaces {
+		if s != SurfaceTUI {
+			ce.Add(extension.ConfigPointer("surfaces", i), "unknown_surface", "surfaces must be "+SurfaceTUI+", the only place an ask can be shown")
 		}
 	}
 	if len(c.Surfaces) == 0 {
 		c.Surfaces = []string{SurfaceTUI}
 	}
-	for _, s := range c.Surfaces {
-		if s != SurfaceTUI {
-			return c, fmt.Errorf("surfaces: unknown surface %q (asks can be shown in: %s)", s, SurfaceTUI)
-		}
-	}
-	return c, nil
+	return c, ce.Err()
 }
 
-// gateTimeout parses a gate's timeout, DefaultGateTimeout when empty.
-func gateTimeout(field, s string) (time.Duration, error) {
+// check adds to ce what is wrong with the gate at path, and fills its defaults;
+// responders are the entry's.
+func (g *GateConfig) check(ce *extension.ConfigError, path string, responders []string) {
+	if len(g.Operations) == 0 && len(g.Kinds) == 0 && len(g.Bindings) == 0 && len(g.ForBindings) == 0 && len(g.Input) == 0 && len(g.Fields) == 0 && g.ValidFor == "" {
+		ce.Add(path, "empty_gate", "a gate must name at least one of operations, kinds or bindings")
+	}
+	for i, k := range g.Kinds {
+		if name := strings.TrimSuffix(k, ".*"); !gateOperation.MatchString(name) || strings.HasSuffix(name, ".") {
+			ce.Add(path+extension.ConfigPointer("kinds", i), "invalid_kind", "kinds takes a Work kind or a prefix ending in .* (for example github.issue or github.*)")
+		}
+	}
+	for _, l := range []struct {
+		field string
+		names []string
+	}{{"bindings", g.Bindings}, {"for_bindings", g.ForBindings}} {
+		for i, b := range l.names {
+			if !validPart(b) {
+				ce.Add(path+extension.ConfigPointer(l.field, i), "invalid_binding", l.field+" must be binding names")
+			}
+		}
+	}
+	if len(g.Operations) == 0 {
+		// Each of these narrows or shows a call to one of the gate's operations.
+		if len(g.ForBindings) > 0 {
+			ce.Add(path+"/for_bindings", "missing_operations", "for_bindings needs operations, which it narrows; a binding's Work that needs approval to start goes in bindings")
+		}
+		if len(g.Input) > 0 {
+			ce.Add(path+"/input", "missing_operations", "input needs operations, whose input it matches")
+		}
+		if g.ValidFor != "" {
+			ce.Add(path+"/valid_for", "missing_operations", "valid_for needs operations, whose approval it lengthens")
+		}
+		if len(g.Fields) > 0 {
+			ce.Add(path+"/fields", "missing_operations", "fields needs operations, whose input it shows")
+		}
+	}
+	for _, field := range slices.Sorted(maps.Keys(g.Input)) {
+		if field == "" {
+			ce.Add(path+"/input", "empty_field", "an input field needs a name")
+		}
+		canon, err := canonical(g.Input[field])
+		if err != nil {
+			ce.Add(path+extension.ConfigPointer("input", field), "invalid_value", "an input field needs a JSON value to match")
+		}
+		g.Input[field] = canon
+	}
+	for i, op := range g.Operations {
+		at, name := path+extension.ConfigPointer("operations", i), strings.TrimSuffix(op, ".*")
+		switch {
+		case !gateOperation.MatchString(name) || strings.HasSuffix(name, "."):
+			ce.Add(at, "invalid_operation", "operations takes an operation name or a prefix ending in .* (for example github.pr.create or deploy.*)")
+		case extension.BuiltinOperation(name):
+			ce.Add(at, "builtin_operation", "a gate can't hold a builtin toolbelt operation; name an extension's operation")
+		case name == Type || strings.HasPrefix(name, Type+"."):
+			ce.Add(at, "own_operation", "human's own operations can't need approval")
+		}
+	}
+	if len(g.Responders) == 0 {
+		g.Responders = responders
+	} else {
+		checkResponders(ce, path+"/responders", g.Responders)
+	}
+	g.timeout = gateTimeout(ce, path+"/timeout", g.Timeout)
+	if g.ValidFor != "" {
+		d, err := time.ParseDuration(g.ValidFor)
+		if err != nil || d < time.Minute || d > maxGrant {
+			ce.Add(path+"/valid_for", "out_of_range", "valid_for must be a duration from 1m to 24h, such as 15m")
+		}
+		g.validFor = d
+	}
+	if len(g.Label) > maxLabel || strings.ContainsAny(g.Label, "\r\n") {
+		ce.Add(path+"/label", "invalid_label", fmt.Sprintf("label must be one line of at most %d bytes", maxLabel))
+	}
+	for _, field := range slices.Sorted(maps.Keys(g.Fields)) {
+		if name := g.Fields[field]; field == "" || len(name) > maxFieldName || strings.ContainsAny(name, "\r\n") {
+			ce.Add(path+extension.ConfigPointer("fields", field), "invalid_field", fmt.Sprintf("fields needs a field name, and a name to show it under of one line of at most %d bytes", maxFieldName))
+		}
+	}
+	if g.Confirm != "" && g.Confirm != OptionApprove && g.Confirm != OptionRefuse {
+		ce.Add(path+"/confirm", "unknown_option", "confirm must be "+OptionApprove+" or "+OptionRefuse)
+	}
+	if e := g.Escalate; e != nil {
+		if len(e.Responders) == 0 {
+			ce.Add(path+"/escalate/responders", "missing_responders", "escalate.responders must name who an unanswered request goes to next")
+		}
+		checkResponders(ce, path+"/escalate/responders", e.Responders)
+		e.timeout = gateTimeout(ce, path+"/escalate/timeout", e.Timeout)
+		if g.timeout+e.timeout > maxGateTimeout {
+			ce.Add(path+"/escalate/timeout", "out_of_range", "timeout and escalate.timeout together must be at most 8760h")
+		}
+	}
+}
+
+// gateTimeout parses the timeout at path, DefaultGateTimeout when it is empty,
+// and adds to ce what is wrong with it. One that is wrong is 0.
+func gateTimeout(ce *extension.ConfigError, path, s string) time.Duration {
 	if s == "" {
-		return DefaultGateTimeout, nil
+		return DefaultGateTimeout
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil || d < time.Minute || d > maxGateTimeout {
-		return 0, fmt.Errorf("%s: %q must be a duration from 1m to 8760h, such as 24h", field, s)
+		ce.Add(path, "out_of_range", "a timeout must be a duration from 1m to 8760h, such as 24h")
+		return 0
 	}
-	return d, nil
+	return d
 }
 
-func checkResponders(field string, responders []string) error {
-	for _, r := range responders {
+// checkResponders adds what is wrong with the responders listed at path.
+func checkResponders(ce *extension.ConfigError, path string, responders []string) {
+	for i, r := range responders {
 		kind, id, scoped := strings.Cut(r, ":")
 		// The ID may hold a colon itself: an operator a trusted issuer
 		// names is operator:<issuer>:<subject>.
 		if !validPart(kind) || (scoped && slices.ContainsFunc(strings.Split(id, ":"), func(part string) bool { return !validPart(part) })) {
-			return fmt.Errorf("%s: %q is not kind:id (for example %s)", field, r, DefaultResponder)
+			ce.Add(path+extension.ConfigPointer(i), "invalid_responder", "a responder is kind:id (for example "+DefaultResponder+"), or a bare kind for anyone of it")
 		}
 	}
-	return nil
 }
 
 // gates are the gates that name op, in order; with binding known, only
@@ -465,7 +457,7 @@ func validPart(s string) bool {
 // ValidateExtension is the entry type's config validator.
 func ValidateExtension(config json.RawMessage, secretNames []string) error {
 	if len(secretNames) > 0 {
-		return errors.New("human takes no secrets")
+		return extension.Invalid("", "takes_no_secrets", "a human entry takes no secrets; remove its secret_names")
 	}
 	_, err := ParseConfig(config)
 	return err

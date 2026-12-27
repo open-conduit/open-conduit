@@ -289,17 +289,19 @@ func TestInlineKeysAndOtherAlgorithms(t *testing.T) {
 }
 
 func TestParseConfig(t *testing.T) {
-	for _, bad := range []string{
-		`{}`,
-		`{"issuer":"https://login.example.com/"}`,
-		`{"issuer":"http://login.example.com/","audience":"a"}`,
-		`{"issuer":"https://login.example.com/","audience":"a","jwks_url":"ftp://x/"}`,
-		`{"issuer":"https://login.example.com/","audience":"a","leeway":"1h"}`,
-		`{"issuer":"https://login.example.com/","audience":"a","keys":{"keys":[]}}`,
-		`{"issuer":"https://login.example.com/","audience":"a","client_secret":"x"}`,
+	// Each refusal names the field that is wrong.
+	for bad, at := range map[string]string{
+		`{"audience":"a"}`:                                                             "/issuer",
+		`{"issuer":"https://login.example.com/"}`:                                      "/audience",
+		`{"issuer":"http://login.example.com/","audience":"a"}`:                        "/issuer",
+		`{"issuer":"https://login.example.com/","audience":"a","jwks_url":"ftp://x/"}`: "/jwks_url",
+		`{"issuer":"https://login.example.com/","audience":"a","leeway":"1h"}`:         "/leeway",
+		`{"issuer":"https://login.example.com/","audience":"a","keys":{"keys":[]}}`:    "/keys",
+		`{"issuer":"https://login.example.com/","audience":"a","client_secret":"x"}`:   "/client_secret",
 	} {
-		if _, _, err := ParseConfig(json.RawMessage(bad)); err == nil {
-			t.Errorf("accepted %s", bad)
+		_, _, err := ParseConfig(json.RawMessage(bad))
+		if ds := extension.ConfigDiagnostics(err); len(ds) != 1 || ds[0].Path != at {
+			t.Errorf("%s: %v, want one reason at %s", bad, err, at)
 		}
 	}
 	for _, good := range []string{

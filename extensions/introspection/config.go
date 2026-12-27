@@ -2,8 +2,6 @@ package introspection
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +9,7 @@ import (
 	"github.com/robfig/cron/v3"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // Config is an entry's opaque config. An empty object enables reporting
@@ -100,58 +99,81 @@ func (c Config) NoteNamespaces() []string {
 	return out
 }
 
-// ParseConfig decodes and validates an entry's config.
+// ParseConfig decodes and validates an entry's config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseConfig(data json.RawMessage) (Config, error) {
 	var c Config
-	if err := strict(data, &c); err != nil {
+	if err := extension.DecodeConfig(data, &c); err != nil {
 		return c, err
 	}
-	for _, ns := range c.Notes {
+	ce := &extension.ConfigError{}
+	for i, ns := range c.Notes {
 		if ns == "" || len(ns) > 128 || strings.HasPrefix(ns, "core.") || strings.ContainsAny(ns, " /\t\r\n") {
-			return c, fmt.Errorf("notes: invalid namespace %q", ns)
+			ce.Add(extension.ConfigPointer("notes", i), "invalid_namespace", "notes takes namespaces of at most 128 characters, without spaces or slashes, not starting core.")
 		}
 	}
-	for name, s := range map[string]*Schedule{WorkSweep: c.Sweep, WorkTriage: c.Triage} {
-		if s == nil {
-			continue
+	if s := c.Sweep; s != nil {
+		ce.Merge("/"+WorkSweep, s.validate())
+		if s.FileIssues {
+			ce.Add("/"+WorkSweep+"/file_issues", "triage_setting", "file_issues is a triage setting")
 		}
-		if err := s.validate(); err != nil {
-			return c, fmt.Errorf("%s: %w", name, err)
+	}
+	if s := c.Triage; s != nil {
+		ce.Merge("/"+WorkTriage, s.validate())
+		if len(s.Rules) > 0 {
+			ce.Add("/"+WorkTriage+"/rules", "sweep_setting", "rules is a sweep setting")
 		}
-		if name == WorkTriage && (len(s.Rules) > 0 || s.Guide != "") {
-			return c, errors.New("triage: rules and guide are sweep settings")
-		}
-		if name == WorkSweep && s.FileIssues {
-			return c, errors.New("sweep: file_issues is a triage setting")
+		if s.Guide != "" {
+			ce.Add("/"+WorkTriage+"/guide", "sweep_setting", "guide is a sweep setting")
 		}
 	}
 	if h := c.HostWatch; h != nil {
-		if h.IntervalSeconds < 0 || h.IntervalSeconds > 0 && h.IntervalSeconds < 5 || h.Load < 0 || h.Memory < 0 || h.Memory > 100 || h.Disk < 0 || h.Disk > 100 {
-			return c, errors.New("host_watch: interval_seconds is at least 5, thresholds are positive and percentages at most 100")
+		if h.IntervalSeconds < 0 || h.IntervalSeconds > 0 && h.IntervalSeconds < 5 {
+			ce.Add("/host_watch/interval_seconds", "out_of_range", "interval_seconds must be at least 5")
 		}
-		for _, d := range h.Disks {
+		if h.Load < 0 {
+			ce.Add("/host_watch/load", "out_of_range", "load must not be negative")
+		}
+		if h.Memory < 0 || h.Memory > 100 {
+			ce.Add("/host_watch/memory", "out_of_range", "memory is a percentage, 0 to 100")
+		}
+		if h.Disk < 0 || h.Disk > 100 {
+			ce.Add("/host_watch/disk", "out_of_range", "disk is a percentage, 0 to 100")
+		}
+		for i, d := range h.Disks {
 			if d == "" {
-				return c, errors.New("host_watch: empty disk path")
+				ce.Add(extension.ConfigPointer("host_watch", "disks", i), "empty_path", "a disk is a path on the filesystem to watch")
 			}
 		}
 	}
-	return c, nil
+	return c, ce.Err()
 }
 
-func (s *Schedule) validate() error {
+// validate is what is wrong with the schedule, each at its field's JSON pointer
+// within it.
+func (s *Schedule) validate() *extension.ConfigError {
+	ce := &extension.ConfigError{}
 	if _, err := cron.ParseStandard(s.Cron); err != nil || strings.HasPrefix(strings.TrimSpace(s.Cron), "@every") {
-		return fmt.Errorf("cron %q is not a standard five-field cron", s.Cron)
+		ce.Add("/cron", "invalid_cron", "cron must be a standard five-field schedule (minute hour day-of-month month day-of-week), such as 0 6 * * *")
 	}
 	if _, err := s.Location(); err != nil {
-		return fmt.Errorf("time_zone %q: %w", s.TimeZone, err)
+		ce.Add("/time_zone", "unknown_time_zone", "time_zone must be an IANA time zone name, such as Europe/London")
 	}
 	if s.Land != "" && s.Land != LandPush && s.Land != LandPR {
-		return fmt.Errorf("land must be %s or %s", LandPush, LandPR)
+		ce.Add("/land", "unknown_land", "land must be "+LandPR+" or "+LandPush)
 	}
-	if strings.ContainsAny(s.Remote, " \t\r\n") || strings.ContainsAny(s.Guide, "\r\n") || slices.ContainsFunc(s.Rules, func(r string) bool { return r == "" || strings.ContainsAny(r, "\r\n") }) {
-		return errors.New("remote, guide and rules must be single non-empty lines")
+	if strings.ContainsAny(s.Remote, " \t\r\n") {
+		ce.Add("/remote", "invalid_remote", "remote must be a git remote's name, without spaces")
 	}
-	return nil
+	if strings.ContainsAny(s.Guide, "\r\n") {
+		ce.Add("/guide", "invalid_path", "guide must be a file's path on one line")
+	}
+	for i, r := range s.Rules {
+		if r == "" || strings.ContainsAny(r, "\r\n") {
+			ce.Add(extension.ConfigPointer("rules", i), "invalid_path", "rules must be files' paths, each on one line")
+		}
+	}
+	return ce
 }
 
 // Location is the schedule's time zone.
@@ -166,7 +188,7 @@ func (s Schedule) Location() (*time.Location, error) {
 // secrets.
 func ValidateExtension(config json.RawMessage, secretNames []string) error {
 	if len(secretNames) > 0 {
-		return errors.New("introspection takes no secrets")
+		return extension.Invalid("", "takes_no_secrets", "an introspection entry takes no secrets; remove its secret_names")
 	}
 	_, err := ParseConfig(config)
 	return err

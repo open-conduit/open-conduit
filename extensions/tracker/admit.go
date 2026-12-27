@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 )
 
@@ -31,38 +32,41 @@ type AuthorKinds struct {
 	Outside []string
 }
 
-// parse reads the kinds an entry admits: nil for the default.
-func (a *Admit) parse(typ string) ([]string, error) {
+// parse reads the kinds an entry admits, nil for the default, and adds to ce
+// what is wrong with the list.
+func (a *Admit) parse(ce *extension.ConfigError) []string {
 	if a == nil || a.Authors == nil {
-		return nil, nil
+		return nil
 	}
 	if len(a.Authors) == 0 {
-		return nil, fmt.Errorf("%s extension: admit.authors must name at least one kind of author, or \"*\" for anyone", typ)
+		ce.Add("/admit/authors", "missing_authors", "admit.authors must name at least one kind of author, or \"*\" for anyone")
+		return nil
 	}
 	out := make([]string, 0, len(a.Authors))
 	for _, k := range a.Authors {
 		out = append(out, strings.ToLower(strings.TrimSpace(k)))
 	}
-	return out, nil
+	return out
 }
 
-// Check refuses admit.authors that name a kind the service doesn't have, or
-// leave out the team's own people. The service doesn't always say who an
-// author is, and one it says nothing about is taken for the team's own, so a
-// list without them couldn't be kept.
-func (k AuthorKinds) Check(typ string, authors []string) error {
+// Check adds to ce each of an entry's admit.authors that names a kind the
+// service doesn't have, and a list that leaves out the team's own people. The
+// service doesn't always say who an author is, and one it says nothing about
+// is taken for the team's own, so a list without them couldn't be kept.
+func (k AuthorKinds) Check(ce *extension.ConfigError, authors []string) {
 	if authors == nil || slices.Contains(authors, AnyAuthor) {
-		return nil
+		return
 	}
-	for _, a := range authors {
+	known := true
+	for i, a := range authors {
 		if a != k.Own && !slices.Contains(k.Outside, a) {
-			return fmt.Errorf("%s extension: admit.authors: %q is not one of %s, %s or \"*\"", typ, a, k.Own, strings.Join(k.Outside, ", "))
+			known = false
+			ce.Add(extension.ConfigPointer("admit", "authors", i), "unknown_author", fmt.Sprintf("admit.authors takes %s, %s or \"*\"", k.Own, strings.Join(k.Outside, ", ")))
 		}
 	}
-	if !slices.Contains(authors, k.Own) {
-		return fmt.Errorf("%s extension: admit.authors must include %q: your own people always start Work", typ, k.Own)
+	if known && !slices.Contains(authors, k.Own) {
+		ce.Add("/admit/authors", "own_not_admitted", fmt.Sprintf("admit.authors must include %q: your own people always start Work", k.Own))
 	}
-	return nil
 }
 
 // Admits reports whether the entry admits an author of kind, "" being the

@@ -911,7 +911,7 @@ func TestContainerBinding(t *testing.T) {
 		{"with a sandbox", "scopes/0/bindings/0/container", "sandbox_conflict", func(b map[string]any) {
 			b["sandbox"] = map[string]any{"provider": "srt", "config": map[string]any{}}
 		}},
-		{"image by tag", "scopes/0/bindings/0/container/config", "invalid_config", func(b map[string]any) {
+		{"image by tag", "scopes/0/bindings/0/container/config/image", "invalid_image", func(b map[string]any) {
 			b["container"].(map[string]any)["config"].(map[string]any)["image"] = "ghcr.io/acme/agent:latest"
 		}},
 		{"unknown provider", "scopes/0/bindings/0/container/provider", "unknown_registration", func(b map[string]any) { b["container"].(map[string]any)["provider"] = "podman" }},

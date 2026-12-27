@@ -79,7 +79,7 @@ func TestManagementTrustedIssuers(t *testing.T) {
 	h.verifiers = map[string]management.Verifier{"fake": {Verifier: idp, Validate: func(raw json.RawMessage) error {
 		var c fakeIDPConfig
 		if json.Unmarshal(raw, &c) != nil || len(c.People) == 0 {
-			return errors.New("no people")
+			return extension.Invalid("/people", "missing_people", "people must name at least one person")
 		}
 		return nil
 	}}}
@@ -115,7 +115,7 @@ func TestManagementTrustedIssuers(t *testing.T) {
 	if _, err = owner.SetIssuer(ctx, "corp", "saml", json.RawMessage(idpPeople), groups); !isStatus(err, 422) {
 		t.Fatalf("an unknown verifier type: %v", err)
 	}
-	if _, err = owner.SetIssuer(ctx, "corp", "fake", json.RawMessage(`{}`), groups); !isStatus(err, 422) {
+	if _, err = owner.SetIssuer(ctx, "corp", "fake", json.RawMessage(`{}`), groups); !isStatus(err, 422) || !strings.Contains(err.Error(), "config/people: missing_people: people must name at least one person") {
 		t.Fatalf("a config the verifier refuses: %v", err)
 	}
 	if _, err = owner.SetIssuer(ctx, "Corp", "fake", json.RawMessage(idpPeople), groups); !isStatus(err, 400) {

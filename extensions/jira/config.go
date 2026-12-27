@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/tracker"
 )
 
@@ -41,16 +42,24 @@ type ConnectionConfig struct {
 	AgentAccount string `json:"agent_account,omitempty"`
 }
 
-// ParseConnection decodes and defaults connection config.
+// What a refused config is of, before what is wrong with it.
+var (
+	errConnection = errors.New("jira connection")
+	errExtension  = errors.New("jira extension")
+)
+
+// ParseConnection decodes and defaults connection config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseConnection(data []byte) (ConnectionConfig, error) {
 	var c ConnectionConfig
-	if err := tracker.Strict(data, &c); err != nil {
-		return c, fmt.Errorf("jira connection: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return c, fmt.Errorf("%w: %w", errConnection, err)
 	}
+	ce := &extension.ConfigError{}
 	c.BaseURL = strings.TrimRight(c.BaseURL, "/")
 	u, err := url.Parse(c.BaseURL)
 	if c.BaseURL == "" || err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
-		return c, errors.New("jira connection: base_url must be the site's http(s) URL without credentials")
+		ce.Add("/base_url", "invalid_url", "base_url must be the site's http(s) URL without credentials")
 	}
 	if c.Auth == "" {
 		c.Auth = "basic"
@@ -58,16 +67,16 @@ func ParseConnection(data []byte) (ConnectionConfig, error) {
 	switch c.Auth {
 	case "basic":
 		if c.Email == "" || len(c.Email) > 254 || strings.ContainsAny(c.Email, " \r\n") {
-			return c, errors.New("jira connection: basic auth needs the account's email")
+			ce.Add("/email", "invalid_email", "basic auth needs the account's email")
 		}
 	case "bearer":
 	default:
-		return c, errors.New("jira connection: auth must be basic or bearer")
+		ce.Add("/auth", "unknown_auth", "auth must be basic or bearer")
 	}
 	if len(c.AgentAccount) > 200 || strings.ContainsAny(c.AgentAccount, "\r\n") {
-		return c, errors.New("jira connection: agent_account is an account id or name")
+		ce.Add("/agent_account", "invalid_account", "agent_account must be an account id or name, on one line")
 	}
-	return c, nil
+	return c, ce.RefusedAs(errConnection)
 }
 
 // ValidateConnection is the config.Registry connection validator.
@@ -97,39 +106,31 @@ type Settings struct {
 	Fields   []string
 }
 
-// ParseExtension decodes, validates and defaults an entry.
+// ParseExtension decodes, validates and defaults an entry. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseExtension(data []byte, secretNames []string) (Settings, error) {
 	var c ExtensionConfig
-	var s Settings
-	if err := tracker.Strict(data, &c); err != nil {
-		return s, fmt.Errorf("jira extension: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return Settings{}, fmt.Errorf("%w: %w", errExtension, err)
 	}
-	common, err := c.Common.Settings(Type, secretNames, true)
-	if err != nil {
-		return s, err
-	}
-	if err := authorKinds().Check(Type, common.Authors); err != nil {
-		return s, err
-	}
-	projects, err := tracker.SplitKeys(c.Projects, projectPattern)
-	if err != nil {
-		return s, errors.New("jira extension: projects must list Jira project keys (PROJ)")
-	}
-	for _, l := range append(append([]string{common.Labels.Claimed}, common.Labels.Statuses()...), append(common.Labels.Skip, common.Labels.Require...)...) {
-		if strings.ContainsAny(l, " \t") {
-			return s, errors.New("jira extension: Jira labels cannot contain spaces")
+	ce := &extension.ConfigError{}
+	common := c.Common.Settings(ce, Type, secretNames, true)
+	authorKinds().Check(ce, common.Authors)
+	common.Keys = tracker.ConfigKeys(ce, "/projects", c.Projects, projectPattern, "projects must list Jira project keys (PROJ)")
+	for _, l := range common.Labels.Named() {
+		if strings.TrimSpace(l.Label) != "" && strings.ContainsAny(l.Label, " \t") {
+			ce.Add(l.Path, "invalid_label", "Jira labels cannot contain spaces")
 		}
 	}
 	if len(c.JQL) > 2000 || strings.ContainsAny(c.JQL, "\r\n") {
-		return s, errors.New("jira extension: jql must be one line")
+		ce.Add("/jql", "invalid_jql", "jql must be one line of at most 2000 bytes")
 	}
-	for _, f := range c.Fields {
+	for i, f := range c.Fields {
 		if !fieldPattern.MatchString(f) {
-			return s, errors.New("jira extension: fields are field ids (customfield_10010)")
+			ce.Add(extension.ConfigPointer("fields", i), "invalid_field", "fields are field ids (customfield_10010)")
 		}
 	}
-	common.Keys = projects
-	return Settings{Settings: common, Projects: projects, JQL: strings.TrimSpace(c.JQL), Fields: c.Fields}, nil
+	return Settings{Settings: common, Projects: common.Keys, JQL: strings.TrimSpace(c.JQL), Fields: c.Fields}, ce.RefusedAs(errExtension)
 }
 
 // ValidateExtension is the config.Registry extension validator.

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/open-conduit/open-conduit/internal/bootstrap"
+	"github.com/open-conduit/open-conduit/internal/config"
 )
 
 // refusal is one wrong setting, and what `config check` must print for it: the
@@ -14,8 +15,9 @@ import (
 type refusal struct{ config, path, why string }
 
 // TestConfigRefusalsSayWhy: what `config check` prints for each setting the
-// bundled packages below refuse, from the installed packages: the field that is
+// executors, git and srt refuse, from the installed packages: the field that is
 // wrong and what is allowed, never only that the config was refused (#1797).
+// TestPackageConfigRefusalsSayWhy has the other packages.
 func TestConfigRefusalsSayWhy(t *testing.T) {
 	releaseLayout(t)
 	const model = `"base_url":"https://example.com/v1","model":"m"`
@@ -143,47 +145,96 @@ func TestConfigRefusalsSayWhy(t *testing.T) {
 		}},
 	} {
 		t.Run(p.name, func(t *testing.T) {
-			// One document holds every case, a binding each, so the package
-			// starts once. The first is accepted: the rest are refused for
-			// their one wrong setting and nothing about the document.
-			bindings := []any{named(p.binding(json.RawMessage(p.accepted)), 0)}
-			for i, r := range p.refusals {
-				bindings = append(bindings, named(p.binding(json.RawMessage(r.config)), i+1))
-			}
-			doc, err := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{}, "connections": []any{},
-				"scopes": []any{map[string]any{"id": "s", "name": "S",
-					"authorization": map[string]any{"connections": []any{}, "operations": []any{}, "read_scopes": []any{}},
-					"bindings":      bindings, "routes": []any{},
-					"secret_refs": map[string]any{"key": "env:OC_TEST_KEY", "os_token": "env:OC_TEST_TOKEN"}}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			diags, err := bootstrap.ValidateConfig(doc)
-			if err != nil {
-				t.Fatal(err)
-			}
-			shown := map[string][]string{}
-			for _, d := range diags {
-				of := strings.Join(strings.SplitN(d.Path, "/", 5)[:4], "/")
-				shown[of] = append(shown[of], d.Path+"  "+d.Code+"  "+d.Message)
-			}
-			if got := shown["scopes/0/bindings/0"]; len(got) != 0 {
-				t.Errorf("%s: a good config is refused: %q", p.accepted, got)
-			}
-			for i, r := range p.refusals {
-				of := fmt.Sprintf("scopes/0/bindings/%d", i+1)
-				got := shown[of]
-				if len(got) != 1 || !strings.HasPrefix(got[0], of+"/"+p.at+r.path+"  ") || !strings.Contains(got[0], r.why) {
-					t.Errorf("%s: shown %q, want one line at %q saying %q", r.config, got, r.path, r.why)
-				}
-			}
+			checkRefusals(t, place{list: "scopes/0/bindings", at: p.at, item: p.binding}, p.accepted, p.refusals)
 		})
 	}
 }
 
-func named(binding map[string]any, i int) map[string]any {
-	binding["name"] = fmt.Sprintf("b%d", i)
-	return binding
+// place is where a config document holds a package's config objects: in the
+// items of list, each with its config at the path at. file is the document's
+// own path, "" for one with no packages installed beside it.
+type place struct {
+	list, at string
+	item     func(config json.RawMessage) map[string]any
+	file     string
+}
+
+// checkRefusals checks what is shown for one package's configs at a place. One
+// document holds every case, an item each, so the package starts once. The
+// first is accepted, unless no config is ("" for one refused for what is
+// beside it): the rest are refused for their one wrong setting and nothing
+// about the document.
+func checkRefusals(t *testing.T, at place, accepted string, refusals []refusal) {
+	t.Helper()
+	items := []any{}
+	if accepted != "" {
+		items = append(items, named(at.item(json.RawMessage(accepted)), 0))
+	}
+	for _, r := range refusals {
+		items = append(items, named(at.item(json.RawMessage(r.config)), len(items)))
+	}
+	depth := strings.Count(at.list, "/") + 2
+	shown := map[string][]string{}
+	for _, d := range diagnose(t, at.file, at.list, items) {
+		segments := strings.Split(d.Path, "/")
+		of := strings.Join(segments[:min(depth, len(segments))], "/")
+		shown[of] = append(shown[of], d.Path+"  "+d.Code+"  "+d.Message)
+	}
+	first := len(items) - len(refusals)
+	if got := shown[at.list+"/0"]; first > 0 && len(got) != 0 {
+		t.Errorf("%s: a good config is refused: %q", accepted, got)
+	}
+	for i, r := range refusals {
+		of := fmt.Sprintf("%s/%d", at.list, first+i)
+		got := shown[of]
+		if len(got) != 1 || !strings.HasPrefix(got[0], of+"/"+at.at+r.path+"  ") || !strings.Contains(got[0], r.why) {
+			t.Errorf("%s: shown %q, want one line at %q saying %q", r.config, got, r.path, r.why)
+		}
+	}
+}
+
+// diagnose is what `config check` says of the document at file whose list holds
+// value.
+func diagnose(t *testing.T, file, list string, value any) []config.Diagnostic {
+	t.Helper()
+	scope := map[string]any{"id": "s", "name": "S",
+		"authorization": map[string]any{"connections": []any{"c0"}, "operations": []any{}, "read_scopes": []any{}},
+		"bindings":      []any{named(executorBinding("shell")(json.RawMessage(`{"command":"true"}`)), 0)}, "routes": []any{},
+		"secret_refs": map[string]any{"key": "env:OC_TEST_KEY", "os_token": "env:OC_TEST_TOKEN"}}
+	doc := map[string]any{"version": 1, "settings": map[string]any{}, "connections": []any{}, "scopes": []any{scope}}
+	switch list {
+	case "connections":
+		doc[list] = value
+	case "settings/backup/destinations":
+		doc["settings"] = map[string]any{"backup": map[string]any{"destinations": value}}
+	case "settings/webhooks/tunnel":
+		doc["settings"] = map[string]any{"webhooks": map[string]any{"addr": "127.0.0.1:0", "tunnel": value}}
+	default:
+		scope[strings.TrimPrefix(list, "scopes/0/")] = value
+	}
+	if list != "connections" {
+		scope["authorization"].(map[string]any)["connections"] = []any{}
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diags, err := bootstrap.ValidateConfigAt(file, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return diags
+}
+
+// named names an item of a list by its place in it: a connection by its id, and
+// anything else by its name.
+func named(item map[string]any, i int) map[string]any {
+	if _, ok := item["id"]; ok {
+		item["id"] = fmt.Sprintf("c%d", i)
+	} else {
+		item["name"] = fmt.Sprintf("b%d", i)
+	}
+	return item
 }
 
 // executorBinding is a binding of executor that selects secrets, or key when

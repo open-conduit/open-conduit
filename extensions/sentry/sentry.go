@@ -13,7 +13,6 @@ package sentry
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -66,31 +65,32 @@ type Settings struct {
 }
 
 // ParseSettings parses and checks an entry's config against the secret
-// names it may resolve.
+// names it may resolve. Its refusal is an *extension.ConfigError naming every
+// field that is wrong.
 func ParseSettings(raw json.RawMessage, secrets []string) (Settings, error) {
 	var s Settings
-	if err := strictJSON(raw, &s); err != nil {
+	if err := extension.DecodeConfig(raw, &s); err != nil {
 		return s, err
 	}
+	ce := &extension.ConfigError{}
 	if s.Scope == "" {
-		return s, errors.New("a sentry entry needs its scope")
+		ce.Add("/scope", "missing_scope", "scope must be the scope the entry is in")
 	}
 	if s.Org == "" || strings.ContainsAny(s.Org, "/ ") {
-		return s, errors.New("a sentry entry needs an org slug")
+		ce.Add("/org", "invalid_org", "org must be the organization's slug")
 	}
 	if s.Namespace == "" {
 		s.Namespace = Name + "/" + s.Org
-	}
-	if !protocol.SourceNamespace(Name, s.Namespace) {
-		return s, errors.New("a sentry namespace must be sentry or begin with sentry/")
+	} else if !protocol.SourceNamespace(Name, s.Namespace) {
+		ce.Add("/namespace", "invalid_namespace", "namespace must be sentry or begin with sentry/")
 	}
 	if s.WebhookSecret != "" && secrets != nil && !contains(secrets, s.WebhookSecret) {
-		return s, errors.New("webhook_secret must be one of the entry's secret_names")
+		ce.Add("/webhook_secret", "secret_not_selected", "webhook_secret must be one of the entry's secret_names")
 	}
 	if s.IntervalSeconds != 0 && s.IntervalSeconds < 60 {
-		return s, errors.New("interval_seconds must be at least 60")
+		ce.Add("/interval_seconds", "out_of_range", "interval_seconds must be at least 60")
 	}
-	return s, nil
+	return s, ce.Err()
 }
 
 // source is the source an entry with these settings declares.
@@ -98,16 +98,18 @@ func (s Settings) source(e protocol.ConfigEntry) protocol.Source {
 	return protocol.Source{Namespace: s.Namespace, ScopeID: e.ScopeID}
 }
 
-// ParseConnection parses a connection's config.
+// ParseConnection parses a connection's config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseConnection(raw json.RawMessage) (Connection, error) {
 	var c Connection
-	if err := strictJSON(raw, &c); err != nil {
+	if err := extension.DecodeConfig(raw, &c); err != nil {
 		return c, err
 	}
+	ce := &extension.ConfigError{}
 	if c.APIURL != "" && !strings.HasPrefix(c.APIURL, "https://") && !strings.HasPrefix(c.APIURL, "http://") {
-		return c, errors.New("api_url must be an http or https URL")
+		ce.Add("/api_url", "invalid_url", "api_url must be an http or https URL")
 	}
-	return c, nil
+	return c, ce.Err()
 }
 
 // RouteConfig is a sentry route's config.
@@ -120,30 +122,23 @@ type RouteConfig struct {
 	Levels []string `json:"levels,omitempty"`
 }
 
-// ParseRoute parses a route's config.
+// ParseRoute parses a route's config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseRoute(raw json.RawMessage) (RouteConfig, error) {
 	var c RouteConfig
-	if err := strictJSON(raw, &c); err != nil {
+	if err := extension.DecodeConfig(raw, &c); err != nil {
 		return c, err
 	}
-	for _, t := range c.Triggers {
+	ce := &extension.ConfigError{}
+	for i, t := range c.Triggers {
 		if t != "opened" && t != "regressed" && t != "alert" {
-			return c, fmt.Errorf("unknown trigger %q", t)
+			ce.Add(extension.ConfigPointer("triggers", i), "unknown_trigger", "triggers must be opened, regressed or alert")
 		}
 	}
 	if len(c.Triggers) == 0 {
 		c.Triggers = []string{"opened", "regressed", "alert"}
 	}
-	return c, nil
-}
-
-func strictJSON(raw json.RawMessage, v any) error {
-	if len(raw) == 0 {
-		raw = []byte("{}")
-	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v)
+	return c, ce.Err()
 }
 
 func contains(xs []string, x string) bool {

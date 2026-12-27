@@ -3,7 +3,6 @@ package github
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -50,31 +49,33 @@ type RouteConfig struct {
 	Authors []string `json:"authors,omitempty"`
 }
 
-// ParseRoute decodes and defaults a `github` route's config.
+// ParseRoute decodes and defaults a `github` route's config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseRoute(data []byte) (RouteConfig, error) {
 	var c RouteConfig
-	if err := strict(data, &c); err != nil {
-		return c, fmt.Errorf("github route: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return c, fmt.Errorf("%w: %w", errRoute, err)
 	}
+	ce := &extension.ConfigError{}
 	switch c.Claim {
 	case "":
 		c.Claim = ClaimIssues
 	case ClaimIssues, TrackPullRequests, ClaimAcks:
 	default:
-		return c, errors.New("github route: claim must be issues, pull_requests or acknowledgements")
+		return c, extension.Invalid("/claim", "unknown_claim", "claim must be issues, pull_requests or acknowledgements").RefusedAs(errRoute)
 	}
 	if c.Drafts && c.Claim != TrackPullRequests {
-		return c, errors.New("github route: drafts applies only to claim pull_requests")
+		ce.Add("/drafts", "wrong_claim", "drafts applies only to claim pull_requests")
 	}
 	if len(c.Authors) > 0 && c.Claim == ClaimAcks {
-		return c, errors.New("github route: authors applies only to claim issues or pull_requests")
+		ce.Add("/authors", "wrong_claim", "authors applies only to claim issues or pull_requests")
 	}
-	for _, a := range c.Authors {
+	for i, a := range c.Authors {
 		if !validLogin(a) {
-			return c, errors.New("github route: authors are GitHub logins, such as dependabot[bot]")
+			ce.Add(extension.ConfigPointer("authors", i), "invalid_login", "authors are GitHub logins, such as dependabot[bot]")
 		}
 	}
-	return c, nil
+	return c, ce.RefusedAs(errRoute)
 }
 
 // authorSkip says why a route that names authors leaves what author opened

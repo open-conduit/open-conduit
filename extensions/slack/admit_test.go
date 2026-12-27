@@ -33,7 +33,7 @@ func TestAdmitConfig(t *testing.T) {
 		`,"admit":{"authors":["*"]}`:        "",
 		`,"admit":{"authors":[]}`:           "at least one",
 		`,"admit":{"authors":["external"]}`: `must include "member"`,
-		`,"admit":{"authors":["member","guest"]}`: `"guest" is not one of`,
+		`,"admit":{"authors":["member","guest"]}`: `takes member, external or "*"`,
 		`,"admit":{"people":["member"]}`:          "unknown field",
 	} {
 		_, err := slack.ParseExtension([]byte(`{"namespace":"`+ns+`","scope":"`+scope+`","team":"`+team+`","channels":["`+chanA+`"]`+cfg+`}`), nil)

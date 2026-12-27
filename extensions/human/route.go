@@ -1,10 +1,9 @@
 package human
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -76,16 +75,13 @@ func requestDisplay(data domain.Payload) *domain.WorkDisplay {
 // ValidateRoute checks a `human` route's config: it takes none, so only an
 // empty object (or nothing) is accepted.
 func ValidateRoute(raw json.RawMessage) error {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return nil
+	var fields map[string]json.RawMessage
+	if err := extension.DecodeConfig(raw, &fields); err != nil {
+		return err
 	}
-	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) != nil {
-		return errors.New("the human route's config must be an object")
+	ce := &extension.ConfigError{}
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		ce.Add(extension.ConfigPointer(name), "unknown_field", "a human route takes no config; remove this field")
 	}
-	if len(m) > 0 {
-		return errors.New("the human route takes no config")
-	}
-	return nil
+	return ce.Err()
 }

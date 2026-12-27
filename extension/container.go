@@ -1,7 +1,6 @@
 package extension
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -605,32 +604,43 @@ var connectionID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 
 // ParseContainerConfig reads a binding's container config strictly. An
 // image not pinned by digest is refused, as is a path that isn't absolute
-// or a placeholder, or a negative limit.
+// or a placeholder, or a negative limit. Its refusal is a *ConfigError
+// naming every field that is wrong, for a provider to return as its own.
 func ParseContainerConfig(raw []byte) (ContainerConfig, error) {
 	var c ContainerConfig
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&c); err != nil {
-		return ContainerConfig{}, fmt.Errorf("container config: %v", err)
+	if err := DecodeConfig(raw, &c); err != nil {
+		return ContainerConfig{}, err
 	}
+	ce := &ConfigError{}
 	if !imageDigest.MatchString(c.Image) {
-		return ContainerConfig{}, errors.New("container image must be pinned by digest (name@sha256:<64 hex digits>)")
+		ce.Add("/image", "invalid_image", "container image must be pinned by digest (name@sha256:<64 hex digits>)")
 	}
-	for _, p := range append(append([]string{}, c.Write...), c.Read...) {
-		if !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~/") && p != "~" && !strings.HasPrefix(p, "{workspace}") && !strings.HasPrefix(p, "{run}") {
-			return ContainerConfig{}, fmt.Errorf("container path %q must be absolute, under ~, or start with {workspace} or {run}", p)
+	for _, l := range []struct {
+		field string
+		paths []string
+	}{{"write", c.Write}, {"read", c.Read}} {
+		for i, p := range l.paths {
+			if !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~/") && p != "~" && !strings.HasPrefix(p, "{workspace}") && !strings.HasPrefix(p, "{run}") {
+				ce.Add(ConfigPointer(l.field, i), "invalid_path", "a container path must be absolute, under ~, or start with {workspace} or {run}")
+			}
 		}
 	}
 	if c.Connection != "" && !connectionID.MatchString(c.Connection) {
-		return ContainerConfig{}, fmt.Errorf("container connection %q must be a connection id", c.Connection)
+		ce.Add("/connection", "invalid_connection", "connection must be a connection id")
 	}
-	for _, h := range c.Network.Allow {
+	for i, h := range c.Network.Allow {
 		if h == "" || strings.ContainsAny(h, "/ ") {
-			return ContainerConfig{}, fmt.Errorf("network.allow entry %q must be a host or host:port", h)
+			ce.Add(ConfigPointer("network", "allow", i), "invalid_host", "network.allow takes hosts, each a host or host:port without a scheme or path")
 		}
 	}
-	if c.Limits.CPUs < 0 || c.Limits.PIDs < 0 {
-		return ContainerConfig{}, errors.New("container limits can't be negative")
+	if c.Limits.CPUs < 0 {
+		ce.Add("/limits/cpus", "out_of_range", "limits.cpus must not be negative")
+	}
+	if c.Limits.PIDs < 0 {
+		ce.Add("/limits/pids", "out_of_range", "limits.pids must not be negative")
+	}
+	if err := ce.Err(); err != nil {
+		return ContainerConfig{}, err
 	}
 	return c, nil
 }

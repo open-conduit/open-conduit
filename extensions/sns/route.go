@@ -26,21 +26,23 @@ type RouteConfig struct {
 	Triggers []string `json:"triggers,omitempty"`
 }
 
-// ParseRoute parses a route's config.
+// ParseRoute parses a route's config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseRoute(raw json.RawMessage) (RouteConfig, error) {
 	var c RouteConfig
-	if err := strictJSON(raw, &c); err != nil {
+	if err := extension.DecodeConfig(raw, &c); err != nil {
 		return c, err
 	}
-	for _, t := range c.Triggers {
+	ce := &extension.ConfigError{}
+	for i, t := range c.Triggers {
 		if t != TriggerAlarm && t != TriggerMessage {
-			return c, fmt.Errorf("unknown trigger %q: use %s or %s", t, TriggerAlarm, TriggerMessage)
+			ce.Add(extension.ConfigPointer("triggers", i), "unknown_trigger", "triggers must be "+TriggerAlarm+" or "+TriggerMessage)
 		}
 	}
 	if len(c.Triggers) == 0 {
 		c.Triggers = []string{TriggerAlarm}
 	}
-	return c, nil
+	return c, ce.Err()
 }
 
 // Route is the `sns` route handler. An alarm has one Work at a time: going

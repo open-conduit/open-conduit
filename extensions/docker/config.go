@@ -1,10 +1,7 @@
 package docker
 
 import (
-	"bytes"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"regexp"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -21,23 +18,22 @@ type Settings struct {
 var contextPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.+-]*$`)
 
 // ParseConfig strictly reads a binding's container config and the
-// provider's settings in it.
+// provider's settings in it. Its refusal is an *extension.ConfigError naming
+// what is wrong.
 func ParseConfig(raw json.RawMessage) (extension.ContainerConfig, Settings, error) {
 	cfg, err := extension.ParseContainerConfig(raw)
 	if err != nil {
 		return extension.ContainerConfig{}, Settings{}, err
 	}
 	var s Settings
-	if len(bytes.TrimSpace(cfg.Provider)) == 0 {
-		return extension.ContainerConfig{}, Settings{}, errors.New(`the docker provider needs "provider": {"context": "<docker context>"}`)
+	ce := &extension.ConfigError{}
+	if err := extension.DecodeConfig(cfg.Provider, &s); err != nil {
+		ce.Merge("/provider", &extension.ConfigError{Diagnostics: extension.ConfigDiagnostics(err)})
+	} else if !contextPattern.MatchString(s.Context) {
+		ce.Add("/provider/context", "invalid_context", "provider.context must be the name of a Docker CLI context, as docker context ls lists them")
 	}
-	dec := json.NewDecoder(bytes.NewReader(cfg.Provider))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&s); err != nil || dec.More() {
-		return extension.ContainerConfig{}, Settings{}, errors.New(`the docker provider's settings are {"context": "<docker context>"}`)
-	}
-	if !contextPattern.MatchString(s.Context) {
-		return extension.ContainerConfig{}, Settings{}, fmt.Errorf("docker context %q is not a context name", s.Context)
+	if err := ce.Err(); err != nil {
+		return extension.ContainerConfig{}, Settings{}, err
 	}
 	return cfg, s, nil
 }

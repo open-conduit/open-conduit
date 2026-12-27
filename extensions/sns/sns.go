@@ -64,22 +64,23 @@ type Settings struct {
 }
 
 // ParseSettings parses and checks an entry's config against the secret
-// names it may resolve (nil skips that check).
+// names it may resolve (nil skips that check). Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseSettings(raw json.RawMessage, secrets []string) (Settings, error) {
 	var s Settings
-	if err := strictJSON(raw, &s); err != nil {
+	if err := extension.DecodeConfig(raw, &s); err != nil {
 		return s, err
 	}
+	ce := &extension.ConfigError{}
 	if s.Scope == "" {
-		return s, errors.New("an sns entry needs its scope")
+		ce.Add("/scope", "missing_scope", "scope must be the scope the entry is in")
 	}
 	if s.WebhookSecret == "" {
-		return s, errors.New("an sns entry needs webhook_secret")
+		ce.Add("/webhook_secret", "missing_webhook_secret", "webhook_secret must name one of the entry's secret_names, any long random value that its URL's token is derived from")
+	} else if secrets != nil && !slices.Contains(secrets, s.WebhookSecret) {
+		ce.Add("/webhook_secret", "secret_not_selected", "webhook_secret must be one of the entry's secret_names")
 	}
-	if secrets != nil && !slices.Contains(secrets, s.WebhookSecret) {
-		return s, errors.New("webhook_secret must be one of the entry's secret_names")
-	}
-	return s, nil
+	return s, ce.Err()
 }
 
 func strictJSON(raw json.RawMessage, v any) error {

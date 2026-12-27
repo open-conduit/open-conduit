@@ -105,9 +105,9 @@ func ParseArtifactLocation(location string) (S3Config, error) {
 			return S3Config{}, fmt.Errorf("an s3 artifact location takes region and endpoint, once each: %w", storage.ErrInvalid)
 		}
 	}
-	c, err := S3Config{Bucket: u.Host, Region: q.Get("region"), Prefix: strings.TrimPrefix(u.Path, "/"), Endpoint: q.Get("endpoint")}.checked()
-	if err != nil {
-		return c, fmt.Errorf("s3 artifact location: %v: %w", err, storage.ErrInvalid)
+	c, wrong := S3Config{Bucket: u.Host, Region: q.Get("region"), Prefix: strings.TrimPrefix(u.Path, "/"), Endpoint: q.Get("endpoint")}.checked()
+	if err := wrong.RefusedAs(errors.New("s3 artifact location")); err != nil {
+		return c, fmt.Errorf("%v: %w", err, storage.ErrInvalid)
 	}
 	return c, nil
 }

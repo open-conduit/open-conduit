@@ -132,11 +132,12 @@ func TestS3Config(t *testing.T) {
 	}
 }
 
-// A destination's refusal is about its config object, whose own pointer the host
-// puts before the path, so the path must not name the object again.
-func TestS3ConfigRefusalIsAtTheConfig(t *testing.T) {
+// A destination's refusal names the field within its config object, whose own
+// pointer the host puts before the path, so the path must not name the object
+// again.
+func TestS3ConfigRefusalIsAtTheField(t *testing.T) {
 	err := Build(Options{}).Validate(context.Background(), protocol.ValidateParams{Kind: protocol.ValidateBackupDestination, Type: S3Destination, Config: json.RawMessage(`{"bucket":"my-backups"}`)})
-	if ds := extension.ConfigDiagnostics(err); len(ds) != 1 || ds[0].Path != "" || ds[0].Code != "invalid_s3_destination" {
+	if ds := extension.ConfigDiagnostics(err); len(ds) != 1 || ds[0].Path != "/region" || ds[0].Code != "invalid_region" {
 		t.Fatalf("%+v (%v)", ds, err)
 	}
 }

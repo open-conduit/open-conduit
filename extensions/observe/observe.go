@@ -97,40 +97,42 @@ func strict(data json.RawMessage, v any) error {
 	return nil
 }
 
-// ParseConfig parses and checks an entry's config.
+// ParseConfig parses and checks an entry's config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseConfig(data json.RawMessage) (Config, error) {
 	var c Config
-	if err := strict(data, &c); err != nil {
+	if err := extension.DecodeConfig(data, &c); err != nil {
 		return c, err
 	}
+	ce := &extension.ConfigError{}
 	if len(c.Sources) == 0 {
-		return c, errors.New("sources: name at least one source")
+		ce.Add("/sources", "missing_sources", "sources must name at least one source")
 	}
 	seen := map[string]bool{}
 	for i, s := range c.Sources {
+		name := extension.ConfigPointer("sources", i, "name")
 		if !namePattern.MatchString(s.Name) {
-			return c, fmt.Errorf("sources/%d/name: %q is not a source name (lower case letters, digits, '.', '_' and '-', at most 64)", i, s.Name)
-		}
-		if seen[s.Name] {
-			return c, fmt.Errorf("sources/%d/name: %q is declared twice", i, s.Name)
+			ce.Add(name, "invalid_name", "a source name is lower case letters, digits, '.', '_' and '-', at most 64")
+		} else if seen[s.Name] {
+			ce.Add(name, "duplicate_name", "another source has this name; declare each source once")
 		}
 		seen[s.Name] = true
 		if len(s.Reporters) == 0 {
-			return c, fmt.Errorf("sources/%d/reporters: name at least one binding that may report for %s", i, s.Name)
+			ce.Add(extension.ConfigPointer("sources", i, "reporters"), "missing_reporters", "reporters must name at least one binding that may report for the source")
 		}
 		for j, r := range s.Reporters {
 			if r == "" || len(r) > 128 {
-				return c, fmt.Errorf("sources/%d/reporters/%d: not a binding name", i, j)
+				ce.Add(extension.ConfigPointer("sources", i, "reporters", j), "invalid_binding", "a reporter must be a binding name")
 			}
 		}
 	}
-	return c, nil
+	return c, ce.Err()
 }
 
 // ValidateExtension is the entry type's config validator.
 func ValidateExtension(config json.RawMessage, secretNames []string) error {
 	if len(secretNames) > 0 {
-		return errors.New("observe takes no secrets")
+		return extension.Invalid("", "takes_no_secrets", "an observe entry takes no secrets; remove its secret_names")
 	}
 	_, err := ParseConfig(config)
 	return err
@@ -142,14 +144,15 @@ type RouteConfig struct {
 	Source string `json:"source"`
 }
 
-// ParseRoute parses and checks a route's config.
+// ParseRoute parses and checks a route's config. Its refusal is an
+// *extension.ConfigError.
 func ParseRoute(data json.RawMessage) (RouteConfig, error) {
 	var r RouteConfig
-	if err := strict(data, &r); err != nil {
+	if err := extension.DecodeConfig(data, &r); err != nil {
 		return r, err
 	}
 	if !namePattern.MatchString(r.Source) {
-		return r, errors.New("source: name the source whose threads this route takes")
+		return r, extension.Invalid("/source", "invalid_name", "source must name the source whose threads this route takes")
 	}
 	return r, nil
 }

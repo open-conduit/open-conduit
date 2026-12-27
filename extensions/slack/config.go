@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // Type is the registered connection, extension and route handler name.
@@ -68,11 +70,19 @@ func strict(data []byte, out any) error {
 	return nil
 }
 
-// ParseConnection decodes and defaults connection config.
+// What a refused config is of, before what is wrong with it.
+var (
+	errConnection = errors.New("slack connection")
+	errExtension  = errors.New("slack extension")
+	errRoute      = errors.New("slack route")
+)
+
+// ParseConnection decodes and defaults connection config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseConnection(data []byte) (ConnectionConfig, error) {
 	var c ConnectionConfig
-	if err := strict(data, &c); err != nil {
-		return c, fmt.Errorf("slack connection: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return c, fmt.Errorf("%w: %w", errConnection, err)
 	}
 	if c.APIURL == "" {
 		c.APIURL = "https://slack.com/api"
@@ -80,7 +90,7 @@ func ParseConnection(data []byte) (ConnectionConfig, error) {
 	c.APIURL = strings.TrimRight(c.APIURL, "/")
 	u, err := url.Parse(c.APIURL)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
-		return c, errors.New("slack connection: api_url must be an http(s) URL without credentials")
+		return c, extension.Invalid("/api_url", "invalid_url", "api_url must be an http(s) URL without credentials").RefusedAs(errConnection)
 	}
 	return c, nil
 }
@@ -560,174 +570,209 @@ func validNamespace(ns string) bool {
 	return ns != "" && len(ns) <= 1024 && !strings.HasPrefix(ns, "core.") && !strings.ContainsAny(ns, " \t\r\n")
 }
 
-// ParseExtension decodes, validates and defaults an extension entry.
+// ParseExtension decodes, validates and defaults an extension entry. Its
+// refusal is an *extension.ConfigError naming every field that is wrong.
 func ParseExtension(data []byte, secretNames []string) (Settings, error) {
 	return parseSettings(data, secretNames, true)
 }
 
 func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settings, error) {
 	var c ExtensionConfig
-	var s Settings
-	if err := strict(data, &c); err != nil {
-		return s, fmt.Errorf("slack extension: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return Settings{}, fmt.Errorf("%w: %w", errExtension, err)
 	}
+	ce := &extension.ConfigError{}
+	s := Settings{Namespace: c.Namespace, Scope: c.Scope, Team: c.Team, SigningSecret: c.SigningSecret, Projection: c.Projection,
+		ChildRequests: c.ChildRequests, RequestMessages: c.RequestMessages != nil && c.RequestMessages.Enabled}
 	if !validNamespace(c.Namespace) {
-		return s, errors.New("slack extension: namespace must be a stable secret-free identifier outside core.*")
+		ce.Add("/namespace", "invalid_namespace", "namespace must be a stable secret-free identifier outside core.*")
 	}
 	if !idPattern.MatchString(c.Scope) {
-		return s, errors.New("slack extension: scope must be a scope id")
+		ce.Add("/scope", "invalid_scope", "scope must be a scope id")
 	}
 	if !slackIDPattern.MatchString(c.Team) {
-		return s, errors.New("slack extension: team must be a Slack team ID (T…)")
+		ce.Add("/team", "invalid_team", "team must be a Slack team ID (T…)")
 	}
-	var err error
-	if s.AdmitExternal, err = c.Admit.external(); err != nil {
-		return s, err
-	}
-	if dm := c.DirectMessages; dm != nil {
-		if dm.Anyone == (len(dm.Users) > 0) {
-			return s, errors.New("slack extension: direct_messages must list users or set anyone, not both")
-		}
-		if len(dm.Users) > 1000 {
-			return s, errors.New("slack extension: direct_messages users must list at most 1000 user IDs")
-		}
-		users := slices.Clone(dm.Users)
-		sort.Strings(users)
-		for i, u := range users {
-			if !slackIDPattern.MatchString(u) || !strings.HasPrefix(u, "U") && !strings.HasPrefix(u, "W") || i > 0 && users[i-1] == u {
-				return s, errors.New("slack extension: direct_messages users must be distinct Slack user IDs (U… or W…)")
-			}
-		}
-		s.DirectMessages, s.DMUsers, s.DMAnyone = true, users, dm.Anyone
-	}
-	if pc := c.Progress; pc != nil {
-		if len(pc.Stop) > 1000 {
-			return s, errors.New("slack extension: progress stop must list at most 1000 people")
-		}
-		var users []string
-		for _, r := range pc.Stop {
-			u, ok := strings.CutPrefix(r, "slack:")
-			if !ok || !slackIDPattern.MatchString(u) || !strings.HasPrefix(u, "U") && !strings.HasPrefix(u, "W") {
-				return s, fmt.Errorf("slack extension: progress stop entry %q must be slack:<user ID> (U… or W…)", r)
-			}
-			users = append(users, u)
-		}
-		sort.Strings(users)
-		if len(slices.Compact(slices.Clone(users))) != len(users) {
-			return s, errors.New("slack extension: progress stop lists a person more than once")
-		}
-		if len(users) > 0 && !pc.Enabled {
-			return s, errors.New("slack extension: progress stop needs progress enabled")
-		}
-		s.ProgressAfter = DefaultProgressAfter
-		if n := pc.AfterSeconds; n != nil {
-			if *n < 0 || *n > int(maxProgressAfter/time.Second) {
-				return s, fmt.Errorf("slack extension: progress after_seconds must be between 0 and %d", int(maxProgressAfter/time.Second))
-			}
-			if !pc.Enabled {
-				return s, errors.New("slack extension: progress after_seconds needs progress enabled")
-			}
-			s.ProgressAfter = time.Duration(*n) * time.Second
-		}
-		s.Progress, s.StopUsers = pc.Enabled, users
-	}
-	if fc := c.Feedback; fc != nil {
-		if len(fc.Bindings) > 1000 {
-			return s, errors.New("slack extension: feedback bindings must list at most 1000 bindings")
-		}
-		bindings := slices.Clone(fc.Bindings)
-		sort.Strings(bindings)
-		for i, b := range bindings {
-			if strings.TrimSpace(b) == "" || i > 0 && bindings[i-1] == b {
-				return s, errors.New("slack extension: feedback bindings must be distinct binding names")
-			}
-		}
-		if len(bindings) > 0 && !fc.Enabled {
-			return s, errors.New("slack extension: feedback bindings needs feedback enabled")
-		}
-		s.Feedback, s.FeedbackBindings = fc.Enabled, bindings
-	}
-	s.ChildRequests = c.ChildRequests
-	s.RequestMessages = c.RequestMessages != nil && c.RequestMessages.Enabled
-	if fr := c.FailureReplies; fr != nil {
-		if !fr.Enabled && (fr.Text != "" || len(fr.Reasons) > 0) {
-			return s, errors.New("slack extension: failure_replies text and reasons need failure_replies enabled")
-		}
-		if len(fr.Reasons) > 100 {
-			return s, errors.New("slack extension: failure_replies reasons must list at most 100 reasons")
-		}
-		s.FailureReplies, s.FailureText, s.FailureTexts = fr.Enabled, DefaultFailureText, map[string]string{}
-		if fr.Text != "" {
-			if !validFailureText(fr.Text) {
-				return s, fmt.Errorf("slack extension: failure_replies text must be 1-%d characters", maxFailureText)
-			}
-			s.FailureText = fr.Text
-		}
-		for reason, text := range fr.Reasons {
-			if !domain.ValidTurnStatus(reason) {
-				return s, fmt.Errorf("slack extension: failure_replies reason %q must be a reason code (a lower-case word, such as secret_unavailable)", reason)
-			}
-			if !validFailureText(text) {
-				return s, fmt.Errorf("slack extension: failure_replies text for %s must be 1-%d characters", reason, maxFailureText)
-			}
-			s.FailureTexts[reason] = text
-		}
-	}
-	if u := c.Uploads; u != nil {
-		s.Uploads, s.UploadMax = true, MaxUpload
-		if u.MaxBytes != 0 {
-			if u.MaxBytes < 1 || u.MaxBytes > MaxUpload {
-				return s, fmt.Errorf("slack extension: uploads max_bytes must be 1-%d", MaxUpload)
-			}
-			s.UploadMax = u.MaxBytes
-		}
-		if len(u.MediaTypes) == 0 || len(u.MediaTypes) > 100 {
-			return s, errors.New("slack extension: uploads media_types must list 1-100 media types (*/* accepts any)")
-		}
-		types := slices.Clone(u.MediaTypes)
-		sort.Strings(types)
-		for i, t := range types {
-			if !mediaTypePattern.MatchString(t) || strings.HasPrefix(t, "*/") && t != "*/*" || i > 0 && types[i-1] == t {
-				return s, fmt.Errorf("slack extension: uploads media_types must be distinct lower-case media types (image/png, image/* or */*), not %q", t)
-			}
-		}
-		s.UploadTypes = types
-	}
+	s.AdmitExternal = c.Admit.external(ce)
+	s.readPeople(ce, c)
+	s.readFailureReplies(ce, c.FailureReplies)
+	s.readUploads(ce, c.Uploads)
 	if len(c.Channels) > 100 || len(c.Channels) == 0 && !s.DirectMessages {
-		return s, errors.New("slack extension: channels must list 1-100 channel IDs (or none, with direct_messages)")
+		ce.Add("/channels", "invalid_channels", "channels must list 1-100 channel IDs (or none, with direct_messages)")
 	}
-	seen := map[string]bool{}
-	for _, ch := range c.Channels {
-		if !slackIDPattern.MatchString(ch) || IsDirect(ch) || seen[ch] {
-			return s, errors.New("slack extension: channels must be distinct Slack channel IDs (C… or G…)")
-		}
-		seen[ch] = true
-		s.Channels = append(s.Channels, ch)
-	}
-	sort.Strings(s.Channels)
-	s.Namespace, s.Scope, s.Team = c.Namespace, c.Scope, c.Team
-	s.SigningSecret, s.Projection = c.SigningSecret, c.Projection
+	s.Channels = sortedOnce(ce, "/channels", c.Channels, channelRule)
 	switch s.Projection.Format {
 	case "":
 		s.Projection.Format = FormatMarkdown
 	case FormatMarkdown, FormatMrkdwn:
 	default:
-		return s, errors.New("slack extension: projection format must be markdown or mrkdwn")
+		ce.Add("/projection/format", "unknown_format", "projection.format must be markdown or mrkdwn")
 	}
-	s.Start = c.Start
+	s.readStart(ce, c)
+	s.readTimes(ce, c)
+	s.readPosts(ce, c.Post)
+	s.readIdentities(ce, c.Identities)
+	s.Receiver = c.Receiver
+	switch s.Receiver {
+	case "":
+		s.Receiver = ReceiverSocket
+	case ReceiverSocket, ReceiverHTTP, ReceiverNone:
+	default:
+		ce.Add("/receiver", "unknown_receiver", "receiver must be socket, http or none")
+	}
+	if c.SigningSecret != "" && checkSecrets && !slices.Contains(secretNames, c.SigningSecret) {
+		ce.Add("/signing_secret", "secret_not_selected", "signing_secret must name a selected secret (secret_names)")
+	}
+	return s, ce.RefusedAs(errExtension)
+}
+
+// rule is what a list of the entry's config takes.
+type rule struct {
+	ok         func(string) bool
+	code, says string
+}
+
+var (
+	channelRule = rule{func(ch string) bool { return slackIDPattern.MatchString(ch) && !IsDirect(ch) }, "invalid_channel", "channels must be Slack channel IDs (C… or G…)"}
+	userRule    = rule{isUser, "invalid_user", "direct_messages.users must be Slack user IDs (U… or W…)"}
+	stopRule    = rule{func(r string) bool { u, ok := strings.CutPrefix(r, "slack:"); return ok && isUser(u) }, "invalid_user", "progress.stop must be slack:<user ID> (U… or W…)"}
+	namedRule   = rule{func(b string) bool { return strings.TrimSpace(b) != "" }, "empty_name", "a name must not be empty"}
+	mediaRule   = rule{func(t string) bool {
+		return mediaTypePattern.MatchString(t) && (!strings.HasPrefix(t, "*/") || t == "*/*")
+	}, "invalid_media_type", "uploads.media_types must be lower-case media types (image/png, image/* or */*)"}
+)
+
+func isUser(id string) bool {
+	return slackIDPattern.MatchString(id) && (strings.HasPrefix(id, "U") || strings.HasPrefix(id, "W"))
+}
+
+// sortedOnce is the list at path in order, and adds to ce each of its items
+// that breaks r or repeats an earlier one.
+func sortedOnce(ce *extension.ConfigError, path string, list []string, r rule) []string {
+	seen := map[string]bool{}
+	for i, v := range list {
+		if !r.ok(v) {
+			ce.Add(path+extension.ConfigPointer(i), r.code, r.says)
+		} else if seen[v] {
+			ce.Add(path+extension.ConfigPointer(i), "duplicate_item", "this is already in the list; list each once")
+		}
+		seen[v] = true
+	}
+	out := slices.Clone(list)
+	sort.Strings(out)
+	return out
+}
+
+// readPeople reads who may start Work by direct message, who may stop a run
+// from its progress message and whose replies ask for feedback.
+func (s *Settings) readPeople(ce *extension.ConfigError, c ExtensionConfig) {
+	if dm := c.DirectMessages; dm != nil {
+		if dm.Anyone == (len(dm.Users) > 0) {
+			ce.Add("/direct_messages", "users_or_anyone", "direct_messages must list users or set anyone, not both")
+		}
+		if len(dm.Users) > 1000 {
+			ce.Add("/direct_messages/users", "too_many_users", "direct_messages.users must list at most 1000 user IDs")
+		}
+		s.DirectMessages, s.DMAnyone = true, dm.Anyone
+		s.DMUsers = sortedOnce(ce, "/direct_messages/users", dm.Users, userRule)
+	}
+	if pc := c.Progress; pc != nil {
+		if len(pc.Stop) > 1000 {
+			ce.Add("/progress/stop", "too_many_users", "progress.stop must list at most 1000 people")
+		}
+		for _, r := range sortedOnce(ce, "/progress/stop", pc.Stop, stopRule) {
+			s.StopUsers = append(s.StopUsers, strings.TrimPrefix(r, "slack:"))
+		}
+		if len(pc.Stop) > 0 && !pc.Enabled {
+			ce.Add("/progress/stop", "progress_not_enabled", "progress.stop needs progress enabled")
+		}
+		s.ProgressAfter = DefaultProgressAfter
+		if n := pc.AfterSeconds; n != nil {
+			if *n < 0 || *n > int(maxProgressAfter/time.Second) {
+				ce.Add("/progress/after_seconds", "out_of_range", fmt.Sprintf("progress.after_seconds must be between 0 and %d", int(maxProgressAfter/time.Second)))
+			}
+			if !pc.Enabled {
+				ce.Add("/progress/after_seconds", "progress_not_enabled", "progress.after_seconds needs progress enabled")
+			}
+			s.ProgressAfter = time.Duration(*n) * time.Second
+		}
+		s.Progress = pc.Enabled
+	}
+	if fc := c.Feedback; fc != nil {
+		if len(fc.Bindings) > 1000 {
+			ce.Add("/feedback/bindings", "too_many_bindings", "feedback.bindings must list at most 1000 bindings")
+		}
+		if len(fc.Bindings) > 0 && !fc.Enabled {
+			ce.Add("/feedback/bindings", "feedback_not_enabled", "feedback.bindings needs feedback enabled")
+		}
+		s.Feedback, s.FeedbackBindings = fc.Enabled, sortedOnce(ce, "/feedback/bindings", fc.Bindings, namedRule)
+	}
+}
+
+// readFailureReplies reads the replies for failed runs.
+func (s *Settings) readFailureReplies(ce *extension.ConfigError, fr *FailureRepliesConfig) {
+	if fr == nil {
+		return
+	}
+	if !fr.Enabled && (fr.Text != "" || len(fr.Reasons) > 0) {
+		ce.Add("/failure_replies", "failure_replies_not_enabled", "failure_replies.text and reasons need failure_replies enabled")
+	}
+	if len(fr.Reasons) > 100 {
+		ce.Add("/failure_replies/reasons", "too_many_reasons", "failure_replies.reasons must list at most 100 reasons")
+	}
+	s.FailureReplies, s.FailureText, s.FailureTexts = fr.Enabled, DefaultFailureText, map[string]string{}
+	says := fmt.Sprintf("a failure reply must be 1-%d characters", maxFailureText)
+	if fr.Text != "" {
+		if !validFailureText(fr.Text) {
+			ce.Add("/failure_replies/text", "invalid_text", says)
+		}
+		s.FailureText = fr.Text
+	}
+	for _, reason := range slices.Sorted(maps.Keys(fr.Reasons)) {
+		at := extension.ConfigPointer("failure_replies", "reasons", reason)
+		if !domain.ValidTurnStatus(reason) {
+			ce.Add(at, "invalid_reason", "failure_replies.reasons is keyed by reason codes, each a lower-case word such as secret_unavailable")
+		}
+		if !validFailureText(fr.Reasons[reason]) {
+			ce.Add(at, "invalid_text", says)
+		}
+		s.FailureTexts[reason] = fr.Reasons[reason]
+	}
+}
+
+// readUploads reads what slack.upload accepts.
+func (s *Settings) readUploads(ce *extension.ConfigError, u *UploadsConfig) {
+	if u == nil {
+		return
+	}
+	s.Uploads, s.UploadMax = true, MaxUpload
+	if u.MaxBytes != 0 {
+		if u.MaxBytes < 1 || u.MaxBytes > MaxUpload {
+			ce.Add("/uploads/max_bytes", "out_of_range", fmt.Sprintf("uploads.max_bytes must be 1-%d", MaxUpload))
+		}
+		s.UploadMax = u.MaxBytes
+	}
+	if len(u.MediaTypes) == 0 || len(u.MediaTypes) > 100 {
+		ce.Add("/uploads/media_types", "invalid_media_types", "uploads.media_types must list 1-100 media types (*/* accepts any)")
+	}
+	s.UploadTypes = sortedOnce(ce, "/uploads/media_types", u.MediaTypes, mediaRule)
+}
+
+// readStart reads which messages start a conversation, and from when.
+func (s *Settings) readStart(ce *extension.ConfigError, c ExtensionConfig) {
+	s.Start, s.BotUser = c.Start, c.BotUserID
 	switch s.Start {
 	case "":
 		s.Start = StartAll
 	case StartAll, StartMention:
 	default:
-		return s, errors.New("slack extension: start must be all or mention")
+		ce.Add("/start", "unknown_start", "start must be all or mention")
 	}
 	if c.BotUserID != "" && !slackIDPattern.MatchString(c.BotUserID) {
-		return s, errors.New("slack extension: bot_user_id must be a Slack user ID (U…)")
+		ce.Add("/bot_user_id", "invalid_user", "bot_user_id must be a Slack user ID (U…)")
 	}
-	s.BotUser = c.BotUserID
 	if s.Start == StartMention && s.BotUser == "" {
-		return s, errors.New("slack extension: start mention needs bot_user_id")
+		ce.Add("/bot_user_id", "missing_bot_user", "start mention needs bot_user_id")
 	}
 	switch c.ClaimFrom {
 	case "", ClaimRegistration:
@@ -737,28 +782,33 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 	default:
 		t, err := time.Parse(time.RFC3339, c.ClaimFrom)
 		if err != nil {
-			return s, errors.New("slack extension: claim_from must be registration, all or an RFC 3339 time")
+			ce.Add("/claim_from", "invalid_time", "claim_from must be registration, all or an RFC 3339 time")
 		}
 		s.ClaimSince = t.UTC()
 	}
 	if c.EarlierDaemonStoppedAt != "" {
 		t, err := time.Parse(time.RFC3339, c.EarlierDaemonStoppedAt)
 		if err != nil {
-			return s, errors.New("slack extension: earlier_daemon_stopped_at must be an RFC 3339 time")
+			ce.Add("/earlier_daemon_stopped_at", "invalid_time", "earlier_daemon_stopped_at must be an RFC 3339 time")
 		}
 		s.EarlierStopped = t.UTC()
 	}
+}
+
+// readTimes reads how far back the entry looks and how often.
+func (s *Settings) readTimes(ce *extension.ConfigError, c ExtensionConfig) {
 	s.History = 336 * time.Hour
 	if c.HistoryHours != 0 {
 		if c.HistoryHours < 1 || c.HistoryHours > 24*90 {
-			return s, errors.New("slack extension: history_hours must be 1-2160")
+			ce.Add("/history_hours", "out_of_range", "history_hours must be 1-2160")
+		} else {
+			s.History = time.Duration(c.HistoryHours) * time.Hour
 		}
-		s.History = time.Duration(c.HistoryHours) * time.Hour
 	}
 	s.StartWindow = 24 * time.Hour
 	if c.StartWindowHours != 0 {
 		if c.StartWindowHours < 1 || time.Duration(c.StartWindowHours)*time.Hour > s.History {
-			return s, errors.New("slack extension: start_window_hours must be at least 1 and within history_hours")
+			ce.Add("/start_window_hours", "out_of_range", "start_window_hours must be at least 1 and within history_hours")
 		}
 		s.StartWindow = time.Duration(c.StartWindowHours) * time.Hour
 	}
@@ -768,130 +818,106 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 	s.Refresh = time.Hour
 	if c.RefreshMinutes != 0 {
 		if c.RefreshMinutes < 1 || c.RefreshMinutes > 24*60 {
-			return s, errors.New("slack extension: refresh_minutes must be 1-1440")
+			ce.Add("/refresh_minutes", "out_of_range", "refresh_minutes must be 1-1440")
 		}
 		s.Refresh = time.Duration(c.RefreshMinutes) * time.Minute
 	}
 	if c.ReconcileSeconds != 0 {
 		// A pass reads only the window, so a longer gap would never be read.
 		if c.ReconcileSeconds < 1 || c.ReconcileSeconds > 365*24*3600 || time.Duration(c.ReconcileSeconds)*time.Second > s.History {
-			return s, errors.New("slack extension: reconcile_seconds must be at least 1 and within history_hours")
+			ce.Add("/reconcile_seconds", "out_of_range", "reconcile_seconds must be at least 1 and within history_hours")
 		}
 		s.Reconcile = time.Duration(c.ReconcileSeconds) * time.Second
 	}
 	s.PageSize = 200
 	if c.HistoryPageSize != 0 {
 		if c.HistoryPageSize < 1 || c.HistoryPageSize > 200 {
-			return s, errors.New("slack extension: history_page_size must be 1-200")
+			ce.Add("/history_page_size", "out_of_range", "history_page_size must be 1-200")
 		}
 		s.PageSize = c.HistoryPageSize
 	}
-	if len(c.Post) > 100 {
-		return s, errors.New("slack extension: post must list at most 100 bindings")
+}
+
+// readPosts reads which bindings may post, where, and what a reply to a post
+// opens.
+func (s *Settings) readPosts(ce *extension.ConfigError, post []PostGrant) {
+	if len(post) > 100 {
+		ce.Add("/post", "too_many_bindings", "post must list at most 100 bindings")
 	}
-	for _, g := range c.Post {
+	for i, g := range post {
+		at := extension.ConfigPointer("post", i)
 		if !idPattern.MatchString(g.Binding) {
-			return s, errors.New("slack extension: each post entry must name a binding")
-		}
-		if _, dup := s.Post[g.Binding]; dup {
-			return s, fmt.Errorf("slack extension: post lists binding %s more than once", g.Binding)
+			ce.Add(at+"/binding", "invalid_binding", "each post entry must name a binding")
+		} else if _, dup := s.Post[g.Binding]; dup {
+			ce.Add(at+"/binding", "duplicate_binding", "another post entry names this binding; give each binding one")
 		}
 		if len(g.Channels) == 0 || len(g.Channels) > 100 {
-			return s, fmt.Errorf("slack extension: post for binding %s must list 1-100 channels", g.Binding)
+			ce.Add(at+"/channels", "invalid_channels", "a post entry must list 1-100 channels")
 		}
-		chs := slices.Clone(g.Channels)
-		sort.Strings(chs)
-		if len(slices.Compact(slices.Clone(chs))) != len(chs) {
-			return s, fmt.Errorf("slack extension: post for binding %s lists a channel more than once", g.Binding)
-		}
-		for _, ch := range chs {
-			if !s.Watches(ch) {
-				return s, fmt.Errorf("slack extension: post for binding %s names channel %q, which channels does not list; a posted thread's replies are only seen in a watched channel", g.Binding, ch)
-			}
-		}
+		watched := rule{s.Watches, "channel_not_watched", "the entry's channels doesn't list this channel; a posted thread's replies are only seen in a watched channel"}
 		if s.Post == nil {
 			s.Post = map[string][]string{}
 		}
-		s.Post[g.Binding] = chs
+		s.Post[g.Binding] = sortedOnce(ce, at+"/channels", g.Channels, watched)
 		if g.FollowUp != nil {
-			grants := slices.Clone(g.FollowUp.Grants)
-			sort.Strings(grants)
-			if len(grants) > 100 || len(slices.Compact(slices.Clone(grants))) != len(grants) {
-				return s, fmt.Errorf("slack extension: follow_up for binding %s must list at most 100 grants, each once", g.Binding)
-			}
-			for _, name := range grants {
-				if strings.TrimSpace(name) == "" {
-					return s, fmt.Errorf("slack extension: follow_up for binding %s names an empty grant", g.Binding)
-				}
+			if len(g.FollowUp.Grants) > 100 {
+				ce.Add(at+"/follow_up/grants", "too_many_grants", "follow_up.grants must list at most 100 grants")
 			}
 			if s.FollowUp == nil {
 				s.FollowUp = map[string][]string{}
 			}
-			s.FollowUp[g.Binding] = append([]string{}, grants...)
+			s.FollowUp[g.Binding] = append([]string{}, sortedOnce(ce, at+"/follow_up/grants", g.FollowUp.Grants, namedRule)...)
 		}
 	}
-	if len(c.Identities) > 100 {
-		return s, errors.New("slack extension: identities must list at most 100 bindings")
+}
+
+// readIdentities reads the names and icons bindings post under.
+func (s *Settings) readIdentities(ce *extension.ConfigError, ids []BindingIdentity) {
+	if len(ids) > 100 {
+		ce.Add("/identities", "too_many_bindings", "identities must list at most 100 bindings")
 	}
-	for _, id := range c.Identities {
+	for i, id := range ids {
+		at := extension.ConfigPointer("identities", i)
 		if !idPattern.MatchString(id.Binding) {
-			return s, errors.New("slack extension: each identities entry must name a binding")
+			ce.Add(at+"/binding", "invalid_binding", "each identities entry must name a binding")
+		} else if _, dup := s.Identities[id.Binding]; dup {
+			ce.Add(at+"/binding", "duplicate_binding", "another identities entry names this binding; give each binding one")
 		}
-		if _, dup := s.Identities[id.Binding]; dup {
-			return s, fmt.Errorf("slack extension: identities lists binding %s more than once", id.Binding)
-		}
-		if err := validIdentity(id); err != nil {
-			return s, fmt.Errorf("slack extension: identity for binding %s: %w", id.Binding, err)
-		}
+		ce.Merge(at, id.check())
 		if s.Identities == nil {
 			s.Identities = map[string]BindingIdentity{}
 		}
 		s.Identities[id.Binding] = id
 	}
-	s.Receiver = c.Receiver
-	switch s.Receiver {
-	case "":
-		s.Receiver = ReceiverSocket
-	case ReceiverSocket, ReceiverHTTP, ReceiverNone:
-	default:
-		return s, errors.New("slack extension: receiver must be socket, http or none")
-	}
-	if c.SigningSecret != "" && checkSecrets {
-		found := false
-		for _, n := range secretNames {
-			found = found || n == c.SigningSecret
-		}
-		if !found {
-			return s, errors.New("slack extension: signing_secret must name a selected secret")
-		}
-	}
-	return s, nil
 }
 
 func validFailureText(s string) bool {
 	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxFailureText
 }
 
-func validIdentity(id BindingIdentity) error {
+// check is what is wrong with the identity, each at its field's JSON pointer
+// within it.
+func (id BindingIdentity) check() *extension.ConfigError {
+	ce := &extension.ConfigError{}
 	if id.Username == "" && id.IconEmoji == "" && id.IconURL == "" {
-		return errors.New("set a username, an icon_emoji or an icon_url")
+		ce.Add("", "empty_identity", "set a username, an icon_emoji or an icon_url")
 	}
 	if id.Username != "" && (strings.TrimSpace(id.Username) != id.Username || len([]rune(id.Username)) > 80 || strings.ContainsAny(id.Username, "\r\n\t")) {
-		return errors.New("username must be 1-80 characters on one line, without surrounding spaces")
+		ce.Add("/username", "invalid_username", "username must be 1-80 characters on one line, without surrounding spaces")
 	}
 	if id.IconEmoji != "" && id.IconURL != "" {
-		return errors.New("set icon_emoji or icon_url, not both")
+		ce.Add("/icon_url", "conflicting_fields", "set icon_emoji or icon_url, not both")
 	}
 	if id.IconEmoji != "" && !emojiPattern.MatchString(id.IconEmoji) {
-		return errors.New("icon_emoji must be an emoji code between colons (:wrench:)")
+		ce.Add("/icon_emoji", "invalid_emoji", "icon_emoji must be an emoji code between colons (:wrench:)")
 	}
 	if id.IconURL != "" {
 		u, err := url.Parse(id.IconURL)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || len(id.IconURL) > 2000 {
-			return errors.New("icon_url must be an https URL without credentials")
+			ce.Add("/icon_url", "invalid_url", "icon_url must be an https URL without credentials")
 		}
 	}
-	return nil
+	return ce
 }
 
 // ValidateExtension is the config.Registry extension validator.
@@ -910,23 +936,19 @@ type RouteConfig struct {
 	DirectMessages bool     `json:"direct_messages,omitempty"`
 }
 
-// ParseRoute decodes and validates a route config.
+// ParseRoute decodes and validates a route config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseRoute(data []byte) (RouteConfig, error) {
 	var r RouteConfig
-	if err := strict(data, &r); err != nil {
-		return r, fmt.Errorf("slack route: %w", err)
+	if err := extension.DecodeConfig(data, &r); err != nil {
+		return r, fmt.Errorf("%w: %w", errRoute, err)
 	}
+	ce := &extension.ConfigError{}
 	if len(r.Channels) > 100 {
-		return r, errors.New("slack route: channels must list at most 100 channel IDs")
+		ce.Add("/channels", "too_many_channels", "channels must list at most 100 channel IDs")
 	}
-	seen := map[string]bool{}
-	for _, ch := range r.Channels {
-		if !slackIDPattern.MatchString(ch) || IsDirect(ch) || seen[ch] {
-			return r, errors.New("slack route: channels must be distinct Slack channel IDs (C… or G…)")
-		}
-		seen[ch] = true
-	}
-	return r, nil
+	sortedOnce(ce, "/channels", r.Channels, channelRule)
+	return r, ce.RefusedAs(errRoute)
 }
 
 // ValidateRoute is the config.Registry route-config validator.

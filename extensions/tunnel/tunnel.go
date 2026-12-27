@@ -8,7 +8,6 @@ package tunnel
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -89,41 +88,47 @@ func (p *Provider) Validate(raw json.RawMessage) error {
 	return err
 }
 
-// parse reads and checks a run's config for the provider's type.
+// parse reads and checks a run's config for the provider's type, which takes
+// only its own fields. Its refusal is extension.ErrTunnelConfig and an
+// *extension.ConfigError naming what is wrong.
 func (p *Provider) parse(raw json.RawMessage) (Config, error) {
-	var c Config
-	invalid := func(msg string) (Config, error) {
-		return c, fmt.Errorf("%w: %s", extension.ErrTunnelConfig, msg)
+	c := Config{Binary: p.kind}
+	refused := func(err error) (Config, error) {
+		return Config{}, fmt.Errorf("%w: %w", extension.ErrTunnelConfig, err)
 	}
-	fields := map[string]string{Ngrok: "binary and domain", Cloudflared: "binary, and name with hostname"}[p.kind]
-	if len(bytes.TrimSpace(raw)) > 0 {
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.DisallowUnknownFields()
-		if err := d.Decode(&c); err != nil {
-			return invalid("the " + p.kind + " tunnel config is an object of " + fields)
+	if p.kind == Ngrok {
+		var own struct {
+			Binary string `json:"binary"`
+			Domain string `json:"domain"`
 		}
+		if err := extension.DecodeConfig(raw, &own); err != nil {
+			return refused(err)
+		}
+		c.Domain = own.Domain
+		if own.Binary != "" {
+			c.Binary = own.Binary
+		}
+		return c, nil
 	}
-	switch p.kind {
-	case Ngrok:
-		if c.Name != "" || c.Hostname != "" {
-			return invalid("the ngrok tunnel config takes " + fields)
-		}
-		if c.Binary == "" {
-			c.Binary = "ngrok"
-		}
-	case Cloudflared:
-		if c.Domain != "" {
-			return invalid("the cloudflared tunnel config takes " + fields + " for a named tunnel")
-		}
-		if (c.Name == "") != (c.Hostname == "") {
-			return invalid("a named cloudflared tunnel needs both name and hostname")
-		}
-		if c.Hostname != "" && extension.CheckPublicURL(c.Hostname) != nil {
-			return invalid("a named cloudflared tunnel's hostname is its public https URL")
-		}
-		if c.Binary == "" {
-			c.Binary = "cloudflared"
-		}
+	var own struct {
+		Binary   string `json:"binary"`
+		Name     string `json:"name"`
+		Hostname string `json:"hostname"`
+	}
+	if err := extension.DecodeConfig(raw, &own); err != nil {
+		return refused(err)
+	}
+	switch {
+	case own.Name != "" && own.Hostname == "":
+		return refused(extension.Invalid("/hostname", "missing_hostname", "a named cloudflared tunnel needs both name and hostname; set hostname to its public https URL"))
+	case own.Name == "" && own.Hostname != "":
+		return refused(extension.Invalid("/name", "missing_name", "a named cloudflared tunnel needs both name and hostname; set name to the tunnel's name"))
+	case own.Hostname != "" && extension.CheckPublicURL(own.Hostname) != nil:
+		return refused(extension.Invalid("/hostname", "invalid_hostname", "a named cloudflared tunnel's hostname is its public https URL"))
+	}
+	c.Name, c.Hostname = own.Name, own.Hostname
+	if own.Binary != "" {
+		c.Binary = own.Binary
 	}
 	return c, nil
 }
