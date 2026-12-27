@@ -278,7 +278,7 @@ func (s *Scheduler) reportsOf(ctx context.Context, w domain.Work, fn func([]doma
 			var of struct {
 				Work string `json:"work"`
 			}
-			if a.Event.Type != domain.TypeChildEnded && a.Event.Type != domain.TypeChildReported || a.Erased != nil {
+			if !domain.IsChildNews(a.Event.Type) || a.Erased != nil {
 				continue
 			}
 			if json.Unmarshal(a.Event.Data.Data, &of) == nil && of.Work == string(w.ID) {

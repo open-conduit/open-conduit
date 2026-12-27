@@ -159,7 +159,7 @@ var builtinTools = map[string]builtinTool{
 		"correlation_key": keySchema,
 		"occurred_at":     map[string]any{"type": "string", "description": "RFC 3339."},
 	}, "required": []string{"type", "delivery_id"}})},
-	extension.CreateWork: {"Hand a task to another agent as child Work in this scope, of a kind your guidance lists. When it ends you receive a core.work.child.ended event with its result; wait for it after this call, never before.", schema(map[string]any{"type": "object", "properties": map[string]any{
+	extension.CreateWork: {"Hand a task to another agent as child Work in this scope, of a kind your guidance lists. When it ends you receive a core.work.child.ended event with its result, and if it fails and won't be tried again by itself, a core.work.child.failed event; wait for them after this call, never before.", schema(map[string]any{"type": "object", "properties": map[string]any{
 		"kind":             map[string]any{"type": "string", "description": "A kind of child Work your guidance lists; the host refuses any other."},
 		"id":               map[string]any{"type": "string"},
 		"correlation_keys": map[string]any{"type": "array", "items": keySchema},

@@ -14,6 +14,13 @@ const (
 	// answers for): an answer now, with more news or its end to come.
 	TypeChildReported   = "core.work.child.reported"
 	SchemaChildReported = "core.work.child.reported.v1"
+	// TypeChildFailed tells the parent that its child's run failed and that
+	// nothing will try it again unless somebody steps in. The child hasn't
+	// ended: it can still be retried, and then reports or ends as any other.
+	// It also ends a Wait for a child's end or report (IsChildNews), which
+	// may now never come.
+	TypeChildFailed   = "core.work.child.failed"
+	SchemaChildFailed = "core.work.child.failed.v1"
 	// TypeChildCancel records, on the child, that the Work that asked for
 	// it cancelled it (cancel_work), and why.
 	TypeChildCancel   = "core.work.child.cancel"
@@ -83,6 +90,16 @@ type ChildReported struct {
 	Result  json.RawMessage `json:"result"`
 }
 
+// ChildFailed is a TypeChildFailed Event's payload: which child's run failed,
+// the state the child is in (never terminal: it is still open), and what the
+// run's outcome says went wrong.
+type ChildFailed struct {
+	Work    string    `json:"work"`
+	Kind    string    `json:"kind"`
+	State   WorkState `json:"state"`
+	Summary string    `json:"summary,omitempty"`
+}
+
 // ResourceSettled is a TypeResourceSettled Event's payload: the grant and
 // access the Work asked for, the name it gave the instance ("" for the default
 // one), and how it went. Problem says why it isn't ready.
@@ -106,8 +123,10 @@ const (
 )
 
 // IsChildNews reports whether an Event type is one the host sends a parent
-// about its child: its end or a report.
-func IsChildNews(t string) bool { return t == TypeChildEnded || t == TypeChildReported }
+// about its child: its end, a report, or that it failed for good.
+func IsChildNews(t string) bool {
+	return t == TypeChildEnded || t == TypeChildReported || t == TypeChildFailed
+}
 
 // ChildCancel is a TypeChildCancel Event's payload: the parent that
 // cancelled the child, the execution of it that did, and the reason it

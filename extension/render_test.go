@@ -87,6 +87,19 @@ func TestRenderChildReported(t *testing.T) {
 	}
 }
 
+// A child's failure tells the asking agent what went wrong, that there is no
+// result and that the child hasn't ended.
+func TestRenderChildFailed(t *testing.T) {
+	e := domain.Event{Type: domain.TypeChildFailed, Data: domain.Payload{Schema: domain.SchemaChildFailed,
+		Data: []byte(`{"work":"child/1","kind":"agent.task.engineer","state":"ready","summary":"the sandbox couldn't be made"}`)}}
+	out := general(e)
+	for _, want := range []string{"### The agent.task.engineer Work you asked for (child/1) failed, and won't be tried again by itself\n", "Summary: the sandbox couldn't be made", "no result", "still open"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("the failure lacks %q:\n%s", want, out)
+		}
+	}
+}
+
 // Work's first turn reads what it was asked: an operator's context for Work
 // started through the management API, the asking agent's for a child. The
 // task is the context's task, else its body or text, under its title when it

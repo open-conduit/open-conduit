@@ -64,6 +64,8 @@ func hostNote(e domain.Event) string {
 		return childEndedNote(e)
 	case domain.TypeChildReported:
 		return childReportedNote(e)
+	case domain.TypeChildFailed:
+		return childFailedNote(e)
 	case "core.work.created":
 		return askedNote(e)
 	}
@@ -129,6 +131,19 @@ func childReportedNote(e domain.Event) string {
 		out += "\nSummary: " + strings.TrimSpace(c.Summary)
 	}
 	return out + "\n\nIts result:\n\n" + resultText(c.Result)
+}
+
+// childFailedNote tells the agent that the run of a child Work it asked for
+// failed and won't be tried again by itself: which one, what went wrong, and
+// that it is still open, so its answer may yet come.
+func childFailedNote(e domain.Event) string {
+	var c domain.ChildFailed
+	_ = json.Unmarshal(e.Data.Data, &c)
+	out := "### The " + c.Kind + " Work you asked for (" + c.Work + ") failed, and won't be tried again by itself"
+	if c.Summary != "" {
+		out += "\nSummary: " + strings.TrimSpace(c.Summary)
+	}
+	return out + "\n\nThis gives you no result. The Work is still open: if somebody retries it, you hear its answer or its end as usual, but don't count on that."
 }
 
 // resultText is a child's result as text: a string's own words, anything else

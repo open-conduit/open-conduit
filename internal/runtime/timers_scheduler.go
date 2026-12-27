@@ -157,7 +157,10 @@ func rejectExecutionTimeoutInTx(tx storage.Tx, now time.Time, event domain.Event
 	if err = returnInputsInTx(tx, x, state, nil, &retry); err != nil {
 		return err
 	}
-	return putJSON(tx, retryNamespace, identity(string(w.ID)), retry)
+	if err = putJSON(tx, retryNamespace, identity(string(w.ID)), retry); err != nil {
+		return err
+	}
+	return childFailedInTx(tx, now, x.ID)
 }
 
 // ProcessExecutionTimeout applies an accepted deadline Event under current

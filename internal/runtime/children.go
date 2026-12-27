@@ -148,6 +148,62 @@ func childReportedInTx(tx storage.Tx, now time.Time, x domain.Execution) error {
 	return err
 }
 
+// childFailedInTx tells a child's parent that the child's attempt failed and
+// that the runtime won't try it again by itself, in the transition that settles
+// that: a domain.TypeChildFailed Event on the parent's lineage key. The child
+// stays open for somebody to retry, so without it the parent would wait for an
+// end that may never come. The caller has made sure that no retry is due. A
+// child held for something the runtime carries on from by itself (a usage
+// limit, an outage, a missing secret, no capacity) never gets here, as that is
+// no failure of its run.
+//
+// Who is told is as for a report (childReportedInTx), and a child that has
+// ended told its parent so. The delivery identity is the attempt, so each is
+// told of once, and a retry that fails for good in its turn is told again. Like
+// a child's end it is a fact, accepted with the attempt's trigger as its
+// causation and charging no budget.
+func childFailedInTx(tx storage.Tx, now time.Time, attempt domain.ID) error {
+	x, err := tx.Execution(attempt)
+	if err != nil || x.State != domain.ExecutionFailed { // one an operator cancelled didn't fail
+		return err
+	}
+	child, err := tx.Work(x.WorkID)
+	if err != nil {
+		return err
+	}
+	if child.ParentID == "" || child.State.Terminal() {
+		return nil
+	}
+	parent, err := tx.Work(child.ParentID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	key := domain.LineageKey(parent.ID)
+	if parent.State.Terminal() || !slices.Contains(parent.CorrelationKeys, key) {
+		return nil
+	}
+	trigger, err := executionTriggerInTx(tx, x)
+	if err != nil {
+		return err
+	}
+	failed := domain.ChildFailed{Work: string(child.ID), Kind: child.Kind, State: child.State}
+	if x.Outcome != nil {
+		failed.Summary = x.Outcome.Summary
+	}
+	data, err := json.Marshal(failed)
+	if err != nil {
+		return err
+	}
+	delivery := "child-failed/" + string(x.ID)
+	e := domain.Event{ID: domain.ID("child-failed/" + identity(string(x.ID))), Type: domain.TypeChildFailed, Source: domain.LineageSource, DeliveryID: delivery,
+		CorrelationKey: &key, WorkID: parent.ID, CausationID: trigger, OccurredAt: now, ReceivedAt: now, Data: domain.Payload{Schema: domain.SchemaChildFailed, Data: data}}
+	_, _, err = AcceptInTx(tx, parent.ScopeID, e)
+	return err
+}
+
 // cancelledChild is what cancel_work returns: the child as it ended and
 // the Event recording why.
 type cancelledChild struct {
@@ -247,14 +303,13 @@ func (s *Scheduler) resultMissingInTx(tx storage.Tx, ref domain.LeaseRef, outcom
 }
 
 // CodeNoChildInProgress is the refusal code of a wait that only a child's
-// end could satisfy, declared by Work with no child that can still end.
+// news could satisfy, declared by Work with no child that can still send any.
 const CodeNoChildInProgress = "no_child_in_progress"
 
 // childEndReachableInTx refuses a wait that can never be satisfied because
 // it waits only for news of a child (every type it names is
-// domain.TypeChildEnded or domain.TypeChildReported) and no such Event can
-// come: the Work has no child that hasn't ended, and no child's end or
-// report of a type it names has arrived after the wait's
+// domain.IsChildNews) and no such Event can come: the Work has no child that
+// hasn't ended, and no news it asks for has arrived after the wait's
 // watermark for it to wake on; or the wait's keys leave out the Work's
 // lineage key, the only key a child's end arrives on. Declaring such a wait
 // would release the execution's authority and park the Work for good (a
@@ -287,7 +342,7 @@ func childEndReachableInTx(tx storage.Tx, w domain.Work, match domain.EventMatch
 		return err
 	}
 	for _, a := range arrived {
-		if domain.IsChildNews(a.Event.Type) && a.Event.Source == domain.LineageSource && slices.Contains(match.Types, a.Event.Type) {
+		if domain.IsChildNews(a.Event.Type) && a.Event.Source == domain.LineageSource && typesSelect(match.Types, a.Event) {
 			return nil
 		}
 	}

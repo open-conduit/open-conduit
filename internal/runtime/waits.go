@@ -626,15 +626,16 @@ func waitSelects(wait domain.Wait, a domain.AcceptedEvent) bool {
 	if !matched {
 		return false
 	}
-	if len(wait.Match.Types) == 0 {
-		return true
-	}
-	for _, typ := range wait.Match.Types {
-		if typ == a.Event.Type {
-			return true
-		}
-	}
-	return false
+	return len(wait.Match.Types) == 0 || typesSelect(wait.Match.Types, a.Event)
+}
+
+// typesSelect reports whether types, those a Wait names, ask for e. A Wait for a
+// child's end or report asks for the news that the child failed for good too,
+// whether or not it names it: what it waits for may never come after that, and
+// an agent that didn't know to ask would be left waiting.
+func typesSelect(types []string, e domain.Event) bool {
+	return slices.Contains(types, e.Type) ||
+		e.Type == domain.TypeChildFailed && e.Source == domain.LineageSource && slices.ContainsFunc(types, domain.IsChildNews)
 }
 func timeoutMatches(meta waitMetadata, a domain.AcceptedEvent) bool {
 	t := meta.Timer.Event

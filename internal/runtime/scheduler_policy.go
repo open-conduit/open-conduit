@@ -325,7 +325,8 @@ func (s *Scheduler) failureWithHintInTx(tx storage.Tx, x domain.Execution, resul
 			return er
 		}
 	}
-	if !state.Exhausted && retryable {
+	retried := !state.Exhausted && retryable
+	if retried {
 		var delay time.Duration
 		if hint != nil {
 			delay = hinted
@@ -349,6 +350,19 @@ func (s *Scheduler) failureWithHintInTx(tx storage.Tx, x domain.Execution, resul
 	}
 	if err = putJSON(tx, retryNamespace, identity(string(w.ID)), state); err != nil {
 		return err
+	}
+	if !retried && !state.Blocked {
+		// Standing Work isn't blocked, so what is queued starts it again.
+		queued, err := pendingInputs(tx, w.ID)
+		if err != nil {
+			return err
+		}
+		retried = len(queued) > 0
+	}
+	if !retried {
+		if err = childFailedInTx(tx, now, x.ID); err != nil {
+			return err
+		}
 	}
 	return s.turnEndedInTx(tx, x, now)
 }
