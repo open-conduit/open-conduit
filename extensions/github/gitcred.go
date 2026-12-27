@@ -16,8 +16,8 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 )
 
-// OpGitCredential is git's credential for the Work's repository, or one its
-// entry lets it read (read_repos), minted for the execution: the host asks for
+// OpGitCredential is git's credential for the Work's repository, or one that
+// read_repos lets its runs read, minted for the execution: the host asks for
 // it when the execution's git reaches the repository through the toolbelt's git
 // transport, and signs git's requests in with it. It is not an agent's tool,
 // and it answers only the host: agents run git and never see the token.
@@ -105,11 +105,11 @@ const dryRunPush = "this is a dry run, so nothing is pushed to GitHub"
 // host (and, when git sends one, the repository's path) with a token
 // limited to that repository, with contents: write and the write
 // permissions the execution's granted operations need (gitOpPermissions)
-// that the App's installation holds. A repository the entry's read_repos
-// lists gets one that can only read it, and has the host refuse its pushes;
-// so does an SSH address of one, with the URL to use instead. Any other URL
-// gets no credential, so git goes on to its next helper, and one on the same
-// host says what would give it one. The token is minted by
+// that the App's installation holds. A repository that read_repos lists for
+// it (readLists) gets one that can only read it, and has the host refuse its
+// pushes; so does an SSH address of one, with the URL to use instead. Any
+// other URL gets no credential, so git goes on to its next helper, and one on
+// the same host says what would give it one. The token is minted by
 // the connection the calling binding acts as (its own `github` connection,
 // else the entry's), the one RunEnvironment took the identity from. A
 // token connection has nothing to mint: its token crosses into the
@@ -228,40 +228,76 @@ func noAccess(err error) bool {
 	return IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusForbidden) || IsStatus(err, http.StatusUnprocessableEntity)
 }
 
-// readList is an entry and the repositories its runs may read besides its own.
+// readList is a repository the Work may use, and what a run on it may read
+// besides, as one entry lists it.
 type readList struct {
 	src   Source
 	repos []string
+	// entry names that entry for an operator, or the one to make where there
+	// is none.
+	entry string
 }
 
-// readLists are the entries whose read_repos the Work may use: its issue's or
-// PR's, else each of its scope's. The lists are the stored config's now
-// (currentSettings), not those the entries registered with, so a repository
-// taken off one is refused at the next git command and not at the next
-// restart. An entry the scope no longer has lists nothing.
+// readLists are the lists of read_repos the Work may use: its issue's or
+// PR's entry's, else those for each repository its scope registers or its
+// binding grants. They are the stored config's now (currentSettings), not
+// those the entries registered with, so a repository taken off one is refused
+// at the next git command and not at the next restart. An entry its scope no
+// longer has lists nothing.
+//
+// A repository only the binding grants has no entry in the scope, so its lists
+// are those of the entries that register it on the binding's connection, in
+// whichever scope they are: read_repos says what a run on the repository may
+// read, wherever the run was started. That gives the scope nothing its
+// operator couldn't, who can grant any repository the connection reaches.
 func (t *Tools) readLists(ctx context.Context, b *bound) ([]readList, error) {
-	entries := []Source{b.code}
+	uses := []Source{b.code}
 	if b.number == 0 && b.pull == 0 {
-		entries = t.scopeSources(b)
+		uses = t.scopeSources(b)
 	}
 	var out []readList
-	for _, src := range entries {
+	for _, src := range uses {
+		entries, listed := []Source{src}, len(out)
 		if src.grantedOnly() {
-			continue
+			entries = t.registering(src)
 		}
-		now, ok, err := currentSettings(ctx, t.o.Store, t.o.Now(), src.Settings)
-		if err != nil {
-			return nil, err
+		for _, e := range entries {
+			now, ok, err := currentSettings(ctx, t.o.Store, t.o.Now(), e.Settings)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			name := "the github entry for " + src.Settings.Repo
+			if e.Settings.Scope != string(b.work.ScopeID) {
+				name += " in project " + e.Settings.Scope
+			}
+			out = append(out, readList{src, now.ReadRepos, name})
 		}
-		if ok {
-			out = append(out, readList{src, now.ReadRepos})
+		if src.grantedOnly() && len(out) == listed {
+			out = append(out, readList{src, nil, "a github entry for " + src.Settings.Repo + " on connection " + src.Connection + " (there is none)"})
 		}
 	}
 	return out, nil
 }
 
-// findListed is the entry that lists repo, and repo as it lists it ("" when
-// none does).
+// registering are the entries, of any scope, that register the repository of
+// src, which only a binding grants, on the same connection.
+func (t *Tools) registering(src Source) []Source {
+	var out []Source
+	for _, s := range t.o.Sources() {
+		// An entry keeps the GitHub it registered with until a restart, though
+		// its connection may have moved to another.
+		if s.Connection == src.Connection && strings.EqualFold(s.Settings.Repo, src.Settings.Repo) && s.Client != nil && strings.EqualFold(s.Client.Host(), src.Client.Host()) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// findListed is the repository whose runs may read repo, and repo as it is
+// listed ("" when none may).
 func findListed(lists []readList, repo string) (Source, string) {
 	for _, l := range lists {
 		for _, r := range l.repos {
@@ -275,7 +311,7 @@ func findListed(lists []readList, repo string) (Source, string) {
 
 // unlisted says how git could be given a credential for path, a repository
 // none of lists has. It is "" for an address that names none, or one on
-// another host than the entries'.
+// another host than theirs.
 func unlisted(lists []readList, in gitCredentialInput, path string) string {
 	if !repoPattern.MatchString(path) {
 		return ""
@@ -283,13 +319,13 @@ func unlisted(lists []readList, in gitCredentialInput, path string) string {
 	var entries []string
 	for _, l := range lists {
 		if c := l.src.Client; c != nil && (in.Protocol == "https" && strings.EqualFold(in.Host, c.Host()) || in.Protocol == "ssh" && strings.EqualFold(in.Host, c.SSHHost())) {
-			entries = append(entries, l.src.Settings.Repo)
+			entries = append(entries, l.entry)
 		}
 	}
 	if len(entries) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%s isn't a repository this run may use. If it is private, an operator can let the run read it: install the GitHub App on it, and add %s to read_repos on the github entry for %s", path, path, strings.Join(entries, " or "))
+	return fmt.Sprintf("%s isn't a repository this run may use. If it is private, an operator can let the run read it: install the GitHub App on it, and add %s to read_repos on %s", path, path, strings.Join(entries, " or "))
 }
 
 // RunEnvironment is the run environment layer (extension.RunEnvironment)

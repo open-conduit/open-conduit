@@ -3,6 +3,11 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,10 +21,10 @@ import (
 	gh "github.com/open-conduit/open-conduit/extensions/github"
 )
 
-// lists applies a config in which the Work's entry has read_repos repos.
+// lists applies a config in which the lab's entry has read_repos repos.
 func (l *gitBotLab) lists(repos ...string) {
 	type x = map[string]any
-	data, _ := json.Marshal(x{"extensions": []x{{"type": gh.Type, "config": x{"namespace": l.work.CorrelationKeys[0].Source, "scope": "scope", "repo": "octo/widgets", "read_repos": repos}}}})
+	data, _ := json.Marshal(x{"extensions": []x{{"type": gh.Type, "config": x{"namespace": gitBotNS, "scope": "scope", "repo": "octo/widgets", "read_repos": repos}}}})
 	l.scope.Store(&domain.Scope{ID: "scope", Config: domain.Payload{Data: data}})
 }
 
@@ -44,14 +49,64 @@ func (l *gitBotLab) asked(repo, service string) (n int) {
 // how to list it; a public one is cloned in silence. An SSH address of
 // octo/shared-tools, which isn't octo/shared, still goes over SSH. Once
 // octo/shared is off the list, the same run's next fetch is refused.
+//
+// The same holds of a Slack thread's Work in another scope, whose binding
+// grants octo/widgets on the entry's connection and which has no entry.
 func TestGitBotReadsListedRepositories(t *testing.T) {
+	t.Run("the entry's scope", func(t *testing.T) {
+		readsListed(t, "the github entry for octo/widgets", func(root string) *gitBotLab { return newGitBotLab(t, root) })
+	})
+	t.Run("a binding's grant in another scope", func(t *testing.T) {
+		readsListed(t, "the github entry for octo/widgets in project scope", func(root string) *gitBotLab {
+			l := newGitBotLabAt(t, root, "", "example.com", domain.Work{ID: "work", ScopeID: "chat", CorrelationKeys: []domain.CorrelationKey{{Source: "slack/T1", ExternalID: "C1/1.0"}}})
+			l.connections.Store(readRun, "github")
+			l.resource = &extension.BindingResource{Provider: "git", Config: json.RawMessage(`{"repository":"` + l.remote + `","mode":"clone"}`)}
+			return l
+		})
+	})
+}
+
+// readRun is the execution readsListed runs git in.
+const readRun domain.ID = "read-1"
+
+// throughProxy is the address of a proxy that takes every connection to
+// address, so that git finds a lab's GitHub at a host that isn't loopback, and
+// nothing else.
+func throughProxy(t *testing.T, address string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		to, err := net.Dial("tcp", address)
+		if err != nil || r.Method != http.MethodConnect {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer to.Close()
+		w.WriteHeader(http.StatusOK)
+		from, buffered, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer from.Close()
+		go func() {
+			_, _ = io.Copy(to, buffered)
+			_ = to.Close()
+		}()
+		_, _ = io.Copy(from, to)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// readsListed is TestGitBotReadsListedRepositories in one lab, where a
+// repository is to be listed on entry.
+func readsListed(t *testing.T, entry string, lab func(root string) *gitBotLab) {
 	root, err := os.MkdirTemp("/tmp", "ocgr")
 	if err != nil {
 		t.Fatal(err)
 	}
 	root, _ = filepath.EvalSymlinks(root)
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
-	l := newGitBotLab(t, root)
+	l := lab(root)
 	if builtToolbelt() == "" {
 		t.Skip("cmd/os can't be built here")
 	}
@@ -76,8 +131,18 @@ func TestGitBotReadsListedRepositories(t *testing.T) {
 	// GitHub: each repository has a file named after it, and octo/widgets two
 	// submodules of octo/shared, one by each kind of address.
 	web := strings.TrimSuffix(l.remote, "octo/widgets.git")
-	ssh := "git@127.0.0.1:"
-	if !strings.HasPrefix(web, "https://127.0.0.1:") {
+	at, err := url.Parse(web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := at.Hostname()
+	ssh := "git@" + host + ":"
+	proxy := ""
+	switch host {
+	case "127.0.0.1":
+	case "example.com":
+		proxy = throughProxy(t, l.listener)
+	default:
 		t.Fatalf("GitHub is at %s", web)
 	}
 	heads := map[string]string{}
@@ -113,7 +178,7 @@ func TestGitBotReadsListedRepositories(t *testing.T) {
 
 	// The run: its toolbelt, the layer the extension gives it, and an ssh that
 	// serves GitHub's repositories and notes what it was asked.
-	const execution domain.ID = "read-1"
+	const execution = readRun
 	sshLog := filepath.Join(root, "ssh.log")
 	fakeSSH := filepath.Join(root, "bin", "fake-ssh")
 	if err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\necho \"$*\" >> '"+sshLog+"'\ncd '"+l.bare+"' && eval \"$2\"\n"), 0o755); err != nil {
@@ -123,12 +188,12 @@ func TestGitBotReadsListedRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	layer, err := l.tools.RunEnvironment(ctx, extension.RunEnvironmentRequest{Owner: extension.ResourceOwner{ScopeID: l.work.ScopeID, WorkID: l.work.ID, ExecutionID: execution}})
+	layer, err := l.tools.RunEnvironment(ctx, extension.RunEnvironmentRequest{Owner: extension.ResourceOwner{ScopeID: l.work.ScopeID, WorkID: l.work.ID, ExecutionID: execution}, Connection: l.authority(execution).Connection, Resource: l.resource})
 	if err != nil {
 		t.Fatal(err)
 	}
 	env := []string{"PATH=" + l.bin + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + root, "GIT_CONFIG_GLOBAL=" + l.gitconfig, "GIT_CONFIG_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0", "GIT_SSL_NO_VERIFY=1", "GIT_SSH_COMMAND=" + fakeSSH, "OS_ENDPOINT=" + endpoint, "OS_TOKEN_FILE=" + tokenFile}
+		"GIT_TERMINAL_PROMPT=0", "GIT_SSL_NO_VERIFY=1", "GIT_SSH_COMMAND=" + fakeSSH, "OS_ENDPOINT=" + endpoint, "OS_TOKEN_FILE=" + tokenFile, "https_proxy=" + proxy}
 	for k, v := range layer {
 		env = append(env, k+"="+v)
 	}
@@ -141,7 +206,7 @@ func TestGitBotReadsListedRepositories(t *testing.T) {
 	}
 
 	// Listed: both addresses, and submodules by both.
-	for name, address := range map[string]string{"https": web + "octo/shared.git", "scp": ssh + "octo/shared.git", "ssh": "ssh://git@127.0.0.1/octo/shared"} {
+	for name, address := range map[string]string{"https": web + "octo/shared.git", "scp": ssh + "octo/shared.git", "ssh": "ssh://git@" + host + "/octo/shared"} {
 		if out := must(env, "clone", "-q", address, filepath.Join(root, "clone-"+name)); out != "" {
 			t.Errorf("cloning %s: %s", address, out)
 		}
@@ -185,7 +250,7 @@ func TestGitBotReadsListedRepositories(t *testing.T) {
 	const hint = "isn't a repository this run may use. If it is private, an operator can let the run read it"
 	for _, name := range []string{"octo/other", "octo/shared-tools"} {
 		out, err := run(env, "clone", "-q", web+name+".git", filepath.Join(root, "none"))
-		if err == nil || !strings.Contains(out, "os: "+name+" "+hint) || !strings.Contains(out, "add "+name+" to read_repos on the github entry for octo/widgets") {
+		if err == nil || !strings.Contains(out, "os: "+name+" "+hint) || !strings.HasSuffix(out, "add "+name+" to read_repos on "+entry) {
 			t.Errorf("cloning %s: %v\n%s", name, err, out)
 		}
 	}
@@ -197,7 +262,7 @@ func TestGitBotReadsListedRepositories(t *testing.T) {
 		t.Errorf("cloning octo/shared-tools over SSH said: %s", out)
 	}
 	has("clone-tools/shared-tools")
-	if got := overSSH(); got != "git@127.0.0.1 git-upload-pack 'octo/shared-tools.git'\n" || l.asked("octo/shared-tools", "") != before {
+	if got := overSSH(); got != "git@"+host+" git-upload-pack 'octo/shared-tools.git'\n" || l.asked("octo/shared-tools", "") != before {
 		t.Errorf("octo/shared-tools' SSH address went to %q", got)
 	}
 

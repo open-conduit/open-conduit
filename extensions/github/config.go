@@ -344,8 +344,10 @@ type ExtensionConfig struct {
 	// may start in the repository; none by default.
 	Workflows []string `json:"workflows,omitempty"`
 	// ReadRepos are the other repositories (owner/name) git may fetch from in
-	// the runs of this entry's Work, with git "bot"; none by default, because
-	// someone who can start an agent here may not be allowed to see them.
+	// the runs of this entry's Work, and of Work in another scope whose binding
+	// grants the entry's repository on its connection, with git "bot"; none by
+	// default, because someone who can start an agent there may not be allowed
+	// to see them.
 	ReadRepos []string `json:"read_repos,omitempty"`
 }
 

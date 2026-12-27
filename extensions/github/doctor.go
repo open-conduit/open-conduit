@@ -215,7 +215,9 @@ func gitBotCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResu
 // repositories its runs may use and where each comes from: an entry of its
 // scope, or its own git resource on its `github` connection (granted.go).
 // Those an entry's read_repos lists are named as read only, for a binding
-// whose git signs in as the bot.
+// whose git signs in as the bot: its scope's entries', and those of the
+// entries elsewhere that register what its git resource grants
+// (Tools.readLists).
 // It warns about a binding whose git resource names a GitHub repository it
 // can't use: one on another host than its connection's, or one with no
 // `github` connection to act as and no entry registering it.
@@ -260,9 +262,11 @@ func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult
 			name := scope.ID + "/" + b.Name
 			repos := slices.Clone(entries)
 			registered := slices.ContainsFunc(entries, func(e string) bool { return strings.HasPrefix(strings.ToLower(e), strings.ToLower(resRepo)+" ") })
+			granted := false
 			switch {
 			case !cloned || registered:
 			case own && strings.EqualFold(host, resHost):
+				granted = true
 				repos = append(repos, resRepo+" (binding resource, as "+b.Connection+")")
 			case own:
 				warn("resource_other_host", fmt.Sprintf("%s: its git resource %s is on %s, but its connection %s reaches %s, so it gets no GitHub access to it", name, resRepo, resHost, b.Connection, host))
@@ -274,13 +278,23 @@ func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult
 			}
 			n++
 			if slices.Contains(b.Operations, OpGitCredential) {
-				for _, x := range scope.Entries {
-					s, err := ParseExtension(x.Config, x.SecretNames)
-					if x.Type != Type || err != nil || !own && !bots[x.Connection] || own && !bots[b.Connection] {
-						continue
-					}
-					for _, r := range s.ReadRepos {
-						repos = append(repos, r+" (read only, entry "+x.Name+")")
+				for _, in := range cfg.Scopes {
+					for _, x := range in.Entries {
+						s, err := ParseExtension(x.Config, x.SecretNames)
+						if x.Type != Type || err != nil {
+							continue
+						}
+						from := "entry " + x.Name
+						switch {
+						case in.ID == scope.ID && (own && bots[b.Connection] || !own && bots[x.Connection]):
+						case granted && bots[b.Connection] && x.Connection == b.Connection && strings.EqualFold(s.Repo, resRepo):
+							from += " in " + in.ID
+						default:
+							continue
+						}
+						for _, r := range s.ReadRepos {
+							repos = append(repos, r+" (read only, "+from+")")
+						}
 					}
 				}
 			}
