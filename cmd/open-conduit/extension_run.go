@@ -17,6 +17,7 @@ import (
 	claudecodeext "github.com/open-conduit/open-conduit/extensions/claudecode/pkg"
 	codexext "github.com/open-conduit/open-conduit/extensions/codex/pkg"
 	dockerext "github.com/open-conduit/open-conduit/extensions/docker/pkg"
+	emailext "github.com/open-conduit/open-conduit/extensions/email/pkg"
 	gitext "github.com/open-conduit/open-conduit/extensions/git/pkg"
 	githubext "github.com/open-conduit/open-conduit/extensions/github/pkg"
 	humanext "github.com/open-conduit/open-conduit/extensions/human/pkg"
@@ -69,6 +70,7 @@ var runnable = map[string]struct {
 	"antigravity":      {antigravityext.Main, antigravityext.Manifest, nil, true},
 	"docker":           {dockerext.Main, dockerext.Manifest, nil, true},
 	"git":              {gitext.Main, gitext.Manifest, nil, true},
+	"email":            {emailext.Main, emailext.Manifest, emailext.Playbooks, true},
 	"github":           {githubext.Main, githubext.Manifest, githubext.Playbooks, true},
 	"human":            {humanext.Main, humanext.Manifest, nil, true},
 	"introspection":    {introspectionext.Main, introspectionext.Manifest, introspectionext.Playbooks, true},

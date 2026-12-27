@@ -217,6 +217,15 @@ open-conduit config apply "$(open-conduit config path)"    # when the daemon is 
 
 See [Slack support](/open-conduit/workflows/slack/).
 
+### Take work by email
+
+```sh
+open-conduit init email                                    # asks for an address, its app password and whose mail to act on
+open-conduit config apply "$(open-conduit config path)"    # when the daemon is already running
+```
+
+See [Email](/open-conduit/workflows/email/), which says what your mail provider must allow.
+
 ## Useful to know
 
 - `init TYPE` adds one scope to the config and never replaces an existing scope without `--force`. `--dry-run` prints the result instead of saving it, `open-conduit init` lists the setups, and `open-conduit init TYPE --help` explains a setup's flags.
@@ -226,6 +235,6 @@ See [Slack support](/open-conduit/workflows/slack/).
 
 ## Next steps
 
-- Pick a workflow: [GitHub engineering](/open-conduit/workflows/github/), [Linear and Jira](/open-conduit/workflows/linear-jira/), [pull request review](/open-conduit/workflows/review-bot/), [Slack support](/open-conduit/workflows/slack/), [scheduled jobs](/open-conduit/workflows/scheduled-jobs/) or [introspection](/open-conduit/workflows/introspection/).
+- Pick a workflow: [GitHub engineering](/open-conduit/workflows/github/), [Linear and Jira](/open-conduit/workflows/linear-jira/), [pull request review](/open-conduit/workflows/review-bot/), [Slack support](/open-conduit/workflows/slack/), [email](/open-conduit/workflows/email/), [scheduled jobs](/open-conduit/workflows/scheduled-jobs/) or [introspection](/open-conduit/workflows/introspection/).
 - Or combine them: [fix red CI on main](/open-conduit/workflows/red-ci/), [Slack to PR](/open-conduit/workflows/slack-to-pr/), [dependency upgrades](/open-conduit/workflows/dependency-upgrades/) and [multi-repo changes](/open-conduit/workflows/multi-repo/).
 - Learn how [configuration and secrets](/open-conduit/guides/configuration/) work.
