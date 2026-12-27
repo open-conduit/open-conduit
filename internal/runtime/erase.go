@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -840,6 +841,7 @@ func (s *Scheduler) erasePages(ctx context.Context, r erasureRecord, events func
 	s.archiving.Lock()
 	defer s.archiving.Unlock()
 	var ids []domain.ID
+	sources := map[string]bool{}
 	if err = events(func(page []domain.AcceptedEvent) error {
 		var done []domain.ID
 		held := false
@@ -866,6 +868,7 @@ func (s *Scheduler) erasePages(ctx context.Context, r erasureRecord, events func
 						return err
 					}
 					done = append(done, id)
+					sources[e.Event.Source] = true
 					id = e.Event.CausationID
 				}
 			}
@@ -878,6 +881,11 @@ func (s *Scheduler) erasePages(ctx context.Context, r erasureRecord, events func
 	}); err != nil {
 		return unrouted, nil, err
 	}
+	for source := range sources {
+		if err = s.eraseStaged(ctx, source); err != nil {
+			return unrouted, nil, err
+		}
+	}
 	if eraser, ok := s.options.EventArchive.(storage.EventArchiveEraser); ok && len(ids) > 0 {
 		slices.Sort(ids)
 		archive = eraser.EraseEvents(ctx, slices.Compact(ids), r.By)
@@ -885,6 +893,70 @@ func (s *Scheduler) erasePages(ctx context.Context, r erasureRecord, events func
 		archive = storage.ErrUnsupported
 	}
 	return unrouted, archive, nil
+}
+
+// eraseStaged takes the content out of the items a scan of source staged before
+// their Events were erased, as staging one now leaves it out (contentSpent). A
+// scan that was cut off leaves them until the next one.
+func (s *Scheduler) eraseStaged(ctx context.Context, source string) error {
+	ns := sourceNamespace(extension.Source{Namespace: source})
+	erased := func(tx storage.Tx, value []byte) ([]byte, error) {
+		var o extension.Observation
+		if err := decodeStagedObservation(value, &o); err != nil {
+			return nil, err
+		}
+		if spent, err := contentSpent(tx, ns, o); err != nil || !spent {
+			return nil, err
+		}
+		o.Event = domain.ErasedEvent(o.Event)
+		next, err := json.Marshal(o)
+		if err != nil || bytes.Equal(next, value) {
+			return nil, err
+		}
+		return next, nil
+	}
+	var keys []string
+	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
+		keys = nil
+		rows, err := tx.List(ns, "stage/")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if next, err := erased(tx, row.Value); err != nil {
+				return err
+			} else if next != nil {
+				keys = append(keys, row.Key)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for piece := range slices.Chunk(keys, erasePage) {
+		if err := s.transact(ctx, nil, func(tx storage.Tx) error {
+			for _, key := range piece {
+				value, err := tx.Get(ns, key)
+				if errors.Is(err, storage.ErrNotFound) {
+					continue // the scan is done with it
+				}
+				if err != nil {
+					return err
+				}
+				if next, err := erased(tx, value); err != nil {
+					return err
+				} else if next != nil {
+					if err = tx.Put(ns, key, next); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // eraseRouteInTx takes what a route's handler said of an Event out of the

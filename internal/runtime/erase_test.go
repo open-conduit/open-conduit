@@ -382,6 +382,88 @@ func TestEraseLeavesTheWordNowhere(t *testing.T) {
 // unerasing is an archive that can't erase.
 type unerasing struct{ storage.EventArchive }
 
+// A scan keeps what it read until it has published it, and one whose host died
+// in between leaves that for the next. Erasing the Work takes the words out of
+// it, and neither what is left of that scan nor another one brings them back:
+// the item is as it was. One that has changed since is read as the news it is.
+func TestEraseTakesWhatACutOffScanLeft(t *testing.T) {
+	ctx := context.Background()
+	x := newEraseFixture(t)
+	source := extension.Source{Namespace: "fixture/account", ScopeID: "routing-scope"}
+	item := fixtureObservation(source, "mine", "v1")
+	item.Event.Data = domain.Payload{Schema: "fixture.said.v1", Data: []byte(`{"text":"` + erasedWord + `"}`)}
+	var others []extension.Observation
+	for i := range 250 {
+		others = append(others, fixtureObservation(source, fmt.Sprintf("item-%04d", i), "v1"))
+	}
+	scan := func(store storage.Store, id string, o ...extension.Observation) (runtime.ReconcileResult, error) {
+		r, err := runtime.NewIngress(store, x.f.Clock.Now, runtime.IngressOptions{})
+		x.must(err)
+		f := newFixtureIngress()
+		f.pages[""] = extension.Snapshot{ScanID: id, Checkpoint: id, Complete: true, Observations: o}
+		registerIngress(t, r, "account", source, f)
+		x.f.Clock.Advance(time.Hour)
+		return r.Reconcile(ctx, "account")
+	}
+	accepted := func(id domain.ID) (a domain.AcceptedEvent, ok bool) {
+		routingRead(t, x.f, func(tx storage.Tx) (err error) {
+			a, err = tx.Event(id)
+			if ok = err == nil; errors.Is(err, storage.ErrNotFound) {
+				err = nil
+			}
+			return err
+		})
+		return a, ok
+	}
+	host := &mortalStore{Store: x.db, left: 1000}
+	host.after = func() {
+		if _, ok := accepted(item.Event.ID); ok {
+			host.left = 0
+		}
+	}
+	_, _ = scan(host, "first", append([]extension.Observation{item}, others...)...) // more than one transaction publishes
+	x.must(x.d.Route(item.Event.ID))
+	work, _ := x.work("mine", "nothing")
+	staged := func() (n int) {
+		routingRead(t, x.f, func(tx storage.Tx) error {
+			rows, err := tx.List("core.ingress."+runtime.Identity(source.Namespace), "stage/")
+			n = len(rows)
+			return err
+		})
+		return n
+	}
+	if staged() == 0 || len(x.holding(erasedWord)) == 0 {
+		t.Fatal("the scan left nothing")
+	}
+	got, err := x.erase(work, false)
+	x.must(err)
+	if got.DoneAt.IsZero() {
+		t.Fatalf("the erasure isn't done: %+v", got)
+	}
+	if left := x.holding(erasedWord); len(left) > 0 {
+		t.Fatalf("the word is still in %v", left)
+	}
+	for _, id := range []string{"second", "third"} {
+		if result, err := scan(x.db, id, append([]extension.Observation{item}, others...)...); err != nil || !result.Complete {
+			t.Fatalf("the %s scan: %+v %v", id, result, err)
+		}
+		if left := x.holding(erasedWord); len(left) > 0 {
+			t.Fatalf("the %s scan brought the word back to %v", id, left)
+		}
+	}
+	if a, ok := accepted(item.Event.ID); !ok || a.Erased == nil {
+		t.Fatalf("the Event: %+v", a)
+	}
+	changed := item
+	changed.Version, changed.Event.ID, changed.Event.DeliveryID = "v2", "changed", "mine/v2"
+	if _, err = scan(x.db, "fourth", changed); err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := accepted("changed"); !ok || a.Erased != nil || !strings.Contains(string(a.Event.Data.Data), erasedWord) {
+		t.Fatalf("what the item says now wasn't taken in: %+v", a)
+	}
+}
+
 // A refusal says why, and nothing has changed: Work that hasn't ended, an
 // archive that can't erase, and an Event another Work holds too, which names
 // that Work and is erased once asked for.
