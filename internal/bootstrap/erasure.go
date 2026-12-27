@@ -169,7 +169,11 @@ func (d *daemon) erasePending(ctx context.Context, c *components) {
 		if e, err = c.scheduler.Erase(ctx, work); ctx.Err() != nil {
 			return
 		}
-		d.report("erasure", work, errorCode(err))
+		cause := ""
+		if err != nil {
+			cause = err.Error() // the log's alone: that the disk is full, say
+		}
+		d.report("erasure", work, errorCode(err), cause)
 		if done := err == nil && !e.DoneAt.IsZero(); !done {
 			left = true
 			d.log.Info("work not erased yet", "work", string(work), "waiting", strings.Join(e.Waiting, ","), "error", errorCode(err))

@@ -70,6 +70,8 @@ type Store struct {
 	// commits counts the transactions that changed the state. The file is
 	// owned by one process at a time, so they are every change.
 	commits storage.CommitSignal
+	// failedRewrite is Scrub's, in the writer's turn.
+	failedRewrite failedRewrite
 }
 
 // Commits implements storage.CommitNotifier.

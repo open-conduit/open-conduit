@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/storage"
@@ -105,6 +106,17 @@ var _ storage.Scrubber = (*Store)(nil)
 // older state. It keeps the writer meanwhile.
 const scrubWait = 1000
 
+// rewriteRetry is how long after a rewrite that failed Scrub tries another.
+// One holds up every write while it runs and needs room for two copies of the
+// database, so on a full disk it isn't tried by every pass over an erasure.
+const rewriteRetry = time.Hour
+
+// failedRewrite is the last rewrite that failed since the database was opened.
+type failedRewrite struct {
+	err error
+	at  time.Time
+}
+
 // Scrub implements storage.Scrubber. The rows are already overwritten, so what
 // is left is the WAL, whose frames hold the pages as they were: it is copied
 // into the database and cut to nothing, in the writer's turn.
@@ -116,9 +128,16 @@ func (s *Store) Scrub(ctx context.Context) error {
 			return 0, mapError(err)
 		}
 		if clean == 0 {
+			if last := s.failedRewrite; last.err != nil && time.Since(last.at) < rewriteRetry {
+				return 0, last.err
+			}
 			if err := s.rebuild(ctx); err != nil {
+				if ctx.Err() == nil { // a shutdown says nothing of the next try
+					s.failedRewrite = failedRewrite{err, time.Now()}
+				}
 				return 0, err
 			}
+			s.failedRewrite = failedRewrite{}
 			if _, err := s.db.ExecContext(ctx, "INSERT INTO metadata VALUES (?,'1') ON CONFLICT(key) DO NOTHING", scrubbedKey); err != nil {
 				return 0, mapError(err)
 			}

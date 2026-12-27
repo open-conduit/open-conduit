@@ -134,6 +134,46 @@ func TestScrubLeavesNothingInTheFiles(t *testing.T) {
 	}
 }
 
+// A rewrite that failed isn't tried again on the next Scrub, which would hold
+// up every write once more, but is once rewriteRetry has passed.
+func TestScrubLeavesAFailedRewriteAWhile(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := Open(ctx, filepath.Join(dir, "conduit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	run := func(q string) {
+		t.Helper()
+		if _, err := s.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("PRAGMA secure_delete=0")
+	run("DELETE FROM metadata WHERE key='" + scrubbedKey + "'")
+	putWords(t, s)
+	run("PRAGMA query_only=1") // which refuses the rewrite, as a full disk would
+	failed := s.Scrub(ctx)
+	if failed == nil || errors.Is(failed, storage.ErrTransient) {
+		t.Fatalf("a rewrite that can't be written: %v, want an error that isn't transient", failed)
+	}
+	run("PRAGMA query_only=0")
+	if err = s.Scrub(ctx); err == nil || err.Error() != failed.Error() {
+		t.Fatalf("straight after: %v, want the failure again: %v", err, failed)
+	}
+	if len(holding(t, dir, scrubWord)) == 0 {
+		t.Fatal("the rewrite ran again straight away")
+	}
+	s.failedRewrite.at = s.failedRewrite.at.Add(-rewriteRetry)
+	if err = s.Scrub(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := holding(t, dir, scrubWord); len(got) > 0 {
+		t.Fatalf("the word is still in %v", got)
+	}
+}
+
 // A reader on an older state keeps the WAL, so a Scrub says to try again, and
 // does once the reader has gone.
 func TestScrubWaitsForAnOlderReader(t *testing.T) {
