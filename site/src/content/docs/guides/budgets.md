@@ -107,13 +107,19 @@ An executor can't report these three units: a result that does is refused.
 
 Any other unit is what the executor reports. What counts as a cost is up to each executor:
 
-- Claude Code reports its cost in `usd` and the input plus output `tokens`.
+- Claude Code reports the input plus output `tokens`, and its cost in `usd` when the model has a price it can be worked out from ([other providers' models](../third-party-models/#what-a-turn-costs)).
 - Codex and Antigravity report the input plus output `tokens`.
 - Input `tokens` include those read from or written to a prompt cache, whichever executor reports them, so a long conversation uses many more than its new text.
 - The shell executor reports the command's wall time in `minutes`.
 - An installed executor can report any unit it likes, such as `usd`, `tokens`, `minutes` or `builds`, on its result's usage.
 
 A budget on a unit no executor reports never fills.
+
+### Turns with no cost
+
+Some turns give their tokens and no cost: every Codex and Antigravity turn, and a Claude Code turn on a model nobody lists a price for. A budget in `usd` adds nothing for them, so they never use it up. It doesn't hide them: `open-conduit spend` and the Spend page show how many **turns with no cost** each budget in dollars has had, beside what it has used.
+
+To limit those turns, add a budget in `tokens` or `turns` for the same Work.
 
 ## See what was spent
 
@@ -125,7 +131,9 @@ To see what one person has used of each limit they have, run `open-conduit spend
 
 To see what was expensive, `open-conduit spend --top 10` lists the ten Work and the ten runs that cost the most in that time, with the ID of each. The Spend page lists them too, and each links to its transcript. To have an agent look into them each week and say what would cost less, set up the [weekly cost review](../../workflows/spend-review/).
 
-A cost is the agent's own figure, not your provider's bill. **Pay as you go** is what turns on an API key cost. **Plan, at API prices** is what turns on a Claude or ChatGPT plan would have cost with a key. Nobody is charged that, so the two are never added together. Codex gives tokens and no cost. Turns that ran before you upgraded to a version with this command are under **Not known which**.
+A cost isn't your provider's bill. It is the agent's own figure or, for Claude Code on another provider's model, the turn's tokens at the prices that provider lists. **Pay as you go** is what turns on an API key cost. **Plan, at API prices** is what turns on a Claude or ChatGPT plan would have cost with a key. Nobody is charged that, so the two are never added together. Codex gives tokens and no cost. Turns that ran before you upgraded to a version with this command are under **Not known which**.
+
+**Claude Code's guesses are left out.** Open Conduit used to take Claude Code's own figure for every turn, and for a model it didn't know, that was worked out at another model's prices, sometimes many times too high. `spend` leaves out the cost of any such turn it finds in your history and says which days are affected. Those turns can't be priced now, because nothing recorded which provider ran them or what it charged then. A budget in `usd` that counted one keeps it until it resets, so if it is holding Work, release the hold or raise the limit until then.
 
 ## On a Claude or ChatGPT plan
 

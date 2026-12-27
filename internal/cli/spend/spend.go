@@ -79,8 +79,9 @@ type Total struct {
 	Input, Cached, Output  Count
 	Metered, Plan, Unknown Money
 	// Unpriced is how many of the turns on a key gave no cost, and NoCost how many
-	// of them all.
-	Unpriced, NoCost int
+	// of them all. Guessed is how many had one that was a guess, which is left out
+	// (guessed.go).
+	Unpriced, NoCost, Guessed int
 }
 
 func (t *Total) add(o Total) {
@@ -93,6 +94,7 @@ func (t *Total) add(o Total) {
 	t.Unknown.add(o.Unknown)
 	t.Unpriced += o.Unpriced
 	t.NoCost += o.NoCost
+	t.Guessed += o.Guessed
 }
 
 // Row is a model's total, or that of all of them.
@@ -140,6 +142,8 @@ type Report struct {
 	// Work and Runs are the ones that cost the most, the dearest first, when the
 	// daemon was asked for them.
 	Work, Runs []Item
+	// guessedDays are the days that have a turn whose cost was a guess.
+	guessedDays []string
 }
 
 // Window is the UTC days a report of the last so many days or months covers, today
@@ -159,9 +163,12 @@ func New(u client.UsageReport, months bool) Report {
 	all := map[string]Total{}
 	periods := map[string]map[string]Total{}
 	for _, d := range u.Days {
-		t, ok := totalOf(d.Attribution, d.Turns, d.Amounts)
+		t, ok := totalOf(d.Executor, d.Attribution, d.Turns, d.Amounts)
 		if !ok {
 			continue
+		}
+		if t.Guessed > 0 {
+			r.guessedDays = append(r.guessedDays, d.Day)
 		}
 		name, period := modelOf(d.Attribution, d.Executor), d.Day
 		if months {
@@ -200,6 +207,12 @@ func New(u client.UsageReport, months bool) Report {
 		i.ID, i.WorkID, i.Name, i.Run = x.RunID, x.WorkID, called(x.Title, x.Ref, x.Kind, x.WorkID, x.Erased), int(x.Attempt)
 		r.Runs = append(r.Runs, i)
 	}
+	// The daemon put them in order with the guesses in.
+	for _, items := range [][]Item{r.Work, r.Runs} {
+		if slices.ContainsFunc(items, func(i Item) bool { return i.Guessed > 0 }) {
+			slices.SortStableFunc(items, func(a, b Item) int { return a.Total.dearer(b.Total) })
+		}
+	}
 	return r
 }
 
@@ -207,7 +220,7 @@ func New(u client.UsageReport, months bool) Report {
 func item(uses []client.UsageUse) (i Item) {
 	models := map[string]Total{}
 	for _, u := range uses {
-		t, ok := totalOf(u.Attribution, u.Turns, u.Amounts)
+		t, ok := totalOf(u.Executor, u.Attribution, u.Turns, u.Amounts)
 		if !ok {
 			continue
 		}
@@ -241,20 +254,27 @@ func rows(models map[string]Total) []Row {
 	for name, t := range models {
 		out = append(out, Row{Model: name, Total: t})
 	}
-	cost := func(r Row) float64 { return r.Metered.USD + r.Plan.USD + r.Unknown.USD }
-	slices.SortFunc(out, func(a, b Row) int {
-		return cmp.Or(cmp.Compare(cost(b), cost(a)), cmp.Compare(b.Input+b.Output, a.Input+a.Output), strings.Compare(a.Model, b.Model))
-	})
+	slices.SortFunc(out, func(a, b Row) int { return cmp.Or(a.dearer(b.Total), strings.Compare(a.Model, b.Model)) })
 	return out
+}
+
+// dearer orders totals by their cost, the dearest first, then by their tokens.
+func (t Total) dearer(o Total) int {
+	cost := func(t Total) float64 { return t.Metered.USD + t.Plan.USD + t.Unknown.USD }
+	return cmp.Or(cmp.Compare(cost(o), cost(t)), cmp.Compare(o.Input+o.Output, t.Input+t.Output))
 }
 
 // totalOf is a row of the daemon's as a total. Use that is neither tokens nor
 // dollars, such as a shell command's minutes, isn't a model's.
-func totalOf(attribution map[string]string, turns int, amounts map[string]float64) (Total, bool) {
+func totalOf(executor string, attribution map[string]string, turns int, amounts map[string]float64) (Total, bool) {
 	t := Total{Turns: turns, Input: Count(amounts["input_tokens"]), Cached: Count(amounts["cached_tokens"]), Output: Count(amounts["output_tokens"])}
 	usd, priced := amounts["usd"]
 	if _, tokens := amounts["tokens"]; !tokens && !priced {
 		return Total{}, false
+	}
+	guess := priced && guessed(executor, attribution)
+	if guess {
+		usd, priced, t.Guessed = 0, false, turns
 	}
 	if !priced {
 		t.NoCost = turns
@@ -262,7 +282,7 @@ func totalOf(attribution map[string]string, turns int, amounts map[string]float6
 	cost := Money{USD: usd, Reported: priced}
 	switch attribution[extension.AttributionBilling] {
 	case extension.BillingMetered:
-		if t.Metered = cost; !priced {
+		if t.Metered = cost; !priced && !guess {
 			t.Unpriced = turns
 		}
 	case extension.BillingPlan:
@@ -302,6 +322,9 @@ func (r Report) Notes() []string {
 			turns = "turn"
 		}
 		out = append(out, fmt.Sprintf("%d %s on a key gave no price, so you pay more than the figure under %s.", n, turns, MeteredLabel))
+	}
+	if note := r.guessedNote(); note != "" {
+		out = append(out, note)
 	}
 	if n := r.Total.NoCost; n > 0 && len(r.Work) > 0 {
 		turns := "turns gave their"
