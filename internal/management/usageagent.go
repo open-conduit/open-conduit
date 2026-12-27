@@ -67,10 +67,14 @@ type usageTotal struct {
 // Answer is what the scopes used from one day to another (UsagePeriod), with the
 // top dearest Work and runs and, if byDay, each day's use.
 func (u UsageReader) Answer(ctx context.Context, scopes []string, from, to string, top int, byDay bool) (*UsageAnswer, error) {
-	r, err := u.report(ctx, from, to, top)
+	r, err := u.report(ctx, from, to, top, "")
 	if err != nil {
 		return nil, err
 	}
+	// Who has used how much of their own is for the people who run the daemon: an
+	// agent may put what it reads anywhere, and a person's name can be their email
+	// address.
+	r.Budgets = slices.DeleteFunc(r.Budgets, func(b usageBudget) bool { return b.Per == runtime.BudgetPerPerson })
 	// Use with neither a cost nor tokens, such as a shell command's minutes, is
 	// left out, as it is of the dearest Work.
 	r.Days = slices.DeleteFunc(r.Days, func(d usageDay) bool {

@@ -32,6 +32,11 @@ func (f *fake) UsageTop(_ context.Context, from, to string, n int) (client.Usage
 	return client.UsageReport{From: from, To: to, Days: f.usage, Budgets: f.budgets, Work: f.usageWork[:min(n, len(f.usageWork))], Runs: f.usageRuns[:min(n, len(f.usageRuns))]}, f.usageErr
 }
 
+func (f *fake) UsagePerson(_ context.Context, person string) (client.UsageReport, error) {
+	f.record("usage of " + person)
+	return client.UsageReport{Budgets: f.budgets}, f.usageErr
+}
+
 func (f *fake) works(q url.Values, with bool) client.Page[client.Work] {
 	states := map[string]bool{}
 	for _, s := range strings.Split(q.Get("state"), ",") {

@@ -77,6 +77,7 @@ func RuntimeCases() []RuntimeCase {
 		{"uncorrelated_and_terminal_successor", runtimeTerminal},
 		{"route_opened_successor", runtimeRouteSuccessor},
 		{"created_work_names_its_route", runtimeCreatingRoute},
+		{"created_work_names_who_asked", runtimeRequestedBy},
 		{"scope_route_inheritance", runtimeScopes},
 		{"unsupported_policy_explicit_fallback", runtimeFallback},
 		{"wait_event_registration_orders", runtimeWaitOrders},
@@ -464,6 +465,50 @@ func runtimeCreatingRoute(factory RuntimeFactory) error {
 		return err
 	}
 	return named(next, "succeeds")
+}
+
+// runtimeRequestedBy: Work a route created is asked for by whoever the route said,
+// and a successor by whoever its own route names or else by the same person, so
+// that carrying Work on never makes it nobody's.
+func runtimeRequestedBy(factory RuntimeFactory) error {
+	const next = runtimeWork + "/next"
+	for named, want := range map[string]string{"": "fixture:alice", "fixture:bob": "fixture:bob"} {
+		route := routeFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+			if in.Work == nil {
+				return extension.RouteDecision{Match: true, CreateID: runtimeWork, Kind: "fixture.work", RequestedBy: "fixture:alice"}, nil
+			}
+			return extension.RouteDecision{Match: true, Successor: true, CreateID: next, Kind: "fixture.work", RequestedBy: named,
+				AttachKeys: []domain.CorrelationKey{{Source: runtimeKey.Source, ExternalID: string(next)}}}, nil
+		})
+		f, ref, err := runtimeSeed(factory, RuntimeOptions{Routes: []RuntimeRoute{{Route: domain.Route{Name: "asked", ActivePolicy: "queue"}, Handler: route}}})
+		if err != nil {
+			return err
+		}
+		if err := f.Driver.Complete(ref); err != nil {
+			return err
+		}
+		if err := f.Driver.Accept(runtimeEvent(f, "reopened", &runtimeKey)); err != nil {
+			return err
+		}
+		if err := f.Driver.Route("reopened"); err != nil {
+			return err
+		}
+		if err := RuntimeRead(f, func(tx storage.Tx) error {
+			for id, want := range map[domain.ID]string{runtimeWork: "fixture:alice", next: want} {
+				w, err := tx.Work(id)
+				if err != nil {
+					return err
+				}
+				if w.RequestedBy != want {
+					return fmt.Errorf("work %s was asked for by %q, want %q", id, w.RequestedBy, want)
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // runtimeRouteSuccessor: a route may answer input for finished Work with

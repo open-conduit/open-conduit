@@ -39,37 +39,52 @@ import (
 // Crossing a budget's warning threshold or its max accepts a
 // core.budget.warning or core.budget.exceeded Event in the Work's scope,
 // once per ledger window and limit, which routes can act on.
+//
+// A budget on each person (#1933) counts what the Work each of them asked for
+// uses (domain.Work.RequestedBy), whichever scope it is in. Work nobody asked
+// for counts against none. A hold for it says so (Hold.Person), so that
+// whatever the person asked through can tell them.
 
 const (
 	budgetLedgerNamespace  = "core.budget.ledger"
 	budgetPendingNamespace = "core.budget.pending"
 	budgetPassNamespace    = "core.budget.pass"
+	// budgetPeopleNamespace names whom a budget on each person counts now
+	// (countedPerson): a ledger's key doesn't say whose it is.
+	budgetPeopleNamespace = "core.budget.people"
 	// HoldKindBudget marks a hold a budget placed.
 	HoldKindBudget = "budget"
 )
 
-// Budget scopes: per Work, per scope, or across every scope.
+// Budget scopes: per Work, per scope, per person who asks for Work, or across
+// every scope.
 const (
-	BudgetPerWork  = "work"
-	BudgetPerScope = "scope"
-	BudgetPerAll   = "all"
+	BudgetPerWork   = "work"
+	BudgetPerScope  = "scope"
+	BudgetPerPerson = "person"
+	BudgetPerAll    = "all"
 )
 
 // ErrBudgetHeld is a start refused because the Work is over a budget; the
 // Work has been held with the reason. It matches ErrNotEligible.
 var ErrBudgetHeld = fmt.Errorf("%w: over budget", ErrNotEligible)
 
-// Budget is one usage limit: at most Max of Unit per Work, per scope or
-// across every scope (Per), over the ledger's life ("" Period) or each UTC
-// "day", "week" (from Monday) or calendar "month". ScopeID narrows a per-Work or per-scope
-// budget to Work in one scope (config refuses it with Per all, whose one
+// Budget is one usage limit: at most Max of Unit per Work, per scope, per
+// person or across every scope (Per), over the ledger's life ("" Period) or
+// each UTC "day", "week" (from Monday) or calendar "month". ScopeID narrows any
+// but Per all to Work in one scope (config refuses it with that, whose one
 // ledger every scope shares);
-// with Per scope and no ScopeID every scope has its own ledger. WarnAt is
-// the fraction of Max that fires a warning (zero: none).
+// with Per scope and no ScopeID every scope has its own ledger, and with Per
+// person and no ScopeID a person has one for all they ask for anywhere. WarnAt
+// is the fraction of Max that fires a warning (zero: none).
 type Budget struct {
 	Unit, Per, Period string
 	ScopeID           domain.ID
-	Max, WarnAt       float64
+	// Person makes a budget Per person the one of that person
+	// (domain.Work.RequestedBy), in place of the one for each person with its
+	// Unit, Period and ScopeID.
+	Person      string
+	Max, WarnAt float64
 	// PinnedMax is the ceiling the daemon's policy sets on this ledger; zero
 	// is none. Max may be lower, when the config's own limit is stricter: a
 	// release passes that limit but never this one.
@@ -91,11 +106,12 @@ func overPinnedInTx(tx storage.Tx, now time.Time, budgets []Budget, w domain.Wor
 	if err := settleUsageInTx(tx, now, budgets); err != nil {
 		return false, err
 	}
-	for _, b := range budgets {
-		if b.PinnedMax <= 0 || !b.applies(w.ScopeID) {
+	c := chargedFor(w)
+	for _, b := range c.budgets(budgets) {
+		if b.PinnedMax <= 0 {
 			continue
 		}
-		l, err := ledgerInTx(tx, b.ledgerKey(w.ID, w.ScopeID, now))
+		l, err := ledgerInTx(tx, b.ledgerKey(c, now))
 		if err != nil {
 			return false, err
 		}
@@ -106,7 +122,38 @@ func overPinnedInTx(tx storage.Tx, now time.Time, budgets []Budget, w domain.Wor
 	return false, nil
 }
 
+// charged is whom a use counts against: the Work, its scope and the person who
+// asked for it, "" when nobody did.
+type charged struct {
+	work, scope domain.ID
+	person      string
+}
+
+func chargedFor(w domain.Work) charged { return charged{w.ID, w.ScopeID, w.RequestedBy} }
+
+// budgets are those of all that c's use counts against.
+func (c charged) budgets(all []Budget) []Budget {
+	var out []Budget
+	for _, b := range all {
+		if b.applies(c.scope) && (b.Per != BudgetPerPerson || b.isFor(c.person, all)) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 func (b Budget) applies(scope domain.ID) bool { return b.ScopeID == "" || b.ScopeID == scope }
+
+// isFor reports whether b, a budget Per person, is the one person has of all:
+// theirs by name, else the one for each person.
+func (b Budget) isFor(person string, all []Budget) bool {
+	if person == "" || b.Person != "" {
+		return domain.SamePerson(b.Person, person)
+	}
+	return !slices.ContainsFunc(all, func(o Budget) bool {
+		return o.Per == BudgetPerPerson && o.Unit == b.Unit && o.Period == b.Period && o.ScopeID == b.ScopeID && domain.SamePerson(o.Person, person)
+	})
+}
 
 // span is the ledger window a time falls in: when it began and when the next
 // one begins, both zero for a budget whose count never resets.
@@ -134,15 +181,71 @@ func (b Budget) window(at time.Time) string {
 	return b.Period + "-" + from.Format(time.DateOnly)
 }
 
-// ledgerKey is the ledger a charge to work in scope at a time lands in.
-func (b Budget) ledgerKey(work, scope domain.ID, at time.Time) string {
+// ledgerKey is the ledger a charge to c at a time lands in.
+func (b Budget) ledgerKey(c charged, at time.Time) string {
 	switch b.Per {
 	case BudgetPerWork:
-		return "work/" + identity(string(work)) + "/" + b.window(at)
+		return "work/" + identity(string(c.work)) + "/" + b.window(at)
 	case BudgetPerScope:
-		return "scope/" + identity(string(scope)) + "/" + b.window(at)
+		return "scope/" + identity(string(c.scope)) + "/" + b.window(at)
+	case BudgetPerPerson:
+		// A person's use in one scope is a count of its own.
+		return "person/" + identity(strings.ToLower(c.person), string(b.ScopeID)) + "/" + b.window(at)
 	}
 	return "all/" + b.window(at)
+}
+
+// countedPerson is somebody a budget on each person has counted: who they are,
+// and what their source calls them when it said.
+type countedPerson struct {
+	Person string `json:"person"`
+	Name   string `json:"name,omitempty"`
+}
+
+// peoplePrefix is where the people b counts in the window of at are kept.
+func (b Budget) peoplePrefix(at time.Time) string {
+	return b.window(at) + "/" + identity(string(b.ScopeID)) + "/"
+}
+
+// countPersonInTx keeps whom a charge to c counts against b, a budget Per
+// person. The first of a window drops those of the windows before it: who they
+// were is kept only for as long as it is shown.
+func (b Budget) countPersonInTx(tx storage.Tx, now time.Time, c charged) error {
+	key := b.peoplePrefix(now) + identity(strings.ToLower(c.person))
+	var was countedPerson
+	err := getJSON(tx, budgetPeopleNamespace, key, &was)
+	known := err == nil
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return err
+	}
+	next := countedPerson{Person: c.person, Name: was.Name}
+	w, err := tx.Work(c.work)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return err
+	}
+	// A display names its own source's people, and somebody else may have
+	// asked, such as an operator who claimed another's issue by hand.
+	if kind, _, _ := strings.Cut(c.person, ":"); w.Display != nil && strings.HasPrefix(w.Kind, kind+".") {
+		next.Name = cmp.Or(w.Display.Requester, next.Name)
+	}
+	if known && next == was {
+		return nil
+	}
+	if !known && b.Period != "" {
+		rows, err := tx.List(budgetPeopleNamespace, b.Period+"-")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if strings.HasPrefix(row.Key, b.window(now)+"/") {
+				continue
+			}
+			if err = tx.Delete(budgetPeopleNamespace, row.Key); err != nil {
+				return err
+			}
+		}
+	}
+	return putJSON(tx, budgetPeopleNamespace, key, next)
 }
 
 // Describe is the budget in words: "10 usd per Work per day".
@@ -156,13 +259,22 @@ func (b Budget) Describe() string {
 		if b.ScopeID != "" {
 			s += " (" + string(b.ScopeID) + ")"
 		}
+	case BudgetPerPerson:
+		s += " per person"
+		if b.ScopeID != "" {
+			s += " (" + string(b.ScopeID) + ")"
+		}
 	default:
 		s += " across every scope"
 	}
-	if b.Period != "" {
-		s += " per " + b.Period
+	return s + b.perPeriod()
+}
+
+func (b Budget) perPeriod() string {
+	if b.Period == "" {
+		return ""
 	}
-	return s
+	return " per " + b.Period
 }
 
 func formatAmount(v float64) string {
@@ -278,7 +390,15 @@ func settleUsageInTx(tx storage.Tx, now time.Time, budgets []Budget) error {
 		if err = json.Unmarshal(row.Value, &p); err != nil {
 			return err
 		}
-		if err = chargeInTx(tx, now, budgets, p.WorkID, p.ScopeID, p.Amounts); err != nil {
+		c := charged{work: p.WorkID, scope: p.ScopeID}
+		if slices.ContainsFunc(budgets, func(b Budget) bool { return b.Per == BudgetPerPerson }) {
+			w, err := tx.Work(p.WorkID)
+			if err != nil && !errors.Is(err, storage.ErrNotFound) {
+				return err
+			}
+			c.person = w.RequestedBy
+		}
+		if err = chargeInTx(tx, now, budgets, c, p.Amounts); err != nil {
 			return err
 		}
 		if err = tx.Delete(budgetPendingNamespace, row.Key); err != nil {
@@ -290,19 +410,22 @@ func settleUsageInTx(tx storage.Tx, now time.Time, budgets []Budget) error {
 
 // chargeInTx adds amounts to every ledger an applicable budget keeps and
 // accepts the events of the thresholds the charge crosses.
-func chargeInTx(tx storage.Tx, now time.Time, budgets []Budget, work, scope domain.ID, amounts map[string]float64) error {
+func chargeInTx(tx storage.Tx, now time.Time, budgets []Budget, c charged, amounts map[string]float64) error {
 	if len(amounts) == 0 {
 		return nil
 	}
+	budgets = c.budgets(budgets)
 	before := map[string]ledger{}
 	var keys []string
 	for _, b := range budgets {
-		if !b.applies(scope) {
-			continue
-		}
-		key := b.ledgerKey(work, scope, now)
+		key := b.ledgerKey(c, now)
 		if _, ok := before[key]; ok {
 			continue
+		}
+		if b.Per == BudgetPerPerson {
+			if err := b.countPersonInTx(tx, now, c); err != nil {
+				return err
+			}
 		}
 		l, err := ledgerInTx(tx, key)
 		if err != nil {
@@ -321,23 +444,20 @@ func chargeInTx(tx storage.Tx, now time.Time, budgets []Budget, work, scope doma
 		}
 	}
 	for _, b := range budgets {
-		if !b.applies(scope) {
-			continue
-		}
 		v, ok := amounts[b.Unit]
 		if !ok || v <= 0 {
 			continue
 		}
-		key := b.ledgerKey(work, scope, now)
+		key := b.ledgerKey(c, now)
 		used := before[key][b.Unit]
 		next := used + v
 		if b.WarnAt > 0 && used < b.Max*b.WarnAt && next >= b.Max*b.WarnAt && next < b.Max {
-			if err := budgetEventInTx(tx, now, "warning", b, key, next, work, scope); err != nil {
+			if err := budgetEventInTx(tx, now, "warning", b, key, next, c); err != nil {
 				return err
 			}
 		}
 		if used < b.Max && next >= b.Max {
-			if err := budgetEventInTx(tx, now, "exceeded", b, key, next, work, scope); err != nil {
+			if err := budgetEventInTx(tx, now, "exceeded", b, key, next, c); err != nil {
 				return err
 			}
 		}
@@ -346,7 +466,8 @@ func chargeInTx(tx storage.Tx, now time.Time, budgets []Budget, work, scope doma
 }
 
 // BudgetNotice is the data of a core.budget.warning or core.budget.exceeded
-// Event (schema core.budget.v1).
+// Event (schema core.budget.v1). It doesn't name the person whose budget it
+// is: the Event is no Work's, so erasing the Work would leave their name in it.
 type BudgetNotice struct {
 	Unit    string    `json:"unit"`
 	Per     string    `json:"per"`
@@ -364,14 +485,14 @@ type BudgetNotice struct {
 // budget's threshold was crossed. It names the Work in its data rather than
 // addressing it, so it never becomes the Work's own input. One per ledger
 // window, kind, limit and scope: raising the limit can fire it again.
-func budgetEventInTx(tx storage.Tx, now time.Time, kind string, b Budget, key string, used float64, work, scope domain.ID) error {
+func budgetEventInTx(tx storage.Tx, now time.Time, kind string, b Budget, key string, used float64, c charged) error {
 	window := key[strings.LastIndex(key, "/")+1:]
-	data, _ := json.Marshal(BudgetNotice{Unit: b.Unit, Per: b.Per, Period: b.Period, Window: window, Max: b.Max, WarnAt: b.WarnAt, Used: used, WorkID: work, ScopeID: scope, Budget: b.Describe()})
+	data, _ := json.Marshal(BudgetNotice{Unit: b.Unit, Per: b.Per, Period: b.Period, Window: window, Max: b.Max, WarnAt: b.WarnAt, Used: used, WorkID: c.work, ScopeID: c.scope, Budget: b.Describe()})
 	// The scope is part of the identity: a budget across every scope
 	// notifies each scope that crosses it, in that scope.
-	delivery := kind + "/" + identity(key, b.Unit, formatAmount(b.Max), string(scope))
+	delivery := kind + "/" + identity(key, b.Unit, formatAmount(b.Max), string(c.scope))
 	e := domain.Event{ID: domain.ID("budget-" + delivery), Type: "core.budget." + kind, Source: "core.budget", DeliveryID: delivery, OccurredAt: now, ReceivedAt: now, Data: domain.Payload{Schema: "core.budget.v1", Data: data}}
-	_, _, err := AcceptInTx(tx, scope, e)
+	_, _, err := AcceptInTx(tx, c.scope, e)
 	return err
 }
 
@@ -409,12 +530,10 @@ func admitBudgetInTx(tx storage.Tx, now time.Time, budgets []Budget, w domain.Wo
 	if err = settleUsageInTx(tx, now, budgets); err != nil {
 		return false, err
 	}
+	c := chargedFor(w)
 	var over []overBudget
-	for _, b := range budgets {
-		if !b.applies(w.ScopeID) {
-			continue
-		}
-		l, err := ledgerInTx(tx, b.ledgerKey(w.ID, w.ScopeID, now))
+	for _, b := range c.budgets(budgets) {
+		l, err := ledgerInTx(tx, b.ledgerKey(c, now))
 		if err != nil {
 			return false, err
 		}
@@ -430,7 +549,16 @@ func admitBudgetInTx(tx storage.Tx, now time.Time, budgets []Budget, w domain.Wo
 	if newAttempt {
 		counted["attempts"] = 1
 	}
-	return false, chargeInTx(tx, now, budgets, w.ID, w.ScopeID, counted)
+	return false, chargeInTx(tx, now, budgets, c, counted)
+}
+
+// PersonBudgetHold is what a budget hold says when a budget of the person who
+// asked for the Work (domain.Work.RequestedBy) is used up: that limit, as "50
+// usd per month", and when its count starts again, nil for one that never does.
+// The hold stays past then, as every budget hold does.
+type PersonBudgetHold struct {
+	Limit    string     `json:"limit"`
+	ResetsAt *time.Time `json:"resets_at,omitempty"`
 }
 
 // holdOverBudgetInTx holds Work over its budgets: a core.budget.held control
@@ -439,10 +567,26 @@ func admitBudgetInTx(tx storage.Tx, now time.Time, budgets []Budget, w domain.Wo
 // been (a limit lowered below what was already used crosses nothing).
 func holdOverBudgetInTx(tx storage.Tx, now time.Time, w domain.Work, over []overBudget) error {
 	sort.Slice(over, func(i, j int) bool { return over[i].Describe() < over[j].Describe() })
+	c := chargedFor(w)
 	var parts []string
+	var own *PersonBudgetHold
 	for _, o := range over {
-		parts = append(parts, fmt.Sprintf("%s %s used of %s", formatAmount(o.Used), o.Unit, o.Describe()))
-		if err := budgetEventInTx(tx, now, "exceeded", o.Budget, o.ledgerKey(w.ID, w.ScopeID, now), o.Used, w.ID, w.ScopeID); err != nil {
+		used := formatAmount(o.Used) + " " + o.Unit + " used"
+		if o.Per == BudgetPerPerson {
+			used += " by " + c.person
+			limit := formatAmount(o.Max) + " " + o.Unit + o.perPeriod()
+			if own == nil {
+				own = &PersonBudgetHold{Limit: limit}
+			} else {
+				own.Limit += " and " + limit
+			}
+			// With several, it is over one of them until the last starts again.
+			if _, to := o.span(now); !to.IsZero() && (own.ResetsAt == nil || to.After(*own.ResetsAt)) {
+				own.ResetsAt = &to
+			}
+		}
+		parts = append(parts, used+" of "+o.Describe())
+		if err := budgetEventInTx(tx, now, "exceeded", o.Budget, o.ledgerKey(c, now), o.Used, c); err != nil {
 			return err
 		}
 	}
@@ -463,7 +607,7 @@ func holdOverBudgetInTx(tx storage.Tx, now time.Time, w domain.Work, over []over
 	if err = tx.MarkRouted(accepted.Event.ID, "", "control"); err != nil {
 		return err
 	}
-	if err = putJSON(tx, holdNamespace, identity(string(w.ID)), Hold{EventID: accepted.Event.ID, Reason: reason, At: now.UTC(), Kind: HoldKindBudget}); err != nil {
+	if err = putJSON(tx, holdNamespace, identity(string(w.ID)), Hold{EventID: accepted.Event.ID, Reason: reason, At: now.UTC(), Kind: HoldKindBudget, Person: own}); err != nil {
 		return err
 	}
 	// Advance the revision, as an operator hold does, so views see it.
@@ -509,9 +653,12 @@ type BudgetUsage struct {
 }
 
 // BudgetCount is one of the counts a budget keeps: a Work's, a scope's (WorkID
-// is empty) or that of every scope (both are).
+// is empty), a person's (Person alone is set) or that of every scope (none is).
 type BudgetCount struct {
 	ScopeID, WorkID domain.ID
+	// Person is whose the count is (domain.Work.RequestedBy), and Name what
+	// their source calls them, when it said.
+	Person, Name string
 	// Display is what the Work is, in its source's words.
 	Display *domain.WorkDisplay
 	Used    float64
@@ -520,10 +667,47 @@ type BudgetCount struct {
 // budgetCounts is the most counts BudgetUsage gives of one budget.
 const budgetCounts = 10
 
+// peopleInTx are those b, a budget Per person, counts now: person alone, whether
+// or not they have used anything, or, for "", everybody it has counted and who
+// has it rather than a budget of their own.
+func (b Budget) peopleInTx(tx storage.Tx, now time.Time, all []Budget, person string) ([]BudgetCount, error) {
+	if person != "" {
+		var known countedPerson
+		err := getJSON(tx, budgetPeopleNamespace, b.peoplePrefix(now)+identity(strings.ToLower(person)), &known)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return nil, err
+		}
+		return []BudgetCount{{Person: cmp.Or(known.Person, person), Name: known.Name}}, nil
+	}
+	rows, err := tx.List(budgetPeopleNamespace, b.peoplePrefix(now))
+	if err != nil {
+		return nil, err
+	}
+	var out []BudgetCount
+	for _, row := range rows {
+		var p countedPerson
+		if err = json.Unmarshal(row.Value, &p); err != nil {
+			return nil, err
+		}
+		if b.isFor(p.Person, all) {
+			out = append(out, BudgetCount{Person: p.Person, Name: p.Name})
+		}
+	}
+	return out, nil
+}
+
+// SpansScopes reports whether one of the budget's counts takes in every scope's
+// use.
+func (b Budget) SpansScopes() bool {
+	return b.Per == BudgetPerAll || b.Per == BudgetPerPerson && b.ScopeID == ""
+}
+
 // Budgets reports how much of each budget is used, of the scopes sees allows:
-// a budget of another scope is left out. The count of one across every scope is
-// there whoever asks, so it is the caller's to withhold.
-func (s *Scheduler) Budgets(ctx context.Context, sees func(domain.ID) bool) (out []BudgetUsage, err error) {
+// a budget of another scope is left out. A count that takes in every scope
+// (SpansScopes) is there whoever asks, so it is the caller's to withhold. With
+// person it reports only the budgets that person has as one, each with their
+// count.
+func (s *Scheduler) Budgets(ctx context.Context, sees func(domain.ID) bool, person string) (out []BudgetUsage, err error) {
 	if len(s.options.Budgets) == 0 {
 		return nil, nil
 	}
@@ -542,7 +726,7 @@ func (s *Scheduler) Budgets(ctx context.Context, sees func(domain.ID) bool) (out
 			}
 		}
 		for _, b := range s.options.Budgets {
-			if b.ScopeID != "" && !sees(b.ScopeID) {
+			if b.ScopeID != "" && !sees(b.ScopeID) || person != "" && (b.Per != BudgetPerPerson || !b.isFor(person, s.options.Budgets)) {
 				continue
 			}
 			var counts []BudgetCount
@@ -565,18 +749,22 @@ func (s *Scheduler) Budgets(ctx context.Context, sees func(domain.ID) bool) (out
 						counts = append(counts, BudgetCount{ScopeID: sc.ID})
 					}
 				}
+			case BudgetPerPerson:
+				if counts, err = b.peopleInTx(tx, now, s.options.Budgets, cmp.Or(person, b.Person)); err != nil {
+					return err
+				}
 			default:
 				counts = []BudgetCount{{}}
 			}
 			for i := range counts {
-				l, err := ledgerInTx(tx, b.ledgerKey(counts[i].WorkID, counts[i].ScopeID, now))
+				l, err := ledgerInTx(tx, b.ledgerKey(charged{counts[i].WorkID, counts[i].ScopeID, counts[i].Person}, now))
 				if err != nil {
 					return err
 				}
 				counts[i].Used = l[b.Unit]
 			}
 			// A budget that keeps many counts names those with something in them.
-			if b.Per == BudgetPerWork || b.Per == BudgetPerScope && b.ScopeID == "" {
+			if b.Per == BudgetPerWork || b.Per == BudgetPerScope && b.ScopeID == "" || b.Per == BudgetPerPerson && cmp.Or(person, b.Person) == "" {
 				counts = slices.DeleteFunc(counts, func(c BudgetCount) bool { return c.Used <= 0 })
 			}
 			slices.SortStableFunc(counts, func(x, y BudgetCount) int { return cmp.Compare(y.Used, x.Used) })

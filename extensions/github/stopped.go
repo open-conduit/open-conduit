@@ -252,12 +252,76 @@ func mayWait(w domain.Work, xs []domain.Execution) bool {
 	return last == domain.ExecutionCancelled || last == domain.ExecutionParked
 }
 
-// settleWaits adds, to each of items that waits for a secret somebody has yet
-// to store (issue #1823), the comment that says so, where a run that failed on
-// it would have had one. It names the secret, as the config does: that is what
-// has to be stored, and a name the config chose holds no value or address. The
-// comment is one for the Work and the secret, so Work held again for the same
-// one says nothing more.
+// maxUnheld bounds the Work remembered between passes.
+const maxUnheld = 4096
+
+// mayBeOver reports whether the budget of the person who asked for w (#1933) may
+// be what keeps it from starting, as it can before its first attempt and after
+// any. A hold changes the Work, so the host is asked once for each revision that
+// has none.
+func (p *Projector) mayBeOver(w domain.Work) bool {
+	was, asked := p.unheld[w.ID]
+	return p.o.Hold != nil && w.State == domain.WorkReady && w.RequestedBy != "" && !(asked && was == w.Revision)
+}
+
+// handedOn is the item for w, which has no issue or PR of its own here, on the one
+// whose Work handed it on: the person who asked for it asked there, so that is
+// where they are told their budget holds it. ok is false when there is nothing to
+// ask about, or nowhere to say it.
+func (p *Projector) handedOn(tx storage.Tx, w domain.Work) (item projected, ok bool, err error) {
+	if w.ParentID == "" || !p.mayBeOver(w) {
+		return projected{}, false, nil
+	}
+	number := 0
+	_, ok, err = storage.Ancestor(tx, w, func(a domain.Work) bool {
+		if n, own := ownPull(a, p.o.Settings.Namespace); own {
+			number = n
+		}
+		for _, k := range a.CorrelationKeys {
+			if n, _, issue := ParseIssueKey(k.ExternalID); issue && k.Source == p.o.Settings.Namespace && number == 0 {
+				number = n
+			}
+		}
+		return number != 0
+	})
+	return projected{work: w, number: number, pull: true, mayWait: true}, ok, err
+}
+
+// waitNotice is what a comment says of h, which holds w, and what the comment is
+// about, "" for a hold nobody is told of. Work held again for the same thing
+// says nothing more.
+//
+// A missing secret (issue #1823) is told where a run that failed on it would
+// have been. The notice names the secret, as the config does: that is what has to
+// be stored, and a name the config chose holds no value or address.
+//
+// The person whose own budget is used up (issue #1933) is told so, once for each
+// limit and time it is used up. How much the limit is isn't said: the repository
+// may be public.
+func waitNotice(h inproc.HoldStatus, w domain.Work) (about, body string) {
+	switch {
+	case h.Kind == inproc.HoldSecret:
+		return digest(h.Reason)[:16], h.Reason + WaitingNotice
+	case h.Kind == inproc.HoldBudget && h.ReasonCode == extension.ReasonPersonBudget:
+		body = OthersLimitNotice
+		if login, ok := strings.CutPrefix(w.RequestedBy, Type+":"); ok {
+			body = "@" + login + ", " + LimitNotice
+		}
+		return digest(h.ReasonCode, h.Detail, h.ResetsAt.UTC().Format(time.RFC3339))[:16], body
+	}
+	return "", ""
+}
+
+// LimitNotice follows a mention of the person whose own budget holds the Work
+// they asked for, and OthersLimitNotice says it of somebody GitHub doesn't know,
+// such as an operator who claimed the issue by hand.
+const (
+	LimitNotice       = "you've reached your own limit on what I can use for you, so I've put this on hold. Someone who runs me can let it go on, or raise your limit."
+	OthersLimitNotice = "Whoever asked me for this has reached their own limit on what I can use for them, so I've put it on hold. Someone who runs me can let it go on, or raise the limit."
+)
+
+// settleWaits adds, to each of items that waits for something its people are
+// told of (waitNotice), the comment that says so.
 func (p *Projector) settleWaits(ctx context.Context, items []projected, read pass, res *ProjectionResult, unsettled map[domain.ID]bool) {
 	if p.o.Hold == nil || !read.comments {
 		return
@@ -273,10 +337,18 @@ func (p *Projector) settleWaits(ctx context.Context, items []projected, read pas
 			unsettled[item.work.ID] = true
 			continue
 		}
-		if !held || h.Kind != inproc.HoldSecret || h.At.Before(read.commented) {
+		about, body := "", ""
+		if held {
+			about, body = waitNotice(h, item.work)
+		}
+		if body == "" || h.At.Before(read.commented) {
+			if len(p.unheld) >= maxUnheld || p.unheld == nil {
+				p.unheld = map[domain.ID]domain.Revision{}
+			}
+			p.unheld[item.work.ID] = item.work.Revision
 			continue
 		}
-		item.intents = append(item.intents, Intent{ID: waitingPrefix + string(item.work.ID) + "/" + digest(h.Reason)[:16], Work: item.work.ID, Number: item.number, Body: h.Reason + WaitingNotice, Durable: true, Derived: true, Waiting: true})
+		item.intents = append(item.intents, Intent{ID: waitingPrefix + string(item.work.ID) + "/" + about, Work: item.work.ID, Number: item.number, Body: body, Durable: true, Derived: true, Waiting: true})
 	}
 }
 
@@ -284,11 +356,8 @@ func (p *Projector) settleWaits(ctx context.Context, items []projected, read pas
 // since, or waits for what it no longer does, so that saying so now would be
 // wrong.
 func (p *Projector) overtaken(ctx context.Context, in Intent) (bool, error) {
-	if in.Waiting && p.o.Hold != nil {
-		h, held, err := p.o.Hold(ctx, in.Work)
-		return !held || h.Kind != inproc.HoldSecret || h.Reason+WaitingNotice != in.Body, err
-	}
-	if in.Stopped == "" {
+	waiting := in.Waiting && p.o.Hold != nil
+	if !waiting && in.Stopped == "" {
 		return false, nil
 	}
 	var w domain.Work
@@ -298,6 +367,11 @@ func (p *Projector) overtaken(ctx context.Context, in Intent) (bool, error) {
 		return err
 	}); err != nil {
 		return false, err
+	}
+	if waiting {
+		h, held, err := p.o.Hold(ctx, in.Work)
+		_, body := waitNotice(h, w)
+		return !held || body != in.Body, err
 	}
 	stopped, _, err := p.stopped(ctx, w, in.Stopped)
 	return !stopped, err

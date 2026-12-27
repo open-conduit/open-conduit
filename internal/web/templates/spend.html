@@ -2,8 +2,8 @@
 
 {{define "content"}}{{$d := .Data}}
 <div class="page spend">
-  <header class="page-head"><div><h1>Spend</h1>
-    <p class="page-sub">What the agents used from {{$d.From}} to {{$d.To}}, in UTC days.</p>
+  <header class="page-head"><div><h1>{{if $d.Person}}Spend by {{$d.Person}}{{else}}Spend{{end}}</h1>
+    <p class="page-sub">{{if $d.Person}}What the Work they asked for has used of their own limits. <a href="/spend">Everyone's spend</a>{{else}}What the agents used from {{$d.From}} to {{$d.To}}, in UTC days.{{end}}</p>
   </div></header>
   {{- if .Page.GroupTabs}}{{template "group-tabs" .Page}}{{end}}
   {{- with $d.Budgets}}
@@ -12,13 +12,16 @@
   {{- range $b := .}}
   <tbody role="rowgroup">
   {{- range $i, $c := $b.Rows}}
-    <tr role="row">{{if eq $i 0}}<th role="rowheader" scope="rowgroup" rowspan="{{len $b.Rows}}">{{$b.Limit}}</th>{{end}}<td role="cell" data-label="For"><div>{{if $c.WorkID}}<a href="{{workHref $c.WorkID 0}}">{{$c.For}}</a>{{else}}{{$c.For}}{{end}}</div></td><td role="cell" class="num{{if eq $c.Used "–"}} is-none{{end}}" data-label="Used"><div>{{$c.Used}}</div></td><td role="cell" class="num{{if eq $c.Share "–"}} is-none{{end}}" data-label="Of limit"><div>{{$c.Share}}</div></td><td role="cell" data-label="Resets"><div>{{$b.Resets}}</div></td></tr>
+    <tr role="row">{{if eq $i 0}}<th role="rowheader" scope="rowgroup" rowspan="{{len $b.Rows}}">{{$b.Limit}}</th>{{end}}<td role="cell" data-label="For"><div>{{if $c.WorkID}}<a href="{{workHref $c.WorkID 0}}">{{$c.For}}</a>{{else if and $c.Person (not $d.Person)}}<a href="/spend?person={{$c.Person}}">{{$c.For}}</a>{{else}}{{$c.For}}{{end}}</div></td><td role="cell" class="num{{if eq $c.Used "–"}} is-none{{end}}" data-label="Used"><div>{{$c.Used}}</div></td><td role="cell" class="num{{if eq $c.Share "–"}} is-none{{end}}" data-label="Of limit"><div>{{$c.Share}}</div></td><td role="cell" data-label="Resets"><div>{{$b.Resets}}</div></td></tr>
   {{- end}}
   </tbody>
   {{- end}}
   </table>
   <div class="spend-notes">{{range $d.BudgetNotes}}<p class="note">{{.}}</p>{{end}}</div>
   {{- end}}
+  {{- if $d.Person}}{{if not (or $d.Budgets .Page.Err)}}
+  <div class="empty"><p>No budget is on this person's own use.</p></div>{{end}}
+  {{- else}}
   <nav class="tabs" aria-label="Period">
     <a href="/spend"{{if not $d.Months}} class="is-on" aria-current="page"{{end}}>Last 30 days</a>
     <a href="/spend?per=month"{{if $d.Months}} class="is-on" aria-current="page"{{end}}>Last 12 months</a>
@@ -56,6 +59,7 @@
   </tbody>
   {{- end}}
   </table>
+  {{- end}}
   {{- end}}
 </div>
 {{end}}

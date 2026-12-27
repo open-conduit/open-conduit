@@ -449,7 +449,7 @@ func TestProductionSchedulerStricterConfigBudgetIsReleased(t *testing.T) {
 // them.
 func budgetsUsed(t *testing.T, s *runtime.Scheduler, sees func(domain.ID) bool) string {
 	t.Helper()
-	budgets, err := s.Budgets(context.Background(), sees)
+	budgets, err := s.Budgets(context.Background(), sees, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,7 +541,7 @@ func TestBudgetResets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		budgets, err := s.Budgets(context.Background(), everyScope)
+		budgets, err := s.Budgets(context.Background(), everyScope, "")
 		if err != nil || len(budgets) != 4 || !budgets[3].ResetsAt.IsZero() {
 			t.Fatalf("at %s: %+v, %v", c.now, budgets, err)
 		}
@@ -620,7 +620,7 @@ func TestBudgetsNameTheMostUsed(t *testing.T) {
 		}
 	}
 	seedSchedulerWork(t, f, "not-started")
-	budgets, err := s.Budgets(context.Background(), everyScope)
+	budgets, err := s.Budgets(context.Background(), everyScope, "")
 	if err != nil || len(budgets) != 1 || len(budgets[0].Counts) != 10 || budgets[0].LeftOut != 2 || budgets[0].Counts[9].Used != 1 {
 		t.Fatalf("%+v, %v", budgets, err)
 	}

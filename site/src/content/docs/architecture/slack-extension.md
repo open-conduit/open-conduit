@@ -483,6 +483,9 @@ With `failure_replies` enabled, the extension does.
   The text is `reasons`' for that code, where `{resets_at}` is when the cause ends, or "when that changes" when it isn't known.
   With no text for the code, it is a built-in sentence with the provider's reason and that time, never `text`, since nothing went wrong.
   A refusal with no code, such as a busy pool, gets no reply.
+- **So is a message held for the [budget of the person who asked](../../guides/budgets/#give-each-person-a-limit)**, even without `failure_replies`: to that person by name, with the limit and when its count starts again.
+  Work the conversation handed on is told of in the conversation's thread.
+  The text is `reasons`' for `person_budget`, or a built-in sentence, never `text`.
 - **Not for a failure that is retried within a minute**, that no person's message led to, whose outcome declared its own reply, or that is over a day old.
 
 ## Feedback buttons

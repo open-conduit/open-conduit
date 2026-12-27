@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/extensions/email/emailtest"
 )
@@ -272,19 +273,73 @@ func TestAHeldMessageIsTold(t *testing.T) {
 	}
 }
 
-// The task sleeps while no entry asks for it, and otherwise until Work changes
-// or somebody writes.
+// Work held for the budget of the person who began its conversation (#1933) is
+// told with failure_replies off as well: what their limit is to them, and that
+// they reached one to anybody else who writes in it. What it handed on is told in
+// answer to their last message.
+func TestAUsedUpBudgetIsTold(t *testing.T) {
+	t.Parallel()
+	resets := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	const hers = "You've reached your limit of 50 usd per month, so I've put this on hold. Someone who runs me can let it go on, or raise your limit. Your count starts again on 1 Jan at 00:00 UTC, but this stays on hold until they do."
+	const others = "Whoever began this conversation has reached their own limit on what I can use for them, so I've put it on hold. Someone who runs me can let it go on."
+	dry, worded := map[string]any{"projection": map[string]any{"dry_run": true}}, map[string]any{"failure_replies": map[string]any{"enabled": true, "reasons": map[string]any{"person_budget": "Ask finance."}}}
+	own := inproc.HoldStatus{Kind: inproc.HoldBudget, ReasonCode: extension.ReasonPersonBudget, Detail: "50 usd per month", ResetsAt: resets}
+	for name, c := range map[string]struct {
+		set        map[string]any
+		hold       inproc.HoldStatus
+		hers, bobs []string
+	}{
+		"replies off":    {map[string]any{}, own, []string{hers}, []string{others}},
+		"replies on":     {failureReplies(), own, []string{hers}, []string{others}},
+		"in other words": {worded, own, []string{"Ask finance."}, []string{"Ask finance."}},
+		"a dry run":      {dry, own, nil, nil},
+		"another budget": {failureReplies(), inproc.HoldStatus{Kind: inproc.HoldBudget}, nil, nil},
+		"a limit unsaid": {map[string]any{}, inproc.HoldStatus{Kind: inproc.HoldUsageLimit}, nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, emailtest.Options{}, c.set)
+			first := r.writes(ana, "first", emailtest.Message{Plain: "Hi"})
+			second := r.writes(bob, "second", emailtest.Message{Subject: "Re: Invoice 42", InReplyTo: []string{"first@customer.example"}, References: []string{"first@customer.example"}, Plain: "Same here"})
+			w, _ := r.work(first)
+			w.State, w.UpdatedAt, w.RequestedBy = domain.WorkReady, r.now(), "email:"+strings.ToUpper(ana)
+			r.store.works[w.ID] = w
+			c.hold.At = r.now()
+			r.hold, r.unread = &c.hold, []domain.ID{first.Event.ID, second.Event.ID}
+			for range 2 {
+				r.wantTold("held", ana, c.hers...)
+				r.wantTold("held", bob, c.bobs...)
+			}
+		})
+	}
+	t.Run("a hand-off", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, emailtest.Options{}, map[string]any{})
+		first := r.writes(ana, "first", emailtest.Message{Plain: "Hi"})
+		w, _ := r.work(first)
+		w.State, w.RequestedBy = domain.WorkWaiting, "email:"+ana
+		r.store.works[w.ID] = w
+		r.store.works["task"] = domain.Work{ID: "task", Kind: "fixture.task", ScopeID: scopeID, ParentID: w.ID, RequestedBy: w.RequestedBy, State: domain.WorkReady, UpdatedAt: r.now()}
+		hold := own
+		hold.At, r.hold = r.now(), &hold
+		for range 2 {
+			r.wantTold("handed on", ana, hers)
+		}
+	})
+}
+
+// The task sleeps while no entry answers anybody, and otherwise until Work
+// changes or somebody writes.
 func TestTheFailuresTaskSleeps(t *testing.T) {
 	t.Parallel()
-	for _, on := range []bool{false, true} {
-		set := map[string]any{}
-		if on {
-			set = failureReplies()
-		}
-		r := newRig(t, emailtest.Options{}, set)
+	for name, c := range map[string]struct {
+		set map[string]any
+		on  bool
+	}{"dry run": {map[string]any{"projection": map[string]any{"dry_run": true}}, false}, "replies off": {map[string]any{}, true}, "replies on": {failureReplies(), true}} {
+		r := newRig(t, emailtest.Options{}, c.set)
 		plan, err := r.x.tellFailures(t.Context())
-		if err != nil || plan.Idle == on || plan.Work != on || slices.Contains(plan.Families, TypeMessageHuman) != on {
-			t.Errorf("on %v: %+v %v", on, plan, err)
+		if err != nil || plan.Idle == c.on || plan.Work != c.on || slices.Contains(plan.Families, TypeMessageHuman) != c.on {
+			t.Errorf("%s: %+v %v", name, plan, err)
 		}
 	}
 }

@@ -129,6 +129,8 @@ export const Work = t.object(
     display: t.optional(Display),
     // The name of the route that created the Work, when one did.
     route: t.optional(t.string()),
+    // The person who asked for the Work, as kind:id, when somebody did.
+    requested_by: t.optional(t.string()),
     // The executor of the Work's latest attempt, when recorded.
     latest_executor: t.optional(t.string()),
     erased: t.optional(Erasure),
@@ -185,7 +187,10 @@ export type RetryStatus = Infer<typeof RetryStatus>;
  * show to the person who asked (reason is for an operator); a refusal that named
  * no code has neither. An outage's are provider_unavailable and which service
  * isn't answering, and a secret's are secret_unavailable and which one isn't
- * stored, by its name in the config.
+ * stored, by its name in the config. A budget's are person_budget and that
+ * limit, as "50 usd per month", when it is the one of the person who asked for
+ * the Work (requested_by), whose count starts again at resets_at; any other
+ * budget's hold has neither.
  */
 export const HoldStatus = t.object(
   {
@@ -1894,7 +1899,10 @@ export type RouteInput = Infer<typeof RouteInput>;
  * the scope's finishing slots; never set it for input that may ask for changes.
  * topic names what the Event is about, and settles the topics this Event says
  * need no more work: the Work's input on one of them is then finishing too,
- * whichever of the two Events comes first.
+ * whichever of the two Events comes first. requested_by is the person who asked
+ * for the Work the match creates, whom a budget on each person counts it
+ * against: "<your extension's name>:<their ID>", or the Event's actor. The host
+ * refuses a decision that names anybody else. Leave it out when nobody asked.
  */
 export const RouteDecision = t.object(
   {
@@ -1906,6 +1914,7 @@ export const RouteDecision = t.object(
     display: t.optional(Display),
     context: t.optional(Payload),
     grants: t.optional(t.array(t.string())),
+    requested_by: t.optional(t.string()),
     successor: t.optional(t.boolean()),
     deliver: t.optional(t.string()),
     renew: t.optional(t.boolean()),

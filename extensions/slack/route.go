@@ -264,7 +264,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		if note != "" {
 			reason += " (" + note + ")"
 		}
-		d := extension.RouteDecision{Match: true, Kind: WorkKind, Reason: reason, Display: Display(p, r.name(e.Source, p.User))}
+		d := extension.RouteDecision{Match: true, Kind: WorkKind, RequestedBy: extension.Person(Type, p.User), Reason: reason, Display: Display(p, r.name(e.Source, p.User))}
 		if !p.Root {
 			d.AttachKeys = []domain.CorrelationKey{{Source: e.Source, ExternalID: JoinedKey(channel, thread, p.TS)}}
 		}
@@ -407,7 +407,7 @@ func (s Settings) followUp(w *domain.Work, e domain.Event, channel, thread, bind
 	next, n := nextGeneration(w.ID)
 	return extension.RouteDecision{Match: true, Successor: true, CreateID: next, Kind: w.Kind, Context: w.Context, Grants: grants,
 		AttachKeys: []domain.CorrelationKey{{Source: e.Source, ExternalID: GenerationKey(channel, thread, binding, n)}},
-		Display:    Display(p, name), Deliver: extension.DeliverCurrent, Reason: "a person replied to a post of Work that has finished"}
+		Display:    Display(p, name), RequestedBy: extension.Person(Type, p.User), Deliver: extension.DeliverCurrent, Reason: "a person replied to a post of Work that has finished"}
 }
 
 // reopen opens a new conversation in the thread of conversation w, which has
@@ -444,7 +444,7 @@ func (s Settings) reopen(w *domain.Work, e domain.Event, channel, thread string,
 	}
 	return extension.RouteDecision{Match: true, Successor: true, Kind: WorkKind,
 		AttachKeys: []domain.CorrelationKey{{Source: e.Source, ExternalID: JoinedKey(channel, thread, p.TS)}},
-		Display:    Display(p, name), Reason: what + " in the thread of a conversation that has ended"}
+		Display:    Display(p, name), RequestedBy: extension.Person(Type, p.User), Reason: what + " in the thread of a conversation that has ended"}
 }
 
 // holds reports whether Work w holds a key for the thread (ParseOwnedKey), and

@@ -280,6 +280,8 @@ If a run can't reach its model (no key stored, a refused key, no credit), the ag
 
 It posts one reply per message a person writes, and only when the run isn't tried again within a minute. `reasons` gives the text by the failure's reason code and `text` is for every other one; the error itself is never posted. With `usage_limit`, the agent carries on by itself once its plan's limit resets, and `{resets_at}` shows when in each reader's own time zone ("Dec 25 at 05:46"), or "when the limit resets" if that isn't known. With `secret_unavailable`, a run whose key isn't stored yet starts by itself once it is. While the model provider or the Git host isn't answering, the agent also carries on by itself once it does, and the reply is the one for `provider_unavailable` in `reasons`, else a built-in sentence that names the service. A message that can't start because the container provider refuses it with a reason code, such as a quota used up, is told the same way: by that code in `reasons`, else in a built-in sentence with the provider's reason. Once the cause is fixed, writing in the thread again starts a fresh run. See [replies for failed runs](../../architecture/slack-extension/#replies-for-failed-runs).
 
+Someone who has reached [their own limit](/open-conduit/guides/budgets/#give-each-person-a-limit) is told so in the thread whether or not this is on.
+
 ## Collect feedback on replies
 
 To let people rate the agent's answers, turn on feedback buttons in the entry:

@@ -657,6 +657,7 @@ The extension never supplies that identity.
   `until` is when the Work is tried by itself (for an outage, when one of the Work held for it is, and past while one is trying), and `resets_at` a usage limit's reset, or when the cause of a capacity refusal ends, when the provider gave one.
   For a capacity refusal that named a code, `reason_code` is that code and `detail` the provider's message, which is fit to show to the person who asked.
   For an outage they are `provider_unavailable` and which service isn't answering, and for a secret that isn't stored yet, `secret_unavailable` and which one, by its name in the config.
+  For the budget of the person who asked for the Work, they are `person_budget` and the limit (`50 usd per month`), with `resets_at` when its count starts again; the hold stays on after that until somebody releases it.
   `reason` is for an operator.
 - **`state.start_delay`** is why ready Work that nothing holds hasn't started, for a Work in the extension's scopes or of its own kinds, or `null` when nothing is known to keep it back.
   `code` is the host's own code for what kept its last start back, such as those under [Waiting for a slot](../execution-scheduling/#waiting-for-a-slot), or `scope_inactive`.
@@ -1613,6 +1614,13 @@ The mark is no part of an observation's identity, so the same version may be sen
 A match that creates Work may carry `grants`: the names of the bound binding's [grants](../config-management/#binding-grants) the new Work opts into.
 They are stored on the Work and never change.
 A scope's bindings carry their `grants` over the state reads, so a package can offer them.
+
+**Who asked for the Work.**
+A match that creates Work, or a successor, may say who asked for it in `requested_by`, so that a [budget for each person](../execution-scheduling/#budgets) counts it.
+It is `kind:id`, at most 320 characters, where the kind is the extension's name and the ID is one that nobody else on its service has, such as a user ID, not what they are called.
+The Event's `actor` may be named instead, for Work an operator asked for by hand; naming anybody else fails the route as `undeclared`.
+Leave it out for Work nobody asked for, such as an alert or what a bot opened.
+A successor without one has its predecessor's.
 
 **Input for waiting Work** goes where its Wait sends it (it wakes the Wait or is queued as context) without a route policy, but the router still evaluates the routes, for its display and `wake`: a match's display replaces the Work's, under the same limits, and nothing else about the decision applies.
 A route that matches nothing leaves the display as it is.

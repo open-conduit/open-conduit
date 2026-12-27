@@ -40,6 +40,11 @@ func erasedRecords(s storage.Store) error {
 			return err
 		}
 		w.Context, w.Display = words("test.context.v1"), &domain.WorkDisplay{Title: secretWord, Requester: secretWord}
+		w.RequestedBy = "test:mallory"
+		if err = tx.PutWork(w, w.Revision); !errors.Is(err, storage.ErrInvalid) {
+			return fmt.Errorf("who asked for stored Work was changed: %v", err)
+		}
+		w.RequestedBy = "test:alice"
 		if err = tx.PutWork(w, w.Revision); err != nil {
 			return err
 		}
@@ -217,6 +222,9 @@ func erasedRecords(s storage.Store) error {
 	}
 	if !reflect.DeepEqual(after, want) {
 		return fmt.Errorf("after erasing: got %+v, want %+v", after, want)
+	}
+	if before.work.RequestedBy != "test:alice" || after.work.RequestedBy != "" {
+		return fmt.Errorf("the erased Work was asked for by %q, and still says %q", before.work.RequestedBy, after.work.RequestedBy)
 	}
 	if !after.work.UpdatedAt.Equal(before.work.UpdatedAt) || !after.x.UpdatedAt.Equal(before.x.UpdatedAt) || domain.FailureReason(after.x.Outcome) != "timeout" || after.latest != before.latest {
 		return fmt.Errorf("erasing moved a time or lost how the attempt ended: %+v %+v", after.work, after.x)

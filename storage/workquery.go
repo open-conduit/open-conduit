@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -100,6 +101,32 @@ type WorkFacets struct {
 	ScopeIDs  []domain.ID
 	Sources   []string
 	Executors []string
+}
+
+// maxAncestors bounds how far up Ancestor looks.
+const maxAncestors = 32
+
+// Ancestor is the nearest Work that w was handed on from, its parent first, that
+// picks takes: the conversation a hand-off came from, say. false when none is,
+// as when one on the way is out of the reader's sight.
+func Ancestor(tx Tx, w domain.Work, picks func(domain.Work) bool) (domain.Work, bool, error) {
+	for range maxAncestors {
+		if w.ParentID == "" {
+			break
+		}
+		parent, err := tx.Work(w.ParentID)
+		if errors.Is(err, ErrNotFound) {
+			break
+		}
+		if err != nil {
+			return domain.Work{}, false, err
+		}
+		if picks(parent) {
+			return parent, true, nil
+		}
+		w = parent
+	}
+	return domain.Work{}, false, nil
 }
 
 // WorkSource is where Work came from: the Source of its subject key

@@ -33,7 +33,7 @@ func (manualRoute) Match(_ context.Context, in extension.RouteInput) (extension.
 	if e.CorrelationKey == nil {
 		return extension.Skip("the event names no Work or key"), nil
 	}
-	return extension.RouteDecision{Match: true, Kind: "manual.work", Reason: "an operator's event for a new key"}, nil
+	return extension.RouteDecision{Match: true, Kind: "manual.work", RequestedBy: e.Actor, Reason: "an operator's event for a new key"}, nil
 }
 
 var _ extension.RouteSampler = manualRoute{}

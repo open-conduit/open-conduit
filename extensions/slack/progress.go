@@ -608,7 +608,7 @@ func (p *Projector) childDown(ctx context.Context, f childFailure) (bool, error)
 		return false, err
 	}
 	hold, err := p.held(ctx, f.work)
-	return err == nil && hold == nil, err
+	return err == nil && (hold == nil || overBudget(*hold)), err
 }
 
 // turnStart is when an Event began a turn, and whether the attempt before
@@ -858,6 +858,8 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 		pl.title = clipRunes("Waiting: "+v.held.Detail, 150)
 	case v.held != nil && v.held.Kind == inproc.HoldSecret:
 		pl.title = "Waiting for a secret to be stored"
+	case v.held != nil && overBudget(*v.held):
+		pl.title = "On hold: a limit is used up"
 	case v.held != nil:
 		pl.title = "Waiting for a usage limit to lift"
 	case v.failed:

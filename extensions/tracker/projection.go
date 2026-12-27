@@ -40,6 +40,9 @@ type Projector struct {
 	o      ProjectorOptions
 	ns     string
 	outbox *Outbox
+	// unheld is the revision of each Work at which the host last said nothing
+	// of it is to be told (mayBeOver). One pass runs at a time.
+	unheld map[domain.ID]domain.Revision
 }
 
 // ProjectionResult reports one pass.
@@ -210,9 +213,12 @@ type projected struct {
 	// can't be said now and the issue stays as it is.
 	failure        *failure
 	stopped, leave bool
-	// mayWait: a secret may be what keeps the Work from starting, which
-	// settleWaits asks the host.
+	// mayWait: a secret, or its person's own budget, may be what keeps the Work
+	// from starting, which settleWaits asks the host.
 	mayWait bool
+	// handedOn is Work that the issue's own handed on, of which the issue shows
+	// nothing else.
+	handedOn bool
 }
 
 // MovedNotice is posted once on an issue whose Work ended because its entry
@@ -420,6 +426,11 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 				}
 			}
 			if issue == "" {
+				if item, ok, err := p.handedOn(tx, w); err != nil {
+					return err
+				} else if ok {
+					out.items = append(out.items, item)
+				}
 				continue
 			}
 			xs, err := tx.ListExecutions(w.ID)
@@ -451,7 +462,7 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 			} else if item.failure, err = p.failureInTx(tx, w, xs, commented, comments); err != nil {
 				return err
 			} else {
-				item.mayWait = mayWait(w, xs)
+				item.mayWait = mayWait(w, xs) || p.mayBeOver(w)
 			}
 			prev, ok := byIssue[issue]
 			switch {
@@ -645,6 +656,9 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 	p.settleWaits(ctx, items, read, &res, unsettled)
 	budget := limit
 	for i, item := range items {
+		if item.handedOn {
+			continue
+		}
 		if budget <= 0 {
 			unsettled[item.work.ID] = true
 			continue

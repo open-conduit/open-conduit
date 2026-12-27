@@ -26,13 +26,13 @@ func ErasedEvent(a domain.AcceptedEvent, by domain.Erasure) domain.AcceptedEvent
 	return a
 }
 
-// ErasedWork is what Tx.EraseWork makes of w: its Display and what its Context
-// said are gone.
+// ErasedWork is what Tx.EraseWork makes of w: its Display, who asked for it and
+// what its Context said are gone.
 func ErasedWork(w domain.Work, by domain.Erasure) domain.Work {
 	if w.Erased != nil {
 		return w
 	}
-	w.Display, w.Context, w.Erased = nil, domain.ErasedPayload(w.Context), erased(by)
+	w.Display, w.RequestedBy, w.Context, w.Erased = nil, "", domain.ErasedPayload(w.Context), erased(by)
 	w.Revision++
 	return w
 }

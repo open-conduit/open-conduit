@@ -6,24 +6,26 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/cli/runview"
 	"github.com/open-conduit/open-conduit/internal/cli/spend"
 )
 
-const spendUsage = "expected spend [--days N | --months N] [--top N] [--json], with up to 366 days or 12 months, and a top of up to 100"
+const spendUsage = "expected spend [--days N | --months N] [--top N] [--json], with up to 366 days or 12 months, and a top of up to 100, or spend --person KIND:ID [--json], such as github:octocat"
 
 // spend prints what the agents' turns used and cost, by model and then by day or
 // month, and how much of each budget is used, or with --top the Work and the runs
-// that cost the most.
+// that cost the most, or with --person only what one person has used of theirs.
 func (o *operator) spend(args []string) int {
 	f := newFlags("spend")
 	days, months, top := f.fs.Int("days", 0, ""), f.fs.Int("months", 0, ""), f.fs.Int("top", 0, "")
-	asJSON := f.fs.Bool("json", false, "")
+	person, asJSON := f.fs.String("person", "", ""), f.fs.Bool("json", false, "")
 	pos, err := f.parse(args)
 	set := map[string]bool{}
 	f.fs.Visit(func(x *flag.Flag) { set[x.Name] = true })
 	switch {
 	case err != nil, len(pos) != 0, set["days"] && set["months"],
+		set["person"] && (!extension.ValidPerson(*person) || set["days"] || set["months"] || set["top"]),
 		set["days"] && (*days < 1 || *days > 366), set["months"] && (*months < 1 || *months > 12),
 		set["top"] && (*top < 1 || *top > 100):
 		return usageError(o.errOut, spendUsage)
@@ -36,13 +38,26 @@ func (o *operator) spend(args []string) int {
 	}
 	cx, cancel := ctx()
 	defer cancel()
+	itself := func(id string) string { return id }
+	if set["person"] {
+		out, err := c.UsagePerson(cx, *person)
+		if err != nil || *asJSON {
+			return o.emit(out, err)
+		}
+		text := strings.TrimPrefix(budgetText(spend.Budgets(out.Budgets, itself)), "\n")
+		if text == "" {
+			text = "no budget is on " + runview.Printable(*person) + "'s own use\n"
+		}
+		fmt.Fprint(o.out, text)
+		return 0
+	}
 	from, to := spend.Window(o.now(), *days, *months)
 	if !set["top"] {
 		out, err := c.Usage(cx, from, to)
 		if err != nil || *asJSON {
 			return o.emit(out, err)
 		}
-		fmt.Fprint(o.out, spendText(spend.New(out, *months > 0))+budgetText(spend.Budgets(out.Budgets, func(id string) string { return id })))
+		fmt.Fprint(o.out, spendText(spend.New(out, *months > 0))+budgetText(spend.Budgets(out.Budgets, itself)))
 		return 0
 	}
 	out, err := c.UsageTop(cx, from, to, *top)

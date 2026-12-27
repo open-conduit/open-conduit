@@ -362,7 +362,10 @@ func (c *Client) issue(r rawIssue) tracker.Issue {
 			}
 		}
 	}
-	i.Author, i.AuthorID, i.AuthorKind, _ = c.author(f.Reporter)
+	var agents bool
+	if i.Author, i.AuthorID, i.AuthorKind, agents = c.author(f.Reporter); !agents && i.AuthorKind != KindApp {
+		i.PersonID = i.AuthorID
+	}
 	if f.Project != nil {
 		set("project", f.Project.Key, f.Project.Name)
 	}

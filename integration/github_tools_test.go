@@ -3117,6 +3117,12 @@ func hostHold(store storage.Store, now func() time.Time) func(context.Context, d
 			var h runtime.Hold
 			h, held, err = runtime.HoldInTx(tx, work)
 			out = inproc.HoldStatus{Kind: h.Kind, Reason: h.Reason, At: h.At}
+			if b := h.Person; b != nil {
+				out.ReasonCode, out.Detail = extension.ReasonPersonBudget, b.Limit
+				if b.ResetsAt != nil {
+					out.ResetsAt = *b.ResetsAt
+				}
+			}
 			return err
 		})
 		return out, held, err

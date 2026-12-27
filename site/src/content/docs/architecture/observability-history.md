@@ -237,7 +237,7 @@ The Work must have ended, because a running agent holds the words in its own mem
 | | |
 | --- | --- |
 | **Goes** | What its Events say, in the live log and the event archive, and who outside sent them. The same for Events about its issue, pull request or thread that no Work took. Its title, requester, links and context. Its runs' summaries and data. What its waits, timers and holds say. Its questions and answers. The copies kept to replay a request. Its artifacts, saved home and workspace. What its executors keep to resume it, what extensions keep about it, and what their log files and the daemon's say of it. |
-| **Stays** | IDs, keys, kinds, times and states, how each run ended with its failure's code, and usage. Counts, budgets and the order of Events still add up. Every view lists the Work and its Events as before, with "Erased by … on …" where the words were. |
+| **Stays** | IDs, keys, kinds, times and states, how each run ended with its failure's code, and usage. Counts, budgets and the order of Events still add up, and a [budget for each person](../../guides/budgets/#give-each-person-a-limit) names whom it counts until its period ends. Every view lists the Work and its Events as before, with "Erased by … on …" where the words were. |
 
 - **It is recorded first, and finishes by itself.**
   The audit ledger keeps who erased which Work and when, and none of what was there.

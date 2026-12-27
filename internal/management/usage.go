@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -48,6 +49,8 @@ type usageBudget struct {
 	WarnAt  float64 `json:"warn_at,omitempty"`
 	// ResetsAt is absent for a count that never resets.
 	ResetsAt string `json:"resets_at,omitempty"`
+	// Person is the one person whose budget it is, if it names one.
+	Person string `json:"person,omitempty"`
 	// Counts are the budget's counts, the most used first, and CountsLeftOut
 	// how many more there are.
 	Counts        []usageBudgetCount `json:"counts"`
@@ -57,11 +60,15 @@ type usageBudget struct {
 	Withheld bool `json:"withheld,omitempty"`
 }
 
-// usageBudgetCount is a Work's count, a scope's or, with neither, that of every
-// scope.
+// usageBudgetCount is a Work's count, a scope's, a person's or, with none of
+// them, that of every scope.
 type usageBudgetCount struct {
-	ScopeID string       `json:"scope_id,omitempty"`
-	WorkID  string       `json:"work_id,omitempty"`
+	ScopeID string `json:"scope_id,omitempty"`
+	WorkID  string `json:"work_id,omitempty"`
+	// Person is who asked for the Work that used it, as kind:id, and Name what
+	// the source they asked through calls them.
+	Person  string       `json:"person,omitempty"`
+	Name    string       `json:"name,omitempty"`
 	Display *wireDisplay `json:"display,omitempty"`
 	Used    float64      `json:"used"`
 }
@@ -132,12 +139,17 @@ const (
 var usageCost = []string{"usd", "tokens"}
 
 func (s *Server) usage(c *call) (int, *usageReport, error) {
-	from, to, top := "", "", 0
-	for k, v := range c.r.URL.Query() {
-		if k != "from" && k != "to" && k != "top" || len(v) != 1 {
-			return 0, nil, fail(400, "invalid_filter", "usage accepts only from, to and top, once each")
+	from, to, top, person := "", "", 0, ""
+	query := c.r.URL.Query()
+	for k, v := range query {
+		if k != "from" && k != "to" && k != "top" && k != "person" || len(v) != 1 {
+			return 0, nil, fail(400, "invalid_filter", "usage accepts only from, to, top and person, once each")
 		}
 		switch k {
+		case "person":
+			if person = v[0]; !extension.ValidPerson(person) || len(query) != 1 {
+				return 0, nil, fail(400, "invalid_filter", "person is kind:id, such as github:octocat, and goes with no other parameter")
+			}
 		case "top":
 			n, err := strconv.Atoi(v[0])
 			if err != nil || n < 1 || n > usageMaxTop {
@@ -154,7 +166,7 @@ func (s *Server) usage(c *call) (int, *usageReport, error) {
 	if err != nil {
 		return 0, nil, fail(400, "invalid_filter", err.Error())
 	}
-	out, err := UsageReader{Scheduler: s.o.Scheduler, Read: s.read, Sees: c.sees, All: c.reach == nil}.report(c.ctx, from, to, top)
+	out, err := UsageReader{Scheduler: s.o.Scheduler, Read: s.read, Sees: c.sees, All: c.reach == nil}.report(c.ctx, from, to, top, person)
 	return 200, out, err
 }
 
@@ -192,33 +204,40 @@ type UsageReader struct {
 	All  bool
 }
 
-func (u UsageReader) report(ctx context.Context, from, to string, top int) (*usageReport, error) {
+// report is what was used from one day to another, or with person only the budgets
+// that person has: a turn's record doesn't say who asked for it, so days would be
+// everybody's.
+func (u UsageReader) report(ctx context.Context, from, to string, top int, person string) (*usageReport, error) {
 	out := &usageReport{From: from, To: to, Days: []usageDay{}, Budgets: []usageBudget{}}
 	if u.Scheduler == nil {
 		return out, nil
 	}
-	days, behind, err := u.Scheduler.UsageDays(ctx, from, to, u.Sees)
-	if err != nil {
-		return nil, err
+	var days []runtime.UsageDay
+	var err error
+	if person == "" {
+		if days, out.Behind, err = u.Scheduler.UsageDays(ctx, from, to, u.Sees); err != nil {
+			return nil, err
+		}
 	}
-	out.Behind = behind
 	for _, d := range days {
 		out.Days = append(out.Days, usageDay{Day: d.Day, ScopeID: string(d.ScopeID), Binding: d.Binding, Executor: d.Executor, Attribution: d.Attribution, Turns: d.Turns, Amounts: d.Amounts})
 	}
-	budgets, err := u.Scheduler.Budgets(ctx, u.Sees)
+	budgets, err := u.Scheduler.Budgets(ctx, u.Sees, person)
 	if err != nil {
 		return nil, err
 	}
 	for _, b := range budgets {
-		w := usageBudget{Unit: b.Unit, Per: b.Per, Period: b.Period, ScopeID: string(b.ScopeID), Max: b.Max, WarnAt: b.WarnAt, Counts: []usageBudgetCount{}, CountsLeftOut: b.LeftOut}
+		w := usageBudget{Unit: b.Unit, Per: b.Per, Period: b.Period, ScopeID: string(b.ScopeID), Person: b.Person, Max: b.Max, WarnAt: b.WarnAt, Counts: []usageBudgetCount{}, CountsLeftOut: b.LeftOut}
 		if !b.ResetsAt.IsZero() {
 			w.ResetsAt = ts(b.ResetsAt)
 		}
 		// One count of every scope's use would tell a reader of some what the
 		// others use.
-		if w.Withheld = b.Per == runtime.BudgetPerAll && !u.All; !w.Withheld {
+		if w.Withheld = b.SpansScopes() && !u.All; w.Withheld {
+			w.CountsLeftOut = 0
+		} else {
 			for _, n := range b.Counts {
-				w.Counts = append(w.Counts, usageBudgetCount{ScopeID: string(n.ScopeID), WorkID: string(n.WorkID), Display: toDisplay(n.Display), Used: n.Used})
+				w.Counts = append(w.Counts, usageBudgetCount{ScopeID: string(n.ScopeID), WorkID: string(n.WorkID), Person: n.Person, Name: n.Name, Display: toDisplay(n.Display), Used: n.Used})
 			}
 		}
 		out.Budgets = append(out.Budgets, w)

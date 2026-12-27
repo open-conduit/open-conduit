@@ -349,6 +349,10 @@ type RetryStatus struct {
 	EligibleAt         time.Time
 }
 
+// HoldBudget is the Kind of a hold on Work over a budget. It doesn't end by
+// itself: a person releases it, whether or not they raise the limit.
+const HoldBudget = "budget"
+
 // HoldUsageLimit is the Kind of a hold on Work whose account is at its usage
 // limit.
 const HoldUsageLimit = "usage_limit"
@@ -371,7 +375,7 @@ const HoldAdmission = "admission"
 
 // HoldStatus is what keeps a Work from starting (Host.Hold).
 type HoldStatus struct {
-	// Kind is what placed the hold: HoldUsageLimit, "budget", "gate",
+	// Kind is what placed the hold: HoldUsageLimit, HoldBudget, "gate",
 	// "admission", HoldCapacity, HoldOutage or HoldSecret, or "" for a
 	// person's.
 	Kind   string
@@ -388,7 +392,10 @@ type HoldStatus struct {
 	// to the person who asked; "" for a refusal that named no code. For an
 	// outage they are extension.ReasonOutage and which service isn't answering,
 	// and for a secret domain.FailureSecret and which secret isn't stored, by its
-	// name in the config.
+	// name in the config. For a budget of the person who asked for the Work
+	// (domain.Work.RequestedBy) they are extension.ReasonPersonBudget and that
+	// limit, as "50 usd per month", and ResetsAt is when its count starts again;
+	// for any other budget they are "".
 	ReasonCode, Detail string
 }
 

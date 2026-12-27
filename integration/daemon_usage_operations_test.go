@@ -96,7 +96,7 @@ os outcome completed --summary asked --request-id done > /dev/null`, "env": map[
 	}
 	ordinary := []string{"read_context", "declare_outcome"}
 	cfg, _ := json.Marshal(map[string]any{
-		"version": 1, "settings": map[string]any{"retry_delays_seconds": []int{1}, "secret_store": map[string]any{"scheme": "file"}, "budgets": []any{map[string]any{"unit": "usd", "per": "all", "max": 100}}}, "connections": []any{},
+		"version": 1, "settings": map[string]any{"retry_delays_seconds": []int{1}, "secret_store": map[string]any{"scheme": "file"}, "budgets": []any{map[string]any{"unit": "usd", "per": "all", "max": 100}, map[string]any{"unit": "turns", "per": "person", "scope": "ops", "max": 100}}}, "connections": []any{},
 		"scopes": []any{
 			scope("eng", []string{}, map[string]any{"eng-key": "stored:eng-key"}, ordinary, nil, agent("agent", "eng-key", "-", ordinary)),
 			scope("hr", []string{}, map[string]any{"hr-key": "stored:hr-key"}, ordinary, nil, agent("agent", "hr-key", "-", ordinary)),
@@ -125,6 +125,9 @@ os outcome completed --summary asked --request-id done > /dev/null`, "env": map[
 		raw := readFile(t, filepath.Join(d.root, "answers"))
 		if strings.Contains(raw, "a secret the agent read") {
 			t.Errorf("an answer has what an agent wrote:\n%s", raw)
+		}
+		if strings.Contains(raw, "operator:") {
+			t.Errorf("an answer says who asked for Work:\n%s", raw)
 		}
 		var out []answeredUsage
 		dec := json.NewDecoder(strings.NewReader(raw))
@@ -197,6 +200,11 @@ os outcome completed --summary asked --request-id done > /dev/null`, "env": map[
 	}
 	if len(whole.Data.Budgets) != 1 || !whole.Data.Budgets[0].Withheld {
 		t.Errorf("a budget that counts scopes the agent may not read: %+v", whole.Data.Budgets)
+	}
+	// The budget on each person (#1933) in its own scope isn't among them, though
+	// it has counted somebody.
+	if u, err := d.c.UsagePerson(ctx, "operator:local"); err != nil || len(u.Budgets) != 1 || len(u.Budgets[0].Counts) != 1 || u.Budgets[0].Counts[0].Used == 0 {
+		t.Errorf("the person's own budget: %+v (%v)", u.Budgets, err)
 	}
 	if !slices.Equal(eng.Data.Scopes, []string{"eng"}) || len(eng.Data.Work) != 1 || len(eng.Data.Runs) != 1 || eng.Data.Works != 2 || eng.Data.Ran != 3 || eng.Data.Runs[0].WorkID != dear.Work.ID || cost(eng.Data.Models[0]) != "claude-x x3 $1.125" || len(eng.Data.Days) == 0 {
 		t.Errorf("one scope: %+v", eng)

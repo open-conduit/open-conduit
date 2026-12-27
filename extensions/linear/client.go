@@ -420,6 +420,9 @@ func (c *Client) issue(r rawIssue) tracker.Issue {
 	}
 	by := c.author(r.Creator, r.External, r.Bot)
 	i.ID, i.Author, i.AuthorID, i.AuthorKind = r.ID, by.name, by.id, by.kind
+	if !by.bot && !by.agents {
+		i.PersonID = by.id
+	}
 	if r.Creator != nil {
 		set("creator", r.Creator.Name, r.Creator.DisplayName)
 	}

@@ -198,6 +198,9 @@ type Work struct {
 	Grants          []string `json:"grants,omitempty"`
 	// Route is the route that created the Work (domain.Work.Route).
 	Route string `json:"route,omitempty"`
+	// RequestedBy is the person who asked for the Work, as kind:id
+	// (domain.Work.RequestedBy).
+	RequestedBy string `json:"requested_by,omitempty"`
 	// LatestExecutor is the executor of the Work's latest attempt
 	// (domain.Work.LatestExecutor), when recorded.
 	LatestExecutor string `json:"latest_executor,omitempty"`
@@ -244,10 +247,10 @@ func (d *Display) Domain() *domain.WorkDisplay {
 }
 
 func FromWork(w domain.Work) Work {
-	return Work{ID: string(w.ID), Kind: w.Kind, ScopeID: string(w.ScopeID), State: string(w.State), CorrelationKeys: fromKeys(w.CorrelationKeys), Context: FromPayload(w.Context), ParentID: string(w.ParentID), Display: FromDisplay(w.Display), Grants: w.Grants, Route: w.Route, LatestExecutor: w.LatestExecutor, Erased: fromErasure(w.Erased), Revision: uint64(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
+	return Work{ID: string(w.ID), Kind: w.Kind, ScopeID: string(w.ScopeID), State: string(w.State), CorrelationKeys: fromKeys(w.CorrelationKeys), Context: FromPayload(w.Context), ParentID: string(w.ParentID), Display: FromDisplay(w.Display), Grants: w.Grants, Route: w.Route, RequestedBy: w.RequestedBy, LatestExecutor: w.LatestExecutor, Erased: fromErasure(w.Erased), Revision: uint64(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
 }
 func (w Work) Domain() domain.Work {
-	return domain.Work{ID: domain.ID(w.ID), Kind: w.Kind, ScopeID: domain.ID(w.ScopeID), State: domain.WorkState(w.State), CorrelationKeys: toKeys(w.CorrelationKeys), Context: w.Context.Domain(), ParentID: domain.ID(w.ParentID), Display: w.Display.Domain(), Grants: w.Grants, Route: w.Route, LatestExecutor: w.LatestExecutor, Erased: w.Erased.domain(), Revision: domain.Revision(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
+	return domain.Work{ID: domain.ID(w.ID), Kind: w.Kind, ScopeID: domain.ID(w.ScopeID), State: domain.WorkState(w.State), CorrelationKeys: toKeys(w.CorrelationKeys), Context: w.Context.Domain(), ParentID: domain.ID(w.ParentID), Display: w.Display.Domain(), Grants: w.Grants, Route: w.Route, RequestedBy: w.RequestedBy, LatestExecutor: w.LatestExecutor, Erased: w.Erased.domain(), Revision: domain.Revision(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
 }
 
 type Lease struct {
@@ -403,7 +406,10 @@ type RetryStatus struct {
 // text, which is fit to show to the person who asked (Reason is for an
 // operator). A refusal that named no code has neither. An outage's are
 // provider_unavailable and which service isn't answering, and a secret's are
-// secret_unavailable and which one isn't stored, by its name in the config.
+// secret_unavailable and which one isn't stored, by its name in the config. A
+// budget's are person_budget and that limit, as "50 usd per month", when it is
+// the one of the person who asked for the Work (Work.RequestedBy), whose count
+// starts again at ResetsAt; any other budget's hold has neither.
 type HoldStatus struct {
 	Kind       string     `json:"kind,omitempty"`
 	Reason     string     `json:"reason,omitempty"`
@@ -707,6 +713,9 @@ type RouteDecision struct {
 	Display *Display `json:"display,omitempty"`
 	Context *Payload `json:"context,omitempty"`
 	Grants  []string `json:"grants,omitempty"`
+	// RequestedBy is the person who asked for the Work a match creates
+	// (extension.RouteDecision.RequestedBy).
+	RequestedBy string `json:"requested_by,omitempty"`
 	// Successor, on a match for input of finished Work, opens new Work to
 	// succeed it (extension.RouteDecision.Successor).
 	Successor bool `json:"successor,omitempty"`
@@ -748,7 +757,7 @@ func toGrants(gs []BindingGrant) []domain.BindingGrant {
 }
 
 func FromRouteDecision(d extension.RouteDecision) RouteDecision {
-	out := RouteDecision{Match: d.Match, CreateID: string(d.CreateID), Kind: d.Kind, AttachKeys: fromKeys(d.AttachKeys), Reason: d.Reason, Display: FromDisplay(d.Display), Grants: d.Grants, Successor: d.Successor, Deliver: string(d.Deliver), Renew: d.Renew, Wake: d.Wake, Finishing: d.Finishing, Topic: d.Topic, Settles: d.Settles}
+	out := RouteDecision{Match: d.Match, CreateID: string(d.CreateID), Kind: d.Kind, AttachKeys: fromKeys(d.AttachKeys), Reason: d.Reason, Display: FromDisplay(d.Display), Grants: d.Grants, RequestedBy: d.RequestedBy, Successor: d.Successor, Deliver: string(d.Deliver), Renew: d.Renew, Wake: d.Wake, Finishing: d.Finishing, Topic: d.Topic, Settles: d.Settles}
 	if d.Context.Schema != "" || len(d.Context.Data) > 0 {
 		c := FromPayload(d.Context)
 		out.Context = &c
@@ -756,7 +765,7 @@ func FromRouteDecision(d extension.RouteDecision) RouteDecision {
 	return out
 }
 func (d RouteDecision) Extension() extension.RouteDecision {
-	out := extension.RouteDecision{Match: d.Match, CreateID: domain.ID(d.CreateID), Kind: d.Kind, AttachKeys: toKeys(d.AttachKeys), Reason: d.Reason, Display: d.Display.Domain(), Grants: d.Grants, Successor: d.Successor, Deliver: extension.RouteDelivery(d.Deliver), Renew: d.Renew, Wake: d.Wake, Finishing: d.Finishing, Topic: d.Topic, Settles: d.Settles}
+	out := extension.RouteDecision{Match: d.Match, CreateID: domain.ID(d.CreateID), Kind: d.Kind, AttachKeys: toKeys(d.AttachKeys), Reason: d.Reason, Display: d.Display.Domain(), Grants: d.Grants, RequestedBy: d.RequestedBy, Successor: d.Successor, Deliver: extension.RouteDelivery(d.Deliver), Renew: d.Renew, Wake: d.Wake, Finishing: d.Finishing, Topic: d.Topic, Settles: d.Settles}
 	if d.Context != nil {
 		out.Context = d.Context.Domain()
 	}

@@ -2621,6 +2621,7 @@ export interface components {
       max: number;
       per: string;
       period?: string;
+      person?: string;
       resets_at?: string;
       scope_id?: string;
       unit: string;
@@ -2629,6 +2630,8 @@ export interface components {
     };
     UsageBudgetCount: {
       display?: components["schemas"]["Display"];
+      name?: string;
+      person?: string;
       scope_id?: string;
       used: number;
       work_id?: string;
@@ -4877,6 +4880,8 @@ export interface operations {
         to?: string;
         /** @description How many of the Work, and of the runs, that cost the most in that time to list too, the dearest first (1 to 100; none by default). */
         top?: string;
+        /** @description Gives only the budgets one person has, each with what they have used, and no days: `kind:id`, such as `github:octocat`. It goes with no other parameter. */
+        person?: string;
       };
       header?: {
         /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */

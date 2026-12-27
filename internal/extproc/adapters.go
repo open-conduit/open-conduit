@@ -213,6 +213,10 @@ func (r *Remote) routeMatch(handler string) routeFunc {
 		if undeclaredKind(d, in.Work, r.ownKind) {
 			return extension.RouteDecision{}, protocol.Errorf(protocol.CodeUndeclared, "work kind not declared")
 		}
+		if d.RequestedBy != "" && !extension.MayVouchFor(r.m.Name, in.Event.Event.Actor, d.RequestedBy) {
+			// Somebody else's budget would be charged for the Work.
+			return extension.RouteDecision{}, protocol.Errorf(protocol.CodeUndeclared, "requested_by is neither one of the extension's own people nor the event's actor")
+		}
 		if err := extension.ValidateDisplay(d.Display); err != nil {
 			// A display is optional: drop it rather than stop routing.
 			// Certification refuses it (routes.decisions).

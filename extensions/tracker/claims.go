@@ -100,7 +100,7 @@ func (r Route) claim(in extension.RouteInput) extension.RouteDecision {
 	if e.Data.Schema != TypesOf(r.Type).SchemaIssue || json.Unmarshal(e.Data.Data, &p) != nil {
 		return extension.Skip("the issue data is unreadable")
 	}
-	d := extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), Reason: "claimed by hand", Display: r.display(p), Context: r.onIssue(item)}
+	d := extension.RouteDecision{Match: true, Kind: WorkKind(r.Type), RequestedBy: e.Actor, Reason: "claimed by hand", Display: r.display(p), Context: r.onIssue(item)}
 	if in.Work == nil {
 		return d
 	}
