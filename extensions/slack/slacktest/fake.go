@@ -147,7 +147,7 @@ func (s *Server) AttachFile(channel, ts string, f slack.SharedFile) {
 
 // DeleteFile deletes a file of the message ts, which stays, and leaves what
 // Slack was seen to leave (issue #1601): the file's ID and that it isn't found,
-// on a message that is no longer a file_share and isn't marked as edited.
+// on a message that isn't marked as edited.
 func (s *Server) DeleteFile(channel, ts, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -156,7 +156,6 @@ func (s *Server) DeleteFile(channel, ts, id string) {
 	if m == nil {
 		return
 	}
-	m.Subtype = ""
 	m.Files = append([]slack.SharedFile(nil), m.Files...)
 	for i, f := range m.Files {
 		if f.ID == id {
@@ -170,7 +169,7 @@ func (s *Server) Downloads(id string) int { s.mu.Lock(); defer s.mu.Unlock(); re
 
 func (s *Server) attach(channel, ts string, f slack.SharedFile) {
 	if m := s.find(channel, ts); m != nil {
-		m.Subtype, m.Files = "file_share", append(m.Files, f)
+		m.Files = append(m.Files, f)
 	}
 }
 
@@ -1116,7 +1115,9 @@ func sender(m slack.Message) string {
 }
 
 // MessageEvent is the Events API callback for a message's current state, as
-// Slack pushes a new message (without the derived thread summary).
+// Slack pushes a new message (without the derived thread summary). One with a
+// file is pushed as a file_share, which neither a read of it nor a push of its
+// change says, as was seen in a real workspace (issue #1827).
 func (s *Server) MessageEvent(channel, ts string) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1128,6 +1129,9 @@ func (s *Server) MessageEvent(channel, ts string) []byte {
 	raw, _ := json.Marshal(*m)
 	_ = json.Unmarshal(raw, &e)
 	e["type"], e["channel"], e["channel_type"] = "message", channel, channelType(channel)
+	if m.Subtype == "" && len(m.Files) > 0 {
+		e["subtype"] = "file_share"
+	}
 	return s.callback(e, sender(*m))
 }
 

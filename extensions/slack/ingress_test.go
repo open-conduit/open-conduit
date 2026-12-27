@@ -247,6 +247,28 @@ func TestPushAndReconcileShareIdentity(t *testing.T) {
 	}
 }
 
+// Slack pushes a new message with a file as a file_share, and gives the same
+// message without that subtype when it is read. It is one observation all the
+// same, or the scan after it hands it on again (issue #1827).
+func TestAMessageWithAFileIsOneObservation(t *testing.T) {
+	f := newFixture(t, "", slack.IngressOptions{})
+	root := f.fake.Post(chanA, alice, "What does this say?")
+	file := f.fake.Attach(chanA, root, "a.png", "image/png", []byte("png"))
+	f.sync()
+	event := f.fake.MessageEvent(chanA, root)
+	if m, _ := f.fake.Message(chanA, root); !strings.Contains(string(event), `"subtype":"file_share"`) || m.Subtype != "" {
+		t.Fatalf("the fake pushes %s and gives %+v when read", event, m)
+	}
+	pushed := f.push(event)
+	if len(pushed.Observations) != 1 {
+		t.Fatalf("push: %+v", pushed)
+	}
+	sameIdentity(t, "a message with a file", pushed.Observations[0], byItem(f.scan())[item(chanA, root, root)])
+	if p := payload(t, pushed.Observations[0]); len(p.Files) != 1 || p.Files[0] != (slack.File{ID: file, Name: "a.png"}) {
+		t.Fatalf("payload: %+v", p)
+	}
+}
+
 // notFoundFile is the whole of a deleted file as conversations.replies gave it in
 // a real workspace on 26 December 2026 (issue #1601), its two IDs replaced.
 const notFoundFile = `{"id":"F0GONE","file_access":"file_not_found","created":0,"timestamp":0,"user":"UALICE","filetype":"pdf"}`

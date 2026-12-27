@@ -225,6 +225,38 @@ func TestSlackThreadSaysWhyAFileCannotBeRead(t *testing.T) {
 	}
 }
 
+// TestSlackMessageWithAFileArrivesOnce: a message with a file that Slack pushed
+// isn't handed to its conversation again by the scan that reads it, whether it
+// began the conversation or is a reply in it.
+func TestSlackMessageWithAFileArrivesOnce(t *testing.T) {
+	e := newSlackEnv(t, "", sl.IngressOptions{})
+	root := e.fake.Post(slChannel, slAlice, "What does this say?")
+	e.fake.Attach(slChannel, root, "shot.png", "image/png", []byte(slPNG))
+	e.sync()
+	if code := e.deliver(e.fake.MessageEvent(slChannel, root)); code != http.StatusOK {
+		t.Fatalf("the message: %d", code)
+	}
+	reply := e.fake.Reply(slChannel, root, slAlice, "And this?")
+	e.fake.Attach(slChannel, reply, "report.pdf", "application/pdf", []byte("%PDF-1.7"))
+	e.sync()
+	if code := e.deliver(e.fake.MessageEvent(slChannel, reply)); code != http.StatusOK {
+		t.Fatalf("the reply: %d", code)
+	}
+	e.route()
+	e.reconcile()
+	e.route()
+	w, ok := e.workFor(root)
+	if !ok {
+		t.Fatal("no conversation")
+	}
+	if got, want := e.queued(w.ID), []string{sl.TypeMessageHuman + ":" + root, sl.TypeMessageHuman + ":" + reply}; !slices.Equal(got, want) {
+		t.Fatalf("the conversation is given %v, want %v", got, want)
+	}
+	if got := e.events(sl.TypeMessageHuman); len(got) != 2 {
+		t.Fatalf("%d Events for two messages", len(got))
+	}
+}
+
 // TestSlackDeletedFileIsSaidToBeGone: once a file is deleted, slack.thread and
 // slack.file say Slack no longer has it. The message, which Slack then sends
 // again unmarked, doesn't reach its conversation twice, by push or by scan, and

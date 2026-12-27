@@ -399,7 +399,10 @@ func normalize(s Settings, channel string, m Message, from origin, received time
 			p.Text = p.Text[:maxText]
 		}
 		p.Mentions = mentions(p.Text)
-		if m.Subtype == "me_message" || m.Subtype == "thread_broadcast" || m.Subtype == "file_share" {
+		// Not file_share: Slack says it when it pushes a new message with a
+		// file, and not when the message is read, so with it the scan after
+		// a push handed the message on again (issue #1827). Files says it.
+		if m.Subtype == "me_message" || m.Subtype == "thread_broadcast" {
 			p.Subtype = m.Subtype
 		}
 		for i, f := range m.Files {
