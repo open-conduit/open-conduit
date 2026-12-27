@@ -30,9 +30,11 @@ type webTerminal struct {
 	http       *http.Client
 }
 
-func newWebTerminal(t *testing.T, h *managementHarness, id string) webTerminal {
+// newBrowser is a signed-in browser on a web view of c's daemon, and the view's
+// address.
+func newBrowser(t *testing.T, c *client.Client) (*http.Client, string) {
 	t.Helper()
-	srv, err := web.New(h.operatorClient(), web.Options{Addr: "127.0.0.1:0"})
+	srv, err := web.New(c, web.Options{Addr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,8 +54,13 @@ func newWebTerminal(t *testing.T, h *managementHarness, id string) webTerminal {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	base := "http://" + l.Addr().String()
-	resp, err = browser.Get(base + "/work/terminal?" + url.Values{"id": {id}}.Encode())
+	return browser, "http://" + l.Addr().String()
+}
+
+func newWebTerminal(t *testing.T, h *managementHarness, id string) webTerminal {
+	t.Helper()
+	browser, base := newBrowser(t, h.operatorClient())
+	resp, err := browser.Get(base + "/work/terminal?" + url.Values{"id": {id}}.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}

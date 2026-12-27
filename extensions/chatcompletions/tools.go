@@ -186,6 +186,13 @@ var builtinTools = map[string]builtinTool{
 	}, "required": []string{"kind", "summary"}})},
 }
 
+// callFailed and callNotRun start the answer to a call that failed or that was
+// never made. No other answer starts with them: what a call gave is JSON.
+const (
+	callFailed = "error: "
+	callNotRun = "not run: "
+)
+
 // cutOff marks a call its attempt's end cut off, unanswered.
 const cutOff = "cut_off"
 
@@ -195,7 +202,7 @@ const cutOff = "cut_off"
 const maybeRun = "unknown: your last attempt ended while this call was in progress, so it may or may not have taken effect. Check (for example by reading what it would have changed) before making it again."
 
 // badStatus answers a call whose turn status hasn't a status's shape.
-const badStatus = "error: status must be a lower-case word (letters, digits, - or _)"
+const badStatus = callFailed + "status must be a lower-case word (letters, digits, - or _)"
 
 // callOutcome is what a tool call did to the turn: nothing, or ended it
 // with a wait (the core wait, or any operation whose result parks the run)
@@ -226,12 +233,12 @@ func requestID(work domain.ID, turn, index int, id string) string {
 func call(ctx context.Context, tb Toolbelt, ts toolset, tc ToolCall, key string) (string, callOutcome) {
 	op, ok := ts.ops[tc.Function.Name]
 	if !ok {
-		return fmt.Sprintf("error: there is no tool called %q", tc.Function.Name), callOutcome{}
+		return callFailed + fmt.Sprintf("there is no tool called %q", tc.Function.Name), callOutcome{}
 	}
 	args := map[string]json.RawMessage{}
 	if a := strings.TrimSpace(tc.Function.Arguments); a != "" {
 		if err := json.Unmarshal([]byte(a), &args); err != nil {
-			return "error: the arguments are not a JSON object (" + truncate(err.Error(), 200) + "); call it again with valid JSON arguments", callOutcome{}
+			return callFailed + "the arguments are not a JSON object (" + truncate(err.Error(), 200) + "); call it again with valid JSON arguments", callOutcome{}
 		}
 		if args == nil {
 			args = map[string]json.RawMessage{}
@@ -285,7 +292,7 @@ func call(ctx context.Context, tb Toolbelt, ts toolset, tc ToolCall, key string)
 			// so it isn't answered as failed (finishCalls says so).
 			return "", callOutcome{ended: cutOff}
 		}
-		return "error: " + toolError(err), callOutcome{}
+		return callFailed + toolError(err), callOutcome{}
 	}
 	if result.Wait != nil && op != extension.DeclareOutcome {
 		// The call parked the run, whichever operation made it (the core

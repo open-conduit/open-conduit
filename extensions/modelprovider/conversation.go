@@ -7,7 +7,7 @@ import (
 )
 
 // Conversation writes a turn as extension.ConversationMediaType, for an
-// executor whose CLI has a transcript in a form of its own. A line is final once
+// executor whose transcript is in a form of its own. A line is final once
 // it is written, because a follower prints only what comes after what it has.
 // parent is the call that started the agent a line is about, "" for the turn's
 // own agent.
@@ -41,6 +41,14 @@ type conversationBlock struct {
 // Started says the agent's session began, on model when that is known.
 func (c *Conversation) Started(model string) {
 	c.write(conversationLine{Type: "system", Subtype: "init", Model: model})
+}
+
+// Told is a message to the agent: what its turn starts with, or what reached it
+// as it ran. One with no text is left out.
+func (c *Conversation) Told(text string) {
+	if text = strings.TrimSpace(text); text != "" {
+		c.block("user", "", conversationBlock{Type: "text", Text: text})
+	}
 }
 
 // Said is a message of the agent's. One with no text is left out.

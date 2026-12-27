@@ -1001,7 +1001,7 @@ func TestLive(t *testing.T) {
 	<-h.ep.seen
 	<-h.ep.seen // the second request waits on the gate, after the tool result was saved
 	out, err := h.e.Live(context.Background(), r.Execution.ID, 0)
-	if err != nil || len(out) != 1 || out[0].Name != "transcript" || out[0].MediaType != chatcompletions.TranscriptMediaType {
+	if err != nil || len(out) != 2 || out[0].Name != "transcript" || out[0].MediaType != chatcompletions.TranscriptMediaType {
 		t.Fatalf("live: %+v %v", out, err)
 	}
 	lines := strings.Split(strings.TrimSuffix(string(out[0].Content), "\n"), "\n")

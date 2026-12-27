@@ -74,7 +74,7 @@ type Options struct {
 	// StateDir is where earlier versions kept them, in files: what is
 	// still there is moved to Store. Optional.
 	StateDir string
-	// Artifacts receives each attempt's transcript. Optional.
+	// Artifacts receives each attempt's transcript and conversation. Optional.
 	Artifacts storage.Artifacts
 	// PublishRetry is how long a failing artifact store is tried again for
 	// before a result is given without what it could not take (default
@@ -140,16 +140,16 @@ type run struct {
 	folded   int // inbox events folded into the conversation
 	accepted int
 	taken    []domain.ID // inbox events an answered request carried
-	// system and messages are the conversation as last saved, which Live
-	// shows while the attempt runs.
-	system   string
-	messages []Message
+	// activity is the conversation as last saved, which Live shows while the
+	// attempt runs.
+	activity activity
 }
 
 // show records the conversation as saved, for Live.
-func (rn *run) show(system string, messages []Message) {
+func (rn *run) show(a activity) {
+	a.messages = slices.Clone(a.messages)
 	rn.mu.Lock()
-	rn.system, rn.messages = system, slices.Clone(messages)
+	rn.activity = a
 	rn.mu.Unlock()
 }
 
@@ -441,6 +441,7 @@ type data struct {
 	ToolCalls     int             `json:"tool_calls"`
 	Injected      injected        `json:"injected"`
 	Transcript    string          `json:"transcript,omitempty"`
+	Conversation  string          `json:"conversation,omitempty"`
 	ArtifactError string          `json:"artifact_error,omitempty"`
 	ContextTokens uint64          `json:"context_tokens,omitempty"`
 }
@@ -467,9 +468,9 @@ type attemptState struct {
 	// pictures are the images the next requests carry (files.go), in the
 	// conversation's order.
 	pictures []picture
-	// publish writes the conversation as the attempt's transcript, once
-	// there is one, or says why it could not.
-	publish func() (*domain.ArtifactRef, string)
+	// publish writes the attempt's artifacts, once there is a conversation,
+	// given how the attempt ended and why.
+	publish func(how, why string) []domain.ArtifactRef
 }
 
 func (s *attemptState) round(u roundUsage) {
@@ -553,18 +554,22 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 	if err != nil {
 		return s.fail(rn, reasonState, stateDetail("the Work's conversation could not be read", err), nil, false)
 	}
+	from := len(th.Messages)
+	shown := func() activity {
+		return activity{system: ts.system, model: ep.model, ops: ts.ops, messages: th.Messages, from: from}
+	}
 	// unsaved is the last save's failure: the loop makes no further
 	// request until what it left out is saved.
 	var unsaved error
 	save := func() error {
-		rn.show(ts.system, th.Messages)
+		rn.show(shown())
 		unsaved = e.save(ctx, th, nil)
 		return unsaved
 	}
 	notSaved := func() extension.Result {
 		return s.fail(rn, reasonState, stateDetail("the Work's conversation could not be saved", unsaved), nil, false)
 	}
-	s.publish = func() (*domain.ArtifactRef, string) { return e.transcript(ts.system, th.Messages) }
+	s.publish = func(how, why string) []domain.ArtifactRef { return e.publish(&s.d, shown(), how, why) }
 
 	// Begin or continue the turn.
 	if th.Open && len(th.Messages) > 0 && !th.Oversize {
@@ -573,6 +578,9 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		if err := e.begin(th, s, cfg, r); err != nil {
 			return s.fail(rn, reasonConfig, err.Error(), nil, true)
 		}
+		// The turn's message is the last, whether it carries the
+		// conversation on or starts one afresh.
+		from = len(th.Messages) - 1
 	}
 	if err := save(); err != nil {
 		return notSaved()
@@ -841,13 +849,13 @@ func (e *Executor) finishCalls(ctx context.Context, tb Toolbelt, ts toolset, th 
 		var text string
 		switch {
 		case ended.ended != "":
-			text = "not run: your turn ended with " + ended.ended + " before this call"
+			text = callNotRun + "your turn ended with " + ended.ended + " before this call"
 		case resumed:
 			text = maybeRun
 		case ctx.Err() != nil:
 			return callOutcome{}, false
 		case tb == nil:
-			text = "error: this turn has no toolbelt"
+			text = callFailed + "this turn has no toolbelt"
 		default:
 			var out callOutcome
 			text, out = call(ctx, tb, ts, tc, requestID(work, th.Turns, index, tc.ID))
@@ -974,11 +982,12 @@ func (s *attemptState) result(rn *run, o domain.Outcome, hint *extension.RetryHi
 	rn.mu.Unlock()
 	var artifacts []domain.ArtifactRef
 	if s.publish != nil {
-		var ref *domain.ArtifactRef
-		if ref, s.d.ArtifactError = s.publish(); ref != nil {
-			s.d.Transcript = ref.ID
-			artifacts = []domain.ArtifactRef{*ref}
+		how, why := s.d.Reason, o.Summary
+		switch how {
+		case reasonDeclared, reasonWait, reasonReplied:
+			how, why = "success", ""
 		}
+		artifacts = s.publish(how, why)
 	}
 	schema := ResultSchema
 	if s.d.Status != "" || len(s.d.Result) > 0 {
@@ -1005,24 +1014,44 @@ func (s *attemptState) result(rn *run, o domain.Outcome, hint *extension.RetryHi
 	return res
 }
 
-// transcript publishes the conversation as an artifact, trying a store that
-// fails again, or says why it could not.
-func (e *Executor) transcript(system string, messages []Message) (*domain.ArtifactRef, string) {
-	if e.o.Artifacts == nil || len(messages) == 0 {
-		return nil, ""
+// publish publishes the attempt's artifacts, trying a store that fails again:
+// the transcript, which is the Work's whole conversation, and what this attempt
+// added to it, in the form the web view shows as activity. d gets their IDs, and
+// in ArtifactError what could not be stored.
+func (e *Executor) publish(d *data, a activity, how, why string) []domain.ArtifactRef {
+	if e.o.Artifacts == nil || len(a.messages) == 0 {
+		return nil
 	}
-	b := encodeTranscript(system, messages)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	store := &storage.Publisher{Artifacts: e.o.Artifacts, Retry: e.o.PublishRetry}
-	ref, err := store.Publish(ctx, "the transcript", TranscriptMediaType, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(b)), nil })
-	switch {
-	case err == nil:
-		return &ref, ""
-	case ctx.Err() != nil:
-		return nil, "the transcript could not be stored: the artifact store did not answer"
+	var out []domain.ArtifactRef
+	var unanswered []string
+	for _, p := range []struct {
+		name, media string
+		id          *string
+		content     []byte
+	}{
+		{"the transcript", TranscriptMediaType, &d.Transcript, encodeTranscript(a.system, a.messages)},
+		// Not "the conversation", which is the Work's and is not what is lost.
+		{"the activity", extension.ConversationMediaType, &d.Conversation, a.conversation(how, why)},
+	} {
+		ref, err := store.Publish(ctx, p.name, p.media, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(p.content)), nil })
+		if err != nil {
+			if ctx.Err() != nil {
+				unanswered = append(unanswered, p.name)
+			}
+			continue
+		}
+		*p.id = ref.ID
+		out = append(out, ref)
 	}
-	return nil, store.Err()
+	d.ArtifactError = store.Err()
+	if len(unanswered) > 0 {
+		lost := strings.Join(unanswered, ", ") + " could not be stored: the artifact store did not answer"
+		d.ArtifactError = strings.TrimPrefix(d.ArtifactError+"; "+lost, "; ")
+	}
+	return out
 }
 
 // encodeTranscript is the conversation in the transcript's form: one
@@ -1044,9 +1073,9 @@ func encodeTranscript(system string, messages []Message) []byte {
 }
 
 // Live implements extension.LiveExecutor: the conversation so far, as
-// last saved, in the form of the transcript artifact the attempt's result
-// will publish. An attempt this instance doesn't hold, or one that has
-// ended, is not live: its conversation is in its transcript.
+// last saved, as the artifacts the attempt's result will publish. An attempt
+// this instance doesn't hold, or one that has ended, is not live: its
+// conversation is in its artifacts.
 func (e *Executor) Live(ctx context.Context, id domain.ID, tail int64) ([]extension.LiveOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1058,12 +1087,15 @@ func (e *Executor) Live(ctx context.Context, id domain.ID, tail int64) ([]extens
 		return nil, extension.ErrNotLive
 	}
 	rn.mu.Lock()
-	finished, system, messages := rn.finished, rn.system, rn.messages
+	finished, a := rn.finished, rn.activity
 	rn.mu.Unlock()
 	if finished {
 		return nil, extension.ErrNotLive
 	}
-	return []extension.LiveOutput{tailed("transcript", TranscriptMediaType, encodeTranscript(system, messages), tail)}, nil
+	return []extension.LiveOutput{
+		tailed("transcript", TranscriptMediaType, encodeTranscript(a.system, a.messages), tail),
+		tailed("conversation", extension.ConversationMediaType, a.conversation("", ""), tail),
+	}, nil
 }
 
 func firstNonEmpty(s ...string) string {
