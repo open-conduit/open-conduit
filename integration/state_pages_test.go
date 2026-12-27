@@ -180,20 +180,28 @@ func followedRows(ctx context.Context, h *sdk.Host, in pagesInput) ([]rowPage, e
 	}
 }
 
+// pagedRow is the size of statePages' rows that takes the pages to their
+// limits.
+const pagedRow = 1 << 20
+
 // statePages checks the three paged state reads as the package at command,
-// a real process, gets them from a host over SQLite (#1710).
-func statePages(t *testing.T, m protocol.Manifest, command string) {
-	const mib = 1 << 20
-	// 18 MiB of rows, more than a message holds (16 MiB): the last but one is
-	// larger than a page is let grow (8 MiB), and the first eight, of 1 MiB
-	// and their other fields, are just too large for one page.
+// a real process, gets them from a host over SQLite (#1710), with most rows
+// row bytes large. Of pagedRow they are 18 MiB, more than a message holds
+// (16 MiB): the last but one is larger than a page is let grow (8 MiB), and
+// the first eight, with their other fields, are just too large for one page.
+// Smaller ones all fit the first.
+func statePages(t *testing.T, m protocol.Manifest, command string, row int) {
 	const rows, large = 10, 8
+	pages, sized := 1, row == pagedRow
+	if sized {
+		pages = 4
+	}
 	e := newExtEnv(t)
 	ctx, now := context.Background(), e.clock.Now()
 	data := func(i int) domain.Payload {
-		size := mib
+		size := row
 		if i == large {
-			size = 9 * mib
+			size = 9 * row
 		}
 		return domain.Payload{Schema: "pagespkg.row.v1", Data: json.RawMessage(`"` + strings.Repeat("x", size) + `"`)}
 	}
@@ -247,11 +255,11 @@ func statePages(t *testing.T, m protocol.Manifest, command string) {
 			t.Parallel()
 			// Pages bounded by their size, with a marker on all but the last.
 			paged := read(t, pagesInput{Method: method, As: "paged"})
-			if got := paged.ids(); paged.Refused != "" || !slices.Equal(got, want) || len(paged.Pages) != 4 {
-				t.Errorf("following next read %v in %d pages, refused %q; want %v in 4", got, len(paged.Pages), paged.Refused, want)
+			if got := paged.ids(); paged.Refused != "" || !slices.Equal(got, want) || len(paged.Pages) != pages {
+				t.Errorf("following next read %v in %d pages, refused %q; want %v in %d", got, len(paged.Pages), paged.Refused, want, pages)
 			}
 			for i, p := range paged.Pages {
-				if alone := slices.Equal(p.IDs, want[large:large+1]); slices.Contains(p.IDs, want[large]) != alone || p.Bytes > protocol.MaxStatePageBytes+1024 && !alone {
+				if alone := slices.Equal(p.IDs, want[large:large+1]); sized && (slices.Contains(p.IDs, want[large]) != alone || p.Bytes > protocol.MaxStatePageBytes+1024 && !alone) {
 					t.Errorf("page %d of %v is %d bytes; want at most about %d, and the largest row alone", i, p.IDs, p.Bytes, protocol.MaxStatePageBytes)
 				}
 			}
@@ -268,8 +276,12 @@ func statePages(t *testing.T, m protocol.Manifest, command string) {
 			if got := read(t, pagesInput{Method: method, As: "unpaged", Limit: 4}); got.Refused != "" || !slices.Equal(got.ids(), want) {
 				t.Errorf("without pages, four at a time: %v, refused %q; want %v", got.ids(), got.Refused, want)
 			}
-			if got := read(t, pagesInput{Method: method, As: "unpaged"}); got.Refused != protocol.CodeInvalid || len(got.Pages) != 0 {
-				t.Errorf("without pages, more than a message holds: %v, refused %q; want %q", got.ids(), got.Refused, protocol.CodeInvalid)
+			all, refused := want, ""
+			if sized {
+				all, refused = nil, protocol.CodeInvalid
+			}
+			if got := read(t, pagesInput{Method: method, As: "unpaged"}); got.Refused != refused || !slices.Equal(got.ids(), all) {
+				t.Errorf("without pages, all at once: %v, refused %q; want %v, refused %q", got.ids(), got.Refused, all, refused)
 			}
 		})
 	}
@@ -289,14 +301,21 @@ func readPages(ctx context.Context, r *extproc.Remote, in pagesInput) (out pages
 	return out, json.Unmarshal(got.Data, &out)
 }
 
+// Under the race detector the rows are small: it follows every read this makes,
+// but every byte of 250 MiB of JSON took it a minute (#1821). make
+// ts-pages-check runs this without it, at the size that needs pages.
 func TestStatePagesAreBoundedByTheirSize(t *testing.T) {
+	row := pagedRow
+	if raceEnabled {
+		row = pagedRow / 64
+	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := pagesPackage().Manifest
 	m.Command = []string{pagesPackageCommand}
-	statePages(t, m, self)
+	statePages(t, m, self, row)
 }
 
 // The same through the TypeScript SDK, which needs Node.
@@ -316,5 +335,5 @@ func TestStatePagesAreBoundedByTheirSizeTS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	statePages(t, m, script)
+	statePages(t, m, script, pagedRow)
 }

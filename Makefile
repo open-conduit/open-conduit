@@ -488,13 +488,14 @@ ts-client-check: require-node
 	cd sdk/management && { [ -d node_modules ] || npm ci --no-audit --no-fund; }
 	OPEN_CONDUIT_TS_CLIENT_TESTS=1 go test ./integration -run '^TestManagementClientTS$$' -count=1
 
-# The TypeScript SDK's paged reads of Events and Work (state.events,
-# state.work_events and state.works) in a package's own process under the
-# host, with more of them than a message holds. The package runs from the
-# SDK's sources, which need no dependencies. certify runs it, as the CI job
-# with both Go and Node.
+# Each SDK's paged reads of Events and Work (state.events, state.work_events
+# and state.works) in a package's own process under the host, with more of
+# them than a message holds. The TypeScript package runs from the SDK's
+# sources, which need no dependencies. The Go one is here because
+# test-integration, under the race detector, reads too few to need pages.
+# certify runs it, as the CI job with both Go and Node.
 ts-pages-check: require-node
-	OPEN_CONDUIT_TS_PAGES_TESTS=1 go test ./integration -run '^TestStatePagesAreBoundedByTheirSizeTS$$' -count=1
+	OPEN_CONDUIT_TS_PAGES_TESTS=1 go test ./integration -run '^TestStatePagesAreBoundedByTheirSize(TS)?$$' -count=1
 
 ts-packages: require-node
 	@set -eu; for name in weather memvault jwks farm shelf steps signoff yard tally clerk window; do \

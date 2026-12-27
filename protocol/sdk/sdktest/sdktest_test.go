@@ -425,10 +425,17 @@ func TestStoreWorkReadsFollowWhatTheySelect(t *testing.T) {
 
 // sdk.Store reads every Event and every Work of more than one message holds,
 // as the host sends them in pages bounded by their size (#1710). An extension
-// that asks without pages is refused, not sent some of them.
+// that asks without pages is refused, not sent some of them. Under the race
+// detector the rows are small and fit a message: it follows every read this
+// makes, but every byte of 100 MiB of JSON took it most of a minute (#1821).
+// make test-rerun runs this without it, at the size that needs pages.
 func TestStoreReadsMoreEventsAndWorkThanAMessageHolds(t *testing.T) {
 	const rows = 18
-	large := domain.Payload{Schema: "acme.v1", Data: json.RawMessage(`"` + strings.Repeat("x", protocol.MaxMessageBytes/16) + `"`)}
+	size, refused := protocol.MaxMessageBytes/16, true
+	if raceEnabled {
+		size, refused = size/64, false
+	}
+	large := domain.Payload{Schema: "acme.v1", Data: json.RawMessage(`"` + strings.Repeat("x", size) + `"`)}
 	var events []domain.Event
 	var works []domain.Work
 	for i := range rows {
@@ -437,8 +444,8 @@ func TestStoreReadsMoreEventsAndWorkThanAMessageHolds(t *testing.T) {
 	}
 	h := sdktest.New(t, task(func(ctx context.Context, h *sdk.Host) error {
 		for method, p := range map[string]protocol.StateParams{"state.events": {}, "state.work_events": {ID: "w-00"}, "state.works": {}} {
-			if err := h.Call(ctx, method, p, nil); protocol.ErrorCode(err) != protocol.CodeInvalid {
-				t.Errorf("%s without pages: %v, want it refused as invalid", method, err)
+			if err := h.Call(ctx, method, p, nil); (err != nil) != refused || refused && protocol.ErrorCode(err) != protocol.CodeInvalid {
+				t.Errorf("%s without pages: %v, want it refused as invalid: %v", method, err, refused)
 			}
 		}
 		return sdk.NewStore(h).Transact(ctx, storage.Guard{}, func(tx storage.Tx) error {
