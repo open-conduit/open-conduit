@@ -109,6 +109,9 @@ func Outcome(r client.Run) string {
 	if r.Unanswered() {
 		return Unanswered
 	}
+	if r.Erased != nil {
+		return r.Outcome.Kind + ": " + r.Erased.String()
+	}
 	if r.Outcome.Summary == "" {
 		return r.Outcome.Kind
 	}
@@ -332,6 +335,9 @@ func WorkLabel(w client.Work) string {
 		if k.Source != domain.LineageSource {
 			return k.Source + " " + k.ExternalID
 		}
+	}
+	if w.Erased != nil {
+		return w.Erased.String()
 	}
 	// Work started by hand or asked for by an agent has neither; the
 	// title its context gives, when it gives one, names it.

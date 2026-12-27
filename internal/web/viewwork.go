@@ -195,6 +195,8 @@ type eventView struct {
 	// Skip and Reroute offer the routing controls.
 	Skip    bool `json:"skip,omitempty"`
 	Reroute bool `json:"reroute,omitempty"`
+	// Erased is who had what the Event carried erased, and when.
+	Erased string `json:"erased,omitempty"`
 }
 
 type factsView struct {
@@ -281,8 +283,11 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 	}
 	turns := eventTurns(w)
 	for _, e := range w.Events {
-		stuck := !e.Routed
-		v.Events = append(v.Events, eventView{ID: e.ID, Sequence: e.Sequence, Type: e.Type, Woke: m.woke(e.Type), Source: e.Source, Actor: e.Actor, At: millis(parseTime(e.OccurredAt)), ReceivedAt: millis(parseTime(e.ReceivedAt)), Effect: effectWord(e), Turn: turns[e.ID], Route: e.Route, Skip: stuck, Reroute: stuck || e.Disposition == "failed" || e.Disposition == "skipped"})
+		stuck, erased := !e.Routed, ""
+		if e.Erased != nil {
+			erased = e.Erased.String()
+		}
+		v.Events = append(v.Events, eventView{ID: e.ID, Sequence: e.Sequence, Type: e.Type, Woke: m.woke(e.Type), Source: e.Source, Actor: e.Actor, At: millis(parseTime(e.OccurredAt)), ReceivedAt: millis(parseTime(e.ReceivedAt)), Effect: effectWord(e), Turn: turns[e.ID], Route: e.Route, Skip: stuck, Reroute: stuck || e.Disposition == "failed" || e.Disposition == "skipped", Erased: erased})
 	}
 	for _, o := range related(w, open) {
 		v.Related = append(v.Related, m.row(o))
@@ -403,6 +408,9 @@ func (m rowMaker) stretches(t turnInfo, types map[string]string, waits []client.
 		last.Summary = "Stopped at its time limit. The next run carries on."
 	case t.Outcome != nil:
 		last.Summary, last.Failure = t.Outcome.Summary, failureOf(&t)
+		if t.Erased != nil {
+			last.Summary = t.Erased.String()
+		}
 		if r := outcomeReport(t.Outcome); r != "" {
 			last.Report = string(prose(r))
 		}

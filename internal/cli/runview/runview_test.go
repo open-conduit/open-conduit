@@ -25,10 +25,20 @@ func TestWorkLabel(t *testing.T) {
 		{"untitled", client.Work{ID: "manual/4", Context: &client.Payload{Data: []byte(`{"body":"x"}`)}}, "manual/4"},
 		{"not an object", client.Work{ID: "manual/5", Context: &client.Payload{Data: []byte(`"text"`)}}, "manual/5"},
 		{"no context", client.Work{ID: "manual/6"}, "manual/6"},
+		{"erased", client.Work{ID: "manual/7", Erased: &client.Erased{By: "operator:alice", At: "2026-12-27T10:00:00Z"}}, "Erased by alice on 2026-12-27"},
+		{"erased with a key", client.Work{ID: "w8", Erased: &client.Erased{By: "operator:alice", At: "2026-12-27T10:00:00Z"}, CorrelationKeys: []client.Key{{Source: "slack", ExternalID: "C1/2"}}}, "slack C1/2"},
 	} {
 		if got := WorkLabel(c.w); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// An erased run says how it ended, and who had its words erased.
+func TestOutcomeOfAnErasedRun(t *testing.T) {
+	r := client.Run{Execution: client.Execution{ID: "r", State: "completed", Outcome: &client.Outcome{Kind: "completed"}, Erased: &client.Erased{By: "operator:alice", At: "2026-12-27T10:00:00Z"}}}
+	if got := Outcome(r); got != "completed: Erased by alice on 2026-12-27" {
+		t.Fatalf("%q", got)
 	}
 }
 

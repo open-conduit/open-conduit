@@ -248,6 +248,30 @@ func otherHolds() map[string]client.Hold {
 	}
 }
 
+// erase makes a Work what the daemon sends of one that was erased.
+func erase(f *fake, id string) {
+	by := &client.Erased{By: "operator:alice", At: exampleNow.Format(time.RFC3339Nano)}
+	w := f.work[id]
+	w.Display, w.Context, w.Erased, w.Erasure = nil, nil, by, &client.Erasure{State: client.ErasureDone, By: by.By, At: by.At, DoneAt: by.At}
+	f.work[id] = w
+	for i := range f.runs {
+		if r := &f.runs[i]; r.WorkID == id {
+			r.Erased = by
+			if r.Outcome != nil {
+				r.Outcome = &client.Outcome{Kind: r.Outcome.Kind}
+			}
+		}
+	}
+	for i := range f.events {
+		if e := &f.events[i]; e.WorkID == id {
+			e.Actor, e.Description, e.Erased = "", nil, by
+		}
+	}
+	said := exampleNow.Add(-4 * 24 * time.Hour).Format(time.RFC3339)
+	f.events = append(f.events, client.Event{ID: id + "-e1", Sequence: "900", Type: "github.issue.assigned", Source: "github", OccurredAt: said, ReceivedAt: said,
+		ScopeID: "shop", WorkID: id, RoutedWorkID: id, Routed: true, Disposition: "created", Erased: by})
+}
+
 // TestViewData keeps the data the React pages are tested against
 // (app/test/data) what this server sends: run with OPEN_CONDUIT_UPDATE_VIEW_DATA=1
 // to write it again.
@@ -256,6 +280,7 @@ func TestViewData(t *testing.T) {
 		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
 		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "limited": "/work?id=w-limit", "outage": "/work?id=w-outage", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "answered": "/work?id=w-answer", "missing": "/work?id=w-none", "nomatch": "/?q=nothing", "allfinished": "/", "finishedunread": "/?g=closed", "needsunread": "/attention",
 		"capacity": heldPage, "capacityquota": heldPage, "capacityexecutor": heldPage, "capacityold": heldPage, "nosecret": heldPage, "admission": heldPage, "budget": heldPage,
+		"erased": "/work?id=w-done",
 	} {
 		f, s := example(t)
 		if h, ok := otherHolds()[name]; ok {
@@ -263,6 +288,9 @@ func TestViewData(t *testing.T) {
 			h.EventID, h.At = w.Hold.EventID, w.Hold.At
 			w.Hold = &h
 			f.work["w-held"] = w
+		}
+		if name == "erased" {
+			erase(f, "w-done")
 		}
 		if name == "finishedunread" {
 			f.refuse = map[string]bool{"facets " + closedStates: true, "works+runs " + closedStates: true}
@@ -401,6 +429,9 @@ func TestServeExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, s := example(t)
+	if id := os.Getenv("OPEN_CONDUIT_WEB_ERASED"); id != "" {
+		erase(f, id)
+	}
 	f.operable = f.scopes
 	fillShell(f)
 	s.opts.Name, s.opts.PortalURL, s.opts.PortalLabel = "Acme agents", "/", "Portal"

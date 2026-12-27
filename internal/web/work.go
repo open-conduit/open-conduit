@@ -152,6 +152,13 @@ func newWork(w client.Work, runs []client.Run, wait *client.Wait, now time.Time)
 	if hasSubject && v.Title == subject.Source+" "+subject.ExternalID {
 		v.Title = subject.ExternalID
 	}
+	if w.Erased != nil {
+		// What it was called went, and what it was about is still its key.
+		if v.Title != w.Erased.String() {
+			v.Ref = v.Title
+		}
+		v.Title = w.Erased.String()
+	}
 	if d := w.Display; d != nil {
 		if d.Title != "" {
 			v.Title = d.Title

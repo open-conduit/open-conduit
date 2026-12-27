@@ -235,6 +235,8 @@ export interface Event {
   received_at: number;
   effect: string;
   turn?: number;
+  /** Who had what it carried erased, and when. */
+  erased?: string;
   route?: {
     route?: string;
     binding?: string;

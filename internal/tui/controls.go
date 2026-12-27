@@ -451,6 +451,9 @@ func WorkContext(w *client.Work, waits []client.Wait) string {
 	}
 	var b strings.Builder
 	b.WriteString("\nWork " + w.ID + "  " + w.State + "  revision " + w.Revision + "\n")
+	if w.Erased != nil {
+		b.WriteString("  " + printable(w.Erased.String()) + "\n")
+	}
 	for _, k := range w.CorrelationKeys {
 		fmt.Fprintf(&b, "  %-18s %s\n", "key", printable(k.Source+" "+k.ExternalID))
 	}

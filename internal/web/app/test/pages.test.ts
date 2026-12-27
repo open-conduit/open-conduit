@@ -402,6 +402,15 @@ test("every state says what is happening and what to do", async () => {
   has(text(await page("missing")), "No such Work");
 });
 
+test("erased Work says who had its words erased, and when", async () => {
+  const story = text(await page("erased", "/work?id=w-done"));
+  has(story, "Erased by alice on 2026-10-28", "acme/shop#201", "Finished 3d");
+  for (const gone of ["VAT number", "Merged in #203", "Priya"])
+    assert.ok(!story.includes(gone), `still says ${gone}:\n${story}`);
+  const events = text(await page("erased", "/work?id=w-done&tab=events"));
+  has(events, "Content Erased by alice on 2026-10-28");
+});
+
 test("Work held for capacity says that it starts by itself, and when", async () => {
   const now = Date.parse("2026-10-28T12:00:00Z");
   const next = `It's tried again at ${clock(Date.parse("2026-10-28T12:09:00Z"), now)}.`;
