@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/observability"
 	"github.com/open-conduit/open-conduit/storage"
@@ -381,7 +382,9 @@ func (s *Server) putIssuer(c *call, in *wirePutIssuerRequest) (int, *wireIssuer,
 		}
 		if ver.Validate != nil {
 			if err := ver.Validate(in.Config); err != nil {
-				return fail(422, "invalid_config", "the "+in.Type+" verifier refused this issuer config")
+				refused := fail(422, "invalid_config", "the "+in.Type+" verifier refused this issuer config")
+				refused.details = config.Owned("config", err, "correct it against the verifier's documented config")
+				return refused
 			}
 		}
 		now := s.o.Now()
