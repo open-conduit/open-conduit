@@ -2,8 +2,7 @@
 // how to work a GitHub issue in turns. Everything that touches GitHub goes
 // through the toolbelt operations the github extension registers. The
 // extension offers them (Extension.Playbooks), and the host writes them
-// into the plugin of skills Claude Code loads; a turn starts with
-// /open-conduit:<playbook>.
+// into the plugin of skills Claude Code loads.
 package playbooks
 
 import (

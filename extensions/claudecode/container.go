@@ -173,7 +173,8 @@ func copyFile(src, dst string) error {
 // ContainerAttach implements extension.ContainerAttachExecutor: an
 // interactive `claude --resume` on the Work's session, launched in a
 // container with the Work's home and workspace, with the binding's sign-in
-// and no toolbelt. Like Attach, it clears the handoff note.
+// and no toolbelt. Like Attach, it clears the handoff note and
+// what is known of the session's playbook.
 func (e *Executor) ContainerAttach(ctx context.Context, req extension.ContainerAttachRequest) (extension.ContainerAttachSpec, error) {
 	cfg, err := ParseConfig(req.Config.Data)
 	if err != nil {
@@ -191,7 +192,7 @@ func (e *Executor) ContainerAttach(ctx context.Context, req extension.ContainerA
 			return ErrNoSession
 		}
 		a, session = *rec.Attach, rec.Session
-		rec.Handoff = ""
+		rec.Handoff, rec.Playbook = "", nil
 		return putJSON(tx, e.o.Namespace, workKey(req.Work.ID), rec)
 	})
 	if err != nil {

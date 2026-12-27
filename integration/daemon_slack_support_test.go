@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,18 +24,20 @@ import (
 // the state the file "ends-in" holds ("help" without one), once no file "busy"
 // is there. Nothing here knows any repository or checkout.
 const supportClaude = `#!/bin/sh
-session=""; resume=0; mcp=""
+session=""; resume=0; mcp=""; system=/dev/null
 while [ $# -gt 0 ]; do
   case "$1" in
     --session-id) session=$2; shift ;;
     --resume) session=$2; resume=1; shift ;;
     --mcp-config) mcp=$2; shift ;;
+    --append-system-prompt-file) system=$2; shift ;;
   esac
   shift
 done
 f=${FAKE_DIR:?}
 printf '%s session=%s resume=%s pwd=%s\n' "$OS_EXECUTION_ID" "$session" "$resume" "$(pwd -P)" >> "$f/invocations"
 seg=$(wc -l < "$f/invocations" | tr -d ' ')
+cat "$system" > "$f/system-$seg"
 t="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"
 mkdir -p "$t"
 echo '{"type":"system","subtype":"init"}'
@@ -67,6 +70,19 @@ printf '%s\n' \
 echo '{"type":"user"}' >> "$t/$session.jsonl"
 printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"%s","num_turns":1,"total_cost_usd":0.01,"structured_output":{"state":"%s","summary":"segment %s","handoff":"note"},"modelUsage":{"claude-x":{"inputTokens":1,"outputTokens":1,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}\n' "$session" "$state" "$seg"
 `
+
+// workedTo checks that supportClaude's nth turn had the playbook in its system
+// prompt, and that its message didn't give it again (#1952).
+func (d *drill) workedTo(n int, playbook string) {
+	d.t.Helper()
+	turn := strconv.Itoa(n)
+	if system := readFile(d.t, filepath.Join(d.root, "system-"+turn)); !strings.Contains(system, "open-conduit:"+playbook) {
+		d.t.Fatalf("turn %d had no %s playbook in its system prompt:\n%s", n, playbook, system)
+	}
+	if prompt := readFile(d.t, filepath.Join(d.root, "stdin-"+turn)); strings.Contains(prompt, "open-conduit:"+playbook) {
+		d.t.Fatalf("turn %d was given its playbook again:\n%s", n, prompt)
+	}
+}
 
 // supportDaemonConfig is the scope `init slack` writes (support binding on
 // claude-code, workspace-free, the slack route with active policy inject),
@@ -175,7 +191,8 @@ func TestDaemonSlackSupportConversation(t *testing.T) {
 		t.Fatalf("work %+v", w)
 	}
 	session := strings.TrimPrefix(strings.Fields(invocations()[0])[1], "session=")
-	if !strings.Contains(readFile(t, filepath.Join(d.root, "stdin-1")), "slack-thread") || !strings.Contains(readFile(t, filepath.Join(d.root, "stdin-1")), "The VPN drops every hour") {
+	d.workedTo(1, "slack-thread")
+	if !strings.Contains(readFile(t, filepath.Join(d.root, "stdin-1")), "The VPN drops every hour") {
 		t.Fatalf("first prompt:\n%s", readFile(t, filepath.Join(d.root, "stdin-1")))
 	}
 	if out := readFile(t, filepath.Join(d.root, "mcp-out-1")); strings.Contains(out, `"isError":true`) {
@@ -193,6 +210,7 @@ func TestDaemonSlackSupportConversation(t *testing.T) {
 	if inv := invocations(); !strings.Contains(inv[1], "session="+session+" resume=1") {
 		t.Fatalf("the wake did not resume the session: %v", inv)
 	}
+	d.workedTo(2, "slack-thread")
 	if !strings.Contains(readFile(t, filepath.Join(d.root, "stdin-2")), "Still dropping after the update") {
 		t.Fatalf("resumed prompt lacks the reply:\n%s", readFile(t, filepath.Join(d.root, "stdin-2")))
 	}
@@ -229,6 +247,7 @@ func TestDaemonSlackSupportConversation(t *testing.T) {
 	if inv := invocations(); !strings.Contains(inv[3], "session="+session+" resume=1") {
 		t.Fatalf("after restart the wake did not resume the session: %v", inv)
 	}
+	d.workedTo(4, "slack-thread")
 	report, err := d.c.Doctor(ctx, false)
 	if err != nil {
 		t.Fatal(err)

@@ -164,7 +164,8 @@ func TestDaemonEmailConversation(t *testing.T) {
 	if out := readFile(t, filepath.Join(d.root, "mcp-out-1")); strings.Contains(out, `"isError":true`) {
 		t.Fatalf("the toolbelt refused the turn:\n%s", out)
 	}
-	if prompt := readFile(t, filepath.Join(d.root, "stdin-1")); !strings.Contains(prompt, "email-thread") || !strings.Contains(prompt, "Can you help?") {
+	d.workedTo(1, "email-thread")
+	if prompt := readFile(t, filepath.Join(d.root, "stdin-1")); !strings.Contains(prompt, "Can you help?") {
 		t.Fatalf("the prompt:\n%s", prompt)
 	}
 	answer := inbox(1)
@@ -182,6 +183,7 @@ func TestDaemonEmailConversation(t *testing.T) {
 	if inv := readFile(t, filepath.Join(d.root, "invocations")); strings.Count(inv, session+" ") != 2 || !strings.Contains(inv, session+" resume=1") {
 		t.Fatalf("the reply didn't resume the session: %s", inv)
 	}
+	d.workedTo(2, "email-thread")
 	answer = inbox(2)
 
 	// None of these wakes the Work, though each is in its thread.

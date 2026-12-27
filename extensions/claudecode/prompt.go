@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -14,7 +15,8 @@ import (
 )
 
 // PluginName is the plugin the playbooks are loaded as, and so the prefix of
-// their skills: a turn starts with /open-conduit:<playbook> <args>.
+// their skills. A turn whose session doesn't have its playbook yet starts with
+// /open-conduit:<playbook> <args> (systemPlaybook).
 const PluginName = "open-conduit"
 
 var firstNumber = regexp.MustCompile(`\d+`)
@@ -98,6 +100,56 @@ func prompt(playbook, args, body string) string {
 	return text
 }
 
+// playbookFile is the playbook a segment appends to claude's system prompt, in
+// its run directory.
+const playbookFile = "playbook.md"
+
+var (
+	// skillSyntax is what claude fills in or runs as it loads a skill.
+	skillSyntax = regexp.MustCompile("\\$ARGUMENTS|\\$\\d|\\$\\{CLAUDE_|!`|```!")
+	// skillField is a field of a skill's frontmatter.
+	skillField = regexp.MustCompile(`(?m)^([A-Za-z_-]+):`)
+	// plainFields are the fields that change nothing about a turn the skill
+	// is loaded in: claude's own that don't, and the host's operations.
+	plainFields = []string{"name", "description", "operations", "when_to_use", "argument-hint", "disable-model-invocation", "user-invocable", "license", "metadata", "version"}
+)
+
+// systemPlaybook is the binding's playbook as the end of claude's system
+// prompt, where a session has it once, whole, for good. In a message it would
+// be there again for each turn that gave it, and compacting the conversation
+// leaves at most its first 5,000 tokens, or none of it when an earlier process
+// gave it (#1952).
+//
+// Empty when the turn must give it as a skill instead: claude itself has to
+// fill the skill in or apply its settings, the binding's own arguments set the
+// system prompt (claude takes one file, and older versions no file beside
+// text), or it can't be read here.
+func systemPlaybook(cfg Config) string {
+	if cfg.Playbook == "" || cfg.Playbook == "-" || cfg.PluginDir == "" || slices.ContainsFunc(cfg.ExtraArgs, func(arg string) bool {
+		return strings.HasPrefix(arg, "--system-prompt") || strings.HasPrefix(arg, "--append-system-prompt")
+	}) {
+		return ""
+	}
+	dir := filepath.Join(cfg.PluginDir, "skills", cfg.Playbook)
+	data, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+	if err != nil {
+		return ""
+	}
+	fields, text := splitFrontmatter(string(data))
+	if text = strings.TrimSpace(text); text == "" || skillSyntax.MatchString(text) {
+		return ""
+	}
+	for _, field := range skillField.FindAllStringSubmatch(fields, -1) {
+		if !slices.Contains(plainFields, field[1]) {
+			return ""
+		}
+	}
+	return "# Your playbook\n\n" +
+		"You work to this playbook, the skill " + PluginName + ":" + cfg.Playbook + ", for the whole of this conversation. It is loaded already, so don't invoke it. " +
+		"Each turn's message gives its arguments, then what has happened.\n\n" +
+		"Base directory for this skill: " + dir + "\n\n" + text + "\n"
+}
+
 // dryRunPrompt wraps a turn's prompt for a dry run: the agent
 // is told to do nothing and call no tools.
 func dryRunPrompt(text string, structured bool) string {
@@ -173,13 +225,20 @@ func siteAdditions(files map[string]string, playbook string) string {
 
 // parseAdditions drops an additions file's frontmatter.
 func parseAdditions(data string) string {
-	text := strings.ReplaceAll(data, "\r\n", "\n")
+	_, text := splitFrontmatter(data)
+	return strings.TrimSpace(text)
+}
+
+// splitFrontmatter is a Markdown file's frontmatter, "" without one, and the
+// text after it.
+func splitFrontmatter(data string) (fields, text string) {
+	text = strings.ReplaceAll(data, "\r\n", "\n")
 	if strings.HasPrefix(text, "---\n") {
 		if i := strings.Index(text[4:], "\n---\n"); i >= 0 {
-			text = text[4+i+5:]
+			return text[4 : 4+i], text[4+i+5:]
 		}
 	}
-	return strings.TrimSpace(text)
+	return "", text
 }
 
 // withAdditions adds a project's additions to a turn's message.

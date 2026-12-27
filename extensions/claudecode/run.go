@@ -109,6 +109,9 @@ type turnRecord struct {
 	// Asked says another Work or a person asked for the Work and is owed an
 	// answer, so an unstructured turn's final text is its result.
 	Asked bool `json:"asked,omitempty"`
+	// Playbook is the digest of the playbook the segment's system prompt was
+	// launched with, empty when it had none (heldPlaybook).
+	Playbook string `json:"playbook,omitempty"`
 }
 
 type processRecord struct {
@@ -368,10 +371,19 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		attach.RealDir = real
 	}
 
+	playbook, digest := systemPlaybook(cfg), ""
+	if playbook != "" {
+		if err = writeFile(filepath.Join(dir, playbookFile), []byte(playbook)); err != nil {
+			return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
+		}
+		digest = hashKey(playbook)
+	}
+
 	// Decide resume or fresh and record the decision before launch, fenced by
 	// this attempt's lease, so a restart reuses the same decision.
 	var d decision
 	var rec record
+	var informed bool
 	err = e.o.Store.Transact(ctx, e.guard(r.Execution.ID, r.Execution.Lease), func(tx storage.Tx) error {
 		var err error
 		if rec, err = e.loadRecord(tx, r.Work); err != nil {
@@ -383,6 +395,10 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 			d.Session = newSession()
 		}
 		beginTurn(&rec, d, r.Execution.ID, nonce, now, attach)
+		if informed = rec.has(d, digest); !informed || !d.Resume {
+			// Known only once claude has taken this turn's prompt in (settle).
+			rec.Playbook = nil
+		}
 		rec.By = writer{Attempt: r.Execution.Attempt, Epoch: r.Execution.Lease.Epoch}
 		if err = modelprovider.NoteSessions(tx, e.o.Namespace, r.Work.ID, rec.kept(configDir)...); err != nil {
 			return err
@@ -420,6 +436,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	}
 	text = withAdditions(text, additions)
 	first := prompt(cfg.Playbook, args, text)
+	if informed {
+		first = prompt("-", "ARGUMENTS: "+args, text)
+	}
 	model := cfg.model(r.Work)
 	if e.o.DryRun {
 		model = e.o.DryRunModel
@@ -433,7 +452,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		// They are in a conversation, whose client shows them the turn's text.
 		asker = modelprovider.AskedByNobody
 	}
-	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, Asks: cfg.Asks, FollowUps: len(inputs), Service: e.service(cfg, r), Billing: e.billing(cfg, r), Asked: asker != modelprovider.AskedByNobody}
+	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, Asks: cfg.Asks, FollowUps: len(inputs), Service: e.service(cfg, r), Billing: e.billing(cfg, r), Asked: asker != modelprovider.AskedByNobody, Playbook: digest}
 	if turn.PricesAt, turn.Elsewhere = e.endpoint(cfg, r); turn.Elsewhere {
 		turn.Transcripts = transcriptPaths(configDir, workdir, d.Session)
 	}
@@ -447,6 +466,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		"--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages"}
 	if cfg.PluginDir != "" {
 		argv = append(argv, "--plugin-dir", cfg.PluginDir)
+	}
+	if playbook != "" {
+		argv = append(argv, "--append-system-prompt-file", filepath.Join(dir, playbookFile))
 	}
 	if cfg.structured() {
 		schema, _ := json.Marshal(statusSchema(asker))
@@ -477,6 +499,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	needs := extension.SandboxNeeds{Write: []string{workdir, configDir}, Read: []string{filepath.Join(dir, "mcp.json")}, Deny: operatorClaude(operator), Hosts: []string{cfg.apiHost()}}
 	if cfg.PluginDir != "" {
 		needs.Read = append(needs.Read, cfg.PluginDir)
+	}
+	if playbook != "" {
+		needs.Read = append(needs.Read, filepath.Join(dir, playbookFile))
 	}
 	if r.Context.ToolbeltTokenFile != "" {
 		needs.Read = append(needs.Read, filepath.Dir(r.Context.ToolbeltTokenFile))
@@ -1711,6 +1736,9 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 			rec.Taken = nil
 		} else {
 			rec.Taken = extension.MergeInputs(rec.Taken, slices.Concat(given, in.taken()))
+		}
+		if turn.Playbook != "" && readPrompt(stdout) {
+			rec.Playbook = &heldPlaybook{Session: rec.Session, Digest: turn.Playbook}
 		}
 		rec.By = by
 		return putJSON(tx, e.o.Namespace, workKey(rec.Work), rec)

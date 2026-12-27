@@ -8,7 +8,7 @@ import (
 )
 
 // pluginName names the Claude Code plugin the host writes the playbooks
-// into; a turn starts with /open-conduit:<playbook>.
+// into, so a skill is /open-conduit:<playbook>.
 const pluginName = "open-conduit"
 
 // writePlugin writes books as a Claude Code plugin named pluginName into

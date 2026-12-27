@@ -1,7 +1,7 @@
 // Package playbooks holds the instructions an agent follows under Open Conduit
 // to work an email thread in turns. Everything that touches the mail goes
 // through the email.* toolbelt operations. The host adds them to the Claude
-// Code plugin it prepares; a turn starts with /open-conduit:<playbook>.
+// Code plugin it prepares, as skills.
 package playbooks
 
 import _ "embed"

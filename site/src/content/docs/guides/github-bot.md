@@ -216,7 +216,7 @@ Open Conduit can give each newly opened PR its own reviewer, alongside the agent
 
    Add `@github.reviewer` to the scope's `authorization.operations`.
 
-4. Write the playbook as `skills/review-pr/SKILL.md` in that plugin directory. A turn starts as `/open-conduit:review-pr <number>`, with the PR's number. The playbook needs to say only what a reviewer does:
+4. Write the playbook as `skills/review-pr/SKILL.md` in that plugin directory. Each turn is given the PR's number as its argument. The playbook needs to say only what a reviewer does:
 
    - Read the PR with `github.context` and `github.pr.view`, and its changes with `github.pr.diff`, calling it again with `next` while it gives one, and saying so in the review if `complete` never comes back true. Read the code around a change with `github.file.view`, and find where else a name is used with `github.file.search`; both read the PR at its head. Then review it against your guidelines with `github.pr.review`: approve, request changes or comment, with inline comments on lines of the diff. A line `github.pr.diff` marks `R12` is `line` 12 on `side` `RIGHT`; `L12` is on `LEFT`.
    - Then end the turn with `github.wait` and a `reason`. No condition is needed: a push, a comment or review, a check result or the PR merging or closing wakes the reviewer. Its own reviews and comments never do.
