@@ -204,11 +204,14 @@ func settleEntry(tmp, entry string) (string, error) {
 	return entry, nil
 }
 
-// buildKey identifies what `go build` makes of each package with args:
-// go list's build IDs change with the source of the package and of
-// everything it imports, and with the flags.
+// buildKey identifies what `go build` makes of each package with args, run
+// in the current directory: the build ID of the package and of everything
+// it is built from, which change with the source and with the flags. The
+// package's own ID isn't enough. It covers the compiled output of its
+// direct imports, so it misses a change further down that leaves the
+// packages between compiling to the same thing.
 func buildKey(args []string, pkgs ...string) (string, error) {
-	list := append(append([]string{"list", "-export", "-f", "{{.ImportPath}} {{.BuildID}}"}, args...), pkgs...)
+	list := append(append([]string{"list", "-deps", "-export", "-f", "{{.ImportPath}} {{.BuildID}}"}, args...), pkgs...)
 	out, err := exec.Command("go", list...).Output()
 	if err != nil {
 		var exit *exec.ExitError
