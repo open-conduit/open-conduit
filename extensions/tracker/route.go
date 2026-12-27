@@ -215,9 +215,13 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		if e.Type == t.CommentBot && p.AuthorKind == "" {
 			return extension.Skip("an automation's comment, not one of a kind admit.authors names"), nil
 		}
+		// A person admitted here may start Work, so their comment also starts
+		// Work again whose retries are spent. An agent's or an app's doesn't:
+		// automated news would keep restarting Work that fails every time.
+		//
 		// An app is heard only because the operator named its kind, so no
 		// wait needs to list its comments.
-		return extension.RouteDecision{Match: true, Wake: e.Type == t.CommentBot, Reason: "a comment for the issue's agent"}, nil
+		return extension.RouteDecision{Match: true, Renew: e.Type == t.CommentHuman, Wake: e.Type == t.CommentBot, Reason: "a comment for the issue's agent"}, nil
 	}
 	return extension.Skip(e.Type + " is not passed to the agent"), nil
 }

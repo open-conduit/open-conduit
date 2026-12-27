@@ -2,6 +2,9 @@ package tracker
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -28,11 +31,12 @@ type RetryFunc func(ctx context.Context, work domain.ID) (inproc.RetryStatus, bo
 type HoldFunc func(ctx context.Context, work domain.ID) (inproc.HoldStatus, bool, error)
 
 // StoppedNotice is left when an agent's run failed and nothing will try it
-// again. It never says what failed: an error can hold a path, a host name or
-// a provider's message. Nor does it ask for a comment, because a tracker's
-// route renews no retries (extension.RouteDecision.Renew), so none would
-// start the agent again.
-const StoppedNotice = "I stopped before I finished this, and I won't try again by myself. Someone who runs me can see why."
+// again, and RetryNotice follows it where a comment does. It never says what
+// failed: an error can hold a path, a host name or a provider's message.
+const (
+	StoppedNotice = "I stopped before I finished this, and I won't try again by myself. Someone who runs me can see why."
+	RetryNotice   = " To have me try again, comment here."
+)
 
 // FailureComment is the comment left on an issue when its agent's run failed
 // and nothing will try it again: StoppedNotice, or Text in its place.
@@ -88,8 +92,9 @@ func (p *Projector) firstPass(tx storage.Tx, key string) (time.Time, error) {
 type failure struct {
 	execution domain.ID
 	// comment is whether to say so, once it is known to have stopped the
-	// Work for good.
-	comment bool
+	// Work for good, and renews whether a comment gives the Work its retries
+	// back.
+	comment, renews bool
 }
 
 // failureInTx is w's failure, nil when its latest attempt of xs (in order)
@@ -107,28 +112,97 @@ func (p *Projector) failureInTx(tx storage.Tx, w domain.Work, xs []domain.Execut
 	if x.FinishedAt != nil {
 		at = *x.FinishedAt
 	}
+	f := &failure{execution: x.ID}
 	if !say || at.Before(since) || strings.TrimSpace(d.Comment) != "" {
-		return &failure{execution: x.ID}, nil
+		return f, nil
 	}
 	// One already recorded is posted, or finished from its record.
 	recorded, err := p.get(tx, outboxKey(stoppedID(x.ID)), &outboxRecord{})
-	return &failure{execution: x.ID, comment: err == nil && !recorded}, err
+	if err != nil || recorded {
+		return f, err
+	}
+	f.comment = true
+	f.renews, err = p.commentRenewsInTx(tx, w)
+	return f, err
+}
+
+// commentRenewsInTx reports whether a comment on w's issue, by a person
+// admit.authors admits, gives w its retries back once they are spent: what the
+// first of its scope's routes for this tracker to take one decides.
+func (p *Projector) commentRenewsInTx(tx storage.Tx, w domain.Work) (bool, error) {
+	i := slices.IndexFunc(w.CorrelationKeys, func(k domain.CorrelationKey) bool { return k.Source == p.o.Settings.Namespace })
+	if i < 0 || w.State.Terminal() {
+		return false, nil
+	}
+	scope, err := scopeInTx(tx, w.ScopeID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// No author kind is the team's own people, whom every entry admits.
+	data, err := json.Marshal(CommentPayload{Body: "try again"})
+	if err != nil {
+		return false, err
+	}
+	typ, key := p.o.Settings.Type, w.CorrelationKeys[i]
+	t := TypesOf(typ)
+	e := domain.Event{Type: t.CommentHuman, Source: key.Source, CorrelationKey: &key, Data: domain.Payload{Schema: t.SchemaComment, Data: data}}
+	for _, r := range scope.Routes {
+		if r.Handler != typ {
+			continue
+		}
+		d, err := Route{Type: typ}.Match(context.Background(), extension.RouteInput{Event: domain.AcceptedEvent{Event: e}, Scope: scope, Work: &w, Route: r})
+		if err == nil && d.Match {
+			return d.Renew && d.Deliver != extension.DeliverNone, nil
+		}
+	}
+	return false, nil
+}
+
+// scopeInTx is a scope with its effective routes, its ancestors' included, as
+// a route handler is given it.
+func scopeInTx(tx storage.Tx, id domain.ID) (domain.Scope, error) {
+	scope, err := tx.Scope(id)
+	if err != nil {
+		return domain.Scope{}, err
+	}
+	levels, seen := [][]domain.Route{scope.Routes}, map[domain.ID]bool{id: true}
+	for at := scope.ParentID; at != "" && !seen[at]; {
+		seen[at] = true
+		parent, err := tx.Scope(at)
+		if errors.Is(err, storage.ErrNotFound) {
+			break
+		}
+		if err != nil {
+			return domain.Scope{}, err
+		}
+		levels, at = append(levels, parent.Routes), parent.ParentID
+	}
+	slices.Reverse(levels)
+	scope.Routes = extension.InheritRoutes(levels...)
+	return scope, nil
 }
 
 func stoppedID(execution domain.ID) string { return "stopped/" + string(execution) }
 
 // stopped asks the host whether execution, w's failed attempt, is how w ended
-// for good: nothing is due to try it again.
-func (p *Projector) stopped(ctx context.Context, w domain.Work, execution domain.ID) (bool, error) {
+// for good: nothing is due to try it again. spent says its retries are what
+// ran out, which a comment can renew.
+func (p *Projector) stopped(ctx context.Context, w domain.Work, execution domain.ID) (stopped, spent bool, err error) {
 	if w.State == domain.WorkFailed {
-		return true, nil
+		return true, false, nil
 	}
 	if w.State != domain.WorkReady || p.o.Retry == nil {
-		return false, nil
+		return false, false, nil
 	}
 	r, ok, err := p.o.Retry(ctx, w.ID)
+	if err != nil {
+		return false, false, unsupported(err)
+	}
 	// Not blocked, or another attempt's: the next attempt is starting.
-	return err == nil && ok && r.Execution == execution && r.Blocked && r.EligibleAt.IsZero(), unsupported(err)
+	return ok && r.Execution == execution && r.Blocked && r.EligibleAt.IsZero(), r.Exhausted, nil
 }
 
 // held reports whether something holds w.
@@ -159,7 +233,7 @@ func (p *Projector) settleFailures(ctx context.Context, items []projected, res *
 		if f == nil {
 			continue
 		}
-		stopped, err := p.stopped(ctx, item.work, f.execution)
+		stopped, spent, err := p.stopped(ctx, item.work, f.execution)
 		held := false
 		if err == nil && stopped {
 			held, err = p.held(ctx, item.work)
@@ -175,6 +249,9 @@ func (p *Projector) settleFailures(ctx context.Context, items []projected, res *
 		body := p.o.Settings.FailureComment.Text
 		if body == "" {
 			body = StoppedNotice
+			if spent && f.renews {
+				body += RetryNotice
+			}
 		}
 		item.intents = append(item.intents, Intent{ID: stoppedID(f.execution), Work: item.work.ID, Issue: item.issue, Body: body, Stopped: f.execution})
 	}
@@ -317,6 +394,6 @@ func (p *Projector) overtaken(ctx context.Context, it OutboxItem) (bool, error) 
 	}); err != nil {
 		return false, err
 	}
-	stopped, err := p.stopped(ctx, w, it.Stopped)
+	stopped, _, err := p.stopped(ctx, w, it.Stopped)
 	return !stopped, err
 }

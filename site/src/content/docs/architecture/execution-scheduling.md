@@ -153,8 +153,9 @@ If the causal limits refuse it, the outcome still stands.
 
 **Some input restarts Work whose retries are spent.**
 The route decides which.
-An operator's Event does, as do a message from a person the [Slack route](../slack-extension/#thread-execution-and-conversation-lifecycle) allows and a comment from an author the [`github` route](../github-extension/#route-policy) admits.
-Checks, merges, timers, webhooks and comments on other trackers don't, so they can't keep restarting Work that fails every time.
+An operator's Event does, as do a message from a person the [Slack route](../slack-extension/#thread-execution-and-conversation-lifecycle) allows and a comment from a person the [`github` route](../github-extension/#route-policy) or the [`linear` or `jira` route](../installed-integrations/) admits.
+Checks, merges, timers, webhooks and what agents and apps write don't, so they can't keep restarting Work that fails every time.
+Nor does a comment on a Bitbucket pull request.
 Only input accepted after the failure counts.
 Held or cancelled Work stays as it is.
 

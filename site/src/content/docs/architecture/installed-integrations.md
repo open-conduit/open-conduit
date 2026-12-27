@@ -70,7 +70,9 @@ It also reads each issue that unfinished Work owns and that listing left out, on
   An issue's Event leaves out the labels and statuses the extension manages.
 
 **Work that stopped for good gets one comment each time it does**, by the [same rules as on GitHub](../github-extension/#projections-and-marked-comments).
-No tracker route renews spent retries, so it doesn't ask for a comment.
+
+**A comment can restart Work whose retries are spent**, if its author is a person `admit.authors` admits ([retries](../execution-scheduling/#outcomes-handoff-and-retry)).
+An agent's or an app's comment is input when it is heard, but waits for a manual retry.
 
 **An issue still open when its Work completes gets one notice**, after any move its `transitions` give for `finished`: the agent has finished, a comment won't reach one, and claiming the issue by hand, or closing and reopening it, brings one back.
 It is posted too when the service refuses that move, which is then tried again.
