@@ -625,7 +625,8 @@ func joinWords(words []string) string {
 
 // driftNotes says where the client an entry runs with differs from one
 // built from the current connection config: who writes go out as,
-// whether git works as the bot, and what its git tokens are given.
+// whether git works as the bot, what its git tokens are given, and whether
+// what it writes is signed.
 func driftNotes(live, configured *Client) []string {
 	var out []string
 	if live.Writer() != configured.Writer() {
@@ -642,6 +643,9 @@ func driftNotes(live, configured *Client) []string {
 	}
 	if l, c := live.GitPermissions(), configured.GitPermissions(); !slices.Equal(l, c) {
 		out = append(out, "git tokens are still given "+permissionList(l)+", the config says "+permissionList(c))
+	}
+	if live.Signs() != configured.Signs() {
+		out = append(out, fmt.Sprintf("what it writes is still written with attribution %t, the config says %t", live.Signs(), configured.Signs()))
 	}
 	return out
 }

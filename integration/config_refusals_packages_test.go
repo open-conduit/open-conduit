@@ -176,6 +176,7 @@ func TestPackageConfigRefusalsSayWhy(t *testing.T) {
 			{`{"app_api_url":"https://broker.example.com"}`, "/app_api_url", "set auth"},
 			{`{"git":"nonsense"}`, "/git", "must be owner or bot"},
 			{`{"git":"bot"}`, "/git", "set bot_app_id"},
+			{`{"attribution":"no"}`, "/attribution", "must be true or false"},
 			{`{"git_permissions":{"workflows":"write"}}`, "/git_permissions", "set git"},
 			{`{"git":"bot","bot_app_id":"1","git_permissions":{"Work Flows":"write"}}`, "/git_permissions/Work Flows", "GitHub permission names"},
 			{`{"git":"bot","bot_app_id":"1","git_permissions":{"workflows":"all"}}`, "/git_permissions/workflows", "must be read, write or admin"},

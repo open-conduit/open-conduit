@@ -264,7 +264,7 @@ func (t *Tools) ownedCreate(ctx context.Context, b *bound, in prCreateInput) (an
 	if ref, ok := itemRef(src.Settings, b.work); ok {
 		body = ref.AddTo(body)
 	}
-	body = withPullMarker(body, string(b.work.ID))
+	body = withPullMarker(body, string(b.work.ID), src.Client.Signs(), isAgent(b.work.LatestExecutor))
 	base := in.Base
 	if base == "" {
 		if base = src.Settings.BaseBranch; base == "" {

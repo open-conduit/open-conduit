@@ -198,7 +198,7 @@ func renderPullOpen(p PullPayload) string {
 	}
 	lines = append(lines, "This comes when the PR opens and again whenever anything about it changes: a push, or its title, body, labels, base branch or draft state. If its head isn't the one you last saw, it has new commits.")
 	out := strings.Join(lines, "\n")
-	if body := quoted(p.Body); body != "" {
+	if body := quoted(unsigned(p.Body)); body != "" {
 		out += "\n\n" + body
 	}
 	return out
@@ -264,5 +264,5 @@ func renderComment(c CommentPayload, admitted bool) string {
 	if at.IsZero() {
 		at = c.UpdatedAt
 	}
-	return fmt.Sprintf("### %s by %s (%s; %s)\n%s\n\n%s", where, author, at.UTC().Format(time.RFC3339), reply, c.URL, quoted(c.Body))
+	return fmt.Sprintf("### %s by %s (%s; %s)\n%s\n\n%s", where, author, at.UTC().Format(time.RFC3339), reply, c.URL, quoted(unsigned(c.Body)))
 }
