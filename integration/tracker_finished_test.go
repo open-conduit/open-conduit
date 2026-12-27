@@ -176,6 +176,40 @@ func TestTrackerFinishedNoticeIsPostedOnce(t *testing.T) {
 	}
 }
 
+// The notice has no caller to send it again: refused for lack of access, it
+// goes out once access is back.
+func TestTrackerFinishedNoticeWaitsForAccess(t *testing.T) {
+	eachTracker(t, false, func(t *testing.T, e *trEnv) {
+		f := e.f
+		f.settings.Transitions = nil
+		e.reopen()
+		w := e.claimed(f.key1)
+		e.converge()
+		e.ends(w)
+		p, err := tracker.NewProjector(tracker.ProjectorOptions{Store: e.store, Service: refusedComments{e.service}, Settings: f.settings, Now: e.clock.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res, err := p.Converge(context.Background(), 50); err != nil || !slices.Equal(res.Codes, []string{"comment:http_403"}) {
+			t.Fatalf("the refusal isn't reported: %+v %v", res, err)
+		}
+		e.left("refused", f.key1, f.open, nil)
+		// Long after the change cursor has passed the Work.
+		e.clock.Add(2 * storage.ChangeLag)
+		e.claimed(f.key2)
+		e.converge()
+		e.converge()
+		e.left("with access back", f.key1, f.open, nil, tracker.FinishedNotice)
+	})
+}
+
+// refusedComments refuses every comment for lack of access.
+type refusedComments struct{ tracker.Service }
+
+func (refusedComments) PostComment(context.Context, string, string, tracker.Mark) (tracker.Posted, error) {
+	return tracker.Posted{}, &tracker.StatusError{Status: 403}
+}
+
 // failingMoves fails every move of an issue with err, without making it.
 type failingMoves struct {
 	tracker.Service

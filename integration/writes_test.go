@@ -238,8 +238,12 @@ func TestOutcomeCommentWritesConformance(t *testing.T) {
 					t.Fatal("no Work")
 				}
 				e.finishAttempt(e.startAttempt(w.ID), domain.WorkCompleted, declared)
+				e.f.move(e.f.key1, e.f.done) // or the finished notice is a write too
 				return conformance.OutcomeFixture{Answer: e.f.answerWrite,
-					Made: func() int { _, _, bodies := e.f.snapshot(e.f.key1); return len(bodies) },
+					Made: func() int {
+						_, _, bodies := e.f.snapshot(e.f.key1)
+						return count(bodies, func(b string) bool { return strings.Contains(b, comment) })
+					},
 					Pass: func(after time.Duration) error {
 						e.clock.Add(after)
 						if res, err := e.projector.Converge(context.Background(), 50); err != nil && len(res.Codes) == 0 {
