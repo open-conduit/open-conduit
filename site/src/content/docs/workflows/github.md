@@ -70,6 +70,8 @@ It never says what failed, since the repository may be public; the Work's page i
 
 To use words of your own, set the entry's `failure_comment`, for example `{"text": "I'm stuck. Ask in #web."}`, which replaces the whole comment. `{"disabled": true}` leaves the label and no comment.
 
+An agent whose key isn't stored yet hasn't stopped: it starts by itself once the key is there. Until then the issue or pull request has one comment that names the missing secret as your config does, which `{"disabled": true}` also turns off.
+
 ## Example config
 
 Each workflow is a scope in the config. The example below is a complete, minimal config that passes `open-conduit config check`; see [configuration and secrets](/open-conduit/guides/configuration/) for what each part means.

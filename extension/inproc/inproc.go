@@ -365,6 +365,10 @@ const HoldCapacity = "capacity"
 // such as its model provider or its Git host, didn't answer.
 const HoldOutage = "outage"
 
+// HoldSecret is the Kind of a hold on Work whose binding needs a secret that
+// isn't stored yet, which ends by itself once it is.
+const HoldSecret = "secret"
+
 // HoldAdmission is the Kind of a hold on Work beyond its scope's admission
 // limit, which ends by itself as a place frees.
 const HoldAdmission = "admission"
@@ -372,7 +376,8 @@ const HoldAdmission = "admission"
 // HoldStatus is what keeps a Work from starting (Host.Hold).
 type HoldStatus struct {
 	// Kind is what placed the hold: HoldUsageLimit, "budget", "gate",
-	// "admission", HoldCapacity or HoldOutage, or "" for a person's.
+	// "admission", HoldCapacity, HoldOutage or HoldSecret, or "" for a
+	// person's.
 	Kind   string
 	Reason string
 	At     time.Time
@@ -385,7 +390,9 @@ type HoldStatus struct {
 	// ReasonCode is, for capacity, the refusal's own word for why
 	// (extension.NoCapacityError.ReasonCode), and Detail its text, fit to show
 	// to the person who asked; "" for a refusal that named no code. For an
-	// outage they are extension.ReasonOutage and which service isn't answering.
+	// outage they are extension.ReasonOutage and which service isn't answering,
+	// and for a secret domain.FailureSecret and which secret isn't stored, by its
+	// name in the config.
 	ReasonCode, Detail string
 }
 

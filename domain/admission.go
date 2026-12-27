@@ -33,4 +33,11 @@ const (
 	// been away too long to wait for, or because the Work signs in with another
 	// account now.
 	EventOutageReleased = "core.outage.released"
+	// EventSecretHeld records Work held because a secret its binding needs
+	// isn't stored.
+	EventSecretHeld = "core.secret.held"
+	// EventSecretReleased records a secret hold ending by itself: because
+	// every secret the Work needs is stored now, or an operator moved the Work
+	// or holds it instead.
+	EventSecretReleased = "core.secret.released"
 )

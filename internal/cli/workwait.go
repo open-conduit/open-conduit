@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/internal/cli/runview"
 )
 
 // The exit codes `work wait` and `work create --wait` end with, so a CI
@@ -149,6 +150,7 @@ func (o *operator) waitFor(c *client.Client, id string, w *waitOptions, start ti
 	}
 	var down time.Time
 	var last waitResult
+	said := ""
 	for {
 		work, run, err := o.latest(c, id, deadline)
 		now := o.now()
@@ -160,6 +162,12 @@ func (o *operator) waitFor(c *client.Client, id string, w *waitOptions, start ti
 				last.Result = result
 				o.printResult(last)
 				return code
+			}
+			// This wait may be a long one, and only somebody storing the
+			// secret ends it.
+			if h := work.Hold; h != nil && h.Kind == client.HoldSecret && h.Reason != said {
+				said = h.Reason
+				fmt.Fprintf(o.errOut, "open-conduit: %s is held. %s\n", id, runview.Printable(said))
 			}
 		case waitExit(err) != exitUnavailable:
 			return o.waitFailed(err)
@@ -277,7 +285,8 @@ func (o *operator) waitCtx(deadline time.Time) (context.Context, context.CancelF
 // until an operator retries or cancels it, whatever input it has. Otherwise
 // the Work says so when it is idle. With failFast, a failed attempt ends the
 // wait at once. One a usage limit or an outage stopped goes on by itself once
-// that is over, so it is in progress.
+// that is over, so it is in progress. So is one that never started for want of a
+// secret: its input is unread still.
 func waitVerdict(w client.Work, last *client.Run, acceptHandoff, failFast bool) (result string, code int, done bool) {
 	switch w.State {
 	case "completed":

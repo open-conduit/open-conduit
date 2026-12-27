@@ -507,8 +507,8 @@ func (s *Server) refreshSecret(c *call, in *noBody) (int, *wireRefreshedSecret, 
 }
 
 // secretChanged has what went by a secret's old value looked at again now one
-// has changed: Work held at a usage limit or for an outage, which may start on
-// the new value, and what the packages' tasks sleep on (a managed webhook, which
+// has changed: Work held for a secret, at a usage limit or for an outage, which
+// may start on the new value, and what the packages' tasks sleep on (a managed webhook, which
 // signs with the value it was given).
 func (s *Server) secretChanged() {
 	if s.o.SecretChanged != nil {

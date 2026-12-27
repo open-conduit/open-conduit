@@ -98,6 +98,9 @@ func Outcome(r client.Run) string {
 		if r.NoCapacity() {
 			return NoCapacity
 		}
+		if r.NoSecret() {
+			return NoSecret
+		}
 		return ""
 	}
 	if r.UsageLimited() {
@@ -146,6 +149,10 @@ const TurnTimeLimit = "turn ended at its time limit"
 // NoCapacity is the outcome of a run that found no room to start and whose
 // Work is tried again (client.Run.NoCapacity).
 const NoCapacity = "never started: no runner was free"
+
+// NoSecret is the outcome of a run a secret its binding needs wasn't stored for
+// and whose Work is held until it is (client.Run.NoSecret).
+const NoSecret = "never started: a secret it needs wasn't stored"
 
 // UsageLimited is the outcome of a run its account's usage limit stopped and
 // whose Work is held until that lifts (client.Run.UsageLimited).

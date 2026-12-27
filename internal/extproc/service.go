@@ -1284,6 +1284,9 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 					status.Until = &o.Until
 					status.ReasonCode, status.Detail = extension.ReasonOutage, o.Service+" isn't answering"
 				}
+				if h.Secret != nil {
+					status.ReasonCode, status.Detail = domain.FailureSecret, "the secret `"+h.Secret.Name+"` isn't stored"
+				}
 			}
 			out = status
 		case "state.timers":

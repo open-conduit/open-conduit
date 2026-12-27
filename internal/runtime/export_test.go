@@ -171,3 +171,8 @@ func LinkSuccessor(tx storage.Tx, predecessor domain.ID, w domain.Work) error {
 	}
 	return putJSON(tx, predecessorNamespace, identity(string(w.ID)), predecessor)
 }
+
+// HoldForSecret exposes holdForSecret to the external test package.
+func HoldForSecret(ctx context.Context, s *Scheduler, ref domain.LeaseRef, name string) error {
+	return s.holdForSecret(ctx, ref, name)
+}

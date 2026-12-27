@@ -22,6 +22,8 @@ type failing struct {
 	result    *extension.Result
 	// room, when set before compose, is where its runs get their containers.
 	room *pool
+	// secrets, when set before compose, is where its runs get their secrets.
+	secrets *missing
 }
 
 func newFailing(t *testing.T, make func(*testing.T, *ghClock) *trackerFake) *failing {
@@ -46,6 +48,9 @@ func (e *failing) compose() {
 	options := runtime.SchedulerOptions{Owner: "test", LeaseDuration: time.Hour, Generation: "1", Executors: map[string]extension.Executor{"fixture": executor}}
 	if e.room != nil {
 		e.room.serve(&options)
+	}
+	if e.secrets != nil {
+		e.secrets.serve(&options)
 	}
 	var err error
 	if e.scheduler, err = runtime.NewScheduler(e.store, e.clock.Now, e.router, options); err != nil {

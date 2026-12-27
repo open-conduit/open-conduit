@@ -228,6 +228,51 @@ func TestSlackOutageIsToldOncePerMessage(t *testing.T) {
 	}
 }
 
+// A message whose run needs a secret that isn't stored is told once, in the
+// words a run that failed on it gets: the entry's for secret_unavailable, else
+// its general text. The run is shown waiting, not failed, and neither says which
+// secret (#1823).
+func TestSlackMissingSecretIsToldOncePerMessage(t *testing.T) {
+	for name, c := range map[string]struct{ reasons, want string }{
+		"the entry's words": {`"secret_unavailable":"Connect a model: https://example.com/connect"`, "Connect a model: https://example.com/connect"},
+		"its general text":  {`"usage_limit":"At my limit."`, "It broke."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSlackEnv(t, `,"failure_replies":{"enabled":true,"text":"It broke.","reasons":{`+c.reasons+`}},"progress":{"enabled":true,"after_seconds":0}`, sl.IngressOptions{})
+			root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
+			e.sync()
+			e.reconcile()
+			e.route()
+			w, _ := e.workFor(root)
+			said := func() (out []string) {
+				for _, m := range e.fake.AgentReplies(slChannel, root) {
+					if len(m.Blocks) == 0 || m.Blocks[0]["type"] != "plan" {
+						out = append(out, m.Text)
+					}
+				}
+				return out
+			}
+			asked := 0
+			for _, when := range []string{"held", "held again", "held after a restart"} {
+				e.holdWork(w.ID, &inproc.HoldStatus{Kind: inproc.HoldSecret, Reason: "Waiting for the secret `openrouter` to be stored.", At: e.clock.Now(), ReasonCode: domain.FailureSecret, Detail: "the secret `openrouter` isn't stored"}, &asked)
+				e.converge()
+				e.converge()
+				if got := said(); !slices.Equal(got, []string{c.want}) {
+					t.Fatalf("%s: told %q, want %q once", when, got, c.want)
+				}
+				if title, _, _ := planOf(t, e.progress(root)[0]); title != "Waiting for a secret to be stored" || !slices.Equal(e.fake.Reactions(slChannel, root), []string{"eyes"}) {
+					t.Fatalf("%s: shown as %q with reactions %v", when, title, e.fake.Reactions(slChannel, root))
+				}
+				e.holdWork(w.ID, nil, &asked)
+				e.converge()
+				if when == "held again" {
+					e.reopen()
+				}
+			}
+		})
+	}
+}
+
 // A message whose launch was refused with a reason code is told in the entry's
 // words for that code, or in a sentence around the provider's text, never in
 // the entry's general text. Nothing in the provider's text is a mention or a

@@ -246,6 +246,7 @@ The core checks include:
 | `budgets` | Work held over its budget. |
 | `usage_limits` | Work held because its account is at its [usage limit](../execution-scheduling/#usage-limits), and when each is next tried. |
 | `outages` | Work held because its model provider or Git host [isn't answering](../execution-scheduling/#outages), and when it is next tried. |
+| `missing_secrets` | Work held for a [secret that isn't stored yet](../execution-scheduling/#missing-secrets), and which. |
 | `disabled_scopes` | Work that would start if its scope weren't [disabled](../config-management/). |
 | `reconcile_lag` | Sources that fail to be read, or are overdue, and why. Also changed items [left to Work in another scope](../event-ingress/#registration-canonical-identities-and-push). |
 | `non_rederivable` | Deliveries that can't be recovered if they are lost. |

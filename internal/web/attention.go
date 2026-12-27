@@ -49,7 +49,7 @@ func attention(works []workView, now time.Time) attentionData {
 			d.Repairs = append(d.Repairs, w)
 		}
 		// One at a usage limit, or held for an outage, goes on by itself, so it
-		// needs nobody.
+		// needs nobody. One held for a secret needs somebody to store it.
 		if w.Hold != nil && w.Hold.Kind != client.HoldUsageLimit && w.Hold.Kind != client.HoldOutage {
 			d.Held = append(d.Held, w)
 		}

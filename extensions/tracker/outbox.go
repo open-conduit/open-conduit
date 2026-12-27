@@ -33,8 +33,8 @@ type Outbox struct {
 	// AfterPost runs after a write succeeded and before local completion is
 	// recorded (tests crash at exactly that boundary).
 	AfterPost func(id string)
-	// Overtaken reports whether an item with Stopped set is no longer true
-	// of its Work, which has started again. Nil says it never is.
+	// Overtaken reports whether an item with Stopped or Waiting set is no
+	// longer true of its Work, which has started again. Nil says it never is.
 	Overtaken func(ctx context.Context, it OutboxItem) (bool, error)
 }
 
@@ -55,6 +55,9 @@ type OutboxItem struct {
 	// Stopped is the failed attempt an item says its Work stopped at. It is
 	// forgotten, unwritten, once the Work has started again (Overtaken).
 	Stopped domain.ID
+	// Waiting marks an item that says what its Work waits for. It is
+	// forgotten, unwritten, once the Work no longer does (Overtaken).
+	Waiting bool
 }
 
 type outboxRecord struct {
@@ -72,8 +75,10 @@ type outboxRecord struct {
 	// lack of access, which a later pass tries again.
 	Body    string `json:"body,omitempty"`
 	Derived bool   `json:"derived,omitempty"`
-	// Stopped is the item's (OutboxItem.Stopped).
+	// Stopped is the item's (OutboxItem.Stopped), and Waiting
+	// (OutboxItem.Waiting).
 	Stopped domain.ID `json:"stopped,omitempty"`
+	Waiting bool      `json:"waiting,omitempty"`
 }
 
 // retryAfter is how long an item refused for lack of access waits after its
@@ -163,7 +168,7 @@ func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx conte
 			return err
 		}
 		if !found {
-			rec = outboxRecord{ID: it.ID, Work: it.Work, Target: it.Target, BodyDigest: bodyDigest, State: StatePending, CreatedAt: o.now().UTC(), Stopped: it.Stopped}
+			rec = outboxRecord{ID: it.ID, Work: it.Work, Target: it.Target, BodyDigest: bodyDigest, State: StatePending, CreatedAt: o.now().UTC(), Stopped: it.Stopped, Waiting: it.Waiting}
 			if it.Durable {
 				rec.Body = it.Body
 			}
@@ -193,7 +198,7 @@ func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx conte
 	if o.DryRun {
 		return rec.State, nil
 	}
-	if it.Stopped != "" && o.Overtaken != nil {
+	if (it.Stopped != "" || it.Waiting) && o.Overtaken != nil {
 		if gone, err := o.Overtaken(ctx, it); err != nil {
 			return rec.State, err
 		} else if gone {
@@ -351,7 +356,7 @@ func (o *Outbox) Unfinished(ctx context.Context) ([]OutboxItem, error) {
 		for _, row := range rows {
 			var rec outboxRecord
 			if json.Unmarshal(row.Value, &rec) == nil && rec.due(o.now()) {
-				out = append(out, OutboxItem{ID: rec.ID, Work: rec.Work, Target: rec.Target, Body: rec.Body, Durable: !rec.Derived, Derived: rec.Derived, Stopped: rec.Stopped})
+				out = append(out, OutboxItem{ID: rec.ID, Work: rec.Work, Target: rec.Target, Body: rec.Body, Durable: !rec.Derived, Derived: rec.Derived, Stopped: rec.Stopped, Waiting: rec.Waiting})
 			}
 		}
 		return err

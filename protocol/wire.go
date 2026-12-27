@@ -365,8 +365,9 @@ type RetryStatus struct {
 // HoldStatus is what keeps a Work from starting, as state.hold returns it
 // (null for Work nothing holds). Kind is what placed the hold: usage_limit for
 // Work whose account is at its usage limit, outage for Work that a service it
-// can't run without didn't answer, budget, gate, admission or capacity, or ""
-// for a person's. With Until, the Work is tried by itself then (for an outage,
+// can't run without didn't answer, secret for Work whose binding needs a secret
+// that isn't stored yet, budget, gate, admission or capacity, or "" for a
+// person's. With Until, the Work is tried by itself then (for an outage,
 // it or other Work held for it, and past while one is trying); without,
 // something else has to end the hold. ResetsAt is, for a usage
 // limit, the reset the provider gave, and for capacity when the cause ends, if
@@ -375,7 +376,8 @@ type RetryStatus struct {
 // ReasonCode is, for capacity, that refusal's own word for why, and Detail its
 // text, which is fit to show to the person who asked (Reason is for an
 // operator). A refusal that named no code has neither. An outage's are
-// provider_unavailable and which service isn't answering.
+// provider_unavailable and which service isn't answering, and a secret's are
+// secret_unavailable and which one isn't stored, by its name in the config.
 type HoldStatus struct {
 	Kind       string     `json:"kind,omitempty"`
 	Reason     string     `json:"reason,omitempty"`

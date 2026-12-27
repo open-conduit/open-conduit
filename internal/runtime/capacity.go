@@ -248,6 +248,87 @@ func refundBudgetInTx(tx storage.Tx, charge *StartCharge, budgets []Budget, w do
 	return nil
 }
 
+// returnClaimInTx gives back the claim of attempt x, whose launch was refused
+// before anything ran, and returns its ready Work for the caller to hold. The
+// inputs it took are back on the queue, what its start was charged and let past
+// is given back and the retry count is as it was. A fresh attempt ends as
+// cancelled with launchState, since an Execution can't go back to pending; one
+// that was resuming is parked again, with its wake ready, and parked is its
+// outcome's summary if its wait left none.
+func (s *Scheduler) returnClaimInTx(tx storage.Tx, now time.Time, x domain.Execution, state AttemptState, launchState, parked string) (domain.Work, error) {
+	w, err := tx.Work(x.WorkID)
+	if err != nil {
+		return w, err
+	}
+	if err = CancelExecutionDeadlineInTx(tx, x.ID); err != nil {
+		return w, err
+	}
+	inputs, err := requeueInputsInTx(tx, w.ID, x.ID, state.InputEventIDs)
+	if err != nil {
+		return w, err
+	}
+	if err = refundBudgetInTx(tx, state.StartCharge, s.options.Budgets, w); err != nil {
+		return w, err
+	}
+	if c := state.StartCharge; c != nil && c.LimitPass != "" {
+		// The refused start never tried the limit it was let past.
+		if err = putJSON(tx, limitPassNamespace, identity(string(w.ID)), c.LimitPass); err != nil {
+			return w, err
+		}
+	}
+	if c := state.StartCharge; c != nil && c.OutagePass != "" {
+		if err = putJSON(tx, outagePassNamespace, identity(string(w.ID)), c.OutagePass); err != nil {
+			return w, err
+		}
+	}
+	state.StartCharge, state.NoCapacity = nil, nil
+	state.Excluded, state.Deadline = true, time.Time{}
+	n := len(state.Segments)
+	// An attempt that has parked before was resuming.
+	if state.WaitID != "" {
+		// Back to parked, with its wake ready again: the segment never ran.
+		if n > 0 && state.Segments[n-1].EndedAt == nil {
+			state.Segments = state.Segments[:n-1]
+		}
+		outcome := domain.Outcome{Kind: domain.OutcomeWaiting, Summary: parked}
+		if state.Result != nil && state.Result.Outcome.Kind == domain.OutcomeWaiting {
+			outcome = state.Result.Outcome
+		}
+		x.State, x.Outcome = domain.ExecutionParked, &outcome
+		state.LaunchState = "waiting"
+		if state.WakeEventID != "" {
+			binding := x.ExecutorBinding
+			for _, in := range inputs {
+				if in.EventID == state.WakeEventID {
+					binding = in.Binding
+				}
+			}
+			if err = putJSON(tx, wakeReadyNamespace, identity(string(w.ID)), wakeReady{WaitID: state.WaitID, ExecutionID: x.ID, EventID: state.WakeEventID, Binding: binding}); err != nil {
+				return w, err
+			}
+			state.WakeEventID = ""
+		}
+	} else {
+		if n > 0 && state.Segments[n-1].EndedAt == nil {
+			state.Segments[n-1].Unmetered = true
+		}
+		state.endSegment(now, false)
+		x.State, x.Outcome = domain.ExecutionCancelled, nil
+		state.LaunchState = launchState
+	}
+	if err = tx.PutExecution(x, x.Revision); err != nil {
+		return w, err
+	}
+	if err = putAttemptState(tx, state); err != nil {
+		return w, err
+	}
+	w.State = domain.WorkReady
+	if err = tx.PutWork(w, w.Revision); err != nil {
+		return w, err
+	}
+	return tx.Work(w.ID)
+}
+
 // holdForCapacity returns a refused attempt's claim and holds its Work. It
 // is fenced by the attempt's lease.
 func (s *Scheduler) holdForCapacity(ctx context.Context, ref domain.LeaseRef, refusal *extension.NoCapacityError) error {
@@ -261,34 +342,6 @@ func (s *Scheduler) holdForCapacity(ctx context.Context, ref domain.LeaseRef, re
 		if err != nil {
 			return err
 		}
-		w, err := tx.Work(x.WorkID)
-		if err != nil {
-			return err
-		}
-		if err = CancelExecutionDeadlineInTx(tx, x.ID); err != nil {
-			return err
-		}
-		inputs, err := requeueInputsInTx(tx, w.ID, x.ID, state.InputEventIDs)
-		if err != nil {
-			return err
-		}
-		n := len(state.Segments)
-		// An attempt that has parked before was resuming.
-		resumed := state.WaitID != ""
-		if err = refundBudgetInTx(tx, state.StartCharge, s.options.Budgets, w); err != nil {
-			return err
-		}
-		if c := state.StartCharge; c != nil && c.LimitPass != "" {
-			// The refused start never tried the limit it was let past.
-			if err = putJSON(tx, limitPassNamespace, identity(string(w.ID)), c.LimitPass); err != nil {
-				return err
-			}
-		}
-		if c := state.StartCharge; c != nil && c.OutagePass != "" {
-			if err = putJSON(tx, outagePassNamespace, identity(string(w.ID)), c.OutagePass); err != nil {
-				return err
-			}
-		}
 		refusals, due, err := priorRefusalsInTx(tx, x, state)
 		if err != nil {
 			return err
@@ -301,47 +354,9 @@ func (s *Scheduler) holdForCapacity(ctx context.Context, ref domain.LeaseRef, re
 		if early && due.Before(retryAt) {
 			retryAt = *due
 		}
-		state.StartCharge, state.NoCapacity, state.CapacityRefusals, state.CapacityRetryAt = nil, nil, refusals, &retryAt
-		state.Excluded, state.Deadline = true, time.Time{}
-		if resumed {
-			// Back to parked, with its wake ready again: the segment never ran.
-			if n > 0 && state.Segments[n-1].EndedAt == nil {
-				state.Segments = state.Segments[:n-1]
-			}
-			outcome := domain.Outcome{Kind: domain.OutcomeWaiting, Summary: "held for " + capacityNoun(refusal.Executor) + " capacity"}
-			if state.Result != nil && state.Result.Outcome.Kind == domain.OutcomeWaiting {
-				outcome = state.Result.Outcome
-			}
-			x.State, x.Outcome = domain.ExecutionParked, &outcome
-			state.LaunchState = "waiting"
-			if state.WakeEventID != "" {
-				binding := x.ExecutorBinding
-				for _, in := range inputs {
-					if in.EventID == state.WakeEventID {
-						binding = in.Binding
-					}
-				}
-				if err = putJSON(tx, wakeReadyNamespace, identity(string(w.ID)), wakeReady{WaitID: state.WaitID, ExecutionID: x.ID, EventID: state.WakeEventID, Binding: binding}); err != nil {
-					return err
-				}
-				state.WakeEventID = ""
-			}
-		} else {
-			if n > 0 && state.Segments[n-1].EndedAt == nil {
-				state.Segments[n-1].Unmetered = true
-			}
-			state.endSegment(now, false)
-			x.State, x.Outcome = domain.ExecutionCancelled, nil
-			state.LaunchState = capacityLaunchState
-		}
-		if err = tx.PutExecution(x, x.Revision); err != nil {
-			return err
-		}
-		if err = putAttemptState(tx, state); err != nil {
-			return err
-		}
-		w.State = domain.WorkReady
-		if err = tx.PutWork(w, w.Revision); err != nil {
+		state.CapacityRefusals, state.CapacityRetryAt = refusals, &retryAt
+		w, err := s.returnClaimInTx(tx, now, x, state, capacityLaunchState, "held for "+capacityNoun(refusal.Executor)+" capacity")
+		if err != nil {
 			return err
 		}
 		// A hold someone else placed meanwhile stands: it says when the

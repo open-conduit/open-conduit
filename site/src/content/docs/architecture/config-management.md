@@ -379,7 +379,7 @@ For example, the [setup scope](../setup-sessions/) offers `shell` and `connector
   The toolbelt grant is then the binding's operations plus those grants' operations, intersected with the current ceiling as always.
   The executor sees only the resulting config and never needs to know about grants.
 - **Secrets.**
-  A grant's `secret_names` select more of the scope's secrets for the runs of a Work that took it, so a credential not stored yet fails only the Work that asked for it.
+  A grant's `secret_names` select more of the scope's secrets for the runs of a Work that took it, so a credential not stored yet [holds](../execution-scheduling/#missing-secrets) only the Work that asked for it.
   Each name needs a reference in the scope, a submitted include's `secret_names` limit them as they limit a binding's, and the executor checks the grant's config with them selected.
   A grant's secret is resolved when an attempt starts, and only if both the attempt's pinned generation and the current one still offer it, so withdrawing it applies from the next attempt.
   Doctor's credential check covers each secret-selecting grant, which the executor can use to supply a credential the binding lacks.

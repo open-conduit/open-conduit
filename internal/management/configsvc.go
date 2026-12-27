@@ -936,7 +936,8 @@ func (c *ConfigService) Grant(events func() []string, describe func(config.Effec
 // Secrets resolves the attempt's pinned binding secret names, with those of
 // the binding grants its Work took, that the current generation still grants,
 // using current references (rotation affects future resolution). Nothing is
-// cached across attempts or persisted.
+// cached across attempts or persisted. One that nothing is stored for is a
+// runtime.MissingSecretError, which holds the Work until it is.
 func (c *ConfigService) Secrets(resolver *config.Resolver) func(context.Context, runtime.AttemptState) (map[string]string, error) {
 	return func(ctx context.Context, state runtime.AttemptState) (map[string]string, error) {
 		scope, names, err := c.attemptSecrets(state)
@@ -946,7 +947,11 @@ func (c *ConfigService) Secrets(resolver *config.Resolver) func(context.Context,
 		if len(names) == 0 {
 			return map[string]string{}, nil
 		}
-		return resolver.ResolveNames(ctx, scope, names)
+		values, err := resolver.ResolveNames(ctx, scope, names)
+		if name, missing := config.MissingSecret(err); missing {
+			return nil, &runtime.MissingSecretError{Name: name}
+		}
+		return values, err
 	}
 }
 

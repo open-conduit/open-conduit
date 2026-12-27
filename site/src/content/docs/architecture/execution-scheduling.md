@@ -139,7 +139,7 @@ If the causal limits refuse it, the outcome still stands.
   The retries are then spent at once, with the reason `permanent_failure`.
   After fixing the cause, retry it by hand.
 - **A retry has the input the failed attempt never took in**, in its order and before anything newer.
-  That covers a launch that failed, on a secret or a workspace say, and a turn whose executor can't tell what it read.
+  That covers a launch that failed, on a refused secret or a workspace say, and a turn whose executor can't tell what it read.
   A [shell command](../shell-executor/#retries) always has it again.
   An agent that had read it carries on in its session, or is shown it again in a new one.
   Until the retry, `work get` and the Work's page count it as waiting.
@@ -395,6 +395,26 @@ An agent whose own command or tool call met some other service's outage hasn't m
 `GET /v1/work/{id}` says what the Work waits for (`hold.reason`), when one of the Work held for the outage is next tried (`hold.until`) and, for an account's, what it signs in with (`hold.account`).
 The history records `core.outage.held` and `core.outage.released`.
 
+## Missing secrets
+
+When a binding needs a secret that isn't stored yet, its Work waits for it, as on a new setup where the model's key comes last.
+Nothing runs, no retry is spent, the budget charge is returned and the Work is held with `hold.kind` `secret`.
+`hold.reason` names the secret as the config does, never its reference.
+
+- **It starts by itself**, on everything it was sent, once every secret it needs resolves.
+  That is at once when the secret is stored through the daemon or a config change is applied, and within about a minute when the value was put there some other way.
+  A daemon that starts checks at once.
+- **It waits as long as it takes.**
+  Releasing the hold tries the Work at once, and it is held again if the secret is still missing.
+  Moving it to a binding that has its secrets starts it there.
+- **Only a secret nothing is stored for holds Work**: `stored_missing`, `file_missing`, `env_missing`, `empty` or a secret provider's `not_found`.
+  Any other failure to resolve one, such as `denied` or `timeout`, fails the attempt as `secret_unavailable` under the [retry policy](#outcomes-handoff-and-retry).
+  A secret its service refuses is an `auth` failure of the run.
+
+`open-conduit work wait` goes on waiting and says which secret is missing, and `doctor` lists the Work under `missing_secrets`.
+[Slack](../slack-extension/#replies-for-failed-runs), GitHub, Linear and Jira each tell the person who asked, once.
+The history records `core.secret.held` and `core.secret.released`.
+
 ## Budgets
 
 A budget caps what Work consumes: per Work, per scope or across every scope, over the Work's life or a UTC day or week.
@@ -409,7 +429,7 @@ The [budgets guide](../../guides/budgets/) covers setting one and what to do whe
   An executor can't report the host's units.
 - **Charged once.**
   A crash or a repeated write doesn't charge usage twice.
-  A launch refused for capacity is refunded, and so is a turn a usage limit or an outage stopped.
+  A launch refused for capacity or held for a secret is refunded, and so is a turn a usage limit or an outage stopped.
   A budget counts from when it is first configured.
 - **Over budget holds the Work**, with `hold.kind` `budget`.
   Releasing the hold allows exactly one more turn.

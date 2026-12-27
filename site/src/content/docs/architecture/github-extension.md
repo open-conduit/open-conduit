@@ -372,7 +372,8 @@ If GitHub's answer is lost, the extension looks for the marker before it posts a
 
 - It never repeats the error.
 - It isn't posted if the agent declared a status or a comment before it failed, or once the Work has started again.
-- Held Work's issue is left as it is until the hold is off.
+- Held Work's issue is left as it is until the hold is off, but for Work held for a [missing secret](../execution-scheduling/#missing-secrets): one comment, not repeated for the same secret, names it as the config does.
+  It has words of its own, and `failure_comment`'s `disabled` turns it off too.
 - A failure from before the first pass that could comment gets the label alone, so an upgrade, or turning the comment back on, is silent about old issues.
 
 **Reactions** acknowledge what was heard: `+1` for each human comment delivered to Work.

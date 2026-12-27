@@ -76,11 +76,12 @@ func revised(c *client.Client, id string, fn func(cx context.Context, w client.W
 // hold in place.
 func Attach(c *client.Client, id string, keep bool, run func(argv []string, dir string) error, notice io.Writer) error {
 	// Only a hold this attach placed is released afterwards; an operator's
-	// earlier hold stays. One that ends by itself (a usage limit's) would let
-	// an attempt start on the session meanwhile, so this one takes its place.
+	// earlier hold stays. One that ends by itself (a usage limit's, a missing
+	// secret's) would let an attempt start on the session meanwhile, so this one
+	// takes its place.
 	placed := false
 	if err := revised(c, id, func(cx context.Context, w client.Work) error {
-		if w.Hold != nil && w.Hold.Until == "" {
+		if w.Hold != nil && w.Hold.Until == "" && w.Hold.Kind != client.HoldSecret {
 			return nil
 		}
 		_, err := c.HoldWork(cx, id, w.Revision, "operator attach", randomKey())

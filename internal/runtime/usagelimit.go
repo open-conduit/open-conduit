@@ -170,11 +170,14 @@ type cachedAccount struct {
 }
 
 // limitWatch is when RecheckLimits next has something to look at. It is this
-// process's own: a start looks at once.
+// process's own: a start looks at once. asked counts the calls that set it, so
+// a pass that read the holds before one doesn't undo it: a secret hold has no
+// Timer to end it if the watch forgot it.
 type limitWatch struct {
-	mu   sync.Mutex
-	idle bool
-	next time.Time
+	mu    sync.Mutex
+	idle  bool
+	next  time.Time
+	asked uint64
 }
 
 // accountKey is the key an executor makes its accounts' IDs with, one for
@@ -719,17 +722,19 @@ func (s *Scheduler) ProcessLimitDue(ctx context.Context, eventID domain.ID) erro
 	})
 }
 
-// watchLimits has the next pass look for replaced credentials again.
+// watchLimits has the next pass look for replaced credentials, and for secrets
+// stored since, again.
 func (s *Scheduler) watchLimits() {
 	s.limits.mu.Lock()
 	defer s.limits.mu.Unlock()
+	s.limits.asked++
 	if s.limits.idle {
 		s.limits.idle, s.limits.next = false, s.now().Add(recheckEvery)
 	}
 }
 
 // RecheckLimitsNow makes RecheckLimits due, and has every account asked for
-// again, for a host that knows a credential was replaced.
+// again, for a host that knows a credential was stored or replaced.
 func (s *Scheduler) RecheckLimitsNow() {
 	s.accounts.mu.Lock()
 	s.accounts.entries = nil
@@ -738,10 +743,12 @@ func (s *Scheduler) RecheckLimitsNow() {
 	s.limits.mu.Lock()
 	defer s.limits.mu.Unlock()
 	s.limits.idle, s.limits.next = false, time.Time{}
+	s.limits.asked++
 }
 
 // LimitsDue reports whether RecheckLimits has something to look at now. It
-// costs no read, and is false for as long as no Work is held at a limit.
+// costs no read, and is false for as long as no Work is held at a limit, for an
+// outage or for a secret.
 func (s *Scheduler) LimitsDue() bool {
 	s.limits.mu.Lock()
 	defer s.limits.mu.Unlock()
@@ -750,8 +757,9 @@ func (s *Scheduler) LimitsDue() bool {
 
 // RecheckLimits ends the usage-limit or outage hold of Work whose next start
 // would sign in with another account than the one it waits on: its credential
-// was replaced, or its binding's config changed. It asks executors and resolves
-// secrets, outside transactions, so a host runs it off its loop.
+// was replaced, or its binding's config changed. It ends the secret hold of
+// Work whose secrets are all stored now (recheckSecret). It asks executors and
+// resolves secrets, outside transactions, so a host runs it off its loop.
 func (s *Scheduler) RecheckLimits(ctx context.Context) ([]domain.ID, error) {
 	type candidate struct {
 		work  domain.Work
@@ -760,10 +768,13 @@ func (s *Scheduler) RecheckLimits(ctx context.Context) ([]domain.ID, error) {
 	}
 	var candidates []candidate
 	idle := false
+	s.limits.mu.Lock()
+	asked := s.limits.asked
+	s.limits.mu.Unlock()
 	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		candidates = nil
 		held, err := heldWhereInTx(tx, func(h Hold) bool {
-			return h.Kind == HoldKindUsageLimit && h.Limit != nil || h.Kind == HoldKindOutage && h.Outage != nil && h.Outage.AccountID != ""
+			return h.Kind == HoldKindUsageLimit && h.Limit != nil || h.Kind == HoldKindOutage && h.Outage != nil && h.Outage.AccountID != "" || h.Kind == HoldKindSecret
 		})
 		if err != nil {
 			return err
@@ -790,10 +801,23 @@ func (s *Scheduler) RecheckLimits(ctx context.Context) ([]domain.ID, error) {
 		return nil, err
 	}
 	s.limits.mu.Lock()
-	s.limits.idle, s.limits.next = idle, s.now().Add(recheckEvery)
+	if s.limits.asked == asked {
+		s.limits.idle, s.limits.next = idle, s.now().Add(recheckEvery)
+	}
 	s.limits.mu.Unlock()
 	var ended []domain.ID
+	looked := secretLook{}
 	for _, c := range candidates {
+		if c.hold.Kind == HoldKindSecret {
+			released, err := s.recheckSecret(ctx, c.work.ID, c.hold, c.state, looked)
+			if err != nil {
+				return ended, err
+			}
+			if released {
+				ended = append(ended, c.work.ID)
+			}
+			continue
+		}
 		a, ok := s.accountOf(ctx, c.state, c.work)
 		if ctx.Err() != nil {
 			return ended, ctx.Err()
