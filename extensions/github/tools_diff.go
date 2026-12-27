@@ -516,11 +516,11 @@ type fileViewInput struct {
 	Commit string `json:"commit,omitempty" doc:"the SHA of the commit to read it at, such as a PR's head for the new file or its merge_base for the old, as github.pr.diff gives them; if omitted, this Work's version of the repository, or when it has none the head of the PR it is for, else of the base branch"`
 	Start  int    `json:"start,omitempty" doc:"the first line to read; 1 if omitted"`
 	End    int    `json:"end,omitempty" doc:"the last line to read; as much as fits if omitted"`
-	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name) the file is in; defaults to this Work's own, else this project's only one"`
+	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name) the file is in, which may be another that read_repos lists; defaults to this Work's own, else this project's only one"`
 }
 
 // fileView is github.file.view: a text file's lines at a commit, in a
-// repository the Work may read (pullSource).
+// repository the Work may read (readSource).
 func (t *Tools) fileView(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
 	var in fileViewInput
 	if err := decode(data, &in); err != nil {
@@ -535,7 +535,7 @@ func (t *Tools) fileView(ctx context.Context, b *bound, data json.RawMessage) (a
 	if in.Start < 0 || in.End < 0 || in.End > 0 && in.End < in.Start {
 		return nil, refuse("invalid_input", "start and end are line numbers from 1, with end not before start")
 	}
-	src, err := t.pullSource(b, in.Repo)
+	src, err := t.readSource(ctx, b, in.Repo)
 	if err != nil {
 		return nil, err
 	}

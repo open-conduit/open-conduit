@@ -475,13 +475,13 @@ Upload a file of up to 100 MiB to this Work's issue tracker and get a link to pu
 
 #### `github.branch.list`
 
-List the repository's branches, each with the commit it is at now.
+List the branches of the repository, or of another in read_repos, each with the commit it is at now.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `match` | string |  | only branches whose name contains this |
 | `next` | string |  | the next value of the page before, with the same match, to read on |
-| `repo` | string |  | the repository (owner/name); defaults to this Work's own, else this project's only one |
+| `repo` | string |  | the repository (owner/name), which may be another that read_repos lists; defaults to this Work's own, else this project's only one |
 
 #### `github.checks`
 
@@ -506,7 +506,7 @@ Read the failing part of a GitHub Actions job's log, on a PR's head or in a work
 
 #### `github.commit.compare`
 
-Read what changed between two branches or commits, with or without a PR: each file's patch, a page at a time.
+Read what changed between two branches or commits of the repository, or of another in read_repos, with or without a PR: each file's patch, a page at a time.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -514,11 +514,11 @@ Read what changed between two branches or commits, with or without a PR: each fi
 | `head` | string | yes | the branch, or commit's SHA, whose changes to read |
 | `next` | string |  | the next value of the page before, with the same other inputs, to read on |
 | `paths` | array of string |  | only these files, or the files under these directories; every changed file if omitted |
-| `repo` | string |  | the repository (owner/name) both are in; defaults to this Work's own, else this project's only one |
+| `repo` | string |  | the repository (owner/name) both are in, which may be another that read_repos lists; defaults to this Work's own, else this project's only one |
 
 #### `github.commit.list`
 
-List a branch's latest commits, newest first, or those that changed a path.
+List a branch's latest commits, newest first, or those that changed a path, in the repository or another in read_repos.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -527,18 +527,18 @@ List a branch's latest commits, newest first, or those that changed a path.
 | `limit` | integer |  | the most commits to return, 1 to 100 (default 30) |
 | `next` | string |  | the next value of the page before, with the same other inputs, to read on |
 | `path` | string |  | only commits that changed this file, or a file under this directory |
-| `repo` | string |  | the repository (owner/name); defaults to this Work's own, else this project's only one |
+| `repo` | string |  | the repository (owner/name), which may be another that read_repos lists; defaults to this Work's own, else this project's only one |
 
 #### `github.commit.view`
 
-Read a commit's message and what it changed: each file's patch, a page at a time.
+Read a commit's message and what it changed, in the repository or another in read_repos: each file's patch, a page at a time.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `commit` | string | yes | the commit's SHA, as github.commit.list gives it |
 | `next` | string |  | the next value of the page before, with the same other inputs, to read on |
 | `paths` | array of string |  | only these files, or the files under these directories; every changed file if omitted |
-| `repo` | string |  | the repository (owner/name) the commit is in; defaults to this Work's own, else this project's only one |
+| `repo` | string |  | the repository (owner/name) the commit is in, which may be another that read_repos lists; defaults to this Work's own, else this project's only one |
 
 #### `github.context`
 
@@ -548,7 +548,7 @@ Takes no input.
 
 #### `github.file.list`
 
-List what a directory of the repository holds, or every file beneath it, at this Work's version or a commit you name.
+List what a directory of the repository, or of another in read_repos, holds, or every file beneath it, at this Work's version or a commit you name.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -556,11 +556,11 @@ List what a directory of the repository holds, or every file beneath it, at this
 | `next` | string |  | the next value of the page before, with the same other inputs, to read on |
 | `path` | string |  | the directory to list, from the repository's root; the root if omitted |
 | `recursive` | boolean |  | list every file beneath the directory, not only what is directly in it |
-| `repo` | string |  | the repository (owner/name); defaults to this Work's own, else this project's only one |
+| `repo` | string |  | the repository (owner/name), which may be another that read_repos lists; defaults to this Work's own, else this project's only one |
 
 #### `github.file.search`
 
-Find text or a regular expression in the repository's files, at this Work's version or a commit you name: each matching line with its file and number.
+Find text or a regular expression in the files of the repository, or of another in read_repos, at this Work's version or a commit you name: each matching line with its file and number.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -569,19 +569,19 @@ Find text or a regular expression in the repository's files, at this Work's vers
 | `next` | string |  | the next value of the page before, with the same other inputs, to read on |
 | `paths` | array of string |  | only these files, or the files under these directories; every file if omitted |
 | `regexp` | boolean |  | take text as a regular expression (RE2 syntax), such as \bparse\w*\( |
-| `repo` | string |  | the repository (owner/name); defaults to this Work's own, else this project's only one |
+| `repo` | string |  | the repository (owner/name), which may be another that read_repos lists; defaults to this Work's own, else this project's only one |
 | `text` | string | yes | what to find, within a line: exact text, or with regexp a regular expression |
 
 #### `github.file.view`
 
-Read a text file of the repository, whole or by line range, at this Work's version or a commit you name, such as the code around a PR's change.
+Read a text file of the repository, or of another in read_repos, whole or by line range, at this Work's version or a commit you name, such as the code around a PR's change.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `commit` | string |  | the SHA of the commit to read it at, such as a PR's head for the new file or its merge_base for the old, as github.pr.diff gives them; if omitted, this Work's version of the repository, or when it has none the head of the PR it is for, else of the base branch |
 | `end` | integer |  | the last line to read; as much as fits if omitted |
 | `path` | string | yes | the file's path in the repository |
-| `repo` | string |  | the repository (owner/name) the file is in; defaults to this Work's own, else this project's only one |
+| `repo` | string |  | the repository (owner/name) the file is in, which may be another that read_repos lists; defaults to this Work's own, else this project's only one |
 | `start` | integer |  | the first line to read; 1 if omitted |
 
 #### `github.git.credential`

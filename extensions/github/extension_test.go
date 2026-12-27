@@ -473,6 +473,7 @@ func TestExtensionDoctorReadRepos(t *testing.T) {
 	}
 	token := json.RawMessage(`{"api_url":"` + fake.URL + `"}`)
 	bot := json.RawMessage(`{"api_url":"` + fake.URL + `","bot_app_id":"7","git":"bot"}`)
+	owner := json.RawMessage(`{"api_url":"` + fake.URL + `","bot_app_id":"7"}`)
 	// check runs the connection test for an entry on connection main and a
 	// coder on connection, with the current config listing list.
 	check := func(main json.RawMessage, connection, list string) (string, string) {
@@ -517,6 +518,10 @@ func TestExtensionDoctorReadRepos(t *testing.T) {
 	}
 	if _, items := check(token, "pusher", list); !strings.Contains(items, unused) || !strings.Contains(items, missing("pusher")) {
 		t.Errorf("a binding's own App:\n%s", items)
+	}
+	// An App whose bot git isn't still reads them for the operations.
+	if _, items := check(owner, "", list); strings.Contains(items, unused) || !strings.Contains(items, "github/w: read_repos does nothing for git in runs on connection main, only for the operations") || !strings.Contains(items, missing("main")) {
+		t.Errorf("an App without git \"bot\":\n%s", items)
 	}
 	fake.InstallOn("octo/shared")
 	if _, items := check(bot, "", list); strings.Contains(items, "read_repos") {

@@ -215,9 +215,10 @@ func gitBotCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResu
 // repositories its runs may use and where each comes from: an entry of its
 // scope, or its own git resource on its `github` connection (granted.go).
 // Those an entry's read_repos lists are named as read only, for a binding
-// whose git signs in as the bot: its scope's entries', and those of the
-// entries elsewhere that register what its git resource grants
-// (Tools.readLists).
+// whose git signs in as the bot or that is granted an operation reading a
+// repository without a checkout, where the entry's connection has an App: its
+// scope's entries', and those of the entries elsewhere that register what its
+// git resource grants (Tools.readLists).
 // It warns about a binding whose git resource names a GitHub repository it
 // can't use: one on another host than its connection's, or one with no
 // `github` connection to act as and no entry registering it.
@@ -229,13 +230,13 @@ func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult
 		}
 		check.Items = append(check.Items, item)
 	}
-	hosts, bots := map[string]string{}, map[string]bool{}
+	hosts, bots, apps := map[string]string{}, map[string]bool{}, map[string]bool{}
 	for _, c := range cfg.Connections {
 		if c.Type != Type {
 			continue
 		}
 		if conn, err := ParseConnection(c.Config); err == nil {
-			hosts[c.ID], bots[c.ID] = webHost(conn.APIURL), conn.Git == GitBot
+			hosts[c.ID], bots[c.ID], apps[c.ID] = webHost(conn.APIURL), conn.Git == GitBot, conn.Auth == "app" || conn.BotAppID != ""
 		}
 	}
 	n := 0
@@ -277,7 +278,9 @@ func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult
 				continue
 			}
 			n++
-			if slices.Contains(b.Operations, OpGitCredential) {
+			git := slices.Contains(b.Operations, OpGitCredential)
+			reads := slices.ContainsFunc(b.Operations, func(op string) bool { return op == OpFileView || slices.Contains(repositoryOperations, op) })
+			if git || reads {
 				for _, in := range cfg.Scopes {
 					for _, x := range in.Entries {
 						s, err := ParseExtension(x.Config, x.SecretNames)
@@ -286,8 +289,8 @@ func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult
 						}
 						from := "entry " + x.Name
 						switch {
-						case in.ID == scope.ID && (own && bots[b.Connection] || !own && bots[x.Connection]):
-						case granted && bots[b.Connection] && x.Connection == b.Connection && strings.EqualFold(s.Repo, resRepo):
+						case in.ID == scope.ID && (git && (own && bots[b.Connection] || !own && bots[x.Connection]) || reads && apps[x.Connection]):
+						case granted && x.Connection == b.Connection && strings.EqualFold(s.Repo, resRepo) && (git && bots[b.Connection] || reads && apps[b.Connection]):
 							from += " in " + in.ID
 						default:
 							continue

@@ -22,7 +22,7 @@ import (
 
 // grantLab is a Slack thread's Work in scope eng, the tools over the
 // scope's entries (none unless entries names them) and a GitHub App
-// connection `github` its binding may act as, or `github-other`, the same.
+// connection `github` its binding may act as, or `github-other`, another App's.
 type grantLab struct {
 	fake  *githubtest.Server
 	kv    *kvStore
@@ -66,6 +66,7 @@ func newGrantLabWith(t *testing.T, dryRun bool, entries ...string) *grantLab {
 		t.Fatal(err)
 	}
 	fake.AddApp("42", &key.PublicKey)
+	fake.AddApp("44", &key.PublicKey)
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	secrets := func(_ context.Context, name string) (string, error) {
 		if name == gh.SecretToken {
@@ -77,7 +78,7 @@ func newGrantLabWith(t *testing.T, dryRun bool, entries ...string) *grantLab {
 	httpc := &http.Client{Transport: apiOnly{to}}
 	conns := map[string]string{
 		"github":       `{"auth":"app","app_id":"42","git":"bot"}`,
-		"github-other": `{"auth":"app","app_id":"42","git":"bot"}`,
+		"github-other": `{"auth":"app","app_id":"44","git":"bot"}`,
 		"github-ghe":   `{"api_url":"https://ghe.example/api/v3","auth":"app","app_id":"42"}`,
 		"slack":        `{}`,
 	}

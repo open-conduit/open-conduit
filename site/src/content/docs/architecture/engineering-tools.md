@@ -48,7 +48,8 @@ Most operations serve any Work in the scope, so a Slack thread, a job or a triag
 The refusals say which rule applied:
 
 - `repo_required`: the scope registers several repositories, and the call must name one.
-- `unregistered_repo`: neither the scope nor the binding allows that repository.
+- `unregistered_repo`: neither the scope nor the binding allows that repository, or for a [read](#reading-a-repository), `read_repos` doesn't list it either.
+- `read_repo_unavailable`: `read_repos` lists it, but the App isn't installed on it or can't read its contents.
 - `other_repo`: an issue's Work named a repository other than its own for its PR.
 - `number_required`: Work without an issue must name the one it means.
 - `no_issue`: the operation needs an issue's Work.
@@ -91,6 +92,11 @@ An agent can read a repository without a checkout: its files, commits and branch
 - **`github.file.search` downloads the commit's files to search them.**
   That takes a few seconds, or longer for a large repository, and one over 256 MiB compressed is refused (`repository_too_large`).
   It covers any commit, not only the default branch, and names the files it couldn't search.
+
+- **`repo` can also be one that `read_repos` lists** for the Work's repository ([other private repositories](../../guides/github-bot/#let-agents-read-other-private-repositories)).
+  Only these operations take it.
+  They read it as the entry's connection, with a token for that repository alone that has Contents read.
+  Without a GitHub App there is no such token, and the call is refused `github_static_token`.
 
 ### Issues
 
