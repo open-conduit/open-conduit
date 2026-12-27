@@ -17,7 +17,8 @@ type Key struct {
 	// Label is the footer's word for it in the list and in a detail.
 	List, Detail string
 	// Does is the operating guide's description.
-	Does  string
+	Does string
+	// where is zero for a key only the table names.
 	where where
 	// control keys are offered only when the source has operator controls.
 	control bool
@@ -25,7 +26,8 @@ type Key struct {
 
 // Keys is every key the view offers, in footer order.
 var Keys = []Key{
-	{Key: "enter", List: "detail", Does: "show a run with all of its Work's turns", where: inList},
+	{Key: "↑/↓", Does: "move in the list; in a detail or log, scroll (`pgup` and `pgdn` scroll a page)"},
+	{Key: "enter", List: "detail", Does: "show a run with the agent's answer and all of its Work's turns", where: inList},
 	{Key: "g", List: "every turn", Does: "switch between one row per issue or thread and one row per turn", where: inList},
 	{Key: "l", List: "log", Detail: "log", Does: "the run's log", where: inList | inDetail},
 	{Key: "t", List: "transcript", Detail: "transcript", Does: "the agent's transcript; in a log, the run's next output", where: inList | inDetail},

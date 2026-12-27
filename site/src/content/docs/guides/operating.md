@@ -15,7 +15,8 @@ The TUI lists one row per issue or thread, with its latest turn and how many tur
 
 | Key | Does |
 | --- | --- |
-| `enter` | show a run with all of its Work's turns |
+| `↑/↓` | move in the list; in a detail or log, scroll (`pgup` and `pgdn` scroll a page) |
+| `enter` | show a run with the agent's answer and all of its Work's turns |
 | `g` | switch between one row per issue or thread and one row per turn |
 | `l` | the run's log |
 | `t` | the agent's transcript; in a log, the run's next output |

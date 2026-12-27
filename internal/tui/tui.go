@@ -24,6 +24,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/internal/cli/runview"
@@ -81,10 +82,12 @@ type Model struct {
 	log      []string
 	logTitle string
 	offset   int
-	width    int
-	height   int
-	err      string
-	now      func() time.Time
+	// scroll is how far a detail is scrolled from where it opens.
+	scroll int
+	width  int
+	height int
+	err    string
+	now    func() time.Time
 	// Operator controls (nil when the source offers none).
 	ctl     Controls
 	work    *client.Work
@@ -608,6 +611,7 @@ func (m Model) key(k string) (tea.Model, tea.Cmd) {
 		case "enter":
 			if r, ok := m.selected(); ok {
 				m.work, m.waits, m.actions, m.panels, m.stuck = nil, nil, nil, nil, nil
+				m.scroll = 0
 				return m, tea.Batch(m.fetchDetail(r.ID, r.WorkID), m.fetchWork(r.WorkID))
 			}
 		case "l", "t":
@@ -638,6 +642,14 @@ func (m Model) key(k string) (tea.Model, tea.Cmd) {
 			if m.detail != nil {
 				return m, tea.Batch(m.fetchDetail(m.detail.ID, m.detail.WorkID), m.fetchWork(m.detail.WorkID))
 			}
+		case "up", "k":
+			m.scrollDetail(-1, 0)
+		case "down", "j":
+			m.scrollDetail(1, 0)
+		case "pgup":
+			m.scrollDetail(0, -1)
+		case "pgdown", " ":
+			m.scrollDetail(0, 1)
 		}
 	case logMode:
 		switch k {
@@ -734,20 +746,10 @@ func (m Model) render() string {
 			b.WriteString(dimS.Render("no runs") + "\n")
 		}
 	case detailMode:
-		if m.detail != nil {
-			b.WriteString(runview.Detail(*m.detail, m.attempts, now))
-		}
-		b.WriteString(WorkContext(m.work, m.waits))
-		if m.work != nil && m.detail != nil && m.work.ID == m.detail.WorkID {
-			b.WriteString(StuckText(m.stuck))
-			b.WriteString(PanelText(m.panels, m.workActions()))
-		}
-		items := m.workActions()
-		if m.ctl != nil && len(items) > 0 {
-			b.WriteString("\n" + boldS.Render("Actions") + "  " + actionLine(items, false) + "\n")
-		}
-		keys := footer(inDetail, m.ctl != nil, len(items) > 0, len(m.stuck) > 0, false)
-		b.WriteString("\n" + dimS.Render(keys) + "\n")
+		lines, at, _, page := m.detailView()
+		end := min(at+page, len(lines))
+		b.WriteString(strings.Join(lines[at:end], "\n") + "\n")
+		b.WriteString(m.detailFoot(len(lines) > page, len(lines)-end))
 	case logMode:
 		b.WriteString(boldS.Render("Log "+m.logTitle) + dimS.Render("  ↑/↓ pgup/pgdn scroll · t next output · esc/q back") + "\n")
 		end := min(m.offset+m.page(), len(m.log))
@@ -755,6 +757,82 @@ func (m Model) render() string {
 			b.WriteString(runview.Printable(l) + "\n")
 		}
 	}
+	b.WriteString(m.prompts())
+	return b.String()
+}
+
+// detailLines are the lines of the shown run's detail, and the one it opens
+// at: its answer, which comes last, else its end.
+func (m Model) detailLines() (lines []string, opens int) {
+	var b strings.Builder
+	if m.detail != nil {
+		b.WriteString(runview.Detail(*m.detail, m.attempts, m.now()))
+	}
+	b.WriteString(WorkContext(m.work, m.waits))
+	if m.work != nil && m.detail != nil && m.work.ID == m.detail.WorkID {
+		b.WriteString(StuckText(m.stuck))
+		b.WriteString(PanelText(m.panels, m.workActions()))
+	}
+	lines = strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+	answer := ""
+	if m.detail != nil {
+		answer = runview.Answer(*m.detail)
+	}
+	if answer == "" {
+		return lines, len(lines)
+	}
+	opens = len(lines) + 1
+	lines = append(lines, "", boldS.Render("Answer"))
+	for _, l := range strings.Split(answer, "\n") {
+		// A paragraph is one line, however long.
+		for _, part := range strings.Split(ansi.Wrap(runview.Printable(l), max(m.width-2, 1), ""), "\n") {
+			lines = append(lines, "  "+part)
+		}
+	}
+	return lines, opens
+}
+
+// detailView is a detail as the screen has room for it: its lines, the first
+// that shows, the one it opens at and how many fit above its keys and prompts.
+func (m Model) detailView() (lines []string, at, opens, page int) {
+	lines, opens = m.detailLines()
+	page = max(m.height-strings.Count(m.detailFoot(false, 0)+m.prompts(), "\n"), 1)
+	last := max(len(lines)-page, 0)
+	opens = min(opens, last)
+	return lines, min(max(opens+m.scroll, 0), last), opens, page
+}
+
+// scrollDetail moves a detail by lines and pages, no further than its ends.
+func (m *Model) scrollDetail(lines, pages int) {
+	_, _, _, page := m.detailView()
+	m.scroll += lines + pages*page
+	_, at, opens, _ := m.detailView()
+	m.scroll = at - opens
+}
+
+// detailFoot is what stays under a detail: how to see the rest when it doesn't
+// all fit, the Work's actions and the keys.
+func (m Model) detailFoot(scrolls bool, below int) string {
+	var b strings.Builder
+	if scrolls {
+		hint := "↑/↓ pgup/pgdn scroll"
+		if below > 0 {
+			hint += fmt.Sprintf(" · %d more line(s) below", below)
+		}
+		b.WriteString(dimS.Render(hint))
+	}
+	b.WriteString("\n")
+	items := m.workActions()
+	if m.ctl != nil && len(items) > 0 {
+		b.WriteString(boldS.Render("Actions") + "  " + actionLine(items, false) + "\n\n")
+	}
+	b.WriteString(dimS.Render(footer(inDetail, m.ctl != nil, len(items) > 0, len(m.stuck) > 0, false)) + "\n")
+	return b.String()
+}
+
+// prompts are what asks for or tells something under any view.
+func (m Model) prompts() string {
+	var b strings.Builder
 	switch {
 	case m.confirm != nil:
 		b.WriteString(boldS.Render(m.confirm.prompt+" y/n") + "\n")
