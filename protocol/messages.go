@@ -660,8 +660,8 @@ type StateSequenceResult struct {
 // ScopeID and the fields after it select the Work state.works lists, as
 // storage.WorkQuery does (WorksParams, Query): the host reads them through
 // its indexes, so a page costs the Work it selects, not every Work ever
-// made. Correlation selects the one Work that owns a key. A host that
-// predates a field ignores it and lists more, never less, so a reader keeps
+// made. Correlation selects the one Work that owns a key, and KeyPrefix
+// those owning one that begins with it. A host that predates a field ignores it and lists more, never less, so a reader keeps
 // only what its query matches (storage.SelectWorks).
 //
 // state.events takes Correlation, Type and Scopes, which narrow each other:
@@ -701,6 +701,7 @@ type StateParams struct {
 	UpdatedSince *time.Time  `json:"updated_since,omitempty"`
 	Order        string      `json:"order,omitempty"`
 	Cursor       *WorkCursor `json:"cursor,omitempty"`
+	KeyPrefix    *Key        `json:"key_prefix,omitempty"`
 
 	Source     string `json:"source,omitempty"`
 	DeliveryID string `json:"delivery_id,omitempty"`
@@ -978,6 +979,10 @@ func WorksParams(q storage.WorkQuery, correlation *domain.CorrelationKey) StateP
 		k := fromKey(*correlation)
 		p.Correlation = &k
 	}
+	if q.KeyPrefix != (domain.CorrelationKey{}) {
+		k := fromKey(q.KeyPrefix)
+		p.KeyPrefix = &k
+	}
 	if !q.UpdatedSince.IsZero() {
 		since := q.UpdatedSince
 		p.UpdatedSince = &since
@@ -1006,6 +1011,9 @@ func (p StateParams) Query() (storage.WorkQuery, *domain.CorrelationKey, error) 
 	}
 	if p.UpdatedSince != nil {
 		q.UpdatedSince = *p.UpdatedSince
+	}
+	if p.KeyPrefix != nil {
+		q.KeyPrefix = domain.CorrelationKey{Source: p.KeyPrefix.Source, ExternalID: p.KeyPrefix.ExternalID}
 	}
 	if p.Cursor != nil {
 		q.After = &storage.WorkKey{At: p.Cursor.At, ID: domain.ID(p.Cursor.ID)}

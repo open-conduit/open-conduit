@@ -378,11 +378,13 @@ func (h *Host) QueryWorks(ctx context.Context, q storage.WorkQuery, correlation 
 			continue
 		}
 		// The end, but for a host that predates the marker, which may have
-		// more after a full page.
-		if len(out.Works) < page || len(sel) == 0 {
+		// more after a full page, even one holding nothing q selects: it
+		// ignores what it predates of q too.
+		sent, _ := storage.SelectWorks(got, storage.WorkQuery{Order: q.Order, After: q.After})
+		if len(out.Works) < page || len(sent) == 0 {
 			return all, nil
 		}
-		k := q.Order.Key(sel[len(sel)-1])
+		k := q.Order.Key(sent[len(sent)-1])
 		q.After = &k
 	}
 }

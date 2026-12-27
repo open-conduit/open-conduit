@@ -3,6 +3,7 @@ package postgres
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/storage"
@@ -41,6 +42,13 @@ func workWhere(q storage.WorkQuery, a *args) string {
 	if q.Key != "" {
 		conds = append(conds, "id IN (SELECT work_id FROM correlations WHERE "+underKey("correlations", "source", "external_id", q.Key, a)+")")
 	}
+	if p := q.KeyPrefix; p != (domain.CorrelationKey{}) {
+		owners := "SELECT work_id FROM correlations WHERE source=" + a.add(p.Source) + " AND external_id>=" + a.add(p.ExternalID)
+		if end, ok := textPrefixEnd(p.ExternalID); ok {
+			owners += " AND external_id<" + a.add(end)
+		}
+		conds = append(conds, "id IN ("+owners+")")
+	}
 	if q.Kind != "" {
 		conds = append(conds, "kind="+a.add(q.Kind))
 	}
@@ -57,6 +65,21 @@ func workWhere(q storage.WorkQuery, a *args) string {
 		conds = append(conds, "updated_at>="+a.add(q.UpdatedSince.UnixNano()))
 	}
 	return strings.Join(conds, " AND ")
+}
+
+// textPrefixEnd is storage.PrefixEnd for a text column, whose bounds the
+// server takes only as valid text: UTF-8 orders as its runes do, so it is the
+// prefix with its last rune that has a next one replaced by that.
+func textPrefixEnd(prefix string) (end string, ok bool) {
+	runes := []rune(prefix)
+	for i := len(runes) - 1; i >= 0; i-- {
+		if next := runes[i] + 1; next == 0xd800 { // Surrogates aren't text.
+			return string(append(runes[:i], 0xe000)), true
+		} else if next <= utf8.MaxRune {
+			return string(append(runes[:i], next)), true
+		}
+	}
+	return "", false
 }
 
 func (t *transaction) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {

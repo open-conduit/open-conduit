@@ -168,7 +168,10 @@ func queryExecutions(q storage.ExecutionQuery) (string, args) {
 	}
 	var a args
 	order := func(table string) string {
-		if q.Order.Descending() {
+		switch {
+		case q.Order == storage.ExecutionByID:
+			return " ORDER BY " + table + "id"
+		case q.Order.Descending():
 			return " ORDER BY " + table + "created_at DESC, " + table + "id"
 		}
 		return " ORDER BY " + table + "created_at, " + table + "id"
@@ -178,7 +181,11 @@ func queryExecutions(q storage.ExecutionQuery) (string, args) {
 		limit = " LIMIT " + a.add(int64(q.Limit))
 	}
 	after := ""
-	if q.After != nil {
+	switch {
+	case q.After == nil:
+	case q.Order == storage.ExecutionByID:
+		after = " AND id>" + a.add(string(q.After.ID))
+	default:
 		// The first condition bounds the index's range and the second
 		// leaves out, at the cursor's instant, the IDs up to it.
 		at, id := a.add(q.After.At.UnixNano()), a.add(string(q.After.ID))

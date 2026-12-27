@@ -475,6 +475,38 @@ func (b exactWorkKeyTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {
 	}), err
 }
 
+// brokenKeyPrefix answers KeyPrefix as if the prefix ended at a slash, as Key
+// does ("slash"), or whatever the source of the key that has it ("source").
+type brokenKeyPrefix struct {
+	storage.Store
+	weaken string
+}
+type brokenKeyPrefixTx struct {
+	storage.Tx
+	weaken string
+}
+
+func (b brokenKeyPrefix) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(brokenKeyPrefixTx{tx, b.weaken}) })
+}
+func (b brokenKeyPrefixTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {
+	prefix := q.KeyPrefix
+	if prefix == (domain.CorrelationKey{}) {
+		return b.Tx.QueryWorks(q)
+	}
+	if b.weaken == "slash" {
+		q.KeyPrefix, q.Key = domain.CorrelationKey{}, strings.TrimSuffix(prefix.ExternalID, "/")
+		return b.Tx.QueryWorks(q)
+	}
+	q.KeyPrefix = domain.CorrelationKey{}
+	all, err := b.Tx.QueryWorks(q)
+	return slices.DeleteFunc(all, func(w domain.Work) bool {
+		return !slices.ContainsFunc(w.CorrelationKeys, func(k domain.CorrelationKey) bool {
+			return strings.HasPrefix(k.ExternalID, prefix.ExternalID)
+		})
+	}), err
+}
+
 // anyAttemptExecutor selects Work by the executor of any of its attempts,
 // not the latest's, as a store indexing attempts without asking which is
 // latest might.
@@ -551,7 +583,8 @@ func (b unboundedWithinTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error
 // ("within"), a cursor takes in every attempt of its instant ("cursor"), or,
 // of one Work's attempts by number, they are put in the order they were
 // created ("number"), the one a page comes after is on it ("after") or no
-// Work need be named ("workless").
+// Work need be named ("workless"), or the order by ID is by creation ("id") or
+// answers for a state it can't page ("id_state").
 type brokenExecutionQueries struct {
 	storage.Store
 	weaken string
@@ -594,6 +627,14 @@ func (b brokenExecutionQueriesTx) QueryExecutions(q storage.ExecutionQuery) ([]d
 	case "workless":
 		if q.Order.ByAttempt() && q.WorkID == "" {
 			return []domain.Execution{}, nil
+		}
+	case "id":
+		if q.Order == storage.ExecutionByID {
+			q.Order = storage.ExecutionCreated
+		}
+	case "id_state":
+		if q.Order == storage.ExecutionByID {
+			q.States = nil
 		}
 	}
 	return b.Tx.QueryExecutions(q)
@@ -1135,6 +1176,8 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"event_queries_select_order_and_page", "the page before a cursor", func() storage.Store { return brokenEventQueries{reference.New(), "cursor"} }},
 		{"event_queries_select_order_and_page", "before a cursor past any sequence", func() storage.Store { return brokenEventQueries{reference.New(), "wrap"} }},
 		{"work_queries_select_order_page_and_count", "owning a key or one beneath it", func() storage.Store { return exactWorkKey{reference.New()} }},
+		{"work_queries_select_order_page_and_count", "goes on from a prefix with no slash", func() storage.Store { return brokenKeyPrefix{reference.New(), "slash"} }},
+		{"work_queries_select_order_page_and_count", "of one source with a prefix another's has too", func() storage.Store { return brokenKeyPrefix{reference.New(), "source"} }},
 		{"set_aside_event_holds_nothing_up", "held later input", func() storage.Store { return heldBySetAside{reference.New()} }},
 		{"set_aside_event_holds_nothing_up", "set aside as", func() storage.Store { return losesSetAside{reference.New()} }},
 		{"unrouted_input_follows_work_attempts_and_keys", "unrouted input of a Work", func() storage.Store { return brokenUnroutedInput{reference.New()} }},
@@ -1145,6 +1188,8 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"execution_queries_select_order_and_page", "of the state attempts moved to", func() storage.Store { return brokenExecutionQueries{reference.New(), "state"} }},
 		{"execution_queries_select_order_and_page", "within scopes", func() storage.Store { return brokenExecutionQueries{reference.New(), "within"} }},
 		{"execution_queries_select_order_and_page", "the page after one of an instant", func() storage.Store { return brokenExecutionQueries{reference.New(), "cursor"} }},
+		{"execution_queries_select_order_and_page", "every attempt by ID", func() storage.Store { return brokenExecutionQueries{reference.New(), "id"} }},
+		{"execution_queries_select_order_and_page", "by ID of a state", func() storage.Store { return brokenExecutionQueries{reference.New(), "id_state"} }},
 		{"attempts_page_by_number", "first to last", func() storage.Store { return brokenExecutionQueries{reference.New(), "number"} }},
 		{"attempts_page_by_number", "after one", func() storage.Store { return brokenExecutionQueries{reference.New(), "after"} }},
 		{"attempts_page_by_number", "of no Work", func() storage.Store { return brokenExecutionQueries{reference.New(), "workless"} }},

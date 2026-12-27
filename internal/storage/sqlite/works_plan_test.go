@@ -58,7 +58,10 @@ func TestWorkQueriesUseIndexes(t *testing.T) {
 	}
 	// byKey is whether a plan finds Work by the keys it owns, and those
 	// through the keys' own index from their first column on.
-	byKey := func(p string) bool {
+	byKey := func(q storage.WorkQuery, p string) bool {
+		if q.Key == "" {
+			return strings.HasPrefix(p, "SEARCH works USING ") && strings.Contains(p, "sqlite_autoindex_works_1 (id=?)") && strings.Contains(p, "(source=? AND external_id>? AND external_id<?)")
+		}
 		return strings.HasPrefix(p, "SEARCH works USING ") && strings.Contains(p, "sqlite_autoindex_works_1 (id=?)") &&
 			strings.Contains(p, "(source=? AND external_id=?)") && strings.Contains(p, "(source=? AND external_id>? AND external_id<?)") && !strings.Contains(p, "SCAN correlations")
 	}
@@ -78,6 +81,8 @@ func TestWorkQueriesUseIndexes(t *testing.T) {
 		{Key: "issue/1", Order: storage.WorkCreatedDesc, Limit: 51},
 		{Key: "issue/1", ScopeID: "ops", Order: storage.WorkCreatedDesc, Limit: 51},
 		{Key: "issue/1", States: []domain.WorkState{domain.WorkReady}, Within: []domain.ID{"ops", "eng"}, Executor: "claude", UpdatedSince: at, Order: storage.WorkUpdatedDesc, Limit: 51},
+		{KeyPrefix: domain.CorrelationKey{Source: "slack/T1", ExternalID: "channel/C1/"}, Order: storage.WorkCreated, Limit: 1},
+		{KeyPrefix: domain.CorrelationKey{Source: "slack/T1", ExternalID: "channel/C1/"}, States: []domain.WorkState{domain.WorkReady}, Within: []domain.ID{"ops", "eng"}, Kind: "x.y", After: &storage.WorkKey{At: at, ID: "x"}, Limit: 51},
 		{States: closed, ScopeID: "ops", Kind: "x.y", ParentID: "p", Order: storage.WorkCreatedDesc, Limit: 51},
 	} {
 		query, args := queryWorks(q)
@@ -95,7 +100,8 @@ func TestWorkQueriesUseIndexes(t *testing.T) {
 			}
 		}
 		byExecutor("QueryWorks", p)
-		if q.Key != "" && !byKey(p) {
+		keyed := q.Key != "" || q.KeyPrefix != domain.CorrelationKey{}
+		if keyed && !byKey(q, p) {
 			t.Errorf("QueryWorks %+v isn't driven by the key: %s", q, p)
 		}
 		query, args = countWorks(q)
@@ -103,7 +109,7 @@ func TestWorkQueriesUseIndexes(t *testing.T) {
 			t.Errorf("CountWorks %+v scans: %s", q, p)
 		}
 		byExecutor("CountWorks", p)
-		if q.Key != "" && !byKey(p) {
+		if keyed && !byKey(q, p) {
 			t.Errorf("CountWorks %+v isn't driven by the key: %s", q, p)
 		}
 		scopes, sources, executors, args := facetQueries(q)

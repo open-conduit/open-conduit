@@ -20,8 +20,8 @@ import (
 
 // runReads counts the runs and Work the management API reads from storage.
 // With scan set it is the negative control: it answers QueryExecutions from
-// every run and its Work, as the API did before storage indexed them
-// (#1561).
+// every run and its Work, and ArtifactHolders from every run, as the API did
+// before storage indexed them (#1561) or it asked for the holders (#1702).
 type runReads struct {
 	storage.Store
 	runs, works *int
@@ -50,6 +50,16 @@ func (t runReadsTx) QueryExecutions(q storage.ExecutionQuery) ([]domain.Executio
 		return storage.ScanExecutions(t, q)
 	}
 	return t.counted(t.Tx.QueryExecutions(q))
+}
+func (t runReadsTx) ArtifactHolders(id string) ([]domain.ID, error) {
+	if *t.s.scan {
+		xs, err := t.ListExecutions("")
+		if err != nil {
+			return nil, err
+		}
+		return storage.HoldersIn(xs, id)
+	}
+	return t.Tx.ArtifactHolders(id)
 }
 func (t runReadsTx) Execution(id domain.ID) (domain.Execution, error) {
 	*t.s.runs++

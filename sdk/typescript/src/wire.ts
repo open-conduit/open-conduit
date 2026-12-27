@@ -615,6 +615,7 @@ export const StateParams = t.object(
     updated_since: t.optional(t.string()),
     order: t.optional(t.string()),
     cursor: t.optional(WorkCursor),
+    key_prefix: t.optional(Key),
     source: t.optional(t.string()),
     delivery_id: t.optional(t.string()),
     type: t.optional(t.string()),

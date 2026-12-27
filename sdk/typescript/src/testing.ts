@@ -52,7 +52,7 @@ import {
   type TestExecutor,
   testExecutor,
 } from "./executortest.ts";
-import { base64, toBytes, type Value } from "./host.ts";
+import { base64, ownsUnder, toBytes, type Value } from "./host.ts";
 import { Conn, MaxChunkBytes } from "./jsonrpc.ts";
 import { type Infer, type Type, isRecord, matches, t } from "./schema.ts";
 import {
@@ -3413,6 +3413,7 @@ export class TestHost {
           (!p.sources?.length || p.sources.includes(workSource(w))) &&
           (!p.executor || w.latest_executor === p.executor) &&
           (since === undefined || Date.parse(w.updated_at) >= since) &&
+          ownsUnder(w, p.key_prefix) &&
           (!p.correlation ||
             (w.correlation_keys ?? []).some(
               (k) =>

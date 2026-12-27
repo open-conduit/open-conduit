@@ -2802,7 +2802,7 @@ func workQueries(s storage.Store) error {
 		return tx.PutWork(w, w.Revision)
 	}
 	east := time.FixedZone("east", 5*3600)
-	github := []domain.CorrelationKey{{Source: "github.issue", ExternalID: "issue/1"}}
+	github := []domain.CorrelationKey{{Source: "github.issue", ExternalID: "issue/1"}, {Source: "test.pager", ExternalID: "caf\u00ff/1"}}
 	steps := []struct {
 		d    time.Duration
 		zone *time.Location
@@ -2918,6 +2918,9 @@ func workQueries(s storage.Store) error {
 			return nil
 		}
 		closed := []domain.WorkState{domain.WorkCancelled, domain.WorkFailed}
+		prefix := func(source, id string) domain.CorrelationKey {
+			return domain.CorrelationKey{Source: source, ExternalID: id}
+		}
 		for _, q := range []struct {
 			q           storage.WorkQuery
 			want, label string
@@ -2939,6 +2942,18 @@ func workQueries(s storage.Store) error {
 			{storage.WorkQuery{Key: "issue/1", ScopeID: "scope", States: closed, Executor: "shell"}, "w1", "owning a key, of every other filter"},
 			{storage.WorkQuery{Key: "issue"}, "w1 w3", "owning a key beneath one nobody owns"},
 			{storage.WorkQuery{Key: "issue/2"}, "", "owning a key another's only begins with"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/")}, "w1 w3", "owning a key of a source that begins with a prefix"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/2")}, "w3", "owning a key that goes on from a prefix with no slash"},
+			{storage.WorkQuery{KeyPrefix: prefix("test.pager", "issue/1")}, "w3", "owning a key of one source with a prefix another's has too"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/20")}, "w3", "owning a key that is the whole prefix"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/200")}, "", "owning a key a prefix goes on from"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue_")}, "", "owning a key a prefix would match as a pattern"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "")}, "w1 w3", "owning any key of a source"},
+			{storage.WorkQuery{KeyPrefix: prefix("test.pager", "caf\u00ff")}, "w1", "owning a key with a prefix whose last byte has none above it in text"},
+			{storage.WorkQuery{KeyPrefix: prefix("missing", "issue/")}, "", "owning a key of a source nobody has"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/"), Order: storage.WorkCreatedDesc, Limit: 1}, "w3", "owning a key with a prefix, the latest"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/"), After: key("w1", storage.WorkCreated), Limit: 1}, "w3", "owning a key with a prefix, a second page"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/"), Key: "issue/1/generation/2", ScopeID: "scope", States: []domain.WorkState{domain.WorkReady}}, "w3", "owning a key with a prefix, of other filters"},
 			{storage.WorkQuery{Sources: []string{"github.issue"}}, "w1 w3", "from a correlation source"},
 			{storage.WorkQuery{Sources: []string{"test", "test.other"}}, "work w2", "from a source or kind"},
 			{storage.WorkQuery{Executor: "shell"}, "work w1", "whose latest attempt is shell's"},
@@ -3092,8 +3107,8 @@ func attemptPages(s storage.Store) error {
 }
 
 // executionQueries checks QueryExecutions against the attempts it selects:
-// each filter and both orders, attempts of one instant in ID order either
-// way, times compared across zones and keyset paging; and that a query
+// each filter and every order but by attempt, attempts of one instant in ID
+// order either way, times compared across zones and keyset paging; and that a query
 // follows an attempt's state as it changes and a transaction's own writes.
 func executionQueries(s storage.Store) error {
 	c := NewClock()
@@ -3178,7 +3193,7 @@ func executionQueries(s storage.Store) error {
 		for i := range 600 {
 			many = append(many, domain.ID(fmt.Sprintf("absent/%d", i)))
 		}
-		desc := storage.ExecutionCreatedDesc
+		desc, byID := storage.ExecutionCreatedDesc, storage.ExecutionByID
 		for _, q := range []struct {
 			q           storage.ExecutionQuery
 			want, label string
@@ -3211,6 +3226,15 @@ func executionQueries(s storage.Store) error {
 			{storage.ExecutionQuery{Order: desc, After: key("a/2"), States: cancelled, Within: []domain.ID{"scope", "other"}, Limit: 1}, "a/1", "a page of every filter"},
 			{storage.ExecutionQuery{WorkID: "a", After: key("a/1")}, "a/2", "a Work's page"},
 			{storage.ExecutionQuery{After: key("c/1")}, "", "the page after the last"},
+			{storage.ExecutionQuery{Order: byID}, "a/1 a/2 b/1 c/1 execution", "every attempt by ID"},
+			{storage.ExecutionQuery{Order: byID, Limit: 2}, "a/1 a/2", "a first page by ID"},
+			{storage.ExecutionQuery{Order: byID, After: &storage.ExecutionKey{ID: "a/2"}, Limit: 2}, "b/1 c/1", "the page after one by ID"},
+			{storage.ExecutionQuery{Order: byID, After: &storage.ExecutionKey{ID: "a/3"}}, "b/1 c/1 execution", "the page after an ID nothing has"},
+			{storage.ExecutionQuery{Order: byID, ScopeID: "scope"}, "a/1 a/2 execution", "of a scope by ID"},
+			{storage.ExecutionQuery{Order: byID, Within: []domain.ID{"third", "other"}, Limit: 1}, "b/1", "within scopes, a page by ID"},
+			{storage.ExecutionQuery{Order: byID, Within: []domain.ID{"scope", "third"}, After: &storage.ExecutionKey{ID: "a/1"}, Limit: 2}, "a/2 c/1", "within scopes, the page after one by ID"},
+			{storage.ExecutionQuery{Order: byID, Within: []domain.ID{}}, "", "within no scope by ID"},
+			{storage.ExecutionQuery{Order: byID, WorkID: "a", After: &storage.ExecutionKey{ID: "a/1"}}, "a/2", "a Work's page by ID"},
 		} {
 			if got, err := ids(tx, q.q); err != nil || got != q.want {
 				return fmt.Errorf("execution queries %s: got %q (%v), want %q", q.label, got, err, q.want)
@@ -3219,6 +3243,9 @@ func executionQueries(s storage.Store) error {
 		for _, work := range []domain.ID{"", "a"} {
 			if _, err := tx.QueryExecutions(storage.ExecutionQuery{Order: "sideways", WorkID: work}); !errors.Is(err, storage.ErrInvalid) {
 				return fmt.Errorf("execution queries in an unknown order: %v, want %v", err, storage.ErrInvalid)
+			}
+			if _, err := tx.QueryExecutions(storage.ExecutionQuery{Order: byID, WorkID: work, States: pending}); !errors.Is(err, storage.ErrInvalid) {
+				return fmt.Errorf("execution queries by ID of a state: %v, want %v", err, storage.ErrInvalid)
 			}
 		}
 		return nil

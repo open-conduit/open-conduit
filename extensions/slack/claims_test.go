@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/url"
@@ -415,6 +416,7 @@ type kvTx struct {
 	storage.Tx
 	kv    map[string][]byte
 	works []domain.Work
+	read  int // how many Work it has answered with
 }
 
 func (t *kvTx) Get(ns, key string) ([]byte, error) {
@@ -436,7 +438,66 @@ func (t *kvTx) List(ns, prefix string) ([]storage.Entry, error) {
 	return out, nil
 }
 
-func (t *kvTx) ListWorks() ([]domain.Work, error) { return t.works, nil }
+func (t *kvTx) ListWorks() ([]domain.Work, error) {
+	t.read += len(t.works)
+	return t.works, nil
+}
+
+func (t *kvTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {
+	works, _ := storage.SelectWorks(t.works, q)
+	t.read += len(works)
+	return works, nil
+}
+
+// A new start point reads the earliest Work of its channel and no other, of
+// thousands, and is what reading every Work gave: that Work's creation,
+// whichever of a thread's keys it holds, in this entry's namespace alone.
+func TestAStartPointReadsOnlyItsChannelsWork(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	at := func(i int) time.Time { return now.Add(time.Duration(i-5000) * time.Minute) }
+	const chanC, chanD, other = "C0QUIET", "C0POSTED", "slack/T0OTHER"
+	var works []domain.Work
+	for i := range 4000 {
+		works = append(works, domain.Work{ID: domain.ID(fmt.Sprintf("w%04d", i)), CreatedAt: at(i),
+			CorrelationKeys: []domain.CorrelationKey{{Source: ns, ExternalID: slack.ThreadKey(chanB, slack.TS(at(i)))}}})
+	}
+	own := func(i int, keys ...domain.CorrelationKey) { works[i].CorrelationKeys = keys }
+	key := func(ns, id string) domain.CorrelationKey { return domain.CorrelationKey{Source: ns, ExternalID: id} }
+	thread := slack.TS(now)
+	own(100, key(other, slack.ThreadKey(chanA, thread)), key(other, slack.ThreadKey("D0ANYONE", thread)))
+	own(200, key(ns, slack.JoinedKey(chanA, thread, thread))) // no thread's owner
+	own(300, key("github.issue", "issue/1"), key(ns, slack.ThreadKey(chanA, thread)))
+	own(400, key(ns, slack.ThreadKey(chanA+"X", thread)))
+	own(500, key(ns, slack.GenerationKey(chanD, thread, "nightly", 2)))
+	own(600, key(ns, slack.ThreadKey("D0SOMEONE", thread)))
+	own(700, key(ns, slack.ThreadKey("D0ANYONE", thread)), key(ns, slack.ThreadKey(chanA, thread+"1")))
+
+	for _, c := range []struct {
+		channel string
+		want    time.Time
+		read    int
+	}{
+		{chanA, at(300), 2}, // and the one that only joined a thread
+		{chanB, at(0), 1},
+		{chanC, now, 0},
+		{chanD, at(500), 1},
+		{slack.DirectStart, at(600), 1},
+	} {
+		tx := &kvTx{kv: map[string][]byte{}, works: works}
+		reg, err := slack.Register(tx, ns, []string{c.channel}, nil, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := slack.NewBook()
+		b.Load(reg)
+		if got, ok := b.StartPoint(ns, c.channel); !ok || !got.Equal(c.want) {
+			t.Errorf("%s starts at %v %v, want %v", c.channel, got, ok, c.want)
+		}
+		if tx.read != c.read {
+			t.Errorf("%s's start point read %d Work of %d, want %d", c.channel, tx.read, len(works), c.read)
+		}
+	}
+}
 
 // A channel's start point is recorded once: the first registration's time,
 // or the creation of the earliest Work already holding one of its threads

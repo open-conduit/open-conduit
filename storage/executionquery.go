@@ -8,13 +8,16 @@ import (
 )
 
 // ExecutionOrder is the order QueryExecutions lists attempts in: by
-// CreatedAt, oldest or latest first, or one Work's by Attempt, first or
-// latest first. Attempts created at one instant are in ID order either way.
+// CreatedAt, oldest or latest first, by ID, or one Work's by Attempt, first
+// or latest first. Attempts created at one instant are in ID order either way.
 type ExecutionOrder string
 
 const (
 	ExecutionCreated     ExecutionOrder = "created"
 	ExecutionCreatedDesc ExecutionOrder = "-created"
+	// ExecutionByID is ListExecutions's order, for reading it a page at a
+	// time. Storage indexes no state in it, so a query in it names none.
+	ExecutionByID ExecutionOrder = "id"
 	// ExecutionAttempt and ExecutionAttemptDesc order one Work's attempts
 	// by number, so a query in them names its WorkID. A page of them costs
 	// the page, however many attempts the Work has had.
@@ -24,7 +27,7 @@ const (
 
 // Valid says whether o is one of the orders; "" is ExecutionCreated.
 func (o ExecutionOrder) Valid() bool {
-	return o == "" || o == ExecutionCreated || o == ExecutionCreatedDesc || o.ByAttempt()
+	return o == "" || o == ExecutionCreated || o == ExecutionCreatedDesc || o == ExecutionByID || o.ByAttempt()
 }
 
 // ByAttempt says whether o orders one Work's attempts by number.
@@ -42,6 +45,9 @@ func (o ExecutionOrder) Before(a, b ExecutionKey) bool {
 	if o.ByAttempt() {
 		return a.Attempt != b.Attempt && a.Attempt < b.Attempt != o.Descending()
 	}
+	if o == ExecutionByID {
+		return a.ID < b.ID
+	}
 	x, y := a.At.UnixNano(), b.At.UnixNano()
 	if x != y {
 		return x < y != o.Descending()
@@ -50,8 +56,7 @@ func (o ExecutionOrder) Before(a, b ExecutionKey) bool {
 }
 
 // ExecutionKey is an attempt's position in an ExecutionOrder: its CreatedAt,
-// to the nanosecond, then its ID; or, in an order by attempt, its Attempt
-// alone.
+// to the nanosecond, then its ID; or, by ID or by attempt, that alone.
 type ExecutionKey struct {
 	At      time.Time
 	ID      domain.ID
@@ -78,7 +83,7 @@ type ExecutionQuery struct {
 	Within []domain.ID
 	// Order, After and Limit page the attempts: those in Order strictly
 	// after After, at most Limit of them (zero is all). An order by attempt
-	// needs WorkID.
+	// needs WorkID, and the order by ID takes no States.
 	Order ExecutionOrder
 	After *ExecutionKey
 	Limit int
@@ -86,7 +91,7 @@ type ExecutionQuery struct {
 
 // Valid says whether q's Order is one that q can be answered in.
 func (q ExecutionQuery) Valid() bool {
-	return q.Order.Valid() && (q.WorkID != "" || !q.Order.ByAttempt())
+	return q.Order.Valid() && (q.WorkID != "" || !q.Order.ByAttempt()) && (len(q.States) == 0 || q.Order != ExecutionByID)
 }
 
 // ByAttemptAlone says whether q selects by nothing but its Work and pages by

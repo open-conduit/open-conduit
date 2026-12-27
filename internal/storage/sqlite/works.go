@@ -76,7 +76,7 @@ var workIndexes = []string{
 func workWhere(q storage.WorkQuery) (string, []any) {
 	conds, args := []string{"1"}, []any{}
 	field := func(expr string) string {
-		if q.Key != "" {
+		if q.Key != "" || q.KeyPrefix != (domain.CorrelationKey{}) {
 			return "+" + expr
 		}
 		return expr
@@ -116,6 +116,14 @@ func workWhere(q storage.WorkQuery) (string, []any) {
 		from, to := storage.KeysBeneath(q.Key)
 		arm := "SELECT work_id FROM (" + distinct("correlations", "source", "", "1") + ") CROSS JOIN correlations WHERE source=v AND external_id"
 		conds, args = append(conds, "id IN ("+arm+"=? UNION ALL "+arm+">=? AND external_id<?)"), append(args, q.Key, from, to)
+	}
+	if p := q.KeyPrefix; p != (domain.CorrelationKey{}) {
+		owners := "SELECT work_id FROM correlations WHERE source=? AND external_id>=?"
+		args = append(args, p.Source, p.ExternalID)
+		if end, ok := storage.PrefixEnd(p.ExternalID); ok {
+			owners, args = owners+" AND external_id<?", append(args, end)
+		}
+		conds = append(conds, "id IN ("+owners+")")
 	}
 	if q.Kind != "" {
 		conds, args = append(conds, field(workKind)+"=?"), append(args, q.Kind)
