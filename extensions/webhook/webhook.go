@@ -101,24 +101,24 @@ var (
 )
 
 // ParseKey parses "header:<name>" or "body:<JSON pointer>". The empty
-// string is no key.
+// string is no key. Its error never quotes the key.
 func ParseKey(s string) (Key, error) {
 	if s == "" {
 		return Key{}, nil
 	}
 	if name, ok := strings.CutPrefix(s, "header:"); ok {
 		if !headerPattern.MatchString(name) {
-			return Key{}, fmt.Errorf("%q is not a header name", name)
+			return Key{}, errors.New("must have a header name after header:")
 		}
 		return Key{Header: http.CanonicalHeaderKey(name)}, nil
 	}
 	if ptr, ok := strings.CutPrefix(s, "body:"); ok {
 		if _, err := splitPointer(ptr); err != nil {
-			return Key{}, err
+			return Key{}, errors.New("must have a JSON pointer after body:, such as body:/ticket/id")
 		}
 		return Key{Pointer: ptr}, nil
 	}
-	return Key{}, fmt.Errorf("%q must be header:<name> or body:<JSON pointer>", s)
+	return Key{}, errors.New("must be header:<name> or body:<JSON pointer>")
 }
 
 // Keys parses a hook's two keys; the hook has been validated.
@@ -139,72 +139,69 @@ func (s Settings) Hook(name string) (Hook, bool) {
 }
 
 // ParseSettings parses and checks an entry's config against the secret
-// names it may resolve (nil skips that check).
+// names it may resolve (nil skips that check). Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseSettings(raw json.RawMessage, secrets []string) (Settings, error) {
 	var s Settings
-	if err := strictJSON(raw, &s); err != nil {
+	if err := extension.DecodeConfig(raw, &s); err != nil {
 		return s, err
 	}
+	ce := &extension.ConfigError{}
 	if s.Scope == "" {
-		return s, errors.New("a webhook entry needs its scope")
+		ce.Add("/scope", "missing_scope", "scope must be the scope the entry is in")
 	}
 	if s.WebhookSecret == "" {
-		return s, errors.New("a webhook entry needs webhook_secret")
-	}
-	if secrets != nil && !contains(secrets, s.WebhookSecret) {
-		return s, errors.New("webhook_secret must be one of the entry's secret_names")
+		ce.Add("/webhook_secret", "missing_webhook_secret", "webhook_secret must name one of the entry's secret_names, any long random value that the hooks' URL tokens are derived from")
+	} else if secrets != nil && !contains(secrets, s.WebhookSecret) {
+		ce.Add("/webhook_secret", "secret_not_selected", "webhook_secret must be one of the entry's secret_names")
 	}
 	if len(s.Hooks) == 0 {
-		return s, errors.New("a webhook entry needs at least one hook")
+		ce.Add("/hooks", "missing_hooks", "hooks must list at least one hook")
 	}
 	seen := map[string]bool{}
-	for _, h := range s.Hooks {
+	for i, h := range s.Hooks {
+		at := extension.ConfigPointer("hooks", i)
 		if !hookPattern.MatchString(h.Name) {
-			return s, fmt.Errorf("hook name %q must be lower case letters, digits, _ and -, at most 64", h.Name)
-		}
-		if seen[h.Name] {
-			return s, fmt.Errorf("hook %q is declared twice", h.Name)
+			ce.Add(at+"/name", "invalid_name", "a hook's name must be lower case letters, digits, _ and -, at most 64")
+		} else if seen[h.Name] {
+			ce.Add(at+"/name", "duplicate_name", "another hook has this name; give each hook its own")
 		}
 		seen[h.Name] = true
-		if _, err := ParseKey(h.DeliveryKey); err != nil {
-			return s, fmt.Errorf("hook %s: delivery_key: %w", h.Name, err)
-		}
-		if _, err := ParseKey(h.CorrelationKey); err != nil {
-			return s, fmt.Errorf("hook %s: correlation_key: %w", h.Name, err)
+		for _, k := range [][2]string{{"delivery_key", h.DeliveryKey}, {"correlation_key", h.CorrelationKey}} {
+			if _, err := ParseKey(k[1]); err != nil {
+				ce.Add(at+"/"+k[0], "invalid_key", k[0]+" "+err.Error())
+			}
 		}
 		if h.Version < 0 {
-			return s, fmt.Errorf("hook %s: version must not be negative", h.Name)
+			ce.Add(at+"/version", "out_of_range", "version must not be negative")
 		}
-		if err := checkTargets(h.FanOut); err != nil {
-			return s, fmt.Errorf("hook %s: fan_out: %w", h.Name, err)
-		}
+		checkTargets(ce, at+"/fan_out", h.FanOut)
 		if h.Signature != nil {
-			if _, err := h.Signature.parse(); err != nil {
-				return s, fmt.Errorf("hook %s: signature: %w", h.Name, err)
-			}
-			if secrets != nil && !contains(secrets, h.Signature.Secret) {
-				return s, fmt.Errorf("hook %s: signature: secret must be one of the entry's secret_names", h.Name)
+			_, wrong := h.Signature.parse()
+			ce.Merge(at+"/signature", wrong)
+			if h.Signature.Secret != "" && secrets != nil && !contains(secrets, h.Signature.Secret) {
+				ce.Add(at+"/signature/secret", "secret_not_selected", "the signature's secret must be one of the entry's secret_names")
 			}
 		}
 	}
-	return s, nil
+	return s, ce.Err()
 }
 
-func checkTargets(targets []string) error {
+// checkTargets adds what is wrong with a hook's fan-out targets, the list at
+// path.
+func checkTargets(ce *extension.ConfigError, path string, targets []string) {
 	if len(targets) > MaxFanOut {
-		return fmt.Errorf("at most %d targets", MaxFanOut)
+		ce.Add(path, "too_many_targets", fmt.Sprintf("fan_out takes at most %d targets", MaxFanOut))
 	}
 	seen := map[string]bool{}
-	for _, t := range targets {
+	for i, t := range targets {
 		if !hookPattern.MatchString(t) {
-			return fmt.Errorf("target %q must be lower case letters, digits, _ and -, at most 64", t)
-		}
-		if seen[t] {
-			return fmt.Errorf("target %q is listed twice", t)
+			ce.Add(path+extension.ConfigPointer(i), "invalid_target", "a target must be lower case letters, digits, _ and -, at most 64")
+		} else if seen[t] {
+			ce.Add(path+extension.ConfigPointer(i), "duplicate_target", "this target is already in fan_out; list each target once")
 		}
 		seen[t] = true
 	}
-	return nil
 }
 
 // RouteConfig is a webhook route's config.
@@ -218,23 +215,25 @@ type RouteConfig struct {
 	Targets []string `json:"targets,omitempty"`
 }
 
-// ParseRoute parses a route's config.
+// ParseRoute parses a route's config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseRoute(raw json.RawMessage) (RouteConfig, error) {
 	var c RouteConfig
-	if err := strictJSON(raw, &c); err != nil {
+	if err := extension.DecodeConfig(raw, &c); err != nil {
 		return c, err
 	}
-	for _, h := range c.Hooks {
-		if !hookPattern.MatchString(h) {
-			return c, fmt.Errorf("hook name %q is invalid", h)
+	ce := &extension.ConfigError{}
+	for _, l := range []struct {
+		field string
+		names []string
+	}{{"hooks", c.Hooks}, {"targets", c.Targets}} {
+		for i, n := range l.names {
+			if !hookPattern.MatchString(n) {
+				ce.Add(extension.ConfigPointer(l.field, i), "invalid_name", l.field+" must be names of lower case letters, digits, _ and -, at most 64")
+			}
 		}
 	}
-	for _, t := range c.Targets {
-		if !hookPattern.MatchString(t) {
-			return c, fmt.Errorf("target name %q is invalid", t)
-		}
-	}
-	return c, nil
+	return c, ce.Err()
 }
 
 func strictJSON(raw json.RawMessage, v any) error {

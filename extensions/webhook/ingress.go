@@ -400,8 +400,8 @@ func WebhookHandler(namespace string, s Settings, secret func(context.Context, s
 		}
 		received := extension.WebhookReceivedAt(r, now)
 		if hook.Signature != nil {
-			v, err := hook.Signature.parse()
-			if err != nil {
+			v, wrong := hook.Signature.parse()
+			if wrong.Err() != nil {
 				http.Error(w, "invalid signature check", http.StatusServiceUnavailable)
 				return
 			}

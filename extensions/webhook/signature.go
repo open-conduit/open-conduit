@@ -7,13 +7,14 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"hash"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // Signature is a hook's check of the sender's own signature, on top of
@@ -82,13 +83,16 @@ type errSignature string
 
 func (e errSignature) Error() string { return string(e) }
 
-func (s Signature) parse() (*verifier, error) {
-	v := &verifier{sig: s}
+// parse reads the hook's check, with what is wrong with it: an error at a field
+// of the signature, whose message never quotes a value. The verifier is
+// usable only when nothing is.
+func (s Signature) parse() (*verifier, *extension.ConfigError) {
+	v, ce := &verifier{sig: s}, &extension.ConfigError{}
 	if s.Secret == "" {
-		return nil, errors.New("needs its secret")
+		ce.Add("/secret", "missing_secret", "a signature needs the secret the sender signs with, one of the entry's secret_names")
 	}
 	if !headerPattern.MatchString(s.Header) {
-		return nil, fmt.Errorf("header %q is not a header name", s.Header)
+		ce.Add("/header", "invalid_header", "header must be the name of the header the signature is in, such as X-Hub-Signature-256")
 	}
 	v.sig.Header = http.CanonicalHeaderKey(s.Header)
 	switch s.Algorithm {
@@ -99,24 +103,69 @@ func (s Signature) parse() (*verifier, error) {
 	case "hmac-sha512":
 		v.hash = sha512.New
 	default:
-		return nil, fmt.Errorf("algorithm %q must be hmac-sha256, hmac-sha1 or hmac-sha512", s.Algorithm)
+		ce.Add("/algorithm", "unknown_algorithm", "algorithm must be hmac-sha256, hmac-sha1 or hmac-sha512")
 	}
 	switch s.Encoding {
 	case "", "hex", "base64":
 	default:
-		return nil, fmt.Errorf("encoding %q must be hex or base64", s.Encoding)
+		ce.Add("/encoding", "unknown_encoding", "encoding must be hex or base64")
 	}
 	if strings.ContainsAny(s.Prefix, ", \t") || len(s.Prefix) > 32 {
-		return nil, fmt.Errorf("prefix %q must be at most 32 bytes, without commas or spaces", s.Prefix)
+		ce.Add("/prefix", "invalid_prefix", "prefix must be at most 32 bytes, without commas or spaces")
 	}
-	signed := s.Signed
+	stamped, wrong := v.parseSigned(s.Signed)
+	if wrong != "" {
+		ce.Add("/signed", "invalid_signed", wrong)
+	}
+	if s.Timestamp == "" {
+		if stamped {
+			ce.Add("/timestamp", "missing_timestamp", "signed holds {timestamp}, so the signature needs timestamp, where that is read")
+		}
+		if s.ToleranceSeconds != 0 {
+			ce.Add("/tolerance_seconds", "tolerance_without_timestamp", "tolerance_seconds needs timestamp")
+		}
+		return v, ce
+	}
+	covered := stamped || wrong != ""
+	if p, ok := strings.CutPrefix(s.Timestamp, "signature:"); ok {
+		if p == "" || strings.ContainsAny(p, ", \t") || p == s.Prefix {
+			ce.Add("/timestamp", "invalid_timestamp", "timestamp must name a signature item's prefix other than the signature's own after signature:")
+			covered = true
+		}
+		v.inSig = p
+	} else if k, err := ParseKey(s.Timestamp); err != nil {
+		ce.Add("/timestamp", "invalid_timestamp", "timestamp must be header:<name>, body:<JSON pointer> or signature:<prefix>")
+		covered = true
+	} else {
+		v.timestamp = &k
+		covered = covered || k.Pointer != ""
+	}
+	// A timestamp the signature doesn't cover proves nothing: a replay
+	// could set it to now.
+	if !covered {
+		ce.Add("/timestamp", "unsigned_timestamp", "the timestamp isn't signed: put {timestamp} in signed")
+	}
+	switch tol := s.ToleranceSeconds; {
+	case tol == 0:
+		v.tolerance = DefaultTolerance * time.Second
+	case tol < 0 || tol > MaxTolerance:
+		ce.Add("/tolerance_seconds", "out_of_range", fmt.Sprintf("tolerance_seconds must be 1 to %d", MaxTolerance))
+	default:
+		v.tolerance = time.Duration(tol) * time.Second
+	}
+	return v, ce
+}
+
+// parseSigned reads the template of what the sender signs into v.parts: whether
+// it holds the timestamp, and what is wrong with it, "" when nothing.
+func (v *verifier) parseSigned(signed string) (stamped bool, wrong string) {
 	if signed == "" {
 		signed = "{body}"
 	}
 	if len(signed) > 256 {
-		return nil, errors.New("signed must be at most 256 bytes")
+		return false, "signed must be at most 256 bytes"
 	}
-	bodies, stamps := 0, 0
+	bodies := 0
 	for rest := signed; rest != ""; {
 		i := strings.IndexAny(rest, "{}")
 		if i < 0 {
@@ -124,14 +173,14 @@ func (s Signature) parse() (*verifier, error) {
 			break
 		}
 		if rest[i] == '}' {
-			return nil, fmt.Errorf("signed %q has a } without its {", signed)
+			return stamped, "signed has a } without its {"
 		}
 		if i > 0 {
 			v.parts = append(v.parts, part{'l', rest[:i]})
 		}
 		j := strings.IndexByte(rest[i:], '}')
 		if j < 0 {
-			return nil, fmt.Errorf("signed %q has a { without its }", signed)
+			return stamped, "signed has a { without its }"
 		}
 		name := rest[i+1 : i+j]
 		rest = rest[i+j+1:]
@@ -140,52 +189,18 @@ func (s Signature) parse() (*verifier, error) {
 			bodies++
 			v.parts = append(v.parts, part{'b', ""})
 		case name == "timestamp":
-			stamps++
+			stamped = true
 			v.parts = append(v.parts, part{'t', ""})
 		case strings.HasPrefix(name, "header:") && headerPattern.MatchString(name[len("header:"):]):
 			v.parts = append(v.parts, part{'h', http.CanonicalHeaderKey(name[len("header:"):])})
 		default:
-			return nil, fmt.Errorf("signed %q: {%s} must be {body}, {timestamp} or {header:<name>}", signed, name)
+			return stamped, "signed takes only {body}, {timestamp} and {header:<name>} in braces"
 		}
 	}
 	if bodies != 1 {
-		return nil, fmt.Errorf("signed %q must hold {body} once", signed)
+		return stamped, "signed must hold {body} once"
 	}
-	if s.Timestamp == "" {
-		if stamps > 0 {
-			return nil, errors.New("signed holds {timestamp}, so the hook needs timestamp")
-		}
-		if s.ToleranceSeconds != 0 {
-			return nil, errors.New("tolerance_seconds needs timestamp")
-		}
-		return v, nil
-	}
-	if p, ok := strings.CutPrefix(s.Timestamp, "signature:"); ok {
-		if p == "" || strings.ContainsAny(p, ", \t") || p == s.Prefix {
-			return nil, fmt.Errorf("timestamp %q must name a signature item's prefix other than the signature's own", s.Timestamp)
-		}
-		v.inSig = p
-	} else {
-		k, err := ParseKey(s.Timestamp)
-		if err != nil {
-			return nil, fmt.Errorf("timestamp: %w", err)
-		}
-		v.timestamp = &k
-	}
-	// A timestamp the signature doesn't cover proves nothing: a replay
-	// could set it to now.
-	if stamps == 0 && (v.timestamp == nil || v.timestamp.Pointer == "") {
-		return nil, fmt.Errorf("timestamp %q isn't signed: put {timestamp} in signed", s.Timestamp)
-	}
-	switch tol := s.ToleranceSeconds; {
-	case tol == 0:
-		v.tolerance = DefaultTolerance * time.Second
-	case tol < 0 || tol > MaxTolerance:
-		return nil, fmt.Errorf("tolerance_seconds must be 1 to %d", MaxTolerance)
-	default:
-		v.tolerance = time.Duration(tol) * time.Second
-	}
-	return v, nil
+	return stamped, ""
 }
 
 // signatures reads the signatures a request carries, and the timestamp among
