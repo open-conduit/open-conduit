@@ -372,6 +372,20 @@ Usage: open-conduit init setup [--scope ID]
 
 a scope for setting Open Conduit up from the web view (package setup 0.1.0)
 
+  --scope ID              the ID to give the scope this adds (default setup)
+  --base-url URL          run sessions on the OpenAI-compatible endpoint
+                          (OpenRouter, LiteLLM, a local server) at URL, such as
+                          https://openrouter.ai/api/v1; left out, they run on
+                          Claude Code
+  --models M1,M2          with --base-url, the endpoint's models a session may
+                          choose from: M1,M2, the first being the default
+  --api-key-secret NAME   with --base-url, the NAME of the stored secret that
+                          holds the endpoint's API key, never the key itself;
+                          left out, it is model-api-key
+  --no-api-key            with --base-url, send no API key, for an endpoint that
+                          takes none
+
+Flags every type takes:
   --config PATH           the config file to add the scope to; left out, it is
                           the one open-conduit config path prints
   --force                 replace a scope that has the same ID

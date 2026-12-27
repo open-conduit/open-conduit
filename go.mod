@@ -99,7 +99,7 @@ require (
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/ncruces/go-strftime v0.1.9 // indirect
 	github.com/oklog/ulid/v2 v2.1.1 // indirect
-	github.com/open-conduit/extension-setup v0.1.1-0.20261224211803-9f055aef31c2 // indirect
+	github.com/open-conduit/extension-setup v0.1.1-0.20261227151957-2e7b5f60a4b1 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
