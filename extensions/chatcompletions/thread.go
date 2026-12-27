@@ -62,8 +62,6 @@ type turnState struct {
 	// to no later attempt once a reply has proved them taken in, so a
 	// conversation started afresh in the turn's middle is shown them again.
 	Taken []domain.Event `json:"taken,omitempty"`
-	// Nudged is true once the open turn was reminded to end itself.
-	Nudged bool `json:"nudged,omitempty"`
 	// Note is the last ended turn's summary, which a fresh conversation
 	// starts from.
 	Note string `json:"note,omitempty"`

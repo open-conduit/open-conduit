@@ -35,8 +35,9 @@ type toolset struct {
 	system string
 }
 
-// systemBase opens every conversation's system message.
-const systemBase = "You are working on a task for Open Conduit. Your tools are the operations of its toolbelt for this task: call them to read and change things. End every turn with exactly one call to declare_outcome, or to wait when the task can't go on until something happens."
+// systemBase opens every conversation's system message. An agent on a CLI knows
+// what becomes of its text; a bare model takes it for its answer, as in a chat.
+const systemBase = "You are working on a task for Open Conduit. Your tools are the operations of its toolbelt for this task: call them to read and change things. Only a tool call reaches anyone: text you write outside one is sent to nobody, so send whatever a person should read with the tool for it. End every turn with exactly one call to declare_outcome, or to wait when the task can't go on until something happens."
 
 // fallbackBuiltins are the builtins offered when the daemon names no
 // granted operations (an older one): those every agent binding is granted.
@@ -111,6 +112,21 @@ func buildTools(guide client.ToolbeltGuide, c Config) toolset {
 	parts = append(parts, guide.Guidance...)
 	ts.system = strings.Join(parts, "\n\n")
 	return ts
+}
+
+// function is the function a model means by name: a function's own name, or
+// the operation's, which is what guidance and playbooks call it. A name that is
+// neither comes back as it is.
+func (ts toolset) function(name string) string {
+	if ts.ops[name] != "" {
+		return name
+	}
+	for fn, op := range ts.ops {
+		if op == name {
+			return fn
+		}
+	}
+	return name
 }
 
 // objectSchema is an operation's input schema as function parameters,
@@ -204,6 +220,15 @@ const maybeRun = "unknown: your last attempt ended while this call was in progre
 // badStatus answers a call whose turn status hasn't a status's shape.
 const badStatus = callFailed + "status must be a lower-case word (letters, digits, - or _)"
 
+// badKind answers a declare_outcome of no known kind. The host's own refusal
+// doesn't say what was wrong, and a model left to guess does its last step again,
+// such as a reply it has already posted.
+const badKind = callFailed + "kind must be completed, handoff or failed; a word your instructions name, such as done, goes in status. Only this call needs making again: what you did before it stands."
+
+// unseen answers a call that would end the turn when text came with it, which
+// nobody would ever see: the model hears so while it can still send it.
+const unseen = callNotRun + "nobody has seen the text you wrote with this call: only a tool call reaches anyone. If a person is waiting for it and none of your calls this turn sent it, send it now with the tool for it. If one did, don't send it again. Then make this call again."
+
 // callOutcome is what a tool call did to the turn: nothing, or ended it
 // with a wait (the core wait, or any operation whose result parks the run)
 // or a declared outcome.
@@ -260,6 +285,11 @@ func call(ctx context.Context, tb Toolbelt, ts toolset, tc ToolCall, key string)
 			return badStatus, callOutcome{}
 		}
 		out = callOutcome{ended: op, kind: domain.OutcomeKind(d.Kind), summary: d.Summary, status: d.Status}
+		switch out.kind {
+		case domain.OutcomeCompleted, domain.OutcomeHandoff, domain.OutcomeFailed:
+		default:
+			return badKind, callOutcome{}
+		}
 		if r, ok := args["result"]; ok && string(r) != "null" {
 			out.result = r
 		}

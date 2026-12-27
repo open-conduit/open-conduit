@@ -793,8 +793,15 @@ func playbooks(t *testing.T) string {
 	return dir
 }
 
-// TestNudgeThenNoOutcome reminds a model that replied without ending its
-// turn once, then fails the attempt.
+// lastTold is the text of a request's last message.
+func lastTold(r request) string {
+	s, _ := r.Messages[len(r.Messages)-1]["content"].(string)
+	return s
+}
+
+// TestNudgeThenNoOutcome tells a model that replied without ending its turn
+// that nobody has seen the reply (#1903), then fails the attempt when it answers
+// that with text too.
 func TestNudgeThenNoOutcome(t *testing.T) {
 	h := newHarness(t, text("I think it's fine"), text("still fine"))
 	res := h.run(h.request(nil))
@@ -802,8 +809,99 @@ func TestNudgeThenNoOutcome(t *testing.T) {
 		t.Fatalf("%+v", res.Outcome)
 	}
 	got := h.ep.requests()
-	if len(got) != 2 || !strings.Contains(got[1].Messages[len(got[1].Messages)-1]["content"].(string), "declare_outcome") {
-		t.Fatalf("no nudge: %+v", got)
+	if len(got) != 2 {
+		t.Fatalf("%d requests", len(got))
+	}
+	if system, _ := got[0].Messages[0]["content"].(string); !strings.Contains(system, "text you write outside one is sent to nobody") {
+		t.Errorf("the system message doesn't say where text goes: %q", system)
+	}
+	if told := lastTold(got[1]); !strings.HasPrefix(told, "Nobody has seen what you just wrote") || !strings.Contains(told, "declare_outcome") {
+		t.Errorf("reminded with %q", told)
+	}
+}
+
+// TestTextAfterACallIsRemindedAgain (#1903): a model that sent its answer once
+// reminded, then wrote text, is told again that nobody has seen the text, rather
+// than failed for an answer it did send, and not to send that answer twice.
+func TestTextAfterACallIsRemindedAgain(t *testing.T) {
+	h := newHarness(t,
+		text("The answer is 4."),
+		calls([3]string{"c1", "github_issue_comment", `{"body":"The answer is 4."}`}),
+		text("I've answered."),
+		calls([3]string{"c2", "declare_outcome", `{"kind":"completed","summary":"answered"}`}))
+	res := h.run(h.request(nil))
+	if res.Outcome.Kind != domain.OutcomeCompleted {
+		t.Fatalf("%+v", res.Outcome)
+	}
+	got := h.ep.requests()
+	if len(got) != 4 || lastTold(got[1]) != lastTold(got[3]) || !strings.HasPrefix(lastTold(got[3]), "Nobody has seen what you just wrote") {
+		t.Fatalf("not reminded twice: %+v", got)
+	}
+	if !strings.Contains(lastTold(got[3]), "already sent your answer, don't send it again") {
+		t.Errorf("reminded with %q", lastTold(got[3]))
+	}
+}
+
+// TestTextWithTheEndingCallIsHeldOnce (#1903): an answer written in the reply that
+// ends the turn would be lost with no reminder, so the call is held back and the
+// model told. A model that makes the call again has decided, and isn't held again.
+func TestTextWithTheEndingCallIsHeldOnce(t *testing.T) {
+	declare := calls([3]string{"c1", "declare_outcome", `{"kind":"completed","summary":"answered"}`})
+	for name, script := range map[string][]answer{
+		"sends it": {saying("The answer is 4.", declare), calls([3]string{"c2", "github_issue_comment", `{"body":"The answer is 4."}`}), declare},
+		"repeats":  {saying("All done.", declare), saying("All done.", declare)},
+	} {
+		h := newHarness(t, script...)
+		res := h.run(h.request(nil))
+		got, belt := h.ep.requests(), h.belt.recorded()
+		if res.Outcome.Kind != domain.OutcomeCompleted || len(got) != len(script) || len(belt) != len(script)-1 {
+			t.Fatalf("%s: %+v after %d requests and calls %+v", name, res.Outcome, len(got), belt)
+		}
+		if told := lastTold(got[1]); !strings.HasPrefix(told, "not run: nobody has seen the text you wrote with this call") {
+			t.Errorf("%s: told %q", name, told)
+		}
+	}
+}
+
+// TestUnknownOutcomeKindSaysWhatToGive (#1903): a playbook's state given as the
+// kind is answered with the kinds there are and that nothing else needs redoing.
+// The host's refusal says neither, and a model answered with it posted again.
+func TestUnknownOutcomeKindSaysWhatToGive(t *testing.T) {
+	h := newHarness(t,
+		calls([3]string{"c1", "declare_outcome", `{"kind":"done","summary":"answered"}`}),
+		calls([3]string{"c2", "declare_outcome", `{"kind":"completed","status":"done","summary":"answered"}`}))
+	res := h.run(h.request(nil))
+	if belt := h.belt.recorded(); res.Outcome.Kind != domain.OutcomeCompleted || len(belt) != 1 {
+		t.Fatalf("%+v, calls %+v", res.Outcome, belt)
+	}
+	told := lastTold(h.ep.requests()[1])
+	for _, want := range []string{"error: kind must be completed, handoff or failed", "goes in status", "Only this call needs making again"} {
+		if !strings.Contains(told, want) {
+			t.Errorf("told %q, without %q", told, want)
+		}
+	}
+}
+
+// TestOperationCalledByItsOwnName (#1903): guidance and playbooks name an
+// operation with its dots, so a call by that name is the operation's. The
+// conversation sent back has the function's name, the only one a provider takes.
+func TestOperationCalledByItsOwnName(t *testing.T) {
+	h := newHarness(t,
+		calls([3]string{"c1", "github.issue.comment", `{"body":"hi"}`}, [3]string{"c2", "github.issue.close", `{}`}),
+		calls([3]string{"c3", "declare_outcome", `{"kind":"completed","summary":"done"}`}))
+	h.run(h.request(nil))
+	belt := h.belt.recorded()
+	if len(belt) != 2 || belt[0].Operation != "github.issue.comment" || string(belt[0].Input) != `{"data":{"body":"hi"}}` {
+		t.Fatalf("calls: %+v", belt)
+	}
+	msgs := h.ep.requests()[1].Messages
+	raw, _ := json.Marshal(msgs[len(msgs)-3]["tool_calls"])
+	if s := string(raw); !strings.Contains(s, `"name":"github_issue_comment"`) || strings.Contains(s, "github.issue.comment") {
+		t.Errorf("sent back as %s", s)
+	}
+	// One it isn't granted is no tool of its, whichever way it is written.
+	if told := lastTold(h.ep.requests()[1]); told != `error: there is no tool called "github.issue.close"` {
+		t.Errorf("an operation it isn't granted: %q", told)
 	}
 }
 
