@@ -109,7 +109,7 @@ func chatOf(t *testing.T, lines ...string) chat {
 	t.Helper()
 	c := parseConversation(strings.Join(lines, "\n"), 0, "")
 	settle(c.Entries)
-	return buildChat(c, client.Run{})
+	return buildChat(c, client.Run{}, false)
 }
 
 func TestChatSendsToolbeltProseAsAMessage(t *testing.T) {

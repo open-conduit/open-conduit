@@ -81,7 +81,7 @@ func (s *Server) activityOf(ctx context.Context, run client.Run, n int) activity
 		settle(c.Entries)
 	}
 	a.Live, a.Conv = out.Live, &c
-	a.Chat = buildChat(c, run)
+	a.Chat = buildChat(c, run, out.Live)
 	return a
 }
 

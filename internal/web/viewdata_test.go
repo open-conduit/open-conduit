@@ -109,7 +109,13 @@ func example(t *testing.T) (*fake, *Server) {
 	// Running, blocked on a question, failed, held, queued and finished.
 	work("w-run", "running", "Add a retry to the payment webhook", "#219", 40*m)
 	f.runs = append(f.runs, turn("w-run", 1, "running", "slack.message", seg(8*m, 0)))
-	f.live["w-run/1"] = client.LiveRun{RunID: "w-run/1", Outputs: []client.LiveOutput{{Name: "stdout", MediaType: "application/x-ndjson", Content: `{"type":"assistant","message":{"content":[{"type":"text","text":"Reading the webhook handler."}]}}` + "\n"}}}
+	f.live["w-run/1"] = client.LiveRun{RunID: "w-run/1", Outputs: []client.LiveOutput{{Name: "stdout", MediaType: "application/x-ndjson", Content: strings.Join([]string{
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"Reading the webhook handler."}]}}`,
+		toolUsed("r1", "Read", "file_path", "payments/webhook.go"), toolReturned("r1"),
+		toolUsed("r2", "Grep", "pattern", "retry"), toolReturned("r2"),
+		toolUsed("r3", "Edit", "file_path", "payments/webhook.go"), toolReturned("r3"),
+		toolUsed("r4", "Bash", "command", "go test ./payments/..."),
+	}, "\n")}}}
 
 	work("w-ask", "waiting", "Drop support for the old checkout", "#198", 2*d)
 	f.runs = append(f.runs, turn("w-ask", 1, "parked", "github.issue.assigned", parked(seg(2*d-m, 47*h), "")))
