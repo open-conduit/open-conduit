@@ -26,7 +26,6 @@
 package mcp
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -163,10 +162,8 @@ func configError(field, msg string) error {
 // checks.
 func Parse(typ string, raw json.RawMessage) (Config, error) {
 	var c Config
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&c); err != nil || dec.More() {
-		return Config{}, configError("", "config must be an object of the fields the "+typ+" type documents")
+	if err := extension.DecodeConfig(raw, &c); err != nil {
+		return Config{}, err
 	}
 	switch typ {
 	case StdioType:

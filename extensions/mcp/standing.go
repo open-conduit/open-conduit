@@ -526,13 +526,8 @@ type RouteConfig struct {
 // ParseRoute strictly decodes a route's config.
 func ParseRoute(raw json.RawMessage) (RouteConfig, error) {
 	var c RouteConfig
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return c, nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&c); err != nil || dec.More() {
-		return c, extension.Invalid("", "invalid_mcp_route", "an mcp-event route's config is {entries?, events?}, each a list of names")
+	if err := extension.DecodeConfig(raw, &c); err != nil {
+		return c, err
 	}
 	for _, e := range c.Entries {
 		if e == "" {
