@@ -215,6 +215,49 @@ func TestPruneCacheCapsBinaries(t *testing.T) {
 	assertOnly(t, root, "bin-new-1", "bin-new-2", "bin-new-3", "bin-new-4", "bin-new-5", "bin-new-6", "bin-new-7", "pkg-1", "pkg-2", "pkg-3", "pkg-4", "pkg-5")
 }
 
+// buildKey changes with a package that main imports only through another,
+// and not otherwise. mid compiles to the same thing whatever dep's function
+// returns, so main's own build ID stays the same.
+func TestBuildKeyChangesWithAnIndirectImport(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dep := func(says string) {
+		t.Helper()
+		write("dep/dep.go", fmt.Sprintf("package dep\n\n//go:noinline\nfunc Say() string { return %q }\n", says))
+	}
+	write("go.mod", "module example.test/built\n\ngo 1.26\n")
+	write("main.go", "package main\n\nimport \"example.test/built/mid\"\n\nfunc main() { println(mid.Say()) }\n")
+	write("mid/mid.go", "package mid\n\nimport \"example.test/built/dep\"\n\n//go:noinline\nfunc Say() string { return dep.Say() }\n")
+	dep("one")
+	t.Setenv("GOWORK", "off")
+	t.Chdir(dir)
+	key := func() string {
+		t.Helper()
+		k, err := buildKey(nil, "example.test/built")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	a := key()
+	if key() != a {
+		t.Fatal("buildKey differs for the same source")
+	}
+	dep("two")
+	if key() == a {
+		t.Fatal("buildKey is the same after a change to a package main imports through another")
+	}
+}
+
 // treeKey changes with a file's content and name, and not otherwise.
 func TestTreeKey(t *testing.T) {
 	dir := t.TempDir()
