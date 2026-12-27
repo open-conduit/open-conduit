@@ -514,8 +514,8 @@ It is new Work, whose agent reads the thread but has none of the old one's sessi
 ## Limitations
 
 - **Real Slack.**
-  Short runs in a real workspace have covered Socket Mode, and the titles and reactions of progress messages.
-  The HTTP receiver, rate limits, `--via slack-cli`, `slack.post`, identities, a progress message's tasks and **Stop** button, and feedback buttons have only been tested against a fake.
+  Short runs in a real workspace have covered Socket Mode, and the titles, reactions and finished tasks of progress messages.
+  The HTTP receiver, rate limits, `--via slack-cli`, `slack.post`, identities, how a progress message's tasks look while they run, its **Stop** button, and feedback buttons have only been tested against a fake.
 - **A successor answers one thread.**
   Work that posted several threads owns them all while it is open, but its successor answers only the thread whose question opened it.
 - **A name without its marker.**
