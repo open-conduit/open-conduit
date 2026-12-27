@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/observability"
 )
 
@@ -50,43 +51,30 @@ type ConnectionConfig struct {
 	DistinctID string `json:"distinct_id,omitempty"`
 }
 
-func strict(data []byte, out any) error {
-	if len(bytes.TrimSpace(data)) == 0 {
-		data = []byte("{}")
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(out); err != nil {
-		return err
-	}
-	if d.More() {
-		return errors.New("trailing data")
-	}
-	return nil
-}
-
-// ParseConnection decodes and defaults connection config.
+// ParseConnection decodes and defaults connection config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseConnection(data []byte) (ConnectionConfig, error) {
 	var c ConnectionConfig
-	if err := strict(data, &c); err != nil {
-		return c, fmt.Errorf("posthog connection: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return c, err
 	}
+	ce := &extension.ConfigError{}
 	if c.Host == "" {
 		c.Host = DefaultHost
 	}
 	c.Host = strings.TrimRight(c.Host, "/")
 	u, err := url.Parse(c.Host)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || (u.Path != "" && u.Path != "/") {
-		return c, errors.New("posthog connection: host must be an http(s) ingestion host without credentials")
+		ce.Add("/host", "invalid_url", "host must be an http(s) ingestion host without credentials or a path, such as https://eu.i.posthog.com")
 	}
 	if c.DistinctID == "" {
 		host, _ := os.Hostname()
 		c.DistinctID = "open-conduit@" + host
 	}
 	if len(c.DistinctID) > 200 || strings.ContainsAny(c.DistinctID, "\r\n") {
-		return c, errors.New("posthog connection: distinct_id must be one short line")
+		ce.Add("/distinct_id", "invalid_string", "distinct_id must be one line of at most 200 bytes")
 	}
-	return c, nil
+	return c, ce.Err()
 }
 
 // ValidateConnection is the config.Registry connection validator.
@@ -127,11 +115,12 @@ func (s Settings) Sends(name string) bool {
 	return false
 }
 
-// ParseExtension decodes and defaults an entry.
+// ParseExtension decodes and defaults an entry. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseExtension(data []byte) (Settings, error) {
 	var c ExtensionConfig
-	if err := strict(data, &c); err != nil {
-		return Settings{}, fmt.Errorf("posthog extension: %w", err)
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return Settings{}, err
 	}
 	s := Settings{Turns: true, TelemetryEvents: true}
 	if c.Turns != nil {
@@ -140,10 +129,14 @@ func ParseExtension(data []byte) (Settings, error) {
 	if c.TelemetryEvents != nil {
 		s.TelemetryEvents = *c.TelemetryEvents
 	}
-	for _, p := range c.Records {
+	ce := &extension.ConfigError{}
+	for i, p := range c.Records {
 		if p == "" || strings.Contains(strings.TrimSuffix(p, "*"), "*") || strings.ContainsAny(p, " \t\r\n") {
-			return Settings{}, fmt.Errorf("posthog extension: records: %q is not a record name, a family such as \"execution.*\" or \"*\"", p)
+			ce.Add(extension.ConfigPointer("records", i), "invalid_record", "records takes a record name, a family such as \"execution.*\" or \"*\"")
 		}
+	}
+	if err := ce.Err(); err != nil {
+		return Settings{}, err
 	}
 	s.Records = c.Records
 	return s, nil
