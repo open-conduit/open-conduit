@@ -2848,7 +2848,7 @@ export class Server {
       case "work.erased": {
         const p = params(WorkErasedParams, raw);
         if (served.workErased === undefined) throw notFound(method);
-        await served.workErased(
+        const out = await served.workErased(
           {
             workId: p.work_id,
             scopeId: p.scope_id,
@@ -2857,7 +2857,7 @@ export class Server {
           },
           { host: this.host, signal },
         );
-        return {};
+        return out ? { events_on: out.eventsOn } : {};
       }
       case "event.render": {
         const p = params(EventRenderParams, raw);

@@ -110,7 +110,7 @@ func newEraseFixture(t *testing.T) *eraseFixture {
 	// Each Work says its Event's word everywhere a route may put one.
 	x.f = runtimetest.WaitFixture(t, x.db, waitOptionsWith(true, routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
 		e := in.Event.Event
-		if e.CorrelationKey == nil {
+		if e.CorrelationKey == nil || e.CorrelationKey.Source == "fixture/questions" {
 			return extension.RouteDecision{Reason: "nobody asked about " + string(e.Data.Data)}, nil
 		}
 		out, err := routingDecision(in)
@@ -120,9 +120,9 @@ func newEraseFixture(t *testing.T) *eraseFixture {
 	})))
 	x.d = x.f.Driver.(*waitDriver)
 	x.host = runtime.ErasureHost{Archive: "sqlite", Scrub: x.db.Scrub, Packages: func() []runtime.ErasurePackage {
-		return []runtime.ErasurePackage{{Name: "fixture", Erase: func(_ context.Context, e extension.WorkErasure) error {
+		return []runtime.ErasurePackage{{Name: "fixture", Erase: func(_ context.Context, e extension.WorkErasure) ([]domain.CorrelationKey, error) {
 			x.told = append(x.told, e)
-			return x.refuses
+			return []domain.CorrelationKey{questionsOf(e.Work)}, x.refuses
 		}}, {Name: "absent"}}
 	}}
 	x.restart()
@@ -164,6 +164,12 @@ func (x *eraseFixture) publish(text string) domain.ArtifactRef {
 	return ref
 }
 
+// questionsOf is the key, which no Work has, that the fixture's package asks its
+// questions about a Work on.
+func questionsOf(work domain.ID) domain.CorrelationKey {
+	return domain.CorrelationKey{Source: "fixture/questions", ExternalID: string(work)}
+}
+
 // work runs a Work called name to its end, with word in what came in and in
 // everything it said: a Wait, a tool call, a file, an artifact, a hold and its
 // outcome.
@@ -181,6 +187,11 @@ func (x *eraseFixture) work(name, word string) (domain.ID, domain.ID) {
 	x.must(x.d.Derive(e))
 	requireRoute(x.t, x.d, e.ID)
 	work := domain.ID("work/" + name)
+	on := questionsOf(work)
+	question := routingEvent(x.f, "question/"+name, &on)
+	question.Type, question.Data = "fixture.asked", words
+	x.must(x.d.Accept(question))
+	requireRoute(x.t, x.d, question.ID)
 	attempt, err := x.s.Start(ctx, work)
 	x.must(err)
 	ref := attempt.Lease

@@ -1309,6 +1309,7 @@ With `run_environment`, `run.environment` answers an environment layer for each 
 - **Erased Work.**
   `work.erased` tells the package that an admin had a piece of ended Work [erased](../observability-history/#erasing-one-piece-of-work), with the Work's keys and attempts.
   The package takes the words out of what it keeps of that Work, in its own namespaces and on disk, and keeps what stops it doing something twice.
+  Its result's `events_on` names the keys, which no Work owns, of Events it accepted that are about the Work, such as a question's: the host erases what those carry too.
   It may be told of the same Work again; an error has the host tell it again later.
   A package that keeps no words declares it too, because the answer to an erasure names each running package that doesn't.
 - **`setup.flags`**: what each of the setup's flags does, for `open-conduit init <type> --help`: a `name` without its dashes, the `value` it takes (omitted for a switch) and a one-line `summary`.

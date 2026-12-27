@@ -552,6 +552,11 @@ func (i *Ingress) stageInTx(tx storage.Tx, r ingressRegistration, state *ingress
 		if err = validateObservation(tx, r, o); err != nil {
 			return err
 		}
+		if spent, err := contentSpent(tx, ns, o); err != nil {
+			return err
+		} else if spent {
+			o.Event = domain.ErasedEvent(o.Event)
+		}
 		b, err := json.Marshal(o)
 		if err != nil {
 			return err
@@ -568,6 +573,23 @@ func (i *Ingress) stageInTx(tx storage.Tx, r ingressRegistration, state *ingress
 		return scanLimit("scan_byte_limit", i.options.MaxScanBytes, "bytes")
 	}
 	return nil
+}
+
+// contentSpent says that nothing will read what an observation's Event carries:
+// the item is as it was last published, or that Event was accepted and has since
+// been erased, whose words staging must not write down again.
+func contentSpent(tx storage.Tx, ns string, o extension.Observation) (bool, error) {
+	var head observationHead
+	if err := getJSON(tx, ns, "current/"+identity(o.ID), &head); err == nil && head.Version == o.Version {
+		return true, nil
+	} else if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return false, err
+	}
+	a, err := tx.EventByDelivery(o.Event.Source, o.Event.DeliveryID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	return a.Erased != nil, err
 }
 
 // endPartial ends a generation that can't certify the whole source. The

@@ -4558,6 +4558,15 @@ export const WorkErasedParams = t.object(
 );
 export type WorkErasedParams = Infer<typeof WorkErasedParams>;
 
+export const WorkErasedResult = t.object(
+  {
+    // The keys, which no Work owns, of the extension's Events about the Work.
+    events_on: t.optional(t.array(Key)),
+  },
+  open,
+);
+export type WorkErasedResult = Infer<typeof WorkErasedResult>;
+
 export const EventRenderParams = t.object(
   {
     event: Event,

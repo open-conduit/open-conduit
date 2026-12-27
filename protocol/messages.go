@@ -457,6 +457,13 @@ type WorkErasedParams struct {
 	ExecutionIDs []string `json:"execution_ids,omitempty"`
 }
 
+// WorkErasedResult names the keys, which no Work owns, of the Events the
+// extension accepted that are about the Work, for the host to erase what those
+// carry (extension.WorkEraser).
+type WorkErasedResult struct {
+	EventsOn []Key `json:"events_on,omitempty"`
+}
+
 // Extension is p as the public contract has it.
 func (p WorkErasedParams) Extension() extension.WorkErasure {
 	out := extension.WorkErasure{Work: domain.ID(p.WorkID), Scope: domain.ID(p.ScopeID)}

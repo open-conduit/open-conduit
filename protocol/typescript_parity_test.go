@@ -367,6 +367,7 @@ var typescriptWire = map[string]any{
 	"TargetResolveResult":                   protocol.TargetResolveResult{},
 	"SegmentEndedParams":                    protocol.SegmentEndedParams{},
 	"WorkErasedParams":                      protocol.WorkErasedParams{},
+	"WorkErasedResult":                      protocol.WorkErasedResult{},
 	"EventDescribeParams":                   protocol.EventDescribeParams{},
 	"EventDescribeResult":                   protocol.EventDescribeResult{},
 	"EventDescription":                      protocol.EventDescription{},
@@ -412,7 +413,7 @@ var typescriptInbound = map[string]bool{
 	"ValidateResult": true, "VersionProbe": true, "ContainerExit": true, "ContainerAttachParams": true, "ContainerAttachSpec": true, "InteractiveLaunchParams": true, "InteractiveLaunchSpec": true,
 	"Correlation": true, "TelemetryRecord": true, "TelemetryExportParams": true, "MetricPoint": true, "Metric": true, "TelemetryMetricsParams": true, "AttributeValue": true, "SpanLink": true, "Span": true, "TelemetryTracesParams": true, "TelemetryEvent": true, "RunEnvironmentParams": true,
 	"ConfigBaseResult": true, "ConfigEditResult": true, "ConfigDiagnostic": true, "ConfigValidateResult": true, "ConfigTraceSample": true, "ConfigTraceResult": true, "ConfigCandidateParams": true, "SetupRunParams": true, "SetupAnswer": true,
-	"Timer": true, "RecurrenceNextParams": true, "DependencyFilterParams": true, "OperationGateParams": true, "WorkAdmitParams": true, "WorkSettleHoldResult": true, "TargetResolveParams": true, "TargetResolveResult": true, "SegmentEndedParams": true, "WorkErasedParams": true, "EventDescribeParams": true, "EventRenderParams": true, "EventRenderResult": true, "ScopeAuthorizeResult": true, "WorkCancelResult": true, "ActionSubmitResult": true, "ActionOffer": true, "ActionListResult": true, "RequestOffer": true, "RequestListResult": true, "ProbeListResult": true, "EntrySandboxResult": true,
+	"Timer": true, "RecurrenceNextParams": true, "DependencyFilterParams": true, "OperationGateParams": true, "WorkAdmitParams": true, "WorkSettleHoldResult": true, "TargetResolveParams": true, "TargetResolveResult": true, "SegmentEndedParams": true, "WorkErasedParams": true, "WorkErasedResult": true, "EventDescribeParams": true, "EventRenderParams": true, "EventRenderResult": true, "ScopeAuthorizeResult": true, "WorkCancelResult": true, "ActionSubmitResult": true, "ActionOffer": true, "ActionListResult": true, "RequestOffer": true, "RequestListResult": true, "ProbeListResult": true, "EntrySandboxResult": true,
 }
 
 var (

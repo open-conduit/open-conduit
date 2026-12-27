@@ -187,6 +187,7 @@ import {
   TimerCancelParams,
   WorkAdmitResult,
   WorkCancelParams,
+  WorkErasedResult,
   WorkSettleHoldParams,
 } from "./wire.ts";
 import type { ActionCaller, Panel, RequestInfo } from "./actions.ts";
@@ -2456,23 +2457,24 @@ export class TestHost {
 
   /**
    * Tells the extension that ended Work was erased (work.erased), as the host
-   * does: false for an extension without work_erased, which is never told.
-   * What it throws rejects, as it has the host tell it again.
+   * does, and returns the keys it says its Events about the Work are on:
+   * undefined for an extension without work_erased, which is never told. What
+   * it throws rejects, as it has the host tell it again.
    */
   async workErased(erased: {
     workId: string;
     scopeId: string;
     keys?: Key[];
     executionIds?: string[];
-  }): Promise<boolean> {
-    if (!this.#ext.manifest.provides.work_erased) return false;
-    await this.#conn.call("work.erased", {
+  }): Promise<Key[] | undefined> {
+    if (!this.#ext.manifest.provides.work_erased) return undefined;
+    const answer = await this.#conn.call("work.erased", {
       work_id: erased.workId,
       scope_id: erased.scopeId,
       ...(erased.keys ? { keys: erased.keys } : {}),
       ...(erased.executionIds ? { execution_ids: erased.executionIds } : {}),
     });
-    return true;
+    return result(WorkErasedResult, "work.erased", answer).events_on ?? [];
   }
 
   /**

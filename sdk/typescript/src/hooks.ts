@@ -156,11 +156,14 @@ export interface ErasedWork {
  * had erased: what people and agents wrote, and who they are. It may be told
  * of the same Work again, and of Work it keeps nothing of. When it throws,
  * the host tells it again later.
+ *
+ * It may return the keys, which no Work owns, of Events it accepted that are
+ * about the Work: the host erases what those Events carry too.
  */
 export type WorkErasedFn = (
   erased: ErasedWork,
   ctx: Context,
-) => void | Promise<void>;
+) => void | { eventsOn: Key[] } | Promise<void | { eventsOn: Key[] }>;
 
 /**
  * Renders an Event of the extension's own families for an agent's prompt;

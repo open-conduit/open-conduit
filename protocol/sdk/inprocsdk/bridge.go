@@ -526,7 +526,7 @@ func (b *Bridge) wire() {
 		e.SegmentEnded = func(ctx context.Context, _ *sdk.Host, execution domain.ID) { s.SegmentEnded(ctx, execution) }
 	}
 	if w, ok := b.x.(extension.WorkEraser); ok {
-		e.WorkErased = func(ctx context.Context, _ *sdk.Host, erased extension.WorkErasure) error {
+		e.WorkErased = func(ctx context.Context, _ *sdk.Host, erased extension.WorkErasure) ([]domain.CorrelationKey, error) {
 			return w.EraseWork(ctx, erased)
 		}
 	}

@@ -79,7 +79,7 @@ func (e *ErasureArchiveError) Error() string {
 // say it takes part (extension.WorkEraser).
 type ErasurePackage struct {
 	Name  string
-	Erase func(context.Context, extension.WorkErasure) error
+	Erase func(context.Context, extension.WorkErasure) (eventsOn []domain.CorrelationKey, err error)
 }
 
 // ErasureHost is what the host does of an erasure beyond the runtime's own
@@ -399,12 +399,20 @@ func (s *Scheduler) Erase(ctx context.Context, work domain.ID) (Erasure, error) 
 		wait(ErasureOwn, own(ctx, erasure) != nil)
 	}
 	if packages := s.options.Erasing.Packages; packages != nil {
+		var eventsOn []domain.CorrelationKey
 		for _, p := range packages() {
 			if p.Erase != nil {
-				err := p.Erase(ctx, erasure)
+				on, err := p.Erase(ctx, erasure)
 				wait(erasurePackage+p.Name, err != nil && !errors.Is(err, extension.ErrUnsupported))
+				eventsOn = append(eventsOn, on...)
 			}
 		}
+		unrouted, archiveErr, err := s.eraseUnowned(ctx, r, w, eventsOn)
+		if err != nil {
+			return r.status(), err
+		}
+		wait(ErasureEvent, unrouted)
+		wait(ErasureArchive, archiveErr != nil)
 	}
 	// Last, so that it takes what the steps before it deleted.
 	if scrub := s.options.Erasing.Scrub; scrub != nil {
@@ -787,10 +795,52 @@ func (s *Scheduler) eraseCalls(ctx context.Context, r *erasureRecord, attempts e
 // and the archive, with what routing recorded of each. unrouted says one has
 // yet to be routed. An archive pass copying the same Events waits for it.
 func (s *Scheduler) eraseLog(ctx context.Context, r erasureRecord, w domain.Work) (unrouted bool, archive, err error) {
+	return s.erasePages(ctx, r, func(fn func([]domain.AcceptedEvent) error) error { return s.eraseEvents(ctx, w, fn) })
+}
+
+// eraseUnowned takes the words out of the Events on keys that no Work has and
+// that are in w's scope: those a package says are about it.
+func (s *Scheduler) eraseUnowned(ctx context.Context, r erasureRecord, w domain.Work, keys []domain.CorrelationKey) (unrouted bool, archive, err error) {
+	if len(keys) == 0 {
+		return false, nil, nil
+	}
+	history := storage.EventHistory{Archive: s.options.EventArchive}
+	return s.erasePages(ctx, r, func(fn func([]domain.AcceptedEvent) error) error {
+		for _, key := range keys {
+			for after := uint64(0); ; {
+				var page, mine []domain.AcceptedEvent
+				if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) (err error) {
+					page, err = history.CorrelationEvents(ctx, tx, key, after, erasePage)
+					return err
+				}); err != nil {
+					return err
+				}
+				for _, a := range page {
+					after = a.Sequence
+					if a.Event.WorkID == "" && a.RoutedWorkID == "" && a.ScopeID == w.ScopeID {
+						mine = append(mine, a)
+					}
+				}
+				if len(mine) > 0 {
+					if err := fn(mine); err != nil {
+						return err
+					}
+				}
+				if len(page) < erasePage {
+					break
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// erasePages is eraseLog on the Events events calls its argument with.
+func (s *Scheduler) erasePages(ctx context.Context, r erasureRecord, events func(func([]domain.AcceptedEvent) error) error) (unrouted bool, archive, err error) {
 	s.archiving.Lock()
 	defer s.archiving.Unlock()
 	var ids []domain.ID
-	if err = s.eraseEvents(ctx, w, func(page []domain.AcceptedEvent) error {
+	if err = events(func(page []domain.AcceptedEvent) error {
 		var done []domain.ID
 		held := false
 		if err := s.transact(ctx, nil, func(tx storage.Tx) error {

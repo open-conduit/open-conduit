@@ -22,13 +22,17 @@ type WorkErasure struct {
 // posted comment's ID, a claim) stays. The Work's own records already have no
 // words by then, and its Events are still listed.
 //
+// It returns the keys, which no Work owns, of Events it accepted that are about
+// the Work: a question's, say, that it keyed by the question. The host erases
+// what those Events carry too, unless other Work took one.
+//
 // It may be told of the same Work again, and of Work it keeps nothing of; both
 // succeed. An error leaves the erasure going, and it is told again later. The
 // host names a running extension that doesn't implement it in the erasure's
 // answer, so one that keeps nothing with words in it implements it too
 // (NoWords).
 type WorkEraser interface {
-	EraseWork(context.Context, WorkErasure) error
+	EraseWork(context.Context, WorkErasure) (eventsOn []domain.CorrelationKey, err error)
 }
 
 // NoWords is a WorkEraser to embed in an extension that keeps no words of any
@@ -36,4 +40,6 @@ type WorkEraser interface {
 type NoWords struct{}
 
 // EraseWork implements WorkEraser.
-func (NoWords) EraseWork(context.Context, WorkErasure) error { return nil }
+func (NoWords) EraseWork(context.Context, WorkErasure) ([]domain.CorrelationKey, error) {
+	return nil, nil
+}

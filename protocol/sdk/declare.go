@@ -579,7 +579,7 @@ func (e *Extension) OnSegmentEnd(fn func(ctx context.Context, h *Host, execution
 // OnWorkErased registers how the extension takes the words out of what it
 // keeps of ended Work an operator had erased, and declares it. An extension
 // that keeps none registers NothingToErase.
-func (e *Extension) OnWorkErased(fn func(ctx context.Context, h *Host, erased extension.WorkErasure) error) *Extension {
+func (e *Extension) OnWorkErased(fn func(ctx context.Context, h *Host, erased extension.WorkErasure) (eventsOn []domain.CorrelationKey, err error)) *Extension {
 	e.WorkErased = fn
 	e.Manifest.Provides.WorkErased = true
 	return e
@@ -587,7 +587,9 @@ func (e *Extension) OnWorkErased(fn func(ctx context.Context, h *Host, erased ex
 
 // NothingToErase is the OnWorkErased of an extension that keeps no words of
 // any Work's.
-func NothingToErase(context.Context, *Host, extension.WorkErasure) error { return nil }
+func NothingToErase(context.Context, *Host, extension.WorkErasure) ([]domain.CorrelationKey, error) {
+	return nil, nil
+}
 
 // Family declares event families the extension emits or derives (an
 // ingress type's families come with Ingress).
