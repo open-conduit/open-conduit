@@ -70,6 +70,8 @@ make image                # the daemon's image, built and checked from the snaps
 
 staticcheck is a `tool` in a module of its own, `tools/go.mod`, which `make lint` runs with `go tool -modfile=tools/go.mod staticcheck`. That keeps staticcheck's dependencies out of `go.mod`, and its version and checksums in the repository. To upgrade it, run `go get -tool honnef.co/go/tools/cmd/staticcheck@<version>` in `tools/`.
 
+Write a `package-lock.json` with the npm that CI runs on Node 24, not whichever one you have installed: an older npm can leave out entries that CI's `npm ci` needs, and still accept the file itself. In the package's directory, run `npx -y npm@<version> install --package-lock-only`, then check the result with `npx -y npm@<version> ci --dry-run`. The version is in the log of a recent CI run, under "Environment details" in a Node 24 job's `actions/setup-node` step; it moves with Node 24's releases.
+
 ### Images the checks pull
 
 The checks that need Docker run a few images from Docker Hub: Alpine and `alpine/git` in `container-test`, and PostgreSQL and PgBouncer in `test-postgres`. A check must not fail because one registry is down, so an image a check runs is pinned by digest and listed with every registry that serves that digest: Docker Hub, then its mirrors that need no Docker Hub sign-in (`public.ecr.aws/docker/library/<name>` and `mirror.gcr.io/library/<name>` for an official image, `mirror.gcr.io/<name>` for any other). `scripts/pull-image.sh` uses the copy already on the machine, without calling a registry, or pulls from the first registry that answers. The digest holds every registry to the same image.
