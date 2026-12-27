@@ -54,6 +54,14 @@ func recordUsageInTx(tx storage.Tx, state *AttemptState, stored AttemptState, fo
 	if len(delta) == 0 {
 		return nil
 	}
+	if state.Result != nil {
+		// A turn that cost nothing isn't one that gave no cost.
+		for unit, v := range state.Result.Usage.Amounts() {
+			if _, added := delta[unit]; !added && v == 0 {
+				delta[unit] = 0
+			}
+		}
+	}
 	scope := state.ScopeID
 	if scope == "" {
 		w, err := tx.Work(state.WorkID)

@@ -58,6 +58,19 @@ A budget counts from when it was first set, so it can show less than the turns o
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
+	// Turns with no cost have a column once there are any (#1949).
+	got = budgetText(spend.Budgets([]client.UsageBudget{
+		{Unit: "usd", Per: "all", Max: 50, Counts: []client.UsageBudgetCount{{Used: 12.5, Uncounted: 3}}},
+		{Unit: "turns", Per: "all", Max: 10, Counts: []client.UsageBudgetCount{{Used: 4}}},
+	}, same))
+	want = `
+BUDGET NOW  RESETS  FOR            USED  OF LIMIT  TURNS WITH NO COST
+$50.00      never   every scope  $12.50       25%                   3
+10 turns    never   every scope       4       40%                   –
+`
+	if !strings.HasPrefix(got, want) || !strings.Contains(got, "add a budget in tokens or turns") {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
 	if got := budgetText(nil); got != "" {
 		t.Errorf("no budgets print %q", got)
 	}

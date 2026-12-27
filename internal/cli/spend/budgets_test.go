@@ -66,3 +66,21 @@ func TestBudgetNotesSayWhatIsNoBill(t *testing.T) {
 		t.Errorf("no budget: %s", got)
 	}
 }
+
+// A budget in dollars says how many turns it has counted nothing for, and one in
+// anything else has nothing to say of them.
+func TestBudgetsSayWhatHadNoCost(t *testing.T) {
+	budgets := Budgets([]client.UsageBudget{
+		{Unit: "usd", Per: "scope", Max: 5, Counts: []client.UsageBudgetCount{{ScopeID: "a", Used: 1, Uncounted: 3}, {ScopeID: "b", Used: 1}}},
+		{Unit: "minutes", Per: "all", Max: 5, Counts: []client.UsageBudgetCount{{Used: 1, Uncounted: 7}}},
+	}, strings.ToUpper)
+	if a, b, m := budgets[0].Rows[0].Unpriced, budgets[0].Rows[1].Unpriced, budgets[1].Rows[0].Unpriced; a != "3" || b != "0" || m != "–" {
+		t.Errorf("turns with no cost: %s, %s, %s", a, b, m)
+	}
+	if notes := strings.Join(BudgetNotes(budgets), "\n"); !strings.Contains(notes, "Turns with no cost are ones a budget in dollars has counted nothing for") {
+		t.Errorf("notes:\n%s", notes)
+	}
+	if notes := strings.Join(BudgetNotes(budgets[1:]), "\n"); strings.Contains(notes, "no cost") {
+		t.Errorf("a budget in minutes: %s", notes)
+	}
+}

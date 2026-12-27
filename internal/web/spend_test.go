@@ -11,7 +11,7 @@ import (
 
 func usedDay(day, model, billing string, turns int, usd float64) client.UsageDay {
 	return client.UsageDay{Day: day, ScopeID: "a", Binding: "agent", Executor: "claude-code", Turns: turns,
-		Attribution: map[string]string{"model": model, "billing": billing}, Amounts: map[string]float64{"usd": usd, "tokens": 1200, "input_tokens": 1000, "output_tokens": 200}}
+		Attribution: map[string]string{"model": model, "billing": billing, "price": "agent"}, Amounts: map[string]float64{"usd": usd, "tokens": 1200, "input_tokens": 1000, "output_tokens": 200}}
 }
 
 var (
@@ -100,6 +100,27 @@ wrk_2 $1.00 20% never
 				t.Errorf("%s lacks %q", path, want)
 			}
 		}
+	}
+}
+
+// TestSpendPageTurnsWithNoCost (#1949): a budget in dollars says how many turns it
+// has counted nothing for, once there are any.
+func TestSpendPageTurnsWithNoCost(t *testing.T) {
+	f := newFake()
+	s, err := New(f, Options{Addr: addr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.budgets = []client.UsageBudget{{Unit: "usd", Per: "all", Max: 50, Counts: []client.UsageBudgetCount{{Used: 12.5, Uncounted: 3}}}, {Unit: "turns", Per: "all", Max: 10, Counts: []client.UsageBudgetCount{{Used: 4}}}}
+	body := get(t, s, "/spend")
+	want := `Budget For Used Of limit Turns with no cost Resets
+$50.00 every scope $12.50 25% 3 never
+10 turns every scope 4 40% – never`
+	if rows := strings.Join(spendRows(body), "\n"); rows != want {
+		t.Errorf("got\n%s\nwant\n%s", rows, want)
+	}
+	if !strings.Contains(body, "counted nothing for, so they never use it up") {
+		t.Error("the page doesn't say what the turns with no cost are")
 	}
 }
 

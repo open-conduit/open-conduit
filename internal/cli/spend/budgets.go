@@ -19,6 +19,8 @@ type Budget struct {
 	Limit, Resets string
 	Rows          []BudgetRow
 	usd, withheld bool
+	// unpriced says that one of its counts has turns with no cost.
+	unpriced bool
 }
 
 // BudgetRow is one count: whose it is, how much is used and what part of the
@@ -27,6 +29,9 @@ type Budget struct {
 type BudgetRow struct {
 	For, WorkID, Person string
 	Used, Share         string
+	// Unpriced is how many turns a limit in dollars has counted nothing for,
+	// because they gave no cost: a dash for any other limit.
+	Unpriced string
 }
 
 // Budgets puts a daemon's budgets into words, naming each scope with scope.
@@ -38,7 +43,12 @@ func Budgets(in []client.UsageBudget, scope func(id string) string) []Budget {
 			w.Resets = at.UTC().Format("2006-01-02 15:04 UTC")
 		}
 		row := func(name string, c client.UsageBudgetCount) {
-			w.Rows = append(w.Rows, BudgetRow{For: name, WorkID: c.WorkID, Person: c.Person, Used: amount(b.Unit, c.Used), Share: share(c.Used, b.Max)})
+			r := BudgetRow{For: name, WorkID: c.WorkID, Person: c.Person, Used: amount(b.Unit, c.Used), Share: share(c.Used, b.Max), Unpriced: "–"}
+			if b.Unit == "usd" {
+				r.Unpriced = strconv.Itoa(c.Uncounted)
+				w.unpriced = w.unpriced || c.Uncounted > 0
+			}
+			w.Rows = append(w.Rows, r)
 		}
 		for _, c := range b.Counts {
 			switch {
@@ -55,11 +65,11 @@ func Budgets(in []client.UsageBudget, scope func(id string) string) []Budget {
 		whose := map[string]string{"work": "each open Work", "scope": "each scope", "person": "each person"}
 		switch {
 		case b.Withheld:
-			w.Rows = []BudgetRow{{For: cmp.Or(b.Person, whose[b.Per], "every scope"), Used: "not shown", Share: "–"}}
+			w.Rows = []BudgetRow{{For: cmp.Or(b.Person, whose[b.Per], "every scope"), Used: "not shown", Share: "–", Unpriced: "–"}}
 		case len(b.Counts) == 0:
 			row(whose[b.Per], client.UsageBudgetCount{})
 		case b.CountsLeftOut > 0:
-			w.Rows = append(w.Rows, BudgetRow{For: fmt.Sprintf("and %d more", b.CountsLeftOut), Used: "–", Share: "–"})
+			w.Rows = append(w.Rows, BudgetRow{For: fmt.Sprintf("and %d more", b.CountsLeftOut), Used: "–", Share: "–", Unpriced: "–"})
 		}
 		out = append(out, w)
 	}
@@ -139,6 +149,14 @@ func share(used, limit float64) string {
 	return s
 }
 
+// Unpriced reports whether a limit in dollars has counted nothing for some turn.
+func Unpriced(budgets []Budget) bool {
+	return slices.ContainsFunc(budgets, func(b Budget) bool { return b.unpriced })
+}
+
+// UnpricedLabel heads the turns with no cost beside a budget.
+const UnpricedLabel = "Turns with no cost"
+
 // BudgetNotes are what a reader needs to know to take the budgets' figures for
 // what they are.
 func BudgetNotes(budgets []Budget) []string {
@@ -148,6 +166,9 @@ func BudgetNotes(budgets []Budget) []string {
 	var out []string
 	if slices.ContainsFunc(budgets, func(b Budget) bool { return b.usd }) {
 		out = append(out, "What a budget in dollars has used isn't a bill. It counts a turn on a plan at what the turn would have cost at API prices, though nobody is charged for it, and a turn that gave no cost adds nothing.")
+	}
+	if Unpriced(budgets) {
+		out = append(out, UnpricedLabel+" are ones a budget in dollars has counted nothing for, so they never use it up. To limit them, add a budget in tokens or turns.")
 	}
 	out = append(out, "A budget counts from when it was first set, so it can show less than the turns of the same days cost.")
 	if slices.ContainsFunc(budgets, func(b Budget) bool { return b.withheld }) {

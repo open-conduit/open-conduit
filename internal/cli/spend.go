@@ -164,7 +164,11 @@ func budgetText(budgets []spend.Budget) string {
 	if len(budgets) == 0 {
 		return ""
 	}
-	rows := [][]string{{"BUDGET NOW", "RESETS", "FOR", "USED", "OF LIMIT"}}
+	rows, figures := [][]string{{"BUDGET NOW", "RESETS", "FOR", "USED", "OF LIMIT"}}, 2
+	unpriced := spend.Unpriced(budgets)
+	if unpriced {
+		rows[0], figures = append(rows[0], strings.ToUpper(spend.UnpricedLabel)), 3
+	}
 	for _, b := range budgets {
 		limit, resets := runview.Printable(b.Limit), b.Resets
 		for _, r := range b.Rows {
@@ -172,11 +176,15 @@ func budgetText(budgets []spend.Budget) string {
 			if utf8.RuneCountInString(name) > budgetNameWidth {
 				name = runview.Fit(name, budgetNameWidth)
 			}
-			rows = append(rows, []string{limit, resets, name, r.Used, r.Share})
+			row := []string{limit, resets, name, r.Used, r.Share}
+			if unpriced {
+				row = append(row, r.Unpriced)
+			}
+			rows = append(rows, row)
 			limit, resets = "", ""
 		}
 	}
-	return "\n" + columns(rows, 3, 2) + "\n" + strings.Join(spend.BudgetNotes(budgets), "\n") + "\n"
+	return "\n" + columns(rows, 3, figures) + "\n" + strings.Join(spend.BudgetNotes(budgets), "\n") + "\n"
 }
 
 // budgetNameWidth is the most of a Work's title that budgetText prints.
