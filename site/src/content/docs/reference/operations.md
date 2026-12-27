@@ -84,7 +84,7 @@ Declare how this attempt ends (completed, failed or handoff); it applies when yo
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `data` | object |  | A payload: {schema, data}. |
+| `data` | object |  | What you hand back, as a payload: {schema, data}. Give an answer to whoever asked for this Work as {"schema": "core.turn.v1", "data": {"result": "…"}}. Any other schema must be a name like that one, with a namespace before a dot and no spaces: text/plain is refused. Leave data out to keep what your turn reports by itself. |
 | `kind` | one of `completed`, `failed`, `handoff` | yes |  |
 | `request_id` | string |  | Optional idempotency key: retrying with the same ID never repeats the effect. |
 | `summary` | string |  |  |

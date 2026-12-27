@@ -1457,7 +1457,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			if ev.DeliveryID == "" || strings.HasPrefix(ev.Type, "core.") {
 				return extension.ErrInvalid
 			}
-			if er := checkPayload("data", ev.Data); er != nil {
+			if er := checkPayload("data", taskSchema, ev.Data); er != nil {
 				return er
 			}
 			if ev.CorrelationKey != nil && !containsKey(w, *ev.CorrelationKey) {
@@ -1486,7 +1486,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			if child.ScopeID != "" && child.ScopeID != w.ScopeID || child.ParentID != "" && child.ParentID != w.ID || child.State != "" && child.State != domain.WorkReady || child.Revision != 0 {
 				return extension.ErrUnauthorized
 			}
-			if er := checkPayload("context", child.Context); er != nil {
+			if er := checkPayload("context", taskSchema, child.Context); er != nil {
 				return er
 			}
 			if child.ID == "" {
@@ -1529,16 +1529,17 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			if c.Outcome == nil {
 				return extension.ErrInvalid
 			}
-			if !storage.ValidDepth(c.Outcome.Data.Data) {
-				return storage.ErrInvalid
-			}
-			if e = extension.ValidateResult(extension.Result{Outcome: *c.Outcome}); e != nil {
+			outcome := *c.Outcome
+			// Refused here, the agent still has its turn to put it right.
+			if outcome.Data, e = outcomeData(outcome.Data); e != nil {
 				return e
 			}
-			if c.Outcome.Kind == domain.OutcomeWaiting {
+			if e = extension.ValidateResult(extension.Result{Outcome: outcome}); e != nil {
+				return e
+			}
+			if outcome.Kind == domain.OutcomeWaiting {
 				return extension.ErrInvalid
 			}
-			outcome := *c.Outcome
 			state.Declaration = &ToolbeltDeclaration{Epoch: ref.Epoch, TakenIn: takenIn, Outcome: &outcome}
 			if e = putAttemptState(tx, state); e != nil {
 				return e

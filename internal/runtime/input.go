@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -24,22 +25,40 @@ func namespacedLike(example string) string {
 	return "must have a namespace before a dot and no spaces, such as " + example
 }
 
+// taskSchema is a payload schema for an InputError to show.
+const taskSchema = "operator.task.v1"
+
 // checkPayload refuses a payload storage would refuse. field is what the
-// request calls it.
-func checkPayload(field string, p domain.Payload) error {
+// request calls it, and example a schema that would do there.
+func checkPayload(field, example string, p domain.Payload) error {
 	switch {
 	case p.Schema == "" && len(p.Data) == 0:
 		return nil
 	case p.Schema == "":
-		return &InputError{field + ".schema is required with " + field + ".data: it " + namespacedLike("operator.task.v1")}
+		return &InputError{field + ".schema is required with " + field + ".data: it " + namespacedLike(example)}
 	case !validType(p.Schema):
-		return &InputError{field + ".schema " + namespacedLike("operator.task.v1")}
+		return &InputError{field + ".schema " + namespacedLike(example)}
 	case len(p.Data) == 0:
 		return &InputError{field + ".data is required with " + field + ".schema"}
 	case !json.Valid(p.Data):
 		return &InputError{field + ".data must be JSON"}
 	}
 	return nil
+}
+
+// outcomeData is an outcome's data as an attempt's record keeps it, or an
+// InputError when storage would refuse the attempt that ended with it. A
+// schema alone is kept with null for its data. The schema it shows is the one
+// whose result reaches whoever asked for the Work (domain.TurnDeclaration).
+func outcomeData(p domain.Payload) (domain.Payload, error) {
+	normalizePayload(&p)
+	if p.Schema != "" && len(p.Data) == 0 {
+		p.Data = json.RawMessage("null")
+	}
+	if !storage.ValidDepth(p.Data) {
+		return p, &InputError{"data.data must nest at most " + strconv.Itoa(storage.MaxPayloadDepth) + " arrays and objects"}
+	}
+	return p, checkPayload("data", domain.TurnSchema, p)
 }
 
 // check refuses Work whose fields can't make a record, before anything is
@@ -55,7 +74,7 @@ func (m ManualWork) check() error {
 	case !validDelivery(m.DeliveryID):
 		return storage.ErrInvalid
 	}
-	return checkPayload("context", m.Context)
+	return checkPayload("context", taskSchema, m.Context)
 }
 
 // check refuses an Event whose fields can't make a record, or whose type is
@@ -69,7 +88,7 @@ func (m ManualEvent) check() error {
 	case !validDelivery(m.DeliveryID):
 		return &InputError{"delivery_id must be 1 to 256 bytes on one line"}
 	}
-	return checkPayload("data", m.Data)
+	return checkPayload("data", taskSchema, m.Data)
 }
 
 // boundInput is effectiveBinding for the binding an operator's request names.

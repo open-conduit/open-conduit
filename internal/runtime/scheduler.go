@@ -2720,9 +2720,23 @@ type resultHint struct{ hint RetryHint }
 func (h resultHint) Error() string        { return "executor retry hint" }
 func (h resultHint) RetryHint() RetryHint { return h.hint }
 
-// UnstorableResultSummary is the summary of an attempt failed because what
-// it answered nests too deep to be stored (storage.MaxPayloadDepth).
-const UnstorableResultSummary = "The result's data is nested too deeply to be stored."
+// UnstorableResultSummary is the summary of an attempt failed because the
+// store refuses the data it ended with (outcomeData).
+const UnstorableResultSummary = "The result's data couldn't be stored: its schema isn't a namespaced name such as core.turn.v1, or its JSON is missing, malformed or nested too deeply."
+
+// withStorableData is o with data in place of its own, which the store would
+// refuse each time, so that the attempt would never end. An attempt that was
+// to complete or hand back fails instead, and failed says so: the retry policy
+// runs it again or whoever asked hears that it failed, never an answer with
+// nothing in it.
+func withStorableData(o domain.Outcome, data domain.Payload) (_ domain.Outcome, failed bool) {
+	o.Data = data
+	if o.Kind != domain.OutcomeCompleted && o.Kind != domain.OutcomeHandoff {
+		return o, false
+	}
+	o.Kind, o.Summary = domain.OutcomeFailed, UnstorableResultSummary
+	return o, true
+}
 
 // Complete applies the attempt's result. Accepted input not yet routed never
 // holds it back: the Work stays ready for that input, and completes once
@@ -2736,14 +2750,10 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 	_ = s.notePlanUsage(ctx, ref, result.Plan)
 	result.Plan = nil
 	var origin OutcomeOrigin
-	if !storage.ValidDepth(result.Outcome.Data.Data) {
-		// The store would refuse it each time, and the run would never
-		// finish. The rest of the result is recorded.
-		result.Outcome.Data = domain.Payload{}
-		if result.Outcome.Kind == domain.OutcomeCompleted {
-			result.Outcome.Kind, result.Outcome.Summary = domain.OutcomeFailed, UnstorableResultSummary
-			origin = byHost
-		}
+	if data, err := outcomeData(result.Outcome.Data); err != nil {
+		result.Outcome, origin.HostSaid = withStorableData(result.Outcome, domain.Payload{})
+	} else {
+		result.Outcome.Data = data
 	}
 	var met *MetOutage
 	if result.Outcome.Kind == domain.OutcomeFailed {
@@ -2849,7 +2859,12 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		// so it has the same shape whoever declared it.
 		outcome := *declared.Outcome
 		origin = OutcomeOrigin{AgentData: true}
-		if outcome.Data.Schema == "" && len(outcome.Data.Data) == 0 {
+		if data, err := outcomeData(outcome.Data); err != nil {
+			// A release before #1938 recorded it unchecked, and the
+			// attempt has been recovered ever since.
+			outcome, origin.HostSaid = withStorableData(outcome, result.Outcome.Data)
+			origin.AgentData = false
+		} else if data.Schema == "" {
 			outcome.Data, origin.AgentData = result.Outcome.Data, false
 		}
 		result.Outcome = outcome
