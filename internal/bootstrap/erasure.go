@@ -106,6 +106,7 @@ func (e *erasures) ask(work domain.ID) <-chan struct{} {
 func (e *erasures) due(now time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	//duty:erasure
 	due := !e.looked || e.asked || !e.next.IsZero() && !now.Before(e.next)
 	if due {
 		e.looked, e.asked = true, false
