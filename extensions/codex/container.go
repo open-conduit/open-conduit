@@ -55,9 +55,12 @@ const openaiHost = "api.openai.com"
 // ended reports whether the turn ended with a status, which it looks for in the
 // file codex leaves the turn's last message in. That is opened, on 5, before
 // codex starts, so a turn that removes it changes nothing. The shell can't parse
-// JSON as the host does (statusOf), so it takes only an object on one line, which
-// is what the turn was asked for: for anything else it asks again, which costs a
-// short turn where taking a broken status would fail the whole segment.
+// JSON as the host does (statusOf), so it takes only an object on one line whose
+// values are all strings, which is what the turn was asked for. It checks that by
+// taking out the escapes and then what is in the strings, which leaves "":"" for
+// each field. For anything else it asks again, which costs a short turn where
+// taking a broken status would fail the whole segment: a model may end one with a
+// stray quote (#1972).
 var shellDriver = `d=$1 t=$2 s=$3 h=$4 a=$5 nl='
 '; shift 5
 pass() {
@@ -94,9 +97,11 @@ ended() {
   l=$(sed -e '/^[[:space:]]*` + "```" + `/d' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' -e 's/"state"[[:space:]]*:[[:space:]]*"/"state":"/' <&5)
   case $l in
     *"$nl"*) return 1 ;;
-    ` + statusPattern() + `) return 0 ;;
+    ` + statusPattern() + `) ;;
+    *) return 1 ;;
   esac
-  return 1
+  l=$(printf '%s\n' "$l" | sed -E -e 's#\\(["\\/bfnrt]|u[0-9A-Fa-f]{4})##g' -e 's#"[^"\\[:cntrl:]]*"#""#g' -e 's#[[:space:]]##g' -e 's#^[{]"":""(,"":"")*[}]$#ok#')
+  [ "$l" = ok ]
 }
 note() { printf '\n{"type":"%s","inputs":[%s]}\n' "$1" "$j"; }
 turn "$d/` + promptFile + `" '' "$@"
