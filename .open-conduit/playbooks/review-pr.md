@@ -1,5 +1,21 @@
 # How this project reviews PRs
 
+## What blocks a merge
+
+Ask two questions of each finding before you grade it:
+
+- Would it affect at least a plurality of real users?
+- Would it materially affect trust in the project if someone found it who knew how early it is?
+
+Then:
+
+- **Either:** grade it P1 or P2. These always meet one of them: a security problem with a real route in, lost work or data, and anything that breaks installing or a first run.
+- **Neither:** it is a note, whatever grade the guidelines would give it. Put it in one line of the review's body, without a grade. It doesn't hold back your approval, and it needs no follow-up issue.
+
+When a finding that meets one of them belongs outside the PR, ask for a follow-up issue on the backlog, where a maintainer considers it before anyone builds it. Only a check of the PR's own change, held until the merge, is filed without `backlog`.
+
+A "Done when" line that nothing shows (below) is still a P2: it asks whether the PR did its own job.
+
 ## Before you approve
 
 - **Check the issue's "Done when".** Each line is shown by a test in the diff, by what the PR says was run and seen, or by a follow-up issue held until the PR merges. A line that is none of these is a P2: name the line.

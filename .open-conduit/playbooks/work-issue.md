@@ -23,14 +23,19 @@ Open the PR as a draft (`"draft": true`) and let CI run everything. Mark it read
 
 ## Follow-ups
 
-When you leave a fault you noticed unfixed, file it and give its number in the PR, or say there that it is in a report for triage.
+Don't go looking for things to file: no audits or surveys unless the issue you're working asks for one. When you notice a problem outside your issue, ask two questions before you file it:
 
-Except for a check held until the merge (above), how you file a follow-up decides when it starts:
+- Would it affect at least a plurality of real users?
+- Would it materially affect trust in the project if someone found it who knew how early it is?
 
-- **You saw it fail** (a test, a release, an error): file it without `backlog`, so it starts at once.
-- **You only inferred it, or it is an improvement:** file it with `"backlog": true`, and say in it which parts you saw and which you inferred.
+Then:
 
-An issue filed without `backlog` is picked up within a minute. On one day bots filed 29 of the 33 new issues here, so the work went wherever the agents' own filing sent it. The backlog leaves that choice to the owner or a supervisor.
+- **Neither:** don't file it. Mention it in one line of your report at most.
+- **Either:** file it with `"backlog": true`, even when you saw it fail, and carry on with your own task. Say in its first lines which question it meets and why, then which parts you saw and which you inferred. Give its number in the PR.
+
+A maintainer considers a backlogged issue before anyone builds it. An issue filed without `backlog` is picked up within a minute: on one day bots filed 29 of the 33 new issues here, so the work went wherever the agents' own filing sent it.
+
+This doesn't change a check of your own work held until the merge (above). File that as before, without `backlog`.
 
 ## The update and the report
 
