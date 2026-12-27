@@ -108,7 +108,7 @@ func ParseKey(s string) (Key, error) {
 	}
 	if name, ok := strings.CutPrefix(s, "header:"); ok {
 		if !headerPattern.MatchString(name) {
-			return Key{}, errors.New("must have a header name after header:")
+			return Key{}, errors.New("must have a header name after header:, such as header:X-Delivery-Id")
 		}
 		return Key{Header: http.CanonicalHeaderKey(name)}, nil
 	}
