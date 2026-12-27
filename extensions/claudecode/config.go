@@ -26,7 +26,7 @@ type Config struct {
 	// PermissionMode grants permissions up front, because turns run
 	// unattended (default "bypassPermissions").
 	PermissionMode string `json:"permission_mode,omitempty"`
-	// Playbook is the skill a turn starts on, as /open-conduit:<playbook>.
+	// Playbook is the skill turns work to (systemPlaybook).
 	// "-", or leaving it out, starts turns with the rendered body alone.
 	Playbook string `json:"playbook,omitempty"`
 	// PluginDir is a directory of playbook skills passed with --plugin-dir.

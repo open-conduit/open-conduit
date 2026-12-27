@@ -1,7 +1,7 @@
 // Package playbooks holds the instructions an agent follows under Open
 // Conduit to work a Slack thread in turns. Everything that touches Slack
 // goes through the slack.* toolbelt operations. The host adds them to the
-// Claude Code plugin it prepares; a turn starts with /open-conduit:<playbook>.
+// Claude Code plugin it prepares, as skills.
 package playbooks
 
 import (

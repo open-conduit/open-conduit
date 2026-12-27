@@ -4,8 +4,7 @@
 // the most (a job of the schedule extension's). Everything that touches
 // reports, notes and fixes goes through the introspection.* toolbelt
 // operations, and the review reads the host's usage.* ones.
-// The host adds them to the Claude Code plugin it prepares; a turn starts with
-// /open-conduit:<playbook>.
+// The host adds them to the Claude Code plugin it prepares, as skills.
 package playbooks
 
 import (

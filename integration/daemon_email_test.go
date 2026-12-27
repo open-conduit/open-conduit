@@ -164,7 +164,8 @@ func TestDaemonEmailConversation(t *testing.T) {
 	if out := readFile(t, filepath.Join(d.root, "mcp-out-1")); strings.Contains(out, `"isError":true`) {
 		t.Fatalf("the toolbelt refused the turn:\n%s", out)
 	}
-	if prompt := readFile(t, filepath.Join(d.root, "stdin-1")); !strings.Contains(prompt, "email-thread") || !strings.Contains(prompt, "Can you help?") {
+	d.workedTo(1, "email-thread")
+	if prompt := readFile(t, filepath.Join(d.root, "stdin-1")); !strings.Contains(prompt, "Can you help?") {
 		t.Fatalf("the prompt:\n%s", prompt)
 	}
 	answer := inbox(1)
@@ -182,6 +183,7 @@ func TestDaemonEmailConversation(t *testing.T) {
 	if inv := readFile(t, filepath.Join(d.root, "invocations")); strings.Count(inv, session+" ") != 2 || !strings.Contains(inv, session+" resume=1") {
 		t.Fatalf("the reply didn't resume the session: %s", inv)
 	}
+	d.workedTo(2, "email-thread")
 	answer = inbox(2)
 
 	// None of these wakes the Work, though each is in its thread.
@@ -307,7 +309,9 @@ func TestDaemonEmailAnEndedThreadIsAnsweredAgain(t *testing.T) {
 			endsIn("finished")
 			old, answer = writes(i+1, emailtest.Answer(answer, ana, id("thanks"), "Thanks, that's all I needed."), "completed")
 		} else {
-			if _, err := d.c.CancelWork(context.Background(), old.ID, old.Revision, "not needed", "cancel"); err != nil {
+			// Whatever its revision: the answer joins the Work's history once it
+			// has been sent, which may be after the turn has left the Work waiting.
+			if _, err := d.c.CancelWork(context.Background(), old.ID, "", "not needed", "cancel"); err != nil {
 				t.Fatal(err)
 			}
 			d.until("the Work to be cancelled", 30*time.Second, func() bool {

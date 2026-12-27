@@ -33,10 +33,10 @@ import (
 // the tidy file, when there is one, is run before the turn ends; FAKE_PLAN is a
 // line it says before any turn ends;
 // the context file, the context its last main-thread call reports (1000 by
-// default).
+// default); the system file is what it was told to add to its system prompt.
 const fakeClaude = `#!/bin/sh
 [ "$1" = --version ] && { echo "9.9.9 (Claude Code)"; exit 0; }
-session=""; resume=0; mcp=""; model=""; tools="-"; strict=0
+session=""; resume=0; mcp=""; model=""; tools="-"; strict=0; system=/dev/null
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) model=$2; shift ;;
@@ -45,6 +45,7 @@ while [ $# -gt 0 ]; do
     --mcp-config) mcp=$2; shift ;;
     --tools) tools="[$2]"; shift ;;
     --strict-mcp-config) strict=1 ;;
+    --append-system-prompt-file) system=$2; shift ;;
   esac
   shift
 done
@@ -52,6 +53,7 @@ f=${FAKE_DIR:?}
 mode=$(cat "$f/mode" 2>/dev/null || echo review)
 printf 'session=%s resume=%s tools=%s strict=%s mcp=%s\n' "$session" "$resume" "$tools" "$strict" "$mcp" >> "$f/invocations"
 printf '%s\n' "$model" >> "$f/models"
+cat "$system" > "$f/system"
 pwd -P > "$f/cwd"
 env | grep -E '^(ANTHROPIC_[A-Z_]+|OR|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|OS_[A-Z_]+|GIT_[A-Z_0-9]+|PATH|UNRELATED|CLAUDE_CODE_AUTO_COMPACT_WINDOW|HTTPS_PROXY)=' | sort > "$f/env"
 t="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"

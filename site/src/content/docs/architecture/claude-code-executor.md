@@ -41,6 +41,16 @@ What follows tells the agent which kind of turn it is:
 In `branch`, `{key}` is the `item` the [Work's context](../extension-protocol/#work-display-and-wait-descriptions) names, if it names one, so all Work on a reopened or reclaimed Linear or Jira issue shares the issue's branch.
 A project adds to a playbook with `.open-conduit/playbooks/<playbook>.md` in the turn's workspace.
 
+**The playbook.**
+A session has its playbook in Claude Code's system prompt, so later turns don't repeat it and compacting the conversation doesn't cut it.
+A turn gives it in its message instead, as the skill `/open-conduit:<playbook>`, in two cases:
+
+- **The session may not have it.**
+  The playbook has changed since the session was given it, someone has attached to the session, or an earlier version of Open Conduit started it.
+  The next turn goes back to the events alone.
+- **It can't go in the system prompt.**
+  Every turn gives it when the skill uses `$ARGUMENTS` or another substitution, runs a command as it loads, or sets a field that changes the turn, such as `allowed-tools` or `model`, and when the binding's `extra_args` set the system prompt.
+
 Inputs come in the order they were accepted.
 The extension that owns an Event renders it, so GitHub's carry hints on how to reply.
 An Event no renderer knows still shows its data, clipped at 2,000 bytes.
@@ -239,7 +249,7 @@ Every field is optional:
 | `model` | The model (default `opus`). |
 | `models` | Models a Work may pick through `model` in its context. A Work that names none, or one not listed, uses `model`. |
 | `permission_mode` | Default `bypassPermissions`. |
-| `playbook`, `plugin_dir`, `args` | The skill turns start on (`-` or unset for none), where the skills are, and its arguments (default `{number}`). |
+| `playbook`, `plugin_dir`, `args` | The skill turns work to (`-` or unset for none), where the skills are, and its arguments (default `{number}`). |
 | `structured` | Whether a turn ends with a status (default true). |
 | `status_schema` | The outcome data's schema (default `core.turn.v1`). |
 | `asks` | Which statuses leave the Work with a person, and for what: `{status: words}` over `{"help": "an answer", "review": "a review"}`. An empty value asks for nothing. |

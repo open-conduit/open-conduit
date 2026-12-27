@@ -10,6 +10,49 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 )
 
+// A playbook goes in the system prompt unless claude has to load it as a skill,
+// or the binding's own arguments set the system prompt.
+func TestSystemPlaybook(t *testing.T) {
+	const plain = "---\nname: review-pr\ndescription: Review a PR.\noperations: [github.pr.view]\n---\n\nRead the PR.\n"
+	for _, c := range []struct {
+		name, skill string
+		extra       []string
+		system      bool
+	}{
+		{"plain", plain, nil, true},
+		{"no frontmatter", "Read the PR.\n", nil, true},
+		{"another argument", plain, []string{"--effort", "high"}, true},
+		{"substituted arguments", plain + "Read $ARGUMENTS.\n", nil, false},
+		{"a substituted argument", plain + "Read $1.\n", nil, false},
+		{"a substituted path", plain + "See ${CLAUDE_SKILL_DIR}/guide.md.\n", nil, false},
+		{"a command", plain + "!`git log`\n", nil, false},
+		{"a setting", "---\nname: review-pr\nallowed-tools: Read\n---\n\nRead the PR.\n", nil, false},
+		{"an appended prompt", plain, []string{"--append-system-prompt", "Be brief."}, false},
+		{"a prompt of its own", plain, []string{"--system-prompt-file=/etc/prompt"}, false},
+		{"empty", "---\nname: review-pr\n---\n", nil, false},
+		{"missing", "", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "skills", "review-pr")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if c.skill != "" {
+				if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(c.skill), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := systemPlaybook(Config{Playbook: "review-pr", PluginDir: filepath.Dir(filepath.Dir(dir)), ExtraArgs: c.extra})
+			if (got != "") != c.system {
+				t.Fatalf("system prompt %q", got)
+			}
+			if c.system && (!strings.Contains(got, "\n\nRead the PR.") || !strings.Contains(got, dir) || strings.Contains(got, "description:")) {
+				t.Fatalf("system prompt %q", got)
+			}
+		})
+	}
+}
+
 // A project's additions to a playbook are read without frontmatter and only
 // ever added to a turn; nothing else in the checkout is read for them.
 func TestProjectAdditions(t *testing.T) {

@@ -71,7 +71,7 @@ To take only one bot's PRs, list only its login. To review your team's PRs with 
 
 ## The playbook
 
-Write the playbook as `skills/upgrade-pr/SKILL.md` in the binding's `plugin_dir`. A turn starts as `/open-conduit:upgrade-pr <number>`, with the PR's number. Each repository can add its own notes in `.open-conduit/playbooks/upgrade-pr.md`, such as which commands to run.
+Write the playbook as `skills/upgrade-pr/SKILL.md` in the binding's `plugin_dir`. Each turn is given the PR's number as its argument. Each repository can add its own notes in `.open-conduit/playbooks/upgrade-pr.md`, such as which commands to run.
 
 ```md
 ---

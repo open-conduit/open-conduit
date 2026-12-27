@@ -85,6 +85,28 @@ type record struct {
 	// that ended. The session has them, and core presents them to
 	// no later attempt, so a fresh session is shown them again.
 	Taken []domain.Event `json:"taken,omitempty"`
+	// Playbook is the playbook a session is known to have, nil when none is.
+	Playbook *heldPlaybook `json:"playbook,omitempty"`
+}
+
+// heldPlaybook is a playbook a session has: its system prompt was recorded with
+// it, or a message gave it and every launch since that one has put it in the
+// system prompt. claude resumes a session on the system prompt it recorded, and
+// takes the launch's own only when it compacts, so the session has the playbook
+// whichever happened.
+type heldPlaybook struct {
+	Session string `json:"session"`
+	// Digest is of the system prompt's text (systemPlaybook).
+	Digest string `json:"digest"`
+}
+
+// has says that a turn needn't be given the playbook of that digest: it starts
+// the session, whose system prompt will have it, or the session is known to.
+func (rec record) has(d decision, digest string) bool {
+	if digest == "" {
+		return false
+	}
+	return !d.Resume || rec.Playbook != nil && *rec.Playbook == heldPlaybook{Session: d.Session, Digest: digest}
 }
 
 // writer orders the segments that record a Work's turns: by attempt, then by
@@ -420,7 +442,8 @@ var ErrNoSession = fmt.Errorf("claude code: no session for this work: %w", exten
 // Attach implements extension.AttachExecutor: an interactive `claude
 // --resume` on the Work's session, for an operator to attach to. It clears
 // the handoff note, so the next turn resumes the session even when it is
-// cold, since what the operator did in it is not in the note.
+// cold, since what the operator did in it is not in the note, and forgets that
+// the session has its playbook, which compacting it there would lose.
 func (e *Executor) Attach(ctx context.Context, work domain.ID) (extension.AttachSpec, error) {
 	var spec extension.AttachSpec
 	err := e.o.Store.Transact(ctx, storage.Guard{Now: e.o.Now()}, func(tx storage.Tx) error {
@@ -445,7 +468,7 @@ func (e *Executor) Attach(ctx context.Context, work domain.ID) (extension.Attach
 			spec.Argv = append(spec.Argv, "--plugin-dir", a.PluginDir)
 		}
 		spec.Dir = a.Dir
-		rec.Handoff = ""
+		rec.Handoff, rec.Playbook = "", nil
 		return putJSON(tx, e.o.Namespace, workKey(work), rec)
 	})
 	if err != nil {

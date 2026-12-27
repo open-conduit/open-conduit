@@ -78,7 +78,7 @@ The `red-main` job runs when a check suite on `main` completes with `failure` or
 
 ## The job's playbook
 
-Write the playbook as `skills/red-main/SKILL.md` in the binding's `plugin_dir`. Each run starts as `/open-conduit:red-main`, followed by what started it: the job, the event, the branch, the commit and the conclusion.
+Write the playbook as `skills/red-main/SKILL.md` in the binding's `plugin_dir`. Each run is given what started it: the job, the event, the branch, the commit and the conclusion.
 
 ```md
 ---

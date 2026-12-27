@@ -175,7 +175,7 @@ os outcome completed --summary asked --request-id done > /dev/null`, "env": map[
 		u, err := d.c.UsageTop(ctx, from, to, 10)
 		return err == nil && slices.ContainsFunc(u.Runs, func(r client.UsageRun) bool { return r.ScopeID == "ops" })
 	})
-	if got := readFile(t, filepath.Join(d.root, "asked-key-ops")); !strings.Contains(got, "/open-conduit:review-spend comment on issue 57") {
+	if got := readFile(t, filepath.Join(d.root, "asked-key-ops")); !strings.Contains(got, "ARGUMENTS: comment on issue 57") {
 		t.Errorf("the review started with\n%s", got)
 	}
 
