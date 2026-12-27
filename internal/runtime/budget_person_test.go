@@ -247,6 +247,7 @@ func TestErasingWorkForgetsWhoItsBudgetCounted(t *testing.T) {
 		t.Helper()
 		var out []string
 		routingRead(t, f, func(tx storage.Tx) error {
+			out = nil // A read can run again; each run lists them afresh.
 			rows, err := tx.List("core.budget.people", "")
 			for _, row := range rows {
 				out = append(out, string(row.Value))
