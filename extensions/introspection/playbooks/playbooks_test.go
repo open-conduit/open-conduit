@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/extension"
 	is "github.com/open-conduit/open-conduit/extensions/introspection"
 	"github.com/open-conduit/open-conduit/extensions/introspection/playbooks"
 )
@@ -28,7 +29,7 @@ func TestPlaybooksNameRegisteredOperations(t *testing.T) {
 			t.Fatalf("%s names no operation", name)
 		}
 	}
-	if len(playbooks.All()) != 3 {
+	if len(playbooks.All()) != 4 {
 		t.Fatalf("playbooks: %d", len(playbooks.All()))
 	}
 }
@@ -47,5 +48,20 @@ func TestPlaybookRoles(t *testing.T) {
 	}
 	if !strings.Contains(books["fix-report"], "`"+is.OpResolve+"`") || strings.Contains(books["fix-report"], "`"+is.OpFix+"`") {
 		t.Error("the fix resolves its reports and requests no fix")
+	}
+}
+
+// The review of what cost the most declares the operations it reads with, and
+// names no other: it files nothing and changes nothing.
+func TestReviewSpendOnlyReads(t *testing.T) {
+	text := playbooks.All()["review-spend"]
+	declared := extension.PlaybookOperations(text)
+	if !slices.Equal(declared, []string{extension.ReadContext, extension.ReadUsageReport, extension.ReadWorkUsage}) {
+		t.Fatalf("it declares %q", declared)
+	}
+	for _, m := range regexp.MustCompile("`([a-z]+(?:\\.[a-z-]+)+)`").FindAllStringSubmatch(text, -1) {
+		if !slices.Contains(declared, m[1]) && m[1] != "attribution.billing" {
+			t.Errorf("it names %s, which it doesn't declare", m[1])
+		}
 	}
 }
