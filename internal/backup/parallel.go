@@ -65,20 +65,20 @@ func checkArtifacts(ctx context.Context, m manifest, held *artifacts.Store, shel
 			return fmt.Errorf("backup: the manifest names an invalid artifact: %w", storage.ErrInvalid)
 		}
 		if ref.SHA256 != "" && ref.SHA256 != item.SHA256 {
-			return fmt.Errorf("backup: artifact digest mismatch")
+			return mismatched(ref)
 		}
 		r, err := open(ctx, ref)
 		if err != nil {
-			return err
+			return unopened(ref, err)
 		}
 		defer r.Close()
 		h := sha256.New()
-		n, err := io.Copy(h, r)
+		n, err := io.Copy(h, io.LimitReader(r, ref.Size+1))
 		if err != nil {
 			return fmt.Errorf("backup: reading artifact %s: %w", ref.ID, err)
 		}
 		if n != ref.Size || hex.EncodeToString(h.Sum(nil)) != item.SHA256 {
-			return fmt.Errorf("backup: artifact digest mismatch: %w", storage.ErrCorrupt)
+			return mismatched(ref)
 		}
 		return nil
 	})

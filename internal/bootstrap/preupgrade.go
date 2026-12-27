@@ -9,11 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-conduit/open-conduit/internal/artifacts"
 	"github.com/open-conduit/open-conduit/internal/backup"
 	"github.com/open-conduit/open-conduit/internal/cli"
 	"github.com/open-conduit/open-conduit/internal/localfs"
-	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -24,24 +22,24 @@ import (
 // rotation never counts or prunes it.
 
 const (
-	upgradeBundlePrefix = "pre-upgrade-"
-	// upgradeVerifyPrefix names a verification restore's directory. It is a
-	// stage by the name the backup directory's sweep and an in-place
-	// restore's both clear.
-	upgradeVerifyPrefix       = localfs.StageScratch + "verify-"
+	upgradeBundlePrefix       = "pre-upgrade-"
 	defaultUpgradeBundlesKept = 3
 	// buildNamespace and buildKey hold the build that last ran on the state,
 	// so the next upgrade's bundle can say which build it came from.
 	buildNamespace = "core.build"
 	buildKey       = "last"
+	// Releases up to v11.4.0 refuse a bundle whose manifest is over
+	// oldManifestLimit, and wrote record formats up to oldManifestRecords.
+	oldManifestLimit   = 16 << 20
+	oldManifestRecords = 14
 )
 
 // preserveBeforeUpgrade takes a verified bundle of a database an older binary
 // left, before anything rewrites it. If it can't, the daemon doesn't start
 // and the database stays at its old versions.
 func (d *daemon) preserveBeforeUpgrade(ctx context.Context) error {
-	// The daemon lock is held, so a verification stage here is a crash's.
-	if stale, err := filepath.Glob(filepath.Join(d.o.StateDir, upgradeVerifyPrefix+"*")); err == nil {
+	// The daemon lock is held, so what a read-back left here is a crash's.
+	if stale, err := filepath.Glob(filepath.Join(d.o.StateDir, backup.ReadBackScratch+"*")); err == nil {
 		for _, p := range stale {
 			_ = os.RemoveAll(p)
 		}
@@ -114,15 +112,28 @@ func (d *daemon) preserveBeforeUpgrade(ctx context.Context) error {
 		}
 	}
 	d.log.Info("pre-upgrade bundle kept", "path", path, "record_format", stored.Records, "schema", stored.Schema, "bytes", localfs.TreeSize(path), "took", d.now().Sub(began).Round(time.Millisecond))
+	if size, limited := beyondOlderReleases(path, stored); limited {
+		d.log.Warn("this pre-upgrade bundle's manifest is over 16 MiB, which releases up to v11.4.0 refuse to restore: a later release can, but it raises the database's format, so there is no going back to one of those", "path", path, "manifest_bytes", size)
+	}
 	d.pruneUpgradeBundles()
 	upgrading()
 	return prior.Close()
 }
 
-// takeUpgradeBundle composes and verifies the bundle under a staging name a
-// later start clears, and publishes it only once it restores. When a start
-// that stopped before raising the format already kept this same state, that
-// bundle stands, so a crash loop can't rotate older ones out.
+// beyondOlderReleases reports whether a pre-upgrade bundle may be for a release
+// that can't read a manifest of its size, and the size.
+func beyondOlderReleases(bundle string, stored storage.StoredVersion) (int64, bool) {
+	info, err := os.Stat(filepath.Join(bundle, "manifest.json"))
+	if err != nil {
+		return 0, false
+	}
+	return info.Size(), info.Size() > oldManifestLimit && stored.Records <= oldManifestRecords
+}
+
+// takeUpgradeBundle makes the bundle under a staging name a later start
+// clears, and keeps it once it has been read back. When a start that stopped
+// before raising the format already kept this same state, that bundle stands,
+// so a crash loop can't rotate older ones out.
 //
 // created says this call published the bundle, rather than finding it.
 func (d *daemon) takeUpgradeBundle(ctx context.Context, backendName string, prior storage.Prior) (path string, created bool, err error) {
@@ -153,14 +164,13 @@ func (d *daemon) takeUpgradeBundle(ctx context.Context, backendName string, prio
 	stage := filepath.Join(d.o.BackupDir, ".conduit-snapshot-upgrade-"+stamp)
 	defer os.RemoveAll(stage)
 	build := d.o.Version + " (" + d.o.Commit + ")"
-	if err := backup.CreatePrior(ctx, stage, key, backendName, prior, files, events, build, retentionExpired, now, lastBuild); err != nil {
-		return "", false, err
+	back := readBackIn(d.o.BackupDir, d.o.StateDir)
+	back.Begins = func(made string) {
+		d.starting("verifying the bundle that makes going back possible", 0, nil)
+		d.log.Info("verifying the pre-upgrade bundle", "bytes", localfs.TreeSize(made))
 	}
-	within := d.upgradeVerifyDir()
-	d.starting("verifying the bundle that makes going back possible", 0, nil)
-	d.log.Info("verifying the pre-upgrade bundle", "bytes", localfs.TreeSize(stage))
-	if err := verifyUpgradeBundle(ctx, stage, within, now); err != nil {
-		return "", false, fmt.Errorf("verifying it by restoring it into %s: %w", within, err)
+	if err := backup.CreatePrior(ctx, stage, key, backendName, prior, files, events, build, retentionExpired, now, lastBuild, back); err != nil {
+		return "", false, err
 	}
 	staged, err := backup.Inspect(stage)
 	if err != nil {
@@ -195,32 +205,16 @@ func (d *daemon) takeUpgradeBundle(ctx context.Context, backendName string, prio
 	return path, true, dir.Sync()
 }
 
-// upgradeVerifyDir is where the verification restore goes: the backup
-// directory, the disk sized for bundles, rather than a system temporary
-// directory that is often a small tmpfs. A restore opens a live database,
-// which a network filesystem can't hold, so a backup directory on one (or one
-// that can't be classified) gives way to the state directory, which is
-// always local.
-func (d *daemon) upgradeVerifyDir() string {
-	if info, err := localfs.Detect(d.o.BackupDir); err != nil || info.Network {
-		return d.o.StateDir
+// readBackIn says how to read back a bundle made in dir (backup.ReadBack): in
+// dir, the disk sized for bundles, rather than a system temporary directory
+// that is often a small tmpfs. It opens a live database, which a network
+// filesystem can't hold, so a dir on one (or one that can't be classified)
+// gives way to the state directory, which is always local.
+func readBackIn(dir, stateDir string) backup.ReadBack {
+	if info, err := localfs.Detect(dir); err != nil || info.Network {
+		dir = stateDir
 	}
-	return d.o.BackupDir
-}
-
-// verifyUpgradeBundle checks the bundle as a restore would, in a private
-// directory within dir: its database is copied, verified, opened and raised,
-// and every artifact and archived Event it needs is read back against its
-// digest. Nothing is kept, so nothing is imported. The bundle was made here a
-// moment ago, so it is checked for being whole, not for who signed it.
-func verifyUpgradeBundle(ctx context.Context, bundle, dir string, now time.Time) error {
-	scratch, err := localfs.NewScratch(dir, upgradeVerifyPrefix)
-	if err != nil {
-		return err
-	}
-	defer scratch.Remove()
-	target := backup.Target{Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend, CheckOnly: true}
-	return backup.Restore(ctx, bundle, filepath.Join(scratch.Path, "state"), backup.Trust{}, now, retentionExpired, restoreBackends, target, recordChoice)
+	return backup.ReadBack{Backends: restoreBackends, Dir: dir}
 }
 
 // upgradeBundles are the pre-upgrade bundles in dir, oldest first, with their

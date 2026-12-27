@@ -266,7 +266,13 @@ func trustBundle(ctx context.Context, d extension.BackupDestination, t extension
 	if err != nil {
 		return trustedBundle{}, "", err
 	}
-	manifest, err := destinationFile(ctx, d, t, name, extension.BackupManifest, backup.MaxManifest)
+	// A manifest has no largest size, so the destination is held to the one
+	// it states.
+	i := slices.IndexFunc(files, func(f extension.BackupFile) bool { return f.Path == extension.BackupManifest })
+	if i < 0 {
+		return trustedBundle{}, "", fmt.Errorf("%s is missing", extension.BackupManifest)
+	}
+	manifest, err := destinationFile(ctx, d, t, name, extension.BackupManifest, files[i].Size)
 	if err != nil {
 		return trustedBundle{}, "", err
 	}
@@ -289,7 +295,7 @@ func trustBundle(ctx context.Context, d extension.BackupDestination, t extension
 }
 
 // destinationFile reads a whole stored file of at most limit bytes.
-func destinationFile(ctx context.Context, d extension.BackupDestination, t extension.BackupTarget, bundle, path string, limit int) ([]byte, error) {
+func destinationFile(ctx context.Context, d extension.BackupDestination, t extension.BackupTarget, bundle, path string, limit int64) ([]byte, error) {
 	var raw []byte
 	for {
 		chunk, eof, err := d.Read(ctx, t, bundle, path, int64(len(raw)), protocol.MaxChunkBytes)
@@ -297,8 +303,8 @@ func destinationFile(ctx context.Context, d extension.BackupDestination, t exten
 			return nil, err
 		}
 		raw = append(raw, chunk...)
-		if len(raw) > limit {
-			return nil, fmt.Errorf("%s is too large", path)
+		if int64(len(raw)) > limit {
+			return nil, fmt.Errorf("%s is over %d bytes, the most it should be", path, limit)
 		}
 		if eof {
 			return raw, nil

@@ -27,7 +27,8 @@ const (
 	// BackupPublished: it is in the daemon's backup directory, and no
 	// destination is configured.
 	BackupPublished = "published"
-	// BackupFailed: it couldn't be made; Problem is a safe code.
+	// BackupFailed: it couldn't be made, or couldn't be read back
+	// (backup_unreadable), so it wasn't kept; Problem is a safe code.
 	BackupFailed = "failed"
 	// BackupShipFailed: a destination didn't take it. It is tried again at
 	// RetryAt, so it may still land.

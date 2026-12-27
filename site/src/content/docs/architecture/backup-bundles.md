@@ -27,6 +27,10 @@ Whichever way it is made:
   A pre-upgrade bundle needs no hold, because the sweep isn't running yet.
 - **Missing content fails the backup.**
   The one exception is content that [retention](../observability-history/#retention) has already expired, which the manifest lists as omitted.
+- **It is read back before it is published.**
+  The code a restore uses checks the finished bundle: its signature, its database, every artifact and every archived Event.
+  One that fails is not kept, so it never pushes an older bundle out of the rotation.
+  This takes room for one more copy of the database, or almost none on a filesystem with copy-on-write clones.
 - **It is published whole or not at all.**
   The bundle is built in a private directory beside the destination, flushed and renamed into place.
   The destination must not exist, and two backups must not share one.
@@ -213,6 +217,10 @@ A prune that is cut short can be run again.
 
 ## Limits
 
+- **A manifest has no largest size.**
+  It lists every artifact the state refers to, expired ones too, so it grows with the install.
+  Each value in it is limited to 1 MiB and checked as it is read, so a file that isn't a manifest is refused at its first wrong value, but reading a genuine one takes memory in proportion to its size.
+  Releases up to v11.4.0 refuse one over 16 MiB, about 60,000 artifacts.
 - **A signature doesn't prove a bundle is the newest.**
   Someone who can write where bundles are kept can put back an older genuine one.
 - **Bundles are not encrypted.**
@@ -225,7 +233,8 @@ A prune that is cut short can be run again.
 
 ## Operator commands
 
-`backup create`, `backup verify` and `backup restore` need the daemon stopped and take the state directory's lock.
+`backup create` and `backup restore --in-place` need the daemon stopped and take the state directory's lock.
+`backup verify` and `backup restore --to` only read the bundle, so they don't.
 `backup list`, `backup fetch` and `backup prune` only reach a destination.
 `serve --restore BUNDLE` restores in place before serving, once for each bundle ([in a container](../recovery/#in-a-container)).
 `POST /v1/backups` asks a running daemon for a scheduled bundle now.

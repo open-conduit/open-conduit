@@ -15,6 +15,23 @@ open-conduit service start
 
 `backup create` and `state check` need the daemon stopped. A running daemon takes a bundle every `--backup-interval` (a day by default), and [on request](#take-one-now). A backup is a verified bundle of the state directory; `backup verify` checks it without restoring anything.
 
+Every bundle is read back as a restore reads it before it is kept. If that fails there is no bundle: `backup create` says why, and for one the daemon was taking, `open-conduit doctor` lists `backup_unreadable` under `runtime_diagnostics` until a backup works.
+
+## Check a bundle with a newer release
+
+If the installed release can't read a bundle, a newer one may. Releases up to v11.4.0, for example, refuse a bundle whose `manifest.json` is over 16 MiB, though they go on making them. You can check with the newer release before you upgrade. Put it in a directory of its own, and what is installed and running stays as it is:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/open-conduit/open-conduit/main/install.sh \
+  | INSTALL_DIR=/tmp/oc-newer BIN_DIR=/tmp/oc-newer/bin sh     # the latest release, its checksum verified
+/tmp/oc-newer/open-conduit backup verify ~/.local/state/open-conduit/backups/conduit-20261102T090000Z
+rm -r /tmp/oc-newer
+```
+
+`backup verify` only reads the bundle, so the daemon can keep running and the older release can still restore the bundle if it could before. It works in the temporary directory, which needs room for two copies of the database and one of the artifacts: set `TMPDIR` to use another disk.
+
+Don't restore with the newer release unless you mean to move to it. A restore raises the database to the format of the release doing it, which an older one may refuse ([going back a release](../../architecture/recovery/#restoring-after-a-bad-release-or-lost-state)).
+
 ## Restore
 
 Restore a bundle into the daemon's own state directory with the daemon stopped:

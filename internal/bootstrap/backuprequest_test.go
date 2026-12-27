@@ -6,12 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/management"
+	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 func requestBackup(t *testing.T, d *daemon) (management.Backup, bool) {
@@ -224,5 +227,63 @@ func TestBackupRequestRefused(t *testing.T) {
 	d.o.BackupInterval = -1
 	if _, _, err := (daemonBackups{d}).RequestBackup(context.Background()); !errors.Is(err, management.ErrBackupsOff) {
 		t.Fatalf("backups off: %v", err)
+	}
+}
+
+// unreadableSnapshots is a backend whose snapshots can be taken and not read.
+type unreadableSnapshots struct{ storage.Backend }
+
+func (unreadableSnapshots) ReadSnapshot(context.Context, string, time.Time, func(storage.Tx) error) error {
+	return errors.New("a fault only a read finds")
+}
+
+// A bundle that can't be read back is never one the daemon says it took: its
+// state is failed and says why, doctor warns until a backup works, and the
+// bundles kept before it stay, however many attempts fail.
+func TestBackupThatCannotBeReadBack(t *testing.T) {
+	ctx := context.Background()
+	start := time.Date(2026, 12, 27, 4, 0, 0, 0, time.UTC)
+	now := start
+	d := backupDaemon(t, start)
+	d.reportedAt = map[string]time.Time{}
+	d.now = func() time.Time { return now }
+	d.backups.targets = func() []shipTarget { return nil }
+	good, _ := requestBackup(t, d)
+	backupPass(d)
+	backupPass(d)
+	if got := backupOf(t, d, good.Bundle); got.State != management.BackupPublished {
+		t.Fatalf("with nothing wrong: %+v", got)
+	}
+
+	restoreBackends = func(name string) (storage.Backend, error) {
+		b, err := storage.LookupBackend(name)
+		return unreadableSnapshots{b}, err
+	}
+	defer func() { restoreBackends = storage.LookupBackend }()
+	for range d.o.BackupsKept + 1 {
+		now = now.Add(time.Hour)
+		asked, _ := requestBackup(t, d)
+		backupPass(d)
+		if got := backupOf(t, d, asked.Bundle); got.State != management.BackupFailed || got.Problem != "backup_unreadable" {
+			t.Fatalf("unreadable: %+v", got)
+		}
+	}
+	if got := bundleNames(t, d.o.BackupDir); !slices.Equal(got, []string{good.Bundle}) {
+		t.Fatalf("the backup directory holds %v, want the earlier bundle alone", got)
+	}
+	check := d.diagnosticsCheck(ctx)
+	if check.Status != runtime.CheckWarn || len(check.Items) != 1 || !strings.Contains(check.Items[0], "kind=backup") || !strings.Contains(check.Items[0], "code=backup_unreadable") || !strings.Contains(check.Items[0], "couldn't be read back") {
+		t.Fatalf("doctor: %+v", check)
+	}
+
+	restoreBackends = storage.LookupBackend
+	now = now.Add(time.Hour)
+	asked, _ := requestBackup(t, d)
+	backupPass(d)
+	if got := backupOf(t, d, asked.Bundle); got.State == management.BackupFailed {
+		t.Fatalf("once it can be read: %+v", got)
+	}
+	if check := d.diagnosticsCheck(ctx); check.Status != runtime.CheckOK {
+		t.Fatalf("doctor still warns: %+v", check)
 	}
 }

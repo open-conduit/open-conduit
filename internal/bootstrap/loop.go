@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/internal/backup"
 	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime"
@@ -1231,6 +1232,8 @@ func errorCode(err error) string {
 		return "route_" + route.Code
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "cancelled"
+	case errors.Is(err, backup.ErrUnreadable):
+		return "backup_unreadable"
 	case errors.As(err, &capacity):
 		return capacityCode(capacity)
 	case errors.Is(err, runtime.ErrCapacity):

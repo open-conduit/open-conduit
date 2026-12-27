@@ -222,10 +222,10 @@ func walkArchive(ctx context.Context, events storage.EventArchive, through uint6
 }
 
 // copyBundleSegments reads each segment the manifest names, from beside the
-// bundle, once into a private file, and checks its digest: the bytes checked
+// bundle, once into a private file with take, and checks its digest: the bytes checked
 // are the bytes restored. A segment that isn't there fails the restore rather
 // than restoring part of history.
-func copyBundleSegments(ctx context.Context, bundle, private string, m *archiveManifest) ([]string, error) {
+func copyBundleSegments(ctx context.Context, take func(ctx context.Context, source, destination string) (string, error), bundle, private string, m *archiveManifest) ([]string, error) {
 	if err := m.check(); err != nil {
 		return nil, err
 	}
@@ -236,7 +236,7 @@ func copyBundleSegments(ctx context.Context, bundle, private string, m *archiveM
 	paths := make([]string, 0, len(m.Segments))
 	for _, s := range m.Segments {
 		path := filepath.Join(private, s.SHA256+".ndjson")
-		hash, err := copyDigest(ctx, filepath.Join(parent, s.name(), ArchiveFile), path)
+		hash, err := take(ctx, filepath.Join(parent, s.name(), ArchiveFile), path)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("backup: event archive segment %s is missing: it is stored beside the bundle: %w", s.name(), err)
 		}

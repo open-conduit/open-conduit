@@ -64,7 +64,7 @@ func TestCheckOnlyFindsADamagedArtifact(t *testing.T) {
 	if err := Create(ctx, carried, nil, sqlite.Name, db, files, "test", kvRetention()); err != nil {
 		t.Fatal(err)
 	}
-	if err := CreateScheduled(ctx, shared, nil, sqlite.Name, db, files, nil, "test", kvRetention()); err != nil {
+	if err := CreateScheduled(ctx, shared, nil, sqlite.Name, db, files, nil, "test", kvRetention(), ReadBack{}); err != nil {
 		t.Fatal(err)
 	}
 	checks := 0

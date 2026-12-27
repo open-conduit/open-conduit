@@ -53,7 +53,7 @@ func (s archiveState) retire(t *testing.T, prefix string, n int) {
 func (s archiveState) createIn(t *testing.T, parent, name string, events storage.EventArchive) string {
 	t.Helper()
 	bundle := filepath.Join(parent, name)
-	if err := CreateWithArchive(context.Background(), bundle, nil, DefaultBackend, s.db, s.files, events, "v1", kvRetention()); err != nil {
+	if err := CreateWithArchive(context.Background(), bundle, nil, DefaultBackend, s.db, s.files, events, "v1", kvRetention(), ReadBack{}); err != nil {
 		t.Fatal(err)
 	}
 	return bundle

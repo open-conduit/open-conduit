@@ -970,7 +970,7 @@ Sign-in through an identity provider (needs the admin role):
 ### `open-conduit backup`
 
 ```text
-Bundles (create, verify and restore need the daemon stopped):
+Bundles (create and restore --in-place need the daemon stopped):
   backup create DEST               write a verified bundle of the state directory to DEST, signed
                                    with settings.backup.signing_key
     --unsigned                     or not signed
