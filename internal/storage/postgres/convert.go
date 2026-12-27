@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"iter"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -54,13 +56,6 @@ func (backend) Dump(ctx context.Context, snapshot string, now time.Time, emit fu
 		return err
 	}
 	defer f.Close()
-	versions, err := scanDump(f, nil)
-	if err != nil {
-		return err
-	}
-	if err = refuseNewer(versions); err != nil {
-		return err
-	}
 	s, err := indexSnapshot(f, now.UTC())
 	if err != nil {
 		return err
@@ -85,8 +80,8 @@ func (s *snapshotIndex) dump(ctx context.Context, emit func(storage.Record) erro
 	if err := emit(storage.Record{Counters: &storage.Counters{Sequence: s.sequence, InstanceEpoch: s.instance.epoch, InstanceOwner: s.instance.owner}}); err != nil {
 		return err
 	}
-	for _, id := range parentFirst(sortedIDs(s.scopes), func(id domain.ID) domain.ID { return s.scopes[id].parent }) {
-		v, err := record[domain.Scope](s, "scopes", 2, s.scopes[id].rowRef)
+	for _, id := range parentFirst(sortedIDs(s.scopes), func(id domain.ID) domain.ID { return s.scopes[id] }) {
+		v, err := s.scope(id)
 		if err != nil {
 			return err
 		}
@@ -95,7 +90,7 @@ func (s *snapshotIndex) dump(ctx context.Context, emit func(storage.Record) erro
 		}
 	}
 	for _, id := range parentFirst(sortedIDs(s.works), func(id domain.ID) domain.ID { return s.works[id].parent }) {
-		v, err := s.work(s.works[id].rowRef)
+		v, err := s.work(id)
 		if err != nil {
 			return err
 		}
@@ -103,91 +98,93 @@ func (s *snapshotIndex) dump(ctx context.Context, emit func(storage.Record) erro
 			return err
 		}
 	}
-	for _, id := range sortedIDs(s.executions) {
-		v, err := record[domain.Execution](s, "executions", 4, s.executions[id].rowRef)
+	if err := dumpRows(s, "executions", 4, func(v domain.Execution) error { return emit(storage.Record{Execution: &v}) }); err != nil {
+		return err
+	}
+	if err := s.dumpEvents(ctx, emit); err != nil {
+		return err
+	}
+	if err := dumpRows(s, "waits", 4, func(v domain.Wait) error { return emit(storage.Record{Wait: &v}) }); err != nil {
+		return err
+	}
+	for row, err := range s.tables["timer_versions"].from() {
 		if err != nil {
 			return err
 		}
-		if err = emit(storage.Record{Execution: &v}); err != nil {
+		if err = emit(storage.Record{TimerVersion: &storage.TimerVersion{ID: domain.ID(str(row[0])), Revision: domain.Revision(row[1].(int64))}}); err != nil {
 			return err
 		}
 	}
-	live, retired := 0, 0
-	for live < len(s.events) || retired < len(s.tombstones) {
+	if err := dumpRows(s, "timers", 1, func(v domain.Timer) error { return emit(storage.Record{Timer: &v}) }); err != nil {
+		return err
+	}
+	for row, err := range s.tables["kv"].from() {
+		if err != nil {
+			return err
+		}
+		if err = emit(storage.Record{KV: &storage.KVRecord{Namespace: str(row[0]), Key: string(row[1].([]byte)), Value: value(row)}}); err != nil {
+			return err
+		}
+	}
+	if err := dumpRows(s, "audit", 1, func(v domain.AuditRecord) error { return emit(storage.Record{Audit: &v}) }); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+// dumpRows emits the record in column col of each row of table, in its order.
+func dumpRows[T any](s *snapshotIndex, table string, col int, emit func(T) error) error {
+	for row, err := range s.tables[table].from() {
+		if err != nil {
+			return err
+		}
+		v, err := decodeRecord[T](table, row[col])
+		if err != nil {
+			return err
+		}
+		if err = emit(v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dumpEvents emits every Event, live and retired, by sequence.
+func (s *snapshotIndex) dumpEvents(ctx context.Context, emit func(storage.Record) error) error {
+	next, stop := iter.Pull2(s.tables["event_tombstones"].from())
+	defer stop()
+	row, err, more := next()
+	// retired emits the retired Events before a sequence.
+	retired := func(before uint64) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var v domain.AcceptedEvent
-		var err error
-		if retired == len(s.tombstones) || live < len(s.events) && s.events[live].seq < s.tombstones[retired].seq {
-			v, err = s.event(false, s.events[live].rowRef)
-			live++
-		} else {
-			v, err = s.event(true, s.tombstones[retired].rowRef)
-			retired++
-		}
-		if err != nil {
-			return err
-		}
-		if err = emit(storage.Record{Event: &v}); err != nil {
-			return err
-		}
-	}
-	for _, id := range sortedIDs(s.waits) {
-		v, err := s.wait(s.waits[id].rowRef)
-		if err != nil {
-			return err
-		}
-		if err = emit(storage.Record{Wait: &v}); err != nil {
-			return err
-		}
-	}
-	for _, id := range sortedIDs(s.versions) {
-		if err := emit(storage.Record{TimerVersion: &storage.TimerVersion{ID: id, Revision: domain.Revision(s.versions[id])}}); err != nil {
-			return err
-		}
-	}
-	for _, id := range sortedIDs(s.timers) {
-		v, err := record[domain.Timer](s, "timers", 1, s.timers[id])
-		if err != nil {
-			return err
-		}
-		if err = emit(storage.Record{Timer: &v}); err != nil {
-			return err
-		}
-	}
-	namespaces := make([]string, 0, len(s.kv))
-	for ns := range s.kv {
-		namespaces = append(namespaces, ns)
-	}
-	slices.Sort(namespaces)
-	read := snapshotTx{s: s}
-	for _, ns := range namespaces {
-		keys := make([]string, 0, len(s.kv[ns]))
-		for k := range s.kv[ns] {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			v, err := read.value(s.kv[ns][k])
+		for ; more; row, err, more = next() {
 			if err != nil {
 				return err
 			}
-			if err = emit(storage.Record{KV: &storage.KVRecord{Namespace: ns, Key: k, Value: v}}); err != nil {
+			if uint64(row[3].(int64)) >= before {
+				return nil
+			}
+			v, err := decodeRecord[domain.AcceptedEvent]("event_tombstones", row[4])
+			if err != nil {
+				return err
+			}
+			if err = emit(storage.Record{Event: &v}); err != nil {
 				return err
 			}
 		}
+		return nil
 	}
-	for _, e := range s.audit {
-		v, err := record[domain.AuditRecord](s, "audit", 1, e.rowRef)
-		if err != nil {
+	if err := dumpRows(s, "events", 12, func(v domain.AcceptedEvent) error {
+		if err := retired(v.Sequence); err != nil {
 			return err
 		}
-		if err = emit(storage.Record{Audit: &v}); err != nil {
-			return err
-		}
+		return emit(storage.Record{Event: &v})
+	}); err != nil {
+		return err
 	}
-	return ctx.Err()
+	return retired(math.MaxUint64)
 }
 
 // Import implements storage.Importer. It reads the whole dump once to check
