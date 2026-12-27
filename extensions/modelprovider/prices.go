@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -124,29 +125,43 @@ func (p *ModelPrice) At(prompt int64, at time.Time) Rate {
 	return out
 }
 
-// Throughout is the rate of every request of up to so many prompt tokens made
-// between two times, and false when they needn't all have had the same.
-func (p *ModelPrice) Throughout(prompt int64, from, to time.Time) (Rate, bool) {
-	sizes, timed := []int64{0}, false
+// Between is the least and the most each part of a request could be charged at,
+// of those with so many prompt tokens, from least to most, made between two times.
+// They are the same when every such request has the one rate.
+func (p *ModelPrice) Between(least, most int64, from, to time.Time) (low, high Rate) {
+	sizes, timed := []int64{least}, false
 	for _, o := range p.overrides {
-		if o.over != nil && *o.over < prompt {
+		if o.over != nil && *o.over >= least && *o.over < most {
 			sizes = append(sizes, *o.over+1)
 		}
 		timed = timed || o.timed()
 	}
-	first := p.At(0, from)
+	// Prices come round again each week.
+	if week := 7 * 24 * time.Hour; to.Sub(from) > week {
+		to = from.Add(week)
+	}
+	low = p.At(least, from)
+	high = low
 	for at := from; ; at = at.Truncate(time.Minute).Add(time.Minute) {
 		if at.After(to) {
 			at = to
 		}
 		for _, n := range sizes {
-			if p.At(n, at) != first {
-				return Rate{}, false
-			}
+			r := p.At(n, at)
+			low, high = low.with(r, math.Min), high.with(r, math.Max)
 		}
 		if !timed || !at.Before(to) {
-			return first, true
+			return low, high
 		}
+	}
+}
+
+// with is r with each price the one pick chooses of its own and o's.
+func (r Rate) with(o Rate, pick func(a, b float64) float64) Rate {
+	return Rate{
+		Input: pick(r.Input, o.Input), Output: pick(r.Output, o.Output), CacheRead: pick(r.CacheRead, o.CacheRead),
+		CacheWrite: pick(r.CacheWrite, o.CacheWrite), CacheWrite1h: pick(r.CacheWrite1h, o.CacheWrite1h),
+		Search: pick(r.Search, o.Search), Searches: r.Searches && o.Searches,
 	}
 }
 

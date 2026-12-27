@@ -156,9 +156,11 @@ type parsed struct {
 	Refusal   string
 	Permanent bool
 	Totals    *Totals
-	// uses is what the turn used of each model, and Price whose prices Cost is
-	// worked out from (extension.AttributionPrice).
+	// uses is what the turn used of each model, calls the requests its output
+	// has, and Price whose prices Cost is worked out from
+	// (extension.AttributionPrice).
 	uses  map[string]modelUse
+	calls []modelCall
 	Price string
 }
 
@@ -403,7 +405,7 @@ func parse(stdout, stderr string, code *int, structured bool, now time.Time) par
 		p.Text = s
 	}
 	models := modelTokens(r.ModelUsage)
-	p.uses = modelUses(r.ModelUsage)
+	p.uses, p.calls = modelUses(r.ModelUsage), outputCalls(stdout)
 	if r.SessionID != "" {
 		p.Totals = &Totals{Session: r.SessionID, Cost: r.TotalCostUSD, Models: models, Detail: details(p.uses)}
 	}

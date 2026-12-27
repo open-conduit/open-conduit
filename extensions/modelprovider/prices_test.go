@@ -106,9 +106,19 @@ func TestPriceOfARequest(t *testing.T) {
 		{"into one", flash, 1, at(21, 30), at(22, 0), false},
 		{"the same all along", glm, 1 << 40, at(0, 0), at(90, 0), true},
 	} {
-		if _, ok := c.price.Throughout(c.prompt, c.from, c.to); ok != c.want {
-			t.Errorf("%s: one rate %v, want %v", c.name, ok, c.want)
+		if low, high := c.price.Between(0, c.prompt, c.from, c.to); (low == high) != c.want {
+			t.Errorf("%s: from %+v to %+v, want one rate %v", c.name, low, high, c.want)
 		}
+	}
+	if low, high := haiku.Between(0, 100_001, at(0, 0), at(0, 0)); low != haiku.At(0, at(0, 0)) || high != haiku.At(100_001, at(0, 0)) {
+		t.Errorf("requests of any size are charged from %+v to %+v", low, high)
+	}
+	if low, high := haiku.Between(150_000, 150_000, at(0, 0), at(9, 0)); low != high || low != haiku.At(150_000, at(0, 0)) {
+		t.Errorf("a request of a known size is charged from %+v to %+v", low, high)
+	}
+	// A clock that was never set mustn't have every minute since looked at.
+	if low, high := flash.Between(1, 1, time.Time{}, at(0, 0)); low.Input != 1e-7 || high.Input != 3e-7 {
+		t.Errorf("at any time, a request is charged from %g to %g", low.Input, high.Input)
 	}
 }
 

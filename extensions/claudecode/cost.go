@@ -2,13 +2,17 @@ package claudecode
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -115,11 +119,13 @@ func usesSince(uses map[string]modelUse, prev *Totals) map[string]modelUse {
 }
 
 // modelCall is one request a turn made. ended is when its answer was written, as
-// near as the transcript has to when it was made.
+// near as there is to when it was made, zero when that isn't known.
 type modelCall struct {
-	model string
-	ended time.Time
+	id, model string
+	ended     time.Time
 	modelUse
+	// Partial says how much it put out isn't known, and Output has none of it.
+	Partial bool
 }
 
 // less is u without what calls used, false when they used more than it.
@@ -132,59 +138,83 @@ func (u modelUse) less(calls []modelCall) (modelUse, bool) {
 		} else {
 			u.Write1h = nil
 		}
+		// After each, so that no sum of them overflows.
+		if u.Input < 0 || u.Output < 0 || u.CacheRead < 0 || u.CacheCreation < 0 || u.Write1h != nil && (*u.Write1h < 0 || *u.Write1h > u.CacheCreation) {
+			return u, false
+		}
 	}
-	return u, u.Input >= 0 && u.Output >= 0 && u.CacheRead >= 0 && u.CacheCreation >= 0 && (u.Write1h == nil || *u.Write1h >= 0 && *u.Write1h <= u.CacheCreation)
+	return u, true
 }
 
-// at is what u costs at a rate, false when that can't be told.
-func (u modelUse) at(r modelprovider.Rate) (float64, bool) {
-	if u.Unsure || u.Searches > 0 && !r.Searches {
-		return 0, false
+// span is the least and the most something can have cost, the same when what it
+// cost is known.
+type span struct{ least, most float64 }
+
+func (s span) known() bool { return s.least == s.most }
+
+// between is what u costs at rates from low to high, false when the provider
+// names no price for a part of it, or how much of that part there was can't be
+// told.
+func (u modelUse) between(low, high modelprovider.Rate) (span, bool) {
+	if u.Unsure || u.Searches > 0 && !low.Searches {
+		return span{}, false
 	}
 	var long int64
-	switch {
-	case u.Write1h != nil:
+	if u.Write1h != nil {
 		long = min(*u.Write1h, u.CacheCreation)
-	case u.CacheCreation > 0 && r.CacheWrite != r.CacheWrite1h:
-		return 0, false
+	} else {
+		// Any of them may have been kept for the hour.
+		low.CacheWrite, high.CacheWrite = min(low.CacheWrite, low.CacheWrite1h), max(high.CacheWrite, high.CacheWrite1h)
 	}
-	return float64(u.Input)*r.Input + float64(u.Output)*r.Output + float64(u.CacheRead)*r.CacheRead +
-		float64(u.CacheCreation-long)*r.CacheWrite + float64(long)*r.CacheWrite1h + float64(u.Searches)*r.Search, true
+	at := func(r modelprovider.Rate) float64 {
+		return float64(u.Input)*r.Input + float64(u.Output)*r.Output + float64(u.CacheRead)*r.CacheRead +
+			float64(u.CacheCreation-long)*r.CacheWrite + float64(long)*r.CacheWrite1h + float64(u.Searches)*r.Search
+	}
+	return span{at(low), at(high)}, true
 }
 
-// priced is what u costs at a provider's price, between two times, false when
-// that can't be told. A price can depend on the size of each request, its time of
-// day or how long it had its input cached for. calls, read only when the whole
-// can't be priced as one, are the requests there is a record of; the rest, such as a compaction, is priced when every request it could be made
-// of has the one rate.
-func priced(p *modelprovider.ModelPrice, u modelUse, calls func() []modelCall, from, to time.Time) (float64, bool) {
-	if r, ok := p.Throughout(u.prompt(), from, to); ok {
-		if cost, ok := u.at(r); ok {
-			return cost, true
+// priced is what u costs at a provider's price, between two times, false when it
+// has none. A price can depend on the size of each request, its time of day or how
+// long it had its input cached for. calls are the requests there is a record of,
+// and are left out when they don't fit in u. The rest could have been requests of
+// any size up to all of it.
+func priced(p *modelprovider.ModelPrice, u modelUse, calls []modelCall, from, to time.Time) (span, bool) {
+	rest, fits := u.less(calls)
+	if !fits {
+		rest, calls = u, nil
+	}
+	var sum span
+	// The rates of the output that calls' own figures leave over.
+	var every, partial []float64
+	for _, c := range calls {
+		began, ended := c.ended, c.ended
+		if ended.IsZero() {
+			began, ended = from, to
 		}
-	}
-	made := calls()
-	rest, ok := u.less(made)
-	if !ok {
-		return 0, false
-	}
-	sum := 0.0
-	for _, c := range made {
-		cost, ok := c.modelUse.at(p.At(c.prompt(), c.ended))
+		low, high := p.Between(c.prompt(), c.prompt(), began, ended)
+		cost, ok := c.between(low, high)
 		if !ok {
-			return 0, false
+			return span{}, false
 		}
-		sum += cost
-	}
-	r, ok := p.Throughout(rest.prompt(), from, to)
-	if !ok {
-		if rest.Tokens != (Tokens{}) {
-			return 0, false
+		sum.least, sum.most = sum.least+cost.least, sum.most+cost.most
+		every = append(every, low.Output, high.Output)
+		if c.Partial {
+			partial = append(partial, low.Output, high.Output)
 		}
-		r = p.At(0, from)
 	}
-	cost, ok := rest.at(r)
-	return sum + cost, ok
+	low, high := p.Between(0, rest.prompt(), from, to)
+	switch {
+	case rest.prompt() > 0:
+		partial = append(partial, low.Output, high.Output)
+	case len(partial) == 0:
+		// No request but these, so one of them put out more than it says.
+		partial = every
+	}
+	if len(partial) > 0 {
+		low.Output, high.Output = slices.Min(partial), slices.Max(partial)
+	}
+	cost, ok := rest.between(low, high)
+	return span{sum.least + cost.least, sum.most + cost.most}, ok
 }
 
 // cost is what a turn cost, nil when it can't be told, and whose prices say so
@@ -202,36 +232,47 @@ func (turn turnRecord) cost(p parsed, prices *modelprovider.PriceList, ended tim
 		}
 		return p.Cost, extension.PriceAgent
 	}
-	var all []modelCall
-	read := false
-	sum, whose := 0.0, extension.PriceProvider
+	transcript := sync.OnceValue(func() []modelCall { return readCalls(turn.Transcripts, turn.StartedAt) })
+	sum, agents, most := 0.0, false, false
 	for model, u := range p.uses {
+		var cost span
+		ok := false
 		if price := prices.Model(model); price != nil {
-			calls := func() []modelCall {
-				if !read {
-					all, read = readCalls(turn.Transcripts, turn.StartedAt), true
-				}
-				var out []modelCall
-				for _, c := range all {
-					// The provider may answer with a fuller name than it was asked
-					// for. In a turn on one model, every request was to that one.
-					if len(p.uses) == 1 || c.model == model || prices.Model(c.model) == price {
-						out = append(out, c)
+			// The provider may answer with a fuller name than it was asked for. In a
+			// turn on one model, every request was to that one.
+			others := func(c modelCall) bool {
+				return len(p.uses) > 1 && c.model != model && prices.Model(c.model) != price
+			}
+			own := func(calls []modelCall) []modelCall { return slices.DeleteFunc(slices.Clone(calls), others) }
+			cost, ok = priced(price, u, nil, turn.StartedAt, ended)
+			if ok && !cost.known() {
+				calls := own(p.calls)
+				if cost, ok = priced(price, u, calls, turn.StartedAt, ended); ok && !cost.known() {
+					calls = filled(calls, own(transcript()))
+					if _, fits := u.less(calls); fits {
+						cost, ok = priced(price, u, calls, turn.StartedAt, ended)
 					}
 				}
-				return out
-			}
-			if cost, ok := priced(price, u, calls, turn.StartedAt, ended); ok {
-				sum += cost
-				continue
 			}
 		}
-		if !turn.knows(model, u) || u.Cost == nil {
+		switch {
+		case ok && cost.known():
+			sum += cost.most
+		case turn.knows(model, u) && u.Cost != nil:
+			sum, agents = sum+*u.Cost, true
+		case ok:
+			sum, most = sum+cost.most, true
+		default:
 			return nil, ""
 		}
-		sum, whose = sum+*u.Cost, extension.PriceAgent
 	}
-	return &sum, whose
+	switch {
+	case most:
+		return &sum, extension.PriceProviderMax
+	case agents:
+		return &sum, extension.PriceAgent
+	}
+	return &sum, extension.PriceProvider
 }
 
 // knows says whether claude knows what u's model costs. A version that doesn't
@@ -268,14 +309,67 @@ const (
 
 var errEnough = errors.New("enough transcripts")
 
+// Where a turn's requests are found. claude's output has nearly all of them, each
+// with its prompt tokens and its time, and with what it put out only as it was when
+// it began. It can leave out a subagent's last request, which that one's transcript
+// has. The transcripts have each request's whole output. A compaction is in neither.
+//
+// The output is the host's own record, and the agent can't write to it. It can
+// write to the transcript, and what a turn cost counts against its budget. So the
+// transcript only adds to what the output says, and only when all it says fits in
+// the totals claude gave. A line that doesn't fit leaves the turn at the most it
+// can have cost, never at nothing. One made to fit can still give output, and the
+// requests the output leaves out, a cheaper of the provider's own rates.
+
+// outputCalls is the requests in a turn's output.
+func outputCalls(stdout string) []modelCall {
+	var out []modelCall
+	at := map[string]int{}
+	for line := range strings.Lines(stdout) {
+		if !strings.Contains(line, `"usage"`) {
+			continue
+		}
+		c, ok := callOf([]byte(line))
+		if !ok {
+			continue
+		}
+		c.Output, c.Partial = 0, true
+		if i, seen := at[c.id]; seen {
+			out[i] = c
+			continue
+		}
+		at[c.id] = len(out)
+		out = append(out, c)
+	}
+	return out
+}
+
+// filled is calls with what a transcript adds to them.
+func filled(calls, transcript []modelCall) []modelCall {
+	said := make(map[string]modelCall, len(transcript))
+	for _, c := range transcript {
+		said[c.id] = c
+	}
+	had := make(map[string]bool, len(calls))
+	out := make([]modelCall, 0, max(len(calls), len(transcript)))
+	for _, c := range calls {
+		had[c.id] = true
+		if s, ok := said[c.id]; ok && s.Input == c.Input && s.CacheRead == c.CacheRead && s.CacheCreation == c.CacheCreation {
+			c.Output, c.Partial = s.Output, false
+		}
+		out = append(out, c)
+	}
+	for _, c := range transcript {
+		if !had[c.id] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // readCalls reads the requests made since a time from a session's transcript, at
 // one of paths, and its subagents', kept in a directory beside it that has the
-// session's name. The output of a turn has them too, but with each one's output
-// tokens as they were when it began.
-//
-// The agent can write to these files. What they say only splits up a use that
-// claude reported itself, so they can't make a turn cost less than all of it
-// would at the lowest rate.
+// session's name.
 func readCalls(paths []string, since time.Time) []modelCall {
 	calls := map[string]modelCall{}
 	for _, path := range paths {
@@ -294,11 +388,9 @@ func readCalls(paths []string, since time.Time) []modelCall {
 			return nil
 		})
 	}
-	out := make([]modelCall, 0, len(calls))
-	for _, c := range calls {
-		out = append(out, c)
-	}
-	return out
+	return slices.SortedFunc(maps.Values(calls), func(a, b modelCall) int {
+		return cmp.Or(a.ended.Compare(b.ended), strings.Compare(a.id, b.id))
+	})
 }
 
 func readTranscript(path string, since time.Time, calls map[string]modelCall) {
@@ -312,11 +404,11 @@ func readTranscript(path string, since time.Time, calls map[string]modelCall) {
 	}
 	for r := bufio.NewReader(io.LimitReader(f, maxTranscript)); ; {
 		line, err := r.ReadBytes('\n')
-		if id, c, ok := callOf(line); ok && !c.ended.Before(since) {
+		if c, ok := callOf(line); ok && !c.ended.Before(since) {
 			// A message has a line for each of its blocks, and the ones written
 			// before it ended have fewer tokens.
-			if was, seen := calls[id]; !seen || c.Output >= was.Output {
-				calls[id] = c
+			if was, seen := calls[c.id]; !seen || c.Output >= was.Output {
+				calls[c.id] = c
 			}
 		}
 		if err != nil {
@@ -325,8 +417,8 @@ func readTranscript(path string, since time.Time, calls map[string]modelCall) {
 	}
 }
 
-// callOf reads the request a line of a transcript is of, with its message's ID.
-func callOf(line []byte) (string, modelCall, bool) {
+// callOf reads the request a line of claude's output or a transcript is of.
+func callOf(line []byte) (modelCall, bool) {
 	var m struct {
 		Type    string    `json:"type"`
 		At      time.Time `json:"timestamp"`
@@ -345,16 +437,21 @@ func callOf(line []byte) (string, modelCall, bool) {
 		} `json:"message"`
 	}
 	if json.Unmarshal(line, &m) != nil || m.Type != "assistant" || m.Message.ID == "" || m.Message.Usage == nil {
-		return "", modelCall{}, false
+		return modelCall{}, false
 	}
 	u := m.Message.Usage
-	c := modelCall{model: m.Message.Model, ended: m.At, modelUse: modelUse{Tokens: Tokens{Input: u.Input, Output: u.Output, CacheRead: u.Read, CacheCreation: u.Write}}}
+	c := modelCall{id: m.Message.ID, model: m.Message.Model, ended: m.At, modelUse: modelUse{Tokens: Tokens{Input: u.Input, Output: u.Output, CacheRead: u.Read, CacheCreation: u.Write}}}
 	if u.Creation != nil {
 		c.Write1h = u.Creation.Hour
 	} else if u.Write == 0 {
 		c.Write1h = new(int64)
 	}
-	return m.Message.ID, c, true
+	// A message claude wrote itself has no prompt, and no request less than none.
+	hour := int64(0)
+	if c.Write1h != nil {
+		hour = *c.Write1h
+	}
+	return c, min(c.Input, c.Output, c.CacheRead, c.CacheCreation, hour) >= 0 && max(c.Input, c.CacheRead, c.CacheCreation) > 0
 }
 
 // providerPrices is what the provider of a finished turn lists, nil when it has

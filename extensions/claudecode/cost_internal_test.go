@@ -44,14 +44,16 @@ func resultOf(models map[string]spent) string {
 	return string(b)
 }
 
-// message is a line of a session's transcript.
+// message is a line of a session's transcript, or of claude's output.
 func message(id, model string, at time.Time, in, out, read, write, hour int) string {
 	return fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":%q,"model":%q,"usage":{"input_tokens":%d,"output_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d,"cache_creation":{"ephemeral_1h_input_tokens":%d,"ephemeral_5m_input_tokens":%d}}}}`+"\n", at.Format(time.RFC3339Nano), id, model, in, out, read, write, hour, write-hour)
 }
 
 // TestCostOfATurn (#1949): a turn on another provider's model costs what the
 // provider lists for its tokens, claude's figure stands only for a model it knows,
-// and what neither can price has no cost rather than a guess.
+// and what neither can price has no cost rather than a guess. The agent can write
+// to the transcript, so nothing it puts there leaves a turn with no cost, or makes
+// a request that claude's output has smaller than it was.
 func TestCostOfATurn(t *testing.T) {
 	prices, err := modelprovider.ParsePrices([]byte(testPrices))
 	if err != nil {
@@ -68,6 +70,16 @@ func TestCostOfATurn(t *testing.T) {
 	}
 	calls := strings.Join(small, "") + message("last", haiku, began.Add(2*time.Minute), 100_000, 1, 0, 1000, 600) + message("last", haiku, began.Add(2*time.Minute), 100_000, 2000, 0, 1000, 600)
 	const tiered = 1_200_000*1e-8 + 12_000*5e-7 + 100_000*5e-7 + 2000*2.5e-6 + 400*6.25e-7 + 600*1e-6
+	// The same in claude's output, which has what each put out only as it began.
+	var output string
+	for i := range 12 {
+		output += message(fmt.Sprint("m", i), haiku, began.Add(time.Minute), 0, 1, 100_000, 0, 0)
+	}
+	output += message("last", haiku, began.Add(2*time.Minute), 100_000, 1, 0, 1000, 600)
+	// All of it at the dearer rate, and only what was put out at it.
+	const dearest = 100_000*5e-7 + 14_000*2.5e-6 + 1_200_000*5e-8 + 400*6.25e-7 + 600*1e-6
+	const dearOut = tiered + 12_000*2e-6
+	compacted := with(guess, func(s *spent) { s.in += 150_000; s.out += 500 })
 	none := -1.0
 	for _, c := range []struct {
 		name       string
@@ -75,6 +87,7 @@ func TestCostOfATurn(t *testing.T) {
 		unlisted   bool
 		models     map[string]spent
 		prev       map[string]spent
+		output     string
 		transcript string
 		subagent   string
 		ended      time.Duration
@@ -88,15 +101,28 @@ func TestCostOfATurn(t *testing.T) {
 		{name: "each request at its own rate", models: map[string]spent{haiku: guess}, transcript: calls, want: tiered, whose: "provider"},
 		{name: "a subagent's requests too", models: map[string]spent{haiku: guess}, transcript: strings.Join(small[:5], ""), subagent: strings.TrimPrefix(calls, strings.Join(small[:5], "")), want: tiered, whose: "provider"},
 		{name: "a small request the transcript lacks", models: map[string]spent{haiku: with(guess, func(s *spent) { s.in += 500; s.out += 20 })}, transcript: calls, want: tiered + 500*1e-7 + 20*5e-7, whose: "provider"},
-		{name: "requests of unknown size", models: map[string]spent{haiku: guess}, want: none},
-		{name: "a large request the transcript lacks", models: map[string]spent{haiku: guess}, transcript: strings.Join(small[:3], ""), want: none},
-		{name: "a transcript with more than was used", models: map[string]spent{haiku: guess}, transcript: calls + message("forged", haiku, began.Add(time.Minute), 0, 0, 1, 0, 0), want: none},
+		{name: "requests of unknown size", models: map[string]spent{haiku: guess}, want: dearest, whose: "provider-max"},
+		{name: "a large request the transcript lacks", models: map[string]spent{haiku: guess}, transcript: strings.Join(small[:3], ""), want: dearest - 300_000*4e-8 - 3000*2e-6, whose: "provider-max"},
+		{name: "requests in claude's output", models: map[string]spent{haiku: guess}, output: output, transcript: calls, want: tiered, whose: "provider"},
+		{name: "no transcript", models: map[string]spent{haiku: guess}, output: output, want: dearOut, whose: "provider-max"},
+		{name: "every request at the dearer rate, and no transcript", models: map[string]spent{haiku: {in: 120_000, out: 900, cost: 0.9, basis: "unknown"}}, output: message("m", haiku, began, 120_000, 1, 0, 0, 0), want: 120_000*5e-7 + 900*2.5e-6, whose: "provider"},
+		{name: "a compaction, which only the totals have", models: map[string]spent{haiku: compacted}, output: output, transcript: calls, want: tiered + 150_000*5e-7 + 500*2.5e-6, whose: "provider-max"},
+		{name: "a subagent's last request, which only its transcript has", models: map[string]spent{haiku: compacted}, output: output, transcript: calls, subagent: message("sub", haiku, began.Add(time.Minute), 150_000, 500, 0, 0, 0), want: tiered + 150_000*5e-7 + 500*2.5e-6, whose: "provider"},
+		{name: "a forged request, more than was used", models: map[string]spent{haiku: guess}, output: output, transcript: calls + message("forged", haiku, began.Add(time.Minute), 0, 0, 1, 0, 0), want: dearOut, whose: "provider-max"},
+		{name: "a forged request and no others to go by", models: map[string]spent{haiku: guess}, transcript: calls + message("forged", haiku, began.Add(time.Minute), 0, 0, 1, 0, 0), want: dearest, whose: "provider-max"},
+		{name: "a forged request that used less than nothing", models: map[string]spent{haiku: guess}, output: output, transcript: calls + message("forged", haiku, began.Add(time.Minute), -5_000_000, -5_000_000, 200_000, 0, 0), want: tiered, whose: "provider"},
+		{name: "forged sums that overflow", models: map[string]spent{haiku: guess}, output: output, transcript: calls + message("a", haiku, began, math.MaxInt64, 0, 0, 0, 0) + message("b", haiku, began, math.MaxInt64, 0, 0, 0, 0) + message("c", haiku, began, 2, 0, 0, 0, 0), want: dearOut, whose: "provider-max"},
+		{name: "a large request forged as small ones", models: map[string]spent{haiku: guess}, output: output, transcript: strings.Join(small, "") + message("last", haiku, began.Add(3*time.Minute), 1, 2000, 0, 0, 0) + message("x", haiku, began, 99_999, 0, 0, 0, 0) + message("y", haiku, began, 0, 0, 0, 1000, 600), want: dearOut, whose: "provider-max"},
+		{name: "a request forged to have put out less", models: map[string]spent{haiku: guess}, output: output, transcript: calls + message("last", haiku, began.Add(2*time.Minute), 100_000, 1, 0, 1000, 600), want: tiered, whose: "provider"},
+		{name: "requests forged to have put nothing out", models: map[string]spent{haiku: guess}, output: output, transcript: strings.ReplaceAll(output, `"output_tokens":1,`, `"output_tokens":0,`), want: tiered + 12_000*2e-6, whose: "provider-max"},
 		{name: "claude's own figure when the requests' sizes aren't known", models: map[string]spent{haiku: with(guess, func(s *spent) { s.cost, s.canonical, s.basis = 0.14585, "claude-haiku-5-5", "list" })}, want: 0.14585, whose: "agent"},
 		{name: "an earlier turn's requests aren't this one's", models: map[string]spent{haiku: guess}, transcript: message("before", haiku, began.Add(-time.Minute), 1, 1, 1, 0, 0) + calls, want: tiered, whose: "provider"},
 		{name: "before noon and after it", models: map[string]spent{"noon/model": {in: 30, out: 3, cost: 0.9, basis: "unknown"}}, ended: 4 * time.Hour,
 			transcript: message("am", "noon/model", began.Add(time.Hour), 10, 1, 0, 0, 0) + message("pm", "noon/model", began.Add(210*time.Minute), 20, 2, 0, 0, 0), want: 11e-6 + 44e-6, whose: "provider"},
 		{name: "cache writes only the transcript splits up", models: map[string]spent{haiku: {write: 1000, cost: 0.9, old: true}}, transcript: message("m", haiku, began, 0, 0, 0, 1000, 600), want: 400*1.25e-7 + 600*2e-7, whose: "provider"},
-		{name: "cache writes nothing splits up", models: map[string]spent{haiku: {write: 1000, cost: 0.9, old: true}}, want: none},
+		{name: "cache writes nothing splits up", models: map[string]spent{haiku: {write: 1000, cost: 0.9, old: true}}, want: 1000 * 2e-7, whose: "provider-max"},
+		{name: "before noon or after it", models: map[string]spent{"noon/model": {in: 30, out: 3, cost: 0.9, basis: "unknown"}}, ended: 4 * time.Hour, want: 66e-6, whose: "provider-max"},
+		{name: "one at each's price, and one at most", models: map[string]spent{haiku: guess, "claude-haiku-5-5": {in: 10, cost: 0.25, canonical: "claude-haiku-5-5", basis: "list"}}, want: dearest + 0.25, whose: "provider-max"},
 		{name: "a model the provider doesn't list", models: map[string]spent{"qwen/new": {in: 10, cost: 0.9, basis: "unknown"}}, want: none},
 		{name: "one model priced and one not", models: map[string]spent{"z-ai/glm-5.4": {in: 10, cost: 0.9, basis: "unknown"}, "qwen/new": {in: 10, cost: 0.9, basis: "unknown"}}, want: none},
 		{name: "one at each's price", models: map[string]spent{"z-ai/glm-5.4": {in: 1000, cost: 0.9, basis: "unknown"}, "claude-haiku-5-5": {in: 10, cost: 0.25, canonical: "claude-haiku-5-5", basis: "list"}}, want: 0.0014 + 0.25, whose: "agent"},
@@ -111,7 +137,7 @@ func TestCostOfATurn(t *testing.T) {
 		{name: "nothing used", models: nil, want: 0, whose: "agent"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p := parse(resultOf(c.models), "", nil, false, began)
+			p := parse(c.output+resultOf(c.models), "", nil, false, began)
 			if c.prev != nil {
 				before := parse(resultOf(c.prev), "", nil, false, began).Totals
 				for _, s := range c.prev {

@@ -80,8 +80,9 @@ type Total struct {
 	Metered, Plan, Unknown Money
 	// Unpriced is how many of the turns on a key gave no cost, and NoCost how many
 	// of them all. Guessed is how many had one that was a guess, which is left out
-	// (guessed.go).
-	Unpriced, NoCost, Guessed int
+	// (guessed.go), and AtMost how many had one that is the most it can have been
+	// (extension.PriceProviderMax).
+	Unpriced, NoCost, Guessed, AtMost int
 }
 
 func (t *Total) add(o Total) {
@@ -95,6 +96,7 @@ func (t *Total) add(o Total) {
 	t.Unpriced += o.Unpriced
 	t.NoCost += o.NoCost
 	t.Guessed += o.Guessed
+	t.AtMost += o.AtMost
 }
 
 // Row is a model's total, or that of all of them.
@@ -276,8 +278,11 @@ func totalOf(executor string, attribution map[string]string, turns int, amounts 
 	if guess {
 		usd, priced, t.Guessed = 0, false, turns
 	}
-	if !priced {
+	switch {
+	case !priced:
 		t.NoCost = turns
+	case attribution[extension.AttributionPrice] == extension.PriceProviderMax:
+		t.AtMost = turns
 	}
 	cost := Money{USD: usd, Reported: priced}
 	switch attribution[extension.AttributionBilling] {
@@ -322,6 +327,13 @@ func (r Report) Notes() []string {
 			turns = "turn"
 		}
 		out = append(out, fmt.Sprintf("%d %s on a key gave no price, so you pay more than the figure under %s.", n, turns, MeteredLabel))
+	}
+	if n := r.Total.AtMost; n > 0 {
+		turns, their := "turns", "their"
+		if n == 1 {
+			turns, their = "turn", "its"
+		}
+		out = append(out, fmt.Sprintf("The cost of %d %s is the most it can have been: the provider's price depends on a request's size or time, and that isn't known for all of %s requests.", n, turns, their))
 	}
 	if note := r.guessedNote(); note != "" {
 		out = append(out, note)

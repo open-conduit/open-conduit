@@ -142,9 +142,11 @@ const (
 	BillingMetered = "metered"
 	// PriceProvider is a cost worked out from the tokens at the prices the model's
 	// provider lists, and PriceAgent one at the prices the agent itself knows the
-	// models by.
-	PriceProvider = "provider"
-	PriceAgent    = "agent"
+	// models by. PriceProviderMax is the most the provider's list allows, where its
+	// price depends on something about a request that isn't known.
+	PriceProvider    = "provider"
+	PriceProviderMax = "provider-max"
+	PriceAgent       = "agent"
 )
 
 // Attribute records what did a usage's work under key, leaving out a value that

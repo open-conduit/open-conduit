@@ -56,6 +56,16 @@ func TestGuessedCostsAreLeftOut(t *testing.T) {
 	}
 }
 
+// TestCostAtMostIsSaid (#1949): a cost that is the most a turn can have come to is
+// in the figures, and the report says how many there are.
+func TestCostAtMostIsSaid(t *testing.T) {
+	const haiku = "anthropic/claude-haiku-5.5"
+	r := New(client.UsageReport{Days: []client.UsageDay{claudeDay("2026-12-04", haiku, "provider-max", 2, 1), claudeDay("2026-12-05", haiku, "provider", 1, 2)}}, false)
+	if notes := r.Notes(); r.Total.Metered.String() != "$3.00" || r.Total.AtMost != 2 || len(notes) != 1 || !strings.HasPrefix(notes[0], "The cost of 2 turns is the most it can have been") {
+		t.Errorf("%s, %d at most, with notes %q", r.Total.Metered, r.Total.AtMost, notes)
+	}
+}
+
 func TestDayRanges(t *testing.T) {
 	var odd []string
 	for d := 1; d <= 29; d += 2 {

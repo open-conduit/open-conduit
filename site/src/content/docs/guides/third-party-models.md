@@ -88,7 +88,8 @@ Claude Code guesses the price of a model it doesn't know, so Open Conduit doesn'
 
 - **OpenRouter** lists its prices, so its models have a cost, including those whose price depends on the size of a request or the time of day. It is the list price: what you pay can differ when OpenRouter picks another host for the model.
 - **LiteLLM and Ollama** list none there. A turn has a cost only on a Claude model that Claude Code knows, at Anthropic's prices.
-- **Everything else has no cost**, such as a name with a routing suffix (`:nitro`) or a turn whose requests can't be told apart when their size sets the price. `open-conduit spend` counts those turns, and [a budget in `usd` adds nothing for them](../budgets/#turns-with-no-cost).
+- **Some costs are the most a turn can have come to.** When the price depends on a request's size or time and that isn't known, as it isn't when Claude Code compacts a session, those tokens are counted at the highest price they could have had. `open-conduit spend` says how many turns that is.
+- **Everything else has no cost**, such as a name with a routing suffix (`:nitro`). `open-conduit spend` counts those turns, and [a budget in `usd` adds nothing for them](../budgets/#turns-with-no-cost).
 
 ## Codex
 
