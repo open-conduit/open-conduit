@@ -90,28 +90,30 @@ const (
 
 // ParseConfig reads and checks an issuer config: an issuer URL, an
 // audience, https URLs (http only to a loopback address), and inline keys
-// that parse.
+// that parse. Its refusal is an *extension.ConfigError naming every field
+// that is wrong.
 func ParseConfig(raw json.RawMessage) (Config, time.Duration, error) {
 	var c Config
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&c); err != nil {
-		return c, 0, fmt.Errorf("the oidc issuer config is not one this package reads: %w", err)
+	if err := extension.DecodeConfig(raw, &c); err != nil {
+		return c, 0, err
 	}
-	if c.Issuer == "" || c.Audience == "" {
-		return c, 0, errors.New("issuer and audience are required")
+	ce := &extension.ConfigError{}
+	if c.Issuer == "" {
+		ce.Add("/issuer", "missing_issuer", "issuer is required: the identity provider's issuer URL")
+	} else if err := checkURL(c.Issuer); err != nil {
+		ce.Add("/issuer", "invalid_url", "issuer "+err.Error())
 	}
-	if err := checkURL(c.Issuer); err != nil {
-		return c, 0, fmt.Errorf("issuer: %w", err)
+	if c.Audience == "" {
+		ce.Add("/audience", "missing_audience", "audience is required: the client ID or API identifier tokens are issued for")
 	}
 	if c.JWKSURL != "" {
 		if err := checkURL(c.JWKSURL); err != nil {
-			return c, 0, fmt.Errorf("jwks_url: %w", err)
+			ce.Add("/jwks_url", "invalid_url", "jwks_url "+err.Error())
 		}
 	}
 	if len(c.Keys) > 0 {
 		if _, err := parseJWKS(c.Keys); err != nil {
-			return c, 0, fmt.Errorf("keys: %w", err)
+			ce.Add("/keys", "invalid_keys", "keys must be a JWKS object with at least one signing key this package reads")
 		}
 	}
 	if c.SubjectClaim == "" {
@@ -124,8 +126,11 @@ func ParseConfig(raw json.RawMessage) (Config, time.Duration, error) {
 	if c.Leeway != "" {
 		var err error
 		if leeway, err = time.ParseDuration(c.Leeway); err != nil || leeway < 0 || leeway > maxLeeway {
-			return c, 0, errors.New("leeway must be a duration from 0s to 5m")
+			ce.Add("/leeway", "out_of_range", "leeway must be a duration from 0s to 5m")
 		}
+	}
+	if err := ce.Err(); err != nil {
+		return c, 0, err
 	}
 	return c, leeway, nil
 }
