@@ -122,10 +122,11 @@ func (d *emailDesk) doctor(name string) string {
 // the config; a message starts Work and the agent's answer arrives in the same
 // conversation of the person's mail client; their reply resumes the same
 // session; an automatic reply, a bounce, a forged message and the daemon's own
-// answer wake nothing, and doctor says why; and a restart loses neither the
-// thread nor the mail that came meanwhile.
+// answer wake nothing, and doctor says why; a restart loses neither the thread
+// nor the mail that came meanwhile; and somebody else who writes in the thread
+// is answered themselves.
 func TestDaemonEmailConversation(t *testing.T) {
-	const support, ana = "support@acme.example", "ana@customer.example"
+	const support, ana, bob = "support@acme.example", "ana@customer.example", "bob@customer.example"
 	d := newEmailDesk(t)
 	d.run()
 	if err := d.mail.PutSpam(support, emailtest.Write(emailtest.Message{From: ana, To: []string{support}, Subject: "Lost", MessageID: "lost@customer.example", Plain: "Anyone?"}), time.Now()); err != nil {
@@ -184,7 +185,9 @@ func TestDaemonEmailConversation(t *testing.T) {
 		t.Fatalf("the reply didn't resume the session: %s", inv)
 	}
 	d.workedTo(2, "email-thread")
-	answer = inbox(2)
+	if answer = inbox(2); !slices.Equal(answer.InReplyTo, []string{"second@customer.example"}) {
+		t.Fatalf("the second answer is in reply to %v", answer.InReplyTo)
+	}
 
 	// None of these wakes the Work, though each is in its thread.
 	away := emailtest.Answer(answer, ana, "away@customer.example", "I'm away.")
@@ -215,7 +218,34 @@ func TestDaemonEmailConversation(t *testing.T) {
 	if again := d.parked(3); again.ID != w.ID {
 		t.Fatalf("after the restart the reply went to %s, not %s", again.ID, w.ID)
 	}
-	inbox(3)
+	answer = inbox(3)
+
+	// Somebody else who writes in the thread is who the next answer is for
+	// (#1962), though the agent names no message.
+	d.mail.AddUser(bob, "test-password")
+	bob1, err := d.mail.Dial(bob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bob1.Close()
+	if err := bob1.Send(emailtest.Answer(answer, bob, "bob@customer.example", "Mine drops too.")); err != nil {
+		t.Fatal(err)
+	}
+	if again := d.parked(4); again.ID != w.ID {
+		t.Fatalf("the second person's message went to %s, not %s", again.ID, w.ID)
+	}
+	d.until("the answer in the second person's mail client", 45*time.Second, func() bool {
+		got, err := bob1.Conversations()
+		if err != nil || len(got) != 1 || len(got[0]) != 1 {
+			return false
+		}
+		answer = got[0][0]
+		return true
+	})
+	if !slices.Equal(answer.To, []string{bob}) || !slices.Equal(answer.InReplyTo, []string{"bob@customer.example"}) || !strings.Contains(answer.Plain, "Answer 4") || !strings.Contains(answer.Plain, "> Mine drops too.") {
+		t.Fatalf("the answer to the second person: %+v", answer)
+	}
+	inbox(3) // and none to the first
 }
 
 // TestDaemonEmailAnEndedThreadIsAnsweredAgain (#1959) is somebody who writes once

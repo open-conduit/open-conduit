@@ -242,3 +242,55 @@ func TestOldMailIsForgotten(t *testing.T) {
 		}
 	}
 }
+
+// A reply that names no message answers the one that led to its turn, to that
+// message's sender and quoting it, whoever began the thread (issue #1962). A
+// turn no message woke goes by the nearest one behind it, or the latest.
+func TestAReplyAnswersTheMessageThatWokeTheTurn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, emailtest.Options{}, nil)
+	first := r.writes(ana, "first", emailtest.Message{Plain: "The total is wrong."})
+	_, a := r.work(first)
+	in := func(text string) emailtest.Message {
+		return emailtest.Message{Subject: "Re: Invoice 42", InReplyTo: []string{"first@customer.example"}, Plain: text}
+	}
+	// wakes resumes the attempt with an Event, as the runtime does: the turn's
+	// trigger is an Event of its own, caused by the one that woke it or, on a
+	// timeout, by the trigger of the turn before.
+	turn := 0
+	wakes := func(by domain.Event) {
+		turn++
+		cause := by.ID
+		if by.Type == "core.wait.timeout" {
+			cause = by.CausationID
+		}
+		woken := domain.Event{ID: domain.ID(fmt.Sprintf("woken-%d", turn)), Type: "core.wait.woken", Source: "core.wait", CausationID: cause}
+		r.store.mu.Lock()
+		defer r.store.mu.Unlock()
+		r.store.events[by.ID], r.store.events[woken.ID] = domain.AcceptedEvent{Event: by}, domain.AcceptedEvent{Event: woken}
+		r.store.waits = append(r.store.waits, domain.Wait{ID: domain.ID(fmt.Sprintf("wait-%d", turn)), WorkID: a.WorkID, ExecutionID: a.ExecutionID,
+			State: domain.WaitWoken, WakeEventID: by.ID, UpdatedAt: r.now().Add(time.Duration(turn) * time.Second)})
+		a.TriggerID = woken.ID
+	}
+	answers := func(when, who, id, quoted string) {
+		t.Helper()
+		r.must(a, OpReply, when, replyInput{Text: "Done."})
+		sent := r.mail.Submitted()
+		m, err := emailtest.Read(sent[len(sent)-1].Raw)
+		if err != nil || !slices.Equal(m.To, []string{who}) || len(m.Cc) != 0 || !slices.Equal(m.InReplyTo, []string{id + "@customer.example"}) || !strings.Contains(m.Plain, "> "+quoted) {
+			t.Fatalf("%s, the answer is %+v %v, want one to %s's %q", when, m, err, who, id)
+		}
+	}
+	answers("on the first turn", ana, "first", "The total is wrong.")
+
+	wakes(r.writes(bob, "bob", in("And where is my refund?")).Event)
+	answers("woken by somebody else", bob, "bob", "And where is my refund?")
+	r.writes(ana, "aside", in("No hurry."))
+	answers("with another message since", bob, "bob", "And where is my refund?")
+
+	wakes(domain.Event{ID: "timeout", Type: "core.wait.timeout", Source: "core.wait", CausationID: a.TriggerID})
+	answers("on a wait's timeout", bob, "bob", "And where is my refund?")
+
+	wakes(domain.Event{ID: "approved", Type: "human.approval.granted", Source: "human"})
+	answers("woken by what no message led to", ana, "aside", "No hurry.")
+}

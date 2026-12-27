@@ -18,7 +18,7 @@ Everything that touches the mail goes through Open Conduit's toolbelt, which alr
 | --- | --- | --- |
 | `email.context` | | the entry's addresses, the thread and the exact `wait` input for it |
 | `email.thread` | `limit`? | the thread's messages, oldest first, each with who wrote it, whether it was heard and the files attached to it |
-| `email.reply` | `text`, `message`? | answer by email, to the sender of the message and everyone else on it (`message` when it isn't the latest you were handed) |
+| `email.reply` | `text`, `message`? | answer by email, to the sender of the message and everyone else on it (`message` when it isn't the one that started this turn, such as one that arrived during it) |
 | `email.file` | `message`, `file_id`, `save_to` | when your toolbelt offers it: save a file attached to a message to a path of yours, to open it |
 | `email.list`, `email.read` | `since`?, `address`?; `message` | when your toolbelt offers them: other mail that arrived for the address, whoever sent it |
 | `email.send` | `to`, `subject`, `text` | when your toolbelt offers it: write to somebody outside this thread whom the operator lets you write to. Their answer doesn't come to you |
