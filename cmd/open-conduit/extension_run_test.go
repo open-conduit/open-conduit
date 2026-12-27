@@ -17,13 +17,21 @@ func printed(t *testing.T, name string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer r.Close()
+	// Read as it is written: a manifest can be more than a pipe holds.
+	var out []byte
+	read := make(chan error, 1)
+	go func() {
+		var err error
+		out, err = io.ReadAll(r)
+		read <- err
+	}()
 	stdout := os.Stdout
 	os.Stdout = w
 	code := runnable[name].Main([]string{"package-manifest"})
 	os.Stdout = stdout
 	_ = w.Close()
-	out, err := io.ReadAll(r)
-	if err != nil || code != 0 {
+	if err = <-read; err != nil || code != 0 {
 		t.Fatalf("%s package-manifest: exit %d %v", name, code, err)
 	}
 	return out
