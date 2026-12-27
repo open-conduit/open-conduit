@@ -321,7 +321,7 @@ type Host struct {
 	Config ConfigHost
 	// Probes are the setup probes other extensions and executors offer
 	// (extension.SetupProbes), by full name ("claude-code.status"), and the
-	// host's own (open-conduit.init, open-conduit.doctor).
+	// host's own (open-conduit.init, open-conduit.doctor, open-conduit.runs).
 	Probes func() map[string]extension.SetupProbe
 }
 

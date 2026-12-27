@@ -884,6 +884,7 @@ func TestProductionSchedulerResultTooDeepFails(t *testing.T) {
 		if x.Outcome == nil || x.Outcome.Kind != domain.OutcomeFailed || x.Outcome.Summary != runtime.UnstorableResultSummary {
 			t.Errorf("outcome %+v", x.Outcome)
 		}
+		requireOrigin(t, tx, x.ID, runtime.OutcomeOrigin{HostSaid: true})
 		return nil
 	}); err != nil {
 		t.Fatal(err)

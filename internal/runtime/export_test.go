@@ -23,6 +23,17 @@ func ForgetInvoke(tx storage.Tx, id domain.ID) error {
 	return putAttemptState(tx, state)
 }
 
+// ForgetOrigin makes an ended attempt look like one an earlier release ended,
+// which didn't record whose its outcome was.
+func ForgetOrigin(tx storage.Tx, id domain.ID) error {
+	state, err := attemptState(tx, id)
+	if err != nil {
+		return err
+	}
+	state.Origin = nil
+	return putAttemptState(tx, state)
+}
+
 // PutLegacyAttemptState records an attempt's state naming its executor, as
 // a release from before attempts recorded it on the Execution did.
 func PutLegacyAttemptState(tx storage.Tx, execution, work domain.ID, executor string) error {

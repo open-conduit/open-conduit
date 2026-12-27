@@ -18,7 +18,7 @@ import (
 
 // setupProbes are the probes a setup session may run besides the setup
 // extension's own, by full name: each package's (provides.probes, through
-// probe.serve), and the host's own init and doctor probes, under
+// probe.serve), and the host's own init, doctor and runs probes, under
 // HostProbeOwner.
 func (d *daemon) setupProbes() map[string]extension.SetupProbe {
 	out := map[string]extension.SetupProbe{}
@@ -35,6 +35,7 @@ func (d *daemon) setupProbes() map[string]extension.SetupProbe {
 	}
 	out[HostProbeOwner+".init"] = d.initProbe()
 	out[HostProbeOwner+".doctor"] = d.doctorProbe()
+	out[HostProbeOwner+".runs"] = d.runsProbe()
 	for name, p := range out {
 		out[name] = d.loggedProbe(name, p)
 	}
@@ -58,7 +59,7 @@ func (d *daemon) loggedProbe(name string, p extension.SetupProbe) extension.Setu
 // hostProbeNames are the full names of setupProbes, offline: the host's
 // and the bundled packages'.
 func hostProbeNames() []string {
-	out := []string{HostProbeOwner + ".init", HostProbeOwner + ".doctor"}
+	out := []string{HostProbeOwner + ".init", HostProbeOwner + ".doctor", HostProbeOwner + ".runs"}
 	found, _ := discoverPackages("", "")
 	for _, f := range found {
 		for _, x := range f.Manifest.Provides.Probes {
@@ -68,8 +69,9 @@ func hostProbeNames() []string {
 	return out
 }
 
-// HostProbeOwner names the host's own probes (open-conduit.init and
-// open-conduit.doctor), so none is named after the extension that runs it.
+// HostProbeOwner names the host's own probes (open-conduit.init,
+// open-conduit.doctor and open-conduit.runs), so none is named after the
+// extension that runs it.
 const HostProbeOwner = "open-conduit"
 
 // initProbe is `init TYPE --dry-run` for a registered setup, with a host

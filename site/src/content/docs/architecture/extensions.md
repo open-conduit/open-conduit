@@ -513,8 +513,8 @@ The store, clock, logger, diagnostics and secrets it gets are scoped to its own 
 - **Setup probes.**
   An extension can run the probes other extensions and executors offer through `extension.SetupProbes` ([setup sessions](../setup-sessions/)).
   Each is a named, read-only check with declared arguments that takes no command line or reference.
-  The host adds two of its own: `open-conduit.init`, a dry run of a setup that never prompts, stores nothing and runs nothing, for every setup but the first-run one, and `open-conduit.doctor`, doctor's checks that need no secret.
-  Those two are named after the host and not after the extension that runs them.
+  The host adds three of its own: `open-conduit.init`, a dry run of a setup that never prompts, stores nothing and runs nothing, for every setup but the first-run one; `open-conduit.doctor`, doctor's checks that need no secret; and `open-conduit.runs`, how recent runs ended.
+  Those three are named after the host and not after the extension that runs them.
 
 [Extension packaging, SDK and certification](../extension-packaging/) (provisional) covers writing, installing and certifying a package.
 
