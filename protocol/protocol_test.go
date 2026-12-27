@@ -714,12 +714,15 @@ func TestOperationInputBounds(t *testing.T) {
 	if protocol.MaxOperationInputBytes+(1<<20) > protocol.MaxMessageBytes {
 		t.Fatalf("a %d-byte input leaves no room for the envelope in a %d-byte message", protocol.MaxOperationInputBytes, protocol.MaxMessageBytes)
 	}
-	// The operation.call a full input becomes fits one framed message.
-	input, _ := json.Marshal(map[string]any{"data": map[string]string{"name": "results.tar.gz", "content_base64": strings.Repeat("A", protocol.MaxOperationInputBytes-(64<<10))}})
+	// The operation.call a full input becomes fits one framed message. Base64 is
+	// sent a byte to a byte, so all but the first of the file's is added to the
+	// size rather than encoded (see sentSize).
+	const file = protocol.MaxOperationInputBytes - (64 << 10)
+	input, _ := json.Marshal(map[string]any{"data": map[string]string{"name": "results.tar.gz", "content_base64": "A"}})
 	params := protocol.OperationParams{Operation: "github.attachment.upload", Authority: protocol.FromAuthority(extension.Authority{ScopeID: "scope", WorkID: domain.ID("work/" + strings.Repeat("w", 64)), ExecutionID: domain.ID("execution/" + strings.Repeat("x", 64)), Operations: []string{"github.attachment.upload", "github.issue.comment"}}), Input: protocol.Payload{Data: input}, RequestID: strings.Repeat("r", 128)}
 	msg, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "operation.call", "params": params})
-	if err != nil || len(msg) >= protocol.MaxMessageBytes {
-		t.Fatalf("an operation.call of a full input is %d bytes, not under the %d-byte message: %v", len(msg), protocol.MaxMessageBytes, err)
+	if size := len(msg) + file - 1; err != nil || size >= protocol.MaxMessageBytes {
+		t.Fatalf("an operation.call of a full input is %d bytes, not under the %d-byte message: %v", size, protocol.MaxMessageBytes, err)
 	}
 }
 
