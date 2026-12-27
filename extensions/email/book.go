@@ -24,7 +24,8 @@ import (
 //	id/<digest>                  the thread a Message-ID belongs to
 //	thread/<thread>              thread
 //	subject/<digest>             the threads of a subject, latest first
-//	once/<digest>                when a message known by a mark was heard
+//	once/<digest>                when a message known by a mark was heard, or its
+//	                             sender told that its run failed (failures.go)
 //	heard/<sender>               when the sender was heard in the last day
 //	told/<sender>                when they were last sent an acknowledgement
 //	pending/<time>/<message>     a message the host has yet to accept
@@ -383,8 +384,8 @@ func (b book) old(tx storage.Tx, history time.Duration, now time.Time) ([]string
 	return keys, nil
 }
 
-// spent reports whether a sender's count or acknowledgement, or that a message
-// was heard, no longer matters.
+// spent reports whether a sender's count or acknowledgement, or what was done
+// once, no longer matters.
 func spent(prefix string, value []byte, now time.Time) bool {
 	if kept, ok := map[string]time.Duration{"told/": day, "once/": threadKept}[prefix]; ok {
 		var at time.Time

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -228,5 +229,126 @@ func TestDaemonEmailOnAPlatform(t *testing.T) {
 	d.until("the platform is asked to send the answer", 30*time.Second, func() bool { return len(p.Sent()) == 1 })
 	if got, err := emailtest.Read(p.Sent()[0].Message); err != nil || got.InReplyTo[0] != "first@customer.example" || !strings.Contains(got.Plain, "Answer 1") {
 		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// TestDaemonEmailFailureReplies (#1876) is somebody writing to an agent that
+// can't run, on the composed daemon over a real IMAP and a real SMTP server.
+// With failure_replies on, each message gets one answer in its thread, in the
+// operator's words: one held for a secret nobody has stored, across a restart,
+// and one whose runs fail until the next try is an hour away. One whose run
+// fails and is tried again a second later gets none. With it off, nothing is
+// ever sent.
+func TestDaemonEmailFailureReplies(t *testing.T) {
+	const support, ana = "support@acme.example", "ana@customer.example"
+	for _, on := range []bool{true, false} {
+		t.Run(map[bool]string{true: "on", false: "off"}[on], func(t *testing.T) {
+			d := newEmailDesk(t)
+			set := func(at string, v any) {
+				t.Helper()
+				b, _ := json.Marshal(v)
+				d.o.must(nil, "config", "set", at, string(b))
+			}
+			set("/settings/secret_store", map[string]any{"scheme": "file"})
+			set("/settings/retry_delays_seconds", []int{1, 3600})
+			set("/scopes/email/secret_refs", map[string]any{"model": "stored:model"})
+			if on {
+				set("/scopes/email/extensions/email/config/failure_replies", map[string]any{"enabled": true, "text": "It broke.", "reasons": map[string]any{"secret_unavailable": "Connect a model first."}})
+			}
+			broken, failed := filepath.Join(d.root, "broken"), filepath.Join(d.root, "failed")
+			set("/scopes/email/bindings/agent", map[string]any{"name": "agent", "executor": "shell", "requires": map[string]any{"toolbelt": "cli"},
+				"operations": []string{"read_context", "declare_outcome", "email.reply"}, "secret_names": []string{"model"},
+				"config": map[string]any{"secret_env": map[string]string{"model": "MODEL_KEY"},
+					"command": `if [ -e '` + broken + `' ] || ! [ -e '` + failed + `' ]; then : > '` + failed + `'; exit 1; fi; os outcome handoff --summary done --request-id done >/dev/null`}})
+			d.run()
+			client, err := d.mail.Dial(ana)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			write := func(subject string) (id string) {
+				t.Helper()
+				if err := client.Send(emailtest.Message{From: ana, To: []string{support}, Subject: subject, MessageID: subject + "@customer.example", Plain: "Can you help?"}); err != nil {
+					t.Fatal(err)
+				}
+				d.until("the Work for "+subject, 60*time.Second, func() bool {
+					page, err := d.c.Works(context.Background(), nil)
+					if err != nil {
+						return false
+					}
+					for _, w := range page.Items {
+						if w.Display != nil && w.Display.Title == subject {
+							id = w.ID
+						}
+					}
+					return id != ""
+				})
+				return id
+			}
+			var want []string
+			told := func() (out []string) {
+				t.Helper()
+				raws, err := d.mail.Inbox(ana)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, raw := range raws {
+					m, err := emailtest.Read(raw)
+					if err != nil {
+						t.Fatal(err)
+					}
+					says, _, _ := strings.Cut(m.Plain, "\r\n")
+					out = append(out, strings.Join(m.InReplyTo, " ")+": "+says)
+				}
+				return out
+			}
+			tells := func(when, answer string) {
+				t.Helper()
+				if on && answer != "" {
+					want = append(want, answer)
+					d.until("the answer, "+when, 60*time.Second, func() bool { return len(told()) >= len(want) })
+				}
+				d.settle()
+				if got := told(); !slices.Equal(got, want) {
+					t.Fatalf("%s: told %q, want %q", when, got, want)
+				}
+			}
+			ran := func(id string, states ...string) {
+				t.Helper()
+				d.until("its runs "+strings.Join(states, ", "), 60*time.Second, func() bool {
+					var got []string
+					for _, r := range d.runsOf(id) {
+						if !r.NoSecret() {
+							got = append(got, r.State)
+						}
+					}
+					slices.Sort(got)
+					return slices.Equal(got, states)
+				})
+			}
+
+			held := write("held")
+			d.waitsFor(held, "model", "")
+			tells("held for a secret", "held@customer.example: Connect a model first.")
+			d.kill()
+			d.start("")
+			d.waitsFor(held, "model", "")
+			tells("after a restart", "")
+			d.putSecret("model", "key-one")
+			ran(held, "failed", "handoff")
+			tells("run once the secret is there", "")
+
+			if err := os.Remove(failed); err != nil {
+				t.Fatal(err)
+			}
+			ran(write("retried"), "failed", "handoff")
+			tells("failed and retried a second later", "")
+
+			if err := os.WriteFile(broken, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ran(write("broken"), "failed", "failed")
+			tells("failed until the next try is an hour away", "broken@customer.example: It broke.")
+		})
 	}
 }
