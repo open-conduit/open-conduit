@@ -60,6 +60,8 @@ TestDaemonDisabledScopeHoldsItsWork 2.04
 TestDaemonDoctorNamesAnEntryThatNeedsARestart 1.84
 TestDaemonDrainAndMove 2.76
 TestDaemonDrainSurvivesTakeover 2.54
+TestDaemonEmailConversation 9.64
+TestDaemonEmailOnAPlatform 3.34
 TestDaemonEntriesFollowAnApply 4.10
 TestDaemonEntryReconcileInterval 7.70
 TestDaemonExtensionPackages 12.15
@@ -87,7 +89,7 @@ TestDaemonIssuesSayTheirAgentStopped 6.88
 TestDaemonJiraFollowsAnIssueOutOfItsJQL 4.53
 TestDaemonJobConcurrency 1.39
 TestDaemonJobParity 6.86
-TestDaemonJobWithALongHistoryWakesItsWait 14.19
+TestDaemonJobWithALongHistoryWakesItsWait 11.40
 TestDaemonKeySpendingLimit 2.20
 TestDaemonKeylessWorkWaitsForAPerson 3.79
 TestDaemonKillDrills 23.65
@@ -132,6 +134,7 @@ TestDaemonSlackFreshStateClaimsNoHistory 2.83
 TestDaemonSlackHTTPEventsAPI 1.00
 TestDaemonSlackKeepsQuietAboutARefusal 3.71
 TestDaemonSlackLearnsThatTheEarlierDaemonIsGone 2.33
+TestDaemonSlackMissingSecret 5.70
 TestDaemonSlackReactsToEveryMessage 4.86
 TestDaemonSlackReadsAThreadTheFirstScanHasNotReached 1.05
 TestDaemonSlackReadsAnOldThreadBeforeAnsweringThere 1.90
@@ -434,6 +437,7 @@ TestGitHubReviewIsDeliveredOnce 0.84
 TestGitHubReviewerBindingWritesAsItsOwnConnection 0.38
 TestGitHubReviewerReadsTheDiffWithoutACheckout 0.35
 TestGitHubReviewerWaitIgnoresConflicts 0.63
+TestGitHubSaysWhichSecretItsAgentWaitsFor 1.81
 TestGitHubStoppedAgentIsNotSpokenOver 0.42
 TestGitHubStoppedNoticeAsksOnlyWhereACommentHelps 0.16
 TestGitHubStoppedNoticeIsDroppedOnceWorkGoesOn 0.26
@@ -461,6 +465,7 @@ TestGitHubWaitOnPRActivityWithoutAnIssue 0.65
 TestGitHubWaitOnPRChecks 2.65
 TestGitHubWaitRecordsGoWithTheirWork 0.62
 TestGitHubWaitingForRoomChangesNothing 0.58
+TestGitHubWaitingNoticeIsLeftOut 1.78
 TestGitHubWaitsReadOneItemOfALargeLog 3.77
 TestGitHubWebhookAndReconcileOverlapDeduplicates 0.16
 TestGitHubWorkIssueBindingMayEditItsOwnPR 0.33
@@ -589,6 +594,7 @@ TestManagementTrustedIssuers 0.09
 TestManagementValidateReadsANewFolderForAdminOnly 0.14
 TestManagementViewerValidatesOnlyActiveIncludes 0.09
 TestManagementWorkQuery 0.20
+TestMissingSecretHoldsWorkUntilItIsStored 12.41
 TestModeWarnings 4.48
 TestNoSleep 2.51
 TestNoSleepRejectsNewSleep 0.00
@@ -769,8 +775,10 @@ TestSlackLostReplyRecoveredWithoutMetadata 0.10
 TestSlackMarkerFromAnotherAppIsABotMessage 0.17
 TestSlackMentionInAnOldThreadTakesOneTurn 1.52
 TestSlackMessageRestartsAThreadWhoseRunFailedPermanently 0.15
+TestSlackMessageWithAFileArrivesOnce 0.46
 TestSlackMessagesFromAnotherWorkspace 0.66
 TestSlackMessagesNameTheirThread 0.40
+TestSlackMissingSecretIsToldOncePerMessage 2.23
 TestSlackMovedEntryTellsTheThreadsItLeft 0.08
 TestSlackMultiDayWaitAcrossRestart 0.65
 TestSlackNoticeStartsAndWakesNothing 0.62
@@ -948,6 +956,7 @@ TestTrackerReopenedTwiceBetweenScans 0.26
 TestTrackerReopeningAnIssueItselfStartsNoWork 4.11
 TestTrackerReopeningByATransitionsName 0.97
 TestTrackerReopeningWhoseMoveFails 1.07
+TestTrackerSaysWhichSecretItsAgentWaitsFor 1.47
 TestTrackerScopeTakesOnlyItsOwnPullRequestsFromGitHub 0.93
 TestTrackerSetupOnGitHubValidatesOffline 13.60
 TestTrackerSetupScopesValidateOffline 5.39
