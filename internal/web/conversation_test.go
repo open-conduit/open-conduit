@@ -30,6 +30,22 @@ const transcript = `"model":"cut off"}
 {"type":"result","subtype":"success","num_turns":4,"duration_ms":61000,"total_cost_usd":0.5}
 `
 
+// A cost the agent worked out at another model's prices isn't shown (#1949).
+func TestConversationShowsNoGuess(t *testing.T) {
+	for models, want := range map[string]string{
+		`"claude-opus-4-8":{"costBasis":"list"}`:                             "Turn ended: $0.50 at API prices for the session so far",
+		`"claude-opus-4-8":{}`:                                               "Turn ended: $0.50 at API prices for the session so far",
+		`"arn:aws:bedrock:us-east-1:1:inference-profile/x":{}`:               "Turn ended: $0.50 at API prices for the session so far",
+		`"claude-opus-4-8":{"costBasis":"list"},"q":{"costBasis":"unknown"}`: "Turn ended",
+		`"z-ai/glm-5.4":{}`:                                                  "Turn ended",
+	} {
+		c := parseConversation(`{"type":"result","subtype":"success","total_cost_usd":0.5,"modelUsage":{`+models+`}}`, 0, "")
+		if got := c.Entries[0].Text; got != want {
+			t.Errorf("%s: %q, want %q", models, got, want)
+		}
+	}
+}
+
 func TestParseConversation(t *testing.T) {
 	c := parseConversation(transcript, 0, "")
 	var kinds []string

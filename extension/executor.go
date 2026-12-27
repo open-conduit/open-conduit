@@ -127,17 +127,24 @@ type Usage struct {
 
 // The attribution keys the executors here share, so that a reader can add runs
 // up across them: the model the work ran on (several joined with commas), and
-// how it is paid for. An executor leaves out what it can't tell, and never
-// guesses. The core reads none of them.
+// how it is paid for, and whose prices its cost is worked out from. An executor
+// leaves out what it can't tell, and never guesses: usage whose price it doesn't
+// know has no cost. The core reads none of them.
 const (
 	AttributionModel   = "model"
 	AttributionBilling = "billing"
+	AttributionPrice   = "price"
 	// BillingPlan is a turn on a subscription (a Claude or ChatGPT plan). A
 	// cost it reports is what the turn would have cost at API prices: nobody
 	// was charged it.
 	BillingPlan = "plan"
 	// BillingMetered is a turn on a key or a provider that charges by use.
 	BillingMetered = "metered"
+	// PriceProvider is a cost worked out from the tokens at the prices the model's
+	// provider lists, and PriceAgent one at the prices the agent itself knows the
+	// models by.
+	PriceProvider = "provider"
+	PriceAgent    = "agent"
 )
 
 // Attribute records what did a usage's work under key, leaving out a value that

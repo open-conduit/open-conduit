@@ -100,6 +100,12 @@ type turnRecord struct {
 	Service string `json:"service,omitempty"`
 	// Billing is how the turn's sign-in is paid for (Executor.billing).
 	Billing string `json:"billing,omitempty"`
+	// Elsewhere says the turn's requests go to a provider other than
+	// Anthropic, and PricesAt where that one may list its prices
+	// (Executor.endpoint). Transcripts are where the session's may be.
+	Elsewhere   bool     `json:"elsewhere,omitempty"`
+	PricesAt    string   `json:"prices_at,omitempty"`
+	Transcripts []string `json:"transcripts,omitempty"`
 	// Asked says another Work or a person asked for the Work and is owed an
 	// answer, so an unstructured turn's final text is its result.
 	Asked bool `json:"asked,omitempty"`
@@ -428,6 +434,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		asker = modelprovider.AskedByNobody
 	}
 	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, Asks: cfg.Asks, FollowUps: len(inputs), Service: e.service(cfg, r), Billing: e.billing(cfg, r), Asked: asker != modelprovider.AskedByNobody}
+	if turn.PricesAt, turn.Elsewhere = e.endpoint(cfg, r); turn.Elsewhere {
+		turn.Transcripts = transcriptPaths(configDir, workdir, d.Session)
+	}
 	for _, ev := range inputs {
 		turn.InputTypes = append(turn.InputTypes, ev.Type)
 	}
@@ -1487,6 +1496,7 @@ func usageOf(p parsed) extension.Usage {
 	if p.Cost != nil && *p.Cost >= 0 {
 		cost := *p.Cost
 		u.Cost, u.Currency = &cost, "USD"
+		u.Attribute(extension.AttributionPrice, p.Price)
 	}
 	if len(p.Models) > 0 {
 		u.Attribute(extension.AttributionModel, strings.Join(slices.Sorted(slices.Values(p.Models)), ","))
@@ -1505,6 +1515,11 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *extension.
 	}
 	var output resultFields
 	var artifacts []domain.ArtifactRef
+	var prices *modelprovider.PriceList
+	if preset == nil {
+		// Before the lock, as a provider that doesn't answer holds only this up.
+		prices = e.providerPrices(ctx, rn)
+	}
 	if e.o.Artifacts != nil && preset == nil {
 		// Before the lock and the turn's end: a store that is down holds
 		// only this up.
@@ -1524,7 +1539,7 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *extension.
 	var result extension.Result
 	if preset != nil {
 		result = *preset
-	} else if result, err = e.settle(ctx, rn, output, artifacts); err != nil {
+	} else if result, err = e.settle(ctx, rn, output, artifacts, prices); err != nil {
 		return extension.Result{}, err
 	}
 	if err = writeJSON(filepath.Join(rn.records, "result.json"), result); err != nil {
@@ -1613,8 +1628,9 @@ func refOf(had []domain.ArtifactRef, id string) (domain.ArtifactRef, bool) {
 
 // settle reads a finished process's output into its result, applying the
 // turn to continuity (idempotently by segment). output and artifacts are
-// what publishing the output came to.
-func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, artifacts []domain.ArtifactRef) (extension.Result, error) {
+// what publishing the output came to, and prices what the turn's provider
+// lists.
+func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, artifacts []domain.ArtifactRef, prices *modelprovider.PriceList) (extension.Result, error) {
 	var turn turnRecord
 	if err := readJSON(filepath.Join(rn.records, "turn.json"), &turn); err != nil {
 		return extension.Result{}, err
@@ -1703,6 +1719,8 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 		return extension.Result{}, err
 	}
 	p = end.parsed
+	p.Cost, p.Price = turn.cost(p, prices, now)
+	end.parsed = p
 	var outage *extension.Outage
 	if p.Refusal == modelprovider.Unavailable {
 		outage = &extension.Outage{Service: turn.Service}
@@ -1783,7 +1801,7 @@ func (e *Executor) reportTurn(turn turnRecord, end turnEnd, outcome domain.Outco
 		a["context_tokens"] = p.Context
 	}
 	if p.Cost != nil {
-		a["cost_usd"] = *p.Cost
+		a["cost_usd"], a["price"] = *p.Cost, p.Price
 	}
 	if p.Status != nil {
 		a["state"] = p.Status.State

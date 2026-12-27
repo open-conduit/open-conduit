@@ -91,6 +91,22 @@ type line struct {
 	DurationMS int64    `json:"duration_ms"`
 	Cost       *float64 `json:"total_cost_usd"`
 	Result     any      `json:"result"`
+	Models     map[string]struct {
+		Basis string `json:"costBasis"`
+	} `json:"modelUsage"`
+}
+
+// guessed reports whether the agent's cost may be worked out at another model's
+// prices. It says when it has none for a model, but can take a gateway's name for
+// one (maker/model) for an earlier version, so there the run's own figure is the
+// one to go by. A Bedrock ARN has slashes too, and is no such name.
+func (l line) guessed() bool {
+	for model, m := range l.Models {
+		if m.Basis == "unknown" || strings.Contains(model, "/") && !strings.HasPrefix(model, "arn:") {
+			return true
+		}
+	}
+	return false
 }
 
 type block struct {
@@ -247,7 +263,7 @@ func ending(l line) string {
 	if l.DurationMS > 0 {
 		parts = append(parts, (time.Duration(l.DurationMS) * time.Millisecond).Round(time.Second).String())
 	}
-	if l.Cost != nil {
+	if l.Cost != nil && !l.guessed() {
 		parts = append(parts, fmt.Sprintf("$%.2f at API prices for the session so far", *l.Cost))
 	}
 	if len(parts) > 0 {
