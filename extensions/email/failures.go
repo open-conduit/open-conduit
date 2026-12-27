@@ -303,12 +303,16 @@ func (e *entry) back(tx storage.Tx, t thread, each func(r record, id domain.ID) 
 // tell queues text as the answer to the latest message of each sender of asked,
 // which is latest first, unless that message has had one: however many of its
 // runs fail, and whatever holds them between, it is told of once. Somebody the
-// entry has stopped admitting is told nothing.
+// entry has stopped admitting is told nothing, and nobody is told of Work that
+// has been erased: asked was read before, and its words would come back.
 func (e *entry) tell(ctx context.Context, w domain.Work, asked []record, text string) error {
 	set, now := e.settings(), e.x.now()
 	queued := false
 	if err := e.transact(ctx, func(tx storage.Tx) error {
 		queued = false
+		if w, err := tx.Work(w.ID); err != nil || w.Erased != nil {
+			return err
+		}
 		var senders []string
 		for _, r := range asked {
 			if slices.Contains(senders, r.From.Address) || !set.Admits(r.From.Address) {

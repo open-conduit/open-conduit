@@ -69,10 +69,11 @@ var archiveIndexSchema = []string{
 
 type eventArchive struct {
 	// state guards closed: every call holds it to read, and Close to write,
-	// so Close waits for calls in progress. write serialises PutEvents.
+	// so Close waits for calls in progress. write serialises PutEvents and
+	// EraseEvents.
 	// Reads take neither lock against a write: a record and its index entry
-	// commit together and are never removed, so an entry a read finds has
-	// its record.
+	// commit together and are never removed (erasing one changes what it
+	// says), so an entry a read finds has its record.
 	state  sync.RWMutex
 	write  sync.Mutex
 	closed bool
@@ -231,7 +232,12 @@ func checkArchivePeriod(ctx context.Context, path string) error {
 // file so SQLite can roll back a journal a crash left, and query_only above
 // that; mode=rw never creates a month a stale index entry names.
 func openArchivePeriod(path string) (*sql.DB, error) {
-	u, err := url.Parse(archiveDSN(path, "query_only(1)"))
+	return openArchiveFile(path, "query_only(1)")
+}
+
+// openArchiveFile opens an existing month with pragmas.
+func openArchiveFile(path string, pragmas ...string) (*sql.DB, error) {
+	u, err := url.Parse(archiveDSN(path, pragmas...))
 	if err != nil {
 		return nil, err
 	}

@@ -438,7 +438,8 @@ func (s *Server) getWork(c *call) (int, *workDetail, error) {
 	if err := s.read(c.ctx, func(tx storage.Tx) error { var e error; w, e = tx.Work(domain.ID(c.params[0])); return e }); err != nil {
 		return 0, nil, err
 	}
-	if etag(c, w.Revision) {
+	// An erasure goes on without another revision of the Work.
+	if w.Erased == nil && etag(c, w.Revision) {
 		return 0, nil, nil
 	}
 	d, err := s.detail(c.ctx, w, extensions)

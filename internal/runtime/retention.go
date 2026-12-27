@@ -606,6 +606,8 @@ const (
 	RetentionCount = "kept_executions"
 	// RetentionFinished: its Work finished longer ago than kept_finished_days.
 	RetentionFinished = "kept_finished_days"
+	// RetentionErased: an operator had its Work erased.
+	RetentionErased = "erased"
 )
 
 // retentionRecord is the durable expiration ledger entry. It is committed
@@ -906,71 +908,92 @@ func (s *Scheduler) SweepRetention(ctx context.Context, limit int) (result Reten
 		if err = s.pause(ctx); err != nil {
 			return result, err
 		}
-		artifactsDone := r.ArtifactsReleased
-		// While a hold is live, content waits; private state does not, as
-		// a backup copies none of it.
-		if !artifactsDone && !result.Held {
-			artifactsDone = true
-			if s.options.Artifacts != nil && len(r.Artifacts) > 0 {
-				// A hold taken since the list was read stops this release.
-				// Content another attempt keeps stays, and goes with the
-				// last attempt to hold it.
-				free, held, e := s.claimRelease(ctx, r.Artifacts)
-				if held {
-					result.Held = true
-				}
-				if e != nil || held {
-					artifactsDone = false
-				}
-				for _, ref := range free {
-					if e := s.deleteClaimed(ctx, s.options.Artifacts, ref); e != nil && !errors.Is(e, storage.ErrNotFound) {
-						artifactsDone = false
-					}
-				}
-			}
-		}
-		forgotten := r.Forgotten
-		if !forgotten {
-			forgotten = true
-			if executor, e := s.executorFor(AttemptState{Generation: r.Generation, Executor: r.Executor}); e == nil {
-				if f, ok := executor.(extension.ForgetExecutor); ok {
-					// ErrUnsupported is an executor that keeps no private
-					// state for the attempt, so there is nothing to forget.
-					if e = f.Forget(ctx, r.ExecutionID); e != nil && !errors.Is(e, extension.ErrUnsupported) {
-						forgotten = false
-					}
-				}
-			}
-		}
-		key := retentionKey(r.ExecutionID)
-		if e := s.transact(ctx, nil, func(tx storage.Tx) error {
-			var current retentionRecord
-			if e := getJSON(tx, retentionNamespace, key, &current); e != nil {
-				return e
-			}
-			current.ArtifactsReleased = artifactsDone
-			current.Forgotten = forgotten
-			if !artifactsDone && !result.Held {
-				current.ArtifactFailures++
-			}
-			if !forgotten {
-				current.ForgetError++
-			}
-			if e := putJSON(tx, retentionNamespace, key, current); e != nil {
-				return e
-			}
-			if artifactsDone && forgotten {
-				return tx.Delete(retentionPendingNamespace, key)
-			}
-			return nil
-		}); e != nil {
+		released, held, e := s.releaseAttempt(ctx, r, result.Held)
+		result.Held = result.Held || held
+		if e != nil {
 			return result, e
 		}
-		if artifactsDone && forgotten {
+		if released {
 			result.Released = append(result.Released, r.ExecutionID)
 		} else {
 			result.Pending++
 		}
 	}
-	return result, s.pruneClaims(ctx, limit)
+	return result, errors.Join(s.pruneClaims(ctx, limit), s.pruneLeftContent(ctx))
+}
+
+// releaseAttempt deletes what is left of an expired attempt's content and has
+// its executor forget the attempt, and records how far it got. held says a
+// retention hold is live, or was found to be, which leaves the content. One
+// release runs at a time, and each goes on from what the ledger says then.
+func (s *Scheduler) releaseAttempt(ctx context.Context, r retentionRecord, held bool) (released, stillHeld bool, err error) {
+	s.releasing.Lock()
+	defer s.releasing.Unlock()
+	var latest retentionRecord
+	if err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
+		latest = retentionRecord{}
+		return getJSON(tx, retentionNamespace, retentionKey(r.ExecutionID), &latest)
+	}); err != nil {
+		return false, held, err
+	}
+	r = latest
+	artifactsDone := r.ArtifactsReleased
+	// While a hold is live, content waits; private state does not, as
+	// a backup copies none of it.
+	if !artifactsDone && !held {
+		artifactsDone = true
+		if s.options.Artifacts != nil && len(r.Artifacts) > 0 {
+			// A hold taken since the list was read stops this release.
+			// Content another attempt keeps stays, and goes with the
+			// last attempt to hold it.
+			free, busy, e := s.claimRelease(ctx, r.Artifacts)
+			held = held || busy
+			if e != nil || busy {
+				artifactsDone = false
+			}
+			for _, ref := range free {
+				if e := s.deleteClaimed(ctx, s.options.Artifacts, ref); e != nil && !errors.Is(e, storage.ErrNotFound) {
+					artifactsDone = false
+				}
+			}
+		}
+	}
+	forgotten := r.Forgotten
+	if !forgotten {
+		forgotten = true
+		if executor, e := s.executorFor(AttemptState{Generation: r.Generation, Executor: r.Executor}); e == nil {
+			if f, ok := executor.(extension.ForgetExecutor); ok {
+				// ErrUnsupported is an executor that keeps no private
+				// state for the attempt, so there is nothing to forget.
+				if e = f.Forget(ctx, r.ExecutionID); e != nil && !errors.Is(e, extension.ErrUnsupported) {
+					forgotten = false
+				}
+			}
+		}
+	}
+	key := retentionKey(r.ExecutionID)
+	if e := s.transact(ctx, nil, func(tx storage.Tx) error {
+		var current retentionRecord
+		if e := getJSON(tx, retentionNamespace, key, &current); e != nil {
+			return e
+		}
+		current.ArtifactsReleased = artifactsDone
+		current.Forgotten = forgotten
+		if !artifactsDone && !held {
+			current.ArtifactFailures++
+		}
+		if !forgotten {
+			current.ForgetError++
+		}
+		if e := putJSON(tx, retentionNamespace, key, current); e != nil {
+			return e
+		}
+		if artifactsDone && forgotten {
+			return tx.Delete(retentionPendingNamespace, key)
+		}
+		return nil
+	}); e != nil {
+		return false, held, e
+	}
+	return artifactsDone && forgotten, held, nil
 }

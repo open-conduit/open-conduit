@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+
+	"github.com/open-conduit/open-conduit/client"
 )
 
 // The columns each list prints by default: JSON field names, dotted for a
@@ -19,6 +21,22 @@ var (
 	artifactColumns  = []string{"id", "media_type", "size", "work_id", "execution_id"}
 	actionColumns    = []string{"provider", "id", "label"}
 )
+
+// wordColumns are the columns whose text erasing takes, so that they say who had
+// it erased instead.
+var wordColumns = map[string]bool{"display.title": true, "description": true}
+
+// erasedCell is what a wordColumns cell of item says once its words are
+// erased, "" while they aren't.
+func erasedCell(item map[string]any) string {
+	m, ok := item["erased"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	by, _ := m["by"].(string)
+	at, _ := m["at"].(string)
+	return (&client.Erased{By: by, At: at}).String()
+}
 
 // table prints v (a page with items and next_cursor, or a plain list) as
 // aligned columns, with the next cursor after the rows when there is one.
@@ -50,6 +68,9 @@ func (o *operator) table(v any, columns []string) int {
 		row := make([]string, len(columns))
 		for i, c := range columns {
 			row[i] = cell(item, c)
+			if said := erasedCell(item); said != "" && wordColumns[c] {
+				row[i] = said
+			}
 		}
 		fmt.Fprintln(w, strings.Join(row, "\t"))
 	}

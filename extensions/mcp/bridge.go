@@ -254,6 +254,8 @@ type callMark struct {
 	// Input is the hash of the call's input, so another call under its
 	// request ID isn't answered with its result.
 	Input string `json:"input,omitempty"`
+	// Work called it, for EraseWork.
+	Work domain.ID `json:"work,omitempty"`
 }
 
 const maxKeptOutput = 256 << 10
@@ -323,7 +325,7 @@ func (b *Bridge) mark(ctx context.Context, h Host, c Call) (out domain.Payload, 
 			return old, nil
 		}
 		prior = nil
-		return json.Marshal(callMark{At: b.o.Now().UTC().Format(time.RFC3339), Input: input})
+		return json.Marshal(callMark{At: b.o.Now().UTC().Format(time.RFC3339), Input: input, Work: c.Work})
 	})
 	switch {
 	case uerr != nil:
@@ -353,7 +355,7 @@ func (b *Bridge) settle(ctx context.Context, h Host, c Call, out domain.Payload,
 	if err != nil && (!errors.As(err, &oe) || oe.Code == "server_unavailable") {
 		return
 	}
-	m := callMark{At: b.o.Now().UTC().Format(time.RFC3339), Done: true, Input: inputHash(c.Input)}
+	m := callMark{At: b.o.Now().UTC().Format(time.RFC3339), Done: true, Input: inputHash(c.Input), Work: c.Work}
 	if oe != nil {
 		m.Code, m.Message = oe.Code, oe.Message
 	} else if len(out.Data) <= maxKeptOutput {

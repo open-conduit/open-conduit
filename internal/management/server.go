@@ -137,6 +137,9 @@ type Options struct {
 	// Continuity shows and clears what a Work's executor registration keeps
 	// for it between attempts (ErrContinuityUnsupported, ErrNoContinuity).
 	Continuity Continuity
+	// Eraser erases what ended Work holds (optional: without it the route
+	// answers erase_unavailable).
+	Eraser WorkEraser
 	// AdmitTrace refuses a route trace's Event that acceptance would refuse
 	// from its source: a type the source never sends, or a payload its
 	// extension may not write (optional: without it only the envelope is
@@ -741,6 +744,7 @@ var routes = []route{
 	{"POST", []string{"work", "*", "release"}, targetWork, true, true, accept((*Server).releaseWork, 202)},
 	{"POST", []string{"work", "*", "attach"}, targetWork, true, true, accept((*Server).attachWork)},
 	{"POST", []string{"work", "*", "clear-continuity"}, targetWork, true, true, accept((*Server).clearContinuity, 202)},
+	{"POST", []string{"work", "*", "erase"}, targetWork, true, false, accept((*Server).eraseWork, 200, 202)},
 	{"POST", []string{"work", "*", "container-attach"}, targetWork, true, true, accept((*Server).containerAttach)},
 	{"POST", []string{"work", "*", "container-detach"}, targetWork, true, true, accept((*Server).containerDetach)},
 	{"POST", []string{"work", "*", "actions", "*", "*"}, targetWork, true, true, accept((*Server).invokeWorkAction, 200, 201)},
@@ -868,8 +872,9 @@ func routePath(rt *route) string {
 // the audit ledger,
 // listing or issuing operators' credentials, listing or trusting issuers or changing a group
 // table, installing a release of the daemon's binary, asking for a backup
-// bundle, being shown a delivery address that may be secret, and every secrets
-// route, listing included, need admin; every other control needs operate. Revoking another
+// bundle, being shown a delivery address that may be secret, erasing what a
+// Work holds, which can't be undone, and every secrets route, listing
+// included, need admin; every other control needs operate. Revoking another
 // operator's credential needs admin too, which revoke checks itself.
 //
 // query is the request's, nil for the route's own least role (the
@@ -893,7 +898,7 @@ func requiredRole(rt *route, parts []string, query url.Values) string {
 	switch path {
 	case "scopes/*/route/trace", "config/validate":
 		return RoleView
-	case "config/apply", "auth/issuers/*", "releases/install", "backups", "addresses/*/reveal":
+	case "config/apply", "auth/issuers/*", "releases/install", "backups", "addresses/*/reveal", "work/*/erase":
 		return RoleAdmin
 	case "config/includes/*/apply":
 		return RoleConfigure
@@ -1143,6 +1148,9 @@ func validKey(k string) bool {
 }
 
 type idemRecord struct {
+	// Work is the Work the request acted on, when its path names one, so that
+	// erasing it finds an answer that doesn't.
+	Work      domain.ID `json:",omitempty"`
 	Hash      string
 	Status    int
 	Body      json.RawMessage
@@ -1207,6 +1215,9 @@ func (s *Server) idempotent(c *call, rt *route) error {
 	}
 	body = append(body, '\n')
 	record := idemRecord{Hash: hash, Status: status, Body: body, ExpiresAt: s.o.Now().Add(idempotencyRetention)}
+	if rt.target == targetWork {
+		record.Work = domain.ID(c.params[0])
+	}
 	b, _ := json.Marshal(record)
 	if err = s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error { return tx.Put(idempotencyNamespace, slot, b) }); err != nil {
 		return err
@@ -1226,6 +1237,12 @@ func (s *Server) SweepIdempotency(ctx context.Context, limit int, pause func(con
 	if limit <= 0 {
 		return 0, storage.ErrInvalid
 	}
+	return s.deleteReplays(ctx, limit, pause, s.idemExpired)
+}
+
+// deleteReplays deletes the idempotency records picked says to, as
+// SweepIdempotency says.
+func (s *Server) deleteReplays(ctx context.Context, limit int, pause func(context.Context) error, picked func([]byte) (bool, error)) (int, error) {
 	deleted := 0
 	for i, prefix := range "0123456789abcdef" { // a slot is a hex digest
 		if i > 0 {
@@ -1241,7 +1258,7 @@ func (s *Server) SweepIdempotency(ctx context.Context, limit int, pause func(con
 				return err
 			}
 			for _, row := range rows {
-				gone, err := s.idemExpired(row.Value)
+				gone, err := picked(row.Value)
 				if err != nil {
 					return err
 				}
@@ -1269,7 +1286,7 @@ func (s *Server) SweepIdempotency(ctx context.Context, limit int, pause func(con
 					if err != nil {
 						return err
 					}
-					gone, err := s.idemExpired(b)
+					gone, err := picked(b)
 					if err != nil {
 						return err
 					}

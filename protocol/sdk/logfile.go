@@ -1,6 +1,8 @@
 package sdk
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -98,6 +100,61 @@ func (l *RotatingLog) rotate() error {
 		return nil
 	}
 	return old.Close()
+}
+
+// Rewrite replaces each whole line the log holds, rotated files included, with
+// what edit makes of it: the same line, another, or nothing. A file none of
+// whose lines changes is left alone. Nothing is written to the log meanwhile.
+func (l *RotatingLog) Rewrite(edit func(line []byte) []byte) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil {
+		return os.ErrClosed
+	}
+	for i := l.kept; i >= 0; i-- {
+		path := l.path
+		if i > 0 {
+			path = fmt.Sprintf("%s.%d", l.path, i)
+		}
+		changed, err := rewriteLines(path, edit)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if changed && i == 0 {
+			old := l.file
+			if err = l.open(); err != nil {
+				return err
+			}
+			_ = old.Close()
+		}
+	}
+	return nil
+}
+
+// rewriteLines puts a file of edited lines in path's place, and says whether
+// any changed.
+func rewriteLines(path string, edit func([]byte) []byte) (changed bool, err error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	out := make([]byte, 0, len(b))
+	for line := range bytes.Lines(b) {
+		next := edit(bytes.Clone(line))
+		changed = changed || !bytes.Equal(next, line)
+		out = append(out, next...)
+	}
+	if !changed {
+		return false, nil
+	}
+	tmp := path + ".rewrite"
+	if err = os.WriteFile(tmp, out, 0o600); err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		return false, errors.Join(err, os.Remove(tmp))
+	}
+	return true, nil
 }
 
 func (l *RotatingLog) Close() error {

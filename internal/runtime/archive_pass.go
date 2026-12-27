@@ -73,6 +73,10 @@ func (s *Scheduler) ArchiveEvents(ctx context.Context, policy ArchivePolicy, lim
 	if limit < 1 || limit > 200 || s.options.EventArchive == nil || policy.FinishedBefore.IsZero() || policy.UnmatchedBefore.IsZero() {
 		return ArchivePass{}, storage.ErrInvalid
 	}
+	// An erasure changes Events in the log and in the archive, so it never
+	// comes between a copy of one and its retirement.
+	s.archiving.Lock()
+	defer s.archiving.Unlock()
 	var page, candidates []domain.AcceptedEvent
 	var kept map[string]int
 	var guard *RetirementGuard

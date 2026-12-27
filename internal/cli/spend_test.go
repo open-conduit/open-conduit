@@ -94,6 +94,11 @@ Nobody is charged for a turn on a plan. Its figure is what the turn would have c
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
+	by := &client.Erased{By: "operator:alice", At: "2026-12-26T09:00:00Z"}
+	erased := spend.New(client.UsageReport{Work: []client.UsageWork{{WorkID: "work/3", Title: "issue/12", Erased: by, Uses: []client.UsageUse{opus}}}, Runs: []client.UsageRun{{RunID: "run/3", WorkID: "work/3", Kind: "manual.task", Erased: by, Uses: []client.UsageUse{opus}}}}, false)
+	if w, r := erased.Work[0].Name, erased.Runs[0].Name; w != "issue/12 Erased by alice on 2026-12-26" || r != "Erased by alice on 2026-12-26" {
+		t.Errorf("erased Work is called %q, and its run %q", w, r)
+	}
 	if got := spendTopText(spend.New(client.UsageReport{From: "2026-12-01", To: "2026-12-26"}, true)); got != "2026-12-01 to 2026-12-26, in UTC days\n\nno turn reported tokens or a cost\n" {
 		t.Errorf("nothing used prints %q", got)
 	}

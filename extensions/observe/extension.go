@@ -15,6 +15,8 @@ import (
 // kind. It reads its entries from each scope's own config, so it keeps no
 // state of its own.
 type Extension struct {
+	extension.NoWords
+
 	tools *Tools
 }
 

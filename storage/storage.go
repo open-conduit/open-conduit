@@ -94,6 +94,10 @@ func (readOnly) MarkRouted(domain.ID, domain.ID, string) error        { return E
 func (readOnly) SetAside(domain.ID, domain.ID) error                  { return ErrReadOnly }
 func (readOnly) SetEventScope(domain.ID, domain.ID) error             { return ErrReadOnly }
 func (readOnly) RetireEvent(domain.ID) error                          { return ErrReadOnly }
+func (readOnly) EraseEvent(domain.ID, domain.Erasure) error           { return ErrReadOnly }
+func (readOnly) EraseWork(domain.ID, domain.Erasure) error            { return ErrReadOnly }
+func (readOnly) EraseExecution(domain.ID, domain.Erasure) error       { return ErrReadOnly }
+func (readOnly) EraseWait(domain.ID, domain.Erasure) error            { return ErrReadOnly }
 func (readOnly) PutWork(domain.Work, domain.Revision) error           { return ErrReadOnly }
 func (readOnly) PutExecution(domain.Execution, domain.Revision) error { return ErrReadOnly }
 func (readOnly) SetExecutionExecutor(domain.ID, string) error         { return ErrReadOnly }
@@ -210,6 +214,22 @@ type Tx interface {
 	// beside the archive and prove the archive holds what each stands for.
 	// A store from before tombstones existed has none.
 	Tombstones(after uint64, limit int) ([]domain.AcceptedEvent, error)
+	// EraseEvent, EraseWork, EraseExecution and EraseWait take the words out
+	// of one record of Work that has ended, for good, and mark it Erased
+	// with by. ErasedEvent, ErasedWork, ErasedExecution and ErasedWait say
+	// what goes and what stays. Every identity, key, kind, time, state and
+	// link to another record stays, so each read lists the record where it
+	// did, a redelivered Event is still a duplicate, and a record's UpdatedAt
+	// is as it was; only the revision of a record that has one advances.
+	// Erasing a record again is nil and keeps the first mark.
+	//
+	// An Event may be live or a tombstone. One not Routed, Work that has not
+	// ended, and an attempt or Wait of such Work are ErrInvalid, as is a by
+	// without a name or a time; an unknown record is ErrNotFound.
+	EraseEvent(eventID domain.ID, by domain.Erasure) error
+	EraseWork(workID domain.ID, by domain.Erasure) error
+	EraseExecution(execution domain.ID, by domain.Erasure) error
+	EraseWait(waitID domain.ID, by domain.Erasure) error
 	ListWorks() ([]domain.Work, error)
 	// LiveWorks is ListWorks restricted to Work that has not finished
 	// (State not Terminal), in ID order. Like UnroutedEvents, its cost

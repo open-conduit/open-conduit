@@ -10,6 +10,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -136,12 +137,15 @@ func (e *Executor) loadThread(ctx context.Context, work domain.ID) (thread, erro
 // when it gave one (a turn without a status keeps the earlier note), and the
 // injected inputs it took in, kept while turns fail. A segment superseded by
 // a later attempt or epoch that has recorded its own changes nothing.
-func (e *Executor) saveThread(ctx context.Context, ended thread, failed bool) error {
+func (e *Executor) saveThread(ctx context.Context, home string, ended thread, failed bool) error {
 	now := e.o.Now()
 	ended.At = now.UTC()
 	err := e.o.Store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
 		t, err := readThread(tx, ended.Work)
 		if err != nil {
+			return err
+		}
+		if err = modelprovider.NoteSessions(tx, Name, ended.Work, modelprovider.Session{ID: t.Thread, Home: home}, modelprovider.Session{ID: ended.Thread, Home: home}); err != nil {
 			return err
 		}
 		if ended.By.before(t.By) {

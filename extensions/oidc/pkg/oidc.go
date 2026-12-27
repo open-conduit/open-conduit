@@ -40,13 +40,14 @@ func Manifest() protocol.Manifest {
 		Summary: "Verifies the signed tokens an OpenID Connect identity provider issues, so the company's directory decides who can reach the management API.",
 		Command: protocol.HostRunCommand(oidc.Type),
 		Provides: protocol.Provides{
-			Verifiers: []protocol.VerifierDecl{{Type: oidc.Type, Fields: fields}},
+			Verifiers:  []protocol.VerifierDecl{{Type: oidc.Type, Fields: fields}},
+			WorkErased: true,
 		}}
 }
 
 // Build returns the served package around v.
 func Build(v *oidc.Verifier) *sdk.Extension {
-	return &sdk.Extension{Manifest: Manifest(), Verifiers: map[string]extension.CredentialVerifier{oidc.Type: v},
+	return &sdk.Extension{Manifest: Manifest(), WorkErased: sdk.NothingToErase, Verifiers: map[string]extension.CredentialVerifier{oidc.Type: v},
 		Validate: func(_ context.Context, p protocol.ValidateParams) error {
 			if p.Kind == protocol.ValidateVerifier && p.Type == oidc.Type {
 				if err := v.Validate(p.Config); err != nil {

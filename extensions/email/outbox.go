@@ -58,6 +58,8 @@ type outgoing struct {
 	Attempts  int       `json:"attempts,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	NextAt    time.Time `json:"next_at,omitzero"`
+	// Erased: its words were taken out with the Work's (EraseWork).
+	Erased bool `json:"erased,omitempty"`
 }
 
 const (

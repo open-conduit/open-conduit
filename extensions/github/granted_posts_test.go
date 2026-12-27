@@ -58,6 +58,31 @@ func (s *kvStore) holds(ns string) int {
 	return n
 }
 
+// unfinishedGrants counts the grants a pass still reads. One that is done
+// with stays, so that what was posted under it can be found.
+func (s *kvStore) unfinishedGrants(t *testing.T) int {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept, n := 0, 0
+	for k, v := range s.kv {
+		if !strings.HasPrefix(k, "github.grants\x00") {
+			continue
+		}
+		var g struct{ Done bool }
+		if err := json.Unmarshal(v, &g); err != nil {
+			t.Fatal(err)
+		}
+		if kept++; !g.Done {
+			n++
+		}
+	}
+	if kept == 0 {
+		t.Fatal("no grant is kept")
+	}
+	return n
+}
+
 type kvTx struct {
 	storage.Tx
 	s  *kvStore
@@ -368,7 +393,7 @@ func TestBindingGrantPostsSurviveARestart(t *testing.T) {
 					t.Fatalf("retried: %v", out)
 				}
 				l.pass()
-				if !l.pass() || l.kv.holds("github.grants") != 0 {
+				if !l.pass() || l.kv.unfinishedGrants(t) != 0 {
 					t.Fatal("the task doesn't rest once the post is finished")
 				}
 				p.isPosted(t, "in the end", l.kv.work.ID)

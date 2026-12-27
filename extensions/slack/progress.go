@@ -120,6 +120,7 @@ type progressRecord struct {
 	// message. Its post's refusal is on the post's own record (an earlier
 	// version kept it here).
 	Refused *slackRefusal `json:"refused,omitempty"`
+	Erased  bool          `json:"erased,omitempty"` // as intentRecord's
 }
 
 type progressStep struct {
@@ -1283,7 +1284,17 @@ func (p *Projector) react(ctx context.Context, rec progressRecord, name string) 
 }
 
 func (p *Projector) saveRun(ctx context.Context, rec progressRecord) error {
-	return p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, progressKey(rec.Work, rec.Run), rec) })
+	return p.transact(ctx, func(tx storage.Tx) error {
+		key := progressKey(rec.Work, rec.Run)
+		var was progressRecord
+		if _, err := p.get(tx, key, &was); err != nil {
+			return err
+		}
+		if was.Erased {
+			rec.erase() // while the pass that read it went on
+		}
+		return p.put(tx, key, rec)
+	})
 }
 
 // stop takes a press of a progress message's Stop button: Slack vouches

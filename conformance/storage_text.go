@@ -86,6 +86,7 @@ func identifierText(s storage.Store) error {
 			}
 			return nil
 		}
+		erasing := domain.Erasure{By: "operator:alice", At: c.Now()}
 		reads := []struct {
 			what string
 			read func(storage.Tx) error
@@ -102,6 +103,10 @@ func identifierText(s storage.Store) error {
 			{"routing an Event by ID", func(tx storage.Tx) error { return notFound(nil, tx.MarkRouted(badID, "work", "matched")) }},
 			{"routing to a Work by ID", func(tx storage.Tx) error { return notFound(nil, tx.MarkRouted("trigger", badID, "matched")) }},
 			{"retiring an Event by ID", func(tx storage.Tx) error { return notFound(nil, tx.RetireEvent(badID)) }},
+			{"erasing an Event by ID", func(tx storage.Tx) error { return notFound(nil, tx.EraseEvent(badID, erasing)) }},
+			{"erasing a Work by ID", func(tx storage.Tx) error { return notFound(nil, tx.EraseWork(badID, erasing)) }},
+			{"erasing an Execution by ID", func(tx storage.Tx) error { return notFound(nil, tx.EraseExecution(badID, erasing)) }},
+			{"erasing a Wait by ID", func(tx storage.Tx) error { return notFound(nil, tx.EraseWait(badID, erasing)) }},
 			{"a Work query by kind", func(tx storage.Tx) error {
 				w, err := tx.QueryWorks(storage.WorkQuery{Kind: bad.text})
 				return empty(len(w), err)

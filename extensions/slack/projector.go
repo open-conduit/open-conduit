@@ -171,7 +171,7 @@ func NewProjector(o ProjectorOptions) (*Projector, error) {
 	if o.SearchDelay <= 0 {
 		o.SearchDelay = 30 * time.Second
 	}
-	return &Projector{o: o, settings: live(o.Settings), ns: "slack.projection." + digest(o.Settings.Namespace)[:16]}, nil
+	return &Projector{o: o, settings: live(o.Settings), ns: projectionNamespace(o.Settings.Namespace)}, nil
 }
 
 // Settings returns the entry's settings as they stand: o's are those it
@@ -278,6 +278,9 @@ type intentRecord struct {
 	// SettledAt is when the prompt was Answered or Closed: a reply written
 	// before then may have meant it.
 	SettledAt time.Time `json:"settled_at,omitzero"`
+	// Erased: the words were taken out with the Work's (EraseWork), so what
+	// is derived from the Work again is neither compared with them nor posted.
+	Erased bool `json:"erased,omitempty"`
 }
 
 func (p *Projector) get(tx storage.Tx, key string, v any) (bool, error) {
@@ -384,6 +387,9 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 				rec.Text, rec.Mrkdwn, rec.Content = in.Text, in.Mrkdwn, in.Content
 			}
 			return p.put(tx, key, rec)
+		}
+		if rec.Erased {
+			return nil
 		}
 		if rec.TextDigest != textDigest || rec.BlocksDigest != blocks || rec.Channel != in.Channel || rec.Thread != in.Thread || rec.Broadcast != in.Broadcast {
 			return ErrIntentConflict

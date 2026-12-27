@@ -629,6 +629,34 @@ func (h holdsValidText) RetireEvent(eventID domain.ID) error {
 	return h.Tx.RetireEvent(eventID)
 }
 
+func (h holdsValidText) EraseEvent(eventID domain.ID, by domain.Erasure) error {
+	if !validIDs(eventID) {
+		return ErrNotFound
+	}
+	return h.Tx.EraseEvent(eventID, by)
+}
+
+func (h holdsValidText) EraseWork(workID domain.ID, by domain.Erasure) error {
+	if !validIDs(workID) {
+		return ErrNotFound
+	}
+	return h.Tx.EraseWork(workID, by)
+}
+
+func (h holdsValidText) EraseExecution(execution domain.ID, by domain.Erasure) error {
+	if !validIDs(execution) {
+		return ErrNotFound
+	}
+	return h.Tx.EraseExecution(execution, by)
+}
+
+func (h holdsValidText) EraseWait(waitID domain.ID, by domain.Erasure) error {
+	if !validIDs(waitID) {
+		return ErrNotFound
+	}
+	return h.Tx.EraseWait(waitID, by)
+}
+
 // query is q with text no Work can carry made to select no Work: a scalar
 // filter by such text, or a list filter left with none of its values,
 // selects none, which an empty Within says. A page cursor by such text is

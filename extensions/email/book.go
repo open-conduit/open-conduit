@@ -28,7 +28,8 @@ import (
 //	                             sender told that its run failed (failures.go)
 //	heard/<sender>               when the sender was heard in the last day
 //	told/<sender>                when they were last sent an acknowledgement
-//	pending/<time>/<message>     a message the host has yet to accept
+//	pending/<time>/<message>     a message the host has yet to accept: its
+//	                             name, or refusedMark
 //	out/, queue/                 what is sent (outbox.go)
 //	mailbox                      how far the mailbox is read (imap.go)
 //	pruned                       the day up to which old mail is gone
@@ -49,6 +50,9 @@ type record struct {
 	Refs []string `json:"refs,omitempty"`
 	// SendFrom is the address its answers come from.
 	SendFrom string `json:"send_from,omitempty"`
+	// Erased is that its words were taken out with its Work's (EraseWork). It
+	// is no news to anybody from then on.
+	Erased bool `json:"erased,omitempty"`
 }
 
 const (
@@ -293,6 +297,10 @@ func (b book) since(tx storage.Tx, from, to time.Time) ([]record, error) {
 	}
 	return out, nil
 }
+
+// refusedMark is what stands for a message in pending/ once the host has
+// refused it for what it is.
+const refusedMark = "refused"
 
 // waiting lists the messages the host has yet to accept, oldest first.
 func (b book) waiting(tx storage.Tx) ([]record, error) {

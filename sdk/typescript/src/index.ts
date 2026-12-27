@@ -154,6 +154,8 @@ export type {
   StartCall,
   StartGateFn,
   TargetFn,
+  ErasedWork,
+  WorkErasedFn,
 } from "./hooks.ts";
 export {
   MaxRunFileBytes,

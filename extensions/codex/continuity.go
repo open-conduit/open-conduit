@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -166,13 +167,13 @@ func (e *Executor) loadThread(ctx context.Context, work domain.ID) (thread, erro
 	return t, err
 }
 
-// saveThread records the thread a segment ran on as the turn left it: its
+// saveThread records the thread a segment ran on, in home, as the turn left it: its
 // context, running total, whether its session file was there and whether it
 // has had a message in this turn or an earlier one, the turn's handoff note
 // when it gave one (a turn without a status keeps the earlier note), and the
 // injected inputs it took in, kept while turns fail. A segment superseded by
 // a later attempt or epoch that has recorded its own changes nothing.
-func (e *Executor) saveThread(ctx context.Context, ended thread, failed bool) error {
+func (e *Executor) saveThread(ctx context.Context, home string, ended thread, failed bool) error {
 	now := e.o.Now()
 	ended.At = now.UTC()
 	var onDisk bool
@@ -180,6 +181,9 @@ func (e *Executor) saveThread(ctx context.Context, ended thread, failed bool) er
 		var t thread
 		var err error
 		if t, onDisk, err = e.readThread(tx, ended.Work); err != nil {
+			return err
+		}
+		if err = modelprovider.NoteSessions(tx, Name, ended.Work, modelprovider.Session{ID: t.Thread, Home: home}, modelprovider.Session{ID: ended.Thread, Home: home}); err != nil {
 			return err
 		}
 		if ended.By.before(t.By) {

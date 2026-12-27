@@ -101,7 +101,7 @@ func NewProjector(o ProjectorOptions) (*Projector, error) {
 	if o.SearchDelay <= 0 {
 		o.SearchDelay = 30 * time.Second
 	}
-	return &Projector{o: o, ns: "github.projection." + of[:16]}, nil
+	return &Projector{o: o, ns: projectionNamespace(of)}, nil
 }
 
 type labelState struct {
@@ -142,6 +142,9 @@ type intentRecord struct {
 	// Agent is the intent's (Intent.Agent), kept because the Work may be
 	// another executor's by the time a pass finishes the delivery.
 	Agent bool `json:"agent,omitempty"`
+	// Erased: the words were taken out with the Work's (EraseWork), so what
+	// is derived from the Work again is neither compared with them nor posted.
+	Erased bool `json:"erased,omitempty"`
 }
 
 const (
@@ -391,6 +394,9 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 				return nil // a record would have a pass post it once the dry run is over
 			}
 			return p.record(tx, key, rec)
+		}
+		if rec.Erased {
+			return nil
 		}
 		if rec.BodyDigest != bodyDigest || rec.Number != in.Number || rec.Repo != repo || rec.ReplyTo != in.ReplyTo || rec.Writer != in.Writer {
 			return ErrIntentConflict
@@ -1127,7 +1133,7 @@ func (p *Projector) unfinished(tx storage.Tx) (due bool, next time.Time, err err
 	}
 	for _, row := range rows {
 		var rec issueRecord
-		if json.Unmarshal(row.Value, &rec) == nil && rec.State != intentPosted {
+		if json.Unmarshal(row.Value, &rec) == nil && rec.unfinished() {
 			return true, time.Time{}, nil
 		}
 	}

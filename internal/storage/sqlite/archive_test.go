@@ -99,6 +99,14 @@ func (a weakenedArchive) PutEvents(ctx context.Context, events []domain.Accepted
 	return err
 }
 
+// EraseEvents says it erased and doesn't, in mode "erase".
+func (a weakenedArchive) EraseEvents(ctx context.Context, ids []domain.ID, by domain.Erasure) error {
+	if a.mode == "erase" && storage.ValidErasure(by) {
+		return nil
+	}
+	return a.EventArchive.(storage.EventArchiveEraser).EraseEvents(ctx, ids, by)
+}
+
 func (a weakenedArchive) Events(ctx context.Context, after uint64, limit int) ([]domain.AcceptedEvent, error) {
 	if a.mode != "time" {
 		return a.EventArchive.Events(ctx, after, limit)
@@ -179,6 +187,7 @@ func TestWeakenedEventArchivesAreRejected(t *testing.T) {
 		{"correlation", "correlation_events_select_by_the_key", "correlation events"},
 		{"oldest", "event_queries_select_order_and_page", "its newest two"},
 		{"forgets", "records_survive_reopen", "records after reopen"},
+		{"erase", "an_erased_record_keeps_its_place_and_loses_its_words", "the erased record put again"},
 		{"unowned", "a_claimed_archive_refuses_another_installation", "want ErrOwnedElsewhere"},
 		{"takeover", "a_forced_take_over_replaces_the_claim", "a forced takeover"},
 	} {

@@ -31,6 +31,7 @@ const (
 	dutySweep     = "workspace_sweep"
 	dutyBackup    = "backup"
 	dutyShipment  = "backup_shipment"
+	dutyErasure   = "erasure"
 )
 
 // retentionSlack is how late retention may run while the daemon is stopped.
@@ -62,6 +63,7 @@ var hostDuties = []hostDuty{
 	{Name: dutySweep, Durable: true, Applies: func(d *daemon) bool { return len(d.resources.providers.all()) > 0 }},
 	{Name: dutyBackup, Durable: true, Applies: func(d *daemon) bool { return d.o.BackupInterval >= 0 && d.backups.db != nil }},
 	{Name: dutyShipment, Durable: true, WhenOwed: true, Applies: func(d *daemon) bool { return d.o.BackupInterval >= 0 && d.backups.db != nil }},
+	{Name: dutyErasure, Durable: true, WhenOwed: true},
 	{Name: "host_loop", Why: "drives the other duties; each one's due time is durable or re-derived at start"},
 	{Name: "install_watch", Why: "watches the files this process runs from; a stopped daemon runs from none"},
 	{Name: "lease_renewal", Why: "only while an attempt runs, which is itself a reason not to stop"},
@@ -359,6 +361,7 @@ func (d *daemon) passesInProgress() []runtime.QuiescenceReason {
 		}
 	}
 	add("retention_in_progress", d.retaining.Load())
+	add("erasure_in_progress", d.erasures.running.Load())
 	d.backups.mu.Lock()
 	add("backup_in_progress", d.backups.running || !d.backups.requested.IsZero())
 	add("backup_shipping", d.backups.shipping != "")

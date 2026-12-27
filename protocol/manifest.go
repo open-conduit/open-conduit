@@ -334,6 +334,11 @@ type Provides struct {
 	// a container ends (segment.ended; inproc.SegmentEnder), so it revokes
 	// what it issued for it.
 	SegmentEnd bool `json:"segment_end,omitempty"`
+	// WorkErased marks an extension told when an operator has a piece of
+	// Work erased (work.erased; extension.WorkEraser), so it takes the words
+	// out of what it keeps of the Work itself. One that keeps none declares
+	// it too: the host names each running package that doesn't.
+	WorkErased bool `json:"work_erased,omitempty"`
 	// Playbooks is a directory, relative to the manifest, of prompt
 	// material the host offers agent executors (a first-party convention).
 	Playbooks string `json:"playbooks,omitempty"`
@@ -1677,6 +1682,7 @@ func (m Manifest) Enabled() []string {
 	set("describe_events", p.DescribeEvents)
 	set("targets", len(p.Targets) > 0)
 	set("segment_end", p.SegmentEnd)
+	set("work_erased", p.WorkErased)
 	set("probes", len(p.Probes) > 0)
 	var out []string
 	for _, method := range Methods {

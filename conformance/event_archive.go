@@ -56,6 +56,7 @@ func EventArchiveCases() []EventArchiveCase {
 		{"correlation_events_select_by_the_key", archiveCorrelationEvents},
 		{"event_queries_select_order_and_page", archiveEventQueries},
 		{"records_survive_reopen", archiveReopen},
+		{"an_erased_record_keeps_its_place_and_loses_its_words", archiveErases},
 		{"a_claimed_archive_refuses_another_installation", archiveRefusesAnotherInstallation},
 		{"a_forced_take_over_replaces_the_claim", archiveTakeOver},
 	}
@@ -374,6 +375,76 @@ func archiveReopen(t *testing.T, h EventArchiveHarness) error {
 	}
 	if !reflect.DeepEqual(got, want) {
 		return fmt.Errorf("records after reopen: got %v, want %v", archiveIDs(got), archiveIDs(want))
+	}
+	return nil
+}
+
+// archiveErases holds an archive that says it can erase (EventArchiveEraser)
+// to it. One that doesn't is refused by the host, so it has nothing to show.
+func archiveErases(t *testing.T, h EventArchiveHarness) error {
+	a, location, err := openArchive(t, h)
+	if err != nil {
+		return err
+	}
+	eraser, ok := a.(storage.EventArchiveEraser)
+	if !ok {
+		t.Skip("the archive doesn't erase")
+	}
+	by := domain.Erasure{By: "operator:alice", At: archiveMonth.AddDate(1, 0, 0)}
+	key := domain.CorrelationKey{Source: "test", ExternalID: "thread"}
+	mine, other := archived("mine", 1, archiveMonth), archived("other", 2, archiveMonth)
+	mine.Event.CorrelationKey, mine.Event.Actor, mine.RoutedWorkID = &key, "test:mallory", "work"
+	operators := archived("operators", 3, archiveMonth.AddDate(0, 1, 0))
+	operators.Event.Actor, operators.RoutedWorkID = "operator:bob", "work"
+	usage := archived("usage", 4, archiveMonth)
+	usage.Event.Type, usage.RoutedWorkID = domain.TypeExecutionUsage, "work"
+	if err = a.PutEvents(archiveCtx, []domain.AcceptedEvent{mine, other, operators, usage}); err != nil {
+		return err
+	}
+	ids := []domain.ID{"mine", "operators", "usage", "missing"}
+	if err = eraser.EraseEvents(archiveCtx, ids, domain.Erasure{}); !errors.Is(err, storage.ErrInvalid) {
+		return fmt.Errorf("erasing for nobody: got %v, want invalid", err)
+	}
+	for range 2 {
+		if err = eraser.EraseEvents(archiveCtx, ids, by); err != nil {
+			return fmt.Errorf("erasing: %w", err)
+		}
+	}
+	// A later erasure keeps the first one's mark.
+	if err = eraser.EraseEvents(archiveCtx, ids, domain.Erasure{By: "operator:carol", At: by.At.AddDate(0, 0, 1)}); err != nil {
+		return fmt.Errorf("erasing again: %w", err)
+	}
+	// The live record of the same Event, erased beside it, is the same record.
+	if err = a.PutEvents(archiveCtx, []domain.AcceptedEvent{storage.ErasedEvent(mine, by)}); err != nil {
+		return fmt.Errorf("the erased record put again: %w", err)
+	}
+	if err = a.PutEvents(archiveCtx, []domain.AcceptedEvent{mine}); !errors.Is(err, storage.ErrConflict) {
+		return fmt.Errorf("the record as it was, put over its erasure: got %v, want conflict", err)
+	}
+	if err = a.Close(); err != nil {
+		return err
+	}
+	again, err := h.Backend.Open(archiveCtx, location)
+	if err != nil {
+		return err
+	}
+	defer again.Close()
+	got, err := again.Events(archiveCtx, 0, 0)
+	if err != nil {
+		return err
+	}
+	want := []domain.AcceptedEvent{storage.ErasedEvent(mine, by), other, storage.ErasedEvent(operators, by), storage.ErasedEvent(usage, by)}
+	if !reflect.DeepEqual(got, want) {
+		return fmt.Errorf("records after erasing: got %+v, want %+v", got, want)
+	}
+	if e := got[0].Event; string(e.Data.Data) != "{}" || e.Actor != "" || got[0].Erased == nil {
+		return fmt.Errorf("the erased record still says who or what: %+v", got[0])
+	}
+	if got[2].Event.Actor != "operator:bob" || string(got[3].Event.Data.Data) != string(usage.Event.Data.Data) {
+		return fmt.Errorf("erasing took an operator's name or a usage count: %+v %+v", got[2], got[3])
+	}
+	if named, err := again.WorkEvents(archiveCtx, "work", 0, 0); err != nil || !reflect.DeepEqual(archiveIDs(named), []domain.ID{"mine", "operators", "usage"}) {
+		return fmt.Errorf("the Work's events after erasing: got %v, %v", archiveIDs(named), err)
 	}
 	return nil
 }

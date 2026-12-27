@@ -316,7 +316,7 @@ func successDescription(status int) string {
 	case 201:
 		return "Created: what the request made, in its envelope."
 	case 202:
-		return "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+		return "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
 	}
 	return "Success."
 }

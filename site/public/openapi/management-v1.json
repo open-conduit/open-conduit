@@ -1397,6 +1397,97 @@
         ],
         "type": "object"
       },
+      "EraseWorkRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "shared": {
+            "description": "Erase the Events that other Work holds too. Without it, a Work with any is refused and nothing is erased.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "Erased": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "by"
+        ],
+        "type": "object"
+      },
+      "ErasedWork": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          },
+          "done_at": {
+            "type": "string"
+          },
+          "not_asked": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "state": {
+            "type": "string"
+          },
+          "waiting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "work_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "by",
+          "state",
+          "work_id"
+        ],
+        "type": "object"
+      },
+      "Erasure": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          },
+          "done_at": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "waiting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "at",
+          "by",
+          "state"
+        ],
+        "type": "object"
+      },
       "Error": {
         "properties": {
           "error": {
@@ -1448,6 +1539,9 @@
           },
           "disposition": {
             "type": "string"
+          },
+          "erased": {
+            "$ref": "#/components/schemas/Erased"
           },
           "execution_id": {
             "type": "string"
@@ -1620,6 +1714,9 @@
           "disposition": {
             "type": "string"
           },
+          "erased": {
+            "$ref": "#/components/schemas/Erased"
+          },
           "execution_id": {
             "type": "string"
           },
@@ -1703,6 +1800,9 @@
           },
           "created_at": {
             "type": "string"
+          },
+          "erased": {
+            "$ref": "#/components/schemas/Erased"
           },
           "executor_binding": {
             "type": "string"
@@ -3657,6 +3757,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "erased": {
+            "$ref": "#/components/schemas/Erased"
+          },
           "executor": {
             "type": "string"
           },
@@ -4386,6 +4489,9 @@
           "attempt": {
             "type": "integer"
           },
+          "erased": {
+            "$ref": "#/components/schemas/Erased"
+          },
           "kind": {
             "type": "string"
           },
@@ -4454,6 +4560,9 @@
       },
       "UsageWork": {
         "properties": {
+          "erased": {
+            "$ref": "#/components/schemas/Erased"
+          },
           "kind": {
             "type": "string"
           },
@@ -4541,6 +4650,9 @@
           },
           "due_at": {
             "type": "string"
+          },
+          "erased": {
+            "$ref": "#/components/schemas/Erased"
           },
           "execution_id": {
             "type": "string"
@@ -4660,6 +4772,9 @@
           "display": {
             "$ref": "#/components/schemas/Display"
           },
+          "erased": {
+            "$ref": "#/components/schemas/Erased"
+          },
           "id": {
             "type": "string"
           },
@@ -4731,6 +4846,12 @@
           },
           "display": {
             "$ref": "#/components/schemas/Display"
+          },
+          "erased": {
+            "$ref": "#/components/schemas/Erased"
+          },
+          "erasure": {
+            "$ref": "#/components/schemas/Erasure"
           },
           "hold": {
             "$ref": "#/components/schemas/Hold"
@@ -4849,6 +4970,9 @@
           },
           "display": {
             "$ref": "#/components/schemas/Display"
+          },
+          "erased": {
+            "$ref": "#/components/schemas/Erased"
           },
           "id": {
             "type": "string"
@@ -5694,7 +5818,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -6668,7 +6792,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -6796,7 +6920,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -7001,7 +7125,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -8195,7 +8319,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -9424,7 +9548,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -9495,7 +9619,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -9779,6 +9903,95 @@
         }
       ]
     },
+    "/v1/work/{id}/erase": {
+      "parameters": [
+        {
+          "description": "The record's ID, percent-encoded as one path segment.",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "eraseWork",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKeyOptional"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EraseWorkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ErasedWork"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ErasedWork"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "POST /v1/work/{id}/erase",
+        "tags": [
+          "work"
+        ],
+        "x-open-conduit-idempotency-key": "optional",
+        "x-open-conduit-mutation": true,
+        "x-open-conduit-role": "admin",
+        "x-open-conduit-target": "work"
+      }
+    },
     "/v1/work/{id}/hold": {
       "parameters": [
         {
@@ -9831,7 +10044,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -9902,7 +10115,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -10030,7 +10243,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -10101,7 +10314,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -10172,7 +10385,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -10285,7 +10498,7 @@
                 }
               }
             },
-            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+            "description": "Accepted: the request is recorded and the runtime acts on it. The data is in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"

@@ -160,7 +160,7 @@ func newCallFixture(t *testing.T, scopes ...domain.ID) *callFixture {
 	}
 	m := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "tracker", Version: "1.0.0", Command: []string{"./tracker"},
 		Permissions: []string{protocol.PermissionActionSubmit, protocol.PermissionTelemetryCapture, protocol.PermissionOperationGate, protocol.PermissionStartGate},
-		Provides: protocol.Provides{Families: []protocol.Family{{Type: "tracker.opened", ReDerivable: true}}, Recurrences: []string{"tracker.daily"}, OperationGate: true, StartGate: true,
+		Provides: protocol.Provides{Families: []protocol.Family{{Type: "tracker.opened", ReDerivable: true}}, Recurrences: []string{"tracker.daily"}, WorkErased: true, OperationGate: true, StartGate: true,
 			Operations: []protocol.OperationDecl{{Name: "tracker.create", Kind: protocol.OperationHandler, Summary: "Open an issue."},
 				{Name: "tracker.wait", Kind: protocol.OperationWait, Summary: "Wait for an issue."}, {Name: "tracker.note", Kind: protocol.OperationEmit, Summary: "Note something."}}}}
 	f := &callFixture{t: t}
@@ -187,7 +187,7 @@ func newCallFixture(t *testing.T, scopes ...domain.ID) *callFixture {
 	host := jsonrpc.NewConn(hr, hw, f.s.Handle, jsonrpc.Options{})
 	f.ext = jsonrpc.NewConn(er, ew, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
 		switch method {
-		case "operation.call", "operation.wait", "operation.emit":
+		case "operation.call", "operation.wait", "operation.emit", "work.erased":
 			f.during()
 		case "operation.gate", "work.admit":
 			f.gated++
@@ -323,6 +323,36 @@ func TestCallReachesOnlyTheCallingWork(t *testing.T) {
 	f.want("with one of two calls ended", true, granted)
 	second()
 	none("with both calls ended")
+}
+
+// A package told that a Work was erased looks up that Work wherever it is, and
+// the package's own Events on the Work's keys, whichever Work has them: what it
+// keeps may be from before its entry moved to another scope. It looks up
+// nothing else there, and nothing once it has answered.
+func TestAnErasureReachesTheWorkAndThePackagesEventsOnItsKeys(t *testing.T) {
+	key, other := domain.CorrelationKey{Source: "tracker", ExternalID: "item/1"}, domain.CorrelationKey{Source: "tracker", ExternalID: "item/2"}
+	for _, scopes := range [][]domain.ID{{"web"}, {"web", "alarms"}} {
+		f := newCallFixture(t, scopes...)
+		db := f.s.deps.Store.(*callStore)
+		event := func(id, family string, k domain.CorrelationKey, work domain.ID) hostAsk {
+			db.accept(domain.Event{ID: domain.ID(id), Type: family, Source: "tracker", DeliveryID: id, CorrelationKey: &k}, "alarms", work)
+			return hostAsk{id, "state.delivery", protocol.StateParams{Source: "tracker", DeliveryID: id}}
+		}
+		granted := append(workAsks("caller"), event("nobody's, on its key", "tracker.opened", key, ""), event("its sibling's, on its key", "tracker.opened", key, "sibling"))
+		refused := append(workAsks("sibling"), event("another package's, on its key", "alarm.fired", key, "sibling"), event("on another key", "tracker.opened", other, "sibling"))
+		configured := len(scopes) > 1 // where the package may look up all of it at any time
+		told := false
+		f.during = func() {
+			told = true
+			f.want("while told", true, granted)
+			f.want("while told", configured, refused)
+		}
+		f.want("before", configured, granted)
+		if _, err := f.r.EraseWork(context.Background(), extension.WorkErasure{Work: "caller", Scope: "alarms", Keys: []domain.CorrelationKey{key}}); err != nil || !told {
+			t.Fatal(told, err)
+		}
+		f.want("after", configured, granted)
+	}
 }
 
 // The control for TestCallReachesOnlyTheCallingWork: in a scope that uses

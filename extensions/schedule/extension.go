@@ -66,6 +66,8 @@ type source struct {
 
 // Extension is the schedule extension.
 type Extension struct {
+	extension.NoWords
+
 	h inproc.Host
 
 	mu         sync.Mutex

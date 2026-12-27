@@ -72,6 +72,7 @@ function Routing({
       : "This daemon does not explain routing in lists.";
   return (
     <dl className="facts2 ev-detail">
+      <Line name="Content">{e.erased}</Line>
       <Line name="Routing">{route}</Line>
       <Line name="Why">{r?.reason}</Line>
       <Line name="Display">

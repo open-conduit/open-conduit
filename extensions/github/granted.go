@@ -108,6 +108,9 @@ const grantsNS = "github.grants"
 type keptGrant struct {
 	grant
 	Post string `json:"post"`
+	// Done: nothing under it is unfinished, so no pass reads it. The record
+	// stays, since it alone says where those posts' records are (EraseWork).
+	Done bool `json:"done,omitempty"`
 }
 
 func (g grant) digest() string {
@@ -130,15 +133,16 @@ func (g grant) keep(tx storage.Tx, post string) error {
 	return tx.Put(grantsNS, g.key(), data)
 }
 
-// grantsKept are the grants under which a post may be unfinished.
-func (t *Tools) grantsKept(ctx context.Context) ([]grant, error) {
+// grantsKept are the grants under which a post may be unfinished; all adds
+// those under which every post is done.
+func (t *Tools) grantsKept(ctx context.Context, all bool) ([]grant, error) {
 	var out []grant
 	err := storage.View(ctx, t.o.Store, t.o.Now(), func(tx storage.Tx) error {
 		out = nil
 		rows, err := tx.List(grantsNS, "grant/")
 		for _, row := range rows {
 			var k keptGrant
-			if json.Unmarshal(row.Value, &k) == nil {
+			if json.Unmarshal(row.Value, &k) == nil && (all || !k.Done) {
 				out = append(out, k.grant)
 			}
 		}
@@ -148,7 +152,8 @@ func (t *Tools) grantsKept(ctx context.Context) ([]grant, error) {
 }
 
 // finishGrant makes one bounded pass over what agents posted under the
-// projector's grant, and lets the grant go once nothing there is unfinished.
+// projector's grant, and is done with the grant once nothing there is
+// unfinished.
 func (p *Projector) finishGrant(ctx context.Context, limit int) (ProjectionResult, error) {
 	var res ProjectionResult
 	if err := p.finishPosts(ctx, limit, 0, &res); err != nil {
@@ -157,21 +162,27 @@ func (p *Projector) finishGrant(ctx context.Context, limit int) (ProjectionResul
 	return res, p.release(ctx)
 }
 
-// release forgets the grant when no post under it is unfinished. A post made
+// release marks the grant done when no post under it is unfinished. A post made
 // meanwhile has changed the grant's record, which this read, so the grant
 // stays: the store runs this again rather than drop it.
 func (p *Projector) release(ctx context.Context) error {
 	return p.transact(ctx, func(tx storage.Tx) error {
-		if _, err := tx.Get(grantsNS, p.o.grant.key()); err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				return nil
-			}
+		data, err := tx.Get(grantsNS, p.o.grant.key())
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		var kept keptGrant
+		if err = errors.Join(err, json.Unmarshal(data, &kept)); err != nil {
 			return err
 		}
 		if due, next, err := p.unfinished(tx); err != nil || due || !next.IsZero() {
 			return err
 		}
-		return tx.Delete(grantsNS, p.o.grant.key())
+		kept.Done = true
+		if data, err = json.Marshal(kept); err != nil {
+			return err
+		}
+		return tx.Put(grantsNS, p.o.grant.key(), data)
 	})
 }
 

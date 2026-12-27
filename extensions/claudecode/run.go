@@ -378,6 +378,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		}
 		beginTurn(&rec, d, r.Execution.ID, nonce, now, attach)
 		rec.By = writer{Attempt: r.Execution.Attempt, Epoch: r.Execution.Lease.Epoch}
+		if err = modelprovider.NoteSessions(tx, e.o.Namespace, r.Work.ID, rec.kept(configDir)...); err != nil {
+			return err
+		}
 		return putJSON(tx, e.o.Namespace, workKey(r.Work.ID), rec)
 	})
 	if err != nil {

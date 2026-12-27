@@ -58,14 +58,15 @@ func Manifest(kind string) protocol.Manifest {
 		Summary: titles[kind][1],
 		Command: protocol.HostRunCommand(kind),
 		Provides: protocol.Provides{
-			Tunnels: []protocol.TunnelDecl{{Type: kind, Fields: fields[kind]}},
-			Checks:  []protocol.CheckDecl{{Name: kind, Offline: true}},
+			Tunnels:    []protocol.TunnelDecl{{Type: kind, Fields: fields[kind]}},
+			Checks:     []protocol.CheckDecl{{Name: kind, Offline: true}},
+			WorkErased: true,
 		}}
 }
 
 // Build returns the served package around p.
 func Build(kind string, p *tunnel.Provider) *sdk.Extension {
-	return &sdk.Extension{Manifest: Manifest(kind), Tunnels: map[string]extension.TunnelProvider{kind: p},
+	return &sdk.Extension{Manifest: Manifest(kind), WorkErased: sdk.NothingToErase, Tunnels: map[string]extension.TunnelProvider{kind: p},
 		Validate: func(_ context.Context, v protocol.ValidateParams) error {
 			if v.Kind == protocol.ValidateTunnel && v.Type == kind {
 				return p.Validate(v.Config)

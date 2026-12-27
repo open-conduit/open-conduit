@@ -38,14 +38,15 @@ func Manifest() protocol.Manifest {
 		Summary: "Runs a sandboxed binding's launches under Anthropic's sandbox runtime (srt), with the operator's filesystem and network policy.",
 		Command: protocol.HostRunCommand(Name),
 		Provides: protocol.Provides{
-			Sandboxes: []protocol.SandboxDecl{{Type: srt.Type}},
-			Checks:    []protocol.CheckDecl{{Name: Name, Offline: true}},
+			Sandboxes:  []protocol.SandboxDecl{{Type: srt.Type}},
+			Checks:     []protocol.CheckDecl{{Name: Name, Offline: true}},
+			WorkErased: true,
 		}}
 }
 
 // Build returns the served extension around p.
 func Build(p *srt.Provider) *sdk.Extension {
-	return &sdk.Extension{Manifest: Manifest(),
+	return &sdk.Extension{Manifest: Manifest(), WorkErased: sdk.NothingToErase,
 		Validate: func(_ context.Context, v protocol.ValidateParams) error {
 			if v.Kind != protocol.ValidateSandbox || v.Type != srt.Type {
 				return nil

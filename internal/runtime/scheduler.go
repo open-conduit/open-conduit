@@ -161,6 +161,8 @@ type SchedulerOptions struct {
 	// catches up from it, read outside any transaction, so an already-met
 	// state still counts after its Event has left the live log.
 	EventArchive storage.EventArchive
+	// Erasing is what the host does of a Work's erasure (Scheduler.Erase).
+	Erasing ErasureHost
 	// Toolbelt issues a fresh per-epoch credential after claim/recovery/resume
 	// for executors advertising a toolbelt transport other than none.
 	Toolbelt *Toolbelt
@@ -322,6 +324,10 @@ type Scheduler struct {
 	options SchedulerOptions
 	// renewals batches lease renewals (Renew).
 	renewals renewals
+	// erasing is held by the one erasure at a time (Erase), archiving by
+	// whatever moves or erases Events, and releasing by the one release of an
+	// attempt's content at a time (releaseAttempt).
+	erasing, archiving, releasing sync.Mutex
 	// subscriptionsIndexed is set once this Scheduler has completed the
 	// active subscription index (indexSubscriptions).
 	subscriptionsIndexed atomic.Bool

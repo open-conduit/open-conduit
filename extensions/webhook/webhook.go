@@ -371,6 +371,7 @@ func Build(o Options) *sdk.Extension {
 		return nil
 	}
 	ext.Configure = st.configure
+	ext.OnWorkErased(sdk.NothingToErase)
 	ext.Webhooks = func(path string) (http.Handler, bool) {
 		entries, _ := st.list()
 		for _, e := range entries {

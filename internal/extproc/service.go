@@ -199,6 +199,9 @@ type Service struct {
 	// serving are the Work whose operation calls the extension is serving,
 	// which it may look up in any scope (calls.go).
 	serving map[domain.ID]*servedWork
+	// erasing counts, by key, the erasures the extension is being told of
+	// (grantErasure).
+	erasing map[domain.CorrelationKey]int
 }
 
 // NewService returns the scoped service for a validated manifest.

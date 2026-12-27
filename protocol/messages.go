@@ -447,6 +447,48 @@ type SegmentEndedParams struct {
 	ExecutionID string `json:"execution_id"`
 }
 
+// WorkErasedParams name ended Work an operator had erased
+// (extension.WorkErasure), so the extension takes the words out of what it
+// keeps of the Work: its correlation keys and its attempts are for records
+// that name one of those.
+type WorkErasedParams struct {
+	WorkID       string   `json:"work_id"`
+	ScopeID      string   `json:"scope_id"`
+	Keys         []Key    `json:"keys,omitempty"`
+	ExecutionIDs []string `json:"execution_ids,omitempty"`
+}
+
+// WorkErasedResult names the keys, which no Work owns, of the Events the
+// extension accepted that are about the Work, for the host to erase what those
+// carry (extension.WorkEraser).
+type WorkErasedResult struct {
+	EventsOn []Key `json:"events_on,omitempty"`
+}
+
+// Extension is p as the public contract has it.
+func (p WorkErasedParams) Extension() extension.WorkErasure {
+	out := extension.WorkErasure{Work: domain.ID(p.WorkID), Scope: domain.ID(p.ScopeID)}
+	for _, k := range p.Keys {
+		out.Keys = append(out.Keys, k.Domain())
+	}
+	for _, id := range p.ExecutionIDs {
+		out.Executions = append(out.Executions, domain.ID(id))
+	}
+	return out
+}
+
+// FromWorkErasure is e on the wire.
+func FromWorkErasure(e extension.WorkErasure) WorkErasedParams {
+	out := WorkErasedParams{WorkID: string(e.Work), ScopeID: string(e.Scope)}
+	for _, k := range e.Keys {
+		out.Keys = append(out.Keys, FromKey(k))
+	}
+	for _, id := range e.Executions {
+		out.ExecutionIDs = append(out.ExecutionIDs, string(id))
+	}
+	return out
+}
+
 // Executors.
 
 type ExecutorRunParams struct {

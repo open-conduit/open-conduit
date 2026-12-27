@@ -55,6 +55,7 @@ The last column names fields of the manifest's `provides`.
 | Wait targets | `target.resolve` | | `targets` |
 | Cross-scope authority | | `scope.authorize` | always |
 | Container segments | `segment.ended` | | `segment_end` |
+| Erased Work | `work.erased` | | `work_erased` |
 | Executors | `executor.run`, `executor.wait`, `executor.recover`, `executor.resume`, `executor.interrupt`, `executor.inject` | `execution.persist_recovery`, `execution.answered` | `executors`, and the capability for `resume`, `interrupt` and `inject` |
 | [Executor controls](#public-executor-controls) | `executor.stop`, `executor.forget`, `executor.sweep`, `executor.attach`, `executor.container_attach`, `executor.interactive_launch`, `executor.taken_in`, `executor.account`, `executor.live`, `executor.continuity`, `executor.clear_continuity` | `executor.known` (with `sweep`) | the control of that name |
 | Workspaces for executors | | `resource.acquire`, `resource.lookup` | executor capability `workspace` |
@@ -530,7 +531,7 @@ The extension never supplies that identity.
   Its own name, or `name/` + suffix.
 - **State reads.**
   Only scopes whose configuration uses the extension, and Work of its own declared kinds in any scope, so it can retire Work left where its entry was removed.
-  In any other scope, only the Work whose operation call it is serving, while it serves it (`operation.call`, below).
+  In any other scope, only the Work whose operation call it is serving, while it serves it (`operation.call`, below), and a Work it is told was erased, while it answers (`work.erased`, below).
   A record outside them is `not_found`, so a read is never an existence oracle.
   Scope reads drop secret references.
   [State reads](#state-reads) has the shape of each.
@@ -1305,6 +1306,13 @@ With `run_environment`, `run.environment` answers an environment layer for each 
 - **Segment ends.**
   `segment.ended` tells the package a container segment is settling, so it revokes what it issued.
   It is best effort and not awaited, so a slow package never holds an execution's settle.
+- **Erased Work.**
+  `work.erased` tells the package that an admin had a piece of ended Work [erased](../observability-history/#erasing-one-piece-of-work), with the Work's keys and attempts.
+  The package takes the words out of what it keeps of that Work, in its own namespaces and on disk, and keeps what stops it doing something twice.
+  Until it answers, it can read that Work in any scope, and with `state.event` and `state.delivery` the Events of its own families on the Work's keys, whichever Work has them.
+  Its result's `events_on` names the keys, which no Work owns, of Events it accepted that are about the Work, such as a question's: the host erases what those carry too.
+  It may be told of the same Work again; an error has the host tell it again later.
+  A package that keeps no words declares it too, because the answer to an erasure names each running package that doesn't.
 - **`setup.flags`**: what each of the setup's flags does, for `open-conduit init <type> --help`: a `name` without its dashes, the `value` it takes (omitted for a switch) and a one-line `summary`.
   They are optional; without them the help prints `usage` alone.
 - **`setup.first_run`**: this setup, run with no flags on a host that prompts for nothing, stores nothing and runs nothing, builds the configuration a daemon runs on when it has no config file and no stored generation ([setup sessions](../setup-sessions/#a-fresh-install)).

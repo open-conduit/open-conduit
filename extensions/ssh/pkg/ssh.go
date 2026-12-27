@@ -49,6 +49,7 @@ func Manifest() protocol.Manifest {
 		Provides: protocol.Provides{
 			Containers: []protocol.ContainerDecl{{Type: ssh.Type, Place: true, Store: true, Collect: true, Reattach: true}},
 			Checks:     []protocol.CheckDecl{{Name: Name}},
+			WorkErased: true,
 		}}
 }
 
@@ -222,7 +223,7 @@ var (
 // Build returns the served extension.
 func Build() *sdk.Extension {
 	x := &provider{}
-	return &sdk.Extension{Manifest: Manifest(),
+	return &sdk.Extension{Manifest: Manifest(), WorkErased: sdk.NothingToErase,
 		Configure: func(_ context.Context, _ *sdk.Host, p protocol.ConfigureParams) (protocol.ConfigureResult, error) {
 			x.configure(p.Containers)
 			return protocol.ConfigureResult{}, nil

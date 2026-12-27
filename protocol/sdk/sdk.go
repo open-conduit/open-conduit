@@ -93,6 +93,11 @@ type Extension struct {
 	// SegmentEnded is told an execution's container segment ended
 	// (Manifest.Provides.SegmentEnd; inproc.SegmentEnder).
 	SegmentEnded func(ctx context.Context, h *Host, execution domain.ID)
+	// WorkErased takes the words out of what the extension keeps of ended
+	// Work an operator had erased (Manifest.Provides.WorkErased;
+	// extension.WorkEraser), and returns the keys of its Events about the
+	// Work that no Work owns. An error has the host tell it again later.
+	WorkErased func(ctx context.Context, h *Host, e extension.WorkErasure) (eventsOn []domain.CorrelationKey, err error)
 	// Upcasters by schema base name.
 	Upcasters map[string]Upcaster
 
@@ -519,6 +524,20 @@ func (s *Server) handle(ctx context.Context, method string, raw json.RawMessage)
 		}
 		s.ext.SegmentEnded(ctx, s.host, domain.ID(p.ExecutionID))
 		return struct{}{}, nil
+	case "work.erased":
+		var p protocol.WorkErasedParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		if s.ext.WorkErased == nil {
+			return nil, notFound(method)
+		}
+		eventsOn, err := s.ext.WorkErased(ctx, s.host, p.Extension())
+		var out protocol.WorkErasedResult
+		for _, k := range eventsOn {
+			out.EventsOn = append(out.EventsOn, protocol.FromKey(k))
+		}
+		return out, err
 	case "event.render":
 		var p protocol.EventRenderParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

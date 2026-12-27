@@ -1,6 +1,8 @@
 package sdk
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,5 +79,46 @@ func TestLogKeepsAnOversizedLineWhole(t *testing.T) {
 		if b, _ := os.ReadFile(p); string(b) != long {
 			t.Fatalf("%s holds %q", p, b)
 		}
+	}
+}
+
+// Rewrite edits the lines of every file the log keeps, leaves a file none of
+// whose lines changes as it is, and the log goes on after it.
+func TestLogRewrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.jsonl")
+	l, err := OpenRotatingLog(path, 12, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(line string) {
+		t.Helper()
+		if _, err := l.Write([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, line := range []string{"secret 1\n", "other 2\n", "secret 3\n"} {
+		write(line) // each in a file of its own
+	}
+	untouched, err := os.Stat(path + ".1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = l.Rewrite(func(line []byte) []byte { return bytes.ReplaceAll(line, []byte("secret"), []byte("gone")) }); err != nil {
+		t.Fatal(err)
+	}
+	write("4\n")
+	for p, want := range map[string]string{path: "gone 3\n4\n", path + ".1": "other 2\n", path + ".2": "gone 1\n"} {
+		if b, err := os.ReadFile(p); err != nil || string(b) != want {
+			t.Fatalf("%s holds %q, %v; want %q", filepath.Base(p), b, err, want)
+		}
+	}
+	if now, err := os.Stat(path + ".1"); err != nil || !os.SameFile(untouched, now) {
+		t.Fatalf("a file with nothing to edit was replaced: %v", err)
+	}
+	if err = l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = l.Rewrite(func(line []byte) []byte { return line }); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("a closed log was edited: %v", err)
 	}
 }

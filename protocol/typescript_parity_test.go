@@ -25,6 +25,7 @@ var typescriptWire = map[string]any{
 	"Key":                                   protocol.Key{},
 	"Event":                                 protocol.Event{},
 	"AcceptedEvent":                         protocol.AcceptedEvent{},
+	"Erasure":                               protocol.Erasure{},
 	"DisplayLink":                           protocol.DisplayLink{},
 	"Display":                               protocol.Display{},
 	"Work":                                  protocol.Work{},
@@ -365,6 +366,8 @@ var typescriptWire = map[string]any{
 	"TargetResolveParams":                   protocol.TargetResolveParams{},
 	"TargetResolveResult":                   protocol.TargetResolveResult{},
 	"SegmentEndedParams":                    protocol.SegmentEndedParams{},
+	"WorkErasedParams":                      protocol.WorkErasedParams{},
+	"WorkErasedResult":                      protocol.WorkErasedResult{},
 	"EventDescribeParams":                   protocol.EventDescribeParams{},
 	"EventDescribeResult":                   protocol.EventDescribeResult{},
 	"EventDescription":                      protocol.EventDescription{},
@@ -392,7 +395,7 @@ var typescriptWire = map[string]any{
 
 // Messages the SDK decodes (the host sends them); the rest it only sends.
 var typescriptInbound = map[string]bool{
-	"Payload": true, "Key": true, "Event": true, "AcceptedEvent": true, "DisplayLink": true, "Display": true, "Work": true, "WorkCursor": true, "EventsPage": true, "WorksPage": true, "PendingInput": true, "RetryStatus": true,
+	"Payload": true, "Key": true, "Event": true, "AcceptedEvent": true, "Erasure": true, "DisplayLink": true, "Display": true, "Work": true, "WorkCursor": true, "EventsPage": true, "WorksPage": true, "PendingInput": true, "RetryStatus": true,
 	"LeaseRef": true, "Authority": true, "HostInfo": true, "InitializeParams": true, "ConnectionEntry": true, "ConfigEntry": true, "ScopeConnections": true, "BindingResource": true,
 	"KVState": true, "ConfigureParams": true, "ValidateParams": true, "OperationParams": true, "TaskRunParams": true,
 	"CheckRunParams": true, "KVEntry": true, "KVGetResult": true, "KVListResult": true, "EventAcceptResult": true,
@@ -410,7 +413,7 @@ var typescriptInbound = map[string]bool{
 	"ValidateResult": true, "VersionProbe": true, "ContainerExit": true, "ContainerAttachParams": true, "ContainerAttachSpec": true, "InteractiveLaunchParams": true, "InteractiveLaunchSpec": true,
 	"Correlation": true, "TelemetryRecord": true, "TelemetryExportParams": true, "MetricPoint": true, "Metric": true, "TelemetryMetricsParams": true, "AttributeValue": true, "SpanLink": true, "Span": true, "TelemetryTracesParams": true, "TelemetryEvent": true, "RunEnvironmentParams": true,
 	"ConfigBaseResult": true, "ConfigEditResult": true, "ConfigDiagnostic": true, "ConfigValidateResult": true, "ConfigTraceSample": true, "ConfigTraceResult": true, "ConfigCandidateParams": true, "SetupRunParams": true, "SetupAnswer": true,
-	"Timer": true, "RecurrenceNextParams": true, "DependencyFilterParams": true, "OperationGateParams": true, "WorkAdmitParams": true, "WorkSettleHoldResult": true, "TargetResolveParams": true, "TargetResolveResult": true, "SegmentEndedParams": true, "EventDescribeParams": true, "EventRenderParams": true, "EventRenderResult": true, "ScopeAuthorizeResult": true, "WorkCancelResult": true, "ActionSubmitResult": true, "ActionOffer": true, "ActionListResult": true, "RequestOffer": true, "RequestListResult": true, "ProbeListResult": true, "EntrySandboxResult": true,
+	"Timer": true, "RecurrenceNextParams": true, "DependencyFilterParams": true, "OperationGateParams": true, "WorkAdmitParams": true, "WorkSettleHoldResult": true, "TargetResolveParams": true, "TargetResolveResult": true, "SegmentEndedParams": true, "WorkErasedParams": true, "WorkErasedResult": true, "EventDescribeParams": true, "EventRenderParams": true, "EventRenderResult": true, "ScopeAuthorizeResult": true, "WorkCancelResult": true, "ActionSubmitResult": true, "ActionOffer": true, "ActionListResult": true, "RequestOffer": true, "RequestListResult": true, "ProbeListResult": true, "EntrySandboxResult": true,
 }
 
 var (

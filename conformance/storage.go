@@ -81,6 +81,7 @@ func StorageCases() []StorageCase {
 		{"event_identity_not_correlation", eventIdentity},
 		{"event_actor_round_trip", eventActor},
 		{"retired_event_keeps_identity_and_sequence", retiredEvents},
+		{"erased_records_keep_their_place_and_lose_their_words", erasedRecords},
 		{"acceptance_separate_from_routing", routeReplay},
 		{"atomic_route_work_kv_timer", atomicRoute},
 		{"correlation_revision_and_copy_isolation", workRevision},

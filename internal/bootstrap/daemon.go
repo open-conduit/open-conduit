@@ -209,6 +209,12 @@ type daemon struct {
 	events storage.EventArchive
 	// compactor gives the database\'s free space back, when its backend can.
 	compactor storage.Compactor
+	// scrubber leaves nothing deleted in the database's files, when its
+	// backend needs that, and archiveName is what an operator knows the event
+	// archive by. erasures is what is still being erased (erasure.go).
+	scrubber    storage.Scrubber
+	archiveName string
+	erasures    erasures
 	// sharedState is set when this daemon holds its state under the instance
 	// lease, so a successor on another host may take it over.
 	sharedState bool
@@ -239,6 +245,8 @@ type daemon struct {
 	ingress       *runtime.Ingress
 	telemetry     telemetryFanout
 	telemetryFile *rotatingLog
+	// lifecycleFile is the lifecycle log.
+	lifecycleFile *rotatingLog
 	// noOS is why this daemon has no `os` to give its runs, "" when it has
 	// one (toolbelt.go).
 	noOS          string
@@ -665,13 +673,16 @@ func Serve(ctx context.Context, o Options) (err error) {
 	}
 	d.events = archive
 	d.archiveShared = archiveShared(archive)
+	d.archiveName = archived.name
 	d.compactor = compactorOf(store)
+	d.scrubber, _ = rawDatabase(store).(storage.Scrubber)
 
 	logFile, err := openLog(o.LifecycleLog)
 	if err != nil {
 		return err
 	}
 	defer logFile.Close()
+	d.lifecycleFile = logFile
 	// The host's own reader collects for the metrics exporter packages.
 	collector := sdkmetric.NewManualReader()
 	readers := []sdkmetric.Option{sdkmetric.WithReader(collector)}
@@ -1085,7 +1096,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		Resources: d.bindResources, Sandbox: d.bindSandbox, Container: d.bindContainer, Isolation: d.configs.Isolation, Signalled: d.containerSignalled, KeptExecutions: set.KeptExecutions, KeptFinished: keptFinished(set.KeptFinishedDays), Artifacts: d.artifacts,
 		AuthorizeAlias: d.authorizeAlias, AliasFilter: belt.DependencyFilter,
 		WorkKinds: kinds, Budgets: budgets(set.Budgets),
-		AccountKey: accountKey(d.cursorKey), InContainer: d.inContainer,
+		AccountKey: accountKey(d.cursorKey), InContainer: d.inContainer, Erasing: d.erasing(c),
 	}); err != nil {
 		return nil, err
 	}
@@ -1100,7 +1111,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 	if c.server, err = management.NewServer(management.Options{Store: d.coord, History: storage.EventHistory{Archive: d.eventArchive()}, Artifacts: d.artifacts, Now: d.now, Control: control, AdmitTrace: d.admitTrace, ConfigCandidate: d.configCandidate, Pages: d.pages, Extensions: d.installedExtensions, ExtensionKind: d.packageNamed, Toolbelt: belt, Git: d.git, Refusals: d.refusals, Config: d.configs, Version: d.o.Version, InstanceID: d.owner, CursorKey: d.cursorKey, Ingress: d.ingress, Scheduler: c.scheduler, Resolver: d.resolver, Secrets: &config.SecretStore{File: d.resolver.SecretsFile, Providers: d.secretProvider, Policy: d.resolver.Policy, Cache: d.resolver.Cache, Owner: func(ctx context.Context) (string, error) {
 		return management.SecretStoreOwner(ctx, d.coord, d.now)
 	}}, Verifiers: d.verifier, StartVerifier: d.startVerifier, Checks: d.checks(), Releases: d.o.Releases,
-		DeepChecks: d.packageChecks(true), Capacity: d.capacityPools, Annotate: d.annotate, Annotators: d.annotators, Describers: d.describers, Addresses: d.addresses, Choices: d.choices, Actions: d.actions, Observer: d.pipeline, Attach: d.attach, ContainerAttach: d.containerAttach, ContainerDetach: d.containerDetach, StartTerminal: StartTerminal, Live: d.live, Continuity: continuity{d}, Nudge: d.poke, SecretChanged: d.wakePackageTasks, Components: d.healthComponents, Phase: d.phase, Quiescence: d.quiescence, StopIfQuiescent: d.stopIfQuiescent, Drain: daemonDrain{d}, Backups: daemonBackups{d}, Portability: d.portability, RequestServed: d.requestServed, Diagnostic: func(code string) { d.report("audit", "", code); d.clear("audit", "") }, Unexplained: d.unexplained}); err != nil {
+		DeepChecks: d.packageChecks(true), Capacity: d.capacityPools, Annotate: d.annotate, Annotators: d.annotators, Describers: d.describers, Addresses: d.addresses, Choices: d.choices, Actions: d.actions, Observer: d.pipeline, Attach: d.attach, ContainerAttach: d.containerAttach, ContainerDetach: d.containerDetach, StartTerminal: StartTerminal, Live: d.live, Continuity: continuity{d}, Eraser: workEraser{d, c}, Nudge: d.poke, SecretChanged: d.wakePackageTasks, Components: d.healthComponents, Phase: d.phase, Quiescence: d.quiescence, StopIfQuiescent: d.stopIfQuiescent, Drain: daemonDrain{d}, Backups: daemonBackups{d}, Portability: d.portability, RequestServed: d.requestServed, Diagnostic: func(code string) { d.report("audit", "", code); d.clear("audit", "") }, Unexplained: d.unexplained}); err != nil {
 		return nil, err
 	}
 	return c, nil

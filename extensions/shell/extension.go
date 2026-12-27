@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/protocol"
 )
@@ -17,7 +18,11 @@ const Name = "shell"
 // validation) the executor validates and describes config but runs
 // nothing; Start opens it with the host's state directory, artifacts and
 // toolbelt.
-type Extension struct{ exec *Executor }
+type Extension struct {
+	extension.NoWords // an attempt's output goes with the attempt (Forget)
+
+	exec *Executor
+}
 
 // NewExtension returns the extension, its executor not yet opened.
 func NewExtension() *Extension { return &Extension{exec: &Executor{}} }

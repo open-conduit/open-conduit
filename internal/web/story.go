@@ -91,6 +91,9 @@ func (m rowMaker) story(w workView, runs []stretch) []storyItem {
 			// A source that reports a thing's state again says the same of
 			// it (a pull request open after another push).
 			key := strings.Join([]string{e.Type, it.Speaker, it.Who, it.Text, it.Body}, "\x00")
+			if e.Erased != nil {
+				key = e.ID // nothing is left to tell two apart by
+			}
 			if len(it.Links) > 0 {
 				key += "\x00" + it.Links[0].URL
 			}
@@ -102,6 +105,9 @@ func (m rowMaker) story(w workView, runs []stretch) []storyItem {
 			continue
 		} else {
 			it.Text = m.woke(e.Type)
+		}
+		if e.Erased != nil {
+			it.Who, it.Text, it.Body, it.Links = "", e.Erased.String(), "", nil
 		}
 		out = append(out, it)
 	}

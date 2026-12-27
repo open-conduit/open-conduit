@@ -807,7 +807,7 @@ func (o *operator) work(args []string) int {
 			defer cancel()
 			return c.InterruptWork(cx, id, rev, reason, key)
 		})
-	case "hold", "release", "rebind", "attach", "continuity":
+	case "hold", "release", "rebind", "attach", "continuity", "erase":
 		return o.workControl(args[0], args[1:])
 	case "wake":
 		f := newFlags("wake", "revision", "type", "delivery-id", "key-source", "key-external-id", "schema", "data", "key")

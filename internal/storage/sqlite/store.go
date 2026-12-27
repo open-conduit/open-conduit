@@ -35,7 +35,7 @@ const SchemaVersion uint32 = 1
 // the highest format that opened it, and Open refuses a database whose format
 // is newer than its own (ErrRecordsNewer), before it changes anything.
 // TestRecordFieldsArePinned fails until a field change comes with a bump.
-const RecordFormat uint32 = 14
+const RecordFormat uint32 = 15
 
 // recordFormat is RecordFormat, replaced by tests that simulate another binary.
 var recordFormat = RecordFormat
@@ -70,6 +70,8 @@ type Store struct {
 	// commits counts the transactions that changed the state. The file is
 	// owned by one process at a time, so they are every change.
 	commits storage.CommitSignal
+	// failedRewrite is Scrub's, in the writer's turn.
+	failedRewrite failedRewrite
 }
 
 // Commits implements storage.CommitNotifier.
@@ -139,6 +141,7 @@ func open(ctx context.Context, path string, walLimit int64) (*Store, error) {
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeout.Milliseconds()))
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "synchronous(FULL)")
+	q.Add("_pragma", secureDelete)
 	q.Add("_pragma", fmt.Sprintf("wal_autocheckpoint(%d)", walBackstop))
 	q.Add("_pragma", fmt.Sprintf("journal_size_limit(%d)", walLimit))
 	u.RawQuery = q.Encode()
@@ -229,6 +232,7 @@ func createDatabase(ctx context.Context, abs string) error {
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeout.Milliseconds()))
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "synchronous(FULL)")
+	q.Add("_pragma", secureDelete)
 	u.RawQuery = q.Encode()
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
@@ -555,6 +559,7 @@ func (s *Store) migrate(ctx context.Context) error {
 var schema = []string{
 	`CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 	`INSERT INTO metadata VALUES ('schema_version','1')`,
+	`INSERT INTO metadata VALUES ('` + scrubbedKey + `','1')`,
 	`CREATE TABLE scopes (id TEXT PRIMARY KEY, parent_id TEXT REFERENCES scopes(id), record BLOB NOT NULL)`,
 	`CREATE TABLE works (id TEXT PRIMARY KEY, scope_id TEXT NOT NULL REFERENCES scopes(id), parent_id TEXT REFERENCES works(id), record BLOB NOT NULL)`,
 	`CREATE TABLE correlations (source TEXT NOT NULL, external_id TEXT NOT NULL, work_id TEXT NOT NULL REFERENCES works(id), PRIMARY KEY(source,external_id))`,

@@ -383,6 +383,9 @@ func (e *Executor) TaskStart(ctx context.Context, a extension.Authority, in doma
 		}
 		// The record comes first: a crash before the process starts leaves
 		// a record the sweep counts lost, never a process nothing knows of.
+		if err := tx.Put(e.o.Namespace, taskedKey(a.WorkID, id), []byte(`{}`)); err != nil {
+			return err
+		}
 		return putJSON(tx, e.o.Namespace, taskPrefix+id, rec)
 	})
 	if err != nil {

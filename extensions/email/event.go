@@ -104,7 +104,7 @@ func event(namespace string, r record) (domain.Event, error) {
 	}
 	return domain.Event{ID: eventID(namespace, r.Message), Type: r.Kind, Source: namespace, DeliveryID: "message/" + r.Message,
 		OccurredAt: r.Arrived, ReceivedAt: r.Arrived, CorrelationKey: &domain.CorrelationKey{Source: namespace, ExternalID: ThreadKey(r.Thread)},
-		Data: domain.Payload{Schema: SchemaMessage, Data: data}, RouteOnly: !r.Heard}, nil
+		Data: domain.Payload{Schema: SchemaMessage, Data: data}, RouteOnly: !r.Heard || r.Erased}, nil
 }
 
 // eventID is the ID of a message's Event.

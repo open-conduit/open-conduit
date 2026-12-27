@@ -148,13 +148,35 @@ type AcceptedEvent struct {
 	// payload has left the live log, so an empty Data says nothing about
 	// what it carried.
 	Retired bool `json:"retired,omitempty"`
+	// Erased says who erased what the Event carried, and when
+	// (domain.AcceptedEvent.Erased).
+	Erased *Erasure `json:"erased,omitempty"`
+}
+
+// Erasure marks a record whose words an operator erased (domain.Erasure).
+type Erasure struct {
+	By string    `json:"by"`
+	At time.Time `json:"at"`
+}
+
+func fromErasure(e *domain.Erasure) *Erasure {
+	if e == nil {
+		return nil
+	}
+	return &Erasure{By: e.By, At: e.At}
+}
+func (e *Erasure) domain() *domain.Erasure {
+	if e == nil {
+		return nil
+	}
+	return &domain.Erasure{By: e.By, At: e.At}
 }
 
 func FromAccepted(a domain.AcceptedEvent) AcceptedEvent {
-	return AcceptedEvent{Event: FromEvent(a.Event), Sequence: a.Sequence, Routed: a.Routed, RoutedWorkID: string(a.RoutedWorkID), Disposition: a.Disposition, ScopeID: string(a.ScopeID), Retired: a.Retired}
+	return AcceptedEvent{Event: FromEvent(a.Event), Sequence: a.Sequence, Routed: a.Routed, RoutedWorkID: string(a.RoutedWorkID), Disposition: a.Disposition, ScopeID: string(a.ScopeID), Retired: a.Retired, Erased: fromErasure(a.Erased)}
 }
 func (a AcceptedEvent) Domain() domain.AcceptedEvent {
-	return domain.AcceptedEvent{Event: a.Event.Domain(), Sequence: a.Sequence, Routed: a.Routed, RoutedWorkID: domain.ID(a.RoutedWorkID), Disposition: a.Disposition, ScopeID: domain.ID(a.ScopeID), Retired: a.Retired}
+	return domain.AcceptedEvent{Event: a.Event.Domain(), Sequence: a.Sequence, Routed: a.Routed, RoutedWorkID: domain.ID(a.RoutedWorkID), Disposition: a.Disposition, ScopeID: domain.ID(a.ScopeID), Retired: a.Retired, Erased: a.Erased.domain()}
 }
 func FromAcceptedList(as []domain.AcceptedEvent) []AcceptedEvent {
 	out := make([]AcceptedEvent, len(as))
@@ -178,10 +200,13 @@ type Work struct {
 	Route string `json:"route,omitempty"`
 	// LatestExecutor is the executor of the Work's latest attempt
 	// (domain.Work.LatestExecutor), when recorded.
-	LatestExecutor string    `json:"latest_executor,omitempty"`
-	Revision       uint64    `json:"revision"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	LatestExecutor string `json:"latest_executor,omitempty"`
+	// Erased says who erased the Work's words, and when
+	// (domain.Work.Erased).
+	Erased    *Erasure  `json:"erased,omitempty"`
+	Revision  uint64    `json:"revision"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Display is what a Work is, in its source's words (domain.WorkDisplay,
@@ -219,10 +244,10 @@ func (d *Display) Domain() *domain.WorkDisplay {
 }
 
 func FromWork(w domain.Work) Work {
-	return Work{ID: string(w.ID), Kind: w.Kind, ScopeID: string(w.ScopeID), State: string(w.State), CorrelationKeys: fromKeys(w.CorrelationKeys), Context: FromPayload(w.Context), ParentID: string(w.ParentID), Display: FromDisplay(w.Display), Grants: w.Grants, Route: w.Route, LatestExecutor: w.LatestExecutor, Revision: uint64(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
+	return Work{ID: string(w.ID), Kind: w.Kind, ScopeID: string(w.ScopeID), State: string(w.State), CorrelationKeys: fromKeys(w.CorrelationKeys), Context: FromPayload(w.Context), ParentID: string(w.ParentID), Display: FromDisplay(w.Display), Grants: w.Grants, Route: w.Route, LatestExecutor: w.LatestExecutor, Erased: fromErasure(w.Erased), Revision: uint64(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
 }
 func (w Work) Domain() domain.Work {
-	return domain.Work{ID: domain.ID(w.ID), Kind: w.Kind, ScopeID: domain.ID(w.ScopeID), State: domain.WorkState(w.State), CorrelationKeys: toKeys(w.CorrelationKeys), Context: w.Context.Domain(), ParentID: domain.ID(w.ParentID), Display: w.Display.Domain(), Grants: w.Grants, Route: w.Route, LatestExecutor: w.LatestExecutor, Revision: domain.Revision(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
+	return domain.Work{ID: domain.ID(w.ID), Kind: w.Kind, ScopeID: domain.ID(w.ScopeID), State: domain.WorkState(w.State), CorrelationKeys: toKeys(w.CorrelationKeys), Context: w.Context.Domain(), ParentID: domain.ID(w.ParentID), Display: w.Display.Domain(), Grants: w.Grants, Route: w.Route, LatestExecutor: w.LatestExecutor, Erased: w.Erased.domain(), Revision: domain.Revision(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
 }
 
 type Lease struct {
@@ -315,13 +340,14 @@ type Execution struct {
 	TraceID          string        `json:"trace_id,omitempty"`
 	StartedAt        *time.Time    `json:"started_at,omitempty"`
 	FinishedAt       *time.Time    `json:"finished_at,omitempty"`
+	Erased           *Erasure      `json:"erased,omitempty"`
 	Revision         uint64        `json:"revision"`
 	CreatedAt        time.Time     `json:"created_at"`
 	UpdatedAt        time.Time     `json:"updated_at"`
 }
 
 func FromExecution(x domain.Execution) Execution {
-	out := Execution{ID: string(x.ID), WorkID: string(x.WorkID), ExecutorBinding: x.ExecutorBinding, Executor: x.Executor, Attempt: x.Attempt, State: string(x.State), TriggerID: string(x.TriggerID), Lease: Lease{Owner: x.Lease.Owner, Epoch: x.Lease.Epoch, ExpiresAt: x.Lease.ExpiresAt}, Artifacts: fromArtifacts(x.Artifacts), EarlierArtifacts: fromArtifacts(x.EarlierArtifacts), TraceID: x.TraceID, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, Revision: uint64(x.Revision), CreatedAt: x.CreatedAt, UpdatedAt: x.UpdatedAt}
+	out := Execution{ID: string(x.ID), WorkID: string(x.WorkID), ExecutorBinding: x.ExecutorBinding, Executor: x.Executor, Attempt: x.Attempt, State: string(x.State), TriggerID: string(x.TriggerID), Lease: Lease{Owner: x.Lease.Owner, Epoch: x.Lease.Epoch, ExpiresAt: x.Lease.ExpiresAt}, Artifacts: fromArtifacts(x.Artifacts), EarlierArtifacts: fromArtifacts(x.EarlierArtifacts), TraceID: x.TraceID, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, Erased: fromErasure(x.Erased), Revision: uint64(x.Revision), CreatedAt: x.CreatedAt, UpdatedAt: x.UpdatedAt}
 	if x.Outcome != nil {
 		o := FromOutcome(*x.Outcome)
 		out.Outcome = &o
@@ -329,7 +355,7 @@ func FromExecution(x domain.Execution) Execution {
 	return out
 }
 func (x Execution) Domain() domain.Execution {
-	out := domain.Execution{ID: domain.ID(x.ID), WorkID: domain.ID(x.WorkID), ExecutorBinding: x.ExecutorBinding, Executor: x.Executor, Attempt: x.Attempt, State: domain.ExecutionState(x.State), TriggerID: domain.ID(x.TriggerID), Lease: domain.Lease{Owner: x.Lease.Owner, Epoch: x.Lease.Epoch, ExpiresAt: x.Lease.ExpiresAt}, Artifacts: toArtifacts(x.Artifacts), EarlierArtifacts: toArtifacts(x.EarlierArtifacts), TraceID: x.TraceID, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, Revision: domain.Revision(x.Revision), CreatedAt: x.CreatedAt, UpdatedAt: x.UpdatedAt}
+	out := domain.Execution{ID: domain.ID(x.ID), WorkID: domain.ID(x.WorkID), ExecutorBinding: x.ExecutorBinding, Executor: x.Executor, Attempt: x.Attempt, State: domain.ExecutionState(x.State), TriggerID: domain.ID(x.TriggerID), Lease: domain.Lease{Owner: x.Lease.Owner, Epoch: x.Lease.Epoch, ExpiresAt: x.Lease.ExpiresAt}, Artifacts: toArtifacts(x.Artifacts), EarlierArtifacts: toArtifacts(x.EarlierArtifacts), TraceID: x.TraceID, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, Erased: x.Erased.domain(), Revision: domain.Revision(x.Revision), CreatedAt: x.CreatedAt, UpdatedAt: x.UpdatedAt}
 	if x.Outcome != nil {
 		o := x.Outcome.Domain()
 		out.Outcome = &o
@@ -413,6 +439,7 @@ type Wait struct {
 	Description    string    `json:"description,omitempty"`
 	Owner          string    `json:"owner,omitempty"`
 	Progress       string    `json:"progress,omitempty"`
+	Erased         *Erasure  `json:"erased,omitempty"`
 	Revision       uint64    `json:"revision"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
@@ -420,13 +447,13 @@ type Wait struct {
 
 func FromWait(w domain.Wait) Wait {
 	return Wait{ID: string(w.ID), WorkID: string(w.WorkID), ExecutionID: string(w.ExecutionID), State: string(w.State), Keys: fromKeys(w.Match.Keys), Types: w.Match.Types,
-		TimeoutTimerID: string(w.TimeoutTimerID), AfterSequence: w.AfterSequence, WakeEventID: string(w.WakeEventID), Description: w.Description, Owner: w.Owner, Progress: w.Progress,
+		TimeoutTimerID: string(w.TimeoutTimerID), AfterSequence: w.AfterSequence, WakeEventID: string(w.WakeEventID), Description: w.Description, Owner: w.Owner, Progress: w.Progress, Erased: fromErasure(w.Erased),
 		Revision: uint64(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
 }
 
 func (w Wait) Domain() domain.Wait {
 	return domain.Wait{ID: domain.ID(w.ID), WorkID: domain.ID(w.WorkID), ExecutionID: domain.ID(w.ExecutionID), State: domain.WaitState(w.State), Match: domain.EventMatch{Keys: toKeys(w.Keys), Types: w.Types},
-		TimeoutTimerID: domain.ID(w.TimeoutTimerID), AfterSequence: w.AfterSequence, WakeEventID: domain.ID(w.WakeEventID), Description: w.Description, Owner: w.Owner, Progress: w.Progress,
+		TimeoutTimerID: domain.ID(w.TimeoutTimerID), AfterSequence: w.AfterSequence, WakeEventID: domain.ID(w.WakeEventID), Description: w.Description, Owner: w.Owner, Progress: w.Progress, Erased: w.Erased.domain(),
 		Revision: domain.Revision(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
 }
 

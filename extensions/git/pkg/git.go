@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/git"
 	"github.com/open-conduit/open-conduit/protocol"
@@ -63,7 +64,8 @@ func Manifest() protocol.Manifest {
 				setting("sign", protocol.SettingBoolean, "false"),
 			},
 			Fields: git.ResourceFields()}},
-			Checks: []protocol.CheckDecl{{Name: Name, Offline: true}}}}
+			Checks:     []protocol.CheckDecl{{Name: Name, Offline: true}},
+			WorkErased: true}}
 }
 
 // provider creates the git provider on first use, once the host has named
@@ -199,6 +201,13 @@ func Build() *sdk.Extension {
 			return git.ValidateConfig(v.Config)
 		},
 		Providers: map[string]extension.ResourceProvider{git.Type: x},
+		WorkErased: func(ctx context.Context, _ *sdk.Host, e extension.WorkErasure) ([]domain.CorrelationKey, error) {
+			p, err := x.get(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return nil, p.EraseWork(ctx, e)
+		},
 		CheckRuns: map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){
 			Name: func(ctx context.Context, _ *sdk.Host, c protocol.CheckRunParams) (protocol.CheckRunResult, error) {
 				return git.Check(ctx, c.Config), nil

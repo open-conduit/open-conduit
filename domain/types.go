@@ -69,7 +69,10 @@ type Work struct {
 	// (Execution.Executor), which storage keeps as attempts are registered
 	// and their executors recorded, so Work is selected by it from an
 	// index. Writers' values are ignored, as for the timestamps.
-	LatestExecutor       string `json:",omitempty"`
+	LatestExecutor string `json:",omitempty"`
+	// Erased says the Work's words were erased: its Display and its Context
+	// (storage.Tx.EraseWork).
+	Erased               *Erasure `json:",omitempty"`
 	Revision             Revision
 	CreatedAt, UpdatedAt time.Time
 }
@@ -142,6 +145,8 @@ type AcceptedEvent struct {
 	Disposition  string
 	ScopeID      ID
 	Retired      bool `json:",omitempty"`
+	// Erased says the Event's words were erased (storage.Tx.EraseEvent).
+	Erased *Erasure `json:",omitempty"`
 }
 type ExecutionState string
 
@@ -208,12 +213,15 @@ type Execution struct {
 	// Executor is the executor the attempt's binding named when it was
 	// registered. Attempts registered before it was recorded have it set
 	// once, from their own state (storage.Tx.SetExecutionExecutor).
-	Executor             string `json:",omitempty"`
-	Attempt              uint32
-	State                ExecutionState
-	TriggerID            ID
-	Lease                Lease
-	Outcome              *Outcome
+	Executor  string `json:",omitempty"`
+	Attempt   uint32
+	State     ExecutionState
+	TriggerID ID
+	Lease     Lease
+	Outcome   *Outcome
+	// Erased says the words of the Outcome were erased
+	// (storage.Tx.EraseExecution).
+	Erased               *Erasure `json:",omitempty"`
 	TraceID              string
 	Revision             Revision
 	CreatedAt, UpdatedAt time.Time
@@ -282,7 +290,10 @@ type Wait struct {
 	// Progress is the owner's latest one-line note on how the wait is going
 	// ("3 of 7 checks finished"). Core stores it and never reads it; it
 	// freezes once the Wait is woken or cancelled.
-	Progress             string `json:",omitempty"`
+	Progress string `json:",omitempty"`
+	// Erased says the Description and Progress were erased
+	// (storage.Tx.EraseWait).
+	Erased               *Erasure `json:",omitempty"`
 	Revision             Revision
 	CreatedAt, UpdatedAt time.Time
 }

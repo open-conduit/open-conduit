@@ -56,8 +56,9 @@ func Manifest() protocol.Manifest {
 			Capabilities: protocol.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, NoProcess: c.NoProcess},
 			Controls:     protocol.Controls{Stop: true, Forget: true, Live: true, Continuity: true, TakenIn: true, Account: true},
 			Playbook:     true, Fields: chatcompletions.BindingFields()}},
-			Tasks:  []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 300}},
-			Checks: []protocol.CheckDecl{{Name: chatcompletions.AuthCheckName, Deep: true}}}}
+			Tasks:      []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 300}},
+			Checks:     []protocol.CheckDecl{{Name: chatcompletions.AuthCheckName, Deep: true}},
+			WorkErased: true}}
 }
 
 // executor creates the executor on first use, once the host has configured
@@ -223,6 +224,10 @@ func Build() *sdk.Extension {
 			return chatcompletions.ValidateConfig(p.Config, p.SecretNames)
 		},
 		Executors: map[string]extension.Executor{Name: x},
+		// All it keeps of Work is the conversation it would resume.
+		WorkErased: func(ctx context.Context, _ *sdk.Host, e extension.WorkErasure) ([]domain.CorrelationKey, error) {
+			return nil, x.ClearContinuity(ctx, e.Work)
+		},
 		TaskPlans: map[string]func(context.Context, *sdk.Host) (protocol.TaskRunResult, error){maintainTask: x.maintain},
 		// chat-completions-auth runs only when doctor checks secrets
 		// (Deep), with the key each binding's turns would send.

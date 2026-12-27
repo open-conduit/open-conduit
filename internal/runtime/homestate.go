@@ -51,13 +51,17 @@ func homeHeldInTx(tx storage.Tx, artifact string) (bool, error) {
 }
 
 // dropHomeStateInTx forgets the Work's saved home; its content is then an
-// orphan, which collection deletes.
-func dropHomeStateInTx(tx storage.Tx, work domain.ID) error {
+// orphan, which collection deletes, or an erasure of the Work before that
+// (leaveContentInTx).
+func dropHomeStateInTx(tx storage.Tx, now time.Time, work domain.ID) error {
 	old, ok, err := HomeStateInTx(tx, work)
 	if err != nil || !ok {
 		return err
 	}
 	if err = tx.Delete(homeRefNamespace, identity(old.Ref.ID)); err != nil {
+		return err
+	}
+	if err = leaveContentInTx(tx, work, old.Ref, now); err != nil {
 		return err
 	}
 	return tx.Delete(homeNamespace, identity(string(work)))
@@ -99,7 +103,7 @@ func (s *Scheduler) recordHomeState(ctx context.Context, lease domain.LeaseRef, 
 				return storage.ErrNotFound
 			}
 		}
-		if err = dropHomeStateInTx(tx, x.WorkID); err != nil {
+		if err = dropHomeStateInTx(tx, s.now(), x.WorkID); err != nil {
 			return err
 		}
 		accepted = true
@@ -410,7 +414,7 @@ func workEndedInTx(tx storage.Tx, now time.Time, w domain.Work) error {
 	if !w.State.Terminal() {
 		return nil
 	}
-	if err := dropHomeStateInTx(tx, w.ID); err != nil {
+	if err := dropHomeStateInTx(tx, now, w.ID); err != nil {
 		return err
 	}
 	if err := tx.Delete(resourceNamespace, identity(string(w.ID))); err != nil && !errors.Is(err, storage.ErrNotFound) {

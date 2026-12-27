@@ -894,7 +894,7 @@ func (x *Extension) followGrants(ctx context.Context) ([]*grantPass, error) {
 	if t == nil {
 		return nil, nil
 	}
-	kept, err := t.grantsKept(ctx)
+	kept, err := t.grantsKept(ctx, false)
 	if err != nil {
 		return nil, err
 	}

@@ -144,6 +144,11 @@ func (t *Toolbelt) deleteDead(ctx context.Context, namespace string, dead deadRe
 			if !gone {
 				continue
 			}
+			if namespace == fileNamespace {
+				if err = leaveFileInTx(tx, value, t.now()); err != nil {
+					return err
+				}
+			}
 			for _, row := range append(index, recordKey{namespace, key}) {
 				if err = tx.Delete(row.namespace, row.key); err != nil {
 					return err
@@ -234,4 +239,21 @@ func (t *Toolbelt) pause(ctx context.Context) error {
 		return ctx.Err()
 	}
 	return t.options.Pause(ctx)
+}
+
+// leaveFileInTx records whose the content of a swept file record was
+// (leaveContentInTx).
+func leaveFileInTx(tx storage.Tx, value []byte, now time.Time) error {
+	var held toolbeltFile
+	if err := json.Unmarshal(value, &held); err != nil {
+		return err
+	}
+	x, err := tx.Execution(held.Execution)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return leaveContentInTx(tx, x.WorkID, held.File.Ref(), now)
 }

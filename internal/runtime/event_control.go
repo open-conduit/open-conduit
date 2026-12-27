@@ -162,7 +162,8 @@ const rerouteEventType = "core.manual.reroute_event"
 // forgotten, so the next routing pass tries it at once; one routing gave up
 // on or that was skipped is accepted again as a copy (the same envelope
 // under a new ID), which is then routed like any new input. routed is the
-// Event that will be routed.
+// Event that will be routed. One whose words were erased has nothing left to
+// route, so it is refused.
 func (c *Control) RerouteEvent(ctx context.Context, event domain.ID, reason, key string) (control, routed domain.ID, err error) {
 	if !validDelivery(key) {
 		return "", "", storage.ErrInvalid
@@ -193,7 +194,7 @@ func (c *Control) RerouteEvent(ctx context.Context, event domain.ID, reason, key
 			if e = tx.Delete(routeFailureNamespace, routeFailureKey(event)); e != nil {
 				return e
 			}
-		case a.Disposition == DispositionFailed || a.Disposition == DispositionSkipped:
+		case a.Erased == nil && (a.Disposition == DispositionFailed || a.Disposition == DispositionSkipped):
 			accepted, e := acceptCopyInTx(tx, c.now(), a, key)
 			if e != nil {
 				return e

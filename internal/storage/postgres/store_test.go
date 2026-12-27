@@ -908,7 +908,7 @@ func writeStatements(t *testing.T) []string {
 	// The event archive writes its own tables on its own pool, never in a
 	// store's transaction.
 	var out []string
-	for _, v := range stringLiterals(t, func(file string) bool { return file != "archive.go" }) {
+	for _, v := range stringLiterals(t, func(file string) bool { return file != "archive.go" && file != "archive_erase.go" }) {
 		f := strings.Fields(v)
 		if len(f) < 2 {
 			continue

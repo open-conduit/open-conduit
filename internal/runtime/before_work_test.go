@@ -130,6 +130,7 @@ func TestAWaitHasNewsFromBeforeItsKeyRoutedAgain(t *testing.T) {
 		disposition string
 		wakes       bool
 	}{
+		"fixture.erased":   {"", false},
 		"fixture.accepted": {"wake", true},
 		"fixture.skipped":  {"wake", true}, // which keeps an Event from no Wait
 		"fixture.attached": {extension.DispositionAttach, false},
@@ -166,9 +167,14 @@ func TestAWaitHasNewsFromBeforeItsKeyRoutedAgain(t *testing.T) {
 				return tx.SetEventScope("news", "routing-scope")
 			})
 			requireRoute(t, w.driver, "news")
+			if typ == "fixture.erased" { // as with other Work the key was once of
+				w.read(func(tx storage.Tx) error {
+					return tx.EraseEvent("news", domain.Erasure{By: "operator:alice", At: w.f.Clock.Now()})
+				})
+			}
 			w.accept("opened", "fixture.opened")
 			requireRoute(t, w.driver, "opened")
-			wait := domain.Wait{ID: "wait/late", AfterSequence: seen, Match: domain.EventMatch{Keys: []domain.CorrelationKey{w.key, late}, Types: []string{"fixture.accepted", "fixture.skipped", "fixture.attached"}}}
+			wait := domain.Wait{ID: "wait/late", AfterSequence: seen, Match: domain.EventMatch{Keys: []domain.CorrelationKey{w.key, late}, Types: []string{"fixture.accepted", "fixture.skipped", "fixture.attached", "fixture.erased"}}}
 			if err := w.driver.Scheduler.Wait(context.Background(), w.lease, wait, false); err != nil {
 				t.Fatal(err)
 			}

@@ -116,6 +116,7 @@ The SDK serves the public Go contracts unchanged, so code written for the in-pro
 | `DescribeEvents` | `describe_events` | `event.describe` |
 | `Target` (`TargetResolvers`) | `targets` | `target.resolve` |
 | `OnSegmentEnd` (`SegmentEnded`) | `segment_end` | `segment.ended` |
+| `OnWorkErased` (`WorkErased`) | `work_erased` | `work.erased` |
 | `Setups` | `setup` (`flags` to explain each flag in `init <type> --help`, `first_run` for the setup that builds the default configuration, `trial` for one `open-conduit try` can run) | `setup.run` with the `setup.*` callbacks |
 | `Upcasters` | `schemas` | applied before extension code sees an older payload |
 | — | `extensions[].settings`, `extensions[].describe` | none: the host reads an entry's [safe settings and describe lines](../extension-protocol/#manifest) from its config |
@@ -219,7 +220,7 @@ void ext.main();
 | `configCandidate(fn, { edits })` | `config_candidate`, and the `config.read` permission |
 | `recurrence(kind, fn)`, `dependencyFilter(fn)` | `recurrences[]`, `dependency_filter`, which needs a wait operation. Both are synchronous and get no host, since the host calls them inside its transaction |
 | `operationGate(fn)`, `startGate(fn)` | `operation_gate` and `start_gate`, with the permissions `operation.gate` and `work.start_gate` |
-| `target(kind, fn)`, `onSegmentEnd(fn)`, `render(fn)`, `describe(fn)` | `targets[]`, `segment_end`, `render`, `describe_events` |
+| `target(kind, fn)`, `onSegmentEnd(fn)`, `onWorkErased(fn)`, `render(fn)`, `describe(fn)` | `targets[]`, `segment_end`, `work_erased`, `render`, `describe_events` |
 
 An optional capability is declared by giving its handler.
 Some handlers need each other: an action provider's `list` and `act`, a secret scheme's `store` and `delete`, a backup destination's `stored` and `delete`, and a container provider's `place` and `siteRun`.

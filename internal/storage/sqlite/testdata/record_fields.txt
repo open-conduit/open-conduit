@@ -1,5 +1,8 @@
-format 14
+format 15
 AcceptedEvent.Disposition string
+AcceptedEvent.Erased ptr
+AcceptedEvent.Erased.At struct
+AcceptedEvent.Erased.By string
 AcceptedEvent.Event struct
 AcceptedEvent.Event.Actor string
 AcceptedEvent.Event.CausationID string
@@ -38,6 +41,9 @@ Execution.EarlierArtifacts.ID string
 Execution.EarlierArtifacts.MediaType string
 Execution.EarlierArtifacts.SHA256 string
 Execution.EarlierArtifacts.Size int64
+Execution.Erased ptr
+Execution.Erased.At struct
+Execution.Erased.By string
 Execution.Executor string
 Execution.ExecutorBinding string
 Execution.FinishedAt ptr
@@ -128,6 +134,9 @@ Timer.UpdatedAt struct
 Wait.AfterSequence uint64
 Wait.CreatedAt struct
 Wait.Description string
+Wait.Erased ptr
+Wait.Erased.At struct
+Wait.Erased.By string
 Wait.ExecutionID string
 Wait.ID string
 Wait.Match struct
@@ -157,6 +166,9 @@ Work.Display.Links.URL string
 Work.Display.Ref string
 Work.Display.Requester string
 Work.Display.Title string
+Work.Erased ptr
+Work.Erased.At struct
+Work.Erased.By string
 Work.Grants slice
 Work.ID string
 Work.Kind string
