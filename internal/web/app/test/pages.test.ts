@@ -355,8 +355,8 @@ test("Work started by hand reads from its task to its report", async () => {
 test("every state says what is happening and what to do", async () => {
   has(
     text(await page("running")),
-    "An agent is working on it now",
-    "Started 8m ago",
+    // What it is doing is one click from here.
+    "What happens next An agent is working on it now Started 8m ago. View activity",
     "The agent reads it when this run ends.",
   );
   has(
