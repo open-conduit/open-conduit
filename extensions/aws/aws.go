@@ -156,20 +156,18 @@ func Build(o Options) *sdk.Extension {
 		switch p.Kind {
 		case protocol.ValidateConnection:
 			if _, err := ParseConnection(p.Config); err != nil {
-				return extension.Invalid("", "invalid_aws_connection", err.Error())
+				return err
 			}
 			return checkConnectionSecrets(p.SecretNames)
 		case protocol.ValidateBackupDestination:
-			if _, err := ParseS3Config(p.Config); err != nil {
-				return extension.Invalid("", "invalid_s3_destination", err.Error())
-			}
+			_, err := ParseS3Config(p.Config)
+			return err
 		case protocol.ValidateExtension:
 			if len(p.SecretNames) > 0 {
-				return extension.Invalid("/secret_names", "aws_takes_no_secrets", "an aws entry takes no secrets; the base key pair goes in its connection's secret_refs")
+				return extension.Invalid("", "takes_no_secrets", "an aws entry takes no secrets: remove its secret_names; the base key pair goes in its connection's secret_refs")
 			}
-			if _, err := ParseSettings(p.Config); err != nil {
-				return extension.Invalid("/config", "invalid_aws_entry", err.Error())
-			}
+			_, err := ParseSettings(p.Config)
+			return err
 		}
 		return nil
 	}
@@ -189,18 +187,19 @@ func Build(o Options) *sdk.Extension {
 func Manifest() protocol.Manifest { return Build(Options{}).Manifest }
 
 // checkConnectionSecrets: a connection names both halves of a key pair,
-// or neither (the daemon's ambient identity).
+// or neither (the daemon's ambient identity). Its secret_refs are beside the
+// config object, not in it, so a refusal is at the object.
 func checkConnectionSecrets(names []string) error {
 	if len(names) == 0 {
 		return nil
 	}
 	for _, n := range names {
 		if n != SecretAccessKeyID && n != SecretSecretAccessKey {
-			return extension.Invalid("/secret_refs", "unknown_aws_secret", "an aws connection's secrets are access_key_id and secret_access_key")
+			return extension.Invalid("", "unknown_aws_secret", "an aws connection's secret_refs are access_key_id and secret_access_key")
 		}
 	}
 	if !slices.Contains(names, SecretAccessKeyID) || !slices.Contains(names, SecretSecretAccessKey) {
-		return extension.Invalid("/secret_refs", "aws_key_pair", "an aws connection needs both access_key_id and secret_access_key, or neither for the daemon's own identity")
+		return extension.Invalid("", "aws_key_pair", "an aws connection needs both access_key_id and secret_access_key in its secret_refs, or neither for the daemon's own identity")
 	}
 	return nil
 }

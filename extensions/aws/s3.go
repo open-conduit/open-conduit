@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -62,38 +61,40 @@ var (
 	s3Prefix = regexp.MustCompile(`^[A-Za-z0-9!_.*'()/-]{0,512}$`)
 )
 
-// ParseS3Config reads and checks a destination's config.
+// ParseS3Config reads and checks a destination's config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseS3Config(raw []byte) (S3Config, error) {
 	var c S3Config
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&c); err != nil {
-		return c, errors.New("an s3 destination takes bucket, region, prefix and endpoint")
+	if err := extension.DecodeConfig(raw, &c); err != nil {
+		return c, err
 	}
-	return c.checked()
+	c, wrong := c.checked()
+	return c, wrong.Err()
 }
 
-// checked validates c and trims a trailing slash from its prefix.
-func (c S3Config) checked() (S3Config, error) {
+// checked is c with a trailing slash trimmed from its prefix, and what is wrong
+// with it.
+func (c S3Config) checked() (S3Config, *extension.ConfigError) {
+	ce := &extension.ConfigError{}
 	if !s3Bucket.MatchString(c.Bucket) {
-		return c, errors.New("bucket is not a valid S3 bucket name")
+		ce.Add("/bucket", "invalid_bucket", "bucket must be a valid S3 bucket name")
 	}
 	if !s3Region.MatchString(c.Region) {
-		return c, errors.New("region is required, such as eu-west-2")
+		ce.Add("/region", "invalid_region", "region must be the bucket's region, such as eu-west-2")
 	}
 	if !s3Prefix.MatchString(c.Prefix) || strings.HasPrefix(c.Prefix, "/") || strings.Contains(c.Prefix, "//") || strings.Contains("/"+c.Prefix+"/", "/../") {
-		return c, errors.New("prefix is a plain key prefix, with no leading slash or empty or .. segments")
+		ce.Add("/prefix", "invalid_prefix", "prefix must be a plain key prefix, with no leading slash or empty or .. segments")
 	}
 	c.Prefix = strings.TrimSuffix(c.Prefix, "/")
 	if c.Endpoint != "" {
 		u, err := url.Parse(c.Endpoint)
 		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return c, errors.New("endpoint is an http(s) URL with a host and no credentials")
+			ce.Add("/endpoint", "invalid_url", "endpoint must be an http(s) URL with a host and no credentials")
 		}
-	} else if strings.Contains(c.Bucket, ".") {
-		return c, errors.New("a bucket with dots needs an endpoint: its name doesn't fit S3's TLS certificate")
+	} else if s3Bucket.MatchString(c.Bucket) && strings.Contains(c.Bucket, ".") {
+		ce.Add("/endpoint", "missing_endpoint", "a bucket with dots in its name needs an endpoint: the name doesn't fit S3's TLS certificate")
 	}
-	return c, nil
+	return c, ce
 }
 
 // s3Store serves S3Destination.
@@ -111,11 +112,7 @@ type s3Store struct {
 }
 
 func (s *s3Store) config(t extension.BackupTarget) (S3Config, error) {
-	c, err := ParseS3Config(t.Config.Data)
-	if err != nil {
-		return c, extension.Invalid("", "invalid_s3_destination", err.Error())
-	}
-	return c, nil
+	return ParseS3Config(t.Config.Data)
 }
 
 func (c S3Config) root() string {

@@ -2,12 +2,12 @@ package aws
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // Connection secrets: a base key pair. Without them the daemon's own
@@ -98,74 +98,77 @@ func AccountOf(arn string) string {
 	return m[1]
 }
 
-// ParseConnection parses and checks a connection's config.
+// ParseConnection parses and checks a connection's config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseConnection(raw json.RawMessage) (Connection, error) {
 	var c Connection
-	if err := strictJSON(raw, &c); err != nil {
+	if err := extension.DecodeConfig(raw, &c); err != nil {
 		return c, err
 	}
+	ce := &extension.ConfigError{}
 	if !regionRE.MatchString(c.Region) {
-		return c, errors.New("an aws connection needs its region, such as eu-west-2")
+		ce.Add("/region", "invalid_region", "an aws connection needs its region, such as eu-west-2")
 	}
-	for field, u := range map[string]string{"endpoint": c.Endpoint, "run_endpoint": c.RunEndpoint} {
-		if u != "" && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") || strings.ContainsAny(u, " \t\r\n") {
-			return c, fmt.Errorf("%s must be an http or https URL", field)
+	for _, f := range [][2]string{{"endpoint", c.Endpoint}, {"run_endpoint", c.RunEndpoint}} {
+		if u := f[1]; u != "" && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") || strings.ContainsAny(u, " \t\r\n") {
+			ce.Add("/"+f[0], "invalid_url", f[0]+" must be an http or https URL")
 		}
 	}
-	return c, nil
+	return c, ce.Err()
 }
 
 // ParseSettings parses and checks an entry's config: every role is in an
-// allowed account, named once, and lasts from 15 minutes to 12 hours.
+// allowed account, named once, and lasts from 15 minutes to 12 hours. Its
+// refusal is an *extension.ConfigError naming every field that is wrong.
 func ParseSettings(raw json.RawMessage) (Settings, error) {
 	var s Settings
-	if err := strictJSON(raw, &s); err != nil {
+	if err := extension.DecodeConfig(raw, &s); err != nil {
 		return s, err
 	}
+	ce := &extension.ConfigError{}
 	if len(s.Accounts) == 0 {
-		return s, errors.New("an aws entry needs the accounts its roles may be in")
+		ce.Add("/accounts", "missing_accounts", "accounts must list the AWS accounts the entry's roles may be in")
 	}
-	for _, a := range s.Accounts {
+	for i, a := range s.Accounts {
 		if !accountRE.MatchString(a) {
-			return s, fmt.Errorf("account %q is not a 12-digit AWS account ID", a)
+			ce.Add(extension.ConfigPointer("accounts", i), "invalid_account", "an account must be a 12-digit AWS account ID")
 		}
 	}
 	if len(s.Roles) == 0 {
-		return s, errors.New("an aws entry needs at least one role")
+		ce.Add("/roles", "missing_roles", "roles must list at least one role")
 	}
 	seen := map[string]bool{}
 	for i := range s.Roles {
 		r := &s.Roles[i]
+		at := func(field string) string { return extension.ConfigPointer("roles", i, field) }
 		if !roleNameRE.MatchString(r.Name) {
-			return s, fmt.Errorf("role name %q must be a lower-case letter then up to 31 lower-case letters, digits, _ or -", r.Name)
-		}
-		if seen[r.Name] {
-			return s, fmt.Errorf("role %q is named twice", r.Name)
+			ce.Add(at("name"), "invalid_name", "a role's name must be a lower-case letter then up to 31 lower-case letters, digits, _ or -")
+		} else if seen[r.Name] {
+			ce.Add(at("name"), "duplicate_name", "another role has this name; give each role its own")
 		}
 		seen[r.Name] = true
 		r.account = AccountOf(r.ARN)
 		if r.account == "" {
-			return s, fmt.Errorf("role %q needs an IAM role ARN", r.Name)
-		}
-		if !slices.Contains(s.Accounts, r.account) {
-			return s, fmt.Errorf("role %q is in account %s, which is not in accounts", r.Name, r.account)
+			ce.Add(at("arn"), "invalid_arn", "arn must be an IAM role's ARN, such as arn:aws:iam::111122223333:role/agent-read")
+		} else if len(s.Accounts) > 0 && !slices.Contains(s.Accounts, r.account) {
+			ce.Add(at("arn"), "account_not_allowed", "the role is in an account that accounts doesn't list; add its account there")
 		}
 		if len(r.ForBindings) == 0 {
-			return s, fmt.Errorf("role %q needs for_bindings, the bindings that may ask for it", r.Name)
+			ce.Add(at("for_bindings"), "missing_bindings", "for_bindings must list the bindings that may ask for the role")
 		}
 		r.duration = DefaultDuration
 		if r.Duration != "" {
 			d, err := time.ParseDuration(r.Duration)
 			if err != nil || d < MinDuration || d > MaxDuration {
-				return s, fmt.Errorf("role %q: duration must be from 15m to 12h", r.Name)
+				ce.Add(at("duration"), "out_of_range", "duration must be from 15m to 12h")
 			}
 			r.duration = d
 		}
 		if r.ExternalID != "" && (len(r.ExternalID) < 2 || len(r.ExternalID) > 1224 || !externalRE.MatchString(r.ExternalID)) {
-			return s, fmt.Errorf("role %q: external_id has characters STS refuses", r.Name)
+			ce.Add(at("external_id"), "invalid_external_id", "external_id must be 2 to 1224 letters, digits or any of _+=,.@:/-, as STS takes it")
 		}
 	}
-	return s, nil
+	return s, ce.Err()
 }
 
 // Role is the named role, if the entry has it.
@@ -201,13 +204,4 @@ func (s Settings) Bindings() []string {
 		}
 	}
 	return out
-}
-
-func strictJSON(raw json.RawMessage, v any) error {
-	if len(raw) == 0 {
-		raw = []byte("{}")
-	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v)
 }
