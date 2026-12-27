@@ -475,6 +475,38 @@ func (b exactWorkKeyTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {
 	}), err
 }
 
+// brokenKeyPrefix answers KeyPrefix as if the prefix ended at a slash, as Key
+// does ("slash"), or whatever the source of the key that has it ("source").
+type brokenKeyPrefix struct {
+	storage.Store
+	weaken string
+}
+type brokenKeyPrefixTx struct {
+	storage.Tx
+	weaken string
+}
+
+func (b brokenKeyPrefix) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(brokenKeyPrefixTx{tx, b.weaken}) })
+}
+func (b brokenKeyPrefixTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {
+	prefix := q.KeyPrefix
+	if prefix == (domain.CorrelationKey{}) {
+		return b.Tx.QueryWorks(q)
+	}
+	if b.weaken == "slash" {
+		q.KeyPrefix, q.Key = domain.CorrelationKey{}, strings.TrimSuffix(prefix.ExternalID, "/")
+		return b.Tx.QueryWorks(q)
+	}
+	q.KeyPrefix = domain.CorrelationKey{}
+	all, err := b.Tx.QueryWorks(q)
+	return slices.DeleteFunc(all, func(w domain.Work) bool {
+		return !slices.ContainsFunc(w.CorrelationKeys, func(k domain.CorrelationKey) bool {
+			return strings.HasPrefix(k.ExternalID, prefix.ExternalID)
+		})
+	}), err
+}
+
 // anyAttemptExecutor selects Work by the executor of any of its attempts,
 // not the latest's, as a store indexing attempts without asking which is
 // latest might.
@@ -1144,6 +1176,8 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"event_queries_select_order_and_page", "the page before a cursor", func() storage.Store { return brokenEventQueries{reference.New(), "cursor"} }},
 		{"event_queries_select_order_and_page", "before a cursor past any sequence", func() storage.Store { return brokenEventQueries{reference.New(), "wrap"} }},
 		{"work_queries_select_order_page_and_count", "owning a key or one beneath it", func() storage.Store { return exactWorkKey{reference.New()} }},
+		{"work_queries_select_order_page_and_count", "goes on from a prefix with no slash", func() storage.Store { return brokenKeyPrefix{reference.New(), "slash"} }},
+		{"work_queries_select_order_page_and_count", "of one source with a prefix another's has too", func() storage.Store { return brokenKeyPrefix{reference.New(), "source"} }},
 		{"set_aside_event_holds_nothing_up", "held later input", func() storage.Store { return heldBySetAside{reference.New()} }},
 		{"set_aside_event_holds_nothing_up", "set aside as", func() storage.Store { return losesSetAside{reference.New()} }},
 		{"unrouted_input_follows_work_attempts_and_keys", "unrouted input of a Work", func() storage.Store { return brokenUnroutedInput{reference.New()} }},

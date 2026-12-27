@@ -181,6 +181,19 @@ func TestStateWorksQueriesThroughTheIndex(t *testing.T) {
 		t.Fatalf("another scope's Work by correlation: %v %v", out, err)
 	}
 
+	// The start of a key reads the Work owning one that has it, from the
+	// store's index and in the same reach.
+	before := read
+	if out, err := call("state.works", protocol.WorksParams(storage.WorkQuery{KeyPrefix: domain.CorrelationKey{Source: "acme", ExternalID: "3"}, Limit: 2}, nil)); err != nil || !slices.Equal(ids(out), []string{"eng-03", "eng-30"}) {
+		t.Fatalf("by the start of a key: %v %v", out, err)
+	}
+	if read-before > 2 {
+		t.Fatalf("by the start of a key read %d records, want the two it answers", read-before)
+	}
+	if out, err := call("state.works", protocol.WorksParams(storage.WorkQuery{KeyPrefix: domain.CorrelationKey{Source: "acme", ExternalID: "for"}}, nil)); err != nil || len(ids(out)) != 0 {
+		t.Fatalf("another scope's Work by the start of a key: %v %v", out, err)
+	}
+
 	// An unknown state or order is refused; another scope is unauthorized.
 	if _, err := call("state.works", protocol.StateParams{States: []string{"stuck"}}); protocol.ErrorCode(err) != protocol.CodeInvalid {
 		t.Fatalf("unknown state: %v", err)

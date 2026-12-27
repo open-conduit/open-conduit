@@ -636,7 +636,7 @@ The extension never supplies that identity.
 - **`state.works`** is a query.
   `states`, `scope_id`, `kind`, `parent_id`, `sources`, `executor` and `updated_since` select Work.
   `order` (`created`, `-created`, `updated`, `-updated`), `cursor` (`{at, id}`, the last Work's position in that order) and `limit` (at most 1000; none asks for every Work selected, or with `paged` for as many as a page holds) page it.
-  `correlation` (`{source, external_id}`) reads the one Work owning that key.
+  `correlation` (`{source, external_id}`) reads the one Work owning that key, and `key_prefix` (the same shape) the Work owning a key of that source that begins with that external ID.
   A host that predates a field ignores it and lists more, so keep only what your query matches.
 - **`state.executions`** (`id` the Work) with `paged` answers `{executions, next}`: the Work's attempts by number, those after the one numbered `after`, in `order` (`attempt`, or `-attempt` for the latest first), at most `limit` of them.
   A Work that runs on a schedule has an attempt for every run it ever had, so ask only for those you need.

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -194,16 +195,6 @@ type Registration struct {
 // runs again reads them afresh.
 func Register(tx storage.Tx, namespace string, channels []string, refused map[string]time.Time, now time.Time) (Registration, error) {
 	starts := map[string]time.Time{}
-	var earliest map[string]time.Time
-	for _, ch := range channels {
-		if _, err := tx.Get(ClaimNamespace, startKey(namespace, ch)); errors.Is(err, storage.ErrNotFound) {
-			var err error
-			if earliest, err = earliestWork(tx, namespace); err != nil {
-				return Registration{}, err
-			}
-			break
-		}
-	}
 	for _, ch := range channels {
 		key := startKey(namespace, ch)
 		raw, err := tx.Get(ClaimNamespace, key)
@@ -215,10 +206,13 @@ func Register(tx storage.Tx, namespace string, channels []string, refused map[st
 			}
 		case errors.Is(err, storage.ErrNotFound):
 			at := now.UTC()
-			for _, from := range []map[string]time.Time{earliest, refused} {
-				if t, ok := from[startChannel(ch)]; ok && t.Before(at) {
-					at = t.UTC()
-				}
+			if t, ok := refused[startChannel(ch)]; ok && t.Before(at) {
+				at = t.UTC()
+			}
+			if t, ok, err := earliestWork(tx, namespace, ch); err != nil {
+				return Registration{}, err
+			} else if ok && t.Before(at) {
+				at = t.UTC()
 			}
 			rec = claimRecord{Namespace: namespace, Channel: ch, At: at}
 			data, err := json.Marshal(rec)
@@ -268,28 +262,30 @@ func (b *Book) markLocked(key string, last time.Time) {
 	}
 }
 
-// earliestWork is, per channel, when the earliest Work holding one of the
-// channel's threads in the namespace was created.
-func earliestWork(tx storage.Tx, namespace string) (map[string]time.Time, error) {
-	works, err := tx.ListWorks()
-	if err != nil {
-		return nil, err
+// earliestWork is when the earliest Work holding a thread of the channel (or,
+// for DirectStart, of any direct message) in the namespace was created; ok is
+// false when none does. It reads that Work alone.
+func earliestWork(tx storage.Tx, namespace, channel string) (at time.Time, ok bool, err error) {
+	prefix := ThreadKey(channel, "")
+	if startChannel(channel) == DirectStart {
+		prefix = "channel/D"
 	}
-	out := map[string]time.Time{}
-	for _, w := range works {
+	q := storage.WorkQuery{KeyPrefix: domain.CorrelationKey{Source: namespace, ExternalID: prefix}, Order: storage.WorkCreated, Limit: 1}
+	for {
+		works, err := tx.QueryWorks(q)
+		if err != nil || len(works) == 0 {
+			return time.Time{}, false, err
+		}
+		w := works[0]
 		for _, k := range w.CorrelationKeys {
-			if k.Source != namespace || w.CreatedAt.IsZero() {
-				continue
-			}
-			if ch, _, ok := ParseOwnedKey(k.ExternalID); ok {
-				ch = startChannel(ch)
-				if t, seen := out[ch]; !seen || w.CreatedAt.Before(t) {
-					out[ch] = w.CreatedAt
-				}
+			if ch, _, ok := ParseOwnedKey(k.ExternalID); ok && k.Source == namespace && startChannel(ch) == startChannel(channel) {
+				return w.CreatedAt, true, nil
 			}
 		}
+		// It holds a key beneath the thread's that isn't an owner's.
+		after := q.Order.Key(w)
+		q.After = &after
 	}
-	return out, nil
 }
 
 // MarkForeign records threads found with replies marked by Work this

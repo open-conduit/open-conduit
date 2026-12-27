@@ -128,6 +128,10 @@ func identifierText(s storage.Store) error {
 				w, err := tx.QueryWorks(storage.WorkQuery{Key: bad.text})
 				return empty(len(w), err)
 			}},
+			{"a Work query by the start of a key", func(tx storage.Tx) error {
+				w, err := tx.QueryWorks(storage.WorkQuery{KeyPrefix: *key})
+				return empty(len(w), err)
+			}},
 			{"events of a Work", func(tx storage.Tx) error { e, err := tx.WorkEvents(badID, 0, 0); return empty(len(e), err) }},
 			{"events in a scope", func(tx storage.Tx) error {
 				e, err := tx.ScopeEvents([]domain.ID{badID}, 0, 0)

@@ -3,6 +3,7 @@ package storage
 import (
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -64,6 +65,11 @@ type WorkQuery struct {
 	// Key is the external ID, whatever its source, of a correlation key the
 	// Work owns: that ID itself or one beneath it (UnderKey).
 	Key string
+	// KeyPrefix, when set, keeps Work that owns a correlation key of its
+	// Source whose external ID begins with its ExternalID, byte for byte,
+	// so an extension finds the Work of one part of what it names, such as
+	// a channel, without reading the rest.
+	KeyPrefix domain.CorrelationKey
 	// Within, when not nil, keeps only Work in one of these scopes: an
 	// empty, non-nil Within selects no Work. It is how a reader whose
 	// authority covers some scopes lists only those, so it bounds
@@ -115,6 +121,9 @@ func (q WorkQuery) Matches(w domain.Work) bool {
 		(q.Kind == "" || w.Kind == q.Kind) &&
 		(q.ParentID == "" || w.ParentID == q.ParentID) &&
 		(q.Key == "" || slices.ContainsFunc(w.CorrelationKeys, func(k domain.CorrelationKey) bool { return UnderKey(k.ExternalID, q.Key) })) &&
+		(q.KeyPrefix == domain.CorrelationKey{} || slices.ContainsFunc(w.CorrelationKeys, func(k domain.CorrelationKey) bool {
+			return k.Source == q.KeyPrefix.Source && strings.HasPrefix(k.ExternalID, q.KeyPrefix.ExternalID)
+		})) &&
 		(len(q.Sources) == 0 || slices.Contains(q.Sources, WorkSource(w))) &&
 		(q.Executor == "" || w.LatestExecutor == q.Executor) &&
 		(q.UpdatedSince.IsZero() || !w.UpdatedAt.Before(q.UpdatedSince))

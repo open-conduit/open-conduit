@@ -556,6 +556,10 @@ test("state.works filters by source and executor, as the host's query does", asy
   assert.deepEqual(await ids({ sources: ["desk.ticket", "github"] }), {
     ids: ["w2", "w3"],
   });
+  const under = (source: string, external_id: string) =>
+    ids({ key_prefix: { source, external_id } });
+  assert.deepEqual(await under("desk", "T-"), { ids: ["w1"] });
+  assert.deepEqual(await under("github", "T-"), { ids: [] });
 });
 
 test("state.works orders by instant, not by how the time is written", async (t) => {

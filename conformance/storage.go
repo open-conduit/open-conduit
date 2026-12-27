@@ -2802,7 +2802,7 @@ func workQueries(s storage.Store) error {
 		return tx.PutWork(w, w.Revision)
 	}
 	east := time.FixedZone("east", 5*3600)
-	github := []domain.CorrelationKey{{Source: "github.issue", ExternalID: "issue/1"}}
+	github := []domain.CorrelationKey{{Source: "github.issue", ExternalID: "issue/1"}, {Source: "test.pager", ExternalID: "caf\u00ff/1"}}
 	steps := []struct {
 		d    time.Duration
 		zone *time.Location
@@ -2918,6 +2918,9 @@ func workQueries(s storage.Store) error {
 			return nil
 		}
 		closed := []domain.WorkState{domain.WorkCancelled, domain.WorkFailed}
+		prefix := func(source, id string) domain.CorrelationKey {
+			return domain.CorrelationKey{Source: source, ExternalID: id}
+		}
 		for _, q := range []struct {
 			q           storage.WorkQuery
 			want, label string
@@ -2939,6 +2942,18 @@ func workQueries(s storage.Store) error {
 			{storage.WorkQuery{Key: "issue/1", ScopeID: "scope", States: closed, Executor: "shell"}, "w1", "owning a key, of every other filter"},
 			{storage.WorkQuery{Key: "issue"}, "w1 w3", "owning a key beneath one nobody owns"},
 			{storage.WorkQuery{Key: "issue/2"}, "", "owning a key another's only begins with"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/")}, "w1 w3", "owning a key of a source that begins with a prefix"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/2")}, "w3", "owning a key that goes on from a prefix with no slash"},
+			{storage.WorkQuery{KeyPrefix: prefix("test.pager", "issue/1")}, "w3", "owning a key of one source with a prefix another's has too"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/20")}, "w3", "owning a key that is the whole prefix"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/200")}, "", "owning a key a prefix goes on from"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue_")}, "", "owning a key a prefix would match as a pattern"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "")}, "w1 w3", "owning any key of a source"},
+			{storage.WorkQuery{KeyPrefix: prefix("test.pager", "caf\u00ff")}, "w1", "owning a key with a prefix whose last byte has none above it in text"},
+			{storage.WorkQuery{KeyPrefix: prefix("missing", "issue/")}, "", "owning a key of a source nobody has"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/"), Order: storage.WorkCreatedDesc, Limit: 1}, "w3", "owning a key with a prefix, the latest"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/"), After: key("w1", storage.WorkCreated), Limit: 1}, "w3", "owning a key with a prefix, a second page"},
+			{storage.WorkQuery{KeyPrefix: prefix("github.issue", "issue/"), Key: "issue/1/generation/2", ScopeID: "scope", States: []domain.WorkState{domain.WorkReady}}, "w3", "owning a key with a prefix, of other filters"},
 			{storage.WorkQuery{Sources: []string{"github.issue"}}, "w1 w3", "from a correlation source"},
 			{storage.WorkQuery{Sources: []string{"test", "test.other"}}, "work w2", "from a source or kind"},
 			{storage.WorkQuery{Executor: "shell"}, "work w1", "whose latest attempt is shell's"},

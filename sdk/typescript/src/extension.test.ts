@@ -488,6 +488,69 @@ test("Work is read by query, a page at a time, not as every Work ever made", asy
   end();
 });
 
+test("Work is read by the start of a key, and an older host's is sifted", async () => {
+  const works = Array.from({ length: 1500 }, (_, i) => ({
+    id: `w${String(i).padStart(4, "0")}`,
+    kind: "acme.job",
+    scope_id: "s1",
+    state: "ready",
+    correlation_keys: [
+      {
+        source: i === 7 ? "other" : "acme",
+        external_id: i === 7 || i === 1200 ? "channel/C1/x" : "channel/C2/x",
+      },
+    ],
+    context: { schema: "acme.v1", data: {} },
+    revision: 1,
+    created_at: `2026-11-20T10:00:00.${String(i).padStart(9, "0")}Z`,
+    updated_at: "2026-11-20T10:00:00Z",
+  }));
+  let older = false;
+  let sent = 0;
+  const hostHandler: Handler = async (method, params) => {
+    if (method !== "state.works")
+      throw new ProtocolError(Code.MethodNotFound, method);
+    const p = decode(StateParams, params);
+    assert.deepEqual(p.key_prefix, {
+      source: "acme",
+      external_id: "channel/C1/",
+    });
+    const page = works
+      .filter((w) => older || w.id === "w1200")
+      .filter((w) => p.cursor === undefined || w.id > p.cursor.id)
+      .slice(0, p.limit);
+    sent += page.length;
+    return page;
+  };
+  const ext = extension("acme", { version: "1.0.0" }).operation(
+    "acme.channel",
+    {
+      input: t.object({}),
+      handler: async (_, { host }) => ({
+        ids: (
+          await host.queryWorks({
+            keyPrefix: { source: "acme", external_id: "channel/C1/" },
+          })
+        ).map((w) => w.id),
+      }),
+    },
+  );
+  for (older of [false, true]) {
+    sent = 0;
+    const { host, end } = await ready(ext, hostHandler);
+    const out = await host.call("operation.call", {
+      operation: "acme.channel",
+      authority,
+      input: { data: {} },
+    });
+    assert.deepEqual(out, {
+      output: { schema: "acme.channel.v1", data: { ids: ["w1200"] } },
+    });
+    assert.equal(sent, older ? 1500 : 1);
+    end();
+  }
+});
+
 test("a query's events are the host's to pick, and an older host's whole log is sifted", async () => {
   const log = Array.from({ length: 2500 }, (_, i) => {
     const wanted = i === 3 || i === 1200 || i === 2400;

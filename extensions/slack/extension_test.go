@@ -38,8 +38,10 @@ func (t recordsTx) Get(ns, key string) ([]byte, error) {
 }
 func (t recordsTx) Put(ns, key string, v []byte) error           { t.kv[ns+"|"+key] = v; return nil }
 func (t recordsTx) List(string, string) ([]storage.Entry, error) { return nil, nil }
-func (t recordsTx) ListWorks() ([]domain.Work, error)            { return nil, nil }
-func (t recordsTx) QueryWorks(storage.WorkQuery) ([]domain.Work, error) {
+func (t recordsTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {
+	if q.ScopeID == "" {
+		return nil, nil
+	}
 	return nil, protocol.Errorf(protocol.CodeUnauthorized, "scope is not configured for this extension")
 }
 

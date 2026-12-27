@@ -64,7 +64,8 @@ export const MaxWorksPage = 1000;
 /**
  * What a state.works read selects (storage.WorkQuery): Work in any of
  * `states`, of `scopeId`, `kind`, `parentId`, any of `sources` and
- * `executor`, updated at or after `updatedSince` (an RFC 3339 time).
+ * `executor`, updated at or after `updatedSince` (an RFC 3339 time), owning a
+ * correlation key of `keyPrefix`'s source that begins with its external ID.
  * `order` is "created", "-created", "updated" or "-updated".
  */
 export interface WorksQuery {
@@ -75,6 +76,7 @@ export interface WorksQuery {
   sources?: string[];
   executor?: string;
   updatedSince?: string;
+  keyPrefix?: Key;
   order?: "created" | "-created" | "updated" | "-updated";
   limit?: number;
 }
@@ -95,6 +97,15 @@ export interface EventsQuery {
 }
 
 const maxEventsPage = 1000;
+
+/** Whether w owns a correlation key of prefix's source that begins with it. */
+export const ownsUnder = (w: Work, prefix: Key | undefined): boolean =>
+  prefix === undefined ||
+  (w.correlation_keys ?? []).some(
+    (k) =>
+      k.source === prefix.source &&
+      k.external_id.startsWith(prefix.external_id),
+  );
 
 /** Makes one extension-to-host call; the result is decoded by the caller. */
 export type Caller = (
@@ -553,6 +564,7 @@ export class Host {
         ...(query.sources?.length ? { sources: query.sources } : {}),
         ...(query.executor ? { executor: query.executor } : {}),
         ...(query.updatedSince ? { updated_since: query.updatedSince } : {}),
+        ...(query.keyPrefix ? { key_prefix: query.keyPrefix } : {}),
         ...(query.order ? { order: query.order } : {}),
         ...(cursor ? { cursor } : {}),
         limit: page,
@@ -566,9 +578,11 @@ export class Host {
       );
       const got = Array.isArray(out) ? out : (out.works ?? []);
       const next = Array.isArray(out) ? undefined : out.next;
+      // A host that predates keyPrefix ignores it and sends more.
+      const wanted = got.filter((w) => ownsUnder(w, query.keyPrefix));
       // A host that predates the query answers every Work in one page.
-      if (got.length > page) return got;
-      for (const w of got) all.push(w);
+      if (got.length > page) return wanted;
+      for (const w of wanted) all.push(w);
       if (
         query.limit !== undefined &&
         query.limit > 0 &&
