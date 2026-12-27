@@ -228,6 +228,26 @@ func example(t *testing.T) (*fake, *Server) {
 	return f, s
 }
 
+const heldPage = "/work?id=w-held"
+
+// otherHolds are what else may hold Work than a person, a usage limit or an
+// outage, by the name of its page's data.
+func otherHolds() map[string]client.Hold {
+	next := exampleNow.Add(9 * time.Minute)
+	at, clock := next.Format(time.RFC3339), next.Format("15:04")
+	const minutes = "the plan's 300 runner-minutes for this month are used up"
+	return map[string]client.Hold{
+		"capacity":         {Kind: client.HoldCapacity, Reason: "Waiting for container capacity: all 4 runners are in use. Next try at " + clock + ".", Until: at, Capacity: "container", Detail: "all 4 runners are in use"},
+		"capacityquota":    {Kind: client.HoldCapacity, Reason: "Waiting for container capacity: " + minutes + ". Next try at " + clock + ".", Until: at, Capacity: "container", Detail: minutes, EndsAt: "2026-11-01T00:00:00Z"},
+		"capacityexecutor": {Kind: client.HoldCapacity, Reason: "Waiting for executor capacity. Next try at " + clock + ".", Until: at, Capacity: "executor"},
+		// One an earlier version placed: only its reason says anything.
+		"capacityold": {Kind: client.HoldCapacity, Reason: "Waiting for container capacity: all 4 runners are in use. Trying again at " + at + "; release the hold to try now."},
+		"nosecret":    {Kind: client.HoldSecret, Reason: "Waiting for the secret `openrouter` to be stored."},
+		"admission":   {Kind: client.HoldAdmission, Reason: "Waiting for a place: scope shop has 5 open Work at its admission limit of 5. The oldest held Work starts as open Work finishes; release the hold to admit it now."},
+		"budget":      {Kind: "budget", Reason: "Over budget: 40 of 40 turns used today."},
+	}
+}
+
 // TestViewData keeps the data the React pages are tested against
 // (app/test/data) what this server sends: run with OPEN_CONDUIT_UPDATE_VIEW_DATA=1
 // to write it again.
@@ -235,8 +255,15 @@ func TestViewData(t *testing.T) {
 	for name, target := range map[string]string{
 		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
 		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "limited": "/work?id=w-limit", "outage": "/work?id=w-outage", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "answered": "/work?id=w-answer", "missing": "/work?id=w-none", "nomatch": "/?q=nothing", "allfinished": "/", "finishedunread": "/?g=closed", "needsunread": "/attention",
+		"capacity": heldPage, "capacityquota": heldPage, "capacityexecutor": heldPage, "capacityold": heldPage, "nosecret": heldPage, "admission": heldPage, "budget": heldPage,
 	} {
 		f, s := example(t)
+		if h, ok := otherHolds()[name]; ok {
+			w := f.work["w-held"]
+			h.EventID, h.At = w.Hold.EventID, w.Hold.At
+			w.Hold = &h
+			f.work["w-held"] = w
+		}
 		if name == "finishedunread" {
 			f.refuse = map[string]bool{"facets " + closedStates: true, "works+runs " + closedStates: true}
 		}

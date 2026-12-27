@@ -78,15 +78,24 @@ type askView struct {
 type holdView struct {
 	Reason string `json:"reason,omitempty"`
 	At     int64  `json:"at"`
-	// Limit says the Work's account is at its usage limit, so the hold ends
-	// by itself; Resets is when the provider said that lifts, if it did, and
-	// CarryOn moves the Work to a binding on another account. Next is set for
-	// an outage, which also ends by itself: when the service is next tried.
-	Limit   bool       `json:"limit,omitempty"`
+	// Retried says the Work is tried again by itself, so a release only tries it
+	// sooner and it is held again if what it waits for still isn't there.
+	Retried bool `json:"retried,omitempty"`
+	// Resets is when a usage limit's provider said that it lifts, if it did, and
+	// CarryOn moves the Work to a binding on another account. Next is when Work
+	// held for an outage or for capacity is next tried, if that is known.
 	Resets  int64      `json:"resets,omitempty"`
 	Next    int64      `json:"next,omitempty"`
 	Account string     `json:"account,omitempty"`
 	CarryOn []menuItem `json:"carry_on,omitempty"`
+	// Waits is what Work held for capacity waits for, as words that follow
+	// "waiting for", in place of Reason, whose time is the daemon's. Detail is
+	// what the provider said of why, and Ends when it said the cause ends.
+	Waits  string `json:"waits,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Ends   int64  `json:"ends,omitempty"`
+	// Starts says how the Work starts by itself, where Reason doesn't.
+	Starts string `json:"starts,omitempty"`
 }
 
 // fixView is what stopped Work needs before it goes on.
@@ -228,9 +237,21 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 		v.Hold = &holdView{Reason: h.Reason, At: millis(parseTime(h.At))}
 		switch h.Kind {
 		case client.HoldOutage:
-			v.Hold.Next, v.Hold.Account = millis(parseTime(h.Until)), h.Account
+			v.Hold.Retried, v.Hold.Next, v.Hold.Account = true, millis(parseTime(h.Until)), h.Account
+		case client.HoldCapacity:
+			v.Hold.Retried, v.Hold.Next, v.Hold.Ends = true, millis(parseTime(h.Until)), millis(parseTime(h.EndsAt))
+			v.Hold.Reason = ""
+			if d := strings.TrimRight(h.Detail, ". "); d != "" {
+				v.Hold.Detail = sentence(d) + "."
+			}
+			v.Hold.Waits = strings.TrimSpace(h.Capacity + " capacity")
+			v.Hold.Starts = "It starts by itself when there is room."
+		case client.HoldSecret:
+			v.Hold.Retried, v.Hold.Starts = true, "It starts by itself once it is stored."
+		case client.HoldAdmission:
+			v.Hold.Starts = "It starts by itself when a place opens."
 		case client.HoldUsageLimit:
-			v.Hold.Limit, v.Hold.Resets, v.Hold.Account = true, millis(parseTime(h.ResetsAt)), h.Account
+			v.Hold.Retried, v.Hold.Resets, v.Hold.Account = true, millis(parseTime(h.ResetsAt)), h.Account
 			for _, b := range h.CarryOn {
 				v.Hold.CarryOn = append(v.Hold.CarryOn, menuItem{Label: "Carry on with " + b, Href: carryOnHref(w, b, m.back)})
 			}

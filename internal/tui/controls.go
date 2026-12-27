@@ -456,7 +456,8 @@ func WorkContext(w *client.Work, waits []client.Wait) string {
 	}
 	if w.Hold != nil {
 		held := strings.TrimSpace(w.Hold.Reason + " since " + w.Hold.At)
-		if w.Hold.Kind == client.HoldUsageLimit || w.Hold.Kind == client.HoldOutage || w.Hold.Kind == client.HoldSecret {
+		switch w.Hold.Kind {
+		case client.HoldUsageLimit, client.HoldOutage, client.HoldSecret, client.HoldCapacity:
 			held = w.Hold.Reason
 		}
 		fmt.Fprintf(&b, "  %-18s %s\n", "held", printable(held))

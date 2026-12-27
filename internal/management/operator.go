@@ -153,12 +153,19 @@ type wireHold struct {
 	// didn't answer, or "secret" for Work whose binding needs a secret that
 	// isn't stored yet, which Reason names.
 	Kind string `json:"kind,omitempty"`
-	// Until is when Work held at a usage limit is next tried by itself, or,
-	// for an outage, when one of the Work held for it is, past while one is
-	// trying. ResetsAt is the reset a limit's provider gave, absent when it
-	// gave none.
+	// Until is when Work held at a usage limit or for capacity is next tried
+	// by itself, or, for an outage, when one of the Work held for it is, past
+	// while one is trying. ResetsAt is the reset a limit's provider gave, absent
+	// when it gave none.
 	Until    string `json:"until,omitempty"`
 	ResetsAt string `json:"resets_at,omitempty"`
+	// Capacity is whose capacity Work held for it waits for, "container" or
+	// "executor", and Detail what that said of why, in its own words. EndsAt is
+	// when it said the cause ends, which may be long after Until: something else
+	// may lift it sooner. Each is absent when it isn't known.
+	Capacity string `json:"capacity,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+	EndsAt   string `json:"ends_at,omitempty"`
 	// Account names what the Work signs in with that is at its limit, or
 	// whose service isn't answering: a secret's name, or "Claude login".
 	Account string `json:"account,omitempty"`
@@ -177,6 +184,12 @@ func toHold(h runtime.Hold) *wireHold {
 	}
 	if o := h.Outage; o != nil {
 		out.Until, out.Account = ts(o.Until), o.Account
+	}
+	if c := h.Capacity; c != nil {
+		out.Until, out.Capacity, out.Detail = ts(c.RetryAt), c.Of, c.Refusal
+		if c.EndsAt != nil {
+			out.EndsAt = ts(*c.EndsAt)
+		}
 	}
 	return out
 }

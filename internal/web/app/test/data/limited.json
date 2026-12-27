@@ -85,7 +85,7 @@
     "hold": {
       "reason": "Claude Code is at its usage limit until 15:11. It carries on by itself then.",
       "at": 1793187600000,
-      "limit": true,
+      "retried": true,
       "resets": 1793200260000,
       "account": "claude-plan",
       "carry_on": [

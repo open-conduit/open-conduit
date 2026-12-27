@@ -72,9 +72,9 @@ func (h Hold) waitsOn(executor string, a extension.Account) bool {
 	return h.Limit != nil && h.Limit.Executor == executor && h.Limit.AccountID == a.ID && h.Limit.RunClass == a.Class
 }
 
-// endInTx ends h, the usage-limit, outage or secret hold on w, for reason, and
-// reports whether h is one: those the runtime ends by itself, so an operator
-// who holds or moves the Work meanwhile takes their place.
+// endInTx ends h, the usage-limit, outage, secret or capacity hold on w, for
+// reason, and reports whether h is one: those the runtime ends by itself when it
+// next tries the Work, so an operator's hold takes their place.
 func (h Hold) endInTx(tx storage.Tx, now time.Time, w domain.Work, reason string) (bool, error) {
 	switch h.Kind {
 	case HoldKindUsageLimit:
@@ -83,12 +83,19 @@ func (h Hold) endInTx(tx storage.Tx, now time.Time, w domain.Work, reason string
 		return true, endOutageHoldInTx(tx, now, w, h, reason)
 	case HoldKindSecret:
 		return true, endSecretHoldInTx(tx, now, w, h, reason)
+	case HoldKindCapacity:
+		due, err := disarmCapacityTimerInTx(tx, w.ID)
+		if err != nil {
+			return true, err
+		}
+		return true, endCapacityHoldInTx(tx, now, w, due, reason)
 	}
 	return false, nil
 }
 
-// endsItself reports whether h is one endInTx ends.
-func (h Hold) endsItself() bool {
+// movesOn reports whether moving the Work to another binding ends h. A capacity
+// hold stays: the launch is tried at its time, on the new binding.
+func (h Hold) movesOn() bool {
 	return h.Kind == HoldKindUsageLimit || h.Kind == HoldKindOutage || h.Kind == HoldKindSecret
 }
 
@@ -216,7 +223,7 @@ func (c *Control) Rebind(ctx context.Context, workID domain.ID, expected domain.
 		if e != nil {
 			return e
 		}
-		carriesOn := held && h.endsItself()
+		carriesOn := held && h.movesOn()
 		if e = noLiveAttempt(tx, w.ID, carriesOn); e != nil {
 			return e
 		}

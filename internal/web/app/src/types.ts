@@ -274,12 +274,20 @@ export interface Detail extends Row {
   hold?: {
     reason?: string;
     at: number;
-    /** Its account is at its usage limit: it ends by itself. */
-    limit?: boolean;
-    /** When the provider said that lifts, if it did. */
+    /** It is tried again by itself, and a release only tries it sooner. */
+    retried?: boolean;
+    /** When a usage limit's provider said that it lifts, if it did. */
     resets?: number;
-    /** A service it needs isn't answering: when that is next tried. */
+    /** When Work held for an outage or for capacity is next tried. */
     next?: number;
+    /** What Work held for capacity waits for, in place of reason. */
+    waits?: string;
+    /** What the provider that had no room said of why. */
+    detail?: string;
+    /** When it said that ends. */
+    ends?: number;
+    /** How it starts by itself, where reason doesn't say. */
+    starts?: string;
     account?: string;
     /** Bindings on another account it could go on with now. */
     carry_on?: MenuItem[];

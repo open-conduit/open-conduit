@@ -77,6 +77,14 @@ const HoldOutage = "outage"
 // isn't stored yet. It ends by itself once it is, however long that takes.
 const HoldSecret = "secret"
 
+// HoldCapacity is the Kind of a hold on Work whose launch was refused for want
+// of room, a container provider's or the executor's own. It ends by itself.
+const HoldCapacity = "capacity"
+
+// HoldAdmission is the Kind of a hold on Work beyond its scope's admission
+// limit, which ends by itself as a place opens.
+const HoldAdmission = "admission"
+
 // Hold is what keeps Work from starting: an operator's hold, or one Open
 // Conduit placed.
 type Hold struct {
@@ -84,17 +92,23 @@ type Hold struct {
 	Reason  string `json:"reason,omitempty"`
 	At      string `json:"at"`
 	// Kind is what placed a hold no person did (HoldUsageLimit, HoldOutage,
-	// HoldSecret, "budget", "gate", "admission", "capacity").
+	// HoldSecret, HoldCapacity, HoldAdmission, "budget", "gate").
 	Kind string `json:"kind,omitempty"`
-	// Until is when Work held at a usage limit is next tried by itself, or
-	// when one of the Work held for an outage is, which is past while one is
-	// trying. ResetsAt is the reset a limit's provider gave, if any, Account
+	// Until is when Work held at a usage limit or for capacity is next tried by
+	// itself, or when one of the Work held for an outage is, which is past while
+	// one is trying. ResetsAt is the reset a limit's provider gave, if any, Account
 	// what the Work signs in with, and CarryOn the bindings on another account
 	// that Work at a limit could be moved to and run on now.
 	Until    string   `json:"until,omitempty"`
 	ResetsAt string   `json:"resets_at,omitempty"`
 	Account  string   `json:"account,omitempty"`
 	CarryOn  []string `json:"carry_on,omitempty"`
+	// Capacity is whose capacity Work held for it waits for, "container" or
+	// "executor", Detail what that said of why, and EndsAt when it said the
+	// cause ends, which may be long after Until. Each is empty when not known.
+	Capacity string `json:"capacity,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+	EndsAt   string `json:"ends_at,omitempty"`
 }
 
 // Annotation is extension-contributed, display-only Work context.

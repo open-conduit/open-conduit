@@ -1984,11 +1984,20 @@
           "at": {
             "type": "string"
           },
+          "capacity": {
+            "type": "string"
+          },
           "carry_on": {
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "ends_at": {
+            "type": "string"
           },
           "event_id": {
             "type": "string"

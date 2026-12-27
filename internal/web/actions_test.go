@@ -185,6 +185,40 @@ func TestWorkHeldForAnOutage(t *testing.T) {
 	}
 }
 
+// Work held for capacity goes on by itself too, so nobody is asked for it,
+// whatever version placed the hold (#1848). What a person, a budget, a start
+// gate, admission or a missing secret holds is still listed. Releasing one that
+// is only tried again says that it may be held again.
+func TestNeedsYouLeavesOutWorkHeldForCapacity(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		hold   client.Hold
+		listed bool
+		again  string
+	}{
+		{"capacity", client.Hold{Kind: client.HoldCapacity, Reason: "Waiting for container capacity. Next try at 10:42.", Until: "2026-12-26T10:42:00Z", Capacity: "container"}, false, "If there is still no room, the Work is held again."},
+		{"an earlier version's", client.Hold{Kind: client.HoldCapacity, Reason: "Waiting for container capacity."}, false, "If there is still no room, the Work is held again."},
+		{"a person", client.Hold{Reason: "not yet"}, true, ""},
+		{"a budget", client.Hold{Kind: "budget"}, true, ""},
+		{"a start gate", client.Hold{Kind: "gate"}, true, ""},
+		{"admission", client.Hold{Kind: client.HoldAdmission}, true, ""},
+		{"a secret", client.Hold{Kind: client.HoldSecret}, true, "If the secret still isn't stored, the Work is held again."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, s, h := setup(t)
+			c.hold.EventID, c.hold.At = "h", "2026-12-26T10:40:00Z"
+			f.work = map[string]client.Work{"wrk_1": {ID: "wrk_1", State: "ready", Revision: "7", ScopeID: "scope_a", Hold: &c.hold}}
+			if n := len(viewAt(t, h, s, "/attention").Needs.Held); (n == 1) != c.listed {
+				t.Errorf("Needs you lists %d held, want it listed: %v", n, c.listed)
+			}
+			b := do(h, "GET", "/work/confirm?part=1&action=release&id=wrk_1&back=/", nil, s).Body.String()
+			if !strings.Contains(b, "Removes the hold") || strings.Contains(b, "is held again.") != (c.again != "") || !strings.Contains(b, c.again) {
+				t.Errorf("the confirmation doesn't end with %q: %s", c.again, b)
+			}
+		})
+	}
+}
+
 func TestRebindOnlyForReadyWorkWhoseBindingIsGone(t *testing.T) {
 	bindings := []client.Binding{{Name: "agent-opus", Executor: "claude-code"}}
 	ready := viewWork("ready", false, boundRun("w1", 1, "failed", "agent-sonnet"))

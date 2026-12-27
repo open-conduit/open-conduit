@@ -175,10 +175,11 @@ func TestDaemonSlackSaysWhyARunCantStart(t *testing.T) {
 	}
 	// Refused again at the next try, which is within the hour.
 	w := d.held()
-	if m := strings.SplitAfter(w.Hold.Reason, "Trying again at "); len(m) != 2 {
-		t.Fatalf("reason %q", w.Hold.Reason)
-	} else if at, err := time.Parse(time.RFC3339, strings.SplitN(m[1], ";", 2)[0]); err != nil || time.Until(at) > time.Hour {
+	if at, err := time.Parse(time.RFC3339, w.Hold.Until); err != nil || time.Until(at) > time.Hour {
 		t.Fatalf("next tried at %v (%v), want within the hour", at, err)
+	}
+	if at, err := time.Parse(time.RFC3339, w.Hold.EndsAt); err != nil || !at.Equal(ends) || w.Hold.Capacity != "container" || w.Hold.Detail != used {
+		t.Fatalf("held until %v (%v) by %+v, want the quota's end and why", at, err, w.Hold)
 	}
 	d.release(w)
 	w = d.held(w.Hold.EventID)
