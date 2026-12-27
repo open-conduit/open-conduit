@@ -106,8 +106,8 @@ type progressRecord struct {
 	// Whether it has a progress message is that message's intent to say.
 	Shown bool `json:"shown,omitempty"`
 	// Since is when the run last went live: when it began, or the pass that
-	// saw it go on after it had handed back or failed. Zero while it isn't
-	// live.
+	// saw it go on after it had handed back or failed. Zero while it is
+	// neither live nor stalled (runPlan).
 	Since time.Time `json:"since,omitzero"`
 	// Failed: the run last showed as failed, which stays its last state
 	// once a later message begins the next one.
@@ -160,11 +160,11 @@ type runView struct {
 	askers   map[domain.ID][]asker
 	requests map[domain.ID][]childRequest
 	// answered are the children that have reported back and aren't working,
-	// though their Work is still open. stuck is the latest attempt of each
-	// that reported back and has failed since: syncReaction adds it to
-	// answered when it isn't tried again soon (Projector.stands).
-	answered map[domain.ID]bool
-	stuck    []*failedRun
+	// though their Work is still open. failures are the open children whose
+	// latest attempt failed: syncReaction adds each to down when that stands
+	// (Projector.childDown), and to answered too when it had reported.
+	answered, down map[domain.ID]bool
+	failures       []childFailure
 	// failure is the Work's latest attempt when it failed; failed, set by
 	// syncReaction, that it isn't tried again soon (Projector.stands).
 	failure *failedRun
@@ -186,6 +186,13 @@ type runView struct {
 	// show is what the run shows now, set by syncReaction; nil when it
 	// shows nothing.
 	show *runPlan
+}
+
+// childFailure is a child's latest attempt, which failed, and whether the
+// child had reported back.
+type childFailure struct {
+	*failedRun
+	reported bool
 }
 
 // personMessage is a message a person wrote in a conversation's thread.
@@ -522,26 +529,40 @@ func handedBack(w domain.Work, last domain.Execution, unread []domain.ID) bool {
 		(last.State == domain.ExecutionHandoff || last.State == domain.ExecutionCompleted)
 }
 
-// hear notes which of v's children have reported back and aren't working now:
-// each waits for something, or has handed back, or failed (stuck).
+// hear notes which of v's open children have reported back and aren't working
+// now, since each waits for something or has handed back, and which failed. Of
+// a run that has ended, only a child that failed with nothing reported still
+// matters: that is how its hand-off ended.
 func (v *runView) hear(tx storage.Tx, reported map[domain.ID][]domain.ID) error {
-	v.answered = map[domain.ID]bool{}
+	v.answered, v.down = map[domain.ID]bool{}, map[domain.ID]bool{}
 	for _, k := range v.children {
 		unread, ok := reported[k.ID]
-		if !ok || v.rec.Ended {
+		if k.State.Terminal() || ok && v.rec.Ended {
 			continue
 		}
 		last, err := latestAttempt(tx, k.ID)
 		if err != nil {
 			return err
 		}
-		if k.State == domain.WorkWaiting || handedBack(k, last, unread) {
+		if ok && (k.State == domain.WorkWaiting || handedBack(k, last, unread)) {
 			v.answered[k.ID] = true
 		} else if f := latestFailed(k, []domain.Execution{last}); f != nil {
-			v.stuck = append(v.stuck, f)
+			v.failures = append(v.failures, childFailure{f, ok})
 		}
 	}
 	return nil
+}
+
+// childDown reports whether a child's failure stands, so nothing more comes
+// of it until somebody steps in. One the runtime holds, and carries on with by
+// itself, is only waiting.
+func (p *Projector) childDown(ctx context.Context, f childFailure) (bool, error) {
+	stands, err := p.stands(ctx, f.failedRun)
+	if err != nil || !stands {
+		return false, err
+	}
+	hold, err := p.held(ctx, f.work)
+	return err == nil && hold == nil, err
 }
 
 // turnStart is when an Event began a turn, and whether the attempt before
@@ -711,6 +732,11 @@ type runPlan struct {
 	// live: the run is working or waiting on something other than the
 	// person, so it shows Stop and the live reaction.
 	live bool
+	// stalled: all the run waits for is a hand-off that failed. It isn't
+	// live, but nor is it over: a retry of the child takes it up again, and
+	// its own agent may be on a Wait that a person's message doesn't end. So
+	// it keeps Stop, and a message written meanwhile is queued behind it.
+	stalled bool
 	// detail: the tasks say what the run handed on or waited on, not only
 	// how it is going.
 	detail bool
@@ -720,12 +746,23 @@ type runPlan struct {
 // plan derives what v's message shows from the run's state, the steps it
 // has waited on (rec.Steps, updated by the caller) and its live waits.
 func (v runView) plan(waits []domain.Wait) runPlan {
-	w, awaited := v.work, v.awaited(waits)
+	w := v.work
+	awaited, failed := v.handOffs(waits)
+	lost := map[string]bool{} // the steps for Waits that nothing will end
+	if len(awaited) == 0 && len(failed) > 0 {
+		waits = slices.DeleteFunc(slices.Clone(waits), func(wt domain.Wait) bool {
+			only := onlyOnChildren(wt)
+			if only {
+				lost[stepID("wait", string(wt.ID))] = true
+			}
+			return only
+		})
+	}
 	var tasks []map[string]any
 	for _, k := range v.children {
 		status := taskComplete
 		switch {
-		case k.State == domain.WorkFailed, k.State == domain.WorkCancelled:
+		case k.State == domain.WorkFailed, k.State == domain.WorkCancelled, failed[k.ID]:
 			status = taskError
 		case awaited[k.ID]:
 			status = taskActive
@@ -746,7 +783,9 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 	openSteps := 0
 	for _, s := range v.rec.Steps {
 		status := taskComplete
-		if s.Open {
+		if s.Open && lost[s.ID] {
+			status = taskError
+		} else if s.Open {
 			status, openSteps = taskActive, openSteps+1
 		}
 		tasks = append(tasks, planTask("s"+s.ID, s.Title, status))
@@ -755,6 +794,8 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 	switch {
 	case v.rec.Ended && v.rec.Failed:
 		pl.title, pl.live, pl.reaction = "Failed", false, reactFailed
+	case v.rec.Ended && len(failed) > 0:
+		pl.title, pl.live, pl.reaction = handOffFailed, false, reactFailed
 	case v.rec.Ended:
 		pl.title, pl.live, pl.reaction = "Done", false, reactDone
 	case w.State == domain.WorkCompleted:
@@ -784,6 +825,8 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 		pl.title = "Starting"
 	case awaitsOther(waits):
 		pl.title = "Waiting"
+	case len(failed) > 0:
+		pl.title, pl.live, pl.stalled, pl.reaction = handOffFailed, false, true, reactFailed
 	case v.asked:
 		// The run has handed back, and its agent needs an answer to go on.
 		pl.title, pl.live, pl.reaction = "Waiting for your reply", false, reactDone
@@ -820,32 +863,53 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 	return pl
 }
 
-// awaited are the open children v's run waits for: each that hasn't reported
+// handOffFailed is the title of a run left with a hand-off that failed.
+const handOffFailed = "Hand-off failed"
+
+// handOffs are the open children v's run waits for: each that hasn't reported
 // back, is working again or holds an open request. One that has only its
 // follow-up left (a pull request to see merged) is not, unless no other is
 // and the run's Wait is for its children's news alone: then its agent wants
-// more than the report.
-func (v runView) awaited(waits []domain.Wait) map[domain.ID]bool {
-	open, out := map[domain.ID]bool{}, map[domain.ID]bool{}
+// more than the report. Those whose run failed and isn't tried again soon
+// (down) are in failed, not awaited: the run gets nothing from them.
+func (v runView) handOffs(waits []domain.Wait) (awaited, failed map[domain.ID]bool) {
+	awaited, failed = map[domain.ID]bool{}, map[domain.ID]bool{}
+	wait := func(k domain.Work) {
+		if v.down[k.ID] {
+			failed[k.ID] = true
+		} else {
+			awaited[k.ID] = true
+		}
+	}
 	for _, k := range v.children {
-		if k.State.Terminal() {
-			continue
-		}
-		open[k.ID] = true
-		if !v.answered[k.ID] || slices.ContainsFunc(v.requests[k.ID], func(r childRequest) bool { return r.State == extension.RequestOpen }) {
-			out[k.ID] = true
+		switch {
+		case k.State.Terminal():
+		case slices.ContainsFunc(v.requests[k.ID], func(r childRequest) bool { return r.State == extension.RequestOpen }):
+			awaited[k.ID] = true
+		case !v.answered[k.ID]:
+			wait(k)
 		}
 	}
-	if len(out) == 0 && slices.ContainsFunc(waits, waitsOnChildren) {
-		return open
+	if len(awaited)+len(failed) == 0 && !v.rec.Ended && slices.ContainsFunc(waits, waitsOnChildren) {
+		for _, k := range v.children {
+			if !k.State.Terminal() {
+				wait(k)
+			}
+		}
 	}
-	return out
+	return awaited, failed
 }
 
 // waitsOnChildren reports whether wt is an active Wait for news of child Work
 // that a person writing in the thread doesn't end.
 func waitsOnChildren(wt domain.Wait) bool {
 	return wt.State == domain.WaitActive && !waitsOnPerson(wt) && slices.ContainsFunc(wt.Match.Types, domain.IsChildNews)
+}
+
+// onlyOnChildren reports whether wt is an active Wait that only news of child
+// Work ends.
+func onlyOnChildren(wt domain.Wait) bool {
+	return waitsOnChildren(wt) && !slices.ContainsFunc(wt.Match.Types, func(t string) bool { return !domain.IsChildNews(t) })
 }
 
 // awaitsOther reports whether an active Wait is for something other than
@@ -875,14 +939,14 @@ func planTask(id, title, status string) map[string]any {
 	return map[string]any{"task_id": id, "title": title, "status": status}
 }
 
-// progressBlocks lays the plan out: the plan block and, while the run is
-// live, the entry names who may stop it and a press can reach it, a Stop
+// progressBlocks lays the plan out: the plan block and, while the run is live
+// or stalled, the entry names who may stop it and a press can reach it, a Stop
 // button. Each layout gets
 // its own block IDs, as Slack asks of an updated plan. The digest is of
 // what is shown, so an unchanged plan is never sent again.
 func (p *Projector) progressBlocks(work domain.ID, pl runPlan) ([]map[string]any, string) {
 	// Stop is shown only where a press can be received (Settings.Presses).
-	stop := pl.live && len(p.Settings().StopUsers) > 0 && p.Settings().Presses()
+	stop := (pl.live || pl.stalled) && len(p.Settings().StopUsers) > 0 && p.Settings().Presses()
 	raw, _ := json.Marshal([]any{pl.title, pl.tasks, stop})
 	d := digest(string(raw))[:16]
 	blocks := []map[string]any{{"type": "plan", "block_id": "oc_plan_" + d, "title": pl.title, "tasks": pl.tasks}}
@@ -1027,14 +1091,15 @@ func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
 	}); err != nil {
 		return 0, err
 	}
-	for _, f := range v.stuck {
-		stands, err := p.stands(ctx, f)
+	for _, f := range v.failures {
+		down, err := p.childDown(ctx, f)
 		if err != nil {
 			p.hostRefused("retry", err)
 			return 0, nil // shown as it was until the host answers
 		}
-		if stands {
-			v.answered[f.work.ID] = true
+		if down {
+			v.down[f.work.ID] = true
+			v.answered[f.work.ID] = f.reported
 		}
 	}
 	p.steps(ctx, v, waits)
@@ -1060,7 +1125,7 @@ func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
 	}
 	pl := v.plan(waits)
 	switch {
-	case !pl.live:
+	case !pl.live && !pl.stalled:
 		rec.Since = time.Time{}
 	case rec.Since.IsZero():
 		rec.Since = p.o.Now().UTC()
@@ -1129,8 +1194,9 @@ func (p *Projector) syncMessage(ctx context.Context, v *runView) (int, error) {
 
 // message posts v's progress message once it is due, and from then on
 // changes it in place when what it shows changes. A run that is over gets no
-// first message: the reaction says how it ended. settled is false while a
-// post may still turn out to have been made.
+// first message: the reaction says how it ended. A stalled one does, since the
+// reaction doesn't say that it was the hand-off that failed. settled is false
+// while a post may still turn out to have been made.
 func (p *Projector) message(ctx context.Context, v *runView) (changed int, settled bool, err error) {
 	rec, pl := &v.rec, *v.show
 	id := progressIntent(rec.Work, rec.Run)
@@ -1143,7 +1209,7 @@ func (p *Projector) message(ctx context.Context, v *runView) (changed int, settl
 	}
 	blocks, d := p.progressBlocks(v.work.ID, pl)
 	if st.State != IntentPosted {
-		due := pl.live && (pl.detail || p.o.Now().Sub(rec.Since) >= p.Settings().ProgressAfter)
+		due := pl.stalled || pl.live && (pl.detail || p.o.Now().Sub(rec.Since) >= p.Settings().ProgressAfter)
 		if !due && st.State != IntentAttempted {
 			return 0, true, nil
 		}
