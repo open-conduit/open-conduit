@@ -45,6 +45,7 @@ var routeQuery = map[string][]queryParam{
 	"usage": {
 		{"from", "The first UTC day, `YYYY-MM-DD` (29 days before `to` by default). At most a year before `to`."},
 		{"to", "The last UTC day, `YYYY-MM-DD` (today by default)."},
+		{"top", "How many of the Work, and of the runs, that cost the most in that time to list too, the dearest first (1 to 100; none by default)."},
 	},
 	"audit": {
 		{"after", "The sequence to read after (0, the default, reads from the start)."},

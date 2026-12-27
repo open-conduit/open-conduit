@@ -78,8 +78,9 @@ type Total struct {
 	Turns                  int
 	Input, Cached, Output  Count
 	Metered, Plan, Unknown Money
-	// Unpriced is how many of the turns on a key gave no cost.
-	Unpriced int
+	// Unpriced is how many of the turns on a key gave no cost, and NoCost how many
+	// of them all.
+	Unpriced, NoCost int
 }
 
 func (t *Total) add(o Total) {
@@ -91,6 +92,7 @@ func (t *Total) add(o Total) {
 	t.Plan.add(o.Plan)
 	t.Unknown.add(o.Unknown)
 	t.Unpriced += o.Unpriced
+	t.NoCost += o.NoCost
 }
 
 // Row is a model's total, or that of all of them.
@@ -106,6 +108,26 @@ type Period struct {
 	Rows []Row
 }
 
+// Item is what one Work used, or one of its runs.
+type Item struct {
+	// ID is the Work's, or the run's when Run says which of the Work's it is.
+	ID, WorkID string
+	Run        int
+	// Name is what the Work is called, or its kind when nothing names it.
+	Name string
+	// Models are the ones it ran on, the one that cost the most first.
+	Models []string
+	Total
+}
+
+// Label is what to call it in a list.
+func (i Item) Label() string {
+	if i.Run > 0 {
+		return i.Name + ", run " + strconv.Itoa(i.Run)
+	}
+	return i.Name
+}
+
 // Report is what was used from one day to another.
 type Report struct {
 	From, To string
@@ -115,6 +137,9 @@ type Report struct {
 	// Models are the ones that cost the most first, and Periods the latest.
 	Models  []Row
 	Periods []Period
+	// Work and Runs are the ones that cost the most, the dearest first, when the
+	// daemon was asked for them.
+	Work, Runs []Item
 }
 
 // Window is the UTC days a report of the last so many days or months covers, today
@@ -134,11 +159,11 @@ func New(u client.UsageReport, months bool) Report {
 	all := map[string]Total{}
 	periods := map[string]map[string]Total{}
 	for _, d := range u.Days {
-		t, ok := totalOf(d)
+		t, ok := totalOf(d.Attribution, d.Turns, d.Amounts)
 		if !ok {
 			continue
 		}
-		name, period := modelOf(d), d.Day
+		name, period := modelOf(d.Attribution, d.Executor), d.Day
 		if months {
 			period = d.Day[:min(len(d.Day), len("2006-01"))]
 		}
@@ -165,7 +190,46 @@ func New(u client.UsageReport, months bool) Report {
 		r.Periods = append(r.Periods, p)
 	}
 	slices.SortFunc(r.Periods, func(a, b Period) int { return strings.Compare(b.Name, a.Name) })
+	for _, w := range u.Work {
+		i := item(w.Uses)
+		i.ID, i.WorkID, i.Name = w.WorkID, w.WorkID, called(w.Title, w.Ref, w.Kind, w.WorkID)
+		r.Work = append(r.Work, i)
+	}
+	for _, x := range u.Runs {
+		i := item(x.Uses)
+		i.ID, i.WorkID, i.Name, i.Run = x.RunID, x.WorkID, called(x.Title, x.Ref, x.Kind, x.WorkID), int(x.Attempt)
+		r.Runs = append(r.Runs, i)
+	}
 	return r
+}
+
+// item adds up the uses of a Work or a run.
+func item(uses []client.UsageUse) (i Item) {
+	models := map[string]Total{}
+	for _, u := range uses {
+		t, ok := totalOf(u.Attribution, u.Turns, u.Amounts)
+		if !ok {
+			continue
+		}
+		i.add(t)
+		name := modelOf(u.Attribution, u.Executor)
+		sum := models[name]
+		sum.add(t)
+		models[name] = sum
+	}
+	for _, m := range rows(models) {
+		i.Models = append(i.Models, m.Model)
+	}
+	return i
+}
+
+// called is a Work's ref and title as one line, else its kind, else its ID. Some
+// titles start with the ref.
+func called(title, ref, kind, id string) string {
+	if !strings.HasPrefix(title, ref) {
+		title = strings.TrimSpace(ref + " " + title)
+	}
+	return cmp.Or(title, kind, id)
 }
 
 func rows(models map[string]Total) []Row {
@@ -180,19 +244,22 @@ func rows(models map[string]Total) []Row {
 	return out
 }
 
-// totalOf is a day's row as a total. Use that is neither tokens nor dollars, such
-// as a shell command's minutes, isn't a model's.
-func totalOf(d client.UsageDay) (Total, bool) {
-	t := Total{Turns: d.Turns, Input: Count(d.Amounts["input_tokens"]), Cached: Count(d.Amounts["cached_tokens"]), Output: Count(d.Amounts["output_tokens"])}
-	usd, priced := d.Amounts["usd"]
-	if _, tokens := d.Amounts["tokens"]; !tokens && !priced {
+// totalOf is a row of the daemon's as a total. Use that is neither tokens nor
+// dollars, such as a shell command's minutes, isn't a model's.
+func totalOf(attribution map[string]string, turns int, amounts map[string]float64) (Total, bool) {
+	t := Total{Turns: turns, Input: Count(amounts["input_tokens"]), Cached: Count(amounts["cached_tokens"]), Output: Count(amounts["output_tokens"])}
+	usd, priced := amounts["usd"]
+	if _, tokens := amounts["tokens"]; !tokens && !priced {
 		return Total{}, false
 	}
+	if !priced {
+		t.NoCost = turns
+	}
 	cost := Money{USD: usd, Reported: priced}
-	switch d.Attribution[extension.AttributionBilling] {
+	switch attribution[extension.AttributionBilling] {
 	case extension.BillingMetered:
 		if t.Metered = cost; !priced {
-			t.Unpriced = d.Turns
+			t.Unpriced = turns
 		}
 	case extension.BillingPlan:
 		t.Plan = cost
@@ -203,12 +270,12 @@ func totalOf(d client.UsageDay) (Total, bool) {
 }
 
 // modelOf names the model, or the models of a turn that used several.
-func modelOf(d client.UsageDay) string {
-	if m := d.Attribution[extension.AttributionModel]; m != "" {
+func modelOf(attribution map[string]string, executor string) string {
+	if m := attribution[extension.AttributionModel]; m != "" {
 		return strings.ReplaceAll(m, ",", " + ")
 	}
-	if d.Executor != "" {
-		return d.Executor + ", model not given"
+	if executor != "" {
+		return executor + ", model not given"
 	}
 	return "model not given"
 }
@@ -231,6 +298,13 @@ func (r Report) Notes() []string {
 			turns = "turn"
 		}
 		out = append(out, fmt.Sprintf("%d %s on a key gave no price, so you pay more than the figure under %s.", n, turns, MeteredLabel))
+	}
+	if n := r.Total.NoCost; n > 0 && len(r.Work) > 0 {
+		turns := "turns gave their"
+		if n == 1 {
+			turns = "turn gave its"
+		}
+		out = append(out, fmt.Sprintf("%d %s tokens and no cost. Work and runs with no cost are listed after those with one, by their tokens.", n, turns))
 	}
 	if slices.ContainsFunc(r.Models, func(m Row) bool { return strings.Contains(m.Model, " + ") }) {
 		out = append(out, "A turn that used several models gives one cost for them all, so it is listed under their names together.")

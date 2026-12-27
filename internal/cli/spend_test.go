@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/client"
@@ -30,6 +31,9 @@ Nobody is charged for a turn on a plan. Its figure is what the turn would have c
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
+	if strings.Contains(got, "\nWORK") {
+		t.Error("the Work that cost the most was printed without being asked for")
+	}
 	if got := spendText(spend.New(client.UsageReport{From: "2026-12-01", To: "2026-12-26"}, true)); got != "2026-12-01 to 2026-12-26, in UTC days\n\nno turn reported tokens or a cost\n" {
 		t.Errorf("nothing used prints %q", got)
 	}
@@ -56,5 +60,41 @@ A budget counts from when it was first set, so it can show less than the turns o
 	}
 	if got := budgetText(nil); got != "" {
 		t.Errorf("no budgets print %q", got)
+	}
+}
+
+// The dearest Work and runs are printed with the IDs that other commands take.
+func TestSpendTopText(t *testing.T) {
+	use := func(model, billing string, turns int, amounts map[string]float64) client.UsageUse {
+		return client.UsageUse{Binding: "agent", Executor: "codex", Turns: turns, Attribution: map[string]string{"model": model, "billing": billing}, Amounts: amounts}
+	}
+	opus, haiku := use("opus", "plan", 3, map[string]float64{"usd": 12, "tokens": 1, "input_tokens": 2_000_000, "cached_tokens": 1_500_000, "output_tokens": 9000}), use("haiku", "plan", 1, map[string]float64{"usd": 0.25, "tokens": 1, "input_tokens": 1000})
+	gpt := use("gpt", "plan", 1, map[string]float64{"tokens": 1, "input_tokens": 700})
+	var days []client.UsageDay
+	for _, u := range []client.UsageUse{opus, haiku, gpt} {
+		days = append(days, client.UsageDay{Day: "2026-12-26", Turns: u.Turns, Attribution: u.Attribution, Amounts: u.Amounts})
+	}
+	got := spendTopText(spend.New(client.UsageReport{From: "2026-11-27", To: "2026-12-26", Days: days,
+		Work: []client.UsageWork{{WorkID: "work/1", Kind: "github.issue", Title: "Say what was expensive\x1b[31m and why, in a title that goes on", Ref: "#1835", Runs: 2, Uses: []client.UsageUse{haiku, opus}}, {WorkID: "work/two", Kind: "manual.task", Runs: 1, Uses: []client.UsageUse{gpt}}},
+		Runs: []client.UsageRun{{RunID: "run/1", WorkID: "work/1", Attempt: 2, Title: "#1835 Say why", Ref: "#1835", Uses: []client.UsageUse{opus}}}}, false))
+	want := `2026-11-27 to 2026-12-26, in UTC days
+
+WORK                                              MODEL        TURNS  INPUT  CACHED  OUTPUT  PLAN, AT API PRICES  ID
+#1835 Say what was expensive and why, in a titl…  opus, haiku      4   2.0M    1.5M      9k               $12.25  work/1
+manual.task                                       gpt              1    700       0       0                    –  work/two
+
+RUN                   MODEL  TURNS  INPUT  CACHED  OUTPUT  PLAN, AT API PRICES  ID
+#1835 Say why, run 2  opus       3   2.0M    1.5M      9k               $12.00  run/1
+
+open-conduit runs get ID shows a run, and open-conduit runs log ID --transcript what its agent did.
+
+Nobody is charged for a turn on a plan. Its figure is what the turn would have cost at API prices.
+1 turn gave its tokens and no cost. Work and runs with no cost are listed after those with one, by their tokens.
+`
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	if got := spendTopText(spend.New(client.UsageReport{From: "2026-12-01", To: "2026-12-26"}, true)); got != "2026-12-01 to 2026-12-26, in UTC days\n\nno turn reported tokens or a cost\n" {
+		t.Errorf("nothing used prints %q", got)
 	}
 }

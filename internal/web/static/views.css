@@ -2388,6 +2388,17 @@ a.token {
 .spend-table .is-total td {
   font-weight: 600;
 }
+/* The Work and the runs that cost the most: two tables whose columns line up,
+   with a model's name never broken. */
+.spend-top {
+  width: 100%;
+}
+.spend-top .spend-model {
+  width: 170px;
+}
+.spend-top td span {
+  white-space: nowrap;
+}
 .spend-notes {
   margin: 12px 0 0;
 }

@@ -139,7 +139,7 @@ func TestMissingSecretHoldsWorkUntilItIsStored(t *testing.T) {
 	}
 
 	told := func() (out []string) {
-		for _, c := range fake.Comments(issue) {
+		for _, c := range withoutFinishedNotice(fake.Comments(issue)) {
 			text, _, _ := strings.Cut(c.Body, "\n\n<!--")
 			out = append(out, text)
 		}

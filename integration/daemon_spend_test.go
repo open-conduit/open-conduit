@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,10 +118,60 @@ func TestDaemonSpend(t *testing.T) {
 		if got := budgets(c); got != shown[scope] {
 			t.Errorf("who may read %s is shown the budgets\n%s\nwant\n%s", scope, got, shown[scope])
 		}
+		u, err := c.UsageTop(ctx, from, to, 10)
+		if err != nil || len(u.Runs) != strings.Count(want, " x1")+2*strings.Count(want, " x2") || slices.ContainsFunc(u.Work, func(w client.UsageWork) bool { return w.ScopeID != scope }) {
+			t.Errorf("who may read %s sees the dearest %+v and %+v (%v)", scope, u.Work, u.Runs, err)
+		}
 	}
 	for _, q := range [][2]string{{"2026-12-02", "2026-12-01"}, {"2024-01-01", "2026-12-01"}, {"today", "2026-12-01"}} {
 		if _, err := d.c.Usage(ctx, q[0], q[1]); err == nil || !strings.Contains(err.Error(), "invalid_filter") {
 			t.Errorf("from %s to %s: %v", q[0], q[1], err)
+		}
+	}
+
+	// The dearest Work and runs (#1835) are the same turns by what ran them, for
+	// whoever may read their scopes, and each ID opens the run and its transcript.
+	top := func(c *client.Client, n int) string {
+		t.Helper()
+		u, err := c.UsageTop(ctx, from, to, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(u.Work) != len(u.Runs) {
+			t.Errorf("%d Work and %d runs, of Work with a run each", len(u.Work), len(u.Runs))
+		}
+		var out []string
+		for i, r := range u.Runs {
+			got, err := c.Run(ctx, r.RunID)
+			if err != nil || got.WorkID != r.WorkID || got.Attempt != r.Attempt || r.Attempt != 1 || r.State != "completed" || r.Kind != "drill.work" {
+				t.Errorf("run %+v is %+v (%v)", r, got, err)
+			}
+			w := u.Work[i]
+			if got, err := c.Work(ctx, w.WorkID); err != nil || got.ScopeID != w.ScopeID || w.Kind != "drill.work" || w.State != "completed" || w.Runs != 1 {
+				t.Errorf("Work %+v is %+v (%v)", w, got, err)
+			}
+			out = append(out, fmt.Sprintf("%s/%s %v", r.ScopeID, r.Uses[0].Binding, r.Uses[0].Amounts["usd"]))
+		}
+		return strings.Join(out, ", ")
+	}
+	const dearest = "claude/api 0.25, claude/plan 0.25, claude/plan 0.25, codex/agent 0"
+	inOrder := func(s string) string {
+		list := strings.Split(s, ", ")
+		if len(list) == 4 {
+			// The three that cost the same are in the order of their IDs.
+			slices.Sort(list[:3])
+		}
+		return strings.Join(list, ", ")
+	}
+	if got := inOrder(top(d.c, 10)); got != dearest {
+		t.Errorf("the dearest: %s, want %s", got, dearest)
+	}
+	if got := top(d.c, 1); strings.Contains(got, ",") || !strings.HasSuffix(got, "0.25") {
+		t.Errorf("the dearest one: %s", got)
+	}
+	for _, n := range []int{0, 101} {
+		if _, err := d.c.UsageTop(ctx, from, to, n); err == nil || !strings.Contains(err.Error(), "invalid_filter") {
+			t.Errorf("the dearest %d: %v", n, err)
 		}
 	}
 
@@ -141,6 +192,14 @@ func TestDaemonSpend(t *testing.T) {
 			t.Errorf("%v printed no budgets, or others\n%s", args, got)
 		}
 	}
+	listed := run("spend", "--top", "2")
+	ids := regexp.MustCompile(`(?m)^drill\.work, run 1 +claude-x +1 .* (\S+)$`).FindAllStringSubmatch(listed, -1)
+	if len(ids) != 2 || !regexp.MustCompile(`(?m)^drill\.work +claude-x +1 `).MatchString(listed) {
+		t.Fatalf("spend --top 2 printed\n%s", listed)
+	}
+	if got := run("runs", "log", ids[0][1], "--transcript"); !strings.Contains(got, "total_cost_usd") {
+		t.Errorf("the transcript of the dearest run is\n%s", got)
+	}
 	var printed client.UsageReport
 	if err := json.Unmarshal([]byte(run("spend", "--json")), &printed); err != nil || len(printed.Days) < 3 {
 		t.Errorf("spend --json printed %+v (%v)", printed, err)
@@ -153,5 +212,8 @@ func TestDaemonSpend(t *testing.T) {
 	}
 	if got := budgets(d.c); got != spent {
 		t.Fatalf("the budgets after a restart:\n%s", got)
+	}
+	if got := inOrder(top(d.c, 10)); got != dearest {
+		t.Fatalf("the dearest after a restart: %s", got)
 	}
 }

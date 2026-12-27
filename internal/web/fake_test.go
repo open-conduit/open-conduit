@@ -27,9 +27,9 @@ func (f *fake) Capacity(context.Context) (client.Capacity, error) {
 	return client.Capacity{Pools: []client.CapacityPool{{Name: "agents", Setting: "settings.concurrency", Limit: 2, InUse: 1}, {Name: "jobs", Setting: "settings.job_concurrency", Limit: 1}}}, nil
 }
 
-func (f *fake) Usage(_ context.Context, from, to string) (client.UsageReport, error) {
+func (f *fake) UsageTop(_ context.Context, from, to string, n int) (client.UsageReport, error) {
 	f.record("usage " + from + " " + to)
-	return client.UsageReport{From: from, To: to, Days: f.usage, Budgets: f.budgets}, f.usageErr
+	return client.UsageReport{From: from, To: to, Days: f.usage, Budgets: f.budgets, Work: f.usageWork[:min(n, len(f.usageWork))], Runs: f.usageRuns[:min(n, len(f.usageRuns))]}, f.usageErr
 }
 
 func (f *fake) works(q url.Values, with bool) client.Page[client.Work] {

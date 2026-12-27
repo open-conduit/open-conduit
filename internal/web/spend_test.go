@@ -50,6 +50,9 @@ opus 2 1k 0 200 $2.50 –
 	if rows != want {
 		t.Errorf("by day:\n%s\nwant\n%s", rows, want)
 	}
+	if body := get(t, s, "/spend"); strings.Contains(body, "cost the most") {
+		t.Error("the page lists the dearest Work when it was told of none")
+	}
 	months := strings.Join(spendRows(get(t, s, "/spend?per=month")), "\n")
 	for _, want := range []string{"Month Model", "2026-10 All models 5", "2026-09 opus 1"} {
 		if !strings.Contains(months, want) {
@@ -95,6 +98,39 @@ wrk_2 $1.00 20% never
 		for _, want := range []string{`href="/work?id=wrk_1"`, "used isn&#39;t a bill", "No turn reported tokens or a cost"} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s lacks %q", path, want)
+			}
+		}
+	}
+}
+
+// TestSpendPageLinksTheDearest (#1835): the Work and the runs that cost the most,
+// each linking to the page a person reads its transcript on.
+func TestSpendPageLinksTheDearest(t *testing.T) {
+	f := newFake()
+	uses := func(billing string, turns int, usd float64) []client.UsageUse {
+		return []client.UsageUse{{Binding: "agent", Executor: "claude-code", Turns: turns, Attribution: map[string]string{"model": "opus", "billing": billing}, Amounts: map[string]float64{"usd": usd, "tokens": 1200, "input_tokens": 1000, "output_tokens": 200}}}
+	}
+	f.usage = []client.UsageDay{usedDay("2026-10-27", "opus", "metered", 2, 2.5), usedDay("2026-10-27", "opus", "plan", 3, 7)}
+	f.usageWork = []client.UsageWork{{WorkID: "work/a b", ScopeID: "a", Kind: "github.issue", Title: "Fix <the> build", Ref: "#12", Runs: 2, Uses: append(uses("plan", 3, 7), uses("metered", 1, 1.5)...)}, {WorkID: "gone", ScopeID: "a", Runs: 1, Uses: uses("metered", 1, 1)}}
+	f.usageRuns = []client.UsageRun{{RunID: "run-2", WorkID: "work/a b", ScopeID: "a", Attempt: 2, Kind: "github.issue", Title: "Fix <the> build", Ref: "#12", Uses: uses("plan", 3, 7)}}
+	s, err := New(f, Options{Addr: addr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"/spend", "/spend?per=month"} {
+		body := get(t, s, target)
+		rows := strings.Join(spendRows(body), "\n")
+		if want := `Work Model Turns Input tokens From cache Output tokens Pay as you go Plan, at API prices
+#12 Fix &lt;the&gt; build opus 4 2k 0 400 $1.50 $7.00
+gone opus 1 1k 0 200 $1.00 –
+Run Model Turns Input tokens From cache Output tokens Pay as you go Plan, at API prices
+#12 Fix &lt;the&gt; build, run 2 opus 3 1k 0 200 – $7.00
+`; !strings.Contains(rows, want) {
+			t.Errorf("%s:\n%s\nlacks\n%s", target, rows, want)
+		}
+		for _, want := range []string{`<a href="/work?id=work%2Fa&#43;b">#12 Fix`, `<a href="/work?id=work%2Fa&#43;b&amp;turn=2">#12 Fix`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s lacks %s", target, want)
 			}
 		}
 	}

@@ -8,11 +8,14 @@ import (
 )
 
 // The Spend page says how much of each budget is used, then what the agents'
-// turns used and cost: by model, then by day or month, as the spend command does.
+// turns used and cost: by model, then the Work and the runs that cost the most,
+// then by day or month, as the spend command does.
 
 const (
 	spendDays   = 30
 	spendMonths = 12
+	// spendTop is how many of the dearest Work, and of the runs, it lists.
+	spendTop = 10
 )
 
 // spendColumn is a kind of cost that some turn on the page has.
@@ -28,6 +31,32 @@ type spendView struct {
 	// Budgets are the limits on use, whichever period the page is of.
 	Budgets     []spend.Budget
 	BudgetNotes []string
+	// Tops are the dearest Work, then the dearest runs.
+	Tops []spendTopList
+}
+
+type spendTopList struct {
+	Title, Head string
+	Items       []spendTopItem
+}
+
+// spendTopItem is a Work or a run, with the page that has its transcript.
+type spendTopItem struct {
+	spend.Item
+	Href string
+}
+
+func spendTops(r spend.Report) []spendTopList {
+	if len(r.Work) == 0 {
+		return nil
+	}
+	linked := func(items []spend.Item) (out []spendTopItem) {
+		for _, i := range items {
+			out = append(out, spendTopItem{Item: i, Href: workHref(i.WorkID, i.Run)})
+		}
+		return out
+	}
+	return []spendTopList{{"Work that cost the most", "Work", linked(r.Work)}, {"Runs that cost the most", "Run", linked(r.Runs)}}
 }
 
 func (s *Server) spendPage(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +68,7 @@ func (s *Server) spendPage(w http.ResponseWriter, r *http.Request) {
 	}
 	from, to := spend.Window(s.opts.Now(), days, months)
 	p := &page{Title: "Spend", Nav: "spend", Tab: "spend"}
-	used, err := s.src.Usage(ctx, from, to)
+	used, err := s.src.UsageTop(ctx, from, to, spendTop)
 	if err != nil {
 		p.Err = errText(err)
 		used.From, used.To = from, to
@@ -51,6 +80,7 @@ func (s *Server) spendPage(w http.ResponseWriter, r *http.Request) {
 		v.Budgets = spend.Budgets(used.Budgets, scopeNamer(scopes))
 		v.BudgetNotes = spend.BudgetNotes(v.Budgets)
 	}
+	v.Tops = spendTops(v.Report)
 	for _, c := range []spendColumn{
 		{spend.MeteredLabel, func(t spend.Total) spend.Money { return t.Metered }},
 		{spend.PlanLabel, func(t spend.Total) spend.Money { return t.Plan }},

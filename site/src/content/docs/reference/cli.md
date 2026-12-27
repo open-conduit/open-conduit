@@ -743,10 +743,11 @@ plan-usage [--json]        how much of each Claude or ChatGPT plan your agents r
 ### `open-conduit spend`
 
 ```text
-spend [--days N | --months N] [--json]
+spend [--days N | --months N] [--top N] [--json]
                            tokens and cost by model, then by day (the last 30) or month, with what
                            a plan's turns would have cost kept apart from what a key's did, and
-                           each budget with how much of it is used and when it resets
+                           each budget with how much of it is used and when it resets; --top
+                           lists the N Work and runs that cost the most instead
 ```
 
 ### `open-conduit scopes`

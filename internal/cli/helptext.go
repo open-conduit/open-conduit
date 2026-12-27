@@ -251,10 +251,11 @@ var helpGroups = []helpGroup{
                              when it resets, as the last turn on it was told
 `},
 		{"spend", "tokens and cost by model", `
-  spend [--days N | --months N] [--json]
+  spend [--days N | --months N] [--top N] [--json]
                              tokens and cost by model, then by day (the last 30) or month, with what
                              a plan's turns would have cost kept apart from what a key's did, and
-                             each budget with how much of it is used and when it resets
+                             each budget with how much of it is used and when it resets; --top
+                             lists the N Work and runs that cost the most instead
 `},
 		{"scopes", "list the scopes", `
   scopes list [--parent-id ID] [--enabled true|false]

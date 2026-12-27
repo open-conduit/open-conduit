@@ -336,6 +336,10 @@ type UsageReport struct {
 	// Budgets are the limits on use as they stand now, whatever From and To
 	// are. A daemon from before they were given leaves them out.
 	Budgets []UsageBudget `json:"budgets,omitempty"`
+	// Work and Runs are the ones that cost the most in that time, the dearest
+	// first, when asked for (UsageTop).
+	Work []UsageWork `json:"work,omitempty"`
+	Runs []UsageRun  `json:"runs,omitempty"`
 }
 
 // UsageBudget is a limit on use (settings.budgets) and how much of it is used.
@@ -361,6 +365,42 @@ type UsageBudgetCount struct {
 	WorkID  string   `json:"work_id,omitempty"`
 	Display *Display `json:"display,omitempty"`
 	Used    float64  `json:"used"`
+}
+
+// UsageWork is what one Work used over some days, in all its runs. Runs is how
+// many of them used something in that time, and Title and Ref what it is called.
+type UsageWork struct {
+	WorkID  string     `json:"work_id"`
+	ScopeID string     `json:"scope_id"`
+	Kind    string     `json:"kind,omitempty"`
+	State   string     `json:"state,omitempty"`
+	Title   string     `json:"title,omitempty"`
+	Ref     string     `json:"ref,omitempty"`
+	Runs    int        `json:"runs"`
+	Uses    []UsageUse `json:"uses"`
+}
+
+// UsageRun is what one run used over some days, in all its turns. Kind, Title and
+// Ref are its Work's.
+type UsageRun struct {
+	RunID   string     `json:"run_id"`
+	WorkID  string     `json:"work_id"`
+	ScopeID string     `json:"scope_id"`
+	Attempt uint32     `json:"attempt,omitempty"`
+	State   string     `json:"state,omitempty"`
+	Kind    string     `json:"kind,omitempty"`
+	Title   string     `json:"title,omitempty"`
+	Ref     string     `json:"ref,omitempty"`
+	Uses    []UsageUse `json:"uses"`
+}
+
+// UsageUse is what some turns of one binding used, for one attribution.
+type UsageUse struct {
+	Binding     string             `json:"binding,omitempty"`
+	Executor    string             `json:"executor,omitempty"`
+	Attribution map[string]string  `json:"attribution,omitempty"`
+	Turns       int                `json:"turns"`
+	Amounts     map[string]float64 `json:"amounts"`
 }
 
 // UsageDay is one day's use by one binding, for one attribution: the executor's
@@ -902,6 +942,13 @@ func (c *Client) PlanUsage(ctx context.Context) (out PlanUsage, err error) {
 // Usage is what was used from one UTC day to another, YYYY-MM-DD.
 func (c *Client) Usage(ctx context.Context, from, to string) (out UsageReport, err error) {
 	err = c.Do(ctx, "GET", "usage", url.Values{"from": {from}, "to": {to}}, nil, "", &out)
+	return
+}
+
+// UsageTop is Usage with the Work and the runs that cost the most in that time,
+// up to n of each (at most 100).
+func (c *Client) UsageTop(ctx context.Context, from, to string, n int) (out UsageReport, err error) {
+	err = c.Do(ctx, "GET", "usage", url.Values{"from": {from}, "to": {to}, "top": {strconv.Itoa(n)}}, nil, "", &out)
 	return
 }
 func (c *Client) Quiescence(ctx context.Context) (out Quiescence, err error) {

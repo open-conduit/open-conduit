@@ -1,9 +1,15 @@
 package management
 
 import (
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // usageReport is GET /usage: what the turns that ended from one UTC day to
@@ -18,6 +24,11 @@ type usageReport struct {
 	// Budgets are the limits on use as they stand now, whatever From and To
 	// are.
 	Budgets []usageBudget `json:"budgets"`
+	// Work and Runs are the ones that cost the most in that time, the dearest
+	// first, when top asks for them. One with no cost comes after every one
+	// with, by its tokens, and one with neither is left out.
+	Work []usageWork `json:"work,omitempty"`
+	Runs []usageRun  `json:"runs,omitempty"`
 }
 
 // usageBudget is one of settings.budgets, or of the daemon's policy, and how
@@ -50,6 +61,44 @@ type usageBudgetCount struct {
 	Used    float64      `json:"used"`
 }
 
+// usageWork is what one Work used in the time asked about, over all its runs.
+type usageWork struct {
+	WorkID  string `json:"work_id"`
+	ScopeID string `json:"scope_id"`
+	Kind    string `json:"kind,omitempty"`
+	State   string `json:"state,omitempty"`
+	// Title and Ref are what the Work is called, as its source said, else by its
+	// key or its task's title.
+	Title string `json:"title,omitempty"`
+	Ref   string `json:"ref,omitempty"`
+	// Runs is how many of its runs used something in that time.
+	Runs int        `json:"runs"`
+	Uses []usageUse `json:"uses"`
+}
+
+// usageRun is what one run used in the time asked about, over all its turns.
+type usageRun struct {
+	RunID   string `json:"run_id"`
+	WorkID  string `json:"work_id"`
+	ScopeID string `json:"scope_id"`
+	Attempt uint32 `json:"attempt,omitempty"`
+	State   string `json:"state,omitempty"`
+	// Kind, Title and Ref are its Work's.
+	Kind  string     `json:"kind,omitempty"`
+	Title string     `json:"title,omitempty"`
+	Ref   string     `json:"ref,omitempty"`
+	Uses  []usageUse `json:"uses"`
+}
+
+// usageUse is what some turns of one binding used, for one attribution.
+type usageUse struct {
+	Binding     string             `json:"binding,omitempty"`
+	Executor    string             `json:"executor,omitempty"`
+	Attribution map[string]string  `json:"attribution,omitempty"`
+	Turns       int                `json:"turns"`
+	Amounts     map[string]float64 `json:"amounts"`
+}
+
 type usageDay struct {
 	Day      string `json:"day"`
 	ScopeID  string `json:"scope_id"`
@@ -68,14 +117,27 @@ const (
 	usageDefaultDays = 30
 	// usageMaxDays is a year with the day it began on.
 	usageMaxDays = 367
+	// usageMaxTop is the most Work, and the most runs, one read lists.
+	usageMaxTop = 100
 )
+
+// usageCost is what the dearest Work and runs are ordered by.
+var usageCost = []string{"usd", "tokens"}
 
 func (s *Server) usage(c *call) (int, *usageReport, error) {
 	today := s.o.Now().UTC().Truncate(24 * time.Hour)
-	from, to := time.Time{}, today
+	from, to, top := time.Time{}, today, 0
 	for k, v := range c.r.URL.Query() {
-		if k != "from" && k != "to" || len(v) != 1 {
-			return 0, nil, fail(400, "invalid_filter", "usage accepts only from and to, once each")
+		if k != "from" && k != "to" && k != "top" || len(v) != 1 {
+			return 0, nil, fail(400, "invalid_filter", "usage accepts only from, to and top, once each")
+		}
+		if k == "top" {
+			n, err := strconv.Atoi(v[0])
+			if err != nil || n < 1 || n > usageMaxTop {
+				return 0, nil, fail(400, "invalid_filter", "top is a number from 1 to "+strconv.Itoa(usageMaxTop))
+			}
+			top = n
+			continue
 		}
 		day, err := time.Parse(time.DateOnly, v[0])
 		if err != nil {
@@ -123,5 +185,82 @@ func (s *Server) usage(c *call) (int, *usageReport, error) {
 		}
 		out.Budgets = append(out.Budgets, w)
 	}
+	if top > 0 {
+		if err = s.usageTop(c, out, top); err != nil {
+			return 0, nil, err
+		}
+	}
 	return 200, out, nil
+}
+
+// usageTop adds the n dearest Work and runs to out, each with what it is called.
+func (s *Server) usageTop(c *call, out *usageReport, n int) error {
+	work, runs, behind, err := s.o.Scheduler.UsageTop(c.ctx, out.From, out.To, usageCost, n, c.sees)
+	if err != nil {
+		return err
+	}
+	out.Behind = out.Behind || behind
+	return s.read(c.ctx, func(tx storage.Tx) error {
+		works := map[domain.ID]domain.Work{}
+		// named is the Work as it is now, or none when the caller may not read
+		// the scope it is in now.
+		named := func(id domain.ID) (domain.Work, error) {
+			w, err := workOf(tx, works, id)
+			if errors.Is(err, storage.ErrNotFound) || err == nil && !c.sees(w.ScopeID) {
+				return domain.Work{}, nil
+			}
+			return w, err
+		}
+		for _, u := range work {
+			w, err := named(u.WorkID)
+			if err != nil {
+				return err
+			}
+			title, ref := workTitle(w)
+			out.Work = append(out.Work, usageWork{WorkID: string(u.WorkID), ScopeID: string(u.ScopeID), Kind: w.Kind, State: string(w.State), Title: title, Ref: ref, Runs: u.Runs, Uses: toUses(u.Uses)})
+		}
+		for _, u := range runs {
+			w, err := named(u.WorkID)
+			if err != nil {
+				return err
+			}
+			x, err := tx.Execution(u.ExecutionID)
+			if err != nil && !errors.Is(err, storage.ErrNotFound) {
+				return err
+			}
+			title, ref := workTitle(w)
+			out.Runs = append(out.Runs, usageRun{RunID: string(u.ExecutionID), WorkID: string(u.WorkID), ScopeID: string(u.ScopeID), Attempt: x.Attempt, State: string(x.State), Kind: w.Kind, Title: title, Ref: ref, Uses: toUses(u.Uses)})
+		}
+		return nil
+	})
+}
+
+func toUses(uses []runtime.UsageDay) []usageUse {
+	out := make([]usageUse, 0, len(uses))
+	for _, u := range uses {
+		out = append(out, usageUse{Binding: u.Binding, Executor: u.Executor, Attribution: u.Attribution, Turns: u.Turns, Amounts: u.Amounts})
+	}
+	return out
+}
+
+// workTitle is what a view calls Work, from its record alone: the title and ref
+// its source gave, else its key's ID, else the title its task gives.
+func workTitle(w domain.Work) (title, ref string) {
+	if d := w.Display; d != nil {
+		title, ref = d.Title, d.Ref
+	}
+	for _, k := range w.CorrelationKeys {
+		if title == "" && k.Source != domain.LineageSource {
+			title = k.ExternalID
+		}
+	}
+	if title == "" {
+		var task struct {
+			Title string `json:"title"`
+		}
+		if json.Unmarshal(w.Context.Data, &task) == nil {
+			title = strings.TrimSpace(task.Title)
+		}
+	}
+	return title, ref
 }

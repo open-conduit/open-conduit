@@ -77,7 +77,7 @@ type Source interface {
 	InvokeActionOpening(ctx context.Context, t client.ActionTarget, provider, id, input, opening, key string) (client.ActionResult, error)
 	Health(ctx context.Context) (client.Health, error)
 	Capacity(ctx context.Context) (client.Capacity, error)
-	Usage(ctx context.Context, from, to string) (client.UsageReport, error)
+	UsageTop(ctx context.Context, from, to string, n int) (client.UsageReport, error)
 	Works(ctx context.Context, q url.Values) (client.Page[client.Work], error)
 	WorksWithActions(ctx context.Context, q url.Values) (client.Page[client.Work], error)
 	WorksWithRuns(ctx context.Context, q url.Values, actions bool) (client.Page[client.Work], error)

@@ -27,18 +27,37 @@ import (
 //
 // The amounts are added by unit and the attribution is kept as the executor gave
 // it. What a unit or an attribution means is the reader's to say.
+//
+// The same records are added up by run as well (#1835), a row for each day a run
+// used something, so that UsageTop can say which Work and which runs used the
+// most without reading every turn. Each set of rows has a cursor of its own, so
+// one that is new to an install starts from the oldest record.
 
 const (
 	// usageDayNamespace holds the rows, by day and then what tells them apart.
 	usageDayNamespace = "core.usage.day"
-	// usageCursorNamespace holds the last sequence the rows have counted.
+	// usageRunNamespace holds the rows by run, by day and then what tells them
+	// apart.
+	usageRunNamespace = "core.usage.run"
+	// usageCursorNamespace holds the last sequence each set of rows has counted.
 	usageCursorNamespace = "core.usage.cursor"
-	usageCursorKey       = "day"
 
-	// usageTail is the most records UsageDays reads past the cursor.
+	// usageTail is the most records a read counts past the cursor itself.
 	usageTail = 5000
 	// usageDayLayout is a row's day.
 	usageDayLayout = time.DateOnly
+)
+
+// usageTally is one set of rows: where they and their cursor are, and whether
+// they are kept by run.
+type usageTally struct {
+	namespace, cursor string
+	byRun             bool
+}
+
+var (
+	usageByDay = usageTally{namespace: usageDayNamespace, cursor: "day"}
+	usageByRun = usageTally{namespace: usageRunNamespace, cursor: "run", byRun: true}
 )
 
 // UsageDay is what the turns of one binding used in one UTC day, for one
@@ -52,6 +71,9 @@ type UsageDay struct {
 	// Turns is how many landed results are in it.
 	Turns   int                `json:"turns"`
 	Amounts map[string]float64 `json:"amounts"`
+	// WorkID and ExecutionID are in the rows kept by run only.
+	WorkID      domain.ID `json:"work_id,omitempty"`
+	ExecutionID domain.ID `json:"execution_id,omitempty"`
 }
 
 func (u UsageDay) key() (string, error) {
@@ -60,7 +82,11 @@ func (u UsageDay) key() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return u.Day + "/" + identity(string(u.ScopeID), u.Binding, u.Executor, string(attribution)), nil
+	parts := []string{string(u.ScopeID), u.Binding, u.Executor, string(attribution)}
+	if u.ExecutionID != "" {
+		parts = append(parts, string(u.ExecutionID))
+	}
+	return u.Day + "/" + identity(parts...), nil
 }
 
 // usageRows are rows by their key.
@@ -81,7 +107,7 @@ func (rows usageRows) add(key string, u UsageDay) {
 
 // record adds a usage record. One that can't be read is left out: it would
 // otherwise stop every record after it from being counted.
-func (rows usageRows) record(a domain.AcceptedEvent) error {
+func (rows usageRows) record(a domain.AcceptedEvent, byRun bool) error {
 	var r domain.UsageRecord
 	if a.Event.Data.Schema != domain.SchemaExecutionUsage || json.Unmarshal(a.Event.Data.Data, &r) != nil {
 		return nil
@@ -91,6 +117,12 @@ func (rows usageRows) record(a domain.AcceptedEvent) error {
 		at = *r.EndedAt
 	}
 	u := UsageDay{Day: at.UTC().Format(usageDayLayout), ScopeID: domain.ID(r.Scope), Binding: r.Binding, Executor: r.Executor, Attribution: r.Attribution, Turns: 1, Amounts: r.Amounts}
+	if byRun {
+		if r.Work == "" || r.Execution == "" {
+			return nil
+		}
+		u.WorkID, u.ExecutionID = domain.ID(r.Work), domain.ID(r.Execution)
+	}
 	key, err := u.key()
 	if err != nil {
 		return err
@@ -99,9 +131,9 @@ func (rows usageRows) record(a domain.AcceptedEvent) error {
 	return nil
 }
 
-func usageCursorInTx(tx storage.Tx) (uint64, error) {
+func (t usageTally) cursorInTx(tx storage.Tx) (uint64, error) {
 	var after uint64
-	if err := getJSON(tx, usageCursorNamespace, usageCursorKey, &after); err != nil && !errors.Is(err, storage.ErrNotFound) {
+	if err := getJSON(tx, usageCursorNamespace, t.cursor, &after); err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return 0, err
 	}
 	return after, nil
@@ -109,7 +141,7 @@ func usageCursorInTx(tx storage.Tx) (uint64, error) {
 
 // uncountedInTx adds up to limit of the records past the cursor. through is what
 // has been counted with them, and more says that there are others.
-func (s *Scheduler) uncountedInTx(ctx context.Context, tx storage.Tx, after uint64, limit int) (rows usageRows, through uint64, more bool, err error) {
+func (s *Scheduler) uncountedInTx(ctx context.Context, tx storage.Tx, t usageTally, after uint64, limit int) (rows usageRows, through uint64, more bool, err error) {
 	latest, err := tx.LatestSequence()
 	if err != nil || latest <= after {
 		return usageRows{}, after, false, err
@@ -120,7 +152,7 @@ func (s *Scheduler) uncountedInTx(ctx context.Context, tx storage.Tx, after uint
 	}
 	rows = usageRows{}
 	for _, a := range events {
-		if err = rows.record(a); err != nil {
+		if err = rows.record(a, t.byRun); err != nil {
 			return nil, 0, false, err
 		}
 	}
@@ -130,34 +162,45 @@ func (s *Scheduler) uncountedInTx(ctx context.Context, tx storage.Tx, after uint
 	return rows, latest, false, nil
 }
 
-// TallyUsage adds up to limit of the usage records not counted yet to their
-// days' rows, and says whether more are left.
+// TallyUsage adds up to limit of the usage records not counted yet to each set of
+// rows, and says whether more are left.
 func (s *Scheduler) TallyUsage(ctx context.Context, limit int) (more bool, err error) {
 	if limit < 1 {
 		return false, storage.ErrInvalid
 	}
+	for _, t := range []usageTally{usageByDay, usageByRun} {
+		left, err := s.tallyUsage(ctx, t, limit)
+		if err != nil {
+			return false, err
+		}
+		more = more || left
+	}
+	return more, nil
+}
+
+func (s *Scheduler) tallyUsage(ctx context.Context, t usageTally, limit int) (more bool, err error) {
 	// The records are read outside the write, which never waits on an archive.
 	var after, through uint64
 	var rows usageRows
 	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		var e error
-		if after, e = usageCursorInTx(tx); e != nil {
+		if after, e = t.cursorInTx(tx); e != nil {
 			return e
 		}
-		rows, through, more, e = s.uncountedInTx(ctx, tx, after, limit)
+		rows, through, more, e = s.uncountedInTx(ctx, tx, t, after, limit)
 		return e
 	})
 	if err != nil || through == after {
 		return false, err
 	}
 	err = s.transact(ctx, nil, func(tx storage.Tx) error {
-		if now, e := usageCursorInTx(tx); e != nil || now != after {
+		if now, e := t.cursorInTx(tx); e != nil || now != after {
 			// Another pass has counted them.
 			return e
 		}
 		for key, u := range rows {
 			var row UsageDay
-			switch e := getJSON(tx, usageDayNamespace, key, &row); {
+			switch e := getJSON(tx, t.namespace, key, &row); {
 			case errors.Is(e, storage.ErrNotFound):
 				row = u
 			case e != nil:
@@ -168,20 +211,20 @@ func (s *Scheduler) TallyUsage(ctx context.Context, limit int) (more bool, err e
 				sum.add(key, u)
 				row = sum[key]
 			}
-			if e := putJSON(tx, usageDayNamespace, key, row); e != nil {
+			if e := putJSON(tx, t.namespace, key, row); e != nil {
 				return e
 			}
 		}
-		return putJSON(tx, usageCursorNamespace, usageCursorKey, through)
+		return putJSON(tx, usageCursorNamespace, t.cursor, through)
 	})
 	return more && err == nil, err
 }
 
-// UsageDays is what was used on each day from one to another (YYYY-MM-DD, both
-// included) in the scopes sees allows, the earliest day first. behind says that
-// older records are still being counted, as after an upgrade, so there may be
-// more to come.
-func (s *Scheduler) UsageDays(ctx context.Context, from, to string, sees func(domain.ID) bool) (days []UsageDay, behind bool, err error) {
+// usageRowsOf is a set's rows for each day from one to another (YYYY-MM-DD, both
+// included) in the scopes sees allows, those past the cursor added. behind says
+// that older records are still being counted, as after an upgrade, so there may
+// be more to come.
+func (s *Scheduler) usageRowsOf(ctx context.Context, t usageTally, from, to string, sees func(domain.ID) bool) (out []UsageDay, behind bool, err error) {
 	first, err := time.Parse(usageDayLayout, from)
 	if err != nil {
 		return nil, false, storage.ErrInvalid
@@ -191,17 +234,17 @@ func (s *Scheduler) UsageDays(ctx context.Context, from, to string, sees func(do
 		return nil, false, storage.ErrInvalid
 	}
 	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
-		after, e := usageCursorInTx(tx)
+		after, e := t.cursorInTx(tx)
 		if e != nil {
 			return e
 		}
-		rows, _, more, e := s.uncountedInTx(ctx, tx, after, usageTail)
+		rows, _, more, e := s.uncountedInTx(ctx, tx, t, after, usageTail)
 		if e != nil {
 			return e
 		}
 		behind = more
 		for month := first.AddDate(0, 0, 1-first.Day()); !month.After(last); month = month.AddDate(0, 1, 0) {
-			entries, e := tx.List(usageDayNamespace, month.Format("2006-01-"))
+			entries, e := tx.List(t.namespace, month.Format("2006-01-"))
 			if e != nil {
 				return e
 			}
@@ -213,14 +256,26 @@ func (s *Scheduler) UsageDays(ctx context.Context, from, to string, sees func(do
 				rows.add(entry.Key, u)
 			}
 		}
-		days = make([]UsageDay, 0, len(rows))
+		out = make([]UsageDay, 0, len(rows))
 		for _, u := range rows {
 			if u.Day >= from && u.Day <= to && sees(u.ScopeID) {
-				days = append(days, u)
+				out = append(out, u)
 			}
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, false, err
+	}
+	return out, behind, nil
+}
+
+// UsageDays is what was used on each day from one to another (YYYY-MM-DD, both
+// included) in the scopes sees allows, the earliest day first. behind says that
+// older records are still being counted, as after an upgrade, so there may be
+// more to come.
+func (s *Scheduler) UsageDays(ctx context.Context, from, to string, sees func(domain.ID) bool) (days []UsageDay, behind bool, err error) {
+	days, behind, err = s.usageRowsOf(ctx, usageByDay, from, to, sees)
 	if err != nil {
 		return nil, false, err
 	}
