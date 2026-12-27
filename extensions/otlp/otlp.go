@@ -18,8 +18,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -94,32 +96,29 @@ type Settings struct {
 }
 
 // ParseSettings reads and checks an entry's config; secrets are the
-// entry's secret names, or nil when they aren't known.
+// entry's secret names, or nil when they aren't known. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
 func ParseSettings(raw json.RawMessage, secrets []string) (Settings, error) {
 	var s Settings
-	if len(raw) > 0 {
-		dec := json.NewDecoder(strings.NewReader(string(raw)))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&s); err != nil {
-			return s, errors.New("an otlp entry's config takes endpoint, traces, traces_endpoint, headers and insecure")
-		}
+	if err := extension.DecodeConfig(raw, &s); err != nil {
+		return s, err
 	}
-	for _, e := range []string{s.Endpoint, s.TracesEndpoint} {
-		if e != "" {
-			if _, err := checkEndpoint(e, s.Insecure); err != nil {
-				return s, err
+	ce := &extension.ConfigError{}
+	for _, f := range [][2]string{{"endpoint", s.Endpoint}, {"traces_endpoint", s.TracesEndpoint}} {
+		if f[1] != "" {
+			if _, err := checkEndpoint(f[1], s.Insecure); err != nil {
+				ce.Add("/"+f[0], "invalid_endpoint", err.Error())
 			}
 		}
 	}
-	for header, secret := range s.Headers {
+	for _, header := range slices.Sorted(maps.Keys(s.Headers)) {
 		if header == "" || strings.ContainsAny(header, " :\r\n") {
-			return s, fmt.Errorf("header %q is not a header name", header)
-		}
-		if secrets != nil && !contains(secrets, secret) {
-			return s, fmt.Errorf("header %s names %q, which is not one of the entry's secret_names", header, secret)
+			ce.Add(extension.ConfigPointer("headers", header), "invalid_header", "headers must be keyed by header names, without spaces or colons")
+		} else if secrets != nil && !contains(secrets, s.Headers[header]) {
+			ce.Add(extension.ConfigPointer("headers", header), "secret_not_selected", "a header's value is the name of one of the entry's secret_names, whose secret is sent")
 		}
 	}
-	return s, nil
+	return s, ce.Err()
 }
 
 // checkEndpoint is the one rule every endpoint passes, wherever it came
@@ -282,10 +281,8 @@ func Build(o Options) *sdk.Extension {
 		if p.Kind != protocol.ValidateExtension {
 			return nil
 		}
-		if _, err := ParseSettings(p.Config, p.SecretNames); err != nil {
-			return extension.Invalid("/config", "invalid_otlp_entry", err.Error())
-		}
-		return nil
+		_, err := ParseSettings(p.Config, p.SecretNames)
+		return err
 	}
 	ext.Configure = st.configure
 	return ext
