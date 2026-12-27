@@ -642,6 +642,7 @@ func (r *Remote) EraseWork(ctx context.Context, e extension.WorkErasure) ([]doma
 	}
 	ctx, cancel := context.WithTimeout(ctx, eraseTimeout)
 	defer cancel()
+	defer r.s.grantErasure(e)()
 	var out protocol.WorkErasedResult
 	err := r.p.Call(ctx, "work.erased", protocol.FromWorkErasure(e), &out)
 	var eventsOn []domain.CorrelationKey

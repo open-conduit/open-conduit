@@ -15,6 +15,11 @@ import (
 // has checked the call's authority by then. Everything else about the scope
 // (its other Work, emitting Events, timers, actions, secrets) still needs the
 // scope to use the extension (Deps.Scopes).
+//
+// An extension told that a Work was erased reads it in the same way, and with
+// it the extension's own Events on the Work's keys, whichever Work has them
+// (grantErasure): what it keeps may be from before its entry moved to another
+// scope, or left the config, and only the host knows whose each message is.
 
 // servedWork is a Work whose calls the extension is serving: the scope their
 // authority names, and how many are in flight.
@@ -66,10 +71,43 @@ func (s *Service) serves(work, scope domain.ID) bool {
 	return ok && served == scope
 }
 
+// grantErasure is grantCall for a Work the extension is told was erased.
+func (s *Service) grantErasure(e extension.WorkErasure) func() {
+	end := s.grantCall(extension.Authority{WorkID: e.Work, ScopeID: e.Scope})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.erasing == nil {
+		s.erasing = map[domain.CorrelationKey]int{}
+	}
+	for _, k := range e.Keys {
+		s.erasing[k]++
+	}
+	return func() {
+		end()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, k := range e.Keys {
+			if s.erasing[k]--; s.erasing[k] == 0 {
+				delete(s.erasing, k)
+			}
+		}
+	}
+}
+
 // servesEvent reports whether a, accepted into scope, is an Event of a Work
-// whose call the extension is serving: one that names it or was routed to it.
+// whose call the extension is serving, one that names it or was routed to it,
+// or one of the extension's own on a key of a Work it is erasing.
 func (s *Service) servesEvent(a domain.AcceptedEvent, scope domain.ID) bool {
-	return s.serves(a.RoutedWorkID, scope) || s.serves(a.Event.WorkID, scope)
+	return s.serves(a.RoutedWorkID, scope) || s.serves(a.Event.WorkID, scope) || s.erases(a.Event)
+}
+
+func (s *Service) erases(e domain.Event) bool {
+	if e.CorrelationKey == nil || !s.ownFamily(e.Type) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.erasing[*e.CorrelationKey] > 0
 }
 
 // servesScope reports whether the extension is serving a call from scope.
