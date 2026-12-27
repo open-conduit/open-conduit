@@ -12,6 +12,18 @@ import type { Status, View } from "./types.ts";
 /** How often a visible page reads its data again. */
 const REFRESH = 10_000;
 
+const SILENT =
+  "Open Conduit isn't answering. It may be restarting. Trying again.";
+
+/** Why a read whose answer isn't the page's data failed, by its status. */
+export function unanswered(status: number): string {
+  if (status === 401)
+    return "Your session ended. Sign in again to refresh this page.";
+  // A reverse proxy answers for a view that is down, as while it upgrades.
+  if (status === 502 || status === 503 || status === 504) return SILENT;
+  return `This page could not refresh (${status}).`;
+}
+
 export interface Page {
   view: View;
   /** Why the last read failed, while the page shows what it had. */
@@ -58,11 +70,7 @@ export function useView(first: View): Page {
         ?.startsWith("application/json");
       if (n !== latest.current) return;
       if (!isJSON) {
-        setStale(
-          res.status === 401
-            ? "Your session ended. Sign in again to refresh this page."
-            : `This page could not refresh (${res.status}).`,
-        );
+        setStale(unanswered(res.status));
         return;
       }
       const next = (await res.json()) as View;
@@ -76,8 +84,7 @@ export function useView(first: View): Page {
         setStale(next.error ?? "");
       }
     } catch {
-      if (n === latest.current)
-        setStale("The web view isn't answering. Trying again.");
+      if (n === latest.current) setStale(SILENT);
     } finally {
       if (n === latest.current) {
         reading.current = false;

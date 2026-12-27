@@ -148,6 +148,9 @@ func (f *fake) Doctor(context.Context, bool) (client.Doctor, error) {
 	return client.Doctor{State: "ok"}, nil
 }
 func (f *fake) InstallRelease(ctx context.Context, version, _ string) (client.ReleaseInstalled, error) {
+	if f.installing != nil {
+		f.installing(ctx)
+	}
 	if f.installErr != nil {
 		return client.ReleaseInstalled{}, f.installErr
 	}

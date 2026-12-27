@@ -1,19 +1,34 @@
-{{define "scripts"}}{{with .Data.Restarting}}<meta http-equiv="refresh" content="4">{{end}}{{end}}
+{{define "scripts"}}{{with .Data.Restarting}}<noscript><meta http-equiv="refresh" content="4"></noscript>{{end}}<script src="/static/update.js" defer></script>{{end}}
 
-{{define "content"}}{{$d := .Data}}
+{{- /* update.js shows one [data-state] at a time: the page stays open from
+the click on Update until the new version answers. */}}
+{{define "content"}}{{$d := .Data}}{{$version := or $d.Restarting $d.Latest.Version}}
+{{- $offer := and $d.Newer (not $d.Restarting) (not $d.Homebrew)}}
 <div class="page">
   {{- template "group-tabs" .Page}}
-  <div class="state-page update-page">
-    {{- if $d.Restarting}}
-    <h1>Restarting on {{$d.Restarting}}</h1>
-    <p>{{$d.Restarting}} is installed and the background service is restarting on it. This page reloads until the daemon answers with the new version.{{if $d.FirstStart}} If it stops loading, open it again once the first start is done.{{end}}</p>
-    {{- else if $d.Newer}}
-    <h1>{{$d.Latest.Version}} is out</h1>
-    {{- else if $d.Latest.Version}}
-    <h1>Up to date</h1>
-    {{- else}}
-    <h1>Update</h1>
-    {{- end}}
+  <div class="state-page update-page" data-update="{{$version}}"{{if $d.Restarting}} data-waiting{{end}}>
+    <div class="update-now" role="status">
+      {{- if or $d.Restarting $offer}}{{if $offer}}
+      <div data-state="installing" hidden>
+        <h1><span class="spinner" aria-hidden="true"></span>Installing {{$version}}</h1>
+        <p>The daemon is downloading and checking the release. Leave this page open: it carries on by itself.</p>
+      </div>
+      {{- end}}
+      <div data-state="restarting"{{if $offer}} hidden{{end}}>
+        <h1><span class="spinner" aria-hidden="true"></span>Restarting on {{$version}}</h1>
+        <p>{{$version}} is installed and the background service is restarting on it. This page carries on by itself once the daemon answers with the new version.{{if $d.FirstStart}}<noscript> If it stops loading, open it again once the first start is done.</noscript>{{end}}</p>
+      </div>
+      <p data-late hidden>It is taking a while to answer.{{if shell}} Check <code>open-conduit service status</code> and the end of its log.{{else}} If it doesn't come back shortly, tell whoever runs it.{{end}}</p>
+      {{- end}}
+      {{- if not $d.Restarting}}
+      <div data-state="ready">
+        <h1>{{if $d.Newer}}{{$d.Latest.Version}} is out{{else if $d.Latest.Version}}Up to date{{else}}Update{{end}}</h1>
+        {{- with $d.Note}}
+        <p>{{.}}</p>
+        {{- end}}
+      </div>
+      {{- end}}
+    </div>
 
     <dl class="kv update-kv">
       <dt>Daemon runs</dt>
@@ -27,18 +42,20 @@
     {{- with $d.CheckErr}}<pre class="code-block is-error" role="alert">{{.}}</pre>{{end}}
 
     {{- if and $d.Newer (not $d.Restarting)}}
+    <div class="update-how" data-state="ready">
     {{- if $d.Homebrew}}
     <p>This install belongs to Homebrew, so{{if not shell}} whoever runs the daemon's machine upgrades it with brew.</p>{{else}} brew upgrades it. Run this, and Homebrew restarts the background service on the new version:</p>
     <pre class="code-block">{{$d.Brew}}</pre>{{end}}
     {{- else}}
     <p>Updating downloads the release, verifies the signature on its checksums, checks the archive against them and replaces <code>open-conduit</code> and <code>os</code>.{{if $d.Manual}} No background service runs the daemon, so {{if shell}}restart <code>open-conduit serve</code> afterwards to run the new version.{{else}}the new version runs once the daemon restarts.{{end}}{{else}} The background service then restarts on the new version.{{end}}</p>
-    <form method="post" action="/update" class="row-gap">
+    <form method="post" action="/update" class="row-gap" data-install>
       <input type="hidden" name="csrf" value="{{$.Page.CSRF}}">
       <input type="hidden" name="version" value="{{$d.Latest.Version}}">
       <button type="submit" class="btn btn-primary">Update to {{$d.Latest.Version}}</button>
     </form>
     {{- if shell}}<p class="quiet small">Or from a terminal: <code>open-conduit upgrade</code></p>{{end}}
     {{- end}}
+    </div>
     {{- end}}
   </div>
 </div>
