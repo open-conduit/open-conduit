@@ -86,7 +86,7 @@ func TestRouteStartsDirectMessagesForAdmittedPeople(t *testing.T) {
 	if d := match(t, sc, dmEvent(t, dmAlice, reply, written.Add(time.Minute)), nil); d.Match {
 		t.Fatal("a reply in an unowned DM thread started a conversation")
 	}
-	w := &domain.Work{ID: "w1", Kind: slack.WorkKind, ScopeID: scope}
+	w := &domain.Work{ID: "w1", Kind: slack.WorkKind, ScopeID: scope, CorrelationKeys: ownThread(dmAlice, root.TS)}
 	if d := match(t, sc, dmEvent(t, dmAlice, reply, written.Add(time.Minute)), w); !d.Match || d.Kind != "" {
 		t.Fatalf("a second message in the DM thread must reach its Work: %+v", d)
 	}

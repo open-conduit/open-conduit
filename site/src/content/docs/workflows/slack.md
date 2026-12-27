@@ -16,6 +16,8 @@ open-conduit config check
 
 To answer only when the app is mentioned, set `"start": "mention"` with the app's `bot_user_id` in the extension's config.
 
+A conversation ends when somebody says they need nothing more, or when you cancel its Work. To ask again in the same thread, mention the app: a new conversation starts there and reads what was said before. A message without a mention starts nothing, so a "thanks" doesn't wake an agent. This needs `bot_user_id`, which `init slack` fills in. Without it, start a new thread instead.
+
 ### Without Socket Mode
 
 Socket Mode needs an app-level token, which only the app's settings page can create, and keeps a connection open to Slack. To have Slack post to the daemon instead, give the URL that reaches its [webhook listener](/open-conduit/guides/configuration/):
@@ -226,7 +228,7 @@ People can ask the agent in a direct message with the app, for a private questio
            "channels": ["C0123456789"], "direct_messages": {"users": ["U0ALICE", "U0BOB"]}}
 ```
 
-Use `{"anyone": true}` instead of `users` to admit everyone in the workspace the app is installed in, guests included. It doesn't admit people from another workspace who can message the app through Slack Connect: list them in `users`, or [admit them everywhere](#answer-people-from-another-workspace). A DM from anyone else starts nothing, and its route trace says why. Each top-level message in the DM is its own conversation and the agent answers in its thread, as in a channel; a reply in that thread continues it. `start` doesn't apply to DMs: every message starts one, without a mention.
+Use `{"anyone": true}` instead of `users` to admit everyone in the workspace the app is installed in, guests included. It doesn't admit people from another workspace who can message the app through Slack Connect: list them in `users`, or [admit them everywhere](#answer-people-from-another-workspace). A DM from anyone else starts nothing, and its route trace says why. Each top-level message in the DM is its own conversation and the agent answers in its thread, as in a channel; a reply in that thread continues it, or starts a new conversation there if the last one has ended. `start` doesn't apply to DMs: every message starts one, without a mention.
 
 To run DMs on their own binding, put a route with `{"direct_messages": true}` before the catch-all:
 

@@ -485,13 +485,8 @@ func (x *Extension) activeThreads(s Settings) func(context.Context) (map[string]
 			out = map[string][]string{}
 			works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(s.Scope), States: storage.LiveWorkStates})
 			for _, w := range works {
-				for _, k := range w.CorrelationKeys {
-					if k.Source != s.Namespace {
-						continue
-					}
-					if channel, thread, ok := ParseOwnedKey(k.ExternalID); ok {
-						out[channel] = append(out[channel], thread)
-					}
+				for _, h := range heldThreads(w, s.Namespace) {
+					out[h.channel] = append(out[h.channel], h.thread)
 				}
 			}
 			return err

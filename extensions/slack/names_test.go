@@ -100,7 +100,7 @@ func TestRouteNamesTheRequester(t *testing.T) {
 	if d.Requester != alice {
 		t.Fatalf("an unknown person is %q", d.Requester)
 	}
-	w := &domain.Work{ID: "w", Kind: slack.WorkKind, Display: d}
+	w := &domain.Work{ID: "w", Kind: slack.WorkKind, Display: d, CorrelationKeys: ownThread(chanA, ts)}
 	known[alice], known[bob] = "Alice", "Bob"
 	if d := try(reply(bob), w); d != nil {
 		t.Fatalf("another person's reply changed the display: %+v", d)

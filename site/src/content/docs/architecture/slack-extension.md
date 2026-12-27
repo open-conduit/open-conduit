@@ -60,7 +60,7 @@ These need more than a line, or have a default it leaves out:
 
 | Entry field | Meaning |
 | --- | --- |
-| `start` | `all` (default): a person's top-level message starts a conversation. `mention`: a message starts one only if it mentions the app, whose `bot_user_id` is then required, in a thread no Work owns. |
+| `start` | `all` (default): a person's top-level message starts a conversation. `mention`: a message starts one only if it mentions the app, whose `bot_user_id` is then required, in a thread no Work owns. Either way, a mention [opens a thread again](#after-a-conversation-ends) once its conversation has ended. |
 | `start_window_hours` | Default 24. A message starts a conversation only if it was received within this time of being written, so a first reconcile doesn't turn history into Work. |
 | `history_hours` | Default 336, at most 2160. How far back reconcile reads. |
 | `refresh_minutes` | Default 60. How long an unchanged thread isn't read again, and so how late reconcile may see an edited reply. |
@@ -210,6 +210,21 @@ Any app could send the same marker, so a marked message is an agent's only when 
 Any other app's is another bot's.
 It is shown as the Work's own only when the Work's own record says it posted it.
 
+### After a conversation ends
+
+**A person's new message that mentions the app opens a new conversation in the same thread**, whether the last one finished, failed or was cancelled, and whatever `start` says.
+In a direct message any new message does, because nobody mentions the app there.
+
+- **Who may open one is who may start one**: the author must be admitted, `direct_messages` must admit a direct message's sender, and `start_window_hours` applies.
+- **Nothing else opens one**: a channel message without a mention, an edit of a message seen before (even one that adds a mention), or another agent's reply.
+- **It succeeds the Work that ended**, on the binding the route gives a new conversation, with none of that Work's context or grants.
+- **It starts as one that a mention started partway through does.**
+  Its agent reads the thread with `slack.thread`, hears only what was written from that message on, and needs no mention for later replies.
+- **It needs `bot_user_id` in a channel.**
+  An entry with `start` `all` and no `bot_user_id` can't tell who was mentioned, so there a finished thread stays finished and people start a new one.
+
+A thread that a job [posted](#posting-from-other-work) goes by `follow_up` instead.
+
 ### People from another workspace
 
 A channel shared through Slack Connect, and a direct message, can hold people from another workspace.
@@ -278,7 +293,7 @@ What the thread is for comes from the binding's `dir`, its `CLAUDE.md` or the pr
 - After replying, the agent waits for the next message for up to seven days, and the same session resumes.
 - When that time runs out the turn ends, but the Work stays open and the next message starts a new attempt.
 - Only a person's confirmation that the matter is resolved completes the Work.
-  Later messages in that thread reach nobody, and a new top-level message starts a new conversation.
+  After that, the thread is answered again [when somebody asks the app](#after-a-conversation-ends).
 
 **A message during a turn** is injected into the running session, and doesn't also wake the wait that follows ([inject](../runtime-semantics/#generic-inject-acknowledgement)).
 A binding on an executor without inject needs an explicit `unsupported_fallback`.
@@ -521,6 +536,7 @@ It is new Work, whose agent reads the thread but has none of the old one's sessi
   The HTTP receiver, rate limits, `--via slack-cli`, `slack.post`, identities, how a progress message's tasks look while they run, its **Stop** button, and feedback buttons have only been tested against a fake.
 - **A successor answers one thread.**
   Work that posted several threads owns them all while it is open, but its successor answers only the thread whose question opened it.
+  Of the threads a conversation held, only its own can be opened again, not one it posted.
 - **A name without its marker.**
   If Slack withholds metadata, a message posted under a binding's own name is read as another bot's.
   It is still never input.

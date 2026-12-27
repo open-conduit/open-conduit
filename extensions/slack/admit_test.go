@@ -175,7 +175,7 @@ func TestRouteHearsThePeopleAdmitted(t *testing.T) {
 	at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	p := slack.MessagePayload{TS: slack.TS(at.Add(time.Hour)), Thread: slack.TS(at), User: carol, Text: "any news?", External: true}
 	reply := event(t, slack.TypeMessageHuman, p, at.Add(time.Hour))
-	w := &domain.Work{ID: "w1", Kind: slack.WorkKind, ScopeID: scope}
+	w := &domain.Work{ID: "w1", Kind: slack.WorkKind, ScopeID: scope, CorrelationKeys: ownThread(chanA, p.Thread)}
 	d := match(t, scopeWith(t, ""), reply, w)
 	if !d.Match || d.Deliver != extension.DeliverNone || d.Renew || !strings.Contains(d.Reason, "admit.authors") || !strings.Contains(d.Reason, "stays in the Work's history") {
 		t.Fatalf("not admitted: %+v", d)

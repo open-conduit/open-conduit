@@ -56,6 +56,11 @@ func match(t *testing.T, sc domain.Scope, e domain.AcceptedEvent, w *domain.Work
 	return d
 }
 
+// ownThread are the keys of the conversation a thread's first message started.
+func ownThread(channel, thread string) []domain.CorrelationKey {
+	return []domain.CorrelationKey{{Source: ns, ExternalID: slack.ThreadKey(channel, thread)}}
+}
+
 func TestRouteStartsConversations(t *testing.T) {
 	sc := scopeWith(t, "")
 	written := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
@@ -101,7 +106,7 @@ func TestRouteStartsConversations(t *testing.T) {
 func TestRouteSelectsConversationInput(t *testing.T) {
 	sc := scopeWith(t, "")
 	at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	w := &domain.Work{ID: "w1", Kind: slack.WorkKind, ScopeID: scope}
+	w := &domain.Work{ID: "w1", Kind: slack.WorkKind, ScopeID: scope, CorrelationKeys: ownThread(chanA, slack.TS(at))}
 	msg := slack.MessagePayload{TS: slack.TS(at.Add(time.Hour)), Thread: slack.TS(at), User: alice, Text: "any news?"}
 	cases := []struct {
 		name  string
@@ -402,7 +407,7 @@ func TestRouteChannelsNarrowTheRoute(t *testing.T) {
 		`{"channels":["` + chanB + `","` + chanA + `"]}`: true,
 		`{"channels":"` + chanA + `"}`:                   false,
 	} {
-		for _, w := range []*domain.Work{nil, {ID: "w", Kind: slack.WorkKind}} {
+		for _, w := range []*domain.Work{nil, {ID: "w", Kind: slack.WorkKind, CorrelationKeys: ownThread(chanA, slack.TS(written))}} {
 			d, err := registered().Match(context.Background(), extension.RouteInput{Event: root, Scope: sc, Work: w, Route: route(cfg)})
 			if err != nil || d.Match != want {
 				t.Fatalf("config %q (work %v): match %v, want %v (%v)", cfg, w != nil, d.Match, want, err)
@@ -440,12 +445,12 @@ func TestRouteDisplay(t *testing.T) {
 	if err := extension.ValidateDisplay(d.Display); err != nil {
 		t.Fatal(err)
 	}
-	w := &domain.Work{ID: "w", Kind: slack.WorkKind, Display: d.Display}
+	w := &domain.Work{ID: "w", Kind: slack.WorkKind, Display: d.Display, CorrelationKeys: ownThread(chanA, ts)}
 	reply := event(t, slack.TypeMessageHuman, slack.MessagePayload{TS: slackTS(now.Add(time.Second)), Thread: ts, User: "U0EXAMPLE", Text: "any news?"}, now)
 	if d := match(t, sc, reply, w); !d.Match || d.Display != nil {
 		t.Fatalf("a reply changed the display: %+v", d)
 	}
-	if d := match(t, sc, root, &domain.Work{ID: "w", Kind: slack.WorkKind}); !d.Match || d.Display == nil || d.Display.Title != "can you look at the example build?" {
+	if d := match(t, sc, root, &domain.Work{ID: "w", Kind: slack.WorkKind, CorrelationKeys: ownThread(chanA, ts)}); !d.Match || d.Display == nil || d.Display.Title != "can you look at the example build?" {
 		t.Fatalf("the first message for Work without a display: %+v", d.Display)
 	}
 	if d := match(t, sc, root, w); !d.Match || d.Display != nil {
@@ -511,7 +516,7 @@ func TestRouteAttachesAPostedThread(t *testing.T) {
 	if err != nil || !d.Match || d.Deliver != extension.DeliverCurrent {
 		t.Fatalf("a reply to a job's post did not go to its binding: %+v %v", d, err)
 	}
-	conversation := &domain.Work{ID: "conv", Kind: slack.WorkKind, State: domain.WorkReady, Display: &domain.WorkDisplay{Title: "x"}}
+	conversation := &domain.Work{ID: "conv", Kind: slack.WorkKind, State: domain.WorkReady, Display: &domain.WorkDisplay{Title: "x"}, CorrelationKeys: ownThread(chanA, ts)}
 	if d := match(t, sc, event(t, slack.TypeMessageHuman, reply, written.Add(time.Minute)), conversation); !d.Match || d.Deliver != extension.DeliverRoute {
 		t.Fatalf("a conversation's input left the route's binding: %+v", d)
 	}
@@ -522,9 +527,8 @@ func TestRouteAttachesAPostedThread(t *testing.T) {
 // in (follow_up), with only the grants it names, run where that Work ran,
 // with a generation key naming the thread and binding; the generation
 // after it numbers on. Without the opt-in, for a thread whose poster is
-// unknown, in a finished conversation, and for an edit, another Work's
-// reply or a deletion, nothing opens. A successor answers only the thread
-// that opened it.
+// unknown, and for an edit, another Work's reply or a deletion, nothing opens.
+// A successor answers only the thread that opened it.
 func TestRouteSucceedsAFinishedPoster(t *testing.T) {
 	sc := scopeWith(t, `,"post":[{"binding":"nightly","channels":["`+chanA+`"],"follow_up":{"grants":["read"]}},{"binding":"quiet","channels":["`+chanA+`"]}]`)
 	written := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
@@ -571,10 +575,6 @@ func TestRouteSucceedsAFinishedPoster(t *testing.T) {
 	if d := ask(&running); d.Successor || d.Deliver != extension.DeliverCurrent || !d.Renew {
 		t.Fatalf("a reply to live Work's post opened a successor: %+v", d)
 	}
-	conversation := &domain.Work{ID: "conv", Kind: slack.WorkKind, State: domain.WorkCompleted, Display: &domain.WorkDisplay{Title: "x"}}
-	if d := ask(conversation); d.Successor {
-		t.Fatalf("a finished conversation was succeeded: %+v", d)
-	}
 	edited := reply
 	edited.Edited = slack.TS(written.Add(2 * time.Minute))
 	other := reply
@@ -590,20 +590,125 @@ func TestRouteSucceedsAFinishedPoster(t *testing.T) {
 	}
 	// A live successor answers its own thread, not another thread its
 	// predecessor posted, whose question the Slack tools would answer in
-	// the wrong one.
+	// the wrong one. It isn't skipped, or the successor's Wait would take it.
 	live := *second
 	live.State = domain.WorkReady
 	if d := ask(&live); !d.Match || d.Deliver != extension.DeliverCurrent {
 		t.Fatalf("a question in the successor's own thread did not reach it: %+v", d)
 	}
 	elsewhere := slack.MessagePayload{TS: slack.TS(written.Add(2 * time.Hour)), Thread: slack.TS(written.Add(time.Hour)), User: alice, Text: "And this one?"}
-	if d := match(t, sc, event(t, slack.TypeMessageHuman, elsewhere, written.Add(2*time.Hour)), &live); d.Match {
+	if d := match(t, sc, event(t, slack.TypeMessageHuman, elsewhere, written.Add(2*time.Hour)), &live); !d.Match || d.Deliver != extension.DeliverNone {
 		t.Fatalf("a question in another thread of the job's reached its successor: %+v", d)
 	}
 	for _, k := range []string{slack.PostedKey(chanA, ts, "nightly") + "/generation/1", slack.PostedKey(chanA, ts, "nightly") + "/generation/02", slack.ThreadKey(chanA, ts) + "/g2", slack.ThreadKey(chanA, ts) + "/posted/Bad"} {
 		if _, _, ok := slack.ParseOwnedKey(k); ok {
 			t.Fatalf("%q parsed as a thread owner's key", k)
 		}
+	}
+}
+
+// A person's new message that mentions the app, in the thread of a conversation
+// that has ended, however it ended, opens another there (issue #1847): on the
+// route's binding, with a key of its own that names the thread and the message,
+// and nothing else of the Work it succeeds. In a direct message any new message
+// does. Nothing else opens one, and the trace says why.
+func TestRouteReopensAnEndedConversation(t *testing.T) {
+	const direct = `,"direct_messages":{"users":["` + alice + `"]}`
+	written := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	ts, later := slack.TS(written), written.Add(24*time.Hour)
+	mention := slack.MessagePayload{TS: slack.TS(later), Thread: ts, User: bob, Text: "<@" + botUser + "> and the refund?", Mentions: []string{botUser}}
+	in := func(channel string, keys ...domain.CorrelationKey) domain.Work {
+		return domain.Work{ID: "conv", Kind: slack.WorkKind, ScopeID: scope, State: domain.WorkCompleted, CorrelationKeys: append(ownThread(channel, ts), keys...),
+			Context: domain.Payload{Schema: "json", Data: json.RawMessage(`{"model":"m"}`)}, Grants: []string{"write"}, Display: &domain.WorkDisplay{Title: "x"}}
+	}
+	key := func(channel, joined string) domain.CorrelationKey {
+		return domain.CorrelationKey{Source: ns, ExternalID: slack.JoinedKey(channel, ts, joined)}
+	}
+	opens := func(name, channel string, d extension.RouteDecision, title string) {
+		t.Helper()
+		if !d.Match || !d.Successor || d.Kind != slack.WorkKind || d.Deliver != extension.DeliverRoute || d.CreateID != "" ||
+			len(d.AttachKeys) != 1 || d.AttachKeys[0] != key(channel, mention.TS) || len(d.Context.Data) != 0 || len(d.Grants) != 0 ||
+			d.Display == nil || d.Display.Title != title {
+			t.Errorf("%s: %+v, want a new conversation about %q", name, d, title)
+		}
+	}
+	for _, start := range []string{"all", "mention"} {
+		sc := scopeWith(t, `,"start":"`+start+`"`+direct)
+		for _, state := range []domain.WorkState{domain.WorkCompleted, domain.WorkFailed, domain.WorkCancelled} {
+			w := in(chanA)
+			w.State = state
+			opens("start "+start+", "+string(state), chanA, match(t, sc, event(t, slack.TypeMessageHuman, mention, later), &w), "and the refund?")
+		}
+	}
+	sc := scopeWith(t, direct)
+	partway := in(chanA, key(chanA, slack.TS(written.Add(time.Hour))))
+	opens("one a mention started partway", chanA, match(t, sc, event(t, slack.TypeMessageHuman, mention, later), &partway), "and the refund?")
+	second := in(chanA)
+	second.CorrelationKeys = []domain.CorrelationKey{key(chanA, slack.TS(written.Add(time.Hour)))}
+	opens("one that succeeded another", chanA, match(t, sc, event(t, slack.TypeMessageHuman, mention, later), &second), "and the refund?")
+	typo := mention
+	typo.Edited = slack.TS(later.Add(time.Minute))
+	opens("a mention first seen once edited", chanA, match(t, sc, event(t, slack.TypeMessageHuman, typo, later.Add(time.Hour)), &partway), "and the refund?")
+	plain := slack.MessagePayload{TS: mention.TS, Thread: ts, User: alice, Text: "And the refund?"}
+	dm := in(dmAlice)
+	opens("a direct message", dmAlice, match(t, sc, dmEvent(t, dmAlice, plain, later), &dm), "And the refund?")
+
+	// The new conversation hears its thread from the mention on, and keeps
+	// what came before as history.
+	live := domain.Work{ID: "next", Kind: slack.WorkKind, ScopeID: scope, State: domain.WorkReady, CorrelationKeys: []domain.CorrelationKey{key(chanA, mention.TS)}}
+	for at, want := range map[time.Time]extension.RouteDelivery{later.Add(-time.Hour): extension.DeliverNone, later.Add(time.Hour): extension.DeliverRoute} {
+		p := plain
+		p.TS = slack.TS(at)
+		if d := match(t, sc, event(t, slack.TypeMessageHuman, p, later.Add(2*time.Hour)), &live); !d.Match || d.Successor || d.Deliver != want {
+			t.Errorf("a reply written at %v: %+v, want deliver %q", at, d, want)
+		}
+	}
+
+	// The thread of a post the conversation made elsewhere isn't its own, and
+	// its key order is what says so.
+	post := in(chanA)
+	post.CorrelationKeys = []domain.CorrelationKey{{Source: ns, ExternalID: slack.ThreadKey(chanB, slack.TS(written.Add(-time.Hour)))}, {Source: ns, ExternalID: slack.ThreadKey(chanA, ts)}}
+	outside, cheers, other := mention, plain, mention
+	outside.External = true
+	other.User, other.Agent = "", &slack.Agent{Work: "w2", Intent: "i2"}
+	early := mention
+	early.TS = slack.TS(written.Add(time.Minute))
+	stranger := plain
+	stranger.User = bob
+	seen := func(e domain.AcceptedEvent) domain.AcceptedEvent { e.Event.Revises = true; return e }
+	human := func(p slack.MessagePayload) domain.AcceptedEvent { return event(t, slack.TypeMessageHuman, p, later) }
+	own, bobs := in(chanA), in(dmBob)
+	for _, c := range []struct {
+		name  string
+		extra string
+		e     domain.AcceptedEvent
+		w     *domain.Work
+		why   string
+	}{
+		{"no mention", direct, human(cheers), &own, "does not mention the app"},
+		{"no mention, with start mention", `,"start":"mention"`, human(cheers), &own, "does not mention the app"},
+		{"somebody not admitted", direct, human(outside), &own, "admit.authors"},
+		{"an edit that adds a mention", direct, seen(human(typo)), &own, "seen before"},
+		{"a mention seen before", direct, seen(human(mention)), &own, "seen before"},
+		{"a mention found late", direct, event(t, slack.TypeMessageHuman, mention, later.Add(25*time.Hour)), &own, "older than the start window"},
+		{"a mention from before it joined", `,"start_window_hours":48`, human(early), &partway, "before the conversation joined"},
+		{"another agent's reply", direct, event(t, slack.TypeMessageAgent, other, later), &own, ""},
+		{"a bot's message", direct, event(t, slack.TypeMessageBot, other, later), &own, ""},
+		{"a deleted mention", direct, event(t, slack.TypeMessageDeleted, mention, later), &own, ""},
+		{"the thread of a post it made", direct, human(mention), &post, "a thread it posted"},
+		{"a direct message by somebody not admitted", direct, dmEvent(t, dmBob, stranger, later), &bobs, "direct_messages"},
+		{"a direct message once they are off", "", dmEvent(t, dmAlice, plain, later), &dm, "does not turn direct messages on"},
+		{"a direct message found late", direct, dmEvent(t, dmAlice, plain, later.Add(25*time.Hour)), &dm, "older than the start window"},
+	} {
+		if d := match(t, scopeWith(t, c.extra), c.e, c.w); d.Successor || !strings.Contains(d.Reason, c.why) {
+			t.Errorf("%s: %+v, want nothing opened, because %q", c.name, d, c.why)
+		}
+	}
+	// Without bot_user_id nobody can say who was mentioned.
+	unknown := scopeWith(t, "")
+	unknown.Config.Data = []byte(strings.ReplaceAll(string(unknown.Config.Data), `,"bot_user_id":"`+botUser+`"`, ""))
+	if d := match(t, unknown, human(mention), &own); d.Match || !strings.Contains(d.Reason, "bot_user_id") {
+		t.Errorf("an entry without bot_user_id: %+v", d)
 	}
 }
 
@@ -622,7 +727,7 @@ func TestRouteALostFileIsNotNews(t *testing.T) {
 	kept.Files = []slack.File{{ID: "F1", Name: "a.pdf"}}
 	edited := reply
 	edited.Edited = slack.TS(written.Add(2 * time.Minute))
-	conversation := &domain.Work{ID: "conv", Kind: slack.WorkKind, State: domain.WorkWaiting, Display: &domain.WorkDisplay{Title: "x"}}
+	conversation := &domain.Work{ID: "conv", Kind: slack.WorkKind, State: domain.WorkWaiting, Display: &domain.WorkDisplay{Title: "x"}, CorrelationKeys: ownThread(chanA, ts)}
 	finished := &domain.Work{ID: "job", Kind: "schedule.job", State: domain.WorkCompleted, CorrelationKeys: []domain.CorrelationKey{
 		{Source: ns, ExternalID: slack.ThreadKey(chanA, ts)}, {Source: ns, ExternalID: slack.PostedKey(chanA, ts, "nightly")}}}
 	for _, c := range []struct {
@@ -661,7 +766,9 @@ func TestRouteRenewsOnlyForWhoMayStartTheWork(t *testing.T) {
 	sc := scopeWith(t, `,"direct_messages":{"users":["`+alice+`"]},"post":[{"binding":"nightly","channels":["`+chanA+`"],"follow_up":{}},{"binding":"quiet","channels":["`+chanA+`"]}]`)
 	written := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	ts := slack.TS(written)
-	conversation := domain.Work{ID: "conv", Kind: slack.WorkKind, State: domain.WorkReady}
+	conversation := func(channel string) domain.Work {
+		return domain.Work{ID: "conv", Kind: slack.WorkKind, State: domain.WorkReady, CorrelationKeys: ownThread(channel, ts)}
+	}
 	posted := func(binding string) domain.Work {
 		return domain.Work{ID: "job", Kind: "schedule.job", State: domain.WorkReady, CorrelationKeys: []domain.CorrelationKey{
 			{Source: ns, ExternalID: slack.ThreadKey(chanA, ts)}, {Source: ns, ExternalID: slack.PostedKey(chanA, ts, binding)}}}
@@ -671,9 +778,9 @@ func TestRouteRenewsOnlyForWhoMayStartTheWork(t *testing.T) {
 		work                domain.Work
 		renew               bool
 	}{
-		{"a watched channel", chanA, bob, conversation, true},
-		{"an admitted direct message", dmAlice, alice, conversation, true},
-		{"a direct message from someone not admitted", dmBob, bob, conversation, false},
+		{"a watched channel", chanA, bob, conversation(chanA), true},
+		{"an admitted direct message", dmAlice, alice, conversation(dmAlice), true},
+		{"a direct message from someone not admitted", dmBob, bob, conversation(dmBob), false},
 		{"a post whose binding takes follow-ups", chanA, bob, posted("nightly"), true},
 		{"a post whose binding does not", chanA, bob, posted("quiet"), false},
 	} {

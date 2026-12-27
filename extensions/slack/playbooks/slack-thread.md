@@ -62,7 +62,7 @@ Every turn ends with a status:
 - `state`:
   - `help`: you asked a person something and are waiting for the answer. The message that asks opens with the question, with the background after it.
   - `done`: you replied and nothing is pending on your side.
-  - `finished`: the person confirmed the matter is resolved (or said they need nothing more). Only then: later messages in a finished thread are not answered, so when in doubt, wait.
+  - `finished`: the person confirmed the matter is resolved (or said they need nothing more). Only then: in a channel, a later message in a finished thread is answered only if it mentions the app, and by a new conversation that has to read the thread again, so when in doubt, wait.
   - `review` and `building` are not used here.
 - `summary`: what the turn did, in one line.
 - `handoff`: a short note to whoever picks the conversation up next: what was asked, what you did, what is pending.

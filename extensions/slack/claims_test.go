@@ -84,7 +84,7 @@ func TestRouteClaimsOnlyThreadsFromTheStartPoint(t *testing.T) {
 		t.Fatalf("a new mention in a thread begun before registration was claimed: %+v", d)
 	}
 	// Work that owns an old thread still takes its input.
-	if d := try(r, sc, mention(fresh, old), &domain.Work{ID: "w", Kind: slack.WorkKind}); !d.Match {
+	if d := try(r, sc, mention(fresh, old), &domain.Work{ID: "w", Kind: slack.WorkKind, CorrelationKeys: ownThread(chanA, slack.TS(old))}); !d.Match || d.Deliver == extension.DeliverNone {
 		t.Fatalf("an owned thread lost its input: %+v", d)
 	}
 	// A channel not registered yet (a config trace) answers for a thread
@@ -455,7 +455,7 @@ func (t *kvTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {
 func TestAStartPointReadsOnlyItsChannelsWork(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	at := func(i int) time.Time { return now.Add(time.Duration(i-5000) * time.Minute) }
-	const chanC, chanD, other = "C0QUIET", "C0POSTED", "slack/T0OTHER"
+	const chanC, chanD, chanE, other = "C0QUIET", "C0POSTED", "C0REOPENED", "slack/T0OTHER"
 	var works []domain.Work
 	for i := range 4000 {
 		works = append(works, domain.Work{ID: domain.ID(fmt.Sprintf("w%04d", i)), CreatedAt: at(i),
@@ -465,11 +465,12 @@ func TestAStartPointReadsOnlyItsChannelsWork(t *testing.T) {
 	key := func(ns, id string) domain.CorrelationKey { return domain.CorrelationKey{Source: ns, ExternalID: id} }
 	thread := slack.TS(now)
 	own(100, key(other, slack.ThreadKey(chanA, thread)), key(other, slack.ThreadKey("D0ANYONE", thread)))
-	own(200, key(ns, slack.JoinedKey(chanA, thread, thread))) // no thread's owner
+	own(200, key(ns, slack.ThreadKey(chanA, thread)+"/other")) // no thread's owner
 	own(300, key("github.issue", "issue/1"), key(ns, slack.ThreadKey(chanA, thread)))
 	own(400, key(ns, slack.ThreadKey(chanA+"X", thread)))
 	own(500, key(ns, slack.GenerationKey(chanD, thread, "nightly", 2)))
 	own(600, key(ns, slack.ThreadKey("D0SOMEONE", thread)))
+	own(650, key(ns, slack.JoinedKey(chanE, thread, thread)))
 	own(700, key(ns, slack.ThreadKey("D0ANYONE", thread)), key(ns, slack.ThreadKey(chanA, thread+"1")))
 
 	for _, c := range []struct {
@@ -477,10 +478,11 @@ func TestAStartPointReadsOnlyItsChannelsWork(t *testing.T) {
 		want    time.Time
 		read    int
 	}{
-		{chanA, at(300), 2}, // and the one that only joined a thread
+		{chanA, at(300), 2}, // and the one with a key that is no owner's
 		{chanB, at(0), 1},
 		{chanC, now, 0},
 		{chanD, at(500), 1},
+		{chanE, at(650), 1},
 		{slack.DirectStart, at(600), 1},
 	} {
 		tx := &kvTx{kv: map[string][]byte{}, works: works}

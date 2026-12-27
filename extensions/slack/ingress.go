@@ -673,7 +673,8 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	snap := extension.Snapshot{ScanID: scanID, Checkpoint: scanID, Observations: dedupe(b.obs), NextCursor: next, Complete: done, Unread: b.unread}
 	// History holds everyone who wrote in the window; only those whose
 	// message may start Work now are worth a call.
-	g.learnNames(ctx, snap.Observations, g.Settings().Starts)
+	s := g.Settings()
+	g.learnNames(ctx, snap.Observations, func(e domain.Event, p MessagePayload) bool { return s.Starts(e, p) || s.Reopens(e, p) })
 	g.mu.Lock()
 	if g.memoID == scanID {
 		if g.answered[answerKey]++; repeats == 0 {
