@@ -119,9 +119,9 @@ func (s Settings) invites(p MessagePayload) bool {
 //     a person the entry lets start the Work also renews its spent retries
 //     (renews).
 //   - Agent replies marked by another Work are input; the Work's own replies,
-//     unmarked app messages and other bots' messages never are, so a reply
-//     cannot start an event loop. The Work's own replies are kept in its
-//     history (DeliverNone).
+//     unmarked app messages, other bots' messages and Slack's own notices
+//     never are, so a reply cannot start an event loop. The Work's own
+//     replies are kept in its history (DeliverNone).
 //   - Deletions are recorded but are not input. Nor is a message that comes
 //     again only because a file of it was deleted (MessagePayload.lostFile): it
 //     starts nothing and is kept in the Work's history (DeliverNone).
@@ -191,7 +191,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		}
 	}
 	if e.Type == TypeMessageRemoved || e.Type == TypeMessageDeleted || e.Type == TypeMessageBot {
-		return extension.Skip("a removed, deleted or bot message is not input"), nil
+		return extension.Skip("a removed or deleted message, or one by a bot or by Slack itself, is not input"), nil
 	}
 	var p MessagePayload
 	if e.Data.Schema != SchemaMessage {

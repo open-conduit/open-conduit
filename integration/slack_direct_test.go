@@ -135,3 +135,70 @@ func TestSlackDirectMessageConversation(t *testing.T) {
 		t.Fatalf("works = %d, want the two admitted DMs", n)
 	}
 }
+
+// Slack itself writes to an app, such as to say that it was removed from a
+// channel, in messages that only their user tells from a person's. They start no
+// Work, in a direct message or a channel, pushed or scanned, and don't wake an
+// agent that waits for a person in its thread. A person's direct message and
+// reply still do (issue #1815).
+func TestSlackNoticeStartsAndWakesNothing(t *testing.T) {
+	const slackDM, aliceDM = "D0SLACK", "D0ALICE"
+	for _, user := range []string{"USLACK", "USLACKBOT"} {
+		t.Run(user, func(t *testing.T) {
+			e := newSlackEnv(t, `,"direct_messages":{"anyone":true}`, sl.IngressOptions{})
+			for channel, with := range map[string]string{slackDM: user, aliceDM: slAlice} {
+				e.fake.AddMember(channel, with)
+				e.fake.Join(channel, with)
+			}
+			arrives := func(channel, ts string) {
+				t.Helper()
+				e.sync()
+				if code := e.deliver(e.fake.MessageEvent(channel, ts)); code != http.StatusOK {
+					t.Fatalf("delivery: %d", code)
+				}
+				e.reconcile()
+				e.route()
+			}
+			notice := func(channel, thread string) {
+				t.Helper()
+				arrives(channel, e.fake.Notice(channel, thread, user, "You have been removed from #support by <@"+slAlice+">"))
+			}
+
+			notice(slackDM, "")
+			notice(slChannel, "")
+			if works := e.works(); len(works) != 0 {
+				t.Fatalf("a notice started Work: %+v", works)
+			}
+
+			question := e.fake.Post(aliceDM, slAlice, "Which channels are you in?")
+			arrives(aliceDM, question)
+			root := e.fake.Post(slChannel, slAlice, "Where is my invoice?")
+			arrives(slChannel, root)
+			if n := len(e.works()); n != 2 {
+				t.Fatalf("a person's direct message and channel message started %d Works, want 2", n)
+			}
+
+			w, ok := e.workFor(root)
+			if !ok {
+				t.Fatal("no conversation")
+			}
+			parkTurn(t, e.store, e.router, e.clock.Now, w, sl.TypeMessageHuman)
+			state := func() domain.WorkState {
+				var got domain.Work
+				e.read(func(tx storage.Tx) error { var err error; got, err = tx.Work(w.ID); return err })
+				return got.State
+			}
+			notice(slChannel, root)
+			if state() != domain.WorkWaiting || len(e.queued(w.ID)) != 0 {
+				t.Fatalf("a notice in the thread: %s, queued %v", state(), e.queued(w.ID))
+			}
+			arrives(slChannel, e.fake.Reply(slChannel, root, slAlice, "Any news?"))
+			if state() != domain.WorkReady {
+				t.Fatalf("a person's reply did not end the wait: %s", state())
+			}
+			if n := len(e.events(sl.TypeMessageBot)); n != 3 {
+				t.Fatalf("%d notices recorded, want 3", n)
+			}
+		})
+	}
+}

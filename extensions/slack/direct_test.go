@@ -164,6 +164,60 @@ func TestDirectMessagesPushAndReconcile(t *testing.T) {
 	}
 }
 
+// removalNotice is what Slack sent an app that was removed from a channel, as
+// captured in a real workspace on 20 November 2026 and published without its ts
+// and the contents of its blocks. The channel and the person are replaced.
+// https://slack.green/ja/blog/slack-dm-from-slack-not-slackbot
+const removalNotice = `{"user":"USLACK","type":"message","text":"You have been removed from #support by <@UALICE>","blocks":[{"type":"rich_text","elements":[]}]}`
+
+// Slack's own notices have no bot_id and no subtype, but are nobody's messages:
+// pushed or scanned, in a direct message, a channel or a thread, they are a
+// bot's. A person's message beside them is a person's.
+func TestSlacksOwnNoticesAreABots(t *testing.T) {
+	const dmSlack = "D0SLACK"
+	var real slack.Message
+	if err := json.Unmarshal([]byte(removalNotice), &real); err != nil {
+		t.Fatal(err)
+	}
+	for _, user := range []string{"USLACK", "USLACKBOT"} {
+		t.Run(user, func(t *testing.T) {
+			f := newFixture(t, `,"direct_messages":{"anyone":true}`, slack.IngressOptions{})
+			f.fake.AddMember(dmSlack, user)
+			f.fake.AddMember(dmAlice, alice)
+			root := f.fake.Post(chanA, alice, "help")
+			type sent struct{ channel, thread, ts, typ string }
+			var all []sent
+			for _, at := range []struct{ channel, thread string }{{dmSlack, ""}, {chanA, ""}, {chanA, root}} {
+				ts := f.fake.Notice(at.channel, at.thread, user, real.Text)
+				// The fake sends what Slack does, as far as it was published.
+				m, _ := f.fake.Message(at.channel, ts)
+				if m.Type != real.Type || m.Subtype != real.Subtype || m.BotID != real.BotID || m.Text != real.Text || len(m.Blocks) != 1 || m.Blocks[0]["type"] != real.Blocks[0]["type"] {
+					t.Fatalf("the fake sends %+v, Slack %+v", m, real)
+				}
+				all = append(all, sent{at.channel, at.thread, ts, slack.TypeMessageBot})
+			}
+			all = append(all, sent{dmAlice, "", f.fake.Post(dmAlice, alice, "You have been removed from #support, I hear"), slack.TypeMessageHuman})
+			f.sync()
+			scanned := byItem(f.scan())
+			for _, m := range all {
+				thread := m.thread
+				if thread == "" {
+					thread = m.ts
+				}
+				o := scanned[item(m.channel, thread, m.ts)]
+				if o.Event.Type != m.typ {
+					t.Errorf("%+v is %q", m, o.Event.Type)
+				}
+				res := f.push(f.fake.MessageEvent(m.channel, m.ts))
+				if len(res.Observations) != 1 {
+					t.Fatalf("push %+v: %+v", m, res)
+				}
+				sameIdentity(t, m.ts, res.Observations[0], o)
+			}
+		})
+	}
+}
+
 // TestReconcileReadsOnlyDMsThatCanMatter: reconcile reads the DMs of the
 // people direct_messages admits and the DMs live Work owns, not every
 // person's who ever wrote to the app; a listing past its bound keeps what

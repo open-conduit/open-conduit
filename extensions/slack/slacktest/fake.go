@@ -514,6 +514,19 @@ func (s *Server) BotReply(channel, thread, botID, text string) string {
 	return ts
 }
 
+// Notice adds a message Slack itself writes as user (USLACK, or USLACKBOT
+// before June 2026), such as the one that tells an app it was removed from a
+// channel. As in a real workspace, only its user sets it apart from a person's:
+// it has no bot_id and no subtype.
+func (s *Server) Notice(channel, thread, user, text string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ts := s.tick()
+	s.channels[channel] = append(s.channels[channel], &slack.Message{Type: "message", User: user, Text: text, TS: ts, ThreadTS: thread,
+		Blocks: []map[string]any{{"type": "rich_text", "elements": []any{map[string]any{"type": "rich_text_section", "elements": []any{map[string]any{"type": "text", "text": text}}}}}}})
+	return ts
+}
+
 // Join adds a channel_join message (not conversation content).
 func (s *Server) Join(channel, user string) string {
 	s.mu.Lock()

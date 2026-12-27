@@ -21,6 +21,7 @@ import (
 // agent's own and other bots' messages without a payload predicate.
 const (
 	TypeMessageHuman = "slack.message.human"
+	// TypeMessageBot is another bot's message, or Slack's own (systemUsers).
 	TypeMessageBot   = "slack.message.bot"
 	TypeMessageAgent = "slack.message.agent"
 	// TypeMessageDeleted is a deleted message Slack still shows as a
@@ -330,6 +331,13 @@ func digest(parts ...string) string {
 // (joins, topic changes, pins…) is ignored by push and reconcile alike.
 var observed = map[string]bool{"": true, "thread_broadcast": true, "file_share": true, "me_message": true, "bot_message": true, "tombstone": true}
 
+// systemUsers are the users Slack itself writes as, such as when it tells an
+// app that it was removed from a channel. Their messages have no bot_id and no
+// subtype, so only the user says that no person wrote them (issue #1815).
+// Notices come from USLACK since 17 June 2026, and came from Slackbot before:
+// https://docs.slack.dev/changelog/2026/06/17/system-notifications/
+var systemUsers = map[string]bool{"USLACK": true, "USLACKBOT": true}
+
 // maxText bounds a normalized message body (Slack caps text at 40,000).
 const maxText = 40000
 
@@ -414,7 +422,7 @@ func normalize(s Settings, channel string, m Message, from origin, received time
 			// The app's own message without a marker (posted by other
 			// tooling with this token): an agent note of no known Work.
 			typ, p.Agent = TypeMessageAgent, &Agent{}
-		case mark != nil || m.BotID != "" || m.Subtype == "bot_message":
+		case mark != nil || m.BotID != "" || m.Subtype == "bot_message" || systemUsers[m.User]:
 			// Any app can send the marker; another's is a bot's message.
 			typ = TypeMessageBot
 		case m.User == "":
