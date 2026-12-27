@@ -2,6 +2,7 @@ package extension
 
 import (
 	"context"
+	"slices"
 
 	"github.com/open-conduit/open-conduit/domain"
 )
@@ -15,6 +16,18 @@ type WorkErasure struct {
 	Executions  []domain.ID
 }
 
+// Sources are the namespaces of ingress sources a record of the Work may be
+// filed under: those given (an extension's configured entries) and those of the
+// Work's own keys, whose entry may have left the config.
+func (e WorkErasure) Sources(configured ...string) []string {
+	out := slices.Clone(configured)
+	for _, k := range e.Keys {
+		out = append(out, k.Source)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // WorkEraser is optional, for an extension or an executor that keeps records
 // or files of its own about Work. EraseWork takes the words out of what it
 // keeps of the Work: what people and agents wrote, and who they are, in its
@@ -22,9 +35,9 @@ type WorkErasure struct {
 // posted comment's ID, a claim) stays. The Work's own records already have no
 // words by then, and its Events are still listed.
 //
-// It returns the keys, which no Work owns, of Events it accepted that are about
-// the Work: a question's, say, that it keyed by the question. The host erases
-// what those Events carry too, unless other Work took one.
+// It returns the keys of Events it accepted that are about the Work though no
+// Work has them: a question's, say, that it keyed by the question. The host
+// erases what those Events carry too.
 //
 // It may be told of the same Work again, and of Work it keeps nothing of; both
 // succeed. An error leaves the erasure going, and it is told again later. The
