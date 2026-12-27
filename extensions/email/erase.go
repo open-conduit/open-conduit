@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -19,8 +20,8 @@ var _ extension.WorkEraser = (*Extension)(nil)
 //
 // A thread may be several pieces of Work's, so a message goes with its Event:
 // one the host has erased, or one that no Work took, which the keys it returns
-// have the host erase too. One the host has yet to take may be either, so the
-// Work's mail isn't erased until it has.
+// have the host erase too. One the host may yet take could be either, so the
+// Work's mail isn't erased until it has; one it never will is no Work's.
 func (x *Extension) EraseWork(ctx context.Context, e extension.WorkErasure) ([]domain.CorrelationKey, error) {
 	if x.h.Store == nil {
 		return nil, nil
@@ -48,8 +49,12 @@ func (x *Extension) EraseWork(ctx context.Context, e extension.WorkErasure) ([]d
 	return eventsOn, failed
 }
 
-// errNotTaken is mail of the Work's thread that the host has yet to take.
+// errNotTaken is mail of the Work's thread that the host may yet take.
 var errNotTaken = errors.New("the host has yet to take a message of the Work's thread")
+
+// handedOverFor is how long a platform may go on handing over a message that
+// the host hasn't taken (arrival.handedOver).
+const handedOverFor = time.Hour
 
 // eraseMail is EraseWork in one entry's log; of is nil for an entry the
 // config no longer has, whose mail the host will never take.
@@ -83,17 +88,22 @@ func (x *Extension) eraseMail(ctx context.Context, namespace string, of *entry, 
 				if err != nil {
 					return err
 				}
-				_, pending, err := get[string](tx, b.ns, r.pendingKey())
+				mark, pending, err := get[string](tx, b.ns, r.pendingKey())
 				if err != nil {
 					return err
 				}
-				gone := pending && of == nil
-				if !pending {
-					if gone, err = erased(tx, namespace, name); err != nil {
-						return err
-					}
+				gone := r.Erased
+				if a, err := tx.EventByDelivery(namespace, "message/"+name); err == nil {
+					gone = gone || a.Erased != nil || a.Routed && a.Event.WorkID == "" && a.RoutedWorkID == ""
+				} else if !errors.Is(err, storage.ErrNotFound) {
+					return err
+				} else if !gone {
+					// The host has no Event of it: the next pass over the log
+					// hands it over, or a platform does again, or nobody will.
+					coming := pending && mark != refusedMark || !pending && x.now().Sub(r.Arrived) < handedOverFor
+					gone = of == nil || !coming
+					untaken = untaken || !gone
 				}
-				untaken = untaken || pending && !gone
 				if all = all && gone; gone {
 					mail = append(mail, at)
 					acknowledged["told/"+name] = true
@@ -124,16 +134,6 @@ func (x *Extension) eraseMail(ctx context.Context, namespace string, of *entry, 
 	}))
 }
 
-// erased says whether a message goes: the host has erased its Event, or no Work
-// took it.
-func erased(tx storage.Tx, namespace, message string) (bool, error) {
-	a, err := tx.EventByDelivery(namespace, "message/"+message)
-	if errors.Is(err, storage.ErrNotFound) {
-		return false, nil // of a scope the entry has left
-	}
-	return a.Erased != nil || a.Routed && a.Event.WorkID == "" && a.RoutedWorkID == "", err
-}
-
 // eraseThread takes a thread's subject and people out of what is kept to find
 // it by them.
 func (b book) eraseThread(tx storage.Tx, id string) error {
@@ -161,6 +161,7 @@ func (b book) eraseThread(tx storage.Tx, id string) error {
 }
 
 func (r *record) erase() {
+	r.Erased = true
 	r.From, r.To, r.Cc, r.Subject, r.Text, r.Files, r.Detail = Person{}, nil, nil, "", "", nil, ""
 }
 

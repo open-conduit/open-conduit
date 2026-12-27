@@ -304,9 +304,22 @@ func (e *entry) pushWaiting(ctx context.Context) error {
 			if !errors.Is(err, extension.ErrInvalid) {
 				break
 			}
+			if err := e.refused(ctx, r); err != nil {
+				return errors.Join(failed, err)
+			}
 		}
 	}
 	return failed
+}
+
+// refused records that the host won't take a message, as it is.
+func (e *entry) refused(ctx context.Context, r record) error {
+	return e.transact(ctx, func(tx storage.Tx) error {
+		if mark, _, err := get[string](tx, e.book.ns, r.pendingKey()); err != nil || mark == refusedMark {
+			return err
+		}
+		return put(tx, e.book.ns, r.pendingKey(), refusedMark)
+	})
 }
 
 // accepted records that the host has a message's Event.
