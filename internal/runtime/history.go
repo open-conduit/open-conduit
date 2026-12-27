@@ -53,9 +53,33 @@ type Run struct {
 	// recorded failure.
 	Retry     *RetryState
 	Retention RetentionStatus
+	// AgentData says the outcome's data is what the agent declared
+	// (declare_outcome), rather than its executor's or the host's. An agent
+	// may declare any schema and any code, so neither is a fact about the
+	// run then.
+	AgentData bool
 	// DroppedArtifacts are artifact IDs the attempt's results named that
 	// were not attached because their content had been released.
 	DroppedArtifacts []string
+}
+
+// HostSaid says the outcome's summary is the host's own words, for a failure
+// it recorded itself. Any other summary is what the agent, or the executor
+// that ran it, reported. The schema alone doesn't tell them apart, since an
+// agent can declare an outcome under domain.FailureSchema too.
+func (r Run) HostSaid() bool {
+	o := r.Execution.Outcome
+	if o == nil || o.Kind != domain.OutcomeFailed {
+		return false
+	}
+	return o.Data.Schema == domain.FailureSchema && !r.AgentData || o.Summary == MissingResultSummary || o.Summary == UnstorableResultSummary
+}
+
+// CarriesOn says the attempt failed at a usage limit or for a service that
+// didn't answer: no retry was spent, and the Work goes on by itself once what
+// holds it lifts.
+func (r Run) CarriesOn() bool {
+	return r.LaunchState == limitLaunchState || r.LaunchState == outageLaunchState
 }
 
 func envelope(tx storage.Tx, id domain.ID) *domain.Event {
@@ -111,6 +135,9 @@ func runInTx(tx storage.Tx, x domain.Execution, works map[domain.ID]domain.Work)
 		}
 		if state.Result != nil {
 			run.Workspace = state.Result.Workspace
+		}
+		if d := state.Declaration; d != nil && d.Outcome != nil && x.Outcome != nil {
+			run.AgentData = len(d.Outcome.Data.Data) > 0 && d.Outcome.Data.Schema == x.Outcome.Data.Schema
 		}
 	}
 	retry, err := retryState(tx, x.WorkID)

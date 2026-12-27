@@ -12,10 +12,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/observability"
 )
 
 // The reasons a provider refuses a request that every executor reports the
@@ -135,30 +135,9 @@ func outOfCredit(detail string) bool {
 	return false
 }
 
-// Credential-shaped text a provider's message can quote back.
-var (
-	credLabelled = regexp.MustCompile(`(?i)(api[ _-]?key[^:\n]{0,24}:\s*)[^\s,;]+`)
-	credBearer   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
-	credPrefixed = regexp.MustCompile(`\b(?:sk|pk|rk|gsk|xai|ghp|gho|ghs|ghu|github_pat|glpat|hf|r8)[-_][A-Za-z0-9_*.\-]{6,}|\bAIza[A-Za-z0-9_\-]{20,}`)
-	credLong     = regexp.MustCompile(`[A-Za-z0-9_\-]{32,}`)
-)
-
 // Redact replaces anything credential-shaped in a failure's detail, so a
 // provider that quotes the key it was given ("Incorrect API key provided:
 // sk-…") never has it stored or shown. The host already scrubs the exact
 // secret values the run was served; this catches a masked or partial key
-// and one the run was never served. It errs towards hiding: a long token
-// of letters and digits, such as a request ID, is hidden too.
-func Redact(s string) string {
-	s = credLabelled.ReplaceAllString(s, "${1}[redacted]")
-	s = credBearer.ReplaceAllString(s, "$1 [redacted]")
-	s = credPrefixed.ReplaceAllString(s, "[redacted]")
-	return credLong.ReplaceAllStringFunc(s, func(t string) string {
-		if strings.ContainsAny(t, "0123456789") && strings.IndexFunc(t, isLetter) >= 0 {
-			return "[redacted]"
-		}
-		return t
-	})
-}
-
-func isLetter(r rune) bool { return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') }
+// and one the run was never served.
+func Redact(s string) string { return observability.RedactCredentials(s) }

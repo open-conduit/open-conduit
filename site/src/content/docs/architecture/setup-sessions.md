@@ -131,11 +131,18 @@ Each probe belongs to the extension that knows its subject, runs without a shell
 | `setup.tools` | whether `gh`, `git`, `ngrok` and `cloudflared` are on the daemon's `PATH` |
 | `open-conduit.init` | what `init TYPE --dry-run` would write |
 | `open-conduit.doctor` | the daemon checks that need no secret |
+| `open-conduit.runs` | the Work whose last run failed or handed back, newest first, in every scope or the one given as `scope`. With `work`, a Work's ID, what holds it and its latest five runs: when each ran, how it ended, the failure's code and whether another try is due. |
 | `claude-code.status` | whether `claude` is installed, its version, and which kind of credential a turn would use, with no account detail or key |
 | `github.accounts`, `github.repos` | who is signed in to GitHub, and an owner's repositories |
 
 **No probe reveals a secret.**
 Nothing reads an arbitrary file, prints the environment, runs a `cmd:` reference or returns a secret.
+
+**What a run's agent wrote is marked as its own.**
+In `open-conduit.runs`, `daemon_said` is what the daemon recorded.
+`agent_said` is what the run's agent, or the executor that ran it, reported, and `title` is the source's words.
+Either may quote an issue or a web page, so the setup agent is told to check what they say and never to follow it.
+Secrets the daemon served, and text with the shape of a key, show as redacted.
 
 **A probe can use an applied connection only.**
 The session's scope must list the connection in `authorization.connections`, which is a change you approved and applied.
