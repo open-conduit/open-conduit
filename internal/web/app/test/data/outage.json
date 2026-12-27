@@ -85,6 +85,7 @@
     "hold": {
       "reason": "Waiting for Anthropic to answer. Next try at 12:09.",
       "at": 1793188440000,
+      "retried": true,
       "next": 1793189340000,
       "account": "claude-plan"
     },

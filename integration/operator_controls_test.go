@@ -359,6 +359,48 @@ func TestManagementAttachRefusesSandboxedWork(t *testing.T) {
 	}
 }
 
+// TestManagementHeldForCapacity (#1848): GET /v1/work/{id} says when Work held
+// for capacity is next tried, when the cause ends and what refused it. That hold
+// ends by itself, so an attach puts its own in its place while the session is
+// open, and the Work can start once it closes.
+func TestManagementHeldForCapacity(t *testing.T) {
+	h := newManagementHarness(t)
+	ctx := context.Background()
+	c := h.operatorClient()
+	retry, ends := h.clock.Now().Add(20*time.Minute).UTC(), h.clock.Now().Add(72*time.Hour).UTC()
+	h.executor.OnRun = func(context.Context, extension.RunRequest) (extension.RunHandle, error) {
+		return nil, &extension.NoCapacityError{Reason: "the month's runs are used up", RetryAt: &retry, EndsAt: &ends, Executor: true}
+	}
+	made, err := c.CreateWork(ctx, client.WorkRequest{ScopeID: "ops", Kind: "fixture.work", Binding: "run"}, "create-refused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := made.Work.ID
+	if _, err = h.scheduler.Start(ctx, domain.ID(id)); !errors.Is(err, runtime.ErrExecutorCapacity) {
+		t.Fatalf("start: %v, want it refused for capacity", err)
+	}
+	w, err := c.Work(ctx, id)
+	if err != nil || w.Hold == nil {
+		t.Fatalf("not held: %+v %v", w, err)
+	}
+	if g := w.Hold; g.Kind != client.HoldCapacity || g.Until != retry.Format(time.RFC3339Nano) || g.EndsAt != ends.Format(time.RFC3339Nano) || g.Capacity != "executor" || g.Detail != "the month's runs are used up" || g.ResetsAt != "" {
+		t.Fatalf("the hold says %+v", g)
+	}
+
+	h.attach = func(context.Context, string, domain.Work) (management.AttachSpec, error) {
+		// Past its time, nothing starts on the session while it is open.
+		during, err := c.Work(ctx, id)
+		if err != nil || during.Hold == nil || during.Hold.Kind != "" || during.Hold.Until != "" {
+			t.Errorf("attached under %+v (%v), want an operator's hold", during.Hold, err)
+		}
+		return management.AttachSpec{Argv: []string{"true"}, Dir: h.state}, nil
+	}
+	h.mustCLI(nil, "work", "attach", id)
+	if w, err = c.Work(ctx, id); err != nil || w.Hold != nil {
+		t.Fatalf("held by %+v (%v) once detached, want it free to start", w.Hold, err)
+	}
+}
+
 // pinningContainer is a container broker that pins each launch.
 type pinningContainer struct {
 	pin func(extension.ContainerPin) error

@@ -327,7 +327,7 @@ When a container provider has no room, nothing ran and nothing is wrong, so the 
 Its input goes back on the queue, its budget charge is returned and the Work is held with `hold.kind` `capacity`.
 
 The launch is tried again at the time the provider names, kept between 5 seconds and an hour, or else after a delay that doubles from 30 seconds to 5 minutes.
-Releasing the hold tries at once.
+Releasing the hold tries at once, and the Work is held again if there is still no room.
 
 A provider can say that its containers in use are why it has no room.
 Each time the daemon then removes one of that provider's containers, it tries the Work that has waited longest for one, without waiting for that time.
@@ -340,7 +340,9 @@ A provider can also give a reason code and when the cause ends, such as a month'
 The hold keeps both, whole: the launch is still tried at least hourly, since something else may lift the cause sooner.
 An extension that reads the hold can tell the person who asked, as [Slack does](../slack-extension/#replies-for-failed-runs).
 
-The Work's history records `core.capacity.held` and `core.capacity.released`.
+`GET /v1/work/{id}` gives when the Work is next tried (`hold.until`), whose capacity it waits for (`hold.capacity`: `container`, or `executor` when the executor's own extension had no room), what that said of why (`hold.detail`) and when the cause ends (`hold.ends_at`), the last two only when it said so.
+The Work starts by itself, so Needs you leaves it out.
+The history records `core.capacity.held` and `core.capacity.released`.
 
 The provider decides where a launch runs and when to scale.
 The scheduler doesn't ask for its free capacity in advance.

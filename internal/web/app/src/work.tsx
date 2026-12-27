@@ -206,13 +206,20 @@ function Now({ work, now }: { work: Detail; now: number }) {
         </div>
       </>
     );
-  } else if (work.hold?.limit || work.hold?.next) {
-    const { account, carry_on = [] } = work.hold;
+  } else if (work.hold?.retried) {
+    const { account, detail, ends, starts, carry_on = [] } = work.hold;
     title = `Held: ${heldReason(work.hold, now)}`;
     body = (
       <>
+        {detail && (
+          <p className="said">
+            <Inline text={detail} />
+          </p>
+        )}
         <p className="muted">
           {account && `It signs in with ${account}. `}
+          {!!ends && `Room is expected from ${clock(ends, now)}. `}
+          {starts && `${starts} `}
           Events keep queueing.
         </p>
         <div className="row-gap">
@@ -238,7 +245,8 @@ function Now({ work, now }: { work: Detail; now: number }) {
           </p>
         )}
         <p className="muted">
-          No run starts until it is released. Events keep queueing.
+          {work.hold.starts || "No run starts until it is released."} Events
+          keep queueing.
         </p>
         {work.primary && (
           <div className="row-gap">
@@ -340,7 +348,11 @@ function Now({ work, now }: { work: Detail; now: number }) {
   }
   return (
     <Part title="What happens next">
-      {title && <p className="q">{title}</p>}
+      {title && (
+        <p className="q">
+          <Inline text={title} />
+        </p>
+      )}
       {body}
       {asks.map((a) => (
         <ActionForm key={actionKey(a, work.asked)} action={a} work={work.id} />

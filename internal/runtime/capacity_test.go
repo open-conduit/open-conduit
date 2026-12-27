@@ -477,6 +477,7 @@ func (*fullPool) Reattach(context.Context, string) (extension.SandboxPlan, error
 // refusal named, its text and when the cause ends, however far off, though the
 // launch is tried again within the hour. A code that isn't one is left out
 // with the text it vouched for, and a refusal that names none is held as ever.
+// Whose capacity it is and the text are always kept for an operator (#1848).
 func TestCapacityHoldKeepsWhyAndUntilWhen(t *testing.T) {
 	const text = "the plan's 300 runner-minutes for this month are used up"
 	f, executor := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
@@ -487,11 +488,12 @@ func TestCapacityHoldKeepsWhyAndUntilWhen(t *testing.T) {
 		refusal extension.NoCapacityError
 		want    runtime.CapacityHold
 	}{
-		"a quota":           {extension.NoCapacityError{Reason: text, ReasonCode: "runner_minutes", RetryAt: &month, EndsAt: &month}, runtime.CapacityHold{ReasonCode: "runner_minutes", Detail: text, RetryAt: hour, EndsAt: &month}},
-		"no known end":      {extension.NoCapacityError{Reason: "runs are paused", ReasonCode: "paused", RetryAt: &hour}, runtime.CapacityHold{ReasonCode: "paused", Detail: "runs are paused", RetryAt: hour}},
-		"an end gone by":    {extension.NoCapacityError{Reason: text, ReasonCode: "runner_minutes", RetryAt: &hour, EndsAt: &past}, runtime.CapacityHold{ReasonCode: "runner_minutes", Detail: text, RetryAt: hour}},
-		"not a code":        {extension.NoCapacityError{Reason: text, ReasonCode: "Runner minutes!", RetryAt: &hour}, runtime.CapacityHold{RetryAt: hour}},
-		"an older provider": {extension.NoCapacityError{Reason: text, RetryAt: &hour}, runtime.CapacityHold{RetryAt: hour}},
+		"a quota":           {extension.NoCapacityError{Reason: text, ReasonCode: "runner_minutes", RetryAt: &month, EndsAt: &month}, runtime.CapacityHold{Of: "container", Refusal: text, ReasonCode: "runner_minutes", Detail: text, RetryAt: hour, EndsAt: &month}},
+		"no known end":      {extension.NoCapacityError{Reason: "runs are paused", ReasonCode: "paused", RetryAt: &hour}, runtime.CapacityHold{Of: "container", Refusal: "runs are paused", ReasonCode: "paused", Detail: "runs are paused", RetryAt: hour}},
+		"an end gone by":    {extension.NoCapacityError{Reason: text, ReasonCode: "runner_minutes", RetryAt: &hour, EndsAt: &past}, runtime.CapacityHold{Of: "container", Refusal: text, ReasonCode: "runner_minutes", Detail: text, RetryAt: hour}},
+		"not a code":        {extension.NoCapacityError{Reason: text, ReasonCode: "Runner minutes!", RetryAt: &hour}, runtime.CapacityHold{Of: "container", Refusal: text, RetryAt: hour}},
+		"an older provider": {extension.NoCapacityError{Reason: text, RetryAt: &hour}, runtime.CapacityHold{Of: "container", Refusal: text, RetryAt: hour}},
+		"an executor":       {extension.NoCapacityError{Reason: "at its request limit", RetryAt: &hour, Executor: true}, runtime.CapacityHold{Of: "executor", Refusal: "at its request limit", RetryAt: hour}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			work := seedSchedulerWork(t, f, strings.ReplaceAll(name, " ", "-"))
@@ -506,13 +508,69 @@ func TestCapacityHoldKeepsWhyAndUntilWhen(t *testing.T) {
 			if want, _ := json.Marshal(c.want); string(got) != string(want) {
 				t.Fatalf("held with %s, want %s", got, want)
 			}
-			if want := "Waiting for container capacity: " + c.refusal.Reason + ". Trying again at " + hour.UTC().Format(time.RFC3339) + "; release the hold to try now."; h.Reason != want {
-				t.Fatalf("reason %q, want %q", h.Reason, want)
+			// The time is the daemon's own, as in the other holds' reasons.
+			if want := "Waiting for " + c.want.Of + " capacity: " + c.refusal.Reason + ". Next try at "; !strings.HasPrefix(h.Reason, want) || !strings.HasSuffix(h.Reason, hour.Local().Format("15:04")+".") {
+				t.Fatalf("reason %q, want %q and the time", h.Reason, want)
 			}
 			n := capacityNotices(t, f, work)[domain.EventCapacityHeld]
 			if len(n) != 1 || n[0].ReasonCode != c.want.ReasonCode || (n[0].EndsAt == nil) != (c.want.EndsAt == nil) {
 				t.Fatalf("the history says %+v", n)
 			}
 		})
+	}
+}
+
+// TestAnOperatorsHoldTakesACapacityHoldsPlace (#1848): an operator may hold
+// Work that waits for room, as an attach does, and it then stays held past the
+// time it would have been tried at, until they release it.
+func TestAnOperatorsHoldTakesACapacityHoldsPlace(t *testing.T) {
+	ctx := context.Background()
+	f, executor := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+	s := newTestScheduler(t, f, schedulerDefaultOptions(f, executor))
+	control, err := runtime.NewControl(f.Store, f.Clock.Now, f.Driver.(*schedulerDriver).Router, s, runtime.CausalLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	timers, err := runtime.NewTimers(f.Store, f.Clock.Now, runtime.TimerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, other := seedSchedulerWork(t, f, "mine"), seedSchedulerWork(t, f, "other")
+	for _, w := range []domain.ID{mine, other} {
+		refuse(t, s, w, extension.NoCapacityError{Reason: "every runner is busy"})
+	}
+	hold := func(work domain.ID) (h runtime.Hold, held bool) {
+		t.Helper()
+		routingRead(t, f, func(tx storage.Tx) error {
+			var e error
+			h, held, e = runtime.HoldInTx(tx, work)
+			return e
+		})
+		return h, held
+	}
+	if _, err = control.HoldWork(ctx, mine, runtime.CurrentRevision, "mine", "hold"); err != nil {
+		t.Fatal(err)
+	}
+	if got := capacityNotices(t, f, mine)[domain.EventCapacityReleased]; len(got) != 1 || got[0].Reason != "An operator holds it now." {
+		t.Fatalf("the history says %+v", got)
+	}
+	f.Clock.Advance(time.Hour)
+	if _, err = s.Poll(ctx, timers, 10); err != nil {
+		t.Fatal(err)
+	}
+	if h, held := hold(mine); !held || h.Kind != "" || h.Reason != "mine" {
+		t.Fatalf("the operator's hold is %+v (%v)", h, held)
+	}
+	if _, held := hold(other); held {
+		t.Fatal("control: Work nobody else held is still held past its time")
+	}
+	if _, err = control.HoldWork(ctx, mine, runtime.CurrentRevision, "again", "again"); !errors.Is(err, runtime.ErrHeld) {
+		t.Fatalf("a second operator's hold: %v, want refused", err)
+	}
+	if _, err = control.ReleaseWork(ctx, mine, runtime.CurrentRevision, "", "release"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Claim(ctx, mine); err != nil {
+		t.Fatalf("once released: %v", err)
 	}
 }

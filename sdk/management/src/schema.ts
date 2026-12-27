@@ -1961,7 +1961,10 @@ export interface components {
     Hold: {
       account?: string;
       at: string;
+      capacity?: string;
       carry_on?: string[];
+      detail?: string;
+      ends_at?: string;
       event_id: string;
       kind?: string;
       reason?: string;

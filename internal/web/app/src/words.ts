@@ -30,9 +30,11 @@ export function clock(t: number, now: number): string {
 
 /** Why Work that goes on by itself is held, in the reader's own time zone. */
 export function heldReason(
-  h: { reason?: string; resets?: number; next?: number },
+  h: { reason?: string; resets?: number; next?: number; waits?: string },
   now: number,
 ): string {
+  if (h.waits)
+    return `waiting for ${h.waits}.${h.next ? ` It's tried again at ${clock(h.next, now)}.` : ""}`;
   const said = h.reason ?? "";
   if (h.next)
     return said.replace(

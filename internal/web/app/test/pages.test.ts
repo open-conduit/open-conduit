@@ -402,6 +402,80 @@ test("every state says what is happening and what to do", async () => {
   has(text(await page("missing")), "No such Work");
 });
 
+test("Work held for capacity says that it starts by itself, and when", async () => {
+  const now = Date.parse("2026-10-28T12:00:00Z");
+  const next = `It's tried again at ${clock(Date.parse("2026-10-28T12:09:00Z"), now)}.`;
+  const starts = "It starts by itself when there is room.";
+  const ends = `Room is expected from ${clock(Date.parse("2026-11-01T00:00:00Z"), now)}.`;
+  for (const [name, title, ...wants] of [
+    ["capacity", `container capacity. ${next}`, "All 4 runners are in use."],
+    [
+      "capacityquota",
+      `container capacity. ${next}`,
+      "The plan's 300 runner-minutes for this month are used up.",
+      ends,
+    ],
+    ["capacityexecutor", `executor capacity. ${next}`],
+    // One an earlier version placed knows neither what refused it nor when it
+    // is next tried.
+    ["capacityold", "capacity."],
+  ] as const) {
+    const html = await page(name);
+    const seen = text(html);
+    has(seen, `Held: waiting for ${title}`, starts, ...wants);
+    if (name === "capacityold") assert.ok(!seen.includes("tried again"), seen);
+    if (name !== "capacityquota") assert.ok(!seen.includes("expected"), seen);
+    assert.ok(!seen.includes("No run starts until it is released"), seen);
+    assert.ok(!/\d{4}-\d\d-\d\dT/.test(seen), seen);
+    releases(html, false);
+  }
+});
+
+/** Whether the page offers Release hold, and as its main button. */
+function releases(html: string, main: boolean) {
+  const button = /<a class="([^"]*)"[^>]*>Release hold<\/a>/g;
+  const classes = [...html.matchAll(button)].map((m) => m[1]!);
+  assert.ok(classes.length > 0, `no Release hold:\n${html}`);
+  assert.equal(
+    classes.some((c) => c.includes("btn-primary")),
+    main,
+    classes.join(", "),
+  );
+}
+
+test("every other hold says who or what ends it", async () => {
+  const stays = "No run starts until it is released. Events keep queueing.";
+  const secret = await page("nosecret");
+  has(
+    text(secret),
+    "Held: Waiting for the secret openrouter to be stored.",
+    "It starts by itself once it is stored. Events keep queueing.",
+  );
+  has(secret, "<code>openrouter</code>");
+  assert.ok(!text(secret).includes(stays));
+  releases(secret, false);
+  // A release lets this one in for good, so it is still the main button.
+  const admission = await page("admission");
+  has(
+    text(admission),
+    "Held 26h ago",
+    "Waiting for a place",
+    "It starts by itself when a place opens. Events keep queueing.",
+  );
+  assert.ok(!text(admission).includes(stays));
+  releases(admission, true);
+  for (const [name, reason] of [
+    ["held", "Not before the sale ends"],
+    ["budget", "Over budget: 40 of 40 turns used today."],
+  ] as const) {
+    const html = await page(name);
+    has(text(html), "Held 26h ago", reason, stays);
+    assert.ok(!text(html).includes("by itself"), text(html));
+    releases(html, true);
+  }
+  for (const name of ["limited", "outage"]) releases(await page(name), false);
+});
+
 test("a turn that asked something of a person says who has to act", async () => {
   const html = await page("help", "/work?id=w-help");
   const seen = text(html);

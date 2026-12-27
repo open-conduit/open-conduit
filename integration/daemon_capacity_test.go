@@ -50,7 +50,7 @@ func TestDaemonStartsWorkAsAContainerIsFreed(t *testing.T) {
 		}
 		d.Until(name+" to be held for capacity", extensiontest.Deadline, func() bool {
 			w, err := d.Client().Work(ctx, w.Work.ID)
-			return err == nil && w.Hold != nil && strings.HasPrefix(w.Hold.Reason, "Waiting for container capacity: the only place is in use.")
+			return err == nil && w.Hold != nil && strings.HasPrefix(w.Hold.Reason, "Waiting for container capacity: the only place is in use. Next try at ")
 		})
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
