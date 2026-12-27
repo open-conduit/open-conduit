@@ -41,6 +41,11 @@ type Delivery struct {
 // The host marks the Event of a version accepted after another version of the
 // same item under the same correlation key (domain.Event.Revises), so a route can tell an item's change from
 // one nobody has heard of yet.
+//
+// An Event about something its Work shouldn't hear unless a route takes it, such
+// as words by someone the source's config doesn't let in, carries
+// domain.Event.RouteOnly. That isn't part of what the version says, so it may
+// change with the config: the host keeps the first it accepted.
 type Observation struct {
 	ID, Version string
 	Event       domain.Event

@@ -94,6 +94,7 @@ func RuntimeCases() []RuntimeCase {
 		{"failed_route_is_asked_again", runtimeLateAnswer},
 		{"event_before_its_work_waits_its_turn", runtimeBeforeWork},
 		{"attached_event_wakes_no_wait", runtimeAttachedWait},
+		{"route_only_event_wakes_by_a_route", runtimeRouteOnly},
 		{"unrouted_event_holds_wait", runtimeUnroutedWait},
 		{"causal_depth_rate_replay_and_clock", runtimeChains},
 		{"concurrent_chain_budget", runtimeChainRace},
@@ -1494,6 +1495,67 @@ func runtimeAttachedWait(factory RuntimeFactory) error {
 		}
 		if err := check(domain.WaitWoken, "input", "input of the attached event's type did not wake the wait"); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// runtimeRouteOnly: an Event that only a route may make input
+// (domain.Event.RouteOnly) and none takes is in its Work's history and wakes no
+// Wait, though the Wait matches it, whether it arrives while the Work waits or
+// during the turn that then waited. One that a route takes wakes the Wait as any
+// input does, and so does an unmarked Event no route takes.
+func runtimeRouteOnly(factory RuntimeFactory) error {
+	for _, c := range []struct {
+		id           domain.ID
+		marked, wake bool
+	}{{"declined", true, false}, {"taken", true, true}, {"unmarked", false, true}} {
+		for _, before := range []bool{false, true} {
+			routes := runtimeRoutes("queue")
+			base := routes[0].Handler
+			routes[0].Handler = routeFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+				if id := in.Event.Event.ID; id == "declined" || id == "unmarked" {
+					return extension.Skip("no route's"), nil
+				}
+				return base.Match(context.Background(), in)
+			})
+			f, ref, err := runtimeSeed(factory, RuntimeOptions{Routes: routes})
+			if err != nil {
+				return err
+			}
+			wait := func() error { return runtimeWait(f, ref, false, 1, false) }
+			steps := []func() error{wait, func() error {
+				e := runtimeEvent(f, string(c.id), &runtimeKey)
+				e.RouteOnly = c.marked
+				if err := f.Driver.Accept(e); err != nil {
+					return err
+				}
+				return f.Driver.Route(c.id)
+			}}
+			if before {
+				slices.Reverse(steps)
+			}
+			for _, step := range append(steps, func() error { return f.Driver.Wake("wait") }) {
+				if err := step(); err != nil {
+					return err
+				}
+			}
+			if err := RuntimeRead(f, func(tx storage.Tx) error {
+				w, err := tx.Wait("wait")
+				if err != nil {
+					return err
+				}
+				if woken := w.State == domain.WaitWoken && w.WakeEventID == c.id; woken != c.wake {
+					return fmt.Errorf("%s event, routed before the wait %v: the wait is %s by %q, want woken %v", c.id, before, w.State, w.WakeEventID, c.wake)
+				}
+				a, err := tx.Event(c.id)
+				if err == nil && c.id == "declined" && (!a.Routed || a.RoutedWorkID != runtimeWork || a.Disposition != extension.DispositionAttach) {
+					return fmt.Errorf("%s event is not in its work's history as no input: %q for %q", c.id, a.Disposition, a.RoutedWorkID)
+				}
+				return err
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -254,3 +254,7 @@ func TransactCounting(ctx context.Context, s *Store, g storage.Guard, fn func(tx
 // QueryExecutionsStatement is QueryExecutions's statement for q, with its
 // arguments.
 func QueryExecutionsStatement(q storage.ExecutionQuery) (string, []any) { return queryExecutions(q) }
+
+// ExecutionColumnsFormat is the first record format whose every write keeps
+// an attempt's columns, so state of an older one has them filled on opening.
+const ExecutionColumnsFormat = executionColumnsFormat

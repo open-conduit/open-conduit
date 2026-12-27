@@ -198,7 +198,7 @@ func TestOpeningOlderStateFillsTheAttemptColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	older := fmt.Sprintf("UPDATE metadata SET value='%d' WHERE key='record_format'", postgres.RecordFormat-1)
+	older := fmt.Sprintf("UPDATE metadata SET value='%d' WHERE key='record_format'", postgres.ExecutionColumnsFormat-1)
 	for _, from := range []struct {
 		name       string
 		statements []string

@@ -451,7 +451,9 @@ func (n *normalizer) commentObservation(ctx context.Context, issue string, c Com
 	p := CommentPayload{Issue: name, ID: c.ID, Author: c.Author, AuthorKind: kind, Bot: c.Bot, Body: c.Body, URL: url, CreatedAt: created,
 		UpdatedAt: updated, Edited: updated.Sub(created) > 2*time.Second, Agent: c.Agent}
 	key := domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(name, gen)}
-	return n.observation("issue/"+name+"/comment/"+c.ID, typ, key, updated, n.t.SchemaComment, p)
+	o, err := n.observation("issue/"+name+"/comment/"+c.ID, typ, key, updated, n.t.SchemaComment, p)
+	o.Event.RouteOnly = !n.s.Admits(kind)
+	return o, err
 }
 
 // GenerationAt is the reopen generation current at time at, given an issue's

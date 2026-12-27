@@ -89,10 +89,16 @@ type Event struct {
 	// the first the host heard of the item there. The host sets it, as it
 	// sets Actor.
 	Revises bool `json:"revises,omitempty"`
+	// RouteOnly says that only a route may make the Event a Work's input: one
+	// that no route takes stays in its Work's history and ends no Wait. The
+	// source sets it on what its Work shouldn't hear unless a route says so,
+	// such as words by someone its config doesn't let in. The host keeps the
+	// one the Event was first accepted with.
+	RouteOnly bool `json:"route_only,omitempty"`
 }
 
 func FromEvent(e domain.Event) Event {
-	out := Event{ID: string(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: e.OccurredAt, ReceivedAt: e.ReceivedAt, CausationID: string(e.CausationID), WorkID: string(e.WorkID), ExecutionID: string(e.ExecutionID), Data: FromPayload(e.Data), Actor: e.Actor, Via: e.Via, TraceParent: e.TraceParent, Revises: e.Revises}
+	out := Event{ID: string(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: e.OccurredAt, ReceivedAt: e.ReceivedAt, CausationID: string(e.CausationID), WorkID: string(e.WorkID), ExecutionID: string(e.ExecutionID), Data: FromPayload(e.Data), Actor: e.Actor, Via: e.Via, TraceParent: e.TraceParent, Revises: e.Revises, RouteOnly: e.RouteOnly}
 	if e.CorrelationKey != nil {
 		k := fromKey(*e.CorrelationKey)
 		out.CorrelationKey = &k
@@ -100,7 +106,7 @@ func FromEvent(e domain.Event) Event {
 	return out
 }
 func (e Event) Domain() domain.Event {
-	out := domain.Event{ID: domain.ID(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: e.OccurredAt, ReceivedAt: e.ReceivedAt, CausationID: domain.ID(e.CausationID), WorkID: domain.ID(e.WorkID), ExecutionID: domain.ID(e.ExecutionID), Data: e.Data.Domain(), Actor: e.Actor, Via: e.Via, TraceParent: e.TraceParent, Revises: e.Revises}
+	out := domain.Event{ID: domain.ID(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: e.OccurredAt, ReceivedAt: e.ReceivedAt, CausationID: domain.ID(e.CausationID), WorkID: domain.ID(e.WorkID), ExecutionID: domain.ID(e.ExecutionID), Data: e.Data.Domain(), Actor: e.Actor, Via: e.Via, TraceParent: e.TraceParent, Revises: e.Revises, RouteOnly: e.RouteOnly}
 	if e.CorrelationKey != nil {
 		k := e.CorrelationKey.domain()
 		out.CorrelationKey = &k

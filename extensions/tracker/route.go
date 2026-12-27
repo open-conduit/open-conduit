@@ -28,8 +28,8 @@ type Route struct {
 
 var _ extension.RouteHandler = Route{}
 
-// settingsFor finds the tracker entry whose namespace produced the event.
-func (r Route) settingsFor(scope domain.Scope, source string) (Settings, bool) {
+// settingsFor finds scope's entry of the tracker typ whose namespace is source.
+func settingsFor(typ string, scope domain.Scope, source string) (Settings, bool) {
 	var meta struct {
 		Extensions []struct {
 			Type   string          `json:"type"`
@@ -40,10 +40,10 @@ func (r Route) settingsFor(scope domain.Scope, source string) (Settings, bool) {
 		return Settings{}, false
 	}
 	for _, x := range meta.Extensions {
-		if x.Type != r.Type {
+		if x.Type != typ {
 			continue
 		}
-		s, err := ParseLenient(r.Type, x.Config)
+		s, err := ParseLenient(typ, x.Config)
 		if err == nil && s.Namespace == source && s.Scope == string(scope.ID) {
 			return s, true
 		}
@@ -142,7 +142,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		}
 		source = e.CorrelationKey.Source
 	}
-	s, ok := r.settingsFor(in.Scope, source)
+	s, ok := settingsFor(r.Type, in.Scope, source)
 	if !ok {
 		return extension.Skip("no " + r.Type + " entry in this scope reads " + source), nil
 	}

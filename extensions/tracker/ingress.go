@@ -155,12 +155,28 @@ func (g *Ingress) remember(n *normalizer, i Issue) {
 	g.history[i.Key] = history{updated: i.UpdatedAt, read: h}
 }
 
-func (g *Ingress) normalizer(received time.Time) *normalizer {
+// normalizer is one for a delivery or a page. Whom the entry admits follows the
+// config as it is now, as it does for the routes, and not as it was when the
+// entry was registered.
+func (g *Ingress) normalizer(ctx context.Context, received time.Time) (*normalizer, error) {
 	n := newNormalizer(g.s, g.svc, received, nil)
-	if g.o.Store != nil {
-		n.owned, n.projections = g.owned, g.projections
+	if g.o.Store == nil {
+		return n, nil
 	}
-	return n
+	n.owned, n.projections = g.owned, g.projections
+	var scope domain.Scope
+	err := storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
+		var err error
+		scope, err = tx.Scope(domain.ID(g.s.Scope))
+		return err
+	})
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return nil, err
+	}
+	if now, ok := settingsFor(g.s.Type, scope, g.s.Namespace); ok {
+		n.s.Authors = now.Authors
+	}
+	return n, nil
 }
 
 // owned is the external ID among ids a Work has: one whose news a live Work
@@ -336,7 +352,10 @@ func (g *Ingress) push(ctx context.Context, src extension.Source, d extension.De
 	if received.IsZero() {
 		received = g.now().UTC()
 	}
-	n := g.normalizer(received)
+	n, err := g.normalizer(ctx, received)
+	if err != nil {
+		return out, err
+	}
 	seen := map[string]bool{}
 	var issues, comments []string
 	for _, key := range hook.Issues {
@@ -527,9 +546,12 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 		// An exhausted partial page discards staging; the next scan starts afresh.
 		return extension.Snapshot{ScanID: scanID}, nil
 	}
-	p := &pageRead{g: g, n: g.normalizer(now), deadline: time.Now().Add(g.o.PageBudget),
+	n, err := g.normalizer(ctx, now)
+	if err != nil {
+		return extension.Snapshot{}, err
+	}
+	p := &pageRead{g: g, n: n, deadline: time.Now().Add(g.o.PageBudget),
 		snap: extension.Snapshot{ScanID: scanID, Checkpoint: scanID}}
-	var err error
 	if c.follow {
 		err = p.follow(ctx, c.after)
 	} else {

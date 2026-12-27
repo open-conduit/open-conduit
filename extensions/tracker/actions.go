@@ -95,7 +95,10 @@ func (a Actions) Invoke(ctx context.Context, c extension.ActionCall) (extension.
 	if now != nil {
 		g = now
 	}
-	n := g.normalizer(g.now().UTC())
+	n, err := g.normalizer(ctx, g.now().UTC())
+	if err != nil {
+		return extension.ActionPlan{}, refusal(typ, err)
+	}
 	h, err := n.history(ctx, i.Key)
 	if err != nil {
 		return extension.ActionPlan{}, refusal(typ, err)

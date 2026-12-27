@@ -432,7 +432,7 @@ func normalize(s Settings, channel string, m Message, from origin, received time
 	delivery := item + "@" + version
 	e := domain.Event{ID: domain.ID("slack-" + digest(s.Namespace, delivery)[:40]), Type: typ, Source: s.Namespace, DeliveryID: delivery,
 		OccurredAt: occurred, ReceivedAt: received.UTC(), CorrelationKey: &domain.CorrelationKey{Source: s.Namespace, ExternalID: key},
-		Data: domain.Payload{Schema: SchemaMessage, Data: data}}
+		Data: domain.Payload{Schema: SchemaMessage, Data: data}, RouteOnly: !s.Admits(p)}
 	return extension.Observation{ID: item, Version: version, Event: e}, nil
 }
 

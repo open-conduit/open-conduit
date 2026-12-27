@@ -183,7 +183,7 @@ func (t *Tools) bind(ctx context.Context, a extension.Authority) (*bound, error)
 		for _, s := range sources {
 			if s.Settings.Scope == string(w.ScopeID) && s.Settings.Namespace == k.Source {
 				admits := s.Settings.Admits
-				if now, ok := (Route{Type: t.o.Type}).settingsFor(scope, k.Source); ok {
+				if now, ok := settingsFor(t.o.Type, scope, k.Source); ok {
 					admits = now.Admits
 				}
 				return &bound{a: a, work: w, src: s, issue: key, admits: admits}, nil

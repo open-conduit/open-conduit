@@ -61,7 +61,7 @@ It wakes nothing until every route has answered, on the terms above, because onl
 The failure delays what happens to the Event and never changes it:
 
 - An Event a route accepts is then matched against the Wait the Work is in, even one that began after the Event arrived.
-- An Event no route takes still ends a Wait it matches. If something else ended that Wait meanwhile, the Event is the Work's next input. One that no Wait asked for stays in the history.
+- An Event no route takes still ends a Wait it matches. If something else ended that Wait meanwhile, the Event is the Work's next input. One that no Wait asked for stays in the history, and so does one its source marked as only a route's to take, such as a comment by someone its entry doesn't admit.
 - An Event a route only attaches stays in the history and wakes nothing, even if the Wait matches it.
 
 News of the Work's own children and resources is the exception: no route can refuse it, so it wakes a Wait that matches it at once.

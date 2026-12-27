@@ -113,6 +113,15 @@ type Event struct {
 	// Versions are not ordered, so this one may be the older. The host sets
 	// it when it accepts the observation, never from the source.
 	Revises bool `json:",omitempty"`
+	// RouteOnly says that only a route may make the Event a Work's input. One
+	// that no route takes stays in the history of the Work it is for and no
+	// Wait takes it, where a Wait may take any other that no route does. Its
+	// source sets it when it observes the Event, on what it can already tell
+	// its Work shouldn't hear unasked, such as words by someone its config
+	// doesn't let in. A route that takes the Event decides as it would without
+	// it. It is as the Event was first accepted with, whatever the source says
+	// of it later.
+	RouteOnly bool `json:",omitempty"`
 }
 
 // AcceptedEvent adds storage metadata without changing the immutable envelope.

@@ -28,6 +28,7 @@ Every runtime implementation must follow it, and the shared runtime suite in [`c
    Evaluation stops at the first match, including one that chooses drop.
    A handler error stops processing without trying later routes.
    No match commits `unmatched` and keeps the Event.
+   One its source marked as [only a route's to take](../extension-protocol/#work-display-and-wait-descriptions) is kept in its Work's history as `attach` instead, so no Wait takes it.
    An Event is never broadcast to every matching handler.
 4. **Handlers decide and do nothing else.**
    They see detached snapshots of the Event, the Scope and any Work, compute locally and deterministically, and return a decision.

@@ -809,6 +809,19 @@ func (b brokenRevisesTx) AcceptEvent(e domain.Event) (domain.AcceptedEvent, bool
 	return b.Tx.AcceptEvent(e)
 }
 
+// brokenRouteOnly stores Events without saying that only a route may make them
+// input.
+type brokenRouteOnly struct{ storage.Store }
+type brokenRouteOnlyTx struct{ storage.Tx }
+
+func (b brokenRouteOnly) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(brokenRouteOnlyTx{tx}) })
+}
+func (b brokenRouteOnlyTx) AcceptEvent(e domain.Event) (domain.AcceptedEvent, bool, error) {
+	e.RouteOnly = false
+	return b.Tx.AcceptEvent(e)
+}
+
 // identityColumn allocates sequences as an identity column does under
 // concurrent writers: an Event takes its sequence when accepted and becomes
 // visible when its transaction ends, and other transactions run meanwhile,
@@ -1104,6 +1117,7 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"event_actor_round_trip", "event via lost", func() storage.Store { return brokenVia{reference.New()} }},
 		{"event_actor_round_trip", "event traceparent lost", func() storage.Store { return brokenTraceParent{reference.New()} }},
 		{"event_actor_round_trip", "event revises lost", func() storage.Store { return brokenRevises{reference.New()} }},
+		{"event_actor_round_trip", "event route-only lost", func() storage.Store { return brokenRouteOnly{reference.New()} }},
 		{"atomic_route_work_kv_timer", "event leaked", func() storage.Store { return brokenAtomic{reference.New()} }},
 		{"timer_fire_rearm_rollback", "rollback was not atomic", func() storage.Store { return brokenAtomic{reference.New()} }},
 		{"lease_renew_survives_clock_step_back", "renewal after clock step back", func() storage.Store { return brokenStepBack{reference.New()} }},

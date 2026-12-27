@@ -275,6 +275,7 @@ func (g *Ingress) settleReviews(ctx context.Context, n *normalizer, obs []extens
 		if err != nil {
 			return nil, err
 		}
+		marked.Event.RouteOnly = o.Event.RouteOnly
 		obs[r.at] = marked
 	}
 	return obs, nil

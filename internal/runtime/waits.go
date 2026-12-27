@@ -877,6 +877,7 @@ func heardAnyway(meta waitMetadata, a domain.AcceptedEvent) bool {
 
 // notInputInTx reports whether a has been decided to be no input of its Work's,
 // so that no Wait is judged on it: a route only attached its keys (DeliverNone),
+// no route took it and only a route may make it input (domain.Event.RouteOnly),
 // an operator skipped it, or routing gave up on it. A Wait for one given up on
 // ends with the news of that instead (domain.TypeInputFailed). An earlier release
 // gave up without telling the Work: a Wait then still hears what no route could
@@ -949,9 +950,10 @@ func askAgainInTx(tx storage.Tx, now time.Time, wait domain.Wait, work domain.Wo
 // was open when a arrived, or began before any turn had seen a. A Wait that has
 // ended since counts too. What the Work was waiting for is still news to it when
 // something else woke it first, because a route's failure may delay what happens
-// to an Event and never change it.
+// to an Event and never change it. No Wait takes one that only a route may make
+// input (domain.Event.RouteOnly).
 func awaitedInTx(tx storage.Tx, work domain.Work, a domain.AcceptedEvent) (bool, error) {
-	if !setAside(a) || work.State.Terminal() {
+	if !setAside(a) || a.Event.RouteOnly || work.State.Terminal() {
 		return false, nil
 	}
 	inherited, err := inheritedKeysInTx(tx, work)

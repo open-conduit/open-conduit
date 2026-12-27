@@ -1109,8 +1109,8 @@ type EventRoute struct {
 	// Attempts is how many times they have.
 	Error    string `json:"error,omitempty"`
 	Attempts int    `json:"attempts,omitempty"`
-	// Refusals is, for an unmatched Event, each route that declined it and
-	// the reason its handler gave.
+	// Refusals is, for an Event no route took, each route that declined it
+	// and the reason its handler gave.
 	Refusals []RouteRefusal `json:"refusals,omitempty"`
 }
 

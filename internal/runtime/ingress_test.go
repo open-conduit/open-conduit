@@ -1465,3 +1465,60 @@ func TestIngressMarksARevisedItem(t *testing.T) {
 		t.Fatalf("a claimed revision was kept: %+v %v", a, err)
 	}
 }
+
+// An Event keeps the RouteOnly its item's version was first accepted with. The
+// source says it by its config as that stands, so another answer about a version
+// already accepted is no other observation of it, by either transport.
+func TestIngressKeepsWhetherOnlyARouteMayTakeAnEvent(t *testing.T) {
+	ctx := context.Background()
+	_, r := openIngress(t, filepath.Join(t.TempDir(), "conduit.db"), &ingressClock{at: ingressTime})
+	source := extension.Source{Namespace: "fixture/account-a", ScopeID: "scope_a"}
+	f := newFixtureIngress()
+	registerIngress(t, r, "source_a", source, f)
+	version := func(item, v string, only bool) extension.Observation {
+		o := fixtureObservation(source, item, v)
+		o.Event.RouteOnly = only
+		return o
+	}
+	push := func(o extension.Observation) (domain.AcceptedEvent, bool) {
+		t.Helper()
+		f.pushed = extension.PushResult{Observations: []extension.Observation{o}}
+		got, err := r.Push(ctx, "source_a", extension.Delivery{ID: "d", ReceivedAt: ingressTime})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 {
+			return domain.AcceptedEvent{}, false
+		}
+		return got[0], true
+	}
+	for item, first := range map[string]bool{"a": true, "b": false} {
+		if a, ok := push(version(item, "v1", first)); !ok || a.Event.RouteOnly != first {
+			t.Fatalf("%s: accepted %v as %+v, want RouteOnly %v", item, ok, a.Event, first)
+		}
+	}
+	f.pages[""] = extension.Snapshot{ScanID: "scan", Complete: true, Observations: []extension.Observation{version("a", "v1", false), version("b", "v1", true)}}
+	for _, a := range reconcilePage(t, r, "source_a").Accepted {
+		if a.Event.Type == changedFamily && a.Event.RouteOnly != strings.HasPrefix(a.Event.DeliveryID, "a/") {
+			t.Fatalf("a scan changed what was accepted: %+v", a.Event)
+		}
+	}
+	push(version("a", "v1", false))
+	page, err := r.Pending(ctx, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string]bool{}
+	for _, p := range page.Items {
+		if e := p.Event.Event; e.Type == changedFamily {
+			kept[e.DeliveryID] = e.RouteOnly
+		}
+	}
+	a, b := version("a", "v1", true).Event.DeliveryID, version("b", "v1", false).Event.DeliveryID
+	if len(kept) != 2 || !kept[a] || kept[b] {
+		t.Fatalf("kept %v, want %s alone marked", kept, a)
+	}
+	if got, ok := push(version("a", "v2", false)); !ok || got.Event.RouteOnly {
+		t.Fatalf("another version was accepted %v as %+v", ok, got.Event)
+	}
+}

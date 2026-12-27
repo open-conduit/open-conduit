@@ -141,8 +141,9 @@ func (d RouteDelivery) Valid() bool {
 	return d == DeliverRoute || d == DeliverNone || d == DeliverCurrent
 }
 
-// DispositionAttach is how an Event a DeliverNone match correlated with its
-// Work is recorded.
+// DispositionAttach is how an Event that is in its Work's history without being
+// its input is recorded: one a DeliverNone match correlated with the Work, or one
+// that only a route may make input (domain.Event.RouteOnly) and none took.
 const DispositionAttach = "attach"
 
 // DispositionUnmatched is how an Event no route took is recorded. It is no
@@ -181,7 +182,9 @@ type RouteHandler interface {
 // Work that is parked: an Event no route takes is often just what a Wait is
 // for (a dependency met, an answer). For an Event that is the Work's own but
 // not news to it (an edit of a comment it has read), match with DeliverNone
-// instead, which keeps it in the Work's history and wakes nothing.
+// instead, which keeps it in the Work's history and wakes nothing. What must not
+// reach the Work even while no route is asked about it, because config has none
+// that would be, the source marks with domain.Event.RouteOnly.
 //
 // So it is, too, when a route failed on the Event first: the failure delays what
 // happens to it until every route has answered, and changes none of it.

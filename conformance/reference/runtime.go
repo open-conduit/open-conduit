@@ -171,6 +171,16 @@ func (r *Runtime) Route(id domain.ID) error {
 		if a.Routed {
 			return nil
 		}
+		if selected == nil && a.Event.RouteOnly {
+			// Only a route may make it input, so it is history alone.
+			w, err := owner(tx, a.Event)
+			if err == nil && !w.State.Terminal() {
+				return tx.MarkRouted(id, w.ID, extension.DispositionAttach)
+			}
+			if err := ignoreNotFound(err); err != nil {
+				return err
+			}
+		}
 		if selected == nil {
 			// One set aside stays in the history of the Work it was for.
 			return tx.MarkRouted(id, a.RoutedWorkID, extension.DispositionUnmatched)

@@ -34,6 +34,9 @@ func validateObservation(tx storage.Tx, r ingressRegistration, o extension.Obser
 	normalized.ID = ""
 	normalized.ReceivedAt = time.Time{}
 	normalized.Revises = false // the host's to say
+	// The source's to say as its config stands, so a change of config makes no
+	// other observation of what it has seen already.
+	normalized.RouteOnly = false
 	b, err := json.Marshal(normalized)
 	if err != nil {
 		return extension.ErrInvalid
