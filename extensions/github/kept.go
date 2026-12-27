@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -207,7 +208,7 @@ func (t *Tools) happened(ctx context.Context, b *bound, after uint64, was, fresh
 			return err
 		}
 		known := func(e domain.Event) bool {
-			return slices.ContainsFunc(heard, func(h domain.Event) bool { return sameOccurrence(h, e) })
+			return slices.ContainsFunc(heard, func(h domain.AcceptedEvent) bool { return sameOccurrence(h.Event, e) })
 		}
 		// each calls do with every Event after from that meets one of deps.
 		each := func(deps []extension.Dependency, from func(extension.Dependency) uint64, do func(domain.AcceptedEvent)) error {
@@ -239,9 +240,13 @@ func (t *Tools) happened(ctx context.Context, b *bound, after uint64, was, fresh
 			}
 			return 0
 		}
+		// last is what the Work was told, not a later version of it: one may be
+		// recorded after the next thing to happen.
 		if err = each(was, began, func(a domain.AcceptedEvent) {
-			if known(a.Event) && a.Sequence > last.Sequence {
-				last = a
+			for _, h := range heard {
+				if h.Sequence > last.Sequence && sameOccurrence(h.Event, a.Event) {
+					last = h
+				}
 			}
 		}); err != nil {
 			return err
@@ -261,7 +266,7 @@ func (t *Tools) happened(ctx context.Context, b *bound, after uint64, was, fresh
 
 // heardInTx is the Events whose news ended a wait of work's, or reached it as
 // one ended, since the Event at after.
-func heardInTx(tx storage.Tx, work domain.ID, after uint64) (heard []domain.Event, err error) {
+func heardInTx(tx storage.Tx, work domain.ID, after uint64) (heard []domain.AcceptedEvent, err error) {
 	events, err := tx.WorkEvents(work, after, 0)
 	if err != nil {
 		return nil, err
@@ -278,15 +283,42 @@ func heardInTx(tx storage.Tx, work domain.ID, after uint64) (heard []domain.Even
 		if err != nil {
 			return nil, err
 		}
-		heard = append(heard, source.Event)
+		heard = append(heard, source)
 	}
 	return heard, nil
 }
 
-// sameOccurrence reports whether a and b are the same news. The host publishes
-// the end of a turn on each key its Work owns, all at one time.
+// sameOccurrence reports whether a and b are the same news, though they are two
+// Events. The host publishes the end of a turn on each key its Work owns, all at
+// one time. And whatever changes on an issue or a PR is a new version of it
+// (normalizer.observation): one relabelled or edited once it has closed is
+// observed closed again, at the time it closed (#1894).
 func sameOccurrence(a, b domain.Event) bool {
-	return a.ID == b.ID || a.Type == domain.TypeTurnEnded && b.Type == a.Type && a.ExecutionID == b.ExecutionID && a.OccurredAt.Equal(b.OccurredAt)
+	if a.ID == b.ID {
+		return true
+	}
+	if a.Type != b.Type || !a.OccurredAt.Equal(b.OccurredAt) {
+		return false
+	}
+	switch a.Type {
+	case domain.TypeTurnEnded:
+		return a.ExecutionID == b.ExecutionID
+	case TypeIssueClosed, TypePullMerged, TypePullClosed:
+		return sameObserved(a, b)
+	case TypePullOpen:
+		// Every version of an open PR has the time it was opened. What a wait
+		// hears of one is a push, which its head tells from another.
+		var p, q PullPayload
+		return sameObserved(a, b) && json.Unmarshal(a.Data.Data, &p) == nil && json.Unmarshal(b.Data.Data, &q) == nil && p.HeadSHA == q.HeadSHA
+	}
+	return false
+}
+
+// sameObserved reports whether a and b are versions of one observed item, which
+// their deliveries name before the version (normalizer.observation).
+func sameObserved(a, b domain.Event) bool {
+	item := func(e domain.Event) string { return e.DeliveryID[:max(strings.LastIndex(e.DeliveryID, "@"), 0)] }
+	return a.Source == b.Source && item(a) != "" && item(a) == item(b)
 }
 
 // sinceTold is deps for the next time after e, which the Work was told of. A
