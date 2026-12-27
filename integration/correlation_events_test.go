@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,24 +43,9 @@ func (t keyedTx) CorrelationEvents(key domain.CorrelationKey, after uint64, limi
 	return out, err
 }
 
-// acceptUnrelated fills scope's log with n routed events of other keys.
-func acceptUnrelated(t *testing.T, store storage.Store, g storage.Guard, scope domain.ID, n int) {
-	t.Helper()
-	if err := store.Transact(context.Background(), g, func(tx storage.Tx) error {
-		for i := range n {
-			id := "unrelated-" + strconv.Itoa(i)
-			if _, _, err := runtime.AcceptInTx(tx, scope, domain.Event{ID: domain.ID(id), Type: "other.thing", Source: "other", DeliveryID: id, OccurredAt: g.Now, ReceivedAt: g.Now,
-				CorrelationKey: &domain.CorrelationKey{Source: "other", ExternalID: strconv.Itoa(i)}}); err != nil {
-				return err
-			}
-			if err := tx.MarkRouted(domain.ID(id), "", "test"); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+// unrelated is an event whose copies in a long log have keys of their own.
+func unrelated() domain.Event {
+	return domain.Event{ID: "unrelated", Type: "other.thing", Source: "other", DeliveryID: "unrelated", CorrelationKey: &domain.CorrelationKey{Source: "other", ExternalID: "unrelated"}}
 }
 
 // An extension that asks sdk.Store for one key's events has the host read
@@ -84,7 +68,7 @@ func TestSDKStoreCorrelationEventsFollowTheKey(t *testing.T) {
 	accept(extensionScope, "first", shared)
 	accept("other-scope", "foreign", shared)
 	accept("other-scope", "theirs", foreign)
-	acceptUnrelated(t, e.store, g, extensionScope, 5000)
+	longLog(t, e.store, e.path, g, extensionScope, 5000, unrelated())
 	accept(extensionScope, "last", shared)
 
 	read := 0
@@ -209,7 +193,7 @@ func TestGitHubWaitsReadOneItemOfALargeLog(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newToolsEnv(t)
-			acceptUnrelated(t, e.store, storage.Guard{Now: e.clock.Now()}, ghScope, 5000)
+			longLog(t, e.store, e.path, storage.Guard{Now: e.clock.Now()}, ghScope, 5000, unrelated())
 			read, keys := 0, map[domain.CorrelationKey]int{}
 			svc, err := extproc.NewService(githubext.Manifest(), extproc.Deps{Store: keyedStore{countingStore{e.store, &read}, keys}, Now: e.clock.Now, Scopes: func() []domain.ID { return []domain.ID{ghScope} }})
 			if err != nil {

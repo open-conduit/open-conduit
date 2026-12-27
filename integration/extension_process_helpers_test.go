@@ -78,6 +78,7 @@ type extEnv struct {
 	root    string
 	state   string
 	store   storage.Store
+	path    string // of the store
 	clock   *conformance.Clock
 	service string
 }
@@ -85,7 +86,8 @@ type extEnv struct {
 func newExtEnv(t *testing.T) *extEnv {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := sqlite.Open(context.Background(), filepath.Join(dir, "coordination.db"))
+	path := filepath.Join(dir, "coordination.db")
+	db, err := sqlite.Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +102,7 @@ func newExtEnv(t *testing.T) *extEnv {
 			}
 		}
 	})
-	e := &extEnv{t: t, root: filepath.Join(dir, "config", extproc.Dir), state: filepath.Join(dir, "state"), store: db, clock: conformance.NewClock(), service: filepath.Join(dir, "service.json")}
+	e := &extEnv{t: t, root: filepath.Join(dir, "config", extproc.Dir), state: filepath.Join(dir, "state"), store: db, path: path, clock: conformance.NewClock(), service: filepath.Join(dir, "service.json")}
 	if err := db.Transact(context.Background(), storage.Guard{Now: e.clock.Now()}, func(tx storage.Tx) error {
 		if err := tx.PutScope(domain.Scope{ID: extensionScope, Name: "notes"}, 0); err != nil {
 			return err
