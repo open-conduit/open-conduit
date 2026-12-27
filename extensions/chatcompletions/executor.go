@@ -503,8 +503,11 @@ const (
 	reasonStopped     = "stopped"
 )
 
-// nudge reminds a model that replied without ending its turn.
-const nudge = "You replied without ending your turn. If the task is done, call declare_outcome with kind completed; to hand back until something new arrives, kind handoff; if it can't go on until something happens, call wait."
+// nudge reminds a model that wrote text without ending its turn. Most often the
+// text is the answer someone is waiting for, so it says first that nobody has it:
+// told only to end the turn, a model reports an answer it never sent (#1903).
+// Told only that, though, one that had already sent it often sent it twice.
+const nudge = "Nobody has seen what you just wrote: only a tool call reaches anyone, and your turn is still open. Look at the calls you made this turn. If one of them already sent your answer, don't send it again. If none did and a person is waiting for it, send it now with the tool for it. Then end your turn: if the task is done, call declare_outcome with kind completed; to hand back until something new arrives, kind handoff; if it can't go on until something happens, call wait."
 
 // attempt is the tool loop.
 func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest) extension.Result {
@@ -697,7 +700,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		rn.mu.Unlock()
 		s.round(rep.Usage)
 		th.PromptTokens = rep.Usage.PromptTokens
-		normalizeCalls(&rep.Message, len(th.Messages))
+		normalizeCalls(&rep.Message, len(th.Messages), ts)
 		th.Messages = append(th.Messages, rep.Message)
 		if err := save(); err != nil {
 			return notSaved()
@@ -711,10 +714,13 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 				// the reply ends the turn.
 				return s.end(rn, callOutcome{ended: reasonReplied, kind: domain.OutcomeCompleted, summary: rep.Message.Content}, th)
 			}
-			if th.Nudged {
-				return s.fail(rn, reasonNoOutcome, "the model replied twice without declaring an outcome or waiting", nil, false)
+			// Text is given up on only when it answers the reminder. A model
+			// that did something since, or was told something new, is reminded
+			// again: this text is no more seen than the last. max_rounds
+			// bounds how often.
+			if n := len(th.Messages); n > 1 && th.Messages[n-2].Role == "user" && th.Messages[n-2].Content == nudge {
+				return s.fail(rn, reasonNoOutcome, "the model answered the reminder to end its turn with more text, not a call", nil, false)
 			}
-			th.Nudged = true
 			th.Messages = append(th.Messages, Message{Role: "user", Content: nudge})
 			if err := save(); err != nil {
 				return notSaved()
@@ -779,7 +785,7 @@ func (e *Executor) begin(ctx context.Context, th *thread, s *attemptState, cfg C
 		text = prompt("", "ARGUMENTS: "+args, b)
 	}
 	th.Messages = append(th.Messages, Message{Role: "user", Content: text})
-	th.Open, th.Nudged, th.Oversize = true, false, false
+	th.Open, th.Oversize = true, false
 	th.Presented = nil
 	for _, in := range ins {
 		th.Presented = append(th.Presented, in.ID)
@@ -802,8 +808,9 @@ func inputs(r extension.RunRequest) []domain.Event {
 
 // normalizeCalls gives every tool call an ID unique in its message (a
 // provider may send none, or repeat one), so each result answers exactly
-// one call.
-func normalizeCalls(m *Message, index int) {
+// one call, and the name of the function it means, so that the conversation
+// sent back holds only names a provider accepts.
+func normalizeCalls(m *Message, index int, ts toolset) {
 	seen := map[string]bool{}
 	for i := range m.ToolCalls {
 		tc := &m.ToolCalls[i]
@@ -812,7 +819,23 @@ func normalizeCalls(m *Message, index int) {
 		}
 		seen[tc.ID] = true
 		tc.Type = "function"
+		tc.Function.Name = ts.function(tc.Function.Name)
 	}
+}
+
+// leavesUnseen reports whether calling op from the reply at index would end the
+// turn with text in that reply, and the model hasn't just been told what becomes
+// of such text. Told, it makes the call again and that is its answer.
+func (t *thread) leavesUnseen(index int, op string) bool {
+	if op != extension.Wait && op != extension.DeclareOutcome || strings.TrimSpace(t.Messages[index].Content) == "" {
+		return false
+	}
+	for i := index - 1; i >= 0 && t.Messages[i].Role == "tool"; i-- {
+		if t.Messages[i].Content == unseen {
+			return false
+		}
+	}
+	return true
 }
 
 // finishCalls answers, in order, the last reply's tool calls that have no
@@ -821,8 +844,9 @@ func normalizeCalls(m *Message, index int) {
 // replays a request ID only within one execution, so making it again could
 // repeat its effect. Otherwise each is made through the toolbelt. Once one
 // ends the turn (wait or declare_outcome), the rest are answered as not
-// run. A call cut off by an interrupt or stop is left unanswered, for the
-// next attempt to answer as maybe run.
+// run. One that would end it with text nobody has seen is held back once. A
+// call cut off by an interrupt or stop is left unanswered, for the next attempt
+// to answer as maybe run.
 func (e *Executor) finishCalls(ctx context.Context, tb Toolbelt, ts toolset, th *thread, work domain.ID, resumed bool, s *attemptState, save func() error) (callOutcome, bool) {
 	index := -1
 	for i := len(th.Messages) - 1; i >= 0; i-- {
@@ -856,6 +880,8 @@ func (e *Executor) finishCalls(ctx context.Context, tb Toolbelt, ts toolset, th 
 			return callOutcome{}, false
 		case tb == nil:
 			text = callFailed + "this turn has no toolbelt"
+		case th.leavesUnseen(index, ts.ops[tc.Function.Name]):
+			text = unseen
 		default:
 			var out callOutcome
 			text, out = call(ctx, tb, ts, tc, requestID(work, th.Turns, index, tc.ID))
@@ -921,7 +947,7 @@ func (s *attemptState) end(rn *run, out callOutcome, th *thread) extension.Resul
 	rn.mu.Lock()
 	rn.closed = true
 	rn.mu.Unlock()
-	th.Open, th.Nudged, th.Presented, th.Taken = false, false, nil, nil
+	th.Open, th.Presented, th.Taken = false, nil, nil
 	th.Note = strings.TrimSpace(out.summary)
 	rn.ended = th
 	s.d.Status, s.d.Asks, s.d.Result = out.status, s.asks[out.status], out.result

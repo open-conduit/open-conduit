@@ -39,7 +39,8 @@ The model calls tools, one at a time and in order, until the turn ends:
 | It called `declare_outcome` | what it declared |
 | It called `wait`, or any operation that parks the run, such as `github.wait` | waiting; the wake carries the conversation on |
 | It replied without a call, and has no toolbelt | completed, with the reply as the summary |
-| It replied without a call, and has a toolbelt | it is reminded once, and a second such reply fails the attempt (`no_outcome`) |
+| It replied without a call, and has a toolbelt | it is told that nobody has seen the reply and how to end the turn; answering that without a call too fails the attempt (`no_outcome`) |
+| It wrote text in the same reply as `wait` or `declare_outcome` | the call is held back once and it is told that nobody has seen the text; the call made again ends the turn |
 | It made `max_rounds` requests without ending | failed (`max_rounds`) |
 
 Calls in the same reply after the one that ended the turn aren't run, and the conversation says so.
