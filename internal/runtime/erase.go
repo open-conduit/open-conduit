@@ -180,8 +180,9 @@ func sharers(work domain.ID, a domain.AcceptedEvent) (others []domain.ID) {
 // read of it takes.
 const erasePage = 50
 
-// eraseEvents calls fn with each Event of w's, live, reported to its parent and
-// archived, a page at a time. An archived one's live record is a tombstone.
+// eraseEvents calls fn with each Event of w's, live and archived, those that
+// told its parent of it, and those on its keys that no Work took, a page at a
+// time. An archived one's live record is a tombstone.
 func (s *Scheduler) eraseEvents(ctx context.Context, w domain.Work, fn func([]domain.AcceptedEvent) error) error {
 	pages := func(read func(after uint64) ([]domain.AcceptedEvent, error)) error {
 		for after := uint64(0); ; {
@@ -219,11 +220,45 @@ func (s *Scheduler) eraseEvents(ctx context.Context, w domain.Work, fn func([]do
 			return err
 		}
 	}
-	if w.ParentID == "" {
-		return nil
+	// What came about the same thing and went to no Work, such as a comment
+	// from somebody who isn't admitted or one made after w had ended.
+	if err := s.unownedOn(ctx, w.ScopeID, w.CorrelationKeys, fn); err != nil || w.ParentID == "" {
+		return err
 	}
 	// What a child handed back is in its parent's Events, in the child's words.
 	return s.reportsOf(ctx, w, fn)
+}
+
+// unownedOn calls fn with the Events on keys that came to scope and that no
+// Work has, a page at a time.
+func (s *Scheduler) unownedOn(ctx context.Context, scope domain.ID, keys []domain.CorrelationKey, fn func([]domain.AcceptedEvent) error) error {
+	history := storage.EventHistory{Archive: s.options.EventArchive}
+	for _, key := range keys {
+		for after := uint64(0); ; {
+			var page, unowned []domain.AcceptedEvent
+			if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) (err error) {
+				page, err = history.CorrelationEvents(ctx, tx, key, after, erasePage)
+				return err
+			}); err != nil {
+				return err
+			}
+			for _, a := range page {
+				after = a.Sequence
+				if a.Event.WorkID == "" && a.RoutedWorkID == "" && a.ScopeID == scope {
+					unowned = append(unowned, a)
+				}
+			}
+			if len(unowned) > 0 {
+				if err := fn(unowned); err != nil {
+					return err
+				}
+			}
+			if len(page) < erasePage {
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // reportsOf calls fn with the Events that told w's parent of w.
@@ -805,35 +840,7 @@ func (s *Scheduler) eraseUnowned(ctx context.Context, r erasureRecord, w domain.
 	if len(keys) == 0 {
 		return false, nil, nil
 	}
-	history := storage.EventHistory{Archive: s.options.EventArchive}
-	return s.erasePages(ctx, r, func(fn func([]domain.AcceptedEvent) error) error {
-		for _, key := range keys {
-			for after := uint64(0); ; {
-				var page, mine []domain.AcceptedEvent
-				if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) (err error) {
-					page, err = history.CorrelationEvents(ctx, tx, key, after, erasePage)
-					return err
-				}); err != nil {
-					return err
-				}
-				for _, a := range page {
-					after = a.Sequence
-					if a.Event.WorkID == "" && a.RoutedWorkID == "" && a.ScopeID == w.ScopeID {
-						mine = append(mine, a)
-					}
-				}
-				if len(mine) > 0 {
-					if err := fn(mine); err != nil {
-						return err
-					}
-				}
-				if len(page) < erasePage {
-					break
-				}
-			}
-		}
-		return nil
-	})
+	return s.erasePages(ctx, r, func(fn func([]domain.AcceptedEvent) error) error { return s.unownedOn(ctx, w.ScopeID, keys, fn) })
 }
 
 // erasePages is eraseLog on the Events events calls its argument with.

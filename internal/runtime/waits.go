@@ -921,11 +921,12 @@ func decidedUnownedInTx(tx storage.Tx, a domain.AcceptedEvent) (bool, error) {
 // and that was decided before work owned its key, as when the key is attached
 // during a turn, after its news has begun to arrive. Routing is final, so the
 // Event is accepted again as a copy, once, and the Wait is judged on that when
-// the routes have decided it for work. What no Wait asks for stays history.
+// the routes have decided it for work. What no Wait asks for stays history, and
+// so does what was erased, which has nothing left to tell.
 func askAgainInTx(tx storage.Tx, now time.Time, wait domain.Wait, work domain.Work, inherited []domain.CorrelationKey, all []domain.AcceptedEvent) error {
 	const key = "unowned"
 	for _, a := range all {
-		if !waitMatches(wait, asSuccessorInput(inherited, work, a)) {
+		if a.Erased != nil || !waitMatches(wait, asSuccessorInput(inherited, work, a)) {
 			continue
 		}
 		unowned, err := decidedUnownedInTx(tx, a)

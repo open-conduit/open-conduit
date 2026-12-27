@@ -110,7 +110,7 @@ func newEraseFixture(t *testing.T) *eraseFixture {
 	// Each Work says its Event's word everywhere a route may put one.
 	x.f = runtimetest.WaitFixture(t, x.db, waitOptionsWith(true, routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
 		e := in.Event.Event
-		if e.CorrelationKey == nil || e.CorrelationKey.Source == "fixture/questions" {
+		if e.CorrelationKey == nil || e.Type == "fixture.asked" {
 			return extension.RouteDecision{Reason: "nobody asked about " + string(e.Data.Data)}, nil
 		}
 		out, err := routingDecision(in)
@@ -170,9 +170,26 @@ func questionsOf(work domain.ID) domain.CorrelationKey {
 	return domain.CorrelationKey{Source: "fixture/questions", ExternalID: string(work)}
 }
 
+// aside sends an Event on the key of the Work called name that no route takes,
+// and returns the Work it was put down to, which is none unless that has ended.
+func (x *eraseFixture) aside(delivery, name, word string) (work domain.ID) {
+	x.t.Helper()
+	e := routingEvent(x.f, delivery+"/"+name, &domain.CorrelationKey{Source: "fixture/account", ExternalID: name})
+	e.Type, e.Actor, e.Data = "fixture.asked", "fixture:"+word, domain.Payload{Schema: "fixture.said.v1", Data: []byte(`{"text":"` + word + `"}`)}
+	x.must(x.d.Accept(e))
+	requireRoute(x.t, x.d, e.ID)
+	routingRead(x.t, x.f, func(tx storage.Tx) error {
+		a, err := tx.Event(e.ID)
+		work = a.RoutedWorkID
+		return err
+	})
+	return work
+}
+
 // work runs a Work called name to its end, with word in what came in and in
 // everything it said: a Wait, a tool call, a file, an artifact, a hold and its
-// outcome.
+// outcome. No route took what came about
+// the same thing before the Work was made, nor something that came while it ran.
 func (x *eraseFixture) work(name, word string) (domain.ID, domain.ID) {
 	ctx := context.Background()
 	words := domain.Payload{Schema: "fixture.said.v1", Data: []byte(`{"text":"` + word + `"}`)}
@@ -184,9 +201,15 @@ func (x *eraseFixture) work(name, word string) (domain.ID, domain.ID) {
 	requireRoute(x.t, x.d, raw.ID)
 	e := routingEvent(x.f, "trigger/"+name, &key)
 	e.Data, e.Actor, e.CausationID = words, "fixture:"+word, raw.ID
+	if before := x.aside("before", name, word); before != "" {
+		x.t.Fatalf("an Event no route took went to %s", before)
+	}
 	x.must(x.d.Derive(e))
 	requireRoute(x.t, x.d, e.ID)
 	work := domain.ID("work/" + name)
+	if during := x.aside("during", name, word); during != "" {
+		x.t.Fatalf("an Event no route took went to %s", during)
+	}
 	on := questionsOf(work)
 	question := routingEvent(x.f, "question/"+name, &on)
 	question.Type, question.Data = "fixture.asked", words
@@ -221,6 +244,14 @@ func (x *eraseFixture) work(name, word string) (domain.ID, domain.ID) {
 		Workspace:   &extension.WorkspaceRecord{Kind: "fixture", Summary: word},
 	}))
 	x.must(x.s.SettleCompleted(ctx))
+	// One that came after it had ended, which an operator skipped.
+	late := routingEvent(x.f, "skipped/"+name, &key)
+	late.Data = words
+	x.must(x.d.Accept(late))
+	control, err := runtime.NewControl(x.db, x.f.Clock.Now, x.d.Router, x.s, runtime.CausalLimits{})
+	x.must(err)
+	_, err = control.SkipEvent(ctx, late.ID, "not now", "skip/"+name)
+	x.must(err)
 	return work, again.Lease.ExecutionID
 }
 
@@ -374,6 +405,27 @@ func TestEraseLeavesTheWordNowhere(t *testing.T) {
 			}
 			if left := x.holding(erasedWord); len(left) > 0 {
 				t.Fatalf("archiving brought the word back to %v", left)
+			}
+			// Nor does routing hand out an empty copy of an Event it gave up on.
+			control, err := runtime.NewControl(x.db, x.f.Clock.Now, x.d.Router, x.s, runtime.CausalLimits{})
+			x.must(err)
+			if _, _, err = control.RerouteEvent(ctx, "skipped/mine", "try it again", "again"); !errors.Is(err, storage.ErrConflict) {
+				t.Fatalf("an erased Event was routed again: %v", err)
+			}
+			if _, _, err = control.RerouteEvent(ctx, "skipped/other", "try it again", "again"); err != nil {
+				t.Fatalf("another Work's skipped Event: %v", err)
+			}
+			// What comes about it later is something new, which asking again
+			// erases.
+			x.aside("later", "mine", erasedWord)
+			if len(x.holding(erasedWord)) == 0 {
+				t.Fatal("a later Event wasn't kept, so this shows nothing")
+			}
+			if third, err := x.erase(work, false); err != nil || third.DoneAt.IsZero() {
+				t.Fatalf("erasing what came later: %+v, %v", third, err)
+			}
+			if left := x.holding(erasedWord); len(left) > 0 {
+				t.Fatalf("what came later is still in %v", left)
 			}
 		})
 	}
