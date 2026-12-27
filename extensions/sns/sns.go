@@ -228,6 +228,7 @@ func Build(o Options) *sdk.Extension {
 		return nil
 	}
 	ext.Configure = st.configure
+	ext.OnWorkErased(sdk.NothingToErase)
 	ext.Webhooks = st.webhook
 	ext.Addresses = st.addresses
 	ext.RevealAddress = st.reveal

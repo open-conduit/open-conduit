@@ -254,6 +254,7 @@ func Build(o Options) *sdk.Extension {
 		return nil
 	}
 	ext.Configure = st.configure
+	ext.OnWorkErased(sdk.NothingToErase)
 	ext.Webhooks = func(path string) (http.Handler, bool) {
 		name := strings.TrimPrefix(path, "/")
 		st.mu.Lock()

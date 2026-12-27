@@ -192,6 +192,9 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 	for i := range ext.Manifest.Provides.Extensions {
 		ext.Manifest.Provides.Extensions[i].Fields = fields(ext.Manifest.Provides.Extensions[i].Type == mcp.StdioType)
 	}
+	ext.OnWorkErased(func(ctx context.Context, h *sdk.Host, e extension.WorkErasure) ([]domain.CorrelationKey, error) {
+		return b.EraseWork(ctx, eventHost{h}, e.Work)
+	})
 	ext.Validate = func(_ context.Context, p protocol.ValidateParams) error {
 		if p.Kind == protocol.ValidateRoute && p.Type == mcp.RouteHandler {
 			_, err := mcp.ParseRoute(p.Config)

@@ -79,6 +79,9 @@ type outboxRecord struct {
 	// (OutboxItem.Waiting).
 	Stopped domain.ID `json:"stopped,omitempty"`
 	Waiting bool      `json:"waiting,omitempty"`
+	// Erased: the text was taken out with the Work's (Erase), so an item
+	// derived from the Work again is neither compared with it nor written.
+	Erased bool `json:"erased,omitempty"`
 }
 
 // retryAfter is how long an item refused for lack of access waits after its
@@ -173,6 +176,9 @@ func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx conte
 				rec.Body = it.Body
 			}
 			return o.put(tx, key, rec)
+		}
+		if rec.Erased {
+			return nil
 		}
 		if rec.BodyDigest != bodyDigest || rec.Target != it.Target {
 			return ErrIntentConflict

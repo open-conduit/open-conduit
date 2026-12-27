@@ -179,6 +179,7 @@ func Build(o Options) *sdk.Extension {
 		return s.Bindings()
 	}
 	ext.Configure = st.configure
+	ext.OnWorkErased(sdk.NothingToErase)
 	ext.RunLayer = st.runLayer
 	return ext
 }

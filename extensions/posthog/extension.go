@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/observability"
 	"github.com/open-conduit/open-conduit/protocol"
@@ -25,6 +26,8 @@ import (
 // reference takes effect at once. Failures are counted by the pipeline and
 // reported as a doctor code; they never touch the runtime.
 type Extension struct {
+	extension.NoWords
+
 	host   inproc.Host
 	fanout *Fanout
 

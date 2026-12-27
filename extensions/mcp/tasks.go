@@ -185,16 +185,20 @@ func (b *Bridge) started(ctx context.Context, h Host, c Call, s *session, tool T
 	if terminal(st.Status) || st.Status == taskInputRequired {
 		rec.NextAt = now
 	}
-	if err := eh.Update(ctx, TasksNamespace, key, func(old []byte, found bool) ([]byte, error) {
-		if found {
-			return old, nil
-		}
-		return json.Marshal(rec)
-	}); err != nil {
+	ns := Namespace(c.Scope, c.Entry)
+	err := b.noteKey(ctx, h, c.Work, domain.CorrelationKey{Source: ns, ExternalID: key})
+	if err == nil {
+		err = eh.Update(ctx, TasksNamespace, key, func(old []byte, found bool) ([]byte, error) {
+			if found {
+				return old, nil
+			}
+			return json.Marshal(rec)
+		})
+	}
+	if err != nil {
 		_ = s.cancelTask(ctx, st.TaskID)
 		return domain.Payload{}, refuse("server_unavailable", "the MCP server started the call as a task, but the bridge couldn't record it to follow it, so it asked the server to cancel it")
 	}
-	ns := Namespace(c.Scope, c.Entry)
 	b.deliverTask(ctx, eh, ns, key, TypeTaskStatus, "started", rec.payload("", ""))
 	_ = eh.WakeTask(ctx, EventsTask)
 	p := rec.payload("", "")

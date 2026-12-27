@@ -419,6 +419,9 @@ func (b *Bridge) Wait(ctx context.Context, h EventHost, a extension.Authority, c
 	me := holder{Key: key + "/" + randomHex(8), Work: a.WorkID, At: b.o.Now().UTC()}
 	var opened, created bool
 	var sub subscription
+	if err := b.noteKey(ctx, h, a.WorkID, domain.CorrelationKey{Source: ns, ExternalID: me.Key}); err != nil {
+		return extension.WaitPlan{}, refuse("server_unavailable", "the wait couldn't be recorded, so it wasn't declared")
+	}
 	if err := h.Update(ctx, SubsNamespace, key, func(old []byte, found bool) ([]byte, error) {
 		sub, created, opened = subscription{}, false, false
 		if found && json.Unmarshal(old, &sub) == nil && sub.Event == ev.Name {

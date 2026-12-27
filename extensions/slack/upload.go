@@ -63,6 +63,7 @@ type uploadRecord struct {
 	Attempts    int           `json:"attempts"`
 	CreatedAt   time.Time     `json:"created_at"`
 	AttemptedAt time.Time     `json:"attempted_at,omitempty"`
+	Erased      bool          `json:"erased,omitempty"` // as intentRecord's
 }
 
 func uploadKey(id string) string { return "upload/" + digest(id)[:40] }
@@ -104,6 +105,9 @@ func (p *Projector) Upload(ctx context.Context, in UploadIntent) (string, error)
 			rec = uploadRecord{ID: in.ID, Work: in.Work, Execution: in.Execution, Channel: in.Channel, Thread: in.Thread, Name: in.Name, Title: in.Title,
 				Digest: sum, Size: int(in.Size), State: IntentPending, CreatedAt: p.o.Now().UTC()}
 			return p.put(tx, key, rec)
+		}
+		if rec.Erased {
+			return nil
 		}
 		if rec.Digest != sum || rec.Channel != in.Channel || rec.Thread != in.Thread || rec.Name != in.Name || rec.Title != in.Title {
 			return ErrIntentConflict

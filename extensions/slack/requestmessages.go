@@ -65,6 +65,7 @@ type requestMessage struct {
 	Attempts    int               `json:"attempts"`
 	CreatedAt   time.Time         `json:"created_at"`
 	AttemptedAt time.Time         `json:"attempted_at,omitzero"`
+	Erased      bool              `json:"erased,omitempty"` // as intentRecord's
 }
 
 func requestMessageKey(id string) string { return "dm/" + digest(id)[:40] }

@@ -285,6 +285,7 @@ func Build(o Options) *sdk.Extension {
 		return err
 	}
 	ext.Configure = st.configure
+	ext.OnWorkErased(sdk.NothingToErase)
 	return ext
 }
 

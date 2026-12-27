@@ -44,7 +44,11 @@ type issueRecord struct {
 	Number      int       `json:"number,omitempty"`
 	URL         string    `json:"url,omitempty"`
 	Agent       bool      `json:"agent,omitempty"`
+	Erased      bool      `json:"erased,omitempty"` // as intentRecord's
 }
+
+// unfinished says whether a later pass has the issue still to open.
+func (r issueRecord) unfinished() bool { return r.State != intentPosted && !r.Erased }
 
 // CreateIssue opens an issue in the tracker repository at most once per
 // intent, as observed through its marker. It returns the issue once opened,
@@ -79,12 +83,15 @@ func (p *Projector) createIssue(ctx context.Context, in IssueIntent) (PostedIssu
 			}
 			return p.record(tx, key, rec)
 		}
+		if rec.Erased {
+			return nil
+		}
 		if rec.Title != in.Title || rec.Body != in.Body || rec.Repo != repo {
 			return ErrIntentConflict
 		}
 		return nil
 	})
-	if err != nil || rec.State == intentPosted {
+	if err != nil || !rec.unfinished() {
 		return PostedIssue{Number: rec.Number, URL: rec.URL}, rec.State, err
 	}
 	return p.openIssue(ctx, key, rec)
@@ -181,7 +188,7 @@ func (p *Projector) redriveIssues(ctx context.Context, limit int, fail func(erro
 		rows, err := tx.List(p.ns, "issue-intent/")
 		for _, row := range rows {
 			var rec issueRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.State != intentPosted {
+			if json.Unmarshal(row.Value, &rec) == nil && rec.unfinished() {
 				pending = append(pending, struct {
 					key string
 					rec issueRecord

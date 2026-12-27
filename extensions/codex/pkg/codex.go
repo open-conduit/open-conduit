@@ -56,9 +56,10 @@ func Manifest() protocol.Manifest {
 			Capabilities: protocol.FromCapabilities(c),
 			Controls:     protocol.Controls{Stop: true, Forget: true, Sweep: true, Live: true, InteractiveLaunch: true, TakenIn: true, Account: true},
 			ResourceMode: true, Playbook: true, VersionProbe: true, LaunchNeeds: true, SessionPaths: codex.SessionPaths(), Fields: codex.BindingFields()}},
-			Setup:  protocol.DeclareSetup(codex.Setup.SetupInfo()),
-			Tasks:  []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 30}},
-			Checks: []protocol.CheckDecl{{Name: codex.InstalledCheckName, Offline: true}, {Name: codex.AuthCheckName, Deep: true}}}}
+			Setup:      protocol.DeclareSetup(codex.Setup.SetupInfo()),
+			Tasks:      []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 30}},
+			Checks:     []protocol.CheckDecl{{Name: codex.InstalledCheckName, Offline: true}, {Name: codex.AuthCheckName, Deep: true}},
+			WorkErased: true}}
 }
 
 // executor creates the codex executor on first use, once the host has
@@ -273,7 +274,14 @@ func Build() *sdk.Extension {
 			return codex.ValidateConfig(p.Config, p.SecretNames)
 		},
 		Executors: map[string]extension.Executor{Name: x},
-		Setups:    map[string]extension.Setup{codex.Setup.SetupInfo().Type: codex.Setup},
+		WorkErased: func(ctx context.Context, _ *sdk.Host, erased extension.WorkErasure) ([]domain.CorrelationKey, error) {
+			e, err := x.get()
+			if err != nil {
+				return nil, err
+			}
+			return nil, e.EraseWork(ctx, erased.Work)
+		},
+		Setups: map[string]extension.Setup{codex.Setup.SetupInfo().Type: codex.Setup},
 		Tasks: map[string]func(context.Context, *sdk.Host) error{maintainTask: func(ctx context.Context, _ *sdk.Host) error {
 			e, err := x.get()
 			if err != nil {

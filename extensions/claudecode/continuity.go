@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -214,6 +215,16 @@ func newSession() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// kept are the session's files' names: every session the record tells of, in
+// the directory claude keeps its state in now.
+func (rec record) kept(configDir string) []modelprovider.Session {
+	var out []modelprovider.Session
+	for _, id := range slices.Concat(rec.PastSessions, rec.sessions()) {
+		out = append(out, modelprovider.Session{ID: id, Home: configDir})
+	}
+	return out
 }
 
 // decision is how one segment continues the Work's conversation.
