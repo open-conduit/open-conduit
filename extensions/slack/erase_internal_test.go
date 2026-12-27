@@ -54,7 +54,7 @@ func TestEraseWork(t *testing.T) {
 	stays("intent/ours", "asks.provider", "asks.request", "binding", "cause", "channel", "code", "execution", "id", "thread", "ts")
 	stays("upload/ours", "channel", "code", "execution", "file", "id", "thread")
 	stays("dm/ours", "channel", "code", "provider", "request", "ts")
-	stays(progressKey("work", "run"), "binding", "channel", "message", "reaction", "thread", "with")
+	stays(progressKey("work", "run"), "binding", "channel", "heard", "message", "reaction", "thread", "with")
 	slices.Sort(want)
 	if got := store.Saying(word); !reflect.DeepEqual(got, want) {
 		t.Fatalf("still said:\n%q\nwant only what names something:\n%q", got, want)

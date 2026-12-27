@@ -112,6 +112,11 @@ type progressRecord struct {
 	// Failed: the run last showed as failed, which stays its last state
 	// once a later message begins the next one.
 	Failed bool `json:"failed,omitempty"`
+	// Heard are the children whose failure for good the run's agent has been
+	// told of and taken in (domain.TypeChildFailed). What it did about that is
+	// how the run goes on, so those hand-offs no longer say how it stands. It
+	// stays as it was once a later message begins the next run.
+	Heard []domain.ID `json:"heard,omitempty"`
 	// Gone: the progress message was deleted in Slack, so it is not updated
 	// again. MessageGone: the person's message was, so it gets no reaction.
 	Gone        bool `json:"gone,omitempty"`
@@ -163,7 +168,8 @@ type runView struct {
 	// answered are the children that have reported back and aren't working,
 	// though their Work is still open. failures are the open children whose
 	// latest attempt failed: syncReaction adds each to down when that stands
-	// (Projector.childDown), and to answered too when it had reported.
+	// (Projector.childDown), and to answered too when it had reported or the
+	// run's agent has heard of the failure (rec.Heard).
 	answered, down map[domain.ID]bool
 	failures       []childFailure
 	// failure is the Work's latest attempt when it failed; failed, set by
@@ -218,6 +224,9 @@ type conversation struct {
 	// reported has each child that had reported back and wasn't running when
 	// the messages were read, with what it has yet to read, as unread is.
 	reported map[domain.ID][]domain.ID
+	// failures has, by child, the latest news c was given that it failed for
+	// good.
+	failures map[domain.ID]domain.AcceptedEvent
 }
 
 // undecided reports whether c has a message whose run isn't known yet.
@@ -226,9 +235,21 @@ func (c conversation) undecided() bool {
 }
 
 // unsettled reports whether what c shows depends on what is unread: the run
-// of a message, or whether ready Work is about to start.
+// of a message, whether ready Work is about to start, or whether its agent has
+// heard that a hand-off failed.
 func (c conversation) unsettled() bool {
-	return c.undecided() || c.work.State == domain.WorkReady
+	return c.undecided() || c.work.State == domain.WorkReady || len(c.failures) > 0
+}
+
+// heard are those of kids whose failure c's agent has taken in: it was routed
+// to c, and isn't waiting for a turn to read it.
+func (c conversation) heard(kids []domain.Work) (out []domain.ID) {
+	for _, k := range kids {
+		if a, ok := c.failures[k.ID]; ok && a.Routed && !slices.Contains(c.unread, a.Event.ID) {
+			out = append(out, k.ID)
+		}
+	}
+	return out
 }
 
 // progressRuns reads every message a pass follows: those of each
@@ -305,6 +326,9 @@ func (p *Projector) progressRuns(ctx context.Context, changed []domain.Work) (ru
 				}
 				if v.idle, v.asked = handedBack(w, last, c.unread), turn.Asked() != ""; v.run == nil {
 					v.children = runChildren(kids, v.rec)
+					if !v.rec.Ended {
+						v.rec.Heard = c.heard(v.children)
+					}
 					if err := v.hear(tx, c.reported); err != nil {
 						return err
 					}
@@ -393,6 +417,9 @@ func (p *Projector) conversations(ctx context.Context, changed []domain.Work) (s
 			if len(c.recs)+len(c.wrote) == 0 {
 				continue
 			}
+			if c.failures, err = c.failureNews(tx); err != nil {
+				return err
+			}
 			if c.reported, err = c.reports(tx); err != nil {
 				return err
 			}
@@ -407,29 +434,13 @@ func (p *Projector) conversations(ctx context.Context, changed []domain.Work) (s
 // message here (domain.TypeChildReported) and aren't running. A report still
 // to be routed hasn't reached c, so c still waits for that child.
 func (c conversation) reports(tx storage.Tx) (map[domain.ID][]domain.ID, error) {
-	if !slices.Contains(c.work.CorrelationKeys, domain.LineageKey(c.work.ID)) {
-		return nil, nil // it has handed nothing on
-	}
-	q := storage.EventQuery{WorkID: c.work.ID, Type: domain.TypeChildReported}
-	if len(c.recs) > 0 {
-		q.After = c.recs[0].Seq
-	} else {
-		q.After = c.wrote[0].seq
-	}
-	events, err := tx.QueryEvents(q)
+	latest, err := c.childNews(tx, domain.TypeChildReported)
 	if err != nil {
 		return nil, err
 	}
-	reached := map[domain.ID]bool{} // by each child's latest report
-	for _, a := range events {
-		var r domain.ChildReported
-		if a.Event.Source == domain.LineageSource && json.Unmarshal(a.Event.Data.Data, &r) == nil {
-			reached[domain.ID(r.Work)] = a.Routed
-		}
-	}
 	out := map[domain.ID][]domain.ID{}
-	for id, ok := range reached {
-		if !ok {
+	for id, a := range latest {
+		if !a.Routed {
 			continue
 		}
 		k, err := tx.Work(id)
@@ -444,6 +455,40 @@ func (c conversation) reports(tx storage.Tx) (map[domain.ID][]domain.ID, error) 
 		}
 	}
 	return out, nil
+}
+
+// failureNews is the news c was given, since its oldest message here, that a
+// child failed for good and that nothing will try it again by itself.
+func (c conversation) failureNews(tx storage.Tx) (map[domain.ID]domain.AcceptedEvent, error) {
+	return c.childNews(tx, domain.TypeChildFailed)
+}
+
+// childNews is each child's latest Event of a type of domain.IsChildNews given
+// to c since its oldest message here, routed or not.
+func (c conversation) childNews(tx storage.Tx, typ string) (map[domain.ID]domain.AcceptedEvent, error) {
+	if !slices.Contains(c.work.CorrelationKeys, domain.LineageKey(c.work.ID)) {
+		return nil, nil // it has handed nothing on
+	}
+	q := storage.EventQuery{WorkID: c.work.ID, Type: typ}
+	if len(c.recs) > 0 {
+		q.After = c.recs[0].Seq
+	} else {
+		q.After = c.wrote[0].seq
+	}
+	events, err := tx.QueryEvents(q)
+	if err != nil {
+		return nil, err
+	}
+	latest := map[domain.ID]domain.AcceptedEvent{}
+	for _, a := range events {
+		var child struct {
+			Work domain.ID `json:"work"`
+		}
+		if a.Event.Source == domain.LineageSource && json.Unmarshal(a.Event.Data.Data, &child) == nil {
+			latest[child.Work] = a
+		}
+	}
+	return latest, nil
 }
 
 // progressOnKey keys the sequence progress was turned on at.
@@ -532,13 +577,13 @@ func handedBack(w domain.Work, last domain.Execution, unread []domain.ID) bool {
 
 // hear notes which of v's open children have reported back and aren't working
 // now, since each waits for something or has handed back, and which failed. Of
-// a run that has ended, only a child that failed with nothing reported still
-// matters: that is how its hand-off ended.
+// a run that has ended, only a child that failed with nothing reported, or whose
+// failure its agent heard of, still matters: that is how its hand-off ended.
 func (v *runView) hear(tx storage.Tx, reported map[domain.ID][]domain.ID) error {
 	v.answered, v.down = map[domain.ID]bool{}, map[domain.ID]bool{}
 	for _, k := range v.children {
 		unread, ok := reported[k.ID]
-		if k.State.Terminal() || ok && v.rec.Ended {
+		if k.State.Terminal() || ok && v.rec.Ended && !slices.Contains(v.rec.Heard, k.ID) {
 			continue
 		}
 		last, err := latestAttempt(tx, k.ID)
@@ -763,7 +808,7 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 	for _, k := range v.children {
 		status := taskComplete
 		switch {
-		case k.State == domain.WorkFailed, k.State == domain.WorkCancelled, failed[k.ID]:
+		case k.State == domain.WorkFailed, k.State == domain.WorkCancelled, failed[k.ID], v.down[k.ID] && slices.Contains(v.rec.Heard, k.ID):
 			status = taskError
 		case awaited[k.ID]:
 			status = taskActive
@@ -872,7 +917,9 @@ const handOffFailed = "Hand-off failed"
 // follow-up left (a pull request to see merged) is not, unless no other is
 // and the run's Wait is for its children's news alone: then its agent wants
 // more than the report. Those whose run failed and isn't tried again soon
-// (down) are in failed, not awaited: the run gets nothing from them.
+// (down) are in failed, not awaited: the run gets nothing from them. One whose
+// failure the run's agent has heard of is in neither, on the same terms as one
+// that has reported.
 func (v runView) handOffs(waits []domain.Wait) (awaited, failed map[domain.ID]bool) {
 	awaited, failed = map[domain.ID]bool{}, map[domain.ID]bool{}
 	wait := func(k domain.Work) {
@@ -1100,7 +1147,7 @@ func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
 		}
 		if down {
 			v.down[f.work.ID] = true
-			v.answered[f.work.ID] = f.reported
+			v.answered[f.work.ID] = f.reported || slices.Contains(v.rec.Heard, f.work.ID)
 		}
 	}
 	p.steps(ctx, v, waits)

@@ -417,7 +417,7 @@ The progress message's title says more:
 | Working | is working |
 | Waiting | waits for an approval, an answer from someone it named, a timer or another system |
 | Waiting for hand-offs | waits for child Work that hasn't [reported back](../../workflows/delegation/#what-the-agents-do), is working again or holds an open [request](#child-requests), or all of it has reported and the agent waits only for more news of it |
-| Hand-off failed | has nothing left to wait for but child Work whose run failed and isn't tried again within a minute. If the child is retried, the title is **Waiting for hand-offs** again |
+| Hand-off failed | has nothing left to wait for but child Work whose run failed and isn't tried again within a minute. Once the agent has [heard of that](../../workflows/delegation/#what-the-agents-do) and gone on another way, the title says how its own turn ended instead. If the child is retried, the title is **Waiting for hand-offs** again |
 | Waiting for a usage limit to lift | is held at a [usage limit](../execution-scheduling/#usage-limits) |
 | Waiting: … isn't answering | is held for an [outage](../execution-scheduling/#outages) of the service it names |
 | Waiting for a secret to be stored | is held for a [missing secret](../execution-scheduling/#missing-secrets) |

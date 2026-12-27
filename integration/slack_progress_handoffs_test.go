@@ -28,19 +28,26 @@ func handedOn(t *testing.T, extra string, children ...domain.ID) (*slEnv, string
 	t.Helper()
 	e, root, work := startedThread(t, extra)
 	first := e.takeTurn(work)
-	e.read(func(tx storage.Tx) error {
-		w, err := tx.Work(work)
-		if err != nil {
-			return err
-		}
-		w.CorrelationKeys = append(w.CorrelationKeys, domain.LineageKey(work)) // as create_work claims it
-		return tx.PutWork(w, w.Revision)
-	})
+	e.claimLineage(work)
 	for _, c := range children {
 		e.handOn(c, work)
 	}
 	e.endTurn(first, slAnswered, false)
 	return e, root, work
+}
+
+// claimLineage gives work the key its children's news arrives on, as
+// create_work does.
+func (e *slEnv) claimLineage(work domain.ID) {
+	e.t.Helper()
+	e.read(func(tx storage.Tx) error {
+		w, err := tx.Work(work)
+		if err != nil {
+			return err
+		}
+		w.CorrelationKeys = append(w.CorrelationKeys, domain.LineageKey(work))
+		return tx.PutWork(w, w.Revision)
+	})
 }
 
 // handOn gives work a child that is at work on its first turn.
@@ -441,6 +448,78 @@ func TestSlackProgressPostsForAHandOffThatFailedAtOnce(t *testing.T) {
 	if _, _, stop := planOf(t, e.progress(root)[0]); !stop {
 		t.Fatal("no Stop button on a run that isn't over")
 	}
+}
+
+// childFailsForGood fails child's running turn with its retries spent, and tells
+// its parent, as the runtime does.
+func (e *slEnv) childFailsForGood(child, parent domain.ID) {
+	e.t.Helper()
+	e.childFails(child, slSpent)
+	data, _ := json.Marshal(domain.ChildFailed{Work: string(child), Kind: "fixture.task", State: domain.WorkReady, Summary: "secret resolution failed"})
+	key, delivery := domain.LineageKey(parent), "child-failed/"+string(child)
+	e.accept(domain.Event{ID: domain.ID(delivery), Type: domain.TypeChildFailed, Source: domain.LineageSource, DeliveryID: delivery,
+		CorrelationKey: &key, WorkID: parent, Data: domain.Payload{Schema: domain.SchemaChildFailed, Data: data}})
+}
+
+// The conversation's agent is told that a hand-off failed. Once it has taken
+// that in, the thread shows how its own turn ended, with the hand-off marked as
+// failed, unless all it does is wait for the child again. A retry has the thread
+// wait for the hand-off, and the person's next message leaves it as it was.
+func TestSlackProgressFollowsTheAgentThatHeardItsHandOffFailed(t *testing.T) {
+	failed, working := shownTask{"a", "error"}, shownTask{"a", "in_progress"}
+	for name, c := range map[string]struct {
+		turn            string
+		waits           []string
+		title, reaction string
+	}{
+		"did the task another way": {slAnswered, nil, "Done", "white_check_mark"},
+		"asked what to do":         {slAsking, nil, "Waiting for your reply", "white_check_mark"},
+		"waits for the child":      {slAnswered, []string{domain.TypeChildEnded}, slHandOffFailed, "x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, root, work := handedOn(t, "", "a")
+			e.wantPlan("handed on", root, slHandOffs, "eyes", working)
+			e.childFailsForGood("a", work)
+			e.route()
+			e.wantPlan("about to hear it", root, "Starting", "eyes", failed)
+			attempt := e.takeTurn(work)
+			e.wantPlan("hearing it", root, "Working", "eyes", failed)
+			if c.waits == nil {
+				e.endTurn(attempt, c.turn, false)
+			} else {
+				e.waitFor(work, attempt, c.turn, c.waits...)
+			}
+			e.wantPlan("heard", root, c.title, c.reaction, failed)
+			e.reopen()
+			e.wantPlan("after a restart", root, c.title, c.reaction, failed)
+			if c.waits == nil {
+				next := e.write(root, "Thanks. And the other one?")
+				e.wantPlan("written to", root, "Done", "white_check_mark", failed)
+				e.wantReaction(next[0], "eyes")
+				return
+			}
+			e.tell("a", "retry/1")
+			e.childRetry("a", inproc.RetryStatus{Execution: "a/attempt/1"})
+			e.wantPlan("retried", root, slHandOffs, "eyes", working)
+		})
+	}
+}
+
+// An agent that waits for the thread alone hasn't read the news of the failure,
+// though it is queued for its next turn, so nobody has said it: the thread does.
+func TestSlackProgressSaysAHandOffFailedThatItsAgentHasNotRead(t *testing.T) {
+	e, root, work := startedThread(t, "")
+	first := e.takeTurn(work)
+	e.claimLineage(work)
+	e.handOn("a", work)
+	e.endTurn(first, slAnswered, true)
+	e.wantPlan("handed on", root, slHandOffs, "eyes", shownTask{"a", "in_progress"})
+	e.childFailsForGood("a", work)
+	// The Wait stays as it is while the news is queued.
+	e.moveWork(work, domain.WorkReady)
+	e.route()
+	e.moveWork(work, domain.WorkRunning, domain.WorkWaiting)
+	e.wantPlan("not read", root, slHandOffFailed, "x", shownTask{"a", "error"})
 }
 
 // The person's next message after a failed hand-off begins a run of its own,
