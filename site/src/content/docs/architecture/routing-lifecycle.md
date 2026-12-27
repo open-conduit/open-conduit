@@ -96,6 +96,9 @@ An execution can ask for child Work with `create_work` and later wait for its an
   This is recorded whatever the causal limits say, because refusing it would leave the parent waiting for an answer that never comes.
 - **Report.**
   A turn that returns a result but leaves the child open is reported to the parent too, at most once for each turn.
+- **Failure.**
+  A child whose run failed, with no retry to come unless somebody steps in, stays open, and the parent is told once for each such run.
+  That ends any Wait for the child's end or report, because neither may ever come.
 - **No empty success.**
   A child that would complete without a result fails its attempt instead, so the parent never gets an empty answer.
 - **Cancel.**

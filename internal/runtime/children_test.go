@@ -3,8 +3,12 @@ package runtime_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
@@ -375,5 +379,376 @@ func TestChildEndBeyondTheDepthLimitHoldsItsParent(t *testing.T) {
 			t.Fatalf("the hold is not in history: %+v %v", a, e)
 		}
 		return nil
+	})
+}
+
+// failureNews is what parent has been told of its children failing for good,
+// oldest first.
+func failureNews(t *testing.T, f conformance.RuntimeFixture, parent domain.ID) (news []domain.AcceptedEvent) {
+	t.Helper()
+	routingRead(t, f, func(tx storage.Tx) error {
+		all, err := tx.WorkEvents(parent, 0, 0)
+		news = slices.DeleteFunc(all, func(a domain.AcceptedEvent) bool { return a.Event.Type != domain.TypeChildFailed })
+		return err
+	})
+	return news
+}
+
+// failChild starts child's next attempt and ends it with result, which failed.
+func failChild(t *testing.T, f conformance.RuntimeFixture, child domain.ID, result extension.Result) domain.LeaseRef {
+	t.Helper()
+	ref, err := f.Driver.Start(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.Outcome.Kind = domain.OutcomeFailed
+	if err = f.Driver.(*waitDriver).Scheduler.Complete(context.Background(), ref, result); err != nil {
+		t.Fatal(err)
+	}
+	return ref
+}
+
+// retryDue moves the clock to child's armed retry and applies it.
+func retryDue(t *testing.T, f conformance.RuntimeFixture, child domain.ID) {
+	t.Helper()
+	state, err := f.Driver.(*waitDriver).Scheduler.RetryStatus(context.Background(), child)
+	if err != nil || state.EligibleAt.IsZero() {
+		t.Fatalf("no retry is due: %+v %v", state, err)
+	}
+	f.Clock.Advance(state.EligibleAt.Sub(f.Clock.Now()))
+	pollOnce(t, f)
+}
+
+func retryByOperator(t *testing.T, f conformance.RuntimeFixture, work domain.ID, key string) {
+	t.Helper()
+	driver := f.Driver.(*waitDriver)
+	control, err := runtime.NewControl(f.Store, f.Clock.Now, driver.Router, driver.Scheduler, runtime.CausalLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revision domain.Revision
+	routingRead(t, f, func(tx storage.Tx) error {
+		w, err := tx.Work(work)
+		revision = w.Revision
+		return err
+	})
+	if _, err = control.RetryWork(context.Background(), work, revision, "", key); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Child Work whose run failed with its retries spent stays open, so the parent
+// is told that it failed, once, and not while a retry is due. That ends any Wait
+// for news of a child, whether or not it names the failure. The child can still
+// be retried: its answer is then told as any other, and so is failing for good
+// again.
+func TestChildFailureWakesItsParentAndLeavesTheChildOpen(t *testing.T) {
+	for name, types := range map[string][]string{
+		"waiting for its end":           {domain.TypeChildEnded},
+		"waiting for a report":          {domain.TypeChildReported},
+		"waiting for either":            {domain.TypeChildEnded, domain.TypeChildReported},
+		"waiting for the failure":       {domain.TypeChildFailed},
+		"waiting for its end or others": {"fixture.changed", domain.TypeChildEnded},
+		"waiting for anything":          nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := childOptions()
+			o.MaxAttempts = 2
+			f := waitFixture(t, "reopen", o)
+			parent, child := askChildFor(t, f, "stuck", false, types...)
+			wait := func() (w domain.Wait) {
+				routingRead(t, f, func(tx storage.Tx) (e error) { w, e = tx.Wait("wait/stuck"); return e })
+				return w
+			}
+			failChild(t, f, child, extension.Result{Outcome: domain.Outcome{Summary: "no disk"}})
+			if news := failureNews(t, f, parent); len(news) != 0 || wait().State != domain.WaitActive {
+				t.Fatalf("the parent heard of a failure that is tried again: %+v", news)
+			}
+			retryDue(t, f, child)
+			failChild(t, f, child, extension.Result{Outcome: domain.Outcome{Summary: "still no disk"}})
+			news := failureNews(t, f, parent)
+			if len(news) != 1 {
+				t.Fatalf("the parent was told %d times that its child failed for good, want once", len(news))
+			}
+			e := news[0].Event
+			var c domain.ChildFailed
+			if err := json.Unmarshal(e.Data.Data, &c); err != nil {
+				t.Fatal(err)
+			}
+			if e.Source != domain.LineageSource || e.CorrelationKey == nil || *e.CorrelationKey != domain.LineageKey(parent) || e.CausationID == "" {
+				t.Fatalf("the failure is not addressed to the parent: %+v", e)
+			}
+			if c.Work != string(child) || c.Kind != "fixture.child" || c.State != domain.WorkReady || c.Summary != "still no disk" {
+				t.Fatalf("the failure = %+v", c)
+			}
+			requireRoute(t, f.Driver, e.ID)
+			if w := wait(); w.State != domain.WaitWoken || w.WakeEventID != e.ID {
+				t.Fatalf("the parent was not woken by its child's failure: %+v", w)
+			}
+			f.Driver = f.Restart()
+			pollOnce(t, f)
+			if news = failureNews(t, f, parent); len(news) != 1 {
+				t.Fatalf("told %d times after a restart, want once", len(news))
+			}
+
+			retryByOperator(t, f, child, "again")
+			failChild(t, f, child, extension.Result{Outcome: domain.Outcome{Summary: "a new disk, broken"}, Permanent: true})
+			if news = failureNews(t, f, parent); len(news) != 2 {
+				t.Fatalf("a retry that failed for good was told %d times in all, want 2", len(news))
+			}
+			retryByOperator(t, f, child, "once more")
+			ref, err := f.Driver.Start(child)
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn := domain.Payload{Schema: domain.TurnSchema, Data: []byte(`{"status":"finished","result":"42"}`)}
+			if err = f.Driver.(*waitDriver).Scheduler.Complete(context.Background(), ref, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted, Data: turn}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, c := childEnded(t, f, child); c.State != domain.WorkCompleted || string(c.Result) != `"42"` {
+				t.Fatalf("the retried child's end = %+v", c)
+			}
+		})
+	}
+}
+
+// schedulerWith is another scheduler of the fixture's, with options.
+func schedulerWith(t *testing.T, f conformance.RuntimeFixture, options runtime.SchedulerOptions) *runtime.Scheduler {
+	t.Helper()
+	s, err := runtime.NewScheduler(f.Store, f.Clock.Now, f.Driver.(*waitDriver).Router, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// A child held for something the runtime carries on from by itself hasn't
+// failed, though the attempt that met it is over, so the parent hears nothing.
+func TestAHeldChildTellsItsParentNothing(t *testing.T) {
+	failed := domain.Outcome{Kind: domain.OutcomeFailed, Summary: "stopped"}
+	for kind, hold := range map[string]func(t *testing.T, f conformance.RuntimeFixture, child domain.ID){
+		runtime.HoldKindUsageLimit: func(t *testing.T, f conformance.RuntimeFixture, child domain.ID) {
+			failChild(t, f, child, extension.Result{Outcome: failed, Limit: &extension.UsageLimit{}})
+		},
+		runtime.HoldKindOutage: func(t *testing.T, f conformance.RuntimeFixture, child domain.ID) {
+			failChild(t, f, child, extension.Result{Outcome: failed, Outage: &extension.Outage{Service: "Fixture"}})
+		},
+		runtime.HoldKindSecret: func(t *testing.T, f conformance.RuntimeFixture, child domain.ID) {
+			o := f.Driver.(*waitDriver).Options
+			o.Secrets = func(context.Context, runtime.AttemptState) (map[string]string, error) {
+				return nil, &runtime.MissingSecretError{Name: "token"}
+			}
+			if _, err := schedulerWith(t, f, o).Start(context.Background(), child); !errors.Is(err, runtime.ErrSecretHeld) {
+				t.Fatalf("started without its secret: %v", err)
+			}
+		},
+		runtime.HoldKindCapacity: func(t *testing.T, f conformance.RuntimeFixture, child domain.ID) {
+			f.Driver.(*waitDriver).Executor.OnRun = func(context.Context, extension.RunRequest) (extension.RunHandle, error) {
+				return nil, &extension.NoCapacityError{Executor: true}
+			}
+			if _, err := f.Driver.Start(child); !errors.Is(err, runtime.ErrExecutorCapacity) {
+				t.Fatalf("started without capacity: %v", err)
+			}
+		},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			o := childOptions()
+			o.MaxAttempts = 1 // so a failure would be for good
+			f := waitFixture(t, "reopen", o)
+			parent, child := askChild(t, f, "held")
+			hold(t, f, child)
+			if h, held := holdOf(t, f, child); !held || h.Kind != kind {
+				t.Fatalf("the child's hold = %+v (%v), want %s", h, held, kind)
+			}
+			if news := failureNews(t, f, parent); len(news) != 0 {
+				t.Fatalf("the parent heard that a held child failed: %+v", news)
+			}
+		})
+	}
+}
+
+// Standing child Work has no retries: its next input is its next attempt. So a
+// failure is for good only while nothing is queued for it.
+func TestAStandingChildThatFailsTellsItsParentUnlessItGoesOn(t *testing.T) {
+	f := waitFixture(t, "reopen", childOptions())
+	driver := f.Driver.(*waitDriver)
+	parent, child := askChild(t, f, "standing")
+	options := driver.Options
+	options.WorkKinds = map[string]runtime.WorkKindPolicy{"fixture.child": {Standing: true}}
+	driver.Scheduler = schedulerWith(t, f, options)
+	control, err := runtime.NewControl(f.Store, f.Clock.Now, driver.Router, driver.Scheduler, runtime.CausalLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := f.Driver.Start(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, _, err := control.SubmitEvent(context.Background(), runtime.ManualEvent{ScopeID: "routing-scope", WorkID: child, Type: "operator.reply", DeliveryID: "meanwhile"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRoute(t, f.Driver, e.Event.ID)
+	if err = driver.Fail(ref); err != nil {
+		t.Fatal(err)
+	}
+	if news := failureNews(t, f, parent); len(news) != 0 {
+		t.Fatalf("the parent heard of a failure that is followed at once: %+v", news)
+	}
+	failChild(t, f, child, extension.Result{})
+	if news := failureNews(t, f, parent); len(news) != 1 {
+		t.Fatalf("the parent was told %d times, want once", len(news))
+	}
+}
+
+// A child with retries left that won't get one has failed as much as one whose
+// retries are spent, so the parent hears it then: an operator skipped the retry
+// that was due, or the causal limits refused the Event of a run's time limit,
+// which leaves the run failed with no retry armed.
+func TestAChildWhoseRetryWontComeTellsItsParent(t *testing.T) {
+	ctx := context.Background()
+	told := func(t *testing.T, f conformance.RuntimeFixture, parent domain.ID, want int, when string) {
+		t.Helper()
+		if news := failureNews(t, f, parent); len(news) != want {
+			t.Fatalf("%s: the parent was told %d times, want %d", when, len(news), want)
+		}
+	}
+	t.Run("skipped", func(t *testing.T) {
+		f := waitFixture(t, "reopen", childOptions())
+		parent, child := askChild(t, f, "skipped")
+		driver := f.Driver.(*waitDriver)
+		failChild(t, f, child, extension.Result{})
+		state, err := driver.Scheduler.RetryStatus(ctx, child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Clock.Advance(state.EligibleAt.Sub(f.Clock.Now()))
+		if _, err = driver.Timers.Due(ctx, 10); err != nil {
+			t.Fatal(err)
+		}
+		told(t, f, parent, 0, "due")
+		control, err := runtime.NewControl(f.Store, f.Clock.Now, driver.Router, driver.Scheduler, runtime.CausalLimits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = control.SkipEvent(ctx, state.RetryEventID, "not now", "skip"); err != nil {
+			t.Fatal(err)
+		}
+		told(t, f, parent, 1, "skipped")
+	})
+	t.Run("timed out", func(t *testing.T) {
+		o := childOptions()
+		o.PerMinute = 2
+		f := waitFixture(t, "reopen", o)
+		parent, child := askChild(t, f, "late")
+		options := f.Driver.(*waitDriver).Options
+		options.Timeout = 30 * time.Second
+		scheduler := schedulerWith(t, f, options)
+		attempt, err := scheduler.Start(ctx, child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Clock.Advance(30 * time.Second)
+		spend(t, f, attempt.Request.Trigger.ID, 1) // asking for the child was the other
+		polled, err := scheduler.Poll(ctx, f.Driver.(*waitDriver).Timers, 10)
+		if err != nil || len(polled.Timers) != 1 || !polled.Timers[0].Rejected {
+			t.Fatalf("the time limit's Event was not refused: %+v %v", polled.Timers, err)
+		}
+		told(t, f, parent, 1, "timed out")
+	})
+}
+
+// What went wrong with a child is told in the child's words, so erasing the
+// child takes them out of its parent's Events too.
+func TestErasingAChildTakesItsFailureFromItsParent(t *testing.T) {
+	ctx := context.Background()
+	f := waitFixture(t, "reopen", childOptions())
+	driver := f.Driver.(*waitDriver)
+	parent, child := askChild(t, f, "erased")
+	failChild(t, f, child, extension.Result{Outcome: domain.Outcome{Summary: erasedWord}, Permanent: true})
+	news := failureNews(t, f, parent)
+	if len(news) != 1 || !strings.Contains(string(news[0].Event.Data.Data), erasedWord) {
+		t.Fatalf("the parent was not told what went wrong: %+v", news)
+	}
+	requireRoute(t, f.Driver, news[0].Event.ID)
+	if err := driver.Cancel(child); err != nil {
+		t.Fatal(err)
+	}
+	ended, _ := childEnded(t, f, child)
+	requireRoute(t, f.Driver, ended.Event.ID)
+	if _, err := driver.Scheduler.RequestErasure(ctx, child, eraser, true, func(storage.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := driver.Scheduler.Erase(ctx, child); err != nil || done.DoneAt.IsZero() {
+		t.Fatalf("the erasure isn't done: %+v %v", done, err)
+	}
+	routingRead(t, f, func(tx storage.Tx) error {
+		all, err := tx.WorkEvents(parent, 0, 0)
+		for _, a := range all {
+			if strings.Contains(string(a.Event.Data.Data), erasedWord) {
+				t.Errorf("%s still says what the erased child did", a.Event.Type)
+			}
+		}
+		return err
+	})
+}
+
+// Negative controls: an attempt an operator cancelled didn't fail, and neither
+// a parent that has ended nor one that never asked is told anything.
+func TestNoParentHearsOfAFailureThatIsNotItsNews(t *testing.T) {
+	o := childOptions()
+	o.MaxAttempts = 1
+	t.Run("ended", func(t *testing.T) {
+		f := waitFixture(t, "reopen", o)
+		parent, child := askChild(t, f, "gone")
+		if err := f.Driver.(*waitDriver).Cancel(parent); err != nil {
+			t.Fatal(err)
+		}
+		failChild(t, f, child, extension.Result{})
+		if news := failureNews(t, f, parent); len(news) != 0 {
+			t.Fatalf("a parent that has ended was told: %+v", news)
+		}
+	})
+	t.Run("unasked", func(t *testing.T) {
+		f := waitFixture(t, "reopen", o)
+		driver := f.Driver.(*waitDriver)
+		parent := seedSchedulerWork(t, f, "operator-parent")
+		control, err := runtime.NewControl(f.Store, f.Clock.Now, driver.Router, driver.Scheduler, runtime.CausalLimits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		child, _, err := control.CreateWork(context.Background(), runtime.ManualWork{ScopeID: "routing-scope", ParentID: parent, Kind: "fixture.manual", Binding: "fixture", DeliveryID: "unasked"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		failChild(t, f, child.ID, extension.Result{})
+		if news := failureNews(t, f, parent); len(news) != 0 {
+			t.Fatalf("a parent that never asked was told: %+v", news)
+		}
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		f := waitFixture(t, "reopen", o)
+		driver := f.Driver.(*waitDriver)
+		parent, child := askChild(t, f, "stopped")
+		ref, err := f.Driver.Start(child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		control, err := runtime.NewControl(f.Store, f.Clock.Now, driver.Router, driver.Scheduler, runtime.CausalLimits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var revision domain.Revision
+		routingRead(t, f, func(tx storage.Tx) error {
+			x, err := tx.Execution(ref.ExecutionID)
+			revision = x.Revision
+			return err
+		})
+		if _, _, err = control.CancelExecution(context.Background(), ref.ExecutionID, revision, "", "stop"); err != nil {
+			t.Fatal(err)
+		}
+		if news := failureNews(t, f, parent); len(news) != 0 {
+			t.Fatalf("a parent was told that a cancelled run failed: %+v", news)
+		}
 	})
 }

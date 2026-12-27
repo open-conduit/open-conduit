@@ -488,7 +488,7 @@ func TestProductionToolbeltGuidance(t *testing.T) {
 	got, err := h.belt.Guidance(ctx, h.token, "")
 	// The host's own guidance follows: the kinds of child Work the grant
 	// lets the execution ask for.
-	if err != nil || len(got) != 2 || got[0] != "Echo with fixture.echo." || !strings.Contains(got[1], "- `fixture.child`") || !strings.Contains(got[1], "`cancel_work`") || !strings.Contains(got[1], "`wait` is the last call of a turn: after it, every other call is refused. To hand a task over, call `create_work` first, then `wait`.") {
+	if err != nil || len(got) != 2 || got[0] != "Echo with fixture.echo." || !strings.Contains(got[1], "- `fixture.child`") || !strings.Contains(got[1], "`cancel_work`") || !strings.Contains(got[1], "If the other agent's run fails and won't be tried again by itself, the same `wait` resumes you with `core.work.child.failed`") || !strings.Contains(got[1], "`wait` is the last call of a turn: after it, every other call is refused. To hand a task over, call `create_work` first, then `wait`.") {
 		t.Fatalf("guidance = %q, %v", got, err)
 	}
 	if _, err = h.belt.Guidance(ctx, h.token, "execution/other"); !errors.Is(err, extension.ErrUnauthorized) {

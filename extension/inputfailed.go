@@ -20,6 +20,8 @@ func InputFailedNote(e domain.Event) string {
 		note += " Work you handed to another agent has ended, and this was its answer."
 	case domain.TypeChildReported:
 		note += " It was an answer from Work you handed to another agent."
+	case domain.TypeChildFailed:
+		note += " Work you handed to another agent has failed, and this said why."
 	}
 	return note
 }

@@ -111,7 +111,7 @@ func (c *Control) SkipEvent(ctx context.Context, event domain.ID, reason, key st
 			return e
 		}
 		if a.Event.Type == retryDueType {
-			if e = retrySkippedInTx(tx, a.Event); e != nil {
+			if e = retrySkippedInTx(tx, c.now(), a.Event); e != nil {
 				return e
 			}
 		}
@@ -121,8 +121,9 @@ func (c *Control) SkipEvent(ctx context.Context, event domain.ID, reason, key st
 }
 
 // retrySkippedInTx records that the retry due was for won't come: its Work
-// stays blocked with no time to be tried at, so nothing reads it as retrying.
-func retrySkippedInTx(tx storage.Tx, due domain.Event) error {
+// stays blocked with no time to be tried at, so nothing reads it as retrying,
+// and the Work that asked for it is told that it failed.
+func retrySkippedInTx(tx storage.Tx, now time.Time, due domain.Event) error {
 	state, err := retryState(tx, due.WorkID)
 	if errors.Is(err, storage.ErrNotFound) || err == nil && state.RetryEventID != due.ID {
 		return nil
@@ -131,7 +132,10 @@ func retrySkippedInTx(tx storage.Tx, due domain.Event) error {
 		return err
 	}
 	state.EligibleAt = time.Time{}
-	return putJSON(tx, retryNamespace, identity(string(due.WorkID)), state)
+	if err = putJSON(tx, retryNamespace, identity(string(due.WorkID)), state); err != nil {
+		return err
+	}
+	return childFailedInTx(tx, now, state.FailedExecutionID)
 }
 
 // copyID is the ID of the copy of event accepted under key (acceptCopyInTx).

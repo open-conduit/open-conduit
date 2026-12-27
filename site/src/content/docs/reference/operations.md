@@ -46,7 +46,7 @@ Emit a declared event for this Work.
 
 ### `create_work`
 
-Hand a task to another agent as child Work in this scope, of a kind your grant lists. When it ends you receive a core.work.child.ended event with its result, and when it answers but keeps working, a core.work.child.reported event with its result; wait for them, after this call, never before.
+Hand a task to another agent as child Work in this scope, of a kind your grant lists. When it ends you receive a core.work.child.ended event with its result, and when it answers but keeps working, a core.work.child.reported event with its result; if it fails and won't be tried again by itself, a wait for either ends with a core.work.child.failed event. Wait for them after this call, never before.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |

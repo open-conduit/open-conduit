@@ -17,6 +17,7 @@ func TestInputFailedNote(t *testing.T) {
 	for typ, want := range map[string]string{
 		domain.TypeChildEnded:    "Work you handed to another agent has ended",
 		domain.TypeChildReported: "an answer from Work you handed to another agent",
+		domain.TypeChildFailed:   "Work you handed to another agent has failed",
 		"github.comment.human":   "Don't wait for it",
 	} {
 		got := extension.InputFailedNote(event(typ))

@@ -474,6 +474,11 @@ func askGuidance(kinds []extension.WorkKind, cancel bool) string {
 	}
 	b.WriteString("\n\nTo ask, call `create_work` with the `kind` and the task as its `context`, for example `{\"kind\": \"" + kinds[0].Kind + "\", \"context\": {\"schema\": \"" + kinds[0].Kind + ".v1\", \"data\": {\"task\": \"…\"}}}`. Put everything the other agent needs in the task: it sees nothing else of your Work.\n\n")
 	b.WriteString("Don't wait in your turn for the answer. Call `wait` with `{\"match\": {\"types\": [\"" + domain.TypeChildEnded + "\", \"" + domain.TypeChildReported + "\"]}}` and end your turn. You are resumed with `" + domain.TypeChildEnded + "` when the other agent ends, with its `state` (`completed`, `failed` or `cancelled`), its `summary` and its `result`, which is its answer. A failed or cancelled agent has no result: say so rather than guess the answer. An agent that answers but keeps its Work open, because it still has follow-up to handle, sends `" + domain.TypeChildReported + "` instead, with its `result`: it is still working, and can report again or end later, so wait again if you need to hear more, or `cancel_work` it if you don't.\n\n")
+	b.WriteString("If the other agent's run fails and won't be tried again by itself, the same `wait` resumes you with `" + domain.TypeChildFailed + "`, with a `summary` of what went wrong. That isn't its end: somebody can still retry it, and you then hear its answer or its end as above. Don't just wait for that. Tell whoever is waiting on you that it failed, and do the task another way if you can")
+	if cancel {
+		b.WriteString(", with `cancel_work` first so it isn't done twice")
+	}
+	b.WriteString(".\n\n")
 	b.WriteString(waitOrderingRule + " Ask every agent you need, and make every reply, before you wait.")
 	if cancel {
 		b.WriteString("\n\nIf you no longer need an answer (you were resumed by something else and the task is moot), call `cancel_work` with the `work_id` `create_work` returned and a short `reason`. The other agent stops, and you still receive its end, in state `cancelled`. You can cancel only Work you asked for that hasn't ended.")

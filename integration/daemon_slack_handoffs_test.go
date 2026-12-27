@@ -15,13 +15,19 @@ import (
 	"github.com/open-conduit/open-conduit/extensions/slack/slacktest"
 )
 
-// handOffFront hands the thread's task on and waits for news of it, then asks
-// the person what the other agent couldn't find.
+// handOffFront hands the thread's task on and waits for news of it. Told that the
+// other agent failed, it says so and waits for news again. Else it asks the
+// person what the other agent couldn't find.
 const handOffFront = `set -e
 if [ ! -e "$HO_DIR/asked" ]; then
   : > "$HO_DIR/asked"
   os work create --kind support.task --request-id child > /dev/null
   os wait --type core.work.child.ended,core.work.child.reported --request-id news > /dev/null
+  exit 0
+fi
+if [ "$OS_TRIGGER_TYPE" = core.work.child.failed ]; then
+  os call slack.reply --data '{"text":"The specialist failed."}' --request-id failed > /dev/null
+  os wait --type core.work.child.ended,core.work.child.reported --request-id more > /dev/null
   exit 0
 fi
 os call slack.reply --data '{"text":"Which file is it in?"}' --request-id ask > /dev/null
@@ -192,15 +198,26 @@ func TestDaemonSlackAsksOnceTheHandOffHasReported(t *testing.T) {
 }
 
 // TestDaemonSlackSaysTheHandOffFailedUntilItIsRetried has the other agent fail
-// until its retries are spent, with nothing reported. The thread says so, and
-// a message written meanwhile is queued, as the conversation's agent waits for
-// the other's news alone. An operator's retry has the thread wait for the
-// hand-off again, and its answer reaches the conversation.
+// until its retries are spent, with nothing reported. The conversation's agent
+// hears of it once, though it waited only for the other's end or report, and
+// tells the person. The thread says so too, and a message written meanwhile is
+// queued, as that agent waits for the other's news alone again. An operator's
+// retry has the thread wait for the hand-off again, and its answer reaches the
+// conversation.
 func TestDaemonSlackSaysTheHandOffFailedUntilItIsRetried(t *testing.T) {
 	d := newHandOffDrill(t, "busy", "broken")
 	d.shows("the hand-off", drillHandedOn)
 	d.remove("busy")
 	failed := handOffShown{"Hand-off failed", "The specialist error", "x"}
+	said := func() (n int) {
+		for _, m := range d.fake.AgentReplies("C0SUPPORT", d.root) {
+			if m.Text == "The specialist failed." {
+				n++
+			}
+		}
+		return n
+	}
+	d.until("the agent to say that the other failed", 60*time.Second, func() bool { return said() > 0 })
 	d.shows("the hand-off failed", failed)
 	child := d.specialist()
 	if runs := d.runsOf(child.ID); len(runs) != 2 {
@@ -216,8 +233,8 @@ func TestDaemonSlackSaysTheHandOffFailedUntilItIsRetried(t *testing.T) {
 	}
 	d.until("the message to be seen", 45*time.Second, reacted("eyes"))
 	d.settle()
-	if got := d.now(); got != failed {
-		t.Fatalf("written to: %+v", got)
+	if got := d.now(); got != failed || said() != 1 {
+		t.Fatalf("written to: %+v, and the agent said %d times that the other failed", got, said())
 	}
 
 	d.put("busy")
