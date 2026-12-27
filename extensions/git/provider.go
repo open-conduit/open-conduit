@@ -406,15 +406,21 @@ func (p *Provider) leases() ([]lease, error) {
 	return out, nil
 }
 
-func (p *Provider) checkout(ctx context.Context, cfg Config) (string, error) {
-	dir := cfg.Checkout
-	if !filepath.IsAbs(dir) {
-		if p.o.BaseDir == "" {
-			return "", fmt.Errorf("%w: relative checkout without a base directory", extension.ErrInvalid)
-		}
-		dir = filepath.Join(p.o.BaseDir, dir)
+// checkoutPath is where cfg's checkout is, a relative one from the base
+// directory.
+func (p *Provider) checkoutPath(cfg Config) string {
+	if filepath.IsAbs(cfg.Checkout) {
+		return filepath.Clean(cfg.Checkout)
 	}
-	top, err := p.toplevel(ctx, filepath.Clean(dir))
+	return filepath.Join(p.o.BaseDir, cfg.Checkout)
+}
+
+func (p *Provider) checkout(ctx context.Context, cfg Config) (string, error) {
+	dir := p.checkoutPath(cfg)
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("%w: relative checkout without a base directory", extension.ErrInvalid)
+	}
+	top, err := p.toplevel(ctx, dir)
 	if err != nil {
 		if notRepository(err) {
 			return "", fmt.Errorf("%w: checkout is not the root of a git work tree", extension.ErrInvalid)

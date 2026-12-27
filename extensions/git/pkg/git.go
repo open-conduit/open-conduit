@@ -44,7 +44,7 @@ func setting(field, typ, def string) protocol.SettingDecl {
 // Manifest declares the git resource type: its modes, that it names a
 // config's default mode and refuses a config a sandboxed binding can't use,
 // that it sweeps spare workspaces and finds out the newest version of the
-// repository, and the settings safe to show.
+// repository, the settings safe to show, and its offline doctor check.
 func Manifest() protocol.Manifest {
 	return protocol.Manifest{Protocol: []int{protocol.Version}, Name: Name, Version: Version, Title: "Git workspaces",
 		Summary: "Gives a binding's runs a git workspace: the checkout itself, a worktree per Work or per run, or a clone.",
@@ -62,7 +62,8 @@ func Manifest() protocol.Manifest {
 				setting("branch_template", protocol.SettingString, `"agent/work-{work}"`),
 				setting("sign", protocol.SettingBoolean, "false"),
 			},
-			Fields: git.ResourceFields()}}}}
+			Fields: git.ResourceFields()}},
+			Checks: []protocol.CheckDecl{{Name: Name, Offline: true}}}}
 }
 
 // provider creates the git provider on first use, once the host has named
@@ -197,7 +198,12 @@ func Build() *sdk.Extension {
 			}
 			return git.ValidateConfig(v.Config)
 		},
-		Providers: map[string]extension.ResourceProvider{git.Type: x}}
+		Providers: map[string]extension.ResourceProvider{git.Type: x},
+		CheckRuns: map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){
+			Name: func(ctx context.Context, _ *sdk.Host, c protocol.CheckRunParams) (protocol.CheckRunResult, error) {
+				return git.Check(ctx, c.Config), nil
+			},
+		}}
 }
 
 // Certification is the package's certification.json: resource configs and

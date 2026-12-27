@@ -311,6 +311,25 @@ func TestOfflineDoctorRunsPackageChecks(t *testing.T) {
 	if claude.Status != runtime.CheckFail || claude.Code != "claude_missing" || len(claude.Items) != 1 || !strings.Contains(claude.Items[0], "ops/agent") {
 		t.Fatalf("claude-code check offline: %+v", claude)
 	}
+	// git's own check names the scope, the binding and the folder of a
+	// checkout that isn't there (#1818), relative to the config file. The
+	// config is still valid, since it may be written for another machine.
+	withGit := []byte(`{"version": 1, "settings": {}, "connections": [], "scopes": [{"id": "ops", "name": "Operations",
+		"authorization": {"connections": [], "operations": ["read_context"], "read_scopes": []},
+		"bindings": [{"name": "run", "executor": "shell", "requires": {"toolbelt": "cli", "workspace": true}, "operations": ["read_context"], "secret_names": [], "config": {"command": "true"},
+			"resource": {"provider": "git", "config": {"checkout": "./nope", "mode": "work"}}}],
+		"routes": [{"name": "incoming", "handler": "manual", "binding": "run", "active_policy": "queue", "config": {}}], "secret_refs": {}}]}`)
+	dir := t.TempDir()
+	checks := map[string]runtime.Check{}
+	for _, c := range bootstrap.OfflineChecks(context.Background(), filepath.Join(dir, "config.json"), withGit) {
+		checks[c.Name] = c
+	}
+	if c := checks["config"]; c.Status != runtime.CheckOK {
+		t.Fatalf("config check of a checkout that isn't there: %+v", c)
+	}
+	if c := checks["git"]; c.Status != runtime.CheckFail || c.Code != "checkout_missing" || len(c.Items) != 1 || !strings.Contains(c.Items[0], "ops/run: checkout "+filepath.Join(dir, "nope")+" doesn't exist") {
+		t.Fatalf("git check offline: %+v", c)
+	}
 }
 
 // TestModeWarnings: offline, a claude-code binding whose git resource sets a
