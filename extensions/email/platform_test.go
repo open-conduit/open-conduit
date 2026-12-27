@@ -114,6 +114,7 @@ func TestTheRulesHoldOnAPlatform(t *testing.T) {
 		{"a forged Authentication-Results", emailtest.Mail{Raw: raw("p3", "Authentication-Results: mx.platform.example; dkim=pass header.d=customer.example")}, ReasonUnverified},
 		{"an automatic answer", emailtest.Mail{DKIM: "customer.example", Raw: raw("p4", "Auto-Submitted: auto-replied")}, ReasonAutomatic},
 		{"a bounce, by its envelope", emailtest.Mail{MailFrom: "-", DKIM: "customer.example", Raw: raw("p5")}, ReasonBounce},
+		{"an out-of-office reply, whose envelope is a bounce's", emailtest.Mail{MailFrom: "-", DKIM: "customer.example", Raw: raw("p9", "Auto-Submitted: auto-replied (vacation)")}, ReasonAutomatic},
 		{"the entry's own", emailtest.Mail{DKIM: "acme.example", Raw: raw("p6", "From: "+support)}, ReasonOwn},
 		{"a blind copy", emailtest.Mail{DKIM: "customer.example", Raw: raw("p7", "To: somebody@third.example")}, ReasonNotAddressed},
 		{"to an address forwarded to it", emailtest.Mail{DKIM: "customer.example", Raw: raw("p8", "To: help@old-brand.example")}, ""},

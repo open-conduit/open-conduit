@@ -36,7 +36,8 @@ A message starts Work, or wakes it, only if all of these hold.
 Each is checked as the message arrives, and the first to fail is the reason it wasn't heard.
 
 1. It isn't from one of the entry's own addresses.
-2. It isn't a bounce or a report: its return path isn't empty, and it isn't a `multipart/report`.
+2. It isn't a bounce or a report: it isn't a `multipart/report`, and its return path isn't empty.
+   Out-of-office replies have an empty return path too, so a message that also fails rule 3 is recorded as `automatic`.
 3. It doesn't say a system sent it: no `Auto-Submitted` but `no`, no `Precedence` of `bulk`, `junk` or `auto_reply`, and none of the older headers automatic replies carry.
 4. It didn't come through a mailing list (`List-Id`, `List-Post`, `List-Unsubscribe`, `Precedence: list`), unless `admit.lists` is on.
 5. Its headers say one thing: one `From`, naming one address, and no field twice that a message has once.

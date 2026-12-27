@@ -69,6 +69,9 @@ func TestWhatIsNotHeard(t *testing.T) {
 		{"Exchange's out of office", signed(raw("d5", "X-Auto-Response-Suppress: All")), ReasonAutomatic, TypeMessageAuto},
 		{"a null return path", signed(raw("d6", "Return-Path: <>")), ReasonBounce, TypeMessageAuto},
 		{"a delivery report", signed(raw("d7", "Content-Type: multipart/report; boundary=x")), ReasonBounce, TypeMessageAuto},
+		// As Gmail sent a bounce and Fastmail an out-of-office reply.
+		{"a delivery report that says it is automatic", signed(raw("d10", "Return-Path: <>", "Auto-Submitted: auto-replied", "Content-Type: multipart/report; boundary=x")), ReasonBounce, TypeMessageAuto},
+		{"an out-of-office reply with a null return path", signed(raw("d11", "Return-Path: <>", "Auto-Submitted: auto-replied (vacation)")), ReasonAutomatic, TypeMessageAuto},
 		{"a mailing list", signed(raw("d8", "List-Id: <all.customer.example>")), ReasonList, TypeMessageAuto},
 		{"a list by its precedence", signed(raw("d9", "Precedence: list")), ReasonList, TypeMessageAuto},
 

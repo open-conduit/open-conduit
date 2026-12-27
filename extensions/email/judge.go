@@ -138,16 +138,19 @@ func (p parsed) field(name string) string { return clean(p.header.Get(name), 200
 
 // bounce says why a message is a report about another, "" when it isn't.
 func bounce(p parsed, returnPath *string) string {
+	if t, _, _ := p.header.ContentType(); strings.EqualFold(t, "multipart/report") {
+		return "it is a delivery report"
+	}
 	if returnPath == nil && p.header.Has("Return-Path") {
 		// The server that delivered the message put its own on top.
 		v := p.field("Return-Path")
 		returnPath = &v
 	}
-	if returnPath != nil && strings.Trim(*returnPath, "<> \t") == "" {
+	// An out-of-office reply has an empty return path too, so that nothing
+	// answers it (Fastmail's does). Called a bounce, it would tell an operator
+	// that the agent's mail isn't arriving, so what its headers say goes first.
+	if returnPath != nil && strings.Trim(*returnPath, "<> \t") == "" && automatic(p) == "" {
 		return "its return path is empty, as a bounce's is"
-	}
-	if t, _, _ := p.header.ContentType(); strings.EqualFold(t, "multipart/report") {
-		return "it is a delivery report"
 	}
 	return ""
 }
