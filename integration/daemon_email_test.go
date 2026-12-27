@@ -3,7 +3,9 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,8 +18,12 @@ import (
 )
 
 // emailClaude is supportClaude with email's operations: each segment answers
-// the thread and waits on it.
-var emailClaude = strings.NewReplacer("slack.context", "email.context", "slack.reply", "email.reply", "slack.message.human", "email.message.human").Replace(supportClaude)
+// the thread, reads it, and waits on it, unless the file "ends-in" holds a
+// state other than "help".
+var emailClaude = strings.NewReplacer("slack.context", "email.context", "slack.reply", "email.reply", "slack.message.human", "email.message.human",
+	`  '{"jsonrpc":"2.0","id":4,`, `  '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"call","arguments":{"operation":"email.thread","input":{}}}}' \
+  '{"jsonrpc":"2.0","id":4,`,
+	"  | env OS_ENDPOINT", `  | if [ "$state" = help ]; then cat; else grep -v '"name":"wait"'; fi | env OS_ENDPOINT`).Replace(supportClaude)
 
 // emailDesk is a drill whose config is what `init email` writes for
 // support@acme.example, with the fake Claude Code for its agent.
@@ -208,6 +214,145 @@ func TestDaemonEmailConversation(t *testing.T) {
 		t.Fatalf("after the restart the reply went to %s, not %s", again.ID, w.ID)
 	}
 	inbox(3)
+}
+
+// TestDaemonEmailAnEndedThreadIsAnsweredAgain (#1959) is somebody who writes once
+// more in a thread whose conversation is over, on the composed daemon over a
+// real IMAP and a real SMTP server: they said that was all, or an operator
+// cancelled the Work. An automatic reply starts nothing there. Their question
+// starts new Work, linked to the old, whose agent reads what came before, answers
+// in the same conversation of their mail client and hears what they write next.
+// All of it stays with the thread's own agent, though another's route comes
+// first.
+func TestDaemonEmailAnEndedThreadIsAnsweredAgain(t *testing.T) {
+	const support, sales, ana = "support@acme.example", "sales@acme.example", "ana@customer.example"
+	d := newEmailDesk(t)
+	set := func(at string, v any) {
+		t.Helper()
+		b, _ := json.Marshal(v)
+		d.o.must(nil, "config", "set", at, string(b))
+	}
+	var agent map[string]any
+	d.o.must(&agent, "config", "get", "/scopes/email/bindings/agent")
+	agent["name"] = "sales"
+	set("/scopes/email/bindings/-", agent)
+	set("/scopes/email/extensions/email/config/addresses", []string{support, sales})
+	route := func(name, binding, address string) map[string]any {
+		return map[string]any{"name": name, "handler": "email", "binding": binding, "active_policy": "inject", "config": map[string]any{"addresses": []string{address}}}
+	}
+	set("/scopes/email/routes", []any{route("sales", "sales", sales), route("support", "agent", support)})
+	d.run()
+	mail, err := d.mail.Dial(ana)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mail.Close()
+	endsIn := func(state string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(d.root, "ends-in"), []byte(state), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	works := func() []client.Work {
+		t.Helper()
+		page, err := d.c.Works(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page.Items
+	}
+	turns := 0
+	// writes has ana send m in the nth conversation of her mail client, and is
+	// the Work that took it, once a turn has left that in state, and the answer.
+	writes := func(n int, m emailtest.Message, state string) (w client.Work, answer emailtest.Message) {
+		t.Helper()
+		if err := mail.Send(m); err != nil {
+			t.Fatal(err)
+		}
+		turns++
+		d.until("an answer to "+m.MessageID, 60*time.Second, func() bool {
+			threads, err := mail.Conversations()
+			if err != nil || len(threads) != n || d.segments() != turns {
+				return false
+			}
+			answer = threads[n-1][len(threads[n-1])-1]
+			events, err := d.c.Events(context.Background(), url.Values{"type": {"email.message.human"}})
+			if err != nil {
+				return false
+			}
+			i := slices.IndexFunc(events.Items, func(e client.Event) bool {
+				return strings.Contains(string(e.Data.Data), `"message_id":"`+m.MessageID+`"`)
+			})
+			if i < 0 {
+				return false
+			}
+			w, err = d.c.Work(context.Background(), events.Items[i].RoutedWorkID)
+			return err == nil && w.State == state && strings.Contains(answer.Plain, fmt.Sprintf("Answer %d", turns))
+		})
+		if out := readFile(t, filepath.Join(d.root, fmt.Sprintf("mcp-out-%d", turns))); strings.Contains(out, `"isError":true`) {
+			t.Fatalf("the toolbelt refused turn %d:\n%s", turns, out)
+		}
+		for _, x := range d.executions(w.ID) {
+			if x.ExecutorBinding != "agent" {
+				t.Fatalf("%s went to %s", m.MessageID, x.ExecutorBinding)
+			}
+		}
+		return w, answer
+	}
+	for i, how := range []string{"finished", "cancelled"} {
+		id := func(name string) string { return how + "-" + name + "@customer.example" }
+		endsIn("help")
+		old, answer := writes(i+1, emailtest.Message{From: ana, To: []string{support}, Subject: how, MessageID: id("first"), Plain: "What is 12 times 12?"}, "waiting")
+		if how == "finished" {
+			endsIn("finished")
+			old, answer = writes(i+1, emailtest.Answer(answer, ana, id("thanks"), "Thanks, that's all I needed."), "completed")
+		} else {
+			if _, err := d.c.CancelWork(context.Background(), old.ID, old.Revision, "not needed", "cancel"); err != nil {
+				t.Fatal(err)
+			}
+			d.until("the Work to be cancelled", 30*time.Second, func() bool {
+				w, err := d.c.Work(context.Background(), old.ID)
+				return err == nil && w.State == "cancelled"
+			})
+		}
+
+		away := emailtest.Answer(answer, ana, id("away"), "I'm away.")
+		away.AutoSubmitted = "auto-replied"
+		if err := d.mail.Deliver(support, ana, "dkim=pass header.d=customer.example; spf=pass smtp.mailfrom="+ana, emailtest.Write(away)); err != nil {
+			t.Fatal(err)
+		}
+		d.until("the automatic reply to be taken in", 45*time.Second, func() bool {
+			return strings.Contains(d.doctor("email"), fmt.Sprintf("%d not heard, automatic", i+1))
+		})
+		d.settle()
+		if n := len(works()); n != 2*i+1 || d.segments() != turns {
+			t.Fatalf("%s: an automatic reply left %d Work and %d turns, want %d and %d", how, n, d.segments(), 2*i+1, turns)
+		}
+
+		endsIn("help")
+		next, answer := writes(i+1, emailtest.Answer(answer, ana, id("again"), "One more thing: what is 13 times 13?"), "waiting")
+		if next.ID == old.ID || next.Kind != old.Kind || len(works()) != 2*i+2 || !slices.Equal(answer.InReplyTo, []string{id("again")}) {
+			t.Fatalf("%s: the question went to %+v, which answered %v", how, next, answer.InReplyTo)
+		}
+		made, err := d.c.Events(context.Background(), url.Values{"type": {"core.work.created"}, "work_id": {next.ID}})
+		if err != nil || len(made.Items) != 1 || !strings.Contains(string(made.Items[0].Data.Data), `"PredecessorID":"`+old.ID+`"`) {
+			t.Fatalf("%s: %s isn't linked to %s: %+v %v", how, next.ID, old.ID, made.Items, err)
+		}
+		// The automatic reply is in the thread alone: her client quotes the rest.
+		if read := readFile(t, filepath.Join(d.root, fmt.Sprintf("mcp-out-%d", turns))); !strings.Contains(read, "What is 12 times 12?") || !strings.Contains(read, "I'm away.") {
+			t.Fatalf("%s: the new agent doesn't read what came before:\n%s", how, read)
+		}
+
+		// Without a wait, each later message starts an attempt of its own, on the
+		// binding of whichever route takes it.
+		endsIn("done")
+		for _, name := range []string{"more", "last"} {
+			var w client.Work
+			if w, answer = writes(i+1, emailtest.Answer(answer, ana, id(name), "And one more?"), "ready"); w.ID != next.ID {
+				t.Fatalf("%s: what followed went to %s, not %s", how, w.ID, next.ID)
+			}
+		}
+	}
 }
 
 // TestDaemonEmailOnAPlatform is the same over a hosted platform's own mail

@@ -146,7 +146,7 @@ func (x *Extension) bind(ctx context.Context, a extension.Authority) (*bound, er
 		return nil, err
 	}
 	for _, k := range w.CorrelationKeys {
-		thread, ok := ParseThreadKey(k.ExternalID)
+		thread, ok := ParseOwnedKey(k.ExternalID)
 		if !ok {
 			continue
 		}

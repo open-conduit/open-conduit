@@ -40,9 +40,10 @@ func (x *Extension) EraseWork(ctx context.Context, e extension.WorkErasure) ([]d
 	for _, source := range e.Sources(configured...) {
 		var threads []string
 		for _, k := range e.Keys {
-			if id, ok := ParseThreadKey(k.ExternalID); ok && k.Source == source {
+			if id, ok := ParseOwnedKey(k.ExternalID); ok && k.Source == source {
 				threads = append(threads, id)
-				eventsOn = append(eventsOn, k)
+				// The key the thread's Events carry, whichever the Work holds.
+				eventsOn = append(eventsOn, domain.CorrelationKey{Source: source, ExternalID: ThreadKey(id)})
 			}
 		}
 		// The threads it began (email.send) are under none of its keys.

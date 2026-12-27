@@ -28,7 +28,17 @@ The first of these that holds:
 
 A thread is remembered for 180 days after its last message.
 A later answer still finds its Work when it names the thread's first message, as mail clients do.
-As for any Work, a message in the thread of Work that has completed is recorded and starts nothing.
+
+### After a conversation ends
+
+**A message that is [heard](#who-is-heard) opens a new conversation in the same thread**, whether the last one finished, failed or was cancelled.
+Nobody mentions an agent in an email, so any heard message does, even a "thanks".
+What isn't heard, such as an automatic reply, opens nothing.
+
+- **It succeeds the Work that ended**, with none of that Work's session, context or grants.
+  Its agent reads the thread with `email.thread`, as far back as `history_hours` keeps mail, and hears what is written there next.
+- **It stays on the route the last one began on**, whichever of the entry's addresses the message was sent to.
+  If the config no longer has that route, the address chooses one, as for a new thread.
 
 ## Who is heard
 

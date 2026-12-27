@@ -105,6 +105,32 @@ func TestEraseWork(t *testing.T) {
 	}
 }
 
+// Work opened in a thread whose conversation had ended doesn't hold the thread's
+// own key. What it was written goes all the same, before it has answered, and
+// the key its Events carry is named to the host.
+func TestEraseWorkOpenedInAnEndedThread(t *testing.T) {
+	const word, ns, id = "zanzibar", "email/gone", "0123456789abcdef0123456789abcdef"
+	ctx, b := context.Background(), newBook(ns)
+	store := &conformance.Records{Events: map[string]domain.AcceptedEvent{"message/m-ours": {Routed: true, RoutedWorkID: "work", Erased: &domain.Erasure{}}}}
+	x := New()
+	if err := x.Start(ctx, inproc.Host{Store: store}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, storage.Guard{}, func(tx storage.Tx) error {
+		return b.add(tx, record{MessagePayload: MessagePayload{Message: "m-ours", Thread: id, Subject: word, Text: word, Heard: true}}, false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	held := domain.CorrelationKey{Source: ns, ExternalID: ReopenedKey(id, "m-0123456789abcdef01234567")}
+	keys, err := x.EraseWork(ctx, extension.WorkErasure{Work: "work", Keys: []domain.CorrelationKey{held}})
+	if want := []domain.CorrelationKey{{Source: ns, ExternalID: ThreadKey(id)}}; err != nil || !reflect.DeepEqual(keys, want) {
+		t.Fatalf("Events are on %v %v, want %v", keys, err, want)
+	}
+	if got := store.Saying(word); len(got) > 0 {
+		t.Fatalf("still said %q", got)
+	}
+}
+
 // A message of the thread that the host has no Event of is waited for while the
 // host may yet take it, as it may be the Work's. One it never will goes at
 // once, whatever the reason, or the erasure would never be done.
