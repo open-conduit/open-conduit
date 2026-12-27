@@ -4,6 +4,7 @@
 package runview
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -109,6 +110,33 @@ func Outcome(r client.Run) string {
 		return r.Outcome.Kind
 	}
 	return r.Outcome.Kind + ": " + plain(r.Outcome.Summary)
+}
+
+// Answer is what a turn hands back to the person who gave the task: its
+// result, else the write-up for the operator an agent may end its turn with.
+// It is as the agent wrote it, so print each of its lines through Printable.
+func Answer(r client.Run) string {
+	if r.Outcome == nil || r.Outcome.Data == nil {
+		return ""
+	}
+	data := r.Outcome.Data
+	if turn, _ := domain.TurnOf(&domain.Outcome{Data: domain.Payload{Schema: data.Schema, Data: data.Data}}); turn.HasResult() {
+		var text string
+		var b bytes.Buffer
+		if json.Unmarshal(turn.Result, &text) != nil && json.Indent(&b, turn.Result, "", "  ") == nil {
+			text = string(client.PlainJSON(b.Bytes()))
+		}
+		if text = strings.TrimSpace(text); text != "" {
+			return text
+		}
+	}
+	var end struct {
+		Report string `json:"report"`
+	}
+	if json.Unmarshal(data.Data, &end) != nil {
+		return ""
+	}
+	return strings.TrimSpace(end.Report)
 }
 
 // TurnTimeLimit is the outcome of a run whose turn ended at its time limit

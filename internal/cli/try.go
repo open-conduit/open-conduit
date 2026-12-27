@@ -558,7 +558,7 @@ func (w *follower) stands(ctx context.Context, last client.Run) error {
 	}
 	w.said = key
 	fmt.Fprintf(w.o.out, "\n%s\n", strings.TrimSpace(say))
-	if answer := turnAnswer(last); done && answer != "" {
+	if answer := runview.Answer(last); done && answer != "" {
 		fmt.Fprintln(w.o.out)
 		for _, line := range strings.Split(answer, "\n") {
 			w.printLine(line)
@@ -569,32 +569,6 @@ func (w *follower) stands(ctx context.Context, last client.Run) error {
 		w.next(result)
 	}
 	return nil
-}
-
-// turnAnswer is what a turn hands back to the person who gave the task: its
-// result, else the write-up for the operator an agent may end its turn with.
-func turnAnswer(r client.Run) string {
-	if r.Outcome == nil || r.Outcome.Data == nil {
-		return ""
-	}
-	data := r.Outcome.Data
-	if turn, _ := domain.TurnOf(&domain.Outcome{Data: domain.Payload{Schema: data.Schema, Data: data.Data}}); turn.HasResult() {
-		var text string
-		var b bytes.Buffer
-		if json.Unmarshal(turn.Result, &text) != nil && json.Indent(&b, turn.Result, "", "  ") == nil {
-			text = string(client.PlainJSON(b.Bytes()))
-		}
-		if text = strings.TrimSpace(text); text != "" {
-			return text
-		}
-	}
-	var end struct {
-		Report string `json:"report"`
-	}
-	if json.Unmarshal(data.Data, &end) != nil {
-		return ""
-	}
-	return strings.TrimSpace(end.Report)
 }
 
 // waits says what the parked Work waits for, with the Wait's ID.

@@ -12,6 +12,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/open-conduit/open-conduit/client"
 )
 
@@ -300,5 +302,111 @@ func TestShownTextIsPlain(t *testing.T) {
 	panel := PanelText([]client.Panel{{Title: "T\x1b[2J", Sections: []client.PanelSection{{Text: "a\x1b]0;x\x07b", Table: &client.PanelTable{Columns: []string{"c"}, Rows: [][]string{{"\x1b[2Jv"}}}}}}}, nil)
 	if strings.Contains(panel, "\x1b[2J") || strings.Contains(panel, "\x1b]0") || !strings.Contains(panel, "ab") {
 		t.Fatalf("panel: %q", panel)
+	}
+}
+
+// answered is a finished turn that ended with data, on a Work of its own.
+func answered(id, data string) client.Run {
+	r := run(id, "completed", id, 1, "1")
+	r.Outcome.Summary, r.Outcome.Data = "Counted the bees", &client.Payload{Schema: "core.turn.v1", Data: []byte(data)}
+	return r
+}
+
+// openDetail opens the detail of a source's only run on a screen of a size.
+func openDetail(t *testing.T, src Source, width, height int) tea.Model {
+	t.Helper()
+	var m tea.Model = New(src, time.Hour)
+	m, _ = m.Update(tea.WindowSizeMsg{Width: width, Height: height})
+	m = exec(t, m, m.(Model).fetch())
+	m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	return drain(t, m, cmd)
+}
+
+// A run's detail shows what the agent handed back, chosen as `open-conduit
+// try` chooses it, and says nothing of an answer when there is none.
+func TestDetailShowsTheAnswer(t *testing.T) {
+	for name, c := range map[string]struct{ data, want, not string }{
+		"a result":              {`{"result":"Two bees.\n\nBoth asleep."}`, "\n  Two bees.\n  \n  Both asleep.\n", "How I counted"},
+		"a result and a report": {`{"result":"Two bees.","report":"How I counted."}`, "\n  Two bees.\n", "How I counted"},
+		"a report":              {`{"report":"How I counted."}`, "\n  How I counted.\n", "Two bees"},
+		"an object":             {`{"result":{"bees":2}}`, "\n  {\n    \"bees\": 2\n  }\n", "How I counted"},
+		"escapes":               {`{"result":"Two\u001b[2J bees."}`, "\n  Two bees.\n", "\x1b[2J"},
+		"neither":               {`{"status":"done"}`, "Run r1", "Answer"},
+	} {
+		view := openDetail(t, &fakeSource{runs: []client.Run{answered("r1", c.data)}}, 100, 60).View().Content
+		if !strings.Contains(view, c.want) || strings.Contains(view, c.not) || strings.Contains(view, "Answer") != (name != "neither") {
+			t.Errorf("%s:\n%s", name, view)
+		}
+	}
+}
+
+// An answer longer and wider than the terminal opens at its start, whatever
+// is above it, and scrolls to its end with no word cut off.
+func TestLongAnswerIsReadInFull(t *testing.T) {
+	const width, height = 60, 16
+	var words, paragraphs []string
+	for i := range 400 {
+		words = append(words, fmt.Sprintf("word%d", i))
+		if i%80 == 79 {
+			paragraphs = append(paragraphs, strings.Join(words[i-79:], " "))
+		}
+	}
+	data := fmt.Sprintf(`{"result":%q}`, strings.Join(paragraphs, "\n"))
+	src := &controlSource{fakeSource: fakeSource{runs: []client.Run{answered("r1", data)}}, work: client.Work{ID: "w-r1", State: "completed"},
+		workActions: []client.Action{{Provider: "p", ID: "again", Label: "Ask again"}}}
+	m := openDetail(t, src, width, height)
+	screenOf := func() []string {
+		lines := strings.Split(m.View().Content, "\n")
+		if len(lines) != height || !strings.Contains(lines[height-1], "esc back") || !strings.Contains(lines[height-3], "1 Ask again") {
+			t.Fatalf("%d lines, without the keys and actions under them:\n%s", len(lines), m.View().Content)
+		}
+		return lines
+	}
+	first := screenOf()
+	if ansi.Strip(first[0]) != "Answer" || !strings.HasPrefix(first[1], "  word0 word1 ") || !strings.Contains(m.View().Content, "more line(s) below") {
+		t.Fatalf("opens at:\n%s", m.View().Content)
+	}
+	var seen []string
+	for range 200 {
+		line := screenOf()[1]
+		if w := ansi.StringWidth(line); w > width {
+			t.Fatalf("a line of %d cells: %q", w, line)
+		}
+		if !strings.Contains(m.View().Content, "more line(s) below") {
+			break
+		}
+		seen = append(seen, strings.Fields(line)...)
+		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	// The last screen holds the rest, above the blank line's hint.
+	for _, line := range screenOf()[1 : height-4] {
+		seen = append(seen, strings.Fields(line)...)
+	}
+	if strings.Join(seen, " ") != strings.Join(words, " ") {
+		t.Fatalf("read %d words of %d: %q", len(seen), len(words), seen)
+	}
+	// It goes no further than its ends, so one key back moves it.
+	last := m.View().Content
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	if m.View().Content != last {
+		t.Fatalf("scrolled past the end:\n%s", m.View().Content)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	if m.View().Content == last {
+		t.Fatal("up from the end did not move")
+	}
+	for range 100 {
+		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	}
+	if !strings.HasPrefix(m.View().Content, "Run r1\n") {
+		t.Fatalf("top:\n%s", m.View().Content)
+	}
+	// Opened again, it is back at the answer.
+	m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = drain(t, m, cmd)
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = drain(t, m, cmd)
+	if got := screenOf(); got[1] != first[1] {
+		t.Fatalf("reopened at:\n%s", m.View().Content)
 	}
 }
