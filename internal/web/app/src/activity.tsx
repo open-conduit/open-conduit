@@ -85,6 +85,8 @@ export function ActivityLog({ turn, segment, latest, now }: Props) {
     const first = el.childElementCount === 0;
     window.ocRedraw(el, html);
     if (live && (atEnd || first)) el.scrollTop = el.scrollHeight;
+    // Its end is what the agent is doing now, so opening it shows that.
+    if (live && first) el.scrollIntoView({ block: "nearest" });
   }, [html, live]);
   useEffect(filter, [filter, html]);
 

@@ -88,8 +88,14 @@ export function WorkPage({ work }: { work: Detail }) {
     requestAnimationFrame(() => {
       const el = document.getElementById(`run-${keyOf(s)}`);
       el?.scrollIntoView({ block: "center" });
+      // Its activity, when open already, may reach past the page's end.
+      el?.querySelector(".acts")?.scrollIntoView({ block: "nearest" });
       el?.focus({ preventScroll: true });
     });
+  };
+  const openRun = (s: Span) => {
+    setOpen(keyOf(s));
+    jump(s.turn, s.segment);
   };
   // A link to one run opens it and shows it.
   useEffect(() => {
@@ -129,7 +135,7 @@ export function WorkPage({ work }: { work: Detail }) {
           <Sheet className="parts">
             <Asked work={work} now={now} />
             <Came work={work} now={now} />
-            <Now work={work} now={now} />
+            <Now work={work} now={now} onOpen={openRun} />
           </Sheet>
           {work.acting.map((p) => (
             <Sheet key={panelKey(p, work.asked)}>
@@ -182,7 +188,15 @@ export function WorkPage({ work }: { work: Detail }) {
 
 /** What happens next: what the Work is doing or waiting for, and what a
  * person can do about it. */
-function Now({ work, now }: { work: Detail; now: number }) {
+function Now({
+  work,
+  now,
+  onOpen,
+}: {
+  work: Detail;
+  now: number;
+  onOpen: (s: Span) => void;
+}) {
   const asks = work.extra.filter((a) => a.awaited);
   const last = work.runs.at(-1);
   const ended = last?.b ? `The last run ended ${ago(last.b, now)}.` : "";
@@ -292,7 +306,20 @@ function Now({ work, now }: { work: Detail; now: number }) {
     title = turn?.starting
       ? `An agent is ${startingOn(turn)}`
       : "An agent is working on it now";
-    body = last && <p className="muted">Started {ago(last.a, now)}.</p>;
+    body = last && (
+      <p className="muted">
+        Started {ago(last.a, now)}.{" "}
+        {turn && !turn.starting && !last.b && (
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => onOpen(last)}
+          >
+            View activity
+          </button>
+        )}
+      </p>
+    );
   } else if (work.wait) {
     const { said, types = [], due } = work.wait;
     title = said || "Waiting";

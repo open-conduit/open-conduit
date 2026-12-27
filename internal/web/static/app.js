@@ -274,8 +274,9 @@
   // ocRedraw replaces a region's contents with fresh HTML and reopens every
   // <details> the operator had open. A [data-key] names one; one without a
   // key (a "Show all lines") is named by its place inside the nearest keyed
-  // one. A row that was open and now sits in a new, closed group (a run of
-  // tool calls that grew into one) opens that group so it stays in sight.
+  // one. A row that was open and now sits in a closed group it wasn't in
+  // before (a tool call that folded once the next one started) opens that
+  // group so it stays in sight.
   function detailsKeys(root) {
     const keys = new Map();
     const seen = new Map();
@@ -289,17 +290,23 @@
     });
     return keys;
   }
+  function detailsAround(root, d) {
+    const around = [];
+    for (let p = d.parentElement && d.parentElement.closest("details"); p && root.contains(p); p = p.parentElement && p.parentElement.closest("details")) around.push(p);
+    return around;
+  }
   window.ocRedraw = (root, html) => {
-    const before = detailsKeys(root);
-    const open = new Set();
-    const known = new Set(before.values());
-    before.forEach((k, d) => { if (d.open) open.add(k); });
+    // Each open one, with the keys of those it was in.
+    const open = new Map();
+    detailsKeys(root).forEach((k, d) => {
+      if (d.open) open.set(k, new Set(detailsAround(root, d).map((p) => p.dataset.key)));
+    });
     root.innerHTML = html;
     detailsKeys(root).forEach((k, d) => {
       if (!open.has(k)) return;
       d.open = true;
-      for (let p = d.parentElement && d.parentElement.closest("details"); p && root.contains(p); p = p.parentElement && p.parentElement.closest("details")) {
-        if (p.dataset.key && known.has(p.dataset.key)) break;
+      for (const p of detailsAround(root, d)) {
+        if (p.dataset.key && open.get(k).has(p.dataset.key)) break;
         p.open = true;
       }
     });

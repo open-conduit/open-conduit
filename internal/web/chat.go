@@ -46,9 +46,9 @@ var chatFilters = []string{fMessages, fToolbelt, fTools, fSystem}
 var filterNames = map[string]string{fMessages: "Messages", fToolbelt: "Toolbelt", fTools: "Tool calls", fSystem: "System"}
 
 // chatBlock is one block of the chat. Kind is prompt, agent, person,
-// thinking, sent, call, tool, tools (a group of tool calls), system (a run
-// of the session's own lines), orch (an orchestration rule: park, wake,
-// recovery, cancel) or note.
+// thinking, sent, call, tool, tools (a group of tool calls), rows (tool
+// calls shown one by one), system (a run of the session's own lines), orch
+// (an orchestration rule: park, wake, recovery, cancel) or note.
 type chatBlock struct {
 	Kind   string
 	Filter string
@@ -121,8 +121,8 @@ var coreOps = map[string]bool{"read_context": true, "emit": true, "wait": true, 
 const toolbeltServer = "open-conduit"
 
 // buildChat turns a conversation into chat blocks, with the run's parks,
-// wakes and recoveries placed by time.
-func buildChat(c conversation, run client.Run) chat {
+// wakes and recoveries placed by time. A live one is still being written.
+func buildChat(c conversation, run client.Run, live bool) chat {
 	ch := chat{Counts: map[string]int{}}
 	prompted := false
 	thoughts := map[string]int{}
@@ -177,7 +177,7 @@ func buildChat(c conversation, run client.Run) chat {
 		}
 	}
 	ch.orchestrate(run)
-	ch.group()
+	ch.group(live)
 	return ch
 }
 
@@ -310,26 +310,60 @@ func shortID(id string) string {
 }
 
 // group joins consecutive tool calls into one block and consecutive
-// system lines into one, and marks the first failure.
-func (ch *chat) group() {
-	var out []chatBlock
+// system lines into one, and marks the first failure. In a live chat the
+// calls still running and the last one made stay out of the fold, in rows
+// below it, so the page always says what the agent is doing.
+func (ch *chat) group(live bool) {
+	var joined []chatBlock
+	last := -1 // the block that ends with the chat's last call, when it folds
 	for _, b := range ch.Blocks {
-		n := len(out)
+		n := len(joined)
 		switch {
-		case b.Kind == "tool" && n > 0 && out[n-1].Kind == "tools":
-			out[n-1].Group = append(out[n-1].Group, *b.Tool)
+		case b.Kind == "tool" && n > 0 && joined[n-1].Kind == "tools":
+			joined[n-1].Group = append(joined[n-1].Group, *b.Tool)
 		case b.Kind == "tool":
-			// A group grows at its end, so its first call names it.
-			out = append(out, chatBlock{Kind: "tools", Filter: fTools, At: b.At, Key: "group-" + b.Tool.Key, Group: []chatTool{*b.Tool}})
-		case b.Kind == "system" && n > 0 && out[n-1].Kind == "system":
-			out[n-1].Lines = append(out[n-1].Lines, b.Lines...)
+			// A group grows at its end, so its first call names it, even
+			// while that call is in view below it.
+			joined = append(joined, chatBlock{Kind: "tools", Filter: fTools, At: b.At, Key: "group-" + b.Tool.Key, Group: []chatTool{*b.Tool}})
+			last = n
+		case b.Kind == "system" && n > 0 && joined[n-1].Kind == "system":
+			joined[n-1].Lines = append(joined[n-1].Lines, b.Lines...)
 		default:
+			joined = append(joined, b)
+			if b.Tool != nil {
+				last = -1
+			}
+		}
+	}
+	var out []chatBlock
+	for i, b := range joined {
+		if b.Kind != "tools" {
 			out = append(out, b)
+			continue
+		}
+		var folded, shown []chatTool
+		for j, t := range b.Group {
+			if live && (t.Running || i == last && j == len(b.Group)-1) {
+				shown = append(shown, t)
+			} else {
+				folded = append(folded, t)
+			}
+		}
+		if len(folded) < 3 {
+			// Fewer than three show as rows of their own.
+			b.Kind = "rows"
+			out = append(out, b)
+			continue
+		}
+		b.Group = folded
+		out = append(out, b)
+		if len(shown) > 0 {
+			out = append(out, chatBlock{Kind: "rows", Filter: fTools, At: shown[0].At, Group: shown})
 		}
 	}
 	for i := range out {
 		b := &out[i]
-		if b.Kind == "tools" {
+		if b.Kind == "tools" || b.Kind == "rows" {
 			counts := map[string]int{}
 			var order []string
 			for _, t := range b.Group {
@@ -346,10 +380,6 @@ func (ch *chat) group() {
 				parts[j] = name + " ×" + strconv.Itoa(counts[name])
 			}
 			b.Summary = strings.Join(parts, " · ")
-			if len(b.Group) < 3 {
-				// Fewer than three show as rows of their own.
-				b.Kind = "rows"
-			}
 		}
 		failed := b.Failed > 0 || (b.Tool != nil && b.Tool.Failed)
 		if failed {

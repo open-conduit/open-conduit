@@ -682,6 +682,8 @@
   overflow: auto;
   border-radius: var(--radius);
   background: var(--sunk);
+  /* Clear of the bars above and below the page. */
+  scroll-margin: 80px 0 calc(var(--status-h) + 12px);
 }
 .acts p {
   max-width: 80ch;

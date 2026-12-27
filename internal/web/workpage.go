@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -32,6 +33,9 @@ type activity struct {
 	Conv    *conversation
 	Chat    chat
 	Missing string
+	// AtEnd is that the run is going and its executor shows nothing until
+	// it ends.
+	AtEnd bool
 	// Lost says what the stretch wrote that wasn't kept, and why.
 	Lost string
 }
@@ -58,7 +62,7 @@ func (s *Server) activityOf(ctx context.Context, run client.Run, n int) activity
 		out, err = s.fetchOutput(ctx, run.ID, pickConversation, TranscriptTail)
 	}
 	if err != nil {
-		a.Missing = errText(err)
+		a.Missing, a.AtEnd = errText(err), errors.Is(err, errAtEnd)
 		return a
 	}
 	head, skipped, tail := out.Text, int64(0), ""
@@ -81,7 +85,7 @@ func (s *Server) activityOf(ctx context.Context, run client.Run, n int) activity
 		settle(c.Entries)
 	}
 	a.Live, a.Conv = out.Live, &c
-	a.Chat = buildChat(c, run)
+	a.Chat = buildChat(c, run, out.Live)
 	return a
 }
 
