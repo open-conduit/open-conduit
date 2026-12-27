@@ -10,12 +10,23 @@ import (
 	"testing"
 )
 
-// TestExtensionNew starts a package repository with `extension new`, built
+// TestScaffoldedRepositories runs the two tests that run a new package
+// repository's own `make check`, and with it the daemon that repository
+// builds, without the race detector. They are one test so that one of CI's
+// runners has both and builds that daemon once: a minute of processor time,
+// which on a runner each they both spent, and which the durations file,
+// measured on one machine, showed for only one of them (#1821).
+func TestScaffoldedRepositories(t *testing.T) {
+	t.Run("extension new", testExtensionNew)
+	t.Run("the first tutorial", testTutorialFirstExtension)
+}
+
+// testExtensionNew starts a package repository with `extension new`, built
 // against this checkout (--replace), and runs the repository's own `make
 // check` in it: formatting, vet, its sdktest and extensiontest tests, the
 // build, packaging and `extension check`. Nothing is fetched: the module
 // cache this checkout builds from already holds every dependency.
-func TestExtensionNew(t *testing.T) {
+func testExtensionNew(t *testing.T) {
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip("make is not installed")
 	}

@@ -20,7 +20,7 @@ const coreModule = "github.com/open-conduit/open-conduit"
 // (#1331). Go then fetches that version as it would from the module proxy,
 // here a directory that serves this checkout under the version the binary
 // was stamped with, and tidies, builds and vets the package.
-// TestExtensionNew runs the rest of the repository's make check.
+// TestScaffoldedRepositories runs the rest of the repository's make check.
 func TestExtensionNewRelease(t *testing.T) {
 	root, err := filepath.Abs("..")
 	if err != nil {

@@ -90,14 +90,14 @@ func shellFields(t *testing.T, line string) []string {
 	return out
 }
 
-// TestTutorialFirstExtension follows "Build your first extension" as a
+// testTutorialFirstExtension follows "Build your first extension" as a
 // reader would, so the tutorial can't rot: it starts the weather package
 // with `extension new` (built against this checkout), saves every file the
 // page shows over the scaffold's, and runs the repository's make check
 // (its sdktest and extensiontest tests, the build and `extension check`).
 // Then it installs the package beside a GitHub scope's config, runs the
 // page's `config set` commands on it and checks the result validates.
-func TestTutorialFirstExtension(t *testing.T) {
+func testTutorialFirstExtension(t *testing.T) {
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip("make is not installed")
 	}
