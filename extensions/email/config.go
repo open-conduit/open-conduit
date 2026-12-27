@@ -72,7 +72,7 @@ type ServerConfig struct {
 // IMAPConfig is the server mail is read from.
 type IMAPConfig struct {
 	ServerConfig
-	// Folder is the one folder read; default INBOX.
+	// Folder is the one folder mail is taken in from; default INBOX.
 	Folder string `json:"folder,omitempty"`
 	// Username is what IMAP signs in as, for a provider that has it differ
 	// from SMTP's; default the connection's.

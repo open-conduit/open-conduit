@@ -81,7 +81,7 @@ Attachments work as in Slack: a message shows only their names until the agent s
 
 The provider took it for spam, its run failed, or the message wasn't heard.
 
-**If it is in the mailbox's spam folder, nothing has read it, and `doctor` doesn't know of it.** Only the inbox is read. Mark the message as not spam: that moves it to the inbox, and the agent answers it from there. Expect this of a new mailbox. A new Gmail one did it to the first two conversations we started, though both were correctly signed, until we marked one as not spam. [Google says](https://support.google.com/mail/answer/1366858) that adding a sender to the mailbox's contacts keeps their mail out of spam.
+**If it is in the mailbox's spam folder, no agent sees it.** Only the inbox is read. `open-conduit doctor --check-secrets` warns when the spam folder has mail from the last week that the agent would have heard, with how many messages and who the latest says it is from. It never moves them. Mark the message as not spam: that moves it to the inbox, and the agent answers it from there. Expect this of a new mailbox. A new Gmail one did it to the first two conversations we started, though both were correctly signed, until we marked one as not spam. [Google says](https://support.google.com/mail/answer/1366858) that adding a sender to the mailbox's contacts keeps their mail out of spam.
 
 **If the run failed, the person isn't told unless you turn that on.** An agent that can't reach its model can't write to anyone, and nothing in a mailbox shows that the message arrived. Have the daemon answer instead, in the extension entry's `config`:
 

@@ -438,6 +438,12 @@ func (r *rig) check() (inproc.CheckResult, string) {
 	return c, strings.Join(c.Items, "\n")
 }
 
+// deepCheck is doctor's check of the entry with secrets checked.
+func (r *rig) deepCheck() (inproc.CheckResult, string) {
+	c := r.x.Checks()[1].Run(context.Background(), protocol.CheckConfig{})
+	return c, strings.Join(c.Items, "\n")
+}
+
 func contains(t *testing.T, what, text string, want ...string) {
 	t.Helper()
 	for _, w := range want {

@@ -126,6 +126,9 @@ func (e *entry) mailNotes(ctx context.Context, raise func(status, code string)) 
 		}
 	}
 	notes := []string{fmt.Sprintf("%s heard in the last 7 days", counted(heard, "message", "messages"))}
+	if _, ok := e.mail().(*mailbox); ok && heard == 0 {
+		notes[0] += " (doctor --check-secrets also looks in the mailbox's spam folder)"
+	}
 	for _, reason := range slices.SortedFunc(maps.Keys(by), func(a, b string) int {
 		if d := len(by[b]) - len(by[a]); d != 0 {
 			return d
@@ -161,8 +164,9 @@ func counted(n int, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
-// authCheck signs in to each entry's mail servers, or its platform, and says
-// when an entry hears anyone at all on a binding with nothing around it.
+// authCheck signs in to each entry's mail servers, or its platform. It says
+// when mail the entry would hear is in the mailbox's spam folder, and when an
+// entry hears anyone at all on a binding with nothing around it.
 func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResult {
 	check := inproc.CheckResult{Name: Type + "_auth", Status: inproc.CheckOK, Code: "verified"}
 	raise := raiser(&check)
@@ -171,6 +175,8 @@ func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inp
 		check.Status, check.Code, check.Detail = inproc.CheckInfo, "not_configured", "no email entries are configured"
 		return check
 	}
+	looking, done := context.WithTimeout(ctx, spamTime)
+	defer done()
 	for _, e := range entries {
 		limited, cancel := context.WithTimeout(ctx, 30*time.Second)
 		said, err := e.mail().check(limited)
@@ -179,6 +185,10 @@ func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inp
 			var code string
 			code, said = failure(err)
 			raise(inproc.CheckFail, code)
+		} else if m, ok := e.mail().(*mailbox); ok {
+			if note := m.spamNote(looking, e.settings(), x.now(), raise); note != "" {
+				said += "; " + note
+			}
 		}
 		if e.settings().AdmitsAnyone() {
 			if open := inproc.Unconfined(cfg, string(e.scope), Type); len(open) > 0 {

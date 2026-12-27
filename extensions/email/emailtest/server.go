@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,7 +46,16 @@ const Selector = "test"
 type Options struct {
 	// Security is "tls", "starttls" or "none".
 	Security string
+	// Spam is what the server says of SpamFolder: "" marks it in an extended
+	// LIST, "plain" in a plain one, which is all it has, "unmarked" doesn't
+	// mark it, "missing" marks it when there is no such folder, and "stuck"
+	// never answers.
+	Spam string
 }
+
+// SpamFolder is each user's folder for spam, by a name that has to be asked
+// for.
+const SpamFolder = "Courrier indésirable"
 
 // Envelope is a message as it was submitted.
 type Envelope struct {
@@ -57,6 +67,8 @@ type Envelope struct {
 // Server is the provider.
 type Server struct {
 	security string
+	spam     string
+	closed   chan struct{}
 	cert     tls.Certificate
 	roots    *x509.CertPool
 	imap     *imapserver.Server
@@ -81,16 +93,23 @@ type Server struct {
 func Start(o Options) (*Server, error) {
 	// httptest's certificate is good for 127.0.0.1.
 	ts := httptest.NewTLSServer(nil)
-	s := &Server{security: o.Security, cert: ts.TLS.Certificates[0], roots: x509.NewCertPool(), mem: imapmemserver.New(),
+	s := &Server{security: o.Security, spam: o.Spam, closed: make(chan struct{}), cert: ts.TLS.Certificates[0], roots: x509.NewCertPool(), mem: imapmemserver.New(),
 		users: map[string]*imapmemserver.User{}, passwords: map[string]string{}, keys: map[string]ed25519.PrivateKey{}, conns: map[net.Conn]bool{}}
 	s.roots.AddCert(ts.Certificate())
 	ts.Close()
 	plain := o.Security == "none"
 	config := &tls.Config{Certificates: []tls.Certificate{s.cert}}
 	quiet := log.New(io.Discard, "", 0)
-	s.imap = imapserver.New(&imapserver.Options{InsecureAuth: plain, Logger: quiet, TLSConfig: config,
+	caps := imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapSpecialUse: {}, imap.CapListExtended: {}}
+	switch o.Spam {
+	case "plain":
+		delete(caps, imap.CapListExtended)
+	case "unmarked":
+		delete(caps, imap.CapSpecialUse)
+	}
+	s.imap = imapserver.New(&imapserver.Options{InsecureAuth: plain, Logger: quiet, TLSConfig: config, Caps: caps,
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
-			return s.mem.NewSession(), nil, nil
+			return folders{s.mem.NewSession(), o.Spam, s.closed}, nil, nil
 		}})
 	s.smtp = smtp.NewServer(smtp.BackendFunc(func(c *smtp.Conn) (smtp.Session, error) { return &session{s: s, conn: c.Conn()}, nil }))
 	s.smtp.Domain, s.smtp.AllowInsecureAuth, s.smtp.TLSConfig, s.smtp.ErrorLog = Authserv, plain, config, quiet
@@ -105,6 +124,36 @@ func Start(o Options) (*Server, error) {
 	go func() { _ = s.imap.Serve(s.imapAt) }()
 	go func() { _ = s.smtp.Serve(s.smtpAt) }()
 	return s, nil
+}
+
+// folders is a session that says what SpamFolder is for, which the library's
+// memory server keeps no note of.
+type folders struct {
+	imapserver.Session
+	spam   string
+	closed chan struct{}
+}
+
+func (f folders) List(w *imapserver.ListWriter, ref string, patterns []string, o *imap.ListOptions) error {
+	if f.spam == "stuck" {
+		<-f.closed
+	}
+	if len(patterns) == 0 {
+		return f.Session.List(w, ref, patterns, o)
+	}
+	for _, name := range []string{"INBOX", SpamFolder} {
+		if !slices.ContainsFunc(patterns, func(p string) bool { return imapserver.MatchList(name, '/', ref, p) }) {
+			continue
+		}
+		data := &imap.ListData{Mailbox: name, Delim: '/'}
+		if name == SpamFolder && (f.spam == "plain" || f.spam != "unmarked" && o.ReturnSpecialUse) {
+			data.Attrs = []imap.MailboxAttr{imap.MailboxAttrJunk}
+		}
+		if err := w.WriteList(data); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) listen(config *tls.Config) (net.Listener, error) {
@@ -138,6 +187,7 @@ func (t *tracked) Accept() (net.Conn, error) {
 
 // Close stops the server.
 func (s *Server) Close() {
+	close(s.closed)
 	_ = s.imap.Close()
 	_ = s.smtp.Close()
 	s.Disconnect()
@@ -167,6 +217,9 @@ func (s *Server) TLS() *tls.Config { return &tls.Config{RootCAs: s.roots} }
 func (s *Server) AddUser(address, password string) {
 	u := imapmemserver.NewUser(address, password)
 	_ = u.Create("INBOX", nil)
+	if s.spam != "missing" {
+		_ = u.Create(SpamFolder, nil)
+	}
 	s.mem.AddUser(u)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -320,14 +373,52 @@ func (s *Server) Deliver(to, returnPath, verdicts string, raw []byte) error {
 }
 
 // Put puts a message in to's inbox as it is, as one that arrived at at.
-func (s *Server) Put(to string, raw []byte, at time.Time) error {
+func (s *Server) Put(to string, raw []byte, at time.Time) error { return s.put("INBOX", to, raw, at) }
+
+// PutSpam is Put for a message the server takes for spam.
+func (s *Server) PutSpam(to string, raw []byte, at time.Time) error {
+	return s.put(SpamFolder, to, raw, at)
+}
+
+func (s *Server) put(folder, to string, raw []byte, at time.Time) error {
 	s.mu.Lock()
 	u := s.users[to]
 	s.mu.Unlock()
 	if u == nil {
 		return fmt.Errorf("emailtest: %s has no mailbox", to)
 	}
-	_, err := u.Append("INBOX", literal{bytes.NewReader(raw), int64(len(raw))}, &imap.AppendOptions{Time: at})
+	_, err := u.Append(folder, literal{bytes.NewReader(raw), int64(len(raw))}, &imap.AppendOptions{Time: at})
+	return err
+}
+
+// Spam is how many messages are in a user's spam folder, and how many of them
+// nobody has read.
+func (s *Server) Spam(address string) (messages, unread int, err error) {
+	s.mu.Lock()
+	u := s.users[address]
+	s.mu.Unlock()
+	got, err := u.Status(SpamFolder, &imap.StatusOptions{NumMessages: true, NumUnseen: true})
+	if err != nil {
+		return 0, 0, err
+	}
+	return int(*got.NumMessages), int(*got.NumUnseen), nil
+}
+
+// NotSpam marks everything in a user's spam folder as not spam, which moves it
+// to their inbox.
+func (s *Server) NotSpam(address string) error {
+	c, err := s.Dial(address)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	data, err := c.imap.Select(SpamFolder, nil).Wait()
+	if err != nil || data.NumMessages == 0 {
+		return err
+	}
+	var all imap.SeqSet
+	all.AddRange(1, data.NumMessages)
+	_, err = c.imap.Move(all, "INBOX").Wait()
 	return err
 }
 
