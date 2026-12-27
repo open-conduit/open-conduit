@@ -266,9 +266,13 @@ type Host struct {
 	holds      map[domain.ID]protocol.HoldStatus
 	delays     map[domain.ID]protocol.StartDelay
 	events     []domain.AcceptedEvent
-	causal     map[domain.ID]causal
-	kv         map[string]map[string][]byte
-	kvVersion  int
+	// eventByID and eventByDelivery are where each Event is in events, so
+	// that accepting one doesn't read every one before it.
+	eventByID       map[domain.ID]int
+	eventByDelivery map[delivery]int
+	causal          map[domain.ID]causal
+	kv              map[string]map[string][]byte
+	kvVersion       int
 	// failCommits makes every kv.commit fail (WithCommitFailure).
 	failCommits bool
 	commits     []protocol.KVCommitParams
@@ -301,6 +305,9 @@ type secretKey struct {
 	binding    string
 }
 
+// delivery is what a source delivers once.
+type delivery struct{ source, id string }
+
 type causal struct {
 	scope domain.ID
 	root  domain.ID
@@ -329,7 +336,7 @@ func New(t testing.TB, ext *sdk.Extension, opts ...Option) *Host {
 		t.Fatalf("sdktest: manifest: %v", err)
 	}
 	h := &Host{t: t, ext: ext, clock: fixedClock{Start}, kvVersion: ext.Manifest.KVVersion,
-		causal: map[domain.ID]causal{}, kv: map[string]map[string][]byte{}, secrets: map[secretKey]map[string]string{}, unresolved: map[secretKey][]extension.UnresolvedSecret{},
+		eventByID: map[domain.ID]int{}, eventByDelivery: map[delivery]int{}, causal: map[domain.ID]causal{}, kv: map[string]map[string][]byte{}, secrets: map[secretKey]map[string]string{}, unresolved: map[secretKey][]extension.UnresolvedSecret{},
 		sources: map[string]protocol.SourceDecl{}, writers: map[string]*writer{}, files: map[string]Artifact{}, reading: map[string]int{}, enabled: map[string]bool{}, tunnels: map[string]chan<- string{}}
 	for _, m := range ext.Manifest.Enabled() {
 		h.enabled[m] = true
@@ -1372,10 +1379,12 @@ func (h *Host) acceptLocked(scope domain.ID, e domain.Event, parent domain.ID) (
 	if e.ID == "" {
 		e.ID = domain.ID("ext/" + digest(e.Source+"\x00"+e.DeliveryID))
 	}
-	for _, a := range h.events {
-		if a.Event.ID == e.ID || e.DeliveryID != "" && a.Event.Source == e.Source && a.Event.DeliveryID == e.DeliveryID {
-			return a, false
-		}
+	if i, ok := h.eventByID[e.ID]; ok {
+		return h.events[i], false
+	}
+	from := delivery{e.Source, e.DeliveryID}
+	if i, ok := h.eventByDelivery[from]; ok {
+		return h.events[i], false
 	}
 	if e.ReceivedAt.IsZero() {
 		e.ReceivedAt = h.clock.Now()
@@ -1391,6 +1400,10 @@ func (h *Host) acceptLocked(scope domain.ID, e domain.Event, parent domain.ID) (
 		}
 	}
 	a := domain.AcceptedEvent{Event: e, Sequence: uint64(len(h.events) + 1)}
+	h.eventByID[e.ID] = len(h.events)
+	if e.DeliveryID != "" {
+		h.eventByDelivery[from] = len(h.events)
+	}
 	h.events = append(h.events, a)
 	h.causal[e.ID] = info
 	return a, true
