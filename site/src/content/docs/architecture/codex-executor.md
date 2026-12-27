@@ -63,7 +63,6 @@ See the [generic inject acknowledgement](../runtime-semantics/#generic-inject-ac
 By default a turn ends with a structured status, whose states mean what [Claude Code's](../claude-code-executor/#outcomes) do.
 The turn's message asks for it, as the agent's last message.
 A turn that ends without one is followed by a short turn on the same thread that asks for the status alone.
-Only that turn gets Codex's `--output-schema`: some model providers hold the model to a schema from its first word, which leaves it no way to call a tool.
 
 The segment's last turn decides:
 
