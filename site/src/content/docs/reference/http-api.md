@@ -149,6 +149,7 @@ To follow what runs use, read `GET /v1/events?type=core.execution.usage&after_se
 | `POST` | `/v1/work/{id}/release` | operate | work | required | – |
 | `POST` | `/v1/work/{id}/attach` | operate | work | required | – |
 | `POST` | `/v1/work/{id}/clear-continuity` | operate | work | required | – |
+| `POST` | `/v1/work/{id}/erase` | admin | work | optional | – |
 | `POST` | `/v1/work/{id}/container-attach` | operate | work | required | – |
 | `POST` | `/v1/work/{id}/container-detach` | operate | work | required | – |
 | `POST` | `/v1/work/{id}/actions/{provider}/{action}` | operate | work | required | – |

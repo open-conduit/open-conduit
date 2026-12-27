@@ -1284,6 +1284,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/work/{id}/erase": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** POST /v1/work/{id}/erase */
+    post: operations["eraseWork"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/work/{id}/hold": {
     parameters: {
       query?: never;
@@ -1799,6 +1819,30 @@ export interface components {
       detail?: string;
       name: string;
     };
+    EraseWorkRequest: {
+      /** @description Erase the Events that other Work holds too. Without it, a Work with any is refused and nothing is erased. */
+      shared?: boolean;
+    };
+    Erased: {
+      at: string;
+      by: string;
+    };
+    ErasedWork: {
+      at: string;
+      by: string;
+      done_at?: string;
+      not_asked?: string[];
+      state: string;
+      waiting?: string[];
+      work_id: string;
+    };
+    Erasure: {
+      at: string;
+      by: string;
+      done_at?: string;
+      state: string;
+      waiting?: string[];
+    };
     Error: {
       error: {
         /** @description A stable code, such as `not_found`. */
@@ -1817,6 +1861,7 @@ export interface components {
       data?: components["schemas"]["Payload"];
       delivery_id: string;
       disposition?: string;
+      erased?: components["schemas"]["Erased"];
       execution_id?: string;
       id: string;
       occurred_at: string;
@@ -1866,6 +1911,7 @@ export interface components {
       delivery_id: string;
       description?: components["schemas"]["EventDescription"];
       disposition?: string;
+      erased?: components["schemas"]["Erased"];
       execution_id?: string;
       id: string;
       occurred_at: string;
@@ -1888,6 +1934,7 @@ export interface components {
       artifacts: components["schemas"]["Artifact"][];
       attempt: number;
       created_at: string;
+      erased?: components["schemas"]["Erased"];
       executor_binding: string;
       finished_at?: string;
       id: string;
@@ -2411,6 +2458,7 @@ export interface components {
       dropped_artifacts?: string[];
       /** Format: int64 */
       duration_ms?: number;
+      erased?: components["schemas"]["Erased"];
       executor?: string;
       executor_binding: string;
       finished_at?: string;
@@ -2656,6 +2704,7 @@ export interface components {
       created_at?: string;
       description?: string;
       due_at?: string;
+      erased?: components["schemas"]["Erased"];
       execution_id: string;
       id: string;
       match: components["schemas"]["Match"];
@@ -2687,6 +2736,7 @@ export interface components {
       correlation_keys: components["schemas"]["Key"][];
       created_at: string;
       display?: components["schemas"]["Display"];
+      erased?: components["schemas"]["Erased"];
       id: string;
       kind: string;
       parent_id?: string;
@@ -2705,6 +2755,8 @@ export interface components {
       correlation_keys: components["schemas"]["Key"][];
       created_at: string;
       display?: components["schemas"]["Display"];
+      erased?: components["schemas"]["Erased"];
+      erasure?: components["schemas"]["Erasure"];
       hold?: components["schemas"]["Hold"];
       id: string;
       inputs: number;
@@ -2732,6 +2784,7 @@ export interface components {
       correlation_keys: components["schemas"]["Key"][];
       created_at: string;
       display?: components["schemas"]["Display"];
+      erased?: components["schemas"]["Erased"];
       id: string;
       kind: string;
       panels?: components["schemas"]["Panel"][];
@@ -3216,7 +3269,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;
@@ -3765,7 +3818,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;
@@ -3835,7 +3888,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;
@@ -3943,7 +3996,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;
@@ -4591,7 +4644,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;
@@ -5224,7 +5277,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;
@@ -5262,7 +5315,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;
@@ -5420,6 +5473,55 @@ export interface operations {
       "5XX": components["responses"]["Error"];
     };
   };
+  eraseWork: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+        /** @description Makes the request safe to retry: the same key with the same body, within 30 days, returns the first response. 1 to 128 printable ASCII characters. */
+        "Idempotency-Key"?: components["parameters"]["IdempotencyKeyOptional"];
+      };
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EraseWorkRequest"];
+      };
+    };
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["ErasedWork"];
+          };
+        };
+      };
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["ErasedWork"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
   holdWork: {
     parameters: {
       query?: never;
@@ -5443,7 +5545,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;
@@ -5481,7 +5583,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;
@@ -5551,7 +5653,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;
@@ -5589,7 +5691,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;
@@ -5627,7 +5729,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;
@@ -5693,7 +5795,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      /** @description Accepted: the request is recorded and the runtime acts on it. The data is in its envelope. */
       202: {
         headers: {
           [name: string]: unknown;

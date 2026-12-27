@@ -9,7 +9,8 @@ This implements the [B03 observability contract](../extensions/#required-lifecyc
 There are three records, and they promise different things:
 
 - **Coordination history** is what happened.
-  It is durable and never deleted.
+  It is durable, and its records are never deleted.
+  What one piece of Work's records say can be [erased](#erasing-one-piece-of-work).
 - **The audit ledger** is who administered the daemon.
   It is durable, never deleted, and shows if a copy of it was altered.
 - **Telemetry** is for watching.
@@ -206,7 +207,8 @@ One policy covers every executor, and expires an attempt's content by two rules:
   Work still in progress never expires this way.
 
 What goes is artifact content, such as logs and transcripts, and what the executor kept for the attempt.
-What stays is everything else: the runs, outcomes, usage, artifact names and the audit ledger.
+What stays is everything else: the runs, outcomes, usage, artifact names and the audit ledger, and the Events with the messages that came in.
+To remove those too, [erase the Work](#erasing-one-piece-of-work).
 An expired run says so, and asking for its content is `404 artifact_expired`.
 
 - **Nothing in use is released.**
@@ -222,6 +224,59 @@ An expired run says so, and asking for its content is `404 artifact_expired`.
 - **Unattached content is collected after 24 hours**, unless a running execution or saved home still holds it.
 
 Retention runs every ten minutes; `serve --retention-interval` changes that.
+
+## Erasing one piece of Work
+
+`open-conduit work erase ID` (`POST /v1/work/{id}/erase`) removes every word and file the daemon holds for one piece of Work, for good and at once.
+Use it when someone pastes a password into a thread, or asks for their words to be deleted.
+A password that was pasted should still be changed: erasing can't reach every copy.
+
+It needs the `admin` role on the Work's scope.
+The Work must have ended, because a running agent holds the words in its own memory; `open-conduit work cancel ID` ends it.
+
+| | |
+| --- | --- |
+| **Goes** | What its Events say, in the live log and the event archive, and who outside sent them. Its title, requester, links and context. Its runs' summaries and data. What its waits, timers and holds say. Its questions and answers. The copies kept to replay a request. Its artifacts, saved home and workspace. What its executors keep to resume it, what extensions keep about it, and what their log files and the daemon's say of it. |
+| **Stays** | IDs, keys, kinds, times and states, how each run ended with its failure's code, and usage. Counts, budgets and the order of Events still add up. Every view lists the Work and its Events as before, with "Erased by … on …" where the words were. |
+
+- **It is recorded first, and finishes by itself.**
+  The audit ledger keeps who erased which Work and when, and none of what was there.
+  A later pass completes an erasure that a crash, a running backup or an attempt still stopping held up.
+- **It says whether it is done.**
+  The answer and `open-conduit work get ID` give its `state`, `erasing` or `erased`, and what it is `waiting` for:
+
+  | `waiting` | Held up by |
+  | --- | --- |
+  | `attempt_not_stopped` | An attempt whose process isn't known to have stopped. |
+  | `event_not_routed` | An Event of the Work's that is still to be routed. |
+  | `content_held` | A file that a running backup holds, or that couldn't be deleted. |
+  | `database_in_use` | Something still reading an older state of the database, such as a backup. |
+  | `archive_failed`, `executor_failed`, `host_failed` | The event archive, an executor or the host couldn't remove what it keeps. The daemon's log says why. |
+  | `package_failed:NAME` | That extension couldn't remove what it keeps. |
+
+- **Events that other Work also holds are erased only with `--shared`.**
+  Without it the request is refused as `events_shared`, names the other Work, and erases nothing.
+- **The same message doesn't come back.**
+  A delivery sent again, or a scan that reads the item again, is still a duplicate.
+  A new version of the item is a new message, so edit or delete it at its source too.
+- **Every running extension is told.**
+  The answer's `not_asked` names those that don't say they [erase what they keep](../extension-protocol/).
+- **An event archive that can't erase is a refusal**, `archive_cannot_erase`, before anything changes.
+  Both bundled archives can.
+
+### What erasing doesn't reach
+
+- **Copies outside the daemon:** backups already taken, telemetry and logs already exported, and what the chat, tracker, Git host or model provider holds.
+- **Commits.**
+  What the Work committed stays in the project's checkout and on its remote.
+- **Other Work.**
+  Work that this one started, or that its report went to, holds its own copy: erase it as well.
+- **What an agent's own CLI keeps besides the session**, such as its prompt history and logs.
+- **Agent sessions of Work that ended before the daemon was updated to a version with `work erase`.**
+  Open Conduit hadn't recorded where they were.
+- **What PostgreSQL hasn't cleared yet.**
+  The rows are rewritten, but their old versions stay in the server's files, WAL and snapshots until its own vacuum and schedules remove them.
+  On SQLite nothing is left in the database's files once the state is `erased`.
 
 ## Doctor
 

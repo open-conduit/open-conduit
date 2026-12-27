@@ -90,6 +90,7 @@ open-conduit events emit --scope eng --work-id ID --type operator.reply --delive
 open-conduit work attach ID                          # hold, attach to the agent's session, release on exit (or Attach to session in the web view)
 open-conduit work continuity ID                      # what the executor keeps for the Work between turns, such as its stored conversation
 open-conduit work continuity ID --clear              # discard it, so the next turn starts afresh
+open-conduit work erase ID                           # remove every word and file the daemon holds for ended Work, for good (admin)
 open-conduit runs list
 open-conduit runs log ID --follow                    # follow a running turn
 open-conduit route issue/12                          # explain how an issue's Events were routed
@@ -104,6 +105,7 @@ open-conduit events reroute ID                       # route a failed or skipped
 - `work retry|hold|release|interrupt|cancel` act on the Work's current revision. Pass `--revision N` (from `work get ID`) to act only if nothing has changed it since.
 - `events emit --work-id ID` sends the Work input, whether or not a route would take it: Work you made with `work create` has no route to take its follow-up. With no route matching, the Event queues for the Work's next turn on the binding the Work runs on next (the one `work rebind` last moved it to, else its latest attempt's), and the route record's reason is `addressed`. A route that matches still decides, as for any input. Ready Work starts its next turn from it, which continues the session where the executor can; running Work takes it next; waiting Work keeps it as context and its wait still decides. Finished Work records it as `terminal`.
 - `work interrupt` stops a running turn without ending the Work: input queued for it (messages the turn couldn't read during a long tool call, say) starts the next turn, which continues the session where the executor can. It is refused, with nothing stopped, when the turn's executor can't be interrupted; cancel the turn instead.
+- `work erase ID` is for a password pasted into a thread, or a person who asks for their words to be deleted. The Work stays listed with its times and usage. [What it doesn't reach](../../architecture/observability-history/#what-erasing-doesnt-reach) lists the copies to deal with elsewhere.
 - Lists print a table; `--json` prints the records. `--scope` filters by scope everywhere.
 - `runs log ID` shows a run's output; `--transcript` shows the agent's transcript.
 - `events chain ID` shows the chain of Events that led to something.

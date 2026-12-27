@@ -808,6 +808,13 @@ work continuity ID [--json]
 work continuity ID --clear [--revision N] [--reason TEXT] [--key K]
                            discard it, so the next turn starts as the first did (not while a turn
                            runs)
+work erase ID [--shared]
+                           erase every word and file the daemon holds for ended Work, for good:
+                           its messages, title, answers, summaries, artifacts and what its
+                           executors and extensions keep. Its records stay, with their times,
+                           states and usage. Needs the admin role. --shared also erases the
+                           Events that other Work holds; without it, Work with any is refused.
+                           Prints whether it is done or still going, which work get ID says too
 work wake ID --type T --delivery-id D --key-source S --key-external-id X [--revision N]
           [--schema S --data JSON] [--key K]
                            wake it with an Event
