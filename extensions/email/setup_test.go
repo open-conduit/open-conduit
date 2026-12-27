@@ -139,6 +139,42 @@ func TestSetupOfAKnownProvider(t *testing.T) {
 	}
 }
 
+// Google shows an app password in four groups, and a copy keeps the spaces, which
+// a web page may make no-break ones.
+func TestSetupTakesAnAppPasswordAsGoogleShowsIt(t *testing.T) {
+	t.Parallel()
+	mail, err := emailtest.Start(emailtest.Options{Security: SecurityNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mail.Close)
+	mail.AddUser(support, "abcdefghijklmnop")
+	imap, smtp := mail.Addrs()
+	for _, pasted := range []string{"abcd efgh ijkl mnop", " abcd\u00a0efgh\u00a0ijkl\u00a0mnop\n", "abcdefghijklmnop"} {
+		h := &terminal{t: t, stored: map[string]string{}, choice: -1, answers: []string{pasted}}
+		if _, err := (Setup{}).Setup(context.Background(), h, []string{"--address", support, "--imap", imap, "--smtp", smtp, "--admit", "acme.example"}); err != nil {
+			t.Errorf("%q: %v\n%s", pasted, err, h.said.String())
+		} else if h.stored["email-password"] != "abcdefghijklmnop" {
+			t.Errorf("%q is stored as %q", pasted, h.stored["email-password"])
+		}
+	}
+}
+
+// Google refuses some accounts an app password, so init says so, how to tell and
+// what to do instead before it asks for one.
+func TestSetupSaysGoogleMayRefuseAnAppPassword(t *testing.T) {
+	t.Parallel()
+	h := &terminal{t: t, stored: map[string]string{}, choice: -1, answers: []string{"me@gmail.com"}}
+	_, err := Setup{}.Setup(context.Background(), h, nil)
+	if !errors.Is(err, extension.ErrSetupUsage) || len(h.asked) != 2 || !strings.HasPrefix(h.asked[1], "Password for ") {
+		t.Fatalf("asked %q: %v", h.asked, err)
+	}
+	contains(t, "what init says before the password", h.said.String(), "https://myaccount.google.com/apppasswords", "2-Step Verification", "add a phone", "may be refused", "another provider")
+	if len(h.stored) != 0 {
+		t.Errorf("stored %v", h.stored)
+	}
+}
+
 func TestSetupRefusals(t *testing.T) {
 	t.Parallel()
 	all := []string{"--address", support, "--provider", "gmail", "--password", "env:X", "--admit", "acme.example"}

@@ -11,13 +11,25 @@ A mailbox used for nothing else is easiest. A shared one works too: only mail to
 
 | Provider | What it needs |
 | --- | --- |
-| Gmail, Google Workspace | 2-Step Verification on, and an [app password](https://myaccount.google.com/apppasswords). A Workspace administrator must allow IMAP and app passwords. An account with Advanced Protection, or whose 2-Step Verification takes only security keys, can't make one. |
+| Gmail, Google Workspace | An app password, which [not every Google account can make](#check-that-google-gives-you-an-app-password). In Workspace, an administrator must also allow IMAP, and not only for apps that sign in with OAuth. |
 | Fastmail | An app password with access to Mail. The Basic plan has no IMAP. |
 | iCloud Mail | An app-specific password, from your Apple Account's Sign-In and Security page |
 | Yahoo Mail | An app password, from the account's Security settings |
 | Anyone else | IMAP and SMTP that take a password, and the names of the two servers |
 
 **Microsoft 365 and Outlook.com mailboxes don't work yet.** They take only an OAuth sign-in, which this version doesn't have. Use a mailbox elsewhere and [forward the address to it](#an-address-forwarded-from-elsewhere).
+
+### Check that Google gives you an app password
+
+Do this before you start; it takes a minute. Signed in to Google as the mailbox, open [App passwords](https://myaccount.google.com/apppasswords). If it lets you make one, paste it into `init email` as Google shows it, spaces and all. If it doesn't:
+
+- **Turn on [2-Step Verification](https://support.google.com/accounts/answer/185839) and add a phone to it.** [Google's help](https://support.google.com/accounts/answer/185833) says only that security keys alone aren't enough. When we tried it, an authenticator app alone wasn't either, and app passwords appeared once a phone was added.
+- **A work or school account** may not be offered one. An administrator who requires security keys rules them out.
+- **An account with Advanced Protection** can't have one.
+
+If Google still won't make one, use a mailbox at another provider, such as Fastmail, and [forward the Google address to it](#an-address-forwarded-from-elsewhere).
+
+Changing the Google account's password revokes its app passwords, so the mailbox stops being read until you make another.
 
 ## Set it up
 
@@ -29,7 +41,7 @@ open-conduit doctor --check-secrets
 
 `init email` asks for the address, the provider, the app password and whose mail the agent should act on. It signs in to both servers before it saves anything, and stores the password in the keyring. `doctor` then says whether the mailbox is being read.
 
-Now write to the address, **from another one**: mail from the entry's own address is never heard, so that an agent can't answer itself. The answer arrives in the same conversation of your mail client.
+Now write to the address, **from another one**: mail from the entry's own address is never heard, so that an agent can't answer itself. The answer arrives in the same conversation of your mail client. If none comes, [look in the mailbox's spam folder](#when-a-message-gets-no-answer).
 
 If the daemon is already running, `open-conduit config apply "$(open-conduit config path)"` takes the change. Mail that was in the mailbox before is left alone.
 
@@ -67,7 +79,9 @@ Attachments work as in Slack: a message shows only their names until the agent s
 
 ## When a message gets no answer
 
-Either its run failed, or the message wasn't heard.
+The provider took it for spam, its run failed, or the message wasn't heard.
+
+**If it is in the mailbox's spam folder, nothing has read it, and `doctor` doesn't know of it.** Only the inbox is read. Mark the message as not spam: that moves it to the inbox, and the agent answers it from there. Expect this of a new mailbox. A new Gmail one did it to the first two conversations we started, though both were correctly signed, until we marked one as not spam. [Google says](https://support.google.com/mail/answer/1366858) that adding a sender to the mailbox's contacts keeps their mail out of spam.
 
 **If the run failed, the person isn't told unless you turn that on.** An agent that can't reach its model can't write to anyone, and nothing in a mailbox shows that the message arrived. Have the daemon answer instead, in the extension entry's `config`:
 
