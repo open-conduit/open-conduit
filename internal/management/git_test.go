@@ -140,3 +140,62 @@ func TestGitPushRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestGitSessionSSHAddress: an SSH address is asked for as one, and signed in
+// to at the https URL the credential names. A credential that names none, or
+// none git can use, is none. Without a credential the refusal carries the
+// extension's reason, for either kind of address, or else names the repository.
+func TestGitSessionSSHAddress(t *testing.T) {
+	for _, c := range []struct{ name, url, credential, asked, reached, refused string }{
+		{"ssh", "git@code.example:octo/shared.git", `{"username":"u","password":"p","url":"https://code.example:8443/octo/shared.git"}`, `{"host":"code.example","path":"octo/shared.git","protocol":"ssh"}`, "https://code.example:8443/octo/shared.git/info/refs?service=git-upload-pack", ""},
+		{"ssh url", "ssh://git@code.example/octo/shared", `{"username":"u","password":"p","url":"https://code.example/octo/shared"}`, `{"host":"code.example","path":"octo/shared","protocol":"ssh"}`, "https://code.example/octo/shared/info/refs?service=git-upload-pack", ""},
+		{"https ignores url", "https://code.example/octo/shared.git", `{"username":"u","password":"p","url":"https://other.example/x"}`, `{"host":"code.example","path":"octo/shared.git","protocol":"https"}`, "https://code.example/octo/shared.git/info/refs?service=git-upload-pack", ""},
+		{"ssh without a url", "git@code.example:octo/shared.git", `{"username":"u","password":"p"}`, `{"host":"code.example","path":"octo/shared.git","protocol":"ssh"}`, "", "no operation this run is granted gives git a credential for code.example/octo/shared.git"},
+		{"ssh with an http url", "git@code.example:octo/shared.git", `{"username":"u","password":"p","url":"http://code.example/octo/shared.git"}`, `{"host":"code.example","path":"octo/shared.git","protocol":"ssh"}`, "", "no operation this run is granted"},
+		{"a reason", "https://code.example/octo/other.git", `{"no_credential":"ask for octo/other"}`, `{"host":"code.example","path":"octo/other.git","protocol":"https"}`, "", "ask for octo/other"},
+		{"no reason", "https://code.example/octo/other.git", `{}`, `{"host":"code.example","path":"octo/other.git","protocol":"https"}`, "", "gives git a credential for code.example/octo/other.git"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var reached string
+			g := NewGitTransport(roundTrip(func(r *http.Request) (*http.Response, error) {
+				reached = r.URL.String()
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+			}), nil)
+			belt := &askedBelt{credentialBelt: credentialBelt(c.credential)}
+			h := g.Handler("exec/a", belt)
+			do := func(method, path, body string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, "/v1/toolbelt/git"+path, strings.NewReader(body))
+				r.Header.Set("Authorization", "Bearer token")
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				return w
+			}
+			w := do("POST", "", `{"url":"`+c.url+`"}`)
+			if belt.asked != c.asked {
+				t.Errorf("asked %s, want %s", belt.asked, c.asked)
+			}
+			var opened struct{ Data struct{ Session string } }
+			_ = json.Unmarshal(w.Body.Bytes(), &opened)
+			if c.refused != "" {
+				if w.Code != 403 || !strings.Contains(w.Body.String(), "git_no_credential") || !strings.Contains(w.Body.String(), c.refused) {
+					t.Fatalf("opened: %d %s", w.Code, w.Body)
+				}
+				return
+			}
+			if do("GET", "/"+opened.Data.Session+"/git-upload-pack", ""); reached != c.reached {
+				t.Errorf("reached %q, want %q (%d %s)", reached, c.reached, w.Code, w.Body)
+			}
+		})
+	}
+}
+
+// askedBelt is credentialBelt keeping what it was asked for.
+type askedBelt struct {
+	credentialBelt
+	asked string
+}
+
+func (b *askedBelt) CallRequest(ctx context.Context, token, id string, c extension.ToolCall) (extension.ToolResult, error) {
+	b.asked = string(c.Input.Data)
+	return b.credentialBelt.CallRequest(ctx, token, id, c)
+}

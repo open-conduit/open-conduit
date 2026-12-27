@@ -337,6 +337,10 @@ type ExtensionConfig struct {
 	// Workflows are the workflow files (`release.yml`) github.workflow.run
 	// may start in the repository; none by default.
 	Workflows []string `json:"workflows,omitempty"`
+	// ReadRepos are the other repositories (owner/name) git may fetch from in
+	// the runs of this entry's Work, with git "bot"; none by default, because
+	// someone who can start an agent here may not be allowed to see them.
+	ReadRepos []string `json:"read_repos,omitempty"`
 }
 
 // Admit widens or narrows who may start Work and who its agent hears.
@@ -393,6 +397,10 @@ type Settings struct {
 	Commenters []string
 	// Workflows are the workflow files github.workflow.run may start.
 	Workflows []string
+	// ReadRepos are the other repositories its runs may fetch, each once. A
+	// registration's are those it started with: Tools.readLists has them as
+	// they are now.
+	ReadRepos []string
 }
 
 // validLogin reports whether s can be a GitHub login.
@@ -403,6 +411,11 @@ func validLogin(s string) bool {
 // namesLogin reports whether logins names login, compared as GitHub does.
 func namesLogin(logins []string, login string) bool {
 	return login != "" && slices.ContainsFunc(logins, func(l string) bool { return strings.EqualFold(l, login) })
+}
+
+// namesRepo reports whether repos names repo, compared as GitHub does.
+func namesRepo(repos []string, repo string) bool {
+	return slices.ContainsFunc(repos, func(r string) bool { return strings.EqualFold(r, repo) })
 }
 
 func validNamespace(ns string) bool {
@@ -537,6 +550,14 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 			s.Workflows = append(s.Workflows, w)
 		}
 	}
+	for i, r := range c.ReadRepos {
+		if !repoPattern.MatchString(r) || strings.HasSuffix(r, ".git") {
+			ce.Add(extension.ConfigPointer("read_repos", i), "invalid_repo", "read_repos takes repositories as owner/name, such as acme/shared")
+		}
+		if !namesRepo(s.ReadRepos, r) {
+			s.ReadRepos = append(s.ReadRepos, r)
+		}
+	}
 	if s.AckIssues && !s.TrackIssues {
 		ce.Add("/acknowledge_issues", "needs_track_issues", "acknowledge_issues needs track_issues")
 	}
@@ -600,6 +621,9 @@ func ExtensionSettings(data json.RawMessage) []extension.Setting {
 	}
 	if len(s.Workflows) > 0 {
 		out = append(out, extension.Setting{Name: "workflows", Value: strings.Join(s.Workflows, ", ")})
+	}
+	if len(s.ReadRepos) > 0 {
+		out = append(out, extension.Setting{Name: "read_repos", Value: strings.Join(s.ReadRepos, ", ")})
 	}
 	return out
 }

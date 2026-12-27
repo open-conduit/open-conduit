@@ -397,7 +397,7 @@ func (x *Extension) register(ctx context.Context, p protocol.ConfigureParams) {
 		prev, ok := r.entries[settings.Namespace]
 		r.mu.Unlock()
 		if ok {
-			if string(prev.config) != string(e.Config) || prev.connection != conn || !x.follow(prev, e.Connection) {
+			if registeredConfig(prev.config) != registeredConfig(e.Config) || prev.connection != conn || !x.follow(prev, e.Connection) {
 				stale[settings.Namespace] = true
 			}
 			continue
@@ -435,6 +435,22 @@ func (x *Extension) register(ctx context.Context, p protocol.ConfigureParams) {
 		code = failed[0]
 	}
 	x.report("register", code)
+}
+
+// registeredConfig is what a registration keeps of an entry's config, so that
+// a change to it waits for a restart: all but read_repos, which every use reads
+// from the stored config (Tools.readLists).
+func registeredConfig(config json.RawMessage) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(config, &fields) != nil {
+		return string(config)
+	}
+	delete(fields, "read_repos")
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return string(config)
+	}
+	return string(out)
 }
 
 // codeError is a fixed, secret-free registration diagnostic.

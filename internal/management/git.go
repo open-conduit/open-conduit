@@ -152,12 +152,26 @@ func gitRepository(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// gitRemote reads the address a session is opened for as the credential
+// request that names it. repo is an https address's own URL, and nil for an
+// SSH one, which the credential's url gives.
+func gitRemote(raw string) (request map[string]string, repo *url.URL, err error) {
+	if host, path, ok := extension.ParseGitSSHAddress(raw); ok {
+		return map[string]string{"protocol": "ssh", "host": host, "path": strings.TrimPrefix(path, "/")}, nil, nil
+	}
+	if repo, err = gitRepository(raw); err != nil {
+		return nil, nil, err
+	}
+	return map[string]string{"protocol": "https", "host": repo.Host, "path": strings.TrimPrefix(repo.Path, "/")}, repo, nil
+}
+
 // gitSessionOpen opens a session for git's command on a repository: each
 // operation the execution is granted that serves git.credential is asked
 // in turn, as the host's own call, until one gives a credential. A gate
 // that holds the sign-in parks the run and the request is refused with
 // what it said. A repository none of them gives a credential for is
-// refused with git_no_credential, so the client reaches it directly.
+// refused with git_no_credential, so the client reaches it directly, and
+// with the reason the first of them gave, for when it can't.
 func (s *Server) gitSessionOpen(c *call) (int, any, error) {
 	return s.o.Git.openSession(c, s.o.Toolbelt)
 }
@@ -169,7 +183,7 @@ func (g *GitTransport) openSession(c *call, belt GitCredentials) (int, any, erro
 	if err := c.decodeInto(&in); err != nil {
 		return 0, nil, err
 	}
-	repo, err := gitRepository(in.URL)
+	remote, repo, err := gitRemote(in.URL)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -178,8 +192,9 @@ func (g *GitTransport) openSession(c *call, belt GitCredentials) (int, any, erro
 	if err != nil {
 		return 0, nil, err
 	}
-	data, _ := json.Marshal(map[string]string{"protocol": "https", "host": repo.Host, "path": strings.TrimPrefix(repo.Path, "/")})
+	data, _ := json.Marshal(remote)
 	var refused error
+	unsigned := ""
 	for _, op := range ops {
 		result, err := belt.CallRequest(c.ctx, c.who.token, "", extension.ToolCall{Operation: op, ExecutionID: exec, Capability: extension.CapabilityGitCredential, Input: domain.Payload{Data: data}})
 		if err != nil {
@@ -204,15 +219,26 @@ func (g *GitTransport) openSession(c *call, belt GitCredentials) (int, any, erro
 		var cred struct {
 			Username, Password string
 			ExpiresAt          string `json:"expires_at"`
+			URL                string
 			PushRefused        string `json:"push_refused"`
+			NoCredential       string `json:"no_credential"`
 		}
 		if len(result.Output.Data) > 0 {
 			_ = json.Unmarshal(result.Output.Data, &cred)
 		}
 		if cred.Password == "" {
+			if unsigned == "" {
+				unsigned = cred.NoCredential
+			}
 			continue
 		}
-		id, expires, err := g.open(gitSession{execution: exec, repo: repo, username: cred.Username, password: cred.Password, pushRefused: cred.PushRefused}, cred.ExpiresAt)
+		to := repo
+		if to == nil {
+			if to, err = gitRepository(cred.URL); err != nil {
+				continue
+			}
+		}
+		id, expires, err := g.open(gitSession{execution: exec, repo: to, username: cred.Username, password: cred.Password, pushRefused: cred.PushRefused}, cred.ExpiresAt)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -221,7 +247,10 @@ func (g *GitTransport) openSession(c *call, belt GitCredentials) (int, any, erro
 	if refused != nil {
 		return 0, nil, refused
 	}
-	return 0, nil, fail(403, "git_no_credential", "no operation this run is granted gives git a credential for "+repo.Host+repo.Path)
+	if unsigned == "" {
+		unsigned = "no operation this run is granted gives git a credential for " + remote["host"] + "/" + remote["path"]
+	}
+	return 0, nil, fail(403, "git_no_credential", unsigned)
 }
 
 // open keeps a session, until the credential's expiry (RFC 3339, "" for

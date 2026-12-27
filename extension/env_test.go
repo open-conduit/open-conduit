@@ -41,6 +41,46 @@ func TestGitTransportLayer(t *testing.T) {
 	}
 }
 
+// TestGitTransportSSHLayer: each repository's SSH addresses are sent to the
+// transport as they are written, and there is no layer for none.
+func TestGitTransportSSHLayer(t *testing.T) {
+	want := map[string]string{"GIT_CONFIG_COUNT": "2",
+		"GIT_CONFIG_KEY_0": "url.open-conduit::git@github.com:acme/shared.insteadOf", "GIT_CONFIG_VALUE_0": "git@github.com:acme/shared",
+		"GIT_CONFIG_KEY_1": "url.open-conduit::ssh://git@github.com/acme/shared.insteadOf", "GIT_CONFIG_VALUE_1": "ssh://git@github.com/acme/shared"}
+	if got := extension.GitTransportSSHLayer("github.com", "acme/shared"); !maps.Equal(got, want) {
+		t.Errorf("layer %v, want %v", got, want)
+	}
+	if got := extension.GitTransportSSHLayer("github.com"); got != nil {
+		t.Errorf("layer for no repository: %v", got)
+	}
+}
+
+// TestParseGitSSHAddress: the addresses the layer sends are read as git reads
+// them, and nothing else is: not another user, a port, or a host or path that
+// ssh or the remote would take for an option.
+func TestParseGitSSHAddress(t *testing.T) {
+	for raw, want := range map[string][2]string{
+		"git@github.com:acme/shared.git":       {"github.com", "acme/shared.git"},
+		"git@github.com:acme/shared":           {"github.com", "acme/shared"},
+		"ssh://git@github.com/acme/shared.git": {"github.com", "/acme/shared.git"},
+		"ssh://git@github.com/acme/shared":     {"github.com", "/acme/shared"},
+		"https://github.com/acme/shared.git":   {},
+		"me@github.com:acme/shared.git":        {},
+		"github.com:acme/shared.git":           {},
+		"ssh://git@github.com:22/acme/shared":  {},
+		"ssh://-oProxyCommand=x/acme/shared":   {},
+		"git@-oProxyCommand=x:acme/shared":     {},
+		"git@github.com:-x/shared":             {},
+		"git@github.com:acme/a\nb":             {},
+		"git@github.com:":                      {},
+	} {
+		host, path, ok := extension.ParseGitSSHAddress(raw)
+		if ok != (want != [2]string{}) || host != want[0] || path != want[1] {
+			t.Errorf("%q: %q %q %v, want %q", raw, host, path, ok, want)
+		}
+	}
+}
+
 // TestCheckRunFiles: a run layer's files are a few plain file names, never
 // a path, an oversized file or one with a NUL.
 func TestCheckRunFiles(t *testing.T) {

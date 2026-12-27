@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // gitRemote is git's remote helper for the toolbelt's git transport
@@ -26,10 +27,14 @@ import (
 // one exchange. The host signs every request in, so git gets no credential
 // and neither does anything else in the run.
 //
-// A repository no granted operation gives a credential for is fetched
-// directly, by git's own https helper, as git would without the
-// transport. A gate that holds the sign-in fails the command with what the
-// gate said, which git prints for the agent.
+// The URL can be an SSH address too (extension.GitTransportSSHLayer), which
+// the host signs in to over https.
+//
+// A repository no granted operation gives a credential for is reached
+// directly, as git would without the transport: by git's own https helper,
+// or over SSH. If that fails, git's user is told why there was no credential.
+// A gate that holds the sign-in fails the command with what the gate said,
+// which git prints for the agent.
 func (t *toolbelt) gitRemote(args []string) int {
 	if len(args) < 1 || len(args) > 2 {
 		return t.usage("git-remote takes the remote and its URL, as git runs it")
@@ -41,7 +46,7 @@ func (t *toolbelt) gitRemote(args []string) int {
 	}
 	sess := &gitSession{t: t, repo: repo}
 	if err := sess.open(); refusedAs(err, "git_no_credential") {
-		return t.gitDirect(args)
+		return t.gitDirect(args, err)
 	} else if err != nil {
 		return t.gitFailed(repo, err)
 	}
@@ -52,6 +57,22 @@ func (t *toolbelt) gitRemote(args []string) int {
 			_ = c.GitSessionEnd(ctx, sess.id)
 		}
 	}()
+	return t.gitHelper(func(service string, in *bufio.Reader, out *bufio.Writer) int {
+		g := &gitConn{t: t, session: sess, service: service, in: in, out: out}
+		serve := g.push
+		if service == "git-upload-pack" {
+			serve = g.fetch
+		}
+		if err := serve(); err != nil {
+			return t.gitFailed(repo, err)
+		}
+		return 0
+	})
+}
+
+// gitHelper speaks git's remote helper protocol until git asks to connect to
+// one of its two services, which connect then carries.
+func (t *toolbelt) gitHelper(connect func(service string, in *bufio.Reader, out *bufio.Writer) int) int {
 	in := bufio.NewReader(t.stdin)
 	out := bufio.NewWriter(t.out)
 	for {
@@ -74,16 +95,7 @@ func (t *toolbelt) gitRemote(args []string) int {
 			}
 			fmt.Fprint(out, "\n")
 			_ = out.Flush()
-			g := &gitConn{t: t, session: sess, service: service, in: in, out: out}
-			if service == "git-upload-pack" {
-				err = g.fetch()
-			} else {
-				err = g.push()
-			}
-			if err != nil {
-				return t.gitFailed(repo, err)
-			}
-			return 0
+			return connect(service, in, out)
 		default:
 			fmt.Fprintf(t.errOut, "os: git-remote doesn't know the command %q\n", oneLine(line))
 			return 1
@@ -181,21 +193,80 @@ func gitCallError(err error) string {
 	return callError(err)
 }
 
-// gitDirect hands git's command to git's own https helper, for a
-// repository the toolbelt has no credential for: git reaches it directly,
-// as it would without the transport.
-func (t *toolbelt) gitDirect(args []string) int {
-	cmd := exec.Command("git", append([]string{"remote-https"}, args...)...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = t.stdin, t.out, t.errOut
-	if err := cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return exit.ExitCode()
-		}
-		fmt.Fprintf(t.errOut, "os: git's https helper didn't run: %s\n", err)
-		return 1
+// gitDirect has git reach a repository the toolbelt has no credential for
+// directly, as it would without the transport. unsigned is the host's refusal
+// of the credential, whose reason is printed when git can't: a public
+// repository needs none, so nothing is said of one.
+func (t *toolbelt) gitDirect(args []string, unsigned error) int {
+	var code int
+	if host, path, ok := extension.ParseGitSSHAddress(args[len(args)-1]); ok {
+		code = t.gitHelper(func(service string, in *bufio.Reader, _ *bufio.Writer) int { return t.gitSSH(service, host, path, in) })
+	} else {
+		cmd := exec.Command("git", append([]string{"remote-https"}, args...)...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = t.stdin, t.out, t.errOut
+		code = t.exitCode("git's https helper", cmd.Run())
 	}
-	return 0
+	var api *client.Error
+	if code != 0 && errors.As(unsigned, &api) {
+		fmt.Fprintf(t.errOut, "os: %s\n", oneLine(api.Message))
+	}
+	return code
+}
+
+// gitSSH connects git to a service of a repository over SSH, with the command
+// git itself would run (sshCommand). git has no helper to hand this to that
+// ends when ssh does (remote-ext waits on git, which waits on it).
+func (t *toolbelt) gitSSH(service, host, path string, in io.Reader) int {
+	argv := append(t.sshCommand(), "git@"+host, service+" '"+strings.ReplaceAll(path, "'", `'\''`)+"'")
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdout, cmd.Stderr = t.out, t.errOut
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return t.exitCode("ssh", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return t.exitCode("ssh", err)
+	}
+	// Not waited for: git keeps its side open until this process ends, which
+	// is when ssh does.
+	go func() {
+		_, _ = io.Copy(stdin, in)
+		_ = stdin.Close()
+	}()
+	return t.exitCode("ssh", cmd.Wait())
+}
+
+// sshCommand is the command git connects over SSH with: GIT_SSH_COMMAND or
+// core.sshCommand, which a shell runs, else GIT_SSH, else ssh.
+func (t *toolbelt) sshCommand() []string {
+	shell := t.env.Getenv("GIT_SSH_COMMAND")
+	if shell == "" {
+		out, _ := exec.Command("git", "config", "--get", "core.sshCommand").Output()
+		shell = strings.TrimSpace(string(out))
+	}
+	if shell != "" {
+		return []string{"sh", "-c", shell + ` "$@"`, shell}
+	}
+	if program := t.env.Getenv("GIT_SSH"); program != "" {
+		return []string{program}
+	}
+	return []string{"ssh"}
+}
+
+// exitCode is the exit code of a command, what, that ended with err. One that
+// didn't run is reported.
+func (t *toolbelt) exitCode(what string, err error) int {
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exit) && exit.ExitCode() > 0:
+		return exit.ExitCode()
+	case errors.As(err, &exit):
+		return 1 // ended by a signal
+	}
+	fmt.Fprintf(t.errOut, "os: %s didn't run: %s\n", what, err)
+	return 1
 }
 
 // gitConn is one service's connection, as git's connect gives it: git

@@ -100,7 +100,8 @@ const GitTransport = "open-conduit"
 // the transport's remote helper, and leave for submodules on those hosts
 // to use it. An extension that serves CapabilityGitCredential for a host
 // returns it from RunEnvironment. A remote the extension gives no
-// credential for is fetched directly, as git would without the layer.
+// credential for is fetched directly, as git would without the layer. SSH
+// addresses go where they did: GitTransportSSHLayer sends some too.
 func GitTransportLayer(hosts ...string) map[string]string {
 	pairs := [][2]string{
 		{"alias.remote-" + GitTransport, "!os git-remote"},
@@ -109,11 +110,53 @@ func GitTransportLayer(hosts ...string) map[string]string {
 	for _, h := range hosts {
 		pairs = append(pairs, [2]string{"url." + GitTransport + "::https://" + h + "/.insteadOf", "https://" + h + "/"})
 	}
+	return gitConfig(pairs)
+}
+
+// GitTransportSSHLayer is the git config, applied after GitTransportLayer's,
+// that sends the SSH addresses of repos (owner/name) on host through the
+// transport too: git@host:owner/name and ssh://git@host/owner/name, with or
+// without .git. It is nil without repos.
+//
+// git matches only the start of an address, so the address of another
+// repository whose name begins the same (owner/name-tools) comes as well.
+// Each therefore reaches the transport as it was written, and the
+// credential is asked for with protocol ssh: where there is none, the
+// transport has git's own SSH connect, as it would without the layer.
+func GitTransportSSHLayer(host string, repos ...string) map[string]string {
+	var pairs [][2]string
+	for _, r := range repos {
+		for _, address := range []string{"git@" + host + ":" + r, "ssh://git@" + host + "/" + r} {
+			pairs = append(pairs, [2]string{"url." + GitTransport + "::" + address + ".insteadOf", address})
+		}
+	}
+	if len(pairs) == 0 {
+		return nil
+	}
+	return gitConfig(pairs)
+}
+
+// gitConfig is git config, key and value, as an environment layer.
+func gitConfig(pairs [][2]string) map[string]string {
 	out := map[string]string{"GIT_CONFIG_COUNT": strconv.Itoa(len(pairs))}
 	for i, p := range pairs {
 		out[fmt.Sprintf("GIT_CONFIG_KEY_%d", i)], out[fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)] = p[0], p[1]
 	}
 	return out
+}
+
+// gitSSHAddress is an address GitTransportSSHLayer sends. A host or path that
+// begins with "-", which ssh or the remote would read as an option, is none.
+var gitSSHAddress = regexp.MustCompile(`^(?:git@([A-Za-z0-9][A-Za-z0-9.-]*):([A-Za-z0-9_.][^\x00-\x20\x7f]*)|ssh://git@([A-Za-z0-9][A-Za-z0-9.-]*)(/[A-Za-z0-9_.][^\x00-\x20\x7f]*))$`)
+
+// ParseGitSSHAddress reads an address GitTransportSSHLayer sends into its
+// host and the path git asks that host for. ok is false for any other.
+func ParseGitSSHAddress(raw string) (host, path string, ok bool) {
+	m := gitSSHAddress.FindStringSubmatch(raw)
+	if m == nil {
+		return "", "", false
+	}
+	return m[1] + m[3], m[2] + m[4], true
 }
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

@@ -2388,9 +2388,10 @@ type GitSession struct {
 	ExpiresAt string `json:"expires_at"`
 }
 
-// GitSessionOpen opens a session for git's command on the https repository
-// url. The host asks the operations serving git.credential for it (and any
-// gate on them); an Error with code git_no_credential says none gives one,
+// GitSessionOpen opens a session for git's command on a repository, by its
+// https URL or an SSH address extension.ParseGitSSHAddress reads. The host asks
+// the operations serving git.credential for it (and any gate on them); an Error
+// with code git_no_credential says none gives one, and why, and
 // git_sign_in_held that a gate holds the sign-in.
 func (c *Client) GitSessionOpen(ctx context.Context, repository string) (GitSession, error) {
 	var out GitSession

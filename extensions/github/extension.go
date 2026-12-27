@@ -486,7 +486,7 @@ func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inp
 			}
 		}
 		check.Items = append(check.Items, item+strings.Join(notes, "; "))
-		for _, w := range append(x.writerItems(ctx, e, client), x.permissionItems(ctx, cfg, e, client)...) {
+		for _, w := range slices.Concat(x.writerItems(ctx, e, client), x.permissionItems(ctx, cfg, e, client), x.readItems(ctx, cfg, e, client)) {
 			raise(w.status, w.code)
 			check.Items = append(check.Items, w.item)
 		}
@@ -826,6 +826,65 @@ func (x *Extension) permissionItems(ctx context.Context, cfg protocol.CheckConfi
 					continue
 				}
 				out = append(out, writerItem{inproc.CheckWarn, "git_permission_missing", fmt.Sprintf("%s: binding %s is granted %s, and its connection's git_permissions add %s to its git token, but %s has %s %s on %s, not %s, so the token goes without it and what it was added for fails; grant %s in the App's settings, or take it out of git_permissions", s.Namespace, b.Name, OpGitCredential, p, client.Writer(), permissionLabel(p.Name), held(h.perms[p.Name]), s.Repo, p.Level, p)})
+			}
+		}
+	}
+	return out
+}
+
+// readItems warns about the entry's read_repos, as cfg has them, on each
+// connection its scope's git signs in as: the entry's, and those that the
+// bindings granted github.git.credential name. On one whose git isn't the
+// bot's the list does nothing (read_repos_unused), and on any other each
+// listed repository needs the App installed on it (read_repo_unavailable).
+func (x *Extension) readItems(ctx context.Context, cfg protocol.CheckConfig, e ViewEntry, entry *Client) []writerItem {
+	s := e.Settings
+	var repos []string
+	conns := []string{e.Connection}
+	for _, scope := range cfg.Scopes {
+		if scope.ID != string(e.Scope) {
+			continue
+		}
+		for _, c := range scope.Entries {
+			if now, err := ParseExtension(c.Config, c.SecretNames); c.Type == Type && err == nil && now.Namespace == s.Namespace {
+				repos = now.ReadRepos
+			}
+		}
+		for _, b := range scope.Bindings {
+			github := slices.ContainsFunc(cfg.Connections, func(c protocol.CheckConnection) bool { return c.ID == b.Connection && c.Type == Type })
+			if github && slices.Contains(b.Operations, OpGitCredential) && !slices.Contains(conns, b.Connection) {
+				conns = append(conns, b.Connection)
+			}
+		}
+	}
+	if len(repos) == 0 {
+		return nil
+	}
+	var out []writerItem
+	for _, conn := range conns {
+		client := entry
+		if conn != e.Connection {
+			c, err := x.clients.Client(e.Scope, conn, entry)
+			if err != nil {
+				continue // writerItems reports it
+			}
+			client = c
+		}
+		if !client.GitBot() {
+			out = append(out, writerItem{inproc.CheckWarn, "read_repos_unused", fmt.Sprintf("%s: read_repos does nothing for runs on connection %s: their git signs in with a token or login of its own, whose access decides what they can read, and not as a GitHub App (git \"bot\")", s.Namespace, conn)})
+			continue
+		}
+		for _, repo := range repos {
+			cx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			perms, known, err := client.WriterPermissions(cx, repo)
+			cancel()
+			switch {
+			case noAccess(err):
+				out = append(out, writerItem{inproc.CheckWarn, "read_repo_unavailable", fmt.Sprintf("%s: read_repos lists %s, but %s isn't installed on it, so runs on connection %s can't read it if it is private; install the App on it, or take it off the list", s.Namespace, repo, client.Writer(), conn)})
+			case err != nil || !known:
+				out = append(out, writerItem{inproc.CheckWarn, "installation_unreadable", fmt.Sprintf("%s: %s's installation on %s, which read_repos lists, could not be read", s.Namespace, client.Writer(), repo)})
+			case !covers(perms["contents"], "read"):
+				out = append(out, writerItem{inproc.CheckWarn, "read_repo_unavailable", fmt.Sprintf("%s: read_repos lists %s, but %s has Contents none on it, so runs on connection %s can't read it if it is private; grant Contents read in the App's settings", s.Namespace, repo, client.Writer(), conn)})
 			}
 		}
 	}

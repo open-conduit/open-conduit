@@ -74,6 +74,13 @@ type gitBotLab struct {
 	// github-reviewer connection a binding may name, with git "bot".
 	reviewerLogin, reviewerEmail string
 	connections                  sync.Map // execution → the connection its binding names
+	// scope is the Work's as the config has it now (lists), and gitAsked what
+	// GitHub's git service was asked, as "<path> <service>".
+	scope    atomic.Pointer[domain.Scope]
+	gitAsked struct {
+		sync.Mutex
+		requests []string
+	}
 	// packs are the pushes GitHub's git service was sent.
 	packs                atomic.Int32
 	ownerName, ownerMail string
@@ -134,6 +141,9 @@ func newGitBotLabWith(t *testing.T, root, entry string) *gitBotLab {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack") {
 			l.packs.Add(1)
 		}
+		l.gitAsked.Lock()
+		l.gitAsked.requests = append(l.gitAsked.requests, r.URL.Path+" "+r.URL.Query().Get("service"))
+		l.gitAsked.Unlock()
 		gitHTTP.ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
@@ -172,7 +182,7 @@ func newGitBotLabWith(t *testing.T, root, entry string) *gitBotLab {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := gh.NewTools(gh.ToolsOptions{Store: gitStore{l.work}, Sources: func() []gh.Source { return []gh.Source{{Settings: settings, Connection: "github", Client: client}} }, Now: l.fake.Now, Writers: writers})
+		out, err := gh.NewTools(gh.ToolsOptions{Store: gitStore{l.work, &l.scope}, Sources: func() []gh.Source { return []gh.Source{{Settings: settings, Connection: "github", Client: client}} }, Now: l.fake.Now, Writers: writers})
 		if err != nil {
 			t.Fatal(err)
 		}

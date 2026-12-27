@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,11 +16,11 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 )
 
-// OpGitCredential is git's credential for the Work's repository, minted
-// for the execution: the host asks for it when the execution's git reaches
-// the repository through the toolbelt's git transport, and signs git's
-// requests in with it. It is not an agent's tool, and it answers only the
-// host: agents run git and never see the token.
+// OpGitCredential is git's credential for the Work's repository, or one its
+// entry lets it read (read_repos), minted for the execution: the host asks for
+// it when the execution's git reaches the repository through the toolbelt's git
+// transport, and signs git's requests in with it. It is not an agent's tool,
+// and it answers only the host: agents run git and never see the token.
 const OpGitCredential = "github.git.credential"
 
 // gitOpPermissions are the permissions beyond contents: write a git token
@@ -58,9 +59,11 @@ func gitPermissionsFor(ops []string) []Permission {
 // out again, as the connection's own installation tokens are.
 const gitReuse = 5 * time.Minute
 
-// gitGrant is one token minted for an execution.
+// gitGrant is one token minted for an execution: read for one that can only
+// read repo.
 type gitGrant struct {
 	repo    string
+	read    bool
 	client  *Client
 	token   string
 	expires time.Time
@@ -75,17 +78,23 @@ type gitGrants struct {
 }
 
 type gitCredentialInput struct {
-	Protocol string `json:"protocol" doc:"the protocol git asks for; only https gets a credential"`
+	Protocol string `json:"protocol" doc:"the protocol git asks for: https, or ssh for a repository read_repos lists"`
 	Host     string `json:"host" doc:"the host git asks for; only the code repository's GitHub host gets a credential"`
-	Path     string `json:"path,omitempty" doc:"the repository path git asks for, when it sends one; only the code repository's gets a credential"`
+	Path     string `json:"path,omitempty" doc:"the repository path git asks for, when it sends one; only the code repository's and those read_repos lists get a credential"`
 }
 
 type gitCredentialOutput struct {
 	Username  string `json:"username,omitempty"`
 	Password  string `json:"password,omitempty"`
 	ExpiresAt string `json:"expires_at,omitempty"`
-	// PushRefused is why the host is to refuse git's pushes, in a dry run.
+	// URL is where the host signs in for an SSH address.
+	URL string `json:"url,omitempty"`
+	// PushRefused is why the host is to refuse git's pushes: in a dry run, and
+	// to a repository that is only for reading.
 	PushRefused string `json:"push_refused,omitempty"`
+	// NoCredential is why there is none, for git to print if it can't reach
+	// the repository without.
+	NoCredential string `json:"no_credential,omitempty"`
 }
 
 // dryRunPush is why a push is refused in a dry run. DryRunPushHelper has it
@@ -96,17 +105,20 @@ const dryRunPush = "this is a dry run, so nothing is pushed to GitHub"
 // host (and, when git sends one, the repository's path) with a token
 // limited to that repository, with contents: write and the write
 // permissions the execution's granted operations need (gitOpPermissions)
-// that the App's installation holds. Any other URL gets no
-// credential, so git goes on to its next helper. The token is minted by
+// that the App's installation holds. A repository the entry's read_repos
+// lists gets one that can only read it, and has the host refuse its pushes;
+// so does an SSH address of one, with the URL to use instead. Any other URL
+// gets no credential, so git goes on to its next helper, and one on the same
+// host says what would give it one. The token is minted by
 // the connection the calling binding acts as (its own `github` connection,
 // else the entry's), the one RunEnvironment took the identity from. A
 // token connection has nothing to mint: its token crosses into the
-// container as it is. A newly minted token is handed out only once GitHub's
-// git service accepts it for push (Client.GitToken), so git's first push
-// doesn't meet a token GitHub is still propagating. In a dry run the answer
-// has the host refuse pushes: it is read from the settings on each call, not
-// kept with the token, so turning dry run on or off takes effect at the next
-// git command.
+// container as it is. A newly minted token that can push is handed out only
+// once GitHub's git service accepts it for push (Client.GitToken), so git's
+// first push doesn't meet a token GitHub is still propagating. In a dry run
+// the answer has the host refuse pushes: it is read from the settings on each
+// call, not kept with the token, so turning dry run on or off takes effect at
+// the next git command. So is read_repos, from the stored config.
 func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
 	// A call with a request ID would keep its result, the token, for
 	// replay: the host's git transport never sends one.
@@ -125,41 +137,73 @@ func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessag
 		named = path
 	}
 	src, err := t.pullSource(b, named)
-	var op *extension.OperationError
-	if named != "" && errors.As(err, &op) && op.Code == "unregistered_repo" {
-		return gitCredentialOutput{}, nil
-	}
-	if err != nil {
-		return nil, err
+	own := err == nil && (path == "" || strings.EqualFold(path, src.Settings.Repo))
+	repo, read := src.Settings.Repo, false
+	if !own || in.Protocol == "ssh" {
+		lists, lerr := t.readLists(ctx, b)
+		if lerr != nil {
+			return nil, lerr
+		}
+		from, listed := findListed(lists, path)
+		var op *extension.OperationError
+		switch {
+		case listed != "" && !own:
+			src, repo, read = from, listed, true
+		case listed != "":
+			// Its own as well, which it may write.
+		case own:
+			// An SSH address nobody listed goes where it would without us.
+			return gitCredentialOutput{}, nil
+		case err != nil && !(named != "" && errors.As(err, &op) && op.Code == "unregistered_repo"):
+			return nil, err
+		default:
+			return gitCredentialOutput{NoCredential: unlisted(lists, in, path)}, nil
+		}
 	}
 	_, client, err := t.bindingClient(b, src)
 	if err != nil {
 		return nil, err
 	}
-	repo := src.Settings.Repo
-	if in.Protocol != "https" || !strings.EqualFold(in.Host, client.Host()) || path != "" && !strings.EqualFold(path, repo) {
+	out := gitCredentialOutput{Username: "x-access-token"}
+	switch {
+	case in.Protocol == "https" && strings.EqualFold(in.Host, client.Host()):
+	case in.Protocol == "ssh" && strings.EqualFold(in.Host, client.SSHHost()):
+		out.URL = client.Web() + "/" + repo + ".git"
+	default:
 		return gitCredentialOutput{}, nil
 	}
-	refused := ""
-	if src.Settings.Projection.DryRun {
-		refused = dryRunPush
+	if read {
+		out.PushRefused = fmt.Sprintf("%s is only for reading here: read_repos lists it on the github entry for %s, and only a run on %s itself may push to it", repo, src.Settings.Repo, repo)
+	} else if src.Settings.Projection.DryRun {
+		out.PushRefused = dryRunPush
 	}
 	now := t.o.Now()
 	exec := b.a.ExecutionID
 	t.git.mu.Lock()
 	for _, g := range t.git.byID[exec] {
-		if g.repo == repo && g.client == client && g.expires.Sub(now) > gitReuse {
+		if g.repo == repo && g.read == read && g.client == client && g.expires.Sub(now) > gitReuse {
 			t.git.mu.Unlock()
-			return gitCredentialOutput{Username: "x-access-token", Password: g.token, ExpiresAt: g.expires.UTC().Format(time.RFC3339), PushRefused: refused}, nil
+			out.Password, out.ExpiresAt = g.token, g.expires.UTC().Format(time.RFC3339)
+			return out, nil
 		}
 	}
 	t.git.mu.Unlock()
-	tok, expires, err := client.GitToken(ctx, repo, gitPermissionsFor(b.a.Operations))
+	var tok string
+	var expires time.Time
+	if read {
+		tok, expires, err = client.GitReadToken(ctx, repo)
+	} else {
+		tok, expires, err = client.GitToken(ctx, repo, gitPermissionsFor(b.a.Operations))
+	}
 	if errors.Is(err, ErrStaticToken) {
 		return nil, refuse("github_static_token", "this GitHub connection signs in with a token, not an App, so there is no token to mint for git")
 	}
 	if errors.Is(err, ErrGitTokenUnaccepted) {
 		return nil, refuse("git_token_unaccepted", "GitHub minted a token for %s but its git service still refuses it for push: %v", repo, err)
+	}
+	if read && noAccess(err) {
+		// A public one needs no token, so git still tries.
+		return gitCredentialOutput{NoCredential: fmt.Sprintf("read_repos lists %s, but GitHub gives %s no token to read it. If it is private, ask an operator to install the App on it, with Contents read", repo, client.Writer())}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -168,12 +212,84 @@ func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessag
 	if t.git.byID == nil {
 		t.git.byID = map[domain.ID][]gitGrant{}
 	}
-	t.git.byID[exec] = append(t.git.byID[exec], gitGrant{repo: repo, client: client, token: tok, expires: expires})
+	t.git.byID[exec] = append(t.git.byID[exec], gitGrant{repo: repo, read: read, client: client, token: tok, expires: expires})
 	if t.o.WakeSweep != nil {
 		defer t.o.WakeSweep() // the sweep sleeps while no token is out
 	}
 	t.git.mu.Unlock()
-	return gitCredentialOutput{Username: "x-access-token", Password: tok, ExpiresAt: expires.UTC().Format(time.RFC3339), PushRefused: refused}, nil
+	out.Password, out.ExpiresAt = tok, expires.UTC().Format(time.RFC3339)
+	return out, nil
+}
+
+// noAccess reports whether err is GitHub, or a broker, saying that the App has
+// no access to a repository: it isn't installed there (404), or its
+// installation, or what the broker allows, doesn't cover it.
+func noAccess(err error) bool {
+	return IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusForbidden) || IsStatus(err, http.StatusUnprocessableEntity)
+}
+
+// readList is an entry and the repositories its runs may read besides its own.
+type readList struct {
+	src   Source
+	repos []string
+}
+
+// readLists are the entries whose read_repos the Work may use: its issue's or
+// PR's, else each of its scope's. The lists are the stored config's now
+// (currentSettings), not those the entries registered with, so a repository
+// taken off one is refused at the next git command and not at the next
+// restart. An entry the scope no longer has lists nothing.
+func (t *Tools) readLists(ctx context.Context, b *bound) ([]readList, error) {
+	entries := []Source{b.code}
+	if b.number == 0 && b.pull == 0 {
+		entries = t.scopeSources(b)
+	}
+	var out []readList
+	for _, src := range entries {
+		if src.grantedOnly() {
+			continue
+		}
+		now, ok, err := currentSettings(ctx, t.o.Store, t.o.Now(), src.Settings)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, readList{src, now.ReadRepos})
+		}
+	}
+	return out, nil
+}
+
+// findListed is the entry that lists repo, and repo as it lists it ("" when
+// none does).
+func findListed(lists []readList, repo string) (Source, string) {
+	for _, l := range lists {
+		for _, r := range l.repos {
+			if strings.EqualFold(r, repo) {
+				return l.src, r
+			}
+		}
+	}
+	return Source{}, ""
+}
+
+// unlisted says how git could be given a credential for path, a repository
+// none of lists has. It is "" for an address that names none, or one on
+// another host than the entries'.
+func unlisted(lists []readList, in gitCredentialInput, path string) string {
+	if !repoPattern.MatchString(path) {
+		return ""
+	}
+	var entries []string
+	for _, l := range lists {
+		if c := l.src.Client; c != nil && (in.Protocol == "https" && strings.EqualFold(in.Host, c.Host()) || in.Protocol == "ssh" && strings.EqualFold(in.Host, c.SSHHost())) {
+			entries = append(entries, l.src.Settings.Repo)
+		}
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s isn't a repository this run may use. If it is private, an operator can let the run read it: install the GitHub App on it, and add %s to read_repos on the github entry for %s", path, path, strings.Join(entries, " or "))
 }
 
 // RunEnvironment is the run environment layer (extension.RunEnvironment)
@@ -187,7 +303,9 @@ func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessag
 // git's requests in with the token gitCredential mints, on the host, so the
 // token never enters the run; git's credential helpers (the operator's
 // keychain or gh helper) are cleared, signing is off, and the App's bot
-// user is author and committer.
+// user is author and committer. The SSH addresses of the repositories
+// read_repos lists go through it too (extension.GitTransportSSHLayer): any
+// other keeps to SSH, for which the run may have a key.
 //
 // Otherwise: a credential helper for the GitHub web host that hands git a
 // static token the run has in GH_TOKEN or GITHUB_TOKEN (a binding's
@@ -242,6 +360,19 @@ func (t *Tools) RunEnvironment(ctx context.Context, r extension.RunEnvironmentRe
 		"GIT_COMMITTER_NAME": id.Name, "GIT_COMMITTER_EMAIL": id.Email,
 	}
 	extension.ApplyEnv(out, extension.GitTransportLayer(client.Host()))
+	lists, err := t.readLists(ctx, b)
+	if err != nil {
+		return nil, fmt.Errorf("github git: read_repos: %w", err)
+	}
+	var read []string
+	for _, l := range lists {
+		for _, r := range l.repos {
+			if !namesRepo(read, r) {
+				read = append(read, r)
+			}
+		}
+	}
+	extension.ApplyEnv(out, extension.GitTransportSSHLayer(client.SSHHost(), read...))
 	return out, nil
 }
 

@@ -598,6 +598,9 @@ type Server struct {
 	// installPerms are the App installation's permissions, as
 	// GET /repos/<repo>/installation reports them (none when nil).
 	installPerms map[string]string
+	// installedOn are the repositories the Apps are installed on besides Repo,
+	// and publicGit those anyone may fetch, by lower-case owner/name.
+	installedOn, publicGit map[string]bool
 	// refusePings makes pinging a hook fail.
 	refusePings bool
 	// hookClient delivers the webhooks (SendHooks), loseHooks is what a try
@@ -881,8 +884,8 @@ func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serve) }
 // GitHandler serves git's smart HTTP for the bare repositories under root
 // (<owner>/<name>.git) with git's own upload-pack and receive-pack, as
 // github.com would: HTTP basic auth whose password is a token gitAllowed
-// accepts for the repository, a push needing contents: write. Anything
-// else is a 401.
+// accepts for the repository, a push needing contents: write, or a fetch of
+// a public one (SetGitPublic). Anything else is a 401.
 func (s *Server) GitHandler(root, git string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m := reGitPath.FindStringSubmatch(r.URL.Path)
@@ -899,7 +902,8 @@ func (s *Server) GitHandler(root, git string) http.Handler {
 			return
 		}
 		_, token, ok := r.BasicAuth()
-		if !ok || !s.gitAllowed(token, m[1], service == "git-receive-pack") {
+		push := service == "git-receive-pack"
+		if (push || !s.gitPublic(m[1])) && (!ok || !s.gitAllowed(token, m[1], push)) {
 			w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
 			http.Error(w, "authentication failed", http.StatusUnauthorized)
 			return
@@ -1790,6 +1794,35 @@ func (s *Server) SetInstallationPermissions(p map[string]string) {
 	s.mu.Unlock()
 }
 
+// InstallOn installs the Apps on another repository (owner/name) of Repo's
+// owner: until then GET /repos/<repo>/installation is a 404, as GitHub answers.
+func (s *Server) InstallOn(repo string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.installedOn == nil {
+		s.installedOn = map[string]bool{}
+	}
+	s.installedOn[strings.ToLower(repo)] = true
+}
+
+// SetGitPublic lets anyone fetch repo (owner/name) from GitHandler, with no
+// credential.
+func (s *Server) SetGitPublic(repo string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.publicGit == nil {
+		s.publicGit = map[string]bool{}
+	}
+	s.publicGit[strings.ToLower(repo)] = true
+}
+
+// gitPublic reports whether anyone may fetch repo.
+func (s *Server) gitPublic(repo string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.publicGit[strings.ToLower(repo)]
+}
+
 // refusedHeader adds the accepted-permissions header, if set, to the
 // response being answered.
 func (s *Server) refusedHeader() {
@@ -2559,7 +2592,7 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		return 0, nil
 	}
 	if m := reInstall.FindStringSubmatch(r.URL.Path); m != nil {
-		if !strings.EqualFold(m[1], s.Repo) {
+		if !strings.EqualFold(m[1], s.Repo) && !s.installedOn[strings.ToLower(m[1])] {
 			return 0, nil
 		}
 		out := map[string]any{"id": 77}

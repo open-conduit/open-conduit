@@ -498,8 +498,8 @@ Answer git's credential request with a short-lived token for this Work's code re
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `host` | string | yes | the host git asks for; only the code repository's GitHub host gets a credential |
-| `path` | string |  | the repository path git asks for, when it sends one; only the code repository's gets a credential |
-| `protocol` | string | yes | the protocol git asks for; only https gets a credential |
+| `path` | string |  | the repository path git asks for, when it sends one; only the code repository's and those read_repos lists get a credential |
+| `protocol` | string | yes | the protocol git asks for: https, or ssh for a repository read_repos lists |
 
 #### `github.hold`
 

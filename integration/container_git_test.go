@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,15 +84,28 @@ var gitExpect = map[string]string{
 }
 
 // gitStore serves the one Work the GitHub tools bind a call to.
-type gitStore struct{ w domain.Work }
+type gitStore struct {
+	w     domain.Work
+	scope *atomic.Pointer[domain.Scope]
+}
 
 type gitTx struct {
 	storage.Tx
-	w domain.Work
+	gitStore
 }
 
 func (s gitStore) Transact(_ context.Context, _ storage.Guard, f func(storage.Tx) error) error {
-	return f(gitTx{w: s.w})
+	return f(gitTx{gitStore: s})
+}
+
+// Scope is the Work's, as the config has it now: gitStore.scope, or none.
+func (t gitTx) Scope(id domain.ID) (domain.Scope, error) {
+	if t.scope != nil {
+		if s := t.scope.Load(); s != nil && s.ID == id {
+			return *s, nil
+		}
+	}
+	return domain.Scope{}, storage.ErrNotFound
 }
 
 func (t gitTx) Work(id domain.ID) (domain.Work, error) {
@@ -236,7 +250,7 @@ func TestDockerGitCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	work := domain.Work{ID: "work", ScopeID: "scope", CorrelationKeys: []domain.CorrelationKey{{Source: ns, ExternalID: gh.IssueKey(3, "")}}}
-	tools, err := gh.NewTools(gh.ToolsOptions{Store: gitStore{work}, Sources: func() []gh.Source { return []gh.Source{{Settings: settings, Client: client}} }})
+	tools, err := gh.NewTools(gh.ToolsOptions{Store: gitStore{w: work}, Sources: func() []gh.Source { return []gh.Source{{Settings: settings, Client: client}} }})
 	if err != nil {
 		t.Fatal(err)
 	}

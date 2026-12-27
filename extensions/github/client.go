@@ -197,9 +197,42 @@ func (c *Client) GitPermissions() []Permission { return slices.Clone(c.who.Load(
 // Host is the web host (github.com or an Enterprise host).
 func (c *Client) Host() string { return c.host }
 
+// SSHHost is the host of the web host's SSH addresses: its name, without the
+// port an Enterprise server's https may be on.
+func (c *Client) SSHHost() string {
+	u, err := url.Parse(c.web)
+	if err != nil {
+		return c.host
+	}
+	return u.Hostname()
+}
+
 // ErrStaticToken is GitToken's refusal on a connection that signs in with
 // a token rather than a GitHub App: there is nothing to mint.
 var ErrStaticToken = errors.New("github: the connection signs in with a token, not an App")
+
+// gitApp is the App git's tokens are minted from: the bot App when there is
+// one (writes are the bot's), else the sign-in App.
+func (who *signIn) gitApp() (*appToken, error) {
+	for _, s := range []tokenSource{who.write, who.read} {
+		if app, ok := s.(*appToken); ok {
+			return app, nil
+		}
+	}
+	return nil, ErrStaticToken
+}
+
+// GitReadToken mints a token git can fetch repo with and do nothing else: an
+// installation token of GitToken's App for that one repository, with contents:
+// read. What the connection or a binding adds to GitToken's is left out, and
+// with no push to be accepted for there is nothing to wait for.
+func (c *Client) GitReadToken(ctx context.Context, repo string) (string, time.Time, error) {
+	app, err := c.who.Load().gitApp()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return app.scoped(ctx, repo, map[string]string{"contents": "read"})
+}
 
 // GitToken mints a token git can push to repo with: a GitHub App
 // installation token limited to that one repository, which expires within
@@ -207,16 +240,13 @@ var ErrStaticToken = errors.New("github: the connection signs in with a token, n
 // connection's own GitPermissions the App's installation holds on repo,
 // read afresh (GitHub refuses to mint a token with more than the
 // installation has, so one it lacks is left out rather than failing every
-// push). It comes from the bot App when there is one
-// (writes are the bot's), else the sign-in App. The caller owns it and
-// revokes it with RevokeToken when it is done.
+// push). It comes from gitApp. The caller owns it and revokes it with
+// RevokeToken when it is done.
 func (c *Client) GitToken(ctx context.Context, repo string, also []Permission) (string, time.Time, error) {
 	who := c.who.Load()
-	app, ok := who.write.(*appToken)
-	if !ok {
-		if app, ok = who.read.(*appToken); !ok {
-			return "", time.Time{}, ErrStaticToken
-		}
+	app, err := who.gitApp()
+	if err != nil {
+		return "", time.Time{}, err
 	}
 	perms := maps.Clone(gitPermissions)
 	also = append(slices.Clone(also), who.gitPerms...)
@@ -322,17 +352,13 @@ type GitIdentity struct {
 	Email string `json:"email"`
 }
 
-// GitIdentity is the identity of the App GitToken mints from: the bot App
-// when there is one, else the sign-in App. The App's slug comes from GET
-// /app with its JWT and its bot user's id from GET /users/<slug>[bot]; both
-// are looked up once.
+// GitIdentity is the identity of the App GitToken mints from (gitApp). The
+// App's slug comes from GET /app with its JWT and its bot user's id from GET
+// /users/<slug>[bot]; both are looked up once.
 func (c *Client) GitIdentity(ctx context.Context, repo string) (GitIdentity, error) {
-	who := c.who.Load()
-	app, ok := who.write.(*appToken)
-	if !ok {
-		if app, ok = who.read.(*appToken); !ok {
-			return GitIdentity{}, ErrStaticToken
-		}
+	app, err := c.who.Load().gitApp()
+	if err != nil {
+		return GitIdentity{}, err
 	}
 	return app.identity(ctx, repo)
 }
