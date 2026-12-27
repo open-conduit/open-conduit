@@ -102,3 +102,54 @@ func TestEraseWork(t *testing.T) {
 		}
 	}
 }
+
+// A message in the log that the host has yet to take may be the Work's: the
+// erasure isn't done until the host has said. One of an entry the config no
+// longer has never reaches the host, so it goes.
+func TestEraseWorkWaitsForTheHostToTakeAMessage(t *testing.T) {
+	const word, ns, id = "zanzibar", "email/gone", "0123456789abcdef0123456789abcdef"
+	b := newBook(ns)
+	for name, of := range map[string]*entry{"configured": {}, "removed": nil} {
+		ctx, now := context.Background(), time.Unix(1, 0).UTC()
+		store := &conformance.Records{Events: map[string]domain.AcceptedEvent{"message/m-ours": {Routed: true, RoutedWorkID: "work", Erased: &domain.Erasure{}}}}
+		x := New()
+		if err := x.Start(ctx, inproc.Host{Store: store, Now: func() time.Time { return now }}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Transact(ctx, storage.Guard{}, func(tx storage.Tx) error {
+			for _, message := range []string{"m-ours", "m-reply"} {
+				r := record{Arrived: now, MessagePayload: MessagePayload{Message: message, Thread: id, Subject: word}}
+				if err := b.add(tx, r, message == "m-reply"); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		erase := func() error { return x.eraseMail(ctx, ns, of, "work", []string{id}) }
+		at := func(message string) string {
+			return record{MessagePayload: MessagePayload{Message: message}, Arrived: now}.key()
+		}
+		if of != nil {
+			if err := erase(); err == nil {
+				t.Fatalf("%s: the erasure was done with a message the host hadn't taken", name)
+			}
+			if got, want := store.Saying(word), []string{at("m-reply") + ": subject", "thread/" + id + ": subject"}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s: still said %q, want %q", name, got, want)
+			}
+			store.Events["message/m-reply"] = domain.AcceptedEvent{Routed: true}
+			if err := store.Transact(ctx, storage.Guard{}, func(tx storage.Tx) error {
+				return tx.Delete(b.ns, record{MessagePayload: MessagePayload{Message: "m-reply"}, Arrived: now}.pendingKey())
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := erase(); err != nil {
+			t.Fatal(name, err)
+		}
+		if got := store.Saying(word); len(got) > 0 {
+			t.Fatalf("%s: still said %q", name, got)
+		}
+	}
+}

@@ -19,7 +19,8 @@ var _ extension.WorkEraser = (*Extension)(nil)
 //
 // A thread may be several pieces of Work's, so a message goes with its Event:
 // one the host has erased, or one that no Work took, which the keys it returns
-// have the host erase too.
+// have the host erase too. One the host has yet to take may be either, so the
+// Work's mail isn't erased until it has.
 func (x *Extension) EraseWork(ctx context.Context, e extension.WorkErasure) ([]domain.CorrelationKey, error) {
 	if x.h.Store == nil {
 		return nil, nil
@@ -33,6 +34,7 @@ func (x *Extension) EraseWork(ctx context.Context, e extension.WorkErasure) ([]d
 	for namespace := range entries {
 		configured = append(configured, namespace)
 	}
+	var failed error
 	for _, source := range e.Sources(configured...) {
 		var threads []string
 		for _, k := range e.Keys {
@@ -41,15 +43,16 @@ func (x *Extension) EraseWork(ctx context.Context, e extension.WorkErasure) ([]d
 				eventsOn = append(eventsOn, k)
 			}
 		}
-		if err := x.eraseMail(ctx, source, entries[source], e.Work, threads); err != nil {
-			return nil, err
-		}
+		failed = errors.Join(failed, x.eraseMail(ctx, source, entries[source], e.Work, threads))
 	}
-	return eventsOn, nil
+	return eventsOn, failed
 }
 
+// errNotTaken is mail of the Work's thread that the host has yet to take.
+var errNotTaken = errors.New("the host has yet to take a message of the Work's thread")
+
 // eraseMail is EraseWork in one entry's log; of is nil for an entry the
-// config no longer has.
+// config no longer has, whose mail the host will never take.
 func (x *Extension) eraseMail(ctx context.Context, namespace string, of *entry, work domain.ID, threads []string) error {
 	if of != nil {
 		// A message being sent writes its record once it has gone.
@@ -57,12 +60,13 @@ func (x *Extension) eraseMail(ctx context.Context, namespace string, of *entry, 
 		defer of.sending.Unlock()
 	}
 	b := newBook(namespace)
+	var late error
 	acknowledged := map[string]bool{} // the acknowledgements of erased messages
 	for _, id := range threads {
 		var mail []string
-		all := true
+		all, untaken := true, false
 		if err := storage.View(ctx, x.h.Store, x.now(), func(tx storage.Tx) error {
-			mail, all = nil, true
+			mail, all, untaken = nil, true, false
 			t, _, err := get[thread](tx, b.ns, "thread/"+id)
 			if err != nil {
 				return err
@@ -75,10 +79,21 @@ func (x *Extension) eraseMail(ctx context.Context, namespace string, of *entry, 
 				if !found {
 					continue
 				}
-				gone, err := erased(tx, namespace, name)
+				r, _, err := get[record](tx, b.ns, at)
 				if err != nil {
 					return err
 				}
+				_, pending, err := get[string](tx, b.ns, r.pendingKey())
+				if err != nil {
+					return err
+				}
+				gone := pending && of == nil
+				if !pending {
+					if gone, err = erased(tx, namespace, name); err != nil {
+						return err
+					}
+				}
+				untaken = untaken || pending && !gone
 				if all = all && gone; gone {
 					mail = append(mail, at)
 					acknowledged["told/"+name] = true
@@ -94,6 +109,9 @@ func (x *Extension) eraseMail(ctx context.Context, namespace string, of *entry, 
 		}); err != nil {
 			return err
 		}
+		if untaken {
+			late = errNotTaken
+		}
 		if !all {
 			continue // the thread's subject and people are other Work's too
 		}
@@ -101,9 +119,9 @@ func (x *Extension) eraseMail(ctx context.Context, namespace string, of *entry, 
 			return err
 		}
 	}
-	return storage.EditJSON(ctx, x.h.Store, x.now, b.ns, "out/", func(_ string, o *outgoing) bool {
+	return errors.Join(late, storage.EditJSON(ctx, x.h.Store, x.now, b.ns, "out/", func(_ string, o *outgoing) bool {
 		return !o.Erased && (o.Work == work || acknowledged[o.ID]) && o.erase()
-	})
+	}))
 }
 
 // erased says whether a message goes: the host has erased its Event, or no Work
@@ -111,7 +129,7 @@ func (x *Extension) eraseMail(ctx context.Context, namespace string, of *entry, 
 func erased(tx storage.Tx, namespace, message string) (bool, error) {
 	a, err := tx.EventByDelivery(namespace, "message/"+message)
 	if errors.Is(err, storage.ErrNotFound) {
-		return false, nil // the host has yet to take it
+		return false, nil // of a scope the entry has left
 	}
 	return a.Erased != nil || a.Routed && a.Event.WorkID == "" && a.RoutedWorkID == "", err
 }
