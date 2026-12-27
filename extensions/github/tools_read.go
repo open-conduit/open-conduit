@@ -16,7 +16,7 @@ import (
 
 // Reads of a repository for Work without a checkout: its commits, its
 // branches, what a directory holds and what changed between two commits.
-// They reach the repositories github.file.view does (pullSource).
+// They reach the repositories github.file.view does (readSource).
 //
 // The latest commits and the branches are always read as they are now.
 // What the repository held is read at a commit (versionOf), and every
@@ -88,6 +88,50 @@ func (v version) in(out map[string]any) map[string]any {
 		out["commit_is"] = v.is
 	}
 	return out
+}
+
+// readSource is the repository that a read of one without a checkout acts on:
+// pullSource's, else one that read_repos lists for the Work (readLists), as git
+// may fetch it. The lists are read at each call, so a repository taken off one
+// is refused at the next. A listed one is read by a client that can do nothing
+// else (contentsReader), and on the connection the Work's own repository is
+// read on, whichever the binding writes as: git alone signs in as the binding.
+//
+// Only operations that read contents, commits or branches may use it. Any other
+// takes pullSource, which knows nothing of read_repos.
+func (t *Tools) readSource(ctx context.Context, b *bound, repo string) (Source, error) {
+	src, err := t.pullSource(b, repo)
+	if !refusedAs(err, "unregistered_repo") {
+		return src, err
+	}
+	lists, lerr := t.readLists(ctx, b)
+	if lerr != nil {
+		return Source{}, lerr
+	}
+	repo = strings.TrimSpace(repo)
+	from, listed := findListed(lists, repo)
+	if listed == "" {
+		if len(lists) == 0 || !repoPattern.MatchString(repo) {
+			return Source{}, err
+		}
+		var entries []string
+		for _, l := range lists {
+			entries = append(entries, l.entry)
+		}
+		return Source{}, refuse("unregistered_repo", "%s isn't a repository this Work's scope registers, its binding grants or read_repos lists. An operator can let this run read it: %s", repo, howToList(repo, entries))
+	}
+	client, err := from.Client.contentsReader(ctx, listed)
+	switch {
+	case errors.Is(err, ErrStaticToken):
+		return Source{}, refuse("github_static_token", "read_repos lists %s, but this GitHub connection signs in with a token, not an App, so there is no token to mint that can only read it", listed)
+	case noAccess(err):
+		return Source{}, refuse("read_repo_unavailable", "read_repos lists %s, but GitHub gives %s no token to read it: ask an operator to install the App on it, with Contents read", listed, from.Client.Writer())
+	case err != nil:
+		return Source{}, err
+	}
+	// None of the entry's settings are the listed repository's: its base
+	// branch is its default one.
+	return Source{Settings: Settings{Scope: from.Settings.Scope, Repo: listed, TrackerRepo: listed}, Connection: from.Connection, Client: client}, nil
 }
 
 // versionOf is the commit a read of src's repository is of: the one the
@@ -273,7 +317,7 @@ func commitTitle(message string) string {
 }
 
 type commitListInput struct {
-	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name); defaults to this Work's own, else this project's only one"`
+	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name), which may be another that read_repos lists; defaults to this Work's own, else this project's only one"`
 	Branch string `json:"branch,omitempty" doc:"the branch whose commits to list; the base branch if omitted"`
 	Commit string `json:"commit,omitempty" doc:"list back from this commit's SHA instead of a branch's head"`
 	Path   string `json:"path,omitempty" doc:"only commits that changed this file, or a file under this directory"`
@@ -302,7 +346,7 @@ func (t *Tools) commitList(ctx context.Context, b *bound, data json.RawMessage) 
 	if in.Limit < 1 || in.Limit > commitListMax {
 		return nil, refuse("invalid_input", "limit must be between 1 and %d", commitListMax)
 	}
-	src, err := t.pullSource(b, in.Repo)
+	src, err := t.readSource(ctx, b, in.Repo)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +403,7 @@ func (t *Tools) commitList(ctx context.Context, b *bound, data json.RawMessage) 
 
 type commitViewInput struct {
 	Commit string   `json:"commit" doc:"the commit's SHA, as github.commit.list gives it"`
-	Repo   string   `json:"repo,omitempty" doc:"the repository (owner/name) the commit is in; defaults to this Work's own, else this project's only one"`
+	Repo   string   `json:"repo,omitempty" doc:"the repository (owner/name) the commit is in, which may be another that read_repos lists; defaults to this Work's own, else this project's only one"`
 	Paths  []string `json:"paths,omitempty" doc:"only these files, or the files under these directories; every changed file if omitted"`
 	Next   string   `json:"next,omitempty" doc:"the next value of the page before, with the same other inputs, to read on"`
 }
@@ -376,7 +420,7 @@ func (t *Tools) commitView(ctx context.Context, b *bound, data json.RawMessage) 
 	if in.Commit == "" {
 		return nil, refuse("missing_field", "commit is required; %s gives the latest", OpCommitList)
 	}
-	src, err := t.pullSource(b, in.Repo)
+	src, err := t.readSource(ctx, b, in.Repo)
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +488,7 @@ func (t *Tools) commit(ctx context.Context, src Source, sha string) (rawCommit, 
 type commitCompareInput struct {
 	Head  string   `json:"head" doc:"the branch, or commit's SHA, whose changes to read"`
 	Base  string   `json:"base,omitempty" doc:"the branch, or commit's SHA, they are changes from; the base branch if omitted"`
-	Repo  string   `json:"repo,omitempty" doc:"the repository (owner/name) both are in; defaults to this Work's own, else this project's only one"`
+	Repo  string   `json:"repo,omitempty" doc:"the repository (owner/name) both are in, which may be another that read_repos lists; defaults to this Work's own, else this project's only one"`
 	Paths []string `json:"paths,omitempty" doc:"only these files, or the files under these directories; every changed file if omitted"`
 	Next  string   `json:"next,omitempty" doc:"the next value of the page before, with the same other inputs, to read on"`
 }
@@ -460,7 +504,7 @@ func (t *Tools) commitCompare(ctx context.Context, b *bound, data json.RawMessag
 	if in.Head == "" {
 		return nil, refuse("missing_field", "head (a branch, or a commit's SHA) is required")
 	}
-	src, err := t.pullSource(b, in.Repo)
+	src, err := t.readSource(ctx, b, in.Repo)
 	if err != nil {
 		return nil, err
 	}
@@ -587,7 +631,7 @@ func (ch changes) page(out map[string]any, src Source, paths []string, next stri
 }
 
 type branchListInput struct {
-	Repo  string `json:"repo,omitempty" doc:"the repository (owner/name); defaults to this Work's own, else this project's only one"`
+	Repo  string `json:"repo,omitempty" doc:"the repository (owner/name), which may be another that read_repos lists; defaults to this Work's own, else this project's only one"`
 	Match string `json:"match,omitempty" doc:"only branches whose name contains this"`
 	Next  string `json:"next,omitempty" doc:"the next value of the page before, with the same match, to read on"`
 }
@@ -599,7 +643,7 @@ func (t *Tools) branchList(ctx context.Context, b *bound, data json.RawMessage) 
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
-	src, err := t.pullSource(b, in.Repo)
+	src, err := t.readSource(ctx, b, in.Repo)
 	if err != nil {
 		return nil, err
 	}
@@ -622,7 +666,7 @@ type fileListInput struct {
 	Path      string `json:"path,omitempty" doc:"the directory to list, from the repository's root; the root if omitted"`
 	Commit    string `json:"commit,omitempty" doc:"the SHA of the commit to list it at; if omitted, this Work's version of the repository, or when it has none the head of the PR it is for, else of the base branch"`
 	Recursive bool   `json:"recursive,omitempty" doc:"list every file beneath the directory, not only what is directly in it"`
-	Repo      string `json:"repo,omitempty" doc:"the repository (owner/name); defaults to this Work's own, else this project's only one"`
+	Repo      string `json:"repo,omitempty" doc:"the repository (owner/name), which may be another that read_repos lists; defaults to this Work's own, else this project's only one"`
 	Next      string `json:"next,omitempty" doc:"the next value of the page before, with the same other inputs, to read on"`
 }
 
@@ -640,7 +684,7 @@ func (t *Tools) fileList(ctx context.Context, b *bound, data json.RawMessage) (a
 	if dir != "" && !repositoryPath(dir) {
 		return nil, refuse("invalid_input", "path must be a directory's path from the repository's root, such as src/api")
 	}
-	src, err := t.pullSource(b, in.Repo)
+	src, err := t.readSource(ctx, b, in.Repo)
 	if err != nil {
 		return nil, err
 	}

@@ -839,8 +839,11 @@ func (x *Extension) permissionItems(ctx context.Context, cfg protocol.CheckConfi
 // readItems warns about the entry's read_repos, as cfg has them, on each
 // connection its scope's git signs in as: the entry's, and those that the
 // bindings granted github.git.credential name. On one whose git isn't the
-// bot's the list does nothing (read_repos_unused), and on any other each
-// listed repository needs the App installed on it (read_repo_unavailable).
+// bot's, git has no use for the list (read_repos_unused), and on any other
+// each listed repository needs the App installed on it
+// (read_repo_unavailable). So it does on the entry's own, whatever its git,
+// when that has an App: the operations that read a repository without a
+// checkout sign in as it (Tools.readSource).
 func (x *Extension) readItems(ctx context.Context, cfg protocol.CheckConfig, e ViewEntry, entry *Client) []writerItem {
 	s := e.Settings
 	var repos []string
@@ -875,8 +878,15 @@ func (x *Extension) readItems(ctx context.Context, cfg protocol.CheckConfig, e V
 			client = c
 		}
 		if !client.GitBot() {
-			out = append(out, writerItem{inproc.CheckWarn, "read_repos_unused", fmt.Sprintf("%s: read_repos does nothing for runs on connection %s: their git signs in with a token or login of its own, whose access decides what they can read, and not as a GitHub App (git \"bot\")", s.Namespace, conn)})
-			continue
+			const git = "git signs in with a token or login of its own, whose access decides what it can read, and not as a GitHub App (git \"bot\")"
+			if !entry.hasApp() {
+				out = append(out, writerItem{inproc.CheckWarn, "read_repos_unused", fmt.Sprintf("%s: read_repos does nothing for runs on connection %s: their %s", s.Namespace, conn, git)})
+				continue
+			}
+			out = append(out, writerItem{inproc.CheckWarn, "read_repos_unused", fmt.Sprintf("%s: read_repos does nothing for git in runs on connection %s, only for the operations that read files, commits and branches: their %s", s.Namespace, conn, git)})
+			if conn != e.Connection {
+				continue
+			}
 		}
 		for _, repo := range repos {
 			cx, cancel := context.WithTimeout(ctx, 20*time.Second)

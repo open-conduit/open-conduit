@@ -283,6 +283,7 @@ func (a *appToken) invalidate(repo string) {
 	if id, ok := a.inst[repo]; ok {
 		delete(a.cache, a.cacheKey(id, repo))
 	}
+	delete(a.cache, contentsKey(repo))
 	delete(a.inst, repo)
 	a.key = nil
 }
@@ -296,6 +297,33 @@ var gitPermissions = map[string]string{"contents": "write"}
 // to the files, issues and pull requests (and their attachments) of the
 // one repository a link is under.
 var readPermissions = map[string]string{"contents": "read", "issues": "read", "pull_requests": "read"}
+
+// contentsPermissions is what a token for a repository read_repos lists is
+// minted with, whether git reads it or an operation does.
+var contentsPermissions = map[string]string{"contents": "read"}
+
+// contentsKey is what contentsToken's token for repo is cached under.
+func contentsKey(repo string) string { return "contents:" + strings.ToLower(repo) }
+
+// contentsToken is a token that can read repo's contents and do nothing else,
+// there or anywhere (contentsPermissions). It is a's own to hand out again
+// while it lasts, as token's are, and never leaves the host.
+func (a *appToken) contentsToken(ctx context.Context, repo string) (string, error) {
+	a.mu.Lock()
+	cached, ok := a.cache[contentsKey(repo)]
+	a.mu.Unlock()
+	if ok && cached.expires.Sub(a.c.now()) > 5*time.Minute {
+		return cached.tok, nil
+	}
+	tok, expires, err := a.scoped(ctx, repo, contentsPermissions)
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	a.cache[contentsKey(repo)] = cachedToken{tok, expires}
+	a.mu.Unlock()
+	return tok, nil
+}
 
 // scoped mints an installation token for one repository with only perms
 // (gitPermissions for git, readPermissions for a fetch): it is never

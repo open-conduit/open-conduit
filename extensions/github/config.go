@@ -343,11 +343,12 @@ type ExtensionConfig struct {
 	// Workflows are the workflow files (`release.yml`) github.workflow.run
 	// may start in the repository; none by default.
 	Workflows []string `json:"workflows,omitempty"`
-	// ReadRepos are the other repositories (owner/name) git may fetch from in
-	// the runs of this entry's Work, and of Work in another scope whose binding
-	// grants the entry's repository on its connection, with git "bot"; none by
-	// default, because someone who can start an agent there may not be allowed
-	// to see them.
+	// ReadRepos are the other repositories (owner/name) that the runs of this
+	// entry's Work may read, and those of Work in another scope whose binding
+	// grants the entry's repository on its connection: git may fetch from them,
+	// with git "bot", and the operations that read a repository without a
+	// checkout take them (Tools.readSource). None by default, because someone
+	// who can start an agent there may not be allowed to see them.
 	ReadRepos []string `json:"read_repos,omitempty"`
 }
 
@@ -405,7 +406,7 @@ type Settings struct {
 	Commenters []string
 	// Workflows are the workflow files github.workflow.run may start.
 	Workflows []string
-	// ReadRepos are the other repositories its runs may fetch, each once. A
+	// ReadRepos are the other repositories its runs may read, each once. A
 	// registration's are those it started with: Tools.readLists has them as
 	// they are now.
 	ReadRepos []string

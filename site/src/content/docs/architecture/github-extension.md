@@ -26,7 +26,7 @@ An entry that is removed, renamed, moved to another scope or given another `name
 Any other change to an entry, its move to another connection, or a new `api_url` reports `restart_required` until the daemon restarts.
 Routes read the current config, and so do the issue and hold operations for `labels`, so those take effect there at once.
 So does all of `admit`, everywhere: it applies to what is observed after the change, and a comment already accepted stays as it was judged.
-`read_repos` takes effect at each run's next git command, though a repository's SSH addresses are signed in only in runs that start after it is listed.
+`read_repos` takes effect at each run's next git command or read, though a repository's SSH addresses are signed in only in runs that start after it is listed.
 
 **Entry fields the reference doesn't list:**
 
@@ -122,6 +122,7 @@ With `git` `bot`:
     The App must be installed on each repository, and a broker must allow it.
   - It is empty by default, because someone who can start an agent here may not be allowed to see the other repository, and the agent could show them its code.
   - The Work's own repository keeps its write access if it is listed too.
+  - The operations that [read a repository without a checkout](../engineering-tools/#reading-a-repository) take a listed one too, whatever `git` is.
 - **Commits are the App's.**
   Its bot user is author and committer, and signing is off, because your signing key isn't the bot's.
 

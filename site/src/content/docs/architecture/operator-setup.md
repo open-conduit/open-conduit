@@ -108,8 +108,8 @@ Protections that GitHub won't let the check read raise no warning.
 | `hook_admin_missing` | `manage_webhook` is on and the credential can't administer hooks. |
 | `permission_missing` | A GitHub App's installation lacks a permission that a configured feature, or an operation granted to a binding, needs on that repository. The permission is named. |
 | `git_permission_missing` | The App that git's token is minted from lacks a permission that the binding's operations or the connection's `git_permissions` add. The token goes without it, so a pushed closing keyword, for example, doesn't close its issue. |
-| `read_repo_unavailable` | `read_repos` lists a repository that the App git signs in as isn't installed on, or can't read. |
-| `read_repos_unused` | The entry has `read_repos`, and a connection its runs use doesn't have `git` `bot`. Git there signs in with a token or login of its own, whose access decides what it can read. |
+| `read_repo_unavailable` | `read_repos` lists a repository that the App runs read it as isn't installed on, or can't read. |
+| `read_repos_unused` | The entry has `read_repos`, and a connection its runs use doesn't have `git` `bot`. Git there signs in with a token or login of its own, whose access decides what it can read. The operations that read files, commits and branches still use the list if the entry's connection has an App. |
 | `base_unprotected` | The base branch has neither branch protection nor a ruleset rule. `github.git.credential` gives write access to contents, so nothing on GitHub would stop a push to it. |
 | `public_unconfined` | The repository is public, the entry sets no `labels.require`, and a binding a `github` route starts runs with no sandbox or container. |
 | `workflows_unguarded` | A binding can push workflow changes, and the repository lacks a protection GitHub offers for them, each named: an owner for `.github/workflows` in CODEOWNERS, a code owner's review and approval of the most recent push on the base branch, and no Actions secrets open to every workflow. None is required to turn the setting on. |

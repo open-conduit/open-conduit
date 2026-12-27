@@ -633,6 +633,9 @@ type Server struct {
 	// makes the whole repository answer 301, as after a rename.
 	transferred map[int]bool
 	renamed     bool
+	// others are the repositories besides Repo that hold commits
+	// (AddRepository), by lower-case owner/name.
+	others map[string]*Server
 }
 
 // Hook is a repository webhook.
@@ -1819,6 +1822,47 @@ func (s *Server) InstallOn(repo string) {
 	s.installedOn[strings.ToLower(repo)] = true
 }
 
+// AddRepository adds another repository (owner/name) of Repo's owner, with the
+// Apps installed on it. AddCommit and SetCompare on what it returns give it its
+// history, and FileReads lists every request for it that it was there for, by
+// path in the repository. As on GitHub, it isn't there for a token minted for
+// other repositories, and is forbidden to one without the permission a read
+// needs. Nothing can be written to it.
+func (s *Server) AddRepository(repo string) *Server {
+	s.InstallOn(repo)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.others == nil {
+		s.others = map[string]*Server{}
+	}
+	o := &Server{Repo: repo, now: s.now, commits: map[string]time.Time{}}
+	s.others[strings.ToLower(repo)] = o
+	return o
+}
+
+// other is what a request signed in with token gets of a repository of
+// others: it, or else the status it is refused with. s.mu is held.
+func (s *Server) other(token, repo, method, rest string) (*Server, int) {
+	o := s.others[strings.ToLower(repo)]
+	if o == nil || !s.readAllowed(token, repo) {
+		return nil, http.StatusNotFound
+	}
+	needs := "contents"
+	switch {
+	case strings.HasPrefix(rest, "/issues"):
+		needs = "issues"
+	case strings.HasPrefix(rest, "/pulls"):
+		needs = "pull_requests"
+	case rest == "":
+		needs = "metadata" // which every token has
+	}
+	o.fileReads = append(o.fileReads, Write{Method: method, Path: rest, Token: token})
+	if scope := s.scopes[token]; method != http.MethodGet || needs != "metadata" && scope.Permissions != nil && !covers(scope.Permissions[needs]) {
+		return nil, http.StatusForbidden
+	}
+	return o, 0
+}
+
 // SetGitPublic lets anyone fetch repo (owner/name) from GitHandler, with no
 // credential.
 func (s *Server) SetGitPublic(repo string) {
@@ -2379,7 +2423,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if m := reTarball.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodGet {
 		s.fileReads = append(s.fileReads, Write{Method: r.Method, Path: r.URL.Path, Token: token})
-		c, known := s.history[m[2]]
+		held := s
+		if !strings.EqualFold(m[1], s.Repo) {
+			o, status := s.other(token, m[1], r.Method, "/tarball")
+			if o == nil {
+				http.Error(w, `{"message":"Not Found"}`, status)
+				return
+			}
+			held = o
+		}
+		c, known := held.history[m[2]]
 		if !known || !s.readAllowed(token, m[1]) {
 			http.NotFound(w, r)
 			return
@@ -2616,6 +2669,13 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		return http.StatusOK, out
 	}
 	m := reRepo.FindStringSubmatch(r.URL.Path)
+	if m != nil && s.others[strings.ToLower(m[1])] != nil {
+		o, status := s.other(token, m[1], r.Method, m[2])
+		if o == nil {
+			return status, map[string]any{"message": http.StatusText(status)}
+		}
+		return o.route(r, token, body)
+	}
 	if m == nil || !strings.EqualFold(m[1], s.Repo) {
 		return 0, nil
 	}
@@ -3470,8 +3530,12 @@ func (s *Server) graphql(token string, body json.RawMessage) (int, any) {
 		}
 		return http.StatusOK, map[string]any{"data": map[string]any{key: map[string]any{"pullRequest": map[string]any{"id": str("pr"), "isDraft": p.Draft}}}}
 	case strings.Contains(req.Query, `refPrefix: "refs/heads/"`):
-		if !strings.EqualFold(str("owner")+"/"+str("name"), s.Repo) {
-			return fail("NOT_FOUND", "Could not resolve to a Repository")
+		if repo := str("owner") + "/" + str("name"); !strings.EqualFold(repo, s.Repo) {
+			o, _ := s.other(token, repo, http.MethodGet, "/branches")
+			if o == nil {
+				return fail("NOT_FOUND", "Could not resolve to a Repository")
+			}
+			return o.graphql(token, body)
 		}
 		nodes := []map[string]any{}
 		for _, name := range slices.Sorted(maps.Keys(s.heads)) {

@@ -76,6 +76,7 @@ type Client struct {
 	now            func() time.Time
 	sleep          func(context.Context, time.Duration) error
 	who            atomic.Pointer[signIn] // swapped whole by Reconfigure
+	readers        sync.Map               // lower-case owner/name → *Client (contentsReader)
 }
 
 // signIn is who a client acts as: the reader, the writer (the bot App, or
@@ -227,6 +228,9 @@ func (who *signIn) gitApp() (*appToken, error) {
 	return nil, ErrStaticToken
 }
 
+// hasApp reports whether there is an App to mint git's tokens from.
+func (c *Client) hasApp() bool { _, err := c.who.Load().gitApp(); return err == nil }
+
 // GitReadToken mints a token git can fetch repo with and do nothing else: an
 // installation token of GitToken's App for that one repository, with contents:
 // read. What the connection or a binding adds to GitToken's is left out, and
@@ -236,8 +240,58 @@ func (c *Client) GitReadToken(ctx context.Context, repo string) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	return app.scoped(ctx, repo, map[string]string{"contents": "read"})
+	return app.scoped(ctx, repo, contentsPermissions)
 }
+
+// contentsReader is a client that can read the contents of repo and do nothing
+// else: every call it makes carries a token of GitReadToken's App and scope. It
+// follows c's sign-in (Reconfigure), counts against the same budgets, and is
+// the same client each time, so what is kept of its reads is found again. The
+// error is that of getting a token now: ErrStaticToken when c has no App.
+func (c *Client) contentsReader(ctx context.Context, repo string) (*Client, error) {
+	as := contentsOf{c, repo}
+	if _, err := as.token(ctx, repo); err != nil {
+		return nil, err
+	}
+	key := strings.ToLower(repo)
+	if kept, ok := c.readers.Load(key); ok {
+		return kept.(*Client), nil
+	}
+	r := &Client{api: c.api, web: c.web, host: c.host, http: c.http, base: c.base, tr: c.tr, now: c.now, sleep: c.sleep}
+	r.who.Store(&signIn{read: as, write: nobody{}, writer: "nobody", reader: c.Writer()})
+	kept, _ := c.readers.LoadOrStore(key, r)
+	return kept.(*Client), nil
+}
+
+// contentsOf signs in to read the contents of one repository, as the App that
+// c's git tokens are minted from.
+type contentsOf struct {
+	c    *Client
+	repo string
+}
+
+func (s contentsOf) token(ctx context.Context, repo string) (string, error) {
+	if !strings.EqualFold(repo, s.repo) {
+		return "", ErrCredential
+	}
+	app, err := s.c.who.Load().gitApp()
+	if err != nil {
+		return "", err
+	}
+	return app.contentsToken(ctx, s.repo)
+}
+
+func (s contentsOf) invalidate(string) {
+	if app, err := s.c.who.Load().gitApp(); err == nil {
+		app.invalidate(s.repo)
+	}
+}
+
+// nobody is the writer of a client that only reads.
+type nobody struct{}
+
+func (nobody) token(context.Context, string) (string, error) { return "", ErrCredential }
+func (nobody) invalidate(string)                             {}
 
 // GitToken mints a token git can push to repo with: a GitHub App
 // installation token limited to that one repository, which expires within

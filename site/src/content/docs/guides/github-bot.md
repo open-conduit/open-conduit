@@ -111,22 +111,27 @@ and give that binding `"connection": "github-builder"`. The App needs **Contents
 
 ### Let agents read other private repositories
 
-An agent's git reaches one private repository: the one its Work is on. If that repository has a private submodule, or a dependency its package manager fetches with git, list the other repository in `read_repos` on the repository's `github` entry:
+An agent reaches one private repository: the one its Work is on. If that repository has a private submodule, or relies on code in another private repository, list the other one in `read_repos` on the repository's `github` entry:
 
 ```json
 "config": {"namespace": "github/github.com/acme/web", "scope": "web", "repo": "acme/web", "read_repos": ["acme/shared"]}
 ```
 
-Install the App on `acme/shared` too. These runs can then clone and fetch it:
+Install the App on `acme/shared` too. These runs can then read it:
 
 - Every run of Work on `acme/web` in the entry's scope, a reviewer's included.
 - A run in any other scope whose binding has `acme/web` as its `git` resource and the entry's connection as its own, such as an agent started from Slack or email. That scope's config doesn't mention `acme/shared`: the list is only ever on the entry. A binding on another connection gets nothing from it.
 
-In them, `git submodule update --init` works whether `.gitmodules` has its `https://` address or its `git@github.com:` one. Nothing can be pushed to it: its token has only `contents: read`, and Open Conduit refuses the push itself.
+They read it in two ways:
 
-List only what everyone who can start an agent on `acme/web`, from any scope, may see, because an agent can show them the code it reads. A repository you take off the list is refused from the next git command, in runs already going too.
+- **With git,** when the binding has `github.git.credential`: the run can clone and fetch it.
+- **Without a checkout,** as a reviewer does: `github.file.view`, `.list` and `.search`, `github.commit.list`, `.view` and `.compare`, and `github.branch.list` take it as their `repo`. `@github.reviewer` has them all, so a reviewer needs no new grant. They sign in as the App of the entry's connection, even for a binding with [its own App](#a-second-app-for-a-reviewing-agent). Every other operation refuses it, so an agent can't comment there or read its issues and PRs.
 
-A private repository that isn't listed fails to clone, and git's error names it and the entry to list it on. `open-conduit doctor` shows what each binding may read in its `github-access` check. `open-conduit doctor --check-secrets` warns `read_repo_unavailable` about a listed repository the App isn't installed on. It warns `read_repos_unused` when a connection's `git` isn't `bot`, where the list does nothing: what the agent's own token or login can reach decides.
+With git, `git submodule update --init` works whether `.gitmodules` has its `https://` address or its `git@github.com:` one. Nothing can be pushed to it: either way its token has only `contents: read`, and Open Conduit refuses the push itself.
+
+List only what everyone who can start an agent on `acme/web`, from any scope, may see, because an agent can show them the code it reads. A repository you take off the list is refused from the next git command or operation, in runs already going too.
+
+A private repository that isn't listed fails to clone, and the operations refuse it. Either error names it and the entry to list it on. `open-conduit doctor` shows what each binding may read in its `github-access` check. `open-conduit doctor --check-secrets` warns `read_repo_unavailable` about a listed repository the App isn't installed on. It warns `read_repos_unused` when a connection's `git` isn't `bot`, where git doesn't use the list: what the agent's own token or login can reach decides. The operations use it on any connection with an App.
 
 ### Give the token more
 

@@ -522,7 +522,7 @@ Extension entry `config`:
 | `base_branch` |  |  |
 | `no_checks_minutes` | `10` | -1 disables |
 | `workflows` |  | workflow files github.workflow.run may start, such as release.yml (none by default) |
-| `read_repos` |  | other repositories, as owner/name, that git may fetch but not push to in this repository's runs, with git bot; the connection's App must be installed on each (none by default) |
+| `read_repos` |  | other repositories, as owner/name, that this repository's runs may read and never write, with their git (git bot) and with the operations that read files, commits and branches; the connection's App must be installed on each (none by default) |
 
 ### Human (`human`)
 

@@ -242,8 +242,8 @@ type readList struct {
 // PR's entry's, else those for each repository its scope registers or its
 // binding grants. They are the stored config's now (currentSettings), not
 // those the entries registered with, so a repository taken off one is refused
-// at the next git command and not at the next restart. An entry its scope no
-// longer has lists nothing.
+// at the next git command or read and not at the next restart. An entry its
+// scope no longer has lists nothing.
 //
 // A repository only the binding grants has no entry in the scope, so its lists
 // are those of the entries that register it on the binding's connection, in
@@ -325,7 +325,13 @@ func unlisted(lists []readList, in gitCredentialInput, path string) string {
 	if len(entries) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%s isn't a repository this run may use. If it is private, an operator can let the run read it: install the GitHub App on it, and add %s to read_repos on %s", path, path, strings.Join(entries, " or "))
+	return fmt.Sprintf("%s isn't a repository this run may use. If it is private, an operator can let the run read it: %s", path, howToList(path, entries))
+}
+
+// howToList says how an operator lets runs read repo, on one of the entries
+// named (readList.entry).
+func howToList(repo string, entries []string) string {
+	return fmt.Sprintf("install the GitHub App on it, and add %s to read_repos on %s", repo, strings.Join(entries, " or "))
 }
 
 // RunEnvironment is the run environment layer (extension.RunEnvironment)
