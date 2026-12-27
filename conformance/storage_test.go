@@ -1139,11 +1139,42 @@ func (e *everyTransactCounted) Transact(ctx context.Context, g storage.Guard, fn
 
 func (e *everyTransactCounted) Commits() (uint64, <-chan struct{}) { return e.signal.Commits() }
 
+// brokenErase says it erased and, by mode, leaves an Event's words, takes a
+// tombstone for gone already, or erases Work that is still open.
+type brokenErase struct {
+	storage.Store
+	mode string
+}
+type brokenEraseTx struct {
+	storage.Tx
+	mode string
+}
+
+func (b brokenErase) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(brokenEraseTx{tx, b.mode}) })
+}
+func (b brokenEraseTx) EraseEvent(id domain.ID, by domain.Erasure) error {
+	a, err := b.Tx.Event(id)
+	if err == nil && a.Routed && storage.ValidErasure(by) && (b.mode == "words" || b.mode == "tombstone" && a.Retired) {
+		return nil
+	}
+	return b.Tx.EraseEvent(id, by)
+}
+func (b brokenEraseTx) EraseWork(id domain.ID, by domain.Erasure) error {
+	if err := b.Tx.EraseWork(id, by); b.mode != "open" || !errors.Is(err, storage.ErrInvalid) {
+		return err
+	}
+	return nil
+}
+
 func TestWeakenedBackendsAreRejected(t *testing.T) {
 	cases := []struct {
 		name, diagnostic string
 		factory          func() storage.Store
 	}{
+		{"erased_records_keep_their_place_and_lose_their_words", "after erasing", func() storage.Store { return brokenErase{reference.New(), "words"} }},
+		{"erased_records_keep_their_place_and_lose_their_words", "after erasing", func() storage.Store { return brokenErase{reference.New(), "tombstone"} }},
+		{"erased_records_keep_their_place_and_lose_their_words", "erasing Work of open Work", func() storage.Store { return brokenErase{reference.New(), "open"} }},
 		{"event_identity_not_correlation", "duplicate delivery", func() storage.Store { return brokenDedup{reference.New()} }},
 		{"retired_event_keeps_identity_and_sequence", "redelivery accepted again", func() storage.Store { return forgetsRetired{reference.New()} }},
 		{"retired_event_keeps_identity_and_sequence", "retired events", func() storage.Store { return hidesRetired{reference.New()} }},

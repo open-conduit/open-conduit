@@ -682,6 +682,10 @@ func (t *storeTx) PutWork(domain.Work, domain.Revision) error           { return
 func (t *storeTx) PutExecution(domain.Execution, domain.Revision) error { return ErrReadOnly }
 func (t *storeTx) SetExecutionExecutor(domain.ID, string) error         { return ErrReadOnly }
 func (t *storeTx) RetireEvent(domain.ID) error                          { return ErrReadOnly }
+func (t *storeTx) EraseEvent(domain.ID, domain.Erasure) error           { return ErrReadOnly }
+func (t *storeTx) EraseWork(domain.ID, domain.Erasure) error            { return ErrReadOnly }
+func (t *storeTx) EraseExecution(domain.ID, domain.Erasure) error       { return ErrReadOnly }
+func (t *storeTx) EraseWait(domain.ID, domain.Erasure) error            { return ErrReadOnly }
 func (t *storeTx) Tombstones(uint64, int) ([]domain.AcceptedEvent, error) {
 	return nil, ErrReadOnly
 }
