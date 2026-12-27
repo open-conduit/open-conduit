@@ -181,7 +181,9 @@ func processTable() map[int]int {
 	return parents
 }
 
-// withDescendants is the roots and everything below them, parents first.
+// withDescendants is the roots and everything below them, parents first: a
+// process whose child is stopped before it may end by itself, without doing
+// what it does when it is stopped.
 func withDescendants(roots map[int]bool, parents map[int]int) []int {
 	children := map[int][]int{}
 	for pid, ppid := range parents {
@@ -198,6 +200,23 @@ func withDescendants(roots map[int]bool, parents map[int]int) []int {
 		all = append(all, pid)
 		for _, c := range children[pid] {
 			walk(c)
+		}
+	}
+	below := func(pid int) bool {
+		met := map[int]bool{}
+		for up := parents[pid]; up > 1 && !met[up]; up = parents[up] {
+			if roots[up] {
+				return true
+			}
+			met[up] = true
+		}
+		return false
+	}
+	// A root below another is reached from that one. The second pass takes any
+	// left by a table that changed while it was read.
+	for pid := range roots {
+		if !below(pid) {
+			walk(pid)
 		}
 	}
 	for pid := range roots {

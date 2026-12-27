@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -57,6 +58,23 @@ func TestKillWithinFindsProcessesByWorkingDirectory(t *testing.T) {
 	}
 	if !alive(other.Process.Pid) {
 		t.Error("a process outside the workspace was killed")
+	}
+}
+
+// A process is listed before what it started, though both were found in the
+// workspace and whichever was found first: one whose child is stopped before it
+// can end by itself, as a shell that waits for the child does.
+func TestWithDescendantsListsParentsFirst(t *testing.T) {
+	parents := map[int]int{10: 1, 20: 10, 30: 20, 40: 30}
+	for range 50 { // a map's order changes from one reading to the next
+		if got := withDescendants(map[int]bool{30: true, 10: true, 20: true}, parents); !slices.Equal(got, []int{10, 20, 30, 40}) {
+			t.Fatalf("listed %v, want parents first", got)
+		}
+	}
+	// A table read while processes came and went may hold a loop, or lack one.
+	got := withDescendants(map[int]bool{50: true, 60: true, 70: true}, map[int]int{50: 60, 60: 50})
+	if slices.Sort(got); !slices.Equal(got, []int{50, 60, 70}) {
+		t.Fatalf("listed %v, want every root once", got)
 	}
 }
 
