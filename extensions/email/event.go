@@ -80,6 +80,7 @@ type MessagePayload struct {
 
 var (
 	threadKey      = regexp.MustCompile(`^thread/([0-9a-f]{32})$`)
+	reopenedKey    = regexp.MustCompile(`^(thread/[0-9a-f]{32})/reopened/m-[0-9a-f]{24}$`)
 	messagePattern = regexp.MustCompile(`^m-[0-9a-f]{24}$`)
 )
 
@@ -93,6 +94,20 @@ func ParseThreadKey(key string) (thread string, ok bool) {
 		return "", false
 	}
 	return m[1], true
+}
+
+// ReopenedKey is the one key of a conversation that message opened in a thread
+// whose last one had ended. The thread's own key stays with the Work that ended
+// and leads to this one. No message carries it.
+func ReopenedKey(thread, message string) string { return ThreadKey(thread) + "/reopened/" + message }
+
+// ParseOwnedKey is the thread a key of a conversation's names: a ThreadKey or
+// a ReopenedKey.
+func ParseOwnedKey(key string) (thread string, ok bool) {
+	if m := reopenedKey.FindStringSubmatch(key); m != nil {
+		key = m[1]
+	}
+	return ParseThreadKey(key)
 }
 
 // event is a message's Event. It is made from the entry's record of the

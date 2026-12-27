@@ -166,7 +166,7 @@ func overBudget(h inproc.HoldStatus) bool {
 // threadIn is the thread of a source's that Work was made for, "" for none.
 func threadIn(w domain.Work, namespace string) string {
 	for _, k := range w.CorrelationKeys {
-		if id, ok := ParseThreadKey(k.ExternalID); ok && k.Source == namespace {
+		if id, ok := ParseOwnedKey(k.ExternalID); ok && k.Source == namespace {
 			return id
 		}
 	}

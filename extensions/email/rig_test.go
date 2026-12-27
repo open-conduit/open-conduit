@@ -363,12 +363,16 @@ func (r *rig) route(a domain.AcceptedEvent, w *domain.Work) extension.RouteDecis
 	return d
 }
 
-// work is a turn of the Work an Event started, with every operation granted.
+// work is a turn of the Work an Event started, with every operation granted. It
+// holds the Event's key, or those a test has given it.
 func (r *rig) work(a domain.AcceptedEvent) (domain.Work, extension.Authority) {
 	id := "work-" + a.Event.ID
 	w := domain.Work{ID: id, ScopeID: scopeID, Kind: WorkKind, CorrelationKeys: []domain.CorrelationKey{*a.Event.CorrelationKey}}
 	x := domain.Execution{ID: "run-" + a.Event.ID, WorkID: id, TriggerID: a.Event.ID}
 	r.store.mu.Lock()
+	if was, ok := r.store.works[id]; ok {
+		w.CorrelationKeys = was.CorrelationKeys
+	}
 	r.store.works[id], r.store.execs[x.ID] = w, x
 	r.store.mu.Unlock()
 	return w, extension.Authority{ScopeID: scopeID, WorkID: id, ExecutionID: x.ID, TriggerID: a.Event.ID, Operations: Operations()}

@@ -3,6 +3,7 @@ package email
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -16,7 +17,8 @@ const WorkKind = "email.conversation"
 // which says whether the message was heard, and from the config as it is now.
 //
 //   - A person's message that was heard starts a conversation, or is input to
-//     the one its thread belongs to.
+//     the one its thread belongs to. Once that one has ended, however it did,
+//     it opens another in the thread (reopen).
 //   - Anything else in a conversation's thread (somebody who isn't admitted, an
 //     automatic answer, a bounce, the entry's own answers) is kept in the
 //     Work's history (DeliverNone), and starts nothing. Its Event is route-only,
@@ -80,13 +82,12 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 	if err != nil {
 		return extension.Skip("the route config is unreadable"), nil
 	}
-	// A conversation stays with the binding it began on, whichever of the
-	// entry's addresses a later message is sent to.
-	if in.Work == nil && !rc.Selects(p.Address) {
-		return extension.Skip("mail to " + p.Address + " is not what this route selects"), nil
-	}
 	if in.Work != nil && in.Work.Kind != WorkKind {
 		return extension.Skip("the thread belongs to Work that isn't an email conversation"), nil
+	}
+	other := elsewhere(in, rc, p.Address)
+	if other != "" && in.Work == nil {
+		return extension.Skip(other), nil
 	}
 	why := ""
 	switch {
@@ -104,10 +105,57 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 	case why != "":
 		// Not a skip, which another route might take.
 		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: why}, nil
+	case other != "":
+		return extension.Skip(other), nil
 	case in.Work == nil:
 		return extension.RouteDecision{Match: true, Kind: WorkKind, RequestedBy: p.From.person(), Reason: "a new email thread", Display: Display(p)}, nil
+	case in.Work.State.Terminal():
+		return reopen(e.Source, p), nil
 	}
 	return extension.RouteDecision{Match: true, Renew: true, Reason: "a person wrote in the thread"}, nil
+}
+
+// elsewhere says why a person's message to address isn't this route's to take,
+// "" when it is.
+//
+// A thread stays with the route it began on, whichever of the entry's addresses
+// a later message is sent to, and so does a conversation that succeeds the
+// thread's last: an answer can come from another address than was written to
+// (SendsFrom), which is then where people reply. When config no longer has that
+// route, any takes what is for a live conversation, and a new one goes by the
+// address.
+func elsewhere(in extension.RouteInput, rc RouteConfig, address string) string {
+	if w := in.Work; w != nil {
+		switch {
+		case slices.ContainsFunc(in.Scope.Routes, func(r domain.Route) bool { return r.Handler == Type && r.Name == w.Route }):
+			if in.Route.Name != w.Route {
+				return "the thread's conversation began on route " + w.Route
+			}
+			return ""
+		case !w.State.Terminal():
+			return ""
+		}
+	}
+	if !rc.Selects(address) {
+		return "mail to " + address + " is not what this route selects"
+	}
+	return ""
+}
+
+// reopen opens a new conversation in the thread of one that has ended
+// (finished, failed or cancelled), for a person's message there that was heard.
+// Nobody mentions an agent in an email, so any such message asks for one: a
+// "thanks" costs a short turn, and a question nobody answers costs more.
+//
+// It is started as any conversation is, with none of the context or grants of
+// the Work it succeeds. Its agent reads what came before in the entry's log.
+// The one key it owns is its ReopenedKey: the thread's own stays with that Work
+// and leads to it, so it hears what follows, and once it has ended too, the
+// next is opened in the same way.
+func reopen(source string, p MessagePayload) extension.RouteDecision {
+	return extension.RouteDecision{Match: true, Successor: true, Kind: WorkKind,
+		AttachKeys: []domain.CorrelationKey{{Source: source, ExternalID: ReopenedKey(p.Thread, p.Message)}},
+		Display:    Display(p), RequestedBy: p.From.person(), Reason: "a person wrote in the thread of a conversation that has ended"}
 }
 
 // unheardWords say why a message isn't heard, for a trace.

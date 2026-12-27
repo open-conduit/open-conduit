@@ -3,7 +3,9 @@ title: Email
 description: Hand an agent work by email, and have it answer in the thread, with a mailbox you already have.
 ---
 
-People write to an address of yours and an agent answers in the thread. Each thread is one Work item: the subject is its title, a reply reaches the same agent, and when the agent needs something it asks by email and sleeps until the answer comes. The daemon reads a mailbox you already have over IMAP and sends through its provider over SMTP, so it needs no public address.
+People write to an address of yours and an agent answers in the thread. Each conversation is one Work item: the subject is its title, a reply reaches the same agent, and when the agent needs something it asks by email and sleeps until the answer comes. The daemon reads a mailbox you already have over IMAP and sends through its provider over SMTP, so it needs no public address.
+
+A conversation ends when the person says they need nothing more, or when you cancel its Work. If they write in the thread again, a new conversation starts there, and its agent reads what was said before.
 
 ## What the mailbox must allow
 
