@@ -46,11 +46,16 @@ func (m Money) String() string {
 	case m.USD > 0 && m.USD < 0.005:
 		return "<$0.01"
 	}
-	s := strconv.FormatFloat(m.USD, 'f', 2, 64)
-	for i := len(s) - 6; i > 0; i -= 3 {
+	whole, cents, _ := strings.Cut(strconv.FormatFloat(m.USD, 'f', 2, 64), ".")
+	return "$" + thousands(whole) + "." + cents
+}
+
+// thousands puts the commas in a whole number.
+func thousands(s string) string {
+	for i := len(s) - 3; i > 0; i -= 3 {
 		s = s[:i] + "," + s[i:]
 	}
-	return "$" + s
+	return s
 }
 
 // Count is a number of tokens: "812", "14k", "1.2M".

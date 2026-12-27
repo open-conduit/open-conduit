@@ -417,7 +417,7 @@ The history records `core.secret.held` and `core.secret.released`.
 
 ## Budgets
 
-A budget caps what Work consumes: per Work, per scope or across every scope, over the Work's life or a UTC day or week.
+A budget caps what Work consumes: per Work, per scope or across every scope, over the Work's life or a UTC day, week or calendar month.
 The [budgets guide](../../guides/budgets/) covers setting one and what to do when it is used up.
 
 - **Checked before a turn starts.**

@@ -18,9 +18,14 @@ import (
 
 // TestDaemonSpend (#1801): real turns on a key and on plans are added up by day,
 // each said to be the one or the other, for whoever may read their scopes, and
-// the figures are the same after the daemon is killed.
+// the figures are the same after the daemon is killed. So is what they used of
+// each budget (#1834), a plan's turns at what they would have cost.
 func TestDaemonSpend(t *testing.T) {
-	d := planDrill(t)
+	d := planDrill(t,
+		map[string]any{"unit": "usd", "per": "all", "max": 10},
+		map[string]any{"unit": "usd", "per": "all", "period": "month", "max": 20},
+		map[string]any{"unit": "usd", "per": "scope", "max": 3},
+		map[string]any{"unit": "tokens", "per": "work", "scope": "codex", "max": 1000})
 	ctx := context.Background()
 	priced := strings.Replace(limitClaude, `"result":"ok","session_id":"%s","num_turns":1,"total_cost_usd":0,`, `"result":"ok","session_id":"%s","num_turns":1,"total_cost_usd":0.25,`, 1)
 	priced = strings.Replace(priced, `"modelUsage":{}`, `"modelUsage":{"claude-x":{"inputTokens":1000,"outputTokens":200}}`, 1)
@@ -64,6 +69,39 @@ func TestDaemonSpend(t *testing.T) {
 	if got := said(d.c); got != claude+"\n"+codex {
 		t.Fatalf("the turns:\n%s\nwant\n%s\n%s", got, claude, codex)
 	}
+	budgets := func(c *client.Client) string {
+		t.Helper()
+		u, err := c.Usage(ctx, from, to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, b := range u.Budgets {
+			line := strings.TrimSpace(b.Unit + "/" + b.Per + " " + b.Period)
+			if b.Period == "month" {
+				// What it has used is left out: the month may end during the test.
+				if at, err := time.Parse(time.RFC3339, b.ResetsAt); err != nil || at.Day() != 1 || !at.After(time.Now()) {
+					t.Errorf("a month's budget resets at %q", b.ResetsAt)
+				}
+				b.Counts = nil
+			}
+			for _, n := range b.Counts {
+				line += fmt.Sprintf(" %s=%g", n.ScopeID, n.Used)
+			}
+			if b.Withheld {
+				line += " withheld"
+			}
+			out = append(out, line)
+		}
+		return strings.Join(out, "\n")
+	}
+	const spent = "usd/all =0.75\nusd/all month\nusd/scope claude=0.75\ntokens/work"
+	d.until("the turns charged to the budgets", 30*time.Second, func() bool { return budgets(d.c) == spent })
+	shown := map[string]string{
+		"claude": "usd/all withheld\nusd/all month withheld\nusd/scope claude=0.75",
+		"codex":  "usd/all withheld\nusd/all month withheld\nusd/scope\ntokens/work",
+		"nosy":   "usd/all withheld\nusd/all month withheld\nusd/scope",
+	}
 	for scope, want := range map[string]string{"claude": claude, "codex": codex, "nosy": ""} {
 		issued, err := d.c.IssueOperator(ctx, client.OperatorRequest{Name: "vera-" + scope, Grants: []client.Grant{{Scope: scope, Role: "view"}}})
 		if err != nil {
@@ -75,6 +113,9 @@ func TestDaemonSpend(t *testing.T) {
 		}
 		if got := said(c); got != want {
 			t.Errorf("who may read %s sees\n%s\nwant\n%s", scope, got, want)
+		}
+		if got := budgets(c); got != shown[scope] {
+			t.Errorf("who may read %s is shown the budgets\n%s\nwant\n%s", scope, got, shown[scope])
 		}
 	}
 	for _, q := range [][2]string{{"2026-12-02", "2026-12-01"}, {"2024-01-01", "2026-12-01"}, {"today", "2026-12-01"}} {
@@ -96,6 +137,9 @@ func TestDaemonSpend(t *testing.T) {
 		if !regexp.MustCompile(`(?m)^MODEL +TURNS +INPUT +CACHED +OUTPUT +PAY AS YOU GO +PLAN, AT API PRICES$`).MatchString(got) || !regexp.MustCompile(`(?m)^claude-x +3 .*\$0\.25 +\$0\.50$`).MatchString(got) || !regexp.MustCompile(`(?m)^gpt-drill +1 .*–$`).MatchString(got) || !strings.Contains(got, "Nobody is charged for a turn on a plan") {
 			t.Errorf("%v printed\n%s", args, got)
 		}
+		if !regexp.MustCompile(`(?m)^\$10\.00 +never +every scope +\$0\.75 +7%$`).MatchString(got) || !regexp.MustCompile(`(?m)^\$20\.00 per month +\d{4}-\d\d-01 00:00 UTC +every scope `).MatchString(got) || !strings.Contains(got, "isn't a bill") {
+			t.Errorf("%v printed no budgets, or others\n%s", args, got)
+		}
 	}
 	var printed client.UsageReport
 	if err := json.Unmarshal([]byte(run("spend", "--json")), &printed); err != nil || len(printed.Days) < 3 {
@@ -106,5 +150,8 @@ func TestDaemonSpend(t *testing.T) {
 	d.start("")
 	if got := said(d.c); got != claude+"\n"+codex {
 		t.Fatalf("after a restart:\n%s", got)
+	}
+	if got := budgets(d.c); got != spent {
+		t.Fatalf("the budgets after a restart:\n%s", got)
 	}
 }

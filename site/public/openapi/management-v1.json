@@ -4226,6 +4226,70 @@
         },
         "type": "object"
       },
+      "UsageBudget": {
+        "properties": {
+          "counts": {
+            "items": {
+              "$ref": "#/components/schemas/UsageBudgetCount"
+            },
+            "type": "array"
+          },
+          "counts_left_out": {
+            "type": "integer"
+          },
+          "max": {
+            "type": "number"
+          },
+          "per": {
+            "type": "string"
+          },
+          "period": {
+            "type": "string"
+          },
+          "resets_at": {
+            "type": "string"
+          },
+          "scope_id": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "warn_at": {
+            "type": "number"
+          },
+          "withheld": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "counts",
+          "max",
+          "per",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "UsageBudgetCount": {
+        "properties": {
+          "display": {
+            "$ref": "#/components/schemas/Display"
+          },
+          "scope_id": {
+            "type": "string"
+          },
+          "used": {
+            "type": "number"
+          },
+          "work_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "used"
+        ],
+        "type": "object"
+      },
       "UsageDay": {
         "properties": {
           "amounts": {
@@ -4269,6 +4333,12 @@
           "behind": {
             "type": "boolean"
           },
+          "budgets": {
+            "items": {
+              "$ref": "#/components/schemas/UsageBudget"
+            },
+            "type": "array"
+          },
           "days": {
             "items": {
               "$ref": "#/components/schemas/UsageDay"
@@ -4283,6 +4353,7 @@
           }
         },
         "required": [
+          "budgets",
           "days",
           "from",
           "to"

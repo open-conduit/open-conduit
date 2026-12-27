@@ -29,7 +29,7 @@ func (f *fake) Capacity(context.Context) (client.Capacity, error) {
 
 func (f *fake) Usage(_ context.Context, from, to string) (client.UsageReport, error) {
 	f.record("usage " + from + " " + to)
-	return client.UsageReport{From: from, To: to, Days: f.usage}, f.usageErr
+	return client.UsageReport{From: from, To: to, Days: f.usage, Budgets: f.budgets}, f.usageErr
 }
 
 func (f *fake) works(q url.Values, with bool) client.Page[client.Work] {

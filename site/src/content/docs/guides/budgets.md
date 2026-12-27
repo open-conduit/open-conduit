@@ -3,7 +3,7 @@ title: Cap spend and attempts
 description: Set budgets so unattended Work stops at a limit you choose, warns you before it gets there, and waits for you to raise the limit or let it go on.
 ---
 
-Open Conduit can cap what Work consumes: how many attempts or turns one Work gets, how much one Work, one scope or everything together may spend in a day or a week. The daemon checks the budgets before it starts each turn. When a budget is used up the Work is held with the reason instead of starting again, and it waits for you.
+Open Conduit can cap what Work consumes: how many attempts or turns one Work gets, how much one Work, one scope or everything together may spend in a day, a week or a month. The daemon checks the budgets before it starts each turn. When a budget is used up the Work is held with the reason instead of starting again, and it waits for you.
 
 ## Set budgets
 
@@ -16,7 +16,7 @@ Budgets go in `settings.budgets` in the config file:
       { "unit": "attempts", "per": "work", "max": 20 },
       { "unit": "usd", "per": "work", "max": 15 },
       { "unit": "usd", "per": "scope", "period": "day", "max": 40, "scope": "open-conduit" },
-      { "unit": "usd", "per": "all", "period": "week", "max": 250, "warn_at": 0.9 }
+      { "unit": "usd", "per": "all", "period": "month", "max": 800, "warn_at": 0.9 }
     ]
   }
 }
@@ -28,7 +28,7 @@ Each budget says:
 | --- | --- |
 | `unit` | what is counted (see below) |
 | `per` | `work` (each Work has its own count), `scope` (each scope has one count for all its Work) or `all` (one count across every scope) |
-| `period` | `day` or `week` (from Monday), in UTC. Without it, the count never resets |
+| `period` | `day`, `week` (from Monday) or `month` (from the 1st), in UTC. Without it, the count never resets |
 | `max` | the limit. A turn doesn't start once the count has reached it |
 | `warn_at` | the fraction of `max` at which a warning fires (default `0.8`) |
 | `scope` | with `per: work` or `per: scope`, only Work in this scope counts towards this budget, and only that Work is held by it |
@@ -59,6 +59,8 @@ A budget on a unit no executor reports never fills.
 
 `open-conduit spend` shows the tokens and cost of your agents' turns by model, then for each of the last 30 days. `--months 12` shows months instead, and `--json` gives a row for each day, scope, binding and model. The web view's **Spend** page shows the same. Days are in UTC.
 
+Both also show each budget as it stands now: how much of it is used, what part of the limit that is and when it resets. A budget on each Work or each scope shows the ones that have used the most. You see only the scopes you may read, and what a `per: all` budget has used only if you may read every scope.
+
 A cost is the agent's own figure, not your provider's bill. **Pay as you go** is what turns on an API key cost. **Plan, at API prices** is what turns on a Claude or ChatGPT plan would have cost with a key. Nobody is charged that, so the two are never added together. Codex gives tokens and no cost. Turns that ran before you upgraded to a version with this command are under **Not known which**.
 
 ## On a Claude or ChatGPT plan
@@ -78,7 +80,7 @@ You then have two choices:
 - **Raise the limit** in the config and apply it, then release the hold. The Work and everything else the budget covers can run until the new limit.
 - **Release the hold** without changing the config (`H` in the TUI, Release in the web view, or `open-conduit work release ID --revision N`). This lets the next turn start, whatever the budgets say then. If the budget is still used up, the turn after that is held again.
 
-A budget hold doesn't lift when a new day or week begins. Release it when you're ready for the Work to go on.
+A budget hold doesn't lift when a new day, week or month begins. Release it when you're ready for the Work to go on.
 
 A budget never ends a turn that is already running, so usage can pass `max`. `active_seconds` is charged when a turn ends or parks, so one long turn can run well past the limit before it counts. To limit how long one turn runs, set the binding's `timeout_seconds`.
 

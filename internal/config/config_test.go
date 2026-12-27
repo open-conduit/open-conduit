@@ -1412,12 +1412,13 @@ func TestBudgets(t *testing.T) {
 	settings["budgets"] = []any{
 		map[string]any{"unit": "attempts", "per": "work", "max": 20},
 		map[string]any{"unit": "usd", "per": "scope", "period": "day", "max": 12.5, "warn_at": 0.9, "scope": "child"},
+		map[string]any{"unit": "usd", "per": "all", "period": "month", "max": 50},
 	}
 	snap, err := Validate(encode(t, m), registry())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Budget{{Unit: "attempts", Per: "work", Max: 20, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "scope", Period: "day", Scope: "child", Max: 12.5, WarnAt: 0.9}}
+	want := []Budget{{Unit: "attempts", Per: "work", Max: 20, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "scope", Period: "day", Scope: "child", Max: 12.5, WarnAt: 0.9}, {Unit: "usd", Per: "all", Period: "month", Max: 50, WarnAt: DefaultBudgetWarnAt}}
 	if !slices.Equal(snap.Settings.Budgets, want) {
 		t.Fatalf("budgets %+v", snap.Settings.Budgets)
 	}
@@ -1434,6 +1435,7 @@ func TestBudgets(t *testing.T) {
 	for name, b := range map[string]map[string]any{
 		"zero max":      {"unit": "usd", "per": "work", "max": 0},
 		"reserved per":  {"unit": "usd", "per": "team", "max": 1},
+		"other period":  {"unit": "usd", "per": "work", "period": "year", "max": 1},
 		"bad unit":      {"unit": "US Dollars", "per": "work", "max": 1},
 		"warn too high": {"unit": "usd", "per": "work", "max": 1, "warn_at": 1},
 		"unknown scope": {"unit": "usd", "per": "scope", "max": 1, "scope": "nowhere"},

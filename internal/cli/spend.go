@@ -13,7 +13,7 @@ import (
 const spendUsage = "expected spend [--days N | --months N] [--json], with up to 366 days or 12 months"
 
 // spend prints what the agents' turns used and cost, by model and then by day or
-// month.
+// month, and how much of each budget is used.
 func (o *operator) spend(args []string) int {
 	f := newFlags("spend")
 	days, months := f.fs.Int("days", 0, ""), f.fs.Int("months", 0, "")
@@ -39,7 +39,7 @@ func (o *operator) spend(args []string) int {
 	if err != nil || *asJSON {
 		return o.emit(out, err)
 	}
-	fmt.Fprint(o.out, spendText(spend.New(out, *months > 0)))
+	fmt.Fprint(o.out, spendText(spend.New(out, *months > 0))+budgetText(spend.Budgets(out.Budgets, func(id string) string { return id })))
 	return 0
 }
 
@@ -97,6 +97,29 @@ func spendText(r spend.Report) string {
 	}
 	return b.String()
 }
+
+// budgetText is the budgets as the command prints them, beneath the report.
+func budgetText(budgets []spend.Budget) string {
+	if len(budgets) == 0 {
+		return ""
+	}
+	rows := [][]string{{"BUDGET NOW", "RESETS", "FOR", "USED", "OF LIMIT"}}
+	for _, b := range budgets {
+		limit, resets := runview.Printable(b.Limit), b.Resets
+		for _, r := range b.Rows {
+			name := runview.Printable(r.For)
+			if utf8.RuneCountInString(name) > budgetNameWidth {
+				name = runview.Fit(name, budgetNameWidth)
+			}
+			rows = append(rows, []string{limit, resets, name, r.Used, r.Share})
+			limit, resets = "", ""
+		}
+	}
+	return "\n" + columns(rows, 3) + "\n" + strings.Join(spend.BudgetNotes(budgets), "\n") + "\n"
+}
+
+// budgetNameWidth is the most of a Work's title that budgetText prints.
+const budgetNameWidth = 48
 
 // columns lines rows up: the first so many columns are words, and the rest are
 // figures, which end together.

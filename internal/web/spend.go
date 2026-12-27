@@ -2,12 +2,13 @@ package web
 
 import (
 	"net/http"
+	"net/url"
 
 	"github.com/open-conduit/open-conduit/internal/cli/spend"
 )
 
-// The Spend page says what the agents' turns used and cost: by model, then by
-// day or month, as the spend command does.
+// The Spend page says how much of each budget is used, then what the agents'
+// turns used and cost: by model, then by day or month, as the spend command does.
 
 const (
 	spendDays   = 30
@@ -24,6 +25,9 @@ type spendView struct {
 	spend.Report
 	// Costs are the kinds of cost there are figures for.
 	Costs []spendColumn
+	// Budgets are the limits on use, whichever period the page is of.
+	Budgets     []spend.Budget
+	BudgetNotes []string
 }
 
 func (s *Server) spendPage(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +45,12 @@ func (s *Server) spendPage(w http.ResponseWriter, r *http.Request) {
 		used.From, used.To = from, to
 	}
 	v := spendView{Report: spend.New(used, months > 0)}
+	if len(used.Budgets) > 0 {
+		// Without the scopes, each is called by its ID.
+		scopes, _ := listAll(ctx, url.Values{"limit": {"200"}}, s.src.Scopes)
+		v.Budgets = spend.Budgets(used.Budgets, scopeNamer(scopes))
+		v.BudgetNotes = spend.BudgetNotes(v.Budgets)
+	}
 	for _, c := range []spendColumn{
 		{spend.MeteredLabel, func(t spend.Total) spend.Money { return t.Metered }},
 		{spend.PlanLabel, func(t spend.Total) spend.Money { return t.Plan }},

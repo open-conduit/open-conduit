@@ -30,6 +30,8 @@ type fake struct {
 	// usage is what the turns used, by day, and usageErr why it can't be read.
 	usage    []client.UsageDay
 	usageErr error
+	// budgets are the limits the daemon says are on it.
+	budgets []client.UsageBudget
 	// aheadOf is what a release says it passes.
 	aheadOf int
 	// recordScopes records every scope list, with the subject it was for.
