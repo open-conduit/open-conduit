@@ -254,6 +254,10 @@ The Work must have ended, because a running agent holds the words in its own mem
   | `archive_failed`, `executor_failed`, `host_failed` | The event archive, an executor or the host couldn't remove what it keeps. The daemon's log says why. |
   | `package_failed:NAME` | That extension couldn't remove what it keeps. |
 
+- **The first erasure on a SQLite database made by a version without `work erase` rewrites the file**, once, because old text can be in its unused space.
+  Every write waits until the rewrite is done, so choose a quiet time for a database of several gigabytes.
+  It needs free disk space for up to twice the database's size.
+  If it fails, the state stays `erasing`, `doctor` shows that it failed and the daemon's log says why, and it is tried again after an hour or when the daemon next starts.
 - **Events that other Work also holds are erased only with `--shared`.**
   Without it the request is refused as `events_shared`, names the other Work, and erases nothing.
 - **The same message doesn't come back.**
