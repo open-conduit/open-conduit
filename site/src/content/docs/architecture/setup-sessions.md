@@ -134,6 +134,7 @@ Each probe belongs to the extension that knows its subject, runs without a shell
 | `open-conduit.runs` | the Work whose last run failed or handed back, newest first, in every scope or the one given as `scope`. With `work`, a Work's ID, what holds it and its latest five runs: when each ran, how it ended, the failure's code and whether another try is due. |
 | `claude-code.status` | whether `claude` is installed, its version, and which kind of credential a turn would use, with no account detail or key |
 | `github.accounts`, `github.repos` | who is signed in to GitHub, and an owner's repositories |
+| `github.issues` | how many of the open issues of the repository given as `repo` a new scope would pick up at its first start, and how many it would leave for their labels or their author. With `require`, only issues carrying that label count as picked up. Counts only, never a title. |
 | `github.repository` | what the repository given as `repo` is written in: its default branch, its languages by share, and the names of the files and directories at its top level, never what is in them. Only a repository that a `github` entry in the applied configuration has as its `repo` can be asked for. |
 
 **No probe reveals a secret.**
