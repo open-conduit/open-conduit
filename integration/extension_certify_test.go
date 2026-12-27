@@ -258,6 +258,7 @@ func TestCertificationFirstPartyPackages(t *testing.T) {
 		{"schedule", "", []string{"ingress.conformance"}},
 		{"webhook", "", []string{"ingress.conformance", "routes.decisions", "operations.cases"}},
 		{"sns", "", []string{"ingress.conformance", "routes.decisions"}},
+		{"email", "", []string{"ingress.conformance", "routes.decisions", "operations.cases", "surfaces.served"}},
 		{"introspection", "", nil},
 		// The MCP bridge: entry operations and sandboxed servers, which
 		// its own and the daemon's tests cover; no criterion reaches them.

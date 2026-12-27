@@ -1,0 +1,478 @@
+// Package email is the first-party email extension: mail sent to an entry's
+// addresses starts `email.conversation` Work, one for each thread, a reply
+// wakes the Work its thread belongs to, and an agent answers in the thread
+// from the address the person wrote to.
+//
+// Mail comes and goes one of two ways (transport.go), behind the same source
+// and the same rules: a mailbox the operator already has, read over IMAP and
+// sent from over SMTP submission, or a hosted platform's own mail service,
+// which hands each message over in a signed request and sends the answers
+// itself.
+//
+// Whether a message is heard is decided once, as it is taken in (judge.go),
+// and kept in the entry's log of mail (book.go), which is what doctor, the
+// tools and every later read answer from. The package depends only on public
+// contracts.
+package email
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/open-conduit/open-conduit/extension"
+)
+
+// Type is the registered connection, extension and route handler name.
+const Type = "email"
+
+// Connection secrets (keys of a connection's secret_refs).
+const (
+	// SecretPassword is the mailbox's password, or an app password, for both
+	// IMAP and SMTP.
+	SecretPassword = "password"
+	// SecretSigning signs the requests between the daemon and a hosted
+	// platform, in both directions (Sign).
+	SecretSigning = "signing_secret"
+)
+
+var idPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+
+// How a mail server's connection is secured.
+const (
+	// SecurityTLS is TLS from the first byte.
+	SecurityTLS = "tls"
+	// SecurityStartTLS upgrades a plain connection before anything is sent
+	// over it, and gives up on a server that can't.
+	SecurityStartTLS = "starttls"
+	// SecurityNone is no encryption, for a server on this machine only.
+	SecurityNone = "none"
+)
+
+// ServerConfig is a mail server.
+type ServerConfig struct {
+	Host string `json:"host"`
+	// Port defaults to 993 for IMAP and 465 for SMTP.
+	Port int `json:"port,omitempty"`
+	// Security defaults to starttls on the ports that begin in the clear
+	// (143 for IMAP, 587 and 25 for SMTP), and to tls on any other.
+	Security string `json:"security,omitempty"`
+}
+
+// IMAPConfig is the server mail is read from.
+type IMAPConfig struct {
+	ServerConfig
+	// Folder is the one folder read; default INBOX.
+	Folder string `json:"folder,omitempty"`
+	// Username is what IMAP signs in as, for a provider that has it differ
+	// from SMTP's; default the connection's.
+	Username string `json:"username,omitempty"`
+}
+
+// PlatformConfig is a hosted platform's own mail service.
+type PlatformConfig struct {
+	// URL is what the daemon's requests to it are below: POST <url>/messages
+	// sends one, and GET <url>/messages/<id> reads one again.
+	URL string `json:"url"`
+}
+
+// ConnectionConfig is the nonsecret config of an `email` connection: a mailbox
+// (username, imap and smtp) or a platform, never both.
+type ConnectionConfig struct {
+	Username string          `json:"username,omitempty"`
+	IMAP     *IMAPConfig     `json:"imap,omitempty"`
+	SMTP     *ServerConfig   `json:"smtp,omitempty"`
+	Platform *PlatformConfig `json:"platform,omitempty"`
+}
+
+// What a refused config is of, before what is wrong with it.
+var (
+	errConnection = errors.New("email connection")
+	errExtension  = errors.New("email extension")
+	errRoute      = errors.New("email route")
+)
+
+// ParseConnection decodes and defaults connection config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
+func ParseConnection(data []byte) (ConnectionConfig, error) {
+	var c ConnectionConfig
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return c, fmt.Errorf("%w: %w", errConnection, err)
+	}
+	ce := &extension.ConfigError{}
+	if c.Platform != nil {
+		if c.Username != "" || c.IMAP != nil || c.SMTP != nil {
+			ce.Add("/platform", "mailbox_and_platform", "platform takes the place of username, imap and smtp: give one or the other")
+		}
+		c.Platform.URL = strings.TrimRight(c.Platform.URL, "/")
+		u, err := url.Parse(c.Platform.URL)
+		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && (u.Scheme != "http" || !loopback(u.Hostname())) {
+			ce.Add("/platform/url", "invalid_url", "platform.url must be an https URL without credentials or a query (http only on this machine)")
+		}
+		return c, ce.RefusedAs(errConnection)
+	}
+	if strings.TrimSpace(c.Username) == "" || strings.ContainsAny(c.Username, "\r\n") {
+		ce.Add("/username", "missing_username", "username must be what the mailbox signs in as, usually its address")
+	}
+	if c.IMAP == nil {
+		ce.Add("/imap", "missing_imap", `imap must name the server mail is read from, such as {"host": "imap.example.com"}`)
+	} else {
+		c.IMAP.check(ce, "/imap", 993, 143)
+		if c.IMAP.Folder == "" {
+			c.IMAP.Folder = "INBOX"
+		}
+		if c.IMAP.Username == "" {
+			c.IMAP.Username = c.Username
+		} else if strings.ContainsAny(c.IMAP.Username, "\r\n") {
+			ce.Add("/imap/username", "invalid_username", "imap.username must be one line")
+		}
+	}
+	if c.SMTP == nil {
+		ce.Add("/smtp", "missing_smtp", `smtp must name the server mail is sent through, such as {"host": "smtp.example.com"}`)
+	} else {
+		c.SMTP.check(ce, "/smtp", 465, 587, 25)
+	}
+	return c, ce.RefusedAs(errConnection)
+}
+
+// check validates and defaults a server. plain are the ports whose
+// connections begin unencrypted.
+func (s *ServerConfig) check(ce *extension.ConfigError, path string, port int, plain ...int) {
+	if s.Host == "" || strings.ContainsAny(s.Host, ":/@ \t\r\n") && net.ParseIP(s.Host) == nil {
+		ce.Add(path+"/host", "invalid_host", "host must be the server's name, with no scheme or port")
+	}
+	if s.Port == 0 {
+		s.Port = port
+	}
+	if s.Port < 1 || s.Port > 65535 {
+		ce.Add(path+"/port", "out_of_range", "port must be from 1 to 65535")
+	}
+	switch s.Security {
+	case "":
+		s.Security = SecurityTLS
+		if slices.Contains(plain, s.Port) {
+			s.Security = SecurityStartTLS
+		}
+	case SecurityTLS, SecurityStartTLS:
+	case SecurityNone:
+		if !loopback(s.Host) {
+			ce.Add(path+"/security", "unencrypted", "security none sends the password in the clear, so it is only for a server on this machine")
+		}
+	default:
+		ce.Add(path+"/security", "unknown_security", "security must be tls, starttls or none")
+	}
+}
+
+func (s ServerConfig) addr() string { return net.JoinHostPort(s.Host, fmt.Sprint(s.Port)) }
+
+func loopback(host string) bool {
+	ip := net.ParseIP(host)
+	return strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback()
+}
+
+// ValidateConnection is the config.Registry connection validator.
+func ValidateConnection(data json.RawMessage) error {
+	_, err := ParseConnection(data)
+	return err
+}
+
+// AnyAuthor in admit.authors admits every sender whose mail passes the check.
+const AnyAuthor = "*"
+
+// Admit is whose mail starts conversations and is heard in them.
+type Admit struct {
+	// Authors are addresses ("ana@example.com"), domains ("example.com",
+	// that domain alone and not those below it) or AnyAuthor.
+	Authors []string `json:"authors"`
+	// Lists hears mail that came through a mailing list, by the same rules
+	// as any other. Without it, such mail is only recorded.
+	Lists bool `json:"lists,omitempty"`
+}
+
+// AcknowledgeConfig turns on a short answer to people who aren't admitted.
+type AcknowledgeConfig struct {
+	Enabled bool `json:"enabled"`
+	// Text is what it says; default DefaultAcknowledgement.
+	Text string `json:"text,omitempty"`
+}
+
+// DefaultAcknowledgement is the answer to somebody who isn't admitted when the
+// entry gives no text of its own.
+const DefaultAcknowledgement = "This address is read by an automated assistant that only works for people its owner has listed, and you aren't one of them. Nobody has acted on your message."
+
+// Projection controls what the entry sends.
+type Projection struct {
+	DryRun bool `json:"dry_run,omitempty"`
+}
+
+// ExtensionConfig is the opaque config of an `email` extension entry.
+type ExtensionConfig struct {
+	// Namespace is the stable source identity and correlation-key source.
+	Namespace string `json:"namespace"`
+	Scope     string `json:"scope"`
+	// Addresses are every address the entry answers for: the mailbox's own
+	// first, then any others that reach it, by an alias or forwarded from
+	// elsewhere. Mail to any other address in the same mailbox is never
+	// recorded or shown to an agent. SendsFrom says which one an answer comes
+	// from.
+	Addresses []string `json:"addresses"`
+	// Admit is required: email has no "own people" to default to.
+	Admit *Admit `json:"admit"`
+	// AuthenticationResults names the receiving mail server whose verdicts
+	// on SPF and DKIM the entry trusts: the first word of the
+	// Authentication-Results header it adds, such as mx.google.com. Without
+	// it, only a DKIM signature the daemon checks itself ties mail to its
+	// sender's domain.
+	AuthenticationResults string `json:"authentication_results,omitempty"`
+	// DailyLimit is how many messages from one sender are heard in a day
+	// (default DefaultDailyLimit). It is what ends a loop with a system that
+	// doesn't mark its mail as automatic (judge.go).
+	DailyLimit  int                `json:"daily_limit,omitempty"`
+	Acknowledge *AcknowledgeConfig `json:"acknowledge,omitempty"`
+	// ReplyAll is whether an answer is copied to everyone on the message it
+	// answers, as a mail client's Reply all does (default true), or goes to
+	// its sender alone.
+	ReplyAll *bool `json:"reply_all,omitempty"`
+	// HistoryHours is how long the log of mail is kept, and so how far back
+	// email.list reads (default 336, 14 days).
+	HistoryHours int `json:"history_hours,omitempty"`
+	// ReconcileSeconds is how often the mailbox is read besides when the
+	// server says it has new mail (default DefaultPoll, or DefaultIdlePoll
+	// while the server is telling it).
+	ReconcileSeconds int        `json:"reconcile_seconds,omitempty"`
+	Projection       Projection `json:"projection,omitempty"`
+}
+
+// Defaults of an entry.
+const (
+	DefaultDailyLimit = 100
+	DefaultHistory    = 14 * 24 * time.Hour
+	DefaultPoll       = time.Minute
+	DefaultIdlePoll   = 10 * time.Minute
+
+	maxAddresses  = 100
+	maxAuthors    = 1000
+	maxDailyLimit = 10000
+	maxHistory    = 90 * 24 * time.Hour
+	maxAckText    = 3000
+)
+
+// Settings is a parsed, defaulted extension entry.
+type Settings struct {
+	Namespace, Scope string
+	// Addresses are the entry's own, in lower case, in the config's order.
+	Addresses []string
+	// Authors are the admitted addresses and domains, in lower case.
+	Authors    []string
+	Lists      bool
+	TrustedBy  string
+	DailyLimit int
+	// Acknowledgement is what somebody who isn't admitted is told, "" for
+	// nothing.
+	Acknowledgement string
+	// SenderOnly is that answers are copied to nobody.
+	SenderOnly bool
+	History    time.Duration
+	// Poll is the entry's own reading interval, zero for the default.
+	Poll   time.Duration
+	DryRun bool
+}
+
+func validNamespace(ns string) bool {
+	return ns != "" && len(ns) <= 1024 && !strings.HasPrefix(ns, "core.") && !strings.ContainsAny(ns, " \t\r\n")
+}
+
+// ParseExtension decodes, validates and defaults an extension entry. Its
+// refusal is an *extension.ConfigError naming every field that is wrong.
+func ParseExtension(data []byte) (Settings, error) {
+	var c ExtensionConfig
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return Settings{}, fmt.Errorf("%w: %w", errExtension, err)
+	}
+	ce := &extension.ConfigError{}
+	s := Settings{Namespace: c.Namespace, Scope: c.Scope, DailyLimit: DefaultDailyLimit, History: DefaultHistory, DryRun: c.Projection.DryRun,
+		SenderOnly: c.ReplyAll != nil && !*c.ReplyAll}
+	if !validNamespace(c.Namespace) {
+		ce.Add("/namespace", "invalid_namespace", "namespace must be a stable secret-free identifier outside core.*")
+	}
+	if !idPattern.MatchString(c.Scope) {
+		ce.Add("/scope", "invalid_scope", "scope must be a scope id")
+	}
+	if len(c.Addresses) == 0 || len(c.Addresses) > maxAddresses {
+		ce.Add("/addresses", "invalid_addresses", "addresses must list 1-100 email addresses")
+	}
+	s.Addresses = readAddresses(ce, "/addresses", c.Addresses)
+	s.readAdmit(ce, c.Admit)
+	if c.AuthenticationResults != "" {
+		s.TrustedBy = strings.ToLower(c.AuthenticationResults)
+		if !authservPattern.MatchString(s.TrustedBy) {
+			ce.Add("/authentication_results", "invalid_server", "authentication_results must be the first word of the Authentication-Results header your mail server adds, such as mx.google.com")
+		}
+	}
+	if c.DailyLimit != 0 {
+		s.DailyLimit = c.DailyLimit
+	}
+	if s.DailyLimit < 1 || s.DailyLimit > maxDailyLimit {
+		ce.Add("/daily_limit", "out_of_range", "daily_limit must be from 1 to 10000")
+	}
+	if c.HistoryHours != 0 {
+		s.History = time.Duration(c.HistoryHours) * time.Hour
+	}
+	if s.History < time.Hour || s.History > maxHistory {
+		ce.Add("/history_hours", "out_of_range", "history_hours must be from 1 to 2160 (90 days)")
+	}
+	s.Poll = time.Duration(c.ReconcileSeconds) * time.Second
+	if c.ReconcileSeconds != 0 && (s.Poll < time.Second || s.Poll > 24*time.Hour) {
+		ce.Add("/reconcile_seconds", "out_of_range", "reconcile_seconds must be from 1 to 86400")
+	}
+	if a := c.Acknowledge; a != nil && a.Enabled {
+		s.Acknowledgement = strings.TrimSpace(a.Text)
+		if s.Acknowledgement == "" {
+			s.Acknowledgement = DefaultAcknowledgement
+		}
+		if len(s.Acknowledgement) > maxAckText {
+			ce.Add("/acknowledge/text", "too_long", "acknowledge.text must be at most 3000 bytes")
+		}
+	}
+	return s, ce.RefusedAs(errExtension)
+}
+
+// authservPattern is an authentication service identifier (RFC 8601 section
+// 2.2) as a server names itself: a host name, in practice.
+var authservPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9])?$`)
+
+func (s *Settings) readAdmit(ce *extension.ConfigError, a *Admit) {
+	if a == nil || len(a.Authors) == 0 {
+		ce.Add("/admit/authors", "missing_authors", `admit.authors must list who is heard: addresses, domains, or "*" for anyone whose mail passes the sender check`)
+		return
+	}
+	if len(a.Authors) > maxAuthors {
+		ce.Add("/admit/authors", "too_many_authors", "admit.authors takes at most 1000 addresses and domains")
+		return
+	}
+	s.Lists = a.Lists
+	for i, v := range a.Authors {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v != AnyAuthor && !strings.Contains(v, "@") {
+			v = asciiDomain(v)
+		} else if v != AnyAuthor {
+			v = canonicalAddress(v)
+		}
+		if v == "" {
+			ce.Add(extension.ConfigPointer("admit", "authors", i), "invalid_author", `admit.authors takes addresses (ana@example.com), domains (example.com) and "*"`)
+			continue
+		}
+		if !slices.Contains(s.Authors, v) {
+			s.Authors = append(s.Authors, v)
+		}
+	}
+}
+
+// readAddresses reads a list of an entry's or a route's own addresses.
+func readAddresses(ce *extension.ConfigError, path string, list []string) []string {
+	var out []string
+	for i, v := range list {
+		a := canonicalAddress(v)
+		switch {
+		case a == "":
+			ce.Add(path+extension.ConfigPointer(i), "invalid_address", "each address must be a plain email address, such as support@example.com")
+		case slices.Contains(out, a):
+			ce.Add(path+extension.ConfigPointer(i), "duplicate_address", "this address is already in the list")
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// Admits reports whether the entry admits a sender, whose mail has already
+// passed the check that ties it to their domain (Verdicts).
+func (s Settings) Admits(address string) bool {
+	return slices.Contains(s.Authors, AnyAuthor) || s.Names(address)
+}
+
+// Names reports whether admit.authors lists an address, or its domain, itself.
+func (s Settings) Names(address string) bool {
+	return address != "" && (slices.Contains(s.Authors, address) || slices.Contains(s.Authors, domainOf(address)))
+}
+
+// AdmitsAnyone reports whether the entry admits people nobody chose.
+func (s Settings) AdmitsAnyone() bool { return slices.Contains(s.Authors, AnyAuthor) }
+
+// Owns reports whether address is one of the entry's own.
+func (s Settings) Owns(address string) bool {
+	return address != "" && slices.Contains(s.Addresses, address)
+}
+
+// SendsFrom is the address an answer to a message comes from: the one it was
+// written to when that is at the domain of the first the entry lists, which is
+// the mailbox's own, and otherwise that first one. An address forwarded from
+// another domain can't be answered as: this mailbox's server doesn't sign or
+// send for that domain, so the answer would be refused or taken for a forgery.
+func (s Settings) SendsFrom(writtenTo string) string {
+	if s.Owns(writtenTo) && domainOf(writtenTo) == domainOf(s.Addresses[0]) {
+		return writtenTo
+	}
+	return s.Addresses[0]
+}
+
+// ValidateExtension is the config.Registry extension validator.
+func ValidateExtension(data json.RawMessage, _ []string) error {
+	_, err := ParseExtension(data)
+	return err
+}
+
+// RouteConfig is an `email` route's config.
+type RouteConfig struct {
+	// Addresses narrows the route to conversations begun with a message to
+	// one of these addresses; without it the route takes every address of the
+	// scope's entries.
+	Addresses []string `json:"addresses,omitempty"`
+}
+
+// ParseRoute parses a route's config. Its refusal is an
+// *extension.ConfigError naming every field that is wrong.
+func ParseRoute(data []byte) (RouteConfig, error) {
+	var c RouteConfig
+	if err := extension.DecodeConfig(data, &c); err != nil {
+		return c, fmt.Errorf("%w: %w", errRoute, err)
+	}
+	ce := &extension.ConfigError{}
+	c.Addresses = readAddresses(ce, "/addresses", c.Addresses)
+	return c, ce.RefusedAs(errRoute)
+}
+
+// Selects reports whether the route takes conversations with address.
+func (c RouteConfig) Selects(address string) bool {
+	return len(c.Addresses) == 0 || slices.Contains(c.Addresses, address)
+}
+
+// ValidateRoute is the config.Registry route validator.
+func ValidateRoute(data json.RawMessage) error {
+	_, err := ParseRoute(data)
+	return err
+}
+
+// strict decodes JSON rejecting unknown fields and trailing data; an empty
+// document is an empty object.
+func strict(data []byte, out any) error {
+	if len(bytes.TrimSpace(data)) == 0 {
+		data = []byte("{}")
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(out); err != nil {
+		return err
+	}
+	if d.More() {
+		return errors.New("trailing data")
+	}
+	return nil
+}

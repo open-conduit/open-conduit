@@ -79,6 +79,8 @@ Types (from the registered extensions):
                a folder (package claude-code 0.1.0)
   codex        add a scope where Codex does tasks you give it by hand, in a
                folder (package codex 0.1.0)
+  email        add a workspace-free scope whose agent answers mail sent to an
+               address of yours (package email 0.1.0)
   github       add a scope that works a GitHub repository's issues (package
                github 0.1.0)
   jira         add a scope that works Jira projects' issues (package jira 0.1.0)
@@ -147,6 +149,47 @@ codex 0.1.0)
   --dir DIR               the folder the agent works in: a DIR that exists; left
                           out, the current directory
   --scope ID              the ID to give the scope this adds (default tasks)
+
+Flags every type takes:
+  --config PATH           the config file to add the scope to; left out, it is
+                          the one open-conduit config path prints
+  --force                 replace a scope that has the same ID
+  --dry-run               print the config it would save, and save nothing
+```
+
+#### `open-conduit init email`
+
+```text
+Usage: open-conduit init email [--address ADDRESS] [--admit LIST]
+         [--provider NAME | --imap HOST[:PORT] --smtp HOST[:PORT]]
+         [--username NAME] [--password REF] [--dir FOLDER] [--scope ID]
+         [--connection ID] [--config PATH] [--force] [--dry-run]
+
+add a workspace-free scope whose agent answers mail sent to an address of yours
+(package email 0.1.0)
+
+  --address ADDRESS       the ADDRESS people write to, and the agent answers
+                          from; left out, init asks
+  --admit LIST            who is heard: a LIST of addresses and domains, with
+                          commas between; left out, init asks
+  --provider NAME         the mailbox's provider by NAME: gmail, fastmail,
+                          icloud, yahoo; left out, init tells it from the
+                          address or asks
+  --imap HOST             for any other provider, the server mail is read from,
+                          as HOST or HOST:PORT
+  --smtp HOST             for any other provider, the server mail is sent
+                          through, as HOST or HOST:PORT
+  --username NAME         the NAME the mailbox signs in as, when it isn't the
+                          address
+  --password REF          where to read the mailbox's password, never the
+                          password itself: a REF such as env:NAME or
+                          keyring:NAME; left out, init asks for it, signs in
+                          with it and stores it
+  --dir FOLDER            the FOLDER agents run in, as it is, with its CLAUDE.md
+                          and files; left out, init asks, and with none each
+                          conversation gets a private folder
+  --scope ID              the ID to give the scope this adds (default email)
+  --connection ID         the ID of the email connection to add (default email)
 
 Flags every type takes:
   --config PATH           the config file to add the scope to; left out, it is

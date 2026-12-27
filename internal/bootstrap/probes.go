@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -157,11 +158,13 @@ func initProbeError(info extension.SetupInfo, asked string, err error) error {
 	return &extension.ProbeError{Code: extension.ProbeFailed, Reason: reason("init " + info.Type + " failed: " + err.Error())}
 }
 
+// quoted is a setup flow's question, cut to fit and in quotes. A question can
+// hold what the caller gave, so a quote in it is escaped.
 func quoted(s string) string {
 	if len(s) > 80 {
-		s = s[:80] + "…"
+		s = strings.ToValidUTF8(s[:80], "") + "…"
 	}
-	return `"` + strings.TrimSpace(s) + `"`
+	return strconv.Quote(strings.TrimSpace(s))
 }
 
 // redactRefs replaces every secret_refs value in a JSON document.

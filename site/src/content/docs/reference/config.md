@@ -410,6 +410,43 @@ Binding `config`:
 | `handoff_tokens` | `200000` | a turn after one that ended with more context starts afresh from the handoff note; 0 turns it off |
 | `auto_compact_tokens` | `250000` | where Codex compacts mid-turn (model_auto_compact_token_limit); 0 leaves its own |
 
+### Email (`email`)
+
+Works the mail sent to an address, each thread its own Work, answered in the thread, over IMAP and SMTP or a hosted platform's mail service. Registers: connection, extension, route.
+Set up with `open-conduit init email`.
+
+Connection `config`:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `username` |  | what the mailbox signs in as, usually its address |
+| `imap` |  | the server mail is read from: {"host": "imap.example.com", "port": 993, "security": "tls", "folder": "INBOX"}, of which only host is required, and "username" when IMAP signs in as something else; security is tls, starttls, or none for a server on this machine |
+| `smtp` |  | the server answers are sent through: {"host": "smtp.example.com", "port": 465, "security": "tls"}; port 587 starts with starttls |
+| `platform` |  | {"url": "https://…"}: a hosted platform's own mail service, in place of username, imap and smtp |
+
+Connection `secret_refs`:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `password` |  | the mailbox's password, or the app password its provider gives out; needed with imap and smtp |
+| `signing_secret` |  | signs the requests between the daemon and a platform, both ways; needed with platform |
+
+Extension entry `config`:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `namespace` |  | Required. stable source identity and correlation-key source |
+| `scope` |  | Required. the containing scope's id |
+| `addresses` |  | Required. every address the entry answers for: the mailbox's own first, then its aliases and any address forwarded to it. Mail to any other address in the mailbox is ignored |
+| `admit` |  | Required. {"authors": ["ana@example.com", "example.com"]}: whose messages start conversations and are heard in them, by address or by domain ("*" is anyone), once DKIM or SPF ties the message to the From address's domain. "lists": true also hears mail that came through a mailing list or a group |
+| `authentication_results` |  | the mail server whose SPF and DKIM verdicts to trust: the first word of the Authentication-Results header it adds, such as mx.google.com. Without it, only a DKIM signature the daemon checks itself counts |
+| `daily_limit` | `100` | how many messages from one sender are heard in a day |
+| `acknowledge` |  | {"enabled": true, "text": "…"}: a short answer, once a day, to people who aren't admitted; never to automatic mail |
+| `reply_all` | `true` | whether an answer is copied to everyone on the message it answers; false answers its sender alone |
+| `history_hours` | `336` | how long the log of mail is kept, and how far back email.list reads, up to 2160 |
+| `reconcile_seconds` | `60, or 600 while the server says so (IDLE)` | how often the mailbox is read besides when its server says there is new mail |
+| `projection` |  | {"dry_run": true}: send nothing |
+
 ### Git workspaces (`git`)
 
 Gives a binding's runs a git workspace: the checkout itself, a worktree per Work or per run, or a clone. Registers: resource.

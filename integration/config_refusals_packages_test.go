@@ -411,6 +411,21 @@ func TestPackageConfigRefusalsSayWhy(t *testing.T) {
 			{`{"source":"a","nonsense":1}`, "/nonsense", "allowed fields are source"},
 			{`{}`, "/source", "must name the source"},
 		}},
+		{"email connection", connectionOf("email"), `{"username":"a@acme.example","imap":{"host":"imap.example.com"},"smtp":{"host":"smtp.example.com"}}`, []refusal{
+			{`{"nonsense":1}`, "/nonsense", "allowed fields are username, imap, smtp, platform"},
+			{`{"username":"a","imap":{"host":"imap.example.com","security":"none"},"smtp":{"host":"smtp.example.com"}}`, "/imap/security", "in the clear"},
+			{`{"username":"a","imap":{"host":"imap.example.com"},"smtp":{"host":"smtp.example.com","port":99999}}`, "/smtp/port", "must be from 1 to 65535"},
+			{`{"platform":{"url":"http://mail.example.com"}}`, "/platform/url", "must be an https URL"},
+		}},
+		{"email", entryOf("email"), `{"namespace":"email/a","scope":"s","addresses":["a@acme.example"],"admit":{"authors":["acme.example"]}}`, []refusal{
+			{`{"namespace":"email/a","scope":"s","addresses":["a@acme.example"]}`, "/admit/authors", "must list who is heard"},
+			{`{"namespace":"email/a","scope":"s","addresses":["acme"],"admit":{"authors":["acme.example"]}}`, "/addresses/0", "must be a plain email address"},
+			{`{"namespace":"email/a","scope":"s","addresses":["a@acme.example"],"admit":{"authors":["acme.example","@"]}}`, "/admit/authors/1", "takes addresses"},
+		}},
+		{"email route", routeOf("email"), `{}`, []refusal{
+			{`{"nonsense":1}`, "/nonsense", "allowed fields are addresses"},
+			{`{"addresses":["acme"]}`, "/addresses/0", "must be a plain email address"},
+		}},
 		{"sns", entryOf("sns"), `{"scope":"s","webhook_secret":"key"}`, []refusal{
 			{`{"scope":"s","webhook_secret":"key","nonsense":1}`, "/nonsense", "allowed fields are scope, webhook_secret"},
 			{`{"scope":"s"}`, "/webhook_secret", "must name one of the entry's secret_names"},

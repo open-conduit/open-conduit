@@ -356,6 +356,62 @@ End your turn until one of the tasks ends (or until a time), then be resumed wit
 | `tasks` | array of string |  | the tasks' ids or names; omit for every task still running |
 | `until` | string |  | a future ISO time with Z or an offset: you are resumed then if no task has ended |
 
+### Email (`email`)
+
+Works the mail sent to an address, each thread its own Work, answered in the thread, over IMAP and SMTP or a hosted platform's mail service.
+
+#### `email.context`
+
+Show the email thread this Work serves and how to read it, reply in it and wait for the next message.
+
+Takes no input.
+
+#### `email.file`
+
+Save a file attached to an email (a PDF, a screenshot) to a path you choose, to open it.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `file_id` | string | yes | the file's ID, as the message gives it; "text" is the whole text of a message too long to show |
+| `message` | string | yes | the message the file is attached to (m-…) |
+| `save_to` | string |  | the path the os client saves the file to; without it the file isn't saved |
+
+#### `email.list`
+
+List the mail that arrived for this scope's email addresses since a time, whoever sent it and whichever thread it is in.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `address` | string |  | list only mail to this one of the scope's addresses |
+| `limit` | integer |  | how many messages to return, 1 to 200; default (and any value outside that range) 50 |
+| `next` | string |  | the next an earlier list gave, to go on from where it ended |
+| `since` | string |  | list what arrived from this time on, RFC 3339 with an offset or Z; default a day ago |
+
+#### `email.read`
+
+Read one message that email.list gave, with how to save the files attached to it.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `message` | string | yes | the message (m-…), as email.list gives it |
+
+#### `email.reply`
+
+Answer a message in this Work's email thread, to its sender and everyone else on it; a retried call sends it once.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `message` | string |  | the message to answer (m-…), one of this thread's that was heard; default the one that led to this turn, or the latest |
+| `text` | string | yes | the answer, not blank and at most 40000 bytes, in Markdown; the message it answers is quoted below it for you |
+
+#### `email.thread`
+
+Read the messages of this Work's email thread, oldest first, saying which weren't heard and how to read the files attached.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `limit` | integer |  | how many of the latest messages to return, 1 to 200; default (and any value outside that range) 50 |
+
 ### GitHub (`github`)
 
 Issues, pull requests, comments, reviews and checks of a repository; the engineering tools.

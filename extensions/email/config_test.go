@@ -1,0 +1,129 @@
+package email
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/email/playbooks"
+)
+
+// Every wrong field is named in one refusal, where it is.
+func TestConfigRefusals(t *testing.T) {
+	t.Parallel()
+	entry := func(change string) string {
+		m := map[string]any{"namespace": "email/a", "scope": "desk", "addresses": []string{support}, "admit": map[string]any{"authors": []string{"acme.example"}}}
+		var c map[string]any
+		if err := json.Unmarshal([]byte(change), &c); err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range c {
+			if m[k] = v; v == nil {
+				delete(m, k)
+			}
+		}
+		b, _ := json.Marshal(m)
+		return string(b)
+	}
+	const imap, smtp = `"imap":{"host":"imap.example.com"}`, `"smtp":{"host":"smtp.example.com"}`
+	for _, c := range []struct {
+		name     string
+		validate func(json.RawMessage) error
+		config   string
+		want     string // the paths refused, "" for none
+	}{
+		{"an entry", asEntry, entry(`{}`), ""},
+		{"nobody admitted", asEntry, entry(`{"admit":null}`), "/admit/authors"},
+		{"an empty list", asEntry, entry(`{"admit":{"authors":[]}}`), "/admit/authors"},
+		{"wrong authors", asEntry, entry(`{"admit":{"authors":["ok@example.com","@example.com","*.example.com"]}}`), "/admit/authors/1 /admit/authors/2"},
+		{"no addresses", asEntry, entry(`{"addresses":[]}`), "/addresses"},
+		{"wrong addresses", asEntry, entry(`{"addresses":["a@b.example","nonsense","A@b.example"]}`), "/addresses/1 /addresses/2"},
+		{"out of range", asEntry, entry(`{"daily_limit":-1,"history_hours":9999,"reconcile_seconds":-5}`), "/daily_limit /history_hours /reconcile_seconds"},
+		{"several at once", asEntry, entry(`{"namespace":"core.x","scope":"No","authentication_results":"a b"}`), "/namespace /scope /authentication_results"},
+
+		{"a mailbox", asConnection, `{"username":"a",` + imap + `,` + smtp + `}`, ""},
+		{"a platform", asConnection, `{"platform":{"url":"https://mail.example.com/v1/"}}`, ""},
+		{"nothing", asConnection, `{}`, "/username /imap /smtp"},
+		{"both", asConnection, `{"platform":{"url":"https://mail.example.com"},` + imap + `}`, "/platform"},
+		{"a platform in the clear", asConnection, `{"platform":{"url":"http://mail.example.com"}}`, "/platform/url"},
+		{"a password in the clear", asConnection, `{"username":"a","imap":{"host":"imap.example.com","security":"none"},` + smtp + `}`, "/imap/security"},
+		{"a URL for a host", asConnection, `{"username":"a","imap":{"host":"imaps://imap.example.com"},` + smtp + `}`, "/imap/host"},
+
+		{"a route", ValidateRoute, `{"addresses":["support@acme.example"]}`, ""},
+		{"a route to nonsense", ValidateRoute, `{"addresses":["support"]}`, "/addresses/0"},
+	} {
+		err := c.validate(json.RawMessage(c.config))
+		var paths []string
+		var ce *extension.ConfigError
+		if errors.As(err, &ce) {
+			for _, f := range ce.Diagnostics {
+				paths = append(paths, f.Path)
+			}
+		} else if err != nil {
+			t.Errorf("%s: %v names no field", c.name, err)
+		}
+		if got := strings.Join(paths, " "); got != c.want {
+			t.Errorf("%s: refused %q, want %q", c.name, got, c.want)
+		}
+	}
+	if asEntry(json.RawMessage(entry(`{"adress":"x"}`))) == nil {
+		t.Error("a misspelt field is taken")
+	}
+}
+
+func asEntry(c json.RawMessage) error      { return ValidateExtension(c, nil) }
+func asConnection(c json.RawMessage) error { return ValidateConnection(c) }
+
+// Each field of the config is described to the operator, and none that isn't
+// there.
+func TestFieldsAreTheConfigs(t *testing.T) {
+	t.Parallel()
+	keys := func(v any) map[string]bool {
+		b, _ := json.Marshal(v)
+		var m map[string]any
+		_ = json.Unmarshal(b, &m)
+		out := map[string]bool{}
+		for k := range m {
+			out[k] = true
+		}
+		return out
+	}
+	yes := true
+	entry := keys(ExtensionConfig{Admit: &Admit{}, AuthenticationResults: "x", DailyLimit: 1, Acknowledge: &AcknowledgeConfig{}, ReplyAll: &yes, HistoryHours: 1, ReconcileSeconds: 1})
+	conn := keys(ConnectionConfig{Username: "x", IMAP: &IMAPConfig{}, SMTP: &ServerConfig{}, Platform: &PlatformConfig{}})
+	conn[SecretPassword], conn[SecretSigning] = true, true
+	for _, f := range entryFields() {
+		if !entry[f.Name] {
+			t.Errorf("%s isn't a field of an entry", f.Name)
+		}
+		delete(entry, f.Name)
+	}
+	for _, f := range connectionFields() {
+		if !conn[f.Name] {
+			t.Errorf("%s isn't a field of a connection", f.Name)
+		}
+		delete(conn, f.Name)
+	}
+	if len(entry)+len(conn) > 0 {
+		t.Errorf("not described: %v %v", entry, conn)
+	}
+}
+
+// The playbook names no operation there isn't, and gives the wait the
+// extension does.
+func TestPlaybook(t *testing.T) {
+	t.Parallel()
+	text := playbooks.All()[playbooks.Thread]
+	if !strings.HasPrefix(text, "---\nname: "+playbooks.Thread+"\n") {
+		t.Fatal("no playbook")
+	}
+	for _, op := range Operations() {
+		if !strings.Contains(text, "`"+op+"`") {
+			t.Errorf("the playbook doesn't mention %s", op)
+		}
+	}
+	contains(t, "the playbook", text, fmt.Sprintf(`{"match": {"types": [%q]}, "timeout_seconds": %d}`, TypeMessageHuman, ThreadWaitSeconds))
+}
