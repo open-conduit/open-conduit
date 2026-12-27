@@ -120,7 +120,7 @@ func TestInvalid(t *testing.T) {
 
 // Validate is the package's check of an operator's tunnel config (validate
 // kind tunnel): each type takes its own fields and nothing else, and a
-// refusal names the rule, never a value.
+// refusal names the field and the rule, never a value.
 func TestValidate(t *testing.T) {
 	for _, c := range []struct {
 		kind, config string
@@ -142,8 +142,8 @@ func TestValidate(t *testing.T) {
 		if (err == nil) != c.ok {
 			t.Errorf("%s %s: %v, want ok=%t", c.kind, c.config, err, c.ok)
 		}
-		if err != nil && (!errors.Is(err, extension.ErrTunnelConfig) || strings.Contains(err.Error(), "secret-domain") || strings.Contains(err.Error(), "domian")) {
-			t.Errorf("%s %s: refusal %q is not a fixed reason", c.kind, c.config, err)
+		if err != nil && (!errors.Is(err, extension.ErrTunnelConfig) || strings.Contains(err.Error(), "secret-domain") || strings.Contains(err.Error(), "hooks.")) {
+			t.Errorf("%s %s: refusal %q quotes a value", c.kind, c.config, err)
 		}
 	}
 }
