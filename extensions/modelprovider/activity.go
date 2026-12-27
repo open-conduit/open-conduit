@@ -3,6 +3,7 @@ package modelprovider
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -35,6 +36,32 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// ClaudeKnowsPrice reports whether claude knows what a model costs, from the
+// model's entry in its result's modelUsage: its costUSD is otherwise worked out
+// at another model's prices. It says so itself (costBasis), but takes a name like
+// maker/model that it half knows for an earlier version of the model, so there
+// the one it took it for (canonicalModel) has to be the same. A version of claude
+// that says neither isn't believed about such a name.
+func ClaudeKnowsPrice(model string, use map[string]any) bool {
+	basis, _ := use["costBasis"].(string)
+	canonical, _ := use["canonicalModel"].(string)
+	if basis == "unknown" {
+		return false
+	}
+	// A Bedrock ARN has slashes, and no maker.
+	if strings.HasPrefix(model, "arn:") || !strings.Contains(model, "/") {
+		return true
+	}
+	name := strings.ToLower(model[strings.LastIndex(model, "/")+1:])
+	name, _, _ = strings.Cut(name, "[")
+	name, _, _ = strings.Cut(name, ":")
+	name = datedModel.ReplaceAllString(strings.ReplaceAll(name, ".", "-"), "")
+	return basis != "" && (name == canonical || name+"-0" == canonical)
+}
+
+// datedModel is the date a model's name can end with.
+var datedModel = regexp.MustCompile(`-\d{8}$`)
+
 // RenderActivity renders a conversation (extension.ConversationMediaType, which
 // Claude Code's stream-json output already is) as the turn's activity: the
 // agent's text, each tool call with a short input, each tool result's start, and
@@ -58,6 +85,8 @@ func RenderActivity(conversation string) string {
 			NumTurns     int      `json:"num_turns"`
 			TotalCostUSD *float64 `json:"total_cost_usd"`
 			Result       any      `json:"result"`
+
+			ModelUsage map[string]map[string]any `json:"modelUsage"`
 		}
 		if json.Unmarshal([]byte(line), &m) != nil {
 			continue
@@ -120,7 +149,11 @@ func RenderActivity(conversation string) string {
 			if m.NumTurns > 0 {
 				end += fmt.Sprintf(", %d model turns", m.NumTurns)
 			}
-			if m.TotalCostUSD != nil {
+			guess := false
+			for model, use := range m.ModelUsage {
+				guess = guess || !ClaudeKnowsPrice(model, use)
+			}
+			if m.TotalCostUSD != nil && !guess {
 				end += fmt.Sprintf(", $%.4f at API prices for the session so far", *m.TotalCostUSD)
 			}
 			end += ")"

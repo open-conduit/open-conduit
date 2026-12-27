@@ -4399,6 +4399,9 @@
           "scope_id": {
             "type": "string"
           },
+          "uncounted": {
+            "type": "integer"
+          },
           "used": {
             "type": "number"
           },

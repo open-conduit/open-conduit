@@ -36,6 +36,9 @@ type spendView struct {
 	// Budgets are the limits on use, whichever period the page is of.
 	Budgets     []spend.Budget
 	BudgetNotes []string
+	// Unpriced heads the turns the budgets counted nothing for, "" when there
+	// are none.
+	Unpriced string
 	// Tops are the dearest Work, then the dearest runs.
 	Tops []spendTopList
 }
@@ -73,6 +76,9 @@ func (s *Server) budgetsIn(ctx context.Context, v *spendView, budgets []client.U
 	scopes, _ := listAll(ctx, url.Values{"limit": {"200"}}, s.src.Scopes)
 	v.Budgets = spend.Budgets(budgets, scopeNamer(scopes))
 	v.BudgetNotes = spend.BudgetNotes(v.Budgets)
+	if spend.Unpriced(v.Budgets) {
+		v.Unpriced = spend.UnpricedLabel
+	}
 }
 
 func (s *Server) spendPage(w http.ResponseWriter, r *http.Request) {

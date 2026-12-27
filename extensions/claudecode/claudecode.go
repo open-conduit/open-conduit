@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -111,6 +113,9 @@ type Options struct {
 	// before a result is given without what it could not take (default
 	// storage.DefaultPublishRetry).
 	PublishRetry storage.RetryPolicy
+	// HTTP asks a binding's provider for its prices (default: a client of its
+	// own).
+	HTTP *http.Client
 	// ToolbeltDir contains the `os` binary that serves MCP. Defaults to the
 	// running executable's directory when it contains `os`.
 	ToolbeltDir string
@@ -144,6 +149,8 @@ type Executor struct {
 	mu    sync.Mutex
 	runs  map[domain.ID]*run
 	tasks tasks
+	// prices are what the bindings' providers charge.
+	prices modelprovider.PriceBook
 }
 
 // Offline is an executor for validating and describing configs alone: it
@@ -213,6 +220,7 @@ func (e *Executor) Open(o Options) error {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	e.prices.HTTP, e.prices.Now = o.HTTP, o.Now
 	e.o, e.procs, e.runs = o, hostProcesses, map[domain.ID]*run{}
 	return nil
 }

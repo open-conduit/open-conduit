@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -366,6 +367,13 @@ func (h *harness) executor() *claudecode.Executor {
 	return h.executorWith(func(*claudecode.Options) {})
 }
 
+// noNetwork is a provider that can't be reached, as none can from a test.
+type noNetwork struct{}
+
+func (noNetwork) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("no network in tests")
+}
+
 // executorWith is executor with the options changed by set.
 func (h *harness) executorWith(set func(*claudecode.Options)) *claudecode.Executor {
 	h.t.Helper()
@@ -378,6 +386,7 @@ func (h *harness) executorWith(set func(*claudecode.Options)) *claudecode.Execut
 		},
 		Report: h.reports.add, Now: h.clock.Now,
 		Grace: 300 * time.Millisecond, PollInterval: 20 * time.Millisecond,
+		HTTP: &http.Client{Transport: noNetwork{}},
 	}
 	set(&o)
 	e, err := claudecode.New(o)

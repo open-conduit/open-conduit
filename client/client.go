@@ -415,7 +415,9 @@ type UsageBudget struct {
 
 // UsageBudgetCount is one of a budget's counts: a Work's, a scope's, a person's
 // or, with none of them, that of every scope. Person is who asked for the Work,
-// as kind:id, and Name what the source they asked through calls them.
+// as kind:id, and Name what the source they asked through calls them. Uncounted
+// is how many turns reported tokens and no amount in the budget's unit, such as a
+// cost, so that Used has nothing of them.
 type UsageBudgetCount struct {
 	ScopeID string   `json:"scope_id,omitempty"`
 	WorkID  string   `json:"work_id,omitempty"`
@@ -423,6 +425,8 @@ type UsageBudgetCount struct {
 	Name    string   `json:"name,omitempty"`
 	Display *Display `json:"display,omitempty"`
 	Used    float64  `json:"used"`
+
+	Uncounted int `json:"uncounted,omitempty"`
 }
 
 // UsageWork is what one Work used over some days, in all its runs. Runs is how

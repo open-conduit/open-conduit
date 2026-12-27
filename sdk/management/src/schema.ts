@@ -2633,6 +2633,7 @@ export interface components {
       name?: string;
       person?: string;
       scope_id?: string;
+      uncounted?: number;
       used: number;
       work_id?: string;
     };

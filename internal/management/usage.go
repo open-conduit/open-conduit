@@ -71,6 +71,9 @@ type usageBudgetCount struct {
 	Name    string       `json:"name,omitempty"`
 	Display *wireDisplay `json:"display,omitempty"`
 	Used    float64      `json:"used"`
+	// Uncounted is how many turns reported tokens and no amount in the budget's
+	// unit, such as a cost, so that used has nothing of them.
+	Uncounted int `json:"uncounted,omitempty"`
 }
 
 // usageWork is what one Work used in the time asked about, over all its runs.
@@ -237,7 +240,7 @@ func (u UsageReader) report(ctx context.Context, from, to string, top int, perso
 			w.CountsLeftOut = 0
 		} else {
 			for _, n := range b.Counts {
-				w.Counts = append(w.Counts, usageBudgetCount{ScopeID: string(n.ScopeID), WorkID: string(n.WorkID), Person: n.Person, Name: n.Name, Display: toDisplay(n.Display), Used: n.Used})
+				w.Counts = append(w.Counts, usageBudgetCount{ScopeID: string(n.ScopeID), WorkID: string(n.WorkID), Person: n.Person, Name: n.Name, Display: toDisplay(n.Display), Used: n.Used, Uncounted: n.Uncounted})
 			}
 		}
 		out.Budgets = append(out.Budgets, w)

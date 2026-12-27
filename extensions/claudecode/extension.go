@@ -45,8 +45,8 @@ type Extension struct {
 	usage     usageRead
 	versionOf func(ctx context.Context, bin string) (string, error)
 
-	// apiURL, authHTTP and loginToken stand in for Anthropic's API, the
-	// credential probe's client and the Claude login in tests.
+	// apiURL, authHTTP and loginToken stand in for Anthropic's API, the client
+	// that asks providers and the Claude login in tests.
 	apiURL     string
 	authHTTP   *http.Client
 	loginToken func(ctx context.Context, configDir string) (string, error)
@@ -99,7 +99,7 @@ func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 	if err := x.exec.Open(Options{
 		StateDir: executorDir(h), Store: h.Store, Artifacts: h.Artifacts,
 		ToolbeltDir: h.ToolbeltDir, Report: x.report, Now: h.Now,
-		PluginDir: h.PlaybookDir, DryRun: h.DryRun,
+		PluginDir: h.PlaybookDir, DryRun: h.DryRun, HTTP: x.authHTTP,
 	}); err != nil {
 		return err
 	}

@@ -308,8 +308,31 @@ func formatAmount(v float64) string {
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
-// ledger is the units charged to one ledger window.
+// ledger is the units charged to one ledger window, and under uncountedKey the
+// turns a unit has nothing of.
 type ledger map[string]float64
+
+// uncountedKey is where a ledger counts the turns that reported tokens and no
+// amount in a unit, as a turn whose price isn't known gives no cost. A budget in
+// that unit counts nothing for them, and says how many there were (#1949). It is
+// no unit's name (extension.UnitPattern).
+func uncountedKey(unit string) string { return "no " + unit }
+
+// uncounted is how many of the turns gave no amount in a unit, each turn the
+// units it gave one in. Every turn with tokens has some, and core counts its own
+// units itself.
+func uncounted(turns [][]string, unit string) int {
+	if unit == "tokens" || slices.Contains(extension.ReservedUnits, unit) {
+		return 0
+	}
+	n := 0
+	for _, units := range turns {
+		if !slices.Contains(units, unit) {
+			n++
+		}
+	}
+	return n
+}
 
 func ledgerInTx(tx storage.Tx, key string) (ledger, error) {
 	l := ledger{}
@@ -325,6 +348,8 @@ type pendingUsage struct {
 	WorkID  domain.ID          `json:"work_id"`
 	ScopeID domain.ID          `json:"scope_id"`
 	Amounts map[string]float64 `json:"amounts"`
+	// Turns are the units each turn that reported tokens gave an amount in.
+	Turns [][]string `json:"turns,omitempty"`
 }
 
 // stageUsageInTx records, before the attempt state is written, the part of
@@ -352,6 +377,10 @@ func stageUsageInTx(tx storage.Tx, state *AttemptState) error {
 			delta[unit] = v - charged[unit]
 			charged[unit] = v
 		}
+	}
+	var turns [][]string
+	if _, landed := delta["tokens"]; landed && state.Result != nil {
+		turns = [][]string{slices.Sorted(maps.Keys(state.Result.Usage.Amounts()))}
 	}
 	x, err := tx.Execution(state.ExecutionID)
 	if err != nil && !errors.Is(err, storage.ErrNotFound) {
@@ -388,6 +417,7 @@ func stageUsageInTx(tx storage.Tx, state *AttemptState) error {
 	for unit, v := range delta {
 		p.Amounts[unit] += v
 	}
+	p.Turns = append(p.Turns, turns...)
 	return putJSON(tx, budgetPendingNamespace, key, p)
 }
 
@@ -425,7 +455,7 @@ func settleUsageInTx(tx storage.Tx, now time.Time, budgets []Budget) error {
 			}
 			c.person = w.RequestedBy
 		}
-		if err = chargeInTx(tx, now, budgets, c, p.Amounts); err != nil {
+		if err = chargeInTx(tx, now, budgets, c, p.Amounts, p.Turns); err != nil {
 			return err
 		}
 		if err = tx.Delete(budgetPendingNamespace, row.Key); err != nil {
@@ -435,17 +465,25 @@ func settleUsageInTx(tx storage.Tx, now time.Time, budgets []Budget) error {
 	return nil
 }
 
-// chargeInTx adds amounts to every ledger an applicable budget keeps and
-// accepts the events of the thresholds the charge crosses.
-func chargeInTx(tx storage.Tx, now time.Time, budgets []Budget, c charged, amounts map[string]float64) error {
+// chargeInTx adds amounts to every ledger an applicable budget keeps, with the
+// turns that gave none in the budget's unit, and accepts the events of the
+// thresholds the charge crosses.
+func chargeInTx(tx storage.Tx, now time.Time, budgets []Budget, c charged, amounts map[string]float64, turns [][]string) error {
 	if len(amounts) == 0 {
 		return nil
 	}
 	budgets = c.budgets(budgets)
 	before := map[string]ledger{}
+	without := map[string]map[string]int{}
 	var keys []string
 	for _, b := range budgets {
 		key := b.ledgerKey(c, now)
+		if n := uncounted(turns, b.Unit); n > 0 {
+			if without[key] == nil {
+				without[key] = map[string]int{}
+			}
+			without[key][b.Unit] = n
+		}
 		if _, ok := before[key]; ok {
 			continue
 		}
@@ -465,6 +503,9 @@ func chargeInTx(tx storage.Tx, now time.Time, budgets []Budget, c charged, amoun
 		after := maps.Clone(before[key])
 		for unit, v := range amounts {
 			after[unit] += v
+		}
+		for unit, n := range without[key] {
+			after[uncountedKey(unit)] += float64(n)
 		}
 		if err := putJSON(tx, budgetLedgerNamespace, key, after); err != nil {
 			return err
@@ -576,7 +617,7 @@ func admitBudgetInTx(tx storage.Tx, now time.Time, budgets []Budget, w domain.Wo
 	if newAttempt {
 		counted["attempts"] = 1
 	}
-	return false, chargeInTx(tx, now, budgets, c, counted)
+	return false, chargeInTx(tx, now, budgets, c, counted, nil)
 }
 
 // PersonBudgetHold is what a budget hold says when a budget of the person who
@@ -689,6 +730,9 @@ type BudgetCount struct {
 	// Display is what the Work is, in its source's words.
 	Display *domain.WorkDisplay
 	Used    float64
+	// Uncounted is how many turns reported tokens and no amount in the budget's
+	// unit, so that Used has nothing of them.
+	Uncounted int
 }
 
 // budgetCounts is the most counts BudgetUsage gives of one budget.
@@ -788,13 +832,15 @@ func (s *Scheduler) Budgets(ctx context.Context, sees func(domain.ID) bool, pers
 				if err != nil {
 					return err
 				}
-				counts[i].Used = l[b.Unit]
+				counts[i].Used, counts[i].Uncounted = l[b.Unit], int(l[uncountedKey(b.Unit)])
 			}
 			// A budget that keeps many counts names those with something in them.
 			if b.Per == BudgetPerWork || b.Per == BudgetPerScope && b.ScopeID == "" || b.Per == BudgetPerPerson && cmp.Or(person, b.Person) == "" {
-				counts = slices.DeleteFunc(counts, func(c BudgetCount) bool { return c.Used <= 0 })
+				counts = slices.DeleteFunc(counts, func(c BudgetCount) bool { return c.Used <= 0 && c.Uncounted == 0 })
 			}
-			slices.SortStableFunc(counts, func(x, y BudgetCount) int { return cmp.Compare(y.Used, x.Used) })
+			slices.SortStableFunc(counts, func(x, y BudgetCount) int {
+				return cmp.Or(cmp.Compare(y.Used, x.Used), cmp.Compare(y.Uncounted, x.Uncounted))
+			})
 			u := BudgetUsage{Budget: b, Counts: counts}
 			_, u.ResetsAt = b.span(now)
 			if n := len(counts) - budgetCounts; n > 0 {

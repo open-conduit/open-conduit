@@ -429,6 +429,8 @@ The [budgets guide](../../guides/budgets/) covers setting one and what to do whe
   The host counts `turns`, `attempts` and `active_seconds`.
   Everything else, such as `usd`, `tokens` or `minutes`, is what the executor reports.
   An executor can't report the host's units.
+  A turn that reports tokens and nothing in a budget's unit, such as no cost, adds nothing to it.
+  The budget counts how many there were (`uncounted` in `GET /v1/usage`).
 - **Charged once.**
   A crash or a repeated write doesn't charge usage twice.
   A launch refused for capacity or held for a secret is refunded, and so is a turn a usage limit or an outage stopped.

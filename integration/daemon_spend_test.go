@@ -88,6 +88,9 @@ func TestDaemonSpend(t *testing.T) {
 			}
 			for _, n := range b.Counts {
 				line += fmt.Sprintf(" %s=%g", n.ScopeID, n.Used)
+				if n.Uncounted > 0 {
+					line += fmt.Sprintf("+%d uncounted", n.Uncounted)
+				}
 			}
 			if b.Withheld {
 				line += " withheld"
@@ -96,11 +99,13 @@ func TestDaemonSpend(t *testing.T) {
 		}
 		return strings.Join(out, "\n")
 	}
-	const spent = "usd/all =0.75\nusd/all month\nusd/scope claude=0.75\ntokens/work"
+	// Codex gives no cost, so a budget in dollars counts its turn and nothing for
+	// it (#1949).
+	const spent = "usd/all =0.75+1 uncounted\nusd/all month\nusd/scope claude=0.75 codex=0+1 uncounted\ntokens/work"
 	d.until("the turns charged to the budgets", 30*time.Second, func() bool { return budgets(d.c) == spent })
 	shown := map[string]string{
 		"claude": "usd/all withheld\nusd/all month withheld\nusd/scope claude=0.75",
-		"codex":  "usd/all withheld\nusd/all month withheld\nusd/scope\ntokens/work",
+		"codex":  "usd/all withheld\nusd/all month withheld\nusd/scope codex=0+1 uncounted\ntokens/work",
 		"nosy":   "usd/all withheld\nusd/all month withheld\nusd/scope",
 	}
 	for scope, want := range map[string]string{"claude": claude, "codex": codex, "nosy": ""} {
@@ -188,7 +193,7 @@ func TestDaemonSpend(t *testing.T) {
 		if !regexp.MustCompile(`(?m)^MODEL +TURNS +INPUT +CACHED +OUTPUT +PAY AS YOU GO +PLAN, AT API PRICES$`).MatchString(got) || !regexp.MustCompile(`(?m)^claude-x +3 .*\$0\.25 +\$0\.50$`).MatchString(got) || !regexp.MustCompile(`(?m)^gpt-drill +1 .*–$`).MatchString(got) || !strings.Contains(got, "Nobody is charged for a turn on a plan") {
 			t.Errorf("%v printed\n%s", args, got)
 		}
-		if !regexp.MustCompile(`(?m)^\$10\.00 +never +every scope +\$0\.75 +7%$`).MatchString(got) || !regexp.MustCompile(`(?m)^\$20\.00 per month +\d{4}-\d\d-01 00:00 UTC +every scope `).MatchString(got) || !strings.Contains(got, "isn't a bill") {
+		if !regexp.MustCompile(`(?m)^\$10\.00 +never +every scope +\$0\.75 +7% +1$`).MatchString(got) || !regexp.MustCompile(`(?m)^\$20\.00 per month +\d{4}-\d\d-01 00:00 UTC +every scope `).MatchString(got) || !strings.Contains(got, "isn't a bill") {
 			t.Errorf("%v printed no budgets, or others\n%s", args, got)
 		}
 	}

@@ -82,6 +82,15 @@ Use a model with a context window large enough for a coding agent. A small one r
 - **Usage windows don't apply.** The 5-hour and 7-day windows belong to a Claude subscription. Doctor says usage doesn't apply to a binding with a `provider` and reads nothing, and `config check` warns if the binding sets `usage`. The provider's own dashboard shows what you've used.
 - **Sandboxes reach the provider.** A sandboxed or container binding asks for the provider's host, including the port when `base_url` names one, instead of `api.anthropic.com`. Add that host to the sandbox's `network.allow` ([sandbox your agents](../sandboxes/)). From inside a container, `localhost` is the container itself, so a container binding needs a server it can reach by name.
 
+### What a turn costs
+
+Claude Code guesses the price of a model it doesn't know, so Open Conduit doesn't use its figure for one. When a turn ends, the daemon reads the prices the provider lists with its models, at `<base_url>/v1/models`, and works the cost out from the turn's tokens. It asks at most once an hour and sends no key.
+
+- **OpenRouter** lists its prices, so its models have a cost, including those whose price depends on the size of a request or the time of day. It is the list price: what you pay can differ when OpenRouter picks another host for the model.
+- **LiteLLM and Ollama** list none there. A turn has a cost only on a Claude model that Claude Code knows, at Anthropic's prices.
+- **Some costs are the most a turn can have come to.** When the price depends on a request's size or time and that isn't known, as it isn't when Claude Code compacts a session, those tokens are counted at the highest price they could have had. `open-conduit spend` says how many turns that is.
+- **Everything else has no cost**, such as a name with a routing suffix (`:nitro`). `open-conduit spend` counts those turns, and [a budget in `usd` adds nothing for them](../budgets/#turns-with-no-cost).
+
 ## Codex
 
 Codex speaks only OpenAI's Responses API. It dropped the Chat Completions protocol in early 2026 ([the deprecation](https://github.com/openai/codex/discussions/7782)). A provider that offers only Chat Completions needs a proxy that translates, such as LiteLLM, in front of it.

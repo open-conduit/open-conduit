@@ -42,7 +42,7 @@ func TestUsageSaysHowItIsPaidFor(t *testing.T) {
 			}
 			r, _ := h.request("work/1", "exec-1", 1, extra)
 			r.Context.Secrets = map[string]string{"claude": "credential-1"}
-			want := map[string]string{"model": "claude-x"}
+			want := map[string]string{"model": "claude-x", "price": "agent"}
 			if c.want != "" {
 				want["billing"] = c.want
 			}

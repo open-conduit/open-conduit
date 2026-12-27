@@ -119,6 +119,8 @@ type Totals struct {
 	Session string            `json:"session"`
 	Cost    *float64          `json:"cost,omitempty"`
 	Models  map[string]Tokens `json:"models,omitempty"`
+	// Detail is the rest of what a cost is worked out from (cost.go).
+	Detail map[string]modelDetail `json:"detail,omitempty"`
 }
 
 // parsed is how a turn ended, as read from claude's output.
@@ -154,6 +156,12 @@ type parsed struct {
 	Refusal   string
 	Permanent bool
 	Totals    *Totals
+	// uses is what the turn used of each model, calls the requests its output
+	// has, and Price whose prices Cost is worked out from
+	// (extension.AttributionPrice).
+	uses  map[string]modelUse
+	calls []modelCall
+	Price string
 }
 
 type result struct {
@@ -364,6 +372,7 @@ func perTurn(p parsed, prev *Totals) parsed {
 	cost := *cur.Cost - *prev.Cost
 	p.Cost = &cost
 	p.Tokens, p.Models = usage(cur.Models, prev.Models)
+	p.uses = usesSince(p.uses, prev)
 	return p
 }
 
@@ -396,8 +405,9 @@ func parse(stdout, stderr string, code *int, structured bool, now time.Time) par
 		p.Text = s
 	}
 	models := modelTokens(r.ModelUsage)
+	p.uses, p.calls = modelUses(r.ModelUsage), outputCalls(stdout)
 	if r.SessionID != "" {
-		p.Totals = &Totals{Session: r.SessionID, Cost: r.TotalCostUSD, Models: models}
+		p.Totals = &Totals{Session: r.SessionID, Cost: r.TotalCostUSD, Models: models, Detail: details(p.uses)}
 	}
 	p.ModelCalls, p.ToolCalls, p.Context = r.NumTurns, toolCalls(stdout), lastContext(stdout)
 	p.Final = finalText(stdout)
