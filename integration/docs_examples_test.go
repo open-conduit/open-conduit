@@ -156,21 +156,10 @@ func helpText(t *testing.T) string {
 	return strings.Join(all, "\n")
 }
 
-// undescribedSetup is the one bundled setup whose flags its help can't
-// explain yet: its package has its own repository, and declares them from the
-// next version go.mod pins.
-const undescribedSetup = "setup"
-
 // `open-conduit init TYPE --help` says what each flag does, for every bundled
 // setup.
 func TestDocsSetupFlagsExplained(t *testing.T) {
 	for _, s := range setups(t) {
-		if s.Type == undescribedSetup {
-			if len(s.Flags) > 0 {
-				t.Errorf("init %s declares its flags now: remove undescribedSetup", s.Type)
-			}
-			continue
-		}
 		explained := map[string]bool{}
 		for _, f := range s.Flags {
 			explained["--"+f.Name] = f.Summary != ""
