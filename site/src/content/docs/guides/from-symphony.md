@@ -24,11 +24,10 @@ open-conduit serve --dry-run     # a trial run: no GitHub writes
 open-conduit service install     # runs it in the background
 ```
 
-For Linear, `init` asks for your API key and sets the agent up on Claude Code, so change its executor to Codex:
+For Linear, `init` asks for your API key:
 
 ```sh
-open-conduit init linear --teams ENG --checkout ~/Code/web --github acme/web --states "Todo,In Progress"
-open-conduit config set /scopes/eng/bindings/agent/executor '"codex"'
+open-conduit init linear --teams ENG --checkout ~/Code/web --github acme/web --executor codex --states "Todo,In Progress"
 open-conduit config check
 ```
 

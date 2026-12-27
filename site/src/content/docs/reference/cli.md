@@ -250,6 +250,7 @@ Flags every type takes:
 Usage: open-conduit init jira --site https://acme.atlassian.net
          --projects PROJ[,WEB] [--email E | --auth bearer] [--jql JQL]
          [--checkout DIR | --no-workspace]
+         [--executor claude-code|codex|antigravity]
          [--github OWNER/REPO | --bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF]
          [--fields customfield_1,…] [--scope ID] [--token REF] [--connection ID]
          [--config PATH] [--force] [--dry-run]
@@ -270,6 +271,8 @@ add a scope that works Jira projects' issues (package jira 0.1.0)
                           your clone in DIR
   --no-workspace          use no clone: agents get the tracker's tools and an
                           empty directory, as they do without --checkout
+  --executor AGENT        have AGENT do the work: claude-code, codex or
+                          antigravity (default claude-code)
   --github OWNER/REPO     have agents open pull requests on the GitHub
                           repository OWNER/REPO; without it or --bitbucket they
                           can't open any
@@ -312,6 +315,7 @@ Flags every type takes:
 ```text
 Usage: open-conduit init linear --teams ENG[,OPS] [--states unstarted,started]
          [--checkout DIR | --no-workspace]
+         [--executor claude-code|codex|antigravity]
          [--github OWNER/REPO | --bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF]
          [--agent-account NAME] [--scope ID] [--token REF] [--connection ID]
          [--config PATH] [--force] [--dry-run]
@@ -327,6 +331,8 @@ add a scope that works Linear teams' issues (package linear 0.1.0)
                           your clone in DIR
   --no-workspace          use no clone: agents get the tracker's tools and an
                           empty directory, as they do without --checkout
+  --executor AGENT        have AGENT do the work: claude-code, codex or
+                          antigravity (default claude-code)
   --github OWNER/REPO     have agents open pull requests on the GitHub
                           repository OWNER/REPO; without it or --bitbucket they
                           can't open any

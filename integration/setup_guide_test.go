@@ -444,6 +444,69 @@ func TestTrackerSetupOnGitHubValidatesOffline(t *testing.T) {
 	}
 }
 
+// init linear and init jira take init github's --executor: the same help,
+// values and default. Each agent it names gets a scope that passes config check
+// and differs from the default's only in the binding's executor.
+func TestTrackerSetupTakesAnExecutor(t *testing.T) {
+	releaseLayout(t)
+	if !slices.Equal(tracker.AgentExecutors, gh.AgentExecutors) {
+		t.Fatalf("the kit's agent executors %v drifted from the GitHub extension's %v", tracker.AgentExecutors, gh.AgentExecutors)
+	}
+	help := func(s extension.Setup) extension.SetupFlag {
+		for _, f := range s.SetupInfo().Flags {
+			if f.Name == "executor" {
+				return f
+			}
+		}
+		t.Fatalf("init %s has no --executor", s.SetupInfo().Type)
+		return extension.SetupFlag{}
+	}
+	for name, c := range map[string]struct {
+		setup extension.Setup
+		args  []string
+	}{
+		"linear": {linear.Setup{}, []string{"--teams", "ENG", "--token", "keyring:linear-token"}},
+		"jira":   {jira.Setup{}, []string{"--site", "https://acme.atlassian.net", "--projects", "WEB", "--email", "me@acme.com", "--token", "keyring:jira-token"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, want := help(c.setup), help(gh.Setup{}); got != want {
+				t.Errorf("--executor is %+v, init github's is %+v", got, want)
+			}
+			args := append(slices.Clone(c.args), "--github", "acme/web", "--checkout", t.TempDir())
+			run := func(more ...string) (extension.SetupResult, error) {
+				return c.setup.Setup(context.Background(), &setupHost{cwd: t.TempDir()}, append(slices.Clone(args), more...))
+			}
+			plain, err := run()
+			if err != nil {
+				t.Fatal(err)
+			}
+			const binding = `"executor":"claude-code"`
+			if strings.Count(string(plain.Scope), binding) != 1 {
+				t.Fatalf("the default isn't claude-code: %s", plain.Scope)
+			}
+			for _, executor := range gh.AgentExecutors {
+				r, err := run("--executor", executor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := strings.Replace(string(plain.Scope), binding, `"executor":"`+executor+`"`, 1); string(r.Scope) != want {
+					t.Errorf("--executor %s wrote %s, want %s", executor, r.Scope, want)
+				}
+				doc, err := cli.MergeSetup(nil, r, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if diags, warnings, err := bootstrap.CheckConfigAt("", doc); err != nil || len(diags) != 0 || len(warnings) != 0 {
+					t.Errorf("--executor %s output: %v %q %v\n%s", executor, diags, warnings, err, doc)
+				}
+			}
+			if _, err := run("--executor", "aider"); !errors.Is(err, extension.ErrSetupUsage) {
+				t.Errorf("--executor aider: %v", err)
+			}
+		})
+	}
+}
+
 type setupHost struct{ cwd string }
 
 func (h *setupHost) Printf(string, ...any) {}
