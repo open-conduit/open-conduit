@@ -37,14 +37,20 @@ func handedOn(t *testing.T, extra string, children ...domain.ID) (*slEnv, string
 		return tx.PutWork(w, w.Revision)
 	})
 	for _, c := range children {
-		e.handOff(c, work, "agent", string(c), domain.WorkRunning)
-		e.read(func(tx storage.Tx) error {
-			_, err := tx.Claim(c+"/attempt/1", "test", time.Hour)
-			return err
-		})
+		e.handOn(c, work)
 	}
 	e.endTurn(first, slAnswered, false)
 	return e, root, work
+}
+
+// handOn gives work a child that is at work on its first turn.
+func (e *slEnv) handOn(child, work domain.ID) {
+	e.t.Helper()
+	e.handOff(child, work, "agent", string(child), domain.WorkRunning)
+	e.read(func(tx storage.Tx) error {
+		_, err := tx.Claim(child+"/attempt/1", "test", time.Hour)
+		return err
+	})
 }
 
 // childEnds ends child's running turn and leaves its Work open in state. With
@@ -131,6 +137,12 @@ func (e *slEnv) childWorks(child domain.ID) {
 // waitFor ends attempt's turn in a Wait for types.
 func (e *slEnv) waitFor(work, attempt domain.ID, turn string, types ...string) {
 	e.t.Helper()
+	e.waitAbout(work, attempt, turn, "", types...)
+}
+
+// waitAbout is waitFor with what the Wait says it is for.
+func (e *slEnv) waitAbout(work, attempt domain.ID, turn, about string, types ...string) {
+	e.t.Helper()
 	e.endTurn(attempt, turn, true)
 	e.endWait("wait/" + attempt)
 	e.read(func(tx storage.Tx) error {
@@ -138,7 +150,7 @@ func (e *slEnv) waitFor(work, attempt domain.ID, turn string, types ...string) {
 		if err != nil {
 			return err
 		}
-		return tx.PutWait(domain.Wait{ID: "wait/for/" + attempt, WorkID: work, ExecutionID: attempt, State: domain.WaitActive,
+		return tx.PutWait(domain.Wait{ID: "wait/for/" + attempt, WorkID: work, ExecutionID: attempt, State: domain.WaitActive, Description: about,
 			Match: domain.EventMatch{Keys: w.CorrelationKeys, Types: types}, CreatedAt: e.clock.Now(), UpdatedAt: e.clock.Now()}, 0)
 	})
 }
@@ -274,4 +286,177 @@ func (e *slEnv) failAfterReport(work domain.ID, retry inproc.RetryStatus) {
 	e.retry = func(_ context.Context, on domain.ID) (inproc.RetryStatus, bool, error) {
 		return retry, on == "a", nil
 	}
+}
+
+// childFails fails child's running turn, with retry what the host does about it.
+func (e *slEnv) childFails(child domain.ID, retry inproc.RetryStatus) {
+	e.t.Helper()
+	retry.Execution = e.failAttempt(child+"/attempt/1", domain.FailedOutcome(domain.FailureSecret, "secret resolution failed"))
+	e.childRetry(child, retry)
+}
+
+// childRetry has the host say retry of child's latest attempt, and of any
+// other Work's what it said before.
+func (e *slEnv) childRetry(child domain.ID, retry inproc.RetryStatus) {
+	before := e.retry
+	e.retry = func(ctx context.Context, on domain.ID) (inproc.RetryStatus, bool, error) {
+		if on == child || before == nil {
+			return retry, on == child, nil
+		}
+		return before(ctx, on)
+	}
+}
+
+const slHandOffFailed = "Hand-off failed"
+
+var slSpent = inproc.RetryStatus{Blocked: true, Exhausted: true}
+
+// A hand-off whose run failed for good before it reported anything is said to
+// have failed, however the conversation's own agent ended its turn. Once
+// somebody retries it, the thread waits for it again.
+func TestSlackProgressSaysAHandOffFailed(t *testing.T) {
+	news := []string{domain.TypeChildEnded, domain.TypeChildReported}
+	child, person := shownTask{"child", "in_progress"}, append([]string{sl.TypeMessageHuman}, news...)
+	for name, c := range map[string]struct {
+		turn  string
+		types []string // of the Wait it ends its turn in, if any
+		about string   // what that Wait says it is for
+	}{
+		"handed off":                              {slAnswered, nil, ""},
+		"asked and handed off":                    {slAsking, nil, ""},
+		"waits for the thread":                    {slAnswered, []string{sl.TypeMessageHuman}, ""},
+		"waits for the child":                     {slAnswered, news, ""},
+		"waits for the child, and says so":        {slAnswered, news, "the specialist's answer"},
+		"waits for the child or the next message": {slAnswered, person, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, root, work := startedThread(t, "")
+			first := e.takeTurn(work)
+			e.handOn("child", work)
+			if c.types == nil {
+				e.endTurn(first, c.turn, false)
+			} else {
+				e.waitAbout(work, first, c.turn, c.about, c.types...)
+			}
+			title, waiting, lost := slHandOffs, []shownTask{child}, []shownTask{{"child", "error"}}
+			if c.about != "" {
+				title = "Waiting"
+				waiting = append(waiting, shownTask{"Waiting for " + c.about, "in_progress"})
+				lost = append(lost, shownTask{"Waiting for " + c.about, "error"})
+			}
+			e.wantPlan("handed on", root, title, "eyes", waiting...)
+
+			e.childFails("child", inproc.RetryStatus{Blocked: true, EligibleAt: e.clock.Now().Add(30 * time.Second)})
+			e.wantPlan("tried again soon", root, title, "eyes", waiting...)
+			spent := slSpent
+			spent.Execution = "child/attempt/1"
+			e.childRetry("child", spent)
+			e.wantPlan("retries spent", root, slHandOffFailed, "x", lost...)
+			e.reopen()
+			e.wantPlan("after a restart", root, slHandOffFailed, "x", lost...)
+
+			e.tell("child", "retry/1")
+			e.childRetry("child", inproc.RetryStatus{Execution: "child/attempt/1"})
+			e.wantPlan("retried", root, title, "eyes", waiting...)
+			e.childWorks("child")
+			e.wantPlan("working again", root, title, "eyes", waiting...)
+		})
+	}
+}
+
+// A failed hand-off is marked in the plan without calling the run failed while
+// something else goes on: the runtime carries on with the child by itself, a
+// person can still answer it, another agent is at work, or the conversation's
+// own agent is.
+func TestSlackProgressGoesOnBesideAFailedHandOff(t *testing.T) {
+	for name, c := range map[string]struct {
+		extra string
+		do    func(e *slEnv, work domain.ID)
+		title string
+		tasks []shownTask
+	}{
+		"held at a usage limit": {"", func(e *slEnv, _ domain.ID) {
+			e.childEnds("b", domain.WorkReady, "b's answer")
+			e.route()
+			e.holdWork("a", &inproc.HoldStatus{Kind: inproc.HoldUsageLimit, At: e.clock.Now(), Until: e.clock.Now().Add(time.Hour)}, new(int))
+		}, slHandOffs, []shownTask{{"a", "in_progress"}, {"b", "complete"}}},
+		"an open request": {`,"child_requests":true`, func(e *slEnv, _ domain.ID) {
+			e.childFails("b", slSpent)
+			e.requests = func(_ context.Context, _, on domain.ID) ([]extension.RequestOffer, error) {
+				if on != "a" {
+					return nil, nil
+				}
+				return []extension.RequestOffer{{Provider: "decisions", Request: extension.Request{ID: "r1", Label: "Deploy", State: extension.RequestOpen}}}, nil
+			}
+		}, slHandOffs, []shownTask{{"a", "in_progress"}, {"agent asks: Deploy", "in_progress"}, {"b", "error"}}},
+		"another agent at work": {"", func(*slEnv, domain.ID) {},
+			slHandOffs, []shownTask{{"a", "error"}, {"b", "in_progress"}}},
+		"its own agent at work": {"", func(e *slEnv, work domain.ID) {
+			e.childEnds("b", domain.WorkReady, "b's answer")
+			e.route()
+			e.takeTurn(work)
+		}, "Working", []shownTask{{"a", "error"}, {"b", "complete"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, root, work := handedOn(t, c.extra, "a", "b")
+			e.wantPlan("handed on", root, slHandOffs, "eyes", shownTask{"a", "in_progress"}, shownTask{"b", "in_progress"})
+			e.childFails("a", slSpent)
+			c.do(e, work)
+			e.wantPlan(name, root, c.title, "eyes", c.tasks...)
+		})
+	}
+}
+
+// A conversation that waits only for more from an agent that had reported, and
+// has failed for good since, isn't shown waiting for it.
+func TestSlackProgressSaysAHandOffFailedThatMoreWasWantedFrom(t *testing.T) {
+	e, root, work := handedOn(t, "", "a")
+	e.childEnds("a", domain.WorkReady, "a's answer")
+	e.route()
+	e.waitFor(work, e.takeTurn(work), slAnswered, domain.TypeChildEnded, domain.TypeChildReported)
+	e.wantPlan("wants more", root, slHandOffs, "eyes", shownTask{"a", "in_progress"})
+	e.tell("a", "check/1")
+	spent := slSpent
+	spent.Execution = e.failRun("a", domain.FailedOutcome(domain.FailureSecret, "secret resolution failed"))
+	e.childRetry("a", spent)
+	e.wantPlan("failed since", root, slHandOffFailed, "x", shownTask{"a", "error"})
+}
+
+// A hand-off that failed before any pass saw the run is shown too: the cross
+// alone would read as the conversation's own agent failing. The people who may
+// stop the run still can, since it isn't over.
+func TestSlackProgressPostsForAHandOffThatFailedAtOnce(t *testing.T) {
+	e := newSlackEnv(t, `,"progress":{"enabled":true,"stop":["slack:`+slAlice+`"]}`, sl.IngressOptions{})
+	e.converge() // progress is on before the message is written
+	root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
+	e.sync()
+	e.reconcile()
+	e.route()
+	w, _ := e.workFor(root)
+	first := e.takeTurn(w.ID)
+	e.handOn("a", w.ID)
+	e.endTurn(first, slAnswered, false)
+	e.childFails("a", slSpent)
+	e.wantPlan("failed at once", root, slHandOffFailed, "x", shownTask{"a", "error"})
+	if _, _, stop := planOf(t, e.progress(root)[0]); !stop {
+		t.Fatal("no Stop button on a run that isn't over")
+	}
+}
+
+// The person's next message after a failed hand-off begins a run of its own,
+// and the one before it stays shown as it ended. While the conversation's agent
+// is on a Wait the message doesn't end, it is queued instead
+// (TestDaemonSlackSaysTheHandOffFailedUntilItIsRetried).
+func TestSlackProgressTakesAMessageAfterAFailedHandOff(t *testing.T) {
+	failed, working := shownTask{"a", "error"}, shownTask{"a", "in_progress"}
+	e, root, work := handedOn(t, "", "a")
+	e.wantPlan("handed on", root, slHandOffs, "eyes", working)
+	e.childFails("a", slSpent)
+	e.wantPlan("failed", root, slHandOffFailed, "x", failed)
+	next := e.write(root, "Do it yourself, then.")
+	e.wantPlan("written to", root, slHandOffFailed, "x", failed)
+	e.wantReaction(next[0], "eyes")
+	e.endTurn(e.takeTurn(work), slAnswered, false)
+	e.wantPlan("answered", root, slHandOffFailed, "x", failed)
+	e.wantReaction(next[0], "white_check_mark")
 }

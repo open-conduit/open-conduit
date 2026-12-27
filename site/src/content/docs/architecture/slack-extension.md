@@ -406,7 +406,7 @@ A message written while a run is going gets `eyes`, then goes with the run that 
 | --- | --- |
 | `eyes` | is starting, working, or waiting for an approval, a child or a timer |
 | `white_check_mark` | is done, or waits only for a reply in the thread |
-| `x` | failed, and isn't tried again within a minute |
+| `x` | failed, or has only a failed hand-off left to wait for, and that isn't tried again within a minute |
 | `octagonal_sign` | was cancelled |
 
 The progress message's title says more:
@@ -417,6 +417,7 @@ The progress message's title says more:
 | Working | is working |
 | Waiting | waits for an approval, an answer from someone it named, a timer or another system |
 | Waiting for hand-offs | waits for child Work that hasn't [reported back](../../workflows/delegation/#what-the-agents-do), is working again or holds an open [request](#child-requests), or all of it has reported and the agent waits only for more news of it |
+| Hand-off failed | has nothing left to wait for but child Work whose run failed and isn't tried again within a minute. If the child is retried, the title is **Waiting for hand-offs** again |
 | Waiting for a usage limit to lift | is held at a [usage limit](../execution-scheduling/#usage-limits) |
 | Waiting: … isn't answering | is held for an [outage](../execution-scheduling/#outages) of the service it names |
 | Waiting for a secret to be stored | is held for a [missing secret](../execution-scheduling/#missing-secrets) |
@@ -438,7 +439,7 @@ An agent that asks without declaring it reads as Done.
 - **It shows a task for each child Work and each thing waited on**, and is changed in place.
   A child is named by its title, which for Work a [`work` route](../../workflows/delegation/) takes is the title its context gives, else the kind's `description`.
   Its task is in progress while a reason for **Waiting for hand-offs** above holds for it.
-  After that it is ticked off, though its Work may still be open, or marked as an error if its Work failed or was cancelled.
+  After that it is ticked off, though its Work may still be open, or marked as an error if its Work failed or was cancelled, or if its run failed as in **Hand-off failed** above.
   A wait described only by when it ends adds no task.
 - **It costs the agent nothing and survives a restart**, because it is worked out from durable state.
 - **Stop is checked by the extension.**

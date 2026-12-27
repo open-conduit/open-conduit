@@ -28,10 +28,12 @@ os call slack.reply --data '{"text":"Which file is it in?"}' --request-id ask > 
 os outcome handoff --summary asked --schema core.turn.v1 --data '{"status":"help","asks":"an answer"}' --request-id done > /dev/null
 `
 
-// handOffSpecialist works each turn until the file "busy" is gone. Its first
-// reports back and leaves its Work open; the next reports nothing more.
+// handOffSpecialist works each turn until the file "busy" is gone, and fails it
+// while there is a file "broken". Its first to go well reports back and leaves
+// its Work open; the next reports nothing more.
 const handOffSpecialist = `set -e
 while [ -e "$HO_DIR/busy" ]; do sleep 0.1; done
+[ ! -e "$HO_DIR/broken" ]
 if [ ! -e "$HO_DIR/reported" ]; then
   : > "$HO_DIR/reported"
   os outcome handoff --summary stuck --schema core.turn.v1 --data '{"status":"help","result":"I need the file."}' --request-id first > /dev/null
@@ -47,7 +49,7 @@ func handOffConfig(apiURL, dir string) []byte {
 	}
 	front := []string{"read_context", "declare_outcome", "create_work", "wait", "slack.reply"}
 	cfg := map[string]any{
-		"version": 1, "settings": map[string]any{"reconcile_seconds": 3600},
+		"version": 1, "settings": map[string]any{"reconcile_seconds": 3600, "retry_delays_seconds": []int{1}},
 		"connections": []any{map[string]any{"id": "slack", "type": "slack", "config": map[string]any{"api_url": apiURL},
 			"secret_refs": map[string]any{"bot_token": "env:OC_TEST_SLACK_BOT_TOKEN", "app_token": "env:OC_TEST_SLACK_APP_TOKEN"}}},
 		"scopes": []any{map[string]any{
@@ -70,85 +72,161 @@ func handOffConfig(apiURL, dir string) []byte {
 	return b
 }
 
-// TestDaemonSlackAsksOnceTheHandOffHasReported runs the composed daemon with
-// two agents: the one the thread's task is handed to reports back and keeps
-// its Work open, and the conversation's then asks the person something. The
-// thread waits for their reply, not for the hand-off, except while the other
-// agent works again.
-func TestDaemonSlackAsksOnceTheHandOffHasReported(t *testing.T) {
+// handOffDrill is the composed daemon with the two agents of handOffConfig, and
+// a thread whose task the one hands to the other.
+type handOffDrill struct {
+	*drill
+	fake *slacktest.Server
+	root string
+}
+
+// handOffShown is what the thread shows: its progress message's title and one
+// task, and the reaction on the message that started it.
+type handOffShown struct {
+	title, task, reaction string
+}
+
+var (
+	drillHandedOn = handOffShown{"Waiting for hand-offs", "The specialist in_progress", "eyes"}
+	drillAsked    = handOffShown{"Waiting for your reply", "The specialist complete", "white_check_mark"}
+)
+
+// newHandOffDrill starts the daemon with files there for the specialist.
+func newHandOffDrill(t *testing.T, files ...string) *handOffDrill {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("process drills")
 	}
 	fake := slacktest.New("T0TEAM", "xoxb-test")
-	defer fake.Close()
+	t.Cleanup(fake.Close)
 	fake.AddAppToken("xapp-test")
 	fake.SetClock(time.Now().Add(-time.Minute))
 	fake.Join("C0SUPPORT", "UBOB")
 	root := fake.Post("C0SUPPORT", "UALICE", "Fix the VPN config")
 	t.Setenv("OC_TEST_SLACK_BOT_TOKEN", "xoxb-test")
 	t.Setenv("OC_TEST_SLACK_APP_TOKEN", "xapp-test")
-	d := newDrill(t)
-	// The other agent is held at work until the thread shows it: a run that is
-	// over between two of Slack's passes gets no progress message.
-	hold := func() {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(d.root, "busy"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	d := &handOffDrill{newDrill(t), fake, root}
+	for _, f := range files {
+		d.put(f)
 	}
-	release := func() {
-		t.Helper()
-		if err := os.Remove(filepath.Join(d.root, "busy")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	hold()
-	if err := os.WriteFile(d.config, handOffConfig(fake.URL, d.root), 0o600); err != nil {
+	if err := os.WriteFile(d.config, handOffConfig(fake.URL, d.drill.root), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	type shown struct {
-		title, task, reaction string
+	t.Cleanup(func() { t.Logf("the thread shows %+v", d.now()) })
+	d.start("")
+	return d
+}
+
+func (d *handOffDrill) put(file string) {
+	d.t.Helper()
+	if err := os.WriteFile(filepath.Join(d.drill.root, file), nil, 0o600); err != nil {
+		d.t.Fatal(err)
 	}
-	now := func() (s shown) {
-		for _, m := range fake.Thread("C0SUPPORT", root) {
-			if len(m.Blocks) > 0 && m.Blocks[0]["type"] == "plan" {
-				title, tasks, _ := planOf(t, m)
-				s.title = title
-				if len(tasks) == 1 {
-					s.task = tasks[0].Title + " " + tasks[0].Status
-				}
+}
+
+func (d *handOffDrill) remove(file string) {
+	d.t.Helper()
+	if err := os.Remove(filepath.Join(d.drill.root, file)); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+func (d *handOffDrill) now() (s handOffShown) {
+	for _, m := range d.fake.Thread("C0SUPPORT", d.root) {
+		if len(m.Blocks) > 0 && m.Blocks[0]["type"] == "plan" {
+			title, tasks, _ := planOf(d.t, m)
+			s.title = title
+			if len(tasks) == 1 {
+				s.task = tasks[0].Title + " " + tasks[0].Status
 			}
 		}
-		if r := fake.Reactions("C0SUPPORT", root); len(r) == 1 {
-			s.reaction = r[0]
-		}
-		return s
 	}
-	t.Cleanup(func() { t.Logf("the thread shows %+v", now()) })
-	handedOn := shown{"Waiting for hand-offs", "The specialist in_progress", "eyes"}
-	asked := shown{"Waiting for your reply", "The specialist complete", "white_check_mark"}
-	ctx := context.Background()
-	d.start("")
-	d.until("the hand-off", 60*time.Second, func() bool { return now() == handedOn })
-	release()
-	d.until("the question, with the hand-off reported", 60*time.Second, func() bool { return now() == asked })
-	page, err := d.c.Works(ctx, url.Values{"scope_id": {"support"}, "kind": {"support.task"}})
+	if r := d.fake.Reactions("C0SUPPORT", d.root); len(r) == 1 {
+		s.reaction = r[0]
+	}
+	return s
+}
+
+func (d *handOffDrill) shows(what string, want handOffShown) {
+	d.t.Helper()
+	d.until(what, 60*time.Second, func() bool { return d.now() == want })
+}
+
+// specialist is the other agent's Work, which stays open.
+func (d *handOffDrill) specialist() client.Work {
+	d.t.Helper()
+	page, err := d.c.Works(context.Background(), url.Values{"scope_id": {"support"}, "kind": {"support.task"}})
 	if err != nil || len(page.Items) != 1 || page.Items[0].State != "ready" {
-		t.Fatalf("the other agent's Work isn't open: %+v %v", page.Items, err)
+		d.t.Fatalf("the other agent's Work isn't open: %+v %v", page.Items, err)
 	}
-	if replies := fake.AgentReplies("C0SUPPORT", root); !slices.ContainsFunc(replies, func(m sl.Message) bool { return m.Text == "Which file is it in?" }) {
+	return page.Items[0]
+}
+
+// TestDaemonSlackAsksOnceTheHandOffHasReported runs the composed daemon with
+// two agents: the one the thread's task is handed to reports back and keeps
+// its Work open, and the conversation's then asks the person something. The
+// thread waits for their reply, not for the hand-off, except while the other
+// agent works again. That agent is held at work until the thread shows it: a
+// run that is over between two of Slack's passes gets no progress message.
+func TestDaemonSlackAsksOnceTheHandOffHasReported(t *testing.T) {
+	d := newHandOffDrill(t, "busy")
+	d.shows("the hand-off", drillHandedOn)
+	d.remove("busy")
+	d.shows("the question, with the hand-off reported", drillAsked)
+	child := d.specialist()
+	if replies := d.fake.AgentReplies("C0SUPPORT", d.root); !slices.ContainsFunc(replies, func(m sl.Message) bool { return m.Text == "Which file is it in?" }) {
 		t.Fatalf("replies %+v", replies)
 	}
 	d.settle()
-	if got := now(); got != asked {
+	if got := d.now(); got != drillAsked {
 		t.Fatalf("once settled: %+v", got)
 	}
 
-	hold()
-	if _, err := d.c.SubmitEvent(ctx, client.EventRequest{ScopeID: "support", Type: "operator.check.failed", DeliveryID: "check", WorkID: page.Items[0].ID}, "check"); err != nil {
+	d.put("busy")
+	if _, err := d.c.SubmitEvent(context.Background(), client.EventRequest{ScopeID: "support", Type: "operator.check.failed", DeliveryID: "check", WorkID: child.ID}, "check"); err != nil {
 		t.Fatal(err)
 	}
-	d.until("the other agent working again", 45*time.Second, func() bool { return now() == handedOn })
-	release()
-	d.until("the question again", 45*time.Second, func() bool { return now() == asked })
+	d.shows("the other agent working again", drillHandedOn)
+	d.remove("busy")
+	d.shows("the question again", drillAsked)
+}
+
+// TestDaemonSlackSaysTheHandOffFailedUntilItIsRetried has the other agent fail
+// until its retries are spent, with nothing reported. The thread says so, and
+// a message written meanwhile is queued, as the conversation's agent waits for
+// the other's news alone. An operator's retry has the thread wait for the
+// hand-off again, and its answer reaches the conversation.
+func TestDaemonSlackSaysTheHandOffFailedUntilItIsRetried(t *testing.T) {
+	d := newHandOffDrill(t, "busy", "broken")
+	d.shows("the hand-off", drillHandedOn)
+	d.remove("busy")
+	failed := handOffShown{"Hand-off failed", "The specialist error", "x"}
+	d.shows("the hand-off failed", failed)
+	child := d.specialist()
+	if runs := d.runsOf(child.ID); len(runs) != 2 {
+		t.Fatalf("the other agent ran %d times, want one retry before it failed for good", len(runs))
+	}
+	d.fake.SetClock(time.Now())
+	next := d.fake.Reply("C0SUPPORT", d.root, "UALICE", "Any news?")
+	if d.fake.SocketSend(d.fake.MessageEvent("C0SUPPORT", next)) == "" {
+		t.Fatal("no socket open")
+	}
+	reacted := func(name string) func() bool {
+		return func() bool { return slices.Equal(d.fake.Reactions("C0SUPPORT", next), []string{name}) }
+	}
+	d.until("the message to be seen", 45*time.Second, reacted("eyes"))
+	d.settle()
+	if got := d.now(); got != failed {
+		t.Fatalf("written to: %+v", got)
+	}
+
+	d.put("busy")
+	d.remove("broken")
+	if _, err := d.c.RetryWork(context.Background(), child.ID, d.specialist().Revision, "the config is fixed", "retry"); err != nil {
+		t.Fatal(err)
+	}
+	d.shows("the hand-off again, once retried", drillHandedOn)
+	d.remove("busy")
+	d.shows("the question, with the hand-off reported", drillAsked)
+	d.until("the message to be answered", 45*time.Second, reacted("white_check_mark"))
 }
