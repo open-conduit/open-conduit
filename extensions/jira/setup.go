@@ -22,7 +22,7 @@ func (Setup) SetupInfo() extension.SetupInfo {
 		Usage: setupSynopsis, Flags: extension.SetupFlags(new(setupFlags).set(), setupSynopsis)}
 }
 
-const setupSynopsis = "--site https://acme.atlassian.net --projects PROJ[,WEB] [--email E | --auth bearer] [--jql JQL] [--checkout DIR | --no-workspace] [--github OWNER/REPO | --bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF] [--fields customfield_1,…] [--scope ID] [--token REF] [--connection ID]"
+const setupSynopsis = "--site https://acme.atlassian.net --projects PROJ[,WEB] [--email E | --auth bearer] [--jql JQL] [--checkout DIR | --no-workspace] [--executor claude-code|codex|antigravity] [--github OWNER/REPO | --bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF] [--fields customfield_1,…] [--scope ID] [--token REF] [--connection ID]"
 
 // setupFlags are init jira's flags as given.
 type setupFlags struct {
@@ -62,6 +62,9 @@ func (Setup) Setup(_ context.Context, host extension.SetupHost, args []string) (
 			return extension.SetupResult{}, tracker.SetupUsage("init jira " + setupSynopsis)
 		}
 		return extension.SetupResult{}, tracker.SetupUsage("invalid init jira flags")
+	}
+	if err := f.CheckExecutor(); err != nil {
+		return extension.SetupResult{}, err
 	}
 	ask := func(v *string, question string) error {
 		if *v != "" {
@@ -135,7 +138,7 @@ func (Setup) Setup(_ context.Context, host extension.SetupHost, args []string) (
 		entry["fields"] = ids
 	}
 	host2 := strings.TrimPrefix(strings.TrimPrefix(conn.BaseURL, "https://"), "http://")
-	spec := tracker.ScopeSpec{Type: Type, Scope: f.Scope, Name: "Jira " + strings.Join(keys, ","), Connection: f.Connection,
+	spec := tracker.ScopeSpec{Type: Type, Scope: f.Scope, Name: "Jira " + strings.Join(keys, ","), Connection: f.Connection, Executor: f.Executor,
 		ConnectionConfig: cfg, Secrets: map[string]string{SecretToken: f.Token}, Entry: entry,
 		Namespace: "jira/" + host2 + "/" + strings.ToLower(strings.Join(keys, "+")), Checkout: dir,
 		Summary: []string{"site       " + conn.BaseURL, "projects   " + strings.Join(keys, ", ")}}

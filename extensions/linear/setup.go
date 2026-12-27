@@ -22,7 +22,7 @@ func (Setup) SetupInfo() extension.SetupInfo {
 		Usage: setupSynopsis, Flags: extension.SetupFlags(new(setupFlags).set(), setupSynopsis)}
 }
 
-const setupSynopsis = "--teams ENG[,OPS] [--states unstarted,started] [--checkout DIR | --no-workspace] [--github OWNER/REPO | --bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF] [--agent-account NAME] [--scope ID] [--token REF] [--connection ID]"
+const setupSynopsis = "--teams ENG[,OPS] [--states unstarted,started] [--checkout DIR | --no-workspace] [--executor claude-code|codex|antigravity] [--github OWNER/REPO | --bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF] [--agent-account NAME] [--scope ID] [--token REF] [--connection ID]"
 
 // setupFlags are init linear's flags as given.
 type setupFlags struct {
@@ -59,6 +59,9 @@ func (Setup) Setup(_ context.Context, host extension.SetupHost, args []string) (
 			return extension.SetupResult{}, tracker.SetupUsage("init linear " + setupSynopsis)
 		}
 		return extension.SetupResult{}, tracker.SetupUsage("invalid init linear flags")
+	}
+	if err := f.CheckExecutor(); err != nil {
+		return extension.SetupResult{}, err
 	}
 	if f.teams == "" {
 		answer, err := host.Prompt("Linear team keys (comma-separated, e.g. ENG)", extension.Prompt{})
@@ -112,7 +115,7 @@ func (Setup) Setup(_ context.Context, host extension.SetupHost, args []string) (
 	if f.agent != "" {
 		cfg["agent_account"] = f.agent
 	}
-	spec := tracker.ScopeSpec{Type: Type, Scope: f.Scope, Name: "Linear " + strings.Join(keys, ","), Connection: f.Connection,
+	spec := tracker.ScopeSpec{Type: Type, Scope: f.Scope, Name: "Linear " + strings.Join(keys, ","), Connection: f.Connection, Executor: f.Executor,
 		ConnectionConfig: cfg, Secrets: map[string]string{SecretToken: f.Token}, Entry: entry,
 		Namespace: "linear/" + strings.ToLower(strings.Join(keys, "+")), Checkout: dir,
 		Summary: []string{"teams      " + strings.Join(keys, ", ")}}

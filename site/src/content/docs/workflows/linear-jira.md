@@ -36,6 +36,7 @@ open-conduit init linear --teams ENG --checkout ~/Code/web \
 - `--github` uses your `gh` login, or the token `--github-token` names. If your config already has a GitHub connection, it is used as it is; `--github-connection` picks one that isn't called `github`. The repository's own issues are left alone.
 - Without `--github` or `--bitbucket` the agent can comment on the issue and change its checkout, but has no pull request tools and hears nothing from a code host.
 - `--checkout DIR` gives each issue its own worktree of that checkout, on a branch named after the issue (`agent/issue/ENG-12`). `--no-workspace` writes a scope whose turns need no checkout.
+- `--executor codex` runs the agent on the Codex CLI instead of Claude Code ([run agents on Codex](/open-conduit/guides/codex/)), and `--executor antigravity` runs it on Google's Antigravity CLI ([run agents on Antigravity](/open-conduit/guides/antigravity/)).
 - `open-conduit init linear --help` and `open-conduit init jira --help` explain every flag.
 
 The scope's agent runs the `work-tracker-issue` playbook. It refers to the tracker's and the code host's operations by whatever the toolbelt lists, and leaves your house rules (how to report, what must pass before a PR) to the repository's `CLAUDE.md` or `AGENTS.md`.

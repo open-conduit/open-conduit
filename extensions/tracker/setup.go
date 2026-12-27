@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -20,10 +21,13 @@ var RefPattern = regexp.MustCompile(`^(stored:[a-z][a-z0-9_-]{0,62}|keyring:[a-z
 var IDPattern = idPattern
 
 // ScopeSpec is what a tracker setup adds: one scope working the entry's
-// issues with a claude-code agent binding carrying the tracker's tools, an
-// optional git work resource, the tracker route and the entry.
+// issues with an agent binding carrying the tracker's tools, an optional git
+// work resource, the tracker route and the entry.
 type ScopeSpec struct {
 	Type, Scope, Name, Connection string
+	// Executor is the agent binding's executor, one of AgentExecutors
+	// (empty: the first).
+	Executor string
 	// ConnectionConfig is the connection's nonsecret config; Secrets maps
 	// connection secret names to references.
 	ConnectionConfig map[string]any
@@ -75,6 +79,11 @@ var (
 	GitHubOperations          = []string{"@github.pulls"}
 	GitHubWorkspaceOperations = []string{"@github.workspace"}
 )
+
+// AgentExecutors are the coding-agent executors an agent binding can name, the
+// default first (kept in step with extensions/github.AgentExecutors as
+// BitbucketOperations are).
+var AgentExecutors = []string{"claude-code", "codex", "antigravity"}
 
 // repoPattern is a repository as GitHub (owner/name) and Bitbucket
 // (workspace/slug) name it.
@@ -150,6 +159,14 @@ func (f *SharedFlags) bitbucket(trackerNS string, keys []string, issueRef string
 		Operations: BitbucketOperations}, nil
 }
 
+// executor is the agent binding's executor (claude-code by default).
+func (g ScopeSpec) executor() string {
+	if g.Executor == "" {
+		return AgentExecutors[0]
+	}
+	return g.Executor
+}
+
 // ScopeConfig is the scope JSON.
 func (g ScopeSpec) ScopeConfig() map[string]any {
 	ops := AgentOperations(g.Type)
@@ -163,7 +180,7 @@ func (g ScopeSpec) ScopeConfig() map[string]any {
 	}
 	authOps := append([]string{"emit"}, ops...)
 	requires := obj("toolbelt", "mcp", "inject", true, "resume", true, "workspace", g.Checkout != "")
-	agent := obj("name", "agent", "executor", "claude-code", "connection", g.Connection, "requires", requires,
+	agent := obj("name", "agent", "executor", g.executor(), "connection", g.Connection, "requires", requires,
 		"operations", ops, "secret_names", []string{},
 		"config", obj("playbook", Playbook, "args", "{key}", "branch", "agent/{key}"))
 	if g.Checkout != "" {
@@ -235,6 +252,9 @@ func (g ScopeSpec) Result() (extension.SetupResult, error) {
 	if h := g.CodeHost; h != nil {
 		summary = append(summary, fmt.Sprintf("code host  %s %v (%s connection)", h.Type, h.Entry["repo"], h.Connection))
 	}
+	if x := g.executor(); x != AgentExecutors[0] {
+		summary = append(summary, "agent      "+x)
+	}
 	return extension.SetupResult{
 		Connections: connections,
 		Scope:       scope,
@@ -248,7 +268,7 @@ func (g ScopeSpec) Result() (extension.SetupResult, error) {
 
 // SharedFlags are the flags init linear and init jira share, as given.
 type SharedFlags struct {
-	Checkout, Scope, Token, Connection                                string
+	Checkout, Executor, Scope, Token, Connection                      string
 	GitHub, GitHubToken, GitHubConnection                             string
 	Bitbucket, BitbucketUsername, BitbucketToken, BitbucketConnection string
 	NoWorkspace                                                       bool
@@ -260,6 +280,7 @@ type SharedFlags struct {
 func (f *SharedFlags) Add(fs *flag.FlagSet, connection, service, scope string) {
 	fs.StringVar(&f.Checkout, "checkout", "", "work each issue in a worktree of its own, made from your clone in `DIR`")
 	fs.BoolVar(&f.NoWorkspace, "no-workspace", false, "use no clone: agents get the tracker's tools and an empty directory, as they do without --checkout")
+	fs.StringVar(&f.Executor, "executor", AgentExecutors[0], "have `AGENT` do the work: claude-code, codex or antigravity")
 	fs.StringVar(&f.Scope, "scope", "", "the `ID` to give the scope this adds; left out, it is "+scope)
 	fs.StringVar(&f.Token, "token", "", "where to read the "+service+" token, never the token itself: a `REF` such as env:NAME or keyring:NAME; left out, init asks for the token and stores it")
 	fs.StringVar(&f.Connection, "connection", "", "the `ID` of the "+service+" connection to add, or to use if the config has it; left out, it is "+connection)
@@ -270,6 +291,15 @@ func (f *SharedFlags) Add(fs *flag.FlagSet, connection, service, scope string) {
 	fs.StringVar(&f.BitbucketUsername, "bitbucket-username", "", "with --bitbucket, the `EMAIL` of the account its API token belongs to; left out, the token is an access token")
 	fs.StringVar(&f.BitbucketToken, "bitbucket-token", "", "with --bitbucket, where to read its token: a `REF`, as for --token")
 	fs.StringVar(&f.BitbucketConnection, "bitbucket-connection", "", "with --bitbucket, the `ID` of its connection; left out, it is bitbucket")
+}
+
+// CheckExecutor refuses an --executor that isn't one of AgentExecutors. A setup
+// calls it before it asks for anything, so a typo stores no token.
+func (f *SharedFlags) CheckExecutor() error {
+	if !slices.Contains(AgentExecutors, f.Executor) {
+		return SetupUsage("--executor is claude-code, codex or antigravity")
+	}
+	return nil
 }
 
 // SetupUsage wraps an invalid-argument refusal for the host.
