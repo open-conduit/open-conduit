@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/observability"
@@ -25,6 +27,29 @@ type fakeMetricExporter struct {
 func (f *fakeMetricExporter) ExportMetrics(_ context.Context, m []observability.Metric) error {
 	f.got = append(f.got, m)
 	return f.err
+}
+
+// A daemon with thousands of bindings keeps a series for each, where the
+// SDK's own limit would add those past 2000 together.
+func TestMeterKeepsEverySeries(t *testing.T) {
+	ctx := context.Background()
+	reader := sdkmetric.NewManualReader()
+	tokens, err := newMeterProvider(reader).Meter("test").Int64Counter("open_conduit.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const bindings = 2500
+	for i := range bindings {
+		tokens.Add(ctx, 1, metric.WithAttributes(attribute.Int("executor.binding", i)))
+	}
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(ctx, &rm); err != nil {
+		t.Fatal(err)
+	}
+	sum, ok := rm.ScopeMetrics[0].Metrics[0].Data.(metricdata.Sum[int64])
+	if !ok || len(sum.DataPoints) != bindings {
+		t.Fatalf("collected %d series, want %d", len(sum.DataPoints), bindings)
+	}
 }
 
 func TestExportMetricsIsolatesAFailingPackage(t *testing.T) {

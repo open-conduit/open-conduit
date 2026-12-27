@@ -236,7 +236,7 @@ func TestDocsCommandsExist(t *testing.T) {
 }
 
 // Every make command in the user docs' shell blocks (optionally after
-// environment assignments such as GOTOOLCHAIN=go1.24.2) names a target the
+// environment assignments such as GOTOOLCHAIN=go1.26.0) names a target the
 // Makefile defines.
 func TestDocsMakeTargetsExist(t *testing.T) {
 	makefile, err := os.ReadFile("../Makefile")

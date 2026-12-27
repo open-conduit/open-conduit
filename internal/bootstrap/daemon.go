@@ -685,14 +685,10 @@ func Serve(ctx context.Context, o Options) (err error) {
 	d.lifecycleFile = logFile
 	// The host's own reader collects for the metrics exporter packages.
 	collector := sdkmetric.NewManualReader()
-	readers := []sdkmetric.Option{sdkmetric.WithReader(collector)}
-	for _, r := range o.MetricReaders {
-		readers = append(readers, sdkmetric.WithReader(r))
-	}
 	// The tracer's spans go to the span exporter packages
 	// (telemetry.traces), batched so a slow one never holds up the
 	// telemetry pipeline.
-	tracer, meter, logger := sdktrace.NewTracerProvider(sdktrace.WithBatcher(spanFanout{d})), sdkmetric.NewMeterProvider(readers...), sdklog.NewLoggerProvider()
+	tracer, meter, logger := sdktrace.NewTracerProvider(sdktrace.WithBatcher(spanFanout{d})), newMeterProvider(append([]sdkmetric.Reader{collector}, o.MetricReaders...)...), sdklog.NewLoggerProvider()
 	otel, err := telemetry.NewOTel(telemetry.OTelOptions{Tracer: tracer, Meter: meter, Logger: logger})
 	if err != nil {
 		return err

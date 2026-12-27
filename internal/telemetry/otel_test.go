@@ -82,7 +82,7 @@ func TestOTelMapping(t *testing.T) {
 	}
 	attrs := map[string]string{}
 	for _, kv := range start.Attributes {
-		attrs[string(kv.Key)] = kv.Value.Emit()
+		attrs[string(kv.Key)] = kv.Value.String()
 	}
 	for k, v := range map[string]string{"open_conduit.work.id": "work/w", "open_conduit.execution.id": "work/w/attempt/1", "open_conduit.event.id": "event/e", "open_conduit.scope.id": "ops", "open_conduit.executor.binding": "agent", "open_conduit.trigger.type": "operator.requested", "open_conduit.state.to": "running"} {
 		if attrs[k] != v {

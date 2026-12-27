@@ -42,7 +42,7 @@ Each release also publishes an image, `ghcr.io/open-conduit/open-conduit`, for K
 
 ## From source
 
-You need Go 1.24.2 or later, Git and Make:
+You need Go 1.26.0 or later, Git and Make:
 
 ```sh
 git clone https://github.com/open-conduit/open-conduit.git

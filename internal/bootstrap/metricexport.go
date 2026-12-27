@@ -33,6 +33,19 @@ var metricTicker = func(every time.Duration) (<-chan time.Time, func()) {
 	return t.C, t.Stop
 }
 
+// newMeterProvider is the host's meter, collected by readers. The SDK stops
+// at 2000 series an instrument unless told otherwise, and adds every later
+// one into a single "otel.metric.overflow" series. The host's series are
+// bounded by its configuration (a binding and an outcome, a pool), so past
+// that number a large installation would lose real ones: it sets no limit.
+func newMeterProvider(readers ...sdkmetric.Reader) *sdkmetric.MeterProvider {
+	opts := []sdkmetric.Option{sdkmetric.WithCardinalityLimit(0)}
+	for _, r := range readers {
+		opts = append(opts, sdkmetric.WithReader(r))
+	}
+	return sdkmetric.NewMeterProvider(opts...)
+}
+
 // metricExports is what doctor's metrics check reports: each metrics
 // exporter package's last export, and its failure code while it fails.
 type metricExports struct {
