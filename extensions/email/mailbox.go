@@ -156,7 +156,7 @@ func (m *mailbox) with(ctx context.Context, fn func(*imapclient.Client) error) e
 		case <-c.Closed():
 		default:
 			if errors.As(err, &said) {
-				return &mailError{codeFolder, "the IMAP server refused a command: " + clean(said.Text, 200)}
+				return inWords(err)
 			}
 			if errors.As(err, &known) || ctx.Err() == nil && !isConnection(err) {
 				return err
@@ -170,6 +170,16 @@ func (m *mailbox) with(ctx context.Context, fn func(*imapclient.Client) error) e
 	}
 }
 
+// inWords is err, with an IMAP server's refusal of a command in words an
+// operator can act on.
+func inWords(err error) error {
+	var said *imap.Error
+	if errors.As(err, &said) {
+		return &mailError{codeFolder, "the IMAP server refused a command: " + clean(said.Text, 200)}
+	}
+	return err
+}
+
 // isConnection reports whether err is a connection's, rather than something
 // fn's own work met.
 func isConnection(err error) bool {
@@ -177,11 +187,17 @@ func isConnection(err error) bool {
 	return errors.As(err, &op) || errors.Is(err, net.ErrClosed) || strings.Contains(err.Error(), "EOF")
 }
 
+// open opens the folder mail is taken in from.
 func (m *mailbox) open(c *imapclient.Client) (*imap.SelectData, error) {
-	data, err := c.Select(m.cfg.IMAP.Folder, &imap.SelectOptions{ReadOnly: true}).Wait()
+	return examine(c, m.cfg.IMAP.Folder)
+}
+
+// examine opens a folder to read it only.
+func examine(c *imapclient.Client, folder string) (*imap.SelectData, error) {
+	data, err := c.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait()
 	var said *imap.Error
 	if errors.As(err, &said) {
-		return nil, &mailError{codeFolder, "the folder " + strconv.Quote(m.cfg.IMAP.Folder) + " couldn't be opened: " + clean(said.Text, 200)}
+		return nil, &mailError{codeFolder, "the folder " + strconv.Quote(folder) + " couldn't be opened: " + clean(said.Text, 200)}
 	}
 	return data, err
 }

@@ -116,6 +116,14 @@ func TestDaemonEmailConversation(t *testing.T) {
 	d := newEmailDesk(t)
 	d.run()
 	d.until("the mailbox is read", 45*time.Second, func() bool { return strings.Contains(d.doctor("email"), "its server tells of new mail") })
+	if err := d.mail.PutSpam(support, emailtest.Write(emailtest.Message{From: ana, To: []string{support}, Subject: "Lost", MessageID: "lost@customer.example", Plain: "Anyone?"}), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if deep, err := d.c.Doctor(context.Background(), true); err != nil {
+		t.Fatal(err)
+	} else if c := check(deep, "email-auth"); c.Status != "warn" || c.Code != "mail_in_spam" || !strings.Contains(strings.Join(c.Items, "\n"), "has 1 message from the last 7 days that the entry would hear") {
+		t.Fatalf("doctor on a message in the spam folder: %+v", c)
+	}
 	ana1, err := d.mail.Dial(ana)
 	if err != nil {
 		t.Fatal(err)
