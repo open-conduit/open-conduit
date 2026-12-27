@@ -633,6 +633,11 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 			return s.fail(rn, reasonMaxRounds, fmt.Sprintf("the turn did not end within %d requests", cfg.MaxRounds), nil, false)
 		}
 		rep, err := ep.complete(ctx, wire(ts.system, th.Messages, s.pictures), ts.tools)
+		if re, ok := asRequestError(err); ok && len(s.pictures) > 0 && re.Reason == failProvider && re.Status != 0 {
+			// A server error may pass, so the images are blamed only for one
+			// that comes twice.
+			rep, err = ep.complete(ctx, wire(ts.system, th.Messages, s.pictures), ts.tools)
+		}
 		if re, ok := asRequestError(err); ok && len(s.pictures) > 0 && re.maybeImages() {
 			// Ask again without the images, telling the model so: only an
 			// answer to that says the images were the fault. Nothing is

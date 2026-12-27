@@ -67,6 +67,7 @@ The type is read from the content, not the name.
 - **Text stays in the conversation**, as any tool result does.
 - **A refused image doesn't fail the turn.**
   When the provider refuses a request with images in it, as for a model that takes none, the same request is made once more without them.
+  A server error may pass, so after one the request is first tried again with them.
   If that is answered, the model is told that it can't see the image, with the provider's reason.
   A rate limit, a missing credit or a refused key isn't tried again this way.
 

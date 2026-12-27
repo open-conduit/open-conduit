@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -164,33 +165,43 @@ func TestFilesAsText(t *testing.T) {
 // see the image, and why; if not, the refusal wasn't the image's.
 func TestRefusedImage(t *testing.T) {
 	noImages := answer{status: 404, body: `{"error":{"message":"No endpoints found that support image input"}}`}
-	for name, refusal := range map[string]answer{
-		"no endpoint":  noImages,
-		"bad request":  {status: 400, body: `{"error":{"message":"No endpoints found that support image input"}}`},
-		"server error": {status: 500, body: `{"error":{"message":"No endpoints found that support image input"}}`},
-		"moderation":   {status: 403, body: `{"error":{"message":"No endpoints found that support image input"}}`},
+	serverError := answer{status: 500, body: noImages.body}
+	parks := calls([3]string{"w", "wait", `{"match":{"types":["drill.more"]}}`})
+	for name, refusals := range map[string][]answer{
+		"no endpoint": {noImages},
+		"bad request": {{status: 400, body: noImages.body}},
+		"moderation":  {{status: 403, body: noImages.body}},
+		// It may pass, so it is tried again with the image first.
+		"server error": {serverError, serverError},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, calls(get("shot")), refusal, calls([3]string{"w", "wait", `{"match":{"types":["drill.more"]}}`}), calls(completes))
+			h := newHarness(t, slices.Concat([]answer{calls(get("shot"))}, refusals, []answer{parks, calls(completes)})...)
 			h.belt.file("shot", "shot.png", "image/png", []byte(png))
 			if res := h.run(h.request(nil)); res.Outcome.Kind != domain.OutcomeHandoff {
 				t.Fatalf("outcome: %+v", res.Outcome)
 			}
 			h.run(h.request(nil))
-			got := h.ep.requests()
-			before, _ := images(got[1])
-			after, _ := images(got[2])
+			got, last := h.ep.requests(), len(refusals)
+			before, _ := images(got[last])
+			after, _ := images(got[last+1])
 			if len(before) != 1 || len(after) != 0 {
 				t.Fatalf("%d images, then %d", len(before), len(after))
 			}
-			for _, n := range []int{2, 3} {
+			for _, n := range []int{last + 1, last + 2} {
 				if said := fmt.Sprint(got[n].Messages); !strings.Contains(said, `You can't see "shot.png"`) || !strings.Contains(said, "No endpoints found that support image input") {
 					t.Errorf("request %d doesn't say the image was refused: %s", n, said)
 				}
 			}
 		})
 	}
-	h := newHarness(t, calls(get("shot")), noImages, noImages, calls(completes))
+	// A server error that passes isn't blamed on the image, which stays.
+	h := newHarness(t, calls(get("shot")), serverError, parks)
+	h.belt.file("shot", "shot.png", "image/png", []byte(png))
+	h.run(h.request(nil))
+	if urls, _ := images(h.ep.requests()[2]); len(urls) != 1 || strings.Contains(fmt.Sprint(h.ep.requests()[2].Messages), "You can't see") {
+		t.Errorf("a passing server error cost the model the image")
+	}
+	h = newHarness(t, calls(get("shot")), noImages, noImages, calls(completes))
 	h.belt.file("shot", "shot.png", "image/png", []byte(png))
 	if d := resultData(t, h.run(h.request(nil))); d["reason"] != "not_found" {
 		t.Fatalf("reason: %v", d["reason"])
