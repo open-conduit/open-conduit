@@ -108,10 +108,12 @@ func TestSandboxNodeUnderClaudeCode(t *testing.T) {
 func TestSandboxNodeUnderCodex(t *testing.T) {
 	l, own, _ := codexLab(t)
 	bin := l.nodeProgram("codex-npm", nodeOutputs+`fs.readFileSync(0);
+const status = JSON.stringify({state: "review", summary: "ok", handoff: "note", report: ""});
+fs.writeFileSync(process.argv[process.argv.indexOf("--output-last-message") + 1], status);
 for (const event of [
   {type: "thread.started", thread_id: "thread-1"},
   {type: "turn.started"},
-  {type: "item.completed", item: {type: "agent_message", text: JSON.stringify({state: "review", summary: "ok", handoff: "note", report: ""})}},
+  {type: "item.completed", item: {type: "agent_message", text: status}},
   {type: "turn.completed", usage: {input_tokens: 1, output_tokens: 1}},
 ]) console.log(JSON.stringify(event));
 `)

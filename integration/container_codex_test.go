@@ -30,7 +30,7 @@ f=${FAKE_DIR:?}
 resume=0
 for a in "$@"; do
   [ "$a" = resume ] && resume=1
-  [ "$prev" = --output-schema ] && RUN=${a%/*}
+  [ "$prev" = --output-last-message ] && { RUN=${a%/*}; exec 6>"$a"; }
   prev=$a
 done
 cat >/dev/null
@@ -43,6 +43,7 @@ os context >> "$f/context" 2>&1
 mkdir -p "$CODEX_HOME/sessions" && echo '{}' >> "$CODEX_HOME/sessions/rollout-thread-1.jsonl"
 echo '{"type":"turn.started"}'
 printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"state\":\"review\",\"summary\":\"ok\",\"handoff\":\"note\",\"report\":\"\"}"}}'
+echo '{"state":"review","summary":"ok","handoff":"note","report":""}' >&6
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 `
 

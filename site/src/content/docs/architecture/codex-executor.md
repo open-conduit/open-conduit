@@ -61,6 +61,9 @@ See the [generic inject acknowledgement](../runtime-semantics/#generic-inject-ac
 ## Outcomes
 
 By default a turn ends with a structured status, whose states mean what [Claude Code's](../claude-code-executor/#outcomes) do.
+The turn's message asks for it, as the agent's last message.
+A turn that ends without one is followed by a short turn on the same thread that asks for the status alone.
+
 The segment's last turn decides:
 
 | Turn ended | Outcome |
@@ -68,7 +71,7 @@ The segment's last turn decides:
 | `finished` | completed |
 | `building`, `review`, `help`, `done` | handoff |
 | The agent called `wait` | waiting; the wake resumes the thread |
-| No status, or an unknown one | failed (`no_status`) |
+| No status, or an unknown one, when asked for it too | failed (`no_status`) |
 | A toolbelt call was still unanswered | failed (`unanswered_call`), retried at once; the next turn is told which call |
 | An error or a non-zero exit | failed (`error`) |
 | Codex couldn't be started | failed (`start_failed`) |

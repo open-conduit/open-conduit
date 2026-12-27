@@ -192,6 +192,8 @@ func TestDaemonAgentsAreToldEventsInTheirOwnersWords(t *testing.T) {
 	same := map[string]string{}
 	for i, name := range agents {
 		_, said, _ := strings.Cut(slackSaid[name](), "## Already waiting\n\n")
+		// Codex is asked for its status in the message, after the events.
+		said, _, _ = strings.Cut(said, "\n\n## How to end this turn\n\n")
 		for _, want := range []string{"### Message starting the thread by <@UALICE> (", "reply with `call slack.reply {", "<@UBOT> what does this error say?", "(Files: shot.png)", "`call slack.file {", files[name]} {
 			if !strings.Contains(said, want) {
 				t.Errorf("the agent on %s isn't told %q:\n%s", name, want, said)

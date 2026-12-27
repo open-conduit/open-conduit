@@ -124,7 +124,7 @@ func TestNoteOutlivesTheStateDirectory(t *testing.T) {
 			res := run(t, f.executor(), request("work-n", "exec-n-2", cfg))
 			reason := handoffReason(t, res.Outcome.Data.Data)
 			resumed := strings.HasPrefix(f.read("call-2"), "exec\nresume\n")
-			in := f.read("stdin-2")
+			in := f.told("stdin-2")
 			switch {
 			case !c.homeGone:
 				if !resumed || reason != "" {

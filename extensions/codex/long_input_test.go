@@ -33,7 +33,7 @@ func TestLongInputsReachCodexWhole(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
 			run(t, f.executor(), request("work-l", "exec-l", f.config(nil, nil), c.e))
-			if got := strings.TrimSpace(f.read("stdin-1")); !strings.HasSuffix(got, "## Already waiting\n\n"+c.head+"\n\n"+told) {
+			if got := f.told("stdin-1"); !strings.HasSuffix(got, "## Already waiting\n\n"+c.head+"\n\n"+told) {
 				t.Errorf("codex was sent %d bytes:\n%s", len(got), got)
 			}
 		})

@@ -155,7 +155,7 @@ func TestCodexInAContainer(t *testing.T) {
 			t.Fatalf("codex's environment lacks %q:\n%s", want, env)
 		}
 	}
-	for _, want := range []string{`mcp_servers.open-conduit.command="os"`, `mcp_servers.open-conduit.env_vars=["OS_ENDPOINT","OS_TOKEN_FILE"]`, "--json\n", "--output-schema\n", "\n-\n"} {
+	for _, want := range []string{`mcp_servers.open-conduit.command="os"`, `mcp_servers.open-conduit.env_vars=["OS_ENDPOINT","OS_TOKEN_FILE"]`, "--json\n", "--output-last-message\n", "\n-\n"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("codex's args lack %q:\n%s", want, args)
 		}

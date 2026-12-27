@@ -35,8 +35,8 @@ type Config struct {
 	PluginDir string `json:"plugin_dir,omitempty"`
 	// Args is the playbook's argument template (default {number}).
 	Args string `json:"args,omitempty"`
-	// Structured asks for the turn status with --output-schema (default
-	// true) and maps it to the outcome.
+	// Structured ends each turn with a status (default true) and maps it to
+	// the outcome.
 	Structured *bool `json:"structured,omitempty"`
 	// Asks says which statuses leave the Work with a person and for what,
 	// over the playbooks' own (modelprovider.DefaultAsks).

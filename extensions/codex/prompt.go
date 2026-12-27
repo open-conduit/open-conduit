@@ -77,6 +77,28 @@ func prompt(playbookText, args, body string) string {
 	return text
 }
 
+// endWithStatus is the part of a structured turn's message that asks for its
+// status, as its last message. The turn isn't given schema as its
+// --output-schema: codex sends that with every call to the model, and a provider
+// that holds the model to it leaves it no way to call a tool, so the turn would
+// end at once on a status with nothing done (#1970). Which providers do can't be
+// told from here.
+func endWithStatus(schema string) string {
+	return "## How to end this turn\n\n" +
+		"Do the work first, with every tool call it takes. A message with no tool call ends the turn, so don't stop to say what you are about to do.\n\n" +
+		"When there is nothing left to do this turn, end it with your status. " +
+		"It is your last message: one JSON object on one line that matches this JSON Schema, with nothing before or after it and no code fence.\n\n" + schema
+}
+
+// askForStatus is the message of the turn that asks for the status of one that
+// ended without it. That turn is given schema as its --output-schema too: its
+// answer is all it is for.
+func askForStatus(schema string) string {
+	return "## Your status is missing\n\n" +
+		"Your turn ended without its status. Don't do any more work and don't call a tool. " +
+		"Answer with the status that turn leaves the work in, and only that: one JSON object that matches this JSON Schema.\n\n" + schema
+}
+
 // readPlaybook reads <pluginDir>/skills/<playbook>/SKILL.md without its
 // frontmatter. Empty for no playbook.
 func readPlaybook(pluginDir, playbook string) (string, error) {

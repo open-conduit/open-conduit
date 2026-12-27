@@ -43,7 +43,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"carried on
 // with its status its last message.
 const drillCodex = `#!/bin/sh
 R=$DRILL_ROOT
-for a in "$@"; do [ "$p" = --output-schema ] && RUN=${a%/*}; p=$a; done
+for a in "$@"; do [ "$p" = --output-last-message ] && { RUN=${a%/*}; exec 6>"$a"; }; p=$a; done
 cat > /dev/null
 echo '{"type":"thread.started","thread_id":"thread-drill"}'
 echo '{"type":"turn.started"}'
@@ -53,6 +53,7 @@ while [ ! -e "$R/release" ]; do sleep 0.05; done
 ` + drillEmpty + `
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"carried on"}}'
 printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"state\":\"review\",\"summary\":\"carried on off the host\",\"handoff\":\"note\",\"report\":\"\"}"}}'
+echo '{"state":"review","summary":"carried on off the host","handoff":"note","report":""}' >&6
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
 `
 

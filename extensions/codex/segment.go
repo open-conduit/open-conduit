@@ -26,10 +26,12 @@ type segmentSpec struct {
 	Args   []string `json:"args"`
 	// Thread is the session to resume; empty starts a new one.
 	Thread string `json:"thread,omitempty"`
-	// Schema is the --output-schema; empty for an unstructured turn. The
-	// driver writes its file before each turn, since an earlier one may have
-	// removed it.
+	// Schema is the status a structured segment ends with; empty for an
+	// unstructured one. Once a turn has ended without a status and nothing is
+	// pending, the driver runs one more on Ask, the only kind it gives Schema
+	// as the --output-schema (endWithStatus).
 	Schema string `json:"schema,omitempty"`
+	Ask    string `json:"ask,omitempty"`
 }
 
 // Files in a segment's run directory: the prompt, which the host writes, and
@@ -60,8 +62,9 @@ const (
 
 // RunSegment is the detached segment driver: it runs one `codex exec`
 // turn on the segment's prompt, then a `codex exec resume` turn for
-// whatever was injected meanwhile, until nothing is pending. It exits with
-// the last turn's status. args are the run directory and the records.
+// whatever was injected meanwhile, until nothing is pending, and one that asks
+// for the status when the last ended without it. It exits with the last turn's
+// exit status. args are the run directory and the records.
 func RunSegment(args []string) int {
 	if len(args) != 2 || !filepath.IsAbs(args[0]) || !filepath.IsAbs(args[1]) {
 		fmt.Fprintln(os.Stderr, "usage: segment RUN_DIR RECORDS_DIR")
@@ -81,23 +84,32 @@ func RunSegment(args []string) int {
 	events := filepath.Join(records, eventsFile)
 	thread := spec.Thread
 	had := map[string]bool{}
-	code := runTurn(dir, records, spec, thread, string(text))
-	for followUps := 0; ; followUps++ {
+	code := runTurn(dir, records, spec, thread, string(text), "")
+	for followUps, asked := 0, false; ; {
 		if thread == "" {
 			thread = threadOf(events)
 		}
-		if code != 0 || thread == "" || followUps >= maxFollowUp {
+		if code != 0 || thread == "" {
 			return code
 		}
-		pending, digests := pendingInbox(filepath.Join(dir, inboxDir), filepath.Join(records, inboxDir), had)
-		if len(pending) == 0 {
-			return 0
+		var pending, digests []string
+		if followUps < maxFollowUp {
+			pending, digests = pendingInbox(filepath.Join(dir, inboxDir), filepath.Join(records, inboxDir), had)
 		}
+		if len(pending) == 0 {
+			if spec.Schema == "" || asked || statusOf(parseEvents(events, "", Tokens{}).Last) != nil {
+				return 0
+			}
+			asked = true
+			code = runTurn(dir, records, spec, thread, spec.Ask, spec.Schema)
+			continue
+		}
+		followUps, asked = followUps+1, false
 		// The turn starts with the events, so whatever it declares comes
 		// after it took them in (TakenIn).
 		note(events, takenEvent, digests)
 		before := turnsStarted(events)
-		code = runTurn(dir, records, spec, thread, interjection(pending))
+		code = runTurn(dir, records, spec, thread, interjection(pending), "")
 		if code != 0 && turnsStarted(events) == before {
 			// codex never took the events in: they stay pending.
 			return code
@@ -123,22 +135,23 @@ func note(path, kind string, digests []string) {
 	_, _ = f.Write([]byte("\n" + string(line) + "\n"))
 }
 
-// runTurn runs one codex exec turn with message on stdin, appending its
-// JSONL events and stderr to the segment's records.
-func runTurn(dir, records string, spec segmentSpec, thread, message string) int {
+// runTurn runs one codex exec turn with message on stdin, held to schema unless
+// that is empty, appending its JSONL events and stderr to the segment's records.
+func runTurn(dir, records string, spec segmentSpec, thread, message, schema string) int {
 	argv := []string{"exec"}
 	if thread != "" {
 		argv = append(argv, "resume")
 	}
 	argv = append(argv, spec.Args...)
 	argv = append(argv, "--json")
-	if spec.Schema != "" {
-		schema := filepath.Join(dir, schemaFile)
-		if err := writeFile(schema, []byte(spec.Schema)); err != nil {
+	if schema != "" {
+		// Written now, since an earlier turn may have removed it.
+		file := filepath.Join(dir, schemaFile)
+		if err := writeFile(file, []byte(schema)); err != nil {
 			fmt.Fprintf(os.Stderr, "segment: could not write the status schema: %v\n", err)
 			return 1
 		}
-		argv = append(argv, "--output-schema", schema)
+		argv = append(argv, "--output-schema", file)
 	}
 	if thread != "" {
 		argv = append(argv, thread)
