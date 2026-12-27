@@ -63,7 +63,10 @@ func newEmailDesk(t *testing.T) *emailDesk {
 	return &emailDesk{drill: d, mail: mail, o: o}
 }
 
-// run starts the daemon with the config as it stands.
+// run starts the daemon with the config as it stands, and returns once mail
+// written to the entry will be heard. The daemon answers before that: the
+// first pass over a mailbox leaves alone whatever is already in it, so a
+// message sent ahead of that pass never becomes an Event (#1931).
 func (d *emailDesk) run() {
 	d.t.Helper()
 	cfg, err := os.ReadFile(strings.TrimSpace(d.o.must(nil, "config", "path")))
@@ -74,6 +77,10 @@ func (d *emailDesk) run() {
 		d.t.Fatal(err)
 	}
 	d.start("")
+	d.until("the entry to take in mail", 45*time.Second, func() bool {
+		says := d.doctor("email")
+		return strings.Contains(says, "its server tells of new mail") || strings.Contains(says, "mail is handed over at POST")
+	})
 }
 
 func (d *emailDesk) segments() int {
@@ -115,7 +122,6 @@ func TestDaemonEmailConversation(t *testing.T) {
 	const support, ana = "support@acme.example", "ana@customer.example"
 	d := newEmailDesk(t)
 	d.run()
-	d.until("the mailbox is read", 45*time.Second, func() bool { return strings.Contains(d.doctor("email"), "its server tells of new mail") })
 	if err := d.mail.PutSpam(support, emailtest.Write(emailtest.Message{From: ana, To: []string{support}, Subject: "Lost", MessageID: "lost@customer.example", Plain: "Anyone?"}), time.Now()); err != nil {
 		t.Fatal(err)
 	}
