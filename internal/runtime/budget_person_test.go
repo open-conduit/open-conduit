@@ -233,3 +233,52 @@ func TestWhoAskedForWork(t *testing.T) {
 		t.Fatalf("a person with no kind: %v", err)
 	}
 }
+
+// Erasing Work takes who asked for it out of the budgets on each person too, with
+// a period or without. What they used still counts, nobody else is forgotten, and
+// they are named again once they use something more.
+func TestErasingWorkForgetsWhoItsBudgetCounted(t *testing.T) {
+	f, s, work, turn := peopleFixture(t, []runtime.Budget{
+		{Unit: "usd", Per: runtime.BudgetPerPerson, Max: 9},
+		{Unit: "usd", Per: runtime.BudgetPerPerson, Period: "month", Max: 9},
+	})
+	ctx := context.Background()
+	named := func() string {
+		t.Helper()
+		var out []string
+		routingRead(t, f, func(tx storage.Tx) error {
+			rows, err := tx.List("core.budget.people", "")
+			for _, row := range rows {
+				out = append(out, string(row.Value))
+			}
+			return err
+		})
+		slices.Sort(out)
+		return strings.Join(out, " ")
+	}
+	const alice, bob = `{"person":"fixture:Alice","name":"Dr alice"}`, `{"person":"fixture:Bob","name":"Dr bob"}`
+	first := work("alice-1")
+	for _, id := range []domain.ID{first, work("bob-1")} {
+		if err := turn(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := named(), strings.Join([]string{alice, alice, bob, bob}, " "); got != want {
+		t.Fatalf("counted %s, want %s", got, want)
+	}
+	if _, err := s.RequestErasure(ctx, first, "operator:eve", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := named(), bob+" "+bob; got != want {
+		t.Errorf("after the erasure it names %s, want %s", got, want)
+	}
+	if got := personBudgets(t, s, "fixture:alice"); strings.Count(got, "fixture:alice () 2 of") != 2 {
+		t.Errorf("what she used no longer counts: %s", got)
+	}
+	if err := turn(work("alice-2")); err != nil {
+		t.Fatal(err)
+	}
+	if got := personBudgets(t, s, ""); strings.Count(got, "fixture:Alice (Dr alice) 4 of") != 2 || strings.Count(got, "fixture:Bob (Dr bob) 2 of") != 2 {
+		t.Errorf("once she used something more: %s", got)
+	}
+}

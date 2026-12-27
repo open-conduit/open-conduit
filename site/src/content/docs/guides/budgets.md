@@ -69,7 +69,7 @@ A person is whoever asked for the Work, named by where they asked:
 
 `open-conduit spend --json` and the Spend page show the ones who have used something. Capitals make no difference.
 
-- **Nothing links one person's names.** Someone who asks in Slack and on GitHub is two people here, each with a count and a limit. Give each name a budget if they need to come to less together.
+- **Nothing links one person's names.** Someone who asks in Slack and on GitHub is two people here, each with a count and a limit. Give each name a budget if they need to come to less together. Someone who renames their GitHub account starts a new count, and the old one goes to whoever takes the old login.
 - **Whoever asked first is who it counts against.** Somebody else's comment or reply on the same Work counts against the person who began it.
 - **Work handed on is theirs too.** What an agent hands to another agent counts against the person who asked for the first Work.
 - **Work nobody asked for has no person.** A schedule, an alert, a webhook, and an issue or pull request opened by a bot or by an agent count against no person's limit, and no person's limit holds them. The other budgets still count them. If a person [claims](../operating/) such an issue by hand, it is theirs.

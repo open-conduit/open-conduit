@@ -16,8 +16,10 @@ const ReasonPersonBudget = "person_budget"
 
 // Person is how a source names one of its own people to the host
 // (RouteDecision.RequestedBy): kind, the extension's name, and the ID the
-// service knows them by, which has to be one nobody else there can take, and
-// not what they are called. It is "" for no ID.
+// service knows them by, which has to be one nobody else there has, and not what
+// they are called. An ID that can pass to somebody else, as a GitHub login does
+// once its owner renames their account, takes their count with it. It is "" for
+// no ID.
 func Person(kind, id string) string {
 	if kind == "" || id == "" {
 		return ""

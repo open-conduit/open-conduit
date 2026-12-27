@@ -209,7 +209,8 @@ func (b Budget) peoplePrefix(at time.Time) string {
 
 // countPersonInTx keeps whom a charge to c counts against b, a budget Per
 // person. The first of a window drops those of the windows before it: who they
-// were is kept only for as long as it is shown.
+// were is kept only for as long as it is shown, and until Work they asked for is
+// erased (forgetCountedInTx).
 func (b Budget) countPersonInTx(tx storage.Tx, now time.Time, c charged) error {
 	key := b.peoplePrefix(now) + identity(strings.ToLower(c.person))
 	var was countedPerson
@@ -246,6 +247,32 @@ func (b Budget) countPersonInTx(tx storage.Tx, now time.Time, c charged) error {
 		}
 	}
 	return putJSON(tx, budgetPeopleNamespace, key, next)
+}
+
+// forgetCountedInTx takes person's name out of what budgets on each person count,
+// as erasing Work they asked for does. What they used still counts, and they are
+// named again once they use something more.
+func forgetCountedInTx(tx storage.Tx, person string) error {
+	if person == "" {
+		return nil
+	}
+	rows, err := tx.List(budgetPeopleNamespace, "")
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		var p countedPerson
+		if err = json.Unmarshal(row.Value, &p); err != nil {
+			return err
+		}
+		if !domain.SamePerson(p.Person, person) {
+			continue
+		}
+		if err = tx.Delete(budgetPeopleNamespace, row.Key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Describe is the budget in words: "10 usd per Work per day".

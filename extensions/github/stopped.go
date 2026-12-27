@@ -284,7 +284,19 @@ func (p *Projector) handedOn(tx storage.Tx, w domain.Work) (item projected, ok b
 		}
 		return number != 0
 	})
+	if err == nil && !ok {
+		p.notHeld(w)
+	}
 	return projected{work: w, number: number, pull: true, mayWait: true}, ok, err
+}
+
+// notHeld remembers that nobody is to be told of a hold on w as it is, so that
+// nothing is asked about it again until it changes.
+func (p *Projector) notHeld(w domain.Work) {
+	if len(p.unheld) >= maxUnheld || p.unheld == nil {
+		p.unheld = map[domain.ID]domain.Revision{}
+	}
+	p.unheld[w.ID] = w.Revision
 }
 
 // waitNotice is what a comment says of h, which holds w, and what the comment is
@@ -342,10 +354,7 @@ func (p *Projector) settleWaits(ctx context.Context, items []projected, read pas
 			about, body = waitNotice(h, item.work)
 		}
 		if body == "" || h.At.Before(read.commented) {
-			if len(p.unheld) >= maxUnheld || p.unheld == nil {
-				p.unheld = map[domain.ID]domain.Revision{}
-			}
-			p.unheld[item.work.ID] = item.work.Revision
+			p.notHeld(item.work)
 			continue
 		}
 		item.intents = append(item.intents, Intent{ID: waitingPrefix + string(item.work.ID) + "/" + about, Work: item.work.ID, Number: item.number, Body: body, Durable: true, Derived: true, Waiting: true})
