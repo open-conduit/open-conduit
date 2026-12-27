@@ -61,7 +61,7 @@ A budget on a unit no executor reports never fills.
 
 Both also show each budget as it stands now: how much of it is used, what part of the limit that is and when it resets. A budget on each Work or each scope shows the ones that have used the most. You see only the scopes you may read, and what a `per: all` budget has used only if you may read every scope.
 
-To see what was expensive, `open-conduit spend --top 10` lists the ten Work and the ten runs that cost the most in that time, with the ID of each. The Spend page lists them too, and each links to its transcript.
+To see what was expensive, `open-conduit spend --top 10` lists the ten Work and the ten runs that cost the most in that time, with the ID of each. The Spend page lists them too, and each links to its transcript. To have an agent look into them each week and say what would cost less, set up the [weekly cost review](../../workflows/spend-review/).
 
 A cost is the agent's own figure, not your provider's bill. **Pay as you go** is what turns on an API key cost. **Plan, at API prices** is what turns on a Claude or ChatGPT plan would have cost with a key. Nobody is charged that, so the two are never added together. Codex gives tokens and no cost. Turns that ran before you upgraded to a version with this command are under **Not known which**.
 

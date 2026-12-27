@@ -266,6 +266,9 @@ type ExtensionConfig struct {
 	// FailureReplies, when enabled, sends one answer to whoever wrote a message
 	// whose run failed and won't be tried again soon. Off by default.
 	FailureReplies *FailureRepliesConfig `json:"failure_replies,omitempty"`
+	// Send lists the bindings whose Work may begin a thread (email.send), and
+	// whom each may write to. Without it nothing is sent but answers.
+	Send []SendGrant `json:"send,omitempty"`
 	// HistoryHours is how long the log of mail is kept, and so how far back
 	// email.list reads (default 336, 14 days).
 	HistoryHours int `json:"history_hours,omitempty"`
@@ -276,6 +279,12 @@ type ExtensionConfig struct {
 	Projection       Projection `json:"projection,omitempty"`
 }
 
+// SendGrant lets a binding's Work write to some addresses, whoever wrote first.
+type SendGrant struct {
+	Binding string   `json:"binding"`
+	To      []string `json:"to"`
+}
+
 // Defaults of an entry.
 const (
 	DefaultDailyLimit = 100
@@ -283,7 +292,9 @@ const (
 	DefaultPoll       = time.Minute
 	DefaultIdlePoll   = 10 * time.Minute
 
-	maxAddresses  = 100
+	maxAddresses = 100
+	// maxRecipients bounds whom a binding may write to, and whom one email is to.
+	maxRecipients = 100
 	maxAuthors    = 1000
 	maxDailyLimit = 10000
 	maxHistory    = 90 * 24 * time.Hour
@@ -312,7 +323,9 @@ type Settings struct {
 	FailureReplies bool
 	FailureText    string
 	FailureTexts   map[string]string
-	History        time.Duration
+	// Send is whom each binding may write to first, in lower case.
+	Send    map[string][]string
+	History time.Duration
 	// Poll is the entry's own reading interval, zero for the default.
 	Poll   time.Duration
 	DryRun bool
@@ -375,6 +388,7 @@ func ParseExtension(data []byte) (Settings, error) {
 		}
 	}
 	s.readFailureReplies(ce, c.FailureReplies)
+	s.readSend(ce, c.Send)
 	return s, ce.RefusedAs(errExtension)
 }
 
@@ -407,6 +421,31 @@ func (s *Settings) readFailureReplies(ce *extension.ConfigError, fr *FailureRepl
 			ce.Add(at, "invalid_text", says)
 		}
 	}
+}
+
+func (s *Settings) readSend(ce *extension.ConfigError, grants []SendGrant) {
+	if len(grants) > 100 {
+		ce.Add("/send", "too_many_bindings", "send must list at most 100 bindings")
+	}
+	s.Send = map[string][]string{}
+	for i, g := range grants {
+		at := extension.ConfigPointer("send", i)
+		if !idPattern.MatchString(g.Binding) {
+			ce.Add(at+"/binding", "invalid_binding", "each send entry must name a binding")
+		} else if _, dup := s.Send[g.Binding]; dup {
+			ce.Add(at+"/binding", "duplicate_binding", "another send entry names this binding; give each binding one")
+		}
+		if len(g.To) == 0 || len(g.To) > maxRecipients {
+			ce.Add(at+"/to", "invalid_recipients", "to must list 1-100 email addresses the binding may write to")
+		}
+		s.Send[g.Binding] = readAddresses(ce, at+"/to", g.To)
+	}
+}
+
+// MayWrite reports whether Work running on binding may begin a thread with
+// address.
+func (s Settings) MayWrite(binding, address string) bool {
+	return address != "" && slices.Contains(s.Send[binding], address)
 }
 
 // FailureReply is the reply for a run that failed for reason ("" when it gave

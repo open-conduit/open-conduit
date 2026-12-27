@@ -85,6 +85,14 @@ func found[T any](m map[domain.ID]T, id domain.ID) (T, error) {
 func (t kvTx) Work(id domain.ID) (domain.Work, error)           { return found(t.s.works, id) }
 func (t kvTx) Execution(id domain.ID) (domain.Execution, error) { return found(t.s.execs, id) }
 func (t kvTx) Event(id domain.ID) (domain.AcceptedEvent, error) { return found(t.s.events, id) }
+func (t kvTx) EventByDelivery(source, delivery string) (domain.AcceptedEvent, error) {
+	for _, a := range t.s.events {
+		if a.Event.Source == source && a.Event.DeliveryID == delivery {
+			return a, nil
+		}
+	}
+	return domain.AcceptedEvent{}, storage.ErrNotFound
+}
 func (t kvTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {
 	works, _ := storage.SelectWorks(slices.Collect(maps.Values(t.s.works)), q)
 	return works, nil

@@ -16,9 +16,9 @@ import (
 var ErrDenied = errors.New("configuration authority denied")
 
 // Builtins are the operations the host itself always serves: the toolbelt's
-// builtins, extension.RefreshResource, extension.AcquireResource and
-// extension.ReadPlanUsage.
-var Builtins = []string{"emit", "create_work", "cancel_work", "wait", "declare_outcome", "read_context", extension.RefreshResource, extension.AcquireResource, extension.ReadPlanUsage}
+// builtins, and those named in extension (extension.RefreshResource and the
+// others beside it).
+var Builtins = []string{"emit", "create_work", "cancel_work", "wait", "declare_outcome", "read_context", extension.RefreshResource, extension.AcquireResource, extension.ReadPlanUsage, extension.ReadUsageReport, extension.ReadWorkUsage}
 
 // Registry is supplied in-process by first-party registration.
 type Registry struct {

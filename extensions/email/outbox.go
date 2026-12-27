@@ -96,6 +96,16 @@ func compose(id string, r record, set Settings, senderOnly bool, text string, no
 		Refs: references(r), Raw: raw, State: statePending, CreatedAt: now.UTC()}, err
 }
 
+// begin makes a message that answers none, and so begins a thread. id is as in
+// compose.
+func begin(id string, set Settings, to []Person, subject, text string, now time.Time) (outgoing, error) {
+	from := set.Addresses[0]
+	a := answer{from: from, to: to, subject: subject, text: text, at: now.UTC(), messageID: "oc." + digest(set.Namespace, id)[:40] + "@" + domainOf(from)}
+	raw, err := a.raw()
+	return outgoing{ID: id, From: from, To: to, Subject: subject, Text: text, Thread: threadOf(a.messageID), Address: from, MessageID: a.messageID,
+		Raw: raw, State: statePending, CreatedAt: now.UTC()}, err
+}
+
 // queueAcknowledgement queues the answer to somebody who isn't admitted, for
 // the outbox to send.
 func (e *entry) queueAcknowledgement(tx storage.Tx, r record, text string, now time.Time) error {

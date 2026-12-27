@@ -63,6 +63,7 @@ export default defineConfig({
 						{ label: 'Observed sources', slug: 'workflows/observed-sources' },
 						{ label: 'Incidents and errors', slug: 'workflows/incidents' },
 						{ label: 'Fix red CI on main', slug: 'workflows/red-ci' },
+						{ label: 'Weekly cost review', slug: 'workflows/spend-review' },
 						{ label: 'Slack to PR', slug: 'workflows/slack-to-pr' },
 						{ label: 'Dependency upgrades', slug: 'workflows/dependency-upgrades' },
 						{ label: 'Acknowledge outside issues', slug: 'workflows/acknowledge-issues' },

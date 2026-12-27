@@ -1,8 +1,11 @@
 package management
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +32,8 @@ type usageReport struct {
 	// with, by its tokens, and one with neither is left out.
 	Work []usageWork `json:"work,omitempty"`
 	Runs []usageRun  `json:"runs,omitempty"`
+	// workCount and runCount are how many there were to choose those from.
+	workCount, runCount int
 }
 
 // usageBudget is one of settings.budgets, or of the daemon's policy, and how
@@ -127,51 +132,82 @@ const (
 var usageCost = []string{"usd", "tokens"}
 
 func (s *Server) usage(c *call) (int, *usageReport, error) {
-	today := s.o.Now().UTC().Truncate(24 * time.Hour)
-	from, to, top := time.Time{}, today, 0
+	from, to, top := "", "", 0
 	for k, v := range c.r.URL.Query() {
 		if k != "from" && k != "to" && k != "top" || len(v) != 1 {
 			return 0, nil, fail(400, "invalid_filter", "usage accepts only from, to and top, once each")
 		}
-		if k == "top" {
+		switch k {
+		case "top":
 			n, err := strconv.Atoi(v[0])
 			if err != nil || n < 1 || n > usageMaxTop {
 				return 0, nil, fail(400, "invalid_filter", "top is a number from 1 to "+strconv.Itoa(usageMaxTop))
 			}
 			top = n
-			continue
-		}
-		day, err := time.Parse(time.DateOnly, v[0])
-		if err != nil {
-			return 0, nil, fail(400, "invalid_filter", k+" is a day, YYYY-MM-DD")
-		}
-		if k == "from" {
-			from = day
-		} else {
-			to = day
+		case "from":
+			from = cmp.Or(v[0], "an empty day")
+		case "to":
+			to = cmp.Or(v[0], "an empty day")
 		}
 	}
-	if from.IsZero() {
-		from = to.AddDate(0, 0, 1-usageDefaultDays)
+	from, to, err := UsagePeriod(from, to, s.o.Now())
+	if err != nil {
+		return 0, nil, fail(400, "invalid_filter", err.Error())
 	}
-	if to.Before(from) || to.Sub(from) >= usageMaxDays*24*time.Hour {
-		return 0, nil, fail(400, "invalid_filter", "from is on or before to, and at most a year before it")
-	}
-	out := &usageReport{From: from.Format(time.DateOnly), To: to.Format(time.DateOnly), Days: []usageDay{}, Budgets: []usageBudget{}}
-	if s.o.Scheduler == nil {
-		return 200, out, nil
-	}
-	var days []runtime.UsageDay
+	out, err := UsageReader{Scheduler: s.o.Scheduler, Read: s.read, Sees: c.sees, All: c.reach == nil}.report(c.ctx, from, to, top)
+	return 200, out, err
+}
+
+// UsagePeriod is the days from one to another a reader asks for, YYYY-MM-DD, each
+// the default when empty: today, and the 30 days up to it. Its error says what is
+// wrong with them, in words for whoever asked.
+func UsagePeriod(from, to string, now time.Time) (string, string, error) {
+	last := now.UTC().Truncate(24 * time.Hour)
 	var err error
-	if days, out.Behind, err = s.o.Scheduler.UsageDays(c.ctx, out.From, out.To, c.sees); err != nil {
-		return 0, nil, err
+	if to != "" {
+		if last, err = time.Parse(time.DateOnly, to); err != nil {
+			return "", "", errors.New("to is a day, YYYY-MM-DD")
+		}
 	}
+	first := last.AddDate(0, 0, 1-usageDefaultDays)
+	if from != "" {
+		if first, err = time.Parse(time.DateOnly, from); err != nil {
+			return "", "", errors.New("from is a day, YYYY-MM-DD")
+		}
+	}
+	if last.Before(first) || last.Sub(first) >= usageMaxDays*24*time.Hour {
+		return "", "", errors.New("from is on or before to, and at most a year before it")
+	}
+	return first.Format(time.DateOnly), last.Format(time.DateOnly), nil
+}
+
+// UsageReader reads what turns used, for a person or an agent who may read some
+// scopes.
+type UsageReader struct {
+	Scheduler *runtime.Scheduler
+	Read      func(context.Context, func(storage.Tx) error) error
+	// Sees says whether the reader may read a scope, and All that it may read
+	// every one.
+	Sees func(domain.ID) bool
+	All  bool
+}
+
+func (u UsageReader) report(ctx context.Context, from, to string, top int) (*usageReport, error) {
+	out := &usageReport{From: from, To: to, Days: []usageDay{}, Budgets: []usageBudget{}}
+	if u.Scheduler == nil {
+		return out, nil
+	}
+	days, behind, err := u.Scheduler.UsageDays(ctx, from, to, u.Sees)
+	if err != nil {
+		return nil, err
+	}
+	out.Behind = behind
 	for _, d := range days {
 		out.Days = append(out.Days, usageDay{Day: d.Day, ScopeID: string(d.ScopeID), Binding: d.Binding, Executor: d.Executor, Attribution: d.Attribution, Turns: d.Turns, Amounts: d.Amounts})
 	}
-	budgets, err := s.o.Scheduler.Budgets(c.ctx, c.sees)
+	budgets, err := u.Scheduler.Budgets(ctx, u.Sees)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	for _, b := range budgets {
 		w := usageBudget{Unit: b.Unit, Per: b.Per, Period: b.Period, ScopeID: string(b.ScopeID), Max: b.Max, WarnAt: b.WarnAt, Counts: []usageBudgetCount{}, CountsLeftOut: b.LeftOut}
@@ -180,7 +216,7 @@ func (s *Server) usage(c *call) (int, *usageReport, error) {
 		}
 		// One count of every scope's use would tell a reader of some what the
 		// others use.
-		if w.Withheld = b.Per == runtime.BudgetPerAll && c.reach != nil; !w.Withheld {
+		if w.Withheld = b.Per == runtime.BudgetPerAll && !u.All; !w.Withheld {
 			for _, n := range b.Counts {
 				w.Counts = append(w.Counts, usageBudgetCount{ScopeID: string(n.ScopeID), WorkID: string(n.WorkID), Display: toDisplay(n.Display), Used: n.Used})
 			}
@@ -188,53 +224,59 @@ func (s *Server) usage(c *call) (int, *usageReport, error) {
 		out.Budgets = append(out.Budgets, w)
 	}
 	if top > 0 {
-		if err = s.usageTop(c, out, top); err != nil {
-			return 0, nil, err
-		}
+		err = u.top(ctx, out, top)
 	}
-	return 200, out, nil
+	return out, err
 }
 
-// usageTop adds the n dearest Work and runs to out, each with what it is called.
-func (s *Server) usageTop(c *call, out *usageReport, n int) error {
-	work, runs, behind, err := s.o.Scheduler.UsageTop(c.ctx, out.From, out.To, usageCost, n, c.sees)
+// top adds the n dearest Work and runs to out, each with what it is called.
+func (u UsageReader) top(ctx context.Context, out *usageReport, n int) error {
+	work, runs, behind, err := u.Scheduler.UsageTop(ctx, out.From, out.To, usageCost, math.MaxInt, u.Sees)
 	if err != nil {
 		return err
 	}
 	out.Behind = out.Behind || behind
-	return s.read(c.ctx, func(tx storage.Tx) error {
+	out.workCount, out.runCount = len(work), len(runs)
+	work, runs = work[:min(n, len(work))], runs[:min(n, len(runs))]
+	return u.Read(ctx, func(tx storage.Tx) error {
+		out.Work, out.Runs = nil, nil
 		works := map[domain.ID]domain.Work{}
-		// named is the Work as it is now, or none when the caller may not read
-		// the scope it is in now.
-		named := func(id domain.ID) (domain.Work, error) {
-			w, err := workOf(tx, works, id)
-			if errors.Is(err, storage.ErrNotFound) || err == nil && !c.sees(w.ScopeID) {
-				return domain.Work{}, nil
-			}
-			return w, err
-		}
-		for _, u := range work {
-			w, err := named(u.WorkID)
+		for _, x := range work {
+			w, err := u.named(tx, works, x.WorkID)
 			if err != nil {
 				return err
 			}
-			title, ref := workTitle(w)
-			out.Work = append(out.Work, usageWork{WorkID: string(u.WorkID), ScopeID: string(u.ScopeID), Kind: w.Kind, State: string(w.State), Title: title, Ref: ref, Erased: toErased(w.Erased), Runs: u.Runs, Uses: toUses(u.Uses)})
+			out.Work = append(out.Work, toUsageWork(w, x))
 		}
-		for _, u := range runs {
-			w, err := named(u.WorkID)
+		for _, x := range runs {
+			w, err := u.named(tx, works, x.WorkID)
 			if err != nil {
 				return err
 			}
-			x, err := tx.Execution(u.ExecutionID)
+			run, err := tx.Execution(x.ExecutionID)
 			if err != nil && !errors.Is(err, storage.ErrNotFound) {
 				return err
 			}
 			title, ref := workTitle(w)
-			out.Runs = append(out.Runs, usageRun{RunID: string(u.ExecutionID), WorkID: string(u.WorkID), ScopeID: string(u.ScopeID), Attempt: x.Attempt, State: string(x.State), Kind: w.Kind, Title: title, Ref: ref, Erased: toErased(w.Erased), Uses: toUses(u.Uses)})
+			out.Runs = append(out.Runs, usageRun{RunID: string(x.ExecutionID), WorkID: string(x.WorkID), ScopeID: string(x.ScopeID), Attempt: run.Attempt, State: string(run.State), Kind: w.Kind, Title: title, Ref: ref, Erased: toErased(w.Erased), Uses: toUses(x.Uses)})
 		}
 		return nil
 	})
+}
+
+// named is the Work as it is now, or none when the reader may not read the scope
+// it is in now.
+func (u UsageReader) named(tx storage.Tx, works map[domain.ID]domain.Work, id domain.ID) (domain.Work, error) {
+	w, err := workOf(tx, works, id)
+	if errors.Is(err, storage.ErrNotFound) || err == nil && !u.Sees(w.ScopeID) {
+		return domain.Work{}, nil
+	}
+	return w, err
+}
+
+func toUsageWork(w domain.Work, u runtime.UsageOf) usageWork {
+	title, ref := workTitle(w)
+	return usageWork{WorkID: string(u.WorkID), ScopeID: string(u.ScopeID), Kind: w.Kind, State: string(w.State), Title: title, Ref: ref, Erased: toErased(w.Erased), Runs: u.Runs, Uses: toUses(u.Uses)}
 }
 
 func toUses(uses []runtime.UsageDay) []usageUse {
