@@ -1135,15 +1135,18 @@ func (v *validator) placed(p string, b Binding) {
 // (an image pinned by digest, the grant), a registered provider that
 // accepts its part, and the executor and workspace checks a sandbox gets.
 func (v *validator) contained(p string, b Binding) {
-	if cfg, err := extension.ParseContainerConfig(b.Container.Config); err != nil {
-		v.fail(p+"/container/config", "invalid_config", err.Error())
+	cfg, err := extension.ParseContainerConfig(b.Container.Config)
+	if err != nil {
+		v.owned(p+"/container/config", err, "container config rejected; fix it against the documented container config")
 	} else {
 		v.containerGrant(p, b, cfg)
 	}
 	check, ok := v.reg.Containers[b.Container.Provider]
 	if !ok {
 		v.fail(p+"/container/provider", "unknown_registration", "container provider is not registered; use a registered provider"+registeredNames(v.reg.Containers, b.Container.Provider))
-	} else if check != nil {
+	} else if check != nil && err == nil {
+		// The provider reads its part out of the shared config, so of one
+		// refused above it could only say the same again.
 		v.owned(p+"/container/config", check(b.Container.Config), fmt.Sprintf("container provider %s rejected this config; correct it against the provider's documented config", b.Container.Provider))
 	}
 	v.containerConnection(p, b)

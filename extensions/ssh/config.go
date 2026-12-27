@@ -1,13 +1,11 @@
 package ssh
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -76,46 +74,51 @@ var (
 // ParseConfig strictly reads a binding's container config and the
 // provider's settings in it. The config's image is the remote's pin:
 // "<host>@sha256:<hex>", the SHA-256 of its host key, so a binding names
-// the machine it trusts as a container binding names the image it runs.
+// the machine it trusts as a container binding names the image it runs. Its
+// refusal is an *extension.ConfigError naming every field that is wrong.
 func ParseConfig(raw json.RawMessage) (extension.ContainerConfig, Settings, error) {
 	cfg, err := extension.ParseContainerConfig(raw)
 	if err != nil {
 		return extension.ContainerConfig{}, Settings{}, err
 	}
-	const shape = `the ssh provider's settings are {"host": "<host>", "user": "<user>", "port": 22, "host_key": "<type> <base64>", "identity": "<key file>", "network": "host" or "gateway", "store_user": "<user>"}`
-	if len(bytes.TrimSpace(cfg.Provider)) == 0 {
-		return extension.ContainerConfig{}, Settings{}, errors.New(shape)
-	}
 	var s Settings
-	dec := json.NewDecoder(bytes.NewReader(cfg.Provider))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&s); err != nil || dec.More() {
-		return extension.ContainerConfig{}, Settings{}, errors.New(shape)
+	ce := &extension.ConfigError{}
+	if err := extension.DecodeConfig(cfg.Provider, &s); err != nil {
+		ce.Merge("/provider", &extension.ConfigError{Diagnostics: extension.ConfigDiagnostics(err)})
+		return extension.ContainerConfig{}, Settings{}, ce
 	}
-	switch {
-	case !hostPattern.MatchString(s.Host):
-		return extension.ContainerConfig{}, Settings{}, fmt.Errorf("ssh host %q is not a host name or address", s.Host)
-	case s.User != "" && !userPattern.MatchString(s.User):
-		return extension.ContainerConfig{}, Settings{}, fmt.Errorf("ssh user %q is not a user name", s.User)
-	case s.StoreUser != "" && !userPattern.MatchString(s.StoreUser):
-		return extension.ContainerConfig{}, Settings{}, fmt.Errorf("ssh store_user %q is not a user name", s.StoreUser)
-	case s.StoreUser != "" && (s.StoreUser == s.User || s.StoreUser == "root"):
-		return extension.ContainerConfig{}, Settings{}, errors.New("ssh store_user must be an account of its own: not the one runs use, whose files a run can change, and not root")
-	case s.Port < 0 || s.Port > 65535:
-		return extension.ContainerConfig{}, Settings{}, fmt.Errorf("ssh port %d is out of range", s.Port)
-	case s.Identity != "" && !strings.HasPrefix(s.Identity, "/") && !strings.HasPrefix(s.Identity, "~/"):
-		return extension.ContainerConfig{}, Settings{}, fmt.Errorf("ssh identity %q must be absolute or under ~", s.Identity)
-	case s.Network != NetworkHost && s.Network != NetworkGateway:
-		return extension.ContainerConfig{}, Settings{}, errors.New(`set the ssh provider's "network": "gateway" to enforce network.allow with the egress gateway (the remote firewalled so the gateway is its only way out), or "host" to run with the remote's own network, where network.allow is only checked against what the executor declares`)
-	case cfg.Limits.CPUs != 0 || cfg.Limits.Memory != "" || cfg.Limits.PIDs != 0:
-		return extension.ContainerConfig{}, Settings{}, errors.New("the ssh provider can't enforce limits: leave them out")
+	if !hostPattern.MatchString(s.Host) {
+		ce.Add("/provider/host", "invalid_host", "provider.host must be a host name or address")
 	}
-	digest, err := HostKeyDigest(s.HostKey)
-	if err != nil {
+	if s.User != "" && !userPattern.MatchString(s.User) {
+		ce.Add("/provider/user", "invalid_user", "provider.user must be a user name")
+	}
+	if s.StoreUser != "" && !userPattern.MatchString(s.StoreUser) {
+		ce.Add("/provider/store_user", "invalid_user", "provider.store_user must be a user name")
+	} else if s.StoreUser != "" && (s.StoreUser == s.User || s.StoreUser == "root") {
+		ce.Add("/provider/store_user", "shared_store_user", "provider.store_user must be an account of its own: not the one runs use, whose files a run can change, and not root")
+	}
+	if s.Port < 0 || s.Port > 65535 {
+		ce.Add("/provider/port", "out_of_range", "provider.port must be between 1 and 65535")
+	}
+	if s.Identity != "" && !strings.HasPrefix(s.Identity, "/") && !strings.HasPrefix(s.Identity, "~/") {
+		ce.Add("/provider/identity", "invalid_path", "provider.identity must be absolute or under ~")
+	}
+	if s.Network != NetworkHost && s.Network != NetworkGateway {
+		ce.Add("/provider/network", "unknown_network", `set provider.network to "gateway" to enforce network.allow with the egress gateway (the remote firewalled so the gateway is its only way out), or "host" to run with the remote's own network, where network.allow is only checked against what the executor declares`)
+	}
+	if cfg.Limits != (extension.ContainerLimits{}) {
+		ce.Add("/limits", "unsupported_limits", "the ssh provider can't enforce limits: leave them out")
+	}
+	// The message gives the digest to pin, worked out from a public key, so it
+	// repeats nothing the operator wrote.
+	if digest, err := HostKeyDigest(s.HostKey); err != nil {
+		ce.Add("/provider/host_key", "invalid_host_key", err.Error())
+	} else if hostPattern.MatchString(s.Host) && cfg.Image != s.Host+"@sha256:"+digest {
+		ce.Add("/image", "image_mismatch", "the image of an ssh binding pins its host key: set it to <provider.host>@sha256:"+digest)
+	}
+	if err := ce.Err(); err != nil {
 		return extension.ContainerConfig{}, Settings{}, err
-	}
-	if want := s.Host + "@sha256:" + digest; cfg.Image != want {
-		return extension.ContainerConfig{}, Settings{}, fmt.Errorf("the image of an ssh binding pins its host key: set it to %q", want)
 	}
 	if s.Port == 0 {
 		s.Port = 22
@@ -134,11 +137,11 @@ func ValidateConfig(raw json.RawMessage) error {
 func HostKeyDigest(key string) (string, error) {
 	m := keyPattern.FindStringSubmatch(strings.TrimSpace(key))
 	if m == nil {
-		return "", errors.New(`ssh host_key must be "<type> <base64>", as in known_hosts`)
+		return "", errors.New(`the ssh provider's host_key must be "<type> <base64>", as in known_hosts`)
 	}
 	blob, err := base64.StdEncoding.DecodeString(m[3])
 	if err != nil || len(blob) == 0 {
-		return "", errors.New("ssh host_key's key isn't base64")
+		return "", errors.New("the key in the ssh provider's host_key isn't base64")
 	}
 	sum := sha256.Sum256(blob)
 	return hex.EncodeToString(sum[:]), nil
