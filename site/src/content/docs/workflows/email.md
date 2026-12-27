@@ -67,7 +67,21 @@ Attachments work as in Slack: a message shows only their names until the agent s
 
 ## When a message gets no answer
 
-`open-conduit doctor` says, for each entry, when the mailbox was last read, how many messages were heard in the last week, and how many weren't, by reason, with the latest of each:
+Either its run failed, or the message wasn't heard.
+
+**If the run failed, the person isn't told unless you turn that on.** An agent that can't reach its model can't write to anyone, and nothing in a mailbox shows that the message arrived. Have the daemon answer instead, in the extension entry's `config`:
+
+```json
+"failure_replies": {
+  "enabled": true,
+  "text": "Something went wrong with your message. Please call us on 555 0100.",
+  "reasons": {"secret_unavailable": "We're still setting this address up. You'll hear from us once it works.", "usage_limit": "I'm at my usage limit. I'll carry on {resets_at}."}
+}
+```
+
+The person who wrote gets one email in the thread for their message, and nobody it was copied to does. It is sent only when the run isn't tried again within a minute. `reasons` gives the text by the failure's reason code and `text` is for every other one; the error itself is never sent. A message that waits on a usage limit, a secret that isn't stored yet, an outage or a refused container is told of too, by the [same rules and codes as in Slack](/open-conduit/architecture/slack-extension/#replies-for-failed-runs), except that `{resets_at}` is a time in UTC. Once the cause is fixed, a reply in the thread starts a fresh run.
+
+**If it wasn't heard,** `open-conduit doctor` says why. It says, for each entry, when the mailbox was last read, how many messages were heard in the last week, and how many weren't, by reason, with the latest of each:
 
 ```
 email/email/email: support@example.com; mailbox last read 2026-12-27T09:00:12Z, and its server tells of new mail; 4 messages heard in the last 7 days; 1 not heard, sender_not_verified (the last from ana@example.org at 2026-12-27T08:51:40Z: nothing in it was signed by example.org)

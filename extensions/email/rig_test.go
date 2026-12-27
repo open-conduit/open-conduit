@@ -29,6 +29,7 @@ type kv struct {
 	works  map[domain.ID]domain.Work
 	execs  map[domain.ID]domain.Execution
 	events map[domain.ID]domain.AcceptedEvent
+	waits  []domain.Wait
 	fail   error
 }
 
@@ -84,6 +85,23 @@ func found[T any](m map[domain.ID]T, id domain.ID) (T, error) {
 func (t kvTx) Work(id domain.ID) (domain.Work, error)           { return found(t.s.works, id) }
 func (t kvTx) Execution(id domain.ID) (domain.Execution, error) { return found(t.s.execs, id) }
 func (t kvTx) Event(id domain.ID) (domain.AcceptedEvent, error) { return found(t.s.events, id) }
+func (t kvTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {
+	works, _ := storage.SelectWorks(slices.Collect(maps.Values(t.s.works)), q)
+	return works, nil
+}
+
+// QueryExecutions answers only what storage.LatestAttempt asks.
+func (t kvTx) QueryExecutions(q storage.ExecutionQuery) (out []domain.Execution, err error) {
+	for _, x := range t.s.execs {
+		if x.WorkID == q.WorkID && (len(out) == 0 || x.Attempt > out[0].Attempt) {
+			out = []domain.Execution{x}
+		}
+	}
+	return out, nil
+}
+func (t kvTx) ListWaits(work domain.ID) ([]domain.Wait, error) {
+	return slices.DeleteFunc(slices.Clone(t.s.waits), func(w domain.Wait) bool { return w.WorkID != work }), nil
+}
 
 const (
 	support  = "support@acme.example"
@@ -109,6 +127,11 @@ type rig struct {
 	refuse error                  // what the host answers a delivery
 	woken  map[string]int
 	secret map[string]string
+	// retry, hold and unread are what the host says of any Work: what follows
+	// its failed run, what holds it, and the Events no run of it has read.
+	retry  *inproc.RetryStatus
+	hold   *inproc.HoldStatus
+	unread []domain.ID
 }
 
 // newRig starts the extension with one entry for support@acme.example that hears
@@ -162,6 +185,24 @@ func (r *rig) start() {
 			return err
 		},
 		DeliverAdded: r.accept,
+		Retry: func(context.Context, domain.ID) (s inproc.RetryStatus, failed bool, err error) {
+			if r.retry != nil {
+				s, failed = *r.retry, true
+			}
+			return s, failed, nil
+		},
+		Hold: func(context.Context, domain.ID) (s inproc.HoldStatus, held bool, err error) {
+			if r.hold != nil {
+				s, held = *r.hold, true
+			}
+			return s, held, nil
+		},
+		Pending: func(context.Context, domain.ID) (out []inproc.PendingInput, err error) {
+			for _, id := range r.unread {
+				out = append(out, inproc.PendingInput{EventID: id, Type: TypeMessageHuman})
+			}
+			return out, nil
+		},
 	}); err != nil {
 		r.t.Fatal(err)
 	}

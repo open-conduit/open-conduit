@@ -274,6 +274,7 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	}
 	x.wakeTask(taskReceive)
 	x.wakeTask(taskSend)
+	x.wakeTask(taskFailures)
 }
 
 // register makes or updates an entry, and answers a code when it can't.
@@ -405,16 +406,18 @@ func (x *Extension) DeliveryAddresses(context.Context) ([]extension.DeliveryAddr
 
 // The extension's tasks.
 const (
-	taskReceive = "receive"
-	taskSend    = "send"
+	taskReceive  = "receive"
+	taskSend     = "send"
+	taskFailures = "failures"
 )
 
-// Tasks: reading mailboxes and handing the log's news to the host, and sending
-// what is still to send.
+// Tasks: reading mailboxes and handing the log's news to the host, sending what
+// is still to send, and telling people whose message's run failed.
 func (x *Extension) Tasks() []inproc.Task {
 	return []inproc.Task{
 		{Name: taskReceive, Pace: 5 * time.Second, Plan: x.receive},
 		{Name: taskSend, Pace: 5 * time.Second, Plan: x.send},
+		{Name: taskFailures, Pace: 5 * time.Second, Plan: x.tellFailures},
 	}
 }
 

@@ -102,9 +102,14 @@ func event(namespace string, r record) (domain.Event, error) {
 	if err != nil {
 		return domain.Event{}, err
 	}
-	return domain.Event{ID: domain.ID("email-" + digest(namespace, r.Message)[:40]), Type: r.Kind, Source: namespace, DeliveryID: "message/" + r.Message,
+	return domain.Event{ID: eventID(namespace, r.Message), Type: r.Kind, Source: namespace, DeliveryID: "message/" + r.Message,
 		OccurredAt: r.Arrived, ReceivedAt: r.Arrived, CorrelationKey: &domain.CorrelationKey{Source: namespace, ExternalID: ThreadKey(r.Thread)},
 		Data: domain.Payload{Schema: SchemaMessage, Data: data}, RouteOnly: !r.Heard}, nil
+}
+
+// eventID is the ID of a message's Event.
+func eventID(namespace, message string) domain.ID {
+	return domain.ID("email-" + digest(namespace, message)[:40])
 }
 
 func digest(parts ...string) string {

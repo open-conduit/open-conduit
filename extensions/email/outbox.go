@@ -35,8 +35,9 @@ const (
 // outgoing is a message the entry sends, as its outbox has it.
 type outgoing struct {
 	// ID is what makes a retried call the same message.
-	ID        string    `json:"id"`
-	Work      domain.ID `json:"work,omitempty"`
+	ID   string    `json:"id"`
+	Work domain.ID `json:"work,omitempty"`
+	// Execution is the attempt whose agent wrote it, "" when the entry did.
 	Execution domain.ID `json:"execution,omitempty"`
 	// Digest is of what the call asked for, to tell an ID used again for
 	// something else.
@@ -221,7 +222,7 @@ func (e *entry) settle(ctx context.Context, o outgoing) error {
 			if o.State == stateUncertain {
 				r.Detail = o.Detail
 			}
-			if o.Work != "" {
+			if o.Execution != "" {
 				r.Agent = &Agent{Work: string(o.Work), Execution: string(o.Execution)}
 			}
 			if _, found, err := e.book.message(tx, r.Message); err != nil {
