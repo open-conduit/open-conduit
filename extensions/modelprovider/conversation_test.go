@@ -11,6 +11,8 @@ func TestConversationReadsAsActivity(t *testing.T) {
 	var c Conversation
 	c.Started("")
 	c.Started("model-1")
+	c.Told("Fix it.\n")
+	c.Told(" \n")
 	c.Said("", " \n")
 	c.Said("", "Looking.\n")
 	c.Called("", "1", "run_command", Arguments(json.RawMessage(`{"CommandLine":"make 2\u003e\u00261","n":12345678901234567890}`)))
@@ -21,6 +23,7 @@ func TestConversationReadsAsActivity(t *testing.T) {
 	c.Ended("success", "not shown")
 	want := `session started
 session started (model-1)
+user: Fix it.
 assistant: Looking.
   tool run_command {"CommandLine":"make 2>&1","n":12345678901234567890}
   error exit 2

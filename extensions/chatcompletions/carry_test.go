@@ -82,10 +82,17 @@ func (w downWriter) Commit(context.Context) (storage.ArtifactRef, error) {
 	return storage.ArtifactRef{ID: "transcript"}, nil
 }
 
-// #1177: a transcript outlasts a fault that passes, and one that can't be
-// stored is said to be missing.
+// #1177: what an attempt publishes outlasts a fault that passes, and what can't
+// be stored is said to be missing.
 func TestTranscriptLostIsSaid(t *testing.T) {
-	for down, lost := range map[int]string{2: "", 3: "the transcript could not be stored: the artifact store failed"} {
+	for down, want := range map[int]struct {
+		lost string
+		kept int
+	}{
+		2: {"", 2},
+		3: {"the transcript could not be stored: the artifact store failed", 1},
+		4: {"the transcript, the activity could not be stored: the artifact store failed", 0},
+	} {
 		h := newHarness(t, calls(completes))
 		art := &downArtifacts{down: down}
 		e, err := chatcompletions.New(chatcompletions.Options{Store: h.store, Artifacts: art, PublishRetry: storage.RetryPolicy{Attempts: 3},
@@ -95,7 +102,7 @@ func TestTranscriptLostIsSaid(t *testing.T) {
 		}
 		h.e = e
 		res := h.run(h.request(nil))
-		if res.Outcome.Kind != domain.OutcomeCompleted || res.OutputError != lost || (lost == "") != (len(res.Artifacts) == 1) || (lost == "") != strings.Contains(art.got.String(), "hello") {
+		if res.Outcome.Kind != domain.OutcomeCompleted || res.OutputError != want.lost || len(res.Artifacts) != want.kept || strings.Count(art.got.String(), "hello") != want.kept {
 			t.Errorf("down %d: %+v, output error %q, artifacts %v", down, res.Outcome, res.OutputError, res.Artifacts)
 		}
 	}
