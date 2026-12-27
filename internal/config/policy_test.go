@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -145,6 +146,33 @@ func TestPolicyKeepsAStricterConfigBudgetApartFromItsCeiling(t *testing.T) {
 	}
 	if b := s.Settings.Budgets; len(b) != 1 || b[0].Max != 10 || b[0].PinnedMax != 200 {
 		t.Fatalf("budgets: %+v", b)
+	}
+}
+
+// A policy's budget on each person is a ceiling on everyone's, whoever the config
+// gives one of their own, and the policy can't be for one person alone.
+func TestPolicyBudgetOnEachPersonIsEveryonesCeiling(t *testing.T) {
+	reg := Registry{Policy: mustPolicy(t, `{"version":1,"budgets":[{"unit":"usd","per":"person","max":20}]}`)}
+	doc := func(budgets string) []byte {
+		return []byte(`{"version":1,"settings":{"budgets":[` + budgets + `]},"connections":[],"scopes":[{"id":"root","name":"Root"}]}`)
+	}
+	const alice, bob = `{"unit":"usd","per":"person","person":"github:alice","max":50}`, `{"unit":"usd","per":"person","person":"github:bob","max":5}`
+	if _, err := Validate(doc(bob+","+alice), reg); denied(t, err)["settings/budgets/1/max"] == "" {
+		t.Fatalf("one person's raised past it: %v", err)
+	}
+	s, err := ValidateStored(doc(bob+","+alice), reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, b := range s.Settings.Budgets {
+		got = append(got, fmt.Sprintf("%s %g/%g", b.Person, b.Max, b.PinnedMax))
+	}
+	if want := []string{"github:bob 5/20", "github:alice 20/20", " 20/20"}; !slices.Equal(got, want) {
+		t.Fatalf("budgets %q, want %q", got, want)
+	}
+	if _, err := ParsePolicy([]byte(`{"version":1,"budgets":[` + bob + `]}`)); err == nil || !strings.Contains(err.Error(), "ceiling for everyone") {
+		t.Fatalf("a policy for one person: %v", err)
 	}
 }
 

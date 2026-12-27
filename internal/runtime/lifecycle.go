@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -348,7 +349,12 @@ func (r *Router) createLinked(tx storage.Tx, scope, parent, predecessor, trigger
 	if !errors.Is(e, storage.ErrNotFound) {
 		return domain.Work{}, e
 	}
-	work := domain.Work{ID: request.ID, Kind: request.Kind, ScopeID: scope, ParentID: parent, State: domain.WorkReady, CorrelationKeys: append([]domain.CorrelationKey(nil), request.Keys...), Context: request.Context}
+	// Whoever asked for the Work this one comes from asked for it too.
+	from, err := tx.Work(cmp.Or(parent, predecessor))
+	if err != nil {
+		return domain.Work{}, err
+	}
+	work := domain.Work{ID: request.ID, Kind: request.Kind, ScopeID: scope, ParentID: parent, RequestedBy: from.RequestedBy, State: domain.WorkReady, CorrelationKeys: append([]domain.CorrelationKey(nil), request.Keys...), Context: request.Context}
 	if err = tx.PutWork(work, 0); err != nil {
 		return domain.Work{}, err
 	}

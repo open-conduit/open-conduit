@@ -260,13 +260,15 @@ type StartFirst struct{ Scope, Binding string }
 // MaxStartFirst bounds settings.start_first.
 const MaxStartFirst = 64
 
-// Budget is one usage limit: at most Max of Unit per Work, per scope or
-// across every scope (Per), over the Work's life or each UTC day, week or
-// month (Period, "" for no window). Scope narrows it to Work in that one scope.
-// WarnAt is the fraction of Max at which a warning event fires.
+// Budget is one usage limit: at most Max of Unit per Work, per scope, per person
+// who asks for Work or across every scope (Per), over the Work's life or each
+// UTC day, week or month (Period, "" for no window). Scope narrows it to Work in
+// that one scope. Person makes one per person the limit of that person, in place
+// of the one for each person. WarnAt is the fraction of Max at which a warning
+// event fires.
 type Budget struct {
-	Unit, Per, Period, Scope string
-	Max, WarnAt              float64
+	Unit, Per, Period, Scope, Person string
+	Max, WarnAt                      float64
 	// PinnedMax is the ceiling the daemon's policy sets on this ledger, in a
 	// Snapshot only; zero is none. Max may be lower, when the config's own
 	// limit is stricter: a release passes that limit but never this one.
@@ -985,20 +987,29 @@ func (c *checker) budgets(n *node) []Budget {
 		c.fail(path, "invalid_value", fmt.Sprintf("at most %d budgets are allowed", MaxBudgets))
 	}
 	out := []Budget{}
-	seen := map[[4]string]bool{}
+	seen := map[[5]string]bool{}
 	for i, item := range n.items {
 		p := ptr(path, i)
-		if !c.object(item, p, []string{"unit", "per", "max"}, "period", "warn_at", "scope") {
+		if !c.object(item, p, []string{"unit", "per", "max"}, "period", "warn_at", "scope", "person") {
 			continue
 		}
 		b := Budget{WarnAt: DefaultBudgetWarnAt}
 		b.Unit, _ = c.str(item.field("unit"), p+"/unit", extension.UnitPattern)
-		b.Per, _ = c.enum(item.field("per"), p+"/per", "work", "scope", "all")
+		b.Per, _ = c.enum(item.field("per"), p+"/per", "work", "scope", "person", "all")
 		if v := item.field("period"); v != nil {
 			b.Period, _ = c.enum(v, p+"/period", "day", "week", "month")
 		}
 		if v := item.field("scope"); v != nil {
 			b.Scope, _ = c.str(v, p+"/scope", idPattern)
+		}
+		if v := item.field("person"); v != nil {
+			var ok bool
+			if b.Person, ok = c.str(v, p+"/person", nil); ok && !extension.ValidPerson(b.Person) {
+				c.fail(p+"/person", "invalid_value", "a person is named as kind:id, such as github:octocat, slack:U0123ABCD, email:ana@example.com or operator:alice")
+			}
+			if b.Per != "person" {
+				c.fail(p+"/person", "invalid_value", "person goes with per: person, and makes the budget that person's own")
+			}
 		}
 		if v, ok := c.number(item.field("max"), p+"/max"); ok {
 			if v <= 0 {
@@ -1017,9 +1028,9 @@ func (c *checker) budgets(n *node) []Budget {
 		if b.Per == "all" && b.Scope != "" {
 			c.fail(p+"/scope", "invalid_value", "a per: all budget counts every scope; use per: scope to limit one scope")
 		}
-		key := [4]string{b.Unit, b.Per, b.Period, b.Scope}
+		key := [5]string{b.Unit, b.Per, b.Period, b.Scope, strings.ToLower(b.Person)}
 		if seen[key] {
-			c.fail(p, "duplicate_value", "another budget already limits this unit, per and period for the same scope; merge them")
+			c.fail(p, "duplicate_value", "another budget already limits this unit, per and period for the same scope and person; merge them")
 		}
 		seen[key] = true
 		out = append(out, b)
@@ -1591,6 +1602,9 @@ func (d *Document) normalized(redact bool) any {
 			}
 			if b.Scope != "" {
 				m["scope"] = b.Scope
+			}
+			if b.Person != "" {
+				m["person"] = b.Person
 			}
 			list = append(list, m)
 		}

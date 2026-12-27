@@ -105,7 +105,7 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 		// Not a skip, which another route might take.
 		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: why}, nil
 	case in.Work == nil:
-		return extension.RouteDecision{Match: true, Kind: WorkKind, Reason: "a new email thread", Display: Display(p)}, nil
+		return extension.RouteDecision{Match: true, Kind: WorkKind, RequestedBy: p.From.person(), Reason: "a new email thread", Display: Display(p)}, nil
 	}
 	return extension.RouteDecision{Match: true, Renew: true, Reason: "a person wrote in the thread"}, nil
 }
@@ -122,6 +122,11 @@ func unheardWords(p MessagePayload) string {
 	}
 	return "the message wasn't heard"
 }
+
+// person is who asks for the Work of a message from p
+// (extension.RouteDecision.RequestedBy). Its address is one the sender's own
+// domain vouched for, or the message wouldn't be heard.
+func (p Person) person() string { return extension.Person(Type, strings.ToLower(p.Address)) }
 
 // Display says what a thread's Work is: its subject, and who began it.
 func Display(p MessagePayload) *domain.WorkDisplay {

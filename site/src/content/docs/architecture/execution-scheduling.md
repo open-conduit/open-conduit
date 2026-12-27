@@ -419,7 +419,7 @@ The history records `core.secret.held` and `core.secret.released`.
 
 ## Budgets
 
-A budget caps what Work consumes: per Work, per scope or across every scope, over the Work's life or a UTC day, week or calendar month.
+A budget caps what Work consumes: per Work, per scope, per person or across every scope, over the Work's life or a UTC day, week or calendar month.
 The [budgets guide](../../guides/budgets/) covers setting one and what to do when it is used up.
 
 - **Checked before a turn starts.**
@@ -435,6 +435,10 @@ The [budgets guide](../../guides/budgets/) covers setting one and what to do whe
   A budget counts from when it is first configured.
 - **Over budget holds the Work**, with `hold.kind` `budget`.
   Releasing the hold allows exactly one more turn.
+- **A person is whoever asked for the Work**, its `requested_by`: a `kind:id` that is set when the Work is created and never changes.
+  Work it hands on, and Work that succeeds it, has the same one.
+  Work with none, such as a schedule's, counts against no person.
+  The core only compares names, ignoring case, so one human known to two services is two people.
 - **The daemon's policy can't be passed.**
   At a limit the [daemon policy](../config-management/#daemon-policy) sets, a release is refused (`409 policy_denied`).
 - **Notices.**

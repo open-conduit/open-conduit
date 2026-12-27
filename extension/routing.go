@@ -57,6 +57,15 @@ type RouteDecision struct {
 	// (domain.Work.Grants), by name. Only a decision that creates Work sets
 	// them; a name the binding does not offer is ignored when it runs.
 	Grants []string
+	// RequestedBy is the person who asked for the Work a match creates
+	// (domain.Work.RequestedBy), as kind:id, which a budget on each person
+	// counts its use against. An extension vouches only for its own people,
+	// whose kind is its name (Person), and may otherwise name only the
+	// Event's Actor, whom the host checked: the host refuses a decision that
+	// names anybody else. Leave it empty when nobody asked, as for a schedule,
+	// an alert or what a bot opened. A successor without one is its
+	// predecessor's person's.
+	RequestedBy string
 	// Successor, on a match for an Event whose Work has finished
 	// (RouteInput.Work terminal), opens new Work that succeeds it: CreateID,
 	// Kind, Display, Context and Grants describe it as for any created

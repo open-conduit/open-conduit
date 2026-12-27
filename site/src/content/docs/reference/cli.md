@@ -748,6 +748,8 @@ spend [--days N | --months N] [--top N] [--json]
                            a plan's turns would have cost kept apart from what a key's did, and
                            each budget with how much of it is used and when it resets; --top
                            lists the N Work and runs that cost the most instead
+spend --person KIND:ID [--json]
+                           what one person, such as github:octocat, has used of their own limits
 ```
 
 ### `open-conduit scopes`

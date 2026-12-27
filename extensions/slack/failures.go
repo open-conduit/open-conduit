@@ -141,10 +141,15 @@ func (p *Projector) failedMessage(tx storage.Tx, w domain.Work, x domain.Executi
 // answered for is not looked at again; one whose post is unfinished is
 // finished from its record (Durable), so a later failure for another reason
 // doesn't change it. A run that declared a reply of its own spoke for
-// itself. Work held for something it waits out is told the same way (holdIntents).
+// itself. Work held for something it waits out is told the same way
+// (holdIntents), and Work held for its person's own budget whether or not
+// failure_replies is on: whoever set the budget chose that.
 func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]Intent, error) {
-	if !p.Settings().FailureReplies || p.Settings().Projection.DryRun {
+	if p.Settings().Projection.DryRun {
 		return nil, nil
+	}
+	if !p.Settings().FailureReplies {
+		return p.holdIntents(ctx, works)
 	}
 	type told struct {
 		run *failedRun

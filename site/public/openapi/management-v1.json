@@ -4358,6 +4358,9 @@
           "period": {
             "type": "string"
           },
+          "person": {
+            "type": "string"
+          },
           "resets_at": {
             "type": "string"
           },
@@ -4386,6 +4389,12 @@
         "properties": {
           "display": {
             "$ref": "#/components/schemas/Display"
+          },
+          "name": {
+            "type": "string"
+          },
+          "person": {
+            "type": "string"
           },
           "scope_id": {
             "type": "string"
@@ -8732,6 +8741,15 @@
             "description": "How many of the Work, and of the runs, that cost the most in that time to list too, the dearest first (1 to 100; none by default).",
             "in": "query",
             "name": "top",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Gives only the budgets one person has, each with what they have used, and no days: `kind:id`, such as `github:octocat`. It goes with no other parameter.",
+            "in": "query",
+            "name": "person",
             "required": false,
             "schema": {
               "type": "string"

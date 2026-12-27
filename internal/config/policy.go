@@ -204,6 +204,11 @@ func ParsePolicy(data []byte) (*Policy, error) {
 			p.Limits.AdmissionLimit, _ = c.integer(n.field("admission_limit"), "limits/admission_limit")
 		}
 		p.Budgets = c.budgets(root.field("budgets"))
+		for i, b := range p.Budgets {
+			if b.Person != "" {
+				c.fail(ptr("settings/budgets", i)+"/person", "invalid_value", "the policy's budget per person is a ceiling for everyone; give one person a lower limit in the config")
+			}
+		}
 		if n := root.field("isolation"); n != nil {
 			p.Isolation, _ = c.enum(n, "isolation", IsolationRequired)
 		}
@@ -426,7 +431,9 @@ func smallest(a, b int) int {
 	return a
 }
 
-// sameBudget reports whether two budgets count one ledger.
+// sameBudget reports whether two budgets count the same use. One person's own
+// budget and the one for each person do, so a policy's ceiling on each person is
+// on whatever the config gives anyone.
 func sameBudget(a, b Budget) bool {
 	return a.Unit == b.Unit && a.Per == b.Per && a.Period == b.Period && a.Scope == b.Scope
 }
@@ -494,17 +501,23 @@ func (p *Policy) clamp(s *Snapshot) {
 	}
 	for _, pinned := range p.Budgets {
 		pinned.PinnedMax = pinned.Max
-		i := slices.IndexFunc(s.Settings.Budgets, func(b Budget) bool { return sameBudget(b, pinned) })
-		if i < 0 {
+		found := false
+		for i := range s.Settings.Budgets {
+			b := &s.Settings.Budgets[i]
+			if !sameBudget(*b, pinned) {
+				continue
+			}
+			// One person's own budget says nothing of everybody else.
+			found = found || b.Person == ""
+			if b.Max > pinned.Max {
+				s.PolicyClamps = append(s.PolicyClamps, fmt.Sprintf("a %s budget of %g runs at the policy's ceiling of %g", b.Unit, b.Max, pinned.Max))
+				b.Max = pinned.Max
+			}
+			b.PinnedMax = pinned.Max
+		}
+		if !found {
 			s.Settings.Budgets = append(s.Settings.Budgets, pinned)
-			continue
 		}
-		b := &s.Settings.Budgets[i]
-		if b.Max > pinned.Max {
-			s.PolicyClamps = append(s.PolicyClamps, fmt.Sprintf("a %s budget of %g runs at the policy's ceiling of %g", b.Unit, b.Max, pinned.Max))
-			b.Max = pinned.Max
-		}
-		b.PinnedMax = pinned.Max
 	}
 }
 

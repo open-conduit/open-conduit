@@ -1,6 +1,7 @@
 package spend
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -21,10 +22,11 @@ type Budget struct {
 }
 
 // BudgetRow is one count: whose it is, how much is used and what part of the
-// limit that is. WorkID is set for a Work's.
+// limit that is. WorkID is set for a Work's, and Person, as kind:id, for a
+// person's.
 type BudgetRow struct {
-	For, WorkID string
-	Used, Share string
+	For, WorkID, Person string
+	Used, Share         string
 }
 
 // Budgets puts a daemon's budgets into words, naming each scope with scope.
@@ -35,26 +37,27 @@ func Budgets(in []client.UsageBudget, scope func(id string) string) []Budget {
 		if at, err := time.Parse(time.RFC3339Nano, b.ResetsAt); err == nil {
 			w.Resets = at.UTC().Format("2006-01-02 15:04 UTC")
 		}
-		row := func(name, work string, used float64) {
-			w.Rows = append(w.Rows, BudgetRow{For: name, WorkID: work, Used: amount(b.Unit, used), Share: share(used, b.Max)})
+		row := func(name string, c client.UsageBudgetCount) {
+			w.Rows = append(w.Rows, BudgetRow{For: name, WorkID: c.WorkID, Person: c.Person, Used: amount(b.Unit, c.Used), Share: share(c.Used, b.Max)})
 		}
 		for _, c := range b.Counts {
 			switch {
 			case c.WorkID != "":
-				row(workName(c), c.WorkID, c.Used)
+				row(workName(c), c)
 			case c.ScopeID != "":
-				row(scope(c.ScopeID), "", c.Used)
+				row(scope(c.ScopeID), c)
+			case c.Person != "":
+				row(personName(c), c)
 			default:
-				row("every scope", "", c.Used)
+				row("every scope", c)
 			}
 		}
+		whose := map[string]string{"work": "each open Work", "scope": "each scope", "person": "each person"}
 		switch {
 		case b.Withheld:
-			w.Rows = []BudgetRow{{For: "every scope", Used: "not shown", Share: "–"}}
-		case len(b.Counts) == 0 && b.Per == "work":
-			row("each open Work", "", 0)
+			w.Rows = []BudgetRow{{For: cmp.Or(b.Person, whose[b.Per], "every scope"), Used: "not shown", Share: "–"}}
 		case len(b.Counts) == 0:
-			row("each scope", "", 0)
+			row(whose[b.Per], client.UsageBudgetCount{})
 		case b.CountsLeftOut > 0:
 			w.Rows = append(w.Rows, BudgetRow{For: fmt.Sprintf("and %d more", b.CountsLeftOut), Used: "–", Share: "–"})
 		}
@@ -76,6 +79,13 @@ func limitOf(b client.UsageBudget, scope func(id string) string) string {
 		}
 	case "scope":
 		s += " per scope"
+	case "person":
+		if s += " per person"; b.Person != "" {
+			s = strings.TrimSuffix(s, "per person") + "for " + b.Person
+		}
+		if b.ScopeID != "" {
+			s += " in " + scope(b.ScopeID)
+		}
 	}
 	if b.Period != "" {
 		s += " per " + b.Period
@@ -90,6 +100,16 @@ func workName(c client.UsageBudgetCount) string {
 		}
 	}
 	return c.WorkID
+}
+
+// personName is a person as their source calls them, with the name the config
+// knows them by, or that alone when it says as much.
+func personName(c client.UsageBudgetCount) string {
+	_, id, _ := strings.Cut(c.Person, ":")
+	if c.Name == "" || strings.EqualFold(c.Name, id) {
+		return c.Person
+	}
+	return c.Name + " (" + c.Person + ")"
 }
 
 // amount is so much of a unit: dollars as the costs are, and any other to two
@@ -131,7 +151,7 @@ func BudgetNotes(budgets []Budget) []string {
 	}
 	out = append(out, "A budget counts from when it was first set, so it can show less than the turns of the same days cost.")
 	if slices.ContainsFunc(budgets, func(b Budget) bool { return b.withheld }) {
-		out = append(out, "A budget across every scope counts scopes you can't read, so what it has used isn't shown.")
+		out = append(out, "A budget across every scope, or on each person, counts scopes you can't read, so what it has used isn't shown.")
 	}
 	return out
 }

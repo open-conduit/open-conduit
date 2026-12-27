@@ -1413,16 +1413,20 @@ func TestBudgets(t *testing.T) {
 		map[string]any{"unit": "attempts", "per": "work", "max": 20},
 		map[string]any{"unit": "usd", "per": "scope", "period": "day", "max": 12.5, "warn_at": 0.9, "scope": "child"},
 		map[string]any{"unit": "usd", "per": "all", "period": "month", "max": 50},
+		map[string]any{"unit": "usd", "per": "person", "period": "month", "max": 10},
+		map[string]any{"unit": "usd", "per": "person", "period": "month", "max": 5, "person": "github:Octocat"},
+		map[string]any{"unit": "usd", "per": "person", "period": "month", "max": 2, "scope": "child"},
 	}
 	snap, err := Validate(encode(t, m), registry())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Budget{{Unit: "attempts", Per: "work", Max: 20, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "scope", Period: "day", Scope: "child", Max: 12.5, WarnAt: 0.9}, {Unit: "usd", Per: "all", Period: "month", Max: 50, WarnAt: DefaultBudgetWarnAt}}
+	want := []Budget{{Unit: "attempts", Per: "work", Max: 20, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "scope", Period: "day", Scope: "child", Max: 12.5, WarnAt: 0.9}, {Unit: "usd", Per: "all", Period: "month", Max: 50, WarnAt: DefaultBudgetWarnAt},
+		{Unit: "usd", Per: "person", Period: "month", Max: 10, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "person", Period: "month", Person: "github:Octocat", Max: 5, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "person", Period: "month", Scope: "child", Max: 2, WarnAt: DefaultBudgetWarnAt}}
 	if !slices.Equal(snap.Settings.Budgets, want) {
 		t.Fatalf("budgets %+v", snap.Settings.Budgets)
 	}
-	if !strings.Contains(string(snap.Normalized), `"budgets"`) {
+	if !strings.Contains(string(snap.Normalized), `"budgets"`) || !strings.Contains(string(snap.Normalized), `"person":"github:Octocat"`) {
 		t.Fatalf("budgets not normalized: %s", snap.Normalized)
 	}
 	plain, err := Validate(example(t, "inheritance"), registry())
@@ -1440,6 +1444,8 @@ func TestBudgets(t *testing.T) {
 		"warn too high": {"unit": "usd", "per": "work", "max": 1, "warn_at": 1},
 		"unknown scope": {"unit": "usd", "per": "scope", "max": 1, "scope": "nowhere"},
 		"scope on all":  {"unit": "usd", "per": "all", "max": 1, "scope": "child"},
+		"bare person":   {"unit": "usd", "per": "person", "max": 1, "person": "octocat"},
+		"person on all": {"unit": "usd", "per": "all", "max": 1, "person": "github:octocat"},
 	} {
 		bad := clone(t, m)
 		bad["settings"].(map[string]any)["budgets"] = []any{b}

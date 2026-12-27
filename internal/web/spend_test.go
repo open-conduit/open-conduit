@@ -103,6 +103,32 @@ wrk_2 $1.00 20% never
 	}
 }
 
+// TestSpendPageOfOnePerson (#1933): a budget on each person links each to a page of
+// what they alone have used, which shows nothing that is everybody's.
+func TestSpendPageOfOnePerson(t *testing.T) {
+	f := newFake()
+	s, err := New(f, Options{Addr: addr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.usage = []client.UsageDay{usedDay("2026-10-28", "claude-x", "metered", 1, 2)}
+	f.budgets = []client.UsageBudget{{Unit: "usd", Per: "person", Period: "month", Max: 50, Counts: []client.UsageBudgetCount{{Person: "email:a&b@example.com", Name: "<b>Ana</b>", Used: 12.5}}}}
+	if body := get(t, s, "/spend"); !strings.Contains(body, `<a href="/spend?person=email%3aa%26b%40example.com">&lt;b&gt;Ana&lt;/b&gt; (email:a&amp;b@example.com)</a>`) || !strings.Contains(body, "claude-x") {
+		t.Errorf("everybody's page doesn't link to one person's:\n%s", body)
+	}
+	body := get(t, s, "/spend?person=email:a%26b@example.com")
+	if rows := strings.Join(spendRows(body), "\n"); rows != "Budget For Used Of limit Resets\n$50.00 per person per month &lt;b&gt;Ana&lt;/b&gt; (email:a&amp;b@example.com) $12.50 25% never" {
+		t.Errorf("one person's page:\n%s", rows)
+	}
+	if !strings.Contains(body, "Spend by email:a&amp;b@example.com") || strings.Contains(body, "claude-x") || strings.Contains(body, "Last 30 days") {
+		t.Error("one person's page doesn't say whose it is, or shows what everybody used")
+	}
+	f.budgets = nil
+	if body := get(t, s, "/spend?person=github:eve"); !strings.Contains(body, "No budget is on this person") {
+		t.Error("with no budget on each person, their page doesn't say so")
+	}
+}
+
 // TestSpendPageLinksTheDearest (#1835): the Work and the runs that cost the most,
 // each linking to the page a person reads its transcript on.
 func TestSpendPageLinksTheDearest(t *testing.T) {

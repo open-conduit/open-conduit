@@ -342,6 +342,16 @@ func (r Route) match(_ context.Context, in extension.RouteInput) (extension.Rout
 	return d, nil
 }
 
+// askedBy is who asked for the Work of an issue or PR (RouteDecision.RequestedBy):
+// its author, and nobody when a bot opened it, the connection's own included,
+// which is how an agent files one.
+func askedBy(author, authorType string, byConnection bool) string {
+	if authorType == "Bot" || byConnection {
+		return ""
+	}
+	return extension.Person(Type, author)
+}
+
 // matchIssue is an issues route: it creates Work for an admitted issue, or
 // one claimed by hand, and selects that Work's input. With authors it leaves
 // what no author can be read from, a claim by hand and a held issue's Work
@@ -396,7 +406,7 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 		if len(rc.Authors) > 0 {
 			return extension.Skip("a claim by hand doesn't say who opened the issue; an issues route without authors takes it")
 		}
-		return claimed(in, extension.RouteDecision{Match: true, Kind: WorkKind, Reason: "claimed by hand"})
+		return claimed(in, extension.RouteDecision{Match: true, Kind: WorkKind, RequestedBy: e.Actor, Reason: "claimed by hand"})
 	}
 	if in.Work == nil {
 		if e.Type != TypeIssueOpen || e.Data.Schema != SchemaIssue {
@@ -409,6 +419,7 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 		if reason := rc.authorSkip("issue", p.Author); reason != "" {
 			return extension.Skip(reason)
 		}
+		by := askedBy(p.Author, p.AuthorType, p.ByConnection)
 		if len(rc.Authors) > 0 {
 			// Admitted by name, whatever their association (a bot's is
 			// NONE); the labels still decide.
@@ -417,7 +428,7 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 		if reason := s.issueRefusal(s.Labels, p); reason != "" {
 			return extension.Skip(reason)
 		}
-		return extension.RouteDecision{Match: true, Kind: WorkKind, Reason: "an open issue the labels and its author admit"}
+		return extension.RouteDecision{Match: true, Kind: WorkKind, RequestedBy: by, Reason: "an open issue the labels and its author admit"}
 	}
 	switch e.Type {
 	case TypeIssueClosed, TypePullMerged, TypePullClosed, TypePullConflicts, TypePullDequeued, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
@@ -627,8 +638,9 @@ func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.Rout
 		if reason := s.pullRefusal(author); reason != "" {
 			return extension.Skip(reason)
 		}
-		d := extension.RouteDecision{Match: true, Kind: WorkKindPull, Reason: reason}
+		d := extension.RouteDecision{Match: true, Kind: WorkKindPull, RequestedBy: askedBy(p.Author, p.AuthorType, p.ByConnection), Reason: reason}
 		if e.Type == TypeClaimRequested {
+			d.RequestedBy = e.Actor
 			data, _ := json.Marshal(pullClaim{Number: number, State: pullDigest(p)})
 			d.Context = domain.Payload{Schema: SchemaClaim, Data: data}
 			d = claimed(in, d)
@@ -692,5 +704,5 @@ func matchAck(in extension.RouteInput) extension.RouteDecision {
 	if s.authorRefusal("issue", p.Author, p.AuthorAssociation, p.AuthorPermission, false) == "" {
 		return extension.Skip("admit.authors admits the issue's author " + p.Author + "; an issues route claims it instead")
 	}
-	return extension.RouteDecision{Match: true, Kind: WorkKindAck, Reason: "a new issue by " + p.Author + ", whom admit.authors doesn't admit"}
+	return extension.RouteDecision{Match: true, Kind: WorkKindAck, RequestedBy: askedBy(p.Author, p.AuthorType, p.ByConnection), Reason: "a new issue by " + p.Author + ", whom admit.authors doesn't admit"}
 }

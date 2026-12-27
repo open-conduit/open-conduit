@@ -349,6 +349,15 @@ func withHandlers(wrap func(extension.RouteHandler) extension.RouteHandler) func
 	}
 }
 
+// nobodyAsked loses who asked for the Work a route creates.
+type nobodyAsked struct{ extension.RouteHandler }
+
+func (h nobodyAsked) Match(ctx context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
+	d, err := h.RouteHandler.Match(ctx, in)
+	d.RequestedBy = ""
+	return d, err
+}
+
 // namelessRoutes gives a runtime that doesn't know which route created Work.
 func namelessRoutes(o conformance.RuntimeOptions) conformance.RuntimeOptions {
 	o.Routes = slices.Clone(o.Routes)
@@ -369,6 +378,7 @@ func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 			return noSuccessor{d, f.Store, f.Clock.Now}
 		}, nil},
 		{"created_work_names_its_route", "names route \"\" as its creator", nil, nil, namelessRoutes},
+		{"created_work_names_who_asked", "was asked for by \"\"", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return nobodyAsked{h} })},
 		{"completion_inject_orders", "completion before routing refused", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
 			return refusesCompletion{d, f.Store, f.Clock.Now}
 		}, nil},

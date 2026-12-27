@@ -1,4 +1,4 @@
-format 8
+format 9
 AcceptedEvent.Disposition string
 AcceptedEvent.Erased ptr
 AcceptedEvent.Erased.At struct
@@ -185,6 +185,7 @@ Work.ID string
 Work.Kind string
 Work.LatestExecutor string
 Work.ParentID string
+Work.RequestedBy string
 Work.Revision uint64
 Work.Route string
 Work.ScopeID string

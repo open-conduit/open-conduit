@@ -62,6 +62,9 @@ type ProjectorOptions struct {
 type Projector struct {
 	o  ProjectorOptions
 	ns string
+	// unheld is the revision of each Work at which the host last said nothing
+	// of it is to be told (mayBeOver). One pass runs at a time.
+	unheld map[domain.ID]domain.Revision
 }
 
 // ProjectionResult reports one pass.
@@ -556,7 +559,8 @@ func (p *Projector) complete(ctx context.Context, key string, id int64, url stri
 }
 
 type projected struct {
-	work    domain.Work
+	work domain.Work
+	// number is the issue's, or the PR's of pull.
 	number  int
 	latest  *domain.Execution
 	intents []Intent
@@ -568,15 +572,16 @@ type projected struct {
 	// scope (storage.EndedByMove). It may be in another scope than the
 	// entry, which alone can still say so on the issue.
 	moved bool
-	// pull is a PR's own Work, which has no labels: number is the PR's.
+	// pull is a PR's own Work, or Work that an issue's or PR's handed on, which
+	// has no labels to show there.
 	pull bool
 	// failure is the latest attempt when it failed. settleFailures finds
 	// out what follows it: stopped when nothing does, or leave when that
 	// can't be said now and the labels stay as they are.
 	failure        *failure
 	stopped, leave bool
-	// mayWait: a secret may be what keeps the Work from starting, which
-	// settleWaits asks the host.
+	// mayWait: a secret, or its person's own budget, may be what keeps the Work
+	// from starting, which settleWaits asks the host.
 	mayWait bool
 }
 
@@ -730,7 +735,7 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 					if item.failure, err = p.failureInTx(tx, w, xs, commented, comments); err != nil {
 						return err
 					}
-					item.mayWait = mayWait(w, xs)
+					item.mayWait = mayWait(w, xs) || p.mayBeOver(w)
 				}
 				if item.moved || item.failure != nil || item.mayWait {
 					out.items = append(out.items, item)
@@ -748,6 +753,11 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 				}
 			}
 			if number == 0 {
+				if item, ok, err := p.handedOn(tx, w); err != nil {
+					return err
+				} else if ok {
+					out.items = append(out.items, item)
+				}
 				continue
 			}
 			xs, err := tx.ListExecutions(w.ID)
@@ -780,7 +790,7 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 			} else if item.failure, err = p.failureInTx(tx, w, xs, commented, comments); err != nil {
 				return err
 			} else {
-				item.mayWait = mayWait(w, xs)
+				item.mayWait = mayWait(w, xs) || p.mayBeOver(w)
 			}
 			prev, ok := byIssue[number]
 			switch {

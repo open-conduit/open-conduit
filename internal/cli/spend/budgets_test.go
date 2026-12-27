@@ -17,6 +17,11 @@ func TestBudgetsInWords(t *testing.T) {
 		{Unit: "attempts", Per: "work", Max: 20},
 		{Unit: "usd", Per: "scope", Max: 5},
 		{Unit: "usd", Per: "all", Period: "week", Max: 100, ResetsAt: "2026-12-28T00:00:00Z", Withheld: true},
+		{Unit: "usd", Per: "person", Period: "month", Max: 50, CountsLeftOut: 1, Counts: []client.UsageBudgetCount{
+			{Person: "slack:U1", Name: "Alice", Used: 50}, {Person: "github:Bob", Name: "bob", Used: 5}, {Person: "email:ana@example.com", Used: 1}}},
+		{Unit: "usd", Per: "person", Person: "github:bob", ScopeID: "a", Max: 5, Counts: []client.UsageBudgetCount{{Person: "github:bob"}}},
+		{Unit: "tokens", Per: "person", Max: 9},
+		{Unit: "tokens", Per: "person", Max: 9, Withheld: true},
 	}, strings.ToUpper)
 	var got []string
 	for _, b := range budgets {
@@ -32,7 +37,14 @@ $40.00 per scope per day; 2026-12-28 00:00 UTC; B; $0.50; 1%
 2,000,000 tokens per Work in A; never; and 3 more; –; –
 20 attempts per Work; never; each open Work; 0; 0%
 $5.00 per scope; never; each scope; $0.00; 0%
-$100.00 per week; 2026-12-28 00:00 UTC; every scope; not shown; –`
+$100.00 per week; 2026-12-28 00:00 UTC; every scope; not shown; –
+$50.00 per person per month; never; Alice (slack:U1); $50.00; 100%, used up
+$50.00 per person per month; never; github:Bob; $5.00; 10%
+$50.00 per person per month; never; email:ana@example.com; $1.00; 2%
+$50.00 per person per month; never; and 1 more; –; –
+$5.00 for github:bob in A; never; github:bob; $0.00; 0%
+9 tokens per person; never; each person; 0; 0%
+9 tokens per person; never; each person; not shown; –`
 	if s := strings.Join(got, "\n"); s != want {
 		t.Errorf("got\n%s\nwant\n%s", s, want)
 	}

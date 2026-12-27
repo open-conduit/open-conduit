@@ -25,7 +25,7 @@ The config file is JSON, by default at `~/.config/open-conduit/config.json`. `op
 | `archive_finished_days` | integer |  |  | Days after a Work finishes before its Events may move from the live database to the event archive, where they stay readable and are covered by backups. Unset, nothing is archived. Takes effect when the next config generation is applied with open-conduit config apply; editing the file or restarting serve alone changes nothing. |
 | `archive_unmatched_days` | integer |  |  | Days before an Event that opened no Work may move to the event archive. Needs archive_finished_days and can't be longer; unset, it is archive_finished_days. Takes effect when the next config generation is applied with open-conduit config apply; editing the file or restarting serve alone changes nothing. |
 | `backup` | object |  |  | How backup bundles are signed and checked. |
-| `budgets` | array of object |  |  | Usage limits the host enforces before it starts a turn: at most max of unit per Work, per scope or across every scope, over the Work's life or each UTC day, week or calendar month. Work over a limit is held with the reason. |
+| `budgets` | array of object |  |  | Usage limits the host enforces before it starts a turn: at most max of unit per Work, per scope, per person who asks for Work or across every scope, over the Work's life or each UTC day, week or calendar month. Work over a limit is held with the reason. |
 | `causal_max_depth` | integer |  | `32` | How many Events one chain of causes may reach (an Event caused by an execution that an Event started, and so on). The Event past it is refused with a depth_limit diagnostic, which stops feedback loops without the extension's cooperation. Takes effect when the next config generation is applied with open-conduit config apply; editing the file or restarting serve alone changes nothing. |
 | `causal_per_minute` | integer |  | `128` | How many Events one causal chain may add per minute; a burst past it is refused. Takes effect when the next config generation is applied with open-conduit config apply; editing the file or restarting serve alone changes nothing. |
 | `concurrency` | integer |  | `4` | Most agent turns (claude-code and installed extension executors) running at once across every scope. A scope's limits.concurrency can only narrow it. Takes effect when the next config generation is applied with open-conduit config apply; editing the file or restarting serve alone changes nothing. |
@@ -443,7 +443,7 @@ Extension entry `config`:
 | `daily_limit` | `100` | how many messages from one sender are heard in a day |
 | `acknowledge` |  | {"enabled": true, "text": "…"}: a short answer, once a day, to people who aren't admitted; never to automatic mail |
 | `reply_all` | `true` | whether an answer is copied to everyone on the message it answers; false answers its sender alone |
-| `failure_replies` |  | {"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one answer, to its sender alone, for a message whose run failed and isn't retried within a minute, by the failure's reason, else text; or that waits on a usage limit (usage_limit), a secret (secret_unavailable), an outage (provider_unavailable) or a runner refused by code (that code). {resets_at} is when that ends, in UTC |
+| `failure_replies` |  | {"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one answer, to its sender alone, for a message whose run failed and isn't retried within a minute, by the failure's reason, else text; or that waits, by usage_limit, secret_unavailable, provider_unavailable (an outage), person_budget (told even without this) or a runner's refusal code. {resets_at} is when that ends, in UTC |
 | `send` |  | [{"binding": "agent", "to": ["ana@example.com"]}]: the bindings whose agent may write a new email (email.send), and the addresses each may write to; without it, only answers are sent |
 | `history_hours` | `336` | how long the log of mail is kept, and how far back email.list reads, up to 2160 |
 | `reconcile_seconds` | `60, or 600 while the server says so (IDLE)` | how often the mailbox is read besides when its server says there is new mail |
@@ -516,7 +516,7 @@ Extension entry `config`:
 | `branch_pattern` | `^agent/issue-(\d+)$` |  |
 | `preview_pattern` | `deploy-preview` |  |
 | `projection` |  | disabled, verify_seconds (default 900), dry_run |
-| `failure_comment` |  | the comment left on an issue or pull request when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the one that says it waits for a secret that isn't stored yet |
+| `failure_comment` |  | the comment left on an issue or pull request when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the ones that say it waits for a secret that isn't stored yet, or that whoever asked has reached their own limit |
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the repository webhook at the listener's public URL (needs admin) |
 | `base_branch` |  |  |
@@ -588,7 +588,7 @@ Extension entry `config`:
 | `closed_horizon_hours` | `168` | how long closed issues stay observed |
 | `reconcile_seconds` |  | this entry's reconcile interval, up to closed_horizon_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer |
 | `projection` |  | disabled, verify_seconds (default 900), dry_run |
-| `failure_comment` |  | the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the one that says it waits for a secret that isn't stored yet |
+| `failure_comment` |  | the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the ones that say it waits for a secret that isn't stored yet, or that whoever asked has reached their own limit |
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the service webhook at the listener's public URL (needs admin) |
 | `projects` |  | Required. project keys (PROJ) |
@@ -631,7 +631,7 @@ Extension entry `config`:
 | `closed_horizon_hours` | `168` | how long closed issues stay observed |
 | `reconcile_seconds` |  | this entry's reconcile interval, up to closed_horizon_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer |
 | `projection` |  | disabled, verify_seconds (default 900), dry_run |
-| `failure_comment` |  | the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the one that says it waits for a secret that isn't stored yet |
+| `failure_comment` |  | the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the ones that say it waits for a secret that isn't stored yet, or that whoever asked has reached their own limit |
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the service webhook at the listener's public URL (needs admin) |
 | `teams` |  | Required. team keys (ENG) |
@@ -848,7 +848,7 @@ Extension entry `config`:
 | `request_messages` |  | {"enabled": true}: a direct message to each Slack person a request names as a responder, with its buttons, changed to the result once it settles |
 | `uploads` |  | turns slack.upload on: {max_bytes (default and at most 1 GiB, what Slack takes), media_types: ["image/png", "image/*" or "*/*"]}, checked before anything is sent |
 | `feedback` |  | {"enabled": true, "bindings": ["…"]}: thumbs up and down below replies, of the bindings listed or of every binding |
-| `failure_replies` |  | {"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one reply in the thread for a person's message whose run failed and isn't retried within a minute, by the failure's reason, else text; or waits on a usage limit (usage_limit), a secret (secret_unavailable), an outage (provider_unavailable) or a runner refused by code (that code). {resets_at} is when that ends, in the reader's time zone |
+| `failure_replies` |  | {"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one reply in the thread for a person's message whose run failed and isn't retried within a minute, by the failure's reason, else text; or waits, by usage_limit, secret_unavailable, provider_unavailable (an outage), person_budget (told even without this) or a runner's refusal code. {resets_at} is when that ends, in the reader's time zone |
 | `child_requests` | `false` | true shows the requests of a conversation's child Work (an approval, a question) in its thread, with buttons when a Slack person may answer |
 
 ### Amazon SNS (`sns`)

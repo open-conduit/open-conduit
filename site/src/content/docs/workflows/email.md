@@ -103,7 +103,7 @@ The provider took it for spam, its run failed, or the message wasn't heard.
 }
 ```
 
-The person who wrote gets one email in the thread for their message, and nobody it was copied to does. It is sent only when the run isn't tried again within a minute. `reasons` gives the text by the failure's reason code and `text` is for every other one; the error itself is never sent. A message that waits on a usage limit, a secret that isn't stored yet, an outage or a refused container is told of too, by the [same rules and codes as in Slack](/open-conduit/architecture/slack-extension/#replies-for-failed-runs), except that `{resets_at}` is a time in UTC. Once the cause is fixed, a reply in the thread starts a fresh run.
+The person who wrote gets one email in the thread for their message, and nobody it was copied to does. It is sent only when the run isn't tried again within a minute. `reasons` gives the text by the failure's reason code and `text` is for every other one; the error itself is never sent. A message that waits on a usage limit, a secret that isn't stored yet, an outage or a refused container is told of too, by the [same rules and codes as in Slack](/open-conduit/architecture/slack-extension/#replies-for-failed-runs), except that `{resets_at}` is a time in UTC. Once the cause is fixed, a reply in the thread starts a fresh run. Someone who has reached [their own limit](/open-conduit/guides/budgets/#give-each-person-a-limit) is told so whether or not this is on.
 
 **If it wasn't heard,** `open-conduit doctor` says why. It says, for each entry, when the mailbox was last read, how many messages were heard in the last week, and how many weren't, by reason, with the latest of each:
 

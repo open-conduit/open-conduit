@@ -24,6 +24,10 @@ import (
 // operator's words. What follows a failure, and what holds Work, is the
 // runtime's to say (Host.Retry, Host.Hold).
 //
+// Work held for the budget of the person who began it (issue #1933) is told
+// whether or not failure_replies is on: whoever set the budget chose that. Work
+// their conversation handed on is told in the conversation's thread.
+//
 // It is an answer like any other: only a message that was heard gets one, so
 // its sender was checked and no system wrote it, and it says that it is
 // automatic. It goes to that sender alone. The others on the message didn't
@@ -43,7 +47,7 @@ const (
 // writes, which are all that can give it somebody new to tell. A message queued
 // for Work that is held already doesn't change the Work.
 func (x *Extension) tellFailures(ctx context.Context) (inproc.TaskPlan, error) {
-	on := func(e *entry) bool { set := e.settings(); return set.FailureReplies && !x.dry(set) }
+	on := func(e *entry) bool { return !x.dry(e.settings()) }
 	if !slices.ContainsFunc(x.list(), on) {
 		return inproc.TaskPlan{Idle: true}, nil // until the config changes
 	}
@@ -61,12 +65,33 @@ func (x *Extension) tellFailures(ctx context.Context) (inproc.TaskPlan, error) {
 	return inproc.TaskPlan{Families: []string{TypeMessageHuman}, Work: true}, err
 }
 
+// handedOn is Work a conversation of the entry's handed on, with that
+// conversation.
+type handedOn struct{ work, from domain.Work }
+
 // tellFailures queues what is to be told of each of the entry's Work.
 func (e *entry) tellFailures(ctx context.Context) error {
 	var works []domain.Work
+	var handed []handedOn
 	oldest := e.x.now().Add(-failureWindow)
 	if err := e.view(ctx, func(tx storage.Tx) error {
-		works = nil
+		works, handed = nil, nil
+		all, err := tx.QueryWorks(storage.WorkQuery{ScopeID: e.scope, States: []domain.WorkState{domain.WorkReady}, UpdatedSince: oldest})
+		if err != nil {
+			return err
+		}
+		for _, w := range all {
+			if w.ParentID == "" || w.RequestedBy == "" || threadIn(w, e.namespace) != "" {
+				continue
+			}
+			from, ok, err := storage.Ancestor(tx, w, func(a domain.Work) bool { return threadIn(a, e.namespace) != "" })
+			if err != nil {
+				return err
+			}
+			if ok {
+				handed = append(handed, handedOn{w, from})
+			}
+		}
 		ours := storage.WorkQuery{ScopeID: e.scope, KeyPrefix: domain.CorrelationKey{Source: e.namespace, ExternalID: ThreadKey("")}}
 		ready, failed := ours, ours
 		ready.States = []domain.WorkState{domain.WorkReady}
@@ -95,12 +120,47 @@ func (e *entry) tellFailures(ctx context.Context) error {
 	var failed error
 	for _, w := range works {
 		held, err := e.tellHeld(ctx, w)
-		if err == nil && !held {
+		if err == nil && !held && e.settings().FailureReplies {
 			err = e.tellFailed(ctx, w)
 		}
 		failed = errors.Join(failed, unsupported(err))
 	}
+	for _, h := range handed {
+		failed = errors.Join(failed, unsupported(e.tellHandedOn(ctx, h)))
+	}
 	return failed
+}
+
+// tellHandedOn tells the person whose own budget holds h.work that it does, in
+// answer to the last message they wrote in the conversation it came from.
+func (e *entry) tellHandedOn(ctx context.Context, h handedOn) error {
+	hold, held, err := e.x.h.Hold(ctx, h.work.ID)
+	if err != nil || !held || !overBudget(hold) || e.x.now().Sub(hold.At) > failureWindow {
+		return err
+	}
+	var theirs []record
+	if err := e.view(ctx, func(tx storage.Tx) error {
+		theirs = nil
+		t, _, err := get[thread](tx, e.book.ns, "thread/"+threadIn(h.from, e.namespace))
+		if err != nil {
+			return err
+		}
+		return e.back(tx, t, func(r record, _ domain.ID) (bool, error) {
+			if domain.SamePerson(r.From.person(), h.work.RequestedBy) {
+				theirs = append(theirs, r)
+			}
+			return len(theirs) == 0, nil
+		})
+	}); err != nil {
+		return err
+	}
+	return e.tell(ctx, h.from, theirs, e.settings().limitText(hold, true))
+}
+
+// overBudget reports whether h is a hold for the budget of the person who asked
+// for the Work.
+func overBudget(h inproc.HoldStatus) bool {
+	return h.Kind == inproc.HoldBudget && h.ReasonCode == extension.ReasonPersonBudget
 }
 
 // threadIn is the thread of a source's that Work was made for, "" for none.
@@ -128,8 +188,11 @@ func (e *entry) tellHeld(ctx context.Context, w domain.Work) (bool, error) {
 	if w.State != domain.WorkReady {
 		return false, nil
 	}
+	if !e.settings().FailureReplies && w.RequestedBy == "" {
+		return false, nil
+	}
 	h, held, err := e.x.h.Hold(ctx, w.ID)
-	if err != nil || !held || !told(h, e.x.now()) {
+	if err != nil || !held || !told(h, e.x.now()) || !e.settings().FailureReplies && !overBudget(h) {
 		return false, err
 	}
 	inputs, err := e.x.h.Pending(ctx, w.ID)
@@ -165,6 +228,18 @@ func (e *entry) tellHeld(ctx context.Context, w domain.Work) (bool, error) {
 	some := len(waiting) > 0
 	now := e.x.now()
 	waiting = slices.DeleteFunc(waiting, func(r record) bool { return now.Sub(h.At) > failureWindow && now.Sub(r.Arrived) > failureWindow })
+	if overBudget(h) {
+		var theirs, others []record
+		for _, r := range waiting {
+			if domain.SamePerson(r.From.person(), w.RequestedBy) {
+				theirs = append(theirs, r)
+			} else {
+				others = append(others, r)
+			}
+		}
+		set := e.settings()
+		return some, errors.Join(e.tell(ctx, w, theirs, set.limitText(h, true)), e.tell(ctx, w, others, set.limitText(h, false)))
+	}
 	return some, e.tell(ctx, w, waiting, e.settings().heldText(h))
 }
 
@@ -176,6 +251,8 @@ func told(h inproc.HoldStatus, now time.Time) bool {
 	switch h.Kind {
 	case inproc.HoldUsageLimit, inproc.HoldSecret:
 		return true
+	case inproc.HoldBudget:
+		return overBudget(h)
 	case inproc.HoldCapacity:
 		return h.ReasonCode != ""
 	case inproc.HoldOutage:
@@ -374,6 +451,23 @@ func (s Settings) heldText(h inproc.HoldStatus) string {
 		return "I can't go on yet" + why + ". I'll carry on by myself once that changes."
 	}
 	return withReset("I can't start yet"+why+". I'll carry on by myself "+resetsAtToken+".", h.ResetsAt, unknown)
+}
+
+// limitText is the reply for Work held for the budget h of the person who began
+// its conversation, to them (theirs) or to somebody else who wrote in it, who
+// isn't told what the limit is.
+func (s Settings) limitText(h inproc.HoldStatus, theirs bool) string {
+	if text, ok := s.FailureTexts[h.ReasonCode]; ok {
+		return withReset(text, h.ResetsAt, "when that changes")
+	}
+	if !theirs {
+		return "Whoever began this conversation has reached their own limit on what I can use for them, so I've put it on hold. Someone who runs me can let it go on."
+	}
+	text := "You've reached your limit of " + literal(h.Detail) + ", so I've put this on hold. Someone who runs me can let it go on, or raise your limit."
+	if !h.ResetsAt.IsZero() {
+		text += withReset(" Your count starts again on "+resetsAtToken+", but this stays on hold until they do.", h.ResetsAt, "")
+	}
+	return text
 }
 
 // withReset is text with resets, or unknown when that isn't known, where it asks

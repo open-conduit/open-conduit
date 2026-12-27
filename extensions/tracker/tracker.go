@@ -41,8 +41,11 @@ type Issue struct {
 	// team, in the service's own words (AuthorKinds.Outside): "" for the
 	// team's own people, and when the service doesn't say.
 	AuthorID, AuthorKind string
-	Labels               []string
-	Open                 bool
+	// PersonID is AuthorID when a person is the author: "" for an application,
+	// an automation and the account the connection says is its agents'.
+	PersonID string
+	Labels   []string
+	Open     bool
 	// Waiting marks an open issue outside the states the entry claims from
 	// (Linear's backlog/triage): observed, so closes and comments still reach
 	// an owner, but never claimed on its own.

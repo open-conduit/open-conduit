@@ -65,6 +65,15 @@ type Work struct {
 	// created (a child, an operator's own) and for Work created before it
 	// was recorded.
 	Route string `json:",omitempty"`
+	// RequestedBy is the person who asked for the Work, as kind:id
+	// ("github:octocat", "slack:U0123", "operator:alice"), as an Event's
+	// Actor is. The runtime sets it when the Work is created, from what the
+	// source vouched for or the host checked, and a child or successor has
+	// that of the Work it came from. It never changes after. Core reads no
+	// more into it than whether two are the same (SamePerson). It is empty
+	// for Work nobody asked for (a schedule's, an alert's), and for Work
+	// created before it was recorded.
+	RequestedBy string `json:",omitempty"`
 	// LatestExecutor is the Executor recorded on the Work's latest attempt
 	// (Execution.Executor), which storage keeps as attempts are registered
 	// and their executors recorded, so Work is selected by it from an
@@ -76,6 +85,11 @@ type Work struct {
 	Revision             Revision
 	CreatedAt, UpdatedAt time.Time
 }
+
+// SamePerson reports whether a and b (Work.RequestedBy) name one person: they
+// are the same but for the case of their letters, which no source tells people
+// apart by. Nobody ("") is no person, so not the same as anybody.
+func SamePerson(a, b string) bool { return a != "" && strings.EqualFold(a, b) }
 
 // WorkDisplay is a source's short description of a Work: a title, a short
 // ref ("#136"), who asked for it and links out (a ticket, a change, a thread).

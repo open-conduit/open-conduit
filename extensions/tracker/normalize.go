@@ -86,9 +86,13 @@ type IssuePayload struct {
 	// AuthorKind is what an author outside the team is to it
 	// (Issue.AuthorKind). It is left out for everyone else, so an ordinary
 	// issue is the observation it was before entries had admit.
-	AuthorKind string    `json:"author_kind,omitempty"`
-	URL        string    `json:"url,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
+	AuthorKind string `json:"author_kind,omitempty"`
+	// PersonID is Issue.PersonID, whom the issue's Work is asked for by. It is
+	// no part of what the observation is a version of, or every open issue
+	// would be news to its Work on an upgrade.
+	PersonID  string    `json:"person_id,omitempty"`
+	URL       string    `json:"url,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 	// Generation is the reopen generation ("" before any reopening);
 	// Predecessor is the previous generation's external ID.
 	Generation  string `json:"generation,omitempty"`
@@ -376,7 +380,13 @@ func (n *normalizer) issueObservation(ctx context.Context, i Issue) (extension.O
 		occurred = own
 	}
 	key := domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(name, gen)}
-	return n.observation("issue/"+name, typ, key, occurred, n.t.SchemaIssue, p)
+	o, err := n.observation("issue/"+name, typ, key, occurred, n.t.SchemaIssue, p)
+	if err != nil || i.PersonID == "" {
+		return o, err
+	}
+	p.PersonID = i.PersonID
+	o.Event.Data.Data, err = json.Marshal(p)
+	return o, err
 }
 
 // endedObservation is the close of an issue's earlier generation, for one that

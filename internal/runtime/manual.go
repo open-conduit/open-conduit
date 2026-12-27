@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -217,6 +218,7 @@ func (c *Control) CreateWork(ctx context.Context, m ManualWork) (work domain.Wor
 		if _, e := effectiveBinding(tx, m.ScopeID, m.Binding); e != nil {
 			return boundInput(e)
 		}
+		by := ActorFrom(ctx)
 		if m.ParentID != "" {
 			parent, e := tx.Work(m.ParentID)
 			if e != nil {
@@ -225,8 +227,9 @@ func (c *Control) CreateWork(ctx context.Context, m ManualWork) (work domain.Wor
 			if parent.ScopeID != m.ScopeID {
 				return storage.ErrNotFound
 			}
+			by = cmp.Or(by, parent.RequestedBy)
 		}
-		w := domain.Work{ID: id, Kind: m.Kind, ScopeID: m.ScopeID, ParentID: m.ParentID, State: domain.WorkReady, CorrelationKeys: append([]domain.CorrelationKey(nil), m.Keys...), Context: m.Context}
+		w := domain.Work{ID: id, Kind: m.Kind, ScopeID: m.ScopeID, ParentID: m.ParentID, RequestedBy: by, State: domain.WorkReady, CorrelationKeys: append([]domain.CorrelationKey(nil), m.Keys...), Context: m.Context}
 		if e := tx.PutWork(w, 0); e != nil {
 			return e
 		}

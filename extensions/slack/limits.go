@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -24,6 +25,11 @@ import (
 // pool that is only busy clears in minutes. An outage is told, with the reply
 // for provider_unavailable or a built-in one, only when the next try isn't
 // within a minute, as a failure is: many are over by the first.
+//
+// Work held for the budget of the person who asked for it (issue #1933) is told
+// too, though it doesn't carry on by itself, and with failure_replies off as
+// well: in the thread they asked in, which for Work a conversation handed on is
+// that conversation's.
 
 // HoldFunc is what keeps a Work from starting (inproc.Host.Hold).
 type HoldFunc func(ctx context.Context, work domain.ID) (inproc.HoldStatus, bool, error)
@@ -44,8 +50,14 @@ type heldAt struct {
 	hold     *inproc.HoldStatus
 }
 
-// held is w's hold for a usage limit, for capacity, for an outage or for a
-// secret, nil when it has none of them.
+// overBudget reports whether h is a hold for the budget of the person who asked
+// for the Work.
+func overBudget(h inproc.HoldStatus) bool {
+	return h.Kind == inproc.HoldBudget && h.ReasonCode == extension.ReasonPersonBudget
+}
+
+// held is w's hold for a usage limit, for capacity, for an outage, for a
+// secret or for its person's own budget, nil when it has none of them.
 // A hold's start and end each change the Work, so the host is asked once for
 // each revision.
 func (p *Projector) held(ctx context.Context, w domain.Work) (*inproc.HoldStatus, error) {
@@ -63,7 +75,7 @@ func (p *Projector) held(ctx context.Context, w domain.Work) (*inproc.HoldStatus
 		return nil, err
 	}
 	known = heldAt{revision: w.Revision}
-	if held && (h.Kind == inproc.HoldUsageLimit || h.Kind == inproc.HoldCapacity || h.Kind == inproc.HoldOutage || h.Kind == inproc.HoldSecret) {
+	if held && (h.Kind == inproc.HoldUsageLimit || h.Kind == inproc.HoldCapacity || h.Kind == inproc.HoldOutage || h.Kind == inproc.HoldSecret || overBudget(h)) {
 		known.hold = &h
 	}
 	p.mu.Lock()
@@ -91,9 +103,11 @@ func (p *Projector) holdIntents(ctx context.Context, works []domain.Work) ([]Int
 	if p.o.Hold == nil || p.o.Pending == nil {
 		return nil, nil
 	}
+	replies := p.Settings().FailureReplies
 	var out []Intent
 	for _, w := range works {
-		if _, _, ok := p.Thread(w); !ok || string(w.ScopeID) != p.Settings().Scope || w.State != domain.WorkReady {
+		_, _, own := p.Thread(w)
+		if string(w.ScopeID) != p.Settings().Scope || w.State != domain.WorkReady || (!own || !replies) && w.RequestedBy == "" || !own && w.ParentID == "" {
 			continue
 		}
 		hold, err := p.held(ctx, w)
@@ -101,18 +115,26 @@ func (p *Projector) holdIntents(ctx context.Context, works []domain.Work) ([]Int
 			p.hostRefused("hold", err)
 			continue
 		}
-		if hold == nil || !told(*hold, p.o.Now()) || p.o.Now().Sub(hold.At) > failureWindow {
+		if hold == nil || (!own || !replies) && !overBudget(*hold) || !told(*hold, p.o.Now()) || p.o.Now().Sub(hold.At) > failureWindow {
 			continue
 		}
 		var in *Intent
 		if err := p.transact(ctx, func(tx storage.Tx) error {
 			var err error
-			in, err = p.holdIntent(tx, w, *hold)
+			if own {
+				in, err = p.holdIntent(tx, w, *hold)
+			} else {
+				in, err = p.handedOnIntent(tx, w, *hold)
+			}
 			return err
 		}); err != nil {
 			return nil, err
 		}
 		if in == nil {
+			continue
+		}
+		if !own {
+			out = append(out, *in)
 			continue
 		}
 		pending, err := p.o.Pending(ctx, w.ID)
@@ -150,9 +172,34 @@ func (p *Projector) holdIntent(tx storage.Tx, w domain.Work, hold inproc.HoldSta
 	if done, err := p.get(tx, intentKey(id), &intentRecord{}); err != nil || done {
 		return nil, err
 	}
-	text, own := p.holdText(hold)
+	text, own := p.holdText(w, hold)
 	return &Intent{ID: id, Work: w.ID, Execution: last.ID, Channel: channel, Thread: thread,
 		Text: text, Mrkdwn: own, Durable: true, Binding: last.ExecutorBinding}, nil
+}
+
+// handedOnIntent is the reply that says hold, its person's own budget, holds w,
+// which a conversation handed on: once for each limit and time it is used up, in
+// the conversation's thread. It is nil when w came from no conversation here, or
+// that is told already.
+func (p *Projector) handedOnIntent(tx storage.Tx, w domain.Work, hold inproc.HoldStatus) (*Intent, error) {
+	from, ok, err := storage.Ancestor(tx, w, func(a domain.Work) bool { _, _, ok := p.Thread(a); return ok })
+	if err != nil || !ok {
+		return nil, err
+	}
+	last, err := latestAttempt(tx, from.ID)
+	if err != nil {
+		return nil, err
+	}
+	channel, thread, _, err := p.threadFor(tx, from, last)
+	if err != nil {
+		return nil, err
+	}
+	id := "failure/" + string(w.ID) + "/" + digest(hold.ReasonCode, hold.Detail, hold.ResetsAt.UTC().Format(time.RFC3339))[:16]
+	if done, err := p.get(tx, intentKey(id), &intentRecord{}); err != nil || done {
+		return nil, err
+	}
+	text, own := p.holdText(w, hold)
+	return &Intent{ID: id, Work: w.ID, Channel: channel, Thread: thread, Text: text, Mrkdwn: own, Durable: true, Binding: last.ExecutorBinding}, nil
 }
 
 // resetsAtToken in a failure reply's text is when what the message waits for
@@ -165,12 +212,27 @@ func (p *Projector) failureText(reason string, resets time.Time) string {
 	return p.withReset(p.Settings().FailureReply(reason), resets, "when the limit resets")
 }
 
-// holdText is the reply for a message that waits on h. A hold's code with no
+// limitText is the reply for Work held for the budget of the person who asked
+// for it, by, in Slack's own syntax: it goes to them by name, since somebody
+// else may have written the message it answers.
+func limitText(h inproc.HoldStatus, by string) string {
+	who, their := "Whoever asked me for this has", "their"
+	if user, ok := strings.CutPrefix(by, Type+":"); ok {
+		who, their = "<@"+escape(user)+">, you've", "your"
+	}
+	text := who + " reached " + their + " limit of " + escape(h.Detail) + ", so I've put this on hold. Someone who runs me can let it go on, or raise the limit."
+	if !h.ResetsAt.IsZero() {
+		text += " The count starts again on " + dateToken(h.ResetsAt) + ", but this stays on hold until they do."
+	}
+	return text
+}
+
+// holdText is the reply for a message of w's that waits on h. A hold's code with no
 // words of the entry's gets a sentence of our own around the refusal's text,
 // never the entry's general text: nothing went wrong. That sentence is always in
 // Slack's own syntax (own), the one its quoted text is escaped for: in a
 // markdown block the refusal could make a link.
-func (p *Projector) holdText(h inproc.HoldStatus) (text string, own bool) {
+func (p *Projector) holdText(w domain.Work, h inproc.HoldStatus) (text string, own bool) {
 	switch h.Kind {
 	case inproc.HoldUsageLimit:
 		return p.failureText(reasonUsageLimit, h.ResetsAt), false
@@ -180,6 +242,9 @@ func (p *Projector) holdText(h inproc.HoldStatus) (text string, own bool) {
 	const unknown = "when that changes"
 	if text, ok := p.Settings().FailureTexts[h.ReasonCode]; ok {
 		return p.withReset(text, h.ResetsAt, unknown), false
+	}
+	if overBudget(h) {
+		return limitText(h, w.RequestedBy), true
 	}
 	why, when := "", unknown
 	if d := strings.TrimRight(strings.Join(strings.Fields(h.Detail), " "), ". "); d != "" {

@@ -56,7 +56,7 @@ func seed(s storage.Store, c *Clock) error {
 		if err := tx.PutScope(domain.Scope{ID: "scope", Name: "scope"}, 0); err != nil {
 			return err
 		}
-		if err := tx.PutWork(domain.Work{ID: "work", Kind: "test.objective", ScopeID: "scope", State: domain.WorkReady, CorrelationKeys: []domain.CorrelationKey{{Source: "test", ExternalID: "thread"}}}, 0); err != nil {
+		if err := tx.PutWork(domain.Work{ID: "work", Kind: "test.objective", ScopeID: "scope", State: domain.WorkReady, RequestedBy: "test:alice", CorrelationKeys: []domain.CorrelationKey{{Source: "test", ExternalID: "thread"}}}, 0); err != nil {
 			return err
 		}
 		if _, _, err := tx.AcceptEvent(event("trigger", c.Now())); err != nil {

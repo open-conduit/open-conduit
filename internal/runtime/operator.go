@@ -47,6 +47,9 @@ type Hold struct {
 	Limit  *LimitHold  `json:"limit,omitempty"`
 	Outage *OutageHold `json:"outage,omitempty"`
 	Secret *SecretHold `json:"secret,omitempty"`
+	// Person is, for a budget hold, the budget of the person who asked for the
+	// Work that is used up; nil when only other budgets are.
+	Person *PersonBudgetHold `json:"person,omitempty"`
 	// Capacity is what a capacity hold waits for; nil on one an earlier
 	// version placed.
 	Capacity *CapacityHold `json:"capacity,omitempty"`

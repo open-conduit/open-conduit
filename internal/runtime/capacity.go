@@ -226,11 +226,9 @@ func refundBudgetInTx(tx storage.Tx, charge *StartCharge, budgets []Budget, w do
 		}
 	}
 	seen := map[string]bool{}
-	for _, b := range budgets {
-		if !b.applies(w.ScopeID) {
-			continue
-		}
-		key := b.ledgerKey(w.ID, w.ScopeID, charge.At)
+	c := chargedFor(w)
+	for _, b := range c.budgets(budgets) {
+		key := b.ledgerKey(c, charge.At)
 		if seen[key] {
 			continue
 		}

@@ -224,7 +224,7 @@
           "description": "How many Events one causal chain may add per minute; a burst past it is refused. Takes effect when the next config generation is applied with open-conduit config apply; editing the file or restarting serve alone changes nothing."
         },
         "budgets": {
-          "description": "Usage limits the host enforces before it starts a turn: at most max of unit per Work, per scope or across every scope, over the Work's life or each UTC day, week or calendar month. Work over a limit is held with the reason.",
+          "description": "Usage limits the host enforces before it starts a turn: at most max of unit per Work, per scope, per person who asks for Work or across every scope, over the Work's life or each UTC day, week or calendar month. Work over a limit is held with the reason.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -235,20 +235,38 @@
               "per",
               "max"
             ],
-            "if": {
-              "properties": {
-                "per": {
-                  "const": "all"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "per": {
+                      "const": "all"
+                    }
+                  }
+                },
+                "then": {
+                  "not": {
+                    "required": [
+                      "scope"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "person"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "per": {
+                      "const": "person"
+                    }
+                  }
                 }
               }
-            },
-            "then": {
-              "not": {
-                "required": [
-                  "scope"
-                ]
-              }
-            },
+            ],
             "properties": {
               "unit": {
                 "description": "attempts and turns are counted by the host; any other unit (usd, tokens, minutes, ...) is what executors report.",
@@ -259,6 +277,7 @@
                 "enum": [
                   "work",
                   "scope",
+                  "person",
                   "all"
                 ]
               },
@@ -282,6 +301,12 @@
               "scope": {
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+              },
+              "person": {
+                "description": "With per: person, the one person this budget is for, in place of the one for each person: github:octocat, slack:U0123ABCD, email:ana@example.com or operator:alice.",
+                "type": "string",
+                "maxLength": 320,
+                "pattern": "^[a-z0-9_-]+:\\S(.*\\S)?$"
               }
             }
           }

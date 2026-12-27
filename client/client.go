@@ -399,10 +399,12 @@ type UsageReport struct {
 // Counts are the most used first, with CountsLeftOut more. Withheld says that
 // its count takes in scopes the caller may not read, so it isn't given.
 type UsageBudget struct {
-	Unit          string             `json:"unit"`
-	Per           string             `json:"per"`
-	Period        string             `json:"period,omitempty"`
-	ScopeID       string             `json:"scope_id,omitempty"`
+	Unit    string `json:"unit"`
+	Per     string `json:"per"`
+	Period  string `json:"period,omitempty"`
+	ScopeID string `json:"scope_id,omitempty"`
+	// Person is the one person whose budget it is (settings.budgets' person).
+	Person        string             `json:"person,omitempty"`
 	Max           float64            `json:"max"`
 	WarnAt        float64            `json:"warn_at,omitempty"`
 	ResetsAt      string             `json:"resets_at,omitempty"`
@@ -411,11 +413,14 @@ type UsageBudget struct {
 	Withheld      bool               `json:"withheld,omitempty"`
 }
 
-// UsageBudgetCount is one of a budget's counts: a Work's, a scope's or, with
-// neither, that of every scope.
+// UsageBudgetCount is one of a budget's counts: a Work's, a scope's, a person's
+// or, with none of them, that of every scope. Person is who asked for the Work,
+// as kind:id, and Name what the source they asked through calls them.
 type UsageBudgetCount struct {
 	ScopeID string   `json:"scope_id,omitempty"`
 	WorkID  string   `json:"work_id,omitempty"`
+	Person  string   `json:"person,omitempty"`
+	Name    string   `json:"name,omitempty"`
 	Display *Display `json:"display,omitempty"`
 	Used    float64  `json:"used"`
 }
@@ -1004,6 +1009,13 @@ func (c *Client) Usage(ctx context.Context, from, to string) (out UsageReport, e
 // up to n of each (at most 100).
 func (c *Client) UsageTop(ctx context.Context, from, to string, n int) (out UsageReport, err error) {
 	err = c.Do(ctx, "GET", "usage", url.Values{"from": {from}, "to": {to}, "top": {strconv.Itoa(n)}}, nil, "", &out)
+	return
+}
+
+// UsagePerson is the budgets one person has (kind:id, such as "github:octocat"),
+// each with what they have used, and no days.
+func (c *Client) UsagePerson(ctx context.Context, person string) (out UsageReport, err error) {
+	err = c.Do(ctx, "GET", "usage", url.Values{"person": {person}}, nil, "", &out)
 	return
 }
 func (c *Client) Quiescence(ctx context.Context) (out Quiescence, err error) {

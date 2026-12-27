@@ -778,6 +778,9 @@ func (r *Router) evaluate(ctx context.Context, s routeSnapshot, record func(doma
 			// each time its Work is stored.
 			return p, &RouteError{EventID: id, Route: route.Name, Code: RouteHandlerInvalid, Err: fmt.Errorf("%w: a Work ID, kind, correlation key or context that can't be stored", extension.ErrInvalid)}
 		}
+		if d.Match && d.RequestedBy != "" && !extension.ValidPerson(d.RequestedBy) {
+			return p, &RouteError{EventID: id, Route: route.Name, Code: RouteHandlerInvalid, Err: fmt.Errorf("%w: requested_by isn't a person's kind:id", extension.ErrInvalid)}
+		}
 		if d.Match {
 			// A display is optional: one over the limits is dropped and
 			// recorded, never allowed to stop the Work receiving input.
@@ -1118,7 +1121,7 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 		} else if p.selected != nil && p.decision.Deliver != extension.DeliverNone && (s.event.Event.CorrelationKey != nil || p.decision.CreateID != "") {
 			// A match that only attaches needs Work to attach to; it
 			// creates none.
-			w := domain.Work{ID: p.decision.CreateID, Kind: p.decision.Kind, ScopeID: s.scope.ID, State: domain.WorkReady, Context: p.decision.Context, Grants: slices.Clone(p.decision.Grants), Route: p.selected.Name}
+			w := domain.Work{ID: p.decision.CreateID, Kind: p.decision.Kind, ScopeID: s.scope.ID, State: domain.WorkReady, Context: p.decision.Context, Grants: slices.Clone(p.decision.Grants), Route: p.selected.Name, RequestedBy: p.decision.RequestedBy}
 			if w.ID == "" {
 				w.ID = domain.ID("work/" + identity(string(id)))
 			}
@@ -1362,7 +1365,7 @@ func successorWork(id domain.ID, predecessor domain.Work, route string, d extens
 	if d.Kind == "" {
 		return domain.Work{}, extension.ErrInvalid
 	}
-	w := domain.Work{ID: d.CreateID, Kind: d.Kind, ScopeID: predecessor.ScopeID, State: domain.WorkReady, Context: d.Context, Grants: slices.Clone(d.Grants), Route: route}
+	w := domain.Work{ID: d.CreateID, Kind: d.Kind, ScopeID: predecessor.ScopeID, State: domain.WorkReady, Context: d.Context, Grants: slices.Clone(d.Grants), Route: route, RequestedBy: cmp.Or(d.RequestedBy, predecessor.RequestedBy)}
 	if w.ID == "" {
 		w.ID = domain.ID("work/" + identity(string(id)))
 	}

@@ -369,6 +369,9 @@ func (s *Scheduler) RequestErasure(ctx context.Context, work domain.ID, by strin
 		if err = putJSON(tx, erasureNamespace, erasureKey(work), out); err != nil {
 			return err
 		}
+		if err = forgetCountedInTx(tx, w.RequestedBy); err != nil {
+			return err
+		}
 		if err = tx.EraseWork(work, out.By); err != nil {
 			return err
 		}
