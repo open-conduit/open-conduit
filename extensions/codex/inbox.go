@@ -23,8 +23,8 @@ import (
 // so an injected Event becomes a follow-up turn on the same thread within
 // the same segment. A segment's run directory holds inbox/. Inject writes
 // each accepted Event there as <order>-<id digest>.json, and beside it the
-// event as the follow-up turn shows it (<order>-<id digest>.md), which a
-// container's driver reads in place of the .json. When a turn ends,
+// event as the follow-up turn is told it (<order>-<id digest>.md), in the words
+// of the extension that owns it, which no driver can ask. When a turn ends,
 // the segment driver reads what is pending, says on its output that it is
 // taken, starts `codex exec resume` with it and, once
 // that turn has run, says it is consumed, unless the turn failed before it
@@ -33,7 +33,8 @@ import (
 // the result is recorded nothing more is accepted.
 //
 // The host goes by its own copy of what it delivered, in the segment's
-// records, and by the driver's output: the result reports the Events consumed,
+// records (as does a driver that isn't confined, for the words), and by the
+// driver's output: the result reports the Events consumed,
 // and only those core put in the inbox, as Result.ConsumedInputs. A confined
 // run may read its inbox and not write it, so no turn takes away what the next
 // is to be given.
@@ -59,6 +60,12 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 	e.mu.Unlock()
 	if rn == nil {
 		return extension.ErrNotAccepting
+	}
+	// The words are asked for before the lock, which the result waits for. An
+	// Event whose Inject is given up on is delivered by its retry instead.
+	text := rn.words(ctx, ev)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	// The finalize lock orders every delivery before or after the result.
 	unlock, err := lockFile(filepath.Join(rn.records, "finalize.lock"))
@@ -94,6 +101,9 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 		return err
 	}
 	if !rn.older() {
+		if err := writeFile(filepath.Join(kept, name+".md"), []byte(text)); err != nil {
+			return err
+		}
 		if err := writeFile(filepath.Join(kept, name+".json"), data); err != nil {
 			return err
 		}
@@ -101,10 +111,18 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 	// The event as the follow-up turn shows it goes first, for a driver
 	// that can't render it (a container's): an entry is delivered once its
 	// .json is there.
-	if err := deliver(rn.dir, inboxDir+"/"+name+".md", []byte(extension.RenderEvent(ev))); err != nil {
+	if err := deliver(rn.dir, inboxDir+"/"+name+".md", []byte(text)); err != nil {
 		return err
 	}
 	return deliver(rn.dir, inboxDir+"/"+name+".json", data)
+}
+
+// words is an injected Event as the follow-up turn is told it.
+func (rn *run) words(ctx context.Context, ev domain.Event) string {
+	rn.mu.Lock()
+	own := rn.render
+	rn.mu.Unlock()
+	return extension.RenderInputs(ctx, own, []domain.Event{ev})
 }
 
 // TakenIn implements extension.IntakeExecutor: the delivered
@@ -179,22 +197,62 @@ func (rn *run) consumed() []domain.Event {
 // delivered are the events put in the inbox that any of marks names, in
 // delivery order.
 func (rn *run) delivered(marks ...map[string]bool) []domain.Event {
+	var out []domain.Event
+	for _, entry := range rn.entries(marks...) {
+		out = append(out, entry.event)
+	}
+	return out
+}
+
+// told is what a follow-up turn on the events mark names was told of each.
+func (rn *run) told(mark map[string]bool) []string {
+	var out []string
+	for _, entry := range rn.entries(mark) {
+		out = append(out, entry.text)
+	}
+	return out
+}
+
+func (rn *run) entries(marks ...map[string]bool) []inboxEntry {
 	kept := filepath.Join(rn.records, inboxDir)
-	names, err := inboxEntries(kept)
+	return readInbox(kept, kept, func(digest string) bool {
+		return slices.ContainsFunc(marks, func(mark map[string]bool) bool { return mark[digest] })
+	})
+}
+
+// inboxEntry is an Event in the inbox, and what a follow-up turn is told of it.
+type inboxEntry struct {
+	event        domain.Event
+	digest, text string
+}
+
+// readInbox reads the entries of the inbox at dir that want names by their
+// digests, in delivery order. Their words are read from the host's copy, kept,
+// since a run that may write its own could have a driver that isn't confined
+// read any file to it. An entry of a version that kept none has the general
+// words that version told it in.
+func readInbox(dir, kept string, want func(digest string) bool) []inboxEntry {
+	names, err := inboxEntries(dir)
 	if err != nil {
 		return nil
 	}
-	var out []domain.Event
+	var out []inboxEntry
 	for _, name := range names {
 		digest := entryDigest(name)
-		if !slices.ContainsFunc(marks, func(mark map[string]bool) bool { return mark[digest] }) {
+		if !want(digest) {
 			continue
 		}
-		var ev inputEvent
-		if readJSON(filepath.Join(kept, name), &ev) != nil || ev.ID == "" || eventDigest(domain.ID(ev.ID)) != digest {
+		var in inputEvent
+		if readJSON(filepath.Join(dir, name), &in) != nil || in.ID == "" || eventDigest(domain.ID(in.ID)) != digest {
 			continue
 		}
-		out = append(out, ev.event())
+		entry := inboxEntry{event: in.event(), digest: digest}
+		if text, err := os.ReadFile(filepath.Join(kept, strings.TrimSuffix(name, ".json")+".md")); err == nil {
+			entry.text = string(text)
+		} else {
+			entry.text = extension.RenderEvent(context.Background(), nil, entry.event)
+		}
+		out = append(out, entry)
 	}
 	return out
 }
@@ -238,26 +296,13 @@ func (in inputEvent) event() domain.Event {
 	return ev
 }
 
-// pendingInbox lists the delivered events no turn has had, in delivery
-// order, with their digests.
-func pendingInbox(dir string, had map[string]bool) ([]domain.Event, []string) {
-	names, err := inboxEntries(dir)
-	if err != nil {
-		return nil, nil
+// pendingInbox is what the next turn is told of the events in the inbox at dir
+// that no turn has had, in delivery order, with their digests. kept is the
+// host's copy of the inbox.
+func pendingInbox(dir, kept string, had map[string]bool) (texts, digests []string) {
+	for _, entry := range readInbox(dir, kept, func(digest string) bool { return !had[digest] }) {
+		texts = append(texts, entry.text)
+		digests = append(digests, entry.digest)
 	}
-	var events []domain.Event
-	var digests []string
-	for _, name := range names {
-		digest := entryDigest(name)
-		if had[digest] {
-			continue
-		}
-		var in inputEvent
-		if readJSON(filepath.Join(dir, name), &in) != nil || in.ID == "" || eventDigest(domain.ID(in.ID)) != digest {
-			continue
-		}
-		events = append(events, in.event())
-		digests = append(digests, digest)
-	}
-	return events, digests
+	return texts, digests
 }

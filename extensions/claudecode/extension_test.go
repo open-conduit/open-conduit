@@ -45,12 +45,6 @@ func TestExtensionRendersOwnedEventsLogsAndMaintains(t *testing.T) {
 	x := claudecode.NewExtension()
 	err := x.Start(context.Background(), inproc.Host{
 		StateDir: filepath.Join(h.root, "daemon"), Store: h.store, Artifacts: h.art, Now: h.clock.Now,
-		Render: func(_ context.Context, e domain.Event) (string, bool) {
-			if e.Type == "acme.ping" {
-				return "ACME OWNER RENDERING", true
-			}
-			return "", false
-		},
 		OpenLog: func(name string) (io.WriteCloser, error) {
 			if name != claudecode.Name {
 				t.Fatalf("log %q", name)
@@ -69,6 +63,9 @@ func TestExtensionRendersOwnedEventsLogsAndMaintains(t *testing.T) {
 	owned := domain.Event{ID: "ev-owned", Type: "acme.ping", Data: domain.Payload{Schema: "acme.ping.v1", Data: json.RawMessage(`{}`)}}
 	generic := domain.Event{ID: "ev-generic", Type: "github.comment.human", Data: domain.Payload{Schema: "github.comment.v1", Data: json.RawMessage(`{"author":"alice","body":"please fix","kind":"issue","number":12}`)}}
 	r, _ := h.request("work/9", "exec-9", 1, nil, owned, generic)
+	r.Render = func(_ context.Context, e domain.Event) (string, bool) {
+		return "ACME OWNER RENDERING", e.Type == "acme.ping"
+	}
 	h.run(exec, r)
 	prompts := h.prompts()
 	if len(prompts) != 1 || !strings.Contains(prompts[0], "ACME OWNER RENDERING") || !strings.Contains(prompts[0], "please fix") {

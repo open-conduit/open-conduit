@@ -718,6 +718,9 @@ func TestInterjection(t *testing.T) {
 	e := h.executor()
 	cfg := map[string]any{"env": map[string]string{"FAKE_DIR": h.fake, "FAKE_MESSAGES": "2"}}
 	r, _ := h.request("work/i", "exec-i", 1, cfg)
+	r.Render = func(_ context.Context, e domain.Event) (string, bool) {
+		return "### In its owner's words: " + string(e.Data.Data), true
+	}
 	handle, err := e.Run(context.Background(), r)
 	if err != nil {
 		t.Fatal(err)
@@ -735,7 +738,7 @@ func TestInterjection(t *testing.T) {
 	if !slices.Equal(res.ConsumedInputs, []domain.ID{"ev-exec-i", "ev-more"}) {
 		t.Fatalf("consumption proof %+v", res.ConsumedInputs)
 	}
-	if p := h.prompts(); len(p) != 2 || !strings.HasPrefix(p[1], "## Arrived during this turn") || !strings.Contains(p[1], "also the footer") {
+	if p := h.prompts(); len(p) != 2 || !strings.HasPrefix(p[1], "## Arrived during this turn") || !strings.HasSuffix(p[1], "\n\n### In its owner's words: "+string(ev.Data.Data)) {
 		t.Fatalf("interjection %q", p)
 	}
 	if err := e.Inject(context.Background(), "exec-i", ev); !errors.Is(err, claudecode.ErrNotAccepting) {

@@ -12,7 +12,6 @@ import (
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
-	"github.com/open-conduit/open-conduit/extensions/claudecode"
 )
 
 // TestRetryIsShownWhatAFailedTurnWasGiven (#1409): however a turn fails, the
@@ -140,7 +139,7 @@ func TestRunAgainIsToldInWords(t *testing.T) {
 		}
 		return got
 	}
-	if got, want := turn("exec-r2", asked, again("a1", ""), again("a2", "")), claudecode.RenderEvents([]domain.Event{asked}); !strings.HasSuffix(got, "## Already waiting\n\n"+want) {
+	if got, want := turn("exec-r2", asked, again("a1", ""), again("a2", "")), extension.RenderEvent(t.Context(), nil, asked); !strings.HasSuffix(got, "## Already waiting\n\n"+want) {
 		t.Errorf("a run again with no reason:\n%s", got)
 	}
 	if got := turn("exec-r3", again("a3", "")); !strings.HasSuffix(got, "## Since your last turn\n\n"+extension.RanAgain) {
@@ -179,7 +178,7 @@ func TestAutomaticRetryIsToldInWords(t *testing.T) {
 		return got
 	}
 	const cutOff = "## Your last turn was cut off"
-	if got, want := turn("exec-r2", "error", asked, due("d1")), claudecode.RenderEvents([]domain.Event{asked}); !strings.HasSuffix(got, "## Already waiting\n\n"+want) {
+	if got, want := turn("exec-r2", "error", asked, due("d1")), extension.RenderEvent(t.Context(), nil, asked); !strings.HasSuffix(got, "## Already waiting\n\n"+want) {
 		t.Errorf("a retry of a turn that never began:\n%s", got)
 	}
 	if got := turn("exec-r3", "review", due("d2")); !strings.Contains(got, cutOff) || !strings.HasSuffix(got, "## Already waiting\n\n"+extension.TriedAgain) {
@@ -189,7 +188,7 @@ func TestAutomaticRetryIsToldInWords(t *testing.T) {
 		t.Errorf("a retry with nothing else to say:\n%s", got)
 	}
 	limit := domain.Event{ID: "limit", Type: domain.TypeExecutionTimeout, Data: domain.Payload{Data: []byte(`{"TimeoutSeconds":3600}`)}}
-	if got, want := turn("exec-r5", "review", limit, due("d4")), claudecode.RenderEvents([]domain.Event{limit}); !strings.Contains(want, "time limit of 1 hour") || !strings.HasSuffix(got, "## Since your last turn\n\n"+want) {
+	if got, want := turn("exec-r5", "review", limit, due("d4")), extension.RenderEvent(t.Context(), nil, limit); !strings.Contains(want, "time limit of 1 hour") || !strings.Contains(got, "## Since your last turn\n\n"+want) || !strings.HasSuffix(got, "which outlives the turn.") {
 		t.Errorf("a retry after a turn that reached its time limit:\n%s", got)
 	}
 }

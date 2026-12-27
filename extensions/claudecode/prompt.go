@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -15,11 +16,6 @@ import (
 // PluginName is the plugin the playbooks are loaded as, and so the prefix of
 // their skills: a turn starts with /open-conduit:<playbook> <args>.
 const PluginName = "open-conduit"
-
-// Renderer turns accepted Events into the markdown a turn reads. The default
-// is RenderEvents; an extension that owns a payload schema may supply a
-// richer one through Options.
-type Renderer func([]domain.Event) string
 
 var firstNumber = regexp.MustCompile(`\d+`)
 
@@ -113,23 +109,22 @@ func dryRunPrompt(text string, structured bool) string {
 }
 
 // interjection is an Event handed to a turn that is already running.
-func interjection(render Renderer, e domain.Event) string {
-	return "## Arrived during this turn\n\nThis came in while you were working. Take it into account now, in this turn, as you would the events at the start of one.\n\n" + render([]domain.Event{e})
+func interjection(ctx context.Context, own extension.RenderFunc, e domain.Event) string {
+	return "## Arrived during this turn\n\nThis came in while you were working. Take it into account now, in this turn, as you would the events at the start of one.\n\n" + extension.RenderInputs(ctx, own, []domain.Event{e})
 }
 
-// RenderEvents is the generic renderer, which knows no service schema.
-func RenderEvents(events []domain.Event) string {
-	return extension.RenderInputs(events, renderEvent)
-}
-
-// renderEvent is extension.RenderEvent, and tells a turn that ran out of time
-// of the tasks only this executor has.
-func renderEvent(e domain.Event) string {
-	out := extension.RenderEvent(e)
-	if e.Type == domain.TypeExecutionTimeout {
-		out += " If your toolbelt lists `" + OpTaskStart + "`, run a single step that takes long as a task, which outlives the turn."
+// withTasks is own, and tells a turn that ran out of time of the tasks only this
+// executor has.
+func withTasks(own extension.RenderFunc) extension.RenderFunc {
+	return func(ctx context.Context, e domain.Event) (string, bool) {
+		if e.Type == domain.TypeExecutionTimeout {
+			return extension.RenderEvent(ctx, own, e) + " If your toolbelt lists `" + OpTaskStart + "`, run a single step that takes long as a task, which outlives the turn.", true
+		}
+		if own == nil {
+			return "", false
+		}
+		return own(ctx, e)
 	}
-	return out
 }
 
 // AdditionsDir is where a project keeps additions to a playbook, in its

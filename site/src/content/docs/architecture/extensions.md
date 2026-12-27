@@ -506,6 +506,7 @@ The store, clock, logger, diagnostics and secrets it gets are scoped to its own 
   It is told when a container segment it issued something for ends.
 - **Rendering.**
   An Event is rendered by the extension that owns its family.
+  An executor that shows Events to an agent has them in those words from `extension.RenderInputs`, given its run's `RunRequest.Render` (`render` on a TypeScript run).
 - **Across Scopes.**
   A read or filing in another Scope needs the operator's authorisation.
 - **Configuration.**

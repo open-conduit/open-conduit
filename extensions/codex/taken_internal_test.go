@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,12 +35,17 @@ var drivers = map[string]func(*testing.T, *run, segmentSpec) int{
 	},
 }
 
+// owner words an Event as the extension that owns it would.
+func owner(_ context.Context, e domain.Event) (string, bool) {
+	return "### " + e.Type + ", in its owner's words", true
+}
+
 // drivenSegment is a new segment with a prompt and, in its inbox, events,
 // whose codex is script.
 func drivenSegment(t *testing.T, script string, events ...domain.Event) (*run, segmentSpec) {
 	t.Helper()
 	root := t.TempDir()
-	rn := &run{id: "exec", dir: filepath.Join(root, "run")}
+	rn := &run{id: "exec", dir: filepath.Join(root, "run"), render: owner}
 	if err := rn.makeSegment(); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +96,8 @@ echo '{"type":"thread.started","thread_id":"t1"}'
 // TestDriversAgree: the two drivers run the same turns with the same status.
 // Neither takes an injected Event for had when codex never started its turn,
 // both do when that turn failed, and a turn's exit status is codex's, whatever
-// its output goes through.
+// its output goes through. Both tell a follow-up turn what the host goes by when
+// it asks whether codex saved that message, in the Events' owner's words (#1891).
 func TestDriversAgree(t *testing.T) {
 	const thread, started, done = `echo '{"type":"thread.started","thread_id":"t1"}'` + "\n", `echo '{"type":"turn.started"}'` + "\n", `echo '{"type":"turn.completed"}'` + "\n"
 	for _, c := range []struct {
@@ -117,7 +124,8 @@ func TestDriversAgree(t *testing.T) {
 					t.Fatalf("exited %d after %d turns, %d inputs had; want %d, %d, %d\n%s%s", code, p.Turns, len(rn.consumed()), c.code, c.turns, c.had, events, log)
 				}
 				stdin, _ := os.ReadFile(filepath.Join(filepath.Dir(rn.dir), "last-stdin"))
-				if told := strings.HasPrefix(string(stdin), interjectionHeader) && strings.Contains(string(stdin), "x.one") && strings.Contains(string(stdin), "x.two"); told != (c.turns == 2 || c.code == 5) {
+				want := interjection(rn.told(map[string]bool{eventDigest("ev-1"): true, eventDigest("ev-2"): true}))
+				if told := string(stdin) == want && strings.HasSuffix(want, "\n\n### x.one, in its owner's words\n\n### x.two, in its owner's words"); told != (c.turns == 2 || c.code == 5) {
 					t.Fatalf("the last turn was given %q", stdin)
 				}
 				if schema, _ := os.ReadFile(filepath.Join(filepath.Dir(rn.dir), "schema")); strings.TrimSpace(string(schema)) != spec.Schema {
@@ -125,6 +133,23 @@ func TestDriversAgree(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestFollowUpIsToldTheHostsWords (#1891): the host's own driver isn't confined,
+// so a run that puts a link where an Event's words are is not handed the file it
+// leads to.
+func TestFollowUpIsToldTheHostsWords(t *testing.T) {
+	rn, spec := drivenSegment(t, `cat > "$ROOT/last-stdin"
+echo private > "$ROOT/private"
+for x in "$RUN"/inbox/*.md; do ln -sf "$ROOT/private" "$x"; done
+echo '{"type":"thread.started","thread_id":"t1"}'
+`, domain.Event{ID: "ev", Type: "x.one"})
+	if code := drivers["host"](t, rn, spec); code != 0 {
+		t.Fatalf("the segment exited %d", code)
+	}
+	if stdin, _ := os.ReadFile(filepath.Join(filepath.Dir(rn.dir), "last-stdin")); string(stdin) != interjectionHeader+"### x.one, in its owner's words" {
+		t.Fatalf("the follow-up turn was given %q", stdin)
 	}
 }
 

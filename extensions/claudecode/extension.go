@@ -96,14 +96,10 @@ func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 		x.log = l
 		x.mu.Unlock()
 	}
-	render := RenderEvents
-	if h.Render != nil {
-		render = func(events []domain.Event) string { return renderVia(h.Render, events) }
-	}
 	if err := x.exec.Open(Options{
 		StateDir: executorDir(h), Store: h.Store, Artifacts: h.Artifacts,
 		ToolbeltDir: h.ToolbeltDir, Report: x.report, Now: h.Now,
-		Render: render, PluginDir: h.PlaybookDir, DryRun: h.DryRun,
+		PluginDir: h.PlaybookDir, DryRun: h.DryRun,
 	}); err != nil {
 		return err
 	}
@@ -149,19 +145,6 @@ func (x *Extension) Render(ctx context.Context, ev domain.Event) (string, bool) 
 			return err
 		})
 		return a.Event, err == nil
-	})
-}
-
-// renderVia renders each Event through the extension that owns its family,
-// and the rest with the generic renderer.
-func renderVia(own func(context.Context, domain.Event) (string, bool), events []domain.Event) string {
-	return extension.RenderInputs(events, func(e domain.Event) string {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if text, ok := own(ctx, e); ok {
-			return text
-		}
-		return renderEvent(e)
 	})
 }
 

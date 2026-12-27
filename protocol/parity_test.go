@@ -78,7 +78,6 @@ var parity = map[string][]string{
 	"Host.Artifacts":                {"method:artifact.create", "method:artifact.write", "method:artifact.commit"},
 	"Host.ToolbeltDir":              {"process:each run's ExecutionContext.ToolbeltDir carries it"},
 	"Host.PlaybookDir":              {"process:each run's ExecutionContext.PlaybookDir carries it"},
-	"Host.Render":                   {"method:event.render_owned"},
 	"Host.WaitTarget":               {"method:wait.target"},
 	"Host.Authorize":                {"method:scope.authorize"},
 	"Host.OpenLog":                  {"process:its own files under the state directory initialize gives it"},

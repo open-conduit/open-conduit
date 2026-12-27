@@ -123,6 +123,7 @@ printf '{"state":"review","summary":"turn %s","handoff":"note","report":""}' "$n
 	}
 
 	r, saved, dir := launch("exec-old")
+	r.Render = owner
 	h, err := e.Recover(ctx, r, saved)
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +147,7 @@ printf '{"state":"review","summary":"turn %s","handoff":"note","report":""}' "$n
 	if res.Outcome.Kind != domain.OutcomeHandoff || res.Outcome.Summary != "turn 2" || !slices.Equal(res.ConsumedInputs, []domain.ID{"injected-1"}) || res.Usage.InputTokens == nil || *res.Usage.InputTokens != 20 {
 		t.Fatalf("settled %+v, usage %+v, inputs %v", res.Outcome, res.Usage, res.ConsumedInputs)
 	}
-	if stdin, _ := os.ReadFile(filepath.Join(root, "stdin")); !strings.Contains(string(stdin), "fixture.more") {
+	if stdin, _ := os.ReadFile(filepath.Join(root, "stdin")); !strings.HasSuffix(string(stdin), "\n\n### fixture.more, in its owner's words") {
 		t.Fatalf("the follow-up turn was given %q", stdin)
 	}
 	if !exists(filepath.Join(dir, "result.json")) || exists(dir+recordsSuffix) {

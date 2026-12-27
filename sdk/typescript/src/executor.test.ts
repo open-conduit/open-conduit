@@ -499,6 +499,31 @@ describe("executor", () => {
     assert.equal((await refused.wait()).outcome.kind, "completed");
   });
 
+  it("gives a run its events in their owner's words", async () => {
+    const told: (string | undefined)[] = [];
+    const ext = extension("acme", { version: "0" }).executor("acme", {
+      capabilities: { toolbelt: "none" },
+      run: async (r) => {
+        await r.persistRecovery({ schema: "acme.v1", data: {} });
+        for (const type of ["slack.message", "nobody.owns", "host.down"])
+          told.push(await r.render({ ...r.trigger, type }));
+        return { wait: async () => ({ outcome: { kind: "completed" } }) };
+      },
+      recover: async () => {
+        throw new ProtocolError(Code.NotAdoptable);
+      },
+    });
+    const h = await testHost(ext, {
+      renderOwned: (e) => {
+        if (e.type === "host.down") throw new ProtocolError(Code.Internal);
+        return e.type === "slack.message" ? "### From sam" : undefined;
+      },
+    });
+    after(() => h.close());
+    await h.executor("acme").run(auto("e"), () => {});
+    assert.deepEqual(told, ["### From sam", undefined, undefined]);
+  });
+
   it("refuses a control the manifest doesn't declare without calling", async () => {
     const h = await testHost(reference().ext);
     after(() => h.close());

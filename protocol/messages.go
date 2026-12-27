@@ -393,7 +393,8 @@ func (d EventDescription) Extension() extension.EventDescription {
 
 // EventRenderOwnedParams ask the host to render an input Event for an
 // agent's prompt through the extension that owns its family
-// (inproc.Host.Render); OK false leaves it to the caller's own rendering.
+// (extension.RunRequest.Render); OK false leaves it to the caller's own
+// rendering.
 type EventRenderOwnedParams struct {
 	Event Event `json:"event"`
 }

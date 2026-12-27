@@ -171,11 +171,6 @@ func withAdditions(body, extra string) string {
 // while a turn ran, before the events.
 const interjectionHeader = "## Arrived during this turn\n\nThis came in while you were working. Take it into account now, as you would the events at the start of a turn, then end the turn again with your status.\n\n"
 
-// RenderEvents is the generic renderer, which knows no service schema.
-func RenderEvents(events []domain.Event) string {
-	return extension.RenderInputs(events, extension.RenderEvent)
-}
-
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s

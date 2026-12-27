@@ -1,6 +1,7 @@
 package extension
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -61,13 +62,13 @@ func RetryReason(e domain.Event) (reason string, ok bool) {
 	return strings.TrimSpace(p.Reason), true
 }
 
-// RenderInputs is the Events a turn is given, in Markdown: each as render has
-// it, but for retries, a person's or the host's own, which are the platform's
+// RenderInputs is the Events a turn is given, in Markdown: each as RenderEvent
+// has it, asking own first, but for retries, a person's or the host's own, which are the platform's
 // business and not news of the task. An agent handed one as an Event writes about
 // it in its answer (#1725, #1757). However many there are, they are told once,
 // with each reason a person gave, where the last one that has a reason came.
 // Without a reason they are told only when there is nothing else to say.
-func RenderInputs(events []domain.Event, render func(domain.Event) string) string {
+func RenderInputs(ctx context.Context, own RenderFunc, events []domain.Event) string {
 	var reasons []string
 	last := -1
 	for i, e := range events {
@@ -81,7 +82,7 @@ func RenderInputs(events []domain.Event, render func(domain.Event) string) strin
 	parts := make([]string, 0, len(events))
 	for i, e := range events {
 		if RetryNote(e) == "" {
-			parts = append(parts, render(e))
+			parts = append(parts, RenderEvent(ctx, own, e))
 		} else if i == last {
 			parts = append(parts, "### "+strings.TrimSuffix(RanAgain, ".")+", and said why\n\n"+strings.Join(reasons, "\n\n"))
 		}
