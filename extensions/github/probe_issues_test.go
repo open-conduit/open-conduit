@@ -2,7 +2,11 @@ package github_test
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -170,5 +174,36 @@ func TestIssuesProbeStopsEarly(t *testing.T) {
 	p = issuesProbe(t, gh.Probes{Gh: func(ctx context.Context, _ ...string) ([]byte, error) { return nil, ctx.Err() }})
 	if res, err = p.Run(stopped, map[string]string{"repo": "acme/web"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stopped: %+v %v", res, err)
+	}
+}
+
+// Issues the connection's own bot App filed are picked up, as its agents'
+// follow-ups are, and no other bot's.
+func TestIssuesProbeCountsTheConnectionsOwnBot(t *testing.T) {
+	fake := githubtest.New("acme/web", "tok")
+	defer fake.Close()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	fake.AddApp("7", &key.PublicKey)
+	_, own, _ := githubtest.AppBot("7")
+	for _, login := range []string{own, own, "dep[bot]"} {
+		n := fake.OpenIssue("canary", "", githubtest.User{Login: login, Type: "Bot"})
+		fake.SetAssociation(n, "NONE")
+	}
+	for config, want := range map[string]string{
+		`"bot_app_id":"7"`: `{"open":3,"picked_up":2,"left_for_labels":0,"left_for_author":1}`,
+		`"auth":"token"`:   `{"open":3,"picked_up":0,"left_for_labels":0,"left_for_author":3}`,
+	} {
+		ctx := extension.WithProbeConnection(context.Background(), extension.ProbeConnection{ID: "code", Type: gh.Type, Config: json.RawMessage(`{"api_url":"` + fake.URL + `",` + config + `}`),
+			Secret: func(_ context.Context, name string) (string, error) {
+				return map[string]string{gh.SecretToken: "tok", gh.SecretBotPrivateKey: pemText}[name], nil
+			}})
+		res, err := issuesProbe(t, gh.Probes{}).Run(ctx, map[string]string{"repo": "acme/web", "connection": "code"})
+		if b, _ := json.Marshal(res.Output); err != nil || string(b) != want {
+			t.Errorf("with %s: %s %v, want %s", config, b, err, want)
+		}
 	}
 }

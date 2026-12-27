@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -43,6 +44,9 @@ type issueReader interface {
 	// another follows.
 	openIssues(ctx context.Context, repo string, n int) ([]rawIssue, bool, error)
 	permission(ctx context.Context, repo, login string) (string, error)
+	// writer is the bot login the connection's own issues are opened by, "" when
+	// it has none.
+	writer(ctx context.Context, repo string) string
 }
 
 func (p Probes) issues(ctx context.Context, args map[string]string) (extension.ProbeResult, error) {
@@ -83,6 +87,7 @@ func countIssues(ctx context.Context, from issueReader, repo string, labels Labe
 	s := Settings{Authors: DefaultAdmitAuthors}
 	var out probedIssues
 	permissions := map[string]string{}
+	writer := sync.OnceValue(func() string { return from.writer(cx, repo) })
 	for n := 1; ; n++ {
 		if n > maxProbeIssuePages {
 			out.Truncated = true
@@ -113,7 +118,9 @@ func countIssues(ctx context.Context, from issueReader, repo string, labels Labe
 				out.LeftForLabels++
 				continue
 			}
-			if s.issueRefusal(labels, issue) != "" && issue.Author != "" && issue.AuthorType != "Bot" {
+			if issue.AuthorType == "Bot" {
+				issue.ByConnection = namesLogin([]string{issue.Author}, writer())
+			} else if s.issueRefusal(labels, issue) != "" && issue.Author != "" {
 				// GitHub may show a member whose membership is private as a
 				// CONTRIBUTOR, so, as the daemon does, ask what they may do. A
 				// read that fails admits nobody.
@@ -159,6 +166,14 @@ func (r connectionIssues) permission(ctx context.Context, repo, login string) (s
 	return r.c.CollaboratorPermission(ctx, repo, login)
 }
 
+func (r connectionIssues) writer(ctx context.Context, repo string) string {
+	login, err := r.c.WriterBot(ctx, repo)
+	if err != nil {
+		return ""
+	}
+	return login
+}
+
 // ghIssues reads through gh.
 type ghIssues struct{ p Probes }
 
@@ -186,11 +201,14 @@ func (r ghIssues) permission(ctx context.Context, repo, login string) (string, e
 	return out.Permission, err
 }
 
+// gh signs in as a person, so nothing opens issues as a bot of its own.
+func (ghIssues) writer(context.Context, string) string { return "" }
+
 // issuesProbe is `github.issues`.
 func (p Probes) issuesProbe() extension.SetupProbe {
 	defaults := DefaultLabels()
 	left := append(slices.Clone(defaults.Skip), defaults.Scheduled, defaults.Claimed)
-	return extension.SetupProbe{Name: "issues", Summary: "how many of a repository's open issues a new scope would pick up at its first start, through gh or a named connection: open is all of them; left_for_labels carry " + strings.Join(left, ", ") + ", or lack the label require names; left_for_author were opened by someone who isn't the repository's owner, a member or a collaborator; picked_up is the rest. truncated means the count stopped early, so there may be more. Counts alone, no titles",
+	return extension.SetupProbe{Name: "issues", Summary: "how many of a repository's open issues a new scope would pick up at its first start, through gh or a named connection: open is all of them; left_for_labels carry " + strings.Join(left, ", ") + ", or lack the label require names; left_for_author were opened by someone who isn't the repository's owner, a member, a collaborator or the connection's own bot; picked_up is the rest. truncated means the count stopped early, so there may be more. Counts alone, no titles",
 		Args: []extension.ProbeArg{{Name: "repo", Summary: "owner/name", Required: true},
 			{Name: "require", Summary: "count as picked up only the issues that carry this label, as init github's --require LABEL would"}, connectionArg}, Run: p.issues}
 }
