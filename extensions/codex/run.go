@@ -45,6 +45,9 @@ type run struct {
 	offset   int64
 	partial  []byte
 	away     time.Time
+
+	// render words what is injected (extension.RunRequest.Render).
+	render extension.RenderFunc
 }
 
 // watch reads what codex has written since it last looked: whether the provider
@@ -568,7 +571,7 @@ func (rn *run) had(turn turnRecord, p parsed, thread string, ok bool) (given boo
 	for _, digest := range p.FollowUp {
 		told[digest] = true
 	}
-	if !messageSaved(turn.CodexHome, thread, messageDigest(interjection(rn.delivered(told)))) {
+	if !messageSaved(turn.CodexHome, thread, messageDigest(interjection(rn.told(told)))) {
 		consumed = slices.DeleteFunc(consumed, func(ev domain.Event) bool { return told[eventDigest(ev.ID)] })
 	}
 	return true, consumed

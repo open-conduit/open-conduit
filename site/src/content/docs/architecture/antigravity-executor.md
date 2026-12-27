@@ -190,8 +190,6 @@ The executor doesn't pass on the commands the host would allow without asking, s
 
 ## Limitations
 
-- **Plainer inputs.**
-  Events are shown by a generic renderer, without the reply hints Claude Code gets from the extension that owns them.
 - **No attach.**
   `open-conduit work attach` can't take over an Antigravity conversation.
 - **Usage limits are recognised by their words**, which come from the CLI itself and haven't been seen on a real account.

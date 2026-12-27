@@ -116,8 +116,6 @@ type Options struct {
 	ToolbeltDir string
 	// Environ supplies the process baseline before sanitization (os.Environ).
 	Environ func() []string
-	// Render turns input Events into prompt markdown (default RenderEvents).
-	Render Renderer
 	// PluginDir is the default --plugin-dir (the host-prepared playbook
 	// plugin) for bindings that set no plugin_dir and use a playbook.
 	PluginDir string
@@ -206,9 +204,6 @@ func (e *Executor) Open(o Options) error {
 			o.Command = "open-conduit"
 		}
 	}
-	if o.Render == nil {
-		o.Render = RenderEvents
-	}
 	if o.Grace <= 0 {
 		o.Grace = 10 * time.Second
 	}
@@ -282,7 +277,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 			return nil, extension.ErrNotAdoptable
 		}
 		found.epoch, found.attempt, found.leaseOwner = epoch, r.Execution.Attempt, r.Execution.Lease.Owner
-		found.answered = r.Answered
+		found.answered, found.render = r.Answered, withTasks(r.Render)
 		return e.reattach(ctx, r, state, found, true)
 	}
 	if current, err := readLease(found.records); err != nil || current > epoch {
@@ -299,7 +294,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 	}
 	rn.mu.Lock()
 	rn.epoch, rn.attempt, rn.leaseOwner = epoch, r.Execution.Attempt, r.Execution.Lease.Owner
-	rn.answered = r.Answered
+	rn.answered, rn.render = r.Answered, withTasks(r.Render)
 	rn.mu.Unlock()
 	e.mu.Unlock()
 	// adopt re-acknowledges the identical metadata under the new lease (the
@@ -535,7 +530,10 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 		// delivered.
 		return fmt.Errorf("%w: %w", ErrNotAccepting, ErrUnknownExecution)
 	}
-	return rn.send(ctx, ev, interjection(e.o.Render, ev))
+	rn.mu.Lock()
+	own := rn.render
+	rn.mu.Unlock()
+	return rn.send(ctx, ev, interjection(ctx, own, ev))
 }
 
 // TakenIn implements extension.IntakeExecutor: the injected

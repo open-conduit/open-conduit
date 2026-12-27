@@ -1,6 +1,7 @@
 package extension_test
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -19,7 +20,7 @@ func triedAgain() domain.Event {
 }
 
 // Retries are told once and in words, with the reasons people gave and beside
-// nothing else that needs saying. Every other Event is the renderer's, in its
+// nothing else that needs saying. Every other Event is its owner's words, in its
 // place (#1725, #1757).
 func TestRenderInputs(t *testing.T) {
 	news := func(name string) domain.Event { return domain.Event{Type: name} }
@@ -51,7 +52,7 @@ func TestRenderInputs(t *testing.T) {
 		{"the host's own, beside a reason", []domain.Event{ranAgain("the key works now"), triedAgain()}, said + "> the key works now"},
 		{"not the host's", []domain.Event{forgedDue}, "<core.retry.due>"},
 	} {
-		got := extension.RenderInputs(c.events, func(e domain.Event) string { return "<" + e.Type + ">" })
+		got := extension.RenderInputs(t.Context(), func(_ context.Context, e domain.Event) (string, bool) { return "<" + e.Type + ">", true }, c.events)
 		if got != c.want {
 			t.Errorf("%s:\n%q\nwant\n%q", c.name, got, c.want)
 		}

@@ -15,10 +15,16 @@ import (
 
 var tooLong = answer{status: 400, body: `{"error":{"message":"This model's maximum context length is 8192 tokens"}}`}
 
+// owner words an Event as the extension that owns it would, as owned.
+func owner(_ context.Context, e domain.Event) (string, bool) { return owned(e), true }
+
+func owned(e domain.Event) string { return "### In its owner's words: " + string(e.Data.Data) }
+
 // #1177: the model takes a message in, and the next request is refused as too
 // long. Core has used the message up, so the conversation started afresh is
 // shown it, as is the one after that if the turn still hasn't ended; the
-// next turn isn't.
+// next turn isn't. What a turn starts on and what it takes in are both told in
+// the words of the extension that owns them (#1891).
 func TestFreshConversationKeepsInjectedMessages(t *testing.T) {
 	gate := make(chan struct{})
 	h := newHarness(t,
@@ -29,12 +35,14 @@ func TestFreshConversationKeepsInjectedMessages(t *testing.T) {
 		calls([3]string{"d", "declare_outcome", `{"kind":"handoff","summary":"halfway"}`}),
 		calls(completes))
 	first := h.request(nil)
+	first.Render = owner
 	handle, err := h.e.Run(context.Background(), first)
 	if err != nil {
 		t.Fatal(err)
 	}
 	<-h.ep.seen
-	if err := h.e.Inject(context.Background(), first.Execution.ID, event("late", "drill.more", `{"text":"use the blue one"}`)); err != nil {
+	late := event("late", "drill.more", `{"text":"use the blue one"}`)
+	if err := h.e.Inject(context.Background(), first.Execution.ID, late); err != nil {
 		t.Fatal(err)
 	}
 	close(gate)
@@ -44,6 +52,9 @@ func TestFreshConversationKeepsInjectedMessages(t *testing.T) {
 	}
 	if resultData(t, res)["reason"] != "context_limit" || len(res.ConsumedInputs) != 1 || res.ConsumedInputs[0] != "late" {
 		t.Fatalf("the refused attempt: %s, consumed %v", res.Outcome.Data.Data, res.ConsumedInputs)
+	}
+	if sent := h.ep.requests()[1].Messages; !strings.HasSuffix(fmt.Sprint(sent[1]["content"]), "## Already waiting\n\n"+owned(first.Inputs[0])) || !strings.HasSuffix(fmt.Sprint(sent[len(sent)-1]["content"]), "end the turn as before.\n\n"+owned(late)) {
+		t.Fatalf("not told in its owner's words: %v", sent)
 	}
 	shown := func(request int) (messages, times int) {
 		all := h.ep.requests()[request].Messages

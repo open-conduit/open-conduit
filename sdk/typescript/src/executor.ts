@@ -379,6 +379,14 @@ export interface AttemptRequest<C = unknown> {
    * rejects, and calling it again changes nothing.
    */
   answered(): Promise<void>;
+  /**
+   * An Event in the words of the extension that owns its family
+   * (event.render_owned), undefined when none has any for it or the host
+   * couldn't be asked. An executor that shows Events to an agent asks this
+   * before it words one itself, for its inputs and for what is injected later:
+   * only the owner knows to say who wrote a message, or how to open its file.
+   */
+  render(event: Event): Promise<string | undefined>;
   /** The binding's resource provider, when it declares one. */
   resources?: ResourceBroker;
   /** The binding's process sandbox, when it names one (capability sandbox). */
@@ -1173,6 +1181,7 @@ export function executorHandler<S extends Type<unknown>>(
           .call("execution.answered", { run_id: run }, anything)
           .catch(() => undefined);
       },
+      render: (event) => ctx.host.renderOwned(event).catch(() => undefined),
       ...(req.context.resources ? { resources: broker(ctx.host, run) } : {}),
       ...(req.context.sandbox && c.sandbox
         ? { sandbox: sandboxBroker(ctx.host, run) }

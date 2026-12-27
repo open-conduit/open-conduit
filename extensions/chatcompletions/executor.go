@@ -575,7 +575,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 	if th.Open && len(th.Messages) > 0 && !th.Oversize {
 		s.d.Kind = kindContinue
 	} else {
-		if err := e.begin(th, s, cfg, r); err != nil {
+		if err := e.begin(ctx, th, s, cfg, r); err != nil {
 			return s.fail(rn, reasonConfig, err.Error(), nil, true)
 		}
 		// The turn's message is the last, whether it carries the
@@ -620,7 +620,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		}
 		switch last := th.Messages[len(th.Messages)-1]; {
 		case len(fresh) > 0:
-			th.Messages = append(th.Messages, Message{Role: "user", Content: interjection(fresh)})
+			th.Messages = append(th.Messages, Message{Role: "user", Content: interjection(ctx, r.Render, fresh)})
 		case len(retries) > 0 && last.Role == "assistant":
 			// The model spoke last, so it needs something to answer.
 			th.Messages = append(th.Messages, Message{Role: "user", Content: extension.RetryNote(retries...)})
@@ -631,7 +631,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 	}
 
 	for round := 0; ; round++ {
-		folded := e.fold(rn, th)
+		folded := e.fold(ctx, r.Render, rn, th)
 		if len(folded) > 0 || unsaved != nil {
 			if err := save(); err != nil {
 				return notSaved()
@@ -733,7 +733,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 // begin starts a turn: a Work's first, a fresh conversation from the last
 // turn's note when the last one grew too large, or one more on the events
 // since.
-func (e *Executor) begin(th *thread, s *attemptState, cfg Config, r extension.RunRequest) error {
+func (e *Executor) begin(ctx context.Context, th *thread, s *attemptState, cfg Config, r extension.RunRequest) error {
 	kind, note := kindEvents, th.Note
 	switch {
 	case len(th.Messages) == 0:
@@ -770,7 +770,7 @@ func (e *Executor) begin(th *thread, s *attemptState, cfg Config, r extension.Ru
 	} else {
 		th.Taken = nil
 	}
-	args, b := body(kind, expand(cfg.Args, r.Work), note, RenderEvents(ins))
+	args, b := body(kind, expand(cfg.Args, r.Work), note, extension.RenderInputs(ctx, r.Render, ins))
 	if kind == kindStart || kind == kindHandoff {
 		th.restart()
 	}
@@ -880,7 +880,7 @@ func (e *Executor) finishCalls(ctx context.Context, tb Toolbelt, ts toolset, th 
 // fold moves what was injected since the last request into the
 // conversation, after the last reply's tool results, and returns the
 // Events folded.
-func (e *Executor) fold(rn *run, th *thread) []domain.ID {
+func (e *Executor) fold(ctx context.Context, own extension.RenderFunc, rn *run, th *thread) []domain.ID {
 	rn.mu.Lock()
 	pending := rn.inbox[rn.folded:]
 	rn.folded = len(rn.inbox)
@@ -896,7 +896,7 @@ func (e *Executor) fold(rn *run, th *thread) []domain.ID {
 		th.Presented = append(th.Presented, ev.ID)
 	}
 	if len(fresh) > 0 {
-		th.Messages = append(th.Messages, Message{Role: "user", Content: interjection(fresh)})
+		th.Messages = append(th.Messages, Message{Role: "user", Content: interjection(ctx, own, fresh)})
 		th.Taken = append(th.Taken, fresh...)
 	}
 	return ids

@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,8 +57,8 @@ func prompt(playbookText, args, body string) string {
 
 // interjection is the message for Events injected while a turn ran,
 // folded in between rounds.
-func interjection(events []domain.Event) string {
-	return "## Arrived during this turn\n\nThis came in while you were working. Take it into account now, as you would the events at the start of a turn, then carry on and end the turn as before.\n\n" + RenderEvents(events)
+func interjection(ctx context.Context, own extension.RenderFunc, events []domain.Event) string {
+	return "## Arrived during this turn\n\nThis came in while you were working. Take it into account now, as you would the events at the start of a turn, then carry on and end the turn as before.\n\n" + extension.RenderInputs(ctx, own, events)
 }
 
 // readPlaybook reads <pluginDir>/skills/<playbook>/SKILL.md without its
@@ -81,11 +82,6 @@ func stripFrontmatter(text string) string {
 		}
 	}
 	return strings.TrimSpace(text)
-}
-
-// RenderEvents is the generic renderer, which knows no service schema.
-func RenderEvents(events []domain.Event) string {
-	return extension.RenderInputs(events, extension.RenderEvent)
 }
 
 func truncate(s string, n int) string {

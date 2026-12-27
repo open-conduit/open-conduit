@@ -425,7 +425,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	if thread == "" {
 		inputs = extension.MergeInputs(inputs, rec.Taken)
 	}
-	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(inputs))
+	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, extension.RenderInputs(ctx, r.Render, inputs))
 	note := unansweredNote(rec.Unanswered)
 	if note == "" && thread != "" {
 		note = cutOffNote(rec.Taken, inputs)
@@ -528,7 +528,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	if err = cmd.Start(); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not start the Antigravity CLI")
 	}
-	rn.pid, rn.done, rn.answered = cmd.Process.Pid, make(chan struct{}), r.Answered
+	rn.pid, rn.done, rn.answered, rn.render = cmd.Process.Pid, make(chan struct{}), r.Answered, r.Render
 	_ = writeJSON(filepath.Join(rn.records, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
 	go func() {
 		state, _ := cmd.Process.Wait()
@@ -749,7 +749,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		if r.Context.Container == nil || !errors.Is(err, os.ErrNotExist) || meta.Turn == nil {
 			return nil, extension.ErrNotAdoptable
 		}
-		found.epoch, found.answered = epoch, r.Answered
+		found.epoch, found.answered, found.render = epoch, r.Answered, r.Render
 		return e.reattach(ctx, r, state, found, meta, true)
 	}
 	if current, err := readLease(found.records); err != nil || current > epoch {
@@ -765,7 +765,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		rn = found
 	}
 	rn.mu.Lock()
-	rn.epoch, rn.answered = epoch, r.Answered
+	rn.epoch, rn.answered, rn.render = epoch, r.Answered, r.Render
 	rn.mu.Unlock()
 	e.mu.Unlock()
 	// adopt re-acknowledges the identical metadata under the new lease (the

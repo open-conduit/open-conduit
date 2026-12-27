@@ -560,22 +560,33 @@ func TestStateSweeperConformance(t *testing.T) {
 	})
 }
 
+// owner words an Event as the extension that owns it would.
+func owner(_ context.Context, e domain.Event) (string, bool) {
+	return "### In its owner's words: " + string(e.Data.Data), true
+}
+
 // TestInjectConformance: an Event injected while the first turn runs is taken
 // in by a follow-up turn on the same conversation, in the same segment, and
-// proved consumed.
+// proved consumed. Both turns are told their Events in the words of the extension
+// that owns them (#1891).
 func TestInjectConformance(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	barrier := filepath.Join(f.fake, "go")
 	conformance.RunInjectExecutor(t, func() conformance.InjectFixture {
-		return conformance.InjectFixture{Executor: f.executor(), Request: request("work-i", "exec-i", f.config(nil, map[string]string{"FAKE_BARRIER": barrier})),
+		r := request("work-i", "exec-i", f.config(nil, map[string]string{"FAKE_BARRIER": barrier}), domain.Event{ID: "first", Type: "x.note", Data: domain.Payload{Data: []byte(`{"body":"first"}`)}})
+		r.Render = owner
+		return conformance.InjectFixture{Executor: f.executor(), Request: r,
 			Ready:  func() error { return waitFile(filepath.Join(f.fake, "started-1")) },
 			Finish: func() error { return os.WriteFile(barrier, nil, 0o600) }}
 	})
 	if follow := f.read("call-2"); resumes(follow) != "conversation-1" {
 		t.Fatalf("follow-up turn:\n%s", follow)
 	}
-	if in := f.read("stdin-2"); !strings.Contains(in, "## Arrived during this turn") || !strings.Contains(in, "also this") {
+	if in := f.read("stdin-1"); !strings.HasSuffix(in, "## Already waiting\n\n### In its owner's words: {\"body\":\"first\"}") {
+		t.Fatalf("first message:\n%s", in)
+	}
+	if in := f.read("stdin-2"); !strings.HasPrefix(in, "## Arrived during this turn") || !strings.Contains(in, "\n\n### In its owner's words: {") || !strings.Contains(in, "also this") {
 		t.Fatalf("follow-up message:\n%s", in)
 	}
 	if _, err := os.Stat(filepath.Join(f.fake, "call-3")); err == nil {
@@ -973,48 +984,3 @@ func (s *memoryArtifacts) Open(_ context.Context, ref storage.ArtifactRef) (io.R
 	return io.NopCloser(bytes.NewReader(b)), nil
 }
 func (s *memoryArtifacts) Delete(context.Context, storage.ArtifactRef) error { return nil }
-
-// A turn cut off at its time limit is told so in the next turn's prompt
-// (#564); another core Event is not.
-func TestRenderTurnLimit(t *testing.T) {
-	e := domain.Event{Type: "core.execution.timeout", Data: domain.Payload{Schema: "core.execution.timeout.v1", Data: []byte(`{"TimeoutSeconds":1800}`)}}
-	if got := antigravity.RenderEvents([]domain.Event{e}); !strings.HasPrefix(got, "### Your last turn ended at its time limit") || !strings.Contains(got, "30 minutes") {
-		t.Fatalf("turn limit rendered as %q", got)
-	}
-	if got := antigravity.RenderEvents([]domain.Event{{Type: "chat.message"}}); strings.Contains(got, "time limit") {
-		t.Fatalf("another Event rendered as a turn limit: %q", got)
-	}
-}
-
-// An Event whose payload has no body or text shows the rest of its data, not
-// the heading alone (#574); the common fields the heading shows are not
-// repeated, and those it can't show are kept.
-func TestRenderUnknownPayload(t *testing.T) {
-	e := domain.Event{Type: "chat.message", Data: domain.Payload{Schema: "chat.v1", Data: []byte(`{"message": "ship it & tell <me>", "author": "sam"}`)}}
-	if got := antigravity.RenderEvents([]domain.Event{e}); got != "### chat.message by sam\n\n{\"message\":\"ship it & tell <me>\"}" {
-		t.Fatalf("rendered as %q", got)
-	}
-	kept := domain.Event{Type: "chat.message", Data: domain.Payload{Data: []byte(`{"body": {"md": "hi"}, "line": 12}`)}}
-	if got := antigravity.RenderEvents([]domain.Event{kept}); got != "### chat.message\n\n{\"body\":{\"md\":\"hi\"},\"line\":12}" {
-		t.Fatalf("common fields the heading can't word rendered as %q", got)
-	}
-	if got := antigravity.RenderEvents([]domain.Event{{Type: "chat.message"}}); got != "### chat.message" {
-		t.Fatalf("an empty payload rendered as %q", got)
-	}
-}
-
-// What an agent asked to have made is told in words, not as its payload.
-func TestRenderResourceSettled(t *testing.T) {
-	got := antigravity.RenderEvents([]domain.Event{{Type: domain.TypeResourceSettled, Data: domain.Payload{Schema: domain.SchemaResourceSettled, Data: []byte(`{"resource":"db","access":"connect","state":"ready"}`)}}})
-	if !strings.Contains(got, "Your resource `db` is ready") || strings.Contains(got, "{") {
-		t.Errorf("rendered as %q", got)
-	}
-}
-
-// An agent is told in words that an event for its Work never reached it.
-func TestRenderInputFailed(t *testing.T) {
-	got := antigravity.RenderEvents([]domain.Event{{Type: domain.TypeInputFailed, Source: domain.LineageSource, Data: domain.Payload{Schema: domain.SchemaInputFailed, Data: []byte(`{"type":"core.work.child.ended","sequence":12,"reason":"handler_failed"}`)}}})
-	if !strings.Contains(got, "An event didn't reach you: `core.work.child.ended`") || strings.Contains(got, "{") {
-		t.Errorf("rendered as %q", got)
-	}
-}
