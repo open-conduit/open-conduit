@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -285,6 +286,44 @@ func TestInlineKeysAndOtherAlgorithms(t *testing.T) {
 	}
 	if f.idp.fetches.Load() != 0 {
 		t.Error("fetched keys despite inline keys")
+	}
+}
+
+// An EC key is usable only when its coordinates are a point on its curve.
+func TestECKeyOnItsCurve(t *testing.T) {
+	for crv, curve := range map[string]elliptic.Curve{"P-256": elliptic.P256(), "P-384": elliptic.P384(), "P-521": elliptic.P521()} {
+		k, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		point, err := k.PublicKey.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := (len(point) - 1) / 2
+		parse := func(x, y []byte) ([]jwk, error) {
+			raw, _ := json.Marshal(map[string]any{"keys": []map[string]string{{"kty": "EC", "crv": crv, "x": enc(x), "y": enc(y)}}})
+			return parseJWKS(raw)
+		}
+		x, y := point[1:1+size], point[1+size:]
+		if keys, err := parse(x, y); err != nil || len(keys) != 1 || !k.PublicKey.Equal(keys[0].Key) {
+			t.Errorf("%s: %v %v", crv, keys, err)
+		}
+		off := bytes.Clone(y)
+		off[size-1] ^= 1
+		for name, bad := range map[string][2][]byte{
+			"off the curve":     {x, off},
+			"swapped":           {y, x},
+			"zero":              {make([]byte, size), make([]byte, size)},
+			"a short x":         {x[1:], y},
+			"past the field":    {bytes.Repeat([]byte{0xff}, size), y},
+			"no y at all":       {x, nil},
+			"one long, one not": {append([]byte{0}, x...), y},
+		} {
+			if keys, err := parse(bad[0], bad[1]); err == nil {
+				t.Errorf("%s: took a key with coordinates %s: %v", crv, name, keys)
+			}
+		}
 	}
 }
 

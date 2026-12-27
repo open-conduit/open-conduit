@@ -1,0 +1,49 @@
+# Weekly pull requests for newer dependencies. Minor and patch versions come
+# in one for each ecosystem, across its directories; a major version comes on
+# its own, since it is the one likely to need a change here.
+#
+# The prefix is written out whole, rather than as "chore" with include:
+# scope, because that would say chore(deps-dev) for a development dependency.
+# Either passes commitlint, and neither cuts a release.
+#
+# protocol/examples is left out: each example has a lockfile of its own.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories:
+      - /
+      - /tools
+      - /prototypes/transport
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      go:
+        update-types: [minor, patch]
+  - package-ecosystem: npm
+    directories:
+      - /site
+      - /tools/release
+      - /sdk/typescript
+      - /sdk/management
+      - /internal/web/app
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      npm:
+        update-types: [minor, patch]
+  # The root covers .github/workflows.
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      actions:
+        update-types: [minor, patch]

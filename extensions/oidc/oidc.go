@@ -19,7 +19,6 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -451,11 +450,12 @@ func parseJWKS(raw json.RawMessage) ([]jwk, error) {
 			if !ok || err1 != nil || err2 != nil || len(x) != c.size || len(y) != c.size {
 				continue
 			}
-			// crypto/ecdh refuses a point that is not on the curve.
-			if _, err := c.ecdh.NewPublicKey(append(append([]byte{4}, x...), y...)); err != nil {
+			// It refuses a point that is not on the curve.
+			pub, err := ecdsa.ParseUncompressedPublicKey(c.curve, append(append([]byte{4}, x...), y...))
+			if err != nil {
 				continue
 			}
-			key = &ecdsa.PublicKey{Curve: c.curve, X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
+			key = pub
 		case "OKP":
 			x, err := b64(k.X)
 			if k.Crv != "Ed25519" || err != nil || len(x) != ed25519.PublicKeySize {
@@ -476,12 +476,11 @@ func parseJWKS(raw json.RawMessage) ([]jwk, error) {
 // ecCurves are the EC curves a key may be on, with their coordinate size.
 var ecCurves = map[string]struct {
 	curve elliptic.Curve
-	ecdh  ecdh.Curve
 	size  int
 }{
-	"P-256": {elliptic.P256(), ecdh.P256(), 32},
-	"P-384": {elliptic.P384(), ecdh.P384(), 48},
-	"P-521": {elliptic.P521(), ecdh.P521(), 66},
+	"P-256": {elliptic.P256(), 32},
+	"P-384": {elliptic.P384(), 48},
+	"P-521": {elliptic.P521(), 66},
 }
 
 func b64(s string) ([]byte, error) {

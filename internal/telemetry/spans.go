@@ -70,7 +70,7 @@ func values(kvs []attribute.KeyValue) map[string]observability.AttributeValue {
 			f := kv.Value.AsFloat64()
 			v.Double = &f
 		default:
-			s := kv.Value.Emit()
+			s := kv.Value.String()
 			v.String = &s
 		}
 		out[string(kv.Key)] = v

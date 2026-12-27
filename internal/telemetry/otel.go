@@ -217,10 +217,8 @@ func (x *OTel) one(ctx context.Context, r observability.Record) {
 	lr.SetSeverity(severity(r))
 	lr.SetSeverityText(severity(r).String())
 	lr.SetEventName(r.Name)
-	lr.SetBody(otellog.StringValue(r.Name))
-	for _, a := range attrs {
-		lr.AddAttributes(otellog.KeyValueFromAttribute(a))
-	}
+	lr.SetBody(attribute.StringValue(r.Name))
+	lr.AddAttributes(attrs...)
 	x.logger.Emit(spanCtx, lr)
 
 	metricAttrs := []attribute.KeyValue{attribute.String("record", r.Name)}

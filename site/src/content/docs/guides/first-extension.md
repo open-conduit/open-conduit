@@ -5,7 +5,7 @@ description: In about 30 minutes, write a weather extension that agents can call
 
 This tutorial builds a small extension package from nothing: `weather`, which gives agents a forecast for a city by asking a weather service. On the way you write a toolbelt operation, test it on its own and inside a real daemon, check the package and install it. It takes about 30 minutes.
 
-You need [Go](https://go.dev/dl/) 1.24.2 or later and Make. For the last step you also need Open Conduit installed and set up with a GitHub repository, as in the [quick start](/open-conduit/start/quick-start/); the earlier steps don't need a daemon at all.
+You need [Go](https://go.dev/dl/) 1.26.0 or later and Make. For the last step you also need Open Conduit installed and set up with a GitHub repository, as in the [quick start](/open-conduit/start/quick-start/); the earlier steps don't need a daemon at all.
 
 ## The words you'll meet
 

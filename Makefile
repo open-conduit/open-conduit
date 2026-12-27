@@ -57,20 +57,13 @@ vet:
 
 # staticcheck with the checks staticcheck.conf selects. It is pinned with a
 # go tool directive in tools/go.mod, a module of its own so staticcheck's
-# dependencies and its Go 1.26 minimum stay out of go.mod; Go fetches it
-# into the module cache like any other module, so nothing is installed.
-# Under an older Go (GOTOOLCHAIN=go1.24.2 make check, the minimum-toolchain
-# run) it says so and skips: its findings don't depend on the toolchain, and
-# CI lints with the current stable Go.
+# dependencies stay out of go.mod; Go fetches it into the module cache like
+# any other module, so nothing is installed.
 STATICCHECK = $(GO) tool -modfile=tools/go.mod staticcheck
-STATICCHECK_GO = 1.26
 lint:
-	@scripts/require-tool.sh $(GO) 'staticcheck needs it to build' $(STATICCHECK_GO) 2>/dev/null || \
-		{ echo "lint skipped: staticcheck needs Go $(STATICCHECK_GO) or later, this is $$($(GO) env GOVERSION)"; exit 0; }; \
-		set -ex; \
-		$(STATICCHECK) ./...; \
-		$(STATICCHECK) -tags faultinject ./internal/bootstrap ./cmd/open-conduit; \
-		$(STATICCHECK) -tags loadtest ./integration
+	$(STATICCHECK) ./...
+	$(STATICCHECK) -tags faultinject ./internal/bootstrap ./cmd/open-conduit
+	$(STATICCHECK) -tags loadtest ./integration
 
 test: test-unit test-rerun test-integration
 
