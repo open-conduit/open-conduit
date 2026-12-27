@@ -3,7 +3,6 @@ package runtime
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"time"
 
@@ -100,12 +99,12 @@ func recordUsageInTx(tx storage.Tx, state *AttemptState, stored AttemptState, fo
 		return err
 	}
 	state.UsageRecords++
-	delivery := fmt.Sprintf("usage/%s/%d", state.ExecutionID, state.UsageRecords)
+	delivery := usageDelivery(state.ExecutionID, state.UsageRecords)
 	cause := state.CausalTriggerID
 	if cause == "" {
 		cause = state.CurrentTriggerID
 	}
-	e := domain.Event{ID: domain.ID("usage-event/" + identity(delivery)), Type: domain.TypeExecutionUsage, Source: "core.execution", DeliveryID: delivery, CausationID: cause, OccurredAt: at, ReceivedAt: at, Data: domain.Payload{Schema: domain.SchemaExecutionUsage, Data: data}}
+	e := domain.Event{ID: domain.ID("usage-event/" + identity(delivery)), Type: domain.TypeExecutionUsage, Source: usageSource, DeliveryID: delivery, CausationID: cause, OccurredAt: at, ReceivedAt: at, Data: domain.Payload{Schema: domain.SchemaExecutionUsage, Data: data}}
 	_, _, err = AcceptInTx(tx, scope, e)
 	return err
 }

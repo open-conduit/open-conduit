@@ -73,6 +73,14 @@ const AcquireResource = "resource.acquire"
 // RefreshResource is.
 const ReadPlanUsage = "plan.usage"
 
+// ReadUsageReport is the operation an execution asks what turns used over some
+// days with, in the scopes it may read, and ReadWorkUsage the one it asks what
+// each turn of one Work used with. They are served as RefreshResource is.
+const (
+	ReadUsageReport = "usage.report"
+	ReadWorkUsage   = "usage.work"
+)
+
 // BuiltinOperation reports whether name is one of the toolbelt's builtin
 // operations, which no extension may declare and no gate decides on.
 func BuiltinOperation(name string) bool {

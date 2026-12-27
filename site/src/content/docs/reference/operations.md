@@ -119,6 +119,33 @@ See how much of each plan your project's agents run on is used, and when it rese
 
 Takes no input.
 
+## Usage operations
+
+Served by the host itself, for an agent that looks into what turns cost. They cover the agent's own scope and those in `read_scopes`, and give figures and IDs, never a transcript's text. A list grants them by name, and they are called through `call`.
+
+### `usage.report`
+
+See what your project's agents used over some days: tokens and cost by model and binding, and the Work and runs that cost the most.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `by_day` | boolean |  | also give each day's use, by scope, binding and model |
+| `from` | string |  | the first day, YYYY-MM-DD in UTC; default 29 days before to |
+| `scope` | string |  | only this scope, by its ID: your own or one you may read; default all of them |
+| `to` | string |  | the last day, YYYY-MM-DD in UTC; default today |
+| `top` | integer |  | how much of the dearest Work, and how many of the dearest runs, to list, 1 to 15; default 10 |
+
+### `usage.work`
+
+See what one piece of Work used, run by run and turn by turn: tokens, cost, model, what woke each turn and how each run ended.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `from` | string |  | the first day, YYYY-MM-DD in UTC; default 29 days before to |
+| `run` | string |  | only this run of it, by its ID (run_id) |
+| `to` | string |  | the last day, YYYY-MM-DD in UTC; default today |
+| `work` | string | yes | the Work's ID, as usage.report gives it (work_id) |
+
 ## Toolsets
 
 The operations an extension's agents need for a role, granted together as `@<name>`. Each operation joined its toolset in the version shown; a toolset only gains operations. `open-conduit doctor` reports a list that names an earlier version's operations one by one, with the `config set` that grants the toolset instead.

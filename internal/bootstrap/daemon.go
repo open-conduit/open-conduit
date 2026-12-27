@@ -1063,6 +1063,9 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 	if err = belt.Register(extension.Registration{Version: extension.ContractVersion, Name: planTools, Operations: d.planOperations(c)}); err != nil {
 		return nil, err
 	}
+	if err = belt.Register(extension.Registration{Version: extension.ContractVersion, Name: usageTools, Operations: d.usageOperations(c)}); err != nil {
+		return nil, err
+	}
 	if err = d.registerPackageTools(belt, s, composed); err != nil {
 		return nil, err
 	}
