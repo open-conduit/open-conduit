@@ -1,0 +1,326 @@
+package integration_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/domain"
+	sl "github.com/open-conduit/open-conduit/extensions/slack"
+	"github.com/open-conduit/open-conduit/extensions/slack/slacktest"
+)
+
+// TestTmp1903Build builds the daemon of the working tree into T_DAEMON.
+func TestTmp1903Build(t *testing.T) {
+	dir := os.Getenv("T_DAEMON")
+	if dir == "" {
+		t.Skip()
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := buildDaemonDir(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var tmpQuestions = []string{
+	"<@UBOT> what's the difference between a mutex and a semaphore?",
+	"<@UBOT> can you explain what an HTTP 429 means and what we should do when we get one?",
+	"<@UBOT> what time is 3pm in London in New York, in winter?",
+	"<@UBOT> how do I undo my last git commit but keep the changes?",
+	"<@UBOT> is it OK to store money amounts as floats?",
+	"<@UBOT> give me a one line regex for a UK postcode please",
+	"<@UBOT> what does idempotent mean? someone used it in a review",
+	"<@UBOT> suggest a short polite message to tell a customer their refund is delayed by two days",
+}
+
+// asText is a completion that calls slack_reply, with the reply as plain text.
+func asText(ans []byte, wait bool) ([]byte, bool) {
+	var c map[string]any
+	if json.Unmarshal(ans, &c) != nil {
+		return nil, false
+	}
+	choices, _ := c["choices"].([]any)
+	if len(choices) == 0 {
+		return nil, false
+	}
+	choice := choices[0].(map[string]any)
+	m, _ := choice["message"].(map[string]any)
+	calls, _ := m["tool_calls"].([]any)
+	for _, tc := range calls {
+		f, _ := tc.(map[string]any)["function"].(map[string]any)
+		var args struct {
+			Text string `json:"text"`
+		}
+		a, _ := f["arguments"].(string)
+		if f["name"] == "slack_reply" && json.Unmarshal([]byte(a), &args) == nil && args.Text != "" {
+			m["content"] = args.Text
+			delete(m, "tool_calls")
+			choice["finish_reason"] = "stop"
+			if wait {
+				m["tool_calls"] = []any{map[string]any{"id": tc.(map[string]any)["id"], "type": "function", "function": map[string]any{"name": "wait",
+					"arguments": `{"match":{"types":["slack.message.human"]},"timeout_seconds":604800,"description":"a reply in the thread"}`}}}
+				choice["finish_reason"] = "tool_calls"
+			}
+			b, _ := json.Marshal(c)
+			return b, true
+		}
+	}
+	return nil, false
+}
+
+// TestTmp1903 runs T_THREADS threads of T_MODEL through the slack-thread
+// playbook at T_UPSTREAM, two turns a thread, and records each request's body
+// (never its headers) and each turn's end in T_OUT. It sends nothing more once
+// T_CAP dollars are spent.
+//
+// T_FORCE makes the model write text instead of calling a tool, by sending one
+// request a turn with tool_choice none: "first", the turn's first request;
+// "after", the first once a reply is posted. With "answer", the first
+// slack_reply it calls in a turn reaches the daemon as plain text with the same
+// words, and with "beside" as that text with a call to wait. Everything else is the model's own choice.
+func TestTmp1903(t *testing.T) {
+	if os.Getenv("T_OUT") == "" {
+		t.Skip()
+	}
+	model, force := os.Getenv("T_MODEL"), os.Getenv("T_FORCE")
+	count, err := strconv.Atoi(os.Getenv("T_THREADS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit, err := strconv.ParseFloat(os.Getenv("T_CAP"), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var image []byte
+	if p := os.Getenv("T_IMAGE"); p != "" {
+		if image, err = os.ReadFile(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log, err := os.Create(os.Getenv("T_OUT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	note := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = log.Write(append(b, '\n'))
+	}
+
+	var mu sync.Mutex
+	spent, turn := 0.0, 1
+	var roots []string
+	asked := map[string]int{}   // the last turn each thread's agent made a request in
+	forced := map[string]bool{} // thread and turn whose text was forced
+	reminded := map[string]bool{}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body struct {
+			Messages []struct {
+				Role      string          `json:"role"`
+				Content   json.RawMessage `json:"content"`
+				ToolCalls []struct {
+					Function struct {
+						Name string `json:"name"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		if p := os.Getenv("T_RAW"); p != "" {
+			_ = os.WriteFile(p, raw, 0o600)
+		}
+		mu.Lock()
+		if spent >= limit {
+			mu.Unlock()
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = io.WriteString(w, `{"error":{"message":"the check's own spending cap"}}`)
+			return
+		}
+		thread := ""
+		for _, ts := range roots {
+			if bytes.Contains(raw, []byte(ts)) {
+				thread = ts
+			}
+		}
+		id := thread + "/" + strconv.Itoa(turn)
+		last := body.Messages[len(body.Messages)-1]
+		apply := false
+		switch force {
+		case "first":
+			apply = last.Role == "user"
+		case "after":
+			for i := len(body.Messages) - 1; i > 0 && last.Role == "tool"; i-- {
+				if m := body.Messages[i]; m.Role == "assistant" {
+					for _, tc := range m.ToolCalls {
+						apply = apply || tc.Function.Name == "slack_reply"
+					}
+					break
+				}
+			}
+		}
+		if last.Role == "user" && (bytes.Contains(last.Content, []byte("You replied without ending your turn")) || bytes.Contains(last.Content, []byte("Nobody has seen what you just wrote"))) {
+			reminded[id] = true
+		}
+		// What follows a reminder is what is measured, so it is left alone.
+		apply = apply && !forced[id] && !reminded[id]
+		if apply {
+			forced[id] = true
+		}
+		mu.Unlock()
+		send := raw
+		if apply {
+			var m map[string]json.RawMessage
+			_ = json.Unmarshal(raw, &m)
+			m["tool_choice"] = json.RawMessage(`"none"`)
+			send, _ = json.Marshal(m)
+		}
+		req, _ := http.NewRequestWithContext(r.Context(), r.Method, os.Getenv("T_UPSTREAM")+r.URL.Path, bytes.NewReader(send))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", r.Header.Get("Authorization"))
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer res.Body.Close()
+		ans, _ := io.ReadAll(res.Body)
+		var got struct {
+			Usage struct {
+				Cost float64 `json:"cost"`
+			} `json:"usage"`
+		}
+		_ = json.Unmarshal(ans, &got)
+		mu.Lock()
+		if (force == "answer" || force == "beside") && !forced[id] && !reminded[id] {
+			if text, ok := asText(ans, force == "beside"); ok {
+				ans, apply, forced[id] = text, true, true
+			}
+		}
+		spent += got.Usage.Cost
+		asked[thread] = turn
+		var kept []json.RawMessage
+		for _, m := range body.Messages {
+			if bytes.Contains(m.Content, []byte("data:image/")) {
+				m.Content = json.RawMessage(`"IMAGE"`)
+			}
+			b, _ := json.Marshal(m)
+			kept = append(kept, b)
+		}
+		note(map[string]any{"kind": "request", "thread": thread, "turn": turn, "forced": apply, "status": res.StatusCode, "cost": got.Usage.Cost, "messages": kept, "response": strings.TrimSpace(string(ans))})
+		mu.Unlock()
+		w.Header().Set("Content-Type", res.Header.Get("Content-Type"))
+		w.WriteHeader(res.StatusCode)
+		_, _ = w.Write(ans)
+	}))
+	defer proxy.Close()
+
+	fake := slacktest.New("T0TEAM", "xoxb-test")
+	defer fake.Close()
+	fake.AddAppToken("xapp-test")
+	fake.SetClock(time.Now().Add(-time.Minute))
+	t.Setenv("OC_TEST_SLACK_BOT_TOKEN", "xoxb-test")
+	t.Setenv("OC_TEST_SLACK_APP_TOKEN", "xapp-test")
+	const channel = "C0CHECK"
+	fake.Join(channel, "UBOB")
+	for i := range count {
+		q := tmpQuestions[i%len(tmpQuestions)]
+		if image != nil {
+			q = "<@UBOT> what does this screenshot say?"
+		}
+		ts := fake.Post(channel, "UALICE", q)
+		if image != nil {
+			fake.Attach(channel, ts, "shot.png", "image/png", image)
+		}
+		roots = append(roots, ts)
+	}
+
+	var cfg map[string]any
+	_ = json.Unmarshal(slackDaemonConfigWith(fake.URL, map[string]any{"claim_from": "all", "channels": []string{channel}}), &cfg)
+	cfg["settings"].(map[string]any)["concurrency"] = 20
+	scope := cfg["scopes"].([]any)[0].(map[string]any)
+	scope["secret_refs"] = map[string]any{"openrouter": "env:OPENROUTER_KEY"}
+	auth := scope["authorization"].(map[string]any)
+	ops := append(auth["operations"].([]any), sl.OpFile, "wait")
+	auth["operations"] = ops
+	scope["bindings"] = []any{map[string]any{"name": "check", "executor": "chat-completions", "requires": map[string]any{"toolbelt": "sdk"}, "operations": ops, "secret_names": []any{"openrouter"},
+		"config": map[string]any{"base_url": proxy.URL + "/v1", "model": model, "api_key_secret": "openrouter", "playbook": "slack-thread", "args": "{key}", "request": map[string]any{"usage": map[string]any{"include": true}}}}}
+	scope["routes"] = []any{map[string]any{"name": "check", "handler": "slack", "binding": "check", "active_policy": "queue", "config": map[string]any{"channels": []any{channel}}}}
+	raw, _ := json.Marshal(cfg)
+	d := newDrillOf(t, os.Getenv("T_DAEMON")+"/open-conduit")
+	if err := os.WriteFile(d.config, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.start("")
+	runs := func(ts string) (states []string, idle bool) {
+		page, err := d.c.Works(context.Background(), url.Values{"scope_id": {"support"}, "limit": {"100"}})
+		if err != nil {
+			return nil, false
+		}
+		idle = true
+		for _, w := range page.Items {
+			if b, _ := json.Marshal(w); !bytes.Contains(b, []byte(ts)) {
+				continue
+			}
+			var xs []client.Execution = d.executions(w.ID)
+			for _, x := range xs {
+				states = append(states, x.State)
+				idle = idle && (x.State == string(domain.ExecutionParked) || domain.ExecutionState(x.State).Terminal())
+			}
+		}
+		return states, idle
+	}
+	before := map[string]int{} // replies each thread had when the turn began
+	report := func(n int, patience time.Duration) {
+		ended := eventually(patience, func() bool {
+			for _, ts := range roots {
+				mu.Lock()
+				begun := asked[ts] == n
+				mu.Unlock()
+				if _, idle := runs(ts); !idle || !begun {
+					return false
+				}
+			}
+			return true
+		})
+		mu.Lock()
+		defer mu.Unlock()
+		for _, ts := range roots {
+			s, _ := runs(ts)
+			var said []string
+			for _, r := range fake.AgentReplies(channel, ts) {
+				said = append(said, r.Text)
+			}
+			note(map[string]any{"kind": "turn", "turn": n, "all_ended": ended, "thread": ts, "forced": forced[ts+"/"+strconv.Itoa(n)], "runs": s, "replies": said[before[ts]:], "spent": spent})
+			before[ts] = len(said)
+		}
+		turn = n + 1
+	}
+	report(1, 170*time.Second)
+	for i, ts := range roots {
+		q := "<@UBOT> thanks. Can you say that again in one short sentence I can forward?"
+		if image != nil {
+			q = "<@UBOT> thanks. Which reference was on it?"
+		} else if i%2 == 1 {
+			q = "<@UBOT> thanks. What is the most common mistake people make with that?"
+		}
+		next := fake.Reply(channel, ts, "UALICE", q)
+		if fake.SocketSend(fake.MessageEvent(channel, next)) == "" {
+			t.Error("no socket")
+		}
+	}
+	report(2, 170*time.Second)
+}
