@@ -105,7 +105,7 @@ func TestRunAgainIsToldInWords(t *testing.T) {
 		t.Helper()
 		run(t, e, request("work-r", execution, f.config(nil, nil), inputs...))
 		turns++
-		got := strings.TrimSpace(f.read("stdin-" + strconv.Itoa(turns)))
+		got := f.told("stdin-" + strconv.Itoa(turns))
 		if strings.Contains(got, "core.manual") || strings.Contains(got, "expected_revision") {
 			t.Errorf("%s was handed the raw event:\n%s", execution, got)
 		}
@@ -145,7 +145,7 @@ func TestAutomaticRetryIsToldInWords(t *testing.T) {
 		t.Helper()
 		run(t, e, request("work-r", execution, config, inputs...))
 		turns++
-		got := strings.TrimSpace(f.read("stdin-" + strconv.Itoa(turns)))
+		got := f.told("stdin-" + strconv.Itoa(turns))
 		if strings.Contains(got, "core.retry") || strings.Contains(got, "FailedExecutionID") || strings.Contains(got, "exec-failed") {
 			t.Errorf("%s was handed the raw event:\n%s", execution, got)
 		}

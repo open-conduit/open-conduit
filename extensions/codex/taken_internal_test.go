@@ -2,6 +2,8 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,7 +64,7 @@ func drivenSegment(t *testing.T, script string, events ...domain.Event) (*run, s
 	if err := os.WriteFile(codex, []byte("#!/bin/sh\nROOT='"+root+"' RUN='"+rn.dir+"'\n"+script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return rn, segmentSpec{Binary: codex, Schema: `{"type":"object"}`}
+	return rn, segmentSpec{Binary: codex}
 }
 
 // TestFollowUpTurnHasItsInputTakenIn (#1146): under either driver, an injected
@@ -114,7 +116,7 @@ func TestDriversAgree(t *testing.T) {
 	} {
 		for name, drive := range drivers {
 			t.Run(c.name+"/"+name, func(t *testing.T) {
-				rn, spec := drivenSegment(t, "cat > \"$ROOT/last-stdin\"\nfor a in \"$@\"; do [ \"$p\" = --output-schema ] && cat \"$a\" > \"$ROOT/schema\"; p=$a; done\n"+c.script,
+				rn, spec := drivenSegment(t, "cat > \"$ROOT/last-stdin\"\n"+c.script,
 					domain.Event{ID: "ev-1", Type: "x.one"}, domain.Event{ID: "ev-2", Type: "x.two"})
 				code := drive(t, rn, spec)
 				p := rn.parse(turnRecord{})
@@ -128,8 +130,115 @@ func TestDriversAgree(t *testing.T) {
 				if told := string(stdin) == want && strings.HasSuffix(want, "\n\n### x.one, in its owner's words\n\n### x.two, in its owner's words"); told != (c.turns == 2 || c.code == 5) {
 					t.Fatalf("the last turn was given %q", stdin)
 				}
-				if schema, _ := os.ReadFile(filepath.Join(filepath.Dir(rn.dir), "schema")); strings.TrimSpace(string(schema)) != spec.Schema {
-					t.Fatalf("the schema was %q", schema)
+			})
+		}
+	}
+}
+
+// TestDriversAskForAMissingStatus (#1970): under either driver, a turn that ends
+// with its status is a structured segment's last, and one that ends with anything
+// else is followed by a turn that asks for it, the only one held to the schema.
+// It is asked once, unless a message that came in has had a turn since. What came
+// in goes first, since the turn on it ends with a status too.
+func TestDriversAskForAMissingStatus(t *testing.T) {
+	const status, schema, ask = `{"state":"review","summary":"asked \"state\"","handoff":"","report":""}`, `{"type":"object"}`, "what is your status?"
+	const working, asking = "", schema
+	for _, c := range []struct {
+		name string
+		// says are the turns' last messages, "-" for none, and inbox how many
+		// turns have started when an Event arrives, 0 for never.
+		says  []string
+		inbox int
+		// held is what each turn was held to, by the host's driver and, where it
+		// differs, by the shell's.
+		held, shell []string
+	}{
+		{name: "a status", says: []string{status}, held: []string{working}},
+		{name: "a status in a fence", says: []string{"```json\n" + status + "\n```\n"}, held: []string{working}},
+		{name: "a spaced status", says: []string{"\n { \"summary\": \"ok\", \"state\" : \"done\" } \n"}, held: []string{working}},
+		{name: "a status over lines", says: []string{"{\n  \"state\": \"done\",\n  \"summary\": \"ok\"\n}", status}, held: []string{working}, shell: []string{working, asking}},
+		{name: "a broken status", says: []string{"{\"state\":\"done\",\"summary\":\"two\nlines\"}", status}, held: []string{working, asking}},
+		{name: "words", says: []string{"DONE", status}, held: []string{working, asking}},
+		{name: "words and a status", says: []string{"All done.\n\n" + status, status}, held: []string{working, asking}},
+		{name: "a status it quotes", says: []string{`{"summary":"it said {\"state\":\"done\"}"}`, status}, held: []string{working, asking}},
+		{name: "an unknown state", says: []string{`{"state":"paused","summary":"ok"}`, status}, held: []string{working, asking}},
+		{name: "nothing", says: []string{"-", status}, held: []string{working, asking}},
+		{name: "never a status", says: []string{"DONE", "DONE", status}, held: []string{working, asking}},
+		{name: "words, with a message in", says: []string{"DONE", status}, inbox: 1, held: []string{working, working}},
+		{name: "words, twice, with a message in", says: []string{"DONE", "DONE", status}, inbox: 1, held: []string{working, working, asking}},
+		{name: "a message while it is asked", says: []string{"DONE", status, "DONE", status}, inbox: 2, held: []string{working, asking, working, asking}},
+	} {
+		for name, drive := range drivers {
+			t.Run(c.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				rn, spec := drivenSegment(t, `n=1; while [ -e "$ROOT/stdin-$n" ]; do n=$((n+1)); done
+cat > "$ROOT/stdin-$n"
+: > "$ROOT/held-$n"
+for a in "$@"; do
+  [ "$p" = --output-schema ] && cat "$a" > "$ROOT/held-$n"
+  [ "$p" = --output-last-message ] && exec 6>"$a"
+  p=$a
+done
+if [ -e "$ROOT/late-$n" ]; then mv "$ROOT/late-$n/records/"* "$RUN.records/inbox/"; mv "$ROOT/late-$n/run/"* "$RUN/inbox/"; fi
+echo '{"type":"thread.started","thread_id":"t1"}'
+echo '{"type":"turn.started"}'
+cat "$ROOT/event-$n"
+{ cat "$ROOT/last-$n" >&6; } 2>/dev/null
+echo '{"type":"turn.completed"}'
+`)
+				spec.Schema, spec.Ask = schema, ask
+				root := filepath.Dir(rn.dir)
+				must := func(err error) {
+					t.Helper()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				for i, says := range c.says {
+					var event []byte
+					if says == "-" {
+						says = ""
+					} else {
+						event, _ = json.Marshal(map[string]any{"type": "item.completed", "item": map[string]string{"type": "agent_message", "text": says}})
+						event = append(event, '\n')
+					}
+					must(os.WriteFile(fmt.Sprintf("%s/event-%d", root, i+1), event, 0o600))
+					must(os.WriteFile(fmt.Sprintf("%s/last-%d", root, i+1), []byte(says), 0o600))
+				}
+				if c.inbox > 0 {
+					// The Event is put by, for the turn it comes in during to deliver.
+					must((&Executor{runs: map[domain.ID]*run{rn.id: rn}}).Inject(t.Context(), rn.id, domain.Event{ID: "ev", Type: "x.late"}))
+					late := fmt.Sprintf("%s/late-%d", root, c.inbox)
+					must(os.MkdirAll(late, 0o700))
+					for from, to := range map[string]string{rn.dir: "run", rn.records: "records"} {
+						must(os.Rename(filepath.Join(from, inboxDir), filepath.Join(late, to)))
+						must(os.Mkdir(filepath.Join(from, inboxDir), 0o700))
+					}
+				}
+				if code := drive(t, rn, spec); code != 0 {
+					log, _ := os.ReadFile(filepath.Join(rn.records, errFile))
+					t.Fatalf("the segment exited %d: %s", code, log)
+				}
+				want := c.held
+				if name == "shell" && c.shell != nil {
+					want = c.shell
+				}
+				var held []string
+				for i := 1; exists(fmt.Sprintf("%s/held-%d", root, i)); i++ {
+					to, _ := os.ReadFile(fmt.Sprintf("%s/held-%d", root, i))
+					held = append(held, strings.TrimSpace(string(to)))
+					if stdin, _ := os.ReadFile(fmt.Sprintf("%s/stdin-%d", root, i)); (string(stdin) == ask) != (held[i-1] == asking) {
+						t.Errorf("turn %d was held to %q and given %q", i, held[i-1], stdin)
+					}
+				}
+				if !slices.Equal(held, want) {
+					t.Fatalf("the turns were held to %q, want %q", held, want)
+				}
+				if p := rn.parse(turnRecord{}); p.Turns != len(want) || p.Last != strings.TrimPrefix(c.says[len(want)-1], "-") {
+					t.Errorf("%d turns ended on %q, want %d", p.Turns, p.Last, len(want))
+				}
+				if had := len(rn.consumed()); had != min(c.inbox, 1) {
+					t.Errorf("%d inputs had", had)
 				}
 			})
 		}

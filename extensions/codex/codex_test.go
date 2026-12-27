@@ -42,9 +42,13 @@ func TestMain(m *testing.M) {
 // resumed launch before its turn starts,
 // once it has, or once its message is saved too with FAKE_FAIL_RESUMED "early",
 // "started" or "saved", and otherwise ends with FAKE_STATE (default
-// review) as the status its last message is, with the handoff "note N". The
-// tidy file, when there is one, is run before a structured turn's last
-// message, the run directory in $RUN and the turn in $n. A
+// review) as the status its last message is, with the handoff "note N". It gives
+// one when the thread's message asks for it, unless FAKE_FORGETS is set. Held to
+// an --output-schema it answers in it at once and calls no tool, as the model of
+// a provider that enforces one does (#1970). It opens --output-last-message as it
+// starts, as codex 0.180.0 does. The
+// tidy file, when there is one, is run before a turn's last message, the
+// directory of --output-last-message in $RUN and the turn in $n. A
 // fresh launch's thread is the thread file's (thread-1 by default); when
 // the context file is there, the thread's session file under CODEX_HOME
 // ends with a token_count of that context. A turn that fails first writes
@@ -62,13 +66,18 @@ n=1; while [ -e "$d/call-$n" ]; do n=$((n+1)); done
 printf '%s\n' "$@" > "$d/call-$n"
 cat > "$d/stdin-$n"
 env > "$d/env-$n"
-resume=0; structured=0; RUN=; prev=; penult=; ult=
+resume=0; structured=0; schema=; RUN=; prev=; penult=; ult=
 for a in "$@"; do
   [ "$a" = resume ] && resume=1
-  [ "$prev" = --output-schema ] && { structured=1; RUN=$(dirname "$a"); }
+  [ "$prev" = --output-schema ] && schema=$a
+  [ "$prev" = --output-last-message ] && { RUN=$(dirname "$a"); exec 6>"$a"; }
   prev=$a
   penult=$ult; ult=$a
 done
+[ $resume = 0 ] && rm -f "$d/structured"
+grep -q '^## How to end this turn$' "$d/stdin-$n" && : > "$d/structured"
+[ -e "$d/structured" ] && [ -z "$FAKE_FORGETS" ] && structured=1
+[ -n "$schema" ] && structured=1
 thread=$penult
 [ $resume = 0 ] && thread=$(cat "$d/thread" 2>/dev/null || echo thread-1)
 session="$CODEX_HOME/sessions/2026/11/03/rollout-2026-11-03T00-00-00-$thread.jsonl"
@@ -106,9 +115,12 @@ if [ -n "$FAKE_FAIL" ]; then
   echo "codex failed" >&2
   exit 1
 fi
-echo '{"type":"item.completed","item":{"type":"mcp_tool_call"}}'
-[ -e "$d/tidy" ] && . "$d/tidy"
-echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
+if [ -z "$schema" ]; then
+  echo '{"type":"item.completed","item":{"type":"mcp_tool_call"}}'
+  [ -e "$d/tidy" ] && . "$d/tidy"
+  echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
+fi
+[ -n "$RUN" ] && [ $structured = 1 ] && printf '{"state":"%s","summary":"turn %s","handoff":"note %s","report":""}' "${FAKE_STATE:-review}" "$n" "$n" >&6
 [ $structured = 1 ] && printf '{"type":"item.completed","item":{"type":"agent_message","text":"{\\"state\\":\\"%s\\",\\"summary\\":\\"turn %s\\",\\"handoff\\":\\"note %s\\",\\"report\\":\\"\\"}"}}\n' "${FAKE_STATE:-review}" "$n" "$n"
 [ $resume = 0 ] && rm -f "$d/total-$thread"
 read -r in cached out 2>/dev/null < "$d/total-$thread" || { in=0; cached=0; out=0; }
@@ -210,6 +222,14 @@ func request(work, execution string, config domain.Payload, inputs ...domain.Eve
 	return extension.RunRequest{Work: w, Execution: domain.Execution{ID: domain.ID(execution), Attempt: 1, Lease: domain.Lease{Epoch: 1}},
 		Trigger: domain.Event{ID: "trigger"}, Inputs: inputs, Context: extension.ExecutionContext{Config: config},
 		PersistRecovery: func(domain.Payload) error { return nil }}
+}
+
+// told is a turn's message up to where it asks for the turn's status, which ends
+// a structured one.
+func (f *fixture) told(name string) string {
+	f.t.Helper()
+	told, _, _ := strings.Cut(f.read(name), "\n\n## How to end this turn\n\n")
+	return strings.TrimSpace(told)
 }
 
 func (f *fixture) read(name string) string {
@@ -610,7 +630,7 @@ func TestInjectConformance(t *testing.T) {
 	if !strings.HasPrefix(follow, "exec\nresume\n") || !strings.Contains(follow, "\nthread-1\n-\n") {
 		t.Fatalf("follow-up turn:\n%s", follow)
 	}
-	if in := f.read("stdin-1"); !strings.HasSuffix(in, "## Already waiting\n\n### In its owner's words: {\"body\":\"first\"}") {
+	if in := f.told("stdin-1"); !strings.HasSuffix(in, "## Already waiting\n\n### In its owner's words: {\"body\":\"first\"}") {
 		t.Fatalf("first message:\n%s", in)
 	}
 	if in := f.read("stdin-2"); !strings.HasPrefix(in, "## Arrived during this turn") || !strings.Contains(in, "\n\n### In its owner's words: {") || !strings.Contains(in, "also this") {
@@ -724,7 +744,7 @@ func TestTurnsOnTheWorksThread(t *testing.T) {
 		t.Fatalf("usage: %+v", res.Usage)
 	}
 	first := f.read("call-1")
-	for _, want := range []string{"exec\n", "--model\ngpt-test\n", `sandbox_mode="danger-full-access"`, `approval_policy="never"`, "--json\n", "--output-schema\n", "\n-\n"} {
+	for _, want := range []string{"exec\n", "--model\ngpt-test\n", `sandbox_mode="danger-full-access"`, `approval_policy="never"`, "--json\n", "\n-\n"} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("first launch lacks %q:\n%s", want, first)
 		}
@@ -738,7 +758,7 @@ func TestTurnsOnTheWorksThread(t *testing.T) {
 	}
 
 	res = run(t, e, request("work-1", "exec-2", cfg, domain.Event{ID: "ev-2", Type: "checks", Data: domain.Payload{Data: []byte(`{"state":"passed"}`)}}))
-	if d := data(t, res); d.Kind != "events" || res.Outcome.Kind != domain.OutcomeHandoff {
+	if d := data(t, res); d.Kind != "events" || d.Turns != 1 || res.Outcome.Kind != domain.OutcomeHandoff {
 		t.Fatalf("second turn: %+v %+v", res.Outcome, d)
 	}
 	if second := f.read("call-2"); !strings.HasPrefix(second, "exec\nresume\n") || !strings.HasSuffix(second, "\nthread-1\n-\n") {
@@ -762,6 +782,55 @@ func TestTurnsOnTheWorksThread(t *testing.T) {
 	}
 	if res = run(t, e, request("work-2", "exec-4", finished)); res.Outcome.Kind != domain.OutcomeFailed || data(t, res).Reason != "invalid_config" {
 		t.Fatalf("no playbook dir: %+v", res.Outcome)
+	}
+}
+
+// TestStatusLeavesTheTurnItsTools (#1970): a turn that is to end with a status is
+// asked for it in its message and never held to its schema, which some providers
+// enforce so that the model can call no tool. One that ends without its status
+// is followed by a turn that is asked for that alone, on the same thread, and
+// only that one is held to the schema. An unstructured turn is asked for none.
+func TestStatusLeavesTheTurnItsTools(t *testing.T) {
+	for name, confine := range map[string]func(*fixture, *extension.RunRequest){"host": func(*fixture, *extension.RunRequest) {}, "sandbox": confined["sandbox"], "container": confined["container"]} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, c := range []struct {
+				name                string
+				structured, forgets bool
+				turns               int
+			}{{"gives its status", true, false, 1}, {"forgets its status", true, true, 2}, {"unstructured", false, true, 1}} {
+				f := newFixture(t)
+				home := filepath.Join(f.fake, "home")
+				if err := os.MkdirAll(home, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				env := map[string]string{"CODEX_HOME": home}
+				if c.forgets {
+					env["FAKE_FORGETS"] = "1"
+				}
+				r := request("work-tools", "exec-tools", f.config(map[string]any{"structured": c.structured}, env), domain.Event{ID: "ev-1", Type: "fixture.asked"})
+				confine(f, &r)
+				res := run(t, f.executor(), r)
+				d := data(t, res)
+				if d.ToolCalls != 1 || d.Turns != c.turns || *res.Usage.InputTokens != uint64(10*c.turns) || !slices.Equal(res.ConsumedInputs, []domain.ID{"ev-1"}) {
+					t.Errorf("%s: %+v, usage %+v, inputs %v, want one tool call in %d turns", c.name, d, res.Usage, res.ConsumedInputs, c.turns)
+				}
+				if c.structured && (res.Outcome.Kind != domain.OutcomeHandoff || d.Status != "review") || !c.structured && res.Outcome.Kind != domain.OutcomeCompleted {
+					t.Errorf("%s: settled as %+v", c.name, res.Outcome)
+				}
+				first, in := f.read("call-1"), f.read("stdin-1")
+				if strings.Contains(first, "--output-schema") || strings.Contains(in, "## How to end this turn") != c.structured || strings.Contains(in, `"enum":["building",`) != c.structured {
+					t.Errorf("%s: the turn ran as\n%s\non\n%s", c.name, first, in)
+				}
+				if c.turns == 1 {
+					continue
+				}
+				second, in := f.read("call-2"), f.read("stdin-2")
+				if !strings.HasPrefix(second, "exec\nresume\n") || !strings.HasSuffix(second, "\nthread-1\n-\n") || !strings.Contains(second, "--output-schema\n") || !strings.HasPrefix(in, "## Your status is missing\n") || !strings.Contains(in, `"enum":["building",`) {
+					t.Errorf("%s: the status was asked for as\n%s\non\n%s", c.name, second, in)
+				}
+			}
+		})
 	}
 }
 

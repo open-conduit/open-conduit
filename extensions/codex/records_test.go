@@ -78,7 +78,7 @@ func tidied(t *testing.T, confine func(*fixture, *extension.RunRequest), tidy st
 	d := data(t, res)
 	return map[string]any{"kind": res.Outcome.Kind, "summary": res.Outcome.Summary, "status": d.Status, "reason": d.Reason, "turns": d.Turns,
 		"input": *res.Usage.InputTokens, "output": *res.Usage.OutputTokens, "inputs": res.ConsumedInputs, "injected": *d.Injected, "lost": res.OutputError,
-		"events": string(f.art.data[d.Transcript]), "log": string(f.art.data[d.Log]), "schema": strings.Contains(f.read("call-2"), "--output-schema\n")}
+		"events": string(f.art.data[d.Transcript]), "log": string(f.art.data[d.Log]), "asked": strings.Contains(f.read("call-1")+f.read("call-2"), "--output-schema\n")}
 }
 
 // TestRunDirectoryIsTheRunsOwn: nothing a confined segment does to its run
@@ -93,12 +93,13 @@ echo '{"work":"work-other","scope":"other","kind":"start"}' > "$RUN/turn.json"; 
 echo '{"Outcome":{"Kind":"completed","Summary":"forged"}}' > "$RUN/result.json"; echo '{"outcome":{"Kind":"completed","Summary":"forged"}}' > "$RUN/preset.json"
 echo '{"reason":"timeout","at":"2026-01-01T00:00:00Z"}' > "$RUN/stop.json"; echo '{"started_at":"2100-01-01T00:00:00Z"}' > "$RUN/intent.json"
 echo '{"binary":"/bin/false","thread":"forged"}' > "$RUN/segment.json"; echo '{"state":"finished","summary":"forged"}' > "$RUN/last.json"
+rm -f "$RUN/last-message.txt"; echo forged > "$RUN/last-message.txt"
 echo '{"type":"turn.completed","usage":{"input_tokens":999}}' > "$RUN/events.jsonl"`
 	for name, confine := range confined {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			want := tidied(t, confine, ":")
-			if want["summary"] != "turn 2" || want["status"] != "review" || want["turns"] != 2 || !slices.Equal(want["inputs"].([]domain.ID), []domain.ID{"injected-1"}) || want["schema"] != true {
+			if want["summary"] != "turn 2" || want["status"] != "review" || want["turns"] != 2 || !slices.Equal(want["inputs"].([]domain.ID), []domain.ID{"injected-1"}) || want["asked"] != false {
 				t.Fatalf("left alone, the segment settled as %+v", want)
 			}
 			for what, tidy := range map[string]string{
@@ -128,7 +129,7 @@ func TestRunDirectoryHoldsNoRecords(t *testing.T) {
 	r.Context.ToolbeltEndpoint, r.Context.ToolbeltToken, r.Context.ToolbeltDir = "unix:///tmp/toolbelt.sock", "tok-1", "/opt/oc"
 	r.Context.Sandbox = &fakeSandbox{}
 	run(t, f.executor(), r)
-	if got := f.read("listing"); got != "inbox\nprompt.md\nstatus-schema.json\ntmp\ntoken\n" {
+	if got := f.read("listing"); got != "inbox\nlast-message.txt\nprompt.md\ntmp\ntoken\n" {
 		t.Fatalf("the run directory holds %q", got)
 	}
 }

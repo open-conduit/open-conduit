@@ -26,8 +26,9 @@ import (
 // records: codex's events and its own (takenEvent, consumedEvent) are its
 // output, which the host's wrapper keeps. What it needs of a turn's events
 // itself it reads as they pass, and it holds everything else it reads after a
-// turn, but for the inbox, in its arguments: a turn may empty the run
-// directory, or change what is there, at any time.
+// turn, but for the inbox and the turn's last message (lastMessageFile), in its
+// arguments: a turn may empty the run directory, or change what is there, at any
+// time.
 
 // containerPath is a container's PATH unless the binding's env sets one:
 // the daemon's own names host directories.
@@ -37,9 +38,10 @@ const containerPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/
 const openaiHost = "api.openai.com"
 
 // shellDriver is RunSegment in /bin/sh: $1 is the run directory, $2
-// the thread to resume ("" for a new one), $3 the --output-schema ("" for
-// none), $4 what a follow-up turn's events come under, and the rest codex and
-// the options every turn passes. It exits with the last turn's status.
+// the thread to resume ("" for a new one), $3 the status's schema ("" for an
+// unstructured segment), $4 what a follow-up turn's events come under, $5 what
+// asks for a status, and the rest codex and the options every turn passes. It
+// exits with the last turn's exit status.
 //
 // turn leaves codex's status in c and, in e, a line "t <thread>" for the
 // thread its events say it started and "s" once they say its turn did. Those
@@ -49,8 +51,15 @@ const openaiHost = "api.openai.com"
 // would be: codex may have removed a file by then, and Seatbelt refuses to open
 // /dev/fd. pass outlives a stop's signals, so what codex says as it ends is
 // kept; what turn learns, and codex's status, come past the pipe on 3.
-var shellDriver = `d=$1 t=$2 s=$3 h=$4 nl='
-'; shift 4
+//
+// ended reports whether the turn ended with a status, which it looks for in the
+// file codex leaves the turn's last message in. That is opened, on 5, before
+// codex starts, so a turn that removes it changes nothing. The shell can't parse
+// JSON as the host does (statusOf), so it takes only an object on one line, which
+// is what the turn was asked for: for anything else it asks again, which costs a
+// short turn where taking a broken status would fail the whole segment.
+var shellDriver = `d=$1 t=$2 s=$3 h=$4 a=$5 nl='
+'; shift 5
 pass() {
   trap '' HUP INT TERM
   i=$t k=
@@ -67,30 +76,48 @@ pass() {
   exec tee 3>&-
 }
 turn() {
-  m=$1 b=$2; shift 2
+  m=$1 y=$2 b=$3; shift 3
   mkdir -p "$d"
   if [ -n "$t" ]; then set -- exec resume "$@"; else set -- exec "$@"; fi
   set -- "$@" --json
-  if [ -n "$s" ]; then printf '%s\n' "$s" >"$d/` + schemaFile + `"; set -- "$@" --output-schema "$d/` + schemaFile + `"; fi
+  if [ -n "$y" ]; then
+    printf '%s\n' "$y" >"$d/` + schemaFile + `"; set -- "$@" --output-schema "$d/` + schemaFile + `"
+  elif [ -n "$s" ]; then
+    rm -rf "$d/` + lastMessageFile + `"; exec 5<>"$d/` + lastMessageFile + `"; set -- "$@" --output-last-message "$d/` + lastMessageFile + `"
+  fi
   if [ -n "$t" ]; then set -- "$@" "$t"; fi
-  { e=$nl$({ { "$b" "$@" - <"$m" 3>&- 4>&-; echo "c $?" >&3; } | (pass >&4 4>&-); } 3>&1); } 4>&1
+  { e=$nl$({ { "$b" "$@" - <"$m" 3>&- 4>&- 5>&-; echo "c $?" >&3; } | (pass >&4 4>&-); } 3>&1); } 4>&1
   c=${e##*"${nl}c "} c=${c%%"$nl"*}
   c=${c:-143}
 }
+ended() {
+  l=$(sed -e '/^[[:space:]]*` + "```" + `/d' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' -e 's/"state"[[:space:]]*:[[:space:]]*"/"state":"/' <&5)
+  case $l in
+    *"$nl"*) return 1 ;;
+    ` + statusPattern() + `) return 0 ;;
+  esac
+  return 1
+}
 note() { printf '\n{"type":"%s","inputs":[%s]}\n' "$1" "$j"; }
-turn "$d/` + promptFile + `" "$@"
-n=0 o=
+turn "$d/` + promptFile + `" '' "$@"
+n=0 o= r=
 while :; do
   [ -n "$t" ] || t=$(printf '%s\n' "$e" | sed -n 's/^t //p' | head -n 1)
-  if [ "$c" -ne 0 ] || [ -z "$t" ] || [ "$n" -ge ` + fmt.Sprint(maxFollowUp) + ` ]; then exit "$c"; fi
+  if [ "$c" -ne 0 ] || [ -z "$t" ]; then exit "$c"; fi
   p= q= j=
-  for f in "$d/` + inboxDir + `"/*.md; do
+  [ "$n" -ge ` + fmt.Sprint(maxFollowUp) + ` ] || for f in "$d/` + inboxDir + `"/*.md; do
     [ -e "${f%.md}.json" ] || continue
     b=${f##*/}; b=${b%.md}; g=${b##*-}
     case " $o $q " in *" $g "*) continue ;; esac
     p="$p $b" q="$q $g" j="$j${j:+,}\"$g\""
   done
-  [ -n "$p" ] || exit 0
+  if [ -z "$p" ]; then
+    if [ -z "$s" ] || [ -n "$r" ] || ended; then exit 0; fi
+    mkdir -p "$d"; printf '%s' "$a" >"$d/` + askFile + `"
+    r=1; turn "$d/` + askFile + `" "$s" "$@"
+    continue
+  fi
+  r=
   mkdir -p "$d"
   {
     printf '%s' "$h"; sep=
@@ -99,21 +126,39 @@ while :; do
 '; done
   } >"$d/` + followUpFile + `"
   note ` + takenEvent + `
-  turn "$d/` + followUpFile + `" "$@"
+  turn "$d/` + followUpFile + `" '' "$@"
   if [ "$c" -ne 0 ]; then case $e in *"${nl}s"*) ;; *) exit "$c" ;; esac; fi
   note ` + consumedEvent + `
   o="$o $q" n=$((n+1))
 done`
 
-// followUpFile is a follow-up turn's message, which the shell driver makes in
-// its run directory.
-const followUpFile = "follow-up.md"
+// Files the shell driver makes in its run directory.
+const (
+	// followUpFile is a follow-up turn's message, and askFile that of the turn
+	// that asks for a status.
+	followUpFile = "follow-up.md"
+	askFile      = "ask-status.md"
+	// lastMessageFile is the --output-last-message of a turn that is to end with
+	// its status.
+	lastMessageFile = "last-message.txt"
+)
+
+// statusPattern is the shell pattern of a status on one line: an object with one
+// of the states statusOf takes. A quote in one of its strings is escaped, so
+// text that quotes a status isn't taken for one.
+func statusPattern() string {
+	var p []string
+	for _, state := range []string{StateBuilding, StateReview, StateHelp, StateDone, StateFinished} {
+		p = append(p, `'{'*'"state":"`+state+`"'*'}'`)
+	}
+	return strings.Join(p, "|")
+}
 
 // shellArgv is a container's or sandbox's command for a segment: the
 // driver, its run directory, the thread, the schema, the follow-up turns'
-// heading and codex's argv.
+// heading, what asks for a status and codex's argv.
 func shellArgv(dir string, spec segmentSpec) []string {
-	return append([]string{"/bin/sh", "-c", shellDriver, "codex-segment", dir, spec.Thread, spec.Schema, interjectionHeader, spec.Binary}, spec.Args...)
+	return append([]string{"/bin/sh", "-c", shellDriver, "codex-segment", dir, spec.Thread, spec.Schema, interjectionHeader, spec.Ask, spec.Binary}, spec.Args...)
 }
 
 // credentialSuffixes mark a variable as a credential by its name.

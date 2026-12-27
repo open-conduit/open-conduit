@@ -475,14 +475,15 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 		additions = siteAdditions(siteFiles, cfg.Playbook)
 	}
 	text = withAdditions(text, additions)
-	message := prompt(playbook, args, text)
-	if err = writeFile(filepath.Join(dir, promptFile), []byte(message)); err != nil {
-		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
-	}
 	spec := segmentSpec{Binary: cfg.Binary, Thread: thread}
 	if *cfg.Structured {
 		schema, _ := json.Marshal(statusSchema(modelprovider.AskerOf(r.Work)))
-		spec.Schema = string(schema)
+		spec.Schema, spec.Ask = string(schema), askForStatus(string(schema))
+		text = strings.TrimSpace(text + "\n\n" + endWithStatus(string(schema)))
+	}
+	message := prompt(playbook, args, text)
+	if err = writeFile(filepath.Join(dir, promptFile), []byte(message)); err != nil {
+		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
 	if spec.Args, err = e.codexArgs(cfg, r, dir, contained); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare the toolbelt")

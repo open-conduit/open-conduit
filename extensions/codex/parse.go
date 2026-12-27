@@ -33,9 +33,9 @@ const (
 	StateFinished = "finished"
 )
 
-// StatusSchema is the --output-schema a structured turn ends with. Codex
-// checks it strictly, so every property is required and the optional ones
-// may be empty.
+// StatusSchema is what a structured turn's last message matches. Codex checks
+// an --output-schema strictly, so every property is required and the optional
+// ones may be empty.
 var StatusSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
@@ -308,11 +308,16 @@ func marked(path string) (taken, consumed map[string]bool) {
 	return taken, consumed
 }
 
-// statusOf reads a structured turn's last message: the status object,
-// or nil when the message is not one.
+// statusOf reads a structured turn's last message: the status object, alone or
+// in a code fence, or nil when the message is not one.
 func statusOf(text string) *Status {
+	text = strings.TrimSpace(text)
+	if fenced, ok := strings.CutPrefix(text, "```"); ok {
+		_, fenced, _ = strings.Cut(fenced, "\n")
+		text = strings.TrimSuffix(fenced, "```")
+	}
 	var s Status
-	if json.Unmarshal([]byte(strings.TrimSpace(text)), &s) != nil {
+	if json.Unmarshal([]byte(text), &s) != nil {
 		return nil
 	}
 	switch s.State {

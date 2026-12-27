@@ -394,7 +394,7 @@ Binding `config`:
 | `playbook` |  | the playbook a turn starts on; none (or -) starts it on the rendered Work alone |
 | `plugin_dir` |  | holds the playbooks as <dir>/skills/<playbook>/SKILL.md; the host's own by default |
 | `args` | `{number}` | the playbook's argument template |
-| `structured` | `true` | ask for the turn status with --output-schema |
+| `structured` | `true` | end each turn with a status, which the outcome comes from; without one, a turn that ends completes the Work |
 | `asks` |  | which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing |
 | `branch` |  |  |
 | `workspace_mode` |  |  |
