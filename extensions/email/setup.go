@@ -84,7 +84,12 @@ type provider struct {
 
 var providers = []provider{
 	{name: "gmail", title: "Gmail or Google Workspace", domains: []string{"gmail.com", "googlemail.com"}, imap: "imap.gmail.com", smtp: "smtp.gmail.com", trusted: "mx.google.com",
-		allow: "Google takes an app password here, not your own. The account needs 2-Step Verification on; then make one at https://myaccount.google.com/apppasswords. For a Workspace account, its administrator must allow IMAP and app passwords."},
+		// Google's help (accounts/answer/185833) rules out only security keys
+		// as the one second step. An authenticator app alone got none either,
+		// and a phone brought them (#1873).
+		allow: `Google takes an app password here, not your own, and doesn't let every account make one. To find out, open https://myaccount.google.com/apppasswords signed in as the mailbox.
+If it won't make one, turn on 2-Step Verification, add a phone to it as a second step (an authenticator app or a security key alone isn't enough), and open it again. An account with Advanced Protection can't have one, and a work or school account may be refused.
+If yours is refused, press Ctrl-C (nothing is saved yet) and use a mailbox at another provider, such as Fastmail. The Google address can be forwarded to it (the email guide says how).`},
 	{name: "fastmail", title: "Fastmail", domains: []string{"fastmail.com", "fastmail.fm"}, imap: "imap.fastmail.com", smtp: "smtp.fastmail.com",
 		allow: "Fastmail takes an app password here, not your own: make one in Settings, under Privacy & Security, with access to Mail. The Basic plan has no IMAP."},
 	{name: "icloud", title: "iCloud Mail", domains: []string{"icloud.com", "me.com", "mac.com"}, imap: "imap.mail.me.com", smtp: "smtp.mail.me.com:587", shortIMAP: true,
@@ -192,7 +197,8 @@ func (s Setup) Setup(ctx context.Context, host extension.SetupHost, args []strin
 		"password   " + f.connection + " connection: " + scheme + ":…", verified}
 	r.Next = []string{"open-conduit serve                   start the daemon (it needs no public endpoint)",
 		"open-conduit doctor --check-secrets  check the sign-in, and what became of the mail that came",
-		"then write to " + address + " from an address you listed, not from " + address + " itself: its own mail is never heard"}
+		"then write to " + address + " from an address you listed, not from " + address + " itself: its own mail is never heard",
+		"no answer? look in the mailbox's spam folder: only the inbox is read"}
 	return r, nil
 }
 
@@ -295,8 +301,9 @@ func server(s string) ServerConfig {
 	return out
 }
 
-// appPassword is one as Google shows it, whose spaces aren't part of it.
-var appPassword = regexp.MustCompile(`^[a-z]{4}( [a-z]{4}){3}$`)
+// appPassword is one as Google shows it, whose spaces aren't part of it. A copy
+// from a web page may have no-break spaces, which Google refuses.
+var appPassword = regexp.MustCompile(`^[a-z]{4}([ \x{a0}][a-z]{4}){3}$`)
 
 // askPassword asks for the mailbox's password until it signs in to both servers.
 func (s Setup) askPassword(ctx context.Context, host extension.SetupHost, c ConnectionConfig, p provider) (string, error) {
@@ -317,7 +324,7 @@ func (s Setup) askPassword(ctx context.Context, host extension.SetupHost, c Conn
 			continue
 		}
 		if appPassword.MatchString(value) {
-			value = strings.ReplaceAll(value, " ", "")
+			value = strings.Join(strings.Fields(value), "")
 		}
 		m := &mailbox{cfg: c, password: func(context.Context) (string, error) { return value, nil }, tls: s.tls}
 		limited, cancel := context.WithTimeout(ctx, time.Minute)
