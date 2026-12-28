@@ -17,6 +17,8 @@ Any one of these turns it off:
 
 A build without a release version (`go install` from a checkout, `make build`) never sends anything.
 
+`open-conduit dev` and `open-conduit try` never send anything either, so they show no notice. Each runs a throwaway daemon on a new state directory, which would otherwise count as another install every time.
+
 ## What is sent
 
 | Event | When |

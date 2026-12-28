@@ -21,14 +21,16 @@ import (
 
 // throwaway is a daemon with a config, state and web view of its own in one
 // directory, for a command that runs it only as long as the command runs
-// (dev, try). It never reads or writes the operator's own.
+// (dev, try). It never reads or writes the operator's own, and it sends no
+// usage reports: they count installs by state directory, and its directory is
+// new each time.
 type throwaway struct {
 	// root holds everything: config.json, state, extensions and daemon.log.
 	root   string
 	state  string
 	config string
 	self   string
-	// serveArgs follow serve's --config, and env is added to the command's
+	// serveArgs are further arguments for serve, and env is added to the command's
 	// own environment, for each daemon started.
 	serveArgs []string
 	env       []string
@@ -93,7 +95,7 @@ func (t *throwaway) client() (*client.Client, error) {
 // the operator's own daemon's.
 func (t *throwaway) start(ctx context.Context) error {
 	fmt.Fprintf(t.log, "--- start %s\n", time.Now().UTC().Format(time.RFC3339))
-	cmd := exec.Command(t.self, append([]string{"--data-dir", t.state, "--socket", t.socket(), "serve", "--config", t.config}, t.serveArgs...)...)
+	cmd := exec.Command(t.self, append([]string{"--data-dir", t.state, "--socket", t.socket(), "serve", "--config", t.config, "--no-telemetry"}, t.serveArgs...)...)
 	cmd.Env = append(os.Environ(), t.env...)
 	cmd.Stdout, cmd.Stderr = t.log, t.log
 	// A Ctrl-C reaches the terminal's whole process group. The command stops

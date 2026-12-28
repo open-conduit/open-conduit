@@ -29,8 +29,8 @@ import (
 // names, paths, repositories, prompts, outcomes or error text, and a type an
 // installed (third-party) package registers is counted, never named. It is on
 // by default, and the first start says so (UsageNotice); serve --no-telemetry,
-// OPEN_CONDUIT_NO_TELEMETRY or DO_NOT_TRACK turn it off, and a dev build (no
-// release version) never sends.
+// OPEN_CONDUIT_NO_TELEMETRY or DO_NOT_TRACK turn it off. A dev build (no
+// release version) and a throwaway daemon (throwaway.go) never send.
 
 // usageKey is the PostHog project API key the reports go to, set at release
 // (.goreleaser.yaml, from the POSTHOG_TELEMETRY_KEY repository secret). It
