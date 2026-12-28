@@ -1,12 +1,16 @@
 package slack
 
 import (
+	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extension/inproc"
 )
 
 // Which run each message is in, from what the runtime keeps: which Event
@@ -125,5 +129,70 @@ func TestRunChildrenEndWithTheRun(t *testing.T) {
 	}
 	if want := []domain.ID{"1", "first", "2", "second"}; !slices.Equal(got, want) {
 		t.Fatalf("children %v, want %v", got, want)
+	}
+}
+
+// Every state shows its built-in title, or the entry's words for it and for no
+// other, and is one the docs' table names.
+func TestProgressTitleOfEachState(t *testing.T) {
+	in := func(state domain.WorkState, v runView) runView {
+		v.work = domain.Work{ID: "w", State: state}
+		return v
+	}
+	held := func(kind, code, detail string) runView {
+		return in(domain.WorkReady, runView{held: &inproc.HoldStatus{Kind: kind, ReasonCode: code, Detail: detail}})
+	}
+	child := []domain.Work{{ID: "c", State: domain.WorkReady}}
+	timer := []domain.Wait{{ID: "t", State: domain.WaitActive}}
+	page, err := os.ReadFile("../../site/src/content/docs/architecture/slack-extension.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		view  runView
+		waits []domain.Wait
+		title string
+		docs  string // the title in the docs, when it varies
+	}{
+		"starting":              {view: in(domain.WorkReady, runView{}), title: "Starting"},
+		"working":               {view: in(domain.WorkRunning, runView{}), title: "Working"},
+		"waiting":               {view: in(domain.WorkWaiting, runView{}), waits: timer, title: "Waiting"},
+		"waiting_for_hand_offs": {view: in(domain.WorkWaiting, runView{children: child}), title: "Waiting for hand-offs"},
+		"hand_off_failed":       {view: in(domain.WorkWaiting, runView{children: child, down: map[domain.ID]bool{"c": true}}), title: "Hand-off failed"},
+		"usage_limit":           {view: held(inproc.HoldUsageLimit, "", ""), title: "Waiting for a usage limit to lift"},
+		"provider_unavailable":  {view: held(inproc.HoldOutage, extension.ReasonOutage, "Anthropic isn't answering"), title: "Waiting: Anthropic isn't answering", docs: "Waiting: … isn't answering"},
+		"secret_unavailable":    {view: held(inproc.HoldSecret, domain.FailureSecret, ""), title: "Waiting for a secret to be stored"},
+		"person_budget":         {view: held(inproc.HoldBudget, extension.ReasonPersonBudget, ""), title: "On hold: a limit is used up"},
+		"waiting_for_runner":    {view: held(inproc.HoldCapacity, "", ""), title: "Waiting for a runner"},
+		"waiting_for_reply":     {view: in(domain.WorkWaiting, runView{asked: true}), title: "Waiting for your reply"},
+		"done":                  {view: in(domain.WorkWaiting, runView{}), title: "Done"},
+		"failed":                {view: in(domain.WorkFailed, runView{}), title: "Failed"},
+		"stopped":               {view: in(domain.WorkCancelled, runView{}), title: "Stopped"},
+	}
+	for state := range progressTitles {
+		if _, ok := cases[state]; !ok {
+			t.Errorf("no case shows %s", state)
+		}
+	}
+	for state, c := range cases {
+		others := map[string]string{}
+		for other := range progressTitles {
+			if other != state {
+				others[other] = "not " + state
+			}
+		}
+		if got := c.view.plan(c.waits, others).title; got != c.title {
+			t.Errorf("%s: %q, want %q", state, got, c.title)
+		}
+		if got := c.view.plan(c.waits, map[string]string{state: "own words"}).title; got != "own words" {
+			t.Errorf("%s in the entry's words: %q", state, got)
+		}
+		docs := c.docs
+		if docs == "" {
+			docs = c.title
+		}
+		if !strings.Contains(string(page), "\n| "+docs+" | `"+state+"` | ") {
+			t.Errorf("the title table in slack-extension.md has no row for %s", state)
+		}
 	}
 }
