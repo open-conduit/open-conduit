@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -131,5 +132,18 @@ func TestStoredReference(t *testing.T) {
 	}
 	if v, err := r.Resolve(ctx, ref); err == nil || SecretCode(err) != "file_invalid" {
 		t.Fatalf("unreadable file: %q %v", v, err)
+	}
+}
+
+// The keychain tool cuts a long line short and stores what is left without an
+// error, so a value that needs one is refused, and the store falls back to the
+// file.
+func TestKeychainLineIsNeverCutShort(t *testing.T) {
+	line, err := securityLine("open-conduit", "crm", strings.Repeat("v", 1900))
+	if err != nil || len(line) > maxSecurityLine || !strings.HasSuffix(line, strings.Repeat("76", 1900)+"\n") {
+		t.Fatalf("a value that fits: %d bytes, %v", len(line), err)
+	}
+	if _, err := securityLine("open-conduit", "crm", strings.Repeat("v", 2100)); err == nil {
+		t.Fatal("took a value the tool would cut short")
 	}
 }
