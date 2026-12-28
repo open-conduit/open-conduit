@@ -87,6 +87,8 @@ export type {
   RequestInfo,
 } from "./actions.ts";
 export { ProbeFailure } from "./probe.ts";
+export type { SignInPage, SignInRequest, SignInSpec } from "./signin.ts";
+export type { SignIn } from "./wire.ts";
 export type {
   ProbeArgSpec,
   ProbeConnection,

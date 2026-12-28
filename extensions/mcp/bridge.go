@@ -97,6 +97,11 @@ type Bridge struct {
 	// gen counts the generations Configure has given, and reconciled is
 	// the last the events task reconciled the standing subscriptions for.
 	gen, reconciled uint64
+	// disabled are the entries of disabled scopes, by scope and name: nothing
+	// runs for them, and what they hold is kept.
+	disabled map[string]bool
+	// signIns are the OAuth sign-ins entries use (signin.go).
+	signIns signIns
 }
 
 type entrySession struct {
@@ -166,7 +171,7 @@ func (b *Bridge) Serve(ctx context.Context, h Host, c Call) (domain.Payload, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.timeout())*time.Second)
 	defer cancel()
-	secrets, err := resolve(ctx, h, c, cfg)
+	secrets, err := b.resolve(ctx, h, c, cfg)
 	if err != nil {
 		return domain.Payload{}, err
 	}
@@ -177,7 +182,7 @@ func (b *Bridge) Serve(ctx context.Context, h Host, c Call) (domain.Payload, err
 	listed, err := s.tools(ctx)
 	if err != nil {
 		b.drop(c, s)
-		return domain.Payload{}, refuse("server_unavailable", "the MCP server didn't list its tools: "+err.Error())
+		return domain.Payload{}, unreached(err, "the MCP server didn't list its tools")
 	}
 	if err := pinned(tool, listed); err != nil {
 		return domain.Payload{}, err
@@ -205,22 +210,22 @@ func (b *Bridge) send(ctx context.Context, h Host, c Call, s *session, tool Tool
 			return domain.Payload{}, refuse("invalid_tool", "the MCP server's tool can't be called over HTTP: "+limit(bad.Error())+"; the server must fix its schema")
 		}
 		if errors.As(err, &rpc) {
-			return domain.Payload{}, refuse("tool_failed", "the MCP server refused the call: "+limit(rpc.Message))
+			return domain.Payload{}, refuse("tool_failed", "the MCP server refused the call: "+limit(string(s.hide([]byte(rpc.Message)))))
 		}
 		b.drop(c, s)
-		return domain.Payload{}, refuse("server_unavailable", "the MCP server didn't answer the call, which may or may not have run: "+limit(err.Error()))
+		return domain.Payload{}, unreached(err, "the MCP server didn't answer the call, which may or may not have run")
 	}
 	if res.ResultType == "task" {
 		return b.started(ctx, h, c, s, tool, res.ServerTask)
 	}
 	if res.IsError {
-		return domain.Payload{}, refuse("tool_error", limit(text(res.Content)))
+		return domain.Payload{}, refuse("tool_error", limit(string(s.hide([]byte(text(res.Content))))))
 	}
 	if res.Content == nil {
 		res.Content = []json.RawMessage{}
 	}
 	out, _ := json.Marshal(Result{Content: res.Content, StructuredContent: res.StructuredContent})
-	return domain.Payload{Schema: ResultSchema, Data: out}, nil
+	return domain.Payload{Schema: ResultSchema, Data: s.hide(out)}, nil
 }
 
 // pinned checks the server still offers the tool with the description
@@ -368,6 +373,12 @@ func (b *Bridge) settle(ctx context.Context, h Host, c Call, out domain.Payload,
 	if err != nil && (!errors.As(err, &oe) || oe.Code == "server_unavailable") {
 		return
 	}
+	if oe != nil && oe.Code == CodeSignIn {
+		// The server turned the call away at the door, so the same request
+		// may be sent once somebody has signed in again.
+		_ = h.Update(context.WithoutCancel(ctx), CallsNamespace, markKey(c), func([]byte, bool) ([]byte, error) { return nil, nil })
+		return
+	}
 	m := callMark{At: b.o.Now().UTC().Format(time.RFC3339), Done: true, Input: inputHash(c.Input), Work: c.Work}
 	if oe != nil {
 		m.Code, m.Message = oe.Code, oe.Message
@@ -415,7 +426,7 @@ func Sweep(ctx context.Context, h interface {
 // resolve resolves the secrets the entry's config names, on every call,
 // so a rotated or revoked secret is never used after the host stops
 // answering with it.
-func resolve(ctx context.Context, h Host, c Call, cfg Config) (map[string]string, error) {
+func (b *Bridge) resolve(ctx context.Context, h Host, c Call, cfg Config) (map[string]string, error) {
 	names := cfg.secrets()
 	if len(names) == 0 {
 		return nil, nil
@@ -427,6 +438,11 @@ func resolve(ctx context.Context, h Host, c Call, cfg Config) (map[string]string
 	for _, n := range names {
 		if secrets[n] == "" {
 			return nil, refuse("server_unavailable", "a secret the entry's config names has no value in this scope")
+		}
+	}
+	if n := cfg.OAuthSecret; n != "" {
+		if secrets[n], err = b.entrySignIn(h, secrets[n], cfg); err != nil {
+			return nil, err
 		}
 	}
 	return secrets, nil
@@ -520,13 +536,18 @@ func (es *entrySession) close() {
 func (b *Bridge) Configure(entries []ConfiguredEntry) {
 	keep := map[string]string{}
 	current := map[string]eventEntry{}
+	disabled := map[string]bool{}
 	for _, e := range entries {
+		if e.Disabled {
+			disabled[sessionKey(e.Scope, e.Name)] = true
+			continue
+		}
 		keep[sessionKey(e.Scope, e.Name)] = digest(e.Type, e.Config)
 		current[sessionKey(e.Scope, e.Name)] = eventEntry{typ: e.Type, config: e.Config}
 	}
-	standing := standingSpecs(entries)
+	standing := standingSpecs(slices.DeleteFunc(slices.Clone(entries), func(e ConfiguredEntry) bool { return e.Disabled }))
 	b.mu.Lock()
-	b.entries = current
+	b.entries, b.disabled = current, disabled
 	b.standing = standing
 	b.gen++
 	var stale []*entrySession
@@ -547,6 +568,8 @@ type ConfiguredEntry struct {
 	Scope      domain.ID
 	Name, Type string
 	Config     json.RawMessage
+	// Disabled says its scope is.
+	Disabled bool
 }
 
 // Close stops every server.
@@ -563,7 +586,7 @@ func (b *Bridge) start(ctx context.Context, h Host, c Call, cfg Config, secrets 
 	case StdioType:
 		t, err = b.launch(ctx, h, c, cfg, secrets)
 	case HTTPType:
-		t = remote(b.o.HTTPClient, cfg, secrets)
+		t = b.remote(b.o.HTTPClient, h, cfg, secrets)
 	default:
 		err = refuse("undeclared", "unknown entry type")
 	}
@@ -573,7 +596,7 @@ func (b *Bridge) start(ctx context.Context, h Host, c Call, cfg Config, secrets 
 	s, err := start(ctx, t)
 	if err != nil {
 		_ = t.close()
-		return nil, refuse("server_unavailable", "the MCP server didn't start: "+limit(err.Error()))
+		return nil, unreached(err, "the MCP server didn't start")
 	}
 	return s, nil
 }
@@ -648,7 +671,7 @@ func (b *Bridge) launch(ctx context.Context, h Host, c Call, cfg Config, secrets
 
 // remote is the transport to an mcp-http entry's server, with its headers
 // and the secrets its config sends.
-func remote(client *http.Client, cfg Config, secrets map[string]string) transport {
+func (b *Bridge) remote(client *http.Client, h Host, cfg Config, secrets map[string]string) transport {
 	headers := http.Header{}
 	for k, v := range cfg.Headers {
 		headers.Set(k, v)
@@ -659,7 +682,11 @@ func remote(client *http.Client, cfg Config, secrets map[string]string) transpor
 	if cfg.BearerSecret != "" {
 		headers.Set("Authorization", "Bearer "+secrets[cfg.BearerSecret])
 	}
-	return &httpTransport{url: cfg.URL, headers: headers, client: client}
+	t := &httpTransport{url: cfg.URL, headers: headers, client: client}
+	if cfg.OAuthSecret != "" {
+		t.signedIn = b.signedInTo(h, secrets[cfg.OAuthSecret], cfg.URL)
+	}
+	return t
 }
 
 // text joins a result's text blocks, for an error a tool reported.

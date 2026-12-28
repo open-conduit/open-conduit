@@ -99,6 +99,10 @@ type managementHarness struct {
 	continuity management.Continuity
 	// probe, when set, runs the probes an admin asks for.
 	probe func(context.Context, management.ProbeRun) (extension.ProbeResult, error)
+	// keeper is that store as an extension keeps secrets in it.
+	keeper management.SecretKeeper
+	// signIns, when set, runs the sign-ins an admin asks for.
+	signIns management.SignIns
 	// keyring is the secret store's keyring, observed the records the
 	// management server observes.
 	keyring *memoryKeyring
@@ -317,6 +321,13 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 	if releasing {
 		releases = h.releases
 	}
+	secrets := &config.SecretStore{File: secretsFile, Keyring: h.keyring, Providers: providers, Cache: cache, Owner: func(ctx context.Context) (string, error) {
+		return management.SecretStoreOwner(ctx, served, h.clock.Now)
+	}}
+	resolver := &config.Resolver{SecretsFile: secretsFile, Keyring: h.keyring, LookupEnv: func(string) (string, bool) { return "", false }, Providers: providers, Cache: cache, Stored: func(ctx context.Context, name string) (string, error) {
+		return management.StoredReference(ctx, served, h.clock.Now(), name)
+	}}
+	h.keeper = management.SecretKeeper{Store: served, Secrets: secrets, Resolver: resolver, Now: h.clock.Now, Settings: func() config.SecretStoreSettings { return config.SecretStoreSettings{} }}
 	h.refusals = management.NewRefusalAudit(h.clock.Now)
 	server, err := management.NewServer(management.Options{Refusals: h.refusals, Releases: releases, Store: served, Artifacts: h.artifacts, Now: h.clock.Now, Control: control, Toolbelt: h.belt, Config: h.configs, Version: harnessVersion, InstanceID: "instance-1",
 		Git: management.NewGitTransport(upstreamFunc(func(r *http.Request) (*http.Response, error) {
@@ -325,12 +336,8 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 			}
 			return h.gitUpstream.RoundTrip(r)
 		}), h.clock.Now),
-		Secrets: &config.SecretStore{File: secretsFile, Keyring: h.keyring, Providers: providers, Cache: cache, Owner: func(ctx context.Context) (string, error) {
-			return management.SecretStoreOwner(ctx, served, h.clock.Now)
-		}},
-		Resolver: &config.Resolver{SecretsFile: secretsFile, Keyring: h.keyring, LookupEnv: func(string) (string, bool) { return "", false }, Providers: providers, Cache: cache, Stored: func(ctx context.Context, name string) (string, error) {
-			return management.StoredReference(ctx, served, h.clock.Now(), name)
-		}},
+		Secrets:  secrets,
+		Resolver: resolver,
 		Observer: h.observed,
 		Unexplained: func(x management.Unexplained) {
 			h.unexplainedMu.Lock()
@@ -375,6 +382,7 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 			}
 			return h.probe(ctx, r)
 		},
+		SignIns:       harnessSignIns{h},
 		StartTerminal: bootstrap.StartTerminal,
 		Drain:         harnessDrain{h},
 		Backups:       takenBackup{},

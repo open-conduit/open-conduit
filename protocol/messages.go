@@ -1264,6 +1264,22 @@ type SecretUnresolvedResult struct {
 	Secrets []UnresolvedSecret `json:"secrets"`
 }
 
+// SecretKeepParams stores or replaces a secret the extension keeps for itself
+// (extension.KeptSecrets), in the daemon's secret store. A name somebody else
+// stored is refused as conflict.
+type SecretKeepParams struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// SecretKeptParams reads or drops one the extension keeps.
+type SecretKeptParams struct {
+	Name string `json:"name"`
+}
+type SecretKeptResult struct {
+	Value string `json:"value"`
+}
+
 func FromUnresolvedSecrets(in []extension.UnresolvedSecret) []UnresolvedSecret {
 	out := make([]UnresolvedSecret, 0, len(in))
 	for _, s := range in {

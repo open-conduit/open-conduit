@@ -911,6 +911,87 @@ type ProbeInfo struct {
 	// (extension.SetupProbe.Secrets).
 	Secrets bool `json:"secrets,omitempty"`
 }
+
+// SignInDecl is a kind of sign-in an extension offers (extension.SignInKind).
+type SignInDecl struct {
+	Name    string     `json:"name"`
+	Summary string     `json:"summary"`
+	Args    []ProbeArg `json:"args,omitempty"`
+}
+
+// SignInStartParams begins a sign-in (extension.SignInStart). Secrets are
+// values the host resolved from references an operator gave.
+type SignInStartParams struct {
+	Kind     string            `json:"kind"`
+	Name     string            `json:"name"`
+	Args     map[string]string `json:"args,omitempty"`
+	Secrets  map[string]string `json:"secrets,omitempty"`
+	Redirect string            `json:"redirect"`
+	Caller   Caller            `json:"caller"`
+}
+
+// SignInStartResult is where the person signs in (extension.SignInPage).
+type SignInStartResult struct {
+	URL       string    `json:"url"`
+	State     string    `json:"state"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// SignInCompleteParams is what the browser came back with
+// (extension.SignInReturn). Its result is a SignIn.
+type SignInCompleteParams struct {
+	Name  string `json:"name"`
+	Query string `json:"query"`
+}
+
+// SignIn is a sign-in the extension keeps (extension.SignIn).
+type SignIn struct {
+	Name    string     `json:"name"`
+	Kind    string     `json:"kind"`
+	Service string     `json:"service,omitempty"`
+	State   string     `json:"state"`
+	Reason  string     `json:"reason,omitempty"`
+	At      *time.Time `json:"at,omitempty"`
+	By      *Caller    `json:"by,omitempty"`
+}
+type SignInListResult struct {
+	SignIns []SignIn `json:"sign_ins"`
+}
+type SignInForgetParams struct {
+	Name string `json:"name"`
+}
+
+func FromSignInKind(k extension.SignInKind) SignInDecl {
+	d := SignInDecl{Name: k.Name, Summary: k.Summary}
+	for _, a := range k.Args {
+		d.Args = append(d.Args, ProbeArg{Name: a.Name, Summary: a.Summary, Required: a.Required})
+	}
+	return d
+}
+
+func FromSignIn(s extension.SignIn) SignIn {
+	out := SignIn{Name: s.Name, Kind: s.Kind, Service: s.Service, State: s.State, Reason: s.Reason}
+	if !s.At.IsZero() {
+		at := s.At.UTC()
+		out.At = &at
+	}
+	if s.By != (extension.Caller{}) {
+		out.By = &Caller{Kind: s.By.Kind, ID: s.By.ID}
+	}
+	return out
+}
+
+func (s SignIn) Extension() extension.SignIn {
+	out := extension.SignIn{Name: s.Name, Kind: s.Kind, Service: s.Service, State: s.State, Reason: s.Reason}
+	if s.At != nil {
+		out.At = *s.At
+	}
+	if s.By != nil {
+		out.By = extension.Caller{Kind: s.By.Kind, ID: s.By.ID}
+	}
+	return out
+}
+
 type ProbeListResult struct {
 	Probes []ProbeInfo `json:"probes"`
 }

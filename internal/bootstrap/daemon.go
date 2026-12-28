@@ -235,12 +235,15 @@ type daemon struct {
 	// progress is what the start is doing, which door answers with until
 	// serving is set. upgrading is when this start began raising the stored
 	// format, zero when it didn't.
-	progress      startProgress
-	door          *frontDoor
-	serving       atomic.Bool
-	upgrading     time.Time
-	configs       *management.ConfigService
-	resolver      *config.Resolver
+	progress  startProgress
+	door      *frontDoor
+	serving   atomic.Bool
+	upgrading time.Time
+	configs   *management.ConfigService
+	resolver  *config.Resolver
+	// secrets is the daemon's one secret store (secretStore).
+	secrets       *config.SecretStore
+	secretsOnce   sync.Once
 	pipeline      *telemetry.Pipeline
 	ingress       *runtime.Ingress
 	telemetry     telemetryFanout
@@ -1107,9 +1110,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		return nil, err
 	}
 	c.control = control
-	if c.server, err = management.NewServer(management.Options{Store: d.coord, History: storage.EventHistory{Archive: d.eventArchive()}, Artifacts: d.artifacts, Now: d.now, Control: control, AdmitTrace: d.admitTrace, ConfigCandidate: d.configCandidate, Pages: d.pages, Extensions: d.installedExtensions, ExtensionKind: d.packageNamed, Toolbelt: belt, Git: d.git, Refusals: d.refusals, Config: d.configs, Version: d.o.Version, InstanceID: d.owner, CursorKey: d.cursorKey, Ingress: d.ingress, Scheduler: c.scheduler, Resolver: d.resolver, Secrets: &config.SecretStore{File: d.resolver.SecretsFile, Providers: d.secretProvider, Policy: d.resolver.Policy, Cache: d.resolver.Cache, Owner: func(ctx context.Context) (string, error) {
-		return management.SecretStoreOwner(ctx, d.coord, d.now)
-	}}, Verifiers: d.verifier, StartVerifier: d.startVerifier, Checks: d.checks(), Releases: d.o.Releases,
+	if c.server, err = management.NewServer(management.Options{Store: d.coord, History: storage.EventHistory{Archive: d.eventArchive()}, Artifacts: d.artifacts, Now: d.now, Control: control, AdmitTrace: d.admitTrace, ConfigCandidate: d.configCandidate, Pages: d.pages, Extensions: d.installedExtensions, ExtensionKind: d.packageNamed, Toolbelt: belt, Git: d.git, Refusals: d.refusals, Config: d.configs, Version: d.o.Version, InstanceID: d.owner, CursorKey: d.cursorKey, Ingress: d.ingress, Scheduler: c.scheduler, Resolver: d.resolver, Secrets: d.secretStore(), SignIns: daemonSignIns{d}, Verifiers: d.verifier, StartVerifier: d.startVerifier, Checks: d.checks(), Releases: d.o.Releases,
 		DeepChecks: d.packageChecks(true), Capacity: d.capacityPools, Annotate: d.annotate, Annotators: d.annotators, Describers: d.describers, Addresses: d.addresses, Choices: d.choices, Probe: d.runProbe, Actions: d.actions, Observer: d.pipeline, Attach: d.attach, ContainerAttach: d.containerAttach, ContainerDetach: d.containerDetach, StartTerminal: StartTerminal, Live: d.live, Continuity: continuity{d}, Eraser: workEraser{d, c}, Nudge: d.poke, SecretChanged: d.wakePackageTasks, Components: d.healthComponents, Phase: d.phase, Quiescence: d.quiescence, StopIfQuiescent: d.stopIfQuiescent, Drain: daemonDrain{d}, Backups: daemonBackups{d}, Portability: d.portability, RequestServed: d.requestServed, Diagnostic: func(code string) { d.report("audit", "", code); d.clear("audit", "") }, Unexplained: d.unexplained}); err != nil {
 		return nil, err
 	}

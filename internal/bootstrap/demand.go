@@ -37,6 +37,8 @@ import (
 //     it ships bundles to, the first-run setup
 //     while there is no config file, the verifier of a trusted issuer, or
 //     a surface asked for on demand (a verifier, started on first use);
+//   - it keeps a sign-in in the daemon's secret store (keepsSecrets), which
+//     it renews, and revokes once no entry uses it;
 //   - it is a resource or container provider whose state directory holds
 //     something: the workspaces and containers it made are still to be
 //     reconciled and swept, whether or not a binding names it now. So is a
@@ -438,6 +440,7 @@ func (d *daemon) packagesWanted(ctx context.Context, s *config.Snapshot) map[str
 		armed, err = runtime.ArmedRecurrencesInTx(tx)
 		return err
 	})
+	keeps := d.keepsSecrets(ctx)
 	d.external.mu.Lock()
 	onDemand := maps.Clone(d.external.onDemand)
 	d.external.mu.Unlock()
@@ -445,7 +448,7 @@ func (d *daemon) packagesWanted(ctx context.Context, s *config.Snapshot) map[str
 		m := c.m
 		name := m.Name
 		switch {
-		case startAll(), onDemand[name], packageUsed(s, m), d.holdsState(m):
+		case startAll(), onDemand[name], packageUsed(s, m), d.holdsState(m), keeps[name]:
 		case slices.ContainsFunc(m.Provides.Resources, func(r protocol.ResourceDecl) bool { return made[r.Type] }):
 		case slices.ContainsFunc(m.Provides.Tunnels, func(t protocol.TunnelDecl) bool { return slices.Contains(tunnels, t.Type) }):
 		case slices.ContainsFunc(m.Provides.BackupDestinations, func(t protocol.BackupDestinationDecl) bool { return slices.Contains(destinations, t.Type) }):

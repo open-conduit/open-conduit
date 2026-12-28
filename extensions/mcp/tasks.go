@@ -537,7 +537,7 @@ func (b *Bridge) forgetTask(ctx context.Context, h EventHost, key string) {
 // secrets resolved: only a server that speaks the 2026-07-28 core and
 // offers tasks.
 func (b *Bridge) taskSession(ctx context.Context, h Host, c Call, cfg Config) (*session, error) {
-	secrets, err := resolve(ctx, h, c, cfg)
+	secrets, err := b.resolve(ctx, h, c, cfg)
 	if err != nil {
 		return nil, err
 	}

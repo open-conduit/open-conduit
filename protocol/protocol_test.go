@@ -148,6 +148,13 @@ var useCases = map[string][]string{
 	"artifact.read":                {"github", "slack"},
 	"secret.resolve":               {"github", "slack", "linear", "jira", "bitbucket", "schedule", "posthog"},
 	"secret.unresolved":            {"setup"},
+	"secret.keep":                  {"mcp"},
+	"secret.kept":                  {"mcp"},
+	"secret.drop":                  {"mcp"},
+	"signin.start":                 {"mcp"},
+	"signin.complete":              {"mcp"},
+	"signin.list":                  {"mcp"},
+	"signin.forget":                {"mcp"},
 	"task.run":                     {"github", "slack", "linear", "jira", "bitbucket", "schedule", "introspection", "claude-code", "codex", "antigravity"},
 	"task.wake":                    {"github", "slack"},
 	"telemetry.export":             {"posthog", "introspection"},
@@ -412,6 +419,7 @@ func TestEveryMethodIsReachable(t *testing.T) {
 	m.Provides.Resources[0].Sweep, m.Provides.Resources[0].Unsaved, m.Provides.Resources[0].Refresh, m.Provides.Resources[0].Read, m.Provides.Resources[0].Sites = true, true, true, true, true
 	m.Provides.Resources[0].Accesses = []extension.ResourceAccess{{Name: "connect", Kind: "branch"}}
 	m.Provides.Probes = []protocol.ProbeInfo{{Name: "accounts", Summary: "the signed-in accounts"}}
+	m.Provides.SignIns = []protocol.SignInDecl{{Name: "account", Summary: "an account to chat as"}}
 	for _, p := range protocol.KnownPermissions {
 		m.Permissions = append(m.Permissions, p.Name)
 	}

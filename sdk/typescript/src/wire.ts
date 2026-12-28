@@ -740,6 +740,32 @@ export const SecretUnresolvedResult = t.object(
 );
 export type SecretUnresolvedResult = Infer<typeof SecretUnresolvedResult>;
 
+// secret.keep, secret.kept and secret.drop: a secret the extension keeps for itself in the daemon's secret store (extension.KeptSecrets).
+export const SecretKeepParams = t.object(
+  {
+    name: t.string(),
+    value: t.string(),
+  },
+  open,
+);
+export type SecretKeepParams = Infer<typeof SecretKeepParams>;
+
+export const SecretKeptParams = t.object(
+  {
+    name: t.string(),
+  },
+  open,
+);
+export type SecretKeptParams = Infer<typeof SecretKeptParams>;
+
+export const SecretKeptResult = t.object(
+  {
+    value: t.string(),
+  },
+  open,
+);
+export type SecretKeptResult = Infer<typeof SecretKeptResult>;
+
 // credential.verify (protocol/surfaces.go): the host asks a credential
 // verifier package about one bearer credential it didn't issue itself,
 // offered to one trusted issuer. The package answers who it names, or
@@ -4122,6 +4148,84 @@ export const ProbeInfo = t.object(
 );
 export type ProbeInfo = Infer<typeof ProbeInfo>;
 
+// signin.* (protocol/surfaces.go): a person's sign-in to an outside service, which the extension runs and keeps.
+
+export const SignInDecl = t.object(
+  {
+    name: t.string(),
+    summary: t.string(),
+    args: t.optional(t.array(ProbeArg)),
+  },
+  open,
+);
+export type SignInDecl = Infer<typeof SignInDecl>;
+
+export const SignInStartParams = t.object(
+  {
+    kind: t.string(),
+    name: t.string(),
+    args: t.optional(t.record(t.string())),
+    // Values the host resolved from references an operator gave.
+    secrets: t.optional(t.record(t.string())),
+    redirect: t.string(),
+    caller: Caller,
+  },
+  open,
+);
+export type SignInStartParams = Infer<typeof SignInStartParams>;
+
+export const SignInStartResult = t.object(
+  {
+    url: t.string(),
+    state: t.string(),
+    expires_at: t.string(),
+  },
+  open,
+);
+export type SignInStartResult = Infer<typeof SignInStartResult>;
+
+export const SignInCompleteParams = t.object(
+  {
+    name: t.string(),
+    query: t.string(),
+  },
+  open,
+);
+export type SignInCompleteParams = Infer<typeof SignInCompleteParams>;
+
+export const SignIn = t.object(
+  {
+    name: t.string(),
+    kind: t.string(),
+    // What it is a sign-in to, such as a server's URL.
+    service: t.optional(t.string()),
+    // pending, signed_in or ended.
+    state: t.string(),
+    // Why an ended one ended, with no secret in it.
+    reason: t.optional(t.string()),
+    at: t.optional(t.string()),
+    by: t.optional(Caller),
+  },
+  open,
+);
+export type SignIn = Infer<typeof SignIn>;
+
+export const SignInListResult = t.object(
+  {
+    sign_ins: t.nullable(t.array(SignIn)),
+  },
+  open,
+);
+export type SignInListResult = Infer<typeof SignInListResult>;
+
+export const SignInForgetParams = t.object(
+  {
+    name: t.string(),
+  },
+  open,
+);
+export type SignInForgetParams = Infer<typeof SignInForgetParams>;
+
 export const ProbeRunParams = t.object(
   {
     name: t.string(),
@@ -4232,6 +4336,8 @@ export const Provides = t.object(
     // A directory, relative to the manifest, of prompt material the host offers agent executors.
     playbooks: t.optional(t.string()),
     probes: t.optional(t.array(ProbeInfo)),
+    // The kinds of sign-in it offers a person (signin.*); the package runs while it keeps one.
+    sign_ins: t.optional(t.array(SignInDecl)),
     // The `open-conduit init <type>` flow (setup.run).
     setup: t.optional(SetupDecl),
     // Its Work proposes configuration for the operator to review (config.candidate); it needs config.read.

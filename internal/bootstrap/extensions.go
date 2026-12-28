@@ -721,6 +721,7 @@ func (d *daemon) extensionDeps(m protocol.Manifest) extproc.Deps {
 		DeliverySecrets:          d.scopedSecrets(m.Name, extTypes, connTypes, containerTypes, len(m.Provides.Operations) > 0, true),
 		BindingSecrets:           d.bindingSecrets(m),
 		UnresolvedBindingSecrets: d.unresolvedBindingSecrets(m),
+		Kept:                     d.keptSecrets(m),
 		ProbeConnection:          d.probeConnection(m),
 		ProbeSecrets:             d.probeSecrets(m),
 		Deliver: func(ctx context.Context, name string, delivery extension.Delivery) ([]domain.AcceptedEvent, []bool, error) {

@@ -67,6 +67,10 @@ type Deps struct {
 	// now, when one of the extension's route handlers serves a route of the
 	// scope that binds it (secret.unresolved). Names and codes only.
 	UnresolvedBindingSecrets func(ctx context.Context, scope domain.ID, binding string, grants []string) ([]extension.UnresolvedSecret, error)
+	// Kept are the secrets the extension keeps for itself in the daemon's
+	// secret store (secret.keep, secret.kept and secret.drop, provides
+	// sign_ins).
+	Kept extension.KeptSecrets
 	// ProbeConnection is connection as probe.serve carries it, when scope
 	// is enabled, its authorization grants the connection and the
 	// connection is of a type this package declares. ProbeSecrets resolves
@@ -548,6 +552,8 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return protocol.SecretUnresolvedResult{Secrets: protocol.FromUnresolvedSecrets(unresolved)}, nil
+	case "secret.keep", "secret.kept", "secret.drop":
+		return s.keptSecret(ctx, method, raw)
 	case "ingress.deliver":
 		var p protocol.IngressDeliverParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

@@ -670,6 +670,7 @@ Extension entry `config`:
 | `headers` |  | Headers sent with every request. |
 | `secret_headers` |  | Headers set from the entry's secrets: header to secret name. |
 | `bearer_secret` |  | A secret the entry selects, sent as the bearer token. |
+| `oauth_secret` |  | In place of bearer_secret, a secret the entry selects that holds a person's OAuth sign-in to the server (open-conduit extension sign-in), which the bridge keeps renewed. |
 | `timeout_seconds` | `60` | How long one call, or the server's start, may take. |
 | `tools` |  | The tools taken from the server, each with name, its description and input_schema exactly as the server lists them, and optionally operation, summary, toolset (default tools), retry_safe (default false) and task (default false: true lets a server that offers MCP tasks run a call as a task, and gives the tool the wait operation <operation>_wait for its result). An entry lists tools, events or both. |
 | `events` |  | The event types taken from the server (MCP 2026-07-28 with the events extension), each with name, its description, input_schema and payload_schema exactly as events/list gives them, and optionally operation (default the name with dots as underscores), summary, toolset (default events) and delivery (webhook, poll or both, the default). Each becomes the wait operation <operation>_wait. |

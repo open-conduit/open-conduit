@@ -11,7 +11,7 @@ An MCP server is the quickest way to give agents a tool of your own, such as loo
 
 - **The package.** Homebrew, the release archives and the install script bundle it in `extensions/mcp/`. Check it's there with `open-conduit extension list`. A source build brings no packages: run `make packages` and then `open-conduit extension install dist/packages/mcp` ([install](/open-conduit/start/install/#from-source)).
 - **For a local server, a sandbox.** A server you run as a command runs in a process sandbox. Set up `srt` as [Sandbox your agents](../sandboxes/) describes; `open-conduit doctor` says whether it can isolate here.
-- **For a remote server, its URL and usually a token.** Open Conduit can't do an OAuth sign-in to a server.
+- **For a remote server, its URL, and usually a token or a [sign-in](#sign-in-to-a-server)** for a server that takes only OAuth.
 
 You list each tool you take, with its description and input schema exactly as the server gives them. Open Conduit [lists them for you](#list-what-a-remote-server-offers).
 
@@ -37,7 +37,8 @@ A server that wants another header takes `secret_headers='{"X-Api-Key":"crm_toke
 | `no_answer` | The server couldn't be reached, didn't answer or failed. Check the URL, then try again. |
 | `token_refused` | It refused the token. Check its value and what it may do. |
 | `token_needed` | It wants a token, and was sent none. |
-| `needs_oauth` | It asks for an OAuth sign-in, which Open Conduit can't do. Some services' servers take a token too, such as GitHub's with a personal access token. |
+| `needs_oauth` | It asks for an OAuth sign-in. [Sign in to it](#sign-in-to-a-server), then probe it again with `oauth_secret`. Some services' servers take a token too, such as GitHub's with a personal access token. |
+| `sign_in_needed` | The sign-in it was given has ended. [Sign in again](#when-a-sign-in-ends). |
 | `not_mcp` | Something else answers at that URL. Check the path, often `/mcp`. |
 | `redirected` | The URL redirects, and redirects aren't followed. Use the URL it leads to. |
 | `address_refused` | The URL leads to a private address. The probe reaches only public ones, and this machine as `localhost` or `127.0.0.1`. |
@@ -109,6 +110,56 @@ A server you reach over HTTP needs no sandbox, since nothing runs on your machin
 ```
 
 `bearer_secret` sends a secret as `Authorization: Bearer …`. A server that wants another header takes `secret_headers`, a map from header name to secret name, and plain ones take `headers`. The URL must be `https`.
+
+## Sign in to a server
+
+Some servers, such as Linear's or Notion's, take a person's OAuth sign-in and no token. Sign in to one with the CLI:
+
+```sh
+open-conduit extension sign-in linear mcp.server url=https://mcp.linear.app/mcp
+```
+
+It opens the service's page in your browser and prints the address too. If your browser is on another machine, sign in there and paste the address it ends at, which won't load, into the terminal.
+
+The sign-in is kept as the stored secret `linear`. Give it to the probe as `oauth_secret`, to list the server's tools:
+
+```sh
+open-conduit extension probe mcp.server url=https://mcp.linear.app/mcp \
+  oauth_secret=linear --secret linear=stored:linear
+```
+
+Then use it in an entry, with `"linear": "stored:linear"` in the scope's `secret_refs`:
+
+```json
+{
+  "name": "linear",
+  "type": "mcp-http",
+  "secret_names": ["linear"],
+  "config": {
+    "url": "https://mcp.linear.app/mcp",
+    "oauth_secret": "linear",
+    "tools": [ … ]
+  }
+}
+```
+
+- **Every agent granted the entry's tools acts as whoever signed in**, with what the service lets them do. Sign in with an account made for this if that's more than agents should have.
+- **It stays fresh by itself.** The daemon renews it before it runs out, and when the server turns it away. Neither the model nor a log sees a token.
+- **The URL must be the entry's.** A sign-in is for one server, and is sent to no other.
+- **It stays until you disconnect it.** Taking an entry out of the config leaves its sign-in, so another entry, in any scope, can use it without anyone signing in again. To disconnect, take out the entries that use it and run `open-conduit extension sign-out linear`, which revokes it where the service allows that and forgets it.
+- **One left unused goes after 28 days.** When no entry has named a sign-in for that long, the daemon disconnects it for you. An entry in the config keeps its sign-in however rarely agents call it.
+
+Most services need nothing else. One that answers `needs_client` wants a client registered with it first: register one with the redirect address `http://127.0.0.1:8765/callback`, then add `client_id=ID --port 8765`. For a client with a secret, store that too, and add `client_secret=linear_client --secret linear_client=stored:linear_client`. `scopes="read write"` asks for other scopes than those the server names.
+
+An application of your own can have people sign in at its own web address, through the [management API](../../reference/http-api/#sign-in-to-a-service).
+
+### When a sign-in ends
+
+A sign-in ends when someone revokes it at the service, or the service won't renew it. Calls then fail with `sign_in_needed`, and `open-conduit doctor` names the entry (the `mcp-sign-ins` check). `open-conduit extension sign-ins` lists each sign-in, who made it and when. Sign in again under the same name, and calls work at once, with no change to the config:
+
+```sh
+open-conduit extension sign-in linear
+```
 
 ## Which MCP revision
 
@@ -223,6 +274,7 @@ Unless a binding sets `strict_mcp`, Claude Code also loads the MCP servers in yo
 | Error | What to do |
 | --- | --- |
 | `drifted` | Review the server's change and re-apply it ([above](#when-the-server-changes-a-tool)). |
+| `sign_in_needed` | The entry's OAuth sign-in has ended, or was never made. [Sign in again](#when-a-sign-in-ends). |
 | `sandbox_refused` | The policy refused the launch: the message names what. Check `open-conduit doctor` and the policy. |
 | `server_unavailable` | The server didn't start or answer. Run its command, or reach its URL, by hand to see why. A secret it needs may have no value in the scope. |
 | `tool_error`, `tool_failed` | The tool or the server refused the call, or the server asked for input the bridge can't give. The message says which. |

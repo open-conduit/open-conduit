@@ -106,6 +106,7 @@ The SDK serves the public Go contracts unchanged, so code written for the in-pro
 | `Tunnels` | `tunnels` | `tunnel.run`, `tunnel.url` (E→H), `validate` kind `tunnel` (`Validate`) |
 | `Verifiers` | `verifiers` | `credential.verify`, `validate` kind `verifier` (`Validate`) |
 | `Secrets` | `secret_schemes` (`writable` for an `extension.SecretWriter`) | `secret.serve`, `secret.store`, `secret.delete` |
+| `StartSignIn`, `CompleteSignIn`, `SignIns`, `ForgetSignIn` | `sign_ins`, each named with `SignIn` ([sign-ins](../extension-protocol/#sign-ins)) | `signin.*`, and `secret.keep`, `secret.kept`, `secret.drop` (E→H) |
 | `Tasks`, `Checks`, `CheckRuns` (a check that reads the configuration view or reports its own status, code and items) | `tasks`, `checks` | `task.run`, `check.run` |
 | `Exporter` | `exporters` | `telemetry.export` |
 | `Sink` | permission `telemetry.sink` | `telemetry.sink` |
@@ -216,6 +217,7 @@ void ext.main();
 | `exporter(…)`, `runEnvironment(fn)` | `exporters`, `run_environment` |
 | `metrics(fn)`, `traces(fn)`, `sink(fn)` | the permissions `telemetry.metrics`, `telemetry.traces` and `telemetry.sink` |
 | `probe(name, { summary, args, run })` | `probes[]` |
+| `signIns({ kinds, start, complete, list, forget })` | `sign_ins[]`, with `keepSecret`, `keptSecret` and `dropSecret` on the host ([sign-ins](../extension-protocol/#sign-ins)) |
 | `setup({ type, summary, usage, firstRun, trial, run })` | `setup`: the `open-conduit init <type>` flow |
 | `configCandidate(fn, { edits })` | `config_candidate`, and the `config.read` permission |
 | `recurrence(kind, fn)`, `dependencyFilter(fn)` | `recurrences[]`, `dependency_filter`, which needs a wait operation. Both are synchronous and get no host, since the host calls them inside its transaction |

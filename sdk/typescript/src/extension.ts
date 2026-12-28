@@ -17,6 +17,7 @@ import {
   pageDecl,
 } from "./actions.ts";
 import { type ProbeHandler, type ProbeSpec, probeHandler } from "./probe.ts";
+import { signInDecls, signInPage, type SignInSpec } from "./signin.ts";
 import type {
   DependencyFilterFn,
   OperationGateFn,
@@ -187,6 +188,9 @@ import {
   WorkKindTriggerParams,
   WorkRequestsParams,
   ProbeRunParams,
+  SignInCompleteParams,
+  SignInForgetParams,
+  SignInStartParams,
   DependencyFilterParams,
   EventDescribeParams,
   EventRenderParams,
@@ -1072,6 +1076,7 @@ export class Extension {
   readonly #backups = new Map<string, BackupHandler>();
   readonly #executors = new Map<string, ExecutorHandler>();
   readonly #probes = new Map<string, ProbeHandler>();
+  #signIns: SignInSpec | undefined;
   #actions: ActionsHandler | undefined;
   #annotate: AnnotateFn | undefined;
   #exporter: ExporterSpec | undefined;
@@ -2037,6 +2042,19 @@ export class Extension {
     return this;
   }
 
+  /**
+   * Serves the sign-ins a person makes in their browser for the extension to
+   * act with, and declares their kinds (manifest sign_ins). Keep what each
+   * gives with Host.keepSecret.
+   */
+  signIns(spec: SignInSpec): this {
+    if (this.#signIns !== undefined)
+      throw new Error("sdk: signIns is registered twice");
+    this.manifest.provides.sign_ins = signInDecls(spec);
+    this.#signIns = spec;
+    return this;
+  }
+
   /** Registers a doctor check and declares it. */
   check(name: string, fn: CheckFn, o: { deep?: boolean } = {}): this {
     this.#checks.set(name, fn);
@@ -2146,6 +2164,7 @@ export class Extension {
     backups: Map<string, BackupHandler>;
     executors: Map<string, ExecutorHandler>;
     probes: Map<string, ProbeHandler>;
+    signIns: SignInSpec | undefined;
     actions: ActionsHandler | undefined;
     annotate: AnnotateFn | undefined;
     exporter: ExporterSpec | undefined;
@@ -2182,6 +2201,7 @@ export class Extension {
       backups: this.#backups,
       executors: this.#executors,
       probes: this.#probes,
+      signIns: this.#signIns,
       actions: this.#actions,
       annotate: this.#annotate,
       exporter: this.#exporter,
@@ -3196,6 +3216,42 @@ export class Server {
         const probe = served.probes.get(p.name);
         if (probe === undefined) throw notFound(method);
         return probe.serve(p, { host: this.host, signal });
+      }
+      case "signin.start": {
+        const p = params(SignInStartParams, raw);
+        if (served.signIns === undefined) throw notFound(method);
+        return signInPage(
+          await served.signIns.start(
+            {
+              kind: p.kind,
+              name: p.name,
+              args: p.args ?? {},
+              secrets: p.secrets ?? {},
+              redirect: p.redirect,
+              caller: p.caller,
+            },
+            { host: this.host, signal },
+          ),
+        );
+      }
+      case "signin.complete": {
+        const p = params(SignInCompleteParams, raw);
+        if (served.signIns === undefined) throw notFound(method);
+        return served.signIns.complete(p.name, p.query, {
+          host: this.host,
+          signal,
+        });
+      }
+      case "signin.list":
+        if (served.signIns === undefined) throw notFound(method);
+        return {
+          sign_ins: await served.signIns.list({ host: this.host, signal }),
+        };
+      case "signin.forget": {
+        const p = params(SignInForgetParams, raw);
+        if (served.signIns === undefined) throw notFound(method);
+        await served.signIns.forget(p.name, { host: this.host, signal });
+        return {};
       }
       case "check.run": {
         const p = params(CheckRunParams, raw);

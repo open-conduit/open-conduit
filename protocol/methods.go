@@ -224,6 +224,13 @@ var Methods = []Method{
 	{Name: "secret.serve", Direction: HostToExtension, Provides: "secret_schemes", Contract: []string{"extension.SecretProvider.Serve", "extension.SecretRequest", "extension.SecretRefusal"}},
 	{Name: "secret.store", Direction: HostToExtension, Provides: "secret_schemes.store", Contract: []string{"extension.SecretWriter.Store", "extension.SecretWrite"}},
 	{Name: "secret.delete", Direction: HostToExtension, Provides: "secret_schemes.store", Contract: []string{"extension.SecretWriter.Delete"}},
+	{Name: "secret.keep", Direction: ExtensionToHost, Provides: "sign_ins", Contract: []string{"extension.KeptSecrets.KeepSecret", "extension.ErrSecretTaken"}},
+	{Name: "secret.kept", Direction: ExtensionToHost, Provides: "sign_ins", Contract: []string{"extension.KeptSecrets.KeptSecret"}},
+	{Name: "secret.drop", Direction: ExtensionToHost, Provides: "sign_ins", Contract: []string{"extension.KeptSecrets.DropSecret"}},
+	{Name: "signin.start", Direction: HostToExtension, Provides: "sign_ins", Contract: []string{"extension.SignInProvider.SignInKinds", "extension.SignInProvider.StartSignIn", "extension.SignInKind", "extension.SignInStart", "extension.SignInPage"}},
+	{Name: "signin.complete", Direction: HostToExtension, Provides: "sign_ins", Contract: []string{"extension.SignInProvider.CompleteSignIn", "extension.SignInReturn"}},
+	{Name: "signin.list", Direction: HostToExtension, Provides: "sign_ins", Contract: []string{"extension.SignInProvider.SignIns", "extension.SignIn"}},
+	{Name: "signin.forget", Direction: HostToExtension, Provides: "sign_ins", Contract: []string{"extension.SignInProvider.ForgetSignIn"}},
 
 	// Background tasks, telemetry and operator surfaces.
 	{Name: "task.run", Direction: HostToExtension, Provides: "tasks", Contract: []string{"host:Projector.Converge", "host:Ensure", "host:Executor.Maintain", "host:manageHooks", "host:hostWatch", "host:publishJobRuns"}},

@@ -241,6 +241,11 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 			p.Probes = append(p.Probes, info)
 		}
 	}
+	if s, ok := b.x.(extension.SignInProvider); ok && len(p.SignIns) == 0 {
+		for _, k := range s.SignInKinds() {
+			p.SignIns = append(p.SignIns, protocol.FromSignInKind(k))
+		}
+	}
 	if k, ok := b.x.(inproc.WorkKinder); ok && len(p.WorkKinds) == 0 {
 		for _, w := range k.WorkKinds() {
 			p.WorkKinds = append(p.WorkKinds, protocol.WorkKindDecl{Kind: w.Kind, Standing: w.Standing, Trigger: w.Trigger != nil, Timed: w.Timed, RunOnce: w.RunOnce})
@@ -380,6 +385,16 @@ func (b *Bridge) wire() {
 		e.Choices = func(ctx context.Context, _ *sdk.Host, q extension.ChoiceQuery) (extension.ChoiceList, error) {
 			return c.Choices(ctx, q)
 		}
+	}
+	if p, ok := b.x.(extension.SignInProvider); ok {
+		e.StartSignIn = func(ctx context.Context, _ *sdk.Host, s extension.SignInStart) (extension.SignInPage, error) {
+			return p.StartSignIn(ctx, s)
+		}
+		e.CompleteSignIn = func(ctx context.Context, _ *sdk.Host, r extension.SignInReturn) (extension.SignIn, error) {
+			return p.CompleteSignIn(ctx, r)
+		}
+		e.SignIns = func(ctx context.Context, _ *sdk.Host) ([]extension.SignIn, error) { return p.SignIns(ctx) }
+		e.ForgetSignIn = func(ctx context.Context, _ *sdk.Host, name string) error { return p.ForgetSignIn(ctx, name) }
 	}
 	if x, ok := b.x.(inproc.Executing); ok {
 		e.Executors = map[string]extension.Executor{}
@@ -753,6 +768,7 @@ func (b *Bridge) host(h *sdk.Host) inproc.Host {
 		BindingSecrets: func(ctx context.Context, scope domain.ID, binding string, names []string) (map[string]string, error) {
 			return h.BindingSecrets(ctx, scope, binding, names...)
 		},
+		Kept: h,
 		UnresolvedBindingSecrets: func(ctx context.Context, scope domain.ID, binding string, grants []string) ([]extension.UnresolvedSecret, error) {
 			return h.UnresolvedBindingSecrets(ctx, scope, binding, grants...)
 		},

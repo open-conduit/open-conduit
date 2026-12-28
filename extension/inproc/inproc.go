@@ -169,6 +169,9 @@ type Host struct {
 	// its runs is given, for a doctor check that the binding's credential
 	// works. The host refuses any other binding or name.
 	BindingSecrets func(ctx context.Context, scope domain.ID, binding string, names []string) (map[string]string, error)
+	// Kept are the secrets the extension keeps for itself in the daemon's
+	// secret store, for an extension that is an extension.SignInProvider.
+	Kept extension.KeptSecrets
 	// UnresolvedBindingSecrets reports the secrets a binding in scope
 	// selects for its runs, with the named grants it offers applied, that
 	// don't resolve now, when one of the extension's own route handlers

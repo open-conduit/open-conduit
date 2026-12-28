@@ -8,7 +8,6 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
-	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -48,15 +47,8 @@ func (s *Server) runProbe(c *call, in *wireProbeRequest) (int, *wireProbeResult,
 	if s.o.Probe == nil {
 		return 0, nil, noProbe()
 	}
-	if len(in.Secrets) > maxProbeSecrets {
-		return 0, nil, fail(400, "malformed", "too many secrets")
-	}
-	for name, ref := range in.Secrets {
-		// The reference may be a value somebody pasted, so it is never
-		// repeated.
-		if !config.ValidSecretName(name) || !config.ValidSecretRef(ref) {
-			return 0, nil, fail(422, "not_a_reference", "secrets maps a secret's name to a reference such as stored:NAME, never to its value")
-		}
+	if err := checkSecretRefs(in.Secrets); err != nil {
+		return 0, nil, err
 	}
 	res, err := s.o.Probe(c.ctx, ProbeRun{Name: c.params[0], Scope: domain.ID(in.ScopeID), Args: in.Args, Secrets: in.Secrets})
 	var failed *extension.ProbeError

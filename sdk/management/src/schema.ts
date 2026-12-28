@@ -1011,6 +1011,64 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/sign-ins": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** GET /v1/sign-ins */
+    get: operations["listSignIns"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/sign-ins/{id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** POST /v1/sign-ins/{id} */
+    post: operations["startSignIn"];
+    /** DELETE /v1/sign-ins/{id} */
+    delete: operations["forgetSignIn"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/sign-ins/{id}/complete": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** POST /v1/sign-ins/{id}/complete */
+    post: operations["completeSignIn"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/usage": {
     parameters: {
       query?: never;
@@ -1997,6 +2055,10 @@ export interface components {
       name: string;
       value: string;
     };
+    ForgottenSignIn: {
+      forgotten: boolean;
+      name: string;
+    };
     Grant: {
       label?: string;
       name: string;
@@ -2565,6 +2627,8 @@ export interface components {
     };
     Secret: {
       failure?: string;
+      /** @description The extension that keeps it itself, as part of a sign-in (GET /v1/sign-ins). */
+      kept_by?: string;
       name: string;
       reference: string;
       referenced_by: string[];
@@ -2612,6 +2676,57 @@ export interface components {
       set?: boolean;
       /** @description Any JSON value. */
       value?: unknown;
+    };
+    SignIn: {
+      kind: string;
+      /** @description The stored secret it is kept under. */
+      name: string;
+      /** @description Why an ended one ended. */
+      reason?: string;
+      /** @description What a config's secret_refs reads it with. */
+      reference: string;
+      /** @description What it is a sign-in to, such as a server's URL. */
+      service: string;
+      /** Format: date-time */
+      signed_in_at?: string;
+      /** @description Who signed in, as KIND:ID. */
+      signed_in_by?: string;
+      /** @description pending (started, never completed), signed_in or ended (somebody has to sign in again). */
+      state: string;
+      used_by: components["schemas"]["SecretUse"][];
+    };
+    SignInPage: {
+      /**
+       * Format: date-time
+       * @description When it has to be started again.
+       */
+      expires_at: string;
+      name: string;
+      /** @description What the state parameter holds when the browser comes back. Complete the sign-in only for whoever started the one with this state. */
+      state: string;
+      /** @description The page to send the person's browser to. */
+      url: string;
+    };
+    SignInRequest: {
+      /** @description The kind's arguments, by name. */
+      args?: {
+        [key: string]: string;
+      };
+      /** @description The kind of sign-in: its extension's name, a dot and its own, such as mcp.server. */
+      kind: string;
+      /** @description Where the service sends the browser back to: https, or http to a loopback address, with no query. */
+      redirect_uri: string;
+      /** @description Secrets the arguments name: a name to a reference such as stored:crm_client. Never a value. */
+      secrets?: {
+        [key: string]: string;
+      };
+    };
+    SignInReturnInput: {
+      /** @description The query string the browser came back with, as it was. */
+      query: string;
+    };
+    SignIns: {
+      sign_ins: components["schemas"]["SignIn"][];
     };
     StoredSecret: {
       fell_back: boolean;
@@ -4941,6 +5056,143 @@ export interface operations {
         content: {
           "application/json": {
             data: components["schemas"]["RefreshedSecret"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  listSignIns: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["SignIns"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  startSignIn: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SignInRequest"];
+      };
+    };
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["SignInPage"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  forgetSignIn: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["NoBody"];
+      };
+    };
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["ForgottenSignIn"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  completeSignIn: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SignInReturnInput"];
+      };
+    };
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["SignIn"];
           };
         };
       };

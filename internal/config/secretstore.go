@@ -408,6 +408,20 @@ func (s *SecretStore) writeFile(values map[string]string) error {
 // libsecret's secret-tool on Linux.
 var PlatformKeyring KeyringWriter = platformKeyringWriter{}
 
+// maxSecurityLine is the longest line security -i reads whole. It takes the
+// rest of a longer one for another command and stores what came before, so the
+// value would be cut short without an error.
+const maxSecurityLine = 4096
+
+// securityLine is the line that has security -i store value.
+func securityLine(service, name, value string) (string, error) {
+	line := fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n", service, name, hex.EncodeToString([]byte(value)))
+	if len(line) > maxSecurityLine {
+		return "", errors.New("the value is too long for the keychain tool")
+	}
+	return line, nil
+}
+
 // platformKeyringWriter drives the platform's keyring tool. The value
 // travels on stdin, never in arguments; each run has a deadline and the
 // resolver's minimal environment, in its own process group, killed whole.
@@ -437,7 +451,11 @@ func (platformKeyringWriter) Set(ctx context.Context, service, name, value strin
 	var cancel context.CancelFunc
 	switch runtime.GOOS {
 	case "darwin":
-		cmd, cancel = keyringCommand(ctx, fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n", service, name, hex.EncodeToString([]byte(value))), "/usr/bin/security", "-i")
+		line, err := securityLine(service, name, value)
+		if err != nil {
+			return err
+		}
+		cmd, cancel = keyringCommand(ctx, line, "/usr/bin/security", "-i")
 	case "linux":
 		cmd, cancel = keyringCommand(ctx, value, "secret-tool", "store", "--label="+service+" "+name, "service", service, "account", name)
 	default:

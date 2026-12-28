@@ -1970,6 +1970,21 @@
         ],
         "type": "object"
       },
+      "ForgottenSignIn": {
+        "properties": {
+          "forgotten": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "forgotten",
+          "name"
+        ],
+        "type": "object"
+      },
       "Grant": {
         "properties": {
           "label": {
@@ -4061,6 +4076,10 @@
           "failure": {
             "type": "string"
           },
+          "kept_by": {
+            "description": "The extension that keeps it itself, as part of a sign-in (GET /v1/sign-ins).",
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -4243,6 +4262,142 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "SignIn": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The stored secret it is kept under.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why an ended one ended.",
+            "type": "string"
+          },
+          "reference": {
+            "description": "What a config's secret_refs reads it with.",
+            "type": "string"
+          },
+          "service": {
+            "description": "What it is a sign-in to, such as a server's URL.",
+            "type": "string"
+          },
+          "signed_in_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "signed_in_by": {
+            "description": "Who signed in, as KIND:ID.",
+            "type": "string"
+          },
+          "state": {
+            "description": "pending (started, never completed), signed_in or ended (somebody has to sign in again).",
+            "type": "string"
+          },
+          "used_by": {
+            "items": {
+              "$ref": "#/components/schemas/SecretUse"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "reference",
+          "service",
+          "state",
+          "used_by"
+        ],
+        "type": "object"
+      },
+      "SignInPage": {
+        "properties": {
+          "expires_at": {
+            "description": "When it has to be started again.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "description": "What the state parameter holds when the browser comes back. Complete the sign-in only for whoever started the one with this state.",
+            "type": "string"
+          },
+          "url": {
+            "description": "The page to send the person's browser to.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_at",
+          "name",
+          "state",
+          "url"
+        ],
+        "type": "object"
+      },
+      "SignInRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The kind's arguments, by name.",
+            "type": "object"
+          },
+          "kind": {
+            "description": "The kind of sign-in: its extension's name, a dot and its own, such as mcp.server.",
+            "type": "string"
+          },
+          "redirect_uri": {
+            "description": "Where the service sends the browser back to: https, or http to a loopback address, with no query.",
+            "type": "string"
+          },
+          "secrets": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Secrets the arguments name: a name to a reference such as stored:crm_client. Never a value.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "redirect_uri"
+        ],
+        "type": "object"
+      },
+      "SignInReturnInput": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "description": "The query string the browser came back with, as it was.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "SignIns": {
+        "properties": {
+          "sign_ins": {
+            "items": {
+              "$ref": "#/components/schemas/SignIn"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sign_ins"
         ],
         "type": "object"
       },
@@ -8816,6 +8971,240 @@
         "summary": "POST /v1/secrets/{id}/refresh",
         "tags": [
           "secrets"
+        ],
+        "x-open-conduit-mutation": true,
+        "x-open-conduit-role": "admin",
+        "x-open-conduit-target": "daemon"
+      }
+    },
+    "/v1/sign-ins": {
+      "get": {
+        "operationId": "listSignIns",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SignIns"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "GET /v1/sign-ins",
+        "tags": [
+          "sign-ins"
+        ],
+        "x-open-conduit-mutation": false,
+        "x-open-conduit-role": "admin",
+        "x-open-conduit-target": "daemon"
+      }
+    },
+    "/v1/sign-ins/{id}": {
+      "delete": {
+        "operationId": "forgetSignIn",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoBody"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ForgottenSignIn"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "DELETE /v1/sign-ins/{id}",
+        "tags": [
+          "sign-ins"
+        ],
+        "x-open-conduit-mutation": true,
+        "x-open-conduit-role": "admin",
+        "x-open-conduit-target": "daemon"
+      },
+      "parameters": [
+        {
+          "description": "The record's ID, percent-encoded as one path segment.",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "startSignIn",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SignInPage"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "POST /v1/sign-ins/{id}",
+        "tags": [
+          "sign-ins"
+        ],
+        "x-open-conduit-mutation": true,
+        "x-open-conduit-role": "admin",
+        "x-open-conduit-target": "daemon"
+      }
+    },
+    "/v1/sign-ins/{id}/complete": {
+      "parameters": [
+        {
+          "description": "The record's ID, percent-encoded as one path segment.",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "completeSignIn",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInReturnInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SignIn"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "POST /v1/sign-ins/{id}/complete",
+        "tags": [
+          "sign-ins"
         ],
         "x-open-conduit-mutation": true,
         "x-open-conduit-role": "admin",

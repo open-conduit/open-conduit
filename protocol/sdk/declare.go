@@ -455,6 +455,13 @@ func (e *Extension) Probe(p extension.SetupProbe) *Extension {
 	return e
 }
 
+// SignIn declares a kind of sign-in (extension.SignInKind). Set the
+// Extension's StartSignIn and the rest to serve it.
+func (e *Extension) SignIn(k extension.SignInKind) *Extension {
+	e.Manifest.Provides.SignIns = append(e.Manifest.Provides.SignIns, protocol.FromSignInKind(k))
+	return e
+}
+
 // IngressType declares an extension type whose entries take ingress, with the
 // families its sources observe, and registers the lookup of a source the
 // last Configure registered by name. Several calls each add a type; a

@@ -46,6 +46,7 @@ import {
   type StateParams,
   ScopeAuthorizeResult,
   SecretResolveResult,
+  SecretKeptResult,
   SecretUnresolvedResult,
   type UnresolvedSecret,
   TargetResolveResult,
@@ -773,6 +774,44 @@ export class Host {
       signal,
     );
     return out.secrets ?? [];
+  }
+
+  /**
+   * Stores or replaces a secret the extension keeps for itself in the
+   * daemon's secret store (extension.KeptSecrets), for an extension that
+   * declares sign-ins. A name somebody else stored is refused as conflict.
+   */
+  async keepSecret(
+    name: string,
+    value: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.#call("secret.keep", { name, value }, signal);
+  }
+
+  /** Reads one as it is now, undefined for one the extension doesn't keep. */
+  async keptSecret(
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
+    try {
+      const out = await this.call(
+        "secret.kept",
+        { name },
+        SecretKeptResult,
+        signal,
+      );
+      return out.value;
+    } catch (err) {
+      if (err instanceof ProtocolError && err.code === Code.NotFound)
+        return undefined;
+      throw err;
+    }
+  }
+
+  /** Removes one from the store. Dropping one that isn't kept succeeds. */
+  async dropSecret(name: string, signal?: AbortSignal): Promise<void> {
+    await this.#call("secret.drop", { name }, signal);
   }
 
   /** Writes an immutable artifact in chunks, each acknowledged before the next. */
