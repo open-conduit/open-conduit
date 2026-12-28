@@ -28,7 +28,10 @@ class FakeGitHub:
         self.refuse_reruns = False
 
     def run(self, id, conclusion, jobs=(), file="ci.yml", event="push", branch="main", head=REPO, message="fix: one (#5)\n\nbody"):
-        """A run, or another attempt at one. jobs are (name, conclusion, step, log). None as a conclusion is still running."""
+        """A run, or another attempt at one. jobs are (name, conclusion, step, log).
+
+        None as a conclusion is still running, and as a log is one that can't be read.
+        """
         attempts = self.runs.setdefault(id, [])
         number = len(attempts) + 1
         if attempts and attempts[-1]["conclusion"] is None:
@@ -52,6 +55,10 @@ class FakeGitHub:
         """A run whose unit job fails, and check with it. Without a test, its log names none."""
         log = "".join("2026-12-25T14:43:33.9Z --- FAIL: %s (0.4s)\n" % t for t in tests)
         self.run(id, "failure", [("lint", "success", "Run make lint", FLAKY), ("unit", "failure", "Run make test-unit", log), ("check", "failure", "Run jq", "")], **how)
+
+    def fails_unread(self, id):
+        """A run whose unit job fails, with a log that can't be read."""
+        self.run(id, "failure", [("unit", "failure", "Run make test-unit", None), ("check", "failure", "Run jq", "")])
 
     def issue(self, body, user=main_report.BOT, **more):
         self.issues.append({"number": 10 + len(self.issues), "state": "open", "user": {"login": user}, "title": "t", "body": body, **more})
@@ -261,6 +268,39 @@ class Report(unittest.TestCase):
         self.assertIn("names no test", body)
         self.assertNotIn("fix the test", body)
 
+    def test_a_log_that_cannot_be_read_is_not_one_that_names_no_test(self):
+        self.github.fails_unread(5)
+        body = self.report(5)
+        self.assertEqual(self.last, "issue")
+        self.assertIn("couldn't read the job's log", body)
+        self.assertIn("[`unit`](https://job/510), step `Run make test-unit`", body)
+        self.github.run(5, "success")
+        body = self.report(5, 2)
+        self.assertIn("Flaky, not broken", body)
+        self.assertIn("couldn't read the log of `unit`", body)
+        for wrong in ("names no test", "the runner or the network", "fix the test"):
+            self.assertNotIn(wrong, body)
+        # And one that was read isn't called unread.
+        self.github.fails(6)
+        self.assertNotIn("couldn't read", self.report(6))
+
+    def test_a_failure_whose_log_cannot_be_read_is_not_already_named(self):
+        self.github.fails_unread(5)
+        self.report(5)
+        self.github.fails_unread(6)
+        self.assertIn("are being run again", self.report(6))
+        self.assertEqual(self.github.reruns, [5, 6])
+
+    def test_what_passed_on_the_re_run_is_not_said_with_a_log_unread(self):
+        self.github.fails(5, "TestOne")
+        self.report(5)
+        self.github.fails_unread(5)
+        self.assertNotIn("passed this time", self.report(5, 2))
+        self.github.fails_unread(6)
+        self.report(6)
+        self.github.fails(6, "TestTwo")
+        self.assertNotIn("passed this time", self.report(6, 2))
+
     def test_a_failure_on_the_re_run_is_not_flaky(self):
         self.github.fails(5, "TestBroken", "TestFlaky")
         self.report(5)
@@ -411,7 +451,21 @@ class Gh(unittest.TestCase):
             self.assertEqual(self.calls(), ["api repos/o/r/issues/1"] * 3)
             with self.assertRaises(subprocess.CalledProcessError):
                 self.failing(3).get("issues/1")
-            self.assertEqual(self.failing(3).log(7), "")
+            self.assertIsNone(self.failing(3).log(7))
+
+    def test_a_log_with_colour_codes_is_read_by_a_new_gh_and_an_old_one(self):
+        log = "2026-12-25T14:43:33.9Z \x1b[31m--- FAIL: TestDev (3.77s)\x1b[0m\n"
+        (self.dir / "log").write_text(log)
+        new = 'case "$*" in *--allow-escape-sequences*) cat log;; *) echo "pass --allow-escape-sequences" >&2; exit 1;; esac'
+        old = 'case "$*" in *--allow-escape-sequences*) echo "unknown flag: --allow-escape-sequences" >&2; exit 1;; *) cat log;; esac'
+        flagged, plain = "api repos/o/r/actions/jobs/7/logs --allow-escape-sequences", "api repos/o/r/actions/jobs/7/logs"
+        for gh, calls in ((new, [flagged]), (old, [flagged, plain])):
+            (self.dir / "calls").write_text("")
+            (self.dir / "gh").write_text('#!/bin/sh\ncd "$(dirname "$0")"\necho "$*" >>calls\n%s\n' % gh)
+            read = main_report.GitHub(REPO).log(7)
+            self.assertEqual(read, log)
+            self.assertEqual(main_report.read_log(read)[0], ["TestDev"])
+            self.assertEqual(self.calls(), calls)
 
     def test_a_write_is_not(self):
         with self.assertRaises(subprocess.CalledProcessError):
