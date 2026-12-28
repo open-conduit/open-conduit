@@ -201,7 +201,7 @@ When people reach the view from a portal of your own, tell it so: `--web-name "A
 
 The view remembers whether a person chose light or dark for itself alone. When it sits beside your own site, say the view on `agents.acme.example` and your site on `portal.acme.example`, `--web-theme-domain acme.example` shares the choice between them (`open-conduit web` takes it as `--theme-domain`). The domain is the view's `--web-host` or one above it; anything else is refused at start.
 
-The choice is then a cookie on that domain, `oc-theme=light` or `oc-theme=dark`. Your site reads it and writes it from its own page or server, with `Domain=acme.example; Path=/; SameSite=Lax`, `Secure` on HTTPS and a `Max-Age` so that it lasts. Each site shows the other's choice on its next page load. No cookie means follow the system, and the view ignores any other value. Every site under the domain can read and set the cookie. The view's page sets it from its own script, so a proxy that drops `Set-Cookie` headers from the view doesn't get in the way.
+The choice is then a cookie on that domain, `oc-theme=light` or `oc-theme=dark`. Your site reads it and writes it from its own page or server, with `Domain=acme.example; Path=/; SameSite=Lax`, `Secure` on HTTPS and a `Max-Age` so that it lasts. Each site shows the other's choice on its next page load. No cookie means follow the system: choosing **System** in the view removes it, and your site can do the same. The view ignores any other value. Every site under the domain can read and set the cookie. The view's page sets it from its own script, so a proxy that drops `Set-Cookie` headers from the view doesn't get in the way.
 
 ### When people have no shell on the server
 
@@ -251,7 +251,7 @@ bar.setAttribute("data-ready", "");
 - **Size**: the element is as tall as the view's own bar (`--bar-h`, 56px) and stays at the top, so nothing moves when they swap.
 - **Styles and requests**: the policy allows only the view's own origin, and no inline `<style>` or `style` attributes. Load a stylesheet from a path your proxy serves.
 - **Theme**: `data-theme` on `<html>` is `light` or `dark` once a person has chosen one, and absent while the view follows their system.
-- **Buttons**: a button in your bar with `data-palette` opens Jump to Work, `data-help` the keyboard shortcuts, and `data-theme-toggle` switches the theme. Put them in the page itself, not in a shadow root. The keyboard shortcuts work without them.
+- **Buttons**: a button in your bar with `data-palette` opens Jump to Work, `data-help` the keyboard shortcuts, `data-theme-toggle` switches between light and dark, and `data-theme-set="system"` (or `light`, `dark`) chooses that one. Put them in the page itself, not in a shadow root. The keyboard shortcuts work without them.
 
 With the option set, the view also folds its internals away, whether or not the script loads. There is no status bar. Configuration, Secrets, Operators, Doctor and a Status page are one group with its own tabs, so one link to `/config` reaches them all. Status shows what the status bar did: the daemon's state and version, the active generation, the slots in use, a newer release and **Sign out everywhere**, where those apply. Needs you is a tab of the Work page.
 

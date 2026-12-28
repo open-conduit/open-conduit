@@ -114,3 +114,16 @@ func TestRefusesAThemeDomainTheViewIsNotOn(t *testing.T) {
 		}
 	}
 }
+
+// TestThemeMenuOffersTheSystem: every choice of theme is in the menu, the
+// system's too, which is how a person who chose one goes back.
+func TestThemeMenuOffersTheSystem(t *testing.T) {
+	_, s := example(t)
+	_, menu, _ := strings.Cut(get(t, s, "/"), "data-theme-menu")
+	menu, _, _ = strings.Cut(menu, "</details>")
+	for _, theme := range []string{"system", "light", "dark"} {
+		if n := strings.Count(menu, `data-theme-set="`+theme+`"`); n != 1 {
+			t.Errorf("the theme menu offers %s %d times", theme, n)
+		}
+	}
+}

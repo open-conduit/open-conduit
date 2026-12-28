@@ -749,6 +749,26 @@ input[type='radio'] {
   max-width: 300px;
 }
 
+/* The theme menu's button shows the choice made: theme.js puts it on the
+   page before it paints, so the icon never changes under the reader. */
+.theme-menu .menu {
+  min-width: 168px;
+}
+.theme-menu .menu-item {
+  grid-template-columns: 16px 1fr 16px;
+  align-items: center;
+  gap: 10px;
+}
+.theme-menu .menu-item[aria-checked='false'] .theme-check,
+.theme-menu summary .theme-icon {
+  display: none;
+}
+:root:not([data-theme]) .theme-menu summary .is-system,
+:root[data-theme='light'] .theme-menu summary .is-light,
+:root[data-theme='dark'] .theme-menu summary .is-dark {
+  display: block;
+}
+
 /* ── dialog ────────────────────────────────────────────── */
 
 .dialog {

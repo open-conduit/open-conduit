@@ -1,4 +1,4 @@
-// Open Conduit web view: the shell's progressive behaviour. This adds the theme toggle, toasts that dismiss
+// Open Conduit web view: the shell's progressive behaviour. This adds the theme menu, toasts that dismiss
 // themselves, dialogs and menus. Pages add their own scripts.
 "use strict";
 
@@ -6,27 +6,37 @@
   // The shell's buttons are heard on the document, so a host's bar
   // (--web-bar-script) can have its own of each.
   const pressed = (selector, fn) => document.addEventListener("click", (e) => {
-    if (e.target.closest && e.target.closest(selector)) fn();
+    const el = e.target.closest && e.target.closest(selector);
+    if (el) fn(el);
   });
 
-  // Theme: theme.js applies the choice before paint, and keeps a new one.
-  const toggle = document.querySelector("[data-theme-toggle]");
-  if (toggle) {
-    const dark = () => document.documentElement.dataset.theme === "dark" ||
-      (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
-    const label = () => {
-      toggle.textContent = dark() ? "☀" : "☾";
-      toggle.setAttribute("aria-label", "Switch to " + (dark() ? "light" : "dark") + " theme");
-    };
-    toggle.hidden = false;
-    label();
-    pressed("[data-theme-toggle]", () => {
-      const next = dark() ? "light" : "dark";
-      document.documentElement.dataset.theme = next;
-      document.dispatchEvent(new CustomEvent("oc:theme", { detail: next }));
-      label();
-    });
-  }
+  // Theme: theme.js applies the choice before paint, and applies and keeps a
+  // new one. A [data-theme-set] button chooses system, light or dark; a
+  // [data-theme-toggle] one, which only a host's bar has, switches between
+  // light and dark.
+  const chosen = () => document.documentElement.dataset.theme || "system";
+  const themes = document.querySelector("[data-theme-menu]");
+  const showTheme = () => {
+    if (!themes) return;
+    themes.querySelector("summary").setAttribute("aria-label", "Theme: " + chosen());
+    themes.querySelectorAll("[data-theme-set]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.themeSet === chosen())));
+  };
+  const setTheme = (t) => {
+    document.dispatchEvent(new CustomEvent("oc:theme", { detail: t }));
+    showTheme();
+  };
+  if (themes) themes.hidden = false;
+  showTheme();
+  pressed("[data-theme-set]", (b) => {
+    setTheme(b.dataset.themeSet);
+    if (!themes || !themes.contains(b)) return;
+    themes.open = false;
+    themes.querySelector("summary").focus();
+  });
+  pressed("[data-theme-toggle]", () => {
+    const dark = chosen() === "dark" || (chosen() === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+    setTheme(dark ? "light" : "dark");
+  });
 
   // Toasts leave after a while, unless one is opened to read; the ✕
   // dismisses one at once.
@@ -69,7 +79,7 @@
   document.addEventListener("keydown", (e) => {
     const m = e.target.closest && e.target.closest("details.menu-wrap[open]");
     if (!m) return;
-    const items = [...m.querySelectorAll("[role=menuitem]:not([aria-disabled=true])")];
+    const items = [...m.querySelectorAll("[role^=menuitem]:not([aria-disabled=true])")];
     const i = items.indexOf(document.activeElement);
     if (e.key === "Escape") {
       e.preventDefault();
@@ -88,10 +98,10 @@
     }
   });
   // A toggle doesn't bubble, so it is caught on its way down: menus drawn
-  // later (view.js) are heard of too.
+  // later (view.js) are heard of too. A menu of choices opens on the one made.
   document.addEventListener("toggle", (e) => {
     const m = e.target;
-    if (m.matches?.("details.menu-wrap") && m.open) m.querySelector("[role=menuitem]:not([aria-disabled=true])")?.focus();
+    if (m.matches?.("details.menu-wrap") && m.open) (m.querySelector("[aria-checked=true]") || m.querySelector("[role^=menuitem]:not([aria-disabled=true])"))?.focus();
   }, true);
 
   // The keyboard help.
