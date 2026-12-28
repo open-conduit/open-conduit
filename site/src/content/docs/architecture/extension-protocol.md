@@ -94,6 +94,7 @@ The last column names fields of the manifest's `provides`.
 - **Other extensions.**
   An extension may depend on another only through Events, correlation keys and public state reads.
   It may read another's Event payloads from the log by their public schema.
+  [B14](../package-services/) later decided how one may use another's service, which isn't built yet.
 - **The store and the host's clock.**
   An extension gets only its KV namespaces, scoped reads, its own clock, and `dry_run` in `configure`.
 
