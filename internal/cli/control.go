@@ -365,10 +365,13 @@ func (o *operator) reconcileScope(args []string) int {
 }
 
 // claimRef is the claim syntax: [scope#]ITEM, also #ITEM. What an item is
-// called (12, ENG-12) is the extension's to say, not this command's.
-var claimRef = regexp.MustCompile(`^(?:([a-z][a-z0-9_-]{0,62})?#)?([^\s#]{1,200})$`)
+// called (12, ENG-12, acme/tracker#12) is the extension's to say, not this
+// command's. An item may have a # of its own after a path, which no scope's ID
+// can be.
+var claimRef = regexp.MustCompile(`^(?:([a-z][a-z0-9_-]{0,62})?#)?((?:[^\s#/]+/[^\s#]+#)?[^\s#]{1,200})$`)
 
-// ParseClaim splits "scope#12", "#12", "12", "scope#ENG-12" or "ENG-12".
+// ParseClaim splits "scope#12", "#12", "12", "scope#ENG-12", "ENG-12",
+// "acme/tracker#12" or "scope#acme/tracker#12".
 func ParseClaim(s string) (scope, item string, ok bool) {
 	m := claimRef.FindStringSubmatch(strings.TrimSpace(s))
 	if m == nil {
@@ -484,7 +487,7 @@ func (o *operator) claim(args []string) int {
 	}
 	scope, item, ok := ParseClaim(pos[0])
 	if !ok {
-		return usageError(o.errOut, "expected an issue or PR, such as 12, #12, ENG-12 or SCOPE#12")
+		return usageError(o.errOut, "expected an issue or PR, such as 12, #12, ENG-12, SCOPE#12 or OWNER/REPO#12")
 	}
 	if scope == "" {
 		scope = f.get("scope")

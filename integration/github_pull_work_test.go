@@ -178,7 +178,7 @@ func (e *toolsEnv) claimAction(n int, key string) (string, error) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	_, _, message, err := control.Act(context.Background(), "github/eng/widgets", gh.Actions{Store: e.store, Ingress: e.adapter},
+	_, _, message, err := control.Act(context.Background(), gh.Type, gh.Actions{Store: e.store, Entries: []*gh.Ingress{e.adapter}},
 		extension.ActionCall{Target: extension.ActionTarget{Scope: e.scope(ghScope)}, Action: gh.ActionClaim, Input: itoa(n), Caller: extension.LocalOperator}, key)
 	e.route()
 	return message, err

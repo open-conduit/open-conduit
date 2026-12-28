@@ -87,6 +87,10 @@ func TestClaimWithoutScope(t *testing.T) {
 		return client.Action{Provider: provider, ID: ClaimAction, Prompt: "issue key", Pattern: "(?i:" + teams + ")-[0-9]+"}
 	}
 	mixed := map[string][]client.Action{"web": {numbers("github")}, "eng": {keys("linear", "ENG")}, "ops": {keys("linear", "OPS|SRE")}}
+	repos := func(provider, names string) client.Action {
+		return client.Action{Provider: provider, ID: ClaimAction, Prompt: "issue number", Pattern: "(?:(?i:" + names + ")?#)?[0-9]+"}
+	}
+	named := map[string][]client.Action{"web": {repos("github", "acme/web|acme/tracker")}, "api": {repos("github", "acme/api")}}
 	shared := map[string][]client.Action{"web": {numbers("github"), keys("linear", "ENG")}}
 	one := map[string][]client.Action{"web": {other, claim("github/web/web")}, "support": {other}}
 	two := map[string][]client.Action{"web": {claim("github/web/web")}, "api": {claim("github/api/api")}}
@@ -112,6 +116,8 @@ func TestClaimWithoutScope(t *testing.T) {
 		{name: "a number, two trackers in a scope", scopes: []string{"web"}, offers: shared, args: []string{"#12"}, claims: "web claim 12"},
 		{name: "a key, two trackers in a scope", scopes: []string{"web"}, offers: shared, args: []string{"web#ENG-12"}, claims: "web claim ENG-12"},
 		{name: "neither's, two trackers in a scope", scopes: []string{"web"}, offers: shared, args: []string{"HR-12"}, errs: []string{"several claim actions", "github: issue number", "linear: issue key", "--entry"}},
+		{name: "a repository only one scope reads", scopes: []string{"api", "web"}, offers: named, args: []string{"acme/tracker#12"}, claims: "web claim acme/tracker#12"},
+		{name: "a scope and a repository", scopes: []string{"api", "web"}, offers: named, args: []string{"web#acme/tracker#12"}, claims: "web claim acme/tracker#12"},
 		{name: "none with the entry", scopes: []string{"web"}, offers: one, args: []string{"12", "--entry", "api"}, errs: []string{"offers a claim from api"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

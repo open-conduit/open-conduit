@@ -141,13 +141,14 @@ func TestMergeSetup(t *testing.T) {
 
 func TestParseClaim(t *testing.T) {
 	for in, want := range map[string][2]string{"12": {"", "12"}, "#12": {"", "12"}, "club#12": {"club", "12"}, " web#3 ": {"web", "3"},
-		"ENG-12": {"", "ENG-12"}, "ops#ENG-12": {"ops", "ENG-12"}} {
+		"ENG-12": {"", "ENG-12"}, "ops#ENG-12": {"ops", "ENG-12"},
+		"acme/tracker#12": {"", "acme/tracker#12"}, "web#acme/tracker#12": {"web", "acme/tracker#12"}} {
 		scope, item, ok := ParseClaim(in)
 		if !ok || scope != want[0] || item != want[1] {
 			t.Errorf("%q: %q %q %v", in, scope, item, ok)
 		}
 	}
-	for _, in := range []string{"", "#", "x#", "a#b#1", "ENG 12", "Web#2"} {
+	for _, in := range []string{"", "#", "x#", "a#b#1", "acme/tracker#", "acme/tracker#1#2", "ENG 12", "Web#2"} {
 		if _, _, ok := ParseClaim(in); ok {
 			t.Errorf("%q accepted", in)
 		}

@@ -68,7 +68,7 @@ func claimer(t *testing.T, extra string, routes ...domain.Route) (gh.Actions, *f
 	store := claimStore{scope: scopeWith(t, `{"namespace":"`+ns+`","scope":"eng","repo":"`+repo+`"`+extra+`}`), owned: map[domain.CorrelationKey]domain.Work{}}
 	store.scope.Routes = routes
 	f := newFixtureWith(t, extra, gh.IngressOptions{Store: store})
-	return gh.Actions{Store: store, Ingress: f.in}, f, store
+	return gh.Actions{Store: store, Entries: []*gh.Ingress{f.in}}, f, store
 }
 
 func claim(a gh.Actions, n int) (extension.ActionPlan, error) {
@@ -374,5 +374,143 @@ func TestRouteManualClaimOfAPull(t *testing.T) {
 	data, _ := json.Marshal(pull)
 	if d, ok := gh.DescribeEvent(domain.Work{ID: "w", Kind: gh.WorkKindPull}, domain.Event{Type: gh.TypeClaimRequested, Data: domain.Payload{Schema: gh.SchemaPull, Data: data}}, nil); !ok || d.Summary != "claimed PR #7 by hand" {
 		t.Fatalf("description: %+v", d)
+	}
+}
+
+// scopeOf is the claim action of a scope with an entry for each of repos, by
+// name, with the rest of its config, each over a fake GitHub of its own.
+func scopeOf(t *testing.T, repos ...[2]string) (gh.Actions, map[string]*githubtest.Server) {
+	t.Helper()
+	a := gh.Actions{Store: claimStore{scope: domain.Scope{ID: "eng"}, owned: map[domain.CorrelationKey]domain.Work{}}}
+	fakes := map[string]*githubtest.Server{}
+	for _, r := range repos {
+		fake := githubtest.New(r[0], "tok")
+		t.Cleanup(fake.Close)
+		conn, err := gh.ParseConnection([]byte(`{"api_url":"` + fake.URL + `"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := gh.NewClient(conn, func(context.Context, string) (string, error) { return "tok", nil }, gh.ClientOptions{Now: fake.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := gh.ParseExtension([]byte(`{"namespace":"github/`+r[0]+`","scope":"eng","repo":"`+r[0]+`"`+r[1]+`}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Entries = append(a.Entries, gh.NewIngress(s, c, fake.Now, gh.IngressOptions{Store: a.Store}))
+		fakes[r[0]] = fake
+	}
+	return a, fakes
+}
+
+func claimRef(a gh.Actions, input string) (extension.ActionPlan, error) {
+	return a.Invoke(context.Background(), extension.ActionCall{Target: extension.ActionTarget{Scope: domain.Scope{ID: "eng"}}, Action: gh.ActionClaim, Input: input, Caller: extension.LocalOperator})
+}
+
+// claims requires a claim of input to take issue n of repo.
+func claims(t *testing.T, a gh.Actions, input, repo string, n int) {
+	t.Helper()
+	plan, err := claimRef(a, input)
+	if err != nil || *plan.Event.CorrelationKey != (domain.CorrelationKey{Source: "github/" + repo, ExternalID: gh.IssueKey(n, "")}) || plan.Message != "claimed "+repo+"#"+strconv.Itoa(n) {
+		t.Fatalf("a claim of %s: %+v %v, want %s#%d", input, plan, err, repo, n)
+	}
+}
+
+// A scope's entries share one claim. A number goes to the only one that tracks
+// what it names, whichever comes first, and is refused where two could take
+// it until the claim names the repository.
+func TestClaimActionPicksTheEntryThatTracksTheNumber(t *testing.T) {
+	const code, tracker = "acme/code", "acme/tracker"
+	offered := func(a gh.Actions) []extension.Action {
+		t.Helper()
+		acts, err := a.Actions(context.Background(), extension.ActionTarget{Scope: domain.Scope{ID: "eng"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return acts
+	}
+
+	// The code repository tracks PRs alone, so an issue of the same number
+	// there is no candidate, though a PR is.
+	a, fakes := scopeOf(t, [2]string{code, `,"track_issues":false,"track_pull_requests":true`}, [2]string{tracker, ""})
+	fakes[code].OpenIssue("Unused", "", alice)
+	fakes[tracker].OpenIssue("Header wobbles", "", alice)
+	claims(t, a, "1", tracker, 1)
+	acts := offered(a)
+	if len(acts) != 1 || acts[0].Label != "Claim an issue or PR in acme/code or acme/tracker by hand" {
+		t.Fatalf("offered %+v", acts)
+	}
+	for input, takes := range map[string]bool{"1": true, "#1": true, "acme/tracker#1": true, "ACME/Code#1": true, "acme/other#1": false, "acme/tracker": false, "ENG-1": false} {
+		if acts[0].Takes(input) != takes {
+			t.Errorf("the claim takes %s: %v", input, !takes)
+		}
+	}
+	if n := fakes[code].OpenPull("Steady the header", "", "header", "s1", alice); n != fakes[tracker].OpenIssue("Footer too", "", alice) {
+		t.Fatal("the PR and the issue have different numbers")
+	}
+	_, err := claimRef(a, "2")
+	refusedAs(t, err, "ambiguous", "acme/code#2", "acme/tracker#2")
+	claims(t, a, "acme/tracker#2", tracker, 2)
+	_, err = claimRef(a, "acme/code#1")
+	refusedAs(t, err, "not_claimable", "acme/code#1 is an issue", "track_issues")
+	_, err = claimRef(a, "99")
+	refusedAs(t, err, "not_found", code, tracker, "#99")
+	for _, input := range []string{"", "0", "acme/tracker", "tracker#1", "acme/tracker#", "99999999999999999999"} {
+		_, err = claimRef(a, input)
+		refusedAs(t, err, "invalid_input", "acme/code#12")
+	}
+	_, err = claimRef(a, "acme/other#1")
+	refusedAs(t, err, "not_claimable", "acme/other", code, tracker)
+
+	// One that can't be read might have the number too.
+	fakes[code].FailNext("/repos/"+code+"/issues/1", 1)
+	_, err = claimRef(a, "1")
+	refusedAs(t, err, "github_unavailable", "whether acme/code has #1", "such as acme/tracker#1")
+
+	// Both track issues.
+	a, fakes = scopeOf(t, [2]string{code, ""}, [2]string{tracker, ""})
+	fakes[code].OpenIssue("Mine", "", alice)
+	fakes[tracker].OpenIssue("Theirs", "", alice)
+	fakes[tracker].OpenIssue("Only theirs", "", alice)
+	_, err = claimRef(a, "1")
+	refusedAs(t, err, "ambiguous", "acme/code#1", "acme/tracker#1")
+	claims(t, a, "Acme/Code#1", code, 1)
+	claims(t, a, "2", tracker, 2)
+
+	// An entry that tracks neither takes no claim, and offers none alone.
+	const neither = `,"track_issues":false`
+	a, fakes = scopeOf(t, [2]string{code, neither}, [2]string{tracker, ""})
+	fakes[code].OpenPull("Steady the header", "", "header", "s1", alice)
+	fakes[tracker].OpenIssue("Header wobbles", "", alice)
+	claims(t, a, "1", tracker, 1)
+	if acts := offered(a); len(acts) != 1 || acts[0].Label != "Claim an issue in acme/tracker by hand" {
+		t.Fatalf("offered %+v", acts)
+	}
+	a, _ = scopeOf(t, [2]string{code, neither})
+	if acts := offered(a); len(acts) != 0 {
+		t.Fatalf("an entry that tracks nothing offers %+v", acts)
+	}
+	_, err = claimRef(a, "1")
+	refusedAs(t, err, "unknown_action")
+}
+
+// However many repositories a scope reads, the host lists its claim: the label
+// and the pattern stay within what it takes.
+func TestClaimActionOfManyRepositoriesIsListed(t *testing.T) {
+	var entries []*gh.Ingress
+	for i := range 60 {
+		s, err := gh.ParseExtension([]byte(`{"namespace":"github/`+strconv.Itoa(i)+`","scope":"eng","repo":"acme/a-repository-with-a-long-name-`+strconv.Itoa(i)+`"}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, gh.NewIngress(s, nil, nil, gh.IngressOptions{}))
+	}
+	acts, err := gh.Actions{Entries: entries}.Actions(context.Background(), extension.ActionTarget{Scope: domain.Scope{ID: "eng"}})
+	if err != nil || len(acts) != 1 || len(acts[0].Label) > 200 || len(acts[0].Prompt) > 200 || len(acts[0].Pattern) > extension.MaxActionPattern {
+		t.Fatalf("offered %+v %v", acts, err)
+	}
+	if !acts[0].Takes("12") || !acts[0].Takes("acme/a-repository-with-a-long-name-7#12") || acts[0].Takes("ENG-12") {
+		t.Fatalf("pattern %s", acts[0].Pattern)
 	}
 }
