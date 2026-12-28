@@ -30,8 +30,9 @@ import (
 // The reaction suits every message, so it comes first and depends on nothing
 // else. The message notifies the thread, so it waits until it says more than
 // the reaction does (issue #1380): the run handed work on or waits on
-// something, or it has gone on for Settings.ProgressAfter. A run that ends
-// before then gets none.
+// something, or it has gone on for Settings.ProgressAfter, which starts over
+// when an attempt that failed is tried again. A run that ends before then gets
+// none, so one that only fails and is retried has its failure reply alone.
 //
 // Nothing here runs with the run. Each projection pass derives every live
 // run's plan from durable state (the Work, its children, its Waits and the
@@ -107,8 +108,10 @@ type progressRecord struct {
 	// Whether it has a progress message is that message's intent to say.
 	Shown bool `json:"shown,omitempty"`
 	// Since is when the run last went live: when it began, or the pass that
-	// saw it go on after it had handed back or failed. Zero while it is
-	// neither live nor stalled (runPlan).
+	// saw it go on after it had handed back or failed. While it waits for the
+	// retry of an attempt that failed, it is when that retry is due, so each
+	// attempt has ProgressAfter to itself. Zero while it is neither live nor
+	// stalled (runPlan).
 	Since time.Time `json:"since,omitzero"`
 	// Failed: the run last showed as failed, which stays its last state
 	// once a later message begins the next one.
@@ -1210,8 +1213,11 @@ func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
 		}
 	}
 	rec := &v.rec
+	var retry time.Time // when the attempt that failed is tried again
 	if !rec.Ended {
-		failed, err := p.stands(ctx, v.failure)
+		var failed bool
+		var err error
+		failed, retry, err = p.follows(ctx, v.failure)
 		if err != nil {
 			// Shown as it was until the host answers.
 			p.hostRefused("retry", err)
@@ -1227,6 +1233,8 @@ func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
 	switch {
 	case !pl.live && !pl.stalled:
 		rec.Since = time.Time{}
+	case !retry.IsZero() && v.held == nil:
+		rec.Since = retry.UTC()
 	case rec.Since.IsZero():
 		rec.Since = p.o.Now().UTC()
 	}
@@ -1309,7 +1317,9 @@ func (p *Projector) message(ctx context.Context, v *runView) (changed int, settl
 	}
 	blocks, d := p.progressBlocks(v.work.ID, pl)
 	if st.State != IntentPosted {
-		due := pl.stalled || pl.live && (pl.detail || p.o.Now().Sub(rec.Since) >= p.Settings().ProgressAfter)
+		// Since may be ahead, at a retry's time: 0 posts for every run at once.
+		after := p.Settings().ProgressAfter
+		due := pl.stalled || pl.live && (pl.detail || after == 0 || p.o.Now().Sub(rec.Since) >= after)
 		if !due && st.State != IntentAttempted {
 			return 0, true, nil
 		}

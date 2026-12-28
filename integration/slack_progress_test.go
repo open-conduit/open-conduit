@@ -593,6 +593,81 @@ func TestSlackProgressPostsNoFailedMessage(t *testing.T) {
 	}
 }
 
+// The minute before a run gets its message starts over with each retry of an
+// attempt that failed. So a run that keeps failing, though it is live between
+// attempts for longer than that, ends with the cross and the failure reply
+// alone, while an attempt that goes on gets the message, which changes to
+// Failed when that attempt does.
+func TestSlackProgressPostsNothingForARunThatOnlyRetries(t *testing.T) {
+	refused := domain.Outcome{Kind: domain.OutcomeFailed, Summary: "raw provider error", Data: domain.Payload{Schema: "fixture.v1", Data: []byte(`{"reason":"auth"}`)}}
+	for name, long := range map[string]bool{"every attempt is short": false, "the last goes on for a minute": true} {
+		t.Run(name, func(t *testing.T) {
+			e, root, work := startedThread(t, slFailureReplies)
+			var next inproc.RetryStatus
+			e.retry = func(context.Context, domain.ID) (inproc.RetryStatus, bool, error) { return next, true, nil }
+			// pass moves the clock on by d, with a pass each second.
+			pass := func(d time.Duration) {
+				for range int(d / time.Second) {
+					e.clock.t = e.clock.t.Add(time.Second)
+					e.converge()
+				}
+			}
+			// attempt runs for d and fails, to be tried again after retry.
+			attempt := func(d, retry time.Duration) {
+				x := e.startAttempt(work)
+				e.moveWork(work, domain.WorkRunning)
+				pass(d)
+				e.failAttempt(x, refused)
+				next = inproc.RetryStatus{Execution: x, Failures: next.Failures + 1, Blocked: true, EligibleAt: e.clock.Now().Add(retry)}
+				e.converge()
+			}
+			due := func(retry time.Duration) {
+				pass(retry)
+				next = inproc.RetryStatus{Execution: next.Execution, Failures: next.Failures}
+				pass(time.Second)
+			}
+			e.converge()
+			attempt(2*time.Second, 5*time.Second)
+			due(5 * time.Second)
+			attempt(2*time.Second, time.Minute)
+			due(time.Minute)
+			if got := e.fromApp(root); len(got) != 0 {
+				t.Fatalf("while it is tried again: the app wrote %q", got)
+			}
+			e.wantReaction(root, "eyes")
+
+			if long {
+				attempt(time.Minute, 10*time.Minute)
+				shown := e.progress(root)
+				if len(shown) != 1 {
+					t.Fatalf("progress messages: %+v", shown)
+				}
+				if title, _, _ := planOf(t, shown[0]); title != "Failed" {
+					t.Fatalf("plan: %q", title)
+				}
+				e.wantReaction(root, "x")
+				return
+			}
+			told := func(when string) {
+				t.Helper()
+				e.wantReaction(root, "x")
+				if got := e.fromApp(root); !slices.Equal(got, []string{"Reconnect your model."}) {
+					t.Fatalf("%s: the app wrote %q", when, got)
+				}
+			}
+			attempt(4*time.Second, 10*time.Minute)
+			told("once it isn't tried again soon")
+			// The last retry comes within a minute, so the run is live again.
+			due(10 * time.Minute)
+			e.wantReaction(root, "eyes")
+			attempt(4*time.Second, 0)
+			next.EligibleAt, next.Exhausted = time.Time{}, true
+			e.converge()
+			told("once its retries are spent")
+		})
+	}
+}
+
 // The reaction depends on nothing the progress message meets: Slack refusing
 // the post, or losing its answer, leaves it on time. A post whose answer was
 // lost is looked for once the run is over, changed to its last state when it

@@ -454,7 +454,7 @@ An agent that asks without declaring it reads as Done.
 
 - **The reaction comes first, on every message**, and doesn't depend on the progress message.
 - **The progress message appears once it says more than the reaction**: when the run hands work to child Work, waits on an approval or a question, or waits on something its wait describes.
-  Any other run gets one after it has been going for `after_seconds`, a minute by default.
+  Any other run gets one after it has been going for `after_seconds`, a minute by default, counted again from each retry of a run that failed.
   A run that ends before then gets none, so a quick answer, people talking among themselves and a run that fails at once add no message to the thread.
 - **It shows a task for each child Work and each thing waited on**, and is changed in place.
   A child is named by its title, which for Work a [`work` route](../../workflows/delegation/) takes is the title its context gives, else the kind's `description`.
