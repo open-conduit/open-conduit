@@ -50,6 +50,12 @@ type thread struct {
 	// Settled says the last turn's status left nothing pending, so a new
 	// thread needs no note to start from.
 	Settled bool `json:"settled,omitempty"`
+	// Held is what the thread has been given of the binding's playbook. Had
+	// and Shrank say whether the segment that ended put its message there, and
+	// whether the thread lost some of its history as it ran; they are not
+	// kept.
+	Held        heldText `json:"held,omitzero"`
+	Had, Shrank bool     `json:"-"`
 	// Taken are the inputs turns took in and then failed, since the last turn
 	// that ended. The thread has them, and core presents them to
 	// no later attempt, so a new thread is shown them again.
@@ -59,6 +65,13 @@ type thread struct {
 	Unanswered []toolCall `json:"unanswered,omitempty"`
 	// By is the segment that recorded it.
 	By writer `json:"by"`
+}
+
+// heldText is what a thread has in it that a turn needn't be given again: the
+// digest of the playbook (textDigest) it was last given. It is empty once the
+// CLI may have compacted the thread, which can cut a message short or drop it.
+type heldText struct {
+	Playbook string `json:"playbook,omitempty"`
 }
 
 // writer orders the segments that record a Work's thread: by attempt, then
@@ -159,6 +172,9 @@ func (e *Executor) saveThread(ctx context.Context, home string, ended thread, fa
 		next := ended
 		if next.Handoff == "" {
 			next.Handoff = t.Handoff
+		}
+		if !ended.Had && !ended.Shrank && next.Thread == t.Thread {
+			next.Held = t.Held
 		}
 		// A turn the model never answered says nothing of the context.
 		if next.Context == 0 && next.Thread == t.Thread {

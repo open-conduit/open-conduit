@@ -39,7 +39,7 @@ func TestUnansweredCalls(t *testing.T) {
 			if err := os.WriteFile(path, []byte(strings.Join(c.events, "\n")), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if got := parseEvents(path, "", Tokens{}).Unanswered; !slices.Equal(got, c.want) {
+			if got := parseEvents(path, "", Tokens{}, 0).Unanswered; !slices.Equal(got, c.want) {
 				t.Fatalf("unanswered %q, want %q", got, c.want)
 			}
 		})

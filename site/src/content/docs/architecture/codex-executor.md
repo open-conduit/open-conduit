@@ -32,7 +32,9 @@ A segment is one detached process group that runs a turn and any follow-up turns
 
 ## Prompt, inputs and injection
 
-Codex has no plugin skills to start a turn on, so the prompt opens with the playbook's own text, then `ARGUMENTS: <args>` and the body.
+Codex has no plugin skills to start a turn on, so a thread's first message opens with the playbook's own text, then `ARGUMENTS: <args>` and the body.
+Later turns leave the playbook out, since the thread has it.
+A turn gives it again when it has changed, when Codex has compacted the thread since, or when Codex's session file isn't there to say.
 The arguments and body are the same as [Claude Code's](../claude-code-executor/#prompt-inputs-and-injection), so a playbook reads the same message whichever agent runs it:
 
 | Turn | Arguments | Body |

@@ -222,6 +222,10 @@ type turnRecord struct {
 	Unanswered []toolCall `json:"unanswered,omitempty"`
 	// Service is what a sentence calls the provider the turn asks.
 	Service string `json:"service,omitempty"`
+	// Context is what the thread's last turn left in it, in tokens, and Held
+	// what it has once it has the turn's message.
+	Context int64    `json:"context,omitempty"`
+	Held    heldText `json:"held,omitzero"`
 }
 
 // workspaceRecord is the acquired resource's opaque lease reference and
@@ -407,8 +411,10 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	home := envValue(env, "HOME")
 	thread, kind, reason := rec.next(cfg, e.o.Now(), func(id string) bool { return sessionFiled(home, id) })
 	var total Tokens
+	var has, holds heldText
+	var left int64
 	if thread != "" {
-		total = rec.Total
+		total, has, left = rec.Total, rec.Held, rec.Context
 	}
 	plugins := cfg.PluginDir
 	if plugins == "" {
@@ -443,7 +449,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 		additions = siteAdditions(siteFiles, cfg.Playbook)
 	}
 	text = withAdditions(text, additions)
+	holds.Playbook = textDigest(playbook)
 	message := prompt(playbook, args, text)
+	if playbook != "" && has.Playbook == holds.Playbook {
+		message = prompt("", "ARGUMENTS: "+args, text)
+	}
 	if err = writeFile(filepath.Join(dir, promptFile), []byte(message)); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare the Antigravity CLI")
 	}
@@ -463,7 +473,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 			return e.preset(ctx, rn, "start_failed", "could not prepare the toolbelt")
 		}
 	}
-	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, Home: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asked: asker != modelprovider.AskedByNobody, Asks: cfg.Asks, Unanswered: rec.Unanswered, Service: e.service(cfg, r)}
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, Home: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asked: asker != modelprovider.AskedByNobody, Asks: cfg.Asks, Unanswered: rec.Unanswered, Service: e.service(cfg, r), Context: left, Held: holds}
 	if err = writeJSON(filepath.Join(rn.records, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare the Antigravity CLI")
 	}

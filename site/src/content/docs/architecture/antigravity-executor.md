@@ -32,6 +32,8 @@ What it guarantees about restarts, signals, adoption and a container that outliv
 ## Prompt, inputs and injection
 
 The prompt, its arguments and its body are the same as [Codex's](../codex-executor/#prompt-inputs-and-injection), so a playbook reads the same message whichever agent runs it.
+As there, a conversation is given its playbook once, and again when it has changed or the CLI has compacted the conversation.
+The CLI doesn't say when it compacts, so the executor goes by its token counts: a model call that reads much less than the one before it left.
 A project's additions in `.open-conduit/playbooks/<playbook>.md` are appended.
 The CLI reads the project's `AGENTS.md` and `GEMINI.md` itself.
 

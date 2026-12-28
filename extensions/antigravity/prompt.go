@@ -2,6 +2,8 @@ package antigravity
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -72,7 +74,8 @@ func cutOffNote(taken, inputs []domain.Event) string {
 
 // prompt is the turn's message. The CLI has no plugin skills to start a
 // turn on, so the playbook's own text comes first, then its arguments,
-// exactly where a skill invocation would put them, then the body.
+// exactly where a skill invocation would put them, then the body. A thread is
+// given it once (heldText); after that a turn has only its arguments and body.
 func prompt(playbookText, args, body string) string {
 	if playbookText == "" {
 		return strings.TrimSpace(args + "\n\n" + body)
@@ -95,6 +98,15 @@ func readPlaybook(pluginDir, playbook string) (string, error) {
 		return "", err
 	}
 	return stripFrontmatter(string(data)), nil
+}
+
+// textDigest identifies a text a thread was given (heldText), "" for none.
+func textDigest(text string) string {
+	if text == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
 }
 
 func stripFrontmatter(text string) string {

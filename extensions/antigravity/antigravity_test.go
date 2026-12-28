@@ -763,10 +763,10 @@ func TestTurnsOnTheWorksConversation(t *testing.T) {
 		t.Fatalf("second message:\n%s", in)
 	}
 
-	// A finished status completes the Work. Without plugin_dir the playbook
+	// A finished status completes a Work. Without plugin_dir the playbook
 	// comes from the host's directory.
 	finished := f.config(map[string]any{"playbook": "work-issue"}, map[string]string{"FAKE_STATE": "finished"})
-	r := request("work-1", "exec-3", finished)
+	r := request("work-3", "exec-3", finished)
 	r.Context.PlaybookDir = plugin
 	if res = run(t, e, r); res.Outcome.Kind != domain.OutcomeCompleted {
 		t.Fatalf("finished: %+v", res.Outcome)

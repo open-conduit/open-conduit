@@ -17,7 +17,7 @@ func parsedLines(t *testing.T, thread string, total Tokens, lines ...string) par
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return parseEvents(path, thread, total)
+	return parseEvents(path, thread, total, 0)
 }
 
 const (
@@ -72,5 +72,35 @@ func TestInteractiveLaunch(t *testing.T) {
 	}
 	if got := InteractiveLaunch(extension.InteractiveLaunchRequest{Program: "/opt/agy"}).Argv; got[0] != "/opt/agy" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// TestShrank: a model call that reads much less than the one before it left
+// means the CLI has compacted the conversation, whether that was in this segment
+// or since the last turn. A subagent's calls have a conversation of their own.
+func TestShrank(t *testing.T) {
+	call := func(conversation string, input string) string {
+		return `{"event":"step_update","step_update":{"conversation_id":"` + conversation + `","step_index":2,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":` + input + `,"output_tokens":0,"cache_read_tokens":0}}}`
+	}
+	for name, tc := range map[string]struct {
+		left  int64
+		lines []string
+		want  bool
+	}{
+		"it grew":                      {1000, []string{initLine, call("c", "1200"), call("c", "1500")}, false},
+		"a little was left out":        {1000, []string{initLine, call("c", "900")}, false},
+		"since the last turn":          {1000, []string{initLine, call("c", "300")}, true},
+		"in the turn, then grew again": {1000, []string{initLine, call("c", "2000"), call("c", "300"), call("c", "2500")}, true},
+		"a subagent's call":            {1000, []string{initLine, call("other", "10"), call("c", "1100")}, false},
+		"nothing known of before":      {0, []string{initLine, call("c", "300")}, false},
+		"no model call":                {1000, []string{initLine}, false},
+	} {
+		path := filepath.Join(t.TempDir(), eventsFile)
+		if err := os.WriteFile(path, []byte(strings.Join(tc.lines, "\n")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := parseEvents(path, "c", Tokens{}, tc.left).Shrank; got != tc.want {
+			t.Errorf("%s: shrank %v, want %v", name, got, tc.want)
+		}
 	}
 }

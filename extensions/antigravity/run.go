@@ -353,7 +353,9 @@ type resultFields struct {
 	given  bool
 	// lost says the CLI no longer has the conversation the segment was to
 	// resume.
-	lost     bool
+	lost bool
+	// shrank says the conversation lost some of its history (parsed.Shrank).
+	shrank   bool
 	consumed []domain.Event
 	// Report is the status's write-up for the operator.
 	Report string `json:"report,omitempty"`
@@ -425,7 +427,7 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 	var turn turnRecord
 	_ = readJSON(filepath.Join(rn.records, "turn.json"), &turn)
 	p := rn.parse(turn)
-	f.Turns, f.ToolCalls, f.Tokens, f.total, f.Context = p.Turns, p.ToolCalls, p.Tokens, p.Total, p.Context
+	f.Turns, f.ToolCalls, f.Tokens, f.total, f.Context, f.shrank = p.Turns, p.ToolCalls, p.Tokens, p.Total, p.Context, p.Shrank
 	f.Kind = turn.Kind
 	if f.thread = p.Thread; f.thread == "" {
 		// A resumed turn may not announce its thread again.
@@ -530,7 +532,7 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 
 // parse is what the segment's events say.
 func (rn *run) parse(turn turnRecord) parsed {
-	return parseEvents(filepath.Join(rn.records, eventsFile), turn.Thread, turn.Total)
+	return parseEvents(filepath.Join(rn.records, eventsFile), turn.Thread, turn.Total, turn.Context)
 }
 
 // had is what the conversation has of what the segment's turns were given:
@@ -646,7 +648,13 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 				if f.lost {
 					id = ""
 				}
-				if err := e.saveThread(ctx, turn.Home, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.Home, id), Total: f.total, Limited: f.Limited, Away: f.Reason == modelprovider.Unavailable, Settled: f.Status == StateDone || f.Status == StateFinished, Taken: slices.Concat(given, f.consumed), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
+				// Without a count of the context nothing says whether the
+				// conversation still has what it was given.
+				var holds heldText
+				if !f.shrank && f.Context > 0 {
+					holds = turn.Held
+				}
+				if err := e.saveThread(ctx, turn.Home, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.Home, id), Had: f.given, Shrank: f.shrank, Held: holds, Total: f.total, Limited: f.Limited, Away: f.Reason == modelprovider.Unavailable, Settled: f.Status == StateDone || f.Status == StateFinished, Taken: slices.Concat(given, f.consumed), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
 					return extension.Result{}, err
 				}
 			}

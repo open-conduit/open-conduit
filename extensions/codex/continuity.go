@@ -54,6 +54,8 @@ type thread struct {
 	// Settled says the last turn's status left nothing pending, so a new
 	// thread needs no note to start from.
 	Settled bool `json:"settled,omitempty"`
+	// Held is what the thread has been given of the binding's playbook.
+	Held heldText `json:"held,omitzero"`
 	// Taken are the inputs turns took in and then failed, since the last turn
 	// that ended. The thread has them, and core presents them to
 	// no later attempt, so a new thread is shown them again.
@@ -63,6 +65,16 @@ type thread struct {
 	Unanswered []toolCall `json:"unanswered,omitempty"`
 	// By is the segment that recorded it.
 	By writer `json:"by"`
+}
+
+// heldText is what a thread has in it that a turn needn't be given again: the
+// digest of the playbook (textDigest) it was last given, and how often codex had
+// compacted the thread by then. Compacting can cut a message short or drop it,
+// so the thread is given the playbook again after that. A record an earlier
+// version wrote has none.
+type heldText struct {
+	Playbook    string `json:"playbook,omitempty"`
+	Compactions int    `json:"compactions,omitempty"`
 }
 
 // writer orders the segments that record a Work's thread: by attempt, then
@@ -199,6 +211,9 @@ func (e *Executor) saveThread(ctx context.Context, home string, ended thread, fa
 			next.Scope = t.Scope
 		}
 		next.Had = ended.Had || t.Thread == ended.Thread && t.hadMessage()
+		if !ended.Had && t.Thread == ended.Thread {
+			next.Held = t.Held
+		}
 		if next.Handoff == "" {
 			next.Handoff = t.Handoff
 		}
