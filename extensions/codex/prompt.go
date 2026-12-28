@@ -32,6 +32,10 @@ const (
 	handoffMissing = "missing"
 )
 
+// noNote stands in for the note of a session whose last turn left nothing
+// pending, and no note.
+const noNote = "(Your last session finished what it had to do and left no note.)"
+
 // body composes the arguments and body of a turn, as Claude Code's do, so
 // a playbook reads the same message whichever agent runs it. A handoff
 // turn starts a new thread on the last turn's note.
@@ -43,6 +47,9 @@ func body(kind turnKind, args, note, events string) (string, string) {
 		}
 		return args, "## Already waiting\n\n" + events
 	case kindHandoff:
+		if strings.TrimSpace(note) == "" {
+			note = noNote
+		}
 		return strings.TrimSpace(args + " handoff"), "## Handoff from your last session\n\n" + strings.TrimSpace(note) + "\n\n## Since your last turn\n\n" + events
 	}
 	return strings.TrimSpace(args + " events"), "## Since your last turn\n\n" + events

@@ -646,7 +646,7 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 				if f.lost {
 					id = ""
 				}
-				if err := e.saveThread(ctx, turn.Home, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.Home, id), Total: f.total, Limited: f.Limited, Away: f.Reason == modelprovider.Unavailable, Taken: slices.Concat(given, f.consumed), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
+				if err := e.saveThread(ctx, turn.Home, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.Home, id), Total: f.total, Limited: f.Limited, Away: f.Reason == modelprovider.Unavailable, Settled: f.Status == StateDone || f.Status == StateFinished, Taken: slices.Concat(given, f.consumed), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
 					return extension.Result{}, err
 				}
 			}

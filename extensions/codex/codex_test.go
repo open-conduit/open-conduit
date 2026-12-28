@@ -42,7 +42,8 @@ func TestMain(m *testing.M) {
 // resumed launch before its turn starts,
 // once it has, or once its message is saved too with FAKE_FAIL_RESUMED "early",
 // "started" or "saved", and otherwise ends with FAKE_STATE (default
-// review) as the status its last message is, with the handoff "note N". It gives
+// review) as the status its last message is, with the handoff "note N", or none
+// with FAKE_NO_NOTE. It gives
 // one when the thread's message asks for it, unless FAKE_FORGETS is set. Held to
 // an --output-schema it answers in it at once and calls no tool, as the model of
 // a provider that enforces one does (#1970). It opens --output-last-message as it
@@ -66,6 +67,7 @@ n=1; while [ -e "$d/call-$n" ]; do n=$((n+1)); done
 printf '%s\n' "$@" > "$d/call-$n"
 cat > "$d/stdin-$n"
 env > "$d/env-$n"
+note="note $n"; [ -z "$FAKE_NO_NOTE" ] || note=
 resume=0; structured=0; schema=; RUN=; prev=; penult=; ult=
 for a in "$@"; do
   [ "$a" = resume ] && resume=1
@@ -120,8 +122,8 @@ if [ -z "$schema" ]; then
   [ -e "$d/tidy" ] && . "$d/tidy"
   echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
 fi
-[ -n "$RUN" ] && [ $structured = 1 ] && printf '{"state":"%s","summary":"turn %s","handoff":"note %s","report":""}' "${FAKE_STATE:-review}" "$n" "$n" >&6
-[ $structured = 1 ] && printf '{"type":"item.completed","item":{"type":"agent_message","text":"{\\"state\\":\\"%s\\",\\"summary\\":\\"turn %s\\",\\"handoff\\":\\"note %s\\",\\"report\\":\\"\\"}"}}\n' "${FAKE_STATE:-review}" "$n" "$n"
+[ -n "$RUN" ] && [ $structured = 1 ] && printf '{"state":"%s","summary":"turn %s","handoff":"%s","report":""}' "${FAKE_STATE:-review}" "$n" "$note" >&6
+[ $structured = 1 ] && printf '{"type":"item.completed","item":{"type":"agent_message","text":"{\\"state\\":\\"%s\\",\\"summary\\":\\"turn %s\\",\\"handoff\\":\\"%s\\",\\"report\\":\\"\\"}"}}\n' "${FAKE_STATE:-review}" "$n" "$note"
 [ $resume = 0 ] && rm -f "$d/total-$thread"
 read -r in cached out 2>/dev/null < "$d/total-$thread" || { in=0; cached=0; out=0; }
 set -- ${FAKE_USAGE:-10 4 3}
@@ -390,6 +392,36 @@ func TestColdThreadHandsOff(t *testing.T) {
 	clock = clock.Add(2 * time.Hour)
 	if turn(4) != "" || !strings.Contains(f.read("call-4"), "\nthread-2\n-\n") {
 		t.Fatalf("cold_turns: resume didn't resume:\n%s", f.read("call-4"))
+	}
+}
+
+// TestColdThreadWithoutANote (#1986): a cold thread whose last turn left no note is
+// left for a new one if that turn left nothing pending, and resumed otherwise.
+func TestColdThreadWithoutANote(t *testing.T) {
+	for state, want := range map[string]string{"finished": "cold", "done": "cold", "review": ""} {
+		t.Run(state, func(t *testing.T) {
+			f := newFixture(t)
+			clock := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+			f.clock = &clock
+			e := f.executor()
+			cfg := f.config(nil, map[string]string{"FAKE_STATE": state, "FAKE_NO_NOTE": "1"})
+			run(t, e, request("work-daily", "exec-daily-1", cfg))
+			clock = clock.Add(24 * time.Hour)
+			res := run(t, e, request("work-daily", "exec-daily-2", cfg))
+			var x struct {
+				HandoffReason string `json:"handoff_reason"`
+			}
+			if err := json.Unmarshal(res.Outcome.Data.Data, &x); err != nil {
+				t.Fatal(err)
+			}
+			if x.HandoffReason != want {
+				t.Fatalf("handoff reason %q, want %q", x.HandoffReason, want)
+			}
+			const note = "42 handoff\n\n## Handoff from your last session\n\n(Your last session finished what it had to do and left no note.)\n\n## Since your last turn"
+			if in := f.read("stdin-2"); strings.Contains(in, note) != (want != "") {
+				t.Fatalf("prompt:\n%s", in)
+			}
+		})
 	}
 }
 

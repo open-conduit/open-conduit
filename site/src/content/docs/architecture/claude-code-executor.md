@@ -126,7 +126,7 @@ The next turn resumes the session, except that:
   It is one whose last turn ended more than `handoff_minutes` ago, so its prompt cache has expired.
 - **A session whose transcript is missing, or has no message in it,** starts afresh, from the note when there is one.
 
-Without a note, a large or cold session is resumed.
+Without a note, a large or cold session is resumed, unless its last turn ended `done` or `finished`: nothing was pending, so there is nothing to resume it for.
 
 A fresh session is shown again any input that a failed turn took in, because core doesn't present consumed input a second time.
 

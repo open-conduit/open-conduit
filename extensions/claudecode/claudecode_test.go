@@ -618,6 +618,61 @@ func TestResumedFreshAndColdTurns(t *testing.T) {
 	}
 }
 
+// TestColdSessionWithoutANote (#1986): a session whose last turn left no note is
+// left for a fresh one when it is cold or large, if that turn left nothing
+// pending. A daily job, which has nothing to pass on, would otherwise resume the
+// same ever-longer session every day.
+func TestColdSessionWithoutANote(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, context string
+		idle                time.Duration
+		attach              bool
+		reason              string
+	}{
+		{name: "finished and cold", mode: "finished", idle: 24 * time.Hour, reason: "cold"},
+		{name: "done and cold", mode: "done", idle: 24 * time.Hour, reason: "cold"},
+		{name: "finished and large", mode: "finished", context: "500000", reason: "size"},
+		{name: "finished and warm", mode: "finished"},
+		{name: "still in review", mode: "review", idle: 24 * time.Hour},
+		{name: "attached to since", mode: "finished", idle: 24 * time.Hour, attach: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.mode(tc.mode)
+			for name, text := range map[string]string{"nonote": "", "context": tc.context} {
+				if name == "nonote" || text != "" {
+					if err := os.WriteFile(filepath.Join(h.fake, name), []byte(text), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			e := h.executor()
+			turn := func(n int) {
+				r, _ := h.request("work/daily", "exec-daily-"+strconv.Itoa(n), 1, nil)
+				h.run(e, r)
+			}
+			turn(1)
+			if tc.attach {
+				if _, err := e.Attach(context.Background(), "work/daily"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.clock.Advance(tc.idle)
+			turn(2)
+			want, start := " resume=1", "/open-conduit:work-issue 12 events\n\n## Since your last turn"
+			if tc.reason != "" {
+				want, start = " resume=0", "/open-conduit:work-issue 12 handoff\n\n## Handoff from your last session\n\n(Your last session finished what it had to do and left no note.)\n\n## Since your last turn"
+			}
+			if inv := h.invocations(); !strings.Contains(inv[1], want) {
+				t.Fatalf("invocations %v, want%s", inv, want)
+			}
+			if p := h.prompts()[1]; !strings.HasPrefix(p, start) || !strings.Contains(p, "please fix") {
+				t.Fatalf("prompt %q, want prefix %q", p, start)
+			}
+		})
+	}
+}
+
 // TestColdDecisionSurvivesRestart covers continuity across restart: the
 // decision is recorded before launch, so an executor restarted while a cold
 // handoff turn runs adopts it; and a decision whose launch never finished is

@@ -47,6 +47,9 @@ type thread struct {
 	// Away says the last turn stopped because the model provider didn't
 	// answer, partway through as well.
 	Away bool `json:"away,omitempty"`
+	// Settled says the last turn's status left nothing pending, so a new
+	// thread needs no note to start from.
+	Settled bool `json:"settled,omitempty"`
 	// Taken are the inputs turns took in and then failed, since the last turn
 	// that ended. The thread has them, and core presents them to
 	// no later attempt, so a new thread is shown them again.
@@ -77,9 +80,11 @@ func (w writer) before(o writer) bool {
 // whose conversation is gone, by its file or by the CLI's own word, is left
 // for a new one from the note, or starts over when there is none. One a usage
 // limit or an outage stopped partway through a turn is resumed however large or
-// cold it is: the note is from before that turn.
+// cold it is: the note is from before that turn. One without a note is resumed
+// too, unless its last turn left nothing pending.
 func (t thread) next(cfg Config, now time.Time, filed func(string) bool) (string, turnKind, string) {
 	noted := strings.TrimSpace(t.Handoff) != ""
+	leaves := noted || t.Settled
 	switch {
 	case t.Thread == "" && !noted:
 		return "", kindStart, ""
@@ -89,9 +94,9 @@ func (t thread) next(cfg Config, now time.Time, filed func(string) bool) (string
 		}
 		return "", kindHandoff, handoffMissing
 	case t.Limited, t.Away:
-	case noted && *cfg.HandoffTokens > 0 && t.Context > *cfg.HandoffTokens:
+	case leaves && *cfg.HandoffTokens > 0 && t.Context > *cfg.HandoffTokens:
 		return "", kindHandoff, handoffSize
-	case noted && cfg.ColdTurns == ColdHandoff && !t.At.IsZero() && now.Sub(t.At) > time.Duration(*cfg.HandoffMinutes)*time.Minute:
+	case leaves && cfg.ColdTurns == ColdHandoff && !t.At.IsZero() && now.Sub(t.At) > time.Duration(*cfg.HandoffMinutes)*time.Minute:
 		return "", kindHandoff, handoffCold
 	}
 	return t.Thread, kindEvents, ""

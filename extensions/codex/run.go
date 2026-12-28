@@ -676,7 +676,7 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			// A new thread without its first message has nothing to resume, and
 			// codex may not have saved it at all: the next turn starts another.
 			if f.given || turn.Thread != "" {
-				if err := e.saveThread(ctx, turn.CodexHome, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Had: f.given, Total: &f.total, Limited: f.Limited, Away: f.Reason == modelprovider.Unavailable, Taken: slices.Concat(given, f.consumed), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
+				if err := e.saveThread(ctx, turn.CodexHome, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: f.handoff, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Had: f.given, Total: &f.total, Limited: f.Limited, Away: f.Reason == modelprovider.Unavailable, Settled: f.Status == StateDone || f.Status == StateFinished, Taken: slices.Concat(given, f.consumed), Unanswered: f.unanswered, By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
 					return extension.Result{}, err
 				}
 			}
