@@ -1510,6 +1510,12 @@ func TestGitHubChecksLogOfARun(t *testing.T) {
 	read(map[string]any{"run": link + "/attempts/1"})
 	read(map[string]any{"run": jobLink})
 	refused("the latest attempt", "still in_progress", map[string]any{"run": id, "check": "deploy-api"})
+	// A run named without an attempt says how to read an earlier one.
+	refused("a running job's earlier attempt", "until it finishes; if the run is being run again, pass the failed job's link", map[string]any{"run": id, "check": "deploy-api"})
+	refused("no failed job's earlier attempt", "github.checks gives; if the run is being run again, pass the failed job's link", map[string]any{"run": id})
+	if _, err := e.call(a, gh.OpChecksLog, "", map[string]any{"run": link + "/attempts/2", "check": "deploy-api"}); err == nil || !strings.Contains(err.Error(), "still in_progress") || strings.Contains(err.Error(), "run again") {
+		t.Fatalf("an attempt named: %v", err)
+	}
 	e.finish(a, nil)
 }
 
@@ -1545,6 +1551,13 @@ func TestGitHubChecksLog(t *testing.T) {
 	e.fake.SetCheck("h1", "slow", "in_progress", "")
 	if _, err := e.call(a, gh.OpChecksLog, "", map[string]any{"number": pr, "check": "slow"}); err == nil || !strings.Contains(err.Error(), "still in_progress") {
 		t.Fatalf("running job: %v", err)
+	} else if strings.Contains(err.Error(), "run again") {
+		t.Fatalf("a PR's running job points at a run's attempts: %v", err)
+	}
+	green := e.fake.OpenPull("Green", "", "agent/green", "h2", ghAlice)
+	e.fake.SetCheck("h2", "build", "completed", "success")
+	if _, err := e.call(a, gh.OpChecksLog, "", map[string]any{"number": green}); err == nil || !strings.Contains(err.Error(), "no GitHub Actions job has failed") || strings.Contains(err.Error(), "run again") {
+		t.Fatalf("no failed job on a PR: %v", err)
 	}
 	e.fake.RefuseCheckRuns(false)
 	if _, err := e.call(a, gh.OpChecksLog, "", map[string]any{"number": pr, "check": "test"}); err == nil || !strings.Contains(err.Error(), "Actions read") {

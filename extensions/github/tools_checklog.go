@@ -37,13 +37,23 @@ const (
 type checksLogInput struct {
 	Check  string `json:"check,omitempty" doc:"the failed check's name as github.checks shows it (the job's name, with run); may be left out when exactly one GitHub Actions job failed"`
 	Number int    `json:"number,omitempty" doc:"the PR whose check to read; defaults to the open PR of this Work's issue, and is required for any other unless run is given"`
-	Run    string `json:"run,omitempty" doc:"a GitHub Actions workflow run to read instead of a PR's checks, such as a deploy or scheduled run on the default branch: its ID, or its link or a link to one of its jobs"`
+	Run    string `json:"run,omitempty" doc:"a GitHub Actions workflow run to read instead of a PR's checks, such as a deploy or scheduled run on the default branch: its ID, or its link or a link to one of its jobs; an ID alone means the run's latest attempt, and a link to a job or an attempt (ending /attempts/<n>) reads that one, even while the run is being run again"`
 	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name) the PR or run is in; defaults to the one a run's link names, else this Work's own, else this project's only one"`
 	SaveTo string `json:"save_to,omitempty" doc:"a path the os client saves the whole log to (its last 10 MiB), instead of returning the failing part"`
 }
 
 // runHint tells a caller with no PR to name what it can name instead.
 const runHint = "; to read a workflow run that has no PR, such as a deploy on the default branch, pass run (its ID or link) instead"
+
+// attemptHint tells a caller whose run names no attempt or job, and so means
+// its latest attempt, how to read an earlier one: a run being run again keeps
+// the failure there. It is empty for any other call.
+func attemptHint(run string) string {
+	if ref, ok := parseRun(run); !ok || ref.Attempt != 0 || ref.Job != 0 {
+		return ""
+	}
+	return "; if the run is being run again, pass the failed job's link, or the run's link ending /attempts/<n>, as run to read an earlier attempt"
+}
 
 // checksLog returns the failing part of an Actions job's log, or saves the
 // whole log. The job is one on a PR's current head, or one of the workflow
@@ -72,7 +82,7 @@ func (t *Tools) checksLog(ctx context.Context, b *bound, data json.RawMessage) (
 	}
 	repo, c := src.Settings.Repo, src.Client
 	if job.Status != "completed" {
-		return nil, refuse("job_running", "%q is still %s, and GitHub has no log for it until it finishes", job.Name, job.Status)
+		return nil, refuse("job_running", "%q is still %s, and GitHub has no log for it until it finishes%s", job.Name, job.Status, attemptHint(in.Run))
 	}
 	log, size, err := c.JobLog(ctx, repo, job.ID)
 	if IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusGone) {
@@ -117,7 +127,7 @@ func (t *Tools) headJob(ctx context.Context, b *bound, in checksLogInput) (Sourc
 	if err != nil {
 		return fail(actionsRefusal(src.Settings.Repo, err))
 	}
-	job, err := pickJob(jobs, in.Check, fmt.Sprintf("PR #%d's head", p.Number))
+	job, err := pickJob(jobs, in.Check, fmt.Sprintf("PR #%d's head", p.Number), "")
 	if err != nil {
 		return fail(err)
 	}
@@ -170,7 +180,7 @@ func (t *Tools) runJob(ctx context.Context, b *bound, in checksLogInput) (Source
 	if err != nil {
 		return fail(actionsRefusal(repo, err))
 	}
-	job, err := pickJob(jobs, in.Check, fmt.Sprintf("run %d", ref.ID))
+	job, err := pickJob(jobs, in.Check, fmt.Sprintf("run %d", ref.ID), attemptHint(in.Run))
 	if err != nil {
 		return fail(err)
 	}
@@ -258,7 +268,8 @@ func failedJob(j ActionsJob) bool { return badConclusions[j.Conclusion] }
 // pickJob is the job a call means among those of where, a PR's head or a run.
 // A name can recur on one head (two workflows, or a push and a pull_request
 // run): a failed one is what the caller is after, and the newest of those.
-func pickJob(jobs []ActionsJob, check, where string) (ActionsJob, error) {
+// hint ends the refusal when none failed.
+func pickJob(jobs []ActionsJob, check, where, hint string) (ActionsJob, error) {
 	if check == "" {
 		var names []string
 		for _, j := range jobs {
@@ -268,7 +279,7 @@ func pickJob(jobs []ActionsJob, check, where string) (ActionsJob, error) {
 		}
 		switch len(names) {
 		case 0:
-			return ActionsJob{}, refuse("no_failed_job", "no GitHub Actions job has failed on %s; a check from another CI keeps its log at the link github.checks gives", where)
+			return ActionsJob{}, refuse("no_failed_job", "no GitHub Actions job has failed on %s; a check from another CI keeps its log at the link github.checks gives%s", where, hint)
 		case 1:
 			check = names[0]
 		default:

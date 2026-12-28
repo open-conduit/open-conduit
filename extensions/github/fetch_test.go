@@ -430,11 +430,11 @@ func TestReadTailKeepsTheEnd(t *testing.T) {
 // the conclusion, both when check is left out and between two of one name.
 func TestPickJobUsesTheChecksDefinitionOfFailed(t *testing.T) {
 	for conclusion := range badConclusions {
-		got, err := pickJob([]ActionsJob{{ID: 1, Name: "build", Conclusion: "success"}, {ID: 2, Name: "test", Conclusion: conclusion}}, "", "PR #5's head")
+		got, err := pickJob([]ActionsJob{{ID: 1, Name: "build", Conclusion: "success"}, {ID: 2, Name: "test", Conclusion: conclusion}}, "", "PR #5's head", "")
 		if err != nil || got.ID != 2 {
 			t.Fatalf("%s, check left out: %+v %v", conclusion, got, err)
 		}
-		got, err = pickJob([]ActionsJob{{ID: 3, Name: "test", Conclusion: conclusion}, {ID: 4, Name: "test", Conclusion: "success"}}, "test", "PR #5's head")
+		got, err = pickJob([]ActionsJob{{ID: 3, Name: "test", Conclusion: conclusion}, {ID: 4, Name: "test", Conclusion: "success"}}, "test", "PR #5's head", "")
 		if err != nil || got.ID != 3 {
 			t.Fatalf("%s, a recurring name: %+v %v", conclusion, got, err)
 		}
@@ -445,7 +445,7 @@ func TestPickJobUsesTheChecksDefinitionOfFailed(t *testing.T) {
 		}
 	}
 	// Negative control: a job that passed is not picked as the failed one.
-	if _, err := pickJob([]ActionsJob{{ID: 1, Name: "build", Conclusion: "success"}}, "", "PR #5's head"); err == nil || !strings.Contains(err.Error(), "no GitHub Actions job has failed") {
+	if _, err := pickJob([]ActionsJob{{ID: 1, Name: "build", Conclusion: "success"}}, "", "PR #5's head", ""); err == nil || !strings.Contains(err.Error(), "no GitHub Actions job has failed") {
 		t.Fatalf("no failed job: %v", err)
 	}
 }

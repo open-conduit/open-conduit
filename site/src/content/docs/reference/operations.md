@@ -501,7 +501,7 @@ Read the failing part of a GitHub Actions job's log, on a PR's head or in a work
 | `check` | string |  | the failed check's name as github.checks shows it (the job's name, with run); may be left out when exactly one GitHub Actions job failed |
 | `number` | integer |  | the PR whose check to read; defaults to the open PR of this Work's issue, and is required for any other unless run is given |
 | `repo` | string |  | the repository (owner/name) the PR or run is in; defaults to the one a run's link names, else this Work's own, else this project's only one |
-| `run` | string |  | a GitHub Actions workflow run to read instead of a PR's checks, such as a deploy or scheduled run on the default branch: its ID, or its link or a link to one of its jobs |
+| `run` | string |  | a GitHub Actions workflow run to read instead of a PR's checks, such as a deploy or scheduled run on the default branch: its ID, or its link or a link to one of its jobs; an ID alone means the run's latest attempt, and a link to a job or an attempt (ending /attempts/<n>) reads that one, even while the run is being run again |
 | `save_to` | string |  | a path the os client saves the whole log to (its last 10 MiB), instead of returning the failing part |
 
 #### `github.commit.compare`
