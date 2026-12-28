@@ -3652,6 +3652,8 @@ export const FieldDecl = t.object(
     secret: t.optional(t.boolean()),
     // An executor's field naming the directory its playbooks are read from.
     playbooks: t.optional(t.boolean()),
+    // An extension type's field that holds JSON from elsewhere as it is, nulls included.
+    verbatim: t.optional(t.boolean()),
   },
   open,
 );
@@ -4113,6 +4115,8 @@ export const ProbeInfo = t.object(
     name: t.string(),
     summary: t.string(),
     args: t.optional(t.array(ProbeArg)),
+    // An operator may give a run of it secrets (extension.SetupProbe.Secrets).
+    secrets: t.optional(t.boolean()),
   },
   open,
 );
@@ -4126,6 +4130,8 @@ export const ProbeRunParams = t.object(
     // The connection a run through one goes through, without reference text, and the grant secret.resolve reads its secrets under until the run ends.
     connection: t.optional(ConnectionEntry),
     grant: t.optional(t.string()),
+    // The names of the secrets an operator gave the run, which secret.resolve reads under grant with no connection.
+    secrets: t.optional(t.array(t.string())),
   },
   open,
 );
@@ -4138,7 +4144,7 @@ export const ProbeRunResult = t.object(
     // A probe that ran and failed: its fixed, secret-free reason.
     error: t.optional(t.string()),
     // What kind of failure error is (extension.ProbeCode): invalid_input,
-    // needs_input, timeout or failed; none with an error means failed.
+    // needs_input, timeout, failed or the probe's own; none with an error means failed.
     code: t.optional(t.string()),
   },
   open,

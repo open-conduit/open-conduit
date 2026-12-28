@@ -136,6 +136,7 @@ Each probe belongs to the extension that knows its subject, runs without a shell
 | `github.accounts`, `github.repos` | who is signed in to GitHub, and an owner's repositories |
 | `github.issues` | how many of the open issues of the repository given as `repo` a new scope would pick up at its first start, and how many it would leave for their labels or their author. With `require`, only issues carrying that label count as picked up. Counts only, never a title. |
 | `github.repository` | what the repository given as `repo` is written in: its default branch, its languages by share, and the names of the files and directories at its top level, never what is in them. Only a repository that a `github` entry in the applied configuration has as its `repo` can be asked for. |
+| `mcp.server` | the tools and events an MCP server offers, given its `url`, or an applied entry's `scope` and `entry`. A session can't give it a token. |
 
 **No probe reveals a secret.**
 Nothing reads an arbitrary file, prints the environment, runs a `cmd:` reference or returns a secret.

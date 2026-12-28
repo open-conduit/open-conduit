@@ -234,7 +234,7 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 	}
 	if s, ok := b.x.(extension.SetupProbes); ok && len(p.Probes) == 0 {
 		for _, pr := range s.SetupProbes() {
-			info := protocol.ProbeInfo{Name: pr.Name, Summary: pr.Summary}
+			info := protocol.ProbeInfo{Name: pr.Name, Summary: pr.Summary, Secrets: pr.Secrets}
 			for _, a := range pr.Args {
 				info.Args = append(info.Args, protocol.ProbeArg{Name: a.Name, Summary: a.Summary, Required: a.Required, Connection: a.Connection})
 			}

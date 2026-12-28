@@ -36,8 +36,8 @@ const Version = "0.1.0"
 const markAge = 7 * 24 * time.Hour
 
 func fields(stdio bool) []protocol.FieldDecl {
-	tools := protocol.FieldDecl{Name: "tools", Help: "The tools taken from the server, each with name, its description and input_schema exactly as the server lists them, and optionally operation, summary, toolset (default tools), retry_safe (default false) and task (default false: true lets a server that offers MCP tasks run a call as a task, and gives the tool the wait operation <operation>_wait for its result). An entry lists tools, events or both."}
-	events := protocol.FieldDecl{Name: "events", Help: "The event types taken from the server (MCP 2026-07-28 with the events extension), each with name, its description, input_schema and payload_schema exactly as events/list gives them, and optionally operation (default the name with dots as underscores), summary, toolset (default events) and delivery (webhook, poll or both, the default). Each becomes the wait operation <operation>_wait."}
+	tools := protocol.FieldDecl{Name: "tools", Verbatim: true, Help: "The tools taken from the server, each with name, its description and input_schema exactly as the server lists them, and optionally operation, summary, toolset (default tools), retry_safe (default false) and task (default false: true lets a server that offers MCP tasks run a call as a task, and gives the tool the wait operation <operation>_wait for its result). An entry lists tools, events or both."}
+	events := protocol.FieldDecl{Name: "events", Verbatim: true, Help: "The event types taken from the server (MCP 2026-07-28 with the events extension), each with name, its description, input_schema and payload_schema exactly as events/list gives them, and optionally operation (default the name with dots as underscores), summary, toolset (default events) and delivery (webhook, poll or both, the default). Each becomes the wait operation <operation>_wait."}
 	subscriptions := protocol.FieldDecl{Name: "subscriptions", Help: `Standing subscriptions, [{"event": "email.received", "arguments": {}, "correlation_key": "/thread_id"}]: each names one of the entry's events, with arguments checked against its input schema and an optional JSON pointer into an occurrence's data naming the Work it joins. An mcp-event route turns them into Work.`}
 	timeout := protocol.FieldDecl{Name: "timeout_seconds", Default: "60", Help: "How long one call, or the server's start, may take."}
 	if stdio {
@@ -175,6 +175,18 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 	ext.Check("mcp-subscriptions-drift", func(ctx context.Context, h *sdk.Host, _ bool) (string, error) {
 		return b.CheckDrift(ctx, eventHost{h})
 	}, sdk.Deep())
+	ext.Check("mcp-tools", func(ctx context.Context, h *sdk.Host, _ bool) (string, error) {
+		return b.CheckTools(ctx, eventHost{h})
+	})
+	ext.Check("mcp-tools-drift", func(ctx context.Context, h *sdk.Host, _ bool) (string, error) {
+		return b.CheckToolsNow(ctx, eventHost{h})
+	}, sdk.Deep())
+	ext.Probe(b.Probes(func() mcp.Host {
+		if h := host.Load(); h != nil {
+			return eventHost{h}
+		}
+		return nil
+	}))
 	ext.Render = func(e domain.Event) (string, bool) {
 		h := host.Load()
 		var source func(domain.ID) (domain.Event, bool)
@@ -244,6 +256,11 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 	}
 	ext.Task("mcp-sweep-calls", time.Hour, func(ctx context.Context, h *sdk.Host) error {
 		return mcp.Sweep(ctx, h, time.Now(), markAge)
+	})
+	// Idle has the host run it within the hour while the daemon is up, and at
+	// once for a new configuration, and owe it nothing while it is stopped.
+	ext.PlannedTask(mcp.LookTask, time.Hour, func(ctx context.Context, h *sdk.Host) (protocol.TaskRunResult, error) {
+		return protocol.TaskRunResult{Idle: true}, b.Look(ctx, eventHost{h}, false)
 	})
 	ext.PlannedTask(mcp.EventsTask, 5*time.Minute, func(ctx context.Context, h *sdk.Host) (protocol.TaskRunResult, error) {
 		next, err := b.Tick(ctx, eventHost{h})

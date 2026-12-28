@@ -696,7 +696,11 @@ Probes are named in full, as `<name>.<probe>` for an extension's own (manifest `
 - An argument declared `connection: true` names a connection.
   The caller passes `scope_id`, a scope it is configured in, and the host runs the probe only if that enabled scope's `authorization.connections` grants the connection and it is of a type the probe's owner declares.
   `probe.serve` then carries the connection, without reference text, and a `grant` that lets the owner's `secret.resolve` (`probe_grant`) read that connection's secrets until the run ends.
-- A probe that fails answers its reason in `error`, cut to 300 bytes, and in `code` what kind of failure it is: `invalid_input`, `needs_input` (it needed an answer it can't ask for), `timeout` or `failed`.
+- A probe declared `secrets: true` takes secrets that no entry or connection holds yet, which its arguments refer to by name.
+  Only an operator can give one, as a reference, with `POST /v1/probes/{probe}` or `open-conduit extension probe`, both of which need `admin`.
+  `probe.run` can't, because the agent it runs for also chooses where the probe would send them.
+  `probe.serve` then carries their names in `secrets`, and a `grant` that lets `secret.resolve` (`probe_grant`, with no `connection`) read them until the run ends.
+- A probe that fails answers its reason in `error`, cut to 300 bytes, and in `code` what kind of failure it is: `invalid_input`, `needs_input` (it needed an answer it can't ask for), `timeout`, `failed` or a code of the probe's own.
   `probe.serve` answers the same `code`, and none means `failed`.
 
 ### Gates
@@ -820,7 +824,7 @@ Validation rules:
 - the command and playbooks stay inside the extension directory;
 - external stores name a declared connection type;
 - an extension type's `settings` are distinct top-level field names, each a `string`, `boolean`, `number` or `strings` with a default of that type, and its `describe` names its `list`, `name` and `detail` fields;
-- a type's `fields` each name a distinct field (a connection's `secret` keys apart from its config fields), with help of one line of at most 400 bytes, no default when `required`, distinct non-empty `options` that include the default, `secret` only on a connection type, `playbooks` only on an executor, and no default that differs from the same field's `settings` default;
+- a type's `fields` each name a distinct field (a connection's `secret` keys apart from its config fields), with help of one line of at most 400 bytes, no default when `required`, distinct non-empty `options` that include the default, `secret` only on a connection type, `playbooks` only on an executor, `verbatim` only on an extension type, and no default that differs from the same field's `settings` default;
 - permissions are known and distinct;
 - payload schema bases are dotted names under the extension's name without a version suffix, with positive, strictly increasing readable versions; `kv_version` is not negative;
 - unknown fields are rejected.
@@ -846,9 +850,11 @@ Neither may name a field that can carry a credential.
 
 Every config type a package declares (a connection, an extension type, a route handler, an executor, or a resource, tunnel, backup destination or verifier provider) may also describe its config's fields for the operator, as `fields`: each field's `name`, `help`, the `default` it takes when absent (as text), whether it is `required` and, for a fixed set of values, its `options`.
 On a connection type, a field marked `secret` is a key of the connection's `secret_refs` rather than of its config.
-The fields are descriptive only, since the type's `validate` still checks a config, with one exception.
+The fields are descriptive only, since the type's `validate` still checks a config, with two exceptions.
 An executor marks the field that names the directory it reads its playbooks from with `playbooks`: when a binding in an included folder names one, the host holds that directory read-only for confined runs.
 The host takes a relative path there as beneath the folder, so an executor's `folder_config` must do the same.
+An extension type marks a field that holds JSON taken from elsewhere, such as another program's JSON Schema, with `verbatim`.
+The host refuses a `null` anywhere in a config, but passes on one inside such a field for `validate` to judge.
 A field the type's `settings` also declare takes its default from there when it gives none.
 `open-conduit adapters`, the config editor and the generated configuration reference build their catalogue from them, for every package installed or bundled alike.
 

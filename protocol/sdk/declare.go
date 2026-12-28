@@ -444,6 +444,17 @@ func (e *Extension) Check(name string, fn func(ctx context.Context, h *Host, dee
 	return e
 }
 
+// Probe registers a setup probe and declares it (extension.SetupProbe).
+func (e *Extension) Probe(p extension.SetupProbe) *Extension {
+	d := protocol.ProbeInfo{Name: p.Name, Summary: p.Summary, Secrets: p.Secrets}
+	for _, a := range p.Args {
+		d.Args = append(d.Args, protocol.ProbeArg{Name: a.Name, Summary: a.Summary, Required: a.Required, Connection: a.Connection})
+	}
+	e.Probes = append(e.Probes, p)
+	e.Manifest.Provides.Probes = append(e.Manifest.Provides.Probes, d)
+	return e
+}
+
 // IngressType declares an extension type whose entries take ingress, with the
 // families its sources observe, and registers the lookup of a source the
 // last Configure registered by name. Several calls each add a type; a

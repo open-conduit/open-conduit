@@ -179,8 +179,28 @@ func (d *decoder) value(path string) (*node, error) {
 	case bool:
 		return &node{kind: kBool, b: v}, nil
 	}
-	d.diags = append(d.diags, Diagnostic{path, "null_value", "explicit null is not allowed; omit the field"})
+	d.diags = append(d.diags, nullValue(path))
 	return &node{kind: kNull}, nil
+}
+
+func nullValue(path string) Diagnostic {
+	return Diagnostic{path, "null_value", "explicit null is not allowed; omit the field"}
+}
+
+// nullsUnder takes back the refusals of the nulls beneath prefix, and returns
+// where each is from there, sorted.
+func (c *checker) nullsUnder(prefix string) []string {
+	var out []string
+	c.diags = slices.DeleteFunc(c.diags, func(d Diagnostic) bool {
+		at, under := strings.CutPrefix(d.Path, prefix)
+		if !under || d != nullValue(d.Path) {
+			return false
+		}
+		out = append(out, at)
+		return true
+	})
+	slices.Sort(out)
+	return out
 }
 
 // checker reports schema-class diagnostics. Null nodes were already reported.

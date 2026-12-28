@@ -907,6 +907,9 @@ type ProbeInfo struct {
 	Name    string     `json:"name"`
 	Summary string     `json:"summary"`
 	Args    []ProbeArg `json:"args,omitempty"`
+	// Secrets marks a probe an operator may give secrets
+	// (extension.SetupProbe.Secrets).
+	Secrets bool `json:"secrets,omitempty"`
 }
 type ProbeListResult struct {
 	Probes []ProbeInfo `json:"probes"`
@@ -924,6 +927,10 @@ type ProbeRunParams struct {
 	// ends.
 	Connection *ConnectionEntry `json:"connection,omitempty"`
 	Grant      string           `json:"grant,omitempty"`
+	// Secrets are the names of the secrets an operator gave the run, set by
+	// the host on probe.serve. secret.resolve reads them with Grant and no
+	// connection. probe.run ignores it: an extension can't give any.
+	Secrets []string `json:"secrets,omitempty"`
 }
 
 // ProbeRunResult is a probe's output and the command it stands for. A probe
@@ -934,7 +941,7 @@ type ProbeRunResult struct {
 	Output  json.RawMessage `json:"output,omitempty"`
 	Error   string          `json:"error,omitempty"`
 	// Code says what kind of failure Error is (extension.ProbeCode):
-	// invalid_input, needs_input, timeout or failed. A peer that sends no
+	// invalid_input, needs_input, timeout, failed or the probe's own. A peer that sends no
 	// code with an error means failed.
 	Code string `json:"code,omitempty"`
 }

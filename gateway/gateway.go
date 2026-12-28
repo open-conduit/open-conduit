@@ -221,7 +221,11 @@ var inward = func() []*net.IPNet {
 	return out
 }()
 
-func (g *Gateway) inward(ip net.IP) bool {
+// Inward reports whether ip is an address no name from outside may lead to:
+// loopback, link-local, private, shared, unspecified or multicast. A program
+// that fetches a URL somebody typed checks every address its name resolves to
+// with it, and dials the addresses it checked.
+func Inward(ip net.IP) bool {
 	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() ||
 		ip.IsMulticast() || ip.IsPrivate() || ip.IsUnspecified() {
 		return true
@@ -230,6 +234,13 @@ func (g *Gateway) inward(ip net.IP) bool {
 		if n.Contains(ip) {
 			return true
 		}
+	}
+	return false
+}
+
+func (g *Gateway) inward(ip net.IP) bool {
+	if Inward(ip) {
+		return true
 	}
 	for _, d := range g.o.Deny {
 		if d.Equal(ip) {

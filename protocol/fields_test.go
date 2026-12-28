@@ -38,6 +38,13 @@ func TestFieldDeclarations(t *testing.T) {
 	if err := m(nil, named, nil, nil, nil).Validate(); err == nil || !strings.Contains(err.Error(), "only an executor") {
 		t.Errorf("another type's playbooks field: %v, want refused", err)
 	}
+	verbatim := []protocol.FieldDecl{{Name: "schema", Verbatim: true}}
+	if err := m(nil, verbatim, nil, nil, nil).Validate(); err != nil {
+		t.Errorf("an extension type's verbatim field: %v", err)
+	}
+	if err := m(nil, nil, verbatim, nil, nil).Validate(); err == nil || !strings.Contains(err.Error(), "only an extension type") {
+		t.Errorf("another type's verbatim field: %v, want refused", err)
+	}
 	conn := append([]protocol.FieldDecl{secret, {Name: "token", Help: "a config field of the same name"}}, ok...)
 	if err := m(conn, ok, ok, ok, ok).Validate(); err != nil {
 		t.Fatalf("well-formed fields: %v", err)

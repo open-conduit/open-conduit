@@ -115,6 +115,11 @@ type Options struct {
 	// extension.ErrUnsupported means there is no such entry, or its type
 	// declares no choices for the field. Optional.
 	Choices func(ctx context.Context, q extension.ChoiceQuery) (extension.ChoiceList, error)
+	// Probe runs one of the read-only probes the host and its extensions
+	// offer (extension.SetupProbe), for an admin. A probe that failed is an
+	// extension.ProbeError, and one nobody offers storage.ErrNotFound.
+	// Optional.
+	Probe func(ctx context.Context, r ProbeRun) (extension.ProbeResult, error)
 	// Actions returns the extension action providers of a scope by
 	// provider name (an extension entry or package). Optional.
 	Actions func(ctx context.Context, scope domain.ID) map[string]extension.ActionProvider
@@ -715,6 +720,7 @@ var routes = []route{
 	{"GET", []string{"extensions"}, targetAny, false, false, respond((*Server).listExtensions)},
 	{"GET", []string{"addresses"}, targetList, false, false, respond((*Server).listAddresses)},
 	{"POST", []string{"addresses", "*", "reveal"}, targetDaemon, true, false, accept((*Server).revealAddress)},
+	{"POST", []string{"probes", "*"}, targetDaemon, true, false, accept((*Server).runProbe)},
 	{"GET", []string{"scopes", "*", "panels"}, targetScope, false, false, respond((*Server).listScopePanels)},
 	{"GET", []string{"scopes", "*", "extensions", "*", "*", "choices", "*"}, targetScope, false, false, respond((*Server).listChoices)},
 	{"GET", []string{"scopes", "*", "route", "samples"}, targetScope, false, false, respond((*Server).routeSamples)},
@@ -858,6 +864,9 @@ func routePath(rt *route) string {
 			if j > 0 && rt.pattern[j-1] == "extensions" {
 				names = []string{"{type}", "{name}", "{field}"}
 			}
+			if j > 0 && rt.pattern[j-1] == "probes" {
+				names = []string{"{probe}"}
+			}
 			p, names = names[0], append(names[1:], "{id}")
 		}
 		parts[j] = p
@@ -872,7 +881,8 @@ func routePath(rt *route) string {
 // the audit ledger,
 // listing or issuing operators' credentials, listing or trusting issuers or changing a group
 // table, installing a release of the daemon's binary, asking for a backup
-// bundle, being shown a delivery address that may be secret, erasing what a
+// bundle, being shown a delivery address that may be secret, running a probe,
+// which may be given any secret to send where the caller says, erasing what a
 // Work holds, which can't be undone, and every secrets route, listing
 // included, need admin; every other control needs operate. Revoking another
 // operator's credential needs admin too, which revoke checks itself.
@@ -898,7 +908,7 @@ func requiredRole(rt *route, parts []string, query url.Values) string {
 	switch path {
 	case "scopes/*/route/trace", "config/validate":
 		return RoleView
-	case "config/apply", "auth/issuers/*", "releases/install", "backups", "addresses/*/reveal", "work/*/erase":
+	case "config/apply", "auth/issuers/*", "releases/install", "backups", "addresses/*/reveal", "probes/*", "work/*/erase":
 		return RoleAdmin
 	case "config/includes/*/apply":
 		return RoleConfigure

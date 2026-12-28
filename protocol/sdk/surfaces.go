@@ -734,6 +734,16 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 						return out.Values[name], nil
 					}})
 			}
+			if len(p.Secrets) > 0 {
+				ctx = extension.WithProbeSecrets(ctx, extension.ProbeSecrets{Names: p.Secrets,
+					Secret: func(ctx context.Context, name string) (string, error) {
+						var out protocol.SecretResolveResult
+						if err := s.conn.Call(ctx, "secret.resolve", protocol.SecretResolveParams{ScopeID: p.ScopeID, ProbeGrant: p.Grant, Names: []string{name}}, &out); err != nil {
+							return "", err
+						}
+						return out.Values[name], nil
+					}})
+			}
 			res, err := probe.Run(ctx, p.Args)
 			if err != nil {
 				// A probe that ran and failed answers its reason, which

@@ -302,6 +302,11 @@ func TestManagementRequiredFields(t *testing.T) {
 			return requiredCase{op: "POST /v1/addresses/{id}/reveal", path: "/v1/addresses/" + url.PathEscape(revealedSource) + "/reveal", want: 200, sample: map[string]any{}}
 		},
 		func() requiredCase {
+			return requiredCase{op: "POST /v1/probes/{probe}", path: "/v1/probes/fixture.look", want: 200, sample: map[string]any{
+				"args": map[string]any{"url": "https://x.example"}, "secrets": map[string]any{"token": "stored:fixture-one"}, "scope_id": "ops",
+			}}
+		},
+		func() requiredCase {
 			return requiredCase{op: "POST /v1/releases/install", want: 200, sample: map[string]any{"version": "1.0.0"}}
 		},
 		func() requiredCase {
@@ -434,7 +439,7 @@ func workPath(id, rest string) string { return "/v1/work/" + url.PathEscape(id) 
 // optional part a body-taking route reaches: an action provider that
 // takes any input, a credential verifier type, a secret delivery address,
 // an attach, an attach container's removal, an executor that keeps something
-// between attempts, a drain and a stop on request.
+// between attempts, a probe, a drain and a stop on request.
 func requiredHarness(t *testing.T) (*managementHarness, *rawAPI) {
 	h := newManagementHarnessWith(t, requiredConfig, nil)
 	h.actions = map[string]extension.ActionProvider{"fixture": anyInputProvider{}}
@@ -445,6 +450,9 @@ func requiredHarness(t *testing.T) (*managementHarness, *rawAPI) {
 	}
 	h.containerDetach = func(context.Context, domain.Work, string) error { return nil }
 	h.continuity = clearedContinuity{}
+	h.probe = func(context.Context, management.ProbeRun) (extension.ProbeResult, error) {
+		return extension.ProbeResult{Output: map[string]any{"found": true}}, nil
+	}
 	h.drain = &recordedDrain{}
 	h.stopIfQuiescent = func(ctx context.Context, inTx func(storage.Tx) error) (management.QuiescenceStop, error) {
 		return management.QuiescenceStop{Stopped: false}, nil

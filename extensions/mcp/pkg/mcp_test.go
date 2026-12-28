@@ -66,10 +66,10 @@ func TestFixtureRoutes(t *testing.T) {
 	}
 }
 
-// The drift check asks the server, so it is declared deep and runs under
-// doctor --check-secrets; the state check is ordinary.
+// The drift checks ask the server, so they are declared deep and run under
+// doctor --check-secrets; the checks of what was last seen are ordinary.
 func TestChecksDeclared(t *testing.T) {
-	want := map[string]bool{"mcp-subscriptions": false, "mcp-subscriptions-drift": true}
+	want := map[string]bool{"mcp-subscriptions": false, "mcp-subscriptions-drift": true, "mcp-tools": false, "mcp-tools-drift": true}
 	for _, c := range Manifest().Provides.Checks {
 		deep, ok := want[c.Name]
 		if !ok {
@@ -82,5 +82,14 @@ func TestChecksDeclared(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("undeclared checks: %v", want)
+	}
+}
+
+// The probe is declared as it is served, and takes secrets an operator gives.
+func TestProbeDeclared(t *testing.T) {
+	ext := Build(mcp.New(mcp.Options{}))
+	ps := ext.Manifest.Provides.Probes
+	if len(ps) != 1 || ps[0].Name != mcp.ServerProbe || !ps[0].Secrets || len(ps[0].Args) != 6 || len(ext.Probes) != 1 {
+		t.Fatalf("probes = %+v", ps)
 	}
 }

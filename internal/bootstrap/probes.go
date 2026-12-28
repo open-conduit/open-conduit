@@ -12,9 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/extproc"
+	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // setupProbes are the probes a setup session may run besides the setup
@@ -55,6 +59,46 @@ func (d *daemon) loggedProbe(name string, p extension.SetupProbe) extension.Setu
 		return res, err
 	}
 	return p
+}
+
+// runProbe runs a probe for an admin (POST /probes/{name}), who may give it
+// secrets by reference. Each is resolved here, for the package that owns the
+// probe and under the daemon's policy, and reaches that package for this run
+// alone.
+func (d *daemon) runProbe(ctx context.Context, r management.ProbeRun) (extension.ProbeResult, error) {
+	probes := d.setupProbes()
+	p, ok := probes[r.Name]
+	if !ok {
+		return extension.ProbeResult{}, storage.ErrNotFound
+	}
+	secrets := map[string]string{}
+	if p.Secrets {
+		resolver := d.resolver.For(r.Name[:strings.LastIndex(r.Name, ".")])
+		for name, ref := range r.Secrets {
+			v, err := resolver.ResolveNamed(ctx, name, ref)
+			if err != nil {
+				return extension.ProbeResult{}, &extension.OperationError{Code: "secret_unavailable", Message: "the secret " + name + " couldn't be read: " + config.SecretCode(err)}
+			}
+			secrets[name] = v
+		}
+	} else if len(r.Secrets) > 0 {
+		return extension.ProbeResult{}, &extension.ProbeError{Code: extension.ProbeInvalidInput, Reason: "the probe takes no secrets"}
+	}
+	res, err := extproc.RunProbe(ctx, probes, protocol.ProbeRunParams{Name: r.Name, ScopeID: string(r.Scope), Args: r.Args}, secrets, func(scope domain.ID) bool {
+		s, _ := d.extensionSnapshot()
+		return s != nil && s.Scopes[scope] != nil
+	})
+	if err != nil {
+		var refused *protocol.Error
+		if errors.As(err, &refused) && (refused.Code == protocol.CodeInvalid || refused.Code == protocol.CodeUnauthorized) {
+			return extension.ProbeResult{}, &extension.ProbeError{Code: extension.ProbeInvalidInput, Reason: refused.Message}
+		}
+		return extension.ProbeResult{}, err
+	}
+	if res.Error != "" {
+		return extension.ProbeResult{Command: res.Command}, &extension.ProbeError{Code: res.Code, Reason: res.Error}
+	}
+	return extension.ProbeResult{Command: res.Command, Output: res.Output}, nil
 }
 
 // hostProbeNames are the full names of setupProbes, offline: the host's
@@ -298,7 +342,7 @@ func (d *daemon) dormantProbes(name string) []extension.SetupProbe {
 	var out []extension.SetupProbe
 	for _, info := range f.Manifest.Provides.Probes {
 		probe := info.Name
-		p := extension.SetupProbe{Name: probe, Summary: info.Summary}
+		p := extension.SetupProbe{Name: probe, Summary: info.Summary, Secrets: info.Secrets}
 		for _, a := range info.Args {
 			p.Args = append(p.Args, extension.ProbeArg{Name: a.Name, Summary: a.Summary, Required: a.Required, Connection: a.Connection})
 		}

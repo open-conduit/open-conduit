@@ -79,6 +79,24 @@ The extension asks the service each time, with the entry's own credential, which
 | ` + "`502`" + ` with the extension's own code | The service refused or couldn't be reached. For Slack: ` + "`slack_<error>`" + ` with Slack's error name (` + "`slack_missing_scope`" + `), ` + "`credential`" + ` for a bot token that can't be read or was refused, ` + "`rate_limited`" + `, ` + "`http_<status>`" + ` and ` + "`slack_unreachable`" + ` |
 | ` + "`503 unavailable`" + ` | The extension didn't answer in time. Retry |
 
+## Run a probe
+
+An extension can offer read-only probes that find out what a configuration needs to know. ` + "`POST /v1/probes/{probe}`" + ` (admin) runs one by its full name with ` + "`{\"args\": {…}, \"secrets\": {…}}`" + ` and answers ` + "`{\"command\", \"output\"}`" + `, where ` + "`output`" + ` has the probe's own shape. ` + "`args`" + ` are strings. ` + "`secrets`" + ` maps a name the arguments use to a reference such as ` + "`stored:crm_token`" + `, for a probe that takes them; the daemon resolves each for that one run, and a value in its place is ` + "`422 not_a_reference`" + `. ` + "`scope_id`" + ` is for a probe that reads through a connection, and is the scope that is granted it.
+
+` + "`mcp.server`" + ` lists what an MCP server offers. For a server no entry names yet, give ` + "`url`" + `, and optionally ` + "`bearer_secret`" + ` (the name of a secret in ` + "`secrets`" + `) and ` + "`headers`" + ` and ` + "`secret_headers`" + ` (each a JSON object, as text, of what an ` + "`mcp-http`" + ` entry takes there). For an entry that exists, give ` + "`scope`" + ` and ` + "`entry`" + ` alone. Its ` + "`output`" + ` has:
+
+- ` + "`version`" + `, the MCP revision the server speaks;
+- ` + "`tools`" + ` and ` + "`events`" + `, each as an entry's ` + "`tools`" + ` and ` + "`events`" + ` take it, with an ` + "`operation`" + ` when the server's name can't be one and, for an existing entry, the settings it already has;
+- ` + "`unusable`" + `, ` + "`[{\"kind\", \"name\", \"reason\"}]`" + `: what no entry can take, and why;
+- ` + "`changes`" + `, for an existing entry alone: ` + "`[{\"kind\", \"name\", \"change\", \"approved\", \"current\"}]`" + `, what the server has ` + "`added`" + `, ` + "`removed`" + ` or ` + "`reworded`" + ` since the entry was approved. ` + "`approved`" + ` and ` + "`current`" + ` each have the ` + "`description`" + `, ` + "`input_schema`" + ` and, for an event, ` + "`payload_schema`" + `, and are absent where there is none.
+
+| Answer | When |
+| --- | --- |
+| ` + "`404 not_found`" + ` | No installed extension offers the probe |
+| ` + "`422 invalid_input`" + ` | An argument is missing or wrong |
+| ` + "`422 secret_unavailable`" + ` | A reference in ` + "`secrets`" + ` doesn't resolve |
+| ` + "`502`" + ` with the probe's own code | It ran and failed. For ` + "`mcp.server`" + `: ` + "`no_answer`" + `; ` + "`token_refused`" + `; ` + "`token_needed`" + ` (it was sent no credential and wants one); ` + "`needs_oauth`" + ` (it was sent none and offers an OAuth sign-in, though it may take a token too); ` + "`not_mcp`" + `; ` + "`redirected`" + ` (no redirect is followed); ` + "`address_refused`" + ` (` + "`url`" + ` leads to a private address); and ` + "`failed`" + ` for anything else |
+
 ## What doctor found
 
 ` + "`GET /v1/doctor`" + ` answers ` + "`{\"state\", \"checks\"}`" + `: ` + "`state`" + ` is the worst check's status, and each check has a ` + "`name`" + `, a ` + "`status`" + ` (` + "`ok`" + `, ` + "`info`" + `, ` + "`warn`" + ` or ` + "`fail`" + `) and a stable ` + "`code`" + `, with a ` + "`detail`" + ` and ` + "`items`" + ` in words for a person. An extension's check may add ` + "`data`" + `, ` + "`{\"schema\", \"data\"}`" + `, for a program: the extension defines the schema, and the daemon passes it on as it is. With ` + "`check_secrets=true`" + `, ` + "`chat-completions-auth`" + ` gives [the spending limit each OpenRouter key has now](../../guides/chat-completions/#check-the-key) that way.

@@ -97,6 +97,8 @@ type managementHarness struct {
 	containerDetach func(context.Context, domain.Work, string) error
 	// continuity, when set, is what the executors keep between attempts.
 	continuity management.Continuity
+	// probe, when set, runs the probes an admin asks for.
+	probe func(context.Context, management.ProbeRun) (extension.ProbeResult, error)
 	// keyring is the secret store's keyring, observed the records the
 	// management server observes.
 	keyring *memoryKeyring
@@ -366,6 +368,12 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 				return management.ErrAttachUnsupported
 			}
 			return h.containerDetach(ctx, w, ref)
+		},
+		Probe: func(ctx context.Context, r management.ProbeRun) (extension.ProbeResult, error) {
+			if h.probe == nil {
+				return extension.ProbeResult{}, storage.ErrNotFound
+			}
+			return h.probe(ctx, r)
 		},
 		StartTerminal: bootstrap.StartTerminal,
 		Drain:         harnessDrain{h},

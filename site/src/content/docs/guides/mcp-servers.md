@@ -11,7 +11,38 @@ An MCP server is the quickest way to give agents a tool of your own, such as loo
 
 - **The package.** Homebrew, the release archives and the install script bundle it in `extensions/mcp/`. Check it's there with `open-conduit extension list`. A source build brings no packages: run `make packages` and then `open-conduit extension install dist/packages/mcp` ([install](/open-conduit/start/install/#from-source)).
 - **For a local server, a sandbox.** A server you run as a command runs in a process sandbox. Set up `srt` as [Sandbox your agents](../sandboxes/) describes; `open-conduit doctor` says whether it can isolate here.
-- **The server's tool list.** You list each tool you take, with its description and input schema exactly as the server gives them. The [MCP Inspector](https://modelcontextprotocol.io/docs/tools/inspector) (`npx @modelcontextprotocol/inspector`) shows them: connect it to the server, choose **List Tools**, and copy each tool's `description` and `inputSchema`.
+- **For a remote server, its URL and usually a token.** Open Conduit can't do an OAuth sign-in to a server.
+
+You list each tool you take, with its description and input schema exactly as the server gives them. Open Conduit [lists them for you](#list-what-a-remote-server-offers).
+
+## List what a remote server offers
+
+Store the server's token, if it takes one, and have the daemon ask the server what it offers:
+
+```sh
+open-conduit secret set crm_token
+open-conduit extension probe mcp.server url=https://mcp.acme-crm.com/mcp \
+  bearer_secret=crm_token --secret crm_token=stored:crm_token
+```
+
+It prints JSON, calls none of the tools and never prints the token:
+
+- **`tools`** and **`events`** are what an entry's `tools` and `events` take. Read each description, since agents will read it as instructions, and copy the ones you want [into an entry](#a-remote-server) as they are. A tool whose name can't be an operation's, such as `lookupCustomer`, comes with an `operation` that can.
+- **`unusable`** names any tool or event that an entry can't take, and why.
+
+A server that wants another header takes `secret_headers='{"X-Api-Key":"crm_token"}'`, and plain ones `headers='{"X-Org":"acme"}'`. If the server can't be listed, the error's code says what to do:
+
+| Code | What to do |
+| --- | --- |
+| `no_answer` | The server couldn't be reached, didn't answer or failed. Check the URL, then try again. |
+| `token_refused` | It refused the token. Check its value and what it may do. |
+| `token_needed` | It wants a token, and was sent none. |
+| `needs_oauth` | It asks for an OAuth sign-in, which Open Conduit can't do. Some services' servers take a token too, such as GitHub's with a personal access token. |
+| `not_mcp` | Something else answers at that URL. Check the path, often `/mcp`. |
+| `redirected` | The URL redirects, and redirects aren't followed. Use the URL it leads to. |
+| `address_refused` | The URL leads to a private address. The probe reaches only public ones, and this machine as `localhost` or `127.0.0.1`. |
+
+For a server on a private address, or one you run as a command, the first listing has to come from elsewhere, such as the [MCP Inspector](https://modelcontextprotocol.io/docs/tools/inspector). Once it has an entry, `open-conduit extension probe mcp.server scope=SCOPE entry=ENTRY` lists what it offers.
 
 ## A local server
 
@@ -169,7 +200,15 @@ The server can then run a call as a task. When it does, the call returns at once
 
 The tool's description and schema in your config are what you approved. Before every call, the bridge checks that the server still offers the tool with exactly that description and schema. If the server has rewritten the description, changed the schema or dropped the tool, the call is refused as `drifted` and the server isn't called. That matters because a description is text the agent reads as instructions.
 
-To accept the change, look at the new description and schema in the Inspector, copy them into the entry, and apply the config. A tool the server adds is never offered until you list it.
+You needn't wait for an agent to be refused. While the daemon runs, it asks each remote server what it offers about once an hour, and `open-conduit doctor` reports what it last found (the `mcp-tools` check). `doctor --check-secrets` asks every server now, local ones included (`mcp-tools-drift`).
+
+To see a change, probe the entry:
+
+```sh
+open-conduit extension probe mcp.server scope=support entry=crm
+```
+
+`changes` has each tool the server has added, removed or reworded, with the wording you approved and the server's own now. To accept it, copy the tool from `tools`, which keeps your entry's other settings for it, into the entry and apply the config. A tool the server adds is never offered until you list it.
 
 ## Retries
 

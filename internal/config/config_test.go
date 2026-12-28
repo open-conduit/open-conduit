@@ -1812,3 +1812,54 @@ func (e demandExecutor) Capabilities() domain.Capabilities {
 func (demandExecutor) Resume(context.Context, extension.RunRequest, domain.Payload) (extension.RunHandle, error) {
 	return nil, errors.New("unused")
 }
+
+// A null in an entry's config is refused, as anywhere, but within a field its
+// type declares verbatim, where it is data and reaches the type's own check
+// and the snapshot as it is. A stored document reads back the same.
+func TestVerbatimFieldHoldsNull(t *testing.T) {
+	base := string(example(t, "shell-job"))
+	reg := registry()
+	var checked string
+	reg.Extensions["schedule"] = ExtensionType{Verbatim: []string{"tools"}, Validate: func(raw json.RawMessage, _ []string) error {
+		checked = string(raw)
+		return nil
+	}}
+	with := func(config string) string {
+		m := generic(t, []byte(base))
+		m["scopes"].([]any)[0].(map[string]any)["extensions"].([]any)[0].(map[string]any)["config"] = json.RawMessage(config)
+		return string(encode(t, m))
+	}
+	const schema = `{"tools":[{"schema":{"default":null,"enum":["a",null]}}]}`
+	doc := with(schema)
+	for range 2 {
+		parsed, err := Parse([]byte(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ValidateDocument(parsed, reg); err != nil {
+			t.Fatal(err)
+		}
+		if checked != schema {
+			t.Fatalf("the type checked %s", checked)
+		}
+		stored, _ := parsed.Normalize()
+		doc = string(stored)
+		if !strings.Contains(doc, `"default":null`) {
+			t.Fatalf("the document lost the null: %s", doc)
+		}
+	}
+	for name, c := range map[string]struct {
+		config, path string
+		typ          ExtensionType
+	}{
+		"another field":           {`{"tools":[],"other":{"a/b":null}}`, "scopes/0/extensions/0/config/other/a~1b", reg.Extensions["schedule"]},
+		"the field itself":        {`{"tools":null}`, "scopes/0/extensions/0/config/tools", reg.Extensions["schedule"]},
+		"a type that has no such": {schema, "scopes/0/extensions/0/config/tools/0/schema/default", ExtensionType{}},
+	} {
+		reg.Extensions["schedule"] = c.typ
+		_, err := Validate([]byte(with(c.config)), reg)
+		if !slices.ContainsFunc(diagnostics(t, err), func(d Diagnostic) bool { return d == nullValue(c.path) }) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

@@ -477,6 +477,12 @@ type FieldDecl struct {
 	Options   []string `json:"options,omitempty"`
 	Secret    bool     `json:"secret,omitempty"`
 	Playbooks bool     `json:"playbooks,omitempty"`
+	// Verbatim marks a field of an extension type's entries whose value holds
+	// JSON taken from elsewhere as it is, such as another program's JSON
+	// Schema. The host refuses a null anywhere in a config, since a field with
+	// none is left out, but within such a value it is data: the extension's
+	// validate judges it.
+	Verbatim bool `json:"verbatim,omitempty"`
 }
 
 // DefaultText is the setting's default as a catalogue field shows it: a
@@ -1175,6 +1181,9 @@ func (m Manifest) Validate() error {
 		for _, f := range decls {
 			if f.Playbooks && kind != "executor" {
 				fail("%s %q field %q: only an executor's field names its playbooks", kind, typ, f.Name)
+			}
+			if f.Verbatim && kind != "extension type" {
+				fail("%s %q field %q: only an extension type's field is verbatim", kind, typ, f.Name)
 			}
 		}
 		for _, err := range validateFields(decls, secrets) {

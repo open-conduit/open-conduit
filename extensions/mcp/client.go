@@ -238,6 +238,9 @@ func start(ctx context.Context, t transport) (*session, error) {
 	return s, nil
 }
 
+// errRevision is a server that speaks no revision the bridge does.
+var errRevision = errors.New("the server speaks only revisions of MCP the bridge doesn't")
+
 // discover asks the server for its revisions and capabilities, and
 // reports whether it speaks ModernVersion.
 func (s *session) discover(ctx context.Context) (bool, error) {
@@ -268,7 +271,7 @@ func (s *session) discover(ctx context.Context) (bool, error) {
 			}
 			_ = json.Unmarshal(rpc.Data, &data)
 			if len(data.Supported) > 0 && !slices.ContainsFunc(data.Supported, func(v string) bool { return v < ModernVersion }) {
-				return false, fmt.Errorf("server/discover: the server speaks only MCP %s, which the bridge doesn't", strings.Join(data.Supported, ", "))
+				return false, fmt.Errorf("server/discover: %w: %s", errRevision, strings.Join(data.Supported, ", "))
 			}
 		}
 		return false, nil

@@ -164,6 +164,10 @@ type ExtensionType struct {
 	// Sandbox): "required", "optional", or "" when it may not, since
 	// nothing would confine them.
 	Sandbox string
+	// Verbatim are the fields at the top of an entry's config whose value is
+	// JSON from elsewhere (protocol.FieldDecl.Verbatim), where a null is
+	// data. The type's Validate judges it. A null anywhere else is refused.
+	Verbatim []string
 }
 
 // Entry is one thing an extension entry sets up, named and described.
@@ -451,6 +455,15 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 			continue
 		}
 		v.index[s.ID] = i
+	}
+	for i, s := range doc.Scopes {
+		for j, x := range s.Extensions {
+			for _, at := range x.nulls {
+				if field, _, inside := strings.Cut(at, "/"); !inside || !slices.Contains(reg.Extensions[x.Type].Verbatim, field) {
+					v.diags = append(v.diags, nullValue(fmt.Sprintf("scopes/%d/extensions/%d/config/%s", i, j, at)))
+				}
+			}
+		}
 	}
 	v.declareEntryOperations()
 	for _, s := range doc.Scopes {

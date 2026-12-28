@@ -215,6 +215,8 @@ func pathParams(path string) []any {
 				d = "The extension entry's type, as the scope's config has it."
 			case "name":
 				d = "The extension entry's name in the scope."
+			case "probe":
+				d = "The probe's full name: its extension's, a dot and its own, such as mcp.server."
 			case "field":
 				d = "The field at the top level of the entry's config."
 			}
