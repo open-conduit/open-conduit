@@ -78,7 +78,10 @@ type thread struct {
 	// Subject is its base subject.
 	Subject string `json:"subject"`
 	// People are those heard in it, for finding it by its subject.
-	People   []string  `json:"people,omitempty"`
+	People []string `json:"people,omitempty"`
+	// Systems are those whose automatic mail was heard in it, whom its Work
+	// never writes to (automaticSender).
+	Systems  []string  `json:"systems,omitempty"`
 	Messages []string  `json:"messages,omitempty"`
 	IDs      []string  `json:"ids,omitempty"`
 	LastAt   time.Time `json:"last_at"`
@@ -149,6 +152,9 @@ func (b book) add(tx storage.Tx, r record, host bool) error {
 	// Only those heard are people of the thread: anyone can write a From.
 	if r.Heard && !slices.Contains(t.People, r.From.Address) {
 		t.People = latest(append(t.People, r.From.Address), maxPeople)
+	}
+	if r.Heard && r.Kind == TypeMessageAuto && !slices.Contains(t.Systems, r.From.Address) {
+		t.Systems = latest(append(t.Systems, r.From.Address), maxPeople)
 	}
 	if r.Arrived.After(t.LastAt) {
 		t.LastAt = r.Arrived
@@ -229,6 +235,29 @@ func (b book) threadFor(tx storage.Tx, p parsed, now time.Time) (id string, firs
 		return threadOf(p.inReplyTo[0]), false, nil
 	}
 	return threadOf(p.messageID), true, nil
+}
+
+// answersOwn reports whether automatic mail in a thread answers mail the entry
+// sent: it names some, or it names nothing, is in the thread by its subject and
+// the entry has written there.
+func (b book) answersOwn(tx storage.Tx, p parsed, in string, first bool) (bool, error) {
+	var names []string
+	for _, id := range p.answered() {
+		names = append(names, "m-"+digest(id)[:24])
+	}
+	if len(names) == 0 && !first {
+		t, _, err := get[thread](tx, b.ns, "thread/"+in)
+		if err != nil {
+			return false, err
+		}
+		names = t.Messages
+	}
+	for _, name := range names {
+		if r, found, err := b.message(tx, name); err != nil || found && r.Kind == TypeMessageAgent {
+			return err == nil, err
+		}
+	}
+	return false, nil
 }
 
 // count takes a message of sender's as heard at now, and reports false, taking

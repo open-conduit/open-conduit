@@ -25,16 +25,21 @@ func RenderEvent(e domain.Event) (string, bool) {
 	switch {
 	case p.Agent != nil:
 		what = "An answer sent in the email thread"
+	case e.Type == TypeMessageAuto && p.First:
+		what = "Automatic mail starting the thread"
 	case e.Type == TypeMessageAuto:
 		what = "Automatic mail in the email thread"
 	case p.First:
 		what = "Email starting the thread"
 	}
 	head := "### " + what + ", from " + p.From.Address + " (" + e.OccurredAt.UTC().Format(time.RFC3339)
-	if p.Heard {
-		head += "; reply with `" + replyCall(p.Message) + "`"
-	} else {
+	switch {
+	case !p.Heard:
 		head += "; not heard: " + unheardWords(p)
+	case e.Type == TypeMessageAuto:
+		head += "; a system sent it, so it can't be answered"
+	default:
+		head += "; reply with `" + replyCall(p.Message) + "`"
 	}
 	head += ")"
 	said := []string{"From: " + p.From.String()}
@@ -47,7 +52,7 @@ func RenderEvent(e domain.Event) (string, bool) {
 		out += fmt.Sprintf("\n\nThat is the first %d bytes of %d. To read it all, `%s` and open it.", len(p.Text), p.TextBytes, fileCall(p.Message, fileText))
 	}
 	if len(p.Files) > 0 {
-		out += "\n\n" + filesNote(p)
+		out += "\n\n" + filesNote(p, e.Type == TypeMessageAuto)
 	}
 	return out, true
 }
@@ -69,8 +74,8 @@ func names(list []Person) string {
 }
 
 // filesNote tells the agent that it sees only the names of a message's
-// attachments, and how to read them.
-func filesNote(p MessagePayload) string {
+// attachments, and how to read them. Of automatic mail there is nobody to ask.
+func filesNote(p MessagePayload, automatic bool) string {
 	var said, calls []string
 	for _, f := range p.Files {
 		said = append(said, f.Name)
@@ -80,8 +85,12 @@ func filesNote(p MessagePayload) string {
 	if len(calls) > 1 {
 		only, one = "You see only the attachments' names", "one"
 	}
+	otherwise := "ask what it says"
+	if automatic {
+		otherwise = "say so"
+	}
 	return quotation("Attached: "+strings.Join(said, ", ")) + "\n\n" + only + ". To read " + one + ", save it with " + strings.Join(calls, " or ") +
-		" and open it. If you can't, ask what it says rather than guess."
+		" and open it. If you can't, " + otherwise + " rather than guess."
 }
 
 // replyCall is the call that answers a message, and fileCall the one that

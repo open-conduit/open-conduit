@@ -33,7 +33,7 @@ A later answer still finds its Work when it names the thread's first message, as
 
 **A message that is [heard](#who-is-heard) opens a new conversation in the same thread**, whether the last one finished, failed or was cancelled.
 Nobody mentions an agent in an email, so any heard message does, even a "thanks".
-What isn't heard, such as an automatic reply, opens nothing.
+What isn't heard, such as an automatic answer, opens nothing.
 
 - **It succeeds the Work that ended**, with none of that Work's session, context or grants.
   Its agent reads the thread with `email.thread`, as far back as `history_hours` keeps mail, and hears what is written there next.
@@ -49,6 +49,7 @@ Each is checked as the message arrives, and the first to fail is the reason it w
 2. It isn't a bounce or a report: it isn't a `multipart/report`, and its return path isn't empty.
    Out-of-office replies have an empty return path too, so a message that also fails rule 3 is recorded as `automatic`.
 3. It doesn't say a system sent it: no `Auto-Submitted` but `no`, no `Precedence` of `bulk`, `junk` or `auto_reply`, and none of the older headers automatic replies carry.
+   With `admit.automatic` on, only an [automatic answer](#automatic-mail) fails this.
 4. It didn't come through a mailing list (`List-Id`, `List-Post`, `List-Unsubscribe`, `Precedence: list`), unless `admit.lists` is on.
 5. Its headers say one thing: one `From`, naming one address, and no field twice that a message has once.
    A signature covers the last of two fields and readers show the first.
@@ -84,6 +85,25 @@ A copy that wasn't heard, such as a forged one that came first, doesn't stop the
 
 What isn't heard is kept in the thread's history, and is never handed to an agent as a message to act on.
 
+### Automatic mail
+
+With `admit.automatic` on, mail that says a system sent it starts and wakes Work like a person's, by every other rule above.
+Its events are `email.message.auto`, and the `wait` that `email.context` gives includes them.
+
+An automatic answer still isn't heard.
+Automatic mail is one if any of these holds:
+
+- `Auto-Submitted` is `auto-replied`, `Precedence` is `auto_reply`, or it has an `X-Autoreply`, `X-Autorespond` or `X-Autoresponse` header.
+- Its return path is empty.
+- It names a message the entry sent in `In-Reply-To` or `References`.
+- It names no message, and its subject puts it in a thread the entry has written in.
+
+**Nothing answers automatic mail:**
+
+- `email.reply` refuses it. In a thread where a person wrote too, the agent can answer the person.
+- `email.send` refuses an address whose automatic mail was heard in the Work's thread, or in the thread of Work it was handed on from.
+- Its sender gets no acknowledgement and no failure reply.
+
 ### Why a message wasn't heard
 
 | Reason | Meaning |
@@ -106,10 +126,11 @@ Mail that names none of the entry's addresses at all is ignored, and nothing of 
 
 A loop needs each of two systems to answer the other's mail as a person's.
 
-- **Everything the daemon sends says it is automatic** (`Auto-Submitted: auto-replied`), and nothing that says so is heard.
+- **Everything the daemon sends says it is automatic** (`Auto-Submitted`), and nothing that says so is answered, or even heard unless [`admit.automatic`](#automatic-mail) is on.
   Two daemons, or a daemon and any system that keeps to [RFC 3834](https://www.rfc-editor.org/rfc/rfc3834), stop at the first message.
 - **A system that neither marks its mail nor minds the mark looks like a person**, and one sender is heard only `daily_limit` times in a day (default 100).
   The message past the limit isn't answered, so the other system has nothing to answer either: the loop ends.
+  The limit counts automatic mail too, so it also ends a loop that goes by way of a third address.
 
 ## Answers
 
@@ -127,7 +148,7 @@ One the server asks to try later is tried for a day.
 | Family | Meaning |
 | --- | --- |
 | `email.message.human` | A person's message, heard or not |
-| `email.message.auto` | An automatic answer, a bounce, a mailing list's message |
+| `email.message.auto` | An invoice or an alert, an automatic answer, a bounce, a mailing list's message |
 | `email.message.agent` | The entry's own: an agent's answer, or anything else from one of its addresses |
 
 No executor can emit them.

@@ -77,14 +77,14 @@ func (e *entry) take(ctx context.Context, a arrival) (record, error) {
 	switch {
 	case settled:
 	case a.headerOnly:
-		j = unheard(TypeMessageHuman, ReasonTooLarge, "it is over %d MiB, too large to check who sent it", MaxMessage>>20)
+		j = unheard(p.kind(), ReasonTooLarge, "it is over %d MiB, too large to check who sent it", MaxMessage>>20)
 	default:
 		v, err := e.verdicts(ctx, set, p, a)
 		if err != nil && !a.lastTry {
 			return record{}, err
 		}
 		if j = set.judgeSender(p, v, named, at); err != nil {
-			j = unheard(TypeMessageHuman, ReasonUncheckable, "%s", err.Error())
+			j = unheard(p.kind(), ReasonUncheckable, "%s", err.Error())
 		}
 	}
 	marks, id := p.marks(), p.messageID
@@ -129,33 +129,40 @@ func (e *entry) take(ctx context.Context, a arrival) (record, error) {
 				return err
 			}
 		}
+		var err error
+		if out.Thread, out.First, err = e.book.threadFor(tx, p, now); err != nil {
+			return err
+		}
 		tied := j.tiedBy
+		if j.heard && j.kind == TypeMessageAuto {
+			if ours, err := e.book.answersOwn(tx, p, out.Thread, out.First); err != nil {
+				return err
+			} else if ours {
+				j = unheard(j.kind, ReasonAutomatic, answersOurs)
+			}
+		}
 		if j.heard {
 			if ok, err := e.book.once(tx, marks, now); err != nil {
 				return err
 			} else if !ok {
-				j = unheard(TypeMessageHuman, ReasonRepeated, "it was heard before, and this is the same message sent again")
+				j = unheard(j.kind, ReasonRepeated, "it was heard before, and this is the same message sent again")
 			}
 		}
 		if j.heard {
 			if ok, err := e.book.count(tx, p.from.Address, set.DailyLimit, now); err != nil {
 				return err
 			} else if !ok {
-				j = unheard(TypeMessageHuman, ReasonOverLimit, "%s was already heard %d times in a day, the entry's daily_limit", p.from.Address, set.DailyLimit)
+				j = unheard(j.kind, ReasonOverLimit, "%s was already heard %d times in a day, the entry's daily_limit", p.from.Address, set.DailyLimit)
 			}
 		}
 		j.tiedBy = tied
 		out.Kind, out.Heard, out.Reason, out.Detail, out.TiedBy = j.kind, j.heard, j.reason, j.detail, j.tiedBy
-		var err error
-		if out.Thread, out.First, err = e.book.threadFor(tx, p, now); err != nil {
-			return err
-		}
 		if err := e.book.add(tx, out, !a.handedOver); err != nil {
 			return err
 		}
 		// Only somebody who is who they say they are is told, so that nobody
-		// is sent an answer to mail they never wrote.
-		if j.reason == ReasonNotAdmitted && named && set.Acknowledgement != "" && !e.x.dry(set) {
+		// is sent an answer to mail they never wrote, and no system is.
+		if j.reason == ReasonNotAdmitted && j.kind == TypeMessageHuman && named && set.Acknowledgement != "" && !e.x.dry(set) {
 			tell, err := e.book.tell(tx, p.from.Address, now)
 			if err != nil || !tell {
 				return err
@@ -177,7 +184,7 @@ func (e *entry) take(ctx context.Context, a arrival) (record, error) {
 	return out, nil
 }
 
-// verdicts are the checks of a message that may be a person's: a platform's,
+// verdicts are the checks of a message that may be heard: a platform's,
 // or what the entry's trusted server says and the daemon's own DKIM check.
 func (e *entry) verdicts(ctx context.Context, set Settings, p parsed, a arrival) (Verdicts, error) {
 	if a.verdicts != nil {

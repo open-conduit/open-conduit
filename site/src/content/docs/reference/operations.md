@@ -428,7 +428,7 @@ Answer a message in this Work's email thread, to its sender and everyone else on
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `message` | string |  | the message to answer (m-…), one of this thread's that was heard; default the one that led to this turn, or the latest |
+| `message` | string |  | the message to answer (m-…), one of this thread's that was heard and that a person wrote; default the one that led to this turn, or the latest |
 | `text` | string | yes | the answer, not blank and at most 40000 bytes, in Markdown; the message it answers is quoted below it for you |
 
 #### `email.send`

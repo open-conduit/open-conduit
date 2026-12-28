@@ -188,7 +188,7 @@ func (b book) eraseThread(tx storage.Tx, id string) error {
 			return err
 		}
 	}
-	t.Subject, t.People = "", nil
+	t.Subject, t.People, t.Systems = "", nil, nil
 	return put(tx, b.ns, "thread/"+id, t)
 }
 

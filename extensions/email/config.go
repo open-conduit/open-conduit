@@ -197,6 +197,10 @@ type Admit struct {
 	// Lists hears mail that came through a mailing list, by the same rules
 	// as any other. Without it, such mail is only recorded.
 	Lists bool `json:"lists,omitempty"`
+	// Automatic hears mail that says a system sent it (an invoice, an alert),
+	// by the same rules as any other, and nothing ever answers it. An
+	// automatic answer still isn't heard (automaticAnswer).
+	Automatic bool `json:"automatic,omitempty"`
 }
 
 // AcknowledgeConfig turns on a short answer to people who aren't admitted.
@@ -311,6 +315,7 @@ type Settings struct {
 	// Authors are the admitted addresses and domains, in lower case.
 	Authors    []string
 	Lists      bool
+	Automatic  bool
 	TrustedBy  string
 	DailyLimit int
 	// Acknowledgement is what somebody who isn't admitted is told, "" for
@@ -470,7 +475,7 @@ func (s *Settings) readAdmit(ce *extension.ConfigError, a *Admit) {
 		ce.Add("/admit/authors", "too_many_authors", "admit.authors takes at most 1000 addresses and domains")
 		return
 	}
-	s.Lists = a.Lists
+	s.Lists, s.Automatic = a.Lists, a.Automatic
 	for i, v := range a.Authors {
 		v = strings.ToLower(strings.TrimSpace(v))
 		if v != AnyAuthor && !strings.Contains(v, "@") {
