@@ -62,7 +62,7 @@ func Declared() []extension.Operation {
 
 const sendGuidance = "Use `email.send` for an email that answers nothing, such as a report you were asked to send: `call email.send {\"to\": [\"ana@example.com\"], \"subject\": \"…\", \"text\": \"…\"}`, with the text in Markdown. The operator lists who you may write to, and anybody else is refused. If they answer, the answer starts Work of its own and doesn't come to you, so don't wait for one. Give a `request_id`, so a retried call sends it once."
 
-const replyGuidance = "Write `email.reply`'s text in Markdown: it is sent as a formatted email, with a plain text copy, and the message you answer is quoted below it for you. Don't write a subject line or quote earlier messages yourself. Everyone on the message gets the answer, as with a mail client's Reply all. Give a `request_id`, so a retried call sends it once, and answer once in a turn: each reply is another email in somebody's inbox."
+const replyGuidance = "Write `email.reply`'s text in Markdown: it is sent as a formatted email, with a plain text copy, and the message you answer is quoted below it for you. Don't write a subject line or quote earlier messages yourself. Everyone on the message gets the answer, as with a mail client's Reply all. Give a `request_id`, so a retried call sends it once, and answer once in a turn: each reply is another email in somebody's inbox. Automatic mail, such as an invoice or an alert, is never answered: do what it needs and finish without an email."
 
 const fileGuidance = "A message shows you only the names of the files attached to it. Use `email.file` to read one, images included: `call email.file {\"message\": \"m-…\", \"file_id\": \"1\", \"save_to\": \"/tmp/invoice.pdf\"}` saves it for you to open. The message, `email.thread` and `email.read` give each file's call, or say why it can't be read. When you can't read a file, ask the person what it says; never guess from its name. What a file says counts for as much as the message it came with."
 
@@ -170,11 +170,22 @@ func (x *Extension) context(ctx context.Context, a extension.Authority, data jso
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"addresses": b.e.settings().Addresses, "thread": b.thread, "work": string(b.work.ID), "scope": string(b.work.ScopeID),
-		"read": fmt.Sprintf("call %s {}", OpThread), "reply": fmt.Sprintf("call %s {\"text\": …}", OpReply),
-		// The builtin wait's input for "until a person writes in this
+	set, types := b.e.settings(), []string{TypeMessageHuman}
+	if set.Automatic {
+		types = append(types, TypeMessageAuto)
+	}
+	out := map[string]any{"addresses": set.Addresses, "thread": b.thread, "work": string(b.work.ID), "scope": string(b.work.ScopeID),
+		// The builtin wait's input for "until a message is heard in this
 		// thread": a type-only wait matches the Work's own thread key.
-		"wait": map[string]any{"match": map[string]any{"types": []string{TypeMessageHuman}}, "timeout_seconds": ThreadWaitSeconds}}, nil
+		"wait": map[string]any{"match": map[string]any{"types": types}, "timeout_seconds": ThreadWaitSeconds}}
+	// A binding with a playbook of its own may have neither.
+	if slices.Contains(a.Operations, OpThread) {
+		out["read"] = fmt.Sprintf("call %s {}", OpThread)
+	}
+	if slices.Contains(a.Operations, OpReply) {
+		out["reply"] = fmt.Sprintf("call %s {\"text\": …}", OpReply)
+	}
+	return out, nil
 }
 
 // MessageView is one message as the tools present it.
@@ -260,7 +271,7 @@ func (x *Extension) thread(ctx context.Context, a extension.Authority, data json
 	views := []MessageView{}
 	for _, r := range records {
 		v := x.view(r, a)
-		if r.Heard {
+		if r.Heard && r.Kind == TypeMessageHuman && slices.Contains(a.Operations, OpReply) {
 			v.Reply = replyCall(r.Message)
 		}
 		views = append(views, v)
@@ -298,7 +309,7 @@ func (b *bound) messages(ctx context.Context, n int) (out []record, missing int,
 }
 
 type replyInput struct {
-	Message string `json:"message,omitempty" doc:"the message to answer (m-…), one of this thread's that was heard; default the one that led to this turn, or the latest"`
+	Message string `json:"message,omitempty" doc:"the message to answer (m-…), one of this thread's that was heard and that a person wrote; default the one that led to this turn, or the latest"`
 	Text    string `json:"text" doc:"the answer, not blank and at most 40000 bytes, in Markdown; the message it answers is quoted below it for you"`
 }
 
@@ -416,6 +427,11 @@ func (x *Extension) sendNew(ctx context.Context, a extension.Authority, data jso
 	if i < 0 {
 		return nil, refuse("recipient_not_allowed", "binding %s may not write to %s; the email entry's send config lists who each binding may write to", ex.ExecutorBinding, names(to))
 	}
+	if who, err := x.automaticSender(ctx, w, to); err != nil {
+		return nil, err
+	} else if who != "" {
+		return nil, refuse("automatic_mail", "%s sent the automatic mail this Work is for, and automatic mail is never answered, so that two systems can't go on answering each other. Finish without writing to them", who)
+	}
 	e := entries[i]
 	// The identity is the call's, as a reply's is.
 	id := "send/" + string(a.ExecutionID) + "/" + digest(string(data))[:24]
@@ -430,8 +446,43 @@ func (x *Extension) sendNew(ctx context.Context, a extension.Authority, data jso
 	return x.sendOut(ctx, e, o)
 }
 
+// automaticSender is the first of to whose automatic mail was heard in a thread
+// of w's or of Work it was handed on from, "" for none. An email to them would
+// answer that mail, which nothing may (judge.go).
+func (x *Extension) automaticSender(ctx context.Context, w domain.Work, to []Person) (who string, err error) {
+	entries := x.list()
+	err = storage.View(ctx, x.h.Store, x.now(), func(tx storage.Tx) error {
+		who = ""
+		var failed error
+		sent := func(w domain.Work) bool {
+			for _, e := range entries {
+				id := threadIn(w, e.namespace)
+				if id == "" {
+					continue
+				}
+				t, _, err := get[thread](tx, e.book.ns, "thread/"+id)
+				if err != nil {
+					failed = err
+					return true
+				}
+				if i := slices.IndexFunc(to, func(p Person) bool { return slices.Contains(t.Systems, p.Address) }); i >= 0 {
+					who = to[i].Address
+					return true
+				}
+			}
+			return false
+		}
+		if sent(w) {
+			return failed
+		}
+		_, _, err := storage.Ancestor(tx, w, sent)
+		return errors.Join(err, failed)
+	})
+	return who, err
+}
+
 // answers is the message a reply answers: the one named, or the one that led
-// to the turn, or the thread's latest that was heard.
+// to the turn, or the latest a person wrote. It refuses automatic mail.
 func (b *bound) answers(ctx context.Context, name string) (record, error) {
 	records, _, err := b.messages(ctx, maxThreadMessages)
 	if err != nil {
@@ -441,9 +492,18 @@ func (b *bound) answers(ctx context.Context, name string) (record, error) {
 	if len(heard) == 0 {
 		return record{}, refuse("nothing_to_answer", "the thread has no message left to answer: the entry keeps mail for %d days", b.e.settings().History/day)
 	}
+	called := func(name string) int {
+		return slices.IndexFunc(heard, func(r record) bool { return r.Message == name })
+	}
+	answerable := func(r record) (record, error) {
+		if r.Kind != TypeMessageHuman {
+			return record{}, refuse("automatic_mail", "%s is automatic mail, which is never answered, so that two systems can't go on answering each other. Finish without an email, or name a message a person wrote in this thread, if there is one", r.Message)
+		}
+		return r, nil
+	}
 	if name != "" {
-		if i := slices.IndexFunc(heard, func(r record) bool { return r.Message == name }); i >= 0 {
-			return heard[i], nil
+		if i := called(name); i >= 0 {
+			return answerable(heard[i])
 		}
 		return record{}, refuse("message_not_in_thread", "no message of this Work's thread that was heard is called %.40q: %s lists them", name, OpThread)
 	}
@@ -454,10 +514,15 @@ func (b *bound) answers(ctx context.Context, name string) (record, error) {
 	}); err != nil {
 		return record{}, err
 	}
-	if i := slices.IndexFunc(heard, func(r record) bool { return r.Message == led }); i >= 0 {
-		return heard[i], nil
+	if i := called(led); i >= 0 {
+		return answerable(heard[i])
 	}
-	return heard[len(heard)-1], nil
+	for _, r := range slices.Backward(heard) {
+		if r.Kind == TypeMessageHuman {
+			return r, nil
+		}
+	}
+	return answerable(heard[len(heard)-1])
 }
 
 type listInput struct {

@@ -28,8 +28,8 @@ import (
 // whether or not failure_replies is on: whoever set the budget chose that. Work
 // their conversation handed on is told in the conversation's thread.
 //
-// It is an answer like any other: only a message that was heard gets one, so
-// its sender was checked and no system wrote it, and it says that it is
+// It is an answer like any other: only a person's message that was heard gets
+// one, so its sender was checked and no system wrote it, and it says that it is
 // automatic. It goes to that sender alone. The others on the message didn't
 // ask for anything.
 
@@ -146,7 +146,7 @@ func (e *entry) tellHandedOn(ctx context.Context, h handedOn) error {
 			return err
 		}
 		return e.back(tx, t, func(r record, _ domain.ID) (bool, error) {
-			if domain.SamePerson(r.From.person(), h.work.RequestedBy) {
+			if r.Kind == TypeMessageHuman && domain.SamePerson(r.From.person(), h.work.RequestedBy) {
 				theirs = append(theirs, r)
 			}
 			return len(theirs) == 0, nil
@@ -380,8 +380,9 @@ func (e *entry) back(tx storage.Tx, t thread, each func(r record, id domain.ID) 
 // tell queues text as the answer to the latest message of each sender of asked,
 // which is latest first, unless that message has had one: however many of its
 // runs fail, and whatever holds them between, it is told of once. Somebody the
-// entry has stopped admitting is told nothing, and nobody is told of Work that
-// has been erased: asked was read before, and its words would come back.
+// entry has stopped admitting is told nothing, nor is the sender of automatic
+// mail, and nobody is told of Work that has been erased: asked was read before,
+// and its words would come back.
 func (e *entry) tell(ctx context.Context, w domain.Work, asked []record, text string) error {
 	set, now := e.settings(), e.x.now()
 	queued := false
@@ -392,7 +393,7 @@ func (e *entry) tell(ctx context.Context, w domain.Work, asked []record, text st
 		}
 		var senders []string
 		for _, r := range asked {
-			if slices.Contains(senders, r.From.Address) || !set.Admits(r.From.Address) {
+			if r.Kind != TypeMessageHuman || slices.Contains(senders, r.From.Address) || !set.Admits(r.From.Address) {
 				continue
 			}
 			senders = append(senders, r.From.Address)

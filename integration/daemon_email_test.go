@@ -19,11 +19,11 @@ import (
 
 // emailClaude is supportClaude with email's operations: each segment answers
 // the thread, reads it, and waits on it, unless the file "ends-in" holds a
-// state other than "help".
+// state other than "help". With a file "silent" it doesn't answer.
 var emailClaude = strings.NewReplacer("slack.context", "email.context", "slack.reply", "email.reply", "slack.message.human", "email.message.human",
 	`  '{"jsonrpc":"2.0","id":4,`, `  '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"call","arguments":{"operation":"email.thread","input":{}}}}' \
   '{"jsonrpc":"2.0","id":4,`,
-	"  | env OS_ENDPOINT", `  | if [ "$state" = help ]; then cat; else grep -v '"name":"wait"'; fi | env OS_ENDPOINT`).Replace(supportClaude)
+	"  | env OS_ENDPOINT", `  | if [ "$state" = help ]; then cat; else grep -v '"name":"wait"'; fi | if [ -e "$f/silent" ]; then grep -v email.reply; else cat; fi | env OS_ENDPOINT`).Replace(supportClaude)
 
 // emailDesk is a drill whose config is what `init email` writes for
 // support@acme.example, with the fake Claude Code for its agent.
@@ -386,6 +386,79 @@ func TestDaemonEmailAnEndedThreadIsAnsweredAgain(t *testing.T) {
 				t.Fatalf("%s: what followed went to %s, not %s", how, w.ID, next.ID)
 			}
 		}
+	}
+}
+
+// TestDaemonEmailAutomaticMail (#1976) is an invoice a system sent, on the
+// composed daemon over a real IMAP and a real SMTP server. With admit.automatic
+// on it starts Work on a binding with a playbook of its own and no email.reply,
+// which finishes without sending mail. With it off it starts nothing.
+func TestDaemonEmailAutomaticMail(t *testing.T) {
+	const support, billing = "support@acme.example", "billing@customer.example"
+	for _, on := range []bool{true, false} {
+		t.Run(map[bool]string{true: "on", false: "off"}[on], func(t *testing.T) {
+			d := newEmailDesk(t)
+			plugin := filepath.Join(d.root, "own-playbooks")
+			skill := filepath.Join(plugin, "skills", "file-invoice")
+			if err := os.MkdirAll(skill, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for path, text := range map[string]string{
+				filepath.Join(skill, "SKILL.md"): "---\nname: file-invoice\ndescription: File an invoice.\n---\n\nFile the invoice you were sent.\n",
+				filepath.Join(d.root, "silent"):  "",
+				filepath.Join(d.root, "ends-in"): "finished",
+			} {
+				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var agent map[string]any
+			d.o.must(&agent, "config", "get", "/scopes/email/bindings/agent")
+			agent["operations"] = []string{"read_context", "declare_outcome", "email.context", "email.thread", "email.file"}
+			c := agent["config"].(map[string]any)
+			c["playbook"], c["plugin_dir"] = "file-invoice", plugin
+			b, _ := json.Marshal(agent)
+			d.o.must(nil, "config", "set", "/scopes/email/bindings/agent", string(b))
+			if on {
+				d.o.must(nil, "config", "set", "/scopes/email/extensions/email/config/admit", `{"authors":["customer.example"],"automatic":true}`)
+			}
+			d.run()
+			invoice := emailtest.Message{From: billing, To: []string{support}, Subject: "Invoice 1042", MessageID: "invoice@customer.example", AutoSubmitted: "auto-generated", Plain: "You owe 40 pounds."}
+			if err := d.mail.Deliver(support, billing, "dkim=pass header.d=customer.example; spf=pass smtp.mailfrom="+billing, emailtest.Write(invoice)); err != nil {
+				t.Fatal(err)
+			}
+			if !on {
+				d.until("doctor says why it wasn't heard", 45*time.Second, func() bool { return strings.Contains(d.doctor("email"), "1 not heard, automatic") })
+				d.settle()
+				if page, err := d.c.Works(context.Background(), nil); err != nil || len(page.Items) != 0 {
+					t.Fatalf("it started %+v %v", page.Items, err)
+				}
+				return
+			}
+			var w client.Work
+			d.until("the Work to finish", 60*time.Second, func() bool {
+				page, err := d.c.Works(context.Background(), nil)
+				if err != nil || len(page.Items) != 1 {
+					return false
+				}
+				w = page.Items[0]
+				return w.State == "completed"
+			})
+			if w.Kind != "email.conversation" || w.Display == nil || w.Display.Title != "Invoice 1042" || d.segments() != 1 {
+				t.Fatalf("after %d turns the Work is %+v", d.segments(), w)
+			}
+			d.workedTo(1, "file-invoice")
+			if prompt := readFile(t, filepath.Join(d.root, "stdin-1")); !strings.Contains(prompt, "You owe 40 pounds.") || strings.Contains(prompt, "email.reply") {
+				t.Fatalf("the prompt:\n%s", prompt)
+			}
+			if out := readFile(t, filepath.Join(d.root, "mcp-out-1")); strings.Contains(out, `"isError":true`) || !strings.Contains(out, "You owe 40 pounds.") || strings.Contains(out, "email.reply") {
+				t.Fatalf("the toolbelt said:\n%s", out)
+			}
+			d.settle()
+			if sent := d.mail.Submitted(); len(sent) != 0 {
+				t.Fatalf("%d emails were sent", len(sent))
+			}
+		})
 	}
 }
 

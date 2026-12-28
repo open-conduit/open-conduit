@@ -16,9 +16,10 @@ const WorkKind = "email.conversation"
 // Route is the deterministic `email` route handler. It decides from the Event,
 // which says whether the message was heard, and from the config as it is now.
 //
-//   - A person's message that was heard starts a conversation, or is input to
-//     the one its thread belongs to. Once that one has ended, however it did,
-//     it opens another in the thread (reopen).
+//   - A message that was heard, a person's or, for an entry that hears it,
+//     automatic mail, starts a conversation, or is input to the one its thread
+//     belongs to. Once that one has ended, however it did, it opens another in
+//     the thread (reopen).
 //   - Anything else in a conversation's thread (somebody who isn't admitted, an
 //     automatic answer, a bounce, the entry's own answers) is kept in the
 //     Work's history (DeliverNone), and starts nothing. Its Event is route-only,
@@ -93,8 +94,11 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 	switch {
 	case !p.Heard:
 		why = unheardWords(p)
-	case e.Type != TypeMessageHuman:
-		why = "only a person's message is heard"
+	case e.Type == TypeMessageAuto && !set.Automatic:
+		// As below.
+		why = "the entry no longer hears automatic mail"
+	case e.Type != TypeMessageHuman && e.Type != TypeMessageAuto:
+		why = "an entry's own mail is never heard"
 	case !set.Admits(p.From.Address):
 		// Heard when it came, and the config has changed since.
 		why = "the entry no longer admits " + p.From.Address
@@ -110,12 +114,20 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 	case in.Work == nil:
 		return extension.RouteDecision{Match: true, Kind: WorkKind, RequestedBy: p.From.person(), Reason: "a new email thread", Display: Display(p)}, nil
 	case in.Work.State.Terminal():
-		return reopen(e.Source, p), nil
+		return reopen(e, p), nil
 	}
-	return extension.RouteDecision{Match: true, Renew: true, Reason: "a person wrote in the thread"}, nil
+	return extension.RouteDecision{Match: true, Renew: true, Reason: wrote(e) + " in the thread"}, nil
 }
 
-// elsewhere says why a person's message to address isn't this route's to take,
+// wrote is what a message that was heard is, for a trace.
+func wrote(e domain.Event) string {
+	if e.Type == TypeMessageAuto {
+		return "automatic mail came"
+	}
+	return "a person wrote"
+}
+
+// elsewhere says why a message to address isn't this route's to take,
 // "" when it is.
 //
 // A thread stays with the route it began on, whichever of the entry's addresses
@@ -143,7 +155,7 @@ func elsewhere(in extension.RouteInput, rc RouteConfig, address string) string {
 }
 
 // reopen opens a new conversation in the thread of one that has ended
-// (finished, failed or cancelled), for a person's message there that was heard.
+// (finished, failed or cancelled), for a message there that was heard.
 // Nobody mentions an agent in an email, so any such message asks for one: a
 // "thanks" costs a short turn, and a question nobody answers costs more.
 //
@@ -152,10 +164,10 @@ func elsewhere(in extension.RouteInput, rc RouteConfig, address string) string {
 // The one key it owns is its ReopenedKey: the thread's own stays with that Work
 // and leads to it, so it hears what follows, and once it has ended too, the
 // next is opened in the same way.
-func reopen(source string, p MessagePayload) extension.RouteDecision {
+func reopen(e domain.Event, p MessagePayload) extension.RouteDecision {
 	return extension.RouteDecision{Match: true, Successor: true, Kind: WorkKind,
-		AttachKeys: []domain.CorrelationKey{{Source: source, ExternalID: ReopenedKey(p.Thread, p.Message)}},
-		Display:    Display(p), RequestedBy: p.From.person(), Reason: "a person wrote in the thread of a conversation that has ended"}
+		AttachKeys: []domain.CorrelationKey{{Source: e.Source, ExternalID: ReopenedKey(p.Thread, p.Message)}},
+		Display:    Display(p), RequestedBy: p.From.person(), Reason: wrote(e) + " in the thread of a conversation that has ended"}
 }
 
 // unheardWords say why a message isn't heard, for a trace.
@@ -191,7 +203,8 @@ func Display(p MessagePayload) *domain.WorkDisplay {
 }
 
 // Samples offers a message from somebody the entry admits, one whose sender
-// isn't who they say, and an automatic answer.
+// isn't who they say, an automatic answer and, where it is heard, other
+// automatic mail.
 func (Route) Samples(_ context.Context, in extension.SampleInput) []extension.RouteSample {
 	var out []extension.RouteSample
 	all := scopeSettings(in.Scope)
@@ -217,6 +230,10 @@ func (Route) Samples(_ context.Context, in extension.SampleInput) []extension.Ro
 			MessagePayload{Subject: "Urgent", Text: "Please do this now.", Reason: ReasonUnverified, Detail: Verdicts{}.missing(domainOf(from))})
 		sample("automatic", "An automatic answer arrives", TypeMessageAuto,
 			MessagePayload{Subject: "Out of office", Text: "I'm away.", Reason: ReasonAutomatic, Detail: `its Auto-Submitted header says "auto-replied"`})
+		if s.Automatic {
+			sample("alert", "A system the entry admits sends an alert", TypeMessageAuto,
+				MessagePayload{Subject: "Disk almost full", Text: "The disk is 91% full.", Heard: true, TiedBy: TiedByDKIM})
+		}
 	}
 	return out
 }

@@ -18,7 +18,8 @@ const (
 	// TypeMessageHuman is a person's message, heard or not.
 	TypeMessageHuman = "email.message.human"
 	// TypeMessageAuto is an automatic answer, a bounce, a mailing list's
-	// message: mail no person wrote to the entry.
+	// message: mail no person wrote to the entry. It is heard only when the
+	// entry hears automatic mail (Admit.Automatic).
 	TypeMessageAuto = "email.message.auto"
 	// TypeMessageAgent is the entry's own: an agent's answer, or anything
 	// else sent from one of its addresses.

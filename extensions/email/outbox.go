@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -85,12 +86,20 @@ func (b book) queue(tx storage.Tx, o outgoing) error {
 	return put(tx, b.ns, "out/"+key, o)
 }
 
+// ownID is the Message-ID of the message id names, sent from an address, and
+// ownName what is before its @.
+func ownID(set Settings, id, from string) string {
+	return "oc." + digest(set.Namespace, id)[:40] + "@" + domainOf(from)
+}
+
+var ownName = regexp.MustCompile(`^oc\.[0-9a-f]{40}$`)
+
 // compose makes the message that answers r. id is what makes it the same
 // message when it is asked for again.
 func compose(id string, r record, set Settings, senderOnly bool, text string, now time.Time) (outgoing, error) {
 	to, cc := replyAll(r, set.Owns, senderOnly)
 	a := answer{from: r.SendFrom, to: to, cc: cc, subject: answerSubject(r.Subject), text: text, at: now.UTC(), parent: r,
-		messageID: "oc." + digest(set.Namespace, id)[:40] + "@" + domainOf(r.SendFrom)}
+		messageID: ownID(set, id, r.SendFrom)}
 	raw, err := a.raw()
 	return outgoing{ID: id, From: a.from, To: to, Cc: cc, Subject: a.subject, Text: text, Thread: r.Thread, Address: r.Address, MessageID: a.messageID,
 		Refs: references(r), Raw: raw, State: statePending, CreatedAt: now.UTC()}, err
@@ -100,7 +109,7 @@ func compose(id string, r record, set Settings, senderOnly bool, text string, no
 // compose.
 func begin(id string, set Settings, to []Person, subject, text string, now time.Time) (outgoing, error) {
 	from := set.Addresses[0]
-	a := answer{from: from, to: to, subject: subject, text: text, at: now.UTC(), messageID: "oc." + digest(set.Namespace, id)[:40] + "@" + domainOf(from)}
+	a := answer{from: from, to: to, subject: subject, text: text, at: now.UTC(), messageID: ownID(set, id, from)}
 	raw, err := a.raw()
 	return outgoing{ID: id, From: from, To: to, Subject: subject, Text: text, Thread: threadOf(a.messageID), Address: from, MessageID: a.messageID,
 		Raw: raw, State: statePending, CreatedAt: now.UTC()}, err

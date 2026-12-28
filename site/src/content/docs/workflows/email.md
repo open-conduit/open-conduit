@@ -51,11 +51,48 @@ If the daemon is already running, `open-conduit config apply "$(open-conduit con
 
 `admit.authors` lists whose mail an agent acts on, by address (`ana@example.com`) or by domain (`example.com`, not the domains below it). `"*"` admits anyone.
 
-Anybody can write any name on an email, so an admitted sender is heard only when DKIM or SPF ties the message to their domain. Nearly every provider signs what it sends, so this needs nothing of them. Mail that fails the check, automatic replies, bounces and mailing lists are recorded with the reason, and start and wake nothing. The [exact rule](/open-conduit/architecture/email-extension/#who-is-heard) is in the reference.
+Anybody can write any name on an email, so an admitted sender is heard only when DKIM or SPF ties the message to their domain. Nearly every provider signs what it sends, so this needs nothing of them. Mail that fails the check, automatic mail, bounces and mailing lists are recorded with the reason, and start and wake nothing. The [exact rule](/open-conduit/architecture/email-extension/#who-is-heard) is in the reference.
 
 - **Mail sent to a Google Group or a mailing list** needs `"lists": true` in `admit`. A list that rewrites the sender's address is heard as the list's own, so admit that address.
+- **Mail a system sends**, such as an invoice or an alert, needs [`"automatic": true`](#act-on-automatic-mail) in `admit`.
 - **`"*"` lets strangers write to your agent.** Run its binding in a [sandbox or container](/open-conduit/architecture/sandboxes/); `doctor --check-secrets` warns while it isn't.
 - **To tell people they aren't admitted,** set `"acknowledge": {"enabled": true}`, with a `text` of your own if you like. They hear it at most once a day, and automatic mail never does.
+
+## Act on automatic mail
+
+Much of what a shared address gets was sent by a system: invoices, alerts, form notifications, reports. To have an agent act on it, set `automatic` in the entry's `admit`, and list who sends it:
+
+```json
+"admit": {"authors": ["ana@example.com", "billing@vendor.example"], "automatic": true}
+```
+
+- **It is never answered**, so two systems can't go on answering each other. `email.reply` refuses it, `email.send` refuses its sender, and acknowledgements and failure replies aren't sent for it. The agent can do anything else its binding allows.
+- **Its sender is checked like anyone's**, by `authors` and by DKIM or SPF.
+- **Bounces and automatic answers**, such as out-of-office replies, still start nothing.
+- **Mail with an unsubscribe link in its headers** counts as a mailing list's, so it needs `"lists": true` too.
+
+The `email-thread` playbook is for conversations. For mail that needs no answer, give the address a route and a binding with a [playbook of your own](/open-conduit/architecture/claude-code-executor/#binding-config), and leave out `email.reply`:
+
+```json
+"routes": [
+  {"name": "invoices", "handler": "email", "binding": "invoices", "active_policy": "inject", "config": {"addresses": ["invoices@example.com"]}},
+  {"name": "conversations", "handler": "email", "binding": "agent", "active_policy": "inject", "config": {}}
+]
+```
+
+```json
+{
+  "name": "invoices",
+  "executor": "claude-code",
+  "connection": "email",
+  "requires": {"toolbelt": "mcp", "inject": true, "resume": true, "workspace": false},
+  "operations": ["read_context", "declare_outcome", "email.context", "email.thread", "email.file"],
+  "secret_names": [],
+  "config": {"playbook": "file-invoice", "plugin_dir": "/Users/you/playbooks", "args": "{key}"}
+}
+```
+
+The playbook is `/Users/you/playbooks/skills/file-invoice/SKILL.md`. Have it end its turn with `finished`, which completes the Work. A person who writes to that address reaches the same agent.
 
 ## Who gets the answer, and from which address
 
