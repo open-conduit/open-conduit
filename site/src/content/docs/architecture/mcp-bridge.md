@@ -153,6 +153,9 @@ The bridge follows the authorization part of MCP 2026-07-28.
 - **A sign-in goes to its own server alone.**
   The tokens are sent only to the URL signed in to and the authorization server that issued them, and a sign-in for another URL is refused.
   Starting one reaches public addresses only, as [listing a server](#listing-a-server) does, unless an applied entry names that URL.
+- **A sign-in outlives its entry.**
+  Taking an entry out of the config disconnects nobody.
+  A sign-in is revoked and forgotten when an operator asks, or once no entry has named it for 28 days.
 - **A server that repeats a token** has it taken out of the answer.
 
 ## Events

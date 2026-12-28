@@ -146,8 +146,8 @@ func (s *signInOnly) counts() (renewals, revoked int) {
 // the access token has expired, and after a restart. Once the sign-in is
 // revoked at the service, a call says to sign in again, doctor names the entry
 // and the command, and signing in again puts it right with no config change.
-// Removing the entry revokes the sign-in and forgets it. No token is in an
-// answer, an output or a log.
+// Taking the entry out leaves the sign-in for the next entry, and signing out
+// revokes and forgets it. No token is in an answer, an output or a log.
 func TestMCPSignInThroughTheDaemon(t *testing.T) {
 	// The name is one no developer's own keychain would hold.
 	const name = "oc-test-mcp-sign-in"
@@ -291,14 +291,30 @@ func TestMCPSignInThroughTheDaemon(t *testing.T) {
 		t.Fatalf("doctor once signed in again: %+v", c)
 	}
 
-	_, before := server.counts()
+	signOut := func() (string, error) {
+		out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "extension", "sign-out", name).CombinedOutput()
+		shown.Write(out)
+		return string(out), err
+	}
+	if out, err := signOut(); err == nil || !strings.Contains(out, "secret_in_use") {
+		t.Fatalf("signing out of one in use: %v %s", err, out)
+	}
 	apply(false)
-	d.until("the sign-in to be forgotten", 30*time.Second, func() bool {
-		list, err := d.c.SignIns(ctx)
-		return err == nil && len(list.SignIns) == 0
-	})
-	if _, after := server.counts(); after == before {
+	d.settle()
+	apply(true)
+	works("the entry taken out and put back")
+	apply(false)
+	if _, revoked := server.counts(); revoked != 0 {
+		t.Fatal("taking the entry out revoked the sign-in")
+	}
+	if out, err := signOut(); err != nil {
+		t.Fatalf("sign-out: %v %s", err, out)
+	}
+	if _, revoked := server.counts(); revoked == 0 {
 		t.Fatal("the sign-in wasn't revoked at the service")
+	}
+	if list, err := d.c.SignIns(ctx); err != nil || len(list.SignIns) != 0 {
+		t.Fatalf("sign-ins left: %+v %v", list, err)
 	}
 	if secrets, err := d.c.Secrets(ctx); err != nil || len(secrets) != 0 {
 		t.Fatalf("secrets left: %+v %v", secrets, err)

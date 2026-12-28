@@ -146,8 +146,8 @@ Then use it in an entry, with `"linear": "stored:linear"` in the scope's `secret
 - **Every agent granted the entry's tools acts as whoever signed in**, with what the service lets them do. Sign in with an account made for this if that's more than agents should have.
 - **It stays fresh by itself.** The daemon renews it before it runs out, and when the server turns it away. Neither the model nor a log sees a token.
 - **The URL must be the entry's.** A sign-in is for one server, and is sent to no other.
-- **Use it within a day.** A sign-in no entry has used is revoked and forgotten after 24 hours.
-- **Removing the entry removes the sign-in.** Once the last entry that used it has gone from the config, the daemon revokes it where the service allows that, and forgets it. Bringing the entry back takes a new sign-in. `open-conduit extension sign-out linear` does the same to one no entry uses.
+- **It stays until you disconnect it.** Taking an entry out of the config leaves its sign-in, so another entry, in any scope, can use it without anyone signing in again. To disconnect, take out the entries that use it and run `open-conduit extension sign-out linear`, which revokes it where the service allows that and forgets it.
+- **One left unused goes after 28 days.** When no entry has named a sign-in for that long, the daemon disconnects it for you. An entry in the config keeps its sign-in however rarely agents call it.
 
 Most services need nothing else. One that answers `needs_client` wants a client registered with it first: register one with the redirect address `http://127.0.0.1:8765/callback`, then add `client_id=ID --port 8765`. For a client with a secret, store that too, and add `client_secret=linear_client --secret linear_client=stored:linear_client`. `scopes="read write"` asks for other scopes than those the server names.
 

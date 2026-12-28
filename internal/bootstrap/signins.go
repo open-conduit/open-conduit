@@ -239,8 +239,8 @@ func (s daemonSignIns) log(msg, name, owner string, err error) {
 }
 
 // keepsSecrets are the packages that keep a secret in the daemon's store. One
-// runs while it does, so that it can renew a sign-in, and give it up once the
-// entry that used it has gone.
+// runs while it does, so that it can renew a sign-in, and give it up when it
+// is no longer wanted.
 func (d *daemon) keepsSecrets(ctx context.Context) map[string]bool {
 	out := map[string]bool{}
 	if d.coord == nil {

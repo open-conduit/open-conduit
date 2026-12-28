@@ -720,7 +720,7 @@ The manifest names each kind under `sign_ins`, with its arguments, and in full i
   The host refuses it a name already stored, and refuses any other extension the read, the replacement and the removal.
   An operator can remove one but not write it.
 - **`signin.list`** answers from the extension's own records: each sign-in's name, service and state (`pending`, `signed_in` or `ended`), and who signed in and when.
-- **An extension that keeps a secret stays running**, whether or not the config uses it, so it can renew the sign-in and revoke it once nothing does.
+- **An extension that keeps a secret stays running**, whether or not the config uses it, so it can look after the sign-in and revoke it when it is no longer wanted.
 
 ### Gates
 

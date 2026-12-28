@@ -589,46 +589,62 @@ func TestRenewalSurvivesTheStore(t *testing.T) {
 	}
 }
 
-// TestRemovedEntryForgetsItsSignIn: a sign-in goes when the entry that used it
-// does, and is taken back at the service. One whose entry may still want it
-// stays.
-func TestRemovedEntryForgetsItsSignIn(t *testing.T) {
+// TestSignInOutlivesItsEntry: a sign-in stays when the entry that used it is
+// taken out, so the next entry uses it with nobody signing in again. It goes
+// once no entry has had it for unusedFor, however long one had it before.
+func TestSignInOutlivesItsEntry(t *testing.T) {
 	c := newSignedIn(t)
-	c.signIn(map[string]string{"url": c.cfg.URL})
-	c.configure() // no entry yet: the person is still choosing tools
-	if len(c.h.names()) != 1 {
-		t.Fatal("a sign-in was forgotten before its entry was added")
+	kept := func(when string) {
+		t.Helper()
+		if err := c.b.TendSignIns(context.Background(), c.h); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.h.names()) != 1 || len(c.srv.revoked) != 0 {
+			t.Fatalf("%s: kept %v, revoked %v", when, c.h.names(), c.srv.revoked)
+		}
 	}
+	c.signIn(map[string]string{"url": c.cfg.URL})
 	c.configure(c.entry())
+	c.clk.Add(3 * unusedFor)
+	kept("an entry nobody called for months")
 	disabled := c.entry()
 	disabled.Disabled = true
 	c.configure(disabled)
-	if len(c.h.names()) != 1 {
-		t.Fatal("disabling the scope forgot the sign-in")
-	}
+	c.clk.Add(3 * unusedFor)
+	kept("its scope disabled for months")
+
+	c.configure()
+	kept("the entry taken out")
+	c.clk.Add(unusedFor - time.Hour)
+	kept("not quite long enough")
+	moved := c.entry()
+	moved.Scope = "another"
+	c.configure(moved)
+	kept("an entry in another scope")
+	c.configure(c.entry())
+	c.works("with no new sign-in")
+
+	c.configure()
+	c.clk.Add(unusedFor - time.Hour)
+	kept("unused afresh")
+	c.clk.Add(2 * time.Hour)
 	// Another entry whose secret can't be read may be using it.
 	unread := c.cfg
 	unread.OAuthSecret = "gone"
 	raw, _ := json.Marshal(unread)
 	c.configure(ConfiguredEntry{Scope: "org", Name: "other", Type: HTTPType, Config: raw})
-	if len(c.h.names()) != 1 {
-		t.Fatal("a sign-in was forgotten while an entry's couldn't be read")
-	}
+	kept("while an entry's sign-in couldn't be read")
 	c.configure()
 	if len(c.h.names()) != 0 || !slices.Equal(c.srv.revoked, []string{"refresh_token", "access_token"}) {
-		t.Fatalf("kept %v, revoked %v", c.h.names(), c.srv.revoked)
+		t.Fatalf("long unused: kept %v, revoked %v", c.h.names(), c.srv.revoked)
 	}
 	if list, _ := c.b.SignIns(context.Background(), c.h); len(list) != 0 {
 		t.Fatalf("listed %+v", list)
 	}
-	// The same name, afresh.
-	c.signIn(map[string]string{"url": c.cfg.URL})
-	c.configure(c.entry())
-	c.works("again")
 }
 
-// TestAbandonedSignIns: one never completed, or completed and never used, is
-// forgotten in time.
+// TestAbandonedSignIns: one never completed is forgotten once it can't be, and
+// one completed that no entry ever used after unusedFor.
 func TestAbandonedSignIns(t *testing.T) {
 	c := newSignedIn(t)
 	if _, err := c.start(map[string]string{"url": c.cfg.URL}); err != nil {
@@ -644,7 +660,12 @@ func TestAbandonedSignIns(t *testing.T) {
 		t.Fatal("a sign-in nobody completed was kept")
 	}
 	c.signIn(map[string]string{"url": c.cfg.URL})
-	c.clk.Add(unusedFor + time.Second)
+	c.clk.Add(unusedFor - time.Hour)
+	c.configure()
+	if len(c.h.names()) != 1 {
+		t.Fatal("a sign-in was forgotten early")
+	}
+	c.clk.Add(2 * time.Hour)
 	c.configure()
 	if len(c.h.names()) != 0 || len(c.srv.revoked) == 0 {
 		t.Fatal("a sign-in no entry used was kept")

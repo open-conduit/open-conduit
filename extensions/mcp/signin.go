@@ -38,7 +38,7 @@ const (
 	// SignInsNamespace holds each sign-in's record, by name.
 	SignInsNamespace = Name + ".sign_ins"
 	// SignInsTask notes which entry uses which sign-in, and forgets those
-	// whose entry has gone.
+	// long unused.
 	SignInsTask = Name + "-sign-ins"
 	// CodeSignIn is what a call is refused with while somebody has to sign in
 	// again.
@@ -50,8 +50,10 @@ const (
 const (
 	// pendingFor is how long a person has to sign in.
 	pendingFor = 10 * time.Minute
-	// unusedFor is how long a sign-in no entry has ever used is kept.
-	unusedFor = 24 * time.Hour
+	// unusedFor is how long a sign-in is kept while no entry names it. Taking
+	// an entry out of the config is no reason to disconnect anybody, who may
+	// be about to put it in another scope.
+	unusedFor = 28 * 24 * time.Hour
 	// renewWait bounds one renewal, and leaseFor how long one that never
 	// finished keeps others out.
 	renewWait = 45 * time.Second
@@ -133,9 +135,10 @@ type signInRecord struct {
 	// server asked for that it wasn't given.
 	Problem string   `json:"problem,omitempty"`
 	Wants   []string `json:"wants,omitempty"`
-	// Entries are those that use it, by session key, and Used that one has.
-	Entries []string `json:"entries,omitempty"`
-	Used    bool     `json:"used,omitempty"`
+	// Entries are those that use it, by session key, and Unused is since when
+	// none has, zero for one that none ever did.
+	Entries []string  `json:"entries,omitempty"`
+	Unused  time.Time `json:"unused,omitzero"`
 	// Lease is whoever is changing the secret now.
 	Lease      string    `json:"lease,omitempty"`
 	LeaseUntil time.Time `json:"lease_until,omitzero"`
@@ -813,9 +816,9 @@ func (b *Bridge) dropSignIn(ctx context.Context, h SignInHost, name string) erro
 	return h.Update(ctx, SignInsNamespace, name, func([]byte, bool) ([]byte, error) { return nil, nil })
 }
 
-// TendSignIns notes which entry uses which sign-in, and forgets one that has
-// been let go of: that no entry uses any more, that none has used within a
-// day of its being made, or that was never completed.
+// TendSignIns notes which entry uses which sign-in, and forgets one that no
+// entry has used for unusedFor, or that was never completed. An entry uses its
+// sign-in for as long as the config has it, called or not.
 func (b *Bridge) TendSignIns(ctx context.Context, h SignInHost) error {
 	records, err := b.records(ctx, h)
 	if err != nil || len(records) == 0 {
@@ -871,21 +874,24 @@ func (b *Bridge) TendSignIns(ctx context.Context, h SignInHost) error {
 		now := b.o.Now()
 		var let bool
 		switch {
-		case len(entries) > 0:
-		case r.Used:
-			let = true
-		case !r.At.IsZero():
-			let = now.Sub(r.At) > unusedFor
-		default:
+		case len(entries) > 0, len(r.Entries) > 0:
+		case r.At.IsZero():
 			let = now.After(r.Pending)
+		case r.Unused.After(r.At):
+			let = now.Sub(r.Unused) > unusedFor
+		default:
+			let = now.Sub(r.At) > unusedFor
 		}
 		if let && known {
 			errs = append(errs, b.ForgetSignIn(ctx, h, name))
 			continue
 		}
-		if len(entries) > 0 && (!r.Used || !slices.Equal(entries, r.Entries)) {
+		if !slices.Equal(entries, r.Entries) {
 			errs = append(errs, b.editRecord(ctx, h, name, func(r *signInRecord) bool {
-				r.Entries, r.Used = entries, true
+				r.Entries, r.Unused = entries, time.Time{}
+				if len(entries) == 0 {
+					r.Unused = now.UTC()
+				}
 				return true
 			}))
 		}

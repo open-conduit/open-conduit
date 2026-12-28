@@ -172,8 +172,8 @@ func (s *Server) listSignIns(c *call) (int, *wireSignIns, error) {
 }
 
 // forgetSignIn is refused while the active config reads the sign-in, as
-// removing any stored secret is. The extension forgets one by itself once the
-// entry that used it has gone.
+// removing any stored secret is. Taking the entry that used one
+// out of the config leaves it, for the next entry or for a person to forget.
 func (s *Server) forgetSignIn(c *call, in *noBody) (int, *wireForgottenSignIn, error) {
 	if len(c.body) > 0 {
 		if err := c.decode(); err != nil {
