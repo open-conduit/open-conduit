@@ -39,7 +39,9 @@ Out of scope:
 
 ## Trust model
 
-Open Conduit is a single-user local daemon. It trusts the operator's account and the operator's configuration. The [architecture documents](https://open-conduit.github.io/open-conduit/architecture/) record the details; this is a summary.
+To evaluate Open Conduit, start with [the security model](https://open-conduit.github.io/open-conduit/start/security/) in the docs, which also covers Open Conduit Cloud. This section has the detail for the code in this repository.
+
+The daemon trusts the account it runs as and the operator's configuration. By default it has one operator and is reached only from its own machine. The [architecture documents](https://open-conduit.github.io/open-conduit/architecture/) record the details; this is a summary.
 
 **Local management API.** By default the daemon serves its management API only on a Unix socket in the state directory, and doesn't listen on TCP for management. The socket is `0600`. The config, state and private directories must be owner-only (`0700`), and config, secret, credential and database files `0600`. The daemon refuses unsafe ownership, group or world access and symlinked private paths instead of trusting them. Every endpoint requires a bearer token. The operator token is created under the daemon lock in `private/operator.token`, and the daemon stores only its SHA-256 digest. Tokens can be rotated and revoked. See [configuration and local management](https://open-conduit.github.io/open-conduit/architecture/config-management/) and [toolbelt authority](https://open-conduit.github.io/open-conduit/architecture/toolbelt-management/).
 
