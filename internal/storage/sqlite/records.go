@@ -158,9 +158,12 @@ func unroutedInput(target storage.InputTarget, attempts []string, many bool, aft
 	if many {
 		// The + leaves the sequence to be checked, not searched by, so the
 		// search is of the events naming an attempt. An attempt has a record
-		// too, so the event's is named in full where both are in scope.
+		// too, so the event's is named in full where both are in scope. Every
+		// text sorts before a blob, so the upper bound leaves none out. It is
+		// there for SQLite's planner, which takes a range bounded at both ends
+		// to be narrower: without it, SQLite 3.54.1 scans events_unrouted.
 		named := strings.Replace(eventExecution, "CAST(record", "CAST(events.record", 1)
-		arms = append(arms, "SELECT sequence FROM events WHERE "+eventExecution+">'' AND "+unrouted+" AND +sequence>? AND +sequence<? AND (SELECT work_id FROM executions WHERE id="+named+")=?")
+		arms = append(arms, "SELECT sequence FROM events WHERE "+eventExecution+">'' AND "+eventExecution+"<x'' AND "+unrouted+" AND +sequence>? AND +sequence<? AND (SELECT work_id FROM executions WHERE id="+named+")=?")
 		args = append(args, after, before, string(target.Work))
 	}
 	if len(attempts) > 0 {

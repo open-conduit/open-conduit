@@ -28,7 +28,7 @@ Open Conduit targets Darwin and Linux on amd64 and arm64.
 It deliberately does not support Windows, because [B05](../config-management/) specifies Unix sockets and enforces file ownership and modes.
 Windows would first need a decision on local transport, authentication and permissions, with equivalent tests.
 
-The minimum Go version, 1.26.0, is a compatibility floor and not a claim that an old toolchain is still secure.
+The minimum Go version, the `go` line in `go.mod`, is a compatibility floor and not a claim that an old toolchain is still secure.
 Releases are built with the current stable Go for that reason.
 
 ## Contract negative controls
