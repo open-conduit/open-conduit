@@ -90,6 +90,9 @@ type configType struct {
 	// Sandbox is the extension type's entry sandbox mode
 	// (protocol.ExtensionDecl.Sandbox).
 	Sandbox string
+	// Verbatim are the extension type's fields whose value is JSON from
+	// elsewhere (protocol.FieldDecl.Verbatim).
+	Verbatim []string
 }
 
 // ingressSource is an ingress source a package's configure result
@@ -214,6 +217,17 @@ func (x *installed) validated() []*extproc.Remote {
 	return out
 }
 
+// verbatim are the names of the fields declared to hold JSON from elsewhere.
+func verbatim(fields []protocol.FieldDecl) []string {
+	var out []string
+	for _, f := range fields {
+		if f.Verbatim {
+			out = append(out, f.Name)
+		}
+	}
+	return out
+}
+
 // Types are the manifest's connection, extension and configurable route
 // types, validated through the package.
 func (x *installed) Types() []configType {
@@ -227,7 +241,7 @@ func (x *installed) Types() []configType {
 		// are in effect in names no target scope for config check to hold.
 		target := e.Ingress && e.IngressScope != protocol.IngressScopeInEffect
 		out = append(out, configType{Kind: protocol.ValidateExtension, Type: e.Type, Ingress: target, Validate: x.validator(protocol.ValidateExtension, e.Type),
-			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), Operations: x.entryOperations(e), Sources: x.entrySources(e), Sandbox: e.Sandbox})
+			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), Operations: x.entryOperations(e), Sources: x.entrySources(e), Sandbox: e.Sandbox, Verbatim: verbatim(e.Fields)})
 	}
 	for _, r := range p.Routes {
 		if r.Config || r.Binding {

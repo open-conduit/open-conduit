@@ -591,6 +591,10 @@ type RouteEntry struct {
 type ExtensionEntry struct {
 	Extension
 	Disabled bool
+	// nulls are the pointers within the entry's config that hold null,
+	// sorted. Whether one may is its type's to say (ExtensionType.Verbatim),
+	// which parsing doesn't know.
+	nulls []string
 }
 type Connection struct {
 	ID, Type   string
@@ -1485,13 +1489,14 @@ func (c *checker) extension(n *node, path string) ExtensionEntry {
 		e.Connection, _ = c.str(conn, path+"/connection", idPattern)
 	}
 	e.Config = c.opaque(n.field("config"), path+"/config")
+	nulls := c.nullsUnder(path + "/config/")
 	e.SecretNames = c.list(n.field("secret_names"), path+"/secret_names", idPattern)
 	if r := n.field("sandbox"); r != nil && c.object(r, path+"/sandbox", []string{"provider", "config"}) {
 		e.Sandbox = &Sandbox{}
 		e.Sandbox.Provider, _ = c.str(r.field("provider"), path+"/sandbox/provider", idPattern)
 		e.Sandbox.Config = c.opaque(r.field("config"), path+"/sandbox/config")
 	}
-	return ExtensionEntry{Extension: e}
+	return ExtensionEntry{Extension: e, nulls: nulls}
 }
 
 // normalized renders the canonical document; redact replaces reference text.

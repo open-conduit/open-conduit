@@ -3652,6 +3652,8 @@ export const FieldDecl = t.object(
     secret: t.optional(t.boolean()),
     // An executor's field naming the directory its playbooks are read from.
     playbooks: t.optional(t.boolean()),
+    // An extension type's field that holds JSON from elsewhere as it is, nulls included.
+    verbatim: t.optional(t.boolean()),
   },
   open,
 );
