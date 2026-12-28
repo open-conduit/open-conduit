@@ -134,6 +134,7 @@ export default defineConfig({
 								{ label: 'B12 Resource access', slug: 'architecture/resource-access' },
 								{ label: 'B13 What a site keeps', slug: 'architecture/site-stores' },
 								{ label: 'B14 Services between packages', slug: 'architecture/package-services' },
+								{ label: 'B15 Who an answer is for', slug: 'architecture/requester-access' },
 							],
 						},
 						{

@@ -8,7 +8,7 @@ These pages are for people working on Open Conduit itself, or anyone who wants t
 ## How to read these pages
 
 - **Guarantees.** Every page describes the code as it is now: what you can rely on, how to operate it and its current limits. How the code does it is in the code and its comments, and how it came to be is in Git.
-- **Design decisions.** Fourteen pages record a decision, numbered B01 to B14, with its rules and the reasons for them. Code and other pages cite these numbers. The decisions still hold unless the page says otherwise. A decision can be recorded before it is built, and its page then says so.
+- **Design decisions.** Fifteen pages record a decision, numbered B01 to B15, with its rules and the reasons for them. Code and other pages cite these numbers. The decisions still hold unless the page says otherwise. A decision can be recorded before it is built, and its page then says so.
 
 [Performance](performance/) gathers the evidence on throughput, latency, contention and resource use, and names what has not been measured yet.
 
@@ -67,7 +67,8 @@ These pages are for people working on Open Conduit itself, or anyone who wants t
 
 - [Extension subprocess protocol](extension-protocol/) (decision B08)
 - [Extension packaging, SDK and certification](extension-packaging/)
-- [Services between packages, and who a call is for](package-services/) (decision B14)
+- [Services between packages](package-services/) (decision B14)
+- [Who an answer is for, and what they may see](requester-access/) (decision B15)
 
 ## Keeping these pages current
 
