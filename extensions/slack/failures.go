@@ -63,24 +63,34 @@ func latestFailed(w domain.Work, xs []domain.Execution) *failedRun {
 // stands reports whether the failure is how the run ended for now: nothing
 // is due to try it again, or not within retrySoon.
 func (p *Projector) stands(ctx context.Context, f *failedRun) (bool, error) {
+	stands, _, err := p.follows(ctx, f)
+	return stands, err
+}
+
+// follows is what follows the failure: that it stands (stands), or when the
+// retry it waits for is due, zero when it waits for none.
+func (p *Projector) follows(ctx context.Context, f *failedRun) (stands bool, retry time.Time, err error) {
 	if f == nil {
-		return false, nil
+		return false, time.Time{}, nil
 	}
 	if f.work.State == domain.WorkFailed {
-		return true, nil
+		return true, time.Time{}, nil
 	}
 	if p.o.Retry == nil {
-		return false, nil
+		return false, time.Time{}, nil
 	}
 	r, ok, err := p.o.Retry(ctx, f.work.ID)
 	if err != nil {
-		return false, err
+		return false, time.Time{}, err
 	}
 	// Not blocked, or another attempt's: the next attempt is starting.
 	if !ok || r.Execution != f.x.ID || !r.Blocked {
-		return false, nil
+		return false, time.Time{}, nil
 	}
-	return r.EligibleAt.IsZero() || r.EligibleAt.Sub(p.o.Now()) > retrySoon, nil
+	if r.EligibleAt.IsZero() || r.EligibleAt.Sub(p.o.Now()) > retrySoon {
+		return true, time.Time{}, nil
+	}
+	return false, r.EligibleAt, nil
 }
 
 // failureIntent is the intent ID of the reply for a person's message whose
