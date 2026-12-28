@@ -63,7 +63,14 @@
       <a class="portal-link" href="{{.}}"><span aria-hidden="true">←</span> {{$.Page.PortalLabel}}</a>
       {{- end}}
       <button type="button" class="jump" data-palette hidden aria-label="Jump to Work"><svg class="jump-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span>Jump to Work</span><kbd class="kbd">⌘K</kbd></button>
-      <button type="button" class="btn btn-quiet btn-icon" data-theme-toggle hidden aria-label="Switch theme" title="Theme">☾</button>
+      <details class="menu-wrap theme-menu" data-theme-menu hidden>
+        <summary class="btn btn-quiet btn-icon" aria-haspopup="menu" aria-label="Theme" title="Theme">{{template "theme-icon" "system"}}{{template "theme-icon" "light"}}{{template "theme-icon" "dark"}}</summary>
+        <div role="menu" class="menu menu-end" aria-label="Theme">
+          <button type="button" role="menuitemradio" aria-checked="false" class="menu-item" data-theme-set="system">{{template "theme-icon" "system"}}<span class="menu-label">System</span>{{template "theme-check"}}</button>
+          <button type="button" role="menuitemradio" aria-checked="false" class="menu-item" data-theme-set="light">{{template "theme-icon" "light"}}<span class="menu-label">Light</span>{{template "theme-check"}}</button>
+          <button type="button" role="menuitemradio" aria-checked="false" class="menu-item" data-theme-set="dark">{{template "theme-icon" "dark"}}<span class="menu-label">Dark</span>{{template "theme-check"}}</button>
+        </div>
+      </details>
     </div>
   </header>
 
@@ -137,6 +144,14 @@
   </div>
 </div>
 {{end}}
+
+{{define "theme-icon"}}<svg class="theme-icon is-{{.}}" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+{{- if eq . "light"}}<circle cx="8" cy="8" r="2.75"/><path d="M8 1.5v1M8 13.5v1M1.5 8h1M13.5 8h1M3.4 3.4l.7.7M11.9 11.9l.7.7M3.4 12.6l.7-.7M11.9 4.1l.7-.7"/>
+{{- else if eq . "dark"}}<path d="M13.5 9.6A5.75 5.75 0 0 1 6.4 2.5a5.75 5.75 0 1 0 7.1 7.1Z"/>
+{{- else}}<rect x="1.75" y="2.75" width="12.5" height="8.5" rx="1.25"/><path d="M8 11.25v2.5M5.25 13.75h5.5"/>
+{{- end}}</svg>{{end}}
+
+{{define "theme-check"}}<svg class="theme-check" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg>{{end}}
 
 {{define "keys-dialog"}}
 <dialog class="dialog" id="keys" aria-labelledby="keys-title">

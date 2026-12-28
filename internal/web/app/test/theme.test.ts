@@ -17,7 +17,7 @@ class Browser {
   cookies = new Map<string, string>();
   written: string[] = [];
 
-  // open loads a page and returns its theme and its theme button.
+  // open loads a page and returns its theme and its theme menu.
   open(domain?: string, url = "https://view.acme.example/") {
     const { protocol, hostname } = new URL(url);
     const { storage, cookies, written } = this;
@@ -45,12 +45,15 @@ class Browser {
           const on = /; Domain=([^;]+)/.exec(c)?.[1];
           if (on && !`.${hostname}`.endsWith(`.${on}`)) return;
           const [, k = "", v = ""] = /^([^=]*)=([^;]*)/.exec(c) ?? [];
-          cookies.set(k, v);
+          if (c.includes("; Max-Age=0;")) cookies.delete(k);
+          else cookies.set(k, v);
         },
       },
     });
     return {
-      theme: dataset.theme,
+      get theme() {
+        return dataset.theme;
+      },
       choose: (t: string) => chosen({ detail: t }),
     };
   }
@@ -120,4 +123,37 @@ test("a page off the domain still remembers its choice", () => {
   b.open("acme.example", url).choose("dark");
   assert.equal(b.cookies.size, 0);
   assert.equal(b.open("acme.example", url).theme, "dark");
+});
+
+test("choosing the system's forgets the choice made here", () => {
+  const b = new Browser();
+  const page = b.open();
+  page.choose("dark");
+  assert.equal(page.theme, "dark");
+  page.choose("system");
+  assert.equal(page.theme, undefined);
+  assert.equal(b.storage.size, 0);
+  assert.equal(b.open().theme, undefined);
+  assert.deepEqual(b.written, []);
+});
+
+test("choosing the system's clears the shared cookie", () => {
+  const b = new Browser();
+  b.cookies.set("other", "1");
+  b.cookies.set("oc-theme", "light"); // the host's site
+  const page = b.open("acme.example");
+  page.choose("system");
+  assert.equal(page.theme, undefined);
+  assert.deepEqual([...b.cookies.keys()], ["other"]);
+  assert.match(b.written.at(-1)!, /; Domain=acme\.example; Path=\/;/);
+  assert.equal(b.open("acme.example").theme, undefined);
+});
+
+test("a page off the domain can go back to the system's", () => {
+  const b = new Browser();
+  const url = "http://127.0.0.1:7420/";
+  const page = b.open("acme.example", url);
+  page.choose("dark");
+  page.choose("system");
+  assert.equal(b.open("acme.example", url).theme, undefined);
 });
