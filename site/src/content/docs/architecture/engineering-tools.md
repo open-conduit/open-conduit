@@ -30,7 +30,7 @@ An agent calls an operation through the MCP `call` tool or with `os call <operat
 
 The [toolsets](../toolbelt-management/#toolsets) `@github.author`, `@github.pulls`, `@github.reviewer`, `@github.workspace` and `@github.holds` grant what each role needs.
 `@github.pulls` is for Work tracked outside GitHub, such as a Linear or Jira issue: the PR operations, and none on issues.
-None includes `github.pr.merge`, `github.pr.dequeue`, `github.pr.update-branch`, `github.workflow.run` or `github.pr.search`: grant those by name.
+None includes `github.issue.close`, `github.pr.merge`, `github.pr.dequeue`, `github.pr.update-branch`, `github.workflow.run` or `github.pr.search`: grant those by name.
 
 ### Which Work may call what
 
@@ -43,7 +43,7 @@ Most operations serve any Work in the scope, so a Slack thread, a job or a triag
 | `github.issue.list`, `.view`, `.comment`, `.create`, `.release` | any, but an acknowledgement can't call `.release` | the Work's own tracker, else the scope's first, or another scope's with `project` |
 | `github.pr.create`, `.edit`, `.list` | an issue's Work, or [Work without an issue](#code-work-without-an-issue) | the issue's own, or `repo` |
 | `github.attachment.get` | Work with an issue or PR | see [files](#files-and-logs) |
-| `github.attachment.upload`, holds | an issue's Work | the issue's |
+| `github.issue.close`, `github.attachment.upload`, holds | an issue's Work | the issue's |
 
 The refusals say which rule applied:
 
@@ -53,7 +53,7 @@ The refusals say which rule applied:
 - `other_repo`: an issue's Work named a repository other than its own for its PR.
 - `number_required`: Work without an issue must name the one it means.
 - `no_issue`: the operation needs an issue's Work.
-- `acknowledgement`: [acknowledgement Work](../github-extension/#acknowledgement-work) can't open or edit PRs, upload files, hold an issue or release one.
+- `acknowledgement`: [acknowledgement Work](../github-extension/#acknowledgement-work) can't open or edit PRs, upload files, or hold, release or close an issue.
 - `pull_request_work`: a PR's [own Work](../github-extension/#pull-request-work) opens no PRs.
 - `no_repository`: the scope registers no repository and the binding grants none.
 
@@ -107,6 +107,10 @@ An agent can read a repository without a checkout: its files, commits and branch
 - **`github.issue.release`** takes an issue off the backlog.
   It removes only that label, since any other skip label is a person's to remove.
   `kept_back` in the answer says what else still keeps the issue from starting, and `not_on_backlog` means there was nothing to remove.
+- **`github.issue.close`** closes the Work's own issue and no other.
+  Grant it by name to let an agent close its issue when someone asks; without it, the playbook has the agent leave the close to them.
+  `reason` is `completed` or `not_planned`.
+  An issue reopened since the Work claimed it is refused `issue_reopened`.
 
 ### Pull requests
 
@@ -349,7 +353,7 @@ To enable holds, add a `github-hold` route ahead of the scope's `github` route, 
 ## Playbooks and setup
 
 - **The `work-issue` playbook** covers only what the GitHub extension owns: its operations, events, waits and end states.
-  `@github.author` grants every operation it names, and doctor's `grants` check reports a binding that lacks one.
+  `@github.author` grants every operation it names but `github.issue.close`, which it uses only where you grant it, and doctor's `grants` check reports a binding that lacks one of the rest.
   Operations from other extensions bring their own guidance.
 - **House workflow is the project's.**
   Put it in `.open-conduit/playbooks/<playbook>.md` in the repository, and it is added to the playbook at each turn.

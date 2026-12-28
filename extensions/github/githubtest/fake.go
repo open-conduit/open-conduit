@@ -1029,10 +1029,13 @@ func (s *Server) issue(n int) *Issue {
 func (s *Server) CloseIssue(n int, reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	i := s.issue(n)
+	s.closeIssue(s.issue(n), reason)
+}
+
+func (s *Server) closeIssue(i *Issue, reason string) {
 	t := s.tick()
 	i.State, i.StateReason, i.Closed, i.Updated = "closed", reason, &t, t
-	s.events[n] = append(s.events[n], IssueEvent{ID: s.id(), Event: "closed", Created: t})
+	s.events[i.Number] = append(s.events[i.Number], IssueEvent{ID: s.id(), Event: "closed", Created: t})
 }
 
 // ReopenIssue reopens an issue and returns the reopened event ID.
@@ -3071,6 +3074,21 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			return http.StatusOK, s.issueJSON(i)
 		}
 		return 0, nil
+	}
+	if x := reIssue.FindStringSubmatch(rest); x != nil && r.Method == http.MethodPatch {
+		i, ok := s.issues[atoi(x[1])]
+		if !ok {
+			return 0, nil
+		}
+		var req struct {
+			State  string `json:"state"`
+			Reason string `json:"state_reason"`
+		}
+		_ = json.Unmarshal(body, &req)
+		if req.State == "closed" && i.State == "open" {
+			s.closeIssue(i, req.Reason)
+		}
+		return http.StatusOK, s.issueJSON(i)
 	}
 	if x := reIssueEvents.FindStringSubmatch(rest); x != nil && get {
 		var list []map[string]any

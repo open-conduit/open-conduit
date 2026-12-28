@@ -46,6 +46,8 @@ var repositoryOperations = []string{OpFileList, OpFileSearch, OpCommitList, OpCo
 // github.file.view in 7, and the other reads of a repository without a
 // checkout in 8. In the reviewer's, github.checks.log joined in 2,
 // github.pr.diff and github.file.view in 3, and those reads in 4.
+// github.issue.close is in none: an operator grants it by name to the
+// bindings that may close their issue.
 func Toolsets() []extension.Toolset {
 	author := since(1, extension.ReadContext, extension.Wait, extension.DeclareOutcome,
 		"github.context", "github.issue.view", "github.issue.comment", "github.issue.list", "github.issue.create",

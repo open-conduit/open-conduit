@@ -81,6 +81,7 @@ const (
 	OpIssueList    = "github.issue.list"
 	OpIssueCreate  = "github.issue.create"
 	OpIssueRelease = "github.issue.release"
+	OpIssueClose   = "github.issue.close"
 	OpPRList       = "github.pr.list"
 	OpPRView       = "github.pr.view"
 	OpPRCreate     = "github.pr.create"
@@ -116,6 +117,8 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[issueCreateInput]()},
 		{Name: OpIssueRelease, Summary: "Take an issue off the backlog, so it is worked unless something else still keeps it back.",
 			Input: extension.InputSchema[issueReleaseInput]()},
+		{Name: OpIssueClose, Summary: "Close this Work's own issue, when someone whose comments you act on asks you to.",
+			Input: extension.InputSchema[issueCloseInput]()},
 		{Name: OpPRList, Summary: "List the PRs of this Work's issue, or the PRs this Work opened when it has no issue, open or not; with open, every open PR in the repository.",
 			Input: extension.InputSchema[prListInput]()},
 		{Name: OpPRSearch, Summary: "Search the repository's PRs, whoever opened them, by state, author, head and base branch, newest first, without their bodies; github.issue.list lists its open issues.",
@@ -327,6 +330,9 @@ func (t *Tools) Registration() extension.Registration {
 			{Name: OpIssueList, Handler: pr(t.issueList)},
 			{Name: OpIssueCreate, Handler: pr(t.issueCreate)},
 			{Name: OpIssueRelease, Handler: pr(t.issueRelease)},
+			// Close takes no number: it binds an issue's Work, and closes
+			// that issue alone.
+			{Name: OpIssueClose, Handler: h(t.issueClose)},
 			// List binds any Work: with open, a PR's own Work or a job
 			// lists every open PR; otherwise it needs code work of its own.
 			{Name: OpPRList, Handler: pr(t.prList)},
@@ -1243,6 +1249,66 @@ func (t *Tools) issueRelease(ctx context.Context, b *bound, data json.RawMessage
 		out["note"] = "it isn't on the backlog, but isn't started: " + reason
 	} else {
 		out["note"] = "it is off the backlog, and is worked once Open Conduit next sees it if its routes admit it"
+	}
+	return out, nil
+}
+
+// closeReasons are the reasons GitHub records for a close; the first is the
+// default.
+var closeReasons = []string{"completed", "not_planned"}
+
+type issueCloseInput struct {
+	Reason string `json:"reason,omitempty" doc:"completed (the default), or not_planned when the issue is closed without being done"`
+}
+
+// issueClose closes the Work's own issue. The grant is the authority to: no
+// toolset has it, so an operator names it for the bindings that may. The
+// close comes back as the issue's news, as anyone's does. An issue that is
+// closed already is left as it is, which is also what a retry finds after a
+// lost response. One reopened since this Work claimed it is another Work's.
+func (t *Tools) issueClose(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
+	var in issueCloseInput
+	if err := decode(data, &in); err != nil {
+		return nil, err
+	}
+	if in.Reason == "" {
+		in.Reason = closeReasons[0]
+	}
+	if !slices.Contains(closeReasons, in.Reason) {
+		return nil, refuse("invalid_reason", "reason must be one of %s", strings.Join(closeReasons, ", "))
+	}
+	src := b.issue
+	repo := src.Settings.Repo
+	i, err := src.Client.Issue(ctx, repo, b.number)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"number": b.number, "url": i.HTMLURL, "state": "closed"}
+	if i.State != "open" {
+		out["state"] = "already_closed"
+		return out, nil
+	}
+	n, err := t.normalizer(ctx, src, newMemo())
+	if err != nil {
+		return nil, err
+	}
+	gen, _, _, err := n.generation(ctx, repo, i, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	if IssueKey(b.number, gen) != b.key.ExternalID {
+		return nil, refuse("issue_reopened", "issue #%d was closed and reopened since this Work took it on, so it is no longer this Work's to close", b.number)
+	}
+	if src.Settings.Projection.DryRun {
+		out["state"], out["note"] = "dry_run", fmt.Sprintf("dry run: would close #%d as %s", b.number, in.Reason)
+		return out, nil
+	}
+	_, client, err := t.bindingClient(b, src)
+	if err != nil {
+		return nil, err
+	}
+	if err := client.CloseIssue(ctx, repo, b.number, in.Reason); err != nil {
+		return nil, forbidden(ctx, client, repo, OpIssueClose, "close issues", err)
 	}
 	return out, nil
 }
