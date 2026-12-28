@@ -51,7 +51,7 @@ func lookKey(scope domain.ID, entry string) string { return hashParts(string(sco
 // Listing changes nothing, so a session that has gone stale since it was
 // last used, as a remote server's may, is opened again and asked once more.
 func (b *Bridge) look(ctx context.Context, h Host, c Call, cfg Config) (listing, error) {
-	secrets, err := resolve(ctx, h, c, cfg)
+	secrets, err := b.resolve(ctx, h, c, cfg)
 	if err != nil {
 		return listing{}, err
 	}
@@ -66,7 +66,7 @@ func (b *Bridge) look(ctx context.Context, h Host, c Call, cfg Config) (listing,
 		}
 		b.drop(c, s)
 		if !again || ctx.Err() != nil {
-			return listing{}, refuse("server_unavailable", "the MCP server didn't list what it offers: "+limit(err.Error()))
+			return listing{}, unreached(err, "the MCP server didn't list what it offers")
 		}
 	}
 }

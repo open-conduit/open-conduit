@@ -53,6 +53,7 @@ func fields(stdio bool) []protocol.FieldDecl {
 		{Name: "headers", Help: "Headers sent with every request."},
 		{Name: "secret_headers", Help: "Headers set from the entry's secrets: header to secret name."},
 		{Name: "bearer_secret", Help: "A secret the entry selects, sent as the bearer token."},
+		{Name: "oauth_secret", Help: "In place of bearer_secret, a secret the entry selects that holds a person's OAuth sign-in to the server (open-conduit extension sign-in), which the bridge keeps renewed."},
 		timeout, tools, events, subscriptions,
 	}
 }
@@ -187,6 +188,22 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 		}
 		return nil
 	}))
+	ext.SignIn(mcp.SignInKind())
+	ext.StartSignIn = func(ctx context.Context, h *sdk.Host, s extension.SignInStart) (extension.SignInPage, error) {
+		return b.StartSignIn(ctx, eventHost{h}, s)
+	}
+	ext.CompleteSignIn = func(ctx context.Context, h *sdk.Host, r extension.SignInReturn) (extension.SignIn, error) {
+		return b.CompleteSignIn(ctx, eventHost{h}, r)
+	}
+	ext.SignIns = func(ctx context.Context, h *sdk.Host) ([]extension.SignIn, error) {
+		return b.SignIns(ctx, eventHost{h})
+	}
+	ext.ForgetSignIn = func(ctx context.Context, h *sdk.Host, name string) error {
+		return b.ForgetSignIn(ctx, eventHost{h}, name)
+	}
+	ext.Check("mcp-sign-ins", func(ctx context.Context, h *sdk.Host, _ bool) (string, error) {
+		return b.CheckSignIns(ctx, eventHost{h})
+	})
 	ext.Render = func(e domain.Event) (string, bool) {
 		h := host.Load()
 		var source func(domain.ID) (domain.Event, bool)
@@ -240,6 +257,9 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 			out.Sources = append(out.Sources, protocol.SourceDecl{Name: ns, Source: protocol.Source{Namespace: ns, ScopeID: e.ScopeID}, Families: decl})
 			webhooks = webhooks || e.Type == mcp.HTTPType && len(cfg.Events) > 0
 		}
+		for _, e := range p.Disabled {
+			entries = append(entries, mcp.ConfiguredEntry{Scope: domain.ID(e.ScopeID), Name: e.Name, Type: e.Type, Config: e.Config, Disabled: true})
+		}
 		if webhooks {
 			out.WebhookPaths = append(out.WebhookPaths, "/"+Name+mcp.WebhookPath)
 		}
@@ -251,6 +271,7 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 			// The events task opens the standing subscriptions the
 			// generation lists and lets go of those it dropped.
 			_ = h.WakeTask(ctx, mcp.EventsTask)
+			_ = h.WakeTask(ctx, mcp.SignInsTask)
 		}
 		return out, nil
 	}
@@ -261,6 +282,9 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 	// once for a new configuration, and owe it nothing while it is stopped.
 	ext.PlannedTask(mcp.LookTask, time.Hour, func(ctx context.Context, h *sdk.Host) (protocol.TaskRunResult, error) {
 		return protocol.TaskRunResult{Idle: true}, b.Look(ctx, eventHost{h}, false)
+	})
+	ext.PlannedTask(mcp.SignInsTask, time.Hour, func(ctx context.Context, h *sdk.Host) (protocol.TaskRunResult, error) {
+		return protocol.TaskRunResult{Idle: true}, b.TendSignIns(ctx, eventHost{h})
 	})
 	ext.PlannedTask(mcp.EventsTask, 5*time.Minute, func(ctx context.Context, h *sdk.Host) (protocol.TaskRunResult, error) {
 		next, err := b.Tick(ctx, eventHost{h})

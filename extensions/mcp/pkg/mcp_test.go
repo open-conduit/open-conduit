@@ -89,7 +89,7 @@ func TestChecksDeclared(t *testing.T) {
 func TestProbeDeclared(t *testing.T) {
 	ext := Build(mcp.New(mcp.Options{}))
 	ps := ext.Manifest.Provides.Probes
-	if len(ps) != 1 || ps[0].Name != mcp.ServerProbe || !ps[0].Secrets || len(ps[0].Args) != 6 || len(ext.Probes) != 1 {
+	if len(ps) != 1 || ps[0].Name != mcp.ServerProbe || !ps[0].Secrets || len(ps[0].Args) != 7 || len(ext.Probes) != 1 {
 		t.Fatalf("probes = %+v", ps)
 	}
 }

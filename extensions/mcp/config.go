@@ -113,16 +113,19 @@ type Tool struct {
 // headers, headers set from secrets (header to secret name), and a secret
 // sent as the bearer token.
 type Config struct {
-	Command        []string          `json:"command,omitempty"`
-	Env            map[string]string `json:"env,omitempty"`
-	SecretEnv      map[string]string `json:"secret_env,omitempty"`
-	URL            string            `json:"url,omitempty"`
-	Headers        map[string]string `json:"headers,omitempty"`
-	SecretHeaders  map[string]string `json:"secret_headers,omitempty"`
-	BearerSecret   string            `json:"bearer_secret,omitempty"`
-	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
-	Tools          []Tool            `json:"tools,omitempty"`
-	Events         []Event           `json:"events,omitempty"`
+	Command       []string          `json:"command,omitempty"`
+	Env           map[string]string `json:"env,omitempty"`
+	SecretEnv     map[string]string `json:"secret_env,omitempty"`
+	URL           string            `json:"url,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	SecretHeaders map[string]string `json:"secret_headers,omitempty"`
+	BearerSecret  string            `json:"bearer_secret,omitempty"`
+	// OAuthSecret, in place of BearerSecret, is a secret that holds a
+	// person's OAuth sign-in to the server (signin.go).
+	OAuthSecret    string  `json:"oauth_secret,omitempty"`
+	TimeoutSeconds int     `json:"timeout_seconds,omitempty"`
+	Tools          []Tool  `json:"tools,omitempty"`
+	Events         []Event `json:"events,omitempty"`
 	// Subscriptions are the standing subscriptions the operator opens on
 	// the entry's events, whose occurrences a route (mcp-event) turns into
 	// Work (standing.go).
@@ -170,8 +173,8 @@ func Parse(typ string, raw json.RawMessage) (Config, error) {
 		if len(c.Command) == 0 || c.Command[0] == "" {
 			return Config{}, configError("command", "command is the server's argv: give at least the program")
 		}
-		if c.URL != "" || len(c.Headers) > 0 || len(c.SecretHeaders) > 0 || c.BearerSecret != "" {
-			return Config{}, configError("url", "url, headers, secret_headers and bearer_secret are for mcp-http entries")
+		if c.URL != "" || len(c.Headers) > 0 || len(c.SecretHeaders) > 0 || c.BearerSecret != "" || c.OAuthSecret != "" {
+			return Config{}, configError("url", "url, headers, secret_headers, bearer_secret and oauth_secret are for mcp-http entries")
 		}
 		for k := range c.Env {
 			if !envName.MatchString(k) {
@@ -322,6 +325,9 @@ func (c Config) checkRemote() error {
 			return configError("secret_headers", "a header is set by headers or secret_headers, not both")
 		}
 	}
+	if c.BearerSecret != "" && c.OAuthSecret != "" {
+		return configError("oauth_secret", "an entry signs in with bearer_secret or oauth_secret, not both")
+	}
 	return nil
 }
 
@@ -457,6 +463,9 @@ func Validate(typ string, raw json.RawMessage, secretNames []string) error {
 	if c.BearerSecret != "" {
 		return check("bearer_secret", c.BearerSecret)
 	}
+	if c.OAuthSecret != "" {
+		return check("oauth_secret", c.OAuthSecret)
+	}
 	return nil
 }
 
@@ -523,8 +532,10 @@ func (c Config) secrets() []string {
 			}
 		}
 	}
-	if c.BearerSecret != "" && !slices.Contains(out, c.BearerSecret) {
-		out = append(out, c.BearerSecret)
+	for _, v := range []string{c.BearerSecret, c.OAuthSecret} {
+		if v != "" && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
 	}
 	slices.Sort(out)
 	return out

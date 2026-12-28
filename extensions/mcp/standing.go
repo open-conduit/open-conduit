@@ -251,7 +251,7 @@ var errNoMode = refuse("unsupported", "the event can't be delivered here: the br
 func (b *Bridge) choose(ctx context.Context, h EventHost, s *session, c Call, ev Event, key string, sub *subscription) error {
 	listed, err := s.events(ctx)
 	if err != nil {
-		return refuse("server_unavailable", "the MCP server didn't list its events: "+limit(err.Error()))
+		return unreached(err, "the MCP server didn't list its events")
 	}
 	server, err := pinnedEvent(ev, listed)
 	if err != nil {
@@ -273,10 +273,10 @@ func (b *Bridge) choose(ctx context.Context, h EventHost, s *session, c Call, ev
 }
 
 // transient reports whether a refusal is one worth another try: the
-// server didn't answer.
+// server didn't answer, or somebody has to sign in to it again.
 func transient(err error) bool {
 	var oe *extension.OperationError
-	return errors.As(err, &oe) && oe.Code == "server_unavailable"
+	return errors.As(err, &oe) && (oe.Code == "server_unavailable" || oe.Code == CodeSignIn)
 }
 
 // deliverOccurrence delivers an occurrence to each holder it is for: the

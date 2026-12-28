@@ -133,6 +133,28 @@ It starts on the first call, restarts when the entry changes and stops when the 
 - **Arguments the schema marks with `x-mcp-header`** are also sent as headers on 2026-07-28.
   A schema that breaks the revision's rules for those marks is refused `invalid_tool`.
 
+## Sign-ins
+
+An `mcp-http` entry whose server takes only OAuth names a [sign-in](../extension-protocol/#sign-ins) in `oauth_secret` ([how to make one](../../guides/mcp-servers/#sign-in-to-a-server)).
+The bridge follows the authorization part of MCP 2026-07-28.
+
+- **A sign-in is a stored secret.**
+  The tokens, and the client they were issued to, are one secret in the daemon's store that the bridge keeps.
+  An entry selects it as it does any other, so scopes, includes and the policy apply to it unchanged.
+  A record without a secret in it says who signed in, when, and why one ended.
+- **The client** is the one given, else Open Conduit's [client metadata document](https://open-conduit.github.io/open-conduit/oauth/client.json) where the service takes one and the browser comes back to this machine, else one registered there and then.
+- **One renewal at a time.**
+  Many services end a sign-in whose refresh token is used twice.
+  Calls that need a new token share one renewal, and a lease in the record keeps another process from starting its own.
+  A caller that leaves doesn't stop it.
+- **Only the service's own refusal ends a sign-in.**
+  A renewal that fails another way (no answer, a 5xx, a rate limit) fails the call as `server_unavailable`, and the next call tries again.
+- **A call the server turned away with a 401 never ran**, so it is sent again once the token is renewed.
+- **A sign-in goes to its own server alone.**
+  The tokens are sent only to the URL signed in to and the authorization server that issued them, and a sign-in for another URL is refused.
+  Starting one reaches public addresses only, as [listing a server](#listing-a-server) does, unless an applied entry names that URL.
+- **A server that repeats a token** has it taken out of the answer.
+
 ## Events
 
 An agent can ask to be woken when something happens on a server, through MCP's [events extension](https://github.com/modelcontextprotocol/ext-events).
@@ -236,6 +258,7 @@ Refusals have these codes:
 | --- | --- |
 | `undeclared` | The entry's config doesn't declare the operation. |
 | `drifted` | The server no longer offers the tool or event as pinned. |
+| `sign_in_needed` | The entry's [sign-in](#sign-ins) has ended, or was never made, and nothing ran. |
 | `tool_error` | The tool reported an error; the message is its text. |
 | `tool_failed` | The server refused the call, or asked for input the bridge can't give. |
 | `invalid_tool`, `invalid_event` | The schema marks an argument as a header in a way MCP 2026-07-28 doesn't allow. |
@@ -260,7 +283,7 @@ Deliveries, subscription steps and task status are Events, linked to the Work th
   Neither `events/stream` nor `notifications/tasks` is used.
 - **Only process sandboxes.**
   An `mcp-stdio` server can't yet run in a container provider such as Docker.
-- **The webhook secret is in the bridge's own storage**, because the host has no secret store an extension can write to.
+- **The webhook secret is in the bridge's own storage**, not the daemon's secret store.
   It never appears in an Event, a plan or a log.
 - **Arguments are checked against a subset of JSON Schema** before an event wait is sent.
   The server checks them in full.

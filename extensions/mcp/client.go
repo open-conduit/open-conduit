@@ -478,6 +478,15 @@ func (s *session) unsubscribe(ctx context.Context, name string, schema, args jso
 
 func (s *session) close() error { return s.t.close() }
 
+// hide takes the tokens of the sign-in the session uses out of what its server
+// answered.
+func (s *session) hide(raw []byte) []byte {
+	if t, ok := s.t.(*httpTransport); ok && t.signedIn != nil {
+		return t.signedIn.hide(raw)
+	}
+	return raw
+}
+
 // stdioTransport speaks newline-delimited JSON-RPC over a process's stdin
 // and stdout. A reader goroutine hands each response to the request
 // waiting for its ID and answers the server's own requests: ping, and
@@ -604,6 +613,9 @@ type httpTransport struct {
 	headers http.Header
 	client  *http.Client
 	session atomic.Value // string
+	// signedIn gives each request its access token, for an entry that uses an
+	// OAuth sign-in.
+	signedIn *signedIn
 }
 
 // statusError is an HTTP error status that carried no JSON-RPC error.
@@ -611,7 +623,8 @@ type statusError struct{ code int }
 
 func (e *statusError) Error() string { return fmt.Sprintf("the server answered HTTP %d", e.code) }
 
-func (t *httpTransport) post(ctx context.Context, body []byte, headers http.Header) (*http.Response, error) {
+// do sends a message once, with an access token when there is one.
+func (t *httpTransport) do(ctx context.Context, body []byte, headers http.Header, token string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -621,13 +634,34 @@ func (t *httpTransport) post(ctx context.Context, body []byte, headers http.Head
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	if s, _ := t.session.Load().(string); s != "" {
 		req.Header.Set("Mcp-Session-Id", s)
 	}
 	for k, v := range headers {
 		req.Header[k] = v
 	}
-	resp, err := t.client.Do(req)
+	return t.client.Do(req)
+}
+
+func (t *httpTransport) post(ctx context.Context, body []byte, headers http.Header) (*http.Response, error) {
+	token := ""
+	if t.signedIn != nil {
+		var err error
+		if token, err = t.signedIn.token(ctx, ""); err != nil {
+			return nil, err
+		}
+	}
+	resp, err := t.do(ctx, body, headers, token)
+	if err == nil && t.signedIn != nil {
+		resp, err = t.answered(ctx, resp, body, headers, token)
+		var ended *signInError
+		if errors.As(err, &ended) {
+			return nil, err
+		}
+	}
 	if err != nil {
 		// The URL and headers stay out of the error: they may carry what
 		// the operator would keep private.
@@ -638,6 +672,38 @@ func (t *httpTransport) post(ctx context.Context, body []byte, headers http.Head
 	}
 	if s := resp.Header.Get("Mcp-Session-Id"); s != "" {
 		t.session.Store(s)
+	}
+	return resp, nil
+}
+
+// answered is the server's answer to a message sent with a sign-in's token. A
+// 401 is given before the server acts on a message, so it is sent once more
+// with a new token.
+func (t *httpTransport) answered(ctx context.Context, resp *http.Response, body []byte, headers http.Header, token string) (*http.Response, error) {
+	discard := func(r *http.Response) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxMessage))
+		_ = r.Body.Close()
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		discard(resp)
+		next, err := t.signedIn.token(ctx, token)
+		if err != nil {
+			return nil, err
+		}
+		if resp, err = t.do(ctx, body, headers, next); err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			discard(resp)
+			return nil, t.signedIn.rejected(ctx, "the server refuses the sign-in though it was just renewed", nil)
+		}
+	}
+	if c := bearerChallenge(resp.Header); resp.StatusCode == http.StatusForbidden && c.err == "insufficient_scope" {
+		discard(resp)
+		return nil, t.signedIn.rejected(ctx, "the server wants more access than the person gave", strings.Fields(c.scope))
+	}
+	if resp.StatusCode/100 == 2 {
+		t.signedIn.answered(ctx)
 	}
 	return resp, nil
 }
@@ -736,6 +802,11 @@ func (t *httpTransport) close() error {
 		req.Header[k] = v
 	}
 	req.Header.Set("Mcp-Session-Id", s)
+	if t.signedIn != nil {
+		if token, err := t.signedIn.token(context.Background(), ""); err == nil {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+	}
 	resp, err := t.client.Do(req)
 	if err != nil {
 		return nil

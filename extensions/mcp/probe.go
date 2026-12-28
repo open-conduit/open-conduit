@@ -53,6 +53,8 @@ const (
 	ProbeRedirected = "redirected"
 	// ProbeAddressRefused: the URL leads to an address a typed URL may not.
 	ProbeAddressRefused = "address_refused"
+	// ProbeSignIn: the OAuth sign-in it was given has ended.
+	ProbeSignIn = CodeSignIn
 )
 
 // probeWait bounds the whole of one probe, within the host's own bound on it
@@ -70,6 +72,7 @@ func (b *Bridge) Probes(host func() Host) extension.SetupProbe {
 		Args: []extension.ProbeArg{
 			{Name: "url", Summary: "the server's streamable HTTP endpoint, https"},
 			{Name: "bearer_secret", Summary: "the name of a secret given to the run, sent as the bearer token"},
+			{Name: "oauth_secret", Summary: "the name of a secret given to the run that holds an OAuth sign-in to the server (a mcp.server sign-in), used in its place"},
 			{Name: "headers", Summary: `headers to send, a JSON object of name to value`},
 			{Name: "secret_headers", Summary: `headers set from secrets given to the run, a JSON object of header to secret name`},
 			{Name: "scope", Summary: "the scope an existing entry is in effect in"},
@@ -98,7 +101,7 @@ func (b *Bridge) probe(ctx context.Context, h Host, args map[string]string) (*Of
 	if existing {
 		return b.probeEntry(ctx, h, domain.ID(args["scope"]), args["entry"], args)
 	}
-	cfg := Config{URL: args["url"], BearerSecret: args["bearer_secret"]}
+	cfg := Config{URL: args["url"], BearerSecret: args["bearer_secret"], OAuthSecret: args["oauth_secret"]}
 	for name, into := range map[string]*map[string]string{"headers": &cfg.Headers, "secret_headers": &cfg.SecretHeaders} {
 		if args[name] != "" && json.Unmarshal([]byte(args[name]), into) != nil {
 			return nil, badProbe(name + " is a JSON object of strings, as an entry's config takes it")
@@ -111,7 +114,7 @@ func (b *Bridge) probe(ctx context.Context, h Host, args map[string]string) (*Of
 	secrets := map[string]string{}
 	for _, name := range cfg.secrets() {
 		if !slices.Contains(given.Names, name) {
-			return nil, badProbe("bearer_secret and secret_headers name secrets given to the run, which only an operator's own run can be")
+			return nil, badProbe("bearer_secret, oauth_secret and secret_headers name secrets given to the run, which only an operator's own run can be")
 		}
 		v, err := given.Secret(ctx, name)
 		if err != nil || v == "" {
@@ -119,7 +122,13 @@ func (b *Bridge) probe(ctx context.Context, h Host, args map[string]string) (*Of
 		}
 		secrets[name] = v
 	}
-	l, err := b.ask(ctx, cfg, secrets, true)
+	if n := cfg.OAuthSecret; n != "" {
+		var err error
+		if secrets[n], err = b.entrySignIn(h, secrets[n], cfg); err != nil {
+			return nil, asProbeError(err)
+		}
+	}
+	l, err := b.ask(ctx, h, cfg, secrets, true)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +139,7 @@ func (b *Bridge) probe(ctx context.Context, h Host, args map[string]string) (*Of
 // probeEntry lists what an applied entry's server offers, reached as the
 // entry's calls reach it, and how that differs from what the entry pins.
 func (b *Bridge) probeEntry(ctx context.Context, h Host, scope domain.ID, name string, args map[string]string) (*Offer, error) {
-	if args["bearer_secret"] != "" || args["headers"] != "" || args["secret_headers"] != "" {
+	if args["bearer_secret"] != "" || args["oauth_secret"] != "" || args["headers"] != "" || args["secret_headers"] != "" {
 		return nil, badProbe("an entry's own config says what it sends: give scope and entry alone")
 	}
 	ent, ok := b.entry(scope, name)
@@ -145,27 +154,36 @@ func (b *Bridge) probeEntry(ctx context.Context, h Host, scope domain.ID, name s
 	var l listing
 	if ent.typ == HTTPType {
 		var secrets map[string]string
-		if secrets, err = resolve(ctx, h, c, cfg); err == nil {
-			l, err = b.ask(ctx, cfg, secrets, false)
+		if secrets, err = b.resolve(ctx, h, c, cfg); err == nil {
+			l, err = b.ask(ctx, h, cfg, secrets, false)
 		}
 	} else {
 		l, err = b.look(ctx, h, c, cfg)
 	}
-	var known *extension.ProbeError
-	if err != nil && !errors.As(err, &known) {
-		return nil, &extension.ProbeError{Code: extension.ProbeFailed, Reason: reasonOf(err)}
-	}
 	if err != nil {
-		return nil, err
+		return nil, asProbeError(err)
 	}
 	o := offerOf(ent.typ, l, cfg)
 	o.Changes = changes(cfg, l)
 	return &o, nil
 }
 
+// asProbeError is why an entry's server couldn't be asked, as the probe says it.
+func asProbeError(err error) error {
+	var known *extension.ProbeError
+	if errors.As(err, &known) {
+		return err
+	}
+	var refused *extension.OperationError
+	if errors.As(err, &refused) && refused.Code == CodeSignIn {
+		return &extension.ProbeError{Code: ProbeSignIn, Reason: refused.Message}
+	}
+	return &extension.ProbeError{Code: extension.ProbeFailed, Reason: reasonOf(err)}
+}
+
 // ask lists what a remote server offers over a connection of its own. typed
 // says the URL is one somebody typed rather than an applied entry's.
-func (b *Bridge) ask(ctx context.Context, cfg Config, secrets map[string]string, typed bool) (listing, error) {
+func (b *Bridge) ask(ctx context.Context, h Host, cfg Config, secrets map[string]string, typed bool) (listing, error) {
 	w := &watched{next: http.DefaultTransport}
 	if b.o.HTTPClient.Transport != nil {
 		w.next = b.o.HTTPClient.Transport
@@ -181,7 +199,7 @@ func (b *Bridge) ask(ctx context.Context, cfg Config, secrets map[string]string,
 	}
 	client := *b.o.HTTPClient
 	client.Transport = w
-	t := remote(&client, cfg, secrets)
+	t := b.remote(&client, h, cfg, secrets)
 	defer func() { _ = t.close() }()
 	s, err := start(ctx, t)
 	started := err == nil
@@ -195,6 +213,9 @@ func (b *Bridge) ask(ctx context.Context, cfg Config, secrets map[string]string,
 	// A server could put the token it was sent in what it lists, which is
 	// shown to people and pinned in a config file.
 	raw, _ := json.Marshal([]any{l.tools, l.events})
+	if hidden := s.hide(raw); !bytes.Equal(hidden, raw) {
+		return listing{}, &extension.ProbeError{Code: extension.ProbeFailed, Reason: "the server put the token it was sent in what it lists, so the list isn't shown"}
+	}
 	for _, v := range secrets {
 		if quoted, _ := json.Marshal(v); len(v) >= 8 && bytes.Contains(raw, bytes.Trim(quoted, `"`)) {
 			return listing{}, &extension.ProbeError{Code: extension.ProbeFailed, Reason: "the server put the secret it was sent in what it lists, so the list isn't shown"}
@@ -309,7 +330,10 @@ func (w *watched) failure(ctx context.Context, client *http.Client, cfg Config, 
 	w.mu.Unlock()
 	fail := func(code, reason string) error { return &extension.ProbeError{Code: code, Reason: reason} }
 	var rpc *rpcError
+	var ended *signInError
 	switch {
+	case errors.As(err, &ended):
+		return fail(ProbeSignIn, ended.Error())
 	case errors.Is(unreached, errInward):
 		return fail(ProbeAddressRefused, "the URL leads to a loopback, link-local, private or shared address, which a server is never looked for at")
 	case ctx.Err() != nil:
@@ -322,7 +346,7 @@ func (w *watched) failure(ctx context.Context, client *http.Client, cfg Config, 
 		case len(secrets) > 0:
 			return fail(ProbeTokenRefused, fmt.Sprintf("the server refused the credential it was sent (HTTP %d)", status))
 		case strings.Contains(challenge, "resource_metadata") || status == http.StatusUnauthorized && signsIn(ctx, client, cfg.URL):
-			return fail(ProbeNeedsOAuth, "the server asks for an OAuth sign-in, which Open Conduit can't do; if the service also gives out tokens, its server may take one")
+			return fail(ProbeNeedsOAuth, "the server asks for an OAuth sign-in: sign in with open-conduit extension sign-in, then give it as oauth_secret; if the service also gives out tokens, its server may take one")
 		}
 		return fail(ProbeTokenNeeded, fmt.Sprintf("the server wants a credential and was sent none (HTTP %d)", status))
 	case status/100 == 3:

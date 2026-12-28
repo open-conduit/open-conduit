@@ -404,7 +404,7 @@ func (b *Bridge) Wait(ctx context.Context, h EventHost, a extension.Authority, c
 	listed, err := s.events(ctx)
 	if err != nil {
 		b.drop(c, s)
-		return extension.WaitPlan{}, refuse("server_unavailable", "the MCP server didn't list its events: "+limit(err.Error()))
+		return extension.WaitPlan{}, unreached(err, "the MCP server didn't list its events")
 	}
 	server, err := pinnedEvent(ev, listed)
 	if err != nil {
@@ -477,7 +477,7 @@ func (b *Bridge) Wait(ctx context.Context, h EventHost, a extension.Authority, c
 // secrets resolved: only a server that speaks the 2026-07-28 core and
 // offers events.
 func (b *Bridge) eventSession(ctx context.Context, h Host, c Call, cfg Config) (*session, error) {
-	secrets, err := resolve(ctx, h, c, cfg)
+	secrets, err := b.resolve(ctx, h, c, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -606,7 +606,7 @@ func subscribeRefusal(err error) error {
 		}
 		return refuse(code, "the MCP server refused the subscription: "+limit(rpc.Message))
 	}
-	return refuse("server_unavailable", "the MCP server didn't answer the subscription: "+limit(err.Error()))
+	return unreached(err, "the MCP server didn't answer the subscription")
 }
 
 // endFor takes one holder off a subscription a wait couldn't open, and
