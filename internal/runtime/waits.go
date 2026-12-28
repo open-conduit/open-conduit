@@ -691,7 +691,7 @@ func wakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id, decidin
 	// The scan passes these by, so the mark is what later says they were
 	// never judged.
 	for i := range all {
-		if all[i], err = setAsideFailedInTx(tx, wait, meta, work.ID, all[i]); err != nil {
+		if all[i], err = setAsideFailedInTx(tx, now, wait, meta, work.ID, all[i]); err != nil {
 			return "", err
 		}
 	}
@@ -752,10 +752,10 @@ func wakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id, decidin
 	}
 	var earlier []domain.AcceptedEvent
 	for _, a := range unrouted {
-		if a, err = setAsideFailedInTx(tx, wait, meta, work.ID, a); err != nil {
+		if a, err = setAsideFailedInTx(tx, now, wait, meta, work.ID, a); err != nil {
 			return "", err
 		}
-		if setAside(a) || a.Sequence <= wait.AfterSequence {
+		if a.Routed || setAside(a) || a.Sequence <= wait.AfterSequence {
 			continue
 		}
 		held, er := awaitsRouteInTx(tx, meta, a)
@@ -1027,7 +1027,13 @@ func answerDueInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, a domain.
 
 // setAsideFailedInTx sets a aside when it is input to Work work, parked on wait,
 // whose route has failed and has yet to answer, and returns it as it then is.
-func setAsideFailedInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work domain.ID, a domain.AcceptedEvent) (domain.AcceptedEvent, error) {
+//
+// One whose names have come to disagree since, as when Work in another Scope
+// took the key it carries, is input to no Work whatever its route would say.
+// Storage finds it by that key all the same and routes nothing of the Work's
+// ahead of it (storage.Tx.MarkRouted), so it is given up on here, as routing
+// would once its retry was due.
+func setAsideFailedInTx(tx storage.Tx, now time.Time, wait domain.Wait, meta waitMetadata, work domain.ID, a domain.AcceptedEvent) (domain.AcceptedEvent, error) {
 	if setAside(a) {
 		return a, nil
 	}
@@ -1036,10 +1042,19 @@ func setAsideFailedInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work
 		return a, err
 	}
 	owner, err := inputOwner(tx, a)
-	if routeIdentityConflict(err) || err == nil && owner.ID != work {
-		return a, nil
+	var conflict *RouteError
+	if errors.As(err, &conflict) && conflict.Code == RouteIdentityConflict {
+		f, _, err := RouteFailureInTx(tx, a.Event.ID)
+		if err != nil {
+			return a, err
+		}
+		f.count(conflict, now, f.Generation)
+		if err = deadLetterInTx(tx, now, a, f); err != nil {
+			return a, err
+		}
+		return tx.Event(a.Event.ID)
 	}
-	if err != nil {
+	if err != nil || owner.ID != work {
 		return a, err
 	}
 	if err = tx.SetAside(a.Event.ID, work); err != nil {
@@ -2269,10 +2284,10 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 		return false, err
 	}
 	for _, prior := range all {
-		if prior, err = setAsideFailedInTx(tx, active, meta, work.ID, prior); err != nil {
+		if prior, err = setAsideFailedInTx(tx, now, active, meta, work.ID, prior); err != nil {
 			return false, err
 		}
-		if setAside(prior) {
+		if prior.Routed || setAside(prior) {
 			continue
 		}
 		if held, er := awaitsRouteInTx(tx, meta, prior); er != nil {

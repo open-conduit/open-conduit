@@ -477,6 +477,99 @@ func TestAnUnansweredEventHoldsNoWakeUp(t *testing.T) {
 	}
 }
 
+// An Event whose route failed before any Work owned its key can turn out to be
+// from another scope than the Work that then comes to own it. It is input to no
+// Work (#1489), so whatever meets it first settles it, though its route isn't
+// due to be asked again: the Work's timeout and its next input each go through
+// at the first try. One from the Work's own scope is kept for its route.
+func TestAnEventFromAnotherScopeHoldsNoWakeUp(t *testing.T) {
+	const id domain.ID = "accepted/1"
+	key := domain.CorrelationKey{Source: "fixture/account", ExternalID: "later-owned"}
+	for name, meet := range map[string]func(t *testing.T, w *lateWork, wait domain.ID){
+		"timeout": func(t *testing.T, w *lateWork, wait domain.ID) {
+			// Its route has failed for so long that it isn't due yet either.
+			w.read(func(tx storage.Tx) error { return runtime.DelayRouteRetry(tx, id, w.f.Clock.Now().Add(3*time.Hour)) })
+			w.f.Clock.Advance(2 * time.Hour)
+			w.wokenBy(wait, "timeout")
+		},
+		"input that wakes": func(t *testing.T, w *lateWork, wait domain.ID) {
+			w.accept("accepted/2", "fixture.applied")
+			requireRoute(t, w.driver, "accepted/2")
+			w.wokenBy(wait, "accepted/2")
+		},
+		"input that doesn't": func(t *testing.T, w *lateWork, wait domain.ID) {
+			w.accept("accepted/2", "fixture.changed")
+			requireRoute(t, w.driver, "accepted/2")
+			w.wokenBy(wait, "")
+			if a := w.event("accepted/2"); a.Disposition != "wait_context" {
+				t.Fatalf("the later input isn't context: %+v", a)
+			}
+		},
+	} {
+		for _, scope := range []domain.ID{"foreign-scope", "routing-scope"} {
+			for _, seen := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, from %s, before the wait's boundary %v", name, scope, seen), func(t *testing.T) {
+					w := newLateWork(t, failsFor(map[domain.ID]int{id: always}))
+					w.read(func(tx storage.Tx) error {
+						foreign, err := tx.Scope("routing-scope")
+						if err != nil {
+							return err
+						}
+						foreign.ID, foreign.Name, foreign.Revision = "foreign-scope", "foreign", 0
+						return tx.PutScope(foreign, 0)
+					})
+					before := w.latest()
+					e := routingEvent(w.f, string(id), &key)
+					e.Type = "fixture.applied"
+					w.read(func(tx storage.Tx) error {
+						if _, _, err := tx.AcceptEvent(e); err != nil {
+							return err
+						}
+						return tx.SetEventScope(id, scope)
+					})
+					var re *runtime.RouteError
+					if err := w.driver.Route(id); !errors.As(err, &re) || !errors.Is(err, errRouteBusy) || re.WorkID != "" {
+						t.Fatalf("control: its route fails while no Work owns its key: %+v", err)
+					}
+					w.read(func(tx storage.Tx) error {
+						work, err := tx.Work(lateWorkID)
+						if err != nil {
+							return err
+						}
+						work.CorrelationKeys = append(work.CorrelationKeys, key)
+						return tx.PutWork(work, work.Revision)
+					})
+					if seen {
+						before = w.latest()
+					}
+					wait := w.parkAfter(before, true, "fixture.applied")
+					meet(t, w, wait)
+					if err := w.driver.Route(id); scope == "routing-scope" {
+						if !errors.As(err, &re) || !re.Backoff {
+							t.Fatalf("control: its route was due: %v", err)
+						}
+						w.unanswered(id)
+						return
+					} else if err != nil {
+						t.Fatal(err)
+					}
+					if a := w.event(id); !a.Routed || a.Disposition != runtime.DispositionFailed || a.RoutedWorkID != "" || slices.Contains(w.queued(), id) {
+						t.Fatalf("not settled as input to no Work: %+v, queued %v", a, w.queued())
+					}
+					rec, err := w.driver.Router.Decision(t.Context(), id)
+					if err != nil || rec.Policy != runtime.DispositionFailed || rec.Reason != runtime.RouteIdentityConflict || rec.WorkID != "" || rec.Route != "" || rec.Attempts != 2 || rec.Generation == "" ||
+						!strings.Contains(rec.Error, "scope_id and correlation_key disagree") || strings.Contains(rec.Error, string(lateWorkID)) {
+						t.Fatalf("recorded as %+v, %v", rec, err)
+					}
+					if w.busy() != 0 {
+						t.Fatal("its route is still to be asked")
+					}
+				})
+			}
+		}
+	}
+}
+
 // An answer that comes once something else has woken the Work is routed by
 // where the Work is by then, and a Wait it begins later still takes what no turn
 // has read, though that is from before its boundary. One no route takes is input

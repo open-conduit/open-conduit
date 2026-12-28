@@ -187,3 +187,13 @@ func LinkSuccessor(tx storage.Tx, predecessor domain.ID, w domain.Work) error {
 func HoldForSecret(ctx context.Context, s *Scheduler, ref domain.LeaseRef, name string) error {
 	return s.holdForSecret(ctx, ref, name)
 }
+
+// DelayRouteRetry puts off asking the failed route of event id again until next.
+func DelayRouteRetry(tx storage.Tx, id domain.ID, next time.Time) error {
+	f, _, err := RouteFailureInTx(tx, id)
+	if err != nil {
+		return err
+	}
+	f.Next = next
+	return putJSON(tx, routeFailureNamespace, routeFailureKey(id), f)
+}

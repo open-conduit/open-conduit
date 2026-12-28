@@ -306,17 +306,7 @@ func (r *Router) failInTx(tx storage.Tx, re *RouteError) error {
 		re.Attempts = f.Attempts
 		return retried()
 	}
-	if f.Code == RouteHandlerNotRunning && re.Code != RouteHandlerNotRunning {
-		// The package runs now. How long it was gone is no part of how
-		// long its handler has been failing.
-		f.Attempts, f.First = 0, now
-	}
-	f.Attempts++
-	f.WorkID, f.Route, f.Code, f.Last, f.Generation = re.WorkID, re.Route, re.Code, now, r.options.Generation
-	f.Error = re.Code
-	if re.Err != nil {
-		f.Error = truncateRouteError(re.Err.Error())
-	}
+	f.count(re, now, r.options.Generation)
 	limit := routeBackoffCap
 	if re.Code == RouteHandlerNotRunning {
 		limit = routeNotRunningCap
@@ -330,7 +320,22 @@ func (r *Router) failInTx(tx storage.Tx, re *RouteError) error {
 		return retried()
 	}
 	re.DeadLettered = true
-	return r.deadLetterInTx(tx, a, f)
+	return deadLetterInTx(tx, now, a, f)
+}
+
+// count adds failure re, under configuration generation, to f.
+func (f *RouteFailure) count(re *RouteError, now time.Time, generation string) {
+	if f.Code == RouteHandlerNotRunning && re.Code != RouteHandlerNotRunning {
+		// The package runs now. How long it was gone is no part of how
+		// long its handler has been failing.
+		f.Attempts, f.First = 0, now
+	}
+	f.Attempts++
+	f.WorkID, f.Route, f.Code, f.Last, f.Generation = re.WorkID, re.Route, re.Code, now, generation
+	f.Error = re.Code
+	if re.Err != nil {
+		f.Error = truncateRouteError(re.Err.Error())
+	}
 }
 
 // deadLetterInTx routes a as failed, on the Work it targets when there is
@@ -338,7 +343,7 @@ func (r *Router) failInTx(tx storage.Tx, re *RouteError) error {
 // whose names disagree is routed on no Work, as it is input to none: it needn't
 // follow the earlier input of the Work it names, whose history has it anyway
 // (storage.Tx's WorkEvents).
-func (r *Router) deadLetterInTx(tx storage.Tx, a domain.AcceptedEvent, f RouteFailure) error {
+func deadLetterInTx(tx storage.Tx, now time.Time, a domain.AcceptedEvent, f RouteFailure) error {
 	var work, named domain.ID
 	w, e := inputOwner(tx, a)
 	var re *RouteError
@@ -347,7 +352,7 @@ func (r *Router) deadLetterInTx(tx storage.Tx, a domain.AcceptedEvent, f RouteFa
 	} else if errors.As(e, &re) {
 		named = re.WorkID
 	}
-	rec := RouteRecord{EventID: a.Event.ID, WorkID: named, Route: f.Route, Generation: r.options.Generation, Policy: DispositionFailed, Reason: f.Code, Error: f.Error, Attempts: f.Attempts}
+	rec := RouteRecord{EventID: a.Event.ID, WorkID: named, Route: f.Route, Generation: f.Generation, Policy: DispositionFailed, Reason: f.Code, Error: f.Error, Attempts: f.Attempts}
 	if e := putJSON(tx, routeNamespace, identity(string(a.Event.ID)), rec); e != nil {
 		return e
 	}
@@ -357,7 +362,7 @@ func (r *Router) deadLetterInTx(tx storage.Tx, a domain.AcceptedEvent, f RouteFa
 	if e := tx.MarkRouted(a.Event.ID, work, DispositionFailed); e != nil || work == "" || w.State.Terminal() {
 		return e
 	}
-	return tellFailedInTx(tx, r.now(), w, a, f.Code)
+	return tellFailedInTx(tx, now, w, a, f.Code)
 }
 
 // inputFailedID is the domain.TypeInputFailed Event that tells a Work that event
