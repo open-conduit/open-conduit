@@ -93,6 +93,8 @@ Report bugs and ask questions in [GitHub issues](https://github.com/open-conduit
 
 ## Security
 
+[The security model](https://open-conduit.github.io/open-conduit/start/security/) says what Open Conduit trusts, what limits an agent and where data goes, on a daemon you run and in Open Conduit Cloud.
+
 Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes. Please don't open a public issue for one.
 
 ## License
