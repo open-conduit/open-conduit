@@ -1,6 +1,7 @@
 package slack_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,14 @@ func TestProgressConfig(t *testing.T) {
 		base + `,"progress":{"enabled":true,"stop":["operator"]}}`:                                  false, // only Slack can vouch for a press
 		base + `,"progress":{"enabled":true,"stop":["slack:C0NOTAUSER"]}}`:                          false,
 		base + `,"progress":{"enabled":true,"stop":["slack:` + alice + `","slack:` + alice + `"]}}`: false,
+		base + `,"progress":{"enabled":true,"titles":{}}}`:                                          true,
+		base + `,"progress":{"enabled":true,"titles":{"done":"` + strings.Repeat("済", 150) + `"}}}`: true,
+		base + `,"progress":{"enabled":true,"titles":{"done":"` + strings.Repeat("済", 151) + `"}}}`: false,
+		base + `,"progress":{"enabled":true,"titles":{"done":""}}}`:                                 false,
+		base + `,"progress":{"enabled":true,"titles":{"done":" "}}}`:                                false,
+		base + `,"progress":{"enabled":true,"titles":{"done":"All\ndone"}}}`:                        false,
+		base + `,"progress":{"enabled":true,"titles":{"Done":"Fertig"}}}`:                           false, // the title, not the state
+		base + `,"progress":{"titles":{"done":"Fertig"}}}`:                                          false, // words for no message
 	} {
 		if _, err := slack.ParseExtension([]byte(cfg), nil); (err == nil) != ok {
 			t.Errorf("%s: err %v, want ok %v", cfg, err, ok)
@@ -37,6 +46,9 @@ func TestProgressConfig(t *testing.T) {
 	}
 	if s.ProgressAfter != time.Minute || settings(t, `,"progress":{"enabled":true,"after_seconds":0}`).ProgressAfter != 0 || settings(t, `,"progress":{"enabled":true,"after_seconds":90}`).ProgressAfter != 90*time.Second {
 		t.Fatalf("when a run gets its message: %v unset", s.ProgressAfter)
+	}
+	if s := settings(t, `,"progress":{"enabled":true,"titles":{"done":"Fertig"}}`); len(s.ProgressTitles) != 1 || s.ProgressTitles["done"] != "Fertig" {
+		t.Fatalf("titles: %v", s.ProgressTitles)
 	}
 	if off := settings(t, ""); off.Progress || off.MayStop(alice) {
 		t.Fatal("progress on without the setting")

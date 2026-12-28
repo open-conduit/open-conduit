@@ -136,6 +136,24 @@ func TestSlackProgressReactsToEveryMessageOfARun(t *testing.T) {
 	}
 }
 
+// An entry's own titles are shown for the states it names, in the plan, its
+// one task and the message's text, and the built-in ones for the others.
+func TestSlackProgressTakesTheEntrysTitles(t *testing.T) {
+	long := strings.Repeat("済", 150)
+	e := newSlackEnv(t, `,"progress":{"enabled":true,"after_seconds":0,"titles":{"working":"`+long+`","done":"Fertig & gut"}}`, sl.IngressOptions{})
+	root := e.fake.Post(slChannel, slAlice, "Checkout is slow")
+	e.write(root)
+	w, _ := e.workFor(root)
+	e.wantPlan("waiting to start", root, "Starting", "eyes", shownTask{"Starting", "in_progress"})
+	attempt := e.takeTurn(w.ID)
+	e.wantPlan("in the run", root, long, "eyes", shownTask{long, "in_progress"})
+	e.finishAttempt(attempt, domain.WorkWaiting, "")
+	e.wantPlan("once over", root, "Fertig & gut", "white_check_mark", shownTask{"Fertig & gut", "complete"})
+	if got := e.progress(root)[0].Text; got != "Fertig &amp; gut" {
+		t.Fatalf("the message's text is %q", got)
+	}
+}
+
 // A message that arrives while a run goes on gets eyes at once, and ends
 // nothing: the run's own message keeps its eyes, and its progress message
 // goes on. It then goes with whatever takes it in: the run, when the

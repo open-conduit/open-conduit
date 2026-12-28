@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -293,6 +294,10 @@ type ProgressConfig struct {
 	// slack:<user ID>, the form a gate's responders take. Empty shows no
 	// Stop button.
 	Stop []string `json:"stop,omitempty"`
+	// Titles replaces the message's title by the state it shows
+	// (progressTitles), such as done; a state it doesn't name keeps the
+	// built-in one.
+	Titles map[string]string `json:"titles,omitempty"`
 }
 
 // DefaultProgressAfter is how long a run with nothing to show goes without a
@@ -416,10 +421,12 @@ type Settings struct {
 	UploadTypes []string
 	// Progress turns on the reaction and the progress message, which a run
 	// with nothing to show gets once it has gone on for ProgressAfter;
-	// StopUsers (sorted) are the Slack users who may press its Stop button.
-	Progress      bool
-	ProgressAfter time.Duration
-	StopUsers     []string
+	// StopUsers (sorted) are the Slack users who may press its Stop button,
+	// and ProgressTitles the entry's own titles for it by state.
+	Progress       bool
+	ProgressAfter  time.Duration
+	StopUsers      []string
+	ProgressTitles map[string]string
 	// Feedback turns on feedback buttons below replies; FeedbackBindings
 	// (sorted) narrows them to those bindings' replies, empty for all.
 	Feedback         bool
@@ -697,7 +704,18 @@ func (s *Settings) readPeople(ce *extension.ConfigError, c ExtensionConfig) {
 			}
 			s.ProgressAfter = time.Duration(*n) * time.Second
 		}
-		s.Progress = pc.Enabled
+		if len(pc.Titles) > 0 && !pc.Enabled {
+			ce.Add("/progress/titles", "progress_not_enabled", "progress.titles needs progress enabled")
+		}
+		for _, state := range slices.Sorted(maps.Keys(pc.Titles)) {
+			at := extension.ConfigPointer("progress", "titles", state)
+			if _, ok := progressTitles[state]; !ok {
+				ce.Add(at, "unknown_state", "progress.titles is keyed by the states "+strings.Join(slices.Sorted(maps.Keys(progressTitles)), ", "))
+			} else if !validProgressTitle(pc.Titles[state]) {
+				ce.Add(at, "invalid_title", fmt.Sprintf("a progress title must be one line of 1-%d characters", maxProgressTitle))
+			}
+		}
+		s.Progress, s.ProgressTitles = pc.Enabled, pc.Titles
 	}
 	if fc := c.Feedback; fc != nil {
 		if len(fc.Bindings) > 1000 {
@@ -890,6 +908,12 @@ func (s *Settings) readIdentities(ce *extension.ConfigError, ids []BindingIdenti
 		}
 		s.Identities[id.Binding] = id
 	}
+}
+
+func validProgressTitle(s string) bool {
+	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxProgressTitle && !strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	})
 }
 
 func validFailureText(s string) bool {

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -771,8 +772,52 @@ func (p *Projector) messagesSince(tx storage.Tx, w domain.Work, channel, thread 
 	}
 }
 
+// The states a progress message's title tells apart, by the name an entry's
+// progress.titles gives each. Those that failure_replies.reasons has a code for
+// too take that code.
+const (
+	progressStarting      = "starting"
+	progressWorking       = "working"
+	progressWaiting       = "waiting"
+	progressHandOffs      = "waiting_for_hand_offs"
+	progressHandOffFailed = "hand_off_failed"
+	progressLimit         = reasonUsageLimit
+	progressOutage        = extension.ReasonOutage
+	progressSecret        = domain.FailureSecret
+	progressBudget        = extension.ReasonPersonBudget
+	progressCapacity      = "waiting_for_runner"
+	progressReply         = "waiting_for_reply"
+	progressDone          = "done"
+	progressFailed        = "failed"
+	progressStopped       = "stopped"
+)
+
+// progressTitles is each state's title where the entry gives no words of its
+// own. An outage's goes on to say what isn't answering.
+var progressTitles = map[string]string{
+	progressStarting:      "Starting",
+	progressWorking:       "Working",
+	progressWaiting:       "Waiting",
+	progressHandOffs:      "Waiting for hand-offs",
+	progressHandOffFailed: "Hand-off failed",
+	progressLimit:         "Waiting for a usage limit to lift",
+	progressOutage:        "Waiting: ",
+	progressSecret:        "Waiting for a secret to be stored",
+	progressBudget:        "On hold: a limit is used up",
+	progressCapacity:      "Waiting for a runner",
+	progressReply:         "Waiting for your reply",
+	progressDone:          "Done",
+	progressFailed:        "Failed",
+	progressStopped:       "Stopped",
+}
+
+// maxProgressTitle bounds the title of a plan or a task, in characters. Slack
+// documents no limit.
+const maxProgressTitle = 150
+
 // runPlan is what a run's progress message shows now.
 type runPlan struct {
+	state    string // one of progressTitles
 	title    string
 	reaction string
 	// live: the run is working or waiting on something other than the
@@ -790,8 +835,9 @@ type runPlan struct {
 }
 
 // plan derives what v's message shows from the run's state, the steps it
-// has waited on (rec.Steps, updated by the caller) and its live waits.
-func (v runView) plan(waits []domain.Wait) runPlan {
+// has waited on (rec.Steps, updated by the caller) and its live waits. titles
+// are the entry's own words, by state.
+func (v runView) plan(waits []domain.Wait, titles map[string]string) runPlan {
 	w := v.work
 	awaited, failed := v.handOffs(waits)
 	lost := map[string]bool{} // the steps for Waits that nothing will end
@@ -839,49 +885,56 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 	pl := runPlan{live: true, reaction: reactLive, detail: len(tasks) > 0}
 	switch {
 	case v.rec.Ended && v.rec.Failed:
-		pl.title, pl.live, pl.reaction = "Failed", false, reactFailed
+		pl.state, pl.live, pl.reaction = progressFailed, false, reactFailed
 	case v.rec.Ended && len(failed) > 0:
-		pl.title, pl.live, pl.reaction = handOffFailed, false, reactFailed
+		pl.state, pl.live, pl.reaction = progressHandOffFailed, false, reactFailed
 	case v.rec.Ended:
-		pl.title, pl.live, pl.reaction = "Done", false, reactDone
+		pl.state, pl.live, pl.reaction = progressDone, false, reactDone
 	case w.State == domain.WorkCompleted:
-		pl.title, pl.live, pl.reaction = "Done", false, reactDone
+		pl.state, pl.live, pl.reaction = progressDone, false, reactDone
 	case w.State == domain.WorkFailed:
-		pl.title, pl.live, pl.reaction = "Failed", false, reactFailed
+		pl.state, pl.live, pl.reaction = progressFailed, false, reactFailed
 	case w.State == domain.WorkCancelled:
-		pl.title, pl.live, pl.reaction = "Stopped", false, reactStopped
+		pl.state, pl.live, pl.reaction = progressStopped, false, reactStopped
 	case w.State == domain.WorkRunning:
-		pl.title = "Working"
+		pl.state = progressWorking
 	case v.held != nil && v.held.Kind == inproc.HoldCapacity:
-		pl.title = "Waiting for a runner"
+		pl.state = progressCapacity
 	case v.held != nil && v.held.Kind == inproc.HoldOutage:
-		pl.title = clipRunes("Waiting: "+v.held.Detail, 150)
+		pl.state = progressOutage
 	case v.held != nil && v.held.Kind == inproc.HoldSecret:
-		pl.title = "Waiting for a secret to be stored"
+		pl.state = progressSecret
 	case v.held != nil && overBudget(*v.held):
-		pl.title = "On hold: a limit is used up"
+		pl.state = progressBudget
 	case v.held != nil:
-		pl.title = "Waiting for a usage limit to lift"
+		pl.state = progressLimit
 	case v.failed:
 		// Not over: a retry or the person's next message starts it again.
-		pl.title, pl.live, pl.reaction = "Failed", false, reactFailed
+		pl.state, pl.live, pl.reaction = progressFailed, false, reactFailed
 	case openSteps > 0 && w.State != domain.WorkRunning:
-		pl.title = "Waiting"
+		pl.state = progressWaiting
 	case len(awaited) > 0:
-		pl.title = "Waiting for hand-offs"
+		pl.state = progressHandOffs
 	case w.State == domain.WorkReady && !v.idle:
-		pl.title = "Starting"
+		pl.state = progressStarting
 	case awaitsOther(waits):
-		pl.title = "Waiting"
+		pl.state = progressWaiting
 	case len(failed) > 0:
-		pl.title, pl.live, pl.stalled, pl.reaction = handOffFailed, false, true, reactFailed
+		pl.state, pl.live, pl.stalled, pl.reaction = progressHandOffFailed, false, true, reactFailed
 	case v.asked:
 		// The run has handed back, and its agent needs an answer to go on.
-		pl.title, pl.live, pl.reaction = "Waiting for your reply", false, reactDone
+		pl.state, pl.live, pl.reaction = progressReply, false, reactDone
 	default:
 		// Handed back with nothing asked: the person's next message starts
 		// the next run, but nothing waits on them to write one.
-		pl.title, pl.live, pl.reaction = "Done", false, reactDone
+		pl.state, pl.live, pl.reaction = progressDone, false, reactDone
+	}
+	pl.title = titles[pl.state]
+	if pl.title == "" {
+		pl.title = progressTitles[pl.state]
+		if pl.state == progressOutage {
+			pl.title = clipRunes(pl.title+v.held.Detail, maxProgressTitle)
+		}
 	}
 	if !pl.live && !v.failed {
 		// Whatever was in flight when the run ended is not anymore.
@@ -910,9 +963,6 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 	pl.tasks = tasks
 	return pl
 }
-
-// handOffFailed is the title of a run left with a hand-off that failed.
-const handOffFailed = "Hand-off failed"
 
 // handOffs are the open children v's run waits for: each that hasn't reported
 // back, is working again or holds an open request. One that has only its
@@ -983,8 +1033,8 @@ func waitsOnPerson(wt domain.Wait) bool {
 }
 
 func planTask(id, title, status string) map[string]any {
-	if len(title) > 150 {
-		title = strings.ToValidUTF8(title[:147], "") + "..."
+	if utf8.RuneCountInString(title) > maxProgressTitle {
+		title = string([]rune(title)[:maxProgressTitle-3]) + "..."
 	}
 	return map[string]any{"task_id": id, "title": title, "status": status}
 }
@@ -1173,7 +1223,7 @@ func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
 			p.hostRefused("hold", err)
 		}
 	}
-	pl := v.plan(waits)
+	pl := v.plan(waits, p.Settings().ProgressTitles)
 	switch {
 	case !pl.live && !pl.stalled:
 		rec.Since = time.Time{}

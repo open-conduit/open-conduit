@@ -411,21 +411,41 @@ A message written while a run is going gets `eyes`, then goes with the run that 
 
 The progress message's title says more:
 
-| Title | The run |
-| --- | --- |
-| Starting | is about to start |
-| Working | is working |
-| Waiting | waits for an approval, an answer from someone it named, a timer or another system |
-| Waiting for hand-offs | waits for child Work that hasn't [reported back](../../workflows/delegation/#what-the-agents-do), is working again or holds an open [request](#child-requests), or all of it has reported and the agent waits only for more news of it |
-| Hand-off failed | has nothing left to wait for but child Work whose run failed and isn't tried again within a minute. Once the agent has [heard of that](../../workflows/delegation/#what-the-agents-do) and gone on another way, the title says how its own turn ended instead. If the child is retried, the title is **Waiting for hand-offs** again |
-| Waiting for a usage limit to lift | is held at a [usage limit](../execution-scheduling/#usage-limits) |
-| Waiting: … isn't answering | is held for an [outage](../execution-scheduling/#outages) of the service it names |
-| Waiting for a secret to be stored | is held for a [missing secret](../execution-scheduling/#missing-secrets) |
-| Waiting for a runner | is held because its launch was [refused for capacity](../execution-scheduling/#container-capacity) |
-| Waiting for your reply | has handed back, and its last turn asked a person for something |
-| Done | has handed back and asked for nothing, or is over |
-| Failed | failed, and isn't tried again within a minute |
-| Stopped | was cancelled |
+| Title | State | The run |
+| --- | --- | --- |
+| Starting | `starting` | is about to start |
+| Working | `working` | is working |
+| Waiting | `waiting` | waits for an approval, an answer from someone it named, a timer or another system |
+| Waiting for hand-offs | `waiting_for_hand_offs` | waits for child Work that hasn't [reported back](../../workflows/delegation/#what-the-agents-do), is working again or holds an open [request](#child-requests), or all of it has reported and the agent waits only for more news of it |
+| Hand-off failed | `hand_off_failed` | has nothing left to wait for but child Work whose run failed and isn't tried again within a minute. Once the agent has [heard of that](../../workflows/delegation/#what-the-agents-do) and gone on another way, the title says how its own turn ended instead. If the child is retried, the title is **Waiting for hand-offs** again |
+| Waiting for a usage limit to lift | `usage_limit` | is held at a [usage limit](../execution-scheduling/#usage-limits) |
+| Waiting: … isn't answering | `provider_unavailable` | is held for an [outage](../execution-scheduling/#outages) of the service it names |
+| Waiting for a secret to be stored | `secret_unavailable` | is held for a [missing secret](../execution-scheduling/#missing-secrets) |
+| On hold: a limit is used up | `person_budget` | is held because the person who asked for it has used up their [budget](../../guides/budgets/) |
+| Waiting for a runner | `waiting_for_runner` | is held because its launch was [refused for capacity](../execution-scheduling/#container-capacity) |
+| Waiting for your reply | `waiting_for_reply` | has handed back, and its last turn asked a person for something |
+| Done | `done` | has handed back and asked for nothing, or is over |
+| Failed | `failed` | failed, and isn't tried again within a minute |
+| Stopped | `stopped` | was cancelled |
+
+`titles` replaces a title with your own words, by its state.
+A state it doesn't name keeps the title above:
+
+```json
+"progress": {
+  "enabled": true,
+  "titles": {
+    "working": "In Arbeit",
+    "waiting_for_reply": "Wartet auf deine Antwort",
+    "done": "Fertig"
+  }
+}
+```
+
+Each is plain text, one line of at most 150 characters.
+Your words replace the whole title, so those for `provider_unavailable` don't name the service.
+A run with nothing else to show has one task, which takes the title too.
+Other tasks, the Stop button and the notification for a new message ("Working on it") keep their words.
 
 **Decision: an agent has asked when its turn declares it**, in the `asks` of its [turn status](../execution-scheduling/#turn-status).
 The model executors declare it for the statuses their binding's `asks` lists: `help` and `review` unless it says otherwise.
