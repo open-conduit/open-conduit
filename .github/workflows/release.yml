@@ -117,7 +117,7 @@ jobs:
       # Before GoReleaser: its action checks the signature on GoReleaser's own
       # checksums only when cosign is already on PATH, and otherwise trusts the
       # checksums as downloaded. The release signs its own with it later.
-      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       # Pinned, and to the version ci.yml's release-snapshot job installs, so
       # that a release is built by the GoReleaser that last built this commit's
       # snapshot, not by one published since. Move the two together.
