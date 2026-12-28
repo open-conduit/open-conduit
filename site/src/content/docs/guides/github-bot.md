@@ -258,8 +258,10 @@ You get everything the App gives as if the key were local: writes as the App's b
 For a new scope, `init github` writes the connection with the rest:
 
 ```sh
-open-conduit init github --repo acme/web --broker https://github-broker.acme.internal --broker-id team-web --broker-key keyring:github-broker-key
+open-conduit init github --repo acme/web --broker https://github-broker.acme.internal --broker-id team-web --broker-key keyring:github-broker-key --require agent
 ```
+
+With `--require agent`, agents take only the issues labelled `agent`. Without it, they take every open issue the repository's owner, members and collaborators have opened, so a backlog starts all at once ([what gets picked up](/open-conduit/workflows/github/#what-gets-picked-up)).
 
 For an existing connection, set the same fields (`app_api_url` is the broker's URL):
 
