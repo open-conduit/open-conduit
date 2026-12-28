@@ -202,6 +202,8 @@ An extension can also list the requests Work is waiting on, with who may answer 
 **Claiming by hand.**
 `open-conduit claim [SCOPE#]ITEM [--entry NAME]` starts Work for a GitHub issue (`12`) or a Linear or Jira one (`ENG-12`) whatever its labels.
 SCOPE may be left out when only one enabled scope the caller may operate offers a claim that takes such an item; with several, the error names them and nothing is claimed.
+In a scope with several `github` entries, a number goes to the only repository whose entry tracks what it names.
+When it names something in two of them, the claim is refused, and `acme/tracker#12` says which you mean.
 Only an operator may, and an issue is refused while Work on it is still alive.
 Once that Work has ended, the issue can be claimed again.
 

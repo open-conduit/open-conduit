@@ -961,7 +961,8 @@ claim [SCOPE#]ITEM [--scope S] [--entry NAME]
                            start work by hand on an issue (12 on GitHub, ENG-12 on Linear or
                            Jira), whatever its labels, or on an open PR a pull_requests route
                            admits (the scope's claim action). SCOPE may be left out when only one
-                           scope's claim takes such an ITEM
+                           scope's claim takes such an ITEM. Where a scope reads several GitHub
+                           repositories, acme/tracker#12 says which one's 12
 ```
 
 ## Maintain

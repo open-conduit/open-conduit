@@ -1311,15 +1311,20 @@ func (x *Extension) RunEnvironment(ctx context.Context, r extension.RunEnvironme
 	return t.RunEnvironment(ctx, r)
 }
 
-// Actions are each of a scope's entries' actions, by entry name.
+// Actions is the scope's one provider, for every entry there together: a host
+// that runs this as a package reaches a scope's actions through one, and only
+// what a number names says which entry a claim is for.
 func (x *Extension) Actions(scope domain.ID) map[string]extension.ActionProvider {
-	out := map[string]extension.ActionProvider{}
+	a := Actions{Store: x.svc().Store}
 	for _, e := range x.list() {
 		if e.scope == scope {
-			out[e.name] = Actions{Store: x.svc().Store, Ingress: e.ingress}
+			a.Entries = append(a.Entries, e.ingress)
 		}
 	}
-	return out
+	if len(a.Entries) == 0 {
+		return nil
+	}
+	return map[string]extension.ActionProvider{Type: a}
 }
 
 // Annotate contributes the entries' context for Work they own.
