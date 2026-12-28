@@ -113,6 +113,11 @@ Each result records every request's model and tokens, and its cost where the pro
 The conversation is a run artifact, `transcript`, and `artifact_error` says when the store would not take it.
 Every tool call is on record, linked to the Work and the Execution.
 
+**Prompt caching.**
+Most providers cache a conversation's earlier messages by themselves.
+OpenRouter does it for Claude models only when asked, so each request for one asks for it, with its five-minute cache.
+A `cache_control` in the binding's `request` takes its place, such as `{"type": "ephemeral", "ttl": "1h"}`.
+
 ## Private continuity
 
 A Work's conversation lives in the coordination store, in the package's own namespace, so it goes wherever the store goes, another host included.

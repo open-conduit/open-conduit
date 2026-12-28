@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -131,6 +132,22 @@ type endpoint struct {
 // maxReply bounds a reply body.
 const maxReply = 16 << 20
 
+// asksForCaching says that the endpoint at base caches the model's prompts only
+// for a request that asks, as OpenRouter does for Claude: without it, each round
+// of a turn pays the full price of the whole conversation again. Asked at the top
+// of the request, it moves the end of what is cached along as the conversation
+// grows (https://openrouter.ai/docs/guides/best-practices/prompt-caching). Other
+// models there are cached without asking, and another endpoint may refuse a field
+// it doesn't know.
+func asksForCaching(base, model string) bool {
+	u, err := url.Parse(base)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return (host == "openrouter.ai" || strings.HasSuffix(host, ".openrouter.ai")) && strings.HasPrefix(strings.TrimPrefix(model, "~"), "anthropic/")
+}
+
 // complete sends one request, of the messages wire gives, and decodes its
 // reply. ctx cancelling is returned as ctx's error, so the caller can tell an
 // interrupt from a request that ran out of time.
@@ -138,6 +155,9 @@ func (p *endpoint) complete(ctx context.Context, messages []any, tools []Tool) (
 	body := map[string]any{}
 	for k, v := range p.extra {
 		body[k] = v
+	}
+	if _, set := body["cache_control"]; !set && asksForCaching(p.url, p.model) {
+		body["cache_control"] = map[string]string{"type": "ephemeral"}
 	}
 	body["model"], body["messages"], body["stream"] = p.model, messages, false
 	if len(tools) > 0 {
