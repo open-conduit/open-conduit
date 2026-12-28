@@ -143,7 +143,7 @@ func ExtensionOps(version, commit string, verify extproc.SignatureCheck) *cli.Ex
 			return cli.CertifyResult{Certified: rep.Certified, Text: rep.Text(), Report: rep}, nil
 		},
 		New:       func(r cli.NewRequest) (cli.NewResult, error) { return newPackage(version, commit, r) },
-		Dev:       func(ctx context.Context, r cli.DevRequest) error { return devRun(ctx, version, r) },
+		Dev:       devRun,
 		Throwaway: throwawayRun,
 		Trials: func(configPath, stateDir string) []cli.Trial {
 			return trials(configPath, stateDir, version)

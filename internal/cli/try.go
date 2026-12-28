@@ -34,7 +34,8 @@ type Trial struct {
 }
 
 // ThrowawayRequest is a daemon to run only as long as a command does, with
-// everything it keeps in Root, which the command makes and removes.
+// everything it keeps in Root, which the command makes and removes. It sends
+// no usage reports.
 type ThrowawayRequest struct {
 	Root   string
 	Config []byte
@@ -225,9 +226,9 @@ func (t *trial) run(ctx context.Context, with string) error {
 	}
 	t.started = true
 	req := ThrowawayRequest{Root: t.root, Config: t.config, WebAddr: t.webAddr,
-		// It is a trial on this machine: it reports nothing, installs
-		// nothing and has nothing worth a backup.
-		ServeArgs: []string{"--no-telemetry", "--no-updates", "--backup-interval", "0"}}
+		// It is a trial on this machine: it installs nothing and has
+		// nothing worth a backup.
+		ServeArgs: []string{"--no-updates", "--backup-interval", "0"}}
 	if t.pkg != "" {
 		req.Packages = []string{t.pkg}
 	}

@@ -177,7 +177,7 @@ func TestTryFolder(t *testing.T) {
 		made, err = os.ReadDir(a.args[1])
 		return err
 	}}).run(t)
-	if args := strings.Join(r.started[0].ServeArgs, " "); r.code != 0 || len(made) != 0 || !strings.Contains(args, "--no-telemetry") || !strings.Contains(args, "--backup-interval 0") {
+	if args := strings.Join(r.started[0].ServeArgs, " "); r.code != 0 || len(made) != 0 || !strings.Contains(args, "--backup-interval 0") {
 		t.Errorf("no --dir: exit %d, holding %v, serve %s", r.code, made, args)
 	}
 	for _, args := range [][]string{{"--dir", filepath.Join(mine, "missing")}, {"two", "words"}, {"  "}, {"--nope"}} {
