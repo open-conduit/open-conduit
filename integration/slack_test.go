@@ -2091,8 +2091,11 @@ func TestSlackReplyThatCouldAnswerTwoPromptsAsksWhich(t *testing.T) {
 	// Both replies were written before either prompt was settled.
 	e.fake.Reply(slChannel, root, slAlice, m[1])
 	reply("approve")
-	e.converge()
-	e.converge()
+	for range 3 { // each pass takes one reply
+		if _, err := e.projector.Converge(context.Background(), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if len(got) != 1 || got[0].Work != "child/b" || got[0].Input != "approve" {
 		t.Fatalf("answered: %+v", got)
 	}

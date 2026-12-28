@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,11 +50,16 @@ func (t *kvTx) Put(ns, key string, value []byte) error {
 	return nil
 }
 
+func (t *kvTx) Delete(ns, key string) error {
+	t.wrote++
+	delete(t.s.kv, ns+"/"+key)
+	return nil
+}
+
 func (t *kvTx) List(ns, prefix string) (out []storage.Entry, err error) {
-	for i := range len(t.s.kv) {
-		key := fmt.Sprintf("a/%03d", i)
-		if v, ok := t.s.kv[ns+"/"+key]; ok && prefix == "a/" {
-			out = append(out, storage.Entry{Key: key, Value: []byte(v)})
+	for _, at := range slices.Sorted(maps.Keys(t.s.kv)) {
+		if key := strings.TrimPrefix(at, ns+"/"); strings.HasPrefix(at, ns+"/"+prefix) {
+			out = append(out, storage.Entry{Key: key, Value: []byte(t.s.kv[at])})
 		}
 	}
 	return out, nil

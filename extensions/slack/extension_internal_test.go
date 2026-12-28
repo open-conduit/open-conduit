@@ -73,6 +73,7 @@ func (t *claimTx) Get(ns, key string) ([]byte, error) {
 	return nil, storage.ErrNotFound
 }
 func (t *claimTx) Put(ns, key string, v []byte) error           { t.kv[ns+"|"+key] = v; return nil }
+func (t *claimTx) Delete(ns, key string) error                  { delete(t.kv, ns+"|"+key); return nil }
 func (t *claimTx) List(string, string) ([]storage.Entry, error) { return nil, nil }
 func (t *claimTx) Work(id domain.ID) (domain.Work, error) {
 	if t.works[id] {

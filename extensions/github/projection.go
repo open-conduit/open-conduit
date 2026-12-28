@@ -235,13 +235,43 @@ func (p *Projector) get(tx storage.Tx, key string, v any) (bool, error) {
 	return true, json.Unmarshal(data, v)
 }
 
+// intents are the records of comments and reviews, and issues those of the
+// issues agents open. put and forget keep the index of both.
+func (p *Projector) intents() storage.Unfinished[intentRecord] {
+	return storage.Unfinished[intentRecord]{Namespace: p.ns, Prefix: "intent/", Is: func(r intentRecord) bool {
+		_, ok := r.due()
+		return ok
+	}}
+}
+
+func (p *Projector) issues() storage.Unfinished[issueRecord] {
+	return storage.Unfinished[issueRecord]{Namespace: p.ns, Prefix: "issue-intent/", Is: issueRecord.unfinished}
+}
+
+// indexPosts indexes the posts recorded before there was an index, once.
+func (p *Projector) indexPosts(ctx context.Context) error {
+	if err := p.intents().Build(ctx, p.o.Store, p.o.Now); err != nil {
+		return err
+	}
+	return p.issues().Build(ctx, p.o.Store, p.o.Now)
+}
+
 func (p *Projector) put(tx storage.Tx, key string, v any) error {
+	switch v := v.(type) {
+	case intentRecord:
+		return p.intents().Put(tx, key, v)
+	case issueRecord:
+		return p.issues().Put(tx, key, v)
+	}
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	return tx.Put(p.ns, key, data)
 }
+
+// forget drops the record of a post, or of an issue, that wasn't made.
+func (p *Projector) forget(tx storage.Tx, key string) error { return p.intents().Delete(tx, key) }
 
 // record keeps a new post's record. In a repository only a binding grants,
 // the grant is kept with it: no entry leads a later pass to the post, and
@@ -353,7 +383,7 @@ func (p *Projector) settle(ctx context.Context, key string, derived bool, err er
 	}
 	if e := p.transact(context.WithoutCancel(ctx), func(tx storage.Tx) error {
 		if state == "" {
-			return tx.Delete(p.ns, key)
+			return p.forget(tx, key)
 		}
 		return edit(tx, state)
 	}); e != nil {
@@ -443,7 +473,7 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 	if gone, err := p.overtaken(ctx, in); err != nil {
 		return rec.State, err
 	} else if gone {
-		return intentOvertaken, p.transact(ctx, func(tx storage.Tx) error { return tx.Delete(p.ns, key) })
+		return intentOvertaken, p.transact(ctx, func(tx storage.Tx) error { return p.forget(tx, key) })
 	}
 	writer := p.o.Client
 	if in.Writer != "" {
@@ -1031,17 +1061,16 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 // comments refused for lack of access), up to the pass's limit less the
 // intents it has spent, then opens the issues whose caller is gone.
 func (p *Projector) finishPosts(ctx context.Context, limit, spent int, res *ProjectionResult) error {
+	if err := p.indexPosts(ctx); err != nil {
+		return err
+	}
 	var pending []intentRecord
 	if err := p.transact(ctx, func(tx storage.Tx) error {
 		pending = nil
-		rows, err := tx.List(p.ns, "intent/")
+		rows, err := p.intents().List(tx)
 		for _, row := range rows {
-			var rec intentRecord
-			if json.Unmarshal(row.Value, &rec) != nil {
-				continue
-			}
-			if at, ok := rec.due(); ok && !p.o.Now().Before(at) {
-				pending = append(pending, rec)
+			if at, ok := row.Record.due(); ok && !p.o.Now().Before(at) {
+				pending = append(pending, row.Record)
 			}
 		}
 		return err
@@ -1120,16 +1149,12 @@ func (p *Projector) Quiet(ctx context.Context) (quiet bool, next time.Time, err 
 // unfinished says whether a post has a pass to finish it now, and when one
 // that was refused is next due another try, zero when none is.
 func (p *Projector) unfinished(tx storage.Tx) (due bool, next time.Time, err error) {
-	rows, err := tx.List(p.ns, "intent/")
+	rows, err := p.intents().List(tx)
 	if err != nil {
 		return false, time.Time{}, err
 	}
 	for _, row := range rows {
-		var rec intentRecord
-		if json.Unmarshal(row.Value, &rec) != nil {
-			continue
-		}
-		at, ok := rec.due()
+		at, ok := row.Record.due()
 		switch {
 		case !ok:
 		case !p.o.Now().Before(at):
@@ -1138,14 +1163,9 @@ func (p *Projector) unfinished(tx storage.Tx) (due bool, next time.Time, err err
 			next = at
 		}
 	}
-	if rows, err = tx.List(p.ns, "issue-intent/"); err != nil {
-		return false, time.Time{}, err
-	}
-	for _, row := range rows {
-		var rec issueRecord
-		if json.Unmarshal(row.Value, &rec) == nil && rec.unfinished() {
-			return true, time.Time{}, nil
-		}
+	issues, err := p.issues().List(tx)
+	if err != nil || len(issues) > 0 {
+		return len(issues) > 0, time.Time{}, err
 	}
 	return false, next, nil
 }
