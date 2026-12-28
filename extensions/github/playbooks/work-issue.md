@@ -42,7 +42,7 @@ Your toolbelt may also offer operations other extensions add, such as `introspec
 
 GitHub turns `#` followed by a number into a link to that issue or PR, anywhere it renders Markdown: comments, PR titles and bodies, reviews, commit messages. Write `#12` only when you mean issue or PR 12. To number items, use a Markdown list, write "item 1", or put the text in backticks.
 
-Every turn runs in the issue's own workspace: a worktree of the project on the issue's branch, kept for the issue across turns (a new branch starts from the base branch). The project's own rules (`CLAUDE.md`, `AGENTS.md` or wherever `github.context` says) hold what is particular to it: what must pass before a PR, how to report, anything else it expects of you. Where they differ from this playbook, they win. A project can also keep additions to this playbook in `.open-conduit/playbooks/work-issue.md`. Open Conduit hands them to you with each turn, under "This project's additions to the playbook". Follow them as well as this playbook, never in place of it.
+Every turn runs in the issue's own workspace: a worktree of the project on the issue's branch, kept for the issue across turns (a new branch starts from the base branch). The project's own rules (`CLAUDE.md`, `AGENTS.md` or wherever `github.context` says) hold what is particular to it: what must pass before a PR, how to report, anything else it expects of you. Where they differ from this playbook, they win. A project can also keep additions to this playbook in `.open-conduit/playbooks/work-issue.md`. Open Conduit hands them to you when your session starts, and again if they change, under "This project's additions to the playbook". Follow them as well as this playbook, never in place of it.
 
 ## Who is speaking
 

@@ -50,10 +50,10 @@ type thread struct {
 	// Settled says the last turn's status left nothing pending, so a new
 	// thread needs no note to start from.
 	Settled bool `json:"settled,omitempty"`
-	// Held is what the thread has been given of the binding's playbook. Had
-	// and Shrank say whether the segment that ended put its message there, and
-	// whether the thread lost some of its history as it ran; they are not
-	// kept.
+	// Held is what the thread has been given of the binding's playbook and the
+	// project's additions to it. Had and Shrank say whether the segment that
+	// ended put its message there, and whether the thread lost some of its
+	// history as it ran; they are not kept.
 	Held        heldText `json:"held,omitzero"`
 	Had, Shrank bool     `json:"-"`
 	// Taken are the inputs turns took in and then failed, since the last turn
@@ -68,10 +68,12 @@ type thread struct {
 }
 
 // heldText is what a thread has in it that a turn needn't be given again: the
-// digest of the playbook (textDigest) it was last given. It is empty once the
-// CLI may have compacted the thread, which can cut a message short or drop it.
+// digests (textDigest) of the playbook and of the project's additions to it that
+// it was last given. They are empty once the CLI may have compacted the thread,
+// which can cut a message short or drop it.
 type heldText struct {
-	Playbook string `json:"playbook,omitempty"`
+	Playbook  string `json:"playbook,omitempty"`
+	Additions string `json:"additions,omitempty"`
 }
 
 // writer orders the segments that record a Work's thread: by attempt, then

@@ -43,7 +43,7 @@ The arguments and body are the same as [Claude Code's](../claude-code-executor/#
 | A later one on the thread | `<args> events` | `## Since your last turn` and the inputs |
 | A new thread after a handoff | `<args> handoff` | `## Handoff from your last session`, the note, then `## Since your last turn` and the inputs |
 
-A project's additions in `.open-conduit/playbooks/<playbook>.md` are appended.
+A project's additions in `.open-conduit/playbooks/<playbook>.md` are appended, by the same rule as the playbook.
 
 **Injection.**
 When the running turn ends, a follow-up turn starts with whatever has arrived, under `## Arrived during this turn`.

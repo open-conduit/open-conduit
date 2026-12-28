@@ -40,6 +40,7 @@ What follows tells the agent which kind of turn it is:
 `args` and `branch` are templates of `{key}` (the Work's first correlation key), `{number}` (the first number in it, or the whole key without one) and `{work}` (the Work ID).
 In `branch`, `{key}` is the `item` the [Work's context](../extension-protocol/#work-display-and-wait-descriptions) names, if it names one, so all Work on a reopened or reclaimed Linear or Jira issue shares the issue's branch.
 A project adds to a playbook with `.open-conduit/playbooks/<playbook>.md` in the turn's workspace.
+A session's first message has the additions, and a later one gives them again when they have changed, when Claude Code has compacted the conversation or when someone has attached to it.
 
 **The playbook.**
 A session has its playbook in Claude Code's system prompt, so later turns don't repeat it and compacting the conversation doesn't cut it.

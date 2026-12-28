@@ -484,7 +484,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	if site != "" || held.Unmade {
 		additions = siteAdditions(siteFiles, cfg.Playbook)
 	}
-	text = withAdditions(text, additions)
+	if holds.Additions = textDigest(additions); has.Additions != holds.Additions {
+		text = withAdditions(text, additions)
+	}
 	spec := segmentSpec{Binary: cfg.Binary, Thread: thread}
 	if *cfg.Structured {
 		status := statusSchema(modelprovider.AskerOf(r.Work))

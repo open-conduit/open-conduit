@@ -216,9 +216,9 @@ func TestDaemonMakesAWorkspaceOnDemand(t *testing.T) {
 }
 
 // TestDaemonGivesInstructionsBeforeAWorkspace: a turn with no workspace starts
-// among the project's instructions, and is given its additions to the playbook,
-// as they are at the version its Work is reading, though both have changed
-// since. In the workspace it has the project's own.
+// among the project's instructions, and its session is given its additions to
+// the playbook once, as they are at the version its Work is reading, though both
+// have changed since. In the workspace it has the project's own.
 func TestDaemonGivesInstructionsBeforeAWorkspace(t *testing.T) {
 	d := newOnDemandDrill(t, nil)
 	commit := func(say string) {
@@ -240,7 +240,8 @@ func TestDaemonGivesInstructionsBeforeAWorkspace(t *testing.T) {
 	d.mode("review")
 	for turn := 1; turn <= 2; turn++ {
 		runs, told := d.turn()
-		if len(runs) != 1 || runs[0].file != "none" || !strings.Contains(told, "Additions, as they were") {
+		// Read at the newer version, they would have changed, and be given again.
+		if len(runs) != 1 || runs[0].file != "none" || strings.Contains(told, "Additions, as they were") != (turn == 1) || strings.Contains(told, "Additions, changed since") {
 			t.Fatalf("turn %d ran as %+v and was told:\n%s", turn, runs, told)
 		}
 		if first := strings.Contains(told, "You have been given the project's own instructions"); first != (turn == 1) {

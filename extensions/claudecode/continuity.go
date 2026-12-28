@@ -89,6 +89,9 @@ type record struct {
 	Taken []domain.Event `json:"taken,omitempty"`
 	// Playbook is the playbook a session is known to have, nil when none is.
 	Playbook *heldPlaybook `json:"playbook,omitempty"`
+	// Additions are the project's additions to it that a session has, in the
+	// message of a turn since it was last compacted, nil when none are known.
+	Additions *heldPlaybook `json:"additions,omitempty"`
 }
 
 // heldPlaybook is a playbook a session has: its system prompt was recorded with
@@ -98,7 +101,8 @@ type record struct {
 // whichever happened.
 type heldPlaybook struct {
 	Session string `json:"session"`
-	// Digest is of the system prompt's text (systemPlaybook).
+	// Digest is of the system prompt's text (systemPlaybook), or of the
+	// additions' (projectAdditions).
 	Digest string `json:"digest"`
 }
 
@@ -109,6 +113,12 @@ func (rec record) has(d decision, digest string) bool {
 		return false
 	}
 	return !d.Resume || rec.Playbook != nil && *rec.Playbook == heldPlaybook{Session: d.Session, Digest: digest}
+}
+
+// hasAdditions says that a turn needn't be given the project's additions of that
+// digest: the session it resumes is known to have them.
+func (rec record) hasAdditions(d decision, digest string) bool {
+	return d.Resume && rec.Additions != nil && *rec.Additions == heldPlaybook{Session: d.Session, Digest: digest}
 }
 
 // writer orders the segments that record a Work's turns: by attempt, then by
@@ -451,8 +461,8 @@ var ErrNoSession = fmt.Errorf("claude code: no session for this work: %w", exten
 // --resume` on the Work's session, for an operator to attach to. It clears
 // the handoff note and the last turn's status, so the next turn resumes the
 // session even when it is cold, since what the operator did in it is in
-// neither, and forgets that the session has its playbook, which compacting it
-// there would lose.
+// neither, and forgets that the session has its playbook and the project's
+// additions, which compacting it there would lose.
 func (e *Executor) Attach(ctx context.Context, work domain.ID) (extension.AttachSpec, error) {
 	var spec extension.AttachSpec
 	err := e.o.Store.Transact(ctx, storage.Guard{Now: e.o.Now()}, func(tx storage.Tx) error {
@@ -477,7 +487,7 @@ func (e *Executor) Attach(ctx context.Context, work domain.ID) (extension.Attach
 			spec.Argv = append(spec.Argv, "--plugin-dir", a.PluginDir)
 		}
 		spec.Dir = a.Dir
-		rec.Handoff, rec.LastState, rec.Playbook = "", "", nil
+		rec.Handoff, rec.LastState, rec.Playbook, rec.Additions = "", "", nil, nil
 		return putJSON(tx, e.o.Namespace, workKey(work), rec)
 	})
 	if err != nil {

@@ -112,6 +112,9 @@ type turnRecord struct {
 	// Playbook is the digest of the playbook the segment's system prompt was
 	// launched with, empty when it had none (heldPlaybook).
 	Playbook string `json:"playbook,omitempty"`
+	// Additions is the digest of the project's additions the session has once
+	// claude has taken the turn's message in, empty when there are none.
+	Additions string `json:"additions,omitempty"`
 }
 
 type processRecord struct {
@@ -156,6 +159,24 @@ func (rn *run) given(stdout string) []domain.Event {
 func readPrompt(stdout string) bool {
 	for line := range strings.Lines(stdout) {
 		if isMessage([]byte(line)) {
+			return true
+		}
+	}
+	return false
+}
+
+// compacted reports whether claude compacted the conversation in its output, and
+// so may have dropped what a message gave it.
+func compacted(stdout string) bool {
+	for line := range strings.Lines(stdout) {
+		if !strings.Contains(line, `"compact_boundary"`) {
+			continue
+		}
+		var m struct {
+			Type    string `json:"type"`
+			Subtype string `json:"subtype"`
+		}
+		if json.Unmarshal([]byte(line), &m) == nil && m.Type == "system" && m.Subtype == "compact_boundary" {
 			return true
 		}
 	}
@@ -434,7 +455,13 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	for _, note := range []string{held.MovedNote(), held.LatestNote(d.Resume)} {
 		text = strings.TrimSpace(text + "\n\n" + note)
 	}
-	text = withAdditions(text, additions)
+	added := ""
+	if additions != "" {
+		added = hashKey(additions)
+	}
+	if !rec.hasAdditions(d, added) {
+		text = withAdditions(text, additions)
+	}
 	first := prompt(cfg.Playbook, args, text)
 	if informed {
 		first = prompt("-", "ARGUMENTS: "+args, text)
@@ -452,7 +479,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		// They are in a conversation, whose client shows them the turn's text.
 		asker = modelprovider.AskedByNobody
 	}
-	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, Asks: cfg.Asks, FollowUps: len(inputs), Service: e.service(cfg, r), Billing: e.billing(cfg, r), Asked: asker != modelprovider.AskedByNobody, Playbook: digest}
+	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, Asks: cfg.Asks, FollowUps: len(inputs), Service: e.service(cfg, r), Billing: e.billing(cfg, r), Asked: asker != modelprovider.AskedByNobody, Playbook: digest, Additions: added}
 	if turn.PricesAt, turn.Elsewhere = e.endpoint(cfg, r); turn.Elsewhere {
 		turn.Transcripts = transcriptPaths(configDir, workdir, d.Session)
 	}
@@ -1739,6 +1766,11 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 		}
 		if turn.Playbook != "" && readPrompt(stdout) {
 			rec.Playbook = &heldPlaybook{Session: rec.Session, Digest: turn.Playbook}
+		}
+		if compacted(stdout) {
+			rec.Additions = nil
+		} else if readPrompt(stdout) {
+			rec.Additions = &heldPlaybook{Session: rec.Session, Digest: turn.Additions}
 		}
 		rec.By = by
 		return putJSON(tx, e.o.Namespace, workKey(rec.Work), rec)
