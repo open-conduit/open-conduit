@@ -684,7 +684,7 @@ func (b *Bridge) remote(client *http.Client, h Host, cfg Config, secrets map[str
 	}
 	t := &httpTransport{url: cfg.URL, headers: headers, client: client}
 	if cfg.OAuthSecret != "" {
-		t.signedIn = b.signedInTo(h, secrets[cfg.OAuthSecret])
+		t.signedIn = b.signedInTo(h, secrets[cfg.OAuthSecret], cfg.URL)
 	}
 	return t
 }

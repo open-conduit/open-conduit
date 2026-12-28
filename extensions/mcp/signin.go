@@ -79,7 +79,9 @@ type SignInHost interface {
 type grant struct {
 	Schema string `json:"schema"`
 	// Name is the stored secret it is kept under, and ID this sign-in's own,
-	// new each time a person completes one.
+	// random and new each time a person completes one. An entry's secret may
+	// say any name, so what it may use is found by ID, which only the sign-in
+	// itself tells (signedIn).
 	Name string `json:"name"`
 	ID   string `json:"id,omitempty"`
 	// Saved orders the versions of it.
@@ -125,7 +127,9 @@ func (g grant) expiring(now time.Time) bool {
 
 // signInRecord is what is known of a sign-in without reading it.
 type signInRecord struct {
-	URL   string           `json:"url"`
+	URL string `json:"url"`
+	// ID is the completed sign-in's (grant.ID).
+	ID    string           `json:"id,omitempty"`
 	Since time.Time        `json:"since"`
 	At    time.Time        `json:"at,omitzero"`
 	By    extension.Caller `json:"by,omitzero"`
@@ -161,7 +165,7 @@ func unreached(err error, what string) error {
 	return refuse("server_unavailable", what+": "+limit(err.Error()))
 }
 
-// signIns are the sign-ins the bridge has read, by name.
+// signIns are the sign-ins the bridge has read, by ID.
 type signIns struct {
 	mu   sync.Mutex
 	held map[string]*heldGrant
@@ -187,15 +191,12 @@ func (x *signIns) saw(g grant) {
 	if x.held == nil {
 		x.held = map[string]*heldGrant{}
 	}
-	e := x.held[g.Name]
+	e := x.held[g.ID]
 	if e == nil {
 		// Whether its record names a problem isn't known: the first answer
 		// the server gives clears one.
-		x.held[g.Name] = &heldGrant{g: g, problem: true}
+		x.held[g.ID] = &heldGrant{g: g, problem: true}
 	} else if g.Saved > e.g.Saved {
-		if g.ID != e.g.ID {
-			e.renewed = time.Time{}
-		}
 		e.g, e.unsaved = g, false
 	}
 }
@@ -203,15 +204,41 @@ func (x *signIns) saw(g grant) {
 func (x *signIns) forget(name string) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	delete(x.held, name)
+	maps.DeleteFunc(x.held, func(_ string, e *heldGrant) bool { return e.g.Name == name })
 }
 
-// signedIn is a sign-in as one entry's connection uses it.
-type signedIn struct {
-	b    *Bridge
-	h    SignInHost
-	name string
+// keep forgets every sign-in but those the records say are current, and any
+// still being renewed.
+func (x *signIns) keep(records map[string]signInRecord) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	maps.DeleteFunc(x.held, func(id string, e *heldGrant) bool { return e.renewing == nil && records[e.g.Name].ID != id })
 }
+
+// signedIn is a sign-in as one entry's connection uses it: the one whose ID
+// the entry's secret holds, for the server at the entry's URL, and no other
+// that is kept under the same name.
+type signedIn struct {
+	b             *Bridge
+	h             SignInHost
+	name, id, url string
+}
+
+func (s *signedIn) is(g grant) bool {
+	return g.ID == s.id && g.Name == s.name && resourceOf(g.URL) == resourceOf(s.url)
+}
+
+// held is the sign-in as the bridge holds it, nil when it doesn't. The caller
+// has locked signIns.
+func (s *signedIn) held() *heldGrant {
+	if e := s.b.signIns.held[s.id]; e != nil && s.is(e.g) {
+		return e
+	}
+	return nil
+}
+
+// notKept is why an entry can't use the sign-in its secret holds.
+const notKept = "the sign-in the entry's secret holds has been removed or replaced"
 
 // token is an access token that works, as far as is known: the one held, or a
 // new one when it is about to end or is the one the server refused.
@@ -219,10 +246,10 @@ func (s *signedIn) token(ctx context.Context, refused string) (string, error) {
 	x := &s.b.signIns
 	for waited := false; ; waited = true {
 		x.mu.Lock()
-		e := x.held[s.name]
+		e := s.held()
 		if e == nil {
 			x.mu.Unlock()
-			return "", &signInError{"the sign-in has been removed"}
+			return "", &signInError{notKept}
 		}
 		now := s.b.o.Now()
 		usable := e.g.works() && e.g.Access != refused
@@ -278,12 +305,15 @@ func (s *signedIn) renew(ctx context.Context, refused string) error {
 	return s.b.withSignIn(ctx, s.h, s.name, func(g grant, found bool) error {
 		if !found {
 			s.b.signIns.forget(s.name)
-			return &signInError{"the sign-in has been removed"}
+			return &signInError{notKept}
+		}
+		if !s.is(g) {
+			return &signInError{notKept}
 		}
 		s.b.signIns.saw(g)
 		// What is held here is newer when the store couldn't be written.
 		s.b.signIns.mu.Lock()
-		if e := s.b.signIns.held[s.name]; e != nil && e.unsaved {
+		if e := s.held(); e != nil && e.unsaved {
 			g = e.g
 		}
 		s.b.signIns.mu.Unlock()
@@ -331,14 +361,14 @@ func (g *grant) took(t tokens, now time.Time) {
 func (s *signedIn) end(ctx context.Context, g grant, why string) error {
 	g.Ended, g.Access, g.Refresh, g.Expires = why, "", "", time.Time{}
 	_ = s.b.saveGrant(ctx, s.h, g, true)
-	s.b.noteProblem(ctx, s.h, s.name, why, nil)
+	s.noteProblem(ctx, why, nil)
 	return &signInError{why}
 }
 
 // rejected records that the server won't take the sign-in as it is, which its
 // authorization server hasn't said is over.
 func (s *signedIn) rejected(ctx context.Context, why string, wants []string) error {
-	s.b.noteProblem(ctx, s.h, s.name, why, wants)
+	s.noteProblem(ctx, why, wants)
 	return &signInError{why}
 }
 
@@ -346,7 +376,7 @@ func (s *signedIn) rejected(ctx context.Context, why string, wants []string) err
 func (s *signedIn) answered(ctx context.Context) {
 	x := &s.b.signIns
 	x.mu.Lock()
-	e := x.held[s.name]
+	e := s.held()
 	clear := e != nil && e.problem
 	if clear {
 		e.problem = false
@@ -354,9 +384,12 @@ func (s *signedIn) answered(ctx context.Context) {
 	x.mu.Unlock()
 	if clear {
 		_ = s.b.editRecord(ctx, s.h, s.name, func(r *signInRecord) bool {
-			had := r.Problem != ""
+			had := r.ID == s.id && r.Problem != ""
+			if !had {
+				return false
+			}
 			r.Problem, r.Wants = "", nil
-			return had
+			return true
 		})
 	}
 }
@@ -366,7 +399,7 @@ func (s *signedIn) hide(raw []byte) []byte {
 	x := &s.b.signIns
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if e := x.held[s.name]; e != nil {
+	if e := s.held(); e != nil {
 		for _, t := range []string{e.g.Access, e.g.Refresh} {
 			if len(t) >= 8 {
 				raw = bytes.ReplaceAll(raw, []byte(t), []byte("[redacted]"))
@@ -376,13 +409,16 @@ func (s *signedIn) hide(raw []byte) []byte {
 	return raw
 }
 
-func (b *Bridge) noteProblem(ctx context.Context, h SignInHost, name, why string, wants []string) {
-	b.signIns.mu.Lock()
-	if e := b.signIns.held[name]; e != nil {
+func (s *signedIn) noteProblem(ctx context.Context, why string, wants []string) {
+	s.b.signIns.mu.Lock()
+	if e := s.held(); e != nil {
 		e.problem = true
 	}
-	b.signIns.mu.Unlock()
-	_ = b.editRecord(context.WithoutCancel(ctx), h, name, func(r *signInRecord) bool {
+	s.b.signIns.mu.Unlock()
+	_ = s.b.editRecord(context.WithoutCancel(ctx), s.h, s.name, func(r *signInRecord) bool {
+		if r.ID != s.id {
+			return false
+		}
 		changed := r.Problem != why
 		r.Problem = why
 		for _, w := range wants {
@@ -498,10 +534,13 @@ func (b *Bridge) saveGrant(ctx context.Context, h SignInHost, g grant, renewed b
 	if err != nil && !renewed {
 		return err
 	}
+	if g.ID == "" {
+		return nil // nobody has completed it yet
+	}
 	b.signIns.saw(g)
 	if renewed {
 		b.signIns.mu.Lock()
-		if e := b.signIns.held[g.Name]; e != nil {
+		if e := b.signIns.held[g.ID]; e != nil {
 			e.unsaved, e.renewed = err != nil, b.o.Now()
 		}
 		b.signIns.mu.Unlock()
@@ -739,7 +778,7 @@ func (b *Bridge) CompleteSignIn(ctx context.Context, h SignInHost, in extension.
 		}
 		out = extension.SignIn{Name: in.Name, Kind: SignInServer, Service: g.URL, State: extension.SignInReady, At: now, By: p.By}
 		return b.recordSignIn(ctx, h, in.Name, func(r *signInRecord) {
-			r.URL, r.At, r.By, r.Pending, r.Problem, r.Wants = g.URL, now, p.By, time.Time{}, "", nil
+			r.URL, r.ID, r.At, r.By, r.Pending, r.Problem, r.Wants = g.URL, g.ID, now, p.By, time.Time{}, "", nil
 		})
 	})
 	if err != nil {
@@ -830,6 +869,7 @@ func (b *Bridge) TendSignIns(ctx context.Context, h SignInHost) error {
 	if generation == 0 {
 		return nil // nothing is known of the entries yet
 	}
+	b.signIns.keep(records)
 	uses := map[string]string{} // an entry's sign-in, as its secret names it now
 	known := true
 	for _, l := range b.looks() {
@@ -838,7 +878,7 @@ func (b *Bridge) TendSignIns(ctx context.Context, h SignInHost) error {
 		}
 		key := sessionKey(l.c.Scope, l.c.Entry)
 		values, err := h.Secrets(ctx, l.c.Scope, l.cfg.OAuthSecret)
-		if g, ok := parseGrant(values[l.cfg.OAuthSecret]); err == nil && ok {
+		if g, ok := parseGrant(values[l.cfg.OAuthSecret]); err == nil && ok && g.ID != "" && records[g.Name].ID == g.ID {
 			uses[key] = g.Name
 			continue
 		}
@@ -951,7 +991,7 @@ func (b *Bridge) entrySignIn(h Host, raw string, cfg Config) (string, error) {
 		return "", refuse("server_unavailable", "the bridge has nowhere to keep a sign-in renewed yet; try again")
 	}
 	g, ok := parseGrant(raw)
-	if !ok || g.ID == "" && g.Ended == "" {
+	if !ok || g.ID == "" {
 		return "", refuse(CodeSignIn, (&signInError{"the secret the entry's oauth_secret names holds no completed sign-in"}).Error())
 	}
 	if resourceOf(g.URL) != resourceOf(cfg.URL) {
@@ -963,9 +1003,10 @@ func (b *Bridge) entrySignIn(h Host, raw string, cfg Config) (string, error) {
 	return g.Name + "\x00" + g.ID, nil
 }
 
-// signedInTo is the connection's use of the sign-in resolve found.
-func (b *Bridge) signedInTo(h Host, resolved string) *signedIn {
-	name, _, _ := strings.Cut(resolved, "\x00")
+// signedInTo is the use a connection to url makes of the sign-in resolve
+// found.
+func (b *Bridge) signedInTo(h Host, resolved, url string) *signedIn {
+	name, id, _ := strings.Cut(resolved, "\x00")
 	host, _ := h.(SignInHost)
-	return &signedIn{b: b, h: host, name: name}
+	return &signedIn{b: b, h: host, name: name, id: id, url: url}
 }

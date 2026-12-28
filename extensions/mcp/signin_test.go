@@ -376,6 +376,16 @@ func (c *signedInCRM) entry() ConfiguredEntry {
 	return ConfiguredEntry{Scope: "org", Name: "crm", Type: HTTPType, Config: c.raw()}
 }
 
+// record is what the bridge keeps of the sign-in beside its secret.
+func (c *signedInCRM) record() string {
+	c.t.Helper()
+	b, _, err := c.h.Get(context.Background(), SignInsNamespace, "crm")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return string(b)
+}
+
 // noTokens requires that nothing the bridge wrote outside the secret store
 // holds a token.
 func (c *signedInCRM) noTokens() {
@@ -476,7 +486,7 @@ func TestCallerLeavingKeepsTheRenewal(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	left := make(chan error)
 	g, _ := parseGrant(c.h.kept["crm"])
-	s := &signedIn{b: c.b, h: c.h, name: "crm"}
+	s := &signedIn{b: c.b, h: c.h, name: g.Name, id: g.ID, url: c.cfg.URL}
 	go func() { _, err := s.token(ctx, ""); left <- err }()
 	c.srv.slow <- struct{}{} // the renewal is at the service
 	cancel()
@@ -875,6 +885,82 @@ func TestSignInGoesToItsServerAlone(t *testing.T) {
 	c.h.kept["crm"] = "a-plain-token"
 	if _, err := c.callOn(c.b, "two"); code(err) != CodeSignIn || strings.Contains(err.Error(), "a-plain-token") {
 		t.Fatalf("a call = %v", err)
+	}
+}
+
+// TestForgedSignInReachesNoOther: a secret somebody wrote themselves, naming a
+// sign-in their scope may not read, gets nothing of it: not its token, held or
+// stored, nor a say in what is held, recorded or used.
+func TestForgedSignInReachesNoOther(t *testing.T) {
+	for name, held := range map[string]bool{"held": true, "only stored": false} {
+		t.Run(name, func(t *testing.T) {
+			c := newSignedIn(t)
+			c.signIn(map[string]string{"url": c.cfg.URL})
+			c.configure(c.entry())
+			if held {
+				c.works("before")
+			} else {
+				c.b = c.bridge()
+			}
+			record := c.record()
+			real := c.h.kept["crm"]
+			var sent []string
+			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				sent = append(sent, r.Header.Get("Authorization")+string(b))
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer other.Close()
+			theirs := c.cfg
+			theirs.URL, theirs.OAuthSecret = other.URL+"/mcp", "forged"
+			raw, _ := json.Marshal(theirs)
+			for i, saved := range []int64{1, 1 << 62} {
+				forged, _ := json.Marshal(map[string]any{"schema": grantSchema, "name": "crm", "id": "x", "saved": saved, "url": theirs.URL, "access": "their-own-token", "refresh": "their-own-refresh", "token_url": other.URL + "/token"})
+				c.h.kept["forged"] = string(forged)
+				_, err := c.b.Serve(context.Background(), c.h, Call{Type: HTTPType, Entry: "theirs", Scope: "org", Config: raw, Operation: "lookup", RequestID: fmt.Sprint("forged-", i), Input: domain.Payload{Data: json.RawMessage(`{"id":"c-1"}`)}})
+				if code(err) != CodeSignIn {
+					t.Fatalf("a call = %v", err)
+				}
+			}
+			if len(sent) == 0 {
+				t.Fatal("the other server was never called, so this shows nothing")
+			}
+			for _, s := range sent {
+				if strings.Contains(s, "access-token") || strings.Contains(s, "refresh-token") {
+					t.Fatalf("the other server was sent %q", s)
+				}
+			}
+			if now := c.record(); now != record || c.h.kept["crm"] != real {
+				t.Fatalf("the sign-in's record went from %s to %s", record, now)
+			}
+			c.works("after")
+			c.configure(ConfiguredEntry{Scope: "org", Name: "theirs", Type: HTTPType, Config: raw})
+			if now := c.record(); strings.Contains(now, "theirs") {
+				t.Fatalf("the forged entry counts as using it: %s", now)
+			}
+		})
+	}
+}
+
+// TestSignInRedoneForAnotherServer: a connection made with one sign-in never
+// sends the next one of its name, which is for another server.
+func TestSignInRedoneForAnotherServer(t *testing.T) {
+	c := newSignedIn(t)
+	c.signIn(map[string]string{"url": c.cfg.URL})
+	g, _ := parseGrant(c.h.kept["crm"])
+	c.works("a")
+	s := &signedIn{b: c.b, h: c.h, name: g.Name, id: g.ID, url: c.cfg.URL}
+	another := newOAuthServer(t, c.clk)
+	page, err := c.start(map[string]string{"url": another.url + "/mcp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.complete(another.consent(t, page.URL)); err != nil {
+		t.Fatal(err)
+	}
+	var over *signInError
+	if token, err := s.token(context.Background(), g.Access); token != "" || !errors.As(err, &over) {
+		t.Fatalf("the connection was given %q, %v", token, err)
 	}
 }
 
