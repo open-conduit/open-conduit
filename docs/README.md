@@ -4,7 +4,7 @@ These documents are for people working on Open Conduit itself. To install and ru
 
 ## Building and checking
 
-Use Go 1.26.0 or later, Python 3.10+ and Make. [Toolchain](../CONTRIBUTING.md#toolchain) in CONTRIBUTING.md lists what each target needs, Node, GoReleaser and Docker included.
+Use Go 1.27.3 or later, Python 3.10+ and Make. [Toolchain](../CONTRIBUTING.md#toolchain) in CONTRIBUTING.md lists what each target needs, Node, GoReleaser and Docker included.
 
 - `make build` writes `bin/open-conduit` (the daemon and operator client) and `bin/os` (the toolbelt CLI that shell executions call).
 - `make config-deps` installs the isolated configuration schema checker into `.venv-contracts`. Run it once before `make check`.

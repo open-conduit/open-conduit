@@ -94,10 +94,26 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp, err = send()
 	}
 	if err != nil {
+		if req.Context().Err() == nil && !timedOut(err) && !errors.As(err, new(*net.DNSError)) {
+			err = &finalError{err}
+		}
 		return nil, err
 	}
 	t.setStatus(resp.StatusCode)
 	return resp, nil
+}
+
+// finalError is a connection failure the transport has already dealt with.
+// It has no Unwrap, so that an exporter doesn't recognise the cause as one to
+// retry: it would go on until the export's deadline and then report that in
+// place of the cause. classify reads the cause.
+type finalError struct{ cause error }
+
+func (e *finalError) Error() string { return e.cause.Error() }
+
+func timedOut(err error) bool {
+	var timeout net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout()
 }
 
 func (t *transport) setStatus(status int) {
@@ -123,13 +139,16 @@ func (t *transport) classify(err error) *failure {
 	status := t.status
 	t.mu.Unlock()
 	var (
-		timeout net.Error
-		dns     *net.DNSError
+		final *finalError
+		dns   *net.DNSError
 	)
+	if errors.As(err, &final) {
+		err = final.cause
+	}
 	switch {
 	case status >= 300:
 		return &failure{"export_status", fmt.Sprintf("the collector answered with status %d", status)}
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
+	case timedOut(err):
 		return &failure{"export_timeout", "the export timed out"}
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return &failure{"connection_refused", "the connection was refused"}

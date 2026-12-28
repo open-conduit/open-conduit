@@ -143,6 +143,15 @@ func TestFailureClasses(t *testing.T) {
 		requests int32
 	}{
 		"closed": {serve(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }), "connection_closed", "closed before", 2},
+		"reset": {serve(func(w http.ResponseWriter, _ *http.Request) {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				panic(err)
+			}
+			// Closing with nothing to linger for sends a reset.
+			_ = conn.(*net.TCPConn).SetLinger(0)
+			_ = conn.Close()
+		}), "connection_closed", "closed before", 2},
 		"status": {serve(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "secret-bearing collector detail", http.StatusUnauthorized)
 		}), "export_status", "status 401", 1},

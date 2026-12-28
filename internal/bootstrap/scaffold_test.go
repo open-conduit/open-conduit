@@ -186,8 +186,14 @@ func TestNewTSPackageRefuses(t *testing.T) {
 	}
 }
 
-// The scaffold's tool versions are the SDK's own, so a new package builds
-// with what the SDK is tested with.
+// caretMajor is the major version a caret range stays within.
+var caretMajor = regexp.MustCompile(`^\^[1-9]\d*\.`)
+
+// The scaffold's tools are the SDK's own major versions, so a new package
+// builds with what the SDK is tested with. Both are caret ranges and a new
+// package has no lockfile, so it installs the newest of that major whichever
+// minor the template names: a weekly minor update of the SDK's leaves the
+// template alone, and only a new major has to move it.
 func TestTSScaffoldMatchesSDK(t *testing.T) {
 	var sdk, tmpl struct {
 		DevDependencies map[string]string `json:"devDependencies"`
@@ -205,7 +211,8 @@ func TestTSScaffoldMatchesSDK(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dep := range []string{"typescript", "@types/node", "prettier"} {
-		if tmpl.DevDependencies[dep] != sdk.DevDependencies[dep] {
+		got, want := caretMajor.FindString(tmpl.DevDependencies[dep]), caretMajor.FindString(sdk.DevDependencies[dep])
+		if want == "" || got != want {
 			t.Errorf("%s: scaffold %q, SDK %q", dep, tmpl.DevDependencies[dep], sdk.DevDependencies[dep])
 		}
 	}
