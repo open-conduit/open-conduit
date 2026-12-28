@@ -174,6 +174,8 @@ func (s *Server) listSignIns(c *call) (int, *wireSignIns, error) {
 // forgetSignIn is refused while the active config reads the sign-in, as
 // removing any stored secret is. Taking the entry that used one
 // out of the config leaves it, for the next entry or for a person to forget.
+// Revoking waits on the service, so the config isn't held for it: one applied
+// in between finds the sign-in gone, as if it had been revoked there.
 func (s *Server) forgetSignIn(c *call, in *noBody) (int, *wireForgottenSignIn, error) {
 	if len(c.body) > 0 {
 		if err := c.decode(); err != nil {
@@ -193,8 +195,11 @@ func (s *Server) forgetSignIn(c *call, in *noBody) (int, *wireForgottenSignIn, e
 		if len(using) > 0 {
 			return &apiError{status: 409, code: "secret_in_use", message: "the active config refers to this sign-in; apply a config without those references first", details: using}
 		}
-		return signIns.Forget(c.ctx, name)
+		return nil
 	})
+	if err == nil {
+		err = signIns.Forget(c.ctx, name)
+	}
 	if errors.Is(err, storage.ErrNotFound) {
 		return 0, nil, noSignIn()
 	}

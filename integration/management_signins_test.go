@@ -55,6 +55,8 @@ type recordedSignIns struct {
 	started   extension.SignInStart
 	refs      map[string]string
 	forgotten []string
+	// forgetting, when set, runs while one is being forgotten.
+	forgetting func()
 }
 
 func (s *recordedSignIns) signIn(name string) extension.SignIn {
@@ -79,6 +81,9 @@ func (s *recordedSignIns) List(context.Context) ([]extension.SignIn, error) {
 
 func (s *recordedSignIns) Forget(_ context.Context, name string) error {
 	s.forgotten = append(s.forgotten, name)
+	if s.forgetting != nil {
+		s.forgetting()
+	}
 	return s.err
 }
 
@@ -154,6 +159,10 @@ func TestManagementSignIns(t *testing.T) {
 		t.Fatal("the extension forgot one in use")
 	}
 	h.applyText(managementConfig)
+	// A service slow to revoke one doesn't keep anybody from the config.
+	in.forgetting = func() {
+		h.applyText(strings.Replace(managementConfig, `"name": "Operations"`, `"name": "Operators"`, 1))
+	}
 	if err := admin.ForgetSignIn(ctx, "fixture-one"); err != nil || len(in.forgotten) != 1 {
 		t.Fatalf("forgotten: %v %v", in.forgotten, err)
 	}
@@ -242,6 +251,29 @@ func TestExtensionKeepsItsOwnSecrets(t *testing.T) {
 	}
 	if keptBy["crm"] != "mine" || keptBy["in-file"] != "" {
 		t.Errorf("kept by %v", keptBy)
+	}
+
+	// Once the keyring won't take a value it goes to the file, and the one
+	// before it leaves the keyring as soon as that can be written.
+	refuse := func(yes bool) {
+		h.keyring.mu.Lock()
+		defer h.keyring.mu.Unlock()
+		h.keyring.refuse = yes
+	}
+	for _, step := range []struct {
+		value         string
+		refuses, left bool
+	}{{"three", true, true}, {"four", false, false}} {
+		refuse(step.refuses)
+		if err := mine.KeepSecret(ctx, "crm", step.value); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := mine.KeptSecret(ctx, "crm"); err != nil || got != step.value {
+			t.Fatalf("kept %q %v, want %q", got, err, step.value)
+		}
+		if _, err := h.keyring.Get("open-conduit", "crm"); (err == nil) != step.left {
+			t.Fatalf("after %q, the keyring still has one: %v", step.value, err == nil)
+		}
 	}
 
 	// Dropped, the name is anybody's again; removed by an operator too.

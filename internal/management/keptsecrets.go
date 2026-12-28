@@ -105,6 +105,27 @@ func (w storedSecrets) index(ctx context.Context, key string, value []byte) erro
 	})
 }
 
+// leaveKeyring removes name from the keyring, if it was stored there.
+func (w storedSecrets) leaveKeyring(ctx context.Context, name string) error {
+	key := config.StoreKeyring + "/" + name
+	err := storage.View(ctx, w.store, w.now(), func(tx storage.Tx) error {
+		_, err := tx.Get(secretsNamespace, key)
+		return err
+	})
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := w.secrets.Remove(ctx, name, config.StoreKeyring); err != nil {
+		return err
+	}
+	return w.store.Transact(ctx, storage.Guard{Now: w.now()}, func(tx storage.Tx) error {
+		return tx.Delete(secretsNamespace, key)
+	})
+}
+
 // remove takes name out of every store that holds it, prior being where a
 // provider keeps it.
 func (w storedSecrets) remove(ctx context.Context, name string, prior *providerEntry) error {
@@ -271,7 +292,13 @@ func (o keeperOf) KeepSecret(ctx context.Context, name, value string) error {
 	}); err != nil {
 		return err
 	}
-	_, err = o.writer().put(ctx, name, value, "", "extension:"+o.ext)
+	stored, err := o.writer().put(ctx, name, value, "", "extension:"+o.ext)
+	if err == nil && stored.Store == config.StoreFile {
+		// A value that outgrew the keyring went to the file: the one before
+		// it isn't left behind. One that can't be removed now stays indexed,
+		// and goes at the next write or when the secret is dropped.
+		_ = o.writer().leaveKeyring(ctx, name)
+	}
 	if err != nil && claimed {
 		_ = o.k.Store.Transact(context.WithoutCancel(ctx), storage.Guard{Now: o.k.Now()}, func(tx storage.Tx) error {
 			return tx.Delete(secretsNamespace, keptPrefix+name)
