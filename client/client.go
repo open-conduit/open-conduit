@@ -1726,6 +1726,73 @@ func (c *Client) RunProbe(ctx context.Context, name string, r ProbeRequest) (out
 	return
 }
 
+// SignInRequest starts a sign-in: its kind in full (mcp.server), the kind's
+// arguments, the secrets those name, each a reference and never a value, and
+// where the service sends the browser back to.
+type SignInRequest struct {
+	Kind        string            `json:"kind"`
+	Args        map[string]string `json:"args,omitempty"`
+	Secrets     map[string]string `json:"secrets,omitempty"`
+	RedirectURI string            `json:"redirect_uri"`
+}
+
+// SignInPage is where the person signs in. The browser comes back to the
+// redirect address with State in its query's state, and only whoever started
+// the sign-in may complete it.
+type SignInPage struct {
+	Name      string    `json:"name"`
+	URL       string    `json:"url"`
+	State     string    `json:"state"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// SignIn is a sign-in an extension keeps, under the stored secret Name. State
+// is pending, signed_in or ended, when somebody has to sign in again and
+// Reason says why.
+type SignIn struct {
+	Name       string      `json:"name"`
+	Kind       string      `json:"kind"`
+	Service    string      `json:"service"`
+	State      string      `json:"state"`
+	Reason     string      `json:"reason,omitempty"`
+	SignedInAt *time.Time  `json:"signed_in_at,omitempty"`
+	SignedInBy string      `json:"signed_in_by,omitempty"`
+	Reference  string      `json:"reference"`
+	UsedBy     []SecretUse `json:"used_by"`
+}
+
+type SignIns struct {
+	SignIns []SignIn `json:"sign_ins"`
+}
+
+// StartSignIn begins a person's sign-in to an outside service for an extension
+// to act with, kept as the stored secret name. One of that name is signed in
+// to again. Every sign-in call needs admin.
+func (c *Client) StartSignIn(ctx context.Context, name string, r SignInRequest) (out SignInPage, err error) {
+	err = c.Do(ctx, "POST", "sign-ins/"+esc(name), nil, r, "", &out)
+	return
+}
+
+// CompleteSignIn passes on the query string the browser came back with.
+func (c *Client) CompleteSignIn(ctx context.Context, name, query string) (out SignIn, err error) {
+	err = c.Do(ctx, "POST", "sign-ins/"+esc(name)+"/complete", nil, struct {
+		Query string `json:"query"`
+	}{query}, "", &out)
+	return
+}
+
+// SignIns lists the sign-ins the extensions keep.
+func (c *Client) SignIns(ctx context.Context) (out SignIns, err error) {
+	err = c.Do(ctx, "GET", "sign-ins", nil, nil, "", &out)
+	return
+}
+
+// ForgetSignIn revokes a sign-in where its service allows that, and removes
+// it. It is refused while the active config reads it.
+func (c *Client) ForgetSignIn(ctx context.Context, name string) error {
+	return c.Do(ctx, "DELETE", "sign-ins/"+esc(name), nil, nil, "", nil)
+}
+
 // AttachSpec is the local command that attaches to a Work's session.
 type AttachSpec struct {
 	WorkID   string   `json:"work_id"`
@@ -2296,6 +2363,8 @@ type Secret struct {
 	// Removable says DELETE /secrets/{name} removes it: a name the store
 	// holds, not a reference the config makes to a value it never stored.
 	Removable bool `json:"removable"`
+	// KeptBy is the extension that keeps it itself, as part of a sign-in.
+	KeptBy string `json:"kept_by,omitempty"`
 }
 
 // SecretUse is one reference to a secret in the active config: the

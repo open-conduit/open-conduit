@@ -149,6 +149,15 @@ type Extension struct {
 	// extension.ChoiceProvider). Return an *extension.OperationError when
 	// the service refuses or can't be reached, never an empty list.
 	Choices func(ctx context.Context, h *Host, q extension.ChoiceQuery) (extension.ChoiceList, error)
+	// StartSignIn, CompleteSignIn, SignIns and ForgetSignIn serve the
+	// sign-ins the manifest declares (sign_ins; extension.SignInProvider,
+	// Extension.SignIn). Keep what a sign-in gave with Host.KeepSecret, and
+	// return an *extension.OperationError for a refusal the person should
+	// read.
+	StartSignIn    func(ctx context.Context, h *Host, s extension.SignInStart) (extension.SignInPage, error)
+	CompleteSignIn func(ctx context.Context, h *Host, r extension.SignInReturn) (extension.SignIn, error)
+	SignIns        func(ctx context.Context, h *Host) ([]extension.SignIn, error)
+	ForgetSignIn   func(ctx context.Context, h *Host, name string) error
 	// Providers are resource providers by declared type.
 	Providers map[string]extension.ResourceProvider
 	// Sandboxes are process sandbox providers by declared type (manifest

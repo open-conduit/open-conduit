@@ -120,6 +120,9 @@ type Options struct {
 	// extension.ProbeError, and one nobody offers storage.ErrNotFound.
 	// Optional.
 	Probe func(ctx context.Context, r ProbeRun) (extension.ProbeResult, error)
+	// SignIns runs the extensions' sign-ins (extension.SignInProvider), for
+	// an admin. Optional.
+	SignIns SignIns
 	// Actions returns the extension action providers of a scope by
 	// provider name (an extension entry or package). Optional.
 	Actions func(ctx context.Context, scope domain.ID) map[string]extension.ActionProvider
@@ -721,6 +724,10 @@ var routes = []route{
 	{"GET", []string{"addresses"}, targetList, false, false, respond((*Server).listAddresses)},
 	{"POST", []string{"addresses", "*", "reveal"}, targetDaemon, true, false, accept((*Server).revealAddress)},
 	{"POST", []string{"probes", "*"}, targetDaemon, true, false, accept((*Server).runProbe)},
+	{"GET", []string{"sign-ins"}, targetDaemon, false, false, respond((*Server).listSignIns)},
+	{"POST", []string{"sign-ins", "*"}, targetDaemon, true, false, accept((*Server).startSignIn)},
+	{"POST", []string{"sign-ins", "*", "complete"}, targetDaemon, true, false, accept((*Server).completeSignIn)},
+	{"DELETE", []string{"sign-ins", "*"}, targetDaemon, true, false, accept((*Server).forgetSignIn)},
 	{"GET", []string{"scopes", "*", "panels"}, targetScope, false, false, respond((*Server).listScopePanels)},
 	{"GET", []string{"scopes", "*", "extensions", "*", "*", "choices", "*"}, targetScope, false, false, respond((*Server).listChoices)},
 	{"GET", []string{"scopes", "*", "route", "samples"}, targetScope, false, false, respond((*Server).routeSamples)},
@@ -837,9 +844,10 @@ func APIRoutes() []APIRoute {
 		switch {
 		case rt.idem:
 			e.IdempotencyKey = "required"
-		case rt.pattern[0] == "secrets", rt.pattern[0] == "addresses":
+		case rt.pattern[0] == "secrets", rt.pattern[0] == "addresses", rt.pattern[0] == "sign-ins":
 			// Storing, removing or revealing a secret is idempotent by
-			// itself, and nothing about the request is kept for replay.
+			// itself, and nothing about the request is kept for replay. Nor
+			// is a sign-in's, which carries the code its tokens come from.
 		case rt.mutation:
 			e.IdempotencyKey = "optional"
 		}
@@ -883,8 +891,8 @@ func routePath(rt *route) string {
 // table, installing a release of the daemon's binary, asking for a backup
 // bundle, being shown a delivery address that may be secret, running a probe,
 // which may be given any secret to send where the caller says, erasing what a
-// Work holds, which can't be undone, and every secrets route, listing
-// included, need admin; every other control needs operate. Revoking another
+// Work holds, which can't be undone, and every secrets and sign-ins route,
+// listing included, need admin; every other control needs operate. Revoking another
 // operator's credential needs admin too, which revoke checks itself.
 //
 // query is the request's, nil for the route's own least role (the
@@ -893,7 +901,7 @@ func routePath(rt *route) string {
 // admin.
 func requiredRole(rt *route, parts []string, query url.Values) string {
 	path := strings.Join(rt.pattern, "/")
-	if path == "config/export" || path == "portability" || path == "audit" || path == "auth/operators" || path == "auth/issuers" || rt.pattern[0] == "secrets" {
+	if path == "config/export" || path == "portability" || path == "audit" || path == "auth/operators" || path == "auth/issuers" || rt.pattern[0] == "secrets" || rt.pattern[0] == "sign-ins" {
 		return RoleAdmin
 	}
 	if path == "doctor" && slices.Contains(query["check_secrets"], "true") {

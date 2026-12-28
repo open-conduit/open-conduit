@@ -1107,6 +1107,15 @@ Usage: open-conduit extension COMMAND [--config PATH]
                                   extension probe mcp.server url=https://mcp.example.com/mcp \
                                     bearer_secret=crm_token --secret crm_token=stored:crm_token
                                 lists the tools an MCP server offers, as an entry takes them
+  sign-in NAME [KIND] [ARG=VALUE …] [--secret NAME=REFERENCE …] [--port PORT]
+                                sign in to an outside service in your browser, for an extension to
+                                act with as you, and keep it as the stored secret NAME; needs admin
+                                  extension sign-in linear mcp.server url=https://mcp.linear.app/mcp
+                                signs in to an MCP server; extension sign-in linear does it again.
+                                --port fixes the port of the address the browser comes back to,
+                                http://127.0.0.1:PORT/callback, for a client registered with one
+  sign-ins                      list the sign-ins, and which have to be made again
+  sign-out NAME                 revoke a sign-in and forget it, unless the config uses it
   certify DIR [--json] [--report FILE]   run the conformance runner on a package
 Changes take effect at the next open-conduit serve.
 ```

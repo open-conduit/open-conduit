@@ -477,10 +477,7 @@ func (h *setupHost) OpenURL(url string) error {
 	if h.o.env.OpenURL != nil {
 		return h.o.env.OpenURL(url)
 	}
-	name := "xdg-open"
-	if goruntime.GOOS == "darwin" {
-		name = "open"
-	}
+	name := pageOpener()
 	if _, err := exec.LookPath(name); err != nil {
 		fmt.Fprintln(h.o.errOut, "No browser opener found: open the URL above yourself.")
 		return nil

@@ -63,6 +63,7 @@ var parity = map[string][]string{
 	"Host.Log":                      {"process:its stderr, which the host keeps as the extension's log"},
 	"Host.Secrets":                  {"method:secret.resolve"},
 	"Host.BindingSecrets":           {"method:secret.resolve"},
+	"Host.Kept":                     {"manifest:provides.sign_ins", "method:secret.keep", "method:secret.kept", "method:secret.drop"},
 	"Host.UnresolvedBindingSecrets": {"method:secret.unresolved"},
 	"Host.Report":                   {"method:check.run"},
 	"Host.Nudge":                    {"method:event.accept", "method:timer.arm"},

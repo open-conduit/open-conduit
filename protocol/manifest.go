@@ -346,6 +346,12 @@ type Provides struct {
 	// sessions (extension.SetupProbes), by their own names: the host lists
 	// each under "<name>.<probe>" and runs it through probe.serve.
 	Probes []ProbeInfo `json:"probes,omitempty"`
+	// SignIns are the kinds of sign-in the extension offers a person
+	// (extension.SignInProvider), by their own names: the host lists each
+	// under "<name>.<sign-in>", runs both halves through signin.start and
+	// signin.complete, and keeps what each gave the extension in the daemon's
+	// secret store, through secret.keep. The package runs while it keeps any.
+	SignIns []SignInDecl `json:"sign_ins,omitempty"`
 	// ExternalStores declare stores larger than coordination state (search
 	// indexes, big tables). Each is reached through a connection of the
 	// named type, so it is visible in config and never hidden in KV.
@@ -1550,6 +1556,20 @@ func (m Manifest) Validate() error {
 		}
 		probes[pr.Name] = true
 	}
+	signIns := map[string]bool{}
+	for _, d := range p.SignIns {
+		if !probeName.MatchString(d.Name) || signIns[d.Name] {
+			fail("sign-in %q must be a unique lower-case name of letters, digits and dashes", d.Name)
+		}
+		signIns[d.Name] = true
+		args := map[string]bool{}
+		for _, a := range d.Args {
+			if a.Name == "" || args[a.Name] || a.Connection {
+				fail("sign-in %q must name each argument once, and takes no connection", d.Name)
+			}
+			args[a.Name] = true
+		}
+	}
 	connections := map[string]bool{}
 	for _, c := range p.Connections {
 		connections[c.Type] = true
@@ -1693,6 +1713,7 @@ func (m Manifest) Enabled() []string {
 	set("segment_end", p.SegmentEnd)
 	set("work_erased", p.WorkErased)
 	set("probes", len(p.Probes) > 0)
+	set("sign_ins", len(p.SignIns) > 0)
 	var out []string
 	for _, method := range Methods {
 		if on[method.Provides] && (method.Permission == "" || m.Allows(method.Permission)) {

@@ -140,7 +140,12 @@ import {
   CredentialVerifyResult,
   SecretDeleteResult,
   SecretResolveParams,
+  SecretKeepParams,
+  SecretKeptParams,
   SecretUnresolvedParams,
+  SignIn,
+  SignInListResult,
+  SignInStartResult,
   SecretServeResult,
   SecretStoreResult,
   type SiteCommand,
@@ -260,6 +265,8 @@ export interface TestHostOptions {
     binding: string;
     secrets: { name: string; code: string }[];
   }[];
+  /** Stored secrets that are somebody else's, which Host.keepSecret is refused. */
+  takenSecrets?: string[];
   /** Seeded KV values. */
   kv?: { namespace: string; key: string; value: Value }[];
   /** The KV layout the host has recorded (default 0). */
@@ -575,6 +582,8 @@ export class TestHost {
   readonly #settleKeys = new Map<string, { work: string; event: string }>();
   readonly #cancelled = new Map<string, string>();
   /** The probe runs in progress through a connection or with secrets given, by grant: what secret.resolve may read under it. */
+  /** The secrets the extension keeps for itself now (Host.keepSecret), by name. */
+  readonly keptSecrets = new Map<string, string>();
   readonly #probeGrants = new Map<
     string,
     {
@@ -1420,6 +1429,55 @@ export class TestHost {
     } finally {
       this.#probeGrants.delete(grant);
     }
+  }
+
+  /** Starts a sign-in as the host does for a client of its API (signin.start). */
+  async startSignIn(
+    kind: string,
+    name: string,
+    o: {
+      args?: Record<string, string>;
+      secrets?: Record<string, string>;
+      redirect?: string;
+      caller?: { kind: string; id: string };
+    } = {},
+  ): Promise<SignInStartResult> {
+    return result(
+      SignInStartResult,
+      "signin.start",
+      await this.#conn.call("signin.start", {
+        kind,
+        name,
+        ...(o.args ? { args: o.args } : {}),
+        ...(o.secrets ? { secrets: o.secrets } : {}),
+        redirect: o.redirect ?? "https://app.example/back",
+        caller: o.caller ?? { kind: "operator", id: "local" },
+      }),
+    );
+  }
+
+  /** Hands a sign-in what the browser came back with (signin.complete). */
+  async completeSignIn(name: string, query: string): Promise<SignIn> {
+    return result(
+      SignIn,
+      "signin.complete",
+      await this.#conn.call("signin.complete", { name, query }),
+    );
+  }
+
+  /** The sign-ins the extension keeps (signin.list). */
+  async signIns(): Promise<SignIn[]> {
+    const out = result(
+      SignInListResult,
+      "signin.list",
+      await this.#conn.call("signin.list", {}),
+    );
+    return out.sign_ins ?? [];
+  }
+
+  /** Has the extension revoke and drop a sign-in (signin.forget). */
+  async forgetSignIn(name: string): Promise<void> {
+    await this.#conn.call("signin.forget", { name });
   }
 
   credentialVerifier(
@@ -2820,6 +2878,31 @@ export class TestHost {
           ),
         };
       }
+      case "secret.keep": {
+        const p = params(SecretKeepParams, raw);
+        if (this.#o.takenSecrets?.includes(p.name))
+          throw new ProtocolError(
+            Code.Conflict,
+            "the name is another stored secret's",
+          );
+        if (p.name === "" || p.value === "")
+          throw invalid("a kept secret has a name and a value");
+        this.keptSecrets.set(p.name, p.value);
+        return {};
+      }
+      case "secret.kept": {
+        const p = params(SecretKeptParams, raw);
+        const value = this.keptSecrets.get(p.name);
+        if (value === undefined)
+          throw new ProtocolError(
+            Code.NotFound,
+            "the extension keeps no secret of that name",
+          );
+        return { value };
+      }
+      case "secret.drop":
+        this.keptSecrets.delete(params(SecretKeptParams, raw).name);
+        return {};
       case "secret.unresolved": {
         const p = params(SecretUnresolvedParams, raw);
         if (!this.#scopes.has(p.scope_id))

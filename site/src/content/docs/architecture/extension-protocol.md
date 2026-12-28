@@ -74,6 +74,7 @@ The last column names fields of the manifest's `provides`.
 | Derived Events | | `event.accept` | `families` |
 | Artifacts | | `artifact.create`, `.write`, `.commit`, `.abort`, `.read` | always |
 | Secrets | | `secret.resolve`, `secret.unresolved` | always |
+| Sign-ins | `signin.start`, `signin.complete`, `signin.list`, `signin.forget` | `secret.keep`, `secret.kept`, `secret.drop` | `sign_ins` |
 | Tasks | `task.run` | `task.wake` | `tasks` |
 | Telemetry export | `telemetry.export` | | `exporters` |
 | Telemetry streams | `telemetry.metrics`, `telemetry.traces`, `telemetry.sink` | `telemetry.capture` | the permission of each name |
@@ -702,6 +703,24 @@ Probes are named in full, as `<name>.<probe>` for an extension's own (manifest `
   `probe.serve` then carries their names in `secrets`, and a `grant` that lets `secret.resolve` (`probe_grant`, with no `connection`) read them until the run ends.
 - A probe that fails answers its reason in `error`, cut to 300 bytes, and in `code` what kind of failure it is: `invalid_input`, `needs_input` (it needed an answer it can't ask for), `timeout`, `failed` or a code of the probe's own.
   `probe.serve` answers the same `code`, and none means `failed`.
+
+### Sign-ins
+
+A person can sign in to an outside service in their browser for an extension to act with.
+The manifest names each kind under `sign_ins`, with its arguments, and in full it is `<name>.<kind>`, such as `mcp.server`.
+
+- **The caller owns the browser.**
+  An operator with `admin` starts one through [the management API](../../reference/http-api/#sign-in-to-a-service) with the address to come back to.
+  `signin.start` answers the page to send the person to and the `state` that will come back with them, and `signin.complete` takes the query the browser returned with.
+  The CLI does this from a loopback address, and a web application from its own.
+- **What it gives is a secret the extension keeps.**
+  `secret.keep` stores or replaces a value in the daemon's secret store, `secret.kept` reads it as it is now, and `secret.drop` removes it.
+  A config reads it as `stored:NAME`, so `secret_refs` and `secret_names` say who may use it.
+- **A kept name is the extension's alone.**
+  The host refuses it a name already stored, and refuses any other extension the read, the replacement and the removal.
+  An operator can remove one but not write it.
+- **`signin.list`** answers from the extension's own records: each sign-in's name, service and state (`pending`, `signed_in` or `ended`), and who signed in and when.
+- **An extension that keeps a secret stays running**, whether or not the config uses it, so it can renew the sign-in and revoke it once nothing does.
 
 ### Gates
 

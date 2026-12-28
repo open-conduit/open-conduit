@@ -206,6 +206,15 @@ const extensionHelp = `Usage: open-conduit extension COMMAND [--config PATH]
                                   extension probe mcp.server url=https://mcp.example.com/mcp \
                                     bearer_secret=crm_token --secret crm_token=stored:crm_token
                                 lists the tools an MCP server offers, as an entry takes them
+  sign-in NAME [KIND] [ARG=VALUE …] [--secret NAME=REFERENCE …] [--port PORT]
+                                sign in to an outside service in your browser, for an extension to
+                                act with as you, and keep it as the stored secret NAME; needs admin
+                                  extension sign-in linear mcp.server url=https://mcp.linear.app/mcp
+                                signs in to an MCP server; extension sign-in linear does it again.
+                                --port fixes the port of the address the browser comes back to,
+                                http://127.0.0.1:PORT/callback, for a client registered with one
+  sign-ins                      list the sign-ins, and which have to be made again
+  sign-out NAME                 revoke a sign-in and forget it, unless the config uses it
   certify DIR [--json] [--report FILE]   run the conformance runner on a package
 Changes take effect at the next open-conduit serve.
 `
@@ -239,8 +248,15 @@ func (o *operator) extension(args []string) int {
 		return 1
 	}
 	sub := args[0]
-	if sub == "probe" {
+	switch sub {
+	case "probe":
 		return o.probe(args[1:])
+	case "sign-in":
+		return o.signIn(args[1:])
+	case "sign-ins":
+		return o.signIns(args[1:])
+	case "sign-out":
+		return o.signOut(args[1:])
 	}
 	rest, bools := boolFlags(args[1:], "json", "force")
 	f := newFlags(sub, "config", "report", "sha256", "signature", "allow", "dir", "module", "replace", "lang")
@@ -450,17 +466,8 @@ func (o *operator) probe(args []string) int {
 		return usageError(o.errOut, usage)
 	}
 	r := client.ProbeRequest{Args: map[string]string{}, Secrets: map[string]string{}, ScopeID: f.get("scope")}
-	for _, in := range []struct {
-		pairs []string
-		into  map[string]string
-	}{{pos[1:], r.Args}, {*given, r.Secrets}} {
-		for _, pair := range in.pairs {
-			k, v, ok := strings.Cut(pair, "=")
-			if _, twice := in.into[k]; !ok || k == "" || twice {
-				return usageError(o.errOut, usage)
-			}
-			in.into[k] = v
-		}
+	if !pairs(pos[1:], r.Args) || !pairs(*given, r.Secrets) {
+		return usageError(o.errOut, usage)
 	}
 	c, _, err := o.client()
 	if err != nil {

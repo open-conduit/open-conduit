@@ -128,6 +128,8 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return protocol.FromChoices(l), nil
+	case "signin.start", "signin.complete", "signin.list", "signin.forget":
+		return s.signIn(ctx, method, raw)
 	case "provider.acquire":
 		var p protocol.ProviderAcquireParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -158,6 +159,12 @@ func WithSecrets(scope domain.ID, values map[string]string) Option {
 	}
 }
 
+// WithTakenSecrets names stored secrets that are somebody else's, which the
+// host refuses to let the extension keep one under (Host.KeepSecret).
+func WithTakenSecrets(names ...string) Option {
+	return func(h *Host) { h.taken = append(h.taken, names...) }
+}
+
 // WithBindingSecrets sets the secret values a binding of the extension's
 // executor in scope selects (Host.BindingSecrets).
 func WithBindingSecrets(scope domain.ID, binding string, values map[string]string) Option {
@@ -279,10 +286,14 @@ type Host struct {
 	secrets     map[secretKey]map[string]string
 	resolves    []protocol.SecretResolveParams
 	unresolved  map[secretKey][]extension.UnresolvedSecret
-	sources     map[string]protocol.SourceDecl
-	webhooks    []string
-	writers     map[string]*writer
-	artifacts   []Artifact
+	// kept are the secrets the extension keeps for itself, and taken the
+	// names that are somebody else's.
+	kept      map[string]string
+	taken     []string
+	sources   map[string]protocol.SourceDecl
+	webhooks  []string
+	writers   map[string]*writer
+	artifacts []Artifact
 	// files are the files the caller holds (File), and reading those the
 	// calls in progress name, which artifact.read serves.
 	files        map[string]Artifact
@@ -336,7 +347,7 @@ func New(t testing.TB, ext *sdk.Extension, opts ...Option) *Host {
 		t.Fatalf("sdktest: manifest: %v", err)
 	}
 	h := &Host{t: t, ext: ext, clock: fixedClock{Start}, kvVersion: ext.Manifest.KVVersion,
-		eventByID: map[domain.ID]int{}, eventByDelivery: map[delivery]int{}, causal: map[domain.ID]causal{}, kv: map[string]map[string][]byte{}, secrets: map[secretKey]map[string]string{}, unresolved: map[secretKey][]extension.UnresolvedSecret{},
+		eventByID: map[domain.ID]int{}, eventByDelivery: map[delivery]int{}, causal: map[domain.ID]causal{}, kv: map[string]map[string][]byte{}, secrets: map[secretKey]map[string]string{}, unresolved: map[secretKey][]extension.UnresolvedSecret{}, kept: map[string]string{},
 		sources: map[string]protocol.SourceDecl{}, writers: map[string]*writer{}, files: map[string]Artifact{}, reading: map[string]int{}, enabled: map[string]bool{}, tunnels: map[string]chan<- string{}}
 	for _, m := range ext.Manifest.Enabled() {
 		h.enabled[m] = true
@@ -415,6 +426,57 @@ func (h *Host) Verify(ctx context.Context, typ, issuer string, config domain.Pay
 	var out protocol.CredentialVerifyResult
 	err := h.conn.Call(ctx, "credential.verify", protocol.CredentialVerifyParams{Type: typ, Issuer: issuer, Config: protocol.FromPayload(config), Token: token}, &out)
 	return out, err
+}
+
+// KeptSecrets are the secrets the extension keeps for itself now
+// (Host.KeepSecret). A secret of an entry that WithSecrets doesn't set
+// resolves to the one kept under its name, as if the scope's secret_refs read
+// it as stored:<name>.
+func (h *Host) KeptSecrets() map[string]string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return maps.Clone(h.kept)
+}
+
+// StartSignIn, CompleteSignIn, SignIns and ForgetSignIn run the extension's
+// sign-ins as the host does for a client of its API (signin.*).
+func (h *Host) StartSignIn(ctx context.Context, s extension.SignInStart) (extension.SignInPage, error) {
+	var out protocol.SignInStartResult
+	if err := h.conn.Call(ctx, "signin.start", protocol.SignInStartParams{Kind: s.Kind, Name: s.Name, Args: s.Args, Secrets: s.Secrets, Redirect: s.Redirect,
+		Caller: protocol.Caller{Kind: s.Caller.Kind, ID: s.Caller.ID}}, &out); err != nil {
+		return extension.SignInPage{}, err
+	}
+	p := extension.SignInPage{URL: out.URL, State: out.State, Expires: out.ExpiresAt}
+	return p, p.Validate()
+}
+
+func (h *Host) CompleteSignIn(ctx context.Context, r extension.SignInReturn) (extension.SignIn, error) {
+	var out protocol.SignIn
+	if err := h.conn.Call(ctx, "signin.complete", protocol.SignInCompleteParams{Name: r.Name, Query: r.Query}, &out); err != nil {
+		return extension.SignIn{}, err
+	}
+	s := out.Extension()
+	return s, s.Validate()
+}
+
+func (h *Host) SignIns(ctx context.Context) ([]extension.SignIn, error) {
+	var out protocol.SignInListResult
+	if err := h.conn.Call(ctx, "signin.list", struct{}{}, &out); err != nil {
+		return nil, err
+	}
+	var list []extension.SignIn
+	for _, w := range out.SignIns {
+		s := w.Extension()
+		if err := s.Validate(); err != nil {
+			return nil, err
+		}
+		list = append(list, s)
+	}
+	return list, nil
+}
+
+func (h *Host) ForgetSignIn(ctx context.Context, name string) error {
+	return h.conn.Call(ctx, "signin.forget", protocol.SignInForgetParams{Name: name}, nil)
 }
 
 // ServeSecret asks the extension's secret provider of scheme for the value
@@ -1211,9 +1273,42 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 		for _, n := range p.Names {
 			if v, ok := values[n]; ok {
 				out.Values[n] = v
+			} else if v, ok := h.kept[n]; ok && p.Connection == "" && p.Binding == "" {
+				out.Values[n] = v
 			}
 		}
 		return out, nil
+	case "secret.keep":
+		var p protocol.SecretKeepParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if slices.Contains(h.taken, p.Name) {
+			return nil, protocol.Errorf(protocol.CodeConflict, extension.ErrSecretTaken.Error())
+		}
+		if p.Name == "" || p.Value == "" {
+			return nil, invalid("a kept secret has a name and a value")
+		}
+		h.kept[p.Name] = p.Value
+		return struct{}{}, nil
+	case "secret.kept", "secret.drop":
+		var p protocol.SecretKeptParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if method == "secret.drop" {
+			delete(h.kept, p.Name)
+			return struct{}{}, nil
+		}
+		v, ok := h.kept[p.Name]
+		if !ok {
+			return nil, protocol.Errorf(protocol.CodeNotFound, "the extension keeps no secret of that name")
+		}
+		return protocol.SecretKeptResult{Value: v}, nil
 	case "secret.unresolved":
 		var p protocol.SecretUnresolvedParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

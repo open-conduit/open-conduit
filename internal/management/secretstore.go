@@ -117,6 +117,7 @@ type wireSecret struct {
 	// UsedBy is what each of ReferencedBy, in order, belongs to.
 	UsedBy    []wireSecretUse `json:"used_by"`
 	Removable bool            `json:"removable"`
+	KeptBy    string          `json:"kept_by,omitempty" doc:"The extension that keeps it itself, as part of a sign-in (GET /v1/sign-ins)."`
 }
 
 // wireSecretUse is one reference to a secret in the active config: the
@@ -167,12 +168,16 @@ func (s *Server) listSecrets(c *call) (int, *wireSecrets, error) {
 		found[key{config.StoreFile, n, ""}] = config.StoreFile + ":" + n
 	}
 	var keyring, provided []storage.Entry
+	var kept map[string]string
 	if err = s.read(c.ctx, func(tx storage.Tx) error {
 		var e error
 		if keyring, e = tx.List(secretsNamespace, config.StoreKeyring+"/"); e != nil {
 			return e
 		}
-		provided, e = tx.List(secretsNamespace, providerPrefix)
+		if provided, e = tx.List(secretsNamespace, providerPrefix); e != nil {
+			return e
+		}
+		kept, e = keptIn(tx)
 		return e
 	}); err != nil {
 		return 0, nil, err
@@ -242,6 +247,9 @@ func (s *Server) listSecrets(c *call) (int, *wireSecrets, error) {
 			w.ReferencedBy = []string{}
 		}
 		w.UsedBy = secretUses(snapshot, w.ReferencedBy)
+		if k.ref == "" || inProvider[k.name] == k {
+			w.KeptBy = kept[k.name]
+		}
 		if s.o.Resolver == nil {
 			w.Failure = "no_resolver"
 		} else if _, rerr := s.o.Resolver.Fresh().Resolve(c.ctx, ref); rerr != nil {
@@ -313,88 +321,21 @@ func (s *Server) putSecret(c *call, in *wirePutSecretRequest) (int, *wireStoredS
 		err = fail(422, "invalid_store", "store is keyring, file or a writable provider scheme, or omitted for the daemon's default")
 		return 0, nil, err
 	}
-	var def config.SecretStoreSettings
-	if snapshot, _ := s.o.Config.Current(); snapshot != nil {
-		def = snapshot.Settings.SecretStore
-	}
-	prior, err := storedEntry(c.ctx, s.o.Store, s.o.Now(), name)
+	kept, err := keptEntryOf(c.ctx, s.o.Store, s.o.Now(), name)
 	if err != nil {
 		return 0, nil, err
 	}
-	names, err := store.FileNames()
+	if kept != nil {
+		err = fail(409, "secret_kept", "the "+kept.Extension+" extension keeps this secret itself, as part of a sign-in; sign in again to replace it, or choose another name")
+		return 0, nil, err
+	}
+	out, err := s.storedSecrets(store).put(c.ctx, name, *in.Value, in.Store, c.who.actor())
+	in.Store = out.Store
+	c.note("store", out.Store)
 	if err != nil {
-		err = secretStoreError(err)
 		return 0, nil, err
 	}
-	// A secrets file the policy leaves out isn't read by stored:, so it
-	// shadows nothing.
-	inFile := slices.Contains(names, name) && store.Policy.AllowsStoredFrom(config.StoreFile)
-	target := in.Store
-	switch {
-	case target != "":
-	case inFile:
-		// The secrets file keeps a name it holds, wherever the default is.
-	case prior != nil:
-		target = prior.Scheme
-	default:
-		target = def.Scheme
-	}
-	var ref string
-	if target == "" || target == config.StoreKeyring || target == config.StoreFile {
-		if prior != nil && target != config.StoreFile {
-			err = fail(409, "secret_in_provider", prior.Scheme+" already holds this name; store it there (omit store), or remove it first")
-			return 0, nil, err
-		}
-		var fellBack bool
-		ref, fellBack, err = store.Set(c.ctx, name, *in.Value, target)
-		if err != nil {
-			err = secretStoreError(err)
-			return 0, nil, err
-		}
-		stored, _, _ := strings.Cut(ref, ":")
-		in.Store = stored
-		c.note("store", stored)
-		if stored == config.StoreKeyring {
-			b, _ := json.Marshal(keyringEntry{StoredAt: s.o.Now().UTC(), StoredBy: c.who.actor()})
-			if err = s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
-				return tx.Put(secretsNamespace, config.StoreKeyring+"/"+name, b)
-			}); err != nil {
-				return 0, nil, err
-			}
-		}
-		return 200, &wireStoredSecret{Name: name, Store: stored, Reference: ref, FellBack: fellBack}, nil
-	}
-	in.Store = target
-	c.note("store", target)
-	if prior != nil && prior.Scheme != target {
-		err = fail(409, "secret_in_provider", prior.Scheme+" already holds this name; store it there (omit store), or remove it first")
-		return 0, nil, err
-	}
-	if inFile {
-		err = fail(409, "secret_in_file", "the secrets file already holds this name, and stored:"+name+" would go on reading it; remove it first")
-		return 0, nil, err
-	}
-	var storeConfig json.RawMessage
-	if target == def.Scheme {
-		storeConfig = def.Config
-	}
-	if ref, err = store.Provide(c.ctx, target, name, *in.Value, storeConfig); err != nil {
-		err = secretStoreError(err)
-		return 0, nil, err
-	}
-	b, _ := json.Marshal(providerEntry{Scheme: target, Reference: ref, StoredAt: s.o.Now().UTC(), StoredBy: c.who.actor()})
-	if err = s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
-		return tx.Put(secretsNamespace, providerPrefix+name, b)
-	}); err != nil {
-		return 0, nil, err
-	}
-	// stored:NAME reads the provider only from here on.
-	if prior != nil {
-		store.Forget(name, prior.Reference)
-	} else {
-		store.Forget(name)
-	}
-	return 200, &wireStoredSecret{Name: name, Store: target, Reference: ref}, nil
+	return 200, out, nil
 }
 
 // deleteSecret is DELETE /secrets/{name}: remove the name from the keyring,
@@ -437,43 +378,7 @@ func (s *Server) deleteSecret(c *call, in *noBody) (int, *wireRemovedSecret, err
 		if len(using) > 0 {
 			return &apiError{status: 409, code: "secret_in_use", message: "the active config refers to this secret; apply a config without those references first", details: using}
 		}
-		indexed := false
-		if e := s.read(c.ctx, func(tx storage.Tx) error {
-			indexed = false
-			_, e := tx.Get(secretsNamespace, config.StoreKeyring+"/"+name)
-			if errors.Is(e, storage.ErrNotFound) {
-				return nil
-			}
-			indexed = e == nil
-			return e
-		}); e != nil {
-			return e
-		}
-		// A keyring this daemon cannot use holds nothing to remove, unless
-		// the API stored the name there.
-		if e := store.Remove(c.ctx, name, config.StoreKeyring); e != nil && indexed {
-			return secretStoreError(e)
-		}
-		if e := store.Remove(c.ctx, name, config.StoreFile); e != nil {
-			return secretStoreError(e)
-		}
-		if prior != nil {
-			if e := store.Unprovide(c.ctx, prior.Reference); e != nil {
-				return secretStoreError(e)
-			}
-		}
-		if e := s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
-			for _, key := range []string{config.StoreKeyring + "/" + name, providerPrefix + name} {
-				if e := tx.Delete(secretsNamespace, key); e != nil && !errors.Is(e, storage.ErrNotFound) {
-					return e
-				}
-			}
-			return nil
-		}); e != nil {
-			return e
-		}
-		store.Forget(name)
-		return nil
+		return s.storedSecrets(store).remove(c.ctx, name, prior)
 	})
 	if err != nil {
 		return 0, nil, err

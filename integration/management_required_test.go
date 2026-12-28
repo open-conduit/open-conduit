@@ -307,6 +307,18 @@ func TestManagementRequiredFields(t *testing.T) {
 			}}
 		},
 		func() requiredCase {
+			return requiredCase{op: "POST /v1/sign-ins/{id}", path: "/v1/sign-ins/crm", want: 200, sample: map[string]any{
+				"kind": "fixture.account", "args": map[string]any{"url": "https://x.example"}, "secrets": map[string]any{"client": "stored:fixture-one"},
+				"redirect_uri": "https://app.example/back",
+			}}
+		},
+		func() requiredCase {
+			return requiredCase{op: "POST /v1/sign-ins/{id}/complete", path: "/v1/sign-ins/crm/complete", want: 200, sample: map[string]any{"query": "code=c&state=s"}}
+		},
+		func() requiredCase {
+			return requiredCase{op: "DELETE /v1/sign-ins/{id}", path: "/v1/sign-ins/crm", want: 200, sample: map[string]any{}}
+		},
+		func() requiredCase {
 			return requiredCase{op: "POST /v1/releases/install", want: 200, sample: map[string]any{"version": "1.0.0"}}
 		},
 		func() requiredCase {
@@ -439,7 +451,7 @@ func workPath(id, rest string) string { return "/v1/work/" + url.PathEscape(id) 
 // optional part a body-taking route reaches: an action provider that
 // takes any input, a credential verifier type, a secret delivery address,
 // an attach, an attach container's removal, an executor that keeps something
-// between attempts, a probe, a drain and a stop on request.
+// between attempts, a probe, sign-ins, a drain and a stop on request.
 func requiredHarness(t *testing.T) (*managementHarness, *rawAPI) {
 	h := newManagementHarnessWith(t, requiredConfig, nil)
 	h.actions = map[string]extension.ActionProvider{"fixture": anyInputProvider{}}
@@ -453,6 +465,7 @@ func requiredHarness(t *testing.T) (*managementHarness, *rawAPI) {
 	h.probe = func(context.Context, management.ProbeRun) (extension.ProbeResult, error) {
 		return extension.ProbeResult{Output: map[string]any{"found": true}}, nil
 	}
+	h.signIns = &recordedSignIns{}
 	h.drain = &recordedDrain{}
 	h.stopIfQuiescent = func(ctx context.Context, inTx func(storage.Tx) error) (management.QuiescenceStop, error) {
 		return management.QuiescenceStop{Stopped: false}, nil

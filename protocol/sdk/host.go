@@ -571,6 +571,32 @@ func (h *Host) UnresolvedBindingSecrets(ctx context.Context, scope domain.ID, bi
 	return out.Extension(), nil
 }
 
+var _ extension.KeptSecrets = (*Host)(nil)
+
+// KeepSecret stores or replaces a secret the extension keeps for itself in
+// the daemon's secret store (manifest sign_ins; extension.KeptSecrets). A
+// name somebody else stored is refused as extension.ErrSecretTaken.
+func (h *Host) KeepSecret(ctx context.Context, name, value string) error {
+	err := h.conn.Call(ctx, "secret.keep", protocol.SecretKeepParams{Name: name, Value: value}, nil)
+	if protocol.ErrorCode(err) == protocol.CodeConflict {
+		return extension.ErrSecretTaken
+	}
+	return err
+}
+
+// KeptSecret reads one as it is now, storage.ErrNotFound for one the
+// extension doesn't keep.
+func (h *Host) KeptSecret(ctx context.Context, name string) (string, error) {
+	var out protocol.SecretKeptResult
+	err := h.conn.Call(ctx, "secret.kept", protocol.SecretKeptParams{Name: name}, &out)
+	return out.Value, err
+}
+
+// DropSecret removes one from the store.
+func (h *Host) DropSecret(ctx context.Context, name string) error {
+	return h.conn.Call(ctx, "secret.drop", protocol.SecretKeptParams{Name: name}, nil)
+}
+
 // Artifact writes an immutable artifact in acknowledged chunks.
 func (h *Host) Artifact(ctx context.Context, mediaType string, data []byte) (domain.ArtifactRef, error) {
 	var created protocol.ArtifactCreateResult
