@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -71,6 +72,10 @@ type Options struct {
 	// when nil; each call is bounded by its entry's timeout). The bridge
 	// uses a copy that never follows a redirect.
 	HTTPClient *http.Client
+	// Resolve looks up the name in a URL somebody gave the probe, and Dial
+	// reaches an address it checked (the system's when nil).
+	Resolve func(ctx context.Context, host string) ([]net.IP, error)
+	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Now stamps the marks of calls sent (time.Now when nil).
 	Now func() time.Time
 }
@@ -122,6 +127,14 @@ func New(o Options) *Bridge {
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	o.HTTPClient = client
+	if o.Resolve == nil {
+		o.Resolve = func(ctx context.Context, host string) ([]net.IP, error) {
+			return net.DefaultResolver.LookupIP(ctx, "ip", host)
+		}
+	}
+	if o.Dial == nil {
+		o.Dial = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
@@ -550,7 +563,7 @@ func (b *Bridge) start(ctx context.Context, h Host, c Call, cfg Config, secrets 
 	case StdioType:
 		t, err = b.launch(ctx, h, c, cfg, secrets)
 	case HTTPType:
-		t = b.remote(cfg, secrets)
+		t = remote(b.o.HTTPClient, cfg, secrets)
 	default:
 		err = refuse("undeclared", "unknown entry type")
 	}
@@ -635,7 +648,7 @@ func (b *Bridge) launch(ctx context.Context, h Host, c Call, cfg Config, secrets
 
 // remote is the transport to an mcp-http entry's server, with its headers
 // and the secrets its config sends.
-func (b *Bridge) remote(cfg Config, secrets map[string]string) transport {
+func remote(client *http.Client, cfg Config, secrets map[string]string) transport {
 	headers := http.Header{}
 	for k, v := range cfg.Headers {
 		headers.Set(k, v)
@@ -646,7 +659,7 @@ func (b *Bridge) remote(cfg Config, secrets map[string]string) transport {
 	if cfg.BearerSecret != "" {
 		headers.Set("Authorization", "Bearer "+secrets[cfg.BearerSecret])
 	}
-	return &httpTransport{url: cfg.URL, headers: headers, client: b.o.HTTPClient}
+	return &httpTransport{url: cfg.URL, headers: headers, client: client}
 }
 
 // text joins a result's text blocks, for an error a tool reported.

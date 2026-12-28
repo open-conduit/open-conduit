@@ -190,21 +190,8 @@ func Parse(typ string, raw json.RawMessage) (Config, error) {
 		if len(c.Command) > 0 || len(c.Env) > 0 || len(c.SecretEnv) > 0 {
 			return Config{}, configError("command", "command, env and secret_env are for mcp-stdio entries")
 		}
-		if err := checkURL(c.URL); err != nil {
+		if err := c.checkRemote(); err != nil {
 			return Config{}, err
-		}
-		for k := range c.Headers {
-			if !headerName.MatchString(k) || slices.Contains(reservedHeaders, strings.ToLower(k)) {
-				return Config{}, configError("headers", "a header name must be a valid name the transport doesn't set itself")
-			}
-		}
-		for k, v := range c.SecretHeaders {
-			if !headerName.MatchString(k) || slices.Contains(reservedHeaders, strings.ToLower(k)) || v == "" {
-				return Config{}, configError("secret_headers", "secret_headers maps a header name the transport doesn't set itself to a secret name")
-			}
-			if _, both := c.Headers[http.CanonicalHeaderKey(k)]; both {
-				return Config{}, configError("secret_headers", "a header is set by headers or secret_headers, not both")
-			}
 		}
 	default:
 		return Config{}, configError("", "unknown entry type "+typ)
@@ -316,6 +303,28 @@ func Parse(typ string, raw json.RawMessage) (Config, error) {
 	return c, nil
 }
 
+// checkRemote checks how an mcp-http entry reaches its server: its URL and
+// the headers it is sent.
+func (c Config) checkRemote() error {
+	if err := checkURL(c.URL); err != nil {
+		return err
+	}
+	for k := range c.Headers {
+		if !headerName.MatchString(k) || slices.Contains(reservedHeaders, strings.ToLower(k)) {
+			return configError("headers", "a header name must be a valid name the transport doesn't set itself")
+		}
+	}
+	for k, v := range c.SecretHeaders {
+		if !headerName.MatchString(k) || slices.Contains(reservedHeaders, strings.ToLower(k)) || v == "" {
+			return configError("secret_headers", "secret_headers maps a header name the transport doesn't set itself to a secret name")
+		}
+		if _, both := c.Headers[http.CanonicalHeaderKey(k)]; both {
+			return configError("secret_headers", "a header is set by headers or secret_headers, not both")
+		}
+	}
+	return nil
+}
+
 // checkURL takes an https URL, or http to a loopback host: a server
 // that is sent the entry's secrets is reached privately.
 func checkURL(raw string) error {
@@ -327,12 +336,18 @@ func checkURL(raw string) error {
 	case "https":
 		return nil
 	case "http":
-		host := u.Hostname()
-		if ip := net.ParseIP(host); host == "localhost" || ip != nil && ip.IsLoopback() {
+		if loopbackHost(u.Hostname()) {
 			return nil
 		}
 	}
 	return configError("url", "url must be https (http only to a loopback address)")
+}
+
+// loopbackHost reports whether a URL's host is this machine by name or
+// address, whatever a resolver says.
+func loopbackHost(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }
 
 func validSchema(raw json.RawMessage) bool {

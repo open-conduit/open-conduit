@@ -55,6 +55,30 @@ If the description or schema has changed, or the tool has gone, the call is refu
 It stays refused until the operator reviews the change and applies the new text.
 Listing each time costs one round trip, and catches a change whether or not the server announces it.
 
+A call finds a change only once an agent makes it, so the bridge also looks by itself:
+
+- **While the daemon runs**, it lists each remote server's tools and events within the hour, and when the config changes, and doctor's `mcp-tools` check reports what it last saw.
+  A local server is looked at only while it is running anyway.
+  A stopped daemon isn't started to look.
+- **`open-conduit doctor --check-secrets`** asks every server now, starting the local ones (`mcp-tools-drift`).
+
+Both fail when a tool or event an entry takes has been reworded or removed, and only mention what a server has added.
+
+## Listing a server
+
+The `mcp.server` [probe](../extension-protocol/#setup-probes) lists what a server offers, as an entry's `tools` and `events` take it, before any entry names it ([how to use it](../../guides/mcp-servers/#list-what-a-remote-server-offers)).
+For an applied entry it also says what has changed since it was approved.
+
+- **A typed URL reaches only public addresses.**
+  Every address its name resolves to is checked, one that is loopback, link-local, private or shared refuses it, and the addresses dialled are those checked.
+  A URL that names this machine (`localhost` or a loopback address) reaches only loopback.
+  An applied entry's server is reached as its calls reach it, since an operator approved that URL.
+- **No redirect is followed**, so none can lead past that check or take a secret with it.
+- **Only an operator's own run can give it a secret.**
+  A setup session's agent chooses the URL, so it can list a server that takes no credential, or an applied entry's.
+- **The secret isn't in the answer.**
+  A list that repeats the secret the server was sent is refused.
+
 ## Retries
 
 The toolbelt can't make another system idempotent, so each tool declares whether a call may be sent twice.
