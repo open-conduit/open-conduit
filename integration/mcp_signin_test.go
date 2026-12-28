@@ -186,7 +186,8 @@ func TestMCPSignInThroughTheDaemon(t *testing.T) {
 		cmd := exec.CommandContext(cctx, daemonBinary(t), append([]string{"--data-dir", d.state, "extension", "sign-in", name}, args...)...)
 		// With no PATH, it finds no browser to open.
 		cmd.Env = append(os.Environ(), "PATH=/nonexistent")
-		cmd.Stdout = &shown
+		var stdout bytes.Buffer
+		cmd.Stdout = &stdout
 		stderr, err := cmd.StderrPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -207,7 +208,9 @@ func TestMCPSignInThroughTheDaemon(t *testing.T) {
 				}()
 			}
 		}
-		if err := cmd.Wait(); err != nil {
+		err = cmd.Wait()
+		shown.Write(stdout.Bytes())
+		if err != nil {
 			t.Fatalf("sign-in: %v\n%s", err, shown.String())
 		}
 	}
