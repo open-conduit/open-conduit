@@ -55,7 +55,8 @@ func TestMain(m *testing.M) {
 //
 // It says it has started, saves the message in the conversation and says that
 // too, makes a tool call, and ends with "done" and, when it was given a schema,
-// the state FAKE_STATE (default review) with the handoff "note N" and, when the
+// the state FAKE_STATE (default review) with the handoff "note N" (none with
+// FAKE_NO_NOTE) and, when the
 // schema asks for one, FAKE_RESULT as the result. The tidy
 // file, when there is one, is run before that, the run directory in $RUN and the
 // turn in $n. FAKE_DENIED is an action the turn ends at because nobody
@@ -81,6 +82,7 @@ n=1; while [ -e "$d/call-$n" ]; do n=$((n+1)); done
 printf '%s\n' "$@" > "$d/call-$n"
 cat > "$d/stdin-$n"
 env > "$d/env-$n"
+note="note $n"; [ -z "$FAKE_NO_NOTE" ] || note=
 resume=0; structured=0; result=; RUN=; prev=
 conv=$(cat "$d/conversation" 2>/dev/null || echo conversation-1)
 for a in "$@"; do
@@ -131,7 +133,7 @@ last="\"input_tokens\":$(($1-$2)),\"output_tokens\":$3,\"cache_read_tokens\":$2"
 [ ! -e "$d/context" ] || last="\"input_tokens\":$(cat "$d/context"),\"output_tokens\":0,\"cache_read_tokens\":0"
 step '"step_index":'"$n"2',"state":"DONE","step_type":"agent_response","text_delta":"done","usage":{'"$last"'}'
 extra=
-[ $structured = 0 ] || extra=',"structured_output":{"state":"'"${FAKE_STATE:-review}"'","summary":"turn '$n'","handoff":"note '$n'","report":""'"$result"'}'
+[ $structured = 0 ] || extra=',"structured_output":{"state":"'"${FAKE_STATE:-review}"'","summary":"turn '$n'","handoff":"'"$note"'","report":""'"$result"'}'
 [ -z "$FAKE_DENIED" ] || extra=',"denied_actions":[{"action":"'"$FAKE_DENIED"'","display_name":"Run it"}]'
 printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"done"%s,"usage":{"input_tokens":%s,"output_tokens":%s,"cache_read_tokens":%s}}}\n' "$conv" "$extra" $((in-cached)) $out $cached
 `
@@ -373,6 +375,36 @@ func TestColdConversationHandsOff(t *testing.T) {
 	clock = clock.Add(2 * time.Hour)
 	if turn(4) != "" || resumes(f.read("call-4")) != "conversation-2" {
 		t.Fatalf("cold_turns: resume didn't resume:\n%s", f.read("call-4"))
+	}
+}
+
+// TestColdConversationWithoutANote (#1986): a cold conversation whose last turn left no note is
+// left for a new one if that turn left nothing pending, and resumed otherwise.
+func TestColdConversationWithoutANote(t *testing.T) {
+	for state, want := range map[string]string{"finished": "cold", "done": "cold", "review": ""} {
+		t.Run(state, func(t *testing.T) {
+			f := newFixture(t)
+			clock := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+			f.clock = &clock
+			e := f.executor()
+			cfg := f.config(nil, map[string]string{"FAKE_STATE": state, "FAKE_NO_NOTE": "1"})
+			run(t, e, request("work-daily", "exec-daily-1", cfg))
+			clock = clock.Add(24 * time.Hour)
+			res := run(t, e, request("work-daily", "exec-daily-2", cfg))
+			var x struct {
+				HandoffReason string `json:"handoff_reason"`
+			}
+			if err := json.Unmarshal(res.Outcome.Data.Data, &x); err != nil {
+				t.Fatal(err)
+			}
+			if x.HandoffReason != want {
+				t.Fatalf("handoff reason %q, want %q", x.HandoffReason, want)
+			}
+			const note = "42 handoff\n\n## Handoff from your last session\n\n(Your last session finished what it had to do and left no note.)\n\n## Since your last turn"
+			if in := f.read("stdin-2"); strings.Contains(in, note) != (want != "") {
+				t.Fatalf("prompt:\n%s", in)
+			}
+		})
 	}
 }
 
@@ -731,10 +763,10 @@ func TestTurnsOnTheWorksConversation(t *testing.T) {
 		t.Fatalf("second message:\n%s", in)
 	}
 
-	// A finished status completes the Work. Without plugin_dir the playbook
+	// A finished status completes a Work. Without plugin_dir the playbook
 	// comes from the host's directory.
 	finished := f.config(map[string]any{"playbook": "work-issue"}, map[string]string{"FAKE_STATE": "finished"})
-	r := request("work-1", "exec-3", finished)
+	r := request("work-3", "exec-3", finished)
 	r.Context.PlaybookDir = plugin
 	if res = run(t, e, r); res.Outcome.Kind != domain.OutcomeCompleted {
 		t.Fatalf("finished: %+v", res.Outcome)

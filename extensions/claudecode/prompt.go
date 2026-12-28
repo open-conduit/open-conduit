@@ -54,10 +54,17 @@ const (
 	kindHandoff turnKind = "handoff"
 )
 
+// noNote stands in for the note of a session whose last turn left nothing
+// pending, and no note.
+const noNote = "(Your last session finished what it had to do and left no note.)"
+
 // body composes the args and body of a turn.
 func body(kind turnKind, args, note string, events string) (string, string) {
 	switch kind {
 	case kindHandoff:
+		if strings.TrimSpace(note) == "" {
+			note = noNote
+		}
 		return strings.TrimSpace(args + " handoff"), "## Handoff from your last session\n\n" + strings.TrimSpace(note) + "\n\n## Since your last turn\n\n" + events
 	case kindStart:
 		if events == "" {

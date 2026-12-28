@@ -29,11 +29,12 @@ import (
 // keeps it, and ends with a result whose totals are cumulative for the session
 // (0.50 USD and, by default, 10 uncached input, 5 output, 100 cache-read and 3
 // cache-write tokens per turn so far; FAKE_USAGE sets the four). The mode file
-// selects review, finished, limit, ratelimit, credit, badkey, overloaded, down, timeout, cut, error or wait (block until released);
+// selects review, finished, done, limit, ratelimit, credit, badkey, overloaded, down, timeout, cut, error or wait (block until released);
 // the tidy file, when there is one, is run before the turn ends; FAKE_PLAN is a
 // line it says before any turn ends;
 // the context file, the context its last main-thread call reports (1000 by
-// default); the system file is what it was told to add to its system prompt.
+// default); the system file is what it was told to add to its system prompt. With
+// a nonote file, a turn's status has no handoff note.
 const fakeClaude = `#!/bin/sh
 [ "$1" = --version ] && { echo "9.9.9 (Claude Code)"; exit 0; }
 session=""; resume=0; mcp=""; model=""; tools="-"; strict=0; system=/dev/null
@@ -114,14 +115,15 @@ case "$mode" in
     echo '{"type":"result","subtype":"success","is_error":true,"api_error":"connection_failed","api_error_status":null,"num_turns":1,"total_cost_usd":0,"session_id":"'"$session"'","result":"API Error: Connection dropped (ECONNRESET)"}'
     exit 1 ;;
   badkey) refuse 401 authentication_failed 'Invalid API key · Fix external API key' ;;
-  finished) state=finished ;;
+  finished|done) state=$mode ;;
   *) state=review ;;
 esac
 ctx=$(cat "$f/context" 2>/dev/null || echo 1000)
 echo '{"type":"assistant","parent_tool_use_id":"toolu_sub","message":{"content":[],"usage":{"input_tokens":1,"cache_read_input_tokens":999999,"output_tokens":1}}}'
 echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","name":"Bash"},{"type":"tool_use","name":"Read"}],"usage":{"input_tokens":2,"cache_read_input_tokens":'"$((ctx-12))"',"cache_creation_input_tokens":5,"output_tokens":5}}}'
 set -- ${FAKE_USAGE:-10 5 100 3}
-printf '{"type":"result","subtype":"success","is_error":false,"result":"all done","session_id":"%s","num_turns":2,"total_cost_usd":%s.%02d,"structured_output":{"state":"%s","summary":"turn %s","handoff":"note %s"},"modelUsage":{"claude-x":{"inputTokens":%s,"outputTokens":%s,"cacheReadInputTokens":%s,"cacheCreationInputTokens":%s}}}\n' "$session" $((cost/100)) $((cost%100)) "$state" "$turns" "$turns" $((turns*$1)) $((turns*$2)) $((turns*$3)) $((turns*$4))
+note="note $turns"; [ -e "$f/nonote" ] && note=
+printf '{"type":"result","subtype":"success","is_error":false,"result":"all done","session_id":"%s","num_turns":2,"total_cost_usd":%s.%02d,"structured_output":{"state":"%s","summary":"turn %s","handoff":"%s"},"modelUsage":{"claude-x":{"inputTokens":%s,"outputTokens":%s,"cacheReadInputTokens":%s,"cacheCreationInputTokens":%s}}}\n' "$session" $((cost/100)) $((cost%100)) "$state" "$turns" "$note" $((turns*$1)) $((turns*$2)) $((turns*$3)) $((turns*$4))
 `
 
 // memStore is a small serializable public-contract store: namespaced KV plus

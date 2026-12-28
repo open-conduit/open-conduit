@@ -403,6 +403,8 @@ type sessionUsage struct {
 	// Model is the one codex last said a turn runs on, at ModelAt.
 	Model   string
 	ModelAt time.Time
+	// Compactions counts the times codex has compacted the thread.
+	Compactions int
 }
 
 // model is the one a turn that started then ran on, "" when codex didn't say: a
@@ -551,6 +553,15 @@ func threadUsage(home, thread string) (u sessionUsage) {
 				u.Model, u.ModelAt = ev.Payload.Model, ev.Timestamp
 			}
 			continue
+		}
+		if bytes.Contains(line, []byte(`"compacted"`)) {
+			var ev struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(line, &ev) == nil && ev.Type == "compacted" {
+				u.Compactions++
+				continue
+			}
 		}
 		if !bytes.Contains(line, []byte(`"token_count"`)) {
 			continue

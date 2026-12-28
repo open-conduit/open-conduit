@@ -61,7 +61,9 @@ type record struct {
 	// Turns counts turns that ended with a status.
 	Turns int `json:"turns"`
 	// Handoff is the last turn's note to a fresh session.
-	Handoff     string     `json:"handoff,omitempty"`
+	Handoff string `json:"handoff,omitempty"`
+	// LastState is the status the last turn ended with, empty when it ended
+	// without one or someone has attached to the session since.
 	LastState   string     `json:"last_state,omitempty"`
 	LastEndedAt *time.Time `json:"last_ended_at,omitempty"`
 	// LastContext is the session's context, in tokens, when its last turn
@@ -87,6 +89,9 @@ type record struct {
 	Taken []domain.Event `json:"taken,omitempty"`
 	// Playbook is the playbook a session is known to have, nil when none is.
 	Playbook *heldPlaybook `json:"playbook,omitempty"`
+	// Additions are the project's additions to it that a session has, in the
+	// message of a turn since it was last compacted, nil when none are known.
+	Additions *heldPlaybook `json:"additions,omitempty"`
 }
 
 // heldPlaybook is a playbook a session has: its system prompt was recorded with
@@ -96,7 +101,8 @@ type record struct {
 // whichever happened.
 type heldPlaybook struct {
 	Session string `json:"session"`
-	// Digest is of the system prompt's text (systemPlaybook).
+	// Digest is of the system prompt's text (systemPlaybook), or of the
+	// additions' (projectAdditions).
 	Digest string `json:"digest"`
 }
 
@@ -107,6 +113,12 @@ func (rec record) has(d decision, digest string) bool {
 		return false
 	}
 	return !d.Resume || rec.Playbook != nil && *rec.Playbook == heldPlaybook{Session: d.Session, Digest: digest}
+}
+
+// hasAdditions says that a turn needn't be given the project's additions of that
+// digest: the session it resumes is known to have them.
+func (rec record) hasAdditions(d decision, digest string) bool {
+	return d.Resume && rec.Additions != nil && *rec.Additions == heldPlaybook{Session: d.Session, Digest: digest}
 }
 
 // writer orders the segments that record a Work's turns: by attempt, then by
@@ -277,7 +289,9 @@ type decision struct {
 // resumes it. A session that never got as far as being written always starts
 // afresh from the note, and one a usage limit or an outage stopped partway
 // through a turn is resumed however large or cold it is: the note is from before
-// that turn.
+// that turn. One that left no note is resumed as well, unless its last turn
+// left nothing pending: a daily job that never has anything to pass on would
+// otherwise pay for every day before it, for ever (#1986).
 func (e *Executor) decide(rec record, cfg Config, now time.Time, exists func(string) bool) decision {
 	if p := rec.Pending; p != nil && p.Session != "" {
 		return decision{Session: p.Session, Resume: exists(p.Session), Kind: p.Kind, Reason: p.Reason, Reused: true}
@@ -292,7 +306,7 @@ func (e *Executor) decide(rec record, cfg Config, now time.Time, exists func(str
 	}
 	d.Resume = exists(d.Session)
 	switch {
-	case rec.Turns == 0 || strings.TrimSpace(rec.Handoff) == "":
+	case rec.Turns == 0 || strings.TrimSpace(rec.Handoff) == "" && !settled(rec.LastState):
 	case !d.Resume:
 		d.Reason = handoffMissing
 	case rec.Limited:
@@ -310,6 +324,9 @@ func (e *Executor) decide(rec record, cfg Config, now time.Time, exists func(str
 	}
 	return d
 }
+
+// settled reports whether a turn that ended in state left nothing pending.
+func settled(state string) bool { return state == StateDone || state == StateFinished }
 
 // beginTurn records a decision before launch.
 func beginTurn(rec *record, d decision, execution domain.ID, segment string, now time.Time, attach attachInfo) {
@@ -349,6 +366,7 @@ func finishTurn(rec *record, segment string, p parsed, now time.Time) turnEnd {
 	rec.LastEndedAt = &now
 	rec.LastContext = p.Context
 	rec.Limited = p.Limited || p.Refusal == modelprovider.Unavailable
+	rec.LastState = ""
 	if p.OK {
 		rec.Turns++
 		if p.Status != nil {
@@ -441,9 +459,10 @@ var ErrNoSession = fmt.Errorf("claude code: no session for this work: %w", exten
 
 // Attach implements extension.AttachExecutor: an interactive `claude
 // --resume` on the Work's session, for an operator to attach to. It clears
-// the handoff note, so the next turn resumes the session even when it is
-// cold, since what the operator did in it is not in the note, and forgets that
-// the session has its playbook, which compacting it there would lose.
+// the handoff note and the last turn's status, so the next turn resumes the
+// session even when it is cold, since what the operator did in it is in
+// neither, and forgets that the session has its playbook and the project's
+// additions, which compacting it there would lose.
 func (e *Executor) Attach(ctx context.Context, work domain.ID) (extension.AttachSpec, error) {
 	var spec extension.AttachSpec
 	err := e.o.Store.Transact(ctx, storage.Guard{Now: e.o.Now()}, func(tx storage.Tx) error {
@@ -468,7 +487,7 @@ func (e *Executor) Attach(ctx context.Context, work domain.ID) (extension.Attach
 			spec.Argv = append(spec.Argv, "--plugin-dir", a.PluginDir)
 		}
 		spec.Dir = a.Dir
-		rec.Handoff, rec.Playbook = "", nil
+		rec.Handoff, rec.LastState, rec.Playbook, rec.Additions = "", "", nil, nil
 		return putJSON(tx, e.o.Namespace, workKey(work), rec)
 	})
 	if err != nil {

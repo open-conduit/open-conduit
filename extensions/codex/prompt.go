@@ -2,6 +2,8 @@ package codex
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -32,6 +34,10 @@ const (
 	handoffMissing = "missing"
 )
 
+// noNote stands in for the note of a session whose last turn left nothing
+// pending, and no note.
+const noNote = "(Your last session finished what it had to do and left no note.)"
+
 // body composes the arguments and body of a turn, as Claude Code's do, so
 // a playbook reads the same message whichever agent runs it. A handoff
 // turn starts a new thread on the last turn's note.
@@ -43,6 +49,9 @@ func body(kind turnKind, args, note, events string) (string, string) {
 		}
 		return args, "## Already waiting\n\n" + events
 	case kindHandoff:
+		if strings.TrimSpace(note) == "" {
+			note = noNote
+		}
 		return strings.TrimSpace(args + " handoff"), "## Handoff from your last session\n\n" + strings.TrimSpace(note) + "\n\n## Since your last turn\n\n" + events
 	}
 	return strings.TrimSpace(args + " events"), "## Since your last turn\n\n" + events
@@ -65,7 +74,8 @@ func cutOffNote(taken, inputs []domain.Event) string {
 
 // prompt is the turn's message. Codex has no plugin skills to start a
 // turn on, so the playbook's own text comes first, then its arguments,
-// exactly where a skill invocation would put them, then the body.
+// exactly where a skill invocation would put them, then the body. A thread is
+// given it once (heldText); after that a turn has only its arguments and body.
 func prompt(playbookText, args, body string) string {
 	if playbookText == "" {
 		return strings.TrimSpace(args + "\n\n" + body)
@@ -111,6 +121,15 @@ func readPlaybook(pluginDir, playbook string) (string, error) {
 		return "", err
 	}
 	return stripFrontmatter(string(data)), nil
+}
+
+// textDigest identifies a text a thread was given (heldText), "" for none.
+func textDigest(text string) string {
+	if text == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
 }
 
 func stripFrontmatter(text string) string {

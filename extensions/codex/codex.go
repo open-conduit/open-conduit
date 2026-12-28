@@ -245,6 +245,8 @@ type turnRecord struct {
 	// Model the binding's own model, "" for Codex's default.
 	Billing string `json:"billing,omitempty"`
 	Model   string `json:"model,omitempty"`
+	// Held is what the thread has once it has the turn's message.
+	Held heldText `json:"held,omitzero"`
 }
 
 // workspaceRecord is the acquired resource's opaque lease reference and
@@ -431,12 +433,20 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	home := codexHome(env)
 	thread, kind, reason := rec.next(cfg, e.o.Now(), func(id string) bool { return sessionFiled(home, id) })
 	var total Tokens
+	// has is what the thread still has of what it was given. Only codex's file
+	// for the session says whether it has been compacted since.
+	var has, holds heldText
 	if thread != "" {
+		said := threadUsage(home, thread)
+		holds.Compactions = said.Compactions
+		if rec.Held.Compactions == said.Compactions && sessionFiled(home, thread) {
+			has = rec.Held
+		}
 		// A record an earlier version wrote has no total; codex's own file
 		// for the session may.
 		known := rec.Total
 		if known == nil {
-			known = threadUsage(home, thread).Total
+			known = said.Total
 		}
 		if known != nil {
 			total = *known
@@ -474,7 +484,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	if site != "" || held.Unmade {
 		additions = siteAdditions(siteFiles, cfg.Playbook)
 	}
-	text = withAdditions(text, additions)
+	if holds.Additions = textDigest(additions); has.Additions != holds.Additions {
+		text = withAdditions(text, additions)
+	}
 	spec := segmentSpec{Binary: cfg.Binary, Thread: thread}
 	if *cfg.Structured {
 		status := statusSchema(modelprovider.AskerOf(r.Work))
@@ -483,7 +495,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 		spec.Schema, spec.Ask = string(schema), askForStatus(string(schema))
 		text = strings.TrimSpace(text + "\n\n" + endWithStatus(string(shown)))
 	}
+	holds.Playbook = textDigest(playbook)
 	message := prompt(playbook, args, text)
+	if playbook != "" && has.Playbook == holds.Playbook {
+		message = prompt("", "ARGUMENTS: "+args, text)
+	}
 	if err = writeFile(filepath.Join(dir, promptFile), []byte(message)); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
@@ -493,7 +509,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	if err = writeJSON(filepath.Join(rn.records, specFile), spec); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Message: messageDigest(message), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asked: modelprovider.AskerOf(r.Work) != modelprovider.AskedByNobody, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true, StartedAt: in.StartedAt, Service: e.service(cfg, r), Billing: e.billing(cfg, r), Model: cfg.Model}
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Message: messageDigest(message), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asked: modelprovider.AskerOf(r.Work) != modelprovider.AskedByNobody, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true, StartedAt: in.StartedAt, Service: e.service(cfg, r), Billing: e.billing(cfg, r), Model: cfg.Model, Held: holds}
 	if err = writeJSON(filepath.Join(rn.records, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}

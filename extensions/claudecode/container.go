@@ -192,7 +192,7 @@ func (e *Executor) ContainerAttach(ctx context.Context, req extension.ContainerA
 			return ErrNoSession
 		}
 		a, session = *rec.Attach, rec.Session
-		rec.Handoff, rec.Playbook = "", nil
+		rec.Handoff, rec.LastState, rec.Playbook, rec.Additions = "", "", nil, nil
 		return putJSON(tx, e.o.Namespace, workKey(req.Work.ID), rec)
 	})
 	if err != nil {

@@ -107,7 +107,10 @@ type parsed struct {
 	// Total is the conversation's running total once the segment ended.
 	Total Tokens
 	// Context is what the conversation's last model call left, in tokens.
-	Context   int64
+	Context int64
+	// Shrank says a model call read much less of the conversation than the one
+	// before it left: the CLI compacted it, which it doesn't say.
+	Shrank    bool
 	ToolCalls int
 	Text      string
 	// Last is the last turn's structured output, once that turn has
@@ -194,8 +197,9 @@ func (ev agyEvent) fromModel() bool {
 // fails after an earlier one succeeded fails the segment. The CLI reports a
 // conversation's usage as its running total, whichever process ran the
 // earlier turns, so each turn is charged what it added: thread is the one the
-// segment resumed (empty for a new one) and total its total before.
-func parseEvents(path, thread string, total Tokens) parsed {
+// segment resumed (empty for a new one), total its total before and left the
+// context its last turn ended with, 0 when unknown.
+func parseEvents(path, thread string, total Tokens, left int64) parsed {
 	p := parsed{Total: total}
 	f, err := os.Open(path)
 	if err != nil {
@@ -239,7 +243,7 @@ func parseEvents(path, thread string, total Tokens) parsed {
 				p.Thread = ev.Conversation
 			}
 			if ev.Conversation != thread {
-				thread, p.Total = ev.Conversation, Tokens{}
+				thread, p.Total, left = ev.Conversation, Tokens{}, 0
 			}
 			// The turn before took its MCP server with it.
 			p.Unanswered = append(p.Unanswered, calls.drop()...)
@@ -257,7 +261,11 @@ func parseEvents(path, thread string, total Tokens) parsed {
 				used := s.Usage.tokens()
 				steps = steps.plus(used)
 				if s.Type == "agent_response" && s.Conversation == thread {
-					p.Context = used.Input + used.Output
+					// A conversation only grows, but for what the CLI may leave out
+					// of an earlier turn, such as its thoughts.
+					p.Shrank = p.Shrank || used.Input < left/4*3
+					left = used.Input + used.Output
+					p.Context = left
 				}
 			}
 			switch s.Type {

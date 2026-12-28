@@ -66,7 +66,8 @@ type Config struct {
 	HandoffTokens *int64 `json:"handoff_tokens,omitempty"`
 	// Request is passed through in every request's body (temperature,
 	// max_tokens, provider routing). The executor's own fields are
-	// reserved.
+	// reserved. A cache_control here takes the place of the one a Claude
+	// model on OpenRouter is asked with (asksForCaching).
 	Request map[string]json.RawMessage `json:"request,omitempty"`
 }
 

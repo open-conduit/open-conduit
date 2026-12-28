@@ -32,7 +32,9 @@ A segment is one detached process group that runs a turn and any follow-up turns
 
 ## Prompt, inputs and injection
 
-Codex has no plugin skills to start a turn on, so the prompt opens with the playbook's own text, then `ARGUMENTS: <args>` and the body.
+Codex has no plugin skills to start a turn on, so a thread's first message opens with the playbook's own text, then `ARGUMENTS: <args>` and the body.
+Later turns leave the playbook out, since the thread has it.
+A turn gives it again when it has changed, when Codex has compacted the thread since, or when Codex's session file isn't there to say.
 The arguments and body are the same as [Claude Code's](../claude-code-executor/#prompt-inputs-and-injection), so a playbook reads the same message whichever agent runs it:
 
 | Turn | Arguments | Body |
@@ -41,7 +43,7 @@ The arguments and body are the same as [Claude Code's](../claude-code-executor/#
 | A later one on the thread | `<args> events` | `## Since your last turn` and the inputs |
 | A new thread after a handoff | `<args> handoff` | `## Handoff from your last session`, the note, then `## Since your last turn` and the inputs |
 
-A project's additions in `.open-conduit/playbooks/<playbook>.md` are appended.
+A project's additions in `.open-conduit/playbooks/<playbook>.md` are appended, by the same rule as the playbook.
 
 **Injection.**
 When the running turn ends, a follow-up turn starts with whatever has arrived, under `## Arrived during this turn`.
@@ -111,7 +113,7 @@ The next turn resumes the thread, except that:
 - **A cold thread**, whose last turn ended more than `handoff_minutes` ago, is left for a new one too, unless `cold_turns` is `resume`.
 - **A missing thread**, whose session file has gone from Codex's home or was never saved there, starts again from the note, or from the beginning without one.
 
-Without a note, a large or cold thread is resumed.
+Without a note, a large or cold thread is resumed, unless its last turn ended `done` or `finished`: nothing was pending, so there is nothing to resume it for.
 The result's `handoff_reason` says which applied: `size`, `cold` or `missing`.
 The sizes come from Codex's own session file, which is not a stable interface; when it can't be read the context counts as 0.
 The file also says whether a turn that failed before the model answered had its message.

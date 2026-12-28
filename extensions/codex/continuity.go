@@ -51,6 +51,12 @@ type thread struct {
 	// Away says the last turn stopped because the model provider didn't
 	// answer, partway through as well.
 	Away bool `json:"away,omitempty"`
+	// Settled says the last turn's status left nothing pending, so a new
+	// thread needs no note to start from.
+	Settled bool `json:"settled,omitempty"`
+	// Held is what the thread has been given of the binding's playbook and the
+	// project's additions to it.
+	Held heldText `json:"held,omitzero"`
 	// Taken are the inputs turns took in and then failed, since the last turn
 	// that ended. The thread has them, and core presents them to
 	// no later attempt, so a new thread is shown them again.
@@ -60,6 +66,17 @@ type thread struct {
 	Unanswered []toolCall `json:"unanswered,omitempty"`
 	// By is the segment that recorded it.
 	By writer `json:"by"`
+}
+
+// heldText is what a thread has in it that a turn needn't be given again: the
+// digests (textDigest) of the playbook and of the project's additions to it that
+// it was last given, and how often codex had compacted the thread by then.
+// Compacting can cut a message short or drop it, so the thread is given both
+// again after that. A record an earlier version wrote has none.
+type heldText struct {
+	Playbook    string `json:"playbook,omitempty"`
+	Additions   string `json:"additions,omitempty"`
+	Compactions int    `json:"compactions,omitempty"`
 }
 
 // writer orders the segments that record a Work's thread: by attempt, then
@@ -95,8 +112,10 @@ func (t thread) hadMessage() bool {
 // sessions elsewhere has no file here either, but it has had a message, and is
 // resumed. One a usage limit or an outage stopped partway through a turn is
 // resumed however large or cold it is: the note is from before that turn.
+// One without a note is resumed too, unless its last turn left nothing pending.
 func (t thread) next(cfg Config, now time.Time, filed func(string) bool) (string, turnKind, string) {
 	noted := strings.TrimSpace(t.Handoff) != ""
+	leaves := noted || t.Settled
 	switch {
 	case t.Thread == "":
 		return "", kindStart, ""
@@ -106,9 +125,9 @@ func (t thread) next(cfg Config, now time.Time, filed func(string) bool) (string
 		}
 		return "", kindHandoff, handoffMissing
 	case t.Limited, t.Away:
-	case noted && *cfg.HandoffTokens > 0 && t.Context > *cfg.HandoffTokens:
+	case leaves && *cfg.HandoffTokens > 0 && t.Context > *cfg.HandoffTokens:
 		return "", kindHandoff, handoffSize
-	case noted && cfg.ColdTurns == ColdHandoff && !t.At.IsZero() && now.Sub(t.At) > time.Duration(*cfg.HandoffMinutes)*time.Minute:
+	case leaves && cfg.ColdTurns == ColdHandoff && !t.At.IsZero() && now.Sub(t.At) > time.Duration(*cfg.HandoffMinutes)*time.Minute:
 		return "", kindHandoff, handoffCold
 	}
 	return t.Thread, kindEvents, ""
@@ -194,6 +213,9 @@ func (e *Executor) saveThread(ctx context.Context, home string, ended thread, fa
 			next.Scope = t.Scope
 		}
 		next.Had = ended.Had || t.Thread == ended.Thread && t.hadMessage()
+		if !ended.Had && t.Thread == ended.Thread {
+			next.Held = t.Held
+		}
 		if next.Handoff == "" {
 			next.Handoff = t.Handoff
 		}

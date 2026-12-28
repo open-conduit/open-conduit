@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -61,7 +62,12 @@ func drivenSegment(t *testing.T, script string, events ...domain.Event) (*run, s
 		}
 	}
 	codex := filepath.Join(root, "codex")
-	if err := os.WriteFile(codex, []byte("#!/bin/sh\nROOT='"+root+"' RUN='"+rn.dir+"'\n"+script), 0o700); err != nil {
+	// A process another parallel test forks while this is open for writing holds
+	// it open until it execs, and Linux won't run it meanwhile (ETXTBSY).
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(codex, []byte("#!/bin/sh\nROOT='"+root+"' RUN='"+rn.dir+"'\n"+script), 0o700)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	return rn, segmentSpec{Binary: codex}
