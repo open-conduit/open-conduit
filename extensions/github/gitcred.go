@@ -34,6 +34,7 @@ var gitOpPermissions = map[string]Permission{
 	OpIssueComment: {"issues", "write"},
 	OpIssueCreate:  {"issues", "write"},
 	OpIssueRelease: {"issues", "write"},
+	OpIssueClose:   {"issues", "write"},
 	OpPRCreate:     {"pull_requests", "write"},
 	OpPREdit:       {"pull_requests", "write"},
 	OpPRComment:    {"pull_requests", "write"},

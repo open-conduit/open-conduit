@@ -606,6 +606,14 @@ Report whether this held issue still has something to wait for before it is work
 
 Takes no input.
 
+#### `github.issue.close`
+
+Close this Work's own issue, when someone whose comments you act on asks you to.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `reason` | string |  | completed (the default), or not_planned when the issue is closed without being done |
+
 #### `github.issue.comment`
 
 Comment on this Work's issue, or another issue by number.

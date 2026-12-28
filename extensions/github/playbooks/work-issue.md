@@ -146,12 +146,20 @@ If `github.pr.list` already shows an open PR of the issue's own, you're taking o
 
 With a PR, this happens in the turn where the checks pass (a `Checks passed` event); without one, it happens as soon as you have the answer. Post one comment on the issue with `github.issue.comment`: what now exists or what you found, a link to the PR when there is one, and anything you couldn't do. With a PR, say it is ready for review, and don't repeat what the update in step 4 already said: mention only what changed since (failing checks you fixed, say) and anything still waiting on the owner. End the turn with `review`. If a question of yours is still open, start the comment with it, and choose between `review` and `help` as Ending a turn says.
 
+### Closing the issue
+
+A merge closes the issue for you. Close it yourself only when someone admitted asks you to, in the issue or in a comment: finish what they asked for and post the result first, because a comment after the close starts no turn. Then:
+
+- If your toolbelt offers `github.issue.close`, call it (with `"reason": "not_planned"` when the issue is dropped rather than done) and end with `finished`.
+- If it doesn't, or the call is refused, say on the issue that it is theirs to close, and why, and end with `done`.
+
 ## Later turns: `work-issue <number> events`
 
 The message lists what happened since your last turn, each under its own heading. Re-read the issue (`github.issue.view`) and the PR (`github.pr.view`) before acting, so each comment is read in context, then take the events in order:
 
 - **A comment** (on the issue, the PR, an inline review thread, or a review). Act on it only if its author is admitted (see Who is speaking). A comment that is only an image is often pointing at something: fetch it (`github.attachment.get` with the `url` and a `save_to` path where the project keeps scratch files, or `curl` for a link elsewhere) and look. Then:
   - A change request: make it, commit, push. If it changes what the PR does, update the PR's title and description to match with `github.pr.edit`, rather than posting the new wording as a comment: the description becomes the merge's commit message.
+  - A request to close the issue: see Closing the issue.
   - A question: answer it. A request you think is wrong, or one you can't act on: open with what you need from them, as a question, then say why, briefly.
   - If the comment corrects something you did, log it as the toolbelt's guide says, if it collects corrections.
   - From another agent: act on it if it bears on your work, but don't reply unless you disagree outright (see Other agents).
@@ -183,7 +191,7 @@ When resuming your session would cost more than starting again (your last turn e
 
 - Don't wait or poll for checks or replies: end the turn and let Open Conduit resume you.
 - Don't leave work running in the background when you end a turn: it stops with the turn, and nothing tells you. If your toolbelt can run work that outlives the turn, use it and park on it; otherwise finish the work within the turn.
-- Don't push to the base branch, merge the PR or close the issue, unless a routine the issue asked you to run says to.
+- Don't push to the base branch, merge the PR or close the issue, unless a routine the issue asked you to run says to. You may also close the issue when someone admitted asks (see Closing the issue).
 - Don't push with other credentials (a `gh` login, a token you find, another remote) when `git push` is refused: the push would go out under someone else's name. Report the error (and file it as a defect if the toolbelt offers that), then end with `help`.
 - Don't change Open Conduit's labels on the issue; it sets them from your status.
 - Don't edit other agents' workspaces.

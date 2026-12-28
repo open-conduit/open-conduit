@@ -88,6 +88,13 @@ func (c *Client) CreateIssue(ctx context.Context, repo, title, body string, labe
 	return out, err
 }
 
+// CloseIssue closes an issue as the writer, for one of closeReasons. Closing
+// a closed issue changes nothing, so it is safe to repeat.
+func (c *Client) CloseIssue(ctx context.Context, repo string, n int, reason string) error {
+	_, err := c.call(ctx, true, repo, http.MethodPatch, repoPath(repo, "/issues/%d", n), map[string]string{"state": "closed", "state_reason": reason}, nil)
+	return err
+}
+
 // PullsForHead lists every PR (open or not) from owner:branch.
 func (c *Client) PullsForHead(ctx context.Context, repo, branch string) ([]rawPull, error) {
 	owner, _, _ := strings.Cut(repo, "/")

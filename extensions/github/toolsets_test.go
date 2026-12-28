@@ -30,6 +30,12 @@ func TestToolsetsCoverThePlaybook(t *testing.T) {
 	if len(declared) == 0 {
 		t.Fatal("the work-issue playbook declares no operations")
 	}
+	// Closing an issue is granted by name only.
+	for name, ts := range byName {
+		if slices.Contains(ts.Names(), gh.OpIssueClose) {
+			t.Errorf("toolset %s grants %s", name, gh.OpIssueClose)
+		}
+	}
 	author := byName[gh.ToolsetAuthor].Names()
 	for _, op := range declared {
 		if !slices.Contains(author, op) {
