@@ -21,7 +21,7 @@ const waitNamespace = "core.waits"
 const wakeReadyNamespace = "core.waits.ready"
 
 // waitTimeoutType is the type of a Wait's timeout timer's Event.
-const waitTimeoutType = "core.wait.timeout"
+const waitTimeoutType = domain.TypeWaitTimeout
 const subscriptionNamespace = "core.waits.subscriptions"
 
 // subscriptionSource is the source of the alias Events dependency

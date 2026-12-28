@@ -319,6 +319,19 @@ func (b blamingBelt) Call(ctx context.Context, token string, c extension.ToolCal
 	return out, err
 }
 
+// anyEventBelt gives a wait for a time alone its Work's keys and no type, as a
+// toolbelt that only filled the keys in would.
+type anyEventBelt struct{ extension.Toolbelt }
+
+func (b anyEventBelt) Call(ctx context.Context, token string, c extension.ToolCall) (extension.ToolResult, error) {
+	if c.Wait != nil && c.Wait.Timeout != nil {
+		wait := *c.Wait
+		wait.Match.Keys = []domain.CorrelationKey{{Source: "fixture", ExternalID: "item"}}
+		c.Wait = &wait
+	}
+	return b.Toolbelt.Call(ctx, token, c)
+}
+
 // anyFileBelt accepts a call naming a file its toolbelt refuses as
 // unauthorized, as a toolbelt that didn't check who sent the file would.
 type anyFileBelt struct{ extension.Toolbelt }
@@ -452,6 +465,14 @@ func TestWeakenedExtensionContractsAreRejected(t *testing.T) {
 			f.Belt = anyCancelBelt{f.Belt}
 			if err := c.Check(f); err == nil || !strings.Contains(err.Error(), "isn't the caller's child accepted") {
 				t.Fatalf("cancel of foreign Work undetected: %v", err)
+			}
+		}
+		if c.Name == "wait_for_a_time_alone" {
+			// A toolbelt whose wait for a time ends with any Event.
+			f := toolbeltFixture()
+			f.Belt = anyEventBelt{f.Belt}
+			if err := c.Check(f); err == nil || !strings.Contains(err.Error(), "can end with") {
+				t.Fatalf("a wait for a time that any event ends undetected: %v", err)
 			}
 		}
 		if c.Name == "entry_operations" {

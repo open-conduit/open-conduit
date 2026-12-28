@@ -322,7 +322,7 @@ func (m rowMaker) wait(w *client.Wait) *waitView {
 	}
 	v := &waitView{Said: waitingFor(*w), Due: millis(parseTime(w.DueAt))}
 	seen := map[string]bool{}
-	for _, t := range w.Match.Types {
+	for _, t := range awaitedTypes(*w) {
 		if s := m.woke(t); !seen[s] {
 			seen[s] = true
 			v.Types = append(v.Types, s)

@@ -409,11 +409,23 @@ func capacityWait(as []client.Annotation) (string, bool) {
 	return "", false
 }
 
+// awaitedTypes are the types of the Events a Wait waits for: none for one that
+// waits for a time alone, which names only its own timeout.
+func awaitedTypes(w client.Wait) []string {
+	var types []string
+	for _, t := range w.Match.Types {
+		if t != domain.TypeWaitTimeout {
+			types = append(types, t)
+		}
+	}
+	return types
+}
+
 // waitingOn is what a Wait waits on for the sub-rail: the one family its
 // event types share ("github"), "time" for a timer alone, else "events".
 func waitingOn(w client.Wait) string {
 	fam := ""
-	for _, t := range w.Match.Types {
+	for _, t := range awaitedTypes(w) {
 		f := sourceFamily(t)
 		if fam != "" && f != fam {
 			return "events"

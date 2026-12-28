@@ -3425,6 +3425,7 @@ export type InteractiveLaunchSpec = Infer<typeof InteractiveLaunchSpec>;
 /**
  * What a wait suspends the Work until: an Event of one of types (any, when
  * empty) on one of keys (every key the Work owns, when empty), or timeout.
+ * With neither types nor keys it is timeout alone, which is then required.
  */
 export const WaitRequest = t.object(
   {

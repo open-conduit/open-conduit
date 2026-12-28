@@ -68,15 +68,15 @@ Cancel child Work you asked for with create_work that hasn't ended yet, when you
 
 ### `wait`
 
-Suspend this Work until an event matching the types and/or correlation keys arrives, or the timeout passes. wait is the last call of a turn: after it, every other call is refused, so finish your turn. To hand a task over, call create_work first, then wait; a wait only for core.work.child.ended or core.work.child.reported with no child in progress is refused.
+Suspend this Work until an event matching the types and/or correlation keys arrives, or the timeout passes, whichever comes first. To wait for a time alone, give timeout_seconds and leave match out; with neither, the call is refused. wait is the last call of a turn: after it, every other call is refused, so finish your turn. To hand a task over, call create_work first, then wait; a wait only for core.work.child.ended or core.work.child.reported with no child in progress is refused.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `after_sequence` | string |  |  |
 | `description` | string |  | What you are waiting for, in a few words ("a reply in the thread"). Shown to operators; its first line is kept, cut to 200 bytes. |
-| `match` | object | yes |  |
+| `match` | object |  | The events that end the wait. Leave it out to wait for a time alone. |
 | `request_id` | string |  | Optional idempotency key: retrying with the same ID never repeats the effect. |
-| `timeout_seconds` | integer |  |  |
+| `timeout_seconds` | integer |  | End the wait after this many seconds if no event has ended it. Enough by itself, without match. |
 
 ### `declare_outcome`
 

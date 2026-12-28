@@ -267,7 +267,7 @@ interface OperationDoc<S extends Type<unknown>> {
 
 /** What a wait operation's handler returns: what the Work waits for, and what the caller is told. */
 export interface WaitOut {
-  /** The Events (and time) that end the wait; keys left out mean every key the Work owns. */
+  /** The Events (and time) that end the wait; keys left out mean every key the Work owns, and with no types either only the time ends it. */
   wait: WaitRequest;
   /** Events on keys the Work doesn't own (another Work's, or one no Work owns yet) to alias into it. */
   dependencies?: Dependency[];

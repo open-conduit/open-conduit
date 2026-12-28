@@ -185,15 +185,15 @@ var builtinTools = map[string]builtinTool{
 		"work_id": map[string]any{"type": "string", "description": "The child Work's ID, as create_work returned it."},
 		"reason":  map[string]any{"type": "string", "description": "Why you no longer need it, in a few words."},
 	}, "required": []string{"work_id"}})},
-	extension.Wait: {"Park this Work until an event matching the types and/or correlation keys arrives, or the timeout passes. It ends your turn: make every other call first.", schema(map[string]any{"type": "object", "properties": map[string]any{
-		"match": map[string]any{"type": "object", "properties": map[string]any{
-			"types": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"keys":  map[string]any{"type": "array", "items": keySchema},
+	extension.Wait: {"Park this Work until an event matching the types and/or correlation keys arrives, or the timeout passes, whichever comes first. To wait for a time alone, give timeout_seconds and leave match out; with neither, the call is refused. It ends your turn: make every other call first.", schema(map[string]any{"type": "object", "properties": map[string]any{
+		"match": map[string]any{"type": "object", "description": "The events that end the wait. Leave it out to wait for a time alone.", "properties": map[string]any{
+			"types": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Exact event types, such as operator.reply: any one of them ends the wait. No wildcards: \"*\" is refused. With keys and no types, any event on those keys ends it."},
+			"keys":  map[string]any{"type": "array", "items": keySchema, "description": "Correlation keys this Work owns; every one it owns if omitted."},
 		}},
-		"timeout_seconds": map[string]any{"type": "integer", "minimum": 1},
+		"timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 31536000, "description": "End the wait after this many seconds if no event has ended it. Enough by itself, without match."},
 		"description":     map[string]any{"type": "string", "description": "What you are waiting for, in a few words (\"a reply in the thread\"). Shown to operators."},
 		"status":          map[string]any{"type": "string", "description": "The status your instructions ask a turn to end in, if they name one (for example help, when you asked a person something): a lower-case word. Waiting ends the turn, so give it here."},
-	}, "required": []string{"match"}})},
+	}})},
 	extension.DeclareOutcome: {"End your turn and say how it ended: completed (the task is done), handoff (you've done what you can for now and hand back until something new arrives) or failed. Make every other call first.", schema(map[string]any{"type": "object", "properties": map[string]any{
 		"kind":    map[string]any{"type": "string", "enum": []string{"completed", "handoff", "failed"}},
 		"summary": map[string]any{"type": "string", "description": "What the turn did, in a sentence or two; it is also your note to yourself for the next turn."},

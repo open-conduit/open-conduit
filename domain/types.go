@@ -287,6 +287,10 @@ const (
 	WaitCancelled WaitState = "cancelled"
 )
 
+// TypeWaitTimeout is the type of the Event a Wait's timeout is. A Wait for a
+// time alone names it as its one type, so nothing else ends it.
+const TypeWaitTimeout = "core.wait.timeout"
+
 type Wait struct {
 	State                   WaitState
 	ID, WorkID, ExecutionID ID

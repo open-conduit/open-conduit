@@ -370,8 +370,8 @@ func (t *toolbelt) wait(args []string) int {
 			types = append(types, ty)
 		}
 	}
-	if len(types) == 0 && len(keys) == 0 {
-		return t.usage("wait requires --type or a correlation key")
+	if len(types) == 0 && len(keys) == 0 && f.get("timeout") == "" {
+		return t.usage("wait requires --type, a correlation key or --timeout")
 	}
 	match := map[string]any{"keys": keys, "types": types}
 	in := map[string]any{"match": match}

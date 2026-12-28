@@ -286,11 +286,15 @@ func (t *Toolbelt) Call(ctx context.Context, token string, c extension.ToolCall)
 			if c.Wait == nil {
 				return extension.ErrInvalid
 			}
-			wait := domain.Wait{ID: domain.ID("wait/" + string(a.ExecutionID)), WorkID: a.WorkID, ExecutionID: a.ExecutionID, State: domain.WaitActive, Match: c.Wait.Match, AfterSequence: c.Wait.AfterSequence}
+			match := c.Wait.Match
+			if len(match.Keys) == 0 && len(match.Types) == 0 && c.Wait.Timeout != nil {
+				match = domain.EventMatch{Keys: w.CorrelationKeys, Types: []string{domain.TypeWaitTimeout}}
+			}
+			wait := domain.Wait{ID: domain.ID("wait/" + string(a.ExecutionID)), WorkID: a.WorkID, ExecutionID: a.ExecutionID, State: domain.WaitActive, Match: match, AfterSequence: c.Wait.AfterSequence}
 			if c.Wait.Timeout != nil {
 				timerID := domain.ID("timeout/" + string(a.ExecutionID))
 				wait.TimeoutTimerID = timerID
-				e := domain.Event{ID: timerID, Type: "core.wait.timeout", Source: "core.timer", DeliveryID: string(timerID), CausationID: a.TriggerID, WorkID: a.WorkID, ExecutionID: a.ExecutionID}
+				e := domain.Event{ID: timerID, Type: domain.TypeWaitTimeout, Source: "core.timer", DeliveryID: string(timerID), CausationID: a.TriggerID, WorkID: a.WorkID, ExecutionID: a.ExecutionID}
 				if err := tx.PutTimer(domain.Timer{ID: timerID, FireAt: *c.Wait.Timeout, Event: e}, 0); err != nil {
 					return err
 				}

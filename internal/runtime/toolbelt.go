@@ -1548,6 +1548,9 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			if c.Wait == nil {
 				return extension.ErrInvalid
 			}
+			if e = checkWait(*c.Wait, now); e != nil {
+				return e
+			}
 			decl, er := t.declareWaitInTx(tx, x, w, state, trigger, *c.Wait, now)
 			if er != nil {
 				return er
@@ -1620,7 +1623,12 @@ func (t *Toolbelt) replayInTx(tx storage.Tx, key, hash string) (*toolbeltReplay,
 // acknowledged input, so final registration backscans everything after it.
 func (t *Toolbelt) declareWaitInTx(tx storage.Tx, x domain.Execution, w domain.Work, state AttemptState, trigger domain.ID, request extension.WaitRequest, now time.Time) (*ToolbeltDeclaration, error) {
 	if len(request.Match.Keys) == 0 && len(request.Match.Types) == 0 {
-		return nil, extension.ErrInvalid
+		if request.Timeout == nil {
+			return nil, extension.ErrInvalid
+		}
+		// A wait for a time alone. With no types it would end with any
+		// Event on the Work's keys, so it names its own timeout's.
+		request.Match.Types = []string{waitTimeoutType}
 	}
 	// A Wait is a subscription on its Work's keys (B04). A type-only request
 	// subscribes on every key the Work owns. Work that owns none (made by an
@@ -1670,7 +1678,7 @@ func (t *Toolbelt) declareWaitInTx(tx storage.Tx, x domain.Execution, w domain.W
 	wait := domain.Wait{ID: domain.ID("wait/" + suffix), WorkID: w.ID, ExecutionID: x.ID, State: domain.WaitActive, Match: domain.EventMatch{Keys: append([]domain.CorrelationKey(nil), request.Match.Keys...), Types: append([]string(nil), request.Match.Types...)}, AfterSequence: after, Description: request.Description}
 	decl := &ToolbeltDeclaration{Epoch: state.Epoch, Wait: &wait}
 	if request.Timeout != nil {
-		if !request.Timeout.After(now) || request.Timeout.Sub(now) > 365*24*time.Hour {
+		if !request.Timeout.After(now) || request.Timeout.Sub(now) > maxWaitTimeout {
 			return nil, extension.ErrInvalid
 		}
 		timerID := domain.ID("wait-timeout/" + suffix)

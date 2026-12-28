@@ -754,6 +754,26 @@ func ToolbeltCases() []ToolbeltCase {
 			}
 			return nil
 		}},
+		{"wait_for_a_time_alone", func(f ToolbeltFixture) error {
+			// With nothing to end it, a wait is refused, and the caller
+			// keeps its authority to ask again.
+			if _, err := f.Belt.Call(context.Background(), f.Token, extension.ToolCall{Operation: extension.Wait, Wait: &extension.WaitRequest{}}); err == nil {
+				return fmt.Errorf("a wait nothing could end accepted")
+			}
+			timeout := NewClock().Now().Add(time.Hour)
+			out, err := f.Belt.Call(context.Background(), f.Token, extension.ToolCall{Operation: extension.Wait, Wait: &extension.WaitRequest{Timeout: &timeout}})
+			if err != nil {
+				return fmt.Errorf("a wait for a time alone refused: %w", err)
+			}
+			if out.Wait == nil || out.Wait.TimeoutTimerID == "" {
+				return fmt.Errorf("a wait for a time alone has no durable timeout")
+			}
+			// With no types it would end with any Event on its keys.
+			if !slices.Equal(out.Wait.Match.Types, []string{domain.TypeWaitTimeout}) {
+				return fmt.Errorf("a wait for a time alone can end with %q", out.Wait.Match.Types)
+			}
+			return nil
+		}},
 		{"outcome_releases_authority", func(f ToolbeltFixture) error {
 			_, err := f.Belt.Call(context.Background(), f.Token, extension.ToolCall{Operation: extension.DeclareOutcome, Outcome: &domain.Outcome{Kind: domain.OutcomeCompleted}})
 			if err != nil {
