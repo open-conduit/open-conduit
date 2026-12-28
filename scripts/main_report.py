@@ -60,6 +60,9 @@ RERUN_AT_MOST = 3
 # The job of ci.yml that fails because another did.
 GATE = "check"
 
+# What gh says of a flag it is too old to have.
+UNKNOWN_FLAG = b"unknown flag"
+
 MARK = "<!-- main-report %s -->"
 MARKS = re.compile(r"<!-- main-report (.*?) -->")
 
@@ -78,12 +81,12 @@ class GitHub:
         )
         return done.stdout.decode(errors="replace")
 
-    def read(self, path):
+    def read(self, path, *flags):
         for wait in (2, 10, None):
             try:
-                return self.call(path)
+                return self.call(path, *flags)
             except subprocess.CalledProcessError as err:
-                if wait is None:
+                if wait is None or UNKNOWN_FLAG in err.stderr:
                     raise
                 print("%s: %s" % (path, err.stderr.decode(errors="replace").strip()), file=sys.stderr)
                 time.sleep(wait)
@@ -92,11 +95,16 @@ class GitHub:
         return json.loads(self.read(path))
 
     def log(self, job):
-        """A job's log, or nothing: a report without a test's name beats none."""
-        try:
-            return self.read("actions/jobs/%s/logs" % job)
-        except subprocess.CalledProcessError:
-            return ""
+        """A job's log, or None if it can't be read: a report without a test's name beats none."""
+        # Tools colour what they log, and gh prints no colour codes without
+        # this flag. A gh from before it knew the flag prints them anyway.
+        for flags in (("--allow-escape-sequences",), ()):
+            try:
+                return self.read("actions/jobs/%s/logs" % job, *flags)
+            except subprocess.CalledProcessError as err:
+                if UNKNOWN_FLAG not in err.stderr:
+                    break
+        return None
 
     def post(self, path, **fields):
         if self.dry_run:
@@ -164,7 +172,8 @@ def what_failed(github, run_id, attempt):
     broken = []
     for job in jobs:
         steps = [s["name"] for s in job.get("steps") or [] if s["conclusion"] not in ("success", "skipped", "neutral", None)]
-        tests, errors = read_log(github.log(job["id"]))
+        log = github.log(job["id"])
+        tests, errors = read_log(log or "")
         broken.append({
             "job": clean(job["name"]),
             "url": job["html_url"],
@@ -172,8 +181,14 @@ def what_failed(github, run_id, attempt):
             "step": clean(steps[0]) if steps else "",
             "tests": tests,
             "errors": errors,
+            "read": log is not None,
         })
     return broken
+
+
+def unread(broken):
+    """The jobs whose logs couldn't be read, so what failed in them isn't known."""
+    return [job["job"] for job in broken if not job["read"]]
 
 
 def names(broken):
@@ -193,6 +208,8 @@ def listed(broken):
             line += " (%s)" % job["conclusion"]
         lines.append(line)
         lines += ["  - `%s`" % name for name in job["tests"] or job["errors"]]
+        if not job["read"]:
+            lines.append("  - This report couldn't read the job's log, so it can't say which test failed, if one did.")
     return "\n".join(lines)
 
 
@@ -230,7 +247,8 @@ class Said:
                 self.passing = True
 
     def names(self, broken):
-        return bool(broken) and all("`%s`" % name in self.text for name in names(broken))
+        # A job whose log couldn't be read may have failed in some new way.
+        return bool(broken) and not unread(broken) and all("`%s`" % name in self.text for name in names(broken))
 
 
 def rerun(github, run, broken, said):
@@ -263,9 +281,10 @@ def failure(github, run, said):
     if before:
         text = "**`%s` failed again when it was re-run on the same commit**, %s: %s. So this is not a one-off." % (clean(run["name"]), commit(run), link(run))
         after = ""
-        now = names(broken)
-        passed = [name for name in names(what_failed(github, run["id"], before["attempt"])) if name not in now]
-        if passed:
+        first, now = what_failed(github, run["id"], before["attempt"]), names(broken)
+        passed = [name for name in names(first) if name not in now]
+        # With a log unread, a test missing from either list may have failed all the same.
+        if passed and not unread(first + broken):
             after = "Failed before and passed this time: %s." % ", ".join("`%s`" % name for name in passed)
     else:
         title = clean(run["head_commit"]["message"].split("\n")[0])
@@ -280,6 +299,11 @@ def flaky(github, run, said):
     broken = what_failed(github, run["id"], said.failed[run["id"]]["attempt"])
     if any(job["tests"] for job in broken):
         advice = "So fix the test, and don't look for a fault in that commit's change."
+    elif unread(broken):
+        advice = (
+            "This report couldn't read the log of %s, so it can't say whether a test failed. "
+            "Read the log at the link above to find out. It isn't that commit's change."
+        ) % ", ".join("`%s`" % job for job in unread(broken))
     else:
         advice = "The log names no test, so the cause may be the runner or the network. It isn't that commit's change."
     return "\n\n".join((
