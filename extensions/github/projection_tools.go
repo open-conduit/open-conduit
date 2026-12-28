@@ -2,7 +2,6 @@ package github
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -179,22 +178,9 @@ func (p *Projector) issueOpened(ctx context.Context, key string, number int, url
 // redriveIssues finishes issue creations whose caller is gone. One that fails
 // is given to fail and the rest carry on, unless fail says to stop.
 func (p *Projector) redriveIssues(ctx context.Context, limit int, fail func(error) error) error {
-	var pending []struct {
-		key string
-		rec issueRecord
-	}
-	if err := p.transact(ctx, func(tx storage.Tx) error {
-		pending = nil
-		rows, err := tx.List(p.ns, "issue-intent/")
-		for _, row := range rows {
-			var rec issueRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.unfinished() {
-				pending = append(pending, struct {
-					key string
-					rec issueRecord
-				}{row.Key, rec})
-			}
-		}
+	var pending []storage.UnfinishedRecord[issueRecord]
+	if err := p.transact(ctx, func(tx storage.Tx) (err error) {
+		pending, err = p.issues().List(tx)
 		return err
 	}); err != nil {
 		return err
@@ -203,7 +189,7 @@ func (p *Projector) redriveIssues(ctx context.Context, limit int, fail func(erro
 		if i >= limit {
 			return nil
 		}
-		if _, _, err := p.openIssue(ctx, x.key, x.rec); err != nil {
+		if _, _, err := p.openIssue(ctx, x.Key, x.Record); err != nil {
 			if stop := fail(err); stop != nil {
 				return stop
 			}

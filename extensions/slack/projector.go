@@ -278,9 +278,67 @@ type intentRecord struct {
 	// SettledAt is when the prompt was Answered or Closed: a reply written
 	// before then may have meant it.
 	SettledAt time.Time `json:"settled_at,omitzero"`
+	// Passed marks a settled prompt no reply can have meant any more: its
+	// thread has no other still open (answerReplies).
+	Passed bool `json:"passed,omitempty"`
 	// Erased: the words were taken out with the Work's (EraseWork), so what
 	// is derived from the Work again is neither compared with them nor posted.
 	Erased bool `json:"erased,omitempty"`
+}
+
+// undelivered says whether a pass has the reply to post from its record.
+func (r intentRecord) undelivered() bool {
+	return r.Text != "" && r.State != IntentPosted && r.State != IntentFailed
+}
+
+// asking says whether the message is a prompt posted with its request open,
+// so that a pass closes it (closePrompts).
+func (r intentRecord) asking() bool {
+	return r.Asks != nil && !r.Closed && r.State == IntentPosted && r.TS != ""
+}
+
+// awaitsReply says whether a reply may answer the prompt, or have meant it
+// before it was settled (answerReplies). A pending prompt was never posted:
+// Deliver marks one attempted before posting it, and only a post Slack
+// refused outright (a rate limit, a credential) goes back to pending. So
+// nobody can have replied to it, and it doesn't hold the cursor, which a
+// prompt held pending for good (its identity's scope missing) would otherwise
+// hold forever. One whose answer was lost stays attempted, and holds it.
+func (r intentRecord) awaitsReply() bool {
+	if r.Replies == nil || r.State == IntentFailed || r.State == IntentPending {
+		return false
+	}
+	// One without SettledAt was settled by a release that didn't say when.
+	return !r.settled() || !r.SettledAt.IsZero() && !r.Passed
+}
+
+func (r intentRecord) settled() bool { return r.Answered || r.Closed }
+
+// intents, uploads and requested are the records of the replies and prompts,
+// the files and the request messages. put keeps the index of each.
+func (p *Projector) intents() storage.Unfinished[intentRecord] {
+	return storage.Unfinished[intentRecord]{Namespace: p.ns, Prefix: "intent/", Is: func(r intentRecord) bool {
+		return r.undelivered() || r.asking() || r.awaitsReply()
+	}}
+}
+
+func (p *Projector) uploads() storage.Unfinished[uploadRecord] {
+	return storage.Unfinished[uploadRecord]{Namespace: p.ns, Prefix: "upload/", Is: uploadRecord.unfinished}
+}
+
+func (p *Projector) requested() storage.Unfinished[requestMessage] {
+	return storage.Unfinished[requestMessage]{Namespace: p.ns, Prefix: "dm/", Is: requestMessage.unfinished}
+}
+
+// indexMessages indexes what was recorded before there was an index, once.
+func (p *Projector) indexMessages(ctx context.Context) error {
+	if err := p.intents().Build(ctx, p.o.Store, p.o.Now); err != nil {
+		return err
+	}
+	if err := p.uploads().Build(ctx, p.o.Store, p.o.Now); err != nil {
+		return err
+	}
+	return p.requested().Build(ctx, p.o.Store, p.o.Now)
 }
 
 func (p *Projector) get(tx storage.Tx, key string, v any) (bool, error) {
@@ -295,6 +353,14 @@ func (p *Projector) get(tx storage.Tx, key string, v any) (bool, error) {
 }
 
 func (p *Projector) put(tx storage.Tx, key string, v any) error {
+	switch v := v.(type) {
+	case intentRecord:
+		return p.intents().Put(tx, key, v)
+	case uploadRecord:
+		return p.uploads().Put(tx, key, v)
+	case requestMessage:
+		return p.requested().Put(tx, key, v)
+	}
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -786,6 +852,9 @@ func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, 
 	if limit <= 0 {
 		limit = 50
 	}
+	if err := p.indexMessages(ctx); err != nil {
+		return res, err
+	}
 	intents, read, err := p.outcomeIntents(ctx)
 	if err != nil {
 		return res, err
@@ -812,10 +881,9 @@ func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, 
 	var durable []Intent
 	if err := p.transact(ctx, func(tx storage.Tx) error {
 		durable = nil
-		rows, err := tx.List(p.ns, "intent/")
+		rows, err := p.intents().List(tx)
 		for _, row := range rows {
-			var rec intentRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.Text != "" && rec.State != IntentPosted && rec.State != IntentFailed {
+			if rec := row.Record; rec.undelivered() {
 				durable = append(durable, Intent{ID: rec.ID, Work: rec.Work, Execution: rec.Execution, Channel: rec.Channel, Thread: rec.Thread, Text: rec.Text, Mrkdwn: rec.Mrkdwn, Content: rec.Content, Broadcast: rec.Broadcast, Durable: true, Cause: rec.Cause, Binding: rec.Binding, Feedback: rec.Feedback})
 			}
 		}
@@ -935,27 +1003,13 @@ func (p *Projector) Quiet(ctx context.Context) (bool, error) {
 				return nil
 			}
 		}
-		rows, err := tx.List(p.ns, "intent/")
-		if err != nil {
+		messages, err := p.intents().List(tx)
+		if err != nil || slices.ContainsFunc(messages, func(m storage.UnfinishedRecord[intentRecord]) bool { return m.Record.undelivered() }) {
 			return err
 		}
-		for _, row := range rows {
-			var rec intentRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.Text != "" && rec.State != IntentPosted && rec.State != IntentFailed {
-				return nil
-			}
-		}
-		if rows, err = tx.List(p.ns, "upload/"); err != nil {
-			return err
-		}
-		for _, row := range rows {
-			var rec uploadRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.State == IntentAttempted && rec.File != "" {
-				return nil
-			}
-		}
-		quiet = true
-		return nil
+		files, err := p.uploads().List(tx)
+		quiet = len(files) == 0
+		return err
 	})
 	return quiet, err
 }

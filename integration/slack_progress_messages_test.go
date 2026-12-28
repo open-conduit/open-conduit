@@ -436,7 +436,7 @@ func TestSlackProgressFindsFinishedWorkAfterAFailedPass(t *testing.T) {
 	for name, c := range map[string]struct{ refuse, prefix string }{
 		"the host can't say what is unread":  {"fixture: host unavailable", ""},
 		"the messages can't be read":         {"", "progress/"},
-		"a step before the reactions failed": {"", "upload/"},
+		"a step before the reactions failed": {"", "unfinished/upload/"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newSlackEnv(t, `,"progress":{"enabled":true}`, sl.IngressOptions{})

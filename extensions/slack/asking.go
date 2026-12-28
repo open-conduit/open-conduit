@@ -331,11 +331,10 @@ func (p *Projector) closePrompts(ctx context.Context, limit int) (int, []string,
 	var posted []open
 	if err := p.transact(ctx, func(tx storage.Tx) error {
 		posted = nil
-		rows, err := tx.List(p.ns, "intent/")
+		rows, err := p.intents().List(tx)
 		for _, row := range rows {
-			var rec intentRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.Asks != nil && !rec.Closed && rec.State == IntentPosted && rec.TS != "" && p.Settings().Reaches(rec.Channel) {
-				posted = append(posted, open{row.Key, rec})
+			if row.Record.asking() && p.Settings().Reaches(row.Record.Channel) {
+				posted = append(posted, open{row.Key, row.Record})
 			}
 		}
 		return err

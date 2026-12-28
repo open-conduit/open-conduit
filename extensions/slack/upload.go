@@ -3,7 +3,6 @@ package slack
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"slices"
@@ -65,6 +64,9 @@ type uploadRecord struct {
 	AttemptedAt time.Time     `json:"attempted_at,omitempty"`
 	Erased      bool          `json:"erased,omitempty"` // as intentRecord's
 }
+
+// unfinished says whether the share's answer was lost, so a pass finishes it.
+func (r uploadRecord) unfinished() bool { return r.State == IntentAttempted && r.File != "" }
 
 func uploadKey(id string) string { return "upload/" + digest(id)[:40] }
 
@@ -307,21 +309,15 @@ func (p *Projector) finishUpload(ctx context.Context, key, state, file, code str
 // convergeUploads finishes uploads whose share's answer was lost, at most
 // limit of them; done counts those it tried.
 func (p *Projector) convergeUploads(ctx context.Context, limit int, res *ProjectionResult) (done int, err error) {
-	var open []uploadRecord
-	if err := p.transact(ctx, func(tx storage.Tx) error {
-		open = nil
-		rows, err := tx.List(p.ns, "upload/")
-		for _, row := range rows {
-			var rec uploadRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.State == IntentAttempted && rec.File != "" {
-				open = append(open, rec)
-			}
-		}
+	var open []storage.UnfinishedRecord[uploadRecord]
+	if err := p.transact(ctx, func(tx storage.Tx) (err error) {
+		open, err = p.uploads().List(tx)
 		return err
 	}); err != nil {
 		return 0, err
 	}
-	for _, rec := range open {
+	for _, o := range open {
+		rec := o.Record
 		if done >= limit {
 			break
 		}

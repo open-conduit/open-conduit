@@ -99,7 +99,7 @@ type openPrompt struct {
 	rec intentRecord
 }
 
-func (o *openPrompt) settled() bool { return o.rec.Answered || o.rec.Closed }
+func (o *openPrompt) settled() bool { return o.rec.settled() }
 
 // target is the action an answer to a prompt goes to.
 type target struct {
@@ -205,31 +205,35 @@ func (p *Projector) answerReplies(ctx context.Context, limit int) (int, []string
 		return 0, nil, nil
 	}
 	var prompts []openPrompt
+	var passed []string
 	var cur sequenceCursor
-	if err := p.transact(ctx, func(tx storage.Tx) error {
-		prompts, cur = nil, sequenceCursor{}
+	err := p.transact(ctx, func(tx storage.Tx) error {
+		prompts, passed, cur = nil, nil, sequenceCursor{}
 		waiting := false
 		if _, err := p.get(tx, repliesCursor, &cur); err != nil {
 			return err
 		}
-		rows, err := tx.List(p.ns, "intent/")
+		rows, err := p.intents().List(tx)
 		if err != nil {
 			return err
 		}
-		// A pending prompt was never posted: Deliver marks one attempted
-		// before posting it, and only a post Slack refused outright (a
-		// rate limit, a credential) goes back to pending. So nobody can
-		// have replied to it, and it doesn't hold the cursor, which a
-		// prompt held pending for good (its identity's scope missing)
-		// would otherwise hold forever. One whose answer was lost stays
-		// attempted, and holds it.
+		rows = slices.DeleteFunc(rows, func(r storage.UnfinishedRecord[intentRecord]) bool { return !r.Record.awaitsReply() })
+		// A settled prompt matters only beside one still open in its thread,
+		// which a reply written before then may have meant instead. A prompt
+		// posted later can't share a reply with it.
+		type thread struct{ channel, ts string }
+		asks := map[thread]bool{}
 		for _, row := range rows {
-			var rec intentRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.Replies != nil && rec.State != IntentFailed && rec.State != IntentPending && p.Settings().Reaches(rec.Channel) {
-				o := openPrompt{row.Key, rec}
-				if o.settled() && rec.SettledAt.IsZero() {
-					continue // Settled by a release that didn't say when.
-				}
+			if !row.Record.settled() {
+				asks[thread{row.Record.Channel, row.Record.Thread}] = true
+			}
+		}
+		for _, row := range rows {
+			o := openPrompt{row.Key, row.Record}
+			switch {
+			case !asks[thread{o.rec.Channel, o.rec.Thread}]:
+				passed = append(passed, o.key)
+			case p.Settings().Reaches(o.rec.Channel):
 				prompts = append(prompts, o)
 				waiting = waiting || !o.settled()
 			}
@@ -247,7 +251,14 @@ func (p *Projector) answerReplies(ctx context.Context, limit int) (int, []string
 			return err
 		}
 		return p.put(tx, repliesCursor, sequenceCursor{After: head})
-	}); err != nil || len(prompts) == 0 {
+	})
+	if err == nil {
+		err = storage.EditJSONKeys(ctx, p.o.Store, p.o.Now, p.ns, passed, func(_ string, r *intentRecord) bool {
+			r.Passed = true
+			return true
+		})
+	}
+	if err != nil || len(prompts) == 0 {
 		return 0, nil, err
 	}
 	n := 0

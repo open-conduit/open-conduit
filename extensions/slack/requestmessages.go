@@ -68,6 +68,12 @@ type requestMessage struct {
 	Erased      bool              `json:"erased,omitempty"` // as intentRecord's
 }
 
+// unfinished says whether the message is still to be closed. An attempted post
+// is closed too: its request may have settled before the marker search found it.
+func (r requestMessage) unfinished() bool {
+	return r.State == messagePosted || r.State == messageAttempted
+}
+
 func requestMessageKey(id string) string { return "dm/" + digest(id)[:40] }
 
 // requestMessageID names one request's message to one person.
@@ -150,23 +156,15 @@ func (p *Projector) requestMessages(ctx context.Context, limit int) (int, []stri
 	for _, w := range want {
 		open[w.ID] = true
 	}
-	var posted []requestMessage
-	if err := p.transact(ctx, func(tx storage.Tx) error {
-		posted = nil
-		rows, err := tx.List(p.ns, "dm/")
-		for _, row := range rows {
-			var rec requestMessage
-			// An attempted post is closed too: its request may have
-			// settled before the marker search found it.
-			if json.Unmarshal(row.Value, &rec) == nil && (rec.State == messagePosted || rec.State == messageAttempted) {
-				posted = append(posted, rec)
-			}
-		}
+	var posted []storage.UnfinishedRecord[requestMessage]
+	if err := p.transact(ctx, func(tx storage.Tx) (err error) {
+		posted, err = p.requested().List(tx)
 		return err
 	}); err != nil {
 		return n, codes, err
 	}
-	for _, rec := range posted {
+	for _, m := range posted {
+		rec := m.Record
 		if n >= limit {
 			break
 		}

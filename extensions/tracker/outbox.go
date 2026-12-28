@@ -94,12 +94,13 @@ func retryAfter(attempts int) time.Duration {
 	return min(d, 24*time.Hour)
 }
 
+// unfinished says whether a pass has the item to finish from its record alone,
+// now or once a refused one is due.
+func (r outboxRecord) unfinished() bool { return r.State != StatePosted && r.Body != "" }
+
 // due says whether the record alone is enough to try the item now.
 func (r outboxRecord) due(now time.Time) bool {
-	if r.State == StatePosted || r.Body == "" {
-		return false
-	}
-	return r.State != StateRefused || !now.Before(r.AttemptedAt.Add(retryAfter(r.Attempts)))
+	return r.unfinished() && (r.State != StateRefused || !now.Before(r.AttemptedAt.Add(retryAfter(r.Attempts))))
 }
 
 // Outbox record states (Deliver also returns "recovered" when a lost write
@@ -143,12 +144,9 @@ func (o *Outbox) get(tx storage.Tx, key string, v any) (bool, error) {
 	return true, json.Unmarshal(data, v)
 }
 
-func (o *Outbox) put(tx storage.Tx, key string, v any) error {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	return tx.Put(o.Namespace, key, data)
+// records are the items' records, every write of which goes through here.
+func (o *Outbox) records() storage.Unfinished[outboxRecord] {
+	return storage.Unfinished[outboxRecord]{Namespace: o.Namespace, Prefix: "intent/", Is: outboxRecord.unfinished}
 }
 
 func outboxKey(id string) string { return "intent/" + digest(id)[:40] }
@@ -175,7 +173,7 @@ func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx conte
 			if it.Durable {
 				rec.Body = it.Body
 			}
-			return o.put(tx, key, rec)
+			return o.records().Put(tx, key, rec)
 		}
 		if rec.Erased {
 			return nil
@@ -208,7 +206,7 @@ func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx conte
 		if gone, err := o.Overtaken(ctx, it); err != nil {
 			return rec.State, err
 		} else if gone {
-			return StateOvertaken, o.transact(ctx, func(tx storage.Tx) error { return tx.Delete(o.Namespace, key) })
+			return StateOvertaken, o.transact(ctx, func(tx storage.Tx) error { return o.records().Delete(tx, key) })
 		}
 	}
 	var cur outboxRecord
@@ -227,7 +225,7 @@ func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx conte
 		}
 		claimed = true
 		cur.State, cur.Attempts, cur.AttemptedAt = StateAttempted, cur.Attempts+1, o.now().UTC()
-		return o.put(tx, key, cur)
+		return o.records().Put(tx, key, cur)
 	})
 	if err != nil {
 		return rec.State, err
@@ -274,14 +272,14 @@ func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx conte
 func (o *Outbox) settle(ctx context.Context, key string, forget bool, edit func(*outboxRecord)) error {
 	return o.transact(context.WithoutCancel(ctx), func(tx storage.Tx) error {
 		if forget {
-			return tx.Delete(o.Namespace, key)
+			return o.records().Delete(tx, key)
 		}
 		var cur outboxRecord
 		if found, err := o.get(tx, key, &cur); err != nil || !found || cur.State != StateAttempted {
 			return err // settled by another caller
 		}
 		edit(&cur)
-		return o.put(tx, key, cur)
+		return o.records().Put(tx, key, cur)
 	})
 }
 
@@ -292,7 +290,7 @@ func (o *Outbox) complete(ctx context.Context, key string, p Posted, recovered b
 			return err
 		}
 		cur.State, cur.PostedID, cur.URL = StatePosted, p.ID, p.URL
-		return o.put(tx, key, cur)
+		return o.records().Put(tx, key, cur)
 	})
 	if err != nil {
 		return StateAttempted, err
@@ -355,13 +353,15 @@ func (o *Outbox) State(ctx context.Context, id string) (string, error) {
 // Unfinished lists the items a pass can finish from their record now: the
 // durable ones not yet posted, and refused ones due another try.
 func (o *Outbox) Unfinished(ctx context.Context) ([]OutboxItem, error) {
+	if err := o.records().Build(ctx, o.Store, o.now); err != nil {
+		return nil, err
+	}
 	var out []OutboxItem
 	err := o.transact(ctx, func(tx storage.Tx) error {
 		out = nil
-		rows, err := tx.List(o.Namespace, "intent/")
+		rows, err := o.records().List(tx)
 		for _, row := range rows {
-			var rec outboxRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.due(o.now()) {
+			if rec := row.Record; rec.due(o.now()) {
 				out = append(out, OutboxItem{ID: rec.ID, Work: rec.Work, Target: rec.Target, Body: rec.Body, Durable: !rec.Derived, Derived: rec.Derived, Stopped: rec.Stopped, Waiting: rec.Waiting})
 			}
 		}
