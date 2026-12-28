@@ -138,7 +138,7 @@ func probes(h *sdk.Host) map[string]extension.SetupProbe {
 	out := make(map[string]extension.SetupProbe, len(infos))
 	for _, info := range infos {
 		name := info.Name
-		p := extension.SetupProbe{Name: name, Summary: info.Summary}
+		p := extension.SetupProbe{Name: name, Summary: info.Summary, Secrets: info.Secrets}
 		for _, a := range info.Args {
 			p.Args = append(p.Args, extension.ProbeArg{Name: a.Name, Summary: a.Summary, Required: a.Required, Connection: a.Connection})
 		}

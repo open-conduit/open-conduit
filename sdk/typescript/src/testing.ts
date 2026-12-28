@@ -574,10 +574,15 @@ export class TestHost {
   /** The settlements by key, as the runtime dedupes them. */
   readonly #settleKeys = new Map<string, { work: string; event: string }>();
   readonly #cancelled = new Map<string, string>();
-  /** The probe runs in progress through a connection, by grant: what secret.resolve may read under it. */
+  /** The probe runs in progress through a connection or with secrets given, by grant: what secret.resolve may read under it. */
   readonly #probeGrants = new Map<
     string,
-    { scopeId: string; connection: string; values: Record<string, string> }
+    {
+      scopeId: string;
+      connection?: string;
+      values: Record<string, string>;
+      given: Record<string, string>;
+    }
   >();
   /** The webhook paths the last configure registered. */
   #paths: string[] = [];
@@ -1361,7 +1366,9 @@ export class TestHost {
    * probe.run does: arguments it doesn't declare, or a required one
    * missing, are refused before the probe sees them. With connection, the
    * run goes through that connection in scopeId, and the probe may read
-   * its values (default none) until the run ends.
+   * its values (default none) until the run ends. secrets are those an
+   * operator gives the run, by name, which only a probe that takes them may
+   * be given.
    */
   async probe(
     name: string,
@@ -1370,6 +1377,7 @@ export class TestHost {
       scopeId?: string;
       connection?: ConnectionEntry;
       values?: Record<string, string>;
+      secrets?: Record<string, string>;
     } = {},
   ): Promise<ProbeRunResult> {
     const decl = this.#ext.manifest.provides.probes?.find(
@@ -1383,13 +1391,18 @@ export class TestHost {
     for (const k of Object.keys(args))
       if (!(decl.args ?? []).some((a) => a.name === k))
         throw invalid(`the probe takes no argument ${k}`);
-    const grant =
-      o.connection === undefined ? "" : randomBytes(8).toString("hex");
-    if (o.connection !== undefined)
+    const given = o.secrets ?? {};
+    const secrets = Object.keys(given).sort();
+    if (secrets.length && !decl.secrets)
+      throw invalid("the probe takes no secrets");
+    const granted = o.connection !== undefined || secrets.length > 0;
+    const grant = granted ? randomBytes(8).toString("hex") : "";
+    if (granted)
       this.#probeGrants.set(grant, {
         scopeId: o.scopeId ?? "",
-        connection: o.connection.id,
+        ...(o.connection ? { connection: o.connection.id } : {}),
         values: o.values ?? {},
+        given,
       });
     try {
       return result(
@@ -1399,7 +1412,9 @@ export class TestHost {
           name,
           ...(Object.keys(args).length ? { args } : {}),
           ...(o.scopeId ? { scope_id: o.scopeId } : {}),
-          ...(o.connection ? { connection: o.connection, grant } : {}),
+          ...(o.connection ? { connection: o.connection } : {}),
+          ...(granted ? { grant } : {}),
+          ...(secrets.length ? { secrets } : {}),
         }),
       );
     } finally {
@@ -2758,8 +2773,15 @@ export class TestHost {
           );
         this.#secretResolves.push(p);
         if (p.probe_grant) {
-          // A probe run's grant reads its one connection, until the run ends.
+          // A probe run's grant reads its one connection and the secrets the run was given, until it ends.
           const g = this.#probeGrants.get(p.probe_grant);
+          if (g !== undefined && !p.connection) {
+            if (p.names.some((n) => !(n in g.given)))
+              throw unauthorized("the running probe wasn't given this secret");
+            return {
+              values: Object.fromEntries(p.names.map((n) => [n, g.given[n]])),
+            };
+          }
           if (
             g === undefined ||
             g.scopeId !== p.scope_id ||

@@ -92,6 +92,7 @@ export type {
   ProbeConnection,
   ProbeContext,
   ProbeFailureCode,
+  ProbeSecrets,
   ProbeOutput,
   ProbeSpec,
 } from "./probe.ts";

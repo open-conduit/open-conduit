@@ -3027,6 +3027,45 @@
         ],
         "type": "object"
       },
+      "ProbeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The probe's arguments, by name.",
+            "type": "object"
+          },
+          "scope_id": {
+            "description": "The scope a connection argument is used in, which must be granted the connection.",
+            "type": "string"
+          },
+          "secrets": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Secrets for a probe that takes them: a name the arguments use, to a reference such as stored:crm_token. Never a value.",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "ProbeResult": {
+        "properties": {
+          "command": {
+            "description": "The command the probe stands for.",
+            "type": "string"
+          },
+          "output": {
+            "description": "What the probe found. Its shape is the probe's own."
+          }
+        },
+        "required": [
+          "output"
+        ],
+        "type": "object"
+      },
       "PutIssuerRequest": {
         "additionalProperties": false,
         "properties": {
@@ -7382,6 +7421,77 @@
           "portability"
         ],
         "x-open-conduit-mutation": false,
+        "x-open-conduit-role": "admin",
+        "x-open-conduit-target": "daemon"
+      }
+    },
+    "/v1/probes/{probe}": {
+      "parameters": [
+        {
+          "description": "The probe's full name: its extension's, a dot and its own, such as mcp.server.",
+          "in": "path",
+          "name": "probe",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "runProbe",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKeyOptional"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ProbeResult"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "POST /v1/probes/{probe}",
+        "tags": [
+          "probes"
+        ],
+        "x-open-conduit-idempotency-key": "optional",
+        "x-open-conduit-mutation": true,
         "x-open-conduit-role": "admin",
         "x-open-conduit-target": "daemon"
       }

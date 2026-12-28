@@ -5,7 +5,9 @@
 // them, and for an argument marked connection, hands the probe that
 // connection for the one run: its nonsecret config, the names of its
 // secrets and a resolver that works only while the run lasts. The agent
-// names the connection and never sees its credential.
+// names the connection and never sees its credential. A probe that takes
+// secrets may be given some by an operator, never by the agent, for that
+// run too.
 
 import { Code, ProtocolError } from "./errors.ts";
 import type { Context } from "./extension.ts";
@@ -36,11 +38,19 @@ export interface ProbeConnection {
   secret(name: string): Promise<string>;
 }
 
+/** The secrets an operator gave a run. secret works only while the run lasts. */
+export interface ProbeSecrets {
+  names: string[];
+  secret(name: string): Promise<string>;
+}
+
 export interface ProbeContext extends Context {
   /** The scope a run through a connection is for; empty otherwise, since the host names one only then. */
   scopeId: string;
   /** The connection a connection argument named, granted for this run. */
   connection?: ProbeConnection;
+  /** The secrets an operator gave this run, for a probe that takes them (ProbeSpec.secrets). */
+  secrets?: ProbeSecrets;
 }
 
 /** A probe's output and the command it stands for, shown to the operator ("gh auth status"). */
@@ -54,6 +64,13 @@ export interface ProbeSpec {
   /** One line for the agent: what the probe tells it. */
   summary: string;
   args?: ProbeArgSpec[];
+  /**
+   * The probe takes secrets an operator gives by reference, which its
+   * arguments name, before any entry or connection holds them. The host
+   * hands it their values for the run (ProbeContext.secrets). A setup
+   * session's agent can give none.
+   */
+  secrets?: boolean;
   /**
    * Runs the probe without a shell. Throw ProbeFailure for a probe that
    * ran and found a problem: its reason is shown to the agent, so it must
@@ -70,10 +87,11 @@ export interface ProbeSpec {
  * What kind of failure a probe answers (extension.ProbeCode), so the agent
  * knows what to do next: invalid_input (the arguments are wrong),
  * needs_input (it needed an answer it can't ask for: give it as an
- * argument), timeout, or failed (anything else).
+ * argument), timeout, or failed (anything else). A probe may use a code of
+ * its own for a failure its caller does something particular about.
  */
 export type ProbeFailureCode =
-  "invalid_input" | "needs_input" | "timeout" | "failed";
+  "invalid_input" | "needs_input" | "timeout" | "failed" | (string & {});
 
 /**
  * A probe that ran and failed (extension.ProbeError, or any reason it
@@ -131,6 +149,7 @@ export function probeHandler(name: string, spec: ProbeSpec): ProbeHandler {
           })),
         }
       : {}),
+    ...(spec.secrets ? { secrets: true } : {}),
   };
   return {
     info,
@@ -154,6 +173,24 @@ export function probeHandler(name: string, spec: ProbeSpec): ProbeHandler {
                 probe_grant: grant,
                 names: [secret],
               },
+              SecretResolveResult,
+              ctx.signal,
+            );
+            const v = out.values?.[secret];
+            if (v === undefined)
+              throw new ProtocolError(Code.NotFound, "no such secret");
+            return v;
+          },
+        };
+      }
+      if (p.secrets?.length) {
+        const grant = p.grant ?? "";
+        probeCtx.secrets = {
+          names: [...p.secrets],
+          secret: async (secret) => {
+            const out = await ctx.host.call(
+              "secret.resolve",
+              { scope_id: scopeId, probe_grant: grant, names: [secret] },
               SecretResolveResult,
               ctx.signal,
             );

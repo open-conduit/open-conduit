@@ -1100,6 +1100,13 @@ Usage: open-conduit extension COMMAND [--config PATH]
   rollback NAME                 swap back the release the last update replaced
   remove NAME [--force]         remove a package (refused while the config uses its types; its state
                                 is kept)
+  probe NAME [ARG=VALUE …] [--secret NAME=REFERENCE …] [--scope ID]
+                                have the daemon run a read-only probe of one of its extensions, and
+                                print what it found as JSON; --secret gives the probe a secret its
+                                arguments name, as a reference, never a value; needs admin
+                                  extension probe mcp.server url=https://mcp.example.com/mcp \
+                                    bearer_secret=crm_token --secret crm_token=stored:crm_token
+                                lists the tools an MCP server offers, as an entry takes them
   certify DIR [--json] [--report FILE]   run the conformance runner on a package
 Changes take effect at the next open-conduit serve.
 ```

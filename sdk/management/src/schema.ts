@@ -621,6 +621,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/probes/{probe}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The probe's full name: its extension's, a dot and its own, such as mcp.server. */
+        probe: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** POST /v1/probes/{probe} */
+    post: operations["runProbe"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/quiescence": {
     parameters: {
       query?: never;
@@ -2254,6 +2274,24 @@ export interface components {
       kind: string;
       parent_id?: string;
       scope_id: string;
+    };
+    ProbeRequest: {
+      /** @description The probe's arguments, by name. */
+      args?: {
+        [key: string]: string;
+      };
+      /** @description The scope a connection argument is used in, which must be granted the connection. */
+      scope_id?: string;
+      /** @description Secrets for a probe that takes them: a name the arguments use, to a reference such as stored:crm_token. Never a value. */
+      secrets?: {
+        [key: string]: string;
+      };
+    };
+    ProbeResult: {
+      /** @description The command the probe stands for. */
+      command?: string;
+      /** @description What the probe found. Its shape is the probe's own. */
+      output: unknown;
     };
     PutIssuerRequest: {
       /** @description Any JSON value. */
@@ -4155,6 +4193,44 @@ export interface operations {
         content: {
           "application/json": {
             data: components["schemas"]["Portability"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  runProbe: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+        /** @description Makes the request safe to retry: the same key with the same body, within 30 days, returns the first response. 1 to 128 printable ASCII characters. */
+        "Idempotency-Key"?: components["parameters"]["IdempotencyKeyOptional"];
+      };
+      path: {
+        /** @description The probe's full name: its extension's, a dot and its own, such as mcp.server. */
+        probe: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ProbeRequest"];
+      };
+    };
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["ProbeResult"];
           };
         };
       };

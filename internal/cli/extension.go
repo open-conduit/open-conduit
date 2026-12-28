@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -197,6 +199,13 @@ const extensionHelp = `Usage: open-conduit extension COMMAND [--config PATH]
   rollback NAME                 swap back the release the last update replaced
   remove NAME [--force]         remove a package (refused while the config uses its types; its state
                                 is kept)
+  probe NAME [ARG=VALUE …] [--secret NAME=REFERENCE …] [--scope ID]
+                                have the daemon run a read-only probe of one of its extensions, and
+                                print what it found as JSON; --secret gives the probe a secret its
+                                arguments name, as a reference, never a value; needs admin
+                                  extension probe mcp.server url=https://mcp.example.com/mcp \
+                                    bearer_secret=crm_token --secret crm_token=stored:crm_token
+                                lists the tools an MCP server offers, as an entry takes them
   certify DIR [--json] [--report FILE]   run the conformance runner on a package
 Changes take effect at the next open-conduit serve.
 `
@@ -230,6 +239,9 @@ func (o *operator) extension(args []string) int {
 		return 1
 	}
 	sub := args[0]
+	if sub == "probe" {
+		return o.probe(args[1:])
+	}
 	rest, bools := boolFlags(args[1:], "json", "force")
 	f := newFlags(sub, "config", "report", "sha256", "signature", "allow", "dir", "module", "replace", "lang")
 	pos, err := f.parse(rest)
@@ -425,6 +437,54 @@ func (o *operator) extension(args []string) int {
 		return 0
 	}
 	return usageError(o.errOut, "unknown extension subcommand")
+}
+
+// probe is `extension probe`: it has the daemon run a probe and prints what
+// the probe found.
+func (o *operator) probe(args []string) int {
+	const usage = "expected extension probe NAME [ARG=VALUE …] [--secret NAME=REFERENCE …] [--scope ID]"
+	f := newFlags("probe", "scope")
+	given := f.repeated("secret")
+	pos, err := f.parse(args)
+	if err != nil || len(pos) == 0 || strings.Contains(pos[0], "=") {
+		return usageError(o.errOut, usage)
+	}
+	r := client.ProbeRequest{Args: map[string]string{}, Secrets: map[string]string{}, ScopeID: f.get("scope")}
+	for _, in := range []struct {
+		pairs []string
+		into  map[string]string
+	}{{pos[1:], r.Args}, {*given, r.Secrets}} {
+		for _, pair := range in.pairs {
+			k, v, ok := strings.Cut(pair, "=")
+			if _, twice := in.into[k]; !ok || k == "" || twice {
+				return usageError(o.errOut, usage)
+			}
+			in.into[k] = v
+		}
+	}
+	c, _, err := o.client()
+	if err != nil {
+		return o.emit(nil, err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	res, err := c.RunProbe(cx, pos[0], r)
+	if err != nil {
+		return o.emit(nil, err)
+	}
+	// A description to compare by eye keeps its < and &, which the API's own
+	// JSON escapes.
+	var out any
+	d := json.NewDecoder(bytes.NewReader(res.Output))
+	d.UseNumber()
+	if err := d.Decode(&out); err != nil {
+		return o.emit(nil, err)
+	}
+	enc := json.NewEncoder(o.out)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(out)
+	return 0
 }
 
 func (o *operator) printCheck(c ExtensionCheck) {

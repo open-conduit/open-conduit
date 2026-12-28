@@ -658,6 +658,43 @@ test("a probe runs through the connection it is granted, for that run only", asy
   });
 });
 
+test("a probe that takes secrets reads those an operator gave the run, for that run only", async () => {
+  const kept: { secret?: (name: string) => Promise<string> } = {};
+  const desk = extension("desk", { version: "0.1.0" })
+    .probe("look", {
+      summary: "What a desk offers.",
+      args: [{ name: "token" }],
+      secrets: true,
+      run: async (args, ctx) => {
+        if (ctx.secrets === undefined)
+          throw new ProbeFailure("no token was given", "token_needed");
+        kept.secret = ctx.secrets.secret;
+        const token = await ctx.secrets.secret(args.token ?? "");
+        return { output: { names: ctx.secrets.names, set: token === "t0k" } };
+      },
+    })
+    .probe("version", { summary: "The version.", run: () => ({}) });
+  assert.equal(desk.manifest.provides.probes?.[0]?.secrets, true);
+  const h = await testHost(desk, {});
+  assert.deepEqual(
+    await h.probe("look", { token: "t" }, { secrets: { t: "t0k" } }),
+    { output: { names: ["t"], set: true } },
+  );
+  await assert.rejects(
+    kept.secret!("t"),
+    (err) => err instanceof ProtocolError && err.code === "unauthorized",
+  );
+  // An agent's run is given none, and the probe's own code crosses.
+  assert.deepEqual(await h.probe("look", { token: "t" }), {
+    error: "no token was given",
+    code: "token_needed",
+  });
+  await assert.rejects(
+    h.probe("version", {}, { secrets: { t: "t0k" } }),
+    /takes no secrets/,
+  );
+});
+
 test("a failing probe answers a fixed reason, never a thrown error's text", async () => {
   const h = await testHost(probes(), {});
   assert.deepEqual(await h.probe("broken"), {

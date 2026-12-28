@@ -696,7 +696,11 @@ Probes are named in full, as `<name>.<probe>` for an extension's own (manifest `
 - An argument declared `connection: true` names a connection.
   The caller passes `scope_id`, a scope it is configured in, and the host runs the probe only if that enabled scope's `authorization.connections` grants the connection and it is of a type the probe's owner declares.
   `probe.serve` then carries the connection, without reference text, and a `grant` that lets the owner's `secret.resolve` (`probe_grant`) read that connection's secrets until the run ends.
-- A probe that fails answers its reason in `error`, cut to 300 bytes, and in `code` what kind of failure it is: `invalid_input`, `needs_input` (it needed an answer it can't ask for), `timeout` or `failed`.
+- A probe declared `secrets: true` takes secrets that no entry or connection holds yet, which its arguments refer to by name.
+  Only an operator can give one, as a reference, with `POST /v1/probes/{probe}` or `open-conduit extension probe`, both of which need `admin`.
+  `probe.run` can't, because the agent it runs for also chooses where the probe would send them.
+  `probe.serve` then carries their names in `secrets`, and a `grant` that lets `secret.resolve` (`probe_grant`, with no `connection`) read them until the run ends.
+- A probe that fails answers its reason in `error`, cut to 300 bytes, and in `code` what kind of failure it is: `invalid_input`, `needs_input` (it needed an answer it can't ask for), `timeout`, `failed` or a code of the probe's own.
   `probe.serve` answers the same `code`, and none means `failed`.
 
 ### Gates

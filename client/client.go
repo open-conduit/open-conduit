@@ -1702,6 +1702,30 @@ func (c *Client) Choices(ctx context.Context, scope, extension, entry, field str
 	return
 }
 
+// ProbeRequest is one run of a probe: its arguments, the secrets it is given,
+// a name to a reference such as stored:crm_token (never a value), and the
+// scope a connection argument is used in.
+type ProbeRequest struct {
+	Args    map[string]string `json:"args,omitempty"`
+	Secrets map[string]string `json:"secrets,omitempty"`
+	ScopeID string            `json:"scope_id,omitempty"`
+}
+
+// ProbeResult is what a probe found, in a shape of its own, and the command
+// it stands for.
+type ProbeResult struct {
+	Command string          `json:"command,omitempty"`
+	Output  json.RawMessage `json:"output"`
+}
+
+// RunProbe runs one of the read-only probes the daemon and its extensions
+// offer, by full name (mcp.server). A probe that fails is an error with the
+// probe's own code. It needs admin.
+func (c *Client) RunProbe(ctx context.Context, name string, r ProbeRequest) (out ProbeResult, err error) {
+	err = c.Do(ctx, "POST", "probes/"+esc(name), nil, r, "", &out)
+	return
+}
+
 // AttachSpec is the local command that attaches to a Work's session.
 type AttachSpec struct {
 	WorkID   string   `json:"work_id"`

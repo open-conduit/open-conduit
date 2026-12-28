@@ -17,6 +17,13 @@ type SetupProbe struct {
 	Name    string
 	Summary string
 	Args    []ProbeArg
+	// Secrets marks a probe that takes secrets an operator gives it by
+	// reference, before any entry or connection holds them. The host
+	// resolves each and hands the probe the values for that one run
+	// (ProbeSecretsFrom), so its arguments name them as a config names its
+	// secrets. Only an operator's own run gives any: a setup session's
+	// agent can't, since it also chooses where the probe would send them.
+	Secrets bool
 	Run     func(ctx context.Context, args map[string]string) (ProbeResult, error)
 }
 
@@ -59,6 +66,26 @@ func ProbeConnectionFrom(ctx context.Context) (ProbeConnection, bool) {
 	return c, ok
 }
 
+// ProbeSecrets are the secrets an operator gave a probe run: their names,
+// and a resolver that works only while the run lasts.
+type ProbeSecrets struct {
+	Names  []string
+	Secret func(ctx context.Context, name string) (string, error)
+}
+
+type probeSecretsKey struct{}
+
+// WithProbeSecrets is ctx carrying the secrets a probe run was given.
+func WithProbeSecrets(ctx context.Context, s ProbeSecrets) context.Context {
+	return context.WithValue(ctx, probeSecretsKey{}, s)
+}
+
+// ProbeSecretsFrom are the secrets this probe run was given, if any.
+func ProbeSecretsFrom(ctx context.Context) (ProbeSecrets, bool) {
+	s, ok := ctx.Value(probeSecretsKey{}).(ProbeSecrets)
+	return s, ok
+}
+
 // ProbeResult is a probe's output and the command it stands for, shown to
 // the operator ("gh auth status").
 type ProbeResult struct {
@@ -77,7 +104,8 @@ type SetupProbes interface {
 var ErrProbeInput = errors.New("invalid probe input")
 
 // The codes a failed probe answers with its reason (ProbeCode), so the
-// agent that ran it knows what to do next.
+// agent that ran it knows what to do next. A probe may answer a code of its
+// own instead, for a failure its caller does something particular about.
 const (
 	// ProbeInvalidInput: the arguments are wrong; the reason says how.
 	ProbeInvalidInput = "invalid_input"
@@ -91,7 +119,7 @@ const (
 )
 
 // ProbeError is a probe's failure with its code (ProbeInvalidInput and the
-// rest) and a reason, which the agent sees, so it must be fixed and
+// rest, or the probe's own) and a reason, which the agent sees, so it must be fixed and
 // secret-free. One coded ProbeInvalidInput is ErrProbeInput.
 type ProbeError struct {
 	Code, Reason string

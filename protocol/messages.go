@@ -1232,7 +1232,8 @@ type SecretResolveParams struct {
 	Connection string `json:"connection,omitempty"`
 	Binding    string `json:"binding,omitempty"`
 	// ProbeGrant is the grant probe.serve carried, for the secrets of the
-	// connection that probe runs through. It ends with the run.
+	// connection that probe runs through or, with no Connection, those an
+	// operator gave the run. It ends with the run.
 	ProbeGrant string `json:"probe_grant,omitempty"`
 	// Delivery says the values are what a webhook delivery is checked
 	// against, so the host may answer with what it resolved up to a minute
