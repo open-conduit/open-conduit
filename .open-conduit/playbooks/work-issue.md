@@ -13,7 +13,7 @@ Once you have read the issue, post a short start comment with `github.issue.comm
 
 In the PR, list each line of the issue's "Done when" with what shows it: a test by name, or what you ran and saw. Put any line that nothing shows yet first, under **Not shown yet**. When the issue states a requirement with no way to check it ("it has to work in a hosted workspace"), write the check down before you build, and list it with the rest.
 
-When a line can only be shown on a real service (a real AWS account, a real Slack workspace), open a follow-up issue held until the PR merges (`github.issue.create` with `"wait": ["pr:<n>:merged"]`). Say in it what to try and what a pass looks like. The hold needs the PR's number, so open the PR first, then put the issue's number beside the line with `github.pr.edit`.
+**Don't open an issue to check your own change after the merge.** We trust CI, and we fix what turns out to be broken. When a line can only be shown on a real service (a real AWS account, a real Slack workspace), say so in one line under **Not shown yet**. It doesn't hold the merge. Check a real service only when the issue you're working asks for that in so many words.
 
 ## Tests
 
@@ -34,8 +34,6 @@ Then:
 - **Either:** file it with `"backlog": true`, even when you saw it fail, and carry on with your own task. Say in its first lines which question it meets and why, then which parts you saw and which you inferred. Give its number in the PR.
 
 A maintainer considers a backlogged issue before anyone builds it. An issue filed without `backlog` is picked up within a minute: on one day bots filed 29 of the 33 new issues here, so the work went wherever the agents' own filing sent it.
-
-This doesn't change a check of your own work held until the merge (above). File that as before, without `backlog`.
 
 ## The update and the report
 

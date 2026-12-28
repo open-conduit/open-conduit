@@ -12,13 +12,13 @@ Then:
 - **Either:** grade it P1 or P2. These always meet one of them: a security problem with a real route in, lost work or data, and anything that breaks installing or a first run.
 - **Neither:** it is a note, whatever grade the guidelines would give it. Put it in one line of the review's body, without a grade. It doesn't hold back your approval, and it needs no follow-up issue.
 
-When a finding that meets one of them belongs outside the PR, ask for a follow-up issue on the backlog, where a maintainer considers it before anyone builds it. Only a check of the PR's own change, held until the merge, is filed without `backlog`.
+When a finding that meets one of them belongs outside the PR, ask for a follow-up issue on the backlog, where a maintainer considers it before anyone builds it.
 
-A "Done when" line that nothing shows (below) is still a P2: it asks whether the PR did its own job.
+A "Done when" line that CI could show and nothing does (below) is still a P2: it asks whether the PR did its own job.
 
 ## Before you approve
 
-- **Check the issue's "Done when".** Each line is shown by a test in the diff, by what the PR says was run and seen, or by a follow-up issue held until the PR merges. A line that is none of these is a P2: name the line.
+- **Check the issue's "Done when".** Each line is shown by a test in the diff, or by what the PR says was run and seen. A line that only a real service could show needs no more than a mention under **Not shown yet**: never ask for an issue to check it later. A line CI could show and nothing does is a P2: name the line.
 - **A push that answers your finding is new code.** Review everything it adds as you would on a first turn, not only whether it answers you, and say in the review what else it added. A new field or method in a public contract, a new setting, a cache, or a change to what an existing config does gets the principles again.
 
 ## Docs
