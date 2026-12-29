@@ -7,6 +7,9 @@
 # .commitlintrc.mjs lets this prefix through with the capital Dependabot may
 # put after it, so change both together.
 #
+# A version waits until it has been out for a week (cooldown), since a bad
+# release is usually found within days. Security updates don't wait.
+#
 # protocol/examples is left out: each example has a lockfile of its own.
 version: 2
 updates:
@@ -17,6 +20,8 @@ updates:
       - /prototypes/transport
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore(deps)
     groups:
@@ -27,14 +32,32 @@ updates:
       - /site
       - /tools/release
       - /sdk/typescript
-      - /sdk/management
       - /internal/web/app
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore(deps)
     groups:
       npm:
+        update-types: [minor, patch]
+  # An entry of its own, so that only this directory stays on TypeScript 5:
+  # openapi-typescript, which writes the client, takes no newer one. Move it
+  # back into the entry above when it does (#2013).
+  - package-ecosystem: npm
+    directory: /sdk/management
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore(deps)
+    ignore:
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
+    groups:
+      npm-management:
         update-types: [minor, patch]
   # The root covers .github/workflows.
   - package-ecosystem: github-actions
@@ -43,6 +66,8 @@ updates:
       - /.github/actions/*
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore(deps)
     groups:
