@@ -70,7 +70,7 @@ make image                # the daemon's image, built and checked from the snaps
 
 staticcheck is a `tool` in a module of its own, `tools/go.mod`, which `make lint` runs with `go tool -modfile=tools/go.mod staticcheck`. That keeps staticcheck's dependencies out of `go.mod`, and its version and checksums in the repository. To upgrade it, run `go get -tool honnef.co/go/tools/cmd/staticcheck@<version>` in `tools/`.
 
-Write a `package-lock.json` with the npm that CI runs on Node 24, not whichever one you have installed: an older npm can leave out entries that CI's `npm ci` needs, and still accept the file itself. In the package's directory, run `npx -y npm@<version> install --package-lock-only`, then check the result with `npx -y npm@<version> ci --dry-run`. The version is in the log of a recent CI run, under "Environment details" in a Node 24 job's `actions/setup-node` step; it moves with Node 24's releases.
+Write a `package-lock.json` with the npm that CI runs on Node 24 (Node 26 for `tools/release`), not whichever one you have installed: an older npm can leave out entries that CI's `npm ci` needs, and still accept the file itself. In the package's directory, run `npx -y npm@<version> install --package-lock-only`, then check the result with `npx -y npm@<version> ci --dry-run`. The version is in the log of a recent CI run, under "Environment details" in a job on that Node's `actions/setup-node` step; it moves with that Node line's releases.
 
 ### Images the checks pull
 

@@ -5,7 +5,7 @@
   "description": "What scripts/release.sh cuts a release with, pinned by the lockfile beside this. make release-deps installs it.",
   "devDependencies": {
     "@semantic-release/exec": "7.1.0",
-    "conventional-changelog-conventionalcommits": "9.3.1",
+    "conventional-changelog-conventionalcommits": "10.4.3",
     "semantic-release": "26.0.3"
   }
 }
