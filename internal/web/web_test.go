@@ -27,6 +27,7 @@ type invoked struct {
 }
 
 type fake struct {
+	flows map[string]client.WorkFlow
 	// usage is what the turns used, by day, and usageErr why it can't be read.
 	usage     []client.UsageDay
 	usageWork []client.UsageWork

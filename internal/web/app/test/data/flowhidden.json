@@ -1,0 +1,275 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-flow",
+  "now": 1793188800000,
+  "title": "#10 Add usage reports",
+  "needs_you": 0,
+  "work": {
+    "id": "w-flow",
+    "title": "Add usage reports",
+    "ref": "#10",
+    "scope": "app",
+    "scope_name": "app",
+    "requester": "Priya",
+    "group": "closed",
+    "kind": "completed",
+    "label": "Completed",
+    "line": "",
+    "since": 1793188740000,
+    "life": {
+      "start": 1793167200000,
+      "end": 1793188740000,
+      "ran": 0,
+      "spans": []
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "Finished Work cannot be retried"
+      },
+      {
+        "label": "Hold",
+        "note": "Finished Work cannot be held"
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "note": "Finished Work has no session to attach to"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "note": "No turn is running or parked",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "note": "Already finished",
+        "destructive": true
+      }
+    ],
+    "state": "completed",
+    "revision": "9",
+    "work_kind": "github.issue",
+    "created": 1793167200000,
+    "keys": [
+      "issue/10"
+    ],
+    "links": [
+      {
+        "label": "Issue #10",
+        "url": "https://example.com/app/issues/10"
+      }
+    ],
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [],
+    "request": {
+      "who": "Priya",
+      "text": "Add usage reports"
+    },
+    "came": {},
+    "story": [],
+    "turns": [],
+    "events": [],
+    "related": [],
+    "facts": {
+      "scope_name": "app",
+      "reported": 0
+    },
+    "flow": {
+      "boxes": [
+        {
+          "id": "a",
+          "here": true,
+          "stage": 1,
+          "scope": "app",
+          "ref": "#10",
+          "title": "Add usage reports",
+          "links": [
+            {
+              "label": "Issue #10",
+              "url": "https://example.com/app/issues/10"
+            }
+          ],
+          "works": [
+            "w-flow"
+          ],
+          "asked_by": "Priya",
+          "state": "finished",
+          "start": 1793167200000,
+          "end": 1793167920000
+        },
+        {
+          "id": "c",
+          "stage": 1,
+          "scope": "app",
+          "ref": "#11",
+          "title": "Approve the wording",
+          "links": [
+            {
+              "label": "Issue #11",
+              "url": "https://example.com/app/issues/11"
+            }
+          ],
+          "for_person": true,
+          "state": "finished",
+          "words": [
+            "closed"
+          ],
+          "start": 1793167800000,
+          "end": 1793184600000
+        },
+        {
+          "id": "b",
+          "erased": true,
+          "stage": 1,
+          "scope": "app",
+          "works": [
+            "w-review-12"
+          ],
+          "state": "finished",
+          "start": 1793167860000,
+          "end": 1793168940000
+        },
+        {
+          "id": "d",
+          "here": true,
+          "stage": 2,
+          "scope": "app",
+          "ref": "#10",
+          "title": "Add usage reports",
+          "links": [
+            {
+              "label": "Issue #10",
+              "url": "https://example.com/app/issues/10"
+            }
+          ],
+          "works": [
+            "w-flow"
+          ],
+          "after": [
+            {
+              "kind": "item",
+              "text": "#11 was closed"
+            },
+            {
+              "kind": "person",
+              "text": "Priya commented on the issue"
+            }
+          ],
+          "state": "finished",
+          "start": 1793184660000,
+          "end": 1793184960000
+        },
+        {
+          "id": "e",
+          "hidden": true,
+          "stage": 1,
+          "state": "finished"
+        },
+        {
+          "id": "f",
+          "hidden": true,
+          "stage": 1,
+          "state": "finished"
+        },
+        {
+          "id": "g",
+          "here": true,
+          "stage": 3,
+          "scope": "app",
+          "ref": "#10",
+          "title": "Add usage reports",
+          "links": [
+            {
+              "label": "Issue #10",
+              "url": "https://example.com/app/issues/10"
+            }
+          ],
+          "works": [
+            "w-flow"
+          ],
+          "after": [
+            {
+              "kind": "item"
+            }
+          ],
+          "state": "finished",
+          "start": 1793186640000,
+          "end": 1793188440000
+        },
+        {
+          "id": "h",
+          "stage": 1,
+          "scope": "app",
+          "ref": "PR #13",
+          "title": "Switch it on",
+          "links": [
+            {
+              "label": "PR #13",
+              "url": "https://example.com/app/pull/13"
+            }
+          ],
+          "works": [
+            "w-review-13"
+          ],
+          "state": "finished",
+          "words": [
+            "approved",
+            "merged"
+          ],
+          "start": 1793187000000,
+          "end": 1793188320000
+        }
+      ],
+      "links": [
+        {
+          "from": "a",
+          "to": "c",
+          "kind": "opened"
+        },
+        {
+          "from": "a",
+          "to": "b",
+          "kind": "opened"
+        },
+        {
+          "from": "c",
+          "to": "d",
+          "kind": "woke",
+          "for": "#11 to close"
+        },
+        {
+          "from": "d",
+          "to": "e",
+          "kind": "opened"
+        },
+        {
+          "from": "e",
+          "to": "f",
+          "kind": "opened"
+        },
+        {
+          "from": "f",
+          "to": "g",
+          "kind": "woke",
+          "for": "#20 in site to close"
+        },
+        {
+          "from": "g",
+          "to": "h",
+          "kind": "opened"
+        }
+      ],
+      "left_out": 3
+    }
+  }
+}

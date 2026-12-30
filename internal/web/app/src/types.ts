@@ -252,7 +252,45 @@ export interface Event {
   skip?: boolean;
   reroute?: boolean;
 }
+/** A stage of a Work, or something one opened with the Work on it. */
+export interface FlowBox {
+  id: string;
+  /** It is of the Work whose page this is. */
+  here?: boolean;
+  /** It is in a project the reader may not open, or its words were erased. */
+  hidden?: boolean;
+  erased?: boolean;
+  stage: number;
+  /** The project's name, when the flow is in more than one. */
+  scope?: string;
+  ref?: string;
+  title?: string;
+  links?: Link[];
+  works?: string[];
+  asked_by?: string;
+  /** No agent is on it, and one waited for it. */
+  for_person?: boolean;
+  /** What woke the Work into this stage. */
+  after?: { kind: string; text?: string }[];
+  state: string;
+  detail?: string;
+  /** What happened to the item: "approved", "merged". */
+  words?: string[];
+  start?: number;
+  end?: number;
+}
+
+/** What a Work is part of. The boxes are in an order that every link follows. */
+export interface Flow {
+  boxes: FlowBox[];
+  links: { from: string; to: string; kind: string; for?: string }[];
+  /** How many more things there are than boxes, at least. */
+  left_out?: number;
+}
+
 export interface Detail extends Row {
+  /** Absent when the Work is the whole of its flow. */
+  flow?: Flow;
   state: string;
   revision: string;
   work_kind: string;

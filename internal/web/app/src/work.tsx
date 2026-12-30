@@ -2,6 +2,7 @@
 // conversation between.
 import { useEffect, useState } from "react";
 import { Events } from "./events.tsx";
+import { Flow } from "./flow.tsx";
 import { RowText } from "./list.tsx";
 import { usePage } from "./page.ts";
 import {
@@ -64,11 +65,15 @@ export function WorkPage({ work }: { work: Detail }) {
     const s = work.runs.findLast((r) => r.turn === asked);
     return s ? keyOf(s) : "";
   });
-  const [tab, setTab] = useState(() =>
-    new URLSearchParams(location.search).get("tab") === "events"
-      ? "events"
-      : "",
+  const [chosen, setTab] = useState(
+    () => new URLSearchParams(location.search).get("tab") ?? "",
   );
+  const tabs = [
+    { id: "", name: "Conversation" },
+    ...(work.flow ? [{ id: "flow", name: "Flow" }] : []),
+    { id: "events", name: "Events", n: work.events.length },
+  ];
+  const tab = tabs.some((t) => t.id === chosen) ? chosen : "";
   const [all, setAll] = useState(false);
   const show = (t: string) => {
     setTab(t);
@@ -146,24 +151,27 @@ export function WorkPage({ work }: { work: Detail }) {
           ))}
           <Sheet>
             <nav className="tabs2 in-sheet" aria-label="Show">
-              <button
-                type="button"
-                className={`tab${tab ? "" : " is-on"}`}
-                aria-pressed={!tab}
-                onClick={() => show("")}
-              >
-                Conversation
-              </button>
-              <button
-                type="button"
-                className={`tab${tab ? " is-on" : ""}`}
-                aria-pressed={!!tab}
-                onClick={() => show("events")}
-              >
-                Events <span>{work.events.length}</span>
-              </button>
+              {tabs.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`tab${tab === t.id ? " is-on" : ""}`}
+                  aria-pressed={tab === t.id}
+                  onClick={() => show(t.id)}
+                >
+                  {t.name}
+                  {t.n !== undefined && (
+                    <>
+                      {" "}
+                      <span>{t.n}</span>
+                    </>
+                  )}
+                </button>
+              ))}
             </nav>
-            {tab ? (
+            {tab === "flow" && work.flow ? (
+              <Flow flow={work.flow} work={work.id} now={now} />
+            ) : tab ? (
               <Events events={work.events} work={work.id} now={now} />
             ) : (
               <>
