@@ -1184,6 +1184,66 @@ func (c *Client) WorkRuntime(ctx context.Context, id string) (out Work, err erro
 	err = c.Do(ctx, "GET", "work/"+esc(id), url.Values{"annotations": {"runtime"}}, nil, "", &out)
 	return
 }
+
+// WorkFlow is what a piece of Work set off and what set it off: boxes, in the
+// order they began, and the links between them, which never make a loop.
+type WorkFlow struct {
+	WorkID string     `json:"work_id"`
+	Boxes  []FlowBox  `json:"boxes"`
+	Links  []FlowLink `json:"links"`
+	// LeftOut is how many things, at least, the flow leads to that aren't in
+	// it.
+	LeftOut int `json:"left_out,omitempty"`
+}
+
+// FlowBox is a stage of a Work, or an item one opened with the Work on it. A
+// Hidden box is one the caller may not read, and says only how it stands.
+type FlowBox struct {
+	ID        string        `json:"id"`
+	Here      bool          `json:"here,omitempty"` // it is of the Work asked about
+	Hidden    bool          `json:"hidden,omitempty"`
+	Erased    bool          `json:"erased,omitempty"`
+	Stage     int           `json:"stage"`
+	ScopeID   string        `json:"scope_id,omitempty"`
+	ScopeName string        `json:"scope_name,omitempty"`
+	Ref       string        `json:"ref,omitempty"`
+	Title     string        `json:"title,omitempty"`
+	Links     []DisplayLink `json:"links,omitempty"`
+	WorkIDs   []string      `json:"work_ids,omitempty"`
+	AskedBy   string        `json:"asked_by,omitempty"`
+	// ForPerson is an item that no Work is on and that one waited for.
+	ForPerson bool         `json:"for_person,omitempty"`
+	After     []FlowReason `json:"after,omitempty"` // what woke the Work into this stage
+	// State is finished, running, waiting, needs_person, queued, held, idle,
+	// failed, cancelled, open or opened.
+	State     string   `json:"state"`
+	Detail    string   `json:"detail,omitempty"`
+	Words     []string `json:"words,omitempty"` // what happened to the item: "approved", "merged"
+	StartedAt string   `json:"started_at,omitempty"`
+	EndedAt   string   `json:"ended_at,omitempty"`
+}
+
+// FlowReason is one thing that woke a Work: a person, an item it waited for or
+// child Work.
+type FlowReason struct {
+	Kind string `json:"kind"` // person, item or child
+	Text string `json:"text,omitempty"`
+}
+
+// FlowLink leads from one box to another. Kind is opened, asked, woke or
+// carried_on, and For is what a woke link's Wait was for.
+type FlowLink struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	Kind string `json:"kind"`
+	For  string `json:"for,omitempty"`
+}
+
+// WorkFlow reads the flow a Work is part of. A daemon from before it answers
+// 404 not_found.
+func (c *Client) WorkFlow(ctx context.Context, id string) (WorkFlow, error) {
+	return get[WorkFlow](c, ctx, "work/"+esc(id)+"/flow")
+}
 func (c *Client) Events(ctx context.Context, q url.Values) (Page[Event], error) {
 	return list[Event](c, ctx, "events", q)
 }

@@ -712,6 +712,7 @@ var routes = []route{
 	{"GET", []string{"work", "*", "actions"}, targetWork, false, false, respond((*Server).listWorkActions)},
 	{"GET", []string{"scopes", "*", "actions"}, targetScope, false, false, respond((*Server).listScopeActions)},
 	{"GET", []string{"work", "*", "panels"}, targetWork, false, false, respond((*Server).listWorkPanels)},
+	{"GET", []string{"work", "*", "flow"}, targetWork, false, false, respond((*Server).workFlow)},
 	{"GET", []string{"work", "*", "continuity"}, targetWork, false, false, respond((*Server).workContinuity)},
 	// A WebSocket opens with a GET, but this acts on the Work: requiredRole
 	// and audited treat it as the control it is.

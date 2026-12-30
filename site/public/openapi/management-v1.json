@@ -1970,6 +1970,149 @@
         ],
         "type": "object"
       },
+      "Flow": {
+        "properties": {
+          "boxes": {
+            "items": {
+              "$ref": "#/components/schemas/FlowBox"
+            },
+            "type": "array"
+          },
+          "left_out": {
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/FlowLink"
+            },
+            "type": "array"
+          },
+          "work_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "boxes",
+          "links",
+          "work_id"
+        ],
+        "type": "object"
+      },
+      "FlowBox": {
+        "properties": {
+          "after": {
+            "items": {
+              "$ref": "#/components/schemas/FlowReason"
+            },
+            "type": "array"
+          },
+          "asked_by": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "ended_at": {
+            "type": "string"
+          },
+          "erased": {
+            "type": "boolean"
+          },
+          "for_person": {
+            "type": "boolean"
+          },
+          "here": {
+            "type": "boolean"
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "type": "array"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "scope_id": {
+            "type": "string"
+          },
+          "scope_name": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "integer"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "words": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "work_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "stage",
+          "state"
+        ],
+        "type": "object"
+      },
+      "FlowLink": {
+        "properties": {
+          "for": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "kind",
+          "to"
+        ],
+        "type": "object"
+      },
+      "FlowReason": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "ForgottenSignIn": {
         "properties": {
           "forgotten": {
@@ -10511,6 +10654,63 @@
         "x-open-conduit-role": "admin",
         "x-open-conduit-target": "work"
       }
+    },
+    "/v1/work/{id}/flow": {
+      "get": {
+        "operationId": "workFlow",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Flow"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "GET /v1/work/{id}/flow",
+        "tags": [
+          "work"
+        ],
+        "x-open-conduit-mutation": false,
+        "x-open-conduit-role": "view",
+        "x-open-conduit-target": "work"
+      },
+      "parameters": [
+        {
+          "description": "The record's ID, percent-encoded as one path segment.",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/work/{id}/hold": {
       "parameters": [

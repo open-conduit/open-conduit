@@ -153,6 +153,7 @@ To follow what runs use, read `GET /v1/events?type=core.execution.usage&after_se
 | `GET` | `/v1/work/{id}/actions` | view | work | – | – |
 | `GET` | `/v1/scopes/{id}/actions` | view | scope | – | – |
 | `GET` | `/v1/work/{id}/panels` | view | work | – | – |
+| `GET` | `/v1/work/{id}/flow` | view | work | – | – |
 | `GET` | `/v1/work/{id}/continuity` | view | work | – | – |
 | `GET` | `/v1/work/{id}/terminal` | operate | work | – | – |
 | `GET` | `/v1/work/{id}/config-candidate` | view | daemon | – | – |

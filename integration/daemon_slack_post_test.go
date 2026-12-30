@@ -185,4 +185,20 @@ func TestDaemonSlackReplyToAFinishedDeliveryOpensItsSuccessor(t *testing.T) {
 	if old, err := d.c.Work(ctx, delivery.ID); err != nil || old.State != "completed" {
 		t.Fatalf("the finished delivery changed: %+v %v", old, err)
 	}
+
+	// The flow reads from the delivery to the thread its post began, and on to
+	// the Work that answered there.
+	d.until("the successor completed", 30*time.Second, func() bool { return works()[successor].State == "completed" })
+	for _, from := range []string{delivery.ID, successor} {
+		f, err := d.c.WorkFlow(ctx, from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantFlow(t, "the flow", flowText(f), `Support checkout: A delivery to deploys: checkout; finished
+Support Slack thread: Deploy of checkout failed; opened
+Support: Which step failed?; finished; asked for by UALICE
+Support checkout -> Support Slack thread opened
+Support checkout -> Support carried_on
+`)
+	}
 }
