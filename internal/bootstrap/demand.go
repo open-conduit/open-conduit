@@ -674,7 +674,9 @@ func (d *daemon) manifestSnapshot(ctx context.Context) *config.Snapshot {
 }
 
 // manifestRegistry is the host's registrations and what xs declare, validated
-// from their manifests alone, so no package is asked.
+// from their manifests alone, so no package is asked. What only a package's
+// answer could settle, such as a grant of an operation an entry's config
+// declares, isn't refused; the check with the packages running settles it.
 func manifestRegistry(xs []*installed) config.Registry {
 	reg := registry(nil)
 	reg.Executors = map[string]extension.Executor{}

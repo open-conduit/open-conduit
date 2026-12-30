@@ -13,8 +13,9 @@ import (
 // refuseUnservableConfig refuses, before Open changes anything, shared state
 // whose stored generation needs something this host doesn't have, such as a
 // package installed only on the other hosts. It validates against the installed
-// packages' manifests, so it starts no process; OpenHeldConfig has the last word
-// under the lease, with the packages' own validators.
+// packages' manifests, so it starts no process, and passes what only a package
+// could settle (manifestRegistry); OpenHeldConfig has the last word under the
+// lease, with the packages' own validators.
 //
 // A standby asks on every retry, so a generation that passed isn't checked
 // again: only a new one costs a walk of the installed packages.

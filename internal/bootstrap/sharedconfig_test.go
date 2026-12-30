@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,14 +21,20 @@ import (
 // type no bundled package provides.
 func sharedStateUsing(t *testing.T, extensionType string) string {
 	t.Helper()
+	return sharedStateScope(t, map[string]any{"extensions": []any{map[string]any{"name": "x", "type": extensionType, "secret_names": []any{}, "config": map[string]any{}}}})
+}
+
+// sharedStateScope is shared state whose stored generation has one scope, "s",
+// with the fields given.
+func sharedStateScope(t *testing.T, fields map[string]any) string {
+	t.Helper()
 	ctx := context.Background()
 	state, path := sharedState(t)
-	doc, err := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{"retry_delays_seconds": []int{1}}, "connections": []any{},
-		"scopes": []any{map[string]any{"id": "s", "name": "s",
-			"authorization": map[string]any{"connections": []any{}, "operations": []any{}, "read_scopes": []any{}},
-			"bindings":      []any{}, "routes": []any{}, "secret_refs": map[string]any{},
-			"extensions": []any{map[string]any{"name": "x", "type": extensionType, "secret_names": []any{}, "config": map[string]any{}}},
-		}}})
+	scope := map[string]any{"id": "s", "name": "s",
+		"authorization": map[string]any{"connections": []any{}, "operations": []any{}, "read_scopes": []any{}},
+		"bindings":      []any{}, "routes": []any{}, "extensions": []any{}, "secret_refs": map[string]any{}}
+	maps.Copy(scope, fields)
+	doc, err := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{"retry_delays_seconds": []int{1}}, "connections": []any{}, "scopes": []any{scope}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,12 +87,17 @@ func TestRefusalTellsARefusedPackageFromAMissingOne(t *testing.T) {
 // installPackage writes a package providing an extension type beside config.
 func installPackage(t *testing.T, config, name, extensionType string) {
 	t.Helper()
+	installProviding(t, config, name, protocol.Provides{Extensions: []protocol.ExtensionDecl{{Type: extensionType}}})
+}
+
+// installProviding writes a package that provides provides beside config.
+func installProviding(t *testing.T, config, name string, provides protocol.Provides) {
+	t.Helper()
 	dir := filepath.Join(extensionsRoot(config), name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal(protocol.Manifest{Protocol: []int{protocol.Version}, Name: name, Version: "1.0.0", Command: []string{name + "-extension"},
-		Provides: protocol.Provides{Extensions: []protocol.ExtensionDecl{{Type: extensionType}}}})
+	raw, err := json.Marshal(protocol.Manifest{Protocol: []int{protocol.Version}, Name: name, Version: "1.0.0", Command: []string{name + "-extension"}, Provides: provides})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,5 +132,63 @@ func TestRefusalOfConflictingPackages(t *testing.T) {
 	}
 	if msg := err.Error(); !strings.Contains(msg, "registration_conflict") || !strings.Contains(msg, "alpha: ") || !strings.Contains(msg, "alpha-x: ") || strings.Contains(msg, "--adopt-config") {
 		t.Fatalf("the refusal of conflicting packages: %s", msg)
+	}
+}
+
+// The early check starts no package, so it can't know which operations an
+// entry declares, or which kinds of child Work a package's route binds. It
+// leaves those for the check under the lease (#2016), and still refuses a
+// grant that names no such entry, and any grant when the package is absent.
+func TestEarlyCheckLeavesWhatOnlyAPackageKnows(t *testing.T) {
+	provides := protocol.Provides{
+		Extensions: []protocol.ExtensionDecl{{Type: "notes-http", Operations: true}, {Type: "notes-plain"}},
+		Routes:     []protocol.RouteDecl{{Handler: "notes-tasks", Config: true}, {Handler: "notes-fixed"}},
+	}
+	granting := func(op string) map[string]any {
+		entry := func(name, typ string) map[string]any {
+			return map[string]any{"name": name, "type": typ, "secret_names": []any{}, "config": map[string]any{}}
+		}
+		return map[string]any{"authorization": map[string]any{"connections": []any{}, "operations": []string{op}, "read_scopes": []any{}},
+			"extensions": []any{entry("wiki", "notes-http"), entry("plain", "notes-plain")}}
+	}
+	routed := func(handler string) map[string]any {
+		return map[string]any{
+			"authorization": map[string]any{"connections": []any{}, "operations": []string{"create_work"}, "read_scopes": []any{}, "work_kinds": []string{"notes.task"}},
+			"bindings":      []any{map[string]any{"name": "run", "executor": "notes-run", "requires": map[string]any{}, "operations": []string{"create_work"}, "work_kinds": []string{"notes.task"}, "secret_names": []any{}, "config": map[string]any{}}},
+			"routes":        []any{map[string]any{"name": "tasks", "handler": handler, "binding": "run", "active_policy": "queue", "config": map[string]any{}}}}
+	}
+	provides.Executors = []protocol.ExecutorDecl{{Name: "notes-run", Capabilities: protocol.Capabilities{Toolbelt: "cli"}}}
+	for _, c := range []struct {
+		name    string
+		scope   map[string]any
+		absent  bool
+		refused string
+	}{
+		{name: "an entry's toolset", scope: granting("@notes.wiki.tools")},
+		{name: "an entry's operation", scope: granting("notes.wiki.search")},
+		{name: "no such entry", scope: granting("@notes.other.tools"), refused: "@notes.other.tools"},
+		{name: "an entry of a type without operations", scope: granting("@notes.plain.tools"), refused: "@notes.plain.tools"},
+		{name: "another package's name", scope: granting("@memos.wiki.tools"), refused: "@memos.wiki.tools"},
+		{name: "the package absent", scope: granting("@notes.wiki.tools"), absent: true, refused: "it uses notes"},
+		{name: "a kind a package's route may bind", scope: routed("notes-tasks")},
+		{name: "a kind no route can bind", scope: routed("notes-fixed"), refused: "work_kind_unrouted"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := upgradeDaemon(sharedStateScope(t, c.scope), time.Now())
+			d.o.ConfigPath = filepath.Join(t.TempDir(), "config.json")
+			if !c.absent {
+				installProviding(t, d.o.ConfigPath, "notes", provides)
+			}
+			err := d.refuseUnservableConfig(context.Background())
+			if c.refused == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if !errors.Is(err, management.ErrStoredConfigRefused) || !strings.Contains(err.Error(), c.refused) {
+				t.Fatalf("want a refusal naming %q: %v", c.refused, err)
+			}
+		})
 	}
 }
