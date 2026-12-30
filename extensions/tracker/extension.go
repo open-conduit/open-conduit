@@ -143,7 +143,7 @@ func (x *Extension) Playbooks() map[string]string { return playbooks.All() }
 
 func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 	x.h = h
-	tools, err := NewTools(ToolsOptions{Type: x.k.Type, Store: h.Store, Sources: x.toolSources, Now: x.now})
+	tools, err := NewTools(ToolsOptions{Type: x.k.Type, Store: h.Store, Sources: x.toolSources, Now: x.now, Opened: h.OpenedInTx})
 	if err != nil {
 		return err
 	}

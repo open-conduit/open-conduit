@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
@@ -73,6 +74,9 @@ type ProjectorOptions struct {
 	// Requests lists the requests reported on child Work, to show them in
 	// the conversation's thread (child_requests); nil shows none.
 	Requests RequestsFunc
+	// Opened declares the thread of a post to the host, in the transaction that
+	// records the post as made (inproc.Host.OpenedInTx). Nil declares nothing.
+	Opened func(tx storage.Tx, o extension.Opened) error
 	// Accept accepts an Event of the extension's sealed families: the
 	// TypeThreadOpened that gives a posting Work the thread of its new
 	// top-level message, in the transaction that records the post as made,
@@ -689,6 +693,14 @@ func (p *Projector) opened(tx storage.Tx, rec intentRecord) error {
 	}
 	thread := ThreadKey(rec.Channel, rec.TS)
 	at := p.o.Now().UTC()
+	if p.o.Opened != nil {
+		s := p.Settings()
+		if err := p.o.Opened(tx, extension.Opened{ID: rec.ID, WorkID: rec.Work, ExecutionID: rec.Execution, ScopeID: domain.ID(s.Scope),
+			Keys:    []domain.CorrelationKey{{Source: s.Namespace, ExternalID: thread}},
+			Display: &domain.WorkDisplay{Title: extension.Clip(rec.Text, extension.MaxDisplayTitle), Ref: "Slack thread", Links: threadLinks(s.Team, rec.Channel, rec.TS, rec.TS)}}); err != nil {
+			return err
+		}
+	}
 	e := domain.Event{Type: TypeThreadOpened, Source: p.Settings().Namespace, DeliveryID: "thread/" + digest(p.Settings().Namespace, thread)[:32],
 		WorkID: rec.Work, OccurredAt: at, ReceivedAt: at, Data: domain.Payload{Schema: SchemaThreadOpened, Data: data}}
 	err = p.o.Accept(tx, domain.ID(p.Settings().Scope), rec.Cause, e)

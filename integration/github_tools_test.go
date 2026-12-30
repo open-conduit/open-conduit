@@ -249,7 +249,7 @@ func (e *toolsEnv) compose() {
 	if toolStore == nil {
 		toolStore = e.store
 	}
-	if e.tools, err = gh.NewTools(gh.ToolsOptions{Store: toolStore, Now: e.clock.Now, Jobs: e.jobs, WaitProgress: progress, Pending: hostPending(e.store, e.clock.Now), Retry: hostRetry(e.store, e.clock.Now), Hold: hostHold(e.store, e.clock.Now), StartDelay: startDelay, Writers: e.writers, MayRead: mayRead, MayFile: mayFile, Own: own, Artifacts: e.files, Accounts: e.holds, Sources: func() []gh.Source {
+	if e.tools, err = gh.NewTools(gh.ToolsOptions{Store: toolStore, Now: e.clock.Now, Jobs: e.jobs, WaitProgress: progress, Pending: hostPending(e.store, e.clock.Now), Retry: hostRetry(e.store, e.clock.Now), Hold: hostHold(e.store, e.clock.Now), StartDelay: startDelay, Writers: e.writers, MayRead: mayRead, MayFile: mayFile, Own: own, Opened: hostOpened(e.clock.Now), Artifacts: e.files, Accounts: e.holds, Sources: func() []gh.Source {
 		return append([]gh.Source{{Settings: e.settings, Connection: "github", Client: e.client, Projector: e.projector}}, e.extra...)
 	}}); err != nil {
 		t.Fatal(err)

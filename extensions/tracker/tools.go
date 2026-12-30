@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,6 +71,32 @@ type ToolsOptions struct {
 	// Sources returns the registered entries of this type (the host's live registry).
 	Sources func() []Source
 	Now     func() time.Time
+	// Opened declares an issue an agent opened to the host, in the transaction
+	// that records it (inproc.Host.OpenedInTx). Nil declares nothing.
+	Opened func(tx storage.Tx, o extension.Opened) error
+}
+
+// opened declares the issue a call opens: as it is asked for, when its key isn't
+// known yet, and again once it is. An issue may start Work in any entry that
+// reads its project, so each one's key for it is declared.
+func (t *Tools) opened(tx storage.Tx, b *bound, id, title string, issue Issue) error {
+	if t.o.Opened == nil {
+		return nil
+	}
+	o := extension.Opened{ID: id, WorkID: b.work.ID, ExecutionID: b.a.ExecutionID, ScopeID: domain.ID(b.src.Settings.Scope),
+		Display: &domain.WorkDisplay{Title: extension.Clip(title, extension.MaxDisplayTitle), Ref: extension.Clip(issue.Key, extension.MaxDisplayRef)}}
+	if issue.Key != "" {
+		o.Display.Links = linkTo(issue.Key, issue.URL)
+		o.Keys = []domain.CorrelationKey{{Source: b.src.Settings.Namespace, ExternalID: IssueKey(issue.Key, "")}}
+		team, _, _ := strings.Cut(issue.Key, "-")
+		for _, s := range t.o.Sources() {
+			reads := slices.ContainsFunc(s.Settings.Keys, func(k string) bool { return strings.EqualFold(k, team) })
+			if s.Settings.Namespace != b.src.Settings.Namespace && reads && len(o.Keys) < extension.MaxOpenedKeys {
+				o.Keys = append(o.Keys, domain.CorrelationKey{Source: s.Settings.Namespace, ExternalID: IssueKey(issue.Key, "")})
+			}
+		}
+	}
+	return t.o.Opened(tx, o)
 }
 
 // Tools implements one tracker type's operations.
@@ -447,6 +474,9 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 		if !errors.Is(err, storage.ErrNotFound) {
 			return err
 		}
+		if err := t.opened(tx, b, key, in.Title, Issue{}); err != nil {
+			return err
+		}
 		rec = createRecord{State: StateAttempted}
 		raw, _ = json.Marshal(rec)
 		rec.State = ""
@@ -473,6 +503,9 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 	}
 	done := createRecord{State: StatePosted, Key: issue.Key, URL: issue.URL}
 	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
+		if err := t.opened(tx, b, key, in.Title, issue); err != nil {
+			return err
+		}
 		raw, _ := json.Marshal(done)
 		return tx.Put(ns, key, raw)
 	}); err != nil {

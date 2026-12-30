@@ -363,6 +363,14 @@ type EventDescription struct {
 	Summary string      `json:"summary"`
 	Text    string      `json:"text,omitempty"`
 	Links   []PanelLink `json:"links,omitempty"`
+	Item    *ItemNews   `json:"item,omitempty"`
+}
+
+// ItemNews is extension.ItemNews: how the Event leaves the item Key names.
+type ItemNews struct {
+	Key  Key    `json:"key"`
+	Word string `json:"word,omitempty"`
+	Over bool   `json:"over,omitempty"`
 }
 
 // FromDescriptions carries ds, in the order of events.
@@ -377,6 +385,9 @@ func FromDescriptions(events []domain.Event, ds map[domain.ID]extension.EventDes
 		for _, l := range d.Links {
 			w.Links = append(w.Links, PanelLink{Label: l.Label, URL: l.URL})
 		}
+		if d.Item != nil {
+			w.Item = &ItemNews{Key: fromKey(d.Item.Key), Word: d.Item.Word, Over: d.Item.Over}
+		}
 		out = append(out, w)
 	}
 	return out
@@ -387,6 +398,9 @@ func (d EventDescription) Extension() extension.EventDescription {
 	out := extension.EventDescription{Speaker: extension.EventSpeaker(d.Speaker), Author: d.Author, Summary: d.Summary, Text: d.Text}
 	for _, l := range d.Links {
 		out.Links = append(out.Links, domain.Link{Label: l.Label, URL: l.URL})
+	}
+	if d.Item != nil {
+		out.Item = &extension.ItemNews{Key: d.Item.Key.Domain(), Word: d.Item.Word, Over: d.Item.Over}
 	}
 	return out
 }
@@ -643,6 +657,41 @@ type KVCommitParams struct {
 	Puts      []KVPut    `json:"puts,omitempty"`
 	Deletes   []KVDelete `json:"deletes,omitempty"`
 	Emissions []Emission `json:"emissions,omitempty"`
+	// Opened are the items the extension's operations made for Work, recorded
+	// with the writes. One whose keys are outside the extension's source
+	// namespace, or that is malformed, refuses the batch as an Emission does.
+	// One that names Work or a scope the extension has no standing in is
+	// refused alone (OpenedResult.Refused): the item was made whatever the host
+	// may say of it, and the extension's own record of it must stand. A host
+	// that predates the field ignores it.
+	Opened []Opened `json:"opened,omitempty"`
+}
+
+// Opened is an item an operation made for a Work (extension.Opened).
+type Opened struct {
+	ID          string     `json:"id"`
+	WorkID      string     `json:"work_id"`
+	ExecutionID string     `json:"execution_id,omitempty"`
+	Keys        []Key      `json:"keys,omitempty"`
+	ScopeID     string     `json:"scope_id,omitempty"`
+	Display     *Display   `json:"display,omitempty"`
+	At          *time.Time `json:"at,omitempty"`
+}
+
+func FromOpened(o extension.Opened) Opened {
+	out := Opened{ID: o.ID, WorkID: string(o.WorkID), ExecutionID: string(o.ExecutionID), Keys: fromKeys(o.Keys), ScopeID: string(o.ScopeID), Display: FromDisplay(o.Display)}
+	if !o.At.IsZero() {
+		out.At = &o.At
+	}
+	return out
+}
+
+func (o Opened) Extension() extension.Opened {
+	out := extension.Opened{ID: o.ID, WorkID: domain.ID(o.WorkID), ExecutionID: domain.ID(o.ExecutionID), Keys: toKeys(o.Keys), ScopeID: domain.ID(o.ScopeID), Display: o.Display.Domain()}
+	if o.At != nil {
+		out.At = *o.At
+	}
+	return out
 }
 
 // Emission is an Event of one of the extension's own families that a
@@ -659,9 +708,18 @@ type Emission struct {
 	Event   Event  `json:"event"`
 }
 
-// KVCommitResult answers kv.commit: each Emission's outcome, in order.
+// KVCommitResult answers kv.commit: each Emission's outcome, and each Opened's,
+// in order.
 type KVCommitResult struct {
 	Emissions []EmissionResult `json:"emissions,omitempty"`
+	Opened    []OpenedResult   `json:"opened,omitempty"`
+}
+
+// OpenedResult is one Opened's outcome: Refused is the error code of a refusal
+// that left the rest of the batch to commit (unauthorized), "" when the host
+// keeps it.
+type OpenedResult struct {
+	Refused string `json:"refused,omitempty"`
 }
 
 // EmissionResult is one Emission's outcome: the accepted Event and whether

@@ -55,6 +55,24 @@ type EventDescription struct {
 	Summary string
 	Text    string
 	Links   []domain.Link
+	// Item is what the Event says of an item that Work can own or open, nil
+	// when it says nothing of how one stands.
+	Item *ItemNews
+}
+
+// MaxItemWord bounds ItemNews.Word, in bytes.
+const MaxItemWord = 40
+
+// ItemNews is how an Event leaves an item, for a view that shows the item
+// itself and not the Event.
+type ItemNews struct {
+	// Key is any key of the item (Opened.Keys).
+	Key domain.CorrelationKey
+	// Word is what happened to it, as it reads after its name: "merged",
+	// "closed", "approved". Empty when it only stands open.
+	Word string
+	// Over says nothing more is to be done with it.
+	Over bool
 }
 
 // EventDescriber describes Events of an extension's own families as part of
@@ -81,6 +99,14 @@ func (d EventDescription) Validate() error {
 	}
 	if err := text("event text", d.Text, MaxEventText, false); err != nil {
 		return err
+	}
+	if d.Item != nil {
+		if d.Item.Key.Source == "" || d.Item.Key.ExternalID == "" {
+			return fmt.Errorf("event item has no key")
+		}
+		if err := line("event item word", d.Item.Word, MaxItemWord, false); err != nil {
+			return err
+		}
 	}
 	if len(d.Links) > MaxEventLinks {
 		return fmt.Errorf("event has more than %d links", MaxEventLinks)

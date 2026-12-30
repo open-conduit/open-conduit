@@ -206,7 +206,7 @@ func (t *Tools) grantSource(g grant) (Source, bool) {
 	s := Settings{Scope: string(g.Scope), Repo: g.Repo, TrackerRepo: g.Repo, Labels: DefaultLabels(), Authors: DefaultAdmitAuthors}
 	// No entry carries the daemon's dry run to this repository.
 	s.Projection.DryRun = t.o.DryRun
-	projector, err := NewProjector(ProjectorOptions{Store: t.o.Store, Client: client, Settings: s, Now: t.o.Now, Writers: t.o.Writers, Scope: g.Scope, Wake: t.o.WakePosts, grant: &g})
+	projector, err := NewProjector(ProjectorOptions{Store: t.o.Store, Client: client, Settings: s, Now: t.o.Now, Writers: t.o.Writers, Scope: g.Scope, Wake: t.o.WakePosts, Opened: t.o.opened(), grant: &g})
 	if err != nil {
 		return Source{}, false
 	}

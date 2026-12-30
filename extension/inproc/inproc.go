@@ -232,6 +232,14 @@ type Host struct {
 	// wrapping ErrCausalLimit. Sequence is 0 for a new Event, as for
 	// AcceptInTx.
 	AcceptDerivedInTx func(tx storage.Tx, scope, parent domain.ID, e domain.Event) (domain.AcceptedEvent, bool, error)
+	// OpenedInTx declares an item one of the extension's operations made for a
+	// Work (extension.Opened), inside the extension's own transaction, so it is
+	// recorded with the extension's own record of it. Declared again under the
+	// same ID, it adds what wasn't known before. Its keys must be in the
+	// extension's source namespace. The host may keep nothing of one about Work
+	// the extension has no standing with, which is no error: what is lost is a
+	// line in a picture, and never the caller's own record.
+	OpenedInTx func(tx storage.Tx, o extension.Opened) error
 	// EventScope is the scope an accepted Event was accepted into, read in
 	// the extension's own transaction.
 	EventScope func(tx storage.Tx, a domain.AcceptedEvent) (domain.ID, error)

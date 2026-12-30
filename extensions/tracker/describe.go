@@ -67,7 +67,11 @@ func DescribeEvent(typ string, work domain.Work, e domain.Event, postedBy func(a
 			return d, false
 		}
 		d.Links = linkTo(p.Key, p.URL)
+		d.Item = &extension.ItemNews{Key: domain.CorrelationKey{Source: e.Source, ExternalID: IssueKey(p.Key, "")}}
 		if e.Type == t.IssueClosed {
+			if p.ReopenedAt == nil {
+				d.Item.Word, d.Item.Over = "closed", true
+			}
 			d.Summary = p.Key + " was closed"
 			if p.ReopenedAt != nil {
 				d.Summary += ", then reopened"

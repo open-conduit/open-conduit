@@ -236,6 +236,10 @@ type ToolsOptions struct {
 	// (inproc.Host.AcceptDerivedInTx and AcceptInTx). Nil: a PR that Work
 	// without an issue opens isn't given to it, and the call says so.
 	Own func(ctx context.Context, scope, cause domain.ID, e domain.Event) error
+	// Opened declares to the host what an operation opened, in the
+	// transaction that records it (inproc.Host.OpenedInTx). Nil declares
+	// nothing.
+	Opened func(tx storage.Tx, o extension.Opened) error
 	// Accounts tells the accounts of this daemon's connections (nil: each
 	// entry's own is the only one).
 	Accounts AccountsFunc
@@ -1158,7 +1162,7 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 		body += "\n\n" + h.Marker()
 		labels = []string{src.Settings.Labels.Scheduled}
 	}
-	issue, state, err := src.Projector.CreateIssue(ctx, IssueIntent{ID: intentID(ctx, b, OpIssueCreate, data), Work: b.work.ID, Title: in.Title, Body: body, Labels: labels, Agent: isAgent(b.work.LatestExecutor)})
+	issue, state, err := src.Projector.CreateIssue(ctx, IssueIntent{ID: intentID(ctx, b, OpIssueCreate, data), Work: b.work.ID, Execution: b.a.ExecutionID, Title: in.Title, Body: body, Labels: labels, Agent: isAgent(b.work.LatestExecutor)})
 	if err != nil && state != intentAttempted && state != intentPending {
 		return nil, err
 	}
@@ -1544,12 +1548,16 @@ func (t *Tools) prCreate(ctx context.Context, b *bound, data json.RawMessage) (a
 		if e == nil {
 			for _, x := range pulls {
 				if x.State == "open" {
+					if b.opened(x.Body) {
+						t.openedPull(ctx, b, b.code, x)
+					}
 					return map[string]any{"state": "open", "number": x.Number, "url": x.HTMLURL, "note": "a PR from this branch is already open"}, nil
 				}
 			}
 		}
 		return nil, err
 	}
+	t.openedPull(ctx, b, b.code, p)
 	return map[string]any{"state": "open", "number": p.Number, "url": p.HTMLURL}, nil
 }
 

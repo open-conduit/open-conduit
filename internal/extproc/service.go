@@ -901,7 +901,7 @@ func (s *Service) kvCommit(ctx context.Context, p protocol.KVCommitParams) (prot
 	if err := s.checkBatch(p.Checks, p.Puts, p.Deletes); err != nil {
 		return out, err
 	}
-	if p.Lease == nil && len(p.Puts)+len(p.Deletes)+len(p.Emissions) == 0 {
+	if p.Lease == nil && len(p.Puts)+len(p.Deletes)+len(p.Emissions)+len(p.Opened) == 0 {
 		return out, invalid("empty batch")
 	}
 	now := s.deps.Now()
@@ -918,8 +918,12 @@ func (s *Service) kvCommit(ctx context.Context, p protocol.KVCommitParams) (prot
 		}
 		events[i] = e
 	}
+	opened, err := s.opened(p.Opened)
+	if err != nil {
+		return out, err
+	}
 	ctx = storage.WithTransactionName(ctx, "extension."+s.name+".commit")
-	err := s.deps.Store.Transact(ctx, guard, func(tx storage.Tx) error {
+	err = s.deps.Store.Transact(ctx, guard, func(tx storage.Tx) error {
 		out = protocol.KVCommitResult{}
 		if err := s.applyKV(tx, p.Checks, nil, nil); err != nil {
 			return err
@@ -948,6 +952,13 @@ func (s *Service) kvCommit(ctx context.Context, p protocol.KVCommitParams) (prot
 			}
 			out.Emissions = append(out.Emissions, protocol.EmissionResult{Event: protocol.FromAccepted(accepted), Added: added})
 		}
+		for _, o := range opened {
+			r, err := s.openedInTx(tx, now, o)
+			if err != nil {
+				return err
+			}
+			out.Opened = append(out.Opened, r)
+		}
 		return s.applyKV(tx, nil, p.Puts, p.Deletes)
 	})
 	if errors.Is(err, storage.ErrLeaseLost) {
@@ -963,6 +974,54 @@ func (s *Service) kvCommit(ctx context.Context, p protocol.KVCommitParams) (prot
 		}
 	}
 	return out, nil
+}
+
+// opened checks what a batch says the extension opened: that each item is well
+// formed and named in the extension's own source namespace, so that no extension
+// claims another's.
+func (s *Service) opened(items []protocol.Opened) ([]extension.Opened, error) {
+	out := make([]extension.Opened, len(items))
+	for i, o := range items {
+		out[i] = o.Extension()
+		if err := out[i].Validate(); err != nil {
+			return nil, invalid(err.Error())
+		}
+		for _, k := range out[i].Keys {
+			if !protocol.SourceNamespace(s.name, k.Source) {
+				return nil, unauthorized("source is outside the extension's namespace")
+			}
+		}
+	}
+	return out, nil
+}
+
+// openedInTx records an item for Work the extension has standing with: it is
+// serving a call of the Work, or uses the Work's scope, or recorded the item
+// while it did. Anything else is refused alone, and the batch commits.
+func (s *Service) openedInTx(tx storage.Tx, now time.Time, o extension.Opened) (protocol.OpenedResult, error) {
+	refused := protocol.OpenedResult{Refused: protocol.CodeUnauthorized}
+	w, err := tx.Work(o.WorkID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return refused, nil
+	}
+	if err != nil {
+		return refused, err
+	}
+	allowed := s.allowedScopes()
+	standing := allowed[w.ScopeID] || s.serves(w.ID, w.ScopeID)
+	if !standing {
+		if standing, err = runtime.HasOpenedInTx(tx, s.name, o); err != nil {
+			return refused, err
+		}
+	}
+	if !standing || o.ScopeID != "" && o.ScopeID != w.ScopeID && !allowed[o.ScopeID] {
+		return refused, nil
+	}
+	err = runtime.OpenedInTx(tx, now, s.name, o)
+	if errors.Is(err, runtime.ErrOpenedRefused) || errors.Is(err, storage.ErrNotFound) {
+		return refused, nil
+	}
+	return protocol.OpenedResult{}, err
 }
 
 // startDelay is why a Work the extension may read hasn't started, null when

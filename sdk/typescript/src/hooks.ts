@@ -185,6 +185,15 @@ export interface Description {
   summary: string;
   text?: string;
   links?: { label: string; url: string }[];
+  /**
+   * How the Event leaves an item Work can own or open: word reads after its
+   * name ("merged"), and over says nothing more is to be done with it.
+   */
+  item?: {
+    key: { source: string; external_id: string };
+    word?: string;
+    over?: boolean;
+  };
 }
 
 /**

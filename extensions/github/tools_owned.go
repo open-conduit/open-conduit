@@ -299,6 +299,7 @@ func (t *Tools) ownedCreate(ctx context.Context, b *bound, in prCreateInput) (an
 		}
 		p, note = x, "a PR from this branch is already open"
 	}
+	t.openedPull(ctx, b, src, p)
 	out := map[string]any{"state": "open", "number": p.Number, "url": p.HTMLURL, "repo": repo}
 	if note != "" {
 		out["note"] = note

@@ -113,6 +113,7 @@ import {
   ResourceLookupParams,
   IngressDeliverParams,
   KVCommitParams,
+  type Opened,
   KVGetParams,
   KVListParams,
   type LeaseRef,
@@ -553,6 +554,7 @@ export class TestHost {
   readonly #o: TestHostOptions;
   readonly #scopes = new Set<string>();
   readonly #kv = new Map<string, Map<string, Uint8Array>>();
+  readonly #opened: Opened[] = [];
   readonly #events: { scopeId: string; accepted: AcceptedEvent }[] = [];
   readonly #causal = new Map<
     string,
@@ -2616,6 +2618,11 @@ export class TestHost {
 
   // What the extension wrote.
 
+  /** The items the extension declared it opened, in order. */
+  opened(): Opened[] {
+    return [...this.#opened];
+  }
+
   /** A KV value, or undefined. */
   kv(namespace: string, key: string): Uint8Array | undefined {
     return this.#kv.get(namespace)?.get(key);
@@ -2804,7 +2811,12 @@ export class TestHost {
         this.#checkBatch(p.checks ?? [], p.puts ?? [], p.deletes ?? []);
         const lease = this.#o.ignoreLeases ? undefined : p.lease;
         if (lease === undefined) {
-          if ((p.puts?.length ?? 0) + (p.deletes?.length ?? 0) === 0)
+          if (
+            (p.puts?.length ?? 0) +
+              (p.deletes?.length ?? 0) +
+              (p.opened?.length ?? 0) ===
+            0
+          )
             throw invalid("empty batch");
         } else if (
           !this.#o.leases?.some(
@@ -2815,9 +2827,15 @@ export class TestHost {
           )
         )
           throw new ProtocolError(Code.LeaseLost, "the lease is not held");
+        for (const k of (p.opened ?? []).flatMap((o) => o.keys ?? []))
+          if (!inNamespace(this.#ext.manifest.name, k.source, "/"))
+            throw unauthorized(
+              `source ${k.source} is not owned by ${this.#ext.manifest.name}`,
+            );
         this.#checks(p.checks ?? []);
         this.#apply(p.puts ?? [], p.deletes ?? []);
-        return {};
+        this.#opened.push(...(p.opened ?? []));
+        return { opened: (p.opened ?? []).map(() => ({})) };
       }
       case "event.accept":
         return this.#eventAccept(params(EventAcceptParams, raw));

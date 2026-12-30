@@ -47,7 +47,7 @@ func TestDescribeEvent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d, ok := gh.DescribeEvent(work, domain.Event{ID: "e", Type: c.typ, Data: domain.Payload{Schema: c.schema, Data: data}}, postedBy)
+		d, ok := gh.DescribeEvent(work, domain.Event{ID: "e", Source: "github/github.com/o/r", Type: c.typ, Data: domain.Payload{Schema: c.schema, Data: data}}, postedBy)
 		if ok != (c.summary != "") {
 			t.Errorf("%s: described %v", name, ok)
 			continue
@@ -61,6 +61,18 @@ func TestDescribeEvent(t *testing.T) {
 		}
 		if err := d.Validate(); err != nil || d.Speaker != c.speaker || d.Author != c.author || d.Summary != c.summary || d.Text != c.text || link != c.link {
 			t.Errorf("%s: %+v %v", name, d, err)
+		}
+		// How it leaves the issue or the PR it is of, for a flow to say.
+		item := ""
+		if i := d.Item; i != nil {
+			item = i.Key.ExternalID + " " + i.Word
+			if i.Over {
+				item += " over"
+			}
+		}
+		if want := map[string]string{"issue": "issue/12 ", "issue closed": "issue/12 closed over", "issue reopened": "issue/12 ", "PR from a fork": "pull_request/14 ", "PR elsewhere": "pull_request/14 ",
+			"own PR": "pull_request/13 ", "someone else's": "pull_request/13 ", "review": "pull_request/13 sent back", "merged": "pull_request/13 merged over"}[name]; item != want {
+			t.Errorf("%s: it leaves %q, want %q", name, item, want)
 		}
 	}
 }
@@ -83,7 +95,7 @@ func TestDescribeEditOfACommentAlreadySeen(t *testing.T) {
 			t.Fatal(err)
 		}
 		for revises, want := range map[bool]string{true: c.revised, false: c.unknown} {
-			e := domain.Event{ID: "e", Type: gh.TypeCommentHuman, Revises: revises, Data: domain.Payload{Schema: gh.SchemaComment, Data: data}}
+			e := domain.Event{ID: "e", Source: "github/github.com/o/r", Type: gh.TypeCommentHuman, Revises: revises, Data: domain.Payload{Schema: gh.SchemaComment, Data: data}}
 			d, ok := gh.DescribeEvent(work, e, func(*gh.Agent, int64) domain.ID { return "" })
 			if !ok || d.Validate() != nil || d.Summary != want || d.Text != c.p.Body {
 				t.Errorf("%s, revises %v: %+v, want %q", name, revises, d, want)

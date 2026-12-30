@@ -72,6 +72,9 @@ type ToolsOptions struct {
 	Store   storage.Store
 	Sources func() []Source
 	Now     func() time.Time
+	// Opened declares a PR an agent opened to the host
+	// (inproc.Host.OpenedInTx). Nil declares nothing.
+	Opened func(tx storage.Tx, o extension.Opened) error
 }
 
 // Tools implements the operations.
@@ -399,7 +402,25 @@ func (t *Tools) prCreate(ctx context.Context, b *bound, data json.RawMessage) (a
 	if err != nil {
 		return nil, err
 	}
+	t.opened(ctx, b, p)
 	return map[string]any{"state": "created", "pull": viewPull(p)}, nil
+}
+
+// opened declares PR p, which the calling Work opened. The PR is open whatever
+// comes of this, so a failure is not the call's.
+func (t *Tools) opened(ctx context.Context, b *bound, p rawPR) {
+	if t.o.Opened == nil {
+		return
+	}
+	s := b.src.Settings
+	d := &domain.WorkDisplay{Title: extension.Clip(p.Title, extension.MaxDisplayTitle), Ref: "PR #" + strconv.Itoa(p.ID)}
+	if extension.DisplayURL(p.Links.HTML.Href) {
+		d.Links = []domain.Link{{Label: d.Ref, URL: p.Links.HTML.Href}}
+	}
+	_ = t.o.Store.Transact(context.WithoutCancel(ctx), storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
+		return t.o.Opened(tx, extension.Opened{ID: "pull/" + s.Namespace + "/" + strconv.Itoa(p.ID), WorkID: b.work.ID, ExecutionID: b.a.ExecutionID, ScopeID: domain.ID(s.Scope),
+			Keys: []domain.CorrelationKey{{Source: s.Namespace, ExternalID: PullKey(p.ID)}}, Display: d})
+	})
 }
 
 func intentID(ctx context.Context, b *bound, op string, data json.RawMessage) string {

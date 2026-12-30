@@ -172,7 +172,7 @@ func (t *Tools) keepCond(ctx context.Context, b *bound, c Cond, last waitRecord,
 		}
 	}
 	if next != nil {
-		deps = append(deps, extension.Dependency{ID: c.String() + "/happened", Label: c.String(), SourceScopeID: now.dep.SourceScopeID, SourceKey: *next.CorrelationKey,
+		deps = append(deps, extension.Dependency{ID: c.String() + "/happened", Label: c.String(), SourceScopeID: now.dep.SourceScopeID, SourceKey: *next.CorrelationKey, ItemKey: now.dep.ItemKey,
 			Types: []string{next.Type}, AliasType: TypeDependencyMet, Filter: filterPayload(dependencyFilter{Kind: "event", Event: string(next.ID)})})
 	}
 	return &resolvedCond{cond: c, dep: deps[0], more: deps[1:]}, nil

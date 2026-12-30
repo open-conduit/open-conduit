@@ -512,7 +512,11 @@ func (r *Remote) DescribeEvents(ctx context.Context, work domain.Work, events []
 			return nil, err
 		}
 		for _, w := range res.Descriptions {
-			if d := w.Extension(); known[w.EventID] && d.Validate() == nil {
+			d := w.Extension()
+			if d.Item != nil && !protocol.SourceNamespace(r.m.Name, d.Item.Key.Source) {
+				d.Item = nil // another extension's item isn't its to speak of
+			}
+			if known[w.EventID] && d.Validate() == nil {
 				out[domain.ID(w.EventID)] = d
 			}
 		}

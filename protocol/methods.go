@@ -189,7 +189,7 @@ var Methods = []Method{
 	// Namespaced KV (mandatory, never negotiated) and read-only state.
 	{Name: "kv.get", Direction: ExtensionToHost, Contract: []string{"storage.Tx.Get"}},
 	{Name: "kv.list", Direction: ExtensionToHost, Contract: []string{"storage.Tx.List"}},
-	{Name: "kv.commit", Direction: ExtensionToHost, Contract: []string{"storage.Tx.Put", "storage.Tx.Delete", "storage.Store.Transact", "inproc.Host.AcceptInTx", "inproc.Host.AcceptDerivedInTx"}},
+	{Name: "kv.commit", Direction: ExtensionToHost, Contract: []string{"storage.Tx.Put", "storage.Tx.Delete", "storage.Store.Transact", "inproc.Host.AcceptInTx", "inproc.Host.AcceptDerivedInTx", "inproc.Host.OpenedInTx"}},
 	{Name: "state.work", Direction: ExtensionToHost, Contract: []string{"storage.Tx.Work"}},
 	{Name: "state.works", Direction: ExtensionToHost, Contract: []string{"storage.Tx.ListWorks", "storage.Tx.LiveWorks", "storage.Tx.QueryWorks", "storage.Tx.WorkByCorrelation"}},
 	{Name: "state.executions", Direction: ExtensionToHost, Contract: []string{"storage.Tx.ListExecutions", "storage.Tx.QueryExecutions"}},

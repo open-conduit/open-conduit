@@ -71,6 +71,7 @@ type storeTx struct {
 	writes map[kvKey][]byte // nil value: delete
 	order  []kvKey
 	emits  []protocol.Emission
+	opened []protocol.Opened
 }
 
 // ErrNotBuffered refuses EmitInTx on a transaction Store.Transact did not
@@ -119,6 +120,22 @@ func EmitInTx(tx storage.Tx, scope, parent domain.ID, e domain.Event) (domain.Ac
 	return domain.AcceptedEvent{Event: e}, true, nil
 }
 
+// OpenedInTx declares an item one of the extension's operations made for a Work
+// (extension.Opened) from tx, a transaction of Store.Transact, for the host to
+// record in the same transaction as tx's writes (a kv.commit's Opened). See
+// inproc.Host.OpenedInTx.
+func OpenedInTx(tx storage.Tx, o extension.Opened) error {
+	t, ok := tx.(*storeTx)
+	if !ok {
+		return ErrNotBuffered
+	}
+	if err := o.Validate(); err != nil {
+		return err
+	}
+	t.opened = append(t.opened, protocol.FromOpened(o))
+	return nil
+}
+
 // EventScopeInTx is the scope an accepted Event was accepted into, read
 // through state.event (only the extension's configured scopes are visible).
 func EventScopeInTx(tx storage.Tx, a domain.AcceptedEvent) (domain.ID, error) {
@@ -155,10 +172,10 @@ func (s *Store) Transact(ctx context.Context, g storage.Guard, fn func(storage.T
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(tx.writes) == 0 && len(tx.emits) == 0 {
+	if len(tx.writes) == 0 && len(tx.emits) == 0 && len(tx.opened) == 0 {
 		return nil
 	}
-	b := protocol.KVCommitParams{Lease: lease, Emissions: tx.emits}
+	b := protocol.KVCommitParams{Lease: lease, Emissions: tx.emits, Opened: tx.opened}
 	for k, r := range tx.reads {
 		b.Checks = append(b.Checks, protocol.KVCheck{Namespace: k.ns, Key: k.key, Version: r.version, Absent: !r.found})
 	}

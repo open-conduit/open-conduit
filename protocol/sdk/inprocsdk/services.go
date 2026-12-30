@@ -53,6 +53,7 @@ func (b *Bridge) services(host *inproc.Host, h *sdk.Host) {
 		e.CausationID = ""
 		return sdk.EmitInTx(tx, scope, parent, e)
 	}
+	host.OpenedInTx = sdk.OpenedInTx
 	host.EventScope = sdk.EventScopeInTx
 	if len(m.Provides.Recurrences) > 0 {
 		host.Timers = timers{h}

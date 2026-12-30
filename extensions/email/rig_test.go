@@ -140,6 +140,8 @@ type rig struct {
 	retry  *inproc.RetryStatus
 	hold   *inproc.HoldStatus
 	unread []domain.ID
+	// opened is what the extension said its Work opened.
+	opened []extension.Opened
 }
 
 // newRig starts the extension with one entry for support@acme.example that hears
@@ -177,6 +179,7 @@ func (r *rig) start() {
 	r.x = x
 	r.t.Cleanup(x.Stop)
 	if err := x.Start(context.Background(), inproc.Host{Store: r.store, Now: r.now,
+		OpenedInTx: func(_ storage.Tx, o extension.Opened) error { r.opened = append(r.opened, o); return o.Validate() },
 		Secrets: func(_ context.Context, scope domain.ID, connection string, names []string) (map[string]string, error) {
 			if scope != scopeID || connection != r.conn.ID {
 				return nil, extension.ErrUnauthorized

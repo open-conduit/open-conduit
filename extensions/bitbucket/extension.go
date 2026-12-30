@@ -90,7 +90,7 @@ func (*Extension) Routes() map[string]extension.RouteHandler {
 
 func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 	x.h = h
-	tools, err := NewTools(ToolsOptions{Store: h.Store, Sources: x.toolSources, Now: x.now})
+	tools, err := NewTools(ToolsOptions{Store: h.Store, Sources: x.toolSources, Now: x.now, Opened: h.OpenedInTx})
 	if err != nil {
 		return err
 	}
