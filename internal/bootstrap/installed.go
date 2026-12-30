@@ -84,6 +84,9 @@ type configType struct {
 	// Operations, for an extension type that declares operations, are the
 	// ones an entry's config declares.
 	Operations func(config json.RawMessage) []extension.EntryOperationDecl
+	// Unasked says the package can't be asked anything (installed.asked), so
+	// WorkKinds and Operations having none doesn't mean the config has none.
+	Unasked bool
 	// Sources, for an ingress type that declares sources, asks which ones an
 	// entry would declare (config.ExtensionType.Sources).
 	Sources func(s *config.Snapshot, scope domain.ID, x config.Extension) ([]extension.Source, error)
@@ -241,7 +244,7 @@ func (x *installed) Types() []configType {
 		// are in effect in names no target scope for config check to hold.
 		target := e.Ingress && e.IngressScope != protocol.IngressScopeInEffect
 		out = append(out, configType{Kind: protocol.ValidateExtension, Type: e.Type, Ingress: target, Validate: x.validator(protocol.ValidateExtension, e.Type),
-			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), Operations: x.entryOperations(e), Sources: x.entrySources(e), Sandbox: e.Sandbox, Verbatim: verbatim(e.Fields)})
+			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), Operations: x.entryOperations(e), Unasked: !x.asked(), Sources: x.entrySources(e), Sandbox: e.Sandbox, Verbatim: verbatim(e.Fields)})
 	}
 	for _, r := range p.Routes {
 		if r.Config || r.Binding {
@@ -249,7 +252,7 @@ func (x *installed) Types() []configType {
 			if r.Config {
 				t.Validate = x.validator(protocol.ValidateRoute, r.Handler)
 				t.Describe = x.describe(protocol.ValidateRoute, r.Handler, nil)
-				t.WorkKinds = x.workKinds(r.Handler)
+				t.WorkKinds, t.Unasked = x.workKinds(r.Handler), !x.asked()
 			}
 			if r.Binding {
 				t.Binding = x.bindingCheck(r.Handler)

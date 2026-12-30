@@ -115,6 +115,11 @@ type Registry struct {
 	// its scope, so a kind an agent may ask for always has a binding to run
 	// it; the description is what an asking agent is shown.
 	HandlerWorkKinds map[string]func(json.RawMessage) []extension.WorkKind
+	// HandlerWorkKindsUnasked are the route handlers whose extension can't be
+	// asked which kinds a route's config binds, in a check made from
+	// manifests alone. Such a route may bind any kind, so a binding's
+	// work_kinds aren't refused for want of one that does.
+	HandlerWorkKindsUnasked map[string]bool
 	// HandlerBinding optionally checks the binding a route with this handler
 	// binds (extension.RouteBinding). Its error is a fixed, secret-free
 	// reason, shown in the diagnostic.
@@ -152,6 +157,11 @@ type ExtensionType struct {
 	// Each is the operation <Owner>.<entry>.<name>, grantable in config
 	// and registered where the entry is in effect (EntryOperations).
 	Operations func(config json.RawMessage) []extension.EntryOperationDecl
+	// OperationsUnasked says the type's entries declare operations but its
+	// extension can't be asked which, in a check made from manifests alone.
+	// A grant of one of an entry's operations or toolsets then grants nothing
+	// and isn't refused: only the extension's answer could settle it.
+	OperationsUnasked bool
 	// Sources, for an ingress type that says which sources an entry
 	// declares before it is configured (protocol.ExtensionDecl.Sources),
 	// asks it for those of x in scope of s (Snapshot.EntrySources).
@@ -315,6 +325,9 @@ type validator struct {
 	// slotOps the names each entry declares, by its declaring slot.
 	entryOps map[string]entryOperation
 	slotOps  map[[2]int][]string
+	// unaskedEntries are the entries whose operations nobody could be asked
+	// for (ExtensionType.OperationsUnasked), each as <owner>.<entry>.
+	unaskedEntries map[string]bool
 	// unasked are the extensions that couldn't be asked about an object.
 	unasked unasked
 }
@@ -630,11 +643,11 @@ func (v *validator) resolve(id string) *effective {
 }
 
 // routedKind reports whether an enabled route of e binds child Work of kind
-// (Registry.HandlerWorkKinds).
+// (Registry.HandlerWorkKinds), or may: its handler couldn't be asked.
 func (v *validator) routedKind(e *effective, kind string) bool {
 	for _, name := range e.routes.names {
 		if s := e.routes.byName[name]; !s.disabled {
-			if _, ok := RoutedWorkKind(v.reg, s.value, kind); ok {
+			if _, ok := RoutedWorkKind(v.reg, s.value, kind); ok || v.reg.HandlerWorkKindsUnasked[s.value.Handler] {
 				return true
 			}
 		}
@@ -1269,10 +1282,18 @@ func (v *validator) operation(op string) bool {
 	return slices.Contains(Builtins, op) || slices.Contains(v.reg.Operations, op)
 }
 
+// unaskedOperation reports whether name could be an operation or toolset of an
+// entry whose extension couldn't be asked what it declares.
+func (v *validator) unaskedOperation(name string) bool {
+	i := strings.LastIndexByte(name, '.')
+	return i > 0 && v.unaskedEntries[name[:i]] && extension.EntryOperationSegment(name[i+1:])
+}
+
 // resolveOperations resolves an operations list as written (ResolveOperations)
 // and reports what in it is wrong at path: an entry naming no registered
 // operation or toolset (unknown_reference, so a typo never grants or fails
-// to deny), and an operation named outside ceiling (code, with message).
+// to deny; one only an unasked extension could settle isn't reported), and
+// an operation named outside ceiling (code, with message).
 // A nil ceiling is the root's: every registered operation. A toolset is
 // narrowed to the ceiling rather than refused, so a release that adds an
 // operation to it never stops a config that grants the toolset from
@@ -1281,6 +1302,9 @@ func (v *validator) resolveOperations(list, ceiling []string, path, code, messag
 	var ops, toolsets []string
 	for _, entry := range list {
 		name, toolset, _ := grantEntry(entry)
+		if v.unaskedOperation(name) {
+			continue
+		}
 		if _, ok := v.reg.Toolsets[name]; toolset && !ok {
 			toolsets = append(toolsets, entry)
 		} else if !toolset && !v.operation(name) {
@@ -1321,7 +1345,17 @@ func (v *validator) declareEntryOperations() {
 	for i, sc := range v.doc.Scopes {
 		for j, x := range sc.Extensions {
 			t, ok := v.reg.Extensions[x.Type]
-			if x.Disabled || !ok || t.Operations == nil {
+			if x.Disabled || !ok {
+				continue
+			}
+			if t.OperationsUnasked {
+				if v.unaskedEntries == nil {
+					v.unaskedEntries = map[string]bool{}
+				}
+				v.unaskedEntries[t.Owner+"."+x.Name] = true
+				continue
+			}
+			if t.Operations == nil {
 				continue
 			}
 			p := fmt.Sprintf("scopes/%d/extensions/%d", i, j)

@@ -81,3 +81,17 @@ func TestWorkKindsValidation(t *testing.T) {
 		})
 	}
 }
+
+// A route whose handler couldn't be asked may bind any kind, so a binding's
+// work_kinds aren't refused for want of one. The control is the same route
+// with a handler that was asked and binds none.
+func TestWorkKindsUnaskedHandler(t *testing.T) {
+	kinds := []string{"agent.task.engineer"}
+	data := workKindsConfig(kinds, kinds, []string{"create_work"}, []string{})
+	reg := workRegistry()
+	if _, err := Validate(data, reg); err == nil || !slices.Contains(codes(diagnostics(t, err)), "work_kind_unrouted") {
+		t.Fatalf("control: %v", err)
+	}
+	reg.HandlerWorkKindsUnasked = map[string]bool{"work": true}
+	mustValidate(t, data, reg)
+}

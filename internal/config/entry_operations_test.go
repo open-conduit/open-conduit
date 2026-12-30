@@ -144,3 +144,28 @@ func TestEntryOperationsFailClosed(t *testing.T) {
 		t.Fatalf("entry operations registered outside their entry's scope: %+v", got)
 	}
 }
+
+// In a check made from manifests alone, an entry's grants can't be judged:
+// its extension wasn't asked what it declares. Such a grant isn't refused,
+// and grants nothing; one that names no such entry still is.
+func TestEntryOperationsUnasked(t *testing.T) {
+	reg := entryRegistry()
+	reg.Extensions["mcp"] = ExtensionType{Owner: "bridge", OperationsUnasked: true}
+	entry := map[string]string{"crm": crm}
+	s := mustValidate(t, entryConfig(
+		entryScope{id: "org", entries: entry, ops: []string{"read_context", "bridge.crm.lookup", "@bridge.crm.all", "!bridge.crm.archive"}},
+		entryScope{id: "team", parent: "org", ops: []string{"@bridge.crm.all"}},
+	), reg)
+	if got := s.Scopes["org"].Bindings[0].Operations; !slices.Equal(got, []string{"read_context"}) {
+		t.Fatalf("unjudged grants resolved to %v", got)
+	}
+	for _, op := range []string{"bridge.wiki.lookup", "@bridge.wiki.all", "other.crm.lookup", "@bridge.crm", "bridge.crm.lookup.more", "lookup"} {
+		_, err := Validate(entryConfig(entryScope{id: "org", entries: entry, ops: []string{op}}), reg)
+		if err == nil {
+			t.Fatalf("%s names no entry and was accepted", op)
+		}
+		if got := codes(diagnostics(t, err)); !slices.Contains(got, "unknown_reference") {
+			t.Fatalf("%s: codes = %v", op, got)
+		}
+	}
+}
