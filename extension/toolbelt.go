@@ -579,8 +579,13 @@ type Dependency struct {
 	// Work's scope. Another scope requires explicit alias authorization.
 	SourceScopeID domain.ID
 	SourceKey     domain.CorrelationKey
-	Types         []string
-	AliasType     string
+	// ItemKey is the key of what the dependency is about, when SourceKey
+	// carries news of more than that (an issue's key, which its pull requests'
+	// news comes on too). It is for views, which say what the Work waited for,
+	// and decides nothing. Zero is SourceKey.
+	ItemKey   domain.CorrelationKey
+	Types     []string
+	AliasType string
 	// Filter is opaque to core. When set, the registering extension's
 	// DependencyFilter decides whether a type-matching source Event counts.
 	Filter domain.Payload

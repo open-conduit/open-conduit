@@ -25,6 +25,7 @@ import {
   type Key,
   type KVCheck,
   type LeaseRef,
+  type Opened,
   type KVDelete,
   KVGetResult,
   KVListResult,
@@ -144,6 +145,14 @@ export interface Batch {
  */
 export interface Commit extends Batch {
   lease?: LeaseRef;
+  /**
+   * What the extension's operations made for Work that other Work may come to
+   * own: an issue, a thread. The host records each with the batch, so it can
+   * show that one Work led to another. Keys are in the extension's own source
+   * namespace. Leave them out while they aren't known, and declare the item
+   * again under the same id once they are.
+   */
+  opened?: Opened[];
 }
 
 /** A delivery to push to a source: a webhook's body, say. */
@@ -285,6 +294,7 @@ export class Host {
         ...(b.lease ? { lease: b.lease } : {}),
         ...rest,
         ...(puts === undefined ? {} : { puts }),
+        ...(b.opened?.length ? { opened: b.opened } : {}),
       },
       Empty,
       signal,

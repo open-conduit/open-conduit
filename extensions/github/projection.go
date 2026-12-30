@@ -45,6 +45,8 @@ type ProjectorOptions struct {
 	// good (settleFailures). Nil says nothing of a failed run.
 	Retry RetryFunc
 	Hold  HoldFunc
+	// Opened declares the issues agents open to the host.
+	Opened Opener
 	// AfterPost runs after a comment was created and before local completion
 	// is recorded. Tests use it to crash at exactly that boundary.
 	AfterPost func(intent string)
@@ -920,6 +922,9 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 	}
 	if limit <= 0 {
 		limit = 50
+	}
+	if err := p.recall(ctx); err != nil {
+		return res, err
 	}
 	read, err := p.snapshot(ctx)
 	if err != nil {

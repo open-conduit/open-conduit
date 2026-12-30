@@ -307,7 +307,7 @@ func (x *Extension) startTools(h inproc.Host) error {
 			return err
 		})
 	}
-	tools, err := NewTools(ToolsOptions{Store: h.Store, Sources: x.toolSources, DryRun: h.DryRun, Now: x.now, Jobs: jobs, WaitProgress: h.WaitProgress, Pending: h.Pending, Retry: h.Retry, Hold: h.Hold, StartDelay: h.StartDelay, Writers: x.clients, MayRead: authorize("read"), MayFile: authorize("file"), Own: own, Artifacts: h.Artifacts, Accounts: x.holds,
+	tools, err := NewTools(ToolsOptions{Store: h.Store, Sources: x.toolSources, DryRun: h.DryRun, Now: x.now, Jobs: jobs, WaitProgress: h.WaitProgress, Pending: h.Pending, Retry: h.Retry, Hold: h.Hold, StartDelay: h.StartDelay, Writers: x.clients, MayRead: authorize("read"), MayFile: authorize("file"), Own: own, Opened: h.OpenedInTx, Artifacts: h.Artifacts, Accounts: x.holds,
 		WakeSweep: func() { x.wakeTask("git_credentials") }, WakePosts: func() { x.wakeTask("projection") }})
 	if err != nil {
 		return err
@@ -500,7 +500,7 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		// writes report dry_run.
 		settings.Projection.DryRun = true
 	}
-	projector, err := NewProjector(ProjectorOptions{Store: h.Store, Client: client, Settings: settings, Now: x.now, Writers: x.clients, Scope: scope, Act: h.Act, Retry: h.Retry, Hold: h.Hold,
+	projector, err := NewProjector(ProjectorOptions{Store: h.Store, Client: client, Settings: settings, Now: x.now, Writers: x.clients, Scope: scope, Act: h.Act, Retry: h.Retry, Hold: h.Hold, Opened: Opener{Declare: h.OpenedInTx, Entries: x.settings},
 		Wake: func() { x.wakeTask("projection") }})
 	if err != nil {
 		return err
@@ -581,6 +581,15 @@ func (x *Extension) list() []*entry {
 		out = append(out, e)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out
+}
+
+// settings are every registered entry's.
+func (x *Extension) settings() []Settings {
+	var out []Settings
+	for _, e := range x.list() {
+		out = append(out, e.ingress.Settings())
+	}
 	return out
 }
 

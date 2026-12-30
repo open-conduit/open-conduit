@@ -75,6 +75,8 @@ type ghEnv struct {
 	// extConfig replaces ghExtensionConfig() as the entry the ingress,
 	// projector and tools read, when set before open.
 	extConfig string
+	// others are the entries of other scopes.
+	others []gh.Settings
 }
 
 func ghExtensionConfig() string {
@@ -145,7 +147,7 @@ func (e *ghEnv) open() {
 		return json.RawMessage(`{"api_url":"` + e.fake.URL + `"}`), func(context.Context, string) (string, error) { return token, nil }, true
 	}, e.clock.Now)
 	if e.projector, err = gh.NewProjector(gh.ProjectorOptions{Store: store, Client: e.client, Settings: e.settings, Now: e.clock.Now, SearchDelay: 30 * time.Second, Writers: e.writers, Scope: ghScope,
-		Retry: hostRetry(store, e.clock.Now), Hold: hostHold(store, e.clock.Now), AfterPost: e.afterPost,
+		Retry: hostRetry(store, e.clock.Now), Hold: hostHold(store, e.clock.Now), AfterPost: e.afterPost, Opened: gh.Opener{Declare: hostOpened(e.clock.Now), Entries: e.entries},
 		Act: func(ctx context.Context, r extension.ActRequest) (extension.ActResult, error) {
 			if e.act == nil {
 				return extension.ActResult{}, &extension.OperationError{Code: extension.CodeNoAction, Message: "nothing here"}
@@ -159,6 +161,21 @@ func (e *ghEnv) open() {
 		return err
 	}, e.clock.Now)
 }
+
+// hostOpened records what the extension says it opened, as the host does: an
+// item it won't record is refused alone, and what came with it is kept.
+func hostOpened(now func() time.Time) func(storage.Tx, extension.Opened) error {
+	return func(tx storage.Tx, o extension.Opened) error {
+		err := runtime.OpenedInTx(tx, now(), gh.Type, o)
+		if errors.Is(err, runtime.ErrOpenedRefused) || errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+}
+
+// entries are the settings of every entry that reads a repository.
+func (e *ghEnv) entries() []gh.Settings { return append([]gh.Settings{e.settings}, e.others...) }
 
 // holds is the host's connections' accounts: the entry's, and those of the
 // others the extension may act as (gh.AccountsFunc).

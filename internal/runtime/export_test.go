@@ -102,19 +102,22 @@ func RenewingScheduler(store storage.Store, now func() time.Time, lease time.Dur
 // ForgetSubscriptionIndex leaves the subscriptions as a daemon from before
 // their index writes them; ready keeps the record that it was built.
 func ForgetSubscriptionIndex(tx storage.Tx, ready bool) error {
-	rows, err := tx.List(activeSubscriptionNamespace, "")
-	if err != nil {
-		return err
-	}
-	for _, row := range rows {
-		if err = tx.Delete(activeSubscriptionNamespace, row.Key); err != nil {
+	for _, ns := range []string{activeSubscriptionNamespace, subscriptionSourceNamespace} {
+		rows, err := tx.List(ns, "")
+		if err != nil {
 			return err
+		}
+		for _, row := range rows {
+			if err = tx.Delete(ns, row.Key); err != nil {
+				return err
+			}
 		}
 	}
 	if ready {
 		return putJSON(tx, indexNamespace, subscriptionsReady, true)
 	}
-	if err = tx.Delete(indexNamespace, subscriptionsReady); errors.Is(err, storage.ErrNotFound) {
+	err := tx.Delete(indexNamespace, subscriptionsReady)
+	if errors.Is(err, storage.ErrNotFound) {
 		return nil
 	}
 	return err

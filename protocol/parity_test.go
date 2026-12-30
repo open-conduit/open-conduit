@@ -73,6 +73,7 @@ var parity = map[string][]string{
 	"Host.DryRun":                   {"method:configure"},
 	"Host.AcceptInTx":               {"method:event.accept"},
 	"Host.AcceptDerivedInTx":        {"method:event.accept"},
+	"Host.OpenedInTx":               {"method:kv.commit"},
 	"Host.EventScope":               {"method:state.event", "method:state.events", "method:state.work_events"},
 	"Host.Deliver":                  {"method:ingress.deliver"},
 	"Host.DeliverAdded":             {"method:ingress.deliver"},

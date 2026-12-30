@@ -418,6 +418,9 @@ func (s *Scheduler) Erase(ctx context.Context, work domain.ID) (Erasure, error) 
 	if err = s.eraseWaits(ctx, r, attempts); err != nil {
 		return r.status(), err
 	}
+	if err = s.eraseOpened(ctx, r, w); err != nil {
+		return r.status(), err
+	}
 	if err = s.eraseCalls(ctx, &r, attempts); err != nil {
 		return r.status(), err
 	}

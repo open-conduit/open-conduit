@@ -90,6 +90,10 @@ func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, 
 				filter := d.Filter
 				sub.Filter = &filter
 			}
+			if d.ItemKey != (domain.CorrelationKey{}) {
+				item := d.ItemKey
+				sub.ItemKey = &item
+			}
 			if d.FromNow {
 				sub.After = since
 			}

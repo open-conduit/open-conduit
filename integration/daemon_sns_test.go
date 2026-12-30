@@ -298,6 +298,16 @@ func TestDaemonSNSAlarmsFiledAsIssues(t *testing.T) {
 	if len(gh.Issues()) != 2 || len(said) != 2 || said[0] != "The alarm cleared." || said[1] != "The alarm fired again." {
 		t.Fatalf("%d issues, comments %q", len(gh.Issues()), said)
 	}
+	f, err := d.Client().WorkFlow(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFlow(t, "the flow from the alarm to the issue its Work opened", flowText(f), `Alarms eu-west-1: orders; finished
+acme/web #2: Alarm: orders (eu-west-1); opened
+Alarms eu-west-1: orders; finished
+Alarms eu-west-1 -> acme/web #2 opened
+Alarms eu-west-1 -> Alarms eu-west-1 carried_on
+`)
 	late, err := d.Client().Events(ctx, url.Values{"type": {sns.TypeAlarmInsufficient}})
 	if err != nil || len(late.Items) != 1 || late.Items[0].Disposition != "terminal" {
 		t.Fatalf("a change with no live Work: %+v %v", late.Items, err)

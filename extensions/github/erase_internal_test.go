@@ -63,7 +63,7 @@ func TestEraseWork(t *testing.T) {
 	}
 	want = append(want, "intent/theirs: body")
 	for _, kind := range []string{"issue-intent/posted", "issue-intent/unsent"} {
-		for _, field := range []string{"id", "repo", "url"} {
+		for _, field := range []string{"execution", "id", "repo", "url"} {
 			want = append(want, kind+": "+field)
 		}
 	}

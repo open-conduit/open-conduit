@@ -23,6 +23,7 @@ import (
 type workData struct {
 	W        workView
 	Waits    []client.Wait
+	Flow     client.WorkFlow
 	Config   client.Config
 	ConfigOK bool
 }
@@ -125,6 +126,7 @@ func (s *Server) workData(ctx context.Context, work client.Work) (workData, []st
 		acts   []client.Action
 		cfg    client.Config
 		cfgOK  bool
+		flow   client.WorkFlow
 	)
 	keep := func(err error) {
 		if err != nil {
@@ -134,7 +136,14 @@ func (s *Server) workData(ctx context.Context, work client.Work) (workData, []st
 		}
 	}
 	target := client.ActionTarget{WorkID: work.ID}
-	wg.Add(6)
+	wg.Add(7)
+	go func() {
+		defer wg.Done()
+		var err error
+		if flow, err = s.src.WorkFlow(ctx, work.ID); !tooOld(err) {
+			keep(err)
+		}
+	}()
 	go func() {
 		defer wg.Done()
 		var err error
@@ -201,7 +210,7 @@ func (s *Server) workData(ctx context.Context, work client.Work) (workData, []st
 	sort.SliceStable(events, func(i, j int) bool { return seq(events[i].Sequence) < seq(events[j].Sequence) })
 	v := newWork(work, runs, active, s.opts.Now())
 	v.Events = events
-	return workData{W: v, Waits: waits, Config: cfg, ConfigOK: cfgOK}, errs
+	return workData{W: v, Waits: waits, Flow: flow, Config: cfg, ConfigOK: cfgOK}, errs
 }
 
 // badFilter reports a daemon refusing a query parameter it does not know.

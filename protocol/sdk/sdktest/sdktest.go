@@ -283,6 +283,7 @@ type Host struct {
 	// failCommits makes every kv.commit fail (WithCommitFailure).
 	failCommits bool
 	commits     []protocol.KVCommitParams
+	opened      []extension.Opened
 	secrets     map[secretKey]map[string]string
 	resolves    []protocol.SecretResolveParams
 	unresolved  map[secretKey][]extension.UnresolvedSecret
@@ -1043,6 +1044,14 @@ func (h *Host) Commits() []protocol.KVCommitParams {
 	return slices.Clone(h.commits)
 }
 
+// Opened are the items the extension declared it opened (extension.Opened), in
+// the order the host took them, one declared again under its ID included.
+func (h *Host) Opened() []extension.Opened {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.opened)
+}
+
 // SecretResolves are the secret.resolve calls the extension has made, in
 // order, so a test can see that a webhook delivery's secret is resolved to
 // check it (Delivery) and not at all for a request with no signature.
@@ -1168,7 +1177,7 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 		if err := h.checkBatch(p.Checks, p.Puts, p.Deletes); err != nil {
 			return nil, err
 		}
-		if p.Lease == nil && len(p.Puts)+len(p.Deletes)+len(p.Emissions) == 0 {
+		if p.Lease == nil && len(p.Puts)+len(p.Deletes)+len(p.Emissions)+len(p.Opened) == 0 {
 			return nil, invalid("empty batch")
 		}
 		events := make([]domain.Event, len(p.Emissions))
@@ -1178,6 +1187,11 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 				return nil, err
 			}
 			events[i] = e
+		}
+		for _, o := range p.Opened {
+			if err := h.checkOpened(o); err != nil {
+				return nil, err
+			}
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -1192,7 +1206,7 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 		if err := h.checksLocked(p.Checks); err != nil {
 			return nil, err
 		}
-		if len(p.Puts)+len(p.Deletes)+len(p.Emissions) == 0 {
+		if len(p.Puts)+len(p.Deletes)+len(p.Emissions)+len(p.Opened) == 0 {
 			return protocol.KVCommitResult{}, nil // a question about the lease
 		}
 		var out protocol.KVCommitResult
@@ -1201,6 +1215,10 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 			out.Emissions = append(out.Emissions, protocol.EmissionResult{Event: protocol.FromAccepted(accepted), Added: added})
 		}
 		h.applyLocked(p.Puts, p.Deletes)
+		for _, o := range p.Opened {
+			h.opened = append(h.opened, o.Extension())
+			out.Opened = append(out.Opened, protocol.OpenedResult{})
+		}
 		h.commits = append(h.commits, p)
 		return out, nil
 	case "executor.known":
@@ -1502,6 +1520,21 @@ func (h *Host) acceptLocked(scope domain.ID, e domain.Event, parent domain.ID) (
 	h.events = append(h.events, a)
 	h.causal[e.ID] = info
 	return a, true
+}
+
+// checkOpened is what the host asks of an item before it records it: that it
+// is well formed, and named in the extension's own source namespace.
+func (h *Host) checkOpened(o protocol.Opened) error {
+	item := o.Extension()
+	if err := item.Validate(); err != nil {
+		return invalid(err.Error())
+	}
+	for _, k := range item.Keys {
+		if !protocol.SourceNamespace(h.ext.Manifest.Name, k.Source) {
+			return unauthorized("source is outside the extension's namespace")
+		}
+	}
+	return nil
 }
 
 // emitted checks an Event the extension emits, as the host does: its own

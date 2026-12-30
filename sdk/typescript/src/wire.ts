@@ -598,12 +598,28 @@ export const KVDelete = t.object(
 );
 export type KVDelete = Infer<typeof KVDelete>;
 
+/** An item an operation made for a Work (extension.Opened). */
+export const Opened = t.object(
+  {
+    id: t.string(),
+    work_id: t.string(),
+    execution_id: t.optional(t.string()),
+    keys: t.optional(t.array(Key)),
+    scope_id: t.optional(t.string()),
+    display: t.optional(Display),
+    at: t.optional(t.string()),
+  },
+  open,
+);
+export type Opened = Infer<typeof Opened>;
+
 export const KVCommitParams = t.object(
   {
     lease: t.optional(LeaseRef),
     checks: t.optional(t.array(KVCheck)),
     puts: t.optional(t.array(KVPut)),
     deletes: t.optional(t.array(KVDelete)),
+    opened: t.optional(t.array(Opened)),
   },
   open,
 );
@@ -3474,6 +3490,8 @@ export const Dependency = t.object(
     id: t.string(),
     source_scope_id: t.optional(t.string()),
     source_key: Key,
+    // What it is about, when source_key carries news of more than that.
+    item_key: t.optional(Key),
     types: t.optional(t.array(t.string())),
     alias_type: t.string(),
     filter: Payload,
@@ -4715,6 +4733,17 @@ export const EventDescribeParams = t.object(
 );
 export type EventDescribeParams = Infer<typeof EventDescribeParams>;
 
+/** How an Event leaves an item, for a view of the item (extension.ItemNews). */
+export const ItemNews = t.object(
+  {
+    key: Key,
+    word: t.optional(t.string()),
+    over: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ItemNews = Infer<typeof ItemNews>;
+
 export const EventDescription = t.object(
   {
     event_id: t.string(),
@@ -4723,6 +4752,7 @@ export const EventDescription = t.object(
     summary: t.string(),
     text: t.optional(t.string()),
     links: t.optional(t.array(PanelLink)),
+    item: t.optional(ItemNews),
   },
   open,
 );

@@ -48,6 +48,8 @@ type detailView struct {
 	Events  []eventView  `json:"events"`
 	Related []workRow    `json:"related"`
 	Facts   factsView    `json:"facts"`
+	// Flow is what the Work is part of, when that is more than itself.
+	Flow *flowView `json:"flow,omitempty"`
 }
 
 // waitView is what waiting Work waits for. Said is empty when its last run
@@ -281,6 +283,7 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 	if w.Disp.Kind == "asked" {
 		v.Ask, v.Came = m.ask(w, v.Story, v.Runs)
 	}
+	v.Flow = flowOf(d.Flow)
 	turns := eventTurns(w)
 	for _, e := range w.Events {
 		stuck, erased := !e.Routed, ""

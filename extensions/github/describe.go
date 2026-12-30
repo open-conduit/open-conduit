@@ -85,7 +85,11 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 			return d, false
 		}
 		d.Links = linkTo(fmt.Sprintf("Issue #%d", p.Number), p.URL)
+		d.Item = &extension.ItemNews{Key: domain.CorrelationKey{Source: e.Source, ExternalID: IssueKey(p.Number, "")}}
 		if e.Type == TypeIssueClosed {
+			if p.ReopenedAt == nil {
+				d.Item.Word, d.Item.Over = "closed", true
+			}
 			d.Summary = fmt.Sprintf("Issue #%d was closed", p.Number)
 			if p.ReopenedAt != nil {
 				d.Summary += ", then reopened"
@@ -103,10 +107,13 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 			return d, false
 		}
 		d.Links = linkTo(fmt.Sprintf("PR #%d", p.Number), p.URL)
+		d.Item = pullNews(e, p.Number, "")
 		switch e.Type {
 		case TypePullMerged:
+			d.Item.Word, d.Item.Over = "merged", true
 			d.Summary = fmt.Sprintf("PR #%d was merged", p.Number)
 		case TypePullClosed:
+			d.Item.Word, d.Item.Over = "closed without merging", true
 			d.Summary = fmt.Sprintf("PR #%d was closed without merging", p.Number)
 		default:
 			d.Summary, d.Text = fmt.Sprintf("opened PR #%d", p.Number), shown(p.Title)
@@ -161,6 +168,14 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 		d.Links = linkTo("Comment", p.URL)
 		if p.Kind == KindReview {
 			d.Links = linkTo("Review", p.URL)
+			switch strings.ToLower(p.State) {
+			case "approved":
+				d.Item = pullNews(e, p.Number, "approved")
+			case "changes_requested":
+				d.Item = pullNews(e, p.Number, "sent back")
+			default:
+				d.Item = pullNews(e, p.Number, "reviewed")
+			}
 		}
 	case TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
 		var p ChecksPayload
@@ -199,6 +214,11 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 		return d, false
 	}
 	return d, true
+}
+
+// pullNews is how e leaves PR number.
+func pullNews(e domain.Event, number int, word string) *extension.ItemNews {
+	return &extension.ItemNews{Key: domain.CorrelationKey{Source: e.Source, ExternalID: PullRequestKey(number)}, Word: word}
 }
 
 // revised is what an edit of a comment or review already seen did.

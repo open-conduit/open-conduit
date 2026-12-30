@@ -98,6 +98,9 @@ func (f *fake) EventsWithRoutes(_ context.Context, q url.Values) (client.Page[cl
 	}
 	return client.Page[client.Event]{Items: out}, nil
 }
+func (f *fake) WorkFlow(_ context.Context, id string) (client.WorkFlow, error) {
+	return f.flows[id], nil
+}
 func (f *fake) EventsDescribed(ctx context.Context, q url.Values) (client.Page[client.Event], error) {
 	return f.EventsWithRoutes(ctx, q)
 }

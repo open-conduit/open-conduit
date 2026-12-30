@@ -1493,6 +1493,9 @@ type SubscriptionRequest struct {
 	// namespace. Label is a short secret-free description for the alias.
 	Filter *domain.Payload `json:",omitempty"`
 	Label  string          `json:",omitempty"`
+	// ItemKey is what the dependency is about, for views
+	// (extension.Dependency.ItemKey); nil is SourceKey.
+	ItemKey *domain.CorrelationKey `json:",omitempty"`
 }
 
 // checkpoint is where the source scan starts: After, or before the earliest
@@ -1699,6 +1702,9 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 		}
 		if wait.State != domain.WaitActive {
 			return errWaitOver
+		}
+		if er = indexSourceInTx(tx, key, sub); er != nil {
+			return er
 		}
 		return putSubscriptionInTx(tx, key, sub)
 	}); err != nil {

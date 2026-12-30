@@ -286,7 +286,7 @@ func TestViewData(t *testing.T) {
 		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
 		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "limited": "/work?id=w-limit", "outage": "/work?id=w-outage", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "answered": "/work?id=w-answer", "missing": "/work?id=w-none", "nomatch": "/?q=nothing", "allfinished": "/", "finishedunread": "/?g=closed", "needsunread": "/attention",
 		"capacity": heldPage, "capacityquota": heldPage, "capacityexecutor": heldPage, "capacityold": heldPage, "nosecret": heldPage, "admission": heldPage, "budget": heldPage,
-		"erased": "/work?id=w-done",
+		"erased": "/work?id=w-done", "flow": "/work?id=w-flow", "flowpart": "/work?id=w-flow", "flowhidden": "/work?id=w-flow",
 	} {
 		f, s := example(t)
 		if h, ok := otherHolds()[name]; ok {
@@ -294,6 +294,12 @@ func TestViewData(t *testing.T) {
 			h.EventID, h.At = w.Hold.EventID, w.Hold.At
 			w.Hold = &h
 			f.work["w-held"] = w
+		}
+		if strings.HasPrefix(name, "flow") {
+			flowing(f, name != "flowpart")
+		}
+		if name == "flowhidden" {
+			closedTo(f)
 		}
 		if name == "erased" {
 			erase(f, "w-done")

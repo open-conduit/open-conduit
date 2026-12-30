@@ -1382,6 +1382,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/work/{id}/flow": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    /** GET /v1/work/{id}/flow */
+    get: operations["workFlow"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/work/{id}/hold": {
     parameters: {
       query?: never;
@@ -2054,6 +2074,43 @@ export interface components {
     Field: {
       name: string;
       value: string;
+    };
+    Flow: {
+      boxes: components["schemas"]["FlowBox"][];
+      left_out?: number;
+      links: components["schemas"]["FlowLink"][];
+      work_id: string;
+    };
+    FlowBox: {
+      after?: components["schemas"]["FlowReason"][];
+      asked_by?: string;
+      detail?: string;
+      ended_at?: string;
+      erased?: boolean;
+      for_person?: boolean;
+      here?: boolean;
+      hidden?: boolean;
+      id: string;
+      links?: components["schemas"]["Link"][];
+      ref?: string;
+      scope_id?: string;
+      scope_name?: string;
+      stage: number;
+      started_at?: string;
+      state: string;
+      title?: string;
+      words?: string[];
+      work_ids?: string[];
+    };
+    FlowLink: {
+      for?: string;
+      from: string;
+      kind: string;
+      to: string;
+    };
+    FlowReason: {
+      kind: string;
+      text?: string;
     };
     ForgottenSignIn: {
       forgotten: boolean;
@@ -5851,6 +5908,38 @@ export interface operations {
         content: {
           "application/json": {
             data: components["schemas"]["ErasedWork"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  workFlow: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["Flow"];
           };
         };
       };

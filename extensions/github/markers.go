@@ -35,6 +35,16 @@ func ParseAgent(body string) *Agent {
 	return nil
 }
 
+// lastAgent is the marker WithMarker put on body, which is always its last: a
+// body may quote another before it.
+func lastAgent(body string) *Agent {
+	all := conduitMark.FindAllString(body, -1)
+	if len(all) == 0 {
+		return nil
+	}
+	return ParseAgent(all[len(all)-1])
+}
+
 // WithMarker appends the discoverable agent marker. work and intent must be
 // secret-free identifiers; invalid values are omitted rather than escaped.
 func WithMarker(body, work, intent string) string {

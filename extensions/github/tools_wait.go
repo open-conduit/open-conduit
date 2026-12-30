@@ -460,7 +460,9 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Tim
 		if err != nil {
 			return r, err
 		}
-		r.dep.SourceKey = key
+		// Its news comes on its issue's key, with that of the issue and of its
+		// other PRs.
+		r.dep.SourceKey, r.dep.ItemKey = key, domain.CorrelationKey{Source: codeSrc.Settings.Namespace, ExternalID: PullRequestKey(c.Number())}
 		var since *time.Time
 		if c.On != "commented" && !c.TurnState() {
 			if since, err = n.endsFrom(ctx, p); err != nil {

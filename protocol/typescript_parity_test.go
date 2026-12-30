@@ -60,6 +60,8 @@ var typescriptWire = map[string]any{
 	"KVPut":                                 protocol.KVPut{},
 	"KVDelete":                              protocol.KVDelete{},
 	"KVCommitParams":                        protocol.KVCommitParams{},
+	"Opened":                                protocol.Opened{},
+	"ItemNews":                              protocol.ItemNews{},
 	"StateParams":                           protocol.StateParams{},
 	"WorkCursor":                            protocol.WorkCursor{},
 	"EventsPage":                            protocol.EventsPage{},

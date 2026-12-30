@@ -399,6 +399,14 @@ Extension KV writes are never interactive transactions:
   A failed check or a refused Emission (undeclared family, foreign source, bad schema, a parent outside the scope) applies nothing.
   An Emission over its chain's causal bounds is refused alone (`refused: causal_limit`, recorded for the operator) and the rest commits.
   The emitted Event's ID is derived from its source and delivery ID (`protocol.EmittedEventID`), so the batch's own records can name it before it commits, and emitting it again is the same Event.
+- **Opened items.**
+  An operation that makes something other Work may come to own, such as an issue, a pull request or a thread, says so with `opened` in the `kv.commit` that records it: the item's `id` (the extension's own name for it), the `work_id` and `execution_id` it was made for, and the `keys` that Work would own it under.
+  The host records it with the batch's writes and compares the keys with those of other Work, so `GET /v1/work/{id}/flow` and the web view's Flow tab can show that one Work led to another.
+  A key that isn't known yet is left out, and declared under the same `id` once it is.
+  The keys must be in the extension's source namespace, or the batch applies nothing.
+  An item for Work the extension has nothing to do with is refused alone (`refused: unauthorized`) and the rest commits.
+  The first to open an item keeps it.
+  A host that predates the field ignores it on a batch with writes, and refuses a batch of only `opened` as empty.
 
 ### When an in-transaction call gets no answer
 
@@ -1324,6 +1332,7 @@ With `run_environment`, `run.environment` answers an environment layer for each 
   `event.describe` says whose doing an Event of the package's family was, what they wrote and where, for a person reading a Work's history.
   It is asked when a view is read, never stored, and an installed package only about Work in its own scopes.
   What a Work said itself is proven by the extension's record of what it posted, never by a mark in the text.
+  `item` says how the Event leaves an item: its `key`, a `word` for what happened ("merged") and whether it is `over`.
 - **Sealed families.**
   Only the extension's own emit operations may emit a family declared `sealed: true`.
   The builtin `emit` refuses it.

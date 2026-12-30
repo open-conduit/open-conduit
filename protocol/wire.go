@@ -40,6 +40,15 @@ func (k Key) Domain() domain.CorrelationKey { return k.domain() }
 func (k Key) domain() domain.CorrelationKey {
 	return domain.CorrelationKey{Source: k.Source, ExternalID: k.ExternalID}
 }
+
+// optionalKey is fromKey, nil for no key.
+func optionalKey(k domain.CorrelationKey) *Key {
+	if k == (domain.CorrelationKey{}) {
+		return nil
+	}
+	out := fromKey(k)
+	return &out
+}
 func fromKeys(ks []domain.CorrelationKey) []Key {
 	if ks == nil {
 		return nil
@@ -866,14 +875,17 @@ type WaitRequest struct {
 	Description   string     `json:"description,omitempty"`
 }
 type Dependency struct {
-	ID            string   `json:"id"`
-	SourceScopeID string   `json:"source_scope_id,omitempty"`
-	SourceKey     Key      `json:"source_key"`
-	Types         []string `json:"types,omitempty"`
-	AliasType     string   `json:"alias_type"`
-	Filter        Payload  `json:"filter"`
-	Label         string   `json:"label,omitempty"`
-	FromNow       bool     `json:"from_now,omitempty"`
+	ID            string `json:"id"`
+	SourceScopeID string `json:"source_scope_id,omitempty"`
+	SourceKey     Key    `json:"source_key"`
+	// ItemKey is what the dependency is about, when SourceKey carries news of
+	// more than that (extension.Dependency.ItemKey).
+	ItemKey   *Key     `json:"item_key,omitempty"`
+	Types     []string `json:"types,omitempty"`
+	AliasType string   `json:"alias_type"`
+	Filter    Payload  `json:"filter"`
+	Label     string   `json:"label,omitempty"`
+	FromNow   bool     `json:"from_now,omitempty"`
 }
 type WaitPlan struct {
 	Wait         WaitRequest  `json:"wait"`
@@ -887,14 +899,18 @@ type WaitPlan struct {
 func FromWaitPlan(p extension.WaitPlan) WaitPlan {
 	out := WaitPlan{Wait: WaitRequest{Keys: fromKeys(p.Wait.Match.Keys), Types: p.Wait.Match.Types, Timeout: p.Wait.Timeout, AfterSequence: p.Wait.AfterSequence, Description: p.Wait.Description}, Output: FromPayload(p.Output), Answered: p.Answered}
 	for _, d := range p.Dependencies {
-		out.Dependencies = append(out.Dependencies, Dependency{ID: d.ID, SourceScopeID: string(d.SourceScopeID), SourceKey: fromKey(d.SourceKey), Types: d.Types, AliasType: d.AliasType, Filter: FromPayload(d.Filter), Label: d.Label, FromNow: d.FromNow})
+		out.Dependencies = append(out.Dependencies, Dependency{ID: d.ID, SourceScopeID: string(d.SourceScopeID), SourceKey: fromKey(d.SourceKey), ItemKey: optionalKey(d.ItemKey), Types: d.Types, AliasType: d.AliasType, Filter: FromPayload(d.Filter), Label: d.Label, FromNow: d.FromNow})
 	}
 	return out
 }
 func (p WaitPlan) Extension() extension.WaitPlan {
 	out := extension.WaitPlan{Wait: extension.WaitRequest{Match: domain.EventMatch{Keys: toKeys(p.Wait.Keys), Types: p.Wait.Types}, Timeout: p.Wait.Timeout, AfterSequence: p.Wait.AfterSequence, Description: p.Wait.Description}, Output: p.Output.Domain(), Answered: p.Answered}
 	for _, d := range p.Dependencies {
-		out.Dependencies = append(out.Dependencies, extension.Dependency{ID: d.ID, SourceScopeID: domain.ID(d.SourceScopeID), SourceKey: d.SourceKey.domain(), Types: d.Types, AliasType: d.AliasType, Filter: d.Filter.Domain(), Label: d.Label, FromNow: d.FromNow})
+		dep := extension.Dependency{ID: d.ID, SourceScopeID: domain.ID(d.SourceScopeID), SourceKey: d.SourceKey.domain(), Types: d.Types, AliasType: d.AliasType, Filter: d.Filter.Domain(), Label: d.Label, FromNow: d.FromNow}
+		if d.ItemKey != nil {
+			dep.ItemKey = d.ItemKey.domain()
+		}
+		out.Dependencies = append(out.Dependencies, dep)
 	}
 	return out
 }

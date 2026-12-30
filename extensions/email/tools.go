@@ -442,7 +442,7 @@ func (x *Extension) sendNew(ctx context.Context, a extension.Authority, data jso
 	if err != nil {
 		return nil, err
 	}
-	o.Work, o.Execution, o.Digest = w.ID, a.ExecutionID, digest(in.Subject, in.Text, names(to))
+	o.begins, o.Work, o.Execution, o.Digest = true, w.ID, a.ExecutionID, digest(in.Subject, in.Text, names(to))
 	return x.sendOut(ctx, e, o)
 }
 

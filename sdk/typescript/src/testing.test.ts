@@ -901,3 +901,38 @@ test("a webhook handler resolves its secret as a check of a delivery", async (t)
     { scope_id: "s1", names: ["token"] },
   ]);
 });
+
+test("an operation says what it opened in the batch that records it", async (run) => {
+  const opens = (source: string) =>
+    extension("desk", { version: "0.1.0" }).operation("desk.open", {
+      input: t.object({ title: t.string() }),
+      handler: async ({ title }, { host, authority }) => {
+        await host.commit({
+          puts: [{ namespace: "desk", key: "ticket/T-9", value: title }],
+          opened: [
+            {
+              id: "ticket/T-9",
+              work_id: authority.work_id,
+              execution_id: authority.execution_id,
+              keys: [{ source, external_id: "ticket/T-9" }],
+              display: { title },
+            },
+          ],
+        });
+        return {};
+      },
+    });
+  const host = await testHost(opens("desk/s1"));
+  run.after(() => host.close());
+  await host.configure([]);
+  await host.operation("desk.open", { title: "Broken lamp" });
+  assert.deepEqual(
+    host.opened().map((o) => [o.id, o.keys?.[0]?.external_id]),
+    [["ticket/T-9", "ticket/T-9"]],
+  );
+  const other = await testHost(opens("another/s1"));
+  run.after(() => other.close());
+  await other.configure([]);
+  await assert.rejects(other.operation("desk.open", { title: "Broken lamp" }));
+  assert.deepEqual(other.opened(), []);
+});

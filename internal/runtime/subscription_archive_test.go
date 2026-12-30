@@ -215,6 +215,14 @@ func TestDependencyFromBeforeTheIndexIsStillMet(t *testing.T) {
 			if n := indexed(); n != 0 {
 				t.Fatalf("the met subscription left %d in the index", n)
 			}
+			// Who waited for the thing is still told, though it came.
+			routingRead(t, f, func(tx storage.Tx) error {
+				waited, err := runtime.WaitersInTx(tx, request.SourceKey)
+				if err == nil && (len(waited) != 1 || waited[0] != domain.ID("work/dependent-"+name)) {
+					t.Fatalf("who waited: %v", waited)
+				}
+				return err
+			})
 		})
 	}
 }

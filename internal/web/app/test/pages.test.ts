@@ -642,3 +642,70 @@ test("a proxy's gateway error reads as the view not answering yet", () => {
   assert.match(unanswered(401), /Sign in again/);
   assert.match(unanswered(500), /could not refresh \(500\)/);
 });
+
+test("a Work's flow says what led to what, and how each part stands", async () => {
+  let html = await page("flow", "/work?id=w-flow&tab=flow");
+  has(
+    text(html),
+    "Conversation Flow Events",
+    "app #10 This Work Add usage reports Asked for by Priya Finished in 12m",
+    "app #11 Approve the wording For a person Closed after 4h 40m Follows from app #10.",
+    "Carried on after #11 was closed and Priya commented on the issue Finished in 5m",
+    "site PR #21 The new wording Approved and merged after 15m Follows from site #20.",
+  );
+  // A box opens its Work, or the item when no Work is on it, and never the
+  // page it is on.
+  has(
+    html,
+    'href="/work?id=w-review-21"',
+    '<a href="https://example.com/app/issues/11">Approve the wording</a>',
+  );
+  assert.ok(!html.includes('href="/work?id=w-flow"'));
+  assert.equal(html.match(/role="listitem"/g)?.length, 8);
+  // Only the boxes are read out, not the lines.
+  assert.equal(
+    html.match(/<svg class="led-lines/g)?.length,
+    html.match(/<svg class="led-lines[^>]*aria-hidden="true"/g)?.length,
+  );
+
+  html = await page("flowpart", "/work?id=w-flow&tab=flow");
+  has(
+    text(html),
+    "Publish the wording Open, 1h 5m so far",
+    "The new wording Running, 12m so far",
+    "Waiting for #20 in site to close, 1h 4m so far",
+  );
+});
+
+test("a flow keeps the place of what the reader can't see", async () => {
+  const html = text(await page("flowhidden", "/work?id=w-flow&tab=flow"));
+  has(
+    html,
+    "Work in a project you can't open Finished",
+    "Erased Work Finished in 18m",
+    "At least 3 more things came of this than are shown here.",
+  );
+  for (const word of ["site", "#20", "#21", "Publish", "Build it"])
+    assert.ok(!html.includes(word), `says ${word}`);
+});
+
+test("Work that is all of its flow has no Flow tab", async () => {
+  const html = await page("waiting", "/work?id=w-wait&tab=flow");
+  assert.ok(!text(html).includes("Flow"));
+  has(html, 'class="tab is-on" aria-pressed="true">Conversation');
+});
+
+test("a line beside a row of a flow is as tall as that row", async () => {
+  const view = JSON.parse(
+    await readFile(new URL("data/flow.json", import.meta.url), "utf8"),
+  ) as View;
+  view.work!.flow!.links.push({ from: "a", to: "e", kind: "opened" });
+  globalThis.location = new URL(
+    "http://127.0.0.1/work?id=w-flow&tab=flow",
+  ) as unknown as Location;
+  const rows = [...draw(view).matchAll(/led-lane"[^>]*grid-row:([^";]*)/g)];
+  assert.deepEqual(
+    rows.map((m) => m[1]),
+    ["3 / 4", "5 / 6"],
+  );
+});

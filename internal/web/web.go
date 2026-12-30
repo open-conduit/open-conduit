@@ -83,6 +83,7 @@ type Source interface {
 	WorksWithActions(ctx context.Context, q url.Values) (client.Page[client.Work], error)
 	WorksWithRuns(ctx context.Context, q url.Values, actions bool) (client.Page[client.Work], error)
 	WorkFacets(ctx context.Context, q url.Values) (client.WorkFacets, error)
+	WorkFlow(ctx context.Context, id string) (client.WorkFlow, error)
 	Events(ctx context.Context, q url.Values) (client.Page[client.Event], error)
 	EventsWithRoutes(ctx context.Context, q url.Values) (client.Page[client.Event], error)
 	EventsDescribed(ctx context.Context, q url.Values) (client.Page[client.Event], error)

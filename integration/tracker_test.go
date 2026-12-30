@@ -987,7 +987,23 @@ func TestTrackerToolsAndBitbucket(t *testing.T) {
 			}
 			x := e.startAttempt(w.ID)
 			auth := extension.Authority{ScopeID: w.ScopeID, WorkID: w.ID, ExecutionID: x}
-			tools, err := tracker.NewTools(tracker.ToolsOptions{Type: f.typ, Store: e.store, Now: e.clock.Now,
+			opened := func(owner string) func(storage.Tx, extension.Opened) error {
+				return func(tx storage.Tx, o extension.Opened) error {
+					return runtime.OpenedInTx(tx, e.clock.Now(), owner, o)
+				}
+			}
+			// opener is what is recorded of the item a key is of.
+			opener := func(k domain.CorrelationKey) (i runtime.OpenedItem) {
+				if err := e.store.Transact(context.Background(), storage.Guard{Now: e.clock.Now()}, func(tx storage.Tx) error {
+					var err error
+					i, _, err = runtime.OpenedByKeyInTx(tx, k)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return i
+			}
+			tools, err := tracker.NewTools(tracker.ToolsOptions{Type: f.typ, Store: e.store, Now: e.clock.Now, Opened: opened(f.typ),
 				Sources: func() []tracker.Source {
 					return []tracker.Source{{Settings: e.f.settings, Service: e.service, Projector: e.projector}}
 				}})
@@ -1031,8 +1047,18 @@ func TestTrackerToolsAndBitbucket(t *testing.T) {
 			if _, err := call(reg, f.typ+".issue.view", map[string]any{"key": "NOPE-1"}); err == nil {
 				t.Fatal("another tracker's issue was readable")
 			}
+			// A new issue is the Work's, for the host to know when other Work
+			// comes to own it.
+			filed, err := call(reg, f.typ+".issue.create", map[string]any{"title": "Follow up", "body": "Later."})
+			number, _ := filed["key"].(string)
+			if err != nil || number == "" {
+				t.Fatalf("issue create %v %v", filed, err)
+			}
+			if i := opener(domain.CorrelationKey{Source: e.f.settings.Namespace, ExternalID: "issue/" + number}); i.WorkID != w.ID || i.ExecutionID != x || i.Display == nil || i.Display.Ref != number || i.Display.Title != "Follow up" {
+				t.Fatalf("%s is recorded as opened by %+v", number, i)
+			}
 			// Bitbucket: open a PR from the issue's branch.
-			bt, err := bb.NewTools(bb.ToolsOptions{Store: e.store, Now: e.clock.Now, Sources: func() []bb.Source { return []bb.Source{e.bbSource} }})
+			bt, err := bb.NewTools(bb.ToolsOptions{Store: e.store, Now: e.clock.Now, Opened: opened("bitbucket"), Sources: func() []bb.Source { return []bb.Source{e.bbSource} }})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1048,6 +1074,9 @@ func TestTrackerToolsAndBitbucket(t *testing.T) {
 			pr := e.bb.PRs[1]
 			if pr.Branch != "agent/issue/"+f.key1 || !strings.Contains(pr.Description, f.key1) {
 				t.Fatalf("pr %+v", pr)
+			}
+			if i := opener(domain.CorrelationKey{Source: e.bbSource.Settings.Namespace, ExternalID: bb.PullKey(1)}); i.WorkID != w.ID || i.Display == nil || i.Display.Title != "Fix header" {
+				t.Fatalf("the PR is recorded as opened by %+v", i)
 			}
 			// A lost comment answer is confirmed by its mark, never posted twice.
 			e.bb.LoseCommentResponse = 1

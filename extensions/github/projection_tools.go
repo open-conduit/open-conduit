@@ -14,11 +14,13 @@ import (
 // discoverable marker in its body, so an ambiguous create is found again
 // instead of opening a duplicate.
 type IssueIntent struct {
-	ID     string
-	Work   domain.ID
-	Title  string
-	Body   string
-	Labels []string
+	ID   string
+	Work domain.ID
+	// Execution is the attempt whose call opens it.
+	Execution domain.ID
+	Title     string
+	Body      string
+	Labels    []string
 	// Agent is as Intent's.
 	Agent bool
 }
@@ -32,6 +34,7 @@ type PostedIssue struct {
 type issueRecord struct {
 	ID          string    `json:"id"`
 	Work        domain.ID `json:"work"`
+	Execution   domain.ID `json:"execution,omitempty"`
 	Repo        string    `json:"repo"`
 	Title       string    `json:"title"`
 	Body        string    `json:"body"`
@@ -76,9 +79,13 @@ func (p *Projector) createIssue(ctx context.Context, in IssueIntent) (PostedIssu
 			return err
 		}
 		if !found {
-			rec = issueRecord{ID: in.ID, Work: in.Work, Repo: repo, Title: in.Title, Body: in.Body, Labels: in.Labels, Agent: in.Agent, State: intentPending, CreatedAt: p.o.Now().UTC()}
+			rec = issueRecord{ID: in.ID, Work: in.Work, Execution: in.Execution, Repo: repo, Title: in.Title, Body: in.Body, Labels: in.Labels, Agent: in.Agent, State: intentPending, CreatedAt: p.o.Now().UTC()}
 			if p.o.Settings.Projection.DryRun {
 				return nil // as in deliver
+			}
+			// Its number may be known only long after the call is over.
+			if err := p.o.Opened.inTx(tx, p.issue(rec)); err != nil {
+				return err
 			}
 			return p.record(tx, key, rec)
 		}
@@ -167,6 +174,9 @@ func (p *Projector) issueOpened(ctx context.Context, key string, number int, url
 			return err
 		}
 		cur.State, cur.Number, cur.URL = intentPosted, number, url
+		if err := p.o.Opened.inTx(tx, p.issue(cur)); err != nil {
+			return err
+		}
 		return p.put(tx, key, cur)
 	})
 	if err != nil {

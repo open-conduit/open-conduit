@@ -299,6 +299,62 @@ func TestExternalExtensionEmissionsSharedSuite(t *testing.T) {
 	})
 }
 
+// TestExternalExtensionOpenedSharedSuite runs the opened item cases against the
+// host's scoped service, called in process and over the protocol: what a
+// kv.commit batch says an operation opened is recorded with the batch's writes,
+// for Work the extension has to do with, under its own keys.
+func TestExternalExtensionOpenedSharedSuite(t *testing.T) {
+	fixture := func(t *testing.T, wire bool) conformance.ExtensionOpenedFixture {
+		e := newExtEnv(t)
+		svc, err := extproc.NewService(notes.Manifest(notes.Options{Release: 2}), e.deps())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kv conformance.ExtensionEmitter = extproc.LocalKV{S: svc}
+		if wire {
+			kv = pipeHost(t, svc)
+		}
+		read := func(fn func(tx storage.Tx) error) {
+			if err := e.store.Transact(context.Background(), storage.Guard{Now: e.clock.Now()}, fn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.putAttempt("opening-work", "opening-1", 1)
+		e.putAttempt("other-work", "other-1", 1)
+		read(func(tx storage.Tx) error {
+			if err := tx.PutScope(domain.Scope{ID: "elsewhere", Name: "elsewhere"}, 0); err != nil {
+				return err
+			}
+			return tx.PutWork(domain.Work{ID: "foreign-work", ScopeID: "elsewhere", Kind: "fixture.item", State: domain.WorkReady}, 0)
+		})
+		return conformance.ExtensionOpenedFixture{KV: kv, Name: notes.Name, Scope: string(extensionScope), Work: "opening-work", Execution: "opening-1", Other: "other-work", Foreign: "foreign-work",
+			By: func(k protocol.Key) (work, execution string) {
+				read(func(tx storage.Tx) error {
+					i, ok, err := runtime.OpenedByKeyInTx(tx, domain.CorrelationKey{Source: k.Source, ExternalID: k.ExternalID})
+					if ok {
+						work, execution = string(i.WorkID), string(i.ExecutionID)
+					}
+					return err
+				})
+				return work, execution
+			},
+			Peek: func(ns, key string) (v []byte, err error) {
+				err = e.store.Transact(context.Background(), storage.Guard{Now: e.clock.Now()}, func(tx storage.Tx) error {
+					var err error
+					v, err = tx.Get(ns, key)
+					return err
+				})
+				return v, err
+			}}
+	}
+	t.Run("in_process", func(t *testing.T) {
+		conformance.RunExtensionOpened(t, func() conformance.ExtensionOpenedFixture { return fixture(t, false) })
+	})
+	t.Run("protocol", func(t *testing.T) {
+		conformance.RunExtensionOpened(t, func() conformance.ExtensionOpenedFixture { return fixture(t, true) })
+	})
+}
+
 // TestEmissionCausalRefusalSurfaces: over the protocol an emission over its
 // chain's causal bound is refused alone at commit (#428), so sdk.Store's
 // Transact commits the rest of the batch and returns an error wrapping

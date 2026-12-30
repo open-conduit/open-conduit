@@ -88,6 +88,13 @@ func TestSendBeginsAThread(t *testing.T) {
 	thread, _ := json.Marshal(r.must(talk, OpThread, "", threadInput{}))
 	contains(t, "the thread", string(thread), "It cost **$12**.", "Why so much?")
 
+	// The host is told that the job began the thread, by the key her answer's
+	// Work owns; an answer in it begins none.
+	r.opened = slices.CompactFunc(r.opened, func(a, b extension.Opened) bool { return a.ID == b.ID })
+	if len(r.opened) != 1 || r.opened[0].WorkID != "job" || len(r.opened[0].Keys) != 1 || r.opened[0].Keys[0] != *answer.Event.CorrelationKey || r.opened[0].Display.Title != report.Subject {
+		t.Errorf("what the job opened: %+v", r.opened)
+	}
+
 	// The erasure names the thread, so that the host erases the email's Event,
 	// and takes the words out once it has.
 	r.store.mu.Lock()

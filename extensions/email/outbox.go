@@ -61,6 +61,8 @@ type outgoing struct {
 	NextAt    time.Time `json:"next_at,omitzero"`
 	// Erased: its words were taken out with the Work's (EraseWork).
 	Erased bool `json:"erased,omitempty"`
+	// begins marks a message that answers none, as it is submitted.
+	begins bool
 }
 
 const (
@@ -140,6 +142,15 @@ func (e *entry) submit(ctx context.Context, o outgoing) (outgoing, error) {
 			return errReused
 		case found && was.State != stateFailed:
 			return nil
+		}
+		if o.begins && e.x.h.OpenedInTx != nil {
+			// An answer to it starts Work of its own, for the entry's routes to
+			// decide on.
+			if err := e.x.h.OpenedInTx(tx, extension.Opened{ID: o.ID, WorkID: o.Work, ExecutionID: o.Execution, ScopeID: e.scope,
+				Keys:    []domain.CorrelationKey{{Source: e.namespace, ExternalID: ThreadKey(o.Thread)}},
+				Display: &domain.WorkDisplay{Title: extension.Clip(o.Subject, extension.MaxDisplayTitle), Ref: "Email"}}); err != nil {
+				return err
+			}
 		}
 		return e.book.queue(tx, o)
 	}); err != nil {
