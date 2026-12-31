@@ -14,6 +14,7 @@ export default defineConfig({
 			title: 'Open Conduit',
 			logo: { light: './src/assets/logo-light.svg', dark: './src/assets/logo-dark.svg', alt: '' },
 			customCss: ['./src/styles/custom.css'],
+			components: { Footer: './src/components/Footer.astro' },
 			// Code sits on a sheet like the web view's: no window buttons over
 			// a command, and no stripe along the top of a file's tab.
 			expressiveCode: {

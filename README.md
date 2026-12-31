@@ -106,3 +106,5 @@ What you build on Open Conduit is yours. The extension SDKs, the public contract
 You are welcome to use Open Conduit for your own work, including commercial work: run it inside your company, build and sell extensions and applications on it, or offer professional services around it. The one thing the FSL doesn't allow is offering Open Conduit, or something substantially like it, to others as a competing commercial product or hosted service. A commercial licence for that is available separately; ask in a [GitHub issue](https://github.com/open-conduit/open-conduit/issues).
 
 [Licensing](https://open-conduit.github.io/open-conduit/reference/licensing/) on the docs site lists which directories are under which licence.
+
+Made by [Intellicution](https://intellicution.com/).
