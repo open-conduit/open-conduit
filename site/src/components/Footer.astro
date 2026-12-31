@@ -1,0 +1,21 @@
+---
+import Default from '@astrojs/starlight/components/Footer.astro';
+---
+
+<Default><slot /></Default>
+<p class="made-by">Made by <a href="https://intellicution.com/">Intellicution</a>.</p>
+
+<style>
+	.made-by {
+		margin-top: 1.5rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+	}
+	.made-by a {
+		color: inherit;
+		text-underline-offset: 3px;
+	}
+	.made-by a:hover {
+		color: var(--sl-color-white);
+	}
+</style>
