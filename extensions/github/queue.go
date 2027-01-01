@@ -208,8 +208,8 @@ func (g *Ingress) leftQueue(ctx context.Context, n *normalizer, page int, pulls 
 		return last.left, nil
 	}
 	left := map[int]queueRemoval{}
-	err := n.refused.ask(g.s.Repo+" merge queue", func() error {
-		of, err := g.c.MergeQueues(ctx, g.s.Repo, pulls...)
+	err := n.refused.ask(g.s.get().Repo+" merge queue", func() error {
+		of, err := g.c.MergeQueues(ctx, g.s.get().Repo, pulls...)
 		for number, q := range of {
 			if q.Left != nil {
 				left[number] = *q.Left

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/protocol"
@@ -171,8 +172,13 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 	unconnected := at("eng", "broken", "github/broken")
 	unconnected.Connection = nil
 	a, c := at("eng", "a", "github/a"), at("web", "b", "github/c")
-	changed, moved, elsewhere := a, a, a
-	changed.Config = json.RawMessage(strings.Replace(string(a.Config), `}`, `,"reconcile_seconds":60}`, 1))
+	with := func(settings string) protocol.ConfigEntry {
+		e := a
+		e.Config = json.RawMessage(strings.Replace(string(a.Config), `}`, `,`+settings+`}`, 1))
+		return e
+	}
+	const follows = `"reconcile_seconds":60,"track_pull_requests":true,"labels":{"done":"shipped"}`
+	moved, elsewhere := a, a
 	moved.Connection = &protocol.ConnectionEntry{ID: "other", Type: Type, Config: conn.Config, Secrets: conn.Secrets}
 	elsewhere.Connection = &protocol.ConnectionEntry{ID: "gh", Type: Type, Config: json.RawMessage(`{"api_url":"https://ghe.example/api/v3"}`), Secrets: conn.Secrets}
 	const both = "github/eng/a=github/a github/web/b=github/c"
@@ -189,7 +195,9 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 		{"added back", []protocol.ConfigEntry{a, at("workspace", "b", "github/b")}, "github/eng/a=github/a github/workspace/b=github/b", 0, false},
 		{"moved to another scope", []protocol.ConfigEntry{a, at("web", "b", "github/b")}, "github/eng/a=github/a github/web/b=github/b", 0, false},
 		{"another namespace", []protocol.ConfigEntry{a, c}, both, 0, false},
-		{"changed in place", []protocol.ConfigEntry{changed, c}, both, 0, true},
+		{"changed in place", []protocol.ConfigEntry{with(`"base_branch":"trunk"`), c}, both, 0, true},
+		{"changed back, and in what it follows", []protocol.ConfigEntry{with(follows), c}, both, 0, false},
+		{"changed in both", []protocol.ConfigEntry{with(follows + `,"base_branch":"trunk"`), c}, both, 0, true},
 		{"changed back", []protocol.ConfigEntry{a, c}, both, 0, false},
 		{"given another connection", []protocol.ConfigEntry{moved, c}, both, 0, true},
 		{"its connection on another GitHub", []protocol.ConfigEntry{elsewhere, c}, both, 0, true},
@@ -208,6 +216,16 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 		}
 		if x.own.entries["github/a"] != kept {
 			t.Fatalf("%s: an entry named as before was registered again", step.name)
+		}
+		// What it follows reaches the source, the ingress and the projector.
+		want := strings.Contains(string(step.entries[0].Config), "shipped")
+		interval, done := time.Duration(0), DefaultLabels().Done
+		if want {
+			interval, done = time.Minute, "shipped"
+		}
+		s := kept.ingress.Settings()
+		if x.Sources()[0].Interval != interval || s.TrackPulls != want || s.Labels.Done != done || kept.projector.s.get().Labels.Done != done || s.BaseBranch != "" {
+			t.Fatalf("%s: every %s, runs with %+v", step.name, x.Sources()[0].Interval, s)
 		}
 		check := x.check(context.Background(), protocol.CheckConfig{})
 		items := strings.Join(check.Items, "\n")

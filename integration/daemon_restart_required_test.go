@@ -24,16 +24,16 @@ func TestDaemonDoctorNamesAnEntryThatNeedsARestart(t *testing.T) {
 	defer fake.Close()
 	t.Setenv("OC_TEST_GITHUB_TOKEN", "tok")
 	d := newDrill(t)
-	// every is a config whose entry is read every so many seconds, 0 for the
+	// horizon is a config whose entry looks back so many hours, 0 for the
 	// default.
-	every := func(seconds int) []byte {
+	horizon := func(hours int) []byte {
 		cfg := githubDaemonConfig(fake.URL)
-		if seconds == 0 {
+		if hours == 0 {
 			return cfg
 		}
-		return bytes.Replace(cfg, []byte(`"repo":"octo/widgets"`), fmt.Appendf(nil, `"reconcile_seconds":%d,"repo":"octo/widgets"`, seconds), 1)
+		return bytes.Replace(cfg, []byte(`"repo":"octo/widgets"`), fmt.Appendf(nil, `"closed_horizon_hours":%d,"repo":"octo/widgets"`, hours), 1)
 	}
-	if err := os.WriteFile(d.config, every(0), 0o600); err != nil {
+	if err := os.WriteFile(d.config, horizon(0), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	d.start("")
@@ -78,14 +78,14 @@ func TestDaemonDoctorNamesAnEntryThatNeedsARestart(t *testing.T) {
 	}
 
 	d.until("doctor to find nothing wrong", 30*time.Second, well)
-	apply(every(120))
+	apply(horizon(2))
 	d.until("doctor to ask for a restart", 30*time.Second, warned)
 	// Another change is another configure, with the same to report.
-	apply(every(180))
+	apply(horizon(3))
 	d.until("doctor to go on asking", 30*time.Second, warned)
-	apply(every(0))
+	apply(horizon(0))
 	d.until("the warning to go with the change", 30*time.Second, well)
-	apply(every(240))
+	apply(horizon(4))
 	d.until("doctor to ask again", 30*time.Second, warned)
 	d.until("the second report in the log", 30*time.Second, func() bool { return logged() >= 2 })
 	if n := logged(); n != 2 {

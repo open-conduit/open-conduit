@@ -70,7 +70,7 @@ func (p *Projector) createIssue(ctx context.Context, in IssueIntent) (PostedIssu
 	if in.ID == "" || strings.TrimSpace(in.Title) == "" {
 		return PostedIssue{}, "", storage.ErrInvalid
 	}
-	repo, key := p.o.Settings.TrackerRepo, "issue-intent/"+digest(in.ID)[:40]
+	repo, key := p.s.get().TrackerRepo, "issue-intent/"+digest(in.ID)[:40]
 	var rec issueRecord
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		rec = issueRecord{}
@@ -80,7 +80,7 @@ func (p *Projector) createIssue(ctx context.Context, in IssueIntent) (PostedIssu
 		}
 		if !found {
 			rec = issueRecord{ID: in.ID, Work: in.Work, Execution: in.Execution, Repo: repo, Title: in.Title, Body: in.Body, Labels: in.Labels, Agent: in.Agent, State: intentPending, CreatedAt: p.o.Now().UTC()}
-			if p.o.Settings.Projection.DryRun {
+			if p.s.get().Projection.DryRun {
 				return nil // as in deliver
 			}
 			// Its number may be known only long after the call is over.
@@ -119,7 +119,7 @@ func (p *Projector) openIssue(ctx context.Context, key string, rec issueRecord) 
 			}
 		}
 	}
-	if p.o.Settings.Projection.DryRun {
+	if p.s.get().Projection.DryRun {
 		return PostedIssue{}, rec.State, nil
 	}
 	var cur issueRecord

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -106,7 +107,8 @@ type grantPass struct {
 }
 
 // registry is the entries the applied config names (register). A registration
-// is immutable, so a changed entry reports restart_required.
+// follows what of its config it can (Settings.following), and an entry changed
+// in any other way reports restart_required.
 type registry struct {
 	mu      sync.Mutex
 	entries map[string]*entry // by namespace
@@ -354,8 +356,9 @@ func (x *Extension) report(task, code string) {
 // one the config no longer names, or now names in another scope or for
 // another namespace: the host refuses this extension a scope the config
 // doesn't have, so every pass over an entry kept there would fail. Then it
-// registers every enabled scope's entry not yet registered, and points a
-// registered entry's client at its connection when that changed.
+// registers every enabled scope's entry not yet registered. One registered
+// already follows its config, and its client its connection, as far as they
+// can without a restart.
 func (x *Extension) register(ctx context.Context, p protocol.ConfigureParams) {
 	r := x.own
 	type key struct{ namespace, name string }
@@ -402,6 +405,7 @@ func (x *Extension) register(ctx context.Context, p protocol.ConfigureParams) {
 			if registeredConfig(prev.config) != registeredConfig(e.Config) || prev.connection != conn || !x.follow(prev, e.Connection) {
 				stale[settings.Namespace] = true
 			}
+			x.followConfig(prev, settings)
 			continue
 		}
 		code := ""
@@ -437,22 +441,6 @@ func (x *Extension) register(ctx context.Context, p protocol.ConfigureParams) {
 		code = failed[0]
 	}
 	x.report("register", code)
-}
-
-// registeredConfig is what a registration keeps of an entry's config, so that
-// a change to it waits for a restart: all but read_repos, which every use reads
-// from the stored config (Tools.readLists).
-func registeredConfig(config json.RawMessage) string {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(config, &fields) != nil {
-		return string(config)
-	}
-	delete(fields, "read_repos")
-	out, err := json.Marshal(fields)
-	if err != nil {
-		return string(config)
-	}
-	return string(out)
 }
 
 // codeError is a fixed, secret-free registration diagnostic.
@@ -500,7 +488,8 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		// writes report dry_run.
 		settings.Projection.DryRun = true
 	}
-	projector, err := NewProjector(ProjectorOptions{Store: h.Store, Client: client, Settings: settings, Now: x.now, Writers: x.clients, Scope: scope, Act: h.Act, Retry: h.Retry, Hold: h.Hold, Opened: Opener{Declare: h.OpenedInTx, Entries: x.settings},
+	current := live(settings)
+	projector, err := NewProjector(ProjectorOptions{Store: h.Store, Client: client, Settings: settings, live: current, Now: x.now, Writers: x.clients, Scope: scope, Act: h.Act, Retry: h.Retry, Hold: h.Hold, Opened: Opener{Declare: h.OpenedInTx, Entries: x.settings},
 		Wake: func() { x.wakeTask("projection") }})
 	if err != nil {
 		return err
@@ -527,7 +516,7 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		if t != nil {
 			t.showChecks(ctx, checks)
 		}
-	}, Memo: x.sharedMemo, Store: h.Store, Accounts: x.holds})
+	}, Memo: x.sharedMemo, Store: h.Store, Accounts: x.holds, live: current})
 	if err := forgetCommenters(ctx, h.Store, x.now(), settings.Namespace); err != nil {
 		return codeError("github_state_unavailable")
 	}
@@ -537,6 +526,19 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		shared: slices.Contains(e.Connection.Secrets, SecretWebhook)}
 	x.own.mu.Unlock()
 	return nil
+}
+
+// followConfig gives a registered entry what it follows of its applied config.
+func (x *Extension) followConfig(e *entry, applied Settings) {
+	had := e.ingress.s.get()
+	now := had.following(applied)
+	if reflect.DeepEqual(had, now) {
+		return
+	}
+	e.ingress.s.set(now)
+	if h := x.svc(); h.Log != nil {
+		h.Log.Info("github entry change applied", "name", e.name, "track_pull_requests", now.TrackPulls, "reconcile", now.Reconcile.String())
+	}
 }
 
 // follow points a registered entry's client at its connection's current

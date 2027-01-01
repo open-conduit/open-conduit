@@ -91,7 +91,7 @@ func (o Opener) inTx(tx storage.Tx, x opening) error {
 
 // issue is rec as it is declared.
 func (p *Projector) issue(rec issueRecord) opening {
-	s := p.o.Settings
+	s := p.s.get()
 	if p.o.grant != nil {
 		s.Scope = "" // it is no scope's, so whoever may read the Work may read it
 	}
@@ -140,7 +140,7 @@ const recallPage = 100
 // in an issue of their own. A PR is only when its branch proves it (openedBy).
 // Whatever neither shows stays unsaid.
 func (p *Projector) recall(ctx context.Context) error {
-	if p.o.Opened.Declare == nil || p.o.grant != nil || p.o.Settings.Projection.DryRun {
+	if p.o.Opened.Declare == nil || p.o.grant != nil || p.s.get().Projection.DryRun {
 		return nil
 	}
 	var done bool
@@ -150,7 +150,7 @@ func (p *Projector) recall(ctx context.Context) error {
 			done = at.Done
 			return err
 		}
-		scopes := []domain.ID{domain.ID(p.o.Settings.Scope)}
+		scopes := []domain.ID{domain.ID(p.s.get().Scope)}
 		issues, err := tx.TypeEvents(TypeIssueOpen, scopes, at.Issues, recallPage)
 		if err != nil {
 			return err
@@ -186,7 +186,7 @@ func (p *Projector) recall(ctx context.Context) error {
 }
 
 func (p *Projector) recalledIssue(e domain.Event) (opening, bool) {
-	s := p.o.Settings
+	s := p.s.get()
 	var i IssuePayload
 	// A later version may have been edited by whoever may edit the issue.
 	if e.Source != s.Namespace || e.Revises || e.Data.Schema != SchemaIssue || json.Unmarshal(e.Data.Data, &i) != nil || !i.ByConnection || i.Number <= 0 || i.Generation != "" {
@@ -200,7 +200,7 @@ func (p *Projector) recalledIssue(e domain.Event) (opening, bool) {
 }
 
 func (p *Projector) recalledPull(a domain.AcceptedEvent) (opening, bool) {
-	s := p.o.Settings
+	s := p.s.get()
 	var x PullPayload
 	if a.Event.Source != s.Namespace || a.Event.Data.Schema != SchemaPull || json.Unmarshal(a.Event.Data.Data, &x) != nil || !openedBy(x, a.RoutedWorkID) {
 		return opening{}, false

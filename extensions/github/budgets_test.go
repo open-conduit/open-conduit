@@ -190,10 +190,10 @@ func TestLookbackCoversASlowEntrysInterval(t *testing.T) {
 	start := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	last := start.Add(-20 * 24 * time.Hour)
 	checkpoint := scanID(last, last.Add(-time.Hour))
-	if got := (&Ingress{s: Settings{ClosedHorizon: time.Hour}}).horizon(start, checkpoint); !got.Equal(start.Add(-maxLookback)) {
+	if got := (&Ingress{s: live(Settings{ClosedHorizon: time.Hour})}).horizon(start, checkpoint); !got.Equal(start.Add(-maxLookback)) {
 		t.Fatalf("default lookback: %s", got)
 	}
-	slow := &Ingress{s: Settings{ClosedHorizon: time.Hour, Reconcile: 15 * 24 * time.Hour}}
+	slow := &Ingress{s: live(Settings{ClosedHorizon: time.Hour, Reconcile: 15 * 24 * time.Hour})}
 	if got := slow.horizon(start, checkpoint); !got.Equal(last) {
 		t.Fatalf("slow entry's lookback: %s", got)
 	}

@@ -116,11 +116,14 @@ type IngressOptions struct {
 	// ApprovalsSince is the earliest an approval with no text is observed
 	// from (approvalsSince), zero for any.
 	ApprovalsSince time.Time
+	// live, when set, is what the ingress reads its settings from: its
+	// entry's, which an apply changes.
+	live *liveSettings
 }
 
 // Ingress is one repository's (push, reconcile) pair.
 type Ingress struct {
-	s   Settings
+	s   *liveSettings
 	c   *Client
 	now func() time.Time
 	o   IngressOptions
@@ -156,17 +159,20 @@ func NewIngress(s Settings, c *Client, now func() time.Time, o IngressOptions) *
 	if o.MaxRepeats <= 0 {
 		o.MaxRepeats = 3
 	}
-	return &Ingress{s: s, c: c, now: now, o: o, answered: map[string]int{}, branches: map[string]bool{}, refused: newRefusals(now), queues: map[int]queueRead{}}
+	if o.live == nil {
+		o.live = live(s)
+	}
+	return &Ingress{s: o.live, c: c, now: now, o: o, answered: map[string]int{}, branches: map[string]bool{}, refused: newRefusals(now), queues: map[int]queueRead{}}
 }
 
-// Settings returns the bound extension settings.
-func (g *Ingress) Settings() Settings { return g.s }
+// Settings returns the entry's settings as they are now.
+func (g *Ingress) Settings() Settings { return g.s.get() }
 
 // Spec declares every family; only raw deliveries are non-re-derivable.
 func (g *Ingress) Spec() extension.IngressSpec { return extension.IngressSpec{Families: Families()} }
 
 func (g *Ingress) checkSource(src extension.Source) error {
-	if src.Namespace != g.s.Namespace || string(src.ScopeID) != g.s.Scope {
+	if src.Namespace != g.s.get().Namespace || string(src.ScopeID) != g.s.get().Scope {
 		return extension.ErrInvalid
 	}
 	return nil
@@ -174,7 +180,7 @@ func (g *Ingress) checkSource(src extension.Source) error {
 
 // For reports whether a delivery for repository (owner/name) is this
 // entry's.
-func (g *Ingress) For(repository string) bool { return strings.EqualFold(repository, g.s.Repo) }
+func (g *Ingress) For(repository string) bool { return strings.EqualFold(repository, g.s.get().Repo) }
 
 // Target is who a verified delivery (VerifyDelivery's) is for: GitHub's
 // event name and the repository (owner/name) it is about, "" for an
@@ -259,20 +265,21 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	return out, nil
 }
 
-// normalizer is one for a delivery or a page. Who is admitted follows the
-// config as it is now, as it does for the routes, and not as it was when the
-// entry was registered.
+// normalizer is one for a delivery or a page. What an entry follows of its
+// config it reads from the store, as the routes do: what it observes for a
+// route, such as a PR's own copy, is there as soon as the route asks for it.
 func (g *Ingress) normalizer(ctx context.Context, m *memo, received time.Time) (*normalizer, error) {
-	n := &normalizer{s: g.s, c: g.c, m: m, received: received, accounts: g.o.Accounts, approvalsSince: g.o.ApprovalsSince}
+	s := g.s.get()
+	n := &normalizer{s: s, c: g.c, m: m, received: received, accounts: g.o.Accounts, approvalsSince: g.o.ApprovalsSince}
 	if g.o.Store == nil {
 		return n, nil
 	}
-	current, ok, err := currentSettings(ctx, g.o.Store, g.now(), g.s)
+	current, ok, err := currentSettings(ctx, g.o.Store, g.now(), s)
 	if err != nil {
 		return nil, err
 	}
 	if ok {
-		n.s = g.s.admittedBy(current)
+		n.s = s.following(current)
 	}
 	n.named = func(ctx context.Context, key domain.CorrelationKey) ([]string, error) {
 		return authorsNamedFor(ctx, g.o.Store, g.now(), key)
@@ -281,7 +288,7 @@ func (g *Ingress) normalizer(ctx context.Context, m *memo, received time.Time) (
 		return keyHeld(ctx, g.o.Store, g.now(), key)
 	}
 	n.closes = func(ctx context.Context, item string) ([]int64, bool, error) {
-		return reviewCloses(ctx, g.o.Store, g.now(), g.s.Namespace, item)
+		return reviewCloses(ctx, g.o.Store, g.now(), g.s.get().Namespace, item)
 	}
 	n.accepted = func(ctx context.Context, deliveries []string) (found string, err error) {
 		err = storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
@@ -316,7 +323,7 @@ func (g *Ingress) pushObservations(ctx context.Context, n *normalizer, event str
 	p.markPushed(event)
 	switch event {
 	case "issues":
-		if p.Issue == nil || p.Issue.PullRequest != nil || !g.s.TrackIssues || p.Action == "deleted" || p.Action == "transferred" {
+		if p.Issue == nil || p.Issue.PullRequest != nil || !g.s.get().TrackIssues || p.Action == "deleted" || p.Action == "transferred" {
 			return nil, nil
 		}
 		if over, err := n.reopenedSince(ctx, *p.Issue); over || errors.Is(err, errGone) {
@@ -329,7 +336,7 @@ func (g *Ingress) pushObservations(ctx context.Context, n *normalizer, event str
 		if p.Issue == nil || p.Comment == nil || p.Action == "deleted" {
 			return nil, nil
 		}
-		if p.Issue.PullRequest == nil && !g.s.TrackIssues {
+		if p.Issue.PullRequest == nil && !g.s.get().TrackIssues {
 			return nil, nil
 		}
 		return one(n.conversationComment(ctx, *p.Issue, *p.Comment))
@@ -480,7 +487,7 @@ func (g *Ingress) checkRef(ctx context.Context, event string, p webhookPayload) 
 	g.mu.Unlock()
 	if !known {
 		var err error
-		if on, err = g.c.onBranch(ctx, g.s.Repo, branch, hook.HeadSHA); err != nil {
+		if on, err = g.c.onBranch(ctx, g.s.get().Repo, branch, hook.HeadSHA); err != nil {
 			return ""
 		}
 		g.mu.Lock()
@@ -523,9 +530,9 @@ func (g *Ingress) deliveryEvent(env envelope, p webhookPayload, checkRef string,
 	if hook, _ := checkHead(env.Event, p); hook != nil {
 		ref, after, conclusion = checkRef, hook.HeadSHA, hook.Conclusion
 	}
-	data, _ := json.Marshal(DeliveryPayload{Event: env.Event, Action: p.Action, Delivery: env.Delivery, Repo: g.s.Repo, Ref: ref, Before: p.Before, After: after, Conclusion: conclusion, Files: files, Commits: len(p.Commits)})
+	data, _ := json.Marshal(DeliveryPayload{Event: env.Event, Action: p.Action, Delivery: env.Delivery, Repo: g.s.get().Repo, Ref: ref, Before: p.Before, After: after, Conclusion: conclusion, Files: files, Commits: len(p.Commits)})
 	delivery := "delivery/" + env.Delivery
-	return domain.Event{ID: domain.ID("github-" + digest(g.s.Namespace, delivery)[:40]), Type: TypeDelivery, Source: g.s.Namespace,
+	return domain.Event{ID: domain.ID("github-" + digest(g.s.get().Namespace, delivery)[:40]), Type: TypeDelivery, Source: g.s.get().Namespace,
 		DeliveryID: delivery, OccurredAt: received, ReceivedAt: received, Data: domain.Payload{Schema: SchemaDelivery, Data: data}}
 }
 
@@ -565,7 +572,7 @@ func (g *Ingress) parseCursor(s string) (cursor, bool) {
 }
 
 func (g *Ingress) phases() []string {
-	if g.s.TrackIssues {
+	if g.s.get().TrackIssues {
 		return []string{phaseOpenIssues, phaseClosedIssues, phaseOpenPulls, phaseClosedPulls, phaseComments, phaseReviewComments}
 	}
 	return []string{phaseOpenPulls, phaseClosedPulls, phaseComments, phaseReviewComments}
@@ -607,11 +614,11 @@ func parseScanID(id string) (start, horizon time.Time, ok bool) {
 // intervals when those are longer, so a slow entry's ordinary pass still
 // covers everything since the one before.
 func (g *Ingress) horizon(start time.Time, checkpoint string) time.Time {
-	h := start.Add(-g.s.ClosedHorizon)
+	h := start.Add(-g.s.get().ClosedHorizon)
 	if last, _, ok := parseScanID(checkpoint); ok && last.Before(h) {
 		h = last
 	}
-	if floor := start.Add(-max(maxLookback, 2*g.s.Reconcile)); h.Before(floor) {
+	if floor := start.Add(-max(maxLookback, 2*g.s.get().Reconcile)); h.Before(floor) {
 		h = floor
 	}
 	return h
@@ -656,7 +663,7 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	later := func(at time.Time) (extension.Snapshot, error) {
 		return extension.Snapshot{ScanID: id, NextCursor: scan.Cursor, NotBefore: at.UTC()}, nil
 	}
-	if at := g.c.spareFrom(ctx, g.s.Repo); !at.IsZero() {
+	if at := g.c.spareFrom(ctx, g.s.get().Repo); !at.IsZero() {
 		return later(at)
 	}
 	g.mu.Lock()
@@ -823,7 +830,7 @@ func wanted(m *memo, phase string, number int, state string, closedAt *time.Time
 }
 
 func (g *Ingress) issuesPage(ctx context.Context, n *normalizer, c cursor, horizon time.Time, b *budget) ([]extension.Observation, int, bool, int, error) {
-	items, more, err := page[rawIssue](ctx, g.c, g.s.Repo, repoPath(g.s.Repo, "/issues")+listing(c.phase, horizon), c.page, perPage)
+	items, more, err := page[rawIssue](ctx, g.c, g.s.get().Repo, repoPath(g.s.get().Repo, "/issues")+listing(c.phase, horizon), c.page, perPage)
 	if err != nil {
 		return nil, 0, false, 0, err
 	}
@@ -875,7 +882,7 @@ func (g *Ingress) closes(ctx context.Context, n *normalizer, i rawIssue, o exten
 	if g.o.Store == nil || !ok || current == "" {
 		return nil, nil
 	}
-	reopened, err := n.reopenings(ctx, g.s.Repo, i.Number)
+	reopened, err := n.reopenings(ctx, g.s.get().Repo, i.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -945,7 +952,7 @@ func (g *Ingress) missedClose(ctx context.Context, closed domain.Event, reopened
 }
 
 func (g *Ingress) pullsPage(ctx context.Context, n *normalizer, c cursor, horizon time.Time, b *budget) ([]extension.Observation, int, bool, int, error) {
-	items, more, err := page[rawPull](ctx, g.c, g.s.Repo, repoPath(g.s.Repo, "/pulls")+listing(c.phase, horizon), c.page, perPage)
+	items, more, err := page[rawPull](ctx, g.c, g.s.get().Repo, repoPath(g.s.get().Repo, "/pulls")+listing(c.phase, horizon), c.page, perPage)
 	if err != nil {
 		return nil, 0, false, 0, err
 	}
@@ -1029,7 +1036,7 @@ func (g *Ingress) conflicts(ctx context.Context, n *normalizer, p rawPull) ([]ex
 	if _, told, err := n.conflictsKey(ctx, p); err != nil || !told {
 		return nil, err
 	}
-	full, err := g.c.Pull(ctx, g.s.Repo, p.Number)
+	full, err := g.c.Pull(ctx, g.s.get().Repo, p.Number)
 	if IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusGone) {
 		return nil, nil
 	}
@@ -1048,7 +1055,7 @@ func (g *Ingress) commentsPage(ctx context.Context, n *normalizer, c cursor, hor
 	if c.phase == phaseReviewComments {
 		path = "/pulls/comments"
 	}
-	items, more, err := page[rawComment](ctx, g.c, g.s.Repo, repoPath(g.s.Repo, "%s?sort=created&direction=asc%s", path, sinceQuery(horizon)), c.page, perPage)
+	items, more, err := page[rawComment](ctx, g.c, g.s.get().Repo, repoPath(g.s.get().Repo, "%s?sort=created&direction=asc%s", path, sinceQuery(horizon)), c.page, perPage)
 	if err != nil {
 		return nil, 0, false, 0, err
 	}
@@ -1081,12 +1088,12 @@ func (g *Ingress) commentsPage(ctx context.Context, n *normalizer, c cursor, hor
 			b.units++
 			item = commentItem(KindIssue, number, cm.ID)
 			var parent rawIssue
-			parent, err = n.issue(ctx, g.s.Repo, number)
+			parent, err = n.issue(ctx, g.s.get().Repo, number)
 			if err == nil {
 				if parent.PullRequest != nil {
 					item = commentItem(KindPullRequest, number, cm.ID)
 				}
-				if parent.PullRequest == nil && !g.s.TrackIssues {
+				if parent.PullRequest == nil && !g.s.get().TrackIssues {
 					continue
 				}
 				o, err = n.conversationComment(ctx, parent, cm)

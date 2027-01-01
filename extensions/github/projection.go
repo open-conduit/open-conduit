@@ -54,6 +54,9 @@ type ProjectorOptions struct {
 	// registers: there is only what agents post there to finish
 	// (finishGrant), kept apart from any entry's.
 	grant *grant
+	// live, when set, is what the projector reads its settings from in place
+	// of Settings: its entry's, which an apply changes.
+	live *liveSettings
 }
 
 // Projector converges tracker projections from durable Work state. Labels are
@@ -62,7 +65,8 @@ type ProjectorOptions struct {
 // a discoverable marker, so a post whose local completion was lost is found
 // again instead of repeated. Comment reactions acknowledge routed human input.
 type Projector struct {
-	o  ProjectorOptions
+	o  ProjectorOptions // but its Settings, which are s
+	s  *liveSettings
 	ns string
 	// unheld is the revision of each Work at which the host last said nothing
 	// of it is to be told (mayBeOver). One pass runs at a time.
@@ -106,7 +110,12 @@ func NewProjector(o ProjectorOptions) (*Projector, error) {
 	if o.SearchDelay <= 0 {
 		o.SearchDelay = 30 * time.Second
 	}
-	return &Projector{o: o, ns: projectionNamespace(of)}, nil
+	s := o.live
+	if s == nil {
+		s = live(o.Settings)
+	}
+	o.Settings = Settings{} // so nothing reads what an apply has changed
+	return &Projector{o: o, s: s, ns: projectionNamespace(of)}, nil
 }
 
 type labelState struct {
@@ -412,7 +421,7 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 	if in.ID == "" || in.Number <= 0 || (strings.TrimSpace(in.Body) == "" && in.Review == nil) {
 		return "", storage.ErrInvalid
 	}
-	repo, key, bodyDigest := p.o.Settings.Repo, "intent/"+digest(in.ID)[:40], intentDigest(in)
+	repo, key, bodyDigest := p.s.get().Repo, "intent/"+digest(in.ID)[:40], intentDigest(in)
 	var rec intentRecord
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		rec = intentRecord{}
@@ -425,7 +434,7 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 			if in.Durable {
 				rec.Body, rec.Review = in.Body, in.Review
 			}
-			if p.o.Settings.Projection.DryRun {
+			if p.s.get().Projection.DryRun {
 				return nil // a record would have a pass post it once the dry run is over
 			}
 			return p.record(tx, key, rec)
@@ -469,7 +478,7 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 			}
 		}
 	}
-	if p.o.Settings.Projection.DryRun {
+	if p.s.get().Projection.DryRun {
 		return rec.State, nil
 	}
 	if gone, err := p.overtaken(ctx, in); err != nil {
@@ -617,18 +626,18 @@ type projected struct {
 	mayWait bool
 }
 
-// labels are the managed labels the item's Work projects. An issue whose
+// projects are the managed labels the item's Work projects. An issue whose
 // Work the entry's move ended has no agent, so it keeps none, except the
 // scheduled label of one still held: it says what the issue waits for, which
 // stands for whoever claims the issue next.
-func (p *Projector) labels(item projected) []string {
+func (l Labels) projects(item projected) []string {
 	if item.moved {
 		if item.held {
-			return []string{p.o.Settings.Labels.Scheduled}
+			return []string{l.Scheduled}
 		}
 		return nil
 	}
-	return p.desired(item)
+	return l.desired(item)
 }
 
 // declaration is an execution's declared turn (domain.TurnSchema): the
@@ -647,7 +656,7 @@ func declaration(x *domain.Execution) (domain.TurnDeclaration, bool) {
 // absent while an attempt runs (the status comes off while a turn runs).
 // It assumes the issue is open.
 func (p *Projector) Desired(w domain.Work, latest *domain.Execution) []string {
-	return p.desired(projected{work: w, latest: latest})
+	return p.s.get().Labels.desired(projected{work: w, latest: latest})
 }
 
 // desired adds the hold projections: a held issue carries only the
@@ -661,8 +670,8 @@ func (p *Projector) Desired(w domain.Work, latest *domain.Execution) []string {
 // either, since no agent has the issue until a place frees; cancelled there,
 // it never had one. Work that stopped for good asks for help, a hold that
 // can't be kept included.
-func (p *Projector) desired(item projected) []string {
-	l, w := p.o.Settings.Labels, item.work
+func (l Labels) desired(item projected) []string {
+	w := item.work
 	if item.held && !w.State.Terminal() {
 		if item.stopped {
 			return []string{l.Scheduled, l.Help}
@@ -733,28 +742,28 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 			return err
 		}
 		out.commented, out.comments = commented, comments
-		works, err := storage.LiveOrChanged(tx, storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope)}, cur.Since)
+		works, err := storage.LiveOrChanged(tx, storage.WorkQuery{ScopeID: domain.ID(p.s.get().Scope)}, cur.Since)
 		if err != nil {
 			return err
 		}
-		ended, err := storage.EndedByMove(tx, p.o.Settings.Namespace, cur.Since)
+		ended, err := storage.EndedByMove(tx, p.s.get().Namespace, cur.Since)
 		if err != nil {
 			return err
 		}
 		moved := map[domain.ID]bool{}
 		for _, w := range ended {
 			moved[w.ID] = true
-			if string(w.ScopeID) != p.o.Settings.Scope {
+			if string(w.ScopeID) != p.s.get().Scope {
 				works = append(works, w)
 			}
 		}
 		out.works, out.since = works, cur.Since
 		byIssue := map[int]projected{}
 		for _, w := range works {
-			if string(w.ScopeID) != p.o.Settings.Scope && !moved[w.ID] {
+			if string(w.ScopeID) != p.s.get().Scope && !moved[w.ID] {
 				continue
 			}
-			if n, ok := ownPull(w, p.o.Settings.Namespace); ok {
+			if n, ok := ownPull(w, p.s.get().Namespace); ok {
 				item := projected{work: w, number: n, moved: moved[w.ID], pull: true}
 				if item.moved {
 					item.intents = []Intent{movedIntent(w.ID, n, MovedPullNotice)}
@@ -776,7 +785,7 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 			}
 			number := 0
 			for _, k := range w.CorrelationKeys {
-				if k.Source != p.o.Settings.Namespace {
+				if k.Source != p.s.get().Namespace {
 					continue
 				}
 				if n, _, ok := ParseIssueKey(k.ExternalID); ok {
@@ -876,8 +885,10 @@ func labelDigest(labels []string) string {
 // returning the labels it projected and whether the issue is closed (a
 // deleted issue counts as closed: there is nothing left to project).
 func (p *Projector) converge(ctx context.Context, item projected) ([]string, bool, error) {
-	desired := p.labels(item)
-	issue, err := p.o.Client.Issue(ctx, p.o.Settings.Repo, item.number)
+	s := p.s.get() // one read: an apply may change the labels meanwhile
+	l := s.Labels
+	desired := l.projects(item)
+	issue, err := p.o.Client.Issue(ctx, s.Repo, item.number)
 	if IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusGone) {
 		return desired, true, nil
 	}
@@ -885,7 +896,6 @@ func (p *Projector) converge(ctx context.Context, item projected) ([]string, boo
 		return nil, false, err
 	}
 	closed := issue.State == "closed"
-	l := p.o.Settings.Labels
 	managed := append([]string{l.Claimed, l.Scheduled}, l.Statuses()...)
 	var current []string
 	for _, x := range issue.Labels {
@@ -906,10 +916,10 @@ func (p *Projector) converge(ctx context.Context, item projected) ([]string, boo
 			remove = append(remove, m)
 		}
 	}
-	if (len(add) == 0 && len(remove) == 0) || p.o.Settings.Projection.DryRun {
+	if (len(add) == 0 && len(remove) == 0) || s.Projection.DryRun {
 		return desired, closed, nil
 	}
-	return desired, closed, p.o.Client.EditLabels(ctx, p.o.Settings.Repo, item.number, add, remove)
+	return desired, closed, p.o.Client.EditLabels(ctx, s.Repo, item.number, add, remove)
 }
 
 // Converge runs one bounded projection pass: labels, comment intents and
@@ -917,7 +927,7 @@ func (p *Projector) converge(ctx context.Context, item projected) ([]string, boo
 // failures are reported as safe codes and retried on the next pass.
 func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, error) {
 	var res ProjectionResult
-	if p.o.Settings.Projection.Disabled {
+	if p.s.get().Projection.Disabled {
 		return res, nil
 	}
 	if limit <= 0 {
@@ -938,7 +948,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 	p.settleFailures(ctx, items, &res, unsettled)
 	p.settleWaits(ctx, items, read, &res, unsettled)
 	budget := limit
-	if p.o.Settings.TrackIssues {
+	if p.s.get().TrackIssues {
 		for _, item := range items {
 			if item.pull {
 				continue
@@ -973,9 +983,9 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			if superseded || item.leave && st.Work == item.work.ID {
 				continue
 			}
-			want := labelDigest(p.labels(item))
+			want := labelDigest(p.s.get().Labels.projects(item))
 			// Terminal Work is settled: its labels are applied once.
-			verifyDue := !item.work.State.Terminal() && p.o.Now().Sub(st.VerifiedAt) >= p.o.Settings.VerifyInterval
+			verifyDue := !item.work.State.Terminal() && p.o.Now().Sub(st.VerifiedAt) >= p.s.get().VerifyInterval
 			if st.Applied == want && st.Work == item.work.ID && !verifyDue {
 				continue
 			}
@@ -988,7 +998,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 				}
 				continue
 			}
-			if p.o.Settings.Projection.DryRun {
+			if p.s.get().Projection.DryRun {
 				continue
 			}
 			if item.work.State == domain.WorkCompleted && !closed {
@@ -1043,7 +1053,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			}
 		}
 	}
-	if !p.o.Settings.Projection.DryRun {
+	if !p.s.get().Projection.DryRun {
 		if err := p.saveWorksCursor(ctx, read, unsettled); err != nil {
 			return res, err
 		}
@@ -1103,18 +1113,18 @@ func (p *Projector) finishPosts(ctx context.Context, limit, spent int, res *Proj
 // no delivery unfinished, and no comment left to acknowledge. next is when a
 // refused comment is due another try, zero when none is.
 func (p *Projector) Quiet(ctx context.Context) (quiet bool, next time.Time, err error) {
-	if p.o.Settings.Projection.Disabled {
+	if p.s.get().Projection.Disabled {
 		return true, time.Time{}, nil
 	}
 	err = p.transact(ctx, func(tx storage.Tx) error {
 		quiet, next = false, time.Time{}
-		live, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope), States: storage.LiveWorkStates})
+		live, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.s.get().Scope), States: storage.LiveWorkStates})
 		if err != nil {
 			return err
 		}
 		for _, w := range live {
 			for _, k := range w.CorrelationKeys {
-				if k.Source != p.o.Settings.Namespace {
+				if k.Source != p.s.get().Namespace {
 					continue
 				}
 				if _, _, ok := ParseIssueKey(k.ExternalID); ok {
@@ -1136,7 +1146,7 @@ func (p *Projector) Quiet(ctx context.Context) (quiet bool, next time.Time, err 
 				return err
 			}
 			for _, a := range events {
-				if a.Event.Source == p.o.Settings.Namespace {
+				if a.Event.Source == p.s.get().Namespace {
 					return nil
 				}
 			}
@@ -1249,7 +1259,7 @@ func (p *Projector) begin(ctx context.Context) error {
 		if found, err := p.get(tx, ackKey, &ackCursor{}); err != nil || found {
 			return err
 		}
-		if had, err := registeredBefore(tx, p.o.Settings.Namespace); err != nil || had {
+		if had, err := registeredBefore(tx, p.s.get().Namespace); err != nil || had {
 			return err
 		}
 		latest, err := tx.LatestSequence()
@@ -1309,7 +1319,7 @@ func (p *Projector) acknowledge(ctx context.Context, limit int) (int, error) {
 	// take deals with one comment, and says whether the pass goes on past it.
 	take := func(a domain.AcceptedEvent) (bool, error) {
 		switch {
-		case a.Event.Source != p.o.Settings.Namespace:
+		case a.Event.Source != p.s.get().Namespace:
 		case !a.Routed && a.Disposition == storage.DispositionUnanswered:
 			if !slices.Contains(cur.Unanswered, a.Event.ID) {
 				cur.Unanswered = append(cur.Unanswered, a.Event.ID)
@@ -1364,7 +1374,7 @@ func (p *Projector) acknowledge(ctx context.Context, limit int) (int, error) {
 // now.
 func (p *Projector) react(ctx context.Context, a domain.AcceptedEvent) (bool, error) {
 	e := a.Event
-	if e.Source != p.o.Settings.Namespace || e.Type != TypeCommentHuman {
+	if e.Source != p.s.get().Namespace || e.Type != TypeCommentHuman {
 		return false, nil
 	}
 	var c CommentPayload
@@ -1383,10 +1393,10 @@ func (p *Projector) react(ctx context.Context, a domain.AcceptedEvent) (bool, er
 	if reaction == "" && delivered[a.Disposition] {
 		reaction = "+1"
 	}
-	if reaction == "" || p.o.Settings.Projection.DryRun {
+	if reaction == "" || p.s.get().Projection.DryRun {
 		return false, nil
 	}
-	err := p.o.Client.React(ctx, p.o.Settings.Repo, c.Kind, c.ID, reaction)
+	err := p.o.Client.React(ctx, p.s.get().Repo, c.Kind, c.ID, reaction)
 	var limitErr *RateLimitError
 	if errors.As(err, &limitErr) || errors.Is(err, ErrCredential) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false, err

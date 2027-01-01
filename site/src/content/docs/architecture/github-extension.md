@@ -23,9 +23,10 @@ A binding whose `connection` is another `github` connection writes as that one, 
 **Changing config.**
 A change to how the connection signs in (`auth`, the App IDs, `app_api_url`, `git` or its `secret_refs`) applies in place.
 An entry that is removed, renamed, moved to another scope or given another `namespace` takes effect at the apply too.
+So does a change to its `track_pull_requests`, `labels` or `reconcile_seconds`.
 Any other change to an entry, its move to another connection, or a new `api_url` reports `restart_required` until the daemon restarts.
-Routes read the current config, and so do the issue and hold operations for `labels`, so those take effect there at once.
-So does all of `admit`, everywhere: it applies to what is observed after the change, and a comment already accepted stays as it was judged.
+Routes read the current config, so a change takes effect there at once.
+All of `admit` does so everywhere: it applies to what is observed after the change, and a comment already accepted stays as it was judged.
 `read_repos` takes effect at each run's next git command or read, though a repository's SSH addresses are signed in only in runs that start after it is listed.
 
 **Entry fields the reference doesn't list:**
@@ -44,7 +45,7 @@ A few listed fields need more than a line:
   With neither set, that is every 15 minutes when the daemon has a webhook listener, as a safety net for lost deliveries, and every minute when it has none.
   - **Reading a quiet repository costs almost nothing**, because GitHub doesn't count an unchanged answer against a token's hourly allowance.
     It counts what changed since the last pass, so a very busy repository costs more.
-  - **To slow it down** for a token near its limit, set `900` here, or in `settings.reconcile_seconds` for every source, then restart the daemon.
+  - **To slow it down** for a token near its limit, set `900` here, or in `settings.reconcile_seconds` for every source.
 - **`no_checks_minutes`** is how long a PR head without checks waits before `github.checks.none`, and one missing a check the base branch requires before `github.checks.missing`.
   With `-1` such a head stays pending.
 
