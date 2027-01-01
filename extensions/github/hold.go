@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -69,6 +70,56 @@ func (HoldRoute) Match(_ context.Context, in extension.RouteInput) (extension.Ro
 		return extension.Skip(reason), nil
 	}
 	return extension.RouteDecision{Match: true, Kind: WorkKindHeld, RequestedBy: askedBy(p.Author, p.AuthorType, p.ByConnection), Reason: "a new issue labelled " + s.Labels.Scheduled, Display: display(nil, e)}, nil
+}
+
+// holdLabels are the labels to open an issue of src's with for a hold route to
+// take it: the scheduled label, and one of labels.require's when the scheduled
+// one doesn't already satisfy it. It refuses when no route would, since nothing
+// would then ever start the issue, and says what to do instead. It asks the
+// scope's own hold routes, as the config has them now, so that the two can't
+// come to differ.
+//
+// The issue is taken to be by this connection, which opens it. Whether
+// admit.authors admits a static token's own user isn't known until GitHub says
+// what they are to the repository, so that alone isn't checked.
+func (t *Tools) holdLabels(ctx context.Context, src Source) ([]string, error) {
+	const instead = "nothing would start the issue when it is due. Wait here with " + OpWait + " and open it then, or open it with backlog and tell the owner when it should start"
+	s := src.Settings
+	if !s.TrackIssues {
+		return nil, refuse("hold_unsupported", "project %s doesn't work the issues of %s, so %s", s.Scope, s.Repo, instead)
+	}
+	scope, err := effectiveScope(ctx, t.o.Store, t.o.Now(), domain.ID(s.Scope))
+	if err != nil {
+		return nil, err
+	}
+	routes := slices.DeleteFunc(slices.Clone(scope.Routes), func(r domain.Route) bool { return r.Handler != HoldHandler })
+	if len(routes) == 0 {
+		return nil, refuse("hold_unsupported", "project %s doesn't hold issues (it has no %s route, which the owner can add), so %s", s.Scope, HoldHandler, instead)
+	}
+	tries := [][]string{{s.Labels.Scheduled}}
+	for _, l := range s.Labels.Require {
+		tries = append(tries, []string{s.Labels.Scheduled, l})
+	}
+	var why string
+	for _, labels := range tries {
+		data, err := json.Marshal(IssuePayload{Repo: s.Repo, Number: 1, State: "open", Labels: labels, ByConnection: true})
+		if err != nil {
+			return nil, err
+		}
+		e := domain.Event{Type: TypeIssueOpen, Source: s.Namespace, CorrelationKey: &domain.CorrelationKey{Source: s.Namespace, ExternalID: IssueKey(1, "")},
+			Data: domain.Payload{Schema: SchemaIssue, Data: data}}
+		for _, r := range routes {
+			d, err := HoldRoute{}.Match(ctx, extension.RouteInput{Event: domain.AcceptedEvent{Event: e}, Scope: scope, Route: r})
+			if err != nil {
+				return nil, err
+			}
+			if d.Match {
+				return labels, nil
+			}
+			why = d.Reason
+		}
+	}
+	return nil, refuse("hold_unsupported", "project %s's hold route wouldn't take the issue (%s), so %s", s.Scope, why, instead)
 }
 
 // ReleasedPayload is a TypeHoldReleased event: why the hold ended, as the
