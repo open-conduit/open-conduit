@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,32 @@ import (
 	gh "github.com/open-conduit/open-conduit/extensions/github"
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
 )
+
+// githubFollowsConfig is a generation whose github entry has settings besides
+// its own, and whose scope routes pull requests whether or not the entry
+// tracks them.
+func githubFollowsConfig(t *testing.T, apiURL string, settings map[string]any) []byte {
+	t.Helper()
+	var cfg map[string]any
+	if err := json.Unmarshal(githubDaemonConfig(apiURL), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	scope := cfg["scopes"].([]any)[0].(map[string]any)
+	scope["secret_refs"] = map[string]any{"hook": "env:OC_TEST_HOOK_SECRET"}
+	scope["routes"] = append(scope["routes"].([]any), map[string]any{"name": "pulls", "handler": "github", "binding": "run", "active_policy": "queue", "config": map[string]any{"claim": "pull_requests"}})
+	entry := scope["extensions"].([]any)[0].(map[string]any)
+	entry["secret_names"] = []string{"hook"}
+	own := entry["config"].(map[string]any)
+	own["webhook_secret"] = "hook"
+	for k, v := range settings {
+		own[k] = v
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
 
 // TestDaemonGitHubEntryFollowsItsConfig applies changes to a registered github
 // entry's track_pull_requests, labels and reconcile_seconds, with the daemon
@@ -28,26 +55,7 @@ func TestDaemonGitHubEntryFollowsItsConfig(t *testing.T) {
 	t.Setenv("OC_TEST_GITHUB_TOKEN", "tok")
 	t.Setenv("OC_TEST_HOOK_SECRET", "hook-secret")
 	alice := githubtest.User{Login: "alice", Type: "User"}
-	// config is a generation whose entry has settings besides its own, and
-	// whose scope routes pull requests whether or not the entry tracks them.
-	config := func(settings map[string]any) []byte {
-		var cfg map[string]any
-		if err := json.Unmarshal(githubDaemonConfig(fake.URL), &cfg); err != nil {
-			t.Fatal(err)
-		}
-		scope := cfg["scopes"].([]any)[0].(map[string]any)
-		scope["secret_refs"] = map[string]any{"hook": "env:OC_TEST_HOOK_SECRET"}
-		scope["routes"] = append(scope["routes"].([]any), map[string]any{"name": "pulls", "handler": "github", "binding": "run", "active_policy": "queue", "config": map[string]any{"claim": "pull_requests"}})
-		entry := scope["extensions"].([]any)[0].(map[string]any)
-		entry["secret_names"] = []string{"hook"}
-		own := entry["config"].(map[string]any)
-		own["webhook_secret"] = "hook"
-		for k, v := range settings {
-			own[k] = v
-		}
-		b, _ := json.Marshal(cfg)
-		return b
-	}
+	config := func(settings map[string]any) []byte { return githubFollowsConfig(t, fake.URL, settings) }
 	d := newDrill(t)
 	if err := os.WriteFile(d.config, config(map[string]any{"reconcile_seconds": 3600}), 0o600); err != nil {
 		t.Fatal(err)
@@ -185,4 +193,96 @@ func TestDaemonGitHubEntryFollowsItsConfig(t *testing.T) {
 		c, _ := doctor("github")
 		return c.Code == "restart_required"
 	})
+}
+
+// TestDaemonGitHubTrackingStartsWhatARestartDoes turns track_pull_requests on
+// for a repository whose pull requests were open and scanned already, once
+// with the daemon running on and once with a restart after the apply, as it
+// took before (#2024). The scans that follow start the same Work for them.
+func TestDaemonGitHubTrackingStartsWhatARestartDoes(t *testing.T) {
+	t.Setenv("OC_TEST_GITHUB_TOKEN", "tok")
+	t.Setenv("OC_TEST_HOOK_SECRET", "hook-secret")
+	ctx := context.Background()
+	alice := githubtest.User{Login: "alice", Type: "User"}
+	// started is the pull requests that have Work once two scans have
+	// followed the apply.
+	started := func(t *testing.T, restart bool) (out []string) {
+		fake := githubtest.New("octo/widgets", "tok")
+		defer fake.Close()
+		for _, title := range []string{"one", "two", "draft", "outsider", "closed"} {
+			n := fake.OpenPull(title, "", "branch-"+title, "sha-"+title, alice)
+			switch title {
+			case "draft":
+				fake.SetDraft(n, true)
+			case "outsider":
+				fake.SetAssociation(n, "NONE")
+			case "closed":
+				fake.CloseIssue(n, "")
+			}
+		}
+		d := newDrill(t)
+		if err := os.WriteFile(d.config, githubFollowsConfig(t, fake.URL, map[string]any{"reconcile_seconds": 3600}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d.start("")
+		pulls := func() []string {
+			page, err := d.c.Works(ctx, url.Values{"scope_id": {"eng"}, "kind": {gh.WorkKindPull}, "limit": {"200"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var keys []string
+			for _, w := range page.Items {
+				for _, k := range w.CorrelationKeys {
+					keys = append(keys, k.ExternalID)
+				}
+			}
+			slices.Sort(keys)
+			return keys
+		}
+		// scan has the repository read, and waits for the Work of an issue
+		// only that scan can bring to end.
+		scan := func(title string) {
+			t.Helper()
+			n := fake.OpenIssue(title, "", alice)
+			s, err := d.c.Scope(ctx, "eng")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = d.c.ReconcileScope(ctx, "eng", s.Revision, title); err != nil {
+				t.Fatal(err)
+			}
+			d.until("the scan that finds "+title, 30*time.Second, func() bool { return equal(fake.Labels(n), "might-be-done") })
+		}
+		scan("untracked")
+		if got := pulls(); len(got) != 0 {
+			t.Fatalf("Work for %v before the entry tracked pull requests", got)
+		}
+		next := githubFollowsConfig(t, fake.URL, map[string]any{"reconcile_seconds": 3600, "track_pull_requests": true})
+		current, err := d.c.Config(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := d.c.ValidateConfig(ctx, json.RawMessage(next))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = d.c.ApplyConfigText(ctx, next, v.CandidateHash, current.Generation, "track"); err != nil {
+			t.Fatal(err)
+		}
+		if restart {
+			d.kill()
+			d.start("")
+		}
+		// The second scan's issue is routed after all the first scan found.
+		scan("tracked")
+		scan("tracked-again")
+		return pulls()
+	}
+	got := map[bool][]string{}
+	for _, restart := range []bool{true, false} {
+		t.Run(fmt.Sprintf("restart=%v", restart), func(t *testing.T) { got[restart] = started(t, restart) })
+	}
+	if want := []string{gh.PullRequestKey(1), gh.PullRequestKey(2)}; !slices.Equal(got[true], want) || !slices.Equal(got[false], got[true]) {
+		t.Fatalf("Work for pull requests open already: %v with a restart, %v without; want %v for both", got[true], got[false], want)
+	}
 }
