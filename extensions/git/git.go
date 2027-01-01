@@ -111,7 +111,16 @@ func (p *Provider) gitCheck(ctx context.Context, dir string, args ...string) err
 	return nil
 }
 
-// gitCommand is one git command in dir, distrusted in a clone.
+// attached keeps the maintenance a git command starts in the checkout, such as
+// the repack after a fetch, in the foreground. By default it carries on behind
+// the command, out of reach of the "repo:" lock, and deletes the files it
+// replaced while a clone is copying them. It isn't turned off: a checkout that
+// only the provider fetches into would never be tidied. Git before 2.47 reads
+// only the first.
+var attached = []string{"-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false"}
+
+// gitCommand is one git command in dir, distrusted in a clone and attached
+// anywhere else.
 func (p *Provider) gitCommand(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
 	pre, env := []string{"-C", dir}, p.gitEnv(ctx)
 	if p.inClone(dir) {
@@ -129,6 +138,13 @@ func (p *Provider) gitCommand(ctx context.Context, dir string, args ...string) (
 			// A submodule has a config of its own, which distrust doesn't read.
 			args = append([]string{"status", "--ignore-submodules=all"}, args[1:]...)
 		}
+		if args[0] == "rev-list" && slices.Contains(args, "--objects") {
+			// It is to find what is missing (copyWhole), and would take the
+			// commit-graph's word for commits that aren't there.
+			pre = append(pre, "-c", "core.commitGraph=false")
+		}
+	} else {
+		pre = append(pre, attached...)
 	}
 	cmd := exec.CommandContext(ctx, p.o.Git, append(pre, args...)...)
 	cmd.Env = env
