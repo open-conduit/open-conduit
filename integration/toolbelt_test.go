@@ -153,7 +153,7 @@ func newToolbeltHarnessOf(t *testing.T, mode string, handler extension.RouteHand
 			onEcho(extension.CallRequestID(ctx))
 		}
 		return in, nil
-	}, Guidance: "Echo with fixture.echo.", Summary: "Echo the input.", Input: json.RawMessage(`{"type":"object"}`)}, {Name: "fixture.serve", Handler: func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
+	}, Guidance: "Echo with fixture.echo.", Summary: "Echo the input.", Input: json.RawMessage(`{"type":"object"}`), Answers: []string{"fixture.asked"}}, {Name: "fixture.serve", Handler: func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
 		h.mu.Lock()
 		*h.served++
 		h.mu.Unlock()
@@ -514,7 +514,7 @@ func TestProductionToolbeltGuidance(t *testing.T) {
 		t.Fatalf("guidance for an ungranted operation = %q, %v", got, err)
 	}
 	// Summaries and inputs follow the grant the same way.
-	if d, err := h.belt.Described(ctx, h.token, ""); err != nil || len(d) != 1 || d[0].Name != "fixture.echo" || d[0].Summary != "Echo the input." || string(d[0].Input) != `{"type":"object"}` || d[0].Handler != nil {
+	if d, err := h.belt.Described(ctx, h.token, ""); err != nil || len(d) != 1 || d[0].Name != "fixture.echo" || d[0].Summary != "Echo the input." || string(d[0].Input) != `{"type":"object"}` || !slices.Equal(d[0].Answers, []string{"fixture.asked"}) || d[0].Handler != nil {
 		t.Fatalf("described = %+v, %v", d, err)
 	}
 	if d, err := h.belt.Described(ctx, narrow, ""); err != nil || len(d) != 0 {

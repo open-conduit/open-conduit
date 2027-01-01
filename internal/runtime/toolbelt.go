@@ -307,6 +307,9 @@ func (t *Toolbelt) Register(r extension.Registration) error {
 		if err := extension.CheckSecretOutput(op.SecretOutput); err != nil {
 			return fmt.Errorf("operation %q: %w", op.Name, err)
 		}
+		if err := extension.CheckAnswers(op.Answers); err != nil {
+			return fmt.Errorf("operation %q: %w", op.Name, err)
+		}
 		if builtinOperation(op.Name) {
 			return fmt.Errorf("%w: operation %q is a builtin", extension.ErrConflict, op.Name)
 		}
@@ -538,14 +541,14 @@ const waitOrderingRule = "`wait` is the last call of a turn: after it, every oth
 const childGuidance = "## You are answering another agent\n\nAnother agent asked for this Work, and is waiting for your answer. Give it as your turn's `result` (the `result` field of your status, or of `core.turn.v1` data when you declare the outcome): that, not your summary or your final text, is what the agent that asked receives. Put the whole answer in it. It receives the result of every turn that has one: a turn that ends your Work gives it your answer and your end, and a turn that keeps your Work open (any status that hands back without ending, while you still have follow-up to handle) reports the result to it and you carry on. If you complete without a result, your attempt fails and is tried again."
 
 // Described is each operation the token's pinned grant includes and current
-// config still enables that declares a Summary or Input, in grant order,
-// with only its Name, Summary and Input. Like Guidance, it reveals nothing
+// config still enables that declares a Summary, Input or Answers, in grant
+// order, with only its Name and those. Like Guidance, it reveals nothing
 // beyond what the grant already names.
 func (t *Toolbelt) Described(ctx context.Context, token string, execution domain.ID) ([]extension.Operation, error) {
 	var out []extension.Operation
 	err := t.granted(ctx, token, execution, func(op extension.Operation) {
-		if op.Serves == "" && (op.Summary != "" || len(op.Input) > 0) {
-			out = append(out, extension.Operation{Name: op.Name, Summary: op.Summary, Input: op.Input})
+		if op.Serves == "" && (op.Summary != "" || len(op.Input) > 0 || len(op.Answers) > 0) {
+			out = append(out, extension.Operation{Name: op.Name, Summary: op.Summary, Input: op.Input, Answers: slices.Clone(op.Answers)})
 		}
 	})
 	return out, err

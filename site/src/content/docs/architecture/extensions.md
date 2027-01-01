@@ -286,6 +286,8 @@ Extensions extend the toolbelt through contract pieces that know no domain, and 
 - **`OperationError`** is a safe refusal the handler wrote (a code and a message), returned verbatim instead of a generic failure.
 - **`Operation.Serves`** names a capability a handler answers ([below](#served-capabilities)).
 - **`Operation.SecretOutput`** names the top-level fields of a handler's output whose string values are secrets ([below](#secret-outputs)).
+- **`Operation.Answers`** names the Event types a call answers, as `slack.reply` does `slack.message.human`.
+  An executor can then tell its agent before a turn ends that nobody has been answered.
 - **`Operation.Guidance`** is optional Markdown, at most 4 KiB, telling an agent when and how to use the operation.
   An extension describes its own operations this way, so a playbook never has to describe another extension's.
 - **`Operation.Summary` and `Operation.Input`** are one line, at most 200 bytes, on what the operation does, and the JSON Schema of its input's data, an object.
@@ -293,7 +295,7 @@ Extensions extend the toolbelt through contract pieces that know no domain, and 
   An installed package declares them in its manifest.
   The generated [operations reference](../../reference/operations/) renders them for every bundled extension and package.
 
-`GET /v1/toolbelt/guidance` answers the guidance, summary and input of the operations the caller's token is granted and current config still enables.
+`GET /v1/toolbelt/guidance` answers the guidance, summary, input and `answers` of the operations the caller's token is granted and current config still enables.
 `os mcp` gives them to the agent through its `guide` tool, a page at a time.
 Its MCP `instructions` carry them too when they fit in 4,096 bytes, and otherwise name the operations and say to call `guide`: a client may cut instructions short without saying so, as Claude Code does.
 

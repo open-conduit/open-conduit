@@ -835,7 +835,7 @@ Validation rules:
   It says `validate` answers which sources an entry declares ([what `validate` answers](#what-validate-answers));
 - `webhook_max_bytes` needs `webhooks` and is at most 10 MiB, so a package can't ask for an unbounded read ([flow control](#flow-control));
 - work kinds need a route handler;
-- operation kinds are `handler`, `wait` or `emit`, only emit may `commit`, only a handler `serves` a capability, named like an operation, and only a handler or a wait has a `secret_output`: at most 16 distinct field names ([secret outputs](../extensions/#secret-outputs));
+- operation kinds are `handler`, `wait` or `emit`, only emit may `commit`, only a handler `serves` a capability, named like an operation, and only a handler or a wait has a `secret_output`: at most 16 distinct field names ([secret outputs](../extensions/#secret-outputs)), and an operation's `answers` is at most 16 distinct event types;
 - an operation's `summary` is one line of at most 200 bytes.
   So is its `wants`: what a call does in a person's words, a phrase after "wants to" with `{field}` for a top-level input value, which a gate is given to word an approval.
   Its `guidance` is at most 4096 bytes, and its `input` (the JSON Schema of its input's data) is an object;

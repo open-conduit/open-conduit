@@ -217,6 +217,9 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 			if len(p.Operations[i].Input) == 0 {
 				p.Operations[i].Input = op.Input
 			}
+			if len(p.Operations[i].Answers) == 0 {
+				p.Operations[i].Answers = op.Answers
+			}
 		}
 	}
 	if t, ok := b.x.(inproc.Toolsetter); ok && len(p.Toolsets) == 0 {
@@ -580,7 +583,7 @@ func (b *Bridge) operation(d protocol.OperationDecl) extension.Operation {
 		}
 		return extension.Operation{}, extension.ErrUndeclared
 	}
-	out := extension.Operation{Name: d.Name, Summary: d.Summary, Input: d.Input, Guidance: d.Guidance, Wants: d.Wants, Serves: d.Serves, SecretOutput: d.SecretOutput}
+	out := extension.Operation{Name: d.Name, Summary: d.Summary, Input: d.Input, Guidance: d.Guidance, Wants: d.Wants, Serves: d.Serves, SecretOutput: d.SecretOutput, Answers: d.Answers}
 	switch d.Kind {
 	case protocol.OperationWait:
 		out.Wait = func(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {

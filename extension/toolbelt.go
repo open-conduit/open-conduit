@@ -298,6 +298,30 @@ type Operation struct {
 	// artifacts (the transcript and activity), its outcome and its live
 	// output. A result whose data is not an object is refused.
 	SecretOutput []string
+	// Answers names the Event types the operation answers: a call of it sends
+	// what the agent says to whoever wrote one, in the same conversation
+	// (slack.reply answers slack.message.human). A binding's executor is told
+	// of it with Summary, so that it can tell its agent, before the turn ends,
+	// that nobody has been answered yet. It is a hint: an operation that
+	// declares none works the same.
+	Answers []string
+}
+
+// MaxAnswers bounds the Event types an operation's Answers names.
+const MaxAnswers = 16
+
+// CheckAnswers validates an operation's Answers: at most MaxAnswers distinct,
+// non-empty Event types of at most 128 bytes.
+func CheckAnswers(types []string) error {
+	if len(types) > MaxAnswers {
+		return fmt.Errorf("%w: answers names more than %d event types", ErrInvalid, MaxAnswers)
+	}
+	for i, t := range types {
+		if t == "" || len(t) > 128 || slices.Contains(types[:i], t) {
+			return fmt.Errorf("%w: answers event type %q must be a distinct name of 1 to 128 bytes", ErrInvalid, t)
+		}
+	}
+	return nil
 }
 
 // MaxSecretOutput bounds the fields an operation's SecretOutput names.

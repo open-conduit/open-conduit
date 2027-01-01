@@ -91,6 +91,17 @@ test("an operation says what a call does in a person's words", () => {
   assert.equal(ext.manifest.provides.operations?.[0]?.wants, "deploy to {env}");
 });
 
+test("an operation declares the events it answers", () => {
+  const ext = extension("acme", { version: "0.1.0" }).operation("acme.reply", {
+    input: t.object({ text: t.string() }),
+    answers: ["acme.message"],
+    handler: () => ({}),
+  });
+  assert.deepEqual(ext.manifest.provides.operations?.[0]?.answers, [
+    "acme.message",
+  ]);
+});
+
 test("an operation declares the capability it serves", () => {
   const ext = extension("acme", { version: "0.1.0" }).operation(
     "acme.git.credential",

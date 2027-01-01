@@ -760,6 +760,9 @@ type OperationDecl struct {
 	// the host keeps no replay of its result and scrubs the values from
 	// what the calling execution publishes.
 	SecretOutput []string `json:"secret_output,omitempty"`
+	// Answers names the Event types a call answers, sending what the agent
+	// says to whoever wrote one (extension.Operation.Answers).
+	Answers []string `json:"answers,omitempty"`
 }
 
 // ToolsetDecl declares a toolset (extension.Toolset): its name, in the
@@ -1335,6 +1338,9 @@ func (m Manifest) Validate() error {
 			fail("operation %q: only a handler or a wait has a secret output", o.Name)
 		}
 		if err := extension.CheckSecretOutput(o.SecretOutput); err != nil {
+			fail("operation %q: %s", o.Name, strings.TrimPrefix(err.Error(), extension.ErrInvalid.Error()+": "))
+		}
+		if err := extension.CheckAnswers(o.Answers); err != nil {
 			fail("operation %q: %s", o.Name, strings.TrimPrefix(err.Error(), extension.ErrInvalid.Error()+": "))
 		}
 		if len(o.Input) > 0 {

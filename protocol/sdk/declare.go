@@ -105,6 +105,14 @@ func SecretOutput(fields ...string) OperationOption {
 	return func(d *operationDecl) { d.SecretOutput = append([]string(nil), fields...) }
 }
 
+// Answers declares the Event types the operation answers: a call of it sends
+// what the agent says to whoever wrote one, as a chat's reply does. An executor
+// can then tell its agent before a turn ends that nobody has been answered
+// (extension.Operation.Answers).
+func Answers(types ...string) OperationOption {
+	return func(d *operationDecl) { d.Answers = append([]string(nil), types...) }
+}
+
 // Commit marks an Emit whose plan writes records through EmitPlan.Commit.
 func Commit() OperationOption { return func(d *operationDecl) { d.Commit = true } }
 
@@ -320,6 +328,7 @@ func (e *Extension) Operation(name string, op Op, opts ...OperationOption) *Exte
 	}
 	x.Serves = d.Serves
 	x.SecretOutput = d.SecretOutput
+	x.Answers = d.Answers
 	e.Operations = append(e.Operations, x)
 	e.Manifest.Provides.Operations = append(e.Manifest.Provides.Operations, d.OperationDecl)
 	return e

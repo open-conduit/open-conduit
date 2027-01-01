@@ -249,6 +249,12 @@ export interface OperationSpec<S extends Type<unknown>, Out> {
   wants?: string;
   /** A capability the operation answers, routed by name (e.g. "git.credential"). */
   serves?: string;
+  /**
+   * The Event types a call answers, sending what the agent says to whoever
+   * wrote one (e.g. "chat.message"), so that an executor can tell its agent
+   * before a turn ends that nobody has been answered.
+   */
+  answers?: string[];
   /** The payload schema the output is sent as (default "<operation>.v1"). */
   output?: string;
   /** Returns the output's data, or throws OperationError to refuse. */
@@ -265,6 +271,8 @@ interface OperationDoc<S extends Type<unknown>> {
   guidance?: string;
   /** What a call does in a person's words, as for OperationSpec.wants. */
   wants?: string;
+  /** The Event types a call answers, as for OperationSpec.answers. */
+  answers?: string[];
   /** The payload schema the output is sent as (default "<operation>.v1"). */
   output?: string;
 }
@@ -1234,6 +1242,7 @@ export class Extension {
       input: json(input),
       ...(spec.wants === undefined ? {} : { wants: spec.wants }),
       ...(extra.serves === undefined ? {} : { serves: extra.serves }),
+      ...(spec.answers === undefined ? {} : { answers: spec.answers }),
     };
     (this.manifest.provides.operations ??= []).push(decl);
     return this;
