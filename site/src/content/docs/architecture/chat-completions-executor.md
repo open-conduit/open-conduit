@@ -65,7 +65,6 @@ The type is read from the content, not the name.
   Each request of the turn carries it, up to 14 MiB of images with the latest first.
   It is never saved, so later turns don't pay for it, and the store and the transcript don't hold it.
   A later turn, or a retry of the same one, is told that it can call the operation again.
-  It is also told that the model saw the image, when it did, so that it stands by what it said if the file has gone.
 - **Text stays in the conversation**, as any tool result does.
 - **A refused image doesn't fail the turn.**
   When the provider refuses a request with images in it, as for a model that takes none, the same request is made once more without them.
