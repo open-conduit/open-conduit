@@ -24,8 +24,9 @@ import (
 //
 // An image belongs to the attempt, not to the conversation. It goes with each
 // request until the turn ends, and is never saved: later turns don't pay for
-// it, and neither the store nor the transcript holds it. The call's result,
-// which is saved, says how to see it again.
+// it, and neither the store nor the transcript holds it. What is saved is the
+// call's result, which says how to see it again, and wasShown's message, which
+// says that the model did see it.
 
 const (
 	// maxFileText is the most of a text file the model is shown, half from
@@ -87,6 +88,8 @@ type picture struct {
 	size  int
 	// url is the image as a data URL.
 	url string
+	// seen is that a request carrying it has been answered.
+	seen bool
 }
 
 // show adds an image to those the next requests carry. The oldest go when
@@ -255,6 +258,29 @@ func wire(system string, messages []Message, pictures []picture) []any {
 		}
 	}
 	return out
+}
+
+// wasShownPrefix starts the message wasShown writes.
+const wasShownPrefix = "You were shown the image "
+
+// wasShown is the message that stays in the conversation where the model was
+// first shown images, "" when it has seen them all before. Without it, a later
+// turn finds only calls whose images aren't there, and a model that can't open
+// one again takes its own reading of it for a guess (#1969). Words in the call's
+// result don't prevent that, and couldn't be relied on: they are written before
+// anyone knows whether the provider takes the image.
+func (s *attemptState) wasShown() string {
+	var said []string
+	for i := range s.pictures {
+		p := &s.pictures[i]
+		if p.seen {
+			continue
+		}
+		p.seen = true
+		said = append(said, fmt.Sprintf(wasShownPrefix+"%s handed back here, named %q. What you said of it while it was shown, you read from it. An image is shown only until the turn ends: once it is gone, call %s again if you need to see it again. If that fails, what you read from it still stands. Nobody sent this as a message.",
+			p.tool, truncate(p.name, 200), p.tool))
+	}
+	return strings.Join(said, "\n\n")
 }
 
 // maybeImages reports a refusal that the images in the request may have caused.

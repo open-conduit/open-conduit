@@ -700,6 +700,9 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		rn.mu.Unlock()
 		s.round(rep.Usage)
 		th.PromptTokens = rep.Usage.PromptTokens
+		if shown := s.wasShown(); shown != "" {
+			th.Messages = append(th.Messages, Message{Role: "user", Content: shown})
+		}
 		normalizeCalls(&rep.Message, len(th.Messages), ts)
 		th.Messages = append(th.Messages, rep.Message)
 		if err := save(); err != nil {
@@ -830,9 +833,12 @@ func (t *thread) leavesUnseen(index int, op string) bool {
 	if op != extension.Wait && op != extension.DeclareOutcome || strings.TrimSpace(t.Messages[index].Content) == "" {
 		return false
 	}
-	for i := index - 1; i >= 0 && t.Messages[i].Role == "tool"; i-- {
-		if t.Messages[i].Content == unseen {
+	for i := index - 1; i >= 0; i-- {
+		switch m := t.Messages[i]; {
+		case m.Content == unseen:
 			return false
+		case m.Role != "tool" && !strings.HasPrefix(m.Content, wasShownPrefix):
+			return true
 		}
 	}
 	return true
