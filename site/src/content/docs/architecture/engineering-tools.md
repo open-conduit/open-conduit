@@ -308,6 +308,10 @@ A held issue isn't started until a condition is met or a time comes.
 It carries the `scheduled` label and a hidden marker saying what it waits for, which `github.issue.create` writes.
 
 To enable holds, add a `github-hold` route ahead of the scope's `github` route, on a binding with the `github-hold` executor, the `sdk` toolbelt and the `@github.holds` operations.
+Without one, `github.issue.create` refuses `wait` and `until` (`hold_unsupported`), because nothing would ever start the issue.
+
+Where the entry sets `labels.require`, a held issue needs one of those labels as well as `scheduled`.
+`github.issue.create` adds it; on an issue you hold by hand, add both.
 
 - **No process waits.**
   The hold is a core wait, so it survives restarts.

@@ -1153,12 +1153,13 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 	}
 	var h Hold
 	if held {
-		var err error
+		if labels, err = t.holdLabels(ctx, src); err != nil {
+			return nil, err
+		}
 		if h, _, err = t.holdFor(ctx, b, in.Wait, in.Until); err != nil {
 			return nil, err
 		}
 		body += "\n\n" + h.Marker()
-		labels = []string{src.Settings.Labels.Scheduled}
 	}
 	issue, state, err := src.Projector.CreateIssue(ctx, IssueIntent{ID: intentID(ctx, b, OpIssueCreate, data), Work: b.work.ID, Execution: b.a.ExecutionID, Title: in.Title, Body: body, Labels: labels, Agent: isAgent(b.work.LatestExecutor)})
 	if err != nil && state != intentAttempted && state != intentPending {
