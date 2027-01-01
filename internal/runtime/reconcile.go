@@ -496,7 +496,7 @@ func (i *Ingress) readPage(ctx context.Context, r ingressRegistration, token str
 			// canonical identity ownership but discard only staging; begin
 			// afresh after backoff.
 			partial = true
-			state.endPartial(now, r.interval, nil)
+			state.endPartial(now, r.interval(), nil)
 		default:
 			state.release()
 		}
@@ -676,12 +676,12 @@ func (i *Ingress) finishFailure(ctx context.Context, r ingressRegistration, toke
 		}
 		// Restarts keeps the backoff growing over generations that each get
 		// a page further and fail again.
-		state.NextDue = now.Add(retryDelay(state.Failures+state.Restarts, r.interval))
+		state.NextDue = now.Add(retryDelay(state.Failures+state.Restarts, r.interval()))
 		stuck := state.Refusals >= maxPageFailures || state.Failures >= maxPageFailures && now.Sub(state.FailingSince) >= maxPageOutage
 		abandon = state.ScanID != "" && stuck
 		if code == errScanOverLimit {
 			state.Exceeded = failure
-			state.NextDue = now.Add(r.interval)
+			state.NextDue = now.Add(r.interval())
 			abandon = true
 		}
 		if abandon {
@@ -906,7 +906,7 @@ func (i *Ingress) publish(ctx context.Context, r ingressRegistration, token stri
 				return nil
 			}
 			finished = true
-			partial = state.finishGeneration(now, r.interval, piece.left)
+			partial = state.finishGeneration(now, r.interval(), piece.left)
 			if piece.done+len(plan.staged) > publishPiece {
 				return nil // discardEnded has it
 			}

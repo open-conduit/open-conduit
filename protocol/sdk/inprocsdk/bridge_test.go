@@ -273,11 +273,13 @@ func (x *renewed) Sources() []inproc.Source {
 	out := x.acme.Sources()
 	for i := range out {
 		out[i].Ingress = renewedIngress{x: x, of: x.configures}
+		out[i].Interval = time.Duration(x.configures) * time.Minute
 	}
 	return out
 }
 
-// A source declared again as before keeps its registration, and one the
+// A source declared again as before keeps its registration, whose interval is
+// the one it is declared with now, and one the
 // extension stopped declaring is let go: its name then serves the adapter
 // declared under it next, not the one it had (#1284).
 func TestBridgeLetsGoOfASourceNoLongerDeclared(t *testing.T) {
@@ -296,11 +298,15 @@ func TestBridgeLetsGoOfASourceNoLongerDeclared(t *testing.T) {
 		entries []protocol.ConfigEntry
 		served  int // the configure whose adapter takes a push, 0 for none
 	}{{entry, 1}, {entry, 1}, {nil, 0}, {entry, 4}} {
-		if _, err := h.Configure(ctx, protocol.ConfigureParams{Entries: step.entries}); err != nil {
+		res, err := h.Configure(ctx, protocol.ConfigureParams{Entries: step.entries})
+		if err != nil {
 			t.Fatal(err)
 		}
+		if step.served > 0 && res.Sources[0].IntervalSeconds != (i+1)*60 {
+			t.Fatalf("configure %d: reconciled every %ds", i+1, res.Sources[0].IntervalSeconds)
+		}
 		x.served = nil
-		err := push()
+		err = push()
 		if step.served == 0 {
 			if err == nil {
 				t.Fatalf("configure %d: a source no longer declared took a push", i+1)

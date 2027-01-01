@@ -607,9 +607,9 @@ type Source struct {
 // Ingester extensions register ingress sources. Sources is read after
 // every Configure, and answers the sources of the entries that Configure
 // named and no other. A source answered as before, by name, namespace and
-// scope, keeps its first registration until restart. One no longer answered,
-// or now answered for another namespace or scope, is let go at that
-// Configure.
+// scope, keeps its first Ingress until restart, and takes the intervals it is
+// answered with now. One no longer answered, or now answered for another
+// namespace or scope, is let go at that Configure.
 type Ingester interface {
 	Sources() []Source
 }
