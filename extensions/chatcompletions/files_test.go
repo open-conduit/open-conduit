@@ -97,6 +97,13 @@ func TestImagesAreShownForTheTurn(t *testing.T) {
 	if said := result(t, got[3], "get-shot"); !strings.Contains(said, "call files_get again") || strings.Contains(said, "/tmp") {
 		t.Errorf("a later turn reads %s", said)
 	}
+	// The next turn is told, before what the model said on seeing them, that it
+	// was shown each: once, however many requests carried it.
+	for _, name := range []string{"shot.png", "photo.png"} {
+		if at := told(got[3], "named \""+name+"\". What you said of it while it was shown, you read from it"); len(at) != 1 || got[3].Messages[at[0]+1]["role"] != "assistant" || got[3].Messages[at[0]-1]["role"] != "tool" {
+			t.Errorf("a later turn is told at %v that it was shown %s: %v", at, name, got[3].Messages)
+		}
+	}
 	for k, v := range h.store.kv {
 		if bytes.Contains(v, []byte(base64.StdEncoding.EncodeToString([]byte(png))[:12])) {
 			t.Errorf("%s holds the image", k)
@@ -112,6 +119,54 @@ func TestImagesAreShownForTheTurn(t *testing.T) {
 	}
 	if !strings.Contains(system, "You have no disk") || !strings.Contains(params, "nothing is saved") || strings.Contains(params, "os client") || !strings.Contains(params, `"required":["id"]`) {
 		t.Errorf("the model is told %s\n%s", system, params)
+	}
+}
+
+// told are the places of the request's user messages that say text.
+func told(r request, text string) (at []int) {
+	for i, m := range r.Messages {
+		if said, ok := m["content"].(string); ok && m["role"] == "user" && strings.Contains(said, text) {
+			at = append(at, i)
+		}
+	}
+	return at
+}
+
+// TestOnlyAnImageSeenIsSaidToBe (#1969): the model is told that it was shown an
+// image only once a request that carried it was answered.
+func TestOnlyAnImageSeenIsSaidToBe(t *testing.T) {
+	const shown = "You were shown the image"
+	limited := answer{status: 429, body: `{"error":{"message":"slow down"}}`}
+	refused := answer{status: 404, body: `{"error":{"message":"No endpoints found that support image input"}}`}
+	parks := calls([3]string{"w", "wait", `{"match":{"types":["drill.more"]}}`})
+	for name, script := range map[string][]answer{
+		"never opened":                  {calls(get("gone")), parks, calls(completes)},
+		"the provider refused it":       {calls(get("shot")), refused, parks, calls(completes)},
+		"the attempt ended before that": {calls(get("shot")), limited, calls(completes)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, script...)
+			h.belt.file("shot", "shot.png", "image/png", []byte(png))
+			h.belt.file("gone", "gone.png", "image/png", []byte(png))
+			delete(h.belt.files, "held-gone")
+			h.run(h.request(nil))
+			h.run(h.request(nil))
+			got := h.ep.requests()
+			if len(got) != len(script) {
+				t.Fatalf("%d requests, want %d", len(got), len(script))
+			}
+			if at := told(got[len(got)-1], shown); len(at) > 0 {
+				t.Errorf("told that it was shown an image it never saw: %v", got[len(got)-1].Messages)
+			}
+		})
+	}
+	// Text held back beside an image is held back once, as it is without one.
+	ends := calls(get("shot"), [3]string{"w", "wait", `{"match":{"types":["drill.more"]}}`})
+	ends.body = strings.Replace(ends.body, `"content":null`, `"content":"It says Print failed."`, 1)
+	h := newHarness(t, ends, ends)
+	h.belt.file("shot", "shot.png", "image/png", []byte(png))
+	if res := h.run(h.request(nil)); res.Outcome.Kind != domain.OutcomeHandoff || len(h.ep.requests()) != 2 {
+		t.Errorf("%d requests, outcome %+v", len(h.ep.requests()), res.Outcome)
 	}
 }
 
