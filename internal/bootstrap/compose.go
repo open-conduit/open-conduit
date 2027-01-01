@@ -298,8 +298,8 @@ func (d *daemon) configurePackages(ctx context.Context, xs []*installed) {
 // another namespace or scope, is unregistered first, so an entry the
 // generation renamed, moved to another scope or pointed at another account
 // is handed over at this boundary. A source declared as before keeps its
-// registration until restart or until its package stops (detachPackages),
-// which unregisters it.
+// registration until its package stops (detachPackages), which unregisters
+// it, and is reconciled by the interval it has now.
 func (d *daemon) registerSources(x *installed, sources []ingressSource) {
 	if d.ingress == nil {
 		return
@@ -342,6 +342,12 @@ func (d *daemon) registerSources(x *installed, sources []ingressSource) {
 		d.external.mu.Unlock()
 		if !done {
 			pending = append(pending, s)
+			continue
+		}
+		// One whose registration another call still has under way isn't found:
+		// it gets its interval there.
+		if err := d.ingress.SetInterval(d.lifetime(), s.Name, d.sourceInterval(s)); err != nil && !errors.Is(err, storage.ErrNotFound) {
+			d.log.Warn("extension ingress interval not changed; the next configure tries again", "extension", name, "name", s.Name, "error", err.Error())
 		}
 	}
 	// A name is refused while it is stored for a namespace another entry

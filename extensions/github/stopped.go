@@ -63,7 +63,7 @@ const failuresKey = "failures/since"
 // nor turning the comment back on writes on every issue whose agent stopped
 // long ago. ok is false while no comment is left.
 func (p *Projector) commentsSince(tx storage.Tx) (since time.Time, ok bool, err error) {
-	if p.o.Settings.Projection.DryRun {
+	if p.s.get().Projection.DryRun {
 		return time.Time{}, false, nil
 	}
 	var cur changeCursor
@@ -71,7 +71,7 @@ func (p *Projector) commentsSince(tx storage.Tx) (since time.Time, ok bool, err 
 	switch {
 	case err != nil:
 		return time.Time{}, false, err
-	case p.o.Settings.FailureComment.Disabled:
+	case p.s.get().FailureComment.Disabled:
 		if found {
 			err = tx.Delete(p.ns, failuresKey)
 		}
@@ -144,7 +144,7 @@ func (p *Projector) commentRenewsInTx(tx storage.Tx, w domain.Work) (bool, error
 		return false, err
 	}
 	for _, k := range w.CorrelationKeys {
-		if k.Source != p.o.Settings.Namespace {
+		if k.Source != p.s.get().Namespace {
 			continue
 		}
 		e := domain.Event{Type: TypeCommentHuman, Source: k.Source, CorrelationKey: &k, Data: domain.Payload{Schema: SchemaComment, Data: data}}
@@ -223,7 +223,7 @@ func (p *Projector) settleFailures(ctx context.Context, items []projected, res *
 		if item.stopped = stopped && !item.leave; !item.stopped || !f.comment {
 			continue
 		}
-		body := p.o.Settings.FailureComment.Text
+		body := p.s.get().FailureComment.Text
 		if body == "" {
 			body = StoppedNotice
 			if spent && f.renews {
@@ -274,11 +274,11 @@ func (p *Projector) handedOn(tx storage.Tx, w domain.Work) (item projected, ok b
 	}
 	number := 0
 	_, ok, err = storage.Ancestor(tx, w, func(a domain.Work) bool {
-		if n, own := ownPull(a, p.o.Settings.Namespace); own {
+		if n, own := ownPull(a, p.s.get().Namespace); own {
 			number = n
 		}
 		for _, k := range a.CorrelationKeys {
-			if n, _, issue := ParseIssueKey(k.ExternalID); issue && k.Source == p.o.Settings.Namespace && number == 0 {
+			if n, _, issue := ParseIssueKey(k.ExternalID); issue && k.Source == p.s.get().Namespace && number == 0 {
 				number = n
 			}
 		}

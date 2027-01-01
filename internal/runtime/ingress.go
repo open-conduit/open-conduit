@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -154,10 +155,12 @@ type IngressReassignment struct {
 	From, To extension.Source
 }
 type ingressRegistration struct {
-	name     string
-	source   extension.Source
-	adapter  extension.Ingress
-	interval time.Duration
+	name    string
+	source  extension.Source
+	adapter extension.Ingress
+	// every is the reconcile interval. Each copy of the registration shares
+	// it, so a scan under way when it changes (SetInterval) ends by the new one.
+	every    *atomic.Int64
 	families map[string]extension.EventFamily
 	// pushOnly is a source with no re-derivable family. A scan can't bring
 	// one anything, since an observation must be of a re-derivable family
@@ -165,6 +168,9 @@ type ingressRegistration struct {
 	// host that sleeps idle daemons.
 	pushOnly bool
 }
+
+func (r ingressRegistration) interval() time.Duration { return time.Duration(r.every.Load()) }
+
 type Ingress struct {
 	store storage.Store
 	// patient is store, asking again until the caller's context ends when a
@@ -300,7 +306,7 @@ type ingressState struct {
 // transaction (leftBehindInTx), whether the source moves now or moved before:
 // a host that didn't do so may have left some.
 func (i *Ingress) Register(ctx context.Context, name string, source extension.Source, adapter extension.Ingress, interval time.Duration) error {
-	if len(name) > 128 || len(source.Namespace) > 1024 || name == "" || strings.TrimSpace(name) != name || source.Namespace == "" || strings.HasPrefix(source.Namespace, "core.") || source.ScopeID == "" || adapter == nil || interval < time.Second || interval > 365*24*time.Hour {
+	if len(name) > 128 || len(source.Namespace) > 1024 || name == "" || strings.TrimSpace(name) != name || source.Namespace == "" || strings.HasPrefix(source.Namespace, "core.") || source.ScopeID == "" || adapter == nil || !validInterval(interval) {
 		return storage.ErrInvalid
 	}
 	families := map[string]extension.EventFamily{}
@@ -406,7 +412,6 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 			state.Name, state.Source = name, source
 			changed = true
 		}
-		latest := i.now().Add(interval)
 		switch {
 		case pushOnly && !state.NextDue.IsZero():
 			// Scheduled by a host that scanned every source, or before the
@@ -417,11 +422,8 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 		case !pushOnly && state.NextDue.IsZero():
 			state.NextDue = i.now()
 			changed = true
-		case state.ScanID == "" && state.NextDue.After(latest):
-			// A shortened interval takes effect now, not after a wait the
-			// longer one scheduled.
-			state.NextDue = latest
-			changed = true
+		default:
+			changed = state.shorten(i.now(), interval) || changed
 		}
 		if !changed {
 			return nil
@@ -439,7 +441,9 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 	if err != nil {
 		return err
 	}
-	i.registrations[name] = ingressRegistration{name: name, source: source, adapter: adapter, interval: interval, families: families, pushOnly: pushOnly}
+	every := new(atomic.Int64)
+	every.Store(int64(interval))
+	i.registrations[name] = ingressRegistration{name: name, source: source, adapter: adapter, every: every, families: families, pushOnly: pushOnly}
 	i.registered[source.Namespace] = true
 	if move != nil && i.options.Moved != nil {
 		i.options.Moved(*move)
@@ -453,6 +457,65 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 		}
 	}
 	return nil
+}
+
+func validInterval(d time.Duration) bool { return d >= time.Second && d <= 365*24*time.Hour }
+
+// shorten makes the next scan due within interval from now, so that a
+// shortened one takes effect now, not after a wait the longer one scheduled.
+// A generation under way keeps the time its next page was given.
+func (s *ingressState) shorten(now time.Time, interval time.Duration) bool {
+	latest := now.Add(interval)
+	if s.ScanID != "" || !s.NextDue.After(latest) {
+		return false
+	}
+	s.NextDue = latest
+	return true
+}
+
+// SetInterval changes how often a registered source is reconciled, its next
+// scan included: a shorter interval brings that forward to one interval from
+// now, and a longer one puts it off to one interval after the last complete
+// scan. Only a scan that the old interval alone had scheduled is put off, not
+// one an operator asked for, a lost delivery made due or a failure is retrying.
+func (i *Ingress) SetInterval(ctx context.Context, name string, interval time.Duration) error {
+	if !validInterval(interval) {
+		return storage.ErrInvalid
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	r, ok := i.registrations[name]
+	if !ok {
+		return storage.ErrNotFound
+	}
+	was := r.interval()
+	if was == interval {
+		return nil
+	}
+	// Before the write, so that a scan that ends before it is rescheduled by
+	// it, and one that ends after it goes by the new interval itself.
+	r.every.Store(int64(interval))
+	if r.pushOnly {
+		return nil
+	}
+	err := i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
+		var state ingressState
+		if err := getJSON(tx, sourceNamespace(r.source), "state", &state); err != nil {
+			return err
+		}
+		scheduled := state.ScanID == "" && state.Failures == 0 && !state.Missed && !state.LastComplete.IsZero() && state.NextDue.Equal(state.LastComplete.Add(was))
+		switch {
+		case interval > was && scheduled:
+			state.NextDue = state.LastComplete.Add(interval)
+		case interval > was || !state.shorten(i.now(), interval):
+			return nil
+		}
+		return putJSON(tx, sourceNamespace(r.source), "state", state)
+	})
+	if err != nil {
+		r.every.Store(int64(was)) // so that asking again tries again
+	}
+	return err
 }
 
 func namespaceDeclared(declared map[string]string, namespace string) bool {
@@ -880,7 +943,7 @@ func (i *Ingress) Inspect(ctx context.Context) ([]IngressStatus, error) {
 			}
 			status := IngressStatus{Name: r.name, Source: r.source, PushOnly: true}
 			if !r.pushOnly {
-				status = IngressStatus{Name: r.name, Source: r.source, Checkpoint: state.Checkpoint, ScanID: state.ScanID, Cursor: state.Cursor, NextDue: state.NextDue, LastError: state.LastError, Failure: state.Failure, LastComplete: state.LastComplete, Interval: r.interval, Failures: state.Failures, PacedSince: state.PacedSince, LeftOut: state.LeftOut}
+				status = IngressStatus{Name: r.name, Source: r.source, Checkpoint: state.Checkpoint, ScanID: state.ScanID, Cursor: state.Cursor, NextDue: state.NextDue, LastError: state.LastError, Failure: state.Failure, LastComplete: state.LastComplete, Interval: r.interval(), Failures: state.Failures, PacedSince: state.PacedSince, LeftOut: state.LeftOut}
 				if state.Exceeded != nil && status.LastError == "" {
 					status.LastError, status.Failure, status.Failures = errScanOverLimit, state.Exceeded, 1
 				}

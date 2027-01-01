@@ -49,7 +49,7 @@ func (a Actions) tracking(t extension.ActionTarget) (out []*Ingress) {
 		return nil
 	}
 	for _, g := range a.Entries {
-		if g.s.Scope == string(t.Scope.ID) && (g.s.TrackIssues || g.s.TrackPulls) {
+		if g.s.get().Scope == string(t.Scope.ID) && (g.s.get().TrackIssues || g.s.get().TrackPulls) {
 			out = append(out, g)
 		}
 	}
@@ -59,8 +59,8 @@ func (a Actions) tracking(t extension.ActionTarget) (out []*Ingress) {
 // repos are the repositories entries read, each once.
 func repos(entries []*Ingress) (out []string) {
 	for _, g := range entries {
-		if !namesRepo(out, g.s.Repo) {
-			out = append(out, g.s.Repo)
+		if !namesRepo(out, g.s.get().Repo) {
+			out = append(out, g.s.get().Repo)
 		}
 	}
 	return out
@@ -72,9 +72,9 @@ func (a Actions) Actions(_ context.Context, t extension.ActionTarget) ([]extensi
 		return nil, nil
 	}
 	what, number := "a PR", "PR number"
-	if slices.ContainsFunc(entries, func(g *Ingress) bool { return g.s.TrackIssues }) {
+	if slices.ContainsFunc(entries, func(g *Ingress) bool { return g.s.get().TrackIssues }) {
 		what, number = "an issue", "issue number"
-		if slices.ContainsFunc(entries, func(g *Ingress) bool { return g.s.TrackPulls }) {
+		if slices.ContainsFunc(entries, func(g *Ingress) bool { return g.s.get().TrackPulls }) {
 			what, number = "an issue or PR", "issue or PR number"
 		}
 	}
@@ -113,7 +113,7 @@ func (a Actions) Invoke(ctx context.Context, c extension.ActionCall) (extension.
 		n, err = strconv.Atoi(ref[2])
 	}
 	if err != nil || n <= 0 {
-		return extension.ActionPlan{}, refuse("invalid_input", "give the number of an issue or PR, such as 12, #12 or %s#12", entries[0].s.Repo)
+		return extension.ActionPlan{}, refuse("invalid_input", "give the number of an issue or PR, such as 12, #12 or %s#12", entries[0].s.get().Repo)
 	}
 	if repo := ref[1]; repo != "" {
 		all := repos(entries)
@@ -139,9 +139,9 @@ type numbered struct {
 // tracked reports whether the entry tracks what the number names.
 func (it numbered) tracked() bool {
 	if it.issue.PullRequest != nil {
-		return it.g.s.TrackPulls
+		return it.g.s.get().TrackPulls
 	}
-	return it.g.s.TrackIssues
+	return it.g.s.get().TrackIssues
 }
 
 // find is what number n names in the only repository of entries whose entry
@@ -153,7 +153,7 @@ func (a Actions) find(ctx context.Context, entries []*Ingress, n int) (numbered,
 		norm, err := g.normalizer(ctx, newMemo(), g.now().UTC())
 		var i rawIssue
 		if err == nil {
-			i, err = norm.issue(ctx, g.s.Repo, n)
+			i, err = norm.issue(ctx, g.s.get().Repo, n)
 		}
 		if errors.Is(err, errGone) {
 			continue
@@ -162,14 +162,14 @@ func (a Actions) find(ctx context.Context, entries []*Ingress, n int) (numbered,
 			err = refusal(err)
 			var op *extension.OperationError
 			if len(repos(entries)) > 1 && errors.As(err, &op) {
-				err = refuse(op.Code, "can't tell whether %s has #%d too: %s; to claim one all the same, name its repository, such as %s#%d", g.s.Repo, n, op.Message, other(entries, g), n)
+				err = refuse(op.Code, "can't tell whether %s has #%d too: %s; to claim one all the same, name its repository, such as %s#%d", g.s.get().Repo, n, op.Message, other(entries, g), n)
 			}
 			return numbered{}, err
 		}
 		it := numbered{g, norm, n, i}
 		found = append(found, it)
 		// Two entries may read one repository, where the number is one item.
-		if it.tracked() && !slices.ContainsFunc(tracked, func(t numbered) bool { return t.g.For(g.s.Repo) }) {
+		if it.tracked() && !slices.ContainsFunc(tracked, func(t numbered) bool { return t.g.For(g.s.get().Repo) }) {
 			tracked = append(tracked, it)
 		}
 	}
@@ -179,7 +179,7 @@ func (a Actions) find(ctx context.Context, entries []*Ingress, n int) (numbered,
 	case len(tracked) > 1:
 		var refs []string
 		for _, it := range tracked {
-			refs = append(refs, fmt.Sprintf("%s#%d", it.g.s.Repo, n))
+			refs = append(refs, fmt.Sprintf("%s#%d", it.g.s.get().Repo, n))
 		}
 		return numbered{}, refuse("ambiguous", "#%d could be %s; say which, such as %s", n, strings.Join(refs, " or "), refs[0])
 	case len(found) == 0:
@@ -191,16 +191,16 @@ func (a Actions) find(ctx context.Context, entries []*Ingress, n int) (numbered,
 // other is the repository of an entry that reads another than g does.
 func other(entries []*Ingress, g *Ingress) string {
 	for _, e := range entries {
-		if !e.For(g.s.Repo) {
-			return e.s.Repo
+		if !e.For(g.s.get().Repo) {
+			return e.s.get().Repo
 		}
 	}
-	return g.s.Repo
+	return g.s.get().Repo
 }
 
 // claim plans the claim of an item for the entry it was found for.
 func (a Actions) claim(ctx context.Context, it numbered) (extension.ActionPlan, error) {
-	s, n := it.g.s, it.number
+	s, n := it.g.s.get(), it.number
 	if it.issue.PullRequest == nil && !s.TrackIssues {
 		return extension.ActionPlan{}, refuse("not_claimable", "%s#%d is an issue, and this entry doesn't track issues (track_issues is off)", s.Repo, n)
 	}
@@ -323,9 +323,9 @@ func (a Actions) now() time.Time { return a.Entries[0].now() }
 // it now, nil for an issue.
 func (it numbered) toClaim(ctx context.Context) (key domain.CorrelationKey, pull *domain.Payload, err error) {
 	n, number := it.n, it.number
-	key.Source = it.g.s.Namespace
+	key.Source = it.g.s.get().Namespace
 	if it.issue.PullRequest == nil {
-		generation, _, _, err := n.generation(ctx, it.g.s.Repo, it.issue, time.Time{})
+		generation, _, _, err := n.generation(ctx, it.g.s.get().Repo, it.issue, time.Time{})
 		key.ExternalID = IssueKey(number, generation)
 		return key, nil, err
 	}

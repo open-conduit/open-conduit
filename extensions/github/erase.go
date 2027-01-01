@@ -23,7 +23,7 @@ func (x *Extension) EraseWork(ctx context.Context, e extension.WorkErasure) ([]d
 	}
 	var configured []string
 	for _, entry := range x.list() {
-		configured = append(configured, entry.projector.o.Settings.Namespace)
+		configured = append(configured, entry.projector.s.get().Namespace)
 	}
 	var namespaces []string
 	for _, source := range e.Sources(configured...) {

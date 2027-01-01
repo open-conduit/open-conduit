@@ -115,12 +115,6 @@ func (s Settings) hearsLogin(login string) bool {
 	return slices.Contains(s.Commenters, AnyAuthor) || namesLogin(s.Commenters, login)
 }
 
-// admittedBy is s with who the entry admits as now has it.
-func (s Settings) admittedBy(now Settings) Settings {
-	s.Authors, s.Commenters, s.Forks = now.Authors, now.Commenters, now.Forks
-	return s
-}
-
 // currentSettings is the settings the config stored for s's scope has now for
 // the entry s was registered from (settingsFor), which may have changed since
 // the daemon started. It is false when the scope has no such entry.

@@ -72,7 +72,7 @@ func TestEraseWork(t *testing.T) {
 		t.Fatalf("still said:\n%q\nwant only what names something:\n%q", got, want)
 	}
 
-	p := &Projector{o: ProjectorOptions{Store: store, Now: now}, ns: removed}
+	p := &Projector{o: ProjectorOptions{Store: store, Now: now}, s: live(Settings{}), ns: removed}
 	if err := p.transact(ctx, func(tx storage.Tx) error {
 		var r intentRecord
 		var i issueRecord

@@ -214,6 +214,19 @@ func TestSourceIntervals(t *testing.T) {
 			if !maps.Equal(got, want) {
 				t.Fatalf("intervals %v, want %v", got, want)
 			}
+			// Declared again with another, a source keeps its registration
+			// and takes the interval.
+			d.registerSources(x, []ingressSource{src("acme/plain", time.Hour, 0), src("acme/polled", 0, poll), src("acme/entry", 0, poll)})
+			if statuses, err = ingress.Inspect(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range statuses {
+				got[s.Name] = s.Interval
+			}
+			want["acme/plain"], want["acme/entry"] = time.Hour, tc.polled
+			if !maps.Equal(got, want) {
+				t.Fatalf("intervals declared again %v, want %v", got, want)
+			}
 		})
 	}
 }

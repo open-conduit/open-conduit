@@ -1055,13 +1055,12 @@ func (t *Tools) issueProject(ctx context.Context, b *bound, project string, fili
 	return src, true, err
 }
 
-// asRouted is src with the labels and admit settings its scope's config has
-// now, read from the stored scope as the routes read them (settingsFor). A
-// registered entry keeps the settings it started with until the daemon
-// restarts, so an operation that answers for the routes, or writes a label
-// they act on, would otherwise follow rules they no longer do. The rest of
-// the settings stay the registration's, which its client and projector run
-// with. A source whose entry the scope no longer has (or never had: granted)
+// asRouted is src with what an entry follows of its config (Settings.following)
+// read from the stored scope, as the routes read it (settingsFor). An apply
+// reaches the routes before the registered entry, and an operation that
+// answers for them, or writes a label they act on, would otherwise follow
+// rules they no longer do. The rest of the settings stay the registration's,
+// which its client and projector run with. A source whose entry the scope no longer has (or never had: granted)
 // is returned as it is.
 func (t *Tools) asRouted(ctx context.Context, src Source) (Source, error) {
 	now, ok, err := currentSettings(ctx, t.o.Store, t.o.Now(), src.Settings)
@@ -1069,8 +1068,7 @@ func (t *Tools) asRouted(ctx context.Context, src Source) (Source, error) {
 		return Source{}, err
 	}
 	if ok {
-		src.Settings = src.Settings.admittedBy(now)
-		src.Settings.Labels = now.Labels
+		src.Settings = src.Settings.following(now)
 	}
 	return src, nil
 }

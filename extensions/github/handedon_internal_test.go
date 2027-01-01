@@ -29,7 +29,7 @@ func (t *worksTx) Work(id domain.ID) (domain.Work, error) {
 // nothing of this entry's has nowhere to say what holds it, so its ancestors are
 // read once for each change to it, not on every pass.
 func TestAHandOffWithNoIssueIsLookedUpOnce(t *testing.T) {
-	p := &Projector{o: ProjectorOptions{Settings: Settings{Namespace: "github/octo/widgets"},
+	p := &Projector{s: live(Settings{Namespace: "github/octo/widgets"}), o: ProjectorOptions{
 		Hold: func(context.Context, domain.ID) (inproc.HoldStatus, bool, error) {
 			return inproc.HoldStatus{}, false, nil
 		}}}
