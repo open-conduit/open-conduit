@@ -75,6 +75,7 @@ function Routing({
       <Line name="Content">{e.erased}</Line>
       <Line name="Routing">{route}</Line>
       <Line name="Why">{r?.reason}</Line>
+      <Line name="Route says">{r?.handler_reason}</Line>
       <Line name="Display">
         {r?.display_refused && `dropped: ${r.display_refused}`}
       </Line>

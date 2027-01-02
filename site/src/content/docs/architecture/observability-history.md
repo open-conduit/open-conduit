@@ -59,7 +59,7 @@ Each has a `record_id`, which is the same when a record is sent again.
 | Record | Reports |
 | --- | --- |
 | `event.accepted`, `event.duplicate` | An Event accepted, or delivered again. `event.actor` and `event.via` say who caused it, when the host knows. |
-| `route.decided` | How an Event was routed. For one no route took, `route.refusals` gives each route's reason; for a failure, `route.error` gives the error. |
+| `route.decided` | How an Event was routed. For one a route took, or kept from being input, `route.handler_reason` is the route's reason; for one no route took, `route.refusals` gives each route's reason; for a failure, `route.error` gives the error. |
 | `causal.rejected` | An Event refused by the [causal limits](../routing-lifecycle/#causal-limits). |
 | `work.created`, `work.transitioned` | Work, and its change of state. |
 | `execution.queued`, `.started`, `.resumed`, `.recovered` | An attempt created, then given to an executor. |

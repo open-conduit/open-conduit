@@ -575,6 +575,26 @@ func TestUnmatchedEventRecordsEachRefusal(t *testing.T) {
 	}
 }
 
+// An Event a route kept from being its Work's input says why, in the handler's
+// own words, wherever its routing is shown.
+func TestAttachedEventRecordsTheRoutesReason(t *testing.T) {
+	state, bin := shellState(t, shellConfig(t, map[string]any{"command": toolbeltScript}))
+	h := newShellHostWith(t, state, bin, conformance.NewClock(), "daemon", false, shellHostOptions{telemetry: true})
+	h.submit("operator.requested", "asked", "thread-9")
+	h.routeAll()
+	aside := h.submit("operator.aside", "aside", "thread-9")
+	h.routeAll()
+	const why = "an aside is history"
+	decided := recordSet(h.records()).one(t, "route.decided", func(r observability.Record) bool { return r.Correlation.EventID == domain.ID(aside.ID) })
+	if decided.To != "attach" || decided.Attributes["route.reason"] != "attached" || decided.Attributes["route.handler_reason"] != why {
+		t.Fatalf("route.decided: %+v", decided)
+	}
+	e, err := h.operator().EventWithRoute(context.Background(), aside.ID)
+	if err != nil || e.Route == nil || e.Route.Reason != "attached" || e.Route.HandlerReason != why || e.Route.Refusals != nil {
+		t.Fatalf("event with route: %+v %v", e.Route, err)
+	}
+}
+
 // A run started by a management call that carried a W3C traceparent links
 // to the caller's span: the accepted Event keeps the traceparent, every
 // record of the run carries it, and the run's spans link to it while its

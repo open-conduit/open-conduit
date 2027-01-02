@@ -354,6 +354,9 @@ func shellRoute(in extension.RouteInput) (extension.RouteDecision, error) {
 	if !strings.HasPrefix(e.Type, "operator.") || e.CorrelationKey == nil {
 		return extension.Skip("only keyed operator.* events start Work"), nil
 	}
+	if e.Type == "operator.aside" && in.Work != nil {
+		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "an aside is history"}, nil
+	}
 	return extension.RouteDecision{Match: true, CreateID: domain.ID("work/" + e.CorrelationKey.ExternalID), Kind: "fixture.work"}, nil
 }
 

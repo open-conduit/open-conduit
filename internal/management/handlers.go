@@ -721,7 +721,7 @@ func routeOf(tx storage.Tx, a domain.AcceptedEvent, scope domain.ID) (wireEventR
 	out := wireEventRoute{EventID: string(a.Event.ID), Type: a.Event.Type, ScopeID: string(scope), Routed: a.Routed, Disposition: a.Disposition, RoutedWorkID: string(a.RoutedWorkID)}
 	if ok {
 		out.Route, out.Binding, out.Generation, out.Policy, out.Reason = rec.Route, rec.Binding, rec.Generation, rec.Policy, rec.Reason
-		out.DisplayRefused = rec.DisplayRefused
+		out.HandlerReason, out.DisplayRefused = rec.HandlerReason, rec.DisplayRefused
 		out.Error, out.Attempts = rec.Error, rec.Attempts
 		for _, f := range rec.Refusals {
 			out.Refusals = append(out.Refusals, wireRouteRefusal{Route: f.Route, Reason: f.Reason})

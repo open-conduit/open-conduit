@@ -56,6 +56,11 @@ type Router struct {
 type RouteRecord struct {
 	EventID, WorkID                            domain.ID
 	Route, Binding, Generation, Policy, Reason string
+	// HandlerReason is why the route that took the Event did, or why it kept it
+	// from being input (extension.DeliverNone), in its handler's words
+	// (extension.RouteDecision.Reason), cut to MaxRefusalReason bytes. Reason is
+	// the router's own word for what came of it.
+	HandlerReason string `json:",omitempty"`
 	// DisplayRefused says why the route's Work display was dropped (over a
 	// limit, a link that is not http or https). The Work kept its display
 	// and the Event was routed as usual.
@@ -84,7 +89,7 @@ type RouteRefusal struct {
 	Route, Reason string
 }
 
-// MaxRefusalReason bounds each recorded refusal reason, in bytes.
+// MaxRefusalReason bounds each reason of a handler's that is recorded, in bytes.
 const MaxRefusalReason = 500
 
 // ReasonAddressed is a RouteRecord's reason when no route took an operator
@@ -1423,6 +1428,7 @@ func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.
 	rec := RouteRecord{EventID: p.event.Event.ID, Generation: r.options.Generation, Policy: "unmatched", Reason: "no_match", DisplayRefused: p.refused, Unowned: w == nil}
 	if p.selected != nil {
 		rec.Route, rec.Binding = p.selected.Name, p.selected.Binding
+		rec.HandlerReason = extension.Clip(p.decision.Reason, MaxRefusalReason)
 	}
 	if w != nil {
 		rec.WorkID = w.ID
