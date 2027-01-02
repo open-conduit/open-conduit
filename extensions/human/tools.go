@@ -44,10 +44,10 @@ const (
 // Options configure Tools.
 type Options struct {
 	Store storage.Store
-	// Entry is the scope's `human` entry in the current configuration (ok
-	// false when the scope is disabled or has none).
-	Entry func(scope domain.ID) (Entry, bool)
-	Now   func() time.Time
+	// Entries are the scope's `human` entries in the current configuration,
+	// in order (none when the scope is disabled or has none).
+	Entries func(scope domain.ID) Entries
+	Now     func() time.Time
 	// Granted, when set, hears each call an approval's grant (valid_for)
 	// let through without asking, so the run's trail says which approval
 	// covered it.
@@ -59,7 +59,7 @@ type Tools struct{ o Options }
 
 // NewTools validates options.
 func NewTools(o Options) (*Tools, error) {
-	if o.Store == nil || o.Entry == nil {
+	if o.Store == nil || o.Entries == nil {
 		return nil, storage.ErrInvalid
 	}
 	if o.Now == nil {
@@ -184,7 +184,8 @@ func (t *Tools) ask(ctx context.Context, a extension.Authority, in domain.Payloa
 		if err != nil || w.ScopeID != a.ScopeID {
 			return extension.ErrUnauthorized
 		}
-		entry, ok := t.o.Entry(a.ScopeID)
+		entries := t.o.Entries(a.ScopeID)
+		entry, ok := entries.asks()
 		if !ok {
 			return refuse("not_configured", "nobody is set up to answer questions in this project; carry on without asking, or say what you need in your status")
 		}
@@ -197,7 +198,7 @@ func (t *Tools) ask(ctx context.Context, a extension.Authority, in domain.Payloa
 		if err != nil {
 			return err
 		}
-		rec = Ask{ID: id, Scope: a.ScopeID, Work: a.WorkID, Execution: a.ExecutionID, Provider: entry.Name, Question: input.Question, Options: input.Options,
+		rec = Ask{ID: id, Scope: a.ScopeID, Work: a.WorkID, Execution: a.ExecutionID, Provider: entries.provider(), Question: input.Question, Options: input.Options,
 			Context: input.Context, Deadline: deadline, Responders: entry.Config.Responders, Surfaces: entry.Config.Surfaces,
 			AskedAt: now, Sequence: seq, State: StateOpen, Announce: true}
 		if err = putAsk(tx, rec); err != nil {

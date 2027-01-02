@@ -52,6 +52,8 @@ In practice the `human` entry sits in the same scope as your GitHub or Slack age
 | `surfaces` | `["tui"]` | Where the question is shown. The TUI is the only surface so far. |
 | `gates` | none | Operations that need a person's approval before they run (see [Approval gates](#approval-gates)). |
 
+A scope can have several `human` entries, such as one it inherits and one of its own: see [Several entries in one scope](#several-entries-in-one-scope).
+
 ## What the agent sends
 
 `human.ask` takes a `question`, and optionally `options` (two to twenty choices), `context` (what the person needs to know) and a `deadline` (an ISO time such as `2026-10-28T09:00Z`). If nobody answers by the deadline, the agent is resumed without an answer and the question closes. The agent never learns where the question went or who answered it. The agent learns how to use `human.ask` from the extension itself: its guidance reaches the agent through the toolbelt whenever the binding grants the operation, whichever playbook the agent runs.
@@ -117,7 +119,7 @@ Agents that hand work to one another share a scope, because `create_work` makes 
 
 Here a run on `newbie` or `newbie--job` waits for `operator:alice` before it opens a PR or posts to Slack, and every other binding in the scope does both without asking. Open Conduit reads the binding from the calling run as it stored it, never from anything in the call. Each name must be a binding of every scope the entry applies to: `open-conduit config check` refuses one that isn't, with `missing_binding`, so a typo can't leave the agent ungated. `bindings` is checked the same way.
 
-When more than one gate holds a call (an agent's own gate, and one for every binding), the call is asked about once. Anyone either gate names may answer it, and the first of those gates in the list sets the `timeout` and the `escalate`. A responder of a gate that doesn't hold the call, such as another agent's gate, can't answer it.
+When more than one gate of an entry holds a call (an agent's own gate, and one for every binding), the call is asked about once. Anyone either gate names may answer it, and the first of those gates in the list sets the `timeout` and the `escalate`. A responder of a gate that doesn't hold the call, such as another agent's gate, can't answer it.
 
 ### Gating some inputs
 
@@ -137,7 +139,16 @@ Some calls are made again and again for one piece of work: a tool that fetches c
 {"operations": ["aws.credentials"], "input": {"role": "write"}, "valid_for": "15m", "responders": ["operator:local"]}
 ```
 
-Once the approved call goes through, the same call from the same Work passes without asking for the next 15 minutes. The grant starts when the approved call is made, not when the person answered. It covers only that operation with that input, in that Work: another input, such as `{"role": "admin"}`, or another Work asks as usual. Once it ends, the next call asks again. When several gates hold a call, the shortest `valid_for` applies, and none at all if one of them has none. Open Conduit keeps the grant, never the call's result. Each call a grant lets through records the `human_gate_grant_used` telemetry event, naming the approval that covered it and who gave it.
+Once the approved call goes through, the same call from the same Work passes without asking for the next 15 minutes. The grant starts when the approved call is made, not when the person answered. It covers only that operation with that input, in that Work: another input, such as `{"role": "admin"}`, or another Work asks as usual. Once it ends, the next call asks again. When several gates of an entry hold a call, the shortest `valid_for` applies, and none at all if one of them has none. Open Conduit keeps the grant, never the call's result. Each call a grant lets through records the `human_gate_grant_used` telemetry event, naming the approval that covered it and who gave it.
+
+### Several entries in one scope
+
+A child scope inherits its parent's `human` entry, and can add another under a name of its own. The gates of every entry hold:
+
+- **Each gate keeps its own entry's defaults.** A gate with no `responders` uses those of the entry it is in.
+- **A call that gates in two entries hold needs both approvals.** The inherited entry asks first. Once that is approved, the caller makes the call again and the next entry asks. An entry a child scope adds can therefore ask for more approval than its parent does, never less. A person both entries let approve is asked once, and a refusal at either one refuses the call. Each approval holds for its own gate's `timeout`, so leave the first long enough for the second to be answered. A `valid_for` covers its own entry only. Work that two entries hold before it starts is approved the same way, one entry after the other.
+- **Questions come from the first entry.** `human.ask` uses the `responders` and `surfaces` of the first entry, which is the inherited one, so adding an entry for its gates doesn't change who is asked. To change that in a child scope, give the child an entry of the same name, which replaces the inherited one and its gates.
+- **Everything is answered under the first entry's name.** That is the `<entry>` in `open-conduit actions run <entry> answer`, whichever entry's gate asked.
 
 ## Answering from GitHub
 

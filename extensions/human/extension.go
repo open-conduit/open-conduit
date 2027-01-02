@@ -19,9 +19,10 @@ const syncPace = 5 * time.Second
 
 // Extension is the in-process `human` extension (issue #66). The entry type
 // is its config type and human.ask joins every generation's toolbelt (it
-// refuses in a scope without an entry). A scope's entry is an action
-// provider under its entry name, offering "answer" on Work parked on one of
-// its asks, and annotates that Work with the question while it is open. A
+// refuses in a scope without an entry). A scope's entries are one action
+// provider under the first one's name, offering "answer" on Work parked on
+// one of the scope's asks, and annotate that Work with the question while it
+// is open. Each entry's gates hold (see Entries). A
 // task settles ask records (answered, expired, withdrawn). Nothing here
 // projects to a Work's source.
 type Extension struct {
@@ -29,7 +30,7 @@ type Extension struct {
 	tools *Tools
 
 	mu      sync.Mutex
-	entries map[domain.ID]Entry // the first entry of each enabled scope
+	entries map[domain.ID]Entries // each enabled scope's, in config order
 }
 
 // New returns the extension, unstarted.
@@ -75,7 +76,7 @@ func (*Extension) Operations() []string { return Operations() }
 func (*Extension) Declarations() []extension.Operation { return Declared() }
 
 func (x *Extension) Start(_ context.Context, h inproc.Host) error {
-	tools, err := NewTools(Options{Store: h.Store, Entry: x.entry, Now: h.Now, Granted: x.granted})
+	tools, err := NewTools(Options{Store: h.Store, Entries: x.scopeEntries, Now: h.Now, Granted: x.granted})
 	if err != nil {
 		return err
 	}
@@ -83,42 +84,53 @@ func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 	return nil
 }
 
-// Configure keeps each enabled scope's first `human` entry.
+// Configure keeps each enabled scope's `human` entries, in order. One whose
+// config can't be read is logged, since its gates don't hold.
 func (x *Extension) Configure(_ context.Context, p protocol.ConfigureParams) {
-	entries := map[domain.ID]Entry{}
+	entries := map[domain.ID]Entries{}
 	for _, e := range p.Entries {
 		scope := domain.ID(e.ScopeID)
 		if e.Type != Type {
 			continue
 		}
-		if _, seen := entries[scope]; seen {
-			continue
-		}
 		c, err := ParseConfig(e.Config)
 		if err != nil {
-			entries[scope] = Entry{}
+			if x.host.Log != nil {
+				x.host.Log.Error("human entry unreadable: its approval gates don't hold", "scope", e.ScopeID, "entry", e.Name, "error", err)
+			}
+			entries[scope] = append(entries[scope], Entry{Name: e.Name, Unreadable: true})
 			continue
 		}
-		entries[scope] = Entry{Name: e.Name, Config: c}
+		entries[scope] = append(entries[scope], Entry{Name: e.Name, Config: c})
 	}
 	x.mu.Lock()
 	x.entries = entries
 	x.mu.Unlock()
 }
 
-// entry is the scope's `human` entry in the current generation, when the
-// scope is enabled and has a valid one.
-func (x *Extension) entry(scope domain.ID) (Entry, bool) {
+// scopeEntries are the scope's `human` entries in the current generation,
+// none when the scope is disabled. Each generation's are replaced whole, so
+// a caller may keep them.
+func (x *Extension) scopeEntries(scope domain.ID) Entries {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	e, ok := x.entries[scope]
-	return e, ok && e.Name != ""
+	return x.entries[scope]
+}
+
+// provider is the entry the scope's asks are answered under, when it has
+// one that can be read.
+func (x *Extension) provider(scope domain.ID) (Entry, bool) {
+	entries := x.scopeEntries(scope)
+	if _, ok := entries.asks(); !ok {
+		return Entry{}, false
+	}
+	return entries[0], true
 }
 
 func (x *Extension) Registration() extension.Registration { return x.tools.Registration() }
 
 func (x *Extension) Actions(scope domain.ID) map[string]extension.ActionProvider {
-	entry, ok := x.entry(scope)
+	entry, ok := x.provider(scope)
 	if !ok {
 		return nil
 	}
@@ -127,7 +139,7 @@ func (x *Extension) Actions(scope domain.ID) map[string]extension.ActionProvider
 
 // Annotate shows the Work's open question.
 func (x *Extension) Annotate(ctx context.Context, w domain.Work) []inproc.Annotation {
-	entry, ok := x.entry(w.ScopeID)
+	entry, ok := x.provider(w.ScopeID)
 	if !ok {
 		return nil
 	}

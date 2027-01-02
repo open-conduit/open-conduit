@@ -57,8 +57,8 @@ type Extension struct {
 
 	mu         sync.Mutex
 	configured bool
-	enabled    map[domain.ID]Config // enabled scopes' entries
-	disabled   map[domain.ID]Config // disabled scopes' entries
+	enabled    map[domain.ID]Config // enabled scopes' entries, each scope's as one
+	disabled   map[domain.ID]Config // disabled scopes' entries, as enabled
 	force      bool                 // a new generation: reconcile now
 	lastEnsure time.Time
 	lastRead   time.Time
@@ -136,27 +136,11 @@ func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 	return nil
 }
 
-// Configure keeps each enabled scope's entry and reconciles timers and
-// Work with the generation at once (startup and every committed apply), as
-// the minute-paced task does between generations.
+// Configure keeps each enabled scope's entries, as one config, and reconciles
+// timers and Work with the generation at once (startup and every committed
+// apply), as the minute-paced task does between generations.
 func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
-	read := func(entries []protocol.ConfigEntry) map[domain.ID]Config {
-		out := map[domain.ID]Config{}
-		for _, e := range entries {
-			scope := domain.ID(e.ScopeID)
-			if e.Type != Type {
-				continue
-			}
-			if _, seen := out[scope]; seen {
-				continue
-			}
-			// An invalid entry reads as an empty config.
-			c, _ := ParseConfig(e.Config)
-			out[scope] = c
-		}
-		return out
-	}
-	enabled, disabled := read(p.Entries), read(p.Disabled)
+	enabled, disabled := byScope(p.Entries), byScope(p.Disabled)
 	telemetry := false
 	for _, c := range enabled {
 		telemetry = telemetry || c.Telemetry
@@ -168,6 +152,18 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	if err := x.ensure(ctx); err != nil {
 		x.setCode("timers", code(err))
 	}
+}
+
+// byScope are each scope's `introspection` entries as one config.
+func byScope(entries []protocol.ConfigEntry) map[domain.ID]Config {
+	out := map[domain.ID]Config{}
+	for _, e := range entries {
+		if e.Type == Type {
+			scope := domain.ID(e.ScopeID)
+			out[scope] = out[scope].over(entryConfig(e.Config))
+		}
+	}
+	return out
 }
 
 func (x *Extension) Registration() extension.Registration { return x.tools.Registration() }

@@ -16,8 +16,9 @@ import (
 // ActionAnswer answers the asking Work's open question.
 const ActionAnswer = "answer"
 
-// Actions is a `human` entry's extension.ActionProvider. On a Work parked
-// on one of its asks it offers "answer", and only while the ask is open.
+// Actions is the extension.ActionProvider of a scope's `human` entries, under
+// the first one's name (Entry). On a Work parked on one of the scope's asks it
+// offers "answer", and only while the ask is open.
 // Invoke checks the caller against the ask's responders and the input
 // against its options, and produces TypeAnswer on the ask key. It is also
 // the entry's extension.PanelProvider: the question panel on asking Work.
@@ -107,7 +108,7 @@ func label(rec Ask, now time.Time) string {
 	return l
 }
 
-// Requests are the target Work's asks of this entry: each with who may
+// Requests are the target Work's asks: each with who may
 // answer it, and once settled whether it was answered, refused (an
 // approval answered with anything but approve), expired or withdrawn. An
 // ask is settled here as Sync would settle it, so what is reported doesn't

@@ -22,7 +22,7 @@ import (
 )
 
 // humanHarness runs human.ask on the production toolbelt and scheduler for
-// a real attempt, with a scope whose `human` entry is "decisions".
+// a real attempt, with a scope whose first `human` entry is "decisions".
 type humanHarness struct {
 	*toolbeltHarness
 	control    *runtime.Control
@@ -42,18 +42,22 @@ func humanRoute(in extension.RouteInput) (extension.RouteDecision, error) {
 	return routingDecision(in)
 }
 
-func newHumanHarness(t *testing.T, mode, entry string) *humanHarness {
+func newHumanHarness(t *testing.T, mode string, entries ...string) *humanHarness {
 	t.Helper()
-	var x struct {
-		Name   string
-		Config json.RawMessage
-	}
-	if err := json.Unmarshal([]byte(entry), &x); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := hu.ParseConfig(x.Config)
-	if err != nil {
-		t.Fatal(err)
+	var es hu.Entries
+	for _, entry := range entries {
+		var x struct {
+			Name   string
+			Config json.RawMessage
+		}
+		if err := json.Unmarshal([]byte(entry), &x); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := hu.ParseConfig(x.Config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		es = append(es, hu.Entry{Name: x.Name, Config: cfg})
 	}
 	o := routingOptions(routingHandlerFunc(humanRoute), "queue")
 	o.Capabilities = domain.Capabilities{Toolbelt: extension.ToolbeltCLI}
@@ -61,10 +65,12 @@ func newHumanHarness(t *testing.T, mode, entry string) *humanHarness {
 	base := f.Driver.(*schedulerDriver)
 	th := &toolbeltHarness{f: f, executor: executor, echoes: new(int), deny: new(bool), mu: &sync.Mutex{}}
 	h := &humanHarness{toolbeltHarness: th, configured: true, deploys: new(int)}
-	e := hu.Entry{Name: x.Name, Config: cfg}
-	h.actions = hu.Actions{Store: f.Store, Entry: e, Now: f.Clock.Now}
-	tools, err := hu.NewTools(hu.Options{Store: f.Store, Now: f.Clock.Now, Entry: func(scope domain.ID) (hu.Entry, bool) {
-		return e, scope == "routing-scope" && h.configured
+	h.actions = hu.Actions{Store: f.Store, Entry: es[0], Now: f.Clock.Now}
+	tools, err := hu.NewTools(hu.Options{Store: f.Store, Now: f.Clock.Now, Entries: func(scope domain.ID) hu.Entries {
+		if scope != "routing-scope" || !h.configured {
+			return nil
+		}
+		return es
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -1289,7 +1295,7 @@ func TestHumanGateGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	var used []hu.Grant
-	tools, err := hu.NewTools(hu.Options{Store: h.f.Store, Now: h.f.Clock.Now, Entry: func(domain.ID) (hu.Entry, bool) { return hu.Entry{Name: "decisions", Config: c}, true },
+	tools, err := hu.NewTools(hu.Options{Store: h.f.Store, Now: h.f.Clock.Now, Entries: func(domain.ID) hu.Entries { return hu.Entries{{Name: "decisions", Config: c}} },
 		Granted: func(_ context.Context, _ extension.Authority, g hu.Grant) { used = append(used, g) }})
 	if err != nil {
 		t.Fatal(err)
@@ -1343,7 +1349,7 @@ func TestHumanGateRetriesAConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &conflicting{Store: h.f.Store, n: 2}
-	tools, err := hu.NewTools(hu.Options{Store: storage.Retry(store, storage.RetryPolicy{Attempts: 5}), Now: h.f.Clock.Now, Entry: func(domain.ID) (hu.Entry, bool) { return hu.Entry{Name: "decisions", Config: c}, true }})
+	tools, err := hu.NewTools(hu.Options{Store: storage.Retry(store, storage.RetryPolicy{Attempts: 5}), Now: h.f.Clock.Now, Entries: func(domain.ID) hu.Entries { return hu.Entries{{Name: "decisions", Config: c}} }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1370,4 +1376,210 @@ func TestHumanGateRefusesRepeatedKeys(t *testing.T) {
 	if acts, err := h.actions.Actions(context.Background(), h.target(t)); err != nil || len(acts) != 0 || *h.deploys != 0 {
 		t.Fatalf("asked, or ran: %+v %v (runs %d)", acts, err, *h.deploys)
 	}
+}
+
+// inherited and own are a parent scope's `human` entry and the one a child
+// scope adds, as the child has them: both hold fixture.deploy, for different
+// people, and own alone holds fixture.read.
+const (
+	inherited = `{"name":"decisions","type":"human","config":{"responders":["operator:boss"],"gates":[{"operations":["fixture.deploy"]}]}}`
+	own       = `{"name":"team","type":"human","config":{"responders":["operator:dev"],"gates":[{"operations":["fixture.*"],"timeout":"2h"}]}}`
+)
+
+var boss, dev = extension.Caller{Kind: "operator", ID: "boss"}, extension.Caller{Kind: "operator", ID: "dev"}
+
+// approved answers the open request as who and resumes the caller.
+func (h *humanHarness) approved(t *testing.T, out extension.ToolResult, who extension.Caller, key string) {
+	t.Helper()
+	h.park(t, out)
+	if _, err := h.answer(t, who, "approve", key); err != nil {
+		t.Fatalf("%s approves: %v", who.ID, err)
+	}
+	h.reconcile(t)
+	h.reconcile(t)
+	h.resume(t)
+}
+
+// Every entry's gates hold, each for its own responders. An operation only
+// the second entry names waits for that entry's default responders. One both
+// name needs both approvals: the second entry's people can't approve what the
+// first keeps for its own, and once both are in, the call goes through once.
+func TestHumanGatesOfEveryEntryHold(t *testing.T) {
+	t.Run("the second entry's gate", func(t *testing.T) {
+		h := newHumanHarness(t, "persistent", inherited, own)
+		read := func() (extension.ToolResult, error) {
+			return h.belt.Call(context.Background(), h.token, extension.ToolCall{Operation: "fixture.read", Input: domain.Payload{Schema: "fixture.read.v1", Data: json.RawMessage(`{}`)}})
+		}
+		out, err := read()
+		if err != nil || out.Wait == nil {
+			t.Fatalf("the second entry's gate didn't hold: %+v %v", out, err)
+		}
+		h.park(t, out)
+		_, err = h.answer(t, boss, "approve", "boss")
+		refusedWith(t, err, "not_allowed")
+		if _, err = h.answer(t, dev, "approve", "dev"); err != nil {
+			t.Fatal(err)
+		}
+		h.reconcile(t)
+		h.reconcile(t)
+		h.resume(t)
+		if out, err = read(); err != nil || out.Wait != nil {
+			t.Fatalf("the approved call was held: %+v %v", out, err)
+		}
+	})
+	t.Run("both entries' gates", func(t *testing.T) {
+		h := newHumanHarness(t, "persistent", inherited, own)
+		out, err := h.deploy(t, `{"env":"prod"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.park(t, out)
+		_, err = h.answer(t, dev, "approve", "dev-early")
+		refusedWith(t, err, "not_allowed")
+		if _, err = h.answer(t, boss, "approve", "boss"); err != nil {
+			t.Fatal(err)
+		}
+		h.reconcile(t)
+		h.reconcile(t)
+		h.resume(t)
+		if out, err = h.deploy(t, `{"env":"prod"}`); err != nil || out.Wait == nil || *h.deploys != 0 || !strings.Contains(string(out.Output.Data), "needs another approval as well") {
+			t.Fatalf("one entry's approval let the call through: %+v %v (runs %d)", out, err, *h.deploys)
+		}
+		h.approved(t, out, dev, "dev")
+		if out, err = h.deploy(t, `{"env":"prod"}`); err != nil || out.Wait != nil || *h.deploys != 1 {
+			t.Fatalf("the call both approved didn't run: %+v %v", out, err)
+		}
+		if out, err = h.deploy(t, `{"env":"prod"}`); err != nil || out.Wait == nil || *h.deploys != 1 {
+			t.Fatalf("the approvals let a second call through: %+v %v", out, err)
+		}
+	})
+	t.Run("the second refuses", func(t *testing.T) {
+		h := newHumanHarness(t, "persistent", inherited, own)
+		out, err := h.deploy(t, `{"env":"prod"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.approved(t, out, boss, "boss")
+		if out, err = h.deploy(t, `{"env":"prod"}`); err != nil {
+			t.Fatal(err)
+		}
+		h.park(t, out)
+		if _, err = h.answer(t, dev, "refuse", "dev"); err != nil {
+			t.Fatal(err)
+		}
+		h.reconcile(t)
+		h.reconcile(t)
+		h.resume(t)
+		_, err = h.deploy(t, `{"env":"prod"}`)
+		refusedWith(t, err, hu.CodeApprovalRefused)
+		// The refusal took the first approval with it.
+		if out, err = h.deploy(t, `{"env":"prod"}`); err != nil {
+			t.Fatal(err)
+		}
+		h.park(t, out)
+		_, err = h.answer(t, dev, "approve", "dev-again")
+		refusedWith(t, err, "not_allowed")
+		if *h.deploys != 0 {
+			t.Fatal("a refused call ran")
+		}
+	})
+	t.Run("one person both entries name", func(t *testing.T) {
+		both := strings.Replace(own, `["operator:dev"]`, `["operator:dev","operator:boss"]`, 1)
+		h := newHumanHarness(t, "persistent", inherited, both)
+		out, err := h.deploy(t, `{"env":"prod"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.approved(t, out, boss, "boss")
+		if out, err = h.deploy(t, `{"env":"prod"}`); err != nil || out.Wait != nil || *h.deploys != 1 {
+			t.Fatalf("one person was asked twice: %+v %v", out, err)
+		}
+	})
+	// A grant satisfies its own entry only: the other still asks each time.
+	t.Run("one entry's grant", func(t *testing.T) {
+		h := newHumanHarness(t, "persistent", strings.Replace(inherited, `["fixture.deploy"]`, `["fixture.deploy"],"valid_for":"1h"`, 1), own)
+		out, err := h.deploy(t, `{"env":"prod"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.approved(t, out, boss, "boss")
+		for run := 1; run <= 2; run++ {
+			if out, err = h.deploy(t, `{"env":"prod"}`); err != nil || out.Wait == nil || *h.deploys != run-1 {
+				t.Fatalf("run %d without the second entry's approval: %+v %v (runs %d)", run, out, err, *h.deploys)
+			}
+			h.approved(t, out, dev, fmt.Sprint("dev-", run))
+			if out, err = h.deploy(t, `{"env":"prod"}`); err != nil || out.Wait != nil || *h.deploys != run {
+				t.Fatalf("run %d: %+v %v (runs %d)", run, out, err, *h.deploys)
+			}
+		}
+	})
+}
+
+// A question goes to the first entry's responders, whatever gates a later
+// entry adds.
+func TestHumanAskGoesToTheFirstEntry(t *testing.T) {
+	h := newHumanHarness(t, "persistent", inherited, own)
+	h.ask(t, `{"question":"Ship it?"}`)
+	_, err := h.answer(t, dev, "yes", "dev")
+	refusedWith(t, err, "not_allowed")
+	if _, err = h.answer(t, boss, "yes", "boss"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A start several entries hold waits for each one's approval, asked for one
+// after another with its own timeout from then; a refusal at any of them
+// cancels it, and a person both let approve is asked once.
+func TestHumanStartGatesOfEveryEntryHold(t *testing.T) {
+	start := func(name, who string) string {
+		return `{"name":"` + name + `","type":"human","config":{"responders":[` + who + `],"gates":[{"kinds":["fixture.*"],"timeout":"1h"}]}}`
+	}
+	first, second := start("decisions", `"operator:boss"`), start("team", `"operator:dev"`)
+	started := func(t *testing.T, h *humanHarness) bool {
+		t.Helper()
+		_, err := h.scheduler.Start(context.Background(), "work/item")
+		if err != nil && !errors.Is(err, runtime.ErrNotEligible) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	answer := func(t *testing.T, h *humanHarness, who extension.Caller, what string) {
+		t.Helper()
+		if _, err := h.answer(t, who, what, who.ID); err != nil {
+			t.Fatalf("%s: %v", who.ID, err)
+		}
+		if n := h.settleStarts(t); n != 1 {
+			t.Fatalf("settled %d", n)
+		}
+	}
+	t.Run("both approve", func(t *testing.T) {
+		h := newHumanHarness(t, "persistent", first, second)
+		_, err := h.answer(t, dev, "approve", "early")
+		refusedWith(t, err, "not_allowed")
+		h.f.Clock.Advance(50 * time.Minute)
+		answer(t, h, boss, "approve")
+		if started(t, h) {
+			t.Fatal("one entry's approval started the Work")
+		}
+		h.f.Clock.Advance(50 * time.Minute) // past the first request's hour
+		answer(t, h, dev, "approve")
+		if !started(t, h) {
+			t.Fatal("the Work both approved didn't start")
+		}
+	})
+	t.Run("the second refuses", func(t *testing.T) {
+		h := newHumanHarness(t, "persistent", first, second)
+		answer(t, h, boss, "approve")
+		answer(t, h, dev, "refuse")
+		if w := h.work(t); w.State != domain.WorkCancelled {
+			t.Fatalf("Work %s, want cancelled", w.State)
+		}
+	})
+	t.Run("one person both entries name", func(t *testing.T) {
+		h := newHumanHarness(t, "persistent", first, start("team", `"operator"`))
+		answer(t, h, boss, "approve")
+		if !started(t, h) {
+			t.Fatal("one person was asked twice")
+		}
+	})
 }

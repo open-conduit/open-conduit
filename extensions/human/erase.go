@@ -70,6 +70,11 @@ func (a Ask) erased() Ask {
 		answer := a.Answer.erased()
 		a.Answer = &answer
 	}
+	next := a.Next
+	a.Next = nil
+	for _, n := range next {
+		a.Next = append(a.Next, n.erased())
+	}
 	late := a.Late
 	a.Late = nil
 	for _, g := range late {

@@ -21,6 +21,9 @@ It has four parts:
 
 A scope's `introspection` entry turns it on for that scope and the scopes that inherit it.
 An empty config enables reporting and notes.
+Several entries in one scope, such as an inherited one and the scope's own, count as one.
+Their `notes` add up, and `telemetry` is on if any of them turns it on.
+Where more than one has a `sweep`, `triage` or `host_watch`, the last one's applies, so a scope's own wins over an inherited one.
 Each block adds one feature:
 
 ```json

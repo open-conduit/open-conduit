@@ -387,8 +387,8 @@ func canonical(v json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(x)
 }
 
-// gate is the rule one call's approval request follows when the gates
-// that match it are matched: the call is asked about once, whoever any of
+// gate is the rule one call's approval request follows when the gates of an
+// entry that match it are matched: the call is asked about once, whoever any of
 // them names may answer, and the first of them (in config order) sets the
 // timeout and the escalation.
 func gate(matched []GateConfig) GateConfig {
@@ -463,6 +463,13 @@ func ValidateExtension(config json.RawMessage, secretNames []string) error {
 	return err
 }
 
+// allowsResponder is Allows for a responder as an answer records it
+// ("kind:id").
+func (c Config) allowsResponder(who string) bool {
+	kind, id, _ := strings.Cut(who, ":")
+	return c.Allows(extension.Caller{Kind: kind, ID: id})
+}
+
 // Allows reports whether the entry lets c answer.
 func (c Config) Allows(caller extension.Caller) bool {
 	for _, r := range c.Responders {
@@ -474,9 +481,74 @@ func (c Config) Allows(caller extension.Caller) bool {
 	return false
 }
 
-// Entry is a scope's effective `human` entry: its name (the action
-// provider's name) and config.
+// Entry is one of a scope's effective `human` entries: its name and config.
 type Entry struct {
 	Name   string
 	Config Config
+	// Unreadable marks an entry whose config doesn't parse. It holds
+	// nothing and answers for nothing, but still counts as the scope's
+	// first when it is: the host names the provider after it.
+	Unreadable bool
+}
+
+// Entries are a scope's effective `human` entries in config order: what it
+// inherits first, root to leaf, then its own.
+//
+// Each entry's gates hold for themselves (holds, startHolds). The rest of
+// what a scope has is one of each, and comes from the first entry, so that
+// an entry a child scope adds for its gates doesn't also change who its
+// questions go to.
+type Entries []Entry
+
+// provider is the name the scope's asks are answered under: the first
+// entry's, which is the one the host gives the package's action provider
+// (protocol.Provides.EntryNamed), whichever entry's gate asked.
+func (es Entries) provider() string {
+	if len(es) == 0 {
+		return ""
+	}
+	return es[0].Name
+}
+
+// asks is the entry that says who answers the scope's human.ask questions
+// and where they show: the first that can be read.
+func (es Entries) asks() (Entry, bool) {
+	for _, e := range es {
+		if !e.Unreadable {
+			return e, true
+		}
+	}
+	return Entry{}, false
+}
+
+// hold is one entry's hold on a call or a start: the entry, and the rule
+// its approval request follows.
+type hold struct {
+	entry Entry
+	rule  GateConfig
+}
+
+// holds are the entries that hold a call, in order, each once. Every one of
+// them has to be satisfied: merging them, as gates within an entry merge,
+// would let a child scope's entry name responders who could then approve
+// what its parent's entry keeps for others.
+func (es Entries) holds(op string, input json.RawMessage, binding string, known bool) []hold {
+	var out []hold
+	for _, e := range es {
+		if matched := e.Config.gates(op, input, binding, known); len(matched) > 0 {
+			out = append(out, hold{e, gate(matched)})
+		}
+	}
+	return out
+}
+
+// startHolds are the entries that hold a Work's first start, as holds.
+func (es Entries) startHolds(kind, binding string) []hold {
+	var out []hold
+	for _, e := range es {
+		if rule, ok := e.Config.startGate(kind, binding); ok {
+			out = append(out, hold{e, rule})
+		}
+	}
+	return out
 }
