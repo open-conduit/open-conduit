@@ -1956,3 +1956,21 @@ func TestVerbatimFieldHoldsNull(t *testing.T) {
 		}
 	}
 }
+
+// An authorization may leave read_scopes out, which is as if it were empty.
+func TestReadScopesMayBeLeftOut(t *testing.T) {
+	doc := func(field string) []byte {
+		return []byte(`{"version":1,"settings":{},"connections":[],"scopes":[{"id":"root","name":"Root","authorization":{"connections":[],"operations":[]` + field + `}}]}`)
+	}
+	without, err := Validate(doc(""), registry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, err := Validate(doc(`,"read_scopes":[]`), registry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if without.Hash != with.Hash {
+		t.Fatalf("leaving read_scopes out is another generation: %s", without.Normalized)
+	}
+}

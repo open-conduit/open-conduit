@@ -601,8 +601,7 @@
       },
       "required": [
         "connections",
-        "operations",
-        "read_scopes"
+        "operations"
       ],
       "additionalProperties": false
     },

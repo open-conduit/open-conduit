@@ -1275,7 +1275,7 @@ func (c *checker) scope(n *node, path string) ScopeConfig {
 	if a := n.field("authorization"); a != nil {
 		p := path + "/authorization"
 		out.Authorization = &Authorization{Connections: []string{}, Operations: []string{}, ReadScopes: []string{}, FileScopes: []string{}}
-		if c.object(a, p, []string{"connections", "operations", "read_scopes"}, "file_scopes", "work_kinds", "isolation") {
+		if c.object(a, p, []string{"connections", "operations"}, "read_scopes", "file_scopes", "work_kinds", "isolation") {
 			out.Authorization = &Authorization{
 				Connections: c.list(a.field("connections"), p+"/connections", idPattern),
 				Operations:  c.list(a.field("operations"), p+"/operations", grantPattern),
