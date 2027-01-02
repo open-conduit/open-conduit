@@ -953,6 +953,18 @@ func ValidateExtension(data json.RawMessage, secretNames []string) error {
 	return err
 }
 
+// entryBindings are the bindings an entry names, each once: those that post,
+// have an identity or ask for feedback (inproc.ConfigType.Bindings).
+func entryBindings(data json.RawMessage) []string {
+	s, err := parseSettings(data, nil, false)
+	if err != nil {
+		return nil
+	}
+	names := slices.Concat(slices.Collect(maps.Keys(s.Post)), slices.Collect(maps.Keys(s.Identities)), s.FeedbackBindings)
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // RouteConfig is the opaque config of a `slack` route. Channels narrows the
 // threads the route claims to those in the listed channels, and
 // DirectMessages to direct messages with the app; with neither, the route
