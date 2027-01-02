@@ -775,12 +775,14 @@ The config host lets an extension propose configuration for the operator to appl
 - **Validate and trace a handle.**
   `config.validate {handle}` runs the validation of `POST /config/validate` and answers the candidate hash or the diagnostics.
   `config.trace {handle, scope, sample?}` runs a route trace against the candidate and writes nothing; without a sample it lists the scope's samples, and a trace that can't run answers its fixed reason in `error`.
+  Neither reads a folder the active config doesn't have, because the host can't tell who asked the package.
+  The result leaves that include out, and the folder is read and checked when an admin reviews and applies the candidate.
 - **Handles are the host's.**
   They are random, the same text keeps its handle while it is held, and the host holds the 256 most recently used.
   A handle it no longer holds (after a restart, or long unused) is `not_found`: read the base again.
 - **Never apply.**
   Nothing on the wire applies a configuration.
-  An extension whose Work proposes one answers `config.candidate {work}`: every change with its title, state, reason, edits (each a pointer with its redacted before and after), problems and the IDs of its own actions that approve and reject it, and, once the approved changes make a candidate, its handle and hash.
+  An extension whose Work proposes one answers `config.candidate {work}`: every change with its title, state, reason, edits (each a pointer with its redacted before and after), problems and the IDs of its own actions that approve and reject it, and, once the approved changes make a candidate, its handle and the hash `config.validate` gave.
   `GET /work/{id}/config-candidate`, an operator-class read, serves the changes, and to an admin the text behind the handle; core draws the review, and only an admin applies it with `POST /config/apply`.
 - **A change is what the operator decides as one thing**: one edit (`op`, `pointer`, `before`, `after`), or several made together (`edits`), approved or rejected whole.
   A package with changes of several edits declares `candidate_edits`, so a host too old to draw them refuses the package instead of offering Approve on edits it hides, and the host refuses such a candidate from a package without it.

@@ -30,6 +30,10 @@ type Includes struct {
 	// for a caller who may not choose what the daemon reads. Any other is
 	// refused alike, whether or not it is there.
 	CommittedOnly bool
+	// Skipped changes what CommittedOnly does with any other: it is left
+	// out rather than refused, adding nothing, and its pointer is appended
+	// here. What is composed is then not all an apply would compose.
+	Skipped *[]string
 	// Sourced also takes a stored generation's own document: a scope may
 	// carry the source it came from, and stays as given. A submitted include
 	// the document gives scopes for has those, and any other keeps
@@ -66,6 +70,10 @@ func ValidateFile(data []byte, reg Registry, inc Includes) (*Snapshot, error) {
 			if inc.Sourced && path != d.Path && strings.HasPrefix(scopeAt(doc, d.Path).Source, SubmittedSource("")) {
 				// Whoever removed this scope would look for it in vain.
 				invalidErr.Diagnostics[i].Message += "; the document has no scopes for this include, so it keeps the stored ones: give it scopes, or remove the include to drop them"
+			}
+			if inc.Skipped != nil && len(*inc.Skipped) > 0 && d.Code == "unknown_scope" && strings.HasPrefix(d.Path, "settings/") {
+				// The scope may be one of the folder's, which would be fine.
+				invalidErr.Diagnostics[i].Message += "; if it is in a folder this config newly includes, that folder isn't read until an admin applies the include, so apply the include first"
 			}
 			invalidErr.Diagnostics[i].Path = path
 		}
@@ -156,7 +164,8 @@ func compose(data []byte, reg Registry, inc Includes) (*Document, []string, erro
 			c.fail(p+"/path", "invalid_value", "use an absolute folder, or one relative to the config file's directory")
 			continue
 		}
-		if inc.CommittedOnly && !committed(previous, folder) {
+		unread := inc.CommittedOnly && !committed(previous, folder)
+		if unread && inc.Skipped == nil {
 			c.fail(p+"/path", "forbidden", "this folder isn't in the active config; validating a new include needs the admin role")
 			continue
 		}
@@ -167,6 +176,10 @@ func compose(data []byte, reg Registry, inc Includes) (*Document, []string, erro
 		seen[folder] = true
 		if !own[in.Parent] {
 			c.fail(p+"/parent", "unknown_scope", "parent must be a scope defined in the config file itself")
+		}
+		if unread {
+			*inc.Skipped = append(*inc.Skipped, p+"/path")
+			continue
 		}
 		scopes, found := c.folderScopes(folder, p, in.Parent)
 		if !found && previous != nil {

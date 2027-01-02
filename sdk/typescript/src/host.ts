@@ -989,7 +989,8 @@ export class Host {
   /**
    * Validates the text behind handle as POST /config/validate would,
    * changing nothing (config.validate): its hash when it is valid, its
-   * diagnostics when not.
+   * diagnostics when not. A folder the active config doesn't have isn't
+   * read: an admin's apply reads and checks it.
    */
   async configValidate(
     handle: string,

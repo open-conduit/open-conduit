@@ -76,6 +76,9 @@ func (h configHost) Base(context.Context) (protocol.ConfigBaseResult, error) {
 	return b, nil
 }
 
+// Validate reads no folder the active config doesn't have. A package asks as
+// itself, not as whoever is talking to it, so the host can't tell that an
+// admin did; an admin reading or applying the candidate has the folder read.
 func (h configHost) Validate(_ context.Context, handle string) (string, []protocol.ConfigDiagnostic, error) {
 	text, ok := h.handles.get(handle)
 	if !ok {
@@ -85,7 +88,7 @@ func (h configHost) Validate(_ context.Context, handle string) (string, []protoc
 	if c == nil {
 		return "", nil, errors.New("no configuration yet")
 	}
-	s, err := c.Validate(text)
+	s, _, err := c.ValidateProposed(text)
 	var invalid *config.ValidationError
 	switch {
 	case errors.As(err, &invalid):
@@ -223,6 +226,7 @@ func (d *daemon) pages() []management.Page {
 	return out
 }
 
+// Trace, like Validate, reads no folder the active config doesn't have.
 func (h configHost) Trace(ctx context.Context, handle, scope, sample string) (protocol.ConfigTraceResult, error) {
 	text, ok := h.handles.get(handle)
 	if !ok {
@@ -232,11 +236,14 @@ func (h configHost) Trace(ctx context.Context, handle, scope, sample string) (pr
 	if c == nil || control == nil {
 		return protocol.ConfigTraceResult{}, errors.New("no configuration yet")
 	}
-	s, err := c.Validate(text)
+	s, skipped, err := c.ValidateProposed(text)
 	if err != nil {
 		return protocol.ConfigTraceResult{}, errors.New("the candidate doesn't validate; validate it to see why")
 	}
 	if _, ok := s.Scope(domain.ID(scope)); !ok {
+		if len(skipped) > 0 {
+			return protocol.ConfigTraceResult{}, errors.New("the candidate has no scope " + scope + "; if it is in a folder the candidate newly includes, it can be traced once an admin has applied the include")
+		}
 		return protocol.ConfigTraceResult{}, errors.New("the candidate has no scope " + scope)
 	}
 	scopes := s.DomainScopes()

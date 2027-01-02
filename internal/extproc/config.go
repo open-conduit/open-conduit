@@ -46,7 +46,9 @@ type ConfigHost interface {
 	Edit(ctx context.Context, handle, op, pointer string, value json.RawMessage) (protocol.ConfigEditResult, error)
 	// Validate runs the side-effect-free validation POST /config/validate
 	// runs on the text behind handle: the candidate's hash when it is
-	// valid, its diagnostics when not.
+	// valid, its diagnostics when not. A folder the active config
+	// doesn't have isn't read and adds nothing to either: an admin's apply
+	// reads and checks it.
 	Validate(ctx context.Context, handle string) (hash string, diagnostics []protocol.ConfigDiagnostic, err error)
 	// Trace runs the route trace for one of a scope's named samples
 	// against the text behind handle, writing nothing. With no sample it

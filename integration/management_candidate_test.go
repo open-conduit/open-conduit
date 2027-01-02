@@ -3,12 +3,16 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/management"
 )
 
@@ -86,5 +90,60 @@ func TestManagementConfigCandidateTextNeedsAdmin(t *testing.T) {
 		if got, raw := read(c); got.Ready || got.ConfigText != "" || got.CandidateHash != "" || len(got.Changes) != 2 {
 			t.Errorf("%s: nothing to apply: %s", role, raw)
 		}
+	}
+}
+
+// TestManagementConfigCandidateWithANewFolder checks that a proposal to
+// include a new folder, which its package validated without reading it, is
+// applied by an admin with the folder's scopes, and that one whose folder is
+// at fault is refused with what is wrong in it.
+func TestManagementConfigCandidateWithANewFolder(t *testing.T) {
+	root := t.TempDir()
+	including := func(name, fragment string) []byte {
+		t.Helper()
+		file := filepath.Join(root, name, config.FragmentFile)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(fragment), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return []byte(strings.Replace(grantsConfig, `"connections": [],`, `"connections": [], "includes": [{"path": "`+filepath.Join(root, name)+`", "parent": "team-a"}],`, 1))
+	}
+	h := newManagementHarnessWith(t, grantsConfig, nil)
+	ctx := context.Background()
+	created, err := h.operatorClient().CreateWork(ctx, client.WorkRequest{ScopeID: "team-a", Kind: "manual.task", Binding: "run"}, "make-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text []byte
+	h.candidate = func(domain.Work) management.ConfigCandidate {
+		s, skipped, err := h.configs.ValidateProposed(text)
+		if err != nil || len(skipped) != 1 {
+			t.Errorf("the package's validation: skipped %v, %v", skipped, err)
+			return management.ConfigCandidate{}
+		}
+		return management.ConfigCandidate{Text: text, Hash: s.FileHash, BaseGeneration: "1"}
+	}
+	admin := operatorWith(t, h, "admin")
+	apply := func(key string, proposed []byte) error {
+		t.Helper()
+		text = proposed
+		c, err := admin.WorkConfigCandidate(ctx, created.Work.ID)
+		if err != nil || !c.Ready {
+			t.Fatalf("candidate: %+v %v", c, err)
+		}
+		_, err = admin.ApplyConfigText(ctx, []byte(c.ConfigText), c.CandidateHash, c.BaseGeneration, key)
+		return err
+	}
+	var api *client.Error
+	if err := apply("apply-broken", including("broken", "not a fragment")); !errors.As(err, &api) || api.Code != "invalid_config" || len(api.Details) == 0 || !strings.HasPrefix(api.Details[0].Path, "includes/0") {
+		t.Errorf("applying a broken folder: %v, want its diagnostics", err)
+	}
+	if err := apply("apply-good", including("good", string(teamFragment("added")))); err != nil {
+		t.Fatalf("applying a new folder: %v", err)
+	}
+	if s, err := admin.Scope(ctx, "added"); err != nil || s.Name != "added" {
+		t.Errorf("the folder's scope: %+v %v", s, err)
 	}
 }

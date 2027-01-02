@@ -4,10 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/extproc"
+	"github.com/open-conduit/open-conduit/internal/management"
+	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 )
 
 // The host keeps config text behind handles and hands out only redacted
@@ -121,5 +128,87 @@ func TestConfigHostAddInsertsIntoArrays(t *testing.T) {
 	e, err = h.Edit(ctx, e.Handle, "replace", "/scopes/assist/routes/threads", json.RawMessage(`{"name": "threads", "handler": "slack2"}`))
 	if err != nil || !strings.Contains(string(e.Before), `"slack"`) {
 		t.Fatalf("replace by name: %v, before %s", err, e.Before)
+	}
+}
+
+// A package's candidate is validated and traced without reading a folder the
+// active config doesn't have, whoever asked the package, and answers alike
+// whatever is there. Once an admin has applied it the folder is read, and the
+// candidate's hash is the new generation's, which is how a setup session
+// knows its change was applied.
+func TestConfigHostReadsNoNewFolder(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	folder := func(name, fragment string) string {
+		t.Helper()
+		file := filepath.Join(dir, name, config.FragmentFile)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(fragment), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(dir, name)
+	}
+	good := folder("good", `{"version": 1, "scopes": [{"id": "web", "name": "Web"}]}`)
+	broken := folder("broken", `not a fragment`)
+
+	store, err := sqlite.Open(ctx, filepath.Join(dir, "conduit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	path := filepath.Join(dir, "config.json")
+	base := `{"version": 1, "settings": {}, "connections": [], "includes": [], "scopes": [{"id": "home", "name": "Home"}]}`
+	if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := management.OpenConfig(ctx, store, func() time.Time { return time.Now().UTC() }, config.Registry{}, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := configHost{configs: func() *management.ConfigService { return c }, control: func() *runtime.Control { return &runtime.Control{} }, path: path, handles: &configHandles{}}
+	before, err := h.Base(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	propose := func(folder string) string {
+		t.Helper()
+		e, err := h.Edit(ctx, before.Handle, "add", "/includes/-", json.RawMessage(`{"path": "`+folder+`", "parent": "home"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.Handle
+	}
+	for _, f := range []string{good, broken, filepath.Join(dir, "absent")} {
+		handle := propose(f)
+		if hash, diags, err := h.Validate(ctx, handle); err != nil || len(diags) != 0 || hash != before.Hash {
+			t.Errorf("validate %s: %q %+v %v, want the hash without the folder", filepath.Base(f), hash, diags, err)
+		}
+		if _, err := h.Trace(ctx, handle, "web", ""); err == nil || !strings.Contains(err.Error(), "once an admin has applied the include") {
+			t.Errorf("trace %s: %v", filepath.Base(f), err)
+		}
+	}
+	// The negative control: this folder's fault shows when it is read.
+	text, _ := h.handles.get(propose(broken))
+	if _, err := c.Validate(text); err == nil {
+		t.Error("the broken folder validates when it is read")
+	}
+
+	handle := propose(good)
+	text, _ = h.handles.get(handle)
+	full, err := c.Validate(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = c.Apply(ctx, text, full.FileHash, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := h.Base(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hash, diags, err := h.Validate(ctx, handle); err != nil || len(diags) != 0 || hash != after.Hash || hash == before.Hash {
+		t.Errorf("validate once applied: %q %+v %v, want %q", hash, diags, err, after.Hash)
 	}
 }

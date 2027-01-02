@@ -270,6 +270,34 @@ func TestCommittedOnlyReadsNoOtherFolder(t *testing.T) {
 	if there, absent := refusal(other), refusal(filepath.Join(base, "absent")); there != absent {
 		t.Fatalf("the refusal tells the folders apart: %+v %+v", there, absent)
 	}
+
+	// With Skipped, any other folder is left out instead, alike whether it
+	// is there, is broken or is not, and still checked as an include.
+	broken := filepath.Join(base, "broken")
+	writeFragment(t, broken, "not a fragment", 0o644)
+	var hashes []string
+	for _, folder := range []string{other, broken, filepath.Join(base, "absent")} {
+		var skipped []string
+		inc.Skipped = &skipped
+		s, err := ValidateFile(central(folder), reg, inc)
+		if err != nil || !slices.Equal(skipped, []string{"includes/0/path"}) || len(s.Scopes) != 1 {
+			t.Fatalf("%s: skipped %v, %v", folder, skipped, err)
+		}
+		hashes = append(hashes, s.Hash)
+	}
+	if len(slices.Compact(hashes)) != 1 {
+		t.Fatalf("the hash tells the folders apart: %v", hashes)
+	}
+	var skipped []string
+	inc.Skipped = &skipped
+	if s, err := ValidateFile(central(in), reg, inc); err != nil || len(skipped) != 0 || s.Hash != active.Hash {
+		t.Fatalf("the active include was skipped: %v %v", skipped, err)
+	}
+	budget := strings.Replace(string(central(other)), `"settings":{}`, `"settings":{"budgets":[{"scope":"secret","unit":"usd","per":"scope","period":"day","max":1}]}`, 1)
+	_, err = ValidateFile([]byte(budget), reg, inc)
+	if ds := diagnostics(t, err); len(ds) != 1 || ds[0].Code != "unknown_scope" || !strings.Contains(ds[0].Message, "apply the include first") {
+		t.Fatalf("a budget on a scope that may be in the skipped folder: %+v", ds)
+	}
 }
 
 // TestHeldPaths: what is held of the configuration is each included folder's
