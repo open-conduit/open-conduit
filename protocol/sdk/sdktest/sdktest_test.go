@@ -322,6 +322,9 @@ func TestStoreEventsByKeyTypeAndScopeReadOnlyThose(t *testing.T) {
 		}
 		events = append(events, domain.Event{ID: domain.ID(fmt.Sprintf("e-%d", i)), Type: typ, Source: "acme", DeliveryID: fmt.Sprint(i),
 			CorrelationKey: &domain.CorrelationKey{Source: "acme", ExternalID: fmt.Sprint(i % 1250)}})
+		if i == 2000 {
+			events[i].Source = "acme/two"
+		}
 	}
 	for name, c := range map[string]struct {
 		read func(storage.Tx) ([]domain.AcceptedEvent, error)
@@ -333,6 +336,9 @@ func TestStoreEventsByKeyTypeAndScopeReadOnlyThose(t *testing.T) {
 		"a type": {func(tx storage.Tx) ([]domain.AcceptedEvent, error) {
 			return tx.TypeEvents("acme.thing.closed", nil, 0, 0)
 		}, []domain.ID{"e-10", "e-1260", "ops-1"}},
+		"a type and a source": {func(tx storage.Tx) ([]domain.AcceptedEvent, error) {
+			return tx.QueryEvents(storage.EventQuery{Type: "acme.thing.changed", Source: "acme/two", Limit: 10})
+		}, []domain.ID{"e-2000"}},
 		"a scope": {func(tx storage.Tx) ([]domain.AcceptedEvent, error) { return tx.ScopeEvents([]domain.ID{"ops"}, 0, 0) }, []domain.ID{"ops-1"}},
 		"a type in a scope": {func(tx storage.Tx) ([]domain.AcceptedEvent, error) {
 			return tx.TypeEvents("acme.thing.closed", []domain.ID{"ops"}, 0, 0)

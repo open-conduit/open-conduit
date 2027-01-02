@@ -765,12 +765,13 @@ type StateSequenceResult struct {
 // those owning one that begins with it. A host that predates a field ignores it and lists more, never less, so a reader keeps
 // only what its query matches (storage.SelectWorks).
 //
-// state.events takes Correlation, Type and Scopes, which narrow each other:
-// the Events carrying a key, of a type, and accepted into one of these
-// scopes. A scope that isn't the extension's own selects nothing, and nor
-// does an empty list: only nil asks for every scope it has. A host that
-// predates one of these ignores it and sends more, so here too a reader keeps
-// only what it asked for (storage.EventQuery.Matches).
+// state.events takes Correlation, Type, Source and Scopes, which narrow each
+// other: the Events carrying a key, of a type, of a source (the Event's own,
+// whatever its key's), and accepted into one of these scopes. A scope that
+// isn't the extension's own selects nothing, and nor does an empty list: only
+// nil asks for every scope it has. A host that predates one of these ignores
+// it and sends more, so here too a reader keeps only what it asked for
+// (storage.EventQuery.Matches).
 //
 // With Paged, state.events and state.work_events answer an EventsPage and
 // state.works a WorksPage: at most Limit rows (zero is as many as a page

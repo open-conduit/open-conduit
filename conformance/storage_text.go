@@ -125,6 +125,10 @@ func identifierText(s storage.Store) error {
 				e, err := tx.QueryEvents(storage.EventQuery{Key: bad.text})
 				return empty(len(e), err)
 			}},
+			{"an event query by source", func(tx storage.Tx) error {
+				e, err := tx.QueryEvents(storage.EventQuery{Source: bad.text})
+				return empty(len(e), err)
+			}},
 			{"an event query by scope", func(tx storage.Tx) error {
 				e, err := tx.QueryEvents(storage.EventQuery{Within: []domain.ID{badID}})
 				return empty(len(e), err)

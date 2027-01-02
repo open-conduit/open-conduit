@@ -2434,16 +2434,17 @@ func correlationEvents(s storage.Store) error {
 
 // keyedEvents are the Events a query selects among, for both the live log
 // and the archive: one subject's keys under two sources, one of them nested,
-// and the keys a prefix match or a collation would mistake for them.
+// and the keys a prefix match or a collation would mistake for them. Three come
+// from a source of their own.
 var keyedEvents = []keyedEvent{
-	{"opened", "test.keys", "issue/12", "test.wanted", "", "work", "scope"},
-	{"longer", "test.keys", "issue/120", "test.wanted", "", "", "scope"},
-	{"sibling", "test.keys", "issue/12-draft", "test.wanted", "", "", "scope"},
-	{"none", "", "", "test.wanted", "work", "", "scope"},
-	{"reopened", "test.keys", "issue/12/generation/2", "test.wanted", "", "", "scope"},
-	{"elsewhere", "test.others", "issue/12", "test.wanted", "", "", "other"},
-	{"digit", "test.keys", "issue/12:1", "test.wanted", "", "", "scope"},
-	{"unrecorded", "test.keys", "issue/12", "test.changed", "", "", ""},
+	{"opened", "test.keys", "issue/12", "test.wanted", "", "work", "scope", "test"},
+	{"longer", "test.keys", "issue/120", "test.wanted", "", "", "scope", "test"},
+	{"sibling", "test.keys", "issue/12-draft", "test.wanted", "", "", "scope", "test"},
+	{"none", "", "", "test.wanted", "work", "", "scope", "test.away"},
+	{"reopened", "test.keys", "issue/12/generation/2", "test.wanted", "", "", "scope", "test.away"},
+	{"elsewhere", "test.others", "issue/12", "test.wanted", "", "", "other", "test.away"},
+	{"digit", "test.keys", "issue/12:1", "test.wanted", "", "", "scope", "test"},
+	{"unrecorded", "test.keys", "issue/12", "test.changed", "", "", "", "test"},
 }
 
 // keyedEvent is an Event with the key, type, Work and scope a query selects
@@ -2454,11 +2455,12 @@ type keyedEvent struct {
 	// named is the Work the Event names, and routed the one it went to.
 	named, routed domain.ID
 	scope         domain.ID
+	from          string
 }
 
 func (k keyedEvent) event(now time.Time) domain.Event {
 	e := event(k.id, now)
-	e.Type, e.WorkID = k.kind, k.named
+	e.Type, e.WorkID, e.Source = k.kind, k.named, k.from
 	if k.source != "" {
 		e.CorrelationKey = &domain.CorrelationKey{Source: k.source, ExternalID: k.key}
 	}
@@ -2492,6 +2494,13 @@ func eventQueryCases(seq map[domain.ID]uint64) []struct {
 		{storage.EventQuery{Type: "test.wanted", Within: []domain.ID{"other"}}, "elsewhere", "of a type in a scope"},
 		{storage.EventQuery{Type: "test.wanted", Newest: true, Limit: 2}, "digit elsewhere", "of a type, its newest two"},
 		{storage.EventQuery{Within: []domain.ID{"other", ""}, After: seq["opened"], Newest: true}, "unrecorded elsewhere", "in a scope and the unrecorded, newest first"},
+		{storage.EventQuery{Source: "test.away"}, "none reopened elsewhere", "of a source, whatever its keys'"},
+		{storage.EventQuery{Source: "test.keys"}, "", "of a source only keys name"},
+		{storage.EventQuery{Source: "test.away", Type: "test.wanted", Limit: 1, After: seq["none"]}, "reopened", "of a source and a type, the page after a cursor"},
+		{storage.EventQuery{Source: "test", Type: "test.wanted", Limit: 2, After: seq["sibling"]}, "digit", "of a source and a type, past the others'"},
+		{storage.EventQuery{Source: "test.away", Newest: true, Limit: 2, Before: seq["unrecorded"]}, "elsewhere reopened", "of a source, its newest two before a cursor"},
+		{storage.EventQuery{Source: "test.away", Type: "test.wanted", Within: []domain.ID{"scope"}}, "none reopened", "of a source and a type in a scope"},
+		{storage.EventQuery{Source: "test.away", Key: "issue/12", Newest: true}, "elsewhere reopened", "of a source and a key, newest first"},
 		{storage.EventQuery{After: seq["none"], Before: seq["digit"]}, "reopened elsewhere", "between two sequences"},
 		{storage.EventQuery{After: seq["none"], Newest: true, Limit: 3}, "unrecorded digit elsewhere", "the newest three"},
 		{storage.EventQuery{Key: "issue/12", Within: []domain.ID{}}, "", "in no scope"},

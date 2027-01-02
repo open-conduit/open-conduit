@@ -638,6 +638,7 @@ The extension never supplies that identity.
 - **`state.events`** filters by scope before it applies its limit, so the Events of other scopes never make a page short.
   Each event that it and `state.event` return carries `scope_id`, the scope it was accepted into.
   `correlation` (`{source, external_id}`), `type` and `scopes` narrow it to the Events carrying that key, of that type and accepted into one of those scopes, at the cost of those rather than of the log.
+  `source` narrows any of these to the Events whose own source it is, and the host sends no others.
   A scope that isn't the extension's own selects nothing.
   A host that predates a field ignores it and sends more, so keep only what you asked for.
 - **`state.work_events`** (`id` the Work, with `after` and `limit` as for `state.events`) is one Work's Events, those naming it and those routed to it, filtered by scope the same way.

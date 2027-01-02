@@ -2949,6 +2949,7 @@ export class TestHost {
                     this.#scopes.has(e.scopeId) &&
                     (method === "state.events"
                       ? (!p.type || e.accepted.event.type === p.type) &&
+                        (!p.source || e.accepted.event.source === p.source) &&
                         (!p.scopes || p.scopes.includes(e.scopeId)) &&
                         (!p.correlation ||
                           (e.accepted.event.correlation_key?.source ===

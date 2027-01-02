@@ -56,6 +56,7 @@ func olderHost(handle jsonrpc.Handler) jsonrpc.Handler {
 		if json.Unmarshal(raw, &p) == nil && method == "state.events" {
 			delete(p, "correlation")
 			delete(p, "type")
+			delete(p, "source")
 			delete(p, "scopes")
 			delete(p, "paged")
 			raw, _ = json.Marshal(p)
@@ -77,6 +78,9 @@ func TestSDKStoreEventReadsCostWhatTheyReturn(t *testing.T) {
 			ev := domain.Event{ID: domain.ID(id), Type: typ, Source: "test", DeliveryID: id, OccurredAt: g.Now, ReceivedAt: g.Now}
 			if typ == "test.wanted" {
 				ev.CorrelationKey = &key
+			}
+			if id == "unrelated-2000" {
+				ev.Source = "test.away"
 			}
 			_, _, err := runtime.AcceptInTx(tx, scope, ev)
 			if err != nil || work == "" {
@@ -139,6 +143,8 @@ func TestSDKStoreEventReadsCostWhatTheyReturn(t *testing.T) {
 		{"CorrelationEvents", "", func(tx storage.Tx) (events, error) { return tx.CorrelationEvents(key, 0, 0) }, []string{"first", "small", "last"}},
 		{"QueryEvents", "by type", query(storage.EventQuery{Type: "test.wanted"}), []string{"first", "small", "last"}},
 		{"QueryEvents", "by type, newest first", query(storage.EventQuery{Type: "test.wanted", Newest: true}), []string{"last", "small", "first"}},
+		{"QueryEvents", "by source", query(storage.EventQuery{Source: "test.away"}), []string{"unrelated-2000"}},
+		{"QueryEvents", "by type and source", query(storage.EventQuery{Type: "test.unrelated", Source: "test.away", Limit: 200}), []string{"unrelated-2000"}},
 		{"QueryEvents", "in a scope", query(storage.EventQuery{Within: []domain.ID{small}}), []string{"small"}},
 		{"QueryEvents", "before a sequence", query(storage.EventQuery{Within: own, Before: 5}), []string{"first", "note"}},
 		{"QueryEvents", "limit", query(storage.EventQuery{Limit: 1}), []string{"first"}},
@@ -225,6 +231,10 @@ func TestSDKStoreEventReadsCostWhatTheyReturn(t *testing.T) {
 		{"a type in another extension's scope", protocol.StateParams{Type: "test.wanted", Scopes: []string{"other-scope", ""}}, 0},
 		{"a key in another extension's scope", protocol.StateParams{Correlation: &protocol.Key{Source: key.Source, ExternalID: key.ExternalID}, Scopes: []string{"other-scope"}}, 0},
 		{"a key and a type", protocol.StateParams{Correlation: &protocol.Key{Source: key.Source, ExternalID: key.ExternalID}, Type: "test.note"}, 0},
+		{"a source", protocol.StateParams{Source: "test.away"}, 1},
+		{"a type and another's source", protocol.StateParams{Type: "test.wanted", Source: "test.away"}, 0},
+		{"a key and another's source", protocol.StateParams{Correlation: &protocol.Key{Source: key.Source, ExternalID: key.ExternalID}, Source: "test.away"}, 0},
+		{"a source in another extension's scope", protocol.StateParams{Source: "test", Scopes: []string{"other-scope"}}, 0},
 		{"no scopes", protocol.StateParams{Scopes: []string{}}, 0},
 	} {
 		n, counted := 0, svc.EventsSent()

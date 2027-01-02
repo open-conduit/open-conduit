@@ -109,9 +109,11 @@ func TestUnroutedReadsSearchIndexes(t *testing.T) {
 		}
 	}
 	for _, newest := range []bool{false, true} {
-		q, args := liveEventFields.query("record", storage.EventQuery{Type: domain.TypeExecutionUsage, Within: []domain.ID{"a", ""}, Newest: newest, Limit: 200})
-		if p := plan(q, args); !strings.HasPrefix(p, "SEARCH events USING INDEX events_type (<expr>=? AND sequence>? AND sequence<?)") || strings.Contains(p, "TEMP B-TREE") {
-			t.Errorf("the event query of a type, newest %v: %s", newest, p)
+		for _, source := range []string{"", "github"} { // which no index leads with in order of sequence
+			q, args := liveEventFields.query("record", storage.EventQuery{Type: domain.TypeExecutionUsage, Source: source, Within: []domain.ID{"a", ""}, Newest: newest, Limit: 200})
+			if p := plan(q, args); !strings.HasPrefix(p, "SEARCH events USING INDEX events_type (<expr>=? AND sequence>? AND sequence<?)") || strings.Contains(p, "TEMP B-TREE") {
+				t.Errorf("the event query of a type and source %q, newest %v: %s", source, newest, p)
+			}
 		}
 	}
 	keys := []domain.CorrelationKey{{Source: "github", ExternalID: "1"}, {Source: "slack", ExternalID: "2"}}

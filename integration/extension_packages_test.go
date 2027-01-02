@@ -1182,6 +1182,12 @@ func (t countingTx) TypeEvents(eventType string, scopes []domain.ID, after uint6
 	return out, err
 }
 
+func (t countingTx) QueryEvents(q storage.EventQuery) ([]domain.AcceptedEvent, error) {
+	out, err := t.Tx.QueryEvents(q)
+	*t.read += len(out)
+	return out, err
+}
+
 func (t countingTx) WorkEvents(work domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
 	out, err := t.Tx.WorkEvents(work, after, limit)
 	*t.read += len(out)

@@ -167,6 +167,9 @@ func (a weakenedArchive) QueryEvents(ctx context.Context, q storage.EventQuery) 
 	if a.mode == "oldest" {
 		q.Newest = false
 	}
+	if a.mode == "source" {
+		q.Source = ""
+	}
 	out, err := a.EventArchive.QueryEvents(ctx, q)
 	if a.mode == "oldest" && newest {
 		slices.Reverse(out)
@@ -186,6 +189,7 @@ func TestWeakenedEventArchivesAreRejected(t *testing.T) {
 		{"type", "scope_and_type_reads_select_by_the_record", "type events"},
 		{"correlation", "correlation_events_select_by_the_key", "correlation events"},
 		{"oldest", "event_queries_select_order_and_page", "its newest two"},
+		{"source", "event_queries_select_order_and_page", "of a source"},
 		{"forgets", "records_survive_reopen", "records after reopen"},
 		{"erase", "an_erased_record_keeps_its_place_and_loses_its_words", "the erased record put again"},
 		{"unowned", "a_claimed_archive_refuses_another_installation", "want ErrOwnedElsewhere"},

@@ -1183,7 +1183,8 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			// one, so a page costs the extension's own events, not the log.
 			// With a correlation or a type, that key's or type's events from
 			// its index instead, kept to the same scopes. Scopes narrows the
-			// allowed ones and never adds to them.
+			// allowed ones and never adds to them, and a source narrows any
+			// of these.
 			within := allowed
 			if p.Scopes != nil {
 				within = map[domain.ID]bool{}
@@ -1202,11 +1203,13 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 				scopes = append(scopes, id)
 			}
 			out, err = eventsAnswer(p, scopedEvents(tx, func(e domain.Event, scope domain.ID) bool {
-				return within[scope] && (p.Type == "" || e.Type == p.Type)
+				return within[scope] && (p.Type == "" || e.Type == p.Type) && (p.Source == "" || e.Source == p.Source)
 			}, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
 				switch k := p.Correlation; {
 				case k != nil:
 					return s.deps.History.CorrelationEvents(ctx, tx, domain.CorrelationKey{Source: k.Source, ExternalID: k.ExternalID}, after, limit)
+				case p.Source != "":
+					return s.deps.History.QueryEvents(ctx, tx, storage.EventQuery{Type: p.Type, Source: p.Source, Within: scopes, After: after, Limit: limit})
 				case p.Type != "":
 					return s.deps.History.TypeEvents(ctx, tx, p.Type, scopes, after, limit)
 				}
