@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/extensions/email/emailtest"
+	"github.com/open-conduit/open-conduit/protocol"
 )
 
 // An entry's read list keeps each binding to the mail of the addresses it
@@ -112,6 +114,24 @@ func TestReadListConfig(t *testing.T) {
 		err := ValidateExtension(json.RawMessage(`{"namespace": "email/x", "scope": "desk", "addresses": ["a@x.example"], "admit": {"authors": ["*"]}, "read": `+read+`}`), nil)
 		if (err == nil) != ok {
 			t.Errorf("read %s: %v, want ok %v", read, err, ok)
+		}
+	}
+}
+
+// The entry type tells config check every binding an entry names, so that one
+// its scope doesn't have is refused.
+func TestAnEntryNamesItsBindings(t *testing.T) {
+	t.Parallel()
+	types := New().Types()
+	i := slices.IndexFunc(types, func(c inproc.ConfigType) bool { return c.Kind == protocol.ValidateExtension })
+	for extra, want := range map[string][]string{
+		"": nil,
+		`, "send": [{"binding": "report", "to": ["b@x.example"]}], "read": [{"binding": "sales"}, {"binding": "report"}]`: {"report", "sales"},
+		`, "send": "nonsense"`: nil,
+	} {
+		raw := json.RawMessage(`{"namespace": "email/x", "scope": "desk", "addresses": ["a@x.example"], "admit": {"authors": ["*"]}` + extra + `}`)
+		if got := types[i].Bindings(raw); !slices.Equal(got, want) {
+			t.Errorf("%s names %v, want %v", extra, got, want)
 		}
 	}
 }

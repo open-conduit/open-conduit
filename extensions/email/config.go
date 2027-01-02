@@ -602,6 +602,18 @@ func ValidateExtension(data json.RawMessage, _ []string) error {
 	return err
 }
 
+// entryBindings are the bindings an entry names, each once: those that may
+// write first or read its mail (inproc.ConfigType.Bindings).
+func entryBindings(data json.RawMessage) []string {
+	s, err := ParseExtension(data)
+	if err != nil {
+		return nil
+	}
+	names := slices.Concat(slices.Collect(maps.Keys(s.Send)), slices.Collect(maps.Keys(s.Read)))
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // RouteConfig is an `email` route's config.
 type RouteConfig struct {
 	// Addresses narrows the route to conversations begun with a message to
