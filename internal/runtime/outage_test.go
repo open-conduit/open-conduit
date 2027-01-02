@@ -524,6 +524,146 @@ func outageOfAWorkspacesHost(t *testing.T, returned bool) {
 	})
 }
 
+// engineContainers is a container binding whose engine may not answer.
+type engineContainers struct {
+	pinningContainers
+	err func() error
+}
+
+func (b engineContainers) Launch(ctx context.Context, n extension.SandboxNeeds, l extension.SandboxLaunch) (extension.SandboxPlan, error) {
+	if err := b.err(); err != nil {
+		return extension.SandboxPlan{}, err
+	}
+	return b.pinningContainers.Launch(ctx, n, l)
+}
+
+// A launch whose container provider found its engine not answering is an outage
+// of that engine (#2072), whenever it was asked and whatever the executor made
+// of it. It spends no retry, and the first launch to get its container lets the
+// rest go. A workspace made meanwhile says nothing of the engine.
+func TestOutageOfAContainerEngine(t *testing.T) {
+	for _, met := range []string{"launch", "launch, returned from Run", "placing", "binding"} {
+		t.Run(met, func(t *testing.T) { outageOfAContainerEngine(t, met) })
+	}
+}
+
+func outageOfAContainerEngine(t *testing.T, met string) {
+	r := newOutageRig(t)
+	away := error(&extension.OutageError{Service: "Docker", Reason: "no answer within 30s", Provider: "docker"})
+	refusal := away
+	at := func(when string) error {
+		if met == when {
+			return refusal
+		}
+		return nil
+	}
+	r.e.OnRun = func(ctx context.Context, req extension.RunRequest) (extension.RunHandle, error) {
+		if err := req.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)}); err != nil {
+			return nil, err
+		}
+		_, err := req.Context.Resources.Acquire(ctx, extension.ResourceRequest{})
+		if err == nil {
+			_, err = req.Context.Container.Launch(ctx, extension.SandboxNeeds{}, extension.SandboxLaunch{Argv: []string{"x"}})
+		}
+		out := domain.Outcome{Kind: domain.OutcomeHandoff}
+		if err != nil {
+			if met == "launch, returned from Run" {
+				return nil, fmt.Errorf("no container: %w", err)
+			}
+			out = domain.Outcome{Kind: domain.OutcomeFailed, Summary: err.Error()}
+		}
+		return &schedulerHandle{Result: extension.Result{Outcome: out}}, nil
+	}
+	r.options.Resources = func(context.Context, runtime.AttemptState) (extension.ResourceBroker, error) {
+		return refusingBroker{func() error { return at("placing") }}, nil
+	}
+	r.options.Container = func(_ context.Context, _ runtime.AttemptState, resources extension.ResourceBroker, _ map[string]string, pin func(extension.ContainerPin) error) (runtime.ContainerBinding, error) {
+		if err := at("binding"); err != nil {
+			return runtime.ContainerBinding{}, err
+		}
+		launch := func() error { return errors.Join(at("launch"), at("launch, returned from Run")) }
+		return runtime.ContainerBinding{Broker: engineContainers{pinningContainers{pin}, launch}, Resources: resources, Settle: func(r extension.Result) extension.Result { return r }}, nil
+	}
+	r.restart()
+	run := func(w domain.ID) {
+		t.Helper()
+		if refusal == nil || met == "launch" || met == "placing" {
+			r.run(w)
+		} else if _, err := r.s.Start(context.Background(), w); err == nil {
+			t.Fatalf("%s started", w)
+		}
+	}
+	works := []domain.ID{r.work("one", "fixture"), r.work("two", "key"), r.work("three", "key")}
+	for _, w := range works {
+		run(w)
+		if h := r.away(w); h.Outage.Service != "Docker" || h.Outage.AccountID != "" || !strings.HasPrefix(h.Reason, "Waiting for Docker to answer. Next try at ") {
+			t.Fatalf("hold %q %+v, want one for the engine", h.Reason, h.Outage)
+		}
+	}
+	// One at a time tries. The first finds it still away, having made its
+	// workspace, which leaves the others held.
+	r.after(time.Minute)
+	first := r.tried(works...)
+	run(first)
+	for _, w := range works {
+		r.away(w)
+	}
+	refusal = nil
+	r.after(5 * time.Minute)
+	second := r.tried(works...)
+	if second == "" || second == first {
+		t.Fatalf("tried %q after %q", second, first)
+	}
+	r.run(second)
+	for _, w := range works {
+		r.free(w)
+		if w != second {
+			r.run(w)
+		}
+	}
+	r.noTrace()
+
+	// Any other refusal is the failure it was.
+	if met == "binding" {
+		return
+	}
+	refusal = fmt.Errorf("%w: the gateway image is missing", extension.ErrSandboxUnavailable)
+	refused := r.work("refused", "key")
+	run(refused)
+	r.free(refused)
+	r.read(func(tx storage.Tx) error {
+		if s, failed, err := runtime.RetryStateInTx(tx, refused); err != nil || !failed || s.FailureCount != 1 {
+			t.Fatalf("retry %+v (%v), want one spent", s, err)
+		}
+		return nil
+	})
+}
+
+// A launch tried again within its run is judged by its last try: one that the
+// engine answered, and that was refused, is a failure.
+func TestOutageOfAnEngineThatAnswersTheNextLaunch(t *testing.T) {
+	r := newOutageRig(t)
+	answers := []error{&extension.OutageError{Service: "Docker", Provider: "docker"}, extension.ErrSandboxUnavailable}
+	r.e.OnRun = func(ctx context.Context, req extension.RunRequest) (extension.RunHandle, error) {
+		if err := req.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)}); err != nil {
+			return nil, err
+		}
+		for range 2 {
+			_, _ = req.Context.Container.Launch(ctx, extension.SandboxNeeds{}, extension.SandboxLaunch{Argv: []string{"x"}})
+		}
+		return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "no container"}}}, nil
+	}
+	r.options.Container = func(_ context.Context, _ runtime.AttemptState, resources extension.ResourceBroker, _ map[string]string, pin func(extension.ContainerPin) error) (runtime.ContainerBinding, error) {
+		launch := func() (err error) { err, answers = answers[0], answers[1:]; return err }
+		return runtime.ContainerBinding{Broker: engineContainers{pinningContainers{pin}, launch}, Resources: resources, Settle: func(r extension.Result) extension.Result { return r }}, nil
+	}
+	r.restart()
+	work := r.work("refused", "key")
+	r.run(work)
+	r.free(work)
+	r.noTrace()
+}
+
 // An executor that can't tell its account has the outage kept for the Work that
 // met it alone. A turn that declared how it ends ends that way.
 func TestOutageWithNoAccountIsTheWorksOwn(t *testing.T) {

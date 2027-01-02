@@ -241,6 +241,12 @@ const MaxContainerRecord = 64 << 10
 //     being removed, is not an error: only Inspect or List says it is gone.
 //
 // A failure of any but Plan and Create says why as ErrContainerFailed.
+//
+// When the engine the containers run on can't be reached or doesn't answer in
+// time, any of them fails with an OutageError that names it, which the error may
+// wrap: a launch it stops is held until the engine answers, and spends no retry.
+// An engine that refused what it was asked, or one that is set up wrong, has
+// answered.
 type ContainerProvider interface {
 	Plan(ctx context.Context, owner ResourceOwner, policy ContainerPolicy, needs SandboxNeeds, launch SandboxLaunch) (ContainerPlan, error)
 	Create(ctx context.Context, plan ContainerPlan, labels map[string]string) (ContainerCreated, error)
@@ -351,7 +357,7 @@ func CollectContainer(ctx context.Context, p ContainerProvider, ref ContainerRef
 		return nil
 	}
 	if err := p.(ContainerCollector).Collect(ctx, ref); err != nil {
-		return fmt.Errorf("%w: %s: %v", ErrContainerUncollected, ref.ID, err)
+		return fmt.Errorf("%w: %s: %w", ErrContainerUncollected, ref.ID, outageOrText(err))
 	}
 	return nil
 }
@@ -684,13 +690,17 @@ func ParseMemory(s string) (int64, error) {
 }
 
 // ContainerReason is the structured failure reason for a Launch error:
-// container_running, no_capacity, sandbox_denied or sandbox_unavailable.
+// container_running, no_capacity, provider_unavailable (ReasonOutage),
+// sandbox_denied or sandbox_unavailable.
 func ContainerReason(err error) string {
 	if errors.Is(err, ErrContainerRunning) {
 		return "container_running"
 	}
 	if errors.Is(err, ErrNoCapacity) {
 		return "no_capacity"
+	}
+	if errors.Is(err, ErrOutage) {
+		return ReasonOutage
 	}
 	return SandboxReason(err)
 }

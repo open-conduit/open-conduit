@@ -286,6 +286,40 @@ func CheckContainerCapacity(f CapacityFixture) error {
 	return p.Remove(ctx, created.Ref)
 }
 
+// ContainerOutageFixture is a container provider to check whose engine can be
+// taken away. Down has the engine stop answering and Up has it answer again.
+// Ref names a container of the provider's, which needn't exist.
+type ContainerOutageFixture struct {
+	Provider extension.ContainerProvider
+	Ref      extension.ContainerRef
+	Down, Up func()
+}
+
+// CheckContainerOutage checks what a host relies on to hold Work while an
+// engine is away (#2072): a listing and an inspection fail with an
+// extension.OutageError that names the engine, the same one each time, never
+// with an empty list or a container that is gone, and succeed once the engine
+// answers.
+func CheckContainerOutage(f ContainerOutageFixture) error {
+	ctx := context.Background()
+	p := f.Provider
+	f.Down()
+	_, listErr := p.List(ctx, extension.ResourceOwner{})
+	_, inspectErr := p.Inspect(ctx, f.Ref)
+	f.Up()
+	var listed, inspected *extension.OutageError
+	if !errors.As(listErr, &listed) || !extension.ValidService(listed.Service) {
+		return fmt.Errorf("list with the engine away: %v, want an OutageError that names it", listErr)
+	}
+	if !errors.As(inspectErr, &inspected) || inspected.Service != listed.Service {
+		return fmt.Errorf("inspect with the engine away: %v, want an OutageError of %s", inspectErr, listed.Service)
+	}
+	if _, err := p.List(ctx, extension.ResourceOwner{}); err != nil {
+		return fmt.Errorf("list once the engine answers: %v", err)
+	}
+	return nil
+}
+
 // InUseFixture is a container provider to check that says when its own
 // containers are why it has no room (extension.NoCapacityError.InUse), with a
 // launch it can plan. It must be full by the time the check has made Max

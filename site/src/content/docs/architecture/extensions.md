@@ -133,6 +133,7 @@ An executor's error may implement the optional `RetryHintProvider`, which return
   Never report what the agent's own commands and tool calls met.
   `RunRequest.Answered` tells core at the first answer that the service is back, so that other Work needn't wait for the turn to end.
 - A resource provider that failed because a service it needs didn't answer returns an `OutageError` naming that service, and core holds the Work until it does.
+  A container provider whose engine didn't answer does the same.
 - Any result can say in `Result.Plan` how much of the account's plan the provider told the turn is used, and when.
   Core keeps the latest reading for each account that the executor names, and shows it in `GET /v1/plan-usage`.
   Leave out what the provider didn't say, and never report it as 0%.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -438,6 +439,45 @@ func TestCheckContainerPlacer(t *testing.T) {
 		m := newMemPlacer()
 		if err := CheckContainerPlacer(fixture(broken(m), m)); err == nil {
 			t.Errorf("%s: the suite passed a placer that breaks the contract", name)
+		}
+	}
+}
+
+// memEngine is a provider whose engine can be away. It then fails with err, or
+// answers as if it held nothing when err is nil.
+type memEngine struct {
+	*memContainers
+	away bool
+	err  error
+}
+
+func (m *memEngine) List(ctx context.Context, o extension.ResourceOwner) ([]extension.ContainerState, error) {
+	if m.away {
+		return nil, m.err
+	}
+	return m.memContainers.List(ctx, o)
+}
+
+func (m *memEngine) Inspect(ctx context.Context, ref extension.ContainerRef) (extension.ContainerState, error) {
+	if m.away && m.err != nil {
+		return extension.ContainerState{}, m.err
+	}
+	return m.memContainers.Inspect(ctx, ref)
+}
+
+func TestCheckContainerOutage(t *testing.T) {
+	check := func(err error) error {
+		m := &memEngine{memContainers: &memContainers{containers: map[string]extension.ContainerState{}}, err: err}
+		return CheckContainerOutage(ContainerOutageFixture{Provider: m, Ref: extension.ContainerRef{ID: "mem/a"}, Down: func() { m.away = true }, Up: func() { m.away = false }})
+	}
+	if err := check(fmt.Errorf("%w: %w", extension.ErrContainerFailed, &extension.OutageError{Service: "mem", Reason: "no answer"})); err != nil {
+		t.Fatalf("a provider that keeps the contract fails: %v", err)
+	}
+	// Negative controls: a failure like any other, an outage of nobody knows
+	// what, and an empty answer.
+	for _, err := range []error{extension.ErrContainerFailed, &extension.OutageError{Reason: "no answer"}, nil} {
+		if check(err) == nil {
+			t.Errorf("the suite passed a provider that answers an outage with %v", err)
 		}
 	}
 }

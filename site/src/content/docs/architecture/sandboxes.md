@@ -930,6 +930,7 @@ The check also counts the containers (gateways among them, and how many have sto
 Reconcile removes those of ended and parked runs, so a count that grows run after run means that removal is failing, and the `containers` diagnostic says why.
 
 Any failure blocks the provider, on Docker Desktop as on anything else: a launch runs the same checks (a pass stands for ten minutes, or until doctor finds a problem) and is refused as `sandbox_unavailable` when one fails.
+A Docker that can't be reached, or gives no answer within 30 seconds, isn't a refusal: the Work is [held until it answers](../execution-scheduling/#outages).
 
 When those pass, the check runs each binding's version probe in its image, when the executor gives one (`claude --version`, `codex --version`, `agy --version`), with no network, a read-only root, no capabilities, the operator's uid and gid and a scratch `/tmp` as its home.
 It runs once for each context, image and probe, with the `PATH` the executor's launches get.

@@ -1044,7 +1044,7 @@ func (p *remoteContainer) Storing() bool { return p.store }
 func (p placingContainer) Place(ctx context.Context, owner extension.ResourceOwner, policy extension.ContainerPolicy, prefer string) (extension.Placement, error) {
 	var out protocol.Placement
 	if err := p.r.p.Call(ctx, "container_provider.place", protocol.ContainerProviderPlaceParams{Type: p.typ, Owner: protocol.FromOwner(owner), Config: protocol.FromPayload(policy.Config), Prefer: prefer}, &out); err != nil {
-		return extension.Placement{}, sandboxErr(err)
+		return extension.Placement{}, containerErr(err)
 	}
 	return out.Extension(), nil
 }
@@ -1093,7 +1093,7 @@ func (p forwardingContainer) DeliverForward(ctx context.Context, ref extension.C
 func (p forwardingContainer) Forward(ctx context.Context, config domain.Payload) (string, error) {
 	var out protocol.ContainerForward
 	if err := p.r.p.Call(ctx, "container_provider.forward", protocol.ContainerProviderForwardParams{Type: p.typ, Config: protocol.FromPayload(config)}, &out); err != nil {
-		return "", sandboxErr(err)
+		return "", containerErr(err)
 	}
 	return out.Address, nil
 }
@@ -1104,7 +1104,7 @@ func (p *remoteContainer) Plan(ctx context.Context, owner extension.ResourceOwne
 	var out protocol.ContainerPlan
 	err := p.r.p.Call(ctx, "container_provider.plan", protocol.ContainerProviderPlanParams{Type: p.typ, Owner: protocol.FromOwner(owner), Config: protocol.FromPayload(policy.Config), Paths: protocol.FromSandboxPaths(policy.Paths), Needs: protocol.FromSandboxNeeds(needs), Launch: protocol.FromSandboxLaunch(launch), Placement: policy.Placement}, &out)
 	if err != nil {
-		return extension.ContainerPlan{}, sandboxErr(err)
+		return extension.ContainerPlan{}, containerErr(err)
 	}
 	return out.Extension(), nil
 }
@@ -1112,7 +1112,7 @@ func (p *remoteContainer) Plan(ctx context.Context, owner extension.ResourceOwne
 func (p *remoteContainer) Create(ctx context.Context, plan extension.ContainerPlan, labels map[string]string) (extension.ContainerCreated, error) {
 	var out protocol.ContainerCreated
 	if err := p.r.p.Call(ctx, "container_provider.create", protocol.ContainerProviderCreateParams{Type: p.typ, Plan: protocol.FromContainerPlan(plan), Labels: labels}, &out); err != nil {
-		return extension.ContainerCreated{}, sandboxErr(err)
+		return extension.ContainerCreated{}, containerErr(err)
 	}
 	return out.Extension(), nil
 }
@@ -1224,6 +1224,15 @@ func sandboxErr(err error) error {
 		return err
 	}
 	return errors.Join(extension.ErrSandboxUnavailable, err)
+}
+
+// containerErr is sandboxErr for a container call, whose engine's outage stays
+// one, so that the host can wait for it.
+func containerErr(err error) error {
+	if errors.Is(err, extension.ErrOutage) {
+		return err
+	}
+	return sandboxErr(err)
 }
 
 func (p *remoteProvider) Acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {

@@ -35,7 +35,9 @@ import (
 //     extension.OutageError and the attempt then failed. It is kept per service
 //     the provider names. Whether other Work needs that service is only known
 //     by trying (a workspace that is already there needs nothing fetched), so
-//     only Work that met it waits.
+//     only Work that met it waits. A container provider's engine that didn't
+//     answer as the launch was placed, planned or created is the same (#2072),
+//     and ends once a launch gets its container.
 //
 // One Work at a time tries, so an outage doesn't start every Work at every
 // try: a minute after the outage was first met, then 5, 15 and every 30 minutes
@@ -109,11 +111,12 @@ type OutageHold struct {
 type serviceOutage struct {
 	Key     string `json:"key"`
 	Service string `json:"service"`
-	// Account says it is kept for an account, which a start asks about, and
-	// Resource for a service a resource provider named. It is for one Work
-	// when neither is set.
-	Account  bool `json:"account,omitempty"`
-	Resource bool `json:"resource,omitempty"`
+	// Account says it is kept for an account, which a start asks about,
+	// Resource for a service a resource provider named, and Container for a
+	// container provider's engine. It is for one Work when none is set.
+	Account   bool `json:"account,omitempty"`
+	Resource  bool `json:"resource,omitempty"`
+	Container bool `json:"container,omitempty"`
 	// Since is when it was first met, and Met when it last was.
 	Since time.Time `json:"since"`
 	Met   time.Time `json:"met"`
@@ -157,17 +160,23 @@ type OutageNotice struct {
 	Until     *time.Time `json:"until,omitempty"`
 }
 
-// MetOutage is the outage an attempt's launch met as it acquired its resource.
+// MetOutage is the outage an attempt's launch met as it acquired its resource
+// or, when Container is set, as it was given its container.
 type MetOutage struct {
-	Key     string `json:"key"`
-	Service string `json:"service"`
+	Key       string `json:"key"`
+	Service   string `json:"service"`
+	Container bool   `json:"container,omitempty"`
 }
 
 // The keys of the records: an account's, that of a service a resource provider
-// named, and that of one Work whose account can't be told.
+// named, that of a container provider's engine, and that of one Work whose
+// account can't be told.
 func accountOutage(executor, account string) string { return identity("account", executor, account) }
 func resourceOutage(service string) string          { return identity("resource", service) }
-func workOutage(work domain.ID) string              { return identity("work", string(work)) }
+func containerOutage(provider, service string) string {
+	return identity("container", provider, service)
+}
+func workOutage(work domain.ID) string { return identity("work", string(work)) }
 
 // attemptOutage is the record a turn of state's attempt is met or answered
 // under.
@@ -223,7 +232,7 @@ func meetOutageInTx(tx storage.Tx, now time.Time, met serviceOutage) (*serviceOu
 		if o != nil {
 			armed = o.Armed
 		}
-		o = &serviceOutage{Key: met.Key, Account: met.Account, Resource: met.Resource, Since: now, NextAt: now.Add(outageDelays[0]), Armed: armed}
+		o = &serviceOutage{Key: met.Key, Account: met.Account, Resource: met.Resource, Container: met.Container, Since: now, NextAt: now.Add(outageDelays[0]), Armed: armed}
 	case !now.Before(o.NextAt) && !o.over(now):
 		o.Failed++
 		o.NextAt = now.Add(outageDelays[min(o.Failed, len(outageDelays)-1)])
@@ -426,7 +435,7 @@ func (s *Scheduler) completeOutage(ctx context.Context, ref domain.LeaseRef, res
 		account := state.Account
 		this := serviceOutage{Key: attemptOutage(state), Account: account != nil}
 		if met != nil {
-			this, account = serviceOutage{Key: met.Key, Service: met.Service, Resource: true}, nil
+			this, account = serviceOutage{Key: met.Key, Service: met.Service, Resource: !met.Container, Container: met.Container}, nil
 		} else if this.Service = result.Outage.Service; this.Service == "" {
 			this.Service = state.Executor + "'s service"
 			if account != nil && account.Agent != "" {
@@ -642,54 +651,111 @@ func endOutageInTx(tx storage.Tx, now time.Time, key string) error {
 	return tx.Delete(outageNamespace, key)
 }
 
-// watchedResources tells the scheduler which service a launch's acquisition
-// found not answering, and that one it was let past an outage of did.
-type watchedResources struct {
-	extension.ResourceBroker
+// launchWatch keeps, for one launch, which service its resource provider or its
+// container provider found not answering, and ends the outage its start was let
+// past once that service did.
+type launchWatch struct {
 	s     *Scheduler
 	lease domain.LeaseRef
-	// past is the outage the start was let past, and met says whether the
-	// attempt's state names one.
+	// past is the outage the start was let past, and met the one the attempt's
+	// state names, nil for none.
 	past string
-	met  *atomic.Bool
+	met  atomic.Pointer[MetOutage]
 }
 
-func (r watchedResources) Acquire(ctx context.Context, req extension.ResourceRequest) (extension.Resource, error) {
-	res, err := r.ResourceBroker.Acquire(ctx, req)
-	var outage *extension.OutageError
-	switch {
-	case errors.As(err, &outage) && extension.ValidService(outage.Service):
-		r.note(ctx, &MetOutage{Key: resourceOutage(outage.Service), Service: outage.Service})
-	case err == nil || errors.Is(err, extension.ErrResourceSetup):
-		if r.met.Load() {
-			r.note(ctx, nil)
-		}
-		if r.past != "" {
-			// Best effort: the next Work's try finds it out again.
-			_ = r.s.transact(ctx, &r.lease, func(tx storage.Tx) error {
-				o, err := outageInTx(tx, r.past)
-				if err != nil || o == nil || !o.Resource {
-					return err
-				}
-				return endOutageInTx(tx, r.s.now(), r.past)
-			})
-		}
+// outage notes err when it is an outage that names its service, and reports
+// whether it is.
+func (w *launchWatch) outage(ctx context.Context, err error) bool {
+	var o *extension.OutageError
+	if !errors.As(err, &o) || !extension.ValidService(o.Service) {
+		return false
 	}
-	return res, err
+	met := &MetOutage{Key: resourceOutage(o.Service), Service: o.Service}
+	if o.Provider != "" {
+		met.Key, met.Container = containerOutage(o.Provider, o.Service), true
+	}
+	w.note(ctx, met)
+	return true
+}
+
+// over forgets what the launch met of its resource provider, or of its
+// container provider, now that a later call went on without it.
+func (w *launchWatch) over(ctx context.Context, container bool) {
+	if met := w.met.Load(); met != nil && met.Container == container {
+		w.note(ctx, nil)
+	}
+}
+
+// answered ends the outage the start was let past, if it is one of that kind.
+func (w *launchWatch) answered(ctx context.Context, container bool) {
+	if w.past == "" {
+		return
+	}
+	// Best effort: the next Work's try finds it out again.
+	_ = w.s.transact(ctx, &w.lease, func(tx storage.Tx) error {
+		o, err := outageInTx(tx, w.past)
+		if err != nil || o == nil || container && !o.Container || !container && !o.Resource {
+			return err
+		}
+		return endOutageInTx(tx, w.s.now(), w.past)
+	})
 }
 
 // note records met in the attempt's state, for Complete, which may run in
 // another daemon. Without it the attempt fails as it did before outages were
 // told apart.
-func (r watchedResources) note(ctx context.Context, met *MetOutage) {
-	if err := r.s.transact(ctx, &r.lease, func(tx storage.Tx) error {
-		state, err := attemptState(tx, r.lease.ExecutionID)
+func (w *launchWatch) note(ctx context.Context, met *MetOutage) {
+	if err := w.s.transact(ctx, &w.lease, func(tx storage.Tx) error {
+		state, err := attemptState(tx, w.lease.ExecutionID)
 		if err != nil {
 			return err
 		}
 		state.MetOutage = met
 		return putAttemptState(tx, state)
 	}); err == nil {
-		r.met.Store(met != nil)
+		w.met.Store(met)
 	}
+}
+
+// watchedResources tells a launch's watch how its acquisitions went. One that
+// places the launch first can meet its container provider's outage too.
+type watchedResources struct {
+	extension.ResourceBroker
+	watch *launchWatch
+}
+
+func (r watchedResources) Acquire(ctx context.Context, req extension.ResourceRequest) (extension.Resource, error) {
+	res, err := r.ResourceBroker.Acquire(ctx, req)
+	if !r.watch.outage(ctx, err) && (err == nil || errors.Is(err, extension.ErrResourceSetup)) {
+		r.watch.over(ctx, false)
+		r.watch.answered(ctx, false)
+	}
+	return res, err
+}
+
+// Lookup finds what is there already, so its success says nothing of the
+// service an acquisition needs.
+func (r watchedResources) Lookup(ctx context.Context, ref string) (extension.Resource, error) {
+	res, err := r.ResourceBroker.Lookup(ctx, ref)
+	r.watch.outage(ctx, err)
+	return res, err
+}
+
+// watchedContainer tells a launch's watch how it was given its container.
+type watchedContainer struct {
+	extension.ContainerBroker
+	watch *launchWatch
+}
+
+func (c watchedContainer) Launch(ctx context.Context, needs extension.SandboxNeeds, l extension.SandboxLaunch) (extension.SandboxPlan, error) {
+	plan, err := c.ContainerBroker.Launch(ctx, needs, l)
+	if c.watch.outage(ctx, err) {
+		return plan, err
+	}
+	// Whatever else refused this launch is what stopped it.
+	c.watch.over(ctx, true)
+	if err == nil {
+		c.watch.answered(ctx, true)
+	}
+	return plan, err
 }

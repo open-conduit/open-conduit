@@ -108,7 +108,7 @@ Anything else that ends the command fails the turn, and the result's `reason` sa
 | `signal` | A signal killed it. |
 | `invalid_config`, `start_failed` | No process ran. |
 | `workspace_setup_failed`, `workspace_unavailable`, `workspace_no_space` | The [workspace](../workspaces/) couldn't be used, and no process ran. |
-| `provider_unavailable` | The workspace's Git host didn't answer, and no process ran. The Work is [held until it does](../execution-scheduling/#outages). |
+| `provider_unavailable` | The workspace's Git host or the container's engine didn't answer, and no process ran. The Work is [held until it does](../execution-scheduling/#outages). |
 | `sandbox_denied`, `sandbox_unavailable`, `container_running` | The [sandbox or container](../sandboxes/) refused the launch, and no process ran. |
 
 - **Stopping covers the whole process group.**

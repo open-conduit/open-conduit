@@ -28,6 +28,9 @@ type Health struct {
 	// Daemon is the ID of the daemon the context reaches.
 	Daemon string
 	Items  []string
+	// err is what a failed check failed with, for a launch to tell an engine
+	// that didn't answer.
+	err error
 }
 
 // Health checks the context reaches a Docker daemon (and reports its ID),
@@ -106,7 +109,7 @@ func (p *Provider) assess(ctx context.Context, dctx, image, dir string, cached, 
 func (p *Provider) check(ctx context.Context, dctx, image, dir string, pull bool) Health {
 	out, err := p.docker(ctx, dctx, "info", "--format", "{{.ID}}|{{.ServerVersion}}|{{.OperatingSystem}}")
 	if err != nil {
-		return Health{Status: "fail", Code: "docker_unreachable", Detail: fmt.Sprintf("no Docker daemon on context %s: %v%s", dctx, err, p.envHint())}
+		return Health{Status: "fail", Code: "docker_unreachable", Detail: fmt.Sprintf("no Docker daemon on context %s: %v%s", dctx, err, p.envHint()), err: err}
 	}
 	parts := strings.SplitN(strings.TrimSpace(string(out)), "|", 3)
 	for len(parts) < 3 {
@@ -114,7 +117,7 @@ func (p *Provider) check(ctx context.Context, dctx, image, dir string, pull bool
 	}
 	id, version, system := parts[0], parts[1], parts[2]
 	if id == "" {
-		return Health{Status: "fail", Code: "docker_unreachable", Detail: "the daemon on context " + dctx + " reported no ID"}
+		return Health{Status: "fail", Code: "docker_unreachable", Detail: "the daemon on context " + dctx + " reported no ID", err: engineOutage(dctx, "docker info reported no daemon ID")}
 	}
 	h := Health{Status: "ok", Code: "ok", Daemon: id, Detail: fmt.Sprintf("Docker %s on context %s (%s), daemon %s", version, dctx, system, id)}
 	major, _ := strconv.Atoi(strings.SplitN(version, ".", 2)[0])
@@ -129,7 +132,7 @@ func (p *Provider) check(ctx context.Context, dctx, image, dir string, pull bool
 		return h
 	}
 	if err := p.sharedPath(ctx, dctx, image, dir); err != nil {
-		h.Status, h.Code, h.Detail = "fail", "shared_path_failed", fmt.Sprintf("context %s: %v", dctx, err)
+		h.Status, h.Code, h.Detail, h.err = "fail", "shared_path_failed", fmt.Sprintf("context %s: %v", dctx, err), err
 		return h
 	}
 	present := p.gatewayPresent
@@ -137,7 +140,7 @@ func (p *Provider) check(ctx context.Context, dctx, image, dir string, pull bool
 		present = p.ensureGateway
 	}
 	if code, err := present(ctx, dctx); err != nil {
-		h.Status, h.Code, h.Detail = "fail", code, fmt.Sprintf("context %s: %v", dctx, err)
+		h.Status, h.Code, h.Detail, h.err = "fail", code, fmt.Sprintf("context %s: %v", dctx, err), err
 		// A launch has had its pull by now, so only doctor's look warns. The
 		// preflight runs the image, which would make docker pull it.
 		var due pullDue
@@ -148,7 +151,7 @@ func (p *Provider) check(ctx context.Context, dctx, image, dir string, pull bool
 		return h
 	}
 	if code, err := p.Preflight(ctx, dctx); err != nil {
-		h.Status, h.Code, h.Detail = "fail", code, fmt.Sprintf("context %s: %v", dctx, err)
+		h.Status, h.Code, h.Detail, h.err = "fail", code, fmt.Sprintf("context %s: %v", dctx, err), err
 	}
 	return h
 }
@@ -171,6 +174,9 @@ func (p *Provider) gatewayPresent(ctx context.Context, dctx string) (string, err
 	}
 	if _, err := p.docker(ctx, dctx, "image", "inspect", "--format", "{{.Id}}", gw); err == nil {
 		return "", nil
+	} else if errors.Is(err, extension.ErrOutage) {
+		// That says nothing of the image, and no pull would get further.
+		return "docker_unreachable", err
 	}
 	var how string
 	switch {
@@ -299,7 +305,7 @@ func (p *Provider) Preflight(ctx context.Context, dctx string) (string, error) {
 	p.sweepPreflights(ctx, dctx)
 	labels := map[string]string{extension.ContainerLabelHost: p.o.Host, labelPreflight: strconv.FormatInt(p.o.Now().Unix(), 10)}
 	if err := p.createNetwork(ctx, dctx, networkArgs(name, labels, true)); err != nil {
-		return "preflight_failed", fmt.Errorf("could not make an internal network: %v", err)
+		return "preflight_failed", fmt.Errorf("could not make an internal network: %w", err)
 	}
 	cleanup := context.WithoutCancel(ctx)
 	defer func() { _, _ = p.docker(cleanup, dctx, "network", "rm", name) }()
@@ -350,11 +356,14 @@ func (p *Provider) Preflight(ctx context.Context, dctx string) (string, error) {
 		hard = append(hard, "--label", k+"="+labels[k])
 	}
 	if _, err := p.docker(ctx, dctx, append(append([]string{"run", "-d", "--name", name + "-gw", "--network-alias", GatewayAlias}, hard...), p.o.Gateway, "serve", "--listen", ":"+GatewayPort)...); err != nil {
-		return "preflight_failed", fmt.Errorf("could not start the gateway image: %v", err)
+		return "preflight_failed", fmt.Errorf("could not start the gateway image: %w", err)
 	}
 	defer func() { _ = p.removeContainer(cleanup, dctx, name+"-gw") }()
 	out, err = p.docker(ctx, dctx, append(append([]string{"run"}, hard...), p.o.Gateway, "probe", "--alias", GatewayAlias,
 		"--outside", "example.com", "--unreachable", strings.Join(targets, ","))...)
+	if errors.Is(err, extension.ErrOutage) {
+		return "docker_unreachable", err
+	}
 	if err != nil {
 		var fails []string
 		for _, line := range strings.Split(string(out), "\n") {
@@ -418,7 +427,7 @@ func (p *Provider) sharedPath(ctx context.Context, dctx, image, dir string) erro
 		"--user", fmt.Sprintf("%d:%d", p.o.UID, p.o.GID), "--mount", mountArg(Mount{Target: dir}),
 		"--entrypoint", "/bin/sh", image, "-c", `echo open-conduit > "$1"`, "probe", file)
 	if err != nil {
-		return fmt.Errorf("a container could not write the shared path %s: %v", dir, err)
+		return fmt.Errorf("a container could not write the shared path %s: %w", dir, err)
 	}
 	fi, err := os.Stat(file)
 	if err != nil {

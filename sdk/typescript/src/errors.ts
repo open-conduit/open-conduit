@@ -115,9 +115,9 @@ export class NoCapacityError extends ProtocolError {
 /**
  * A service a request depends on didn't answer (extension.OutageError): it
  * couldn't be reached, cut the connection off, or said the fault was its own (a
- * 5xx). Throw one from a resource provider's acquire. The host holds the Work
- * when its attempt fails, spends no retry and tries again until the service
- * answers. One that refused what it was asked has answered.
+ * 5xx). Throw one from a resource provider's acquire, or from any call of a
+ * container provider whose engine didn't answer. The host holds the Work when its
+ * attempt fails, spends no retry and tries again until the service answers. One that refused what it was asked has answered.
  *
  * service is what tells it from the provider's others and what a sentence calls
  * it, such as a Git host's name: Work that met the same one waits together. The

@@ -374,17 +374,18 @@ The host keeps an ID made from the credential with a key of its own, never the c
 
 ## Outages
 
-When a turn stops because its model provider didn't answer, or its workspace couldn't be made because the Git host didn't, nothing is wrong with the Work.
+When a turn stops because its model provider didn't answer, its workspace couldn't be made because the Git host didn't, or its container couldn't because the engine (Docker, say) didn't, nothing is wrong with the Work.
 The attempt spends no retry, its budget charge is returned and the Work is held with `hold.kind` `outage`.
 It carries on by itself once the service answers, in the same session.
 
-An outage is a connection that couldn't be made or was cut off, an HTTP `408` or any `5xx`.
-A service that refused what it was asked (a bad key, no credit, an unknown model, a repository or branch that isn't there) has answered, and the attempt fails as it always did.
+An outage is a connection that couldn't be made or was cut off, an HTTP `408` or any `5xx`, or a container engine that gave no answer in time.
+A service that refused what it was asked (a bad key, no credit, an unknown model, a repository or branch that isn't there, a Docker socket the daemon may not open) has answered, and the attempt fails as it always did.
 An agent whose own command or tool call met some other service's outage hasn't met one either, and its turn goes on.
 
-- **It is the account's, or the Git host's.**
+- **It is the account's, the Git host's or the engine's.**
   Other Work that signs in with the same account is held before it starts, and Work on any other runs.
   Whether Work needs a Git host is only known by trying, so each Work that needs it meets the outage once before it is held, and Work whose workspace is already there runs.
+  Each Work that runs in a container meets its engine's outage once in the same way.
 - **One Work at a time tries**, so an outage doesn't start a container for every Work at every try.
   The first try is a minute after the outage was met, then 5 and 15 minutes after the last, then every 30 minutes.
   The first answer releases everything else held for it.

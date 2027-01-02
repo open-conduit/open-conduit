@@ -48,6 +48,18 @@ func TestContainerFailureCrossesWithItsReason(t *testing.T) {
 	}
 }
 
+// An engine's outage crosses as one from whatever a provider wrapped it in, with
+// its name and the reason, so the host can wait for it.
+func TestContainerOutageCrossesTheWire(t *testing.T) {
+	for _, wrap := range []error{extension.ErrContainerFailed, extension.ErrSandboxUnavailable} {
+		e := protocol.Encode(fmt.Errorf("%w: %w", wrap, &extension.OutageError{Service: "Docker", Reason: "docker info: no answer"}))
+		var got *extension.OutageError
+		if !errors.As(protocol.DecodeError(*e), &got) || got.Service != "Docker" || got.Reason != "docker info: no answer" {
+			t.Errorf("in %v: crossed as %+v", wrap, e)
+		}
+	}
+}
+
 // What a workspace at a launch's site adds to the executor's surfaces
 // crosses the wire: the resource's site and the files read there, the
 // files an executor asks for, the plan's wrapper directory and the

@@ -153,6 +153,29 @@ func (c *BoundContainer) noCapacity(err error, locked bool) error {
 	return err
 }
 
+// outage is a provider's error as the OutageError it is or wraps, naming the
+// provider it came from, and nil when it is none. A reason that carries a
+// credential the provider resolved is refused, as noCapacity does.
+func (c *BoundContainer) outage(err error) error {
+	var met *OutageError
+	if !errors.As(err, &met) || !ValidService(met.Service) {
+		return nil
+	}
+	if denied := c.withheld("refusal", met.Service, met.Reason); denied != nil {
+		return denied
+	}
+	return &OutageError{Service: met.Service, Reason: met.Reason, Provider: c.b.Name}
+}
+
+// unavailable is err, which the provider failed what with, as the refusal of
+// the launch: its engine's outage, or ErrSandboxUnavailable.
+func (c *BoundContainer) unavailable(what string, err error) error {
+	if outage := c.outage(err); outage != nil {
+		return outage
+	}
+	return fmt.Errorf("%w: %s: %v", ErrSandboxUnavailable, what, err)
+}
+
 // Refusal is the provider's ErrNoCapacity refusal of this attempt's launch,
 // nil when there was none or a later launch of the attempt got a container:
 // a refusal means nothing was started.
@@ -293,6 +316,9 @@ func (c *BoundContainer) place(ctx context.Context, placer ContainerPlacer, pref
 		if errors.Is(err, ErrNoCapacity) {
 			return Placement{}, c.noCapacity(err, true)
 		}
+		if outage := c.outage(err); outage != nil {
+			return Placement{}, outage
+		}
 		if errors.Is(err, ErrSandboxUnavailable) || errors.Is(err, ErrSandboxDenied) {
 			return Placement{}, err
 		}
@@ -394,7 +420,7 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 	// and a listing that fails refuses the launch.
 	listed, err := b.Provider.List(ctx, b.Owner)
 	if err != nil {
-		return SandboxPlan{}, fmt.Errorf("%w: could not list the execution's containers: %v", ErrSandboxUnavailable, err)
+		return SandboxPlan{}, c.unavailable("could not list the execution's containers", err)
 	}
 	// An attach container left running (its terminal went away) is over
 	// once a segment launches, since the Work is no longer held; a live
@@ -414,6 +440,9 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 	// can't be collected is kept, and nothing launches beside it.
 	for _, st := range listed {
 		if err := RemoveContainer(ctx, b.Provider, st.Ref); err != nil {
+			if outage := c.outage(err); outage != nil {
+				return SandboxPlan{}, outage
+			}
 			return SandboxPlan{}, fmt.Errorf("%w: could not remove the stopped container %s: %w", ErrSandboxUnavailable, st.Ref.ID, err)
 		}
 	}
@@ -469,6 +498,9 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 	if errors.Is(err, ErrNoCapacity) {
 		return SandboxPlan{}, c.noCapacity(err, false)
 	}
+	if outage := c.outage(err); outage != nil {
+		return SandboxPlan{}, outage
+	}
 	if err != nil {
 		return SandboxPlan{}, err
 	}
@@ -508,7 +540,7 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 		return SandboxPlan{}, c.noCapacity(err, false)
 	}
 	if err != nil {
-		return SandboxPlan{}, fmt.Errorf("%w: could not create the container: %v", ErrSandboxUnavailable, err)
+		return SandboxPlan{}, c.unavailable("could not create the container", err)
 	}
 	if s := created.Size; s != nil && (s.CPUs <= 0 || s.MemoryBytes <= 0) {
 		abandon(created.Ref)
@@ -544,6 +576,9 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 	// material before its wrapper starts it.
 	if err := c.deliverForward(ctx, created.Ref); err != nil {
 		abandon(created.Ref)
+		if outage := c.outage(err); outage != nil {
+			return SandboxPlan{}, outage
+		}
 		return SandboxPlan{}, fmt.Errorf("%w: %v", ErrSandboxUnavailable, err)
 	}
 	// The pin names what the run sees, which a successor on another host
@@ -594,7 +629,7 @@ func (c *BoundContainer) collectWork(ctx context.Context) error {
 	}
 	listed, err := b.Provider.List(ctx, ResourceOwner{})
 	if err != nil {
-		return fmt.Errorf("%w: could not list the Work's containers: %v", ErrSandboxUnavailable, err)
+		return c.unavailable("could not list the Work's containers", err)
 	}
 	hosts := ContainerHosts{Host: b.Host, Former: b.FormerHosts}
 	for _, st := range listed {
@@ -603,6 +638,9 @@ func (c *BoundContainer) collectWork(ctx context.Context) error {
 			continue
 		}
 		if err := CollectContainer(ctx, b.Provider, st.Ref); err != nil {
+			if outage := c.outage(err); outage != nil {
+				return outage
+			}
 			return fmt.Errorf("%w: another run of the Work left %s uncollected: %w", ErrSandboxUnavailable, st.Ref.ID, err)
 		}
 	}
@@ -999,7 +1037,7 @@ func (c *BoundContainer) deliverForward(ctx context.Context, ref ContainerRef) e
 	err = b.Provider.(ContainerForwardDeliverer).DeliverForward(ctx, ref, m)
 	end(err)
 	if err != nil {
-		return fmt.Errorf("could not deliver the toolbelt forward to the run: %v", err)
+		return fmt.Errorf("could not deliver the toolbelt forward to the run: %w", outageOrText(err))
 	}
 	return nil
 }

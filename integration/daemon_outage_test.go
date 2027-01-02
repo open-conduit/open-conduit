@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -33,8 +34,9 @@ type outageService struct {
 	metByEach bool
 }
 
-// outageServices are one service for each executor that tells an outage, and a
-// Git host. Each answers 529 or 503 while it is down.
+// outageServices are one service for each executor that tells an outage, a Git
+// host and a container provider's engine. While it is down the engine gives no
+// answer, and each of the others a 529 or 503.
 var outageServices = map[string]func(t *testing.T, d *limitDrill) outageService{
 	"claude-code": func(t *testing.T, d *limitDrill) outageService {
 		return outageService{name: "Anthropic", binding: claudeBinding(d, "agent", "claude-plan", "CLAUDE_CODE_OAUTH_TOKEN"), down: func(down bool) {
@@ -104,6 +106,31 @@ var outageServices = map[string]func(t *testing.T, d *limitDrill) outageService{
 			"config":   map[string]any{"command": `test "$(cat a.txt)" = v2`},
 			"resource": map[string]any{"provider": "git", "config": map[string]any{"checkout": checkout, "mode": "fresh"}}}}
 	},
+	"a container engine": func(t *testing.T, d *limitDrill) outageService {
+		bin := filepath.Join(d.root, "onepool-extension")
+		if out, err := exec.Command("go", "build", "-o", bin, "./testdata/onepool").CombinedOutput(); err != nil {
+			t.Fatalf("build: %v\n%s", err, out)
+		}
+		assemble(t, filepath.Join(d.root, "extensions"), bin)
+		away := filepath.Join(d.state, "containers", "onepool", "away")
+		return outageService{name: "Onepool", metByEach: true, binding: map[string]any{"name": "agent", "executor": "shell", "requires": map[string]any{"toolbelt": "cli"}, "operations": []string{"read_context"}, "secret_names": []any{},
+			"config":    map[string]any{"command": "true"},
+			"container": map[string]any{"provider": "onepool", "config": map[string]any{"image": "example.test/pool@sha256:" + strings.Repeat("a", 64), "provider": map[string]any{"places": 3}}}},
+			down: func(down bool) {
+				if !down {
+					if err := os.Remove(away); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if err := os.MkdirAll(filepath.Dir(away), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(away, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}}
+	},
 }
 
 // outageAgy is a fake Antigravity CLI, signed in, that can't reach its provider
@@ -129,8 +156,8 @@ func claudeBinding(d *limitDrill, name, secret, variable string) map[string]any 
 			"env": map[string]string{"FAKE_DIR": d.root, "CLAUDE_CONFIG_DIR": filepath.Join(d.root, "claude-config")}}}
 }
 
-// TestOutageIsWaitedOut (#1681): a model provider or a Git host that doesn't
-// answer for over an hour, and then does. The three Work that need it are held,
+// TestOutageIsWaitedOut (#1681, #2072): a model provider, a Git host or a
+// container engine that doesn't answer for over an hour, and then does. The three Work that need it are held,
 // one tries at a time, on time though the daemon restarts, and all three finish
 // with no retry spent and nobody touching them. Work on another account runs all
 // the while.
