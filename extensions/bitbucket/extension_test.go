@@ -38,6 +38,8 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 	}
 	unconnected := at("eng", "broken", "bitbucket/broken", "")
 	unconnected.Connection = nil
+	moved := at("eng", "a", "bitbucket/a", "")
+	moved.Connection = &protocol.ConnectionEntry{ID: "other", Type: bitbucket.Type, Config: conn.Config, Secrets: conn.Secrets}
 	const public = "https://hooks.example.test"
 	// pass runs the webhooks task, which then sleeps until it is woken, and
 	// says how many webhooks it wrote.
@@ -59,6 +61,8 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 		{"two entries and one that can't register", []protocol.ConfigEntry{at("eng", "a", "bitbucket/a", ""), at("web", "b", "bitbucket/b", ""), unconnected}, "bitbucket/eng/a=bitbucket/a bitbucket/web/b=bitbucket/b", "/bitbucket/eng/a /bitbucket/web/b", "bitbucket_connection_required"},
 		{"moved to another scope", []protocol.ConfigEntry{at("eng", "a", "bitbucket/a", ""), at("ops", "b", "bitbucket/b", "")}, "bitbucket/eng/a=bitbucket/a bitbucket/ops/b=bitbucket/b", "/bitbucket/eng/a /bitbucket/ops/b", ""},
 		{"changed in place", []protocol.ConfigEntry{at("eng", "a", "bitbucket/a", `,"reconcile_seconds":60`), at("ops", "b", "bitbucket/b", "")}, "bitbucket/eng/a=bitbucket/a bitbucket/ops/b=bitbucket/b", "/bitbucket/eng/a /bitbucket/ops/b", "restart_required"},
+		{"changed back", []protocol.ConfigEntry{at("eng", "a", "bitbucket/a", ""), at("ops", "b", "bitbucket/b", "")}, "bitbucket/eng/a=bitbucket/a bitbucket/ops/b=bitbucket/b", "/bitbucket/eng/a /bitbucket/ops/b", ""},
+		{"given another connection", []protocol.ConfigEntry{moved, at("ops", "b", "bitbucket/b", "")}, "bitbucket/eng/a=bitbucket/a bitbucket/ops/b=bitbucket/b", "/bitbucket/eng/a /bitbucket/ops/b", "restart_required"},
 		{"one removed", []protocol.ConfigEntry{at("ops", "b", "bitbucket/b", "")}, "bitbucket/ops/b=bitbucket/b", "/bitbucket/eng/a /bitbucket/ops/b", ""},
 		{"every one removed", nil, "", "/bitbucket/eng/a /bitbucket/ops/b", ""},
 	} {
@@ -97,8 +101,8 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 	// A changed secret reaches the webhook on the next pass, and only then is
 	// it written again (#1495).
 	x.Configure(context.Background(), protocol.ConfigureParams{Entries: []protocol.ConfigEntry{at("ops", "b", "bitbucket/b", "")}, PublicURL: public})
-	if pass(); woken != 6 {
-		t.Fatalf("the webhooks task was woken %d times by 6 configures", woken)
+	if pass(); woken != 8 {
+		t.Fatalf("the webhooks task was woken %d times by 8 configures", woken)
 	}
 	if n := pass(); n != 0 {
 		t.Fatalf("a standing webhook was written %d times", n)

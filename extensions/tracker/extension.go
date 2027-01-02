@@ -62,13 +62,15 @@ func (e CodeError) Error() string { return string(e) }
 
 // source is one registered entry.
 type source struct {
-	name      string
-	scope     domain.ID
-	config    json.RawMessage
-	settings  Settings
-	service   Service
-	ingress   *Ingress
-	projector *Projector
+	name   string
+	scope  domain.ID
+	config json.RawMessage
+	// connection is the ID of the one the entry was registered with.
+	connection string
+	settings   Settings
+	service    Service
+	ingress    *Ingress
+	projector  *Projector
 	// projection is the last projection pass's code, and cause why the pass
 	// failed when that wasn't the tracker's answer (inproc.HostAnswer).
 	projection, cause string
@@ -238,7 +240,7 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 		prev, ok := x.sources[ns]
 		x.mu.Unlock()
 		if ok {
-			if string(prev.config) != string(e.Config) {
+			if string(prev.config) != string(e.Config) || e.Connection == nil || prev.connection != e.Connection.ID {
 				stale[ns] = true
 			}
 			continue
@@ -307,7 +309,7 @@ func (x *Extension) add(e protocol.ConfigEntry, ns string) error {
 	if err != nil {
 		return err
 	}
-	src := &source{name: x.entryName(e), scope: scope, config: append(json.RawMessage(nil), e.Config...),
+	src := &source{name: x.entryName(e), scope: scope, config: append(json.RawMessage(nil), e.Config...), connection: conn,
 		settings: settings, service: service, ingress: NewIngress(settings, service, x.now, IngressOptions{Store: x.h.Store}), projector: projector}
 	x.mu.Lock()
 	x.sources[ns] = src
