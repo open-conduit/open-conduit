@@ -180,10 +180,13 @@ func (g ScopeSpec) ScopeConfig() map[string]any {
 	}
 	authOps := append([]string{"emit"}, ops...)
 	requires := obj("toolbelt", "mcp", "inject", true, "resume", true, "workspace", g.Checkout != "")
+	config := obj("playbook", Playbook, "args", "{key}")
 	agent := obj("name", "agent", "executor", g.executor(), "connection", g.Connection, "requires", requires,
 		"operations", ops, "secret_names", []string{},
-		"config", obj("playbook", Playbook, "args", "{key}", "branch", "agent/{key}"))
+		"config", config)
 	if g.Checkout != "" {
+		// The branch is the workspace's.
+		config["branch"] = "agent/{key}"
 		agent["resource"] = obj("provider", "git", "config", obj("checkout", g.Checkout, "mode", "work"))
 	}
 	entry := obj("namespace", g.Namespace, "scope", g.Scope)
