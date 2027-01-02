@@ -52,7 +52,7 @@ func reviewConfig(cfg protocol.CheckConfig, scope protocol.CheckScope, w warn) {
 			w("entry %s: no sns route of the scope takes what its topics send, so an alarm is stored and starts nothing; add a route with the handler sns, or remove the entry", e.Name)
 		}
 		if !cfg.Webhooks {
-			w("entry %s: the daemon has no webhook listener, so no topic can send to it; set settings.webhooks, or start serve with --webhook-addr", e.Name)
+			w("entry %s: the config sets up no webhook listener, so unless serve is started with --webhook-addr no topic can send to it; set settings.webhooks", e.Name)
 		}
 	}
 }

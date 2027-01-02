@@ -108,7 +108,7 @@ func reviewConfig(cfg protocol.CheckConfig, scope protocol.CheckScope, w warn) {
 			w("entry %s: no webhook route of the scope takes these hooks, so what is sent to them is stored and starts nothing: %s; add a route with the handler webhook, name them in the hooks of one there is, or remove them", e.name, strings.Join(unrouted, ", "))
 		}
 		if !cfg.Webhooks {
-			w("entry %s: the daemon has no webhook listener, so nothing can be sent to its hooks; set settings.webhooks, or start serve with --webhook-addr", e.name)
+			w("entry %s: the config sets up no webhook listener, so unless serve is started with --webhook-addr nothing can be sent to its hooks; set settings.webhooks", e.name)
 		}
 	}
 }

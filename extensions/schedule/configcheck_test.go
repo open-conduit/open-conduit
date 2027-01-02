@@ -51,7 +51,7 @@ func TestConfigCheck(t *testing.T) {
 			want: []string{"scope top route n names jobs that no schedule entry of the scope has, so it takes nothing for them: gone;"}},
 		"pushed jobs with a listener": {scopes: []protocol.CheckScope{ops(pushed, scheduleRoute("all", `{}`))}, webhooks: true},
 		"and without one": {scopes: []protocol.CheckScope{ops(pushed+","+nightly, scheduleRoute("all", `{}`))},
-			want: []string{"no webhook listener to receive them, so nothing sent starts them: deploy, red; set settings.webhooks, or start serve with --webhook-addr"}},
+			want: []string{"no webhook listener to receive them, so unless serve is started with --webhook-addr nothing sent starts them: deploy, red; set settings.webhooks"}},
 		"an event GitHub doesn't send": {scopes: []protocol.CheckScope{ops(`{"name":"red","on":{"events":["push","pull_request_target","Release.published"]}}`, scheduleRoute("all", `{}`))}, webhooks: true,
 			want: []string{"job red has pull_request_target in on.events", "job red has Release.published in on.events"}},
 		"ones it does": {scopes: []protocol.CheckScope{ops(`{"name":"red","on":{"events":["push","workflow_run.completed","merge_group","exemption_request_secret_scanning"]}}`, scheduleRoute("all", `{}`))}, webhooks: true},

@@ -108,7 +108,7 @@ func reviewConfig(cfg protocol.CheckConfig, scope protocol.CheckScope, n *inproc
 			n.Add(scope.ID, "entry %s: no schedule route of the scope takes these jobs, so they never run: %s; add a route with the handler schedule, name them in the jobs of one there is, or remove them", e.name, strings.Join(unrouted, ", "))
 		}
 		if len(pushed) > 0 {
-			n.Add(scope.ID, "entry %s: these jobs have a webhook or events in on, and the daemon has no webhook listener to receive them, so nothing sent starts them: %s; set settings.webhooks, or start serve with --webhook-addr", e.name, strings.Join(pushed, ", "))
+			n.Add(scope.ID, "entry %s: these jobs have a webhook or events in on, and the config sets up no webhook listener to receive them, so unless serve is started with --webhook-addr nothing sent starts them: %s; set settings.webhooks", e.name, strings.Join(pushed, ", "))
 		}
 	}
 }

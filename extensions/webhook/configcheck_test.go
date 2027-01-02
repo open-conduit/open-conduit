@@ -42,7 +42,7 @@ func TestConfigCheck(t *testing.T) {
 		"a route with no entry":                            {scopes: []protocol.CheckScope{{ID: "ops", Routes: []protocol.CheckRoute{route("all", `{}`)}}}, want: []string{"scope ops route all takes webhook deliveries, and the scope has no webhook entry"}},
 		"one from the parent is reported there":            {scopes: []protocol.CheckScope{{ID: "ops", Routes: []protocol.CheckRoute{inherited(route("all", `{}`))}}}},
 		"a parent holds the route and its child the entry": {scopes: []protocol.CheckScope{{ID: "top", Routes: []protocol.CheckRoute{route("a", `{"hooks":["tickets"]}`)}}, ops(`{"name":"tickets"}`, inherited(route("a", `{"hooks":["tickets"]}`)))}},
-		"no listener": {scopes: []protocol.CheckScope{ops(`{"name":"tickets"}`, route("all", `{}`))}, noListener: true, want: []string{"entry inbox: the daemon has no webhook listener, so nothing can be sent to its hooks; set settings.webhooks, or start serve with --webhook-addr"}},
+		"no listener": {scopes: []protocol.CheckScope{ops(`{"name":"tickets"}`, route("all", `{}`))}, noListener: true, want: []string{"entry inbox: the config sets up no webhook listener, so unless serve is started with --webhook-addr nothing can be sent to its hooks; set settings.webhooks"}},
 	} {
 		r, err := ext.CheckRuns[Name+"-config"](context.Background(), nil, protocol.CheckRunParams{Config: protocol.CheckConfig{Scopes: c.scopes, Webhooks: !c.noListener}})
 		ok := err == nil && len(r.Items) == len(c.want) && r.OK == (len(c.want) == 0) && (r.Status == "warn") == (len(c.want) > 0)

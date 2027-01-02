@@ -31,7 +31,7 @@ func TestConfigCheck(t *testing.T) {
 		"no entry":               {scopes: []protocol.CheckScope{{ID: "ops", Routes: route}}, want: []string{"scope ops route alarms takes SNS notifications, and the scope has no sns entry"}},
 		"a parent holds the route and its child the entry": {scopes: []protocol.CheckScope{{ID: "top", Routes: route}, {ID: "ops", Entries: entry, Routes: inherited}}},
 		"a route from the parent is reported there":        {scopes: []protocol.CheckScope{{ID: "ops", Routes: inherited}}},
-		"no listener": {scopes: []protocol.CheckScope{{ID: "ops", Entries: entry, Routes: route}}, noListener: true, want: []string{"entry alarms: the daemon has no webhook listener, so no topic can send to it; set settings.webhooks, or start serve with --webhook-addr"}},
+		"no listener": {scopes: []protocol.CheckScope{{ID: "ops", Entries: entry, Routes: route}}, noListener: true, want: []string{"entry alarms: the config sets up no webhook listener, so unless serve is started with --webhook-addr no topic can send to it; set settings.webhooks"}},
 	} {
 		r, err := ext.CheckRuns[Name+"-config"](context.Background(), nil, protocol.CheckRunParams{Config: protocol.CheckConfig{Scopes: c.scopes, Webhooks: !c.noListener}})
 		ok := err == nil && len(r.Items) == len(c.want) && r.OK == (len(c.want) == 0) && (r.Status == "warn") == (len(c.want) > 0)
