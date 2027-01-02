@@ -83,6 +83,8 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 	unconnected := acmeEntry("eng", "broken", "acme/broken", "")
 	unconnected.Connection = nil
 	a := acmeEntry("eng", "a", "acme/a", "")
+	moved := a
+	moved.Connection = &protocol.ConnectionEntry{ID: "other", Type: "acme"}
 	var kept *source
 	for _, step := range []struct {
 		name    string
@@ -100,6 +102,8 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 		{"another namespace", []protocol.ConfigEntry{a, acmeEntry("ops", "c", "acme/c", "")}, "acme/eng/a=acme/a acme/ops/c=acme/c", 0, ">/acme/ops/c", ""},
 		{"changed in place", []protocol.ConfigEntry{acmeEntry("eng", "a", "acme/a", `,"labels":{}`)}, "acme/eng/a=acme/a", 0, "", "restart_required"},
 		{"changed back", []protocol.ConfigEntry{a}, "acme/eng/a=acme/a", 0, "", ""},
+		{"given another connection", []protocol.ConfigEntry{moved}, "acme/eng/a=acme/a", 0, "", "restart_required"},
+		{"given its own back", []protocol.ConfigEntry{a}, "acme/eng/a=acme/a", 0, "", ""},
 	} {
 		x.Configure(context.Background(), protocol.ConfigureParams{Entries: step.entries, PublicURL: "https://hooks.example.test"})
 		var got []string

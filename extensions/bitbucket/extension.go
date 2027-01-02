@@ -27,11 +27,13 @@ import (
 // keeps in the scope (StoreGenerations).
 
 type source struct {
-	name    string
-	scope   domain.ID
-	config  json.RawMessage
-	src     Source
-	ingress *Ingress
+	name   string
+	scope  domain.ID
+	config json.RawMessage
+	// connection is the ID of the one the entry was registered with.
+	connection string
+	src        Source
+	ingress    *Ingress
 	// stale is that the applied config changes the entry in a way it takes
 	// only at a restart.
 	stale bool
@@ -168,7 +170,7 @@ func (x *Extension) Configure(_ context.Context, p protocol.ConfigureParams) {
 		prev, ok := x.sources[st.Namespace]
 		x.mu.Unlock()
 		if ok {
-			if string(prev.config) != string(e.Config) {
+			if string(prev.config) != string(e.Config) || e.Connection == nil || prev.connection != e.Connection.ID {
 				stale[st.Namespace] = true
 			}
 			continue
@@ -239,7 +241,7 @@ func (x *Extension) add(e protocol.ConfigEntry, st Settings) error {
 	if ns := st.TrackerNS; ns != "" {
 		gens = StoreGenerations(x.h.Store, scope, ns, x.now)
 	}
-	s := &source{name: entryName(e), scope: scope, config: append(json.RawMessage(nil), e.Config...),
+	s := &source{name: entryName(e), scope: scope, config: append(json.RawMessage(nil), e.Config...), connection: conn,
 		src:     Source{Settings: st, Client: client, Outbox: NewOutbox(x.h.Store, st, x.now)},
 		ingress: NewIngress(st, client, x.now, IngressOptions{Generations: gens})}
 	x.mu.Lock()
