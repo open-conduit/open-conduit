@@ -81,9 +81,9 @@ type projectionState struct {
 	Closed   bool `json:"closed,omitempty"`
 	LeftOpen bool `json:"left_open,omitempty"`
 	// Moved is the projector's last move of the issue, while the issue is
-	// still where that put it. It tells a close the projector made from
-	// anyone else's. It is recorded before the move, so that one whose
-	// answer is lost is still known.
+	// still where that put it, whichever Work it was for. It tells a close the
+	// projector made from anyone else's (closedFor). It is recorded before the
+	// move, so that one whose answer is lost is still known.
 	Moved *move `json:"moved,omitempty"`
 	// Reopened is each time the projector reopened the issue, whichever Work
 	// it was for, and Reopening a move that may have, until it is settled.
@@ -93,10 +93,13 @@ type projectionState struct {
 
 // move is a workflow status an issue was moved to for a Work. Target is what
 // the entry's transitions called it, which in Jira may be a transition's name.
+// State is the Work's state that the issue is there for, the last one it had
+// before it ended, and "" in a record of an earlier version.
 type move struct {
 	Work   domain.ID `json:"work"`
 	Status string    `json:"status"`
 	Target string    `json:"target,omitempty"`
+	State  string    `json:"state,omitempty"`
 }
 
 // settled reports whether completed Work's issue is as it will stay.
@@ -552,12 +555,18 @@ func (p *Projector) converge(ctx context.Context, key string, item projected, st
 		}
 		next.settle(issue, h.Reopens, p.o.Now().UTC())
 	}
-	if next.Moved != nil && (next.Moved.Work != item.work.ID || !sameStatus(next.Moved.Status, issue.Status)) {
+	if next.Moved != nil && !sameStatus(next.Moved.Status, issue.Status) {
 		next.Moved = nil
 	}
+	own := next.Moved != nil && next.Moved.Work == item.work.ID
 	_, state := p.project(item, next.Closed)
 	target := p.o.Settings.Transitions[state]
-	there := target == "" || sameStatus(issue.Status, target) || next.Moved != nil && next.Moved.Target == target
+	there := target == "" || sameStatus(issue.Status, target) || own && next.Moved.Target == target
+	if own && there && !item.work.State.Terminal() {
+		kept := *next.Moved
+		kept.State = state
+		next.Moved = &kept
+	}
 	next.LeftOpen = item.work.State == domain.WorkCompleted && !next.Closed && there
 	desired, _ := p.project(item, next.settled())
 	next.Applied = projectionDigest(desired, state)
@@ -584,7 +593,7 @@ func (p *Projector) converge(ctx context.Context, key string, item projected, st
 	if there {
 		return next, false, nil
 	}
-	if next.Closed && (next.Moved == nil || item.work.State.Terminal() || item.stopped) {
+	if next.Closed && (!own || item.work.State.Terminal() || item.stopped) {
 		// An issue someone else closed stays as they left it, whatever its
 		// agent says while it takes that in: moving it would reopen it, which
 		// also starts new Work on it. One the projector closed itself is moved
@@ -603,18 +612,27 @@ func (p *Projector) converge(ctx context.Context, key string, item projected, st
 			}
 		}
 	}
+	before := st
 	if err := p.o.Service.Transition(ctx, item.issue, target, func(status string) error {
 		moved = true
 		if next.Closed {
 			next.Reopening = &reopening{After: after, Status: status, From: next.Moved, Made: p.o.Now().UTC()}
 		}
-		next.Moved = &move{Work: item.work.ID, Status: status, Target: target}
+		next.Moved = &move{Work: item.work.ID, Status: status, Target: target, State: state}
 		st.Moved, st.Reopened, st.Reopening = next.Moved, next.Reopened, next.Reopening
 		return p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, key, st) })
 	}); err != nil {
 		// A move the service turned down is tried again, but until someone
 		// changes the workflow or the entry the issue stays open.
 		next.LeftOpen = item.work.State == domain.WorkCompleted && !next.Closed && Refused(err)
+		if moved && !next.Closed && (Refused(err) || Unsent(err)) {
+			// It wasn't made, so whoever closes the issue before one is did so
+			// themselves. Of one that would have reopened the issue, settle
+			// finds that out.
+			if e := p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, key, before) }); e != nil {
+				return next, false, e
+			}
+		}
 		return next, false, err
 	}
 	if next.Reopening != nil {

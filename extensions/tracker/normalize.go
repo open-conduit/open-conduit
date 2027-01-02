@@ -101,6 +101,23 @@ type IssuePayload struct {
 	// was open again (endedObservation), and is when that was. Such a close
 	// has no title, body, labels or author.
 	ReopenedAt *time.Time `json:"reopened_at,omitempty"`
+	// ClosedFor is set only when the entry's transitions closed the issue, and
+	// is the Work whose state they closed it for.
+	ClosedFor *ClosedFor `json:"closed_for,omitempty"`
+}
+
+// ClosedFor is the Work, and the state it was in, that the entry's transitions
+// closed an issue for.
+type ClosedFor struct {
+	Work  domain.ID `json:"work"`
+	State string    `json:"state,omitempty"`
+}
+
+// expected reports whether the close is no news to w: its own state closed the
+// issue, and it goes on hearing the issue there. In the state done a close is
+// all that w had left to hear of, so it is told of that one, and can finish.
+func (p IssuePayload) expected(w domain.ID) bool {
+	return p.ClosedFor != nil && p.ClosedFor.Work == w && p.ClosedFor.State != "done"
 }
 
 // CommentPayload is one comment on an issue.
@@ -239,6 +256,25 @@ func (n *normalizer) history(ctx context.Context, key string) (lifecycle, error)
 	return l, nil
 }
 
+// closedFor is the Work the projector closed an issue for, nil when it is open
+// or someone else closed it. The records are read again, since a Work's state
+// can change while its issue doesn't, and h may be from before.
+func (n *normalizer) closedFor(ctx context.Context, i Issue, h lifecycle) (*ClosedFor, error) {
+	if i.Open || !h.projected || n.projections == nil {
+		return nil, nil
+	}
+	records, err := n.projections(ctx, append([]string{i.Key}, h.previousKeys...))
+	if err != nil {
+		return nil, err
+	}
+	for _, st := range records {
+		if m := st.closedFor(i, h.all); m != nil {
+			return &ClosedFor{Work: m.Work, State: m.State}, nil
+		}
+	}
+	return nil, nil
+}
+
 // name is the key an issue generation is identified by. That is its current
 // key, unless the issue was moved while a Work owned it under an earlier
 // one: the generation then keeps that key, so what happens to the issue
@@ -367,9 +403,13 @@ func (n *normalizer) issueObservation(ctx context.Context, i Issue) (extension.O
 	if n.managedStatus(status) {
 		status = ""
 	}
+	by, err := n.closedFor(ctx, i, h)
+	if err != nil {
+		return extension.Observation{}, err
+	}
 	p := IssuePayload{Key: i.Key, Title: i.Title, Body: i.Body, State: state, Waiting: i.Open && i.Waiting, LeftOut: i.LeftOut, Status: status,
 		Labels: n.labels(i.Labels), Attrs: attrs(i.Attrs), Author: i.Author, AuthorKind: kind, URL: i.URL, CreatedAt: i.CreatedAt.UTC(),
-		Generation: gen, Predecessor: prev}
+		Generation: gen, Predecessor: prev, ClosedFor: by}
 	occurred := i.CreatedAt
 	if since.After(occurred) {
 		occurred = since

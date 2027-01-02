@@ -91,6 +91,7 @@ Re-read the issue and the PR before acting, then take the events in order:
 - **Checks failed**: `<host>.checks` links each failing check (pass the PR's `number`). Fix it and push. If the fix makes the PR's title or description wrong (another version, another approach), correct them with `<host>.pr.edit`. End with `building`.
 - **Checks passed**: post the report (step 5) if it isn't posted yet, else reply to the feedback you addressed; end the turn as step 5 does.
 - **The issue closed**, on its own or with a merged PR: end with `finished`. It may read as open by now: reopened, it is no longer yours to work.
+  - **An issue that reads as closed with no such event** was closed by the state you ended a turn with, because the team's workflow puts it there. It is still yours: act on the comment or whatever else woke you, and end the turn as you would on an open issue. Once its PR has merged and nothing is left to do, end with `finished`.
 - **PR merged or closed** with the issue still open (`<tracker>.issue.view`): once you end with `finished`, a comment on the issue reaches nobody, so choose by what is left. First carry on with anything that is yours to do.
   - **A question of yours is unanswered**: `help`, so the answer still reaches you. Keep ending with `help` until what you asked about is settled (the result of a check is in, say, not only who will run it), then choose again.
   - **The PR merged, all of the issue is done and no other PR is open**, and `<tracker>.context` gives a `finished_status`: `finished`. That is what moves the issue there.

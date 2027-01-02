@@ -294,7 +294,9 @@ func (g *Ingress) forLiveWork(ctx context.Context, o extension.Observation) (boo
 // o closes and nobody has told it so. It is still true once o itself has, so a
 // scan goes on listing o until the Work finishes and it never reads as gone.
 // A close it was told of before since doesn't count: the projector reopened the
-// issue then, so the close that ended the generation is a later one.
+// issue then, so the close that ended the generation is a later one. Nor does
+// one its own state made, which it wasn't told of (IssuePayload.expected): that
+// one left the generation going, and the reopening ended it.
 //
 // Work made after the issue was reopened didn't miss a close. A claim by hand
 // is of the current generation (Actions), but those of earlier versions named
@@ -318,7 +320,11 @@ func (g *Ingress) missedClose(ctx context.Context, o extension.Observation, sinc
 		}
 		missed = !slices.ContainsFunc(events, func(a domain.AcceptedEvent) bool {
 			k := a.Event.CorrelationKey
-			return a.Event.Type == o.Event.Type && k != nil && *k == *o.Event.CorrelationKey && a.Event.DeliveryID != o.Event.DeliveryID && !a.Event.OccurredAt.Before(since)
+			if a.Event.Type != o.Event.Type || k == nil || *k != *o.Event.CorrelationKey || a.Event.DeliveryID == o.Event.DeliveryID || a.Event.OccurredAt.Before(since) {
+				return false
+			}
+			var p IssuePayload
+			return json.Unmarshal(a.Event.Data.Data, &p) != nil || !p.expected(w.ID)
 		})
 		return nil
 	})

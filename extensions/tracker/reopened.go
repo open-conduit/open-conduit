@@ -75,11 +75,15 @@ func (st *projectionState) settle(issue Issue, reopens []Reopen, now time.Time) 
 // apart from the projector's own.
 type lifecycle struct {
 	reopens, own []time.Time
+	// all is every reopening, the projector's own among them, and projected
+	// whether the projector has a record of the issue.
+	all          []Reopen
+	projected    bool
 	previousKeys []string
 }
 
 func newLifecycle(h History, records []projectionState) lifecycle {
-	out := lifecycle{previousKeys: h.PreviousKeys}
+	out := lifecycle{all: h.Reopens, projected: len(records) > 0, previousKeys: h.PreviousKeys}
 	for _, st := range records {
 		out.own = append(out.own, st.Reopened...)
 		if st.Reopening != nil {
@@ -104,6 +108,24 @@ func (l lifecycle) lastOwn(before time.Time) (last time.Time) {
 		}
 	}
 	return last
+}
+
+// closedFor is the projector's move that put a closed issue where it is, nil
+// when someone else closed it. reopens is the issue's history.
+func (st projectionState) closedFor(issue Issue, reopens []Reopen) *move {
+	if issue.Open {
+		return nil
+	}
+	if st.Moved != nil && sameStatus(st.Moved.Status, issue.Status) {
+		return st.Moved
+	}
+	// A move of the closed issue that is on record but not made yet.
+	if r := st.Reopening; r != nil && r.From != nil && sameStatus(r.From.Status, issue.Status) {
+		if _, found, _ := r.in(reopens); !found {
+			return r.From
+		}
+	}
+	return nil
 }
 
 func projectionNamespace(s Settings) string {

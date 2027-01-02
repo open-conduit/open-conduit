@@ -168,6 +168,7 @@ func TestTrackerMovesOnAnIssueItClosedItself(t *testing.T) {
 				e.in("after review", f.key1, "Done")
 
 				e.reopen()
+				f.comment(f.key1, "Ada", "no longer needed")
 				e.sync()
 				e.turn(w, f.key1, domain.WorkReady, "done", "Done", canceled)
 

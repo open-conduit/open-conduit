@@ -76,8 +76,9 @@ var told = map[string]func(e *trEnv, key string, comments ...string){
 }
 
 // An issue that its own agent's status closed and a later one reopened keeps
-// its one Work, which goes on hearing its comments and every close. Someone
-// reopening it starts another, as ever.
+// its one Work, which goes on hearing its comments and whoever else closes it,
+// but not of the close its own status made. Someone reopening it starts another,
+// as ever.
 func TestTrackerReopeningAnIssueItselfStartsNoWork(t *testing.T) {
 	for name, make := range trackerKinds() {
 		for how, tell := range told {
@@ -90,9 +91,9 @@ func TestTrackerReopeningAnIssueItselfStartsNoWork(t *testing.T) {
 					e.clock.Add(time.Minute)
 					e.turn(w, key, domain.WorkReady, "review", "In Progress", "Done")
 					tell(e, key)
-					e.news("closed by review", w, ".issue.closed")
+					e.news("closed by review", w)
 					tell(e, key, f.comment(key, "Ada", "one more thing"))
-					e.news("asked for a change", w, ".issue.closed", ".comment.human")
+					e.news("asked for a change", w, ".comment.human")
 					e.turn(w, key, domain.WorkReady, "building", "Done", "In Progress")
 					tell(e, key)
 					e.news("moved back out", w)
@@ -150,7 +151,8 @@ func TestTrackerReopeningByATransitionsName(t *testing.T) {
 					e.news("commented on since", w, ".comment.human")
 					e.turn(w, key, domain.WorkReady, "review", "To Do", "Done")
 					tell(e, key)
-					e.news("closed again", w, ".issue.closed")
+					e.news("closed again", w)
+					tell(e, key, e.f.comment(key, "Ada", "one more thing"))
 				}
 				e.clock.Add(time.Minute)
 				e.f.move(key, "To Do")
@@ -191,9 +193,9 @@ type movesService struct {
 	tracker.Service
 	// drop fails the next move without making it, and lose makes it and loses
 	// the answer. sent runs before one is made, and made after, before it is
-	// answered.
-	drop, lose bool
-	sent, made func()
+	// answered. refuse turns every move down.
+	drop, lose, refuse bool
+	sent, made         func()
 	// hidden leaves a reopening out of the history.
 	hidden func(tracker.Reopen) bool
 }
@@ -202,6 +204,9 @@ func (s *movesService) Transition(ctx context.Context, key, status string, recor
 	if err := s.Service.Transition(ctx, key, status, func(lands string) error {
 		if err := record(lands); err != nil {
 			return err
+		}
+		if s.refuse {
+			return &tracker.StatusError{Status: 400}
 		}
 		if s.drop {
 			s.drop = false
@@ -232,10 +237,9 @@ func (s *movesService) History(ctx context.Context, key string) (tracker.History
 	return h, err
 }
 
-// closedByReview is a tracker by s whose one issue its agent's review has
-// closed, with a comment the agent has yet to answer.
-func closedByReview(t *testing.T, make func(*testing.T, *ghClock) *trackerFake, transitions map[string]string, s *movesService) (*trEnv, domain.Work) {
-	e := newTrackerEnv(t, func(t *testing.T, clock *ghClock) *trackerFake {
+// movedBy is moving with s in front of the service.
+func movedBy(make func(*testing.T, *ghClock) *trackerFake, transitions map[string]string, s *movesService) func(*testing.T, *ghClock) *trackerFake {
+	return func(t *testing.T, clock *ghClock) *trackerFake {
 		f := moving(make, transitions)(t, clock)
 		service := f.service
 		f.service = func(now func() time.Time) tracker.Service {
@@ -243,7 +247,13 @@ func closedByReview(t *testing.T, make func(*testing.T, *ghClock) *trackerFake, 
 			return s
 		}
 		return f
-	}, false)
+	}
+}
+
+// closedByReview is a tracker by s whose one issue its agent's review has
+// closed, with a comment the agent has yet to answer.
+func closedByReview(t *testing.T, make func(*testing.T, *ghClock) *trackerFake, transitions map[string]string, s *movesService) (*trEnv, domain.Work) {
+	e := newTrackerEnv(t, movedBy(make, transitions, s), false)
 	w := e.claimed(e.f.key1)
 	e.clock.Add(time.Minute)
 	e.turn(w, e.f.key1, domain.WorkReady, "review", "In Progress", "Done")
