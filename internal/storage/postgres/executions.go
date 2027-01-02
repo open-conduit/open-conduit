@@ -122,8 +122,15 @@ func (t *transaction) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execut
 	if !q.Valid() {
 		return nil, storage.ErrInvalid
 	}
-	if q.WorkID != "" && !q.ByAttemptAlone() {
-		return storage.ScanExecutions(t, q)
+	if q.WorkID != "" {
+		var ok bool
+		var err error
+		if q, ok, err = q.WithinWork(t); err != nil || !ok {
+			return []domain.Execution{}, err
+		}
+		if q.Order.ByAttempt() && !q.ByAttemptAlone() {
+			return storage.ScanExecutions(t, q)
+		}
 	}
 	if scopes, every := q.Scopes(); !every && len(scopes) == 0 {
 		return []domain.Execution{}, nil
@@ -157,11 +164,11 @@ func attemptPage(q storage.ExecutionQuery) (string, args) {
 }
 
 // queryExecutions is QueryExecutions's statement for q, with its arguments. q
-// may select some attempts, and names a Work only to page its attempts by
-// number (attemptPage). For any other q it reads a page of each
-// scope and state q names from their index and merges them, so a page costs
-// a page of each, not every attempt in them, and reads the records of the
-// attempts it returns alone.
+// may select some attempts, and names no scope with a Work (WithinWork). But
+// for one Work's attempts by number (attemptPage), it reads a page of each
+// scope, or of the Work, and state q names from their index and merges them,
+// so a page costs a page of each, not every attempt in them, and reads the
+// records of the attempts it returns alone.
 func queryExecutions(q storage.ExecutionQuery) (string, args) {
 	if q.ByAttemptAlone() {
 		return attemptPage(q)
@@ -211,10 +218,14 @@ func queryExecutions(q storage.ExecutionQuery) (string, args) {
 			inState = append(inState, " AND state="+a.add(string(state)))
 		}
 	}
+	ofWork := ""
+	if q.WorkID != "" {
+		ofWork = " AND work_id=" + a.add(string(q.WorkID))
+	}
 	var pages []string
 	for _, scope := range inScope {
 		for _, state := range inState {
-			pages = append(pages, "SELECT created_at, id FROM executions WHERE TRUE"+scope+state+after+order("")+limit)
+			pages = append(pages, "SELECT created_at, id FROM executions WHERE TRUE"+ofWork+scope+state+after+order("")+limit)
 		}
 	}
 	page := pages[0]

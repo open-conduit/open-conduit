@@ -51,7 +51,7 @@ func TestActiveSubscriptionsAreReadFromTheirIndex(t *testing.T) {
 		if indexed {
 			kv[indexNamespace][subscriptionsReady] = []byte("true")
 		}
-		g, err := NewRetirementGuardInTx(subscriptionReads{retirementTx{kv: kv}, &listed, &got})
+		g, err := NewRetirementGuardInTx(subscriptionReads{retirementTx{kv: kv}, &listed, &got}, endedAttempts{})
 		if err != nil {
 			t.Fatal(err)
 		}

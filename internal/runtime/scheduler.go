@@ -328,6 +328,9 @@ type Scheduler struct {
 	// whatever moves or erases Events, and releasing by the one release of an
 	// attempt's content at a time (releaseAttempt).
 	erasing, archiving, releasing sync.Mutex
+	// endedAttempts is what the archive passes have read of finished attempts
+	// (RetirementGuard). archiving guards it.
+	endedAttempts endedAttempts
 	// subscriptionsIndexed is set once this Scheduler has completed the
 	// active subscription index (indexSubscriptions).
 	subscriptionsIndexed atomic.Bool
@@ -963,7 +966,7 @@ func NewScheduler(store storage.Store, now func() time.Time, router *Router, o S
 			return nil, err
 		}
 	}
-	return &Scheduler{store: store, now: now, router: router, options: o}, nil
+	return &Scheduler{store: store, now: now, router: router, options: o, endedAttempts: endedAttempts{}}, nil
 }
 func (s *Scheduler) transact(ctx context.Context, ref *domain.LeaseRef, fn func(storage.Tx) error) error {
 	return s.store.Transact(ctx, storage.Guard{Now: s.now(), Lease: ref}, fn)

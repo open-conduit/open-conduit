@@ -40,19 +40,41 @@ type RetirementGuard struct {
 	live, attempts, once map[domain.ID]bool
 	scanned              uint64
 	bounded              bool
-	// read is the revision each live Work had when its attempts were read,
-	// and ended the number of its latest attempt read once finished: every
-	// earlier one had finished too.
-	read  map[domain.ID]domain.Revision
-	ended map[domain.ID]uint32
+	ended                endedAttempts
 }
 
-// NewRetirementGuardInTx reads what the live system still needs. Its cost
-// follows the live Work and all their attempts, the active subscriptions and
+// endedAttempts is what the finished attempts of each live Work were given,
+// which no longer changes, so one guard after another reads each of them once:
+// a scheduled job's Work stays live and has an attempt for every time it ever
+// ran (#1721).
+type endedAttempts map[domain.ID]*workAttempts
+
+// workAttempts is what was read of one Work's attempts.
+type workAttempts struct {
+	// read is the revision the Work had when they were, and through the number
+	// of the latest one that is settled: every earlier one is too.
+	read    domain.Revision
+	through uint32
+	// needs are the Events those that had ended were given.
+	needs map[domain.ID]bool
+}
+
+// NewRetirementGuardInTx reads what the live system still needs. ended is what
+// earlier guards read of attempts that had finished, empty for the first; this
+// one adds to it and forgets Work no longer live. Its cost follows the live
+// Work, their attempts that ended doesn't hold, the active subscriptions and
 // the once-only emissions, not retained history.
-func NewRetirementGuardInTx(tx storage.Tx) (*RetirementGuard, error) {
-	g := &RetirementGuard{live: map[domain.ID]bool{}, attempts: map[domain.ID]bool{}, once: map[domain.ID]bool{}, read: map[domain.ID]domain.Revision{}, ended: map[domain.ID]uint32{}}
-	return g, g.renewInTx(tx)
+func NewRetirementGuardInTx(tx storage.Tx, ended endedAttempts) (*RetirementGuard, error) {
+	g := &RetirementGuard{live: map[domain.ID]bool{}, attempts: map[domain.ID]bool{}, once: map[domain.ID]bool{}, ended: ended}
+	if err := g.renewInTx(tx); err != nil {
+		return nil, err
+	}
+	for id := range ended {
+		if !g.live[id] {
+			delete(ended, id)
+		}
+	}
+	return g, nil
 }
 
 // renewInTx adds what the live system has come to need since the guard was
@@ -68,22 +90,30 @@ func (g *RetirementGuard) renewInTx(tx storage.Tx) error {
 	}
 	for _, w := range works {
 		g.live[w.ID] = true
-		if at, ok := g.read[w.ID]; ok && at == w.Revision {
+		of := g.ended[w.ID]
+		if of == nil {
+			of = &workAttempts{needs: map[domain.ID]bool{}}
+		} else if of.read == w.Revision {
 			continue
 		}
-		xs, err := tx.QueryExecutions(storage.ExecutionQuery{WorkID: w.ID, Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: g.ended[w.ID]}})
+		xs, err := tx.QueryExecutions(storage.ExecutionQuery{WorkID: w.ID, Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: of.through}})
 		if err != nil {
 			return err
 		}
-		for _, x := range xs {
-			if err = g.attemptInTx(tx, x); err != nil {
+		for i, x := range xs {
+			if !x.State.Terminal() {
+				continue // Read below, with every other still going.
+			}
+			if err = attemptNeedsInTx(tx, x, of.needs); err != nil {
 				return err
 			}
-			if x.State.Terminal() {
-				g.ended[w.ID] = x.Attempt
+			// One that ended waiting is given its wake later, which moves its
+			// Work's revision, so it is settled only once another follows it.
+			if x.State != domain.ExecutionWaiting || i < len(xs)-1 {
+				of.through = x.Attempt
 			}
 		}
-		g.read[w.ID] = w.Revision
+		of.read, g.ended[w.ID] = w.Revision, of
 	}
 	// An attempt still going can have been given more input, or resumed.
 	running, err := tx.LiveExecutions()
@@ -91,7 +121,7 @@ func (g *RetirementGuard) renewInTx(tx storage.Tx) error {
 		return err
 	}
 	for _, x := range running {
-		if err = g.attemptInTx(tx, x); err != nil {
+		if err = attemptNeedsInTx(tx, x, g.attempts); err != nil {
 			return err
 		}
 	}
@@ -123,9 +153,14 @@ func (g *RetirementGuard) renewInTx(tx storage.Tx) error {
 	return nil
 }
 
-// attemptInTx adds the Events attempt x was given.
-func (g *RetirementGuard) attemptInTx(tx storage.Tx, x domain.Execution) error {
-	g.need(x.TriggerID)
+// attemptNeedsInTx adds to needs the Events attempt x was given.
+func attemptNeedsInTx(tx storage.Tx, x domain.Execution, needs map[domain.ID]bool) error {
+	need := func(id domain.ID) {
+		if id != "" {
+			needs[id] = true
+		}
+	}
+	need(x.TriggerID)
 	state, err := attemptState(tx, x.ID)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil
@@ -133,17 +168,24 @@ func (g *RetirementGuard) attemptInTx(tx storage.Tx, x domain.Execution) error {
 	if err != nil {
 		return err
 	}
-	g.need(state.WakeEventID)
+	need(state.WakeEventID)
 	for _, id := range state.InputEventIDs {
-		g.need(id)
+		need(id)
 	}
 	return nil
 }
 
-func (g *RetirementGuard) need(id domain.ID) {
-	if id != "" {
-		g.attempts[id] = true
+// given says whether an attempt of live Work was given the Event.
+func (g *RetirementGuard) given(id domain.ID) bool {
+	if g.attempts[id] {
+		return true
 	}
+	for work := range g.live {
+		if of := g.ended[work]; of != nil && of.needs[id] {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *RetirementGuard) bound(sequence uint64) {
@@ -170,7 +212,7 @@ func (g *RetirementGuard) Blocked(a domain.AcceptedEvent) string {
 		return RetireBlockedOnce
 	case g.live[e.WorkID] || g.live[a.RoutedWorkID]:
 		return RetireBlockedLiveWork
-	case g.attempts[e.ID]:
+	case g.given(e.ID):
 		return RetireBlockedAttempt
 	case g.bounded && a.Sequence > g.scanned:
 		return RetireBlockedWaitScan

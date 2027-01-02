@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"slices"
 	"time"
 
@@ -100,6 +101,30 @@ func (q ExecutionQuery) ByAttemptAlone() bool {
 	return q.WorkID != "" && q.Order.ByAttempt() && len(q.States) == 0 && q.ScopeID == "" && q.Within == nil
 }
 
+// WithinWork is q, which names a Work, with its scopes checked against that
+// Work's own, which all its attempts share, and so left out. ok is false when
+// q selects nothing: the Work is in none of them, or there is no such Work.
+func (q ExecutionQuery) WithinWork(tx interface {
+	Work(domain.ID) (domain.Work, error)
+}) (within ExecutionQuery, ok bool, err error) {
+	scopes, every := q.Scopes()
+	if every {
+		return q, true, nil
+	}
+	if len(scopes) == 0 {
+		return q, false, nil
+	}
+	w, err := tx.Work(q.WorkID)
+	if errors.Is(err, ErrNotFound) {
+		return q, false, nil
+	}
+	if err != nil {
+		return q, false, err
+	}
+	q.ScopeID, q.Within = "", nil
+	return q, slices.Contains(scopes, w.ScopeID), nil
+}
+
 // LatestAttempt is work's attempt with the highest number; ok is false before
 // its first. A Work starts an attempt only once every earlier one has
 // finished, so this is also the only one that can be unfinished.
@@ -134,8 +159,9 @@ func (q ExecutionQuery) Scopes() (scopes []domain.ID, every bool) {
 // ScanExecutions answers QueryExecutions from tx's other reads: every
 // attempt of q.WorkID, or every attempt there is when q names no Work, and
 // the Work of each. It is the contract's meaning, for a backend with no
-// index to read through, for one Work's attempts (which are found by their
-// Work) and for tests; its cost follows the attempts read, not the answer.
+// index to read through, for one Work's attempts by number in some states,
+// which no index holds, and for tests; its cost follows the attempts read, not
+// the answer.
 func ScanExecutions(tx interface {
 	ListExecutions(domain.ID) ([]domain.Execution, error)
 	Work(domain.ID) (domain.Work, error)

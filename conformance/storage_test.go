@@ -588,7 +588,8 @@ func (b unboundedWithinTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error
 // ("within"), a cursor takes in every attempt of its instant ("cursor"), or,
 // of one Work's attempts by number, they are put in the order they were
 // created ("number"), the one a page comes after is on it ("after") or no
-// Work need be named ("workless"), or the order by ID is by creation ("id") or
+// Work need be named ("workless"), one Work's by creation are paged by number
+// ("numbered"), or the order by ID is by creation ("id") or
 // answers for a state it can't page ("id_state").
 type brokenExecutionQueries struct {
 	storage.Store
@@ -624,6 +625,10 @@ func (b brokenExecutionQueriesTx) QueryExecutions(q storage.ExecutionQuery) ([]d
 	case "number":
 		if q.Order == storage.ExecutionAttempt {
 			q.Order = storage.ExecutionCreated
+		}
+	case "numbered":
+		if q.WorkID != "" && q.Order == "" {
+			q.Order = storage.ExecutionAttempt
 		}
 	case "after":
 		if q.Order == storage.ExecutionAttempt && q.After != nil && q.After.Attempt > 0 {
@@ -1229,6 +1234,7 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"execution_queries_select_order_and_page", "by ID of a state", func() storage.Store { return brokenExecutionQueries{reference.New(), "id_state"} }},
 		{"attempts_page_by_number", "first to last", func() storage.Store { return brokenExecutionQueries{reference.New(), "number"} }},
 		{"attempts_page_by_number", "after one", func() storage.Store { return brokenExecutionQueries{reference.New(), "after"} }},
+		{"attempts_page_by_number", "by creation", func() storage.Store { return brokenExecutionQueries{reference.New(), "numbered"} }},
 		{"attempts_page_by_number", "of no Work", func() storage.Store { return brokenExecutionQueries{reference.New(), "workless"} }},
 		{"view_reads_committed_state_alongside_writes", "view waited for a write", func() storage.Store { return serialView{reference.New()} }},
 		{"view_reads_committed_state_alongside_writes", "view write", func() storage.Store { return writingView{reference.New()} }},

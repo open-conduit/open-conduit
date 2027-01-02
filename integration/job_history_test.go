@@ -162,6 +162,127 @@ func TestPostgresJobRunCostsTheSameHoweverManyItHasHad(t *testing.T) {
 	jobRunCostsTheSame(t, func(t *testing.T) string { return pgLocation(dsn, dsn.Host, pgSchema(t, dsn), "job-history") })
 }
 
+// jobPagesCostTheSame seeds two jobs, one with ten runs and one with 10,000,
+// in the store open makes, and holds the rows each page of their runs reads to
+// the runs on it: the store counts every row it reads for a transaction.
+func jobPagesCostTheSame(t *testing.T, driver, at string, open func() (closingStore, error)) {
+	ctx, now := context.Background(), utc(2026, 12, 21, 5, 17)
+	s, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var rows int64
+	s.(storage.TransactionTimer).TimeTransactions(func(x storage.TransactionTiming) { rows = x.Rows })
+	transact := func(fn func(storage.Tx) error) {
+		t.Helper()
+		if err := s.Transact(ctx, storage.Guard{Now: now}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := sql.Open(driver, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	transact(func(tx storage.Tx) error {
+		if _, _, err := tx.AcceptEvent(domain.Event{ID: "trigger", Type: "test.event", Source: "test", DeliveryID: "trigger", OccurredAt: now, ReceivedAt: now}); err != nil {
+			return err
+		}
+		return tx.PutScope(domain.Scope{ID: "scope", Name: "scope"}, 0)
+	})
+	jobs := map[domain.ID]int{"few": 10, "many": 10_000}
+	for work, runs := range jobs {
+		first := domain.Execution{ID: work + "/attempt/1", WorkID: work, ExecutorBinding: "run", Executor: "fixture", Attempt: 1, State: domain.ExecutionPending, TriggerID: "trigger"}
+		transact(func(tx storage.Tx) error {
+			if err := tx.PutWork(domain.Work{ID: work, Kind: "test.job", ScopeID: "scope", State: domain.WorkReady}, 0); err != nil {
+				return err
+			}
+			if err := tx.PutExecution(first, 0); err != nil {
+				return err
+			}
+			first.State = domain.ExecutionCancelled
+			if err := tx.PutExecution(first, 1); err != nil {
+				return err
+			}
+			var err error
+			first, err = tx.Execution(first.ID)
+			return err
+		})
+		first.Outcome = &domain.Outcome{Kind: domain.OutcomeCompleted}
+		repeatRun(t, db, driver == "pgx", first, runs-1, "job ran")
+	}
+	const limit = 5
+	cancelled := []domain.ExecutionState{domain.ExecutionCancelled}
+	for _, q := range []storage.ExecutionQuery{
+		{Order: storage.ExecutionCreated},
+		{Order: storage.ExecutionCreatedDesc},
+		{Order: storage.ExecutionCreatedDesc, States: cancelled, Within: []domain.ID{"scope", "other"}},
+		{Order: storage.ExecutionByID, ScopeID: "scope"},
+	} {
+		for work, runs := range jobs {
+			q.WorkID, q.Limit, q.After = work, limit, nil
+			for page := 1; page <= 2; page++ {
+				var xs []domain.Execution
+				transact(func(tx storage.Tx) (err error) { xs, err = tx.QueryExecutions(q); return err })
+				// The Work is read too, when the query names a scope.
+				if len(xs) != limit || rows > limit+1 {
+					t.Errorf("page %d of %+v holds %d runs of %d and read %d rows, want %d and at most %d", page, q, len(xs), runs, rows, limit, limit+1)
+				}
+				if len(xs) > 0 {
+					last := storage.KeyOf(xs[len(xs)-1])
+					q.After = &last
+				}
+			}
+		}
+		// Every run is listed, each once.
+		q.WorkID, q.Limit, q.After = "many", 500, nil
+		seen := map[domain.ID]bool{}
+		transact(func(tx storage.Tx) error {
+			for {
+				xs, err := tx.QueryExecutions(q)
+				if err != nil {
+					return err
+				}
+				for _, x := range xs {
+					seen[x.ID] = true
+				}
+				if len(xs) < q.Limit || len(seen) > jobs["many"] {
+					return nil
+				}
+				last := storage.KeyOf(xs[len(xs)-1])
+				q.After = &last
+			}
+		})
+		if len(seen) != jobs["many"] || rows > int64(jobs["many"])+30 {
+			t.Errorf("the pages of %+v hold %d runs and read %d rows, want %d and one each", q, len(seen), rows, jobs["many"])
+		}
+	}
+	transact(func(tx storage.Tx) error {
+		_, err := storage.ScanExecutions(tx, storage.ExecutionQuery{WorkID: "many", Limit: limit})
+		return err
+	})
+	if rows < int64(jobs["many"]) {
+		t.Errorf("negative control: a page taken from every run read only %d rows; the bound catches nothing", rows)
+	}
+}
+
+// TestJobPagesCostTheSameHoweverManyRunsItHasHad: a page of a job's runs, by
+// creation either way, of a state or by ID, reads the runs on it, whether the
+// job has had ten or 10,000, and its pages list every one (#1721).
+func TestJobPagesCostTheSameHoweverManyRunsItHasHad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conduit.db")
+	jobPagesCostTheSame(t, "sqlite", path, func() (closingStore, error) { return sqlite.Open(context.Background(), path) })
+}
+
+// TestPostgresJobPagesCostTheSameHoweverManyRunsItHasHad is
+// TestJobPagesCostTheSameHoweverManyRunsItHasHad on PostgreSQL.
+func TestPostgresJobPagesCostTheSameHoweverManyRunsItHasHad(t *testing.T) {
+	dsn := pgDSN(t)
+	at := pgLocation(dsn, dsn.Host, pgSchema(t, dsn), "job-pages")
+	jobPagesCostTheSame(t, "pgx", at, func() (closingStore, error) { return postgres.Open(context.Background(), at) })
+}
+
 // jobHistoryConfig is githubDaemonConfig with a job run by hand, "backup",
 // and a route that holds issues labelled scheduled.
 func jobHistoryConfig(apiURL string) []byte {
