@@ -40,6 +40,8 @@ The team's own people, and the kinds of outside author `admit.authors` names.
 
 **What the Work hears.**
 Closes, new comments by people the entry admits and other Works' agent comments.
+When the entry's `transitions` close the issue for a state the agent reported, that close wakes it only if the state was `done`.
+After any other state, such as `review`, it stays on the closed issue and hears its comments.
 It doesn't hear edits of comments already seen or its own notes, and hears an app only when `admit.authors` names `app` or is `"*"`.
 Anyone else's comment is kept in its history, starts no turn and ends no wait, and `issue.view` marks it `not_admitted`.
 An agent's mark in an outside person's comment is ignored.

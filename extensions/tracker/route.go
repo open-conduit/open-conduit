@@ -190,6 +190,10 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 			return d, nil
 		}
 		d.Display = r.display(p)
+		if p.expected(in.Work.ID) {
+			// Not a skip, which the Wait of Work that is parked would take.
+			d.Deliver, d.Reason = extension.DeliverNone, "the entry's transitions closed the issue for the state its agent reported"
+		}
 		return d, nil
 	case t.CommentHuman, t.CommentAgent, t.CommentBot:
 		var p CommentPayload
