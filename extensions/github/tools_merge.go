@@ -257,7 +257,8 @@ func (t *Tools) landable(_ context.Context, _ *bound, _ Source, p rawPull, head 
 }
 
 // agentOn is live Work on a PR: the Work that owns its issue, the PR's own
-// Work (a reviewer), or Work that opened the PR without an issue.
+// Work (a reviewer), or Work that opened the PR without an issue or succeeds
+// the one that did.
 type agentOn struct {
 	work  domain.Work
 	issue int // the issue's number when the Work owns the PR's issue
@@ -266,9 +267,11 @@ type agentOn struct {
 // agentsOn finds every live Work other than the caller's own on PR p, in
 // every scope that registers p's repository: each entry keys the PR's news
 // to its tracker issue's key, or to `pr/N`, and its PR copies to
-// `pull_request/N`.
+// `pull_request/N`. Work that succeeds the one that opened the PR owns none of
+// these, and is on it all the same (heirsInTx).
 func (t *Tools) agentsOn(ctx context.Context, b *bound, src Source, p rawPull) ([]agentOn, error) {
 	keys := map[domain.CorrelationKey]int{}
+	var opened []domain.CorrelationKey
 	m := newMemo()
 	for _, s := range t.o.Sources() {
 		if !strings.EqualFold(s.Settings.Repo, src.Settings.Repo) {
@@ -287,7 +290,8 @@ func (t *Tools) agentsOn(ctx context.Context, b *bound, src Source, p rawPull) (
 		if ref != nil {
 			keys[key] = ref.Number
 		}
-		keys[domain.CorrelationKey{Source: s.Settings.Namespace, ExternalID: PullKey(p.Number)}] = 0
+		own := domain.CorrelationKey{Source: s.Settings.Namespace, ExternalID: PullKey(p.Number)}
+		keys[own], opened = 0, append(opened, own)
 		keys[domain.CorrelationKey{Source: s.Settings.Namespace, ExternalID: PullRequestKey(p.Number)}] = 0
 	}
 	var out []agentOn
@@ -305,6 +309,17 @@ func (t *Tools) agentsOn(ctx context.Context, b *bound, src Source, p rawPull) (
 				if issue, ok := keys[newsKey(k)]; ok {
 					out = append(out, agentOn{work: w, issue: issue})
 					break
+				}
+			}
+		}
+		for _, key := range opened {
+			heirs, err := heirsInTx(tx, key)
+			if err != nil {
+				return err
+			}
+			for _, w := range heirs {
+				if w.ID != b.work.ID && !slices.ContainsFunc(out, func(a agentOn) bool { return a.work.ID == w.ID }) {
+					out = append(out, agentOn{work: w})
 				}
 			}
 		}

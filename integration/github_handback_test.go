@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -352,4 +353,99 @@ func TestGitHubPeerCommentWakesTheAgentThatOpenedThePR(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The pull request a thread's Work opened is its successor's once that Work
+// has ended and the thread is taken up again, though the ended Work keeps the
+// PR's key. A merge waits for the successor, and is woken by its handing back:
+// by the turn itself, or, when the thread was taken up again while the merge
+// was parked, by the refusal being judged again.
+func TestGitHubMergeWaitsForTheWorkThatSucceedsThePRsOpener(t *testing.T) {
+	setup := func(t *testing.T) (e *toolsEnv, pr int, second domain.Work) {
+		e = newToolsEnv(t)
+		first := e.request("thread-pr")
+		a := e.start(first.ID)
+		pr = int(e.must(a, gh.OpPRCreate, "c1", map[string]any{"title": "Fix the header", "body": "Centres the logo.", "head": "fix/header"})["number"].(float64))
+		yes := true
+		e.fake.SetMergeable(pr, &yes)
+		e.finish(a, handoff("review"))
+		e.sync()
+		return e, pr, e.takenUpAgain(first, "1")
+	}
+	merge := func(e *toolsEnv, m runtime.Attempt, pr int) error {
+		_, err := e.call(m, gh.OpPRMerge, "", map[string]any{"number": pr, "head": e.fake.Pull(pr).HeadSHA})
+		return err
+	}
+	// parked is a merge refused for w's Work, waiting on what the refusal names.
+	parked := func(t *testing.T, e *toolsEnv, pr int, w domain.Work) domain.Work {
+		t.Helper()
+		merger := e.request("merge-bot")
+		m := e.start(merger.ID)
+		item := "pr:" + string(ghScope) + "/" + itoa(pr)
+		refusedSaying(t, merge(e, m, pr), "work_active", string(w.ID), `"`+item+`:review"`, `"`+item+`:done"`)
+		e.must(m, gh.OpWait, "park", map[string]any{"conditions": []string{item + ":review", item + ":done"}, "reason": "the agent is at work"})
+		e.finish(m, handoff("done"))
+		e.publishTurns()
+		return merger
+	}
+	judge := func(t *testing.T, e *toolsEnv) {
+		t.Helper()
+		if err := e.tools.WakeRefused(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		e.route()
+	}
+	state := func(t *testing.T, e *toolsEnv, w domain.Work, want domain.WorkState, when string) {
+		t.Helper()
+		if got := e.work(w.ID).State; got != want {
+			t.Fatalf("%s the merge is %s, want %s", when, got, want)
+		}
+	}
+
+	t.Run("by its turn", func(t *testing.T) {
+		e, pr, second := setup(t)
+		a := e.start(second.ID)
+		merger := parked(t, e, pr, second)
+		judge(t, e)
+		state(t, e, merger, domain.WorkWaiting, "while the successor works")
+		e.finish(a, handoff("review"))
+		e.publishTurns()
+		state(t, e, merger, domain.WorkReady, "once the successor handed back")
+		if err := merge(e, e.start(merger.ID), pr); err != nil {
+			t.Fatalf("merge: %v", err)
+		}
+	})
+	t.Run("taken up again during the wait", func(t *testing.T) {
+		e, pr, second := setup(t)
+		merger := parked(t, e, pr, second)
+		third := e.takenUpAgain(second, "2")
+		judge(t, e)
+		state(t, e, merger, domain.WorkWaiting, "while the latest successor has input to read")
+		e.finish(e.start(third.ID), handoff("review"))
+		judge(t, e)
+		state(t, e, merger, domain.WorkReady, "once the latest successor handed back")
+		if err := merge(e, e.start(merger.ID), pr); err != nil {
+			t.Fatalf("merge: %v", err)
+		}
+	})
+}
+
+// takenUpAgain cancels w, a thread's Work, and returns the Work the thread's
+// next request starts to succeed it.
+func (e *toolsEnv) takenUpAgain(w domain.Work, id string) domain.Work {
+	e.t.Helper()
+	e.cancelWork(w.ID)
+	e.clock.Add(time.Minute)
+	thread := domain.CorrelationKey{Source: "slack/T1", ExternalID: strings.ReplaceAll(w.CorrelationKeys[0].ExternalID, "/again", "")}
+	at := e.clock.Now()
+	if _, _, err := e.ingress.Accept(context.Background(), ghScope, domain.Event{ID: domain.ID("request-again-" + id), Type: "fixture.request", Source: "slack/T1",
+		DeliveryID: "again-" + id, OccurredAt: at, ReceivedAt: at, CorrelationKey: &thread}); err != nil {
+		e.t.Fatal(err)
+	}
+	e.route()
+	next := e.work(w.ID + "/again")
+	if next.State != domain.WorkReady {
+		e.t.Fatalf("the thread's next request started no Work: %+v", next)
+	}
+	return next
 }
