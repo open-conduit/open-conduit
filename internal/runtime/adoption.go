@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -66,16 +67,57 @@ func adoptionDelay(n int, lease time.Duration) time.Duration {
 }
 
 // undecided is what an adoption is short of when the executor couldn't tell
-// whether the run can be adopted: what the executor asks to prove the run, the
-// container or sandbox it was launched in, or else the executor itself.
+// whether the run can be adopted: the container or sandbox the run was launched
+// in, when that couldn't answer the executor, or else the executor itself. The
+// host heard the answer, so it doesn't go by what the executor's error says.
 func undecided(c extension.ExecutionContext) string {
-	switch {
-	case c.Container != nil:
+	if b, ok := c.Container.(heardContainer); ok && b.unsure.Load() {
 		return domain.FailureContainer
-	case c.Sandbox != nil:
+	}
+	if b, ok := c.Sandbox.(heardSandbox); ok && b.unsure.Load() {
 		return domain.FailureSandbox
 	}
 	return domain.FailureExecutor
+}
+
+// heardContainer and heardSandbox are an attempt's brokers, and remember
+// whether the last answer about its run left it undecided. A refusal after one
+// that did settles nothing: the executor goes by the first
+// (extension.AdoptionError).
+type heardContainer struct {
+	extension.ContainerBroker
+	unsure *atomic.Bool
+}
+
+type heardSandbox struct {
+	extension.SandboxBroker
+	unsure *atomic.Bool
+}
+
+func (b heardContainer) Adopt(ctx context.Context, alive bool) (extension.ContainerExit, error) {
+	exit, err := b.ContainerBroker.Adopt(ctx, alive)
+	heard(b.unsure, err)
+	return exit, err
+}
+
+func (b heardContainer) Reattach(ctx context.Context, run string) (extension.SandboxPlan, error) {
+	plan, err := b.ContainerBroker.Reattach(ctx, run)
+	heard(b.unsure, err)
+	return plan, err
+}
+
+func (b heardSandbox) Adopt(ctx context.Context, parent int) error {
+	err := b.SandboxBroker.Adopt(ctx, parent)
+	heard(b.unsure, err)
+	return err
+}
+
+func heard(unsure *atomic.Bool, err error) {
+	if err == nil {
+		unsure.Store(false)
+	} else if extension.AdoptionUnavailable(err) {
+		unsure.Store(true)
+	}
 }
 
 // deferAdoption records that adopting the run of the attempt ref holds is

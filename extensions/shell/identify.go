@@ -5,12 +5,31 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // errUnidentified means a live process shows no command line of its own, so
 // whether it is the one looked for can't be told. It is neither gone nor
 // somebody else's: nothing may be deleted, or left unstopped, on either guess.
 var errUnidentified = errors.New("a live process shows no command line to identify it by")
+
+// lookError is a look at the host's processes that couldn't tell what runs.
+type lookError struct{ err error }
+
+func (e lookError) Error() string { return e.err.Error() }
+func (e lookError) Unwrap() error { return e.err }
+
+// undecided is err as Recover and Wait return it. A look that couldn't tell
+// says nothing against the run, so the host leaves it running and recovers it
+// again. Any other error stays as it is.
+func undecided(err error) error {
+	var look lookError
+	if errors.As(err, &look) {
+		return errors.Join(extension.ErrAdoptionUnavailable, err)
+	}
+	return err
+}
 
 // ownArgs is this process's command line, as a look at it shows one.
 var ownArgs = strings.TrimSpace(strings.Join(os.Args, " "))
@@ -41,8 +60,9 @@ func (p procInfo) unidentified() bool {
 }
 
 // processTable is how the executor looks at the host's processes. A look that
-// fails is an error, never a process that is gone. A test puts its own in, to
-// hold a process at a moment too short to catch.
+// fails is an error (a lookError, from inspect and find), never a process that
+// is gone. A test puts its own in, to hold a process at a moment too short to
+// catch.
 type processTable struct {
 	read  func(pid int) (procInfo, bool, error)
 	scan  func() ([]procInfo, error)
@@ -57,11 +77,14 @@ var hostProcesses = processTable{read: readProcess, scan: scanProcesses, pause: 
 func (t processTable) inspect(pid int) (procInfo, bool, error) {
 	for wait := time.Millisecond; ; wait *= 2 {
 		p, ok, err := t.read(pid)
-		if err != nil || !ok || !p.unidentified() {
-			return p, ok, err
+		if err != nil {
+			return procInfo{}, false, lookError{err}
+		}
+		if !ok || !p.unidentified() {
+			return p, ok, nil
 		}
 		if wait > longestLook {
-			return procInfo{}, false, errUnidentified
+			return procInfo{}, false, lookError{errUnidentified}
 		}
 		t.pause(wait)
 	}
@@ -87,5 +110,8 @@ func (t processTable) find(match func(procInfo) bool) (int, error) {
 			return p.PID, nil
 		}
 	}
-	return 0, unsure
+	if unsure != nil {
+		return 0, lookError{unsure}
+	}
+	return 0, nil
 }

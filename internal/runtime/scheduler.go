@@ -2192,6 +2192,9 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		if sandboxErr != nil {
 			return attempt, unavailable(domain.FailureSandbox, "sandbox unavailable", errors.Join(extension.ErrSandboxUnavailable, sandboxErr))
 		}
+		if sandbox != nil {
+			sandbox = heardSandbox{sandbox, &atomic.Bool{}}
+		}
 		attempt.Request.Context.Sandbox, attempt.Request.Context.Resources = sandbox, resources
 	}
 	var settle func(extension.Result) extension.Result
@@ -2227,7 +2230,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 			return attempt, unavailable(domain.FailureContainer, "container unavailable", errors.Join(extension.ErrSandboxUnavailable, containerErr))
 		}
 		if c.Broker != nil {
-			attempt.Request.Context.Container, attempt.Request.Context.Resources, settle = c.Broker, c.Resources, c.Settle
+			attempt.Request.Context.Container, attempt.Request.Context.Resources, settle = heardContainer{c.Broker, &atomic.Bool{}}, c.Resources, c.Settle
 			attempt.Request.Context.ContainerHome = c.Home
 			if c.SaveHome != nil {
 				lease := attempt.Lease
@@ -2582,9 +2585,9 @@ func (s *Scheduler) Observe(ctx context.Context, attempt Attempt) error {
 // handle returns its outcome once (an out-of-process executor forgets the
 // handle as it answers), so a caller that must apply the result again passes
 // the same result to Complete rather than awaiting again. When the handle
-// fails, the failure is applied to the attempt and returned. One that lost its
-// run and couldn't tell whether it can be adopted again
-// (extension.ErrAdoptionUnavailable) ends nothing: Await returns
+// fails, the failure is applied to the attempt and returned. One that can't
+// tell what its run is doing, or whether one it lost can be adopted again
+// (extension.ErrAdoptionUnavailable), ends nothing: Await returns
 // ErrAdoptionPending, and the run is recovered as after a restart.
 func (s *Scheduler) Await(ctx context.Context, attempt Attempt) (extension.Result, error) {
 	if attempt.Handle == nil {

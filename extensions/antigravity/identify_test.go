@@ -5,6 +5,7 @@ package antigravity
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -258,6 +260,78 @@ func TestForgetWhenTheLookFails(t *testing.T) {
 			}
 			if !exists(filepath.Join(dir, "lease")) {
 				t.Fatal("the segment's state was removed")
+			}
+		})
+	}
+}
+
+// TestARunIsKeptWhenTheLookFails (#1660): a look at the host's processes that
+// fails while a run is recovered, or watched once it was, decides nothing about
+// the run, so the host keeps it and recovers it again. A process that is found
+// and isn't the run's, or a record that can't be read, still refuses it.
+func TestARunIsKeptWhenTheLookFails(t *testing.T) {
+	const id = domain.ID("exec-unsure")
+	failed := errors.New("no process table")
+	nonce := testNonce(t)
+	own := procInfo{PID: 4242, PGID: 4242, Args: "/bin/sh -c wrapper " + marker + nonce}
+	other := procInfo{PID: 4242, PGID: 4242, Args: "/bin/sh"}
+	bare := procInfo{PID: 4242, PGID: 4242, Bare: true}
+	for name, c := range map[string]struct {
+		recorded bool // its PID is on record, so nothing is scanned for
+		garbled  bool // its intent can't be read
+		found    procInfo
+		err      error
+		kept     error // what couldn't be told; nil refuses the run
+	}{
+		"scan failed":        {err: failed, kept: failed},
+		"look failed":        {recorded: true, err: failed, kept: failed},
+		"never shows itself": {recorded: true, found: bare, kept: errUnidentified},
+		"somebody else's":    {recorded: true, found: other},
+		"not in the scan":    {found: other},
+		"intent unreadable":  {recorded: true, garbled: true, found: own},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := t.TempDir()
+			if err := os.Chmod(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			e, err := New(Options{StateDir: state, Store: struct{ storage.Store }{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			base, dir := heldSegment(t, e, id, nonce)
+			if c.recorded {
+				if err := writeJSON(filepath.Join(dir, "process.json"), processRecord{PID: own.PID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.garbled {
+				if err := writeFile(filepath.Join(dir, "intent.json"), []byte("{")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.procs = processTable{
+				read:  func(int) (procInfo, bool, error) { return c.found, c.err == nil, c.err },
+				scan:  func() ([]procInfo, error) { return []procInfo{c.found}, c.err },
+				pause: func(time.Duration) {},
+			}
+			ctx := context.Background()
+			meta, err := json.Marshal(recovery{Run: filepath.Base(base) + "/" + nonce})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := extension.RunRequest{Execution: domain.Execution{ID: id, Lease: domain.Lease{Epoch: 2}}}
+			h, err := e.Recover(ctx, r, domain.Payload{Schema: RecoverySchema, Data: meta})
+			if h != nil || extension.AdoptionUnavailable(err) != (c.kept != nil) || errors.Is(err, extension.ErrNotAdoptable) != (c.kept == nil) || !errors.Is(err, c.kept) && c.kept != nil {
+				t.Fatalf("Recover: %v, %v; want it undecided for %v, or else refused", h, err, c.kept)
+			}
+			if c.kept == nil {
+				return
+			}
+			rn := e.segment(id, nonce)
+			rn.epoch, rn.pid = 2, own.PID
+			if _, err := (&handle{e: e, r: rn}).Wait(ctx); !extension.AdoptionUnavailable(err) || !errors.Is(err, c.kept) {
+				t.Fatalf("Wait: %v, want it undecided for %v", err, c.kept)
 			}
 		})
 	}

@@ -478,8 +478,9 @@ func baseline(name string) bool {
 
 // Recover adopts a verified live segment or returns its finished result. It
 // never launches a process; unknown, dead or unverifiable metadata returns
-// ErrNotAdoptable, and a sandbox or container that couldn't be asked about
-// the segment ErrAdoptionUnavailable.
+// ErrNotAdoptable, and a look at the host's processes that failed, or a
+// sandbox or container that couldn't be asked about the segment,
+// ErrAdoptionUnavailable.
 func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state domain.Payload) (extension.RunHandle, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -546,12 +547,12 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 	}
 	if fresh {
 		if err := rn.load(e.procs); err != nil {
-			return nil, extension.ErrNotAdoptable
+			return nil, extension.AdoptionError(undecided(err))
 		}
 	}
 	alive, err := e.leaderAlive(rn)
 	if err != nil {
-		return nil, err
+		return nil, undecided(err)
 	}
 	if !alive {
 		if !exists(filepath.Join(rn.records, "exit")) && !exists(filepath.Join(rn.records, "stop.json")) && !exists(filepath.Join(rn.records, presetFile)) {

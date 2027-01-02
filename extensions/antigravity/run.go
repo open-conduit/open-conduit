@@ -265,8 +265,14 @@ type handle struct {
 }
 
 // Wait observes the segment. Cancelling ctx stops observation only; it never
-// terminates the detached process.
+// terminates the detached process. A look at it that fails hands it back to be
+// recovered (undecided).
 func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
+	result, err := h.observe(ctx)
+	return result, undecided(err)
+}
+
+func (h *handle) observe(ctx context.Context) (extension.Result, error) {
 	e, rn := h.e, h.r
 	ticker := time.NewTicker(e.o.PollInterval)
 	defer ticker.Stop()
