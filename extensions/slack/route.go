@@ -71,6 +71,47 @@ func settingsFor(scope domain.Scope, source string) (Settings, bool) {
 	return Settings{}, false
 }
 
+// started is s with the start that holds for what user writes in channel, and
+// the route that sets it ("" for the entry). The first slack route that takes
+// the two decides, whatever route is asked: otherwise what a mention-only route
+// refuses would start a conversation on the catch-all after it.
+func (s Settings) started(in extension.RouteInput, channel, user string) (Settings, string) {
+	for _, route := range append(slices.Clone(in.Scope.Routes), in.Route) {
+		if route.Handler != Type {
+			continue
+		}
+		rc, err := ParseRoute(route.Config.Data)
+		if err != nil || !rc.Selects(channel) || !rc.Hears(user) {
+			continue
+		}
+		if rc.Start == "" {
+			return s, ""
+		}
+		s.Start = rc.Start
+		return s, route.Name
+	}
+	return s, ""
+}
+
+// keptBy is the route a live conversation stays on when route, whose users
+// limit what starts there, isn't the one it began on: "" when it is, or when
+// config no longer has that route for the channel. Without it, the next message
+// of a conversation that fell through to a later route would move it here.
+func keptBy(in extension.RouteInput, rc RouteConfig, channel string) string {
+	if len(rc.Users) == 0 || in.Work.Route == in.Route.Name {
+		return ""
+	}
+	for _, route := range in.Scope.Routes {
+		if route.Handler != Type || route.Name != in.Work.Route {
+			continue
+		}
+		if its, err := ParseRoute(route.Config.Data); err == nil && its.Selects(channel) {
+			return route.Name
+		}
+	}
+	return ""
+}
+
 // Starts is the start policy for a message in a thread no Work owns: a human
 // message that is not deleted, was first received within start_window of
 // when it was written (so a first reconcile does not turn history into Work),
@@ -80,6 +121,14 @@ func settingsFor(scope domain.Scope, source string) (Settings, bool) {
 // Its author must be one the entry admits (Admits).
 func (s Settings) Starts(e domain.Event, p MessagePayload) bool {
 	return s.untimely(e, p) == "" && s.asks(p)
+}
+
+// mayStart is Starts for ingress, which doesn't know the routes: a route may
+// set its own start, so a message that either start admits counts.
+func (s Settings) mayStart(e domain.Event, p MessagePayload) bool {
+	mention, all := s, s
+	mention.Start, all.Start = StartMention, StartAll
+	return mention.Starts(e, p) || all.Starts(e, p)
 }
 
 // untimely says why a message may start nothing whatever it says ("" when it
@@ -222,9 +271,10 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 	// thread a posting Work owns runs on that Work's binding instead, so
 	// every slack route takes its messages.
 	posted := in.Work != nil && in.Work.Kind != WorkKind
+	var rc RouteConfig
 	if len(in.Route.Config.Data) > 0 && !posted {
-		rc, err := ParseRoute(in.Route.Config.Data)
-		if err != nil {
+		var err error
+		if rc, err = ParseRoute(in.Route.Config.Data); err != nil {
 			return extension.Skip("the route config is unreadable"), nil
 		}
 		if !rc.Selects(channel) {
@@ -252,9 +302,17 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		// Not a skip, which the Wait of Work that is parked would take.
 		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: reason}, nil
 	}
+	if (in.Work == nil || in.Work.State.Terminal()) && e.Type == TypeMessageHuman && !rc.Hears(p.User) {
+		return extension.Skip("user " + p.User + " is not one this route's users list"), nil
+	}
 	if in.Work == nil {
+		s, by := s.started(in, channel, p.User)
 		if !s.Starts(e, p) {
-			return extension.Skip(s.startRefusal(e, p)), nil
+			refusal := s.startRefusal(e, p)
+			if by != "" && s.Admits(p) && s.untimely(e, p) == "" && !IsDirect(channel) {
+				refusal += " (start " + s.Start + ", which route " + by + " sets for channel " + channel + ")"
+			}
+			return extension.Skip(refusal), nil
 		}
 		refusal, note := s.claimRefusal(r.Book, channel, thread, p)
 		if refusal != "" {
@@ -277,6 +335,11 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		// of Work that is parked would take.
 		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "a thread of the Work this one succeeds, which it does not answer"}, nil
 	}
+	if !posted && !in.Work.State.Terminal() {
+		if kept := keptBy(in, rc, channel); kept != "" {
+			return extension.Skip("the thread's conversation began on route " + kept), nil
+		}
+	}
 	before := predates(p, *in.Work, e.Source, channel, thread)
 	switch e.Type {
 	case TypeMessageHuman:
@@ -289,7 +352,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 			}
 			return s.reopen(in.Work, e, channel, thread, p, before, r.name(e.Source, p.User)), nil
 		}
-		d := extension.RouteDecision{Match: true, Renew: s.renews(p, posted, poster), Reason: "a person wrote in the thread"}
+		d := extension.RouteDecision{Match: true, Renew: s.renews(p, posted, poster) && rc.Hears(p.User), Reason: "a person wrote in the thread"}
 		if posted {
 			d.Reason, d.Deliver = "a person replied to a post of this Work", extension.DeliverCurrent
 		}
@@ -364,7 +427,8 @@ func predates(p MessagePayload, w domain.Work, source, channel, thread string) b
 
 // renews reports whether a person's message p, input for live Work, gives it
 // a fresh retry budget once its retries are spent (RouteDecision.Renew).
-// Starting spent Work again takes the authority to start it: in a direct
+// Starting spent Work again takes the authority to start it: to be one of the
+// route's users, if it lists any (RouteConfig.Hears); in a direct
 // message, a sender direct_messages admits; in the thread of a post
 // (posted), the follow_up of the binding that posted it, as for a finished
 // Work's successor. In a watched channel, anyone the entry admits has it.
@@ -587,6 +651,9 @@ func (s Settings) startRefusal(e domain.Event, p MessagePayload) string {
 			return "a reply, not a top-level message"
 		}
 		return s.directRefusal(p.User)
+	}
+	if s.Start == StartMention && s.BotUser == "" {
+		return "the entry has no bot_user_id, so it can't tell whether the message mentions the app"
 	}
 	if s.Start == StartMention {
 		return "the message does not mention the bot"

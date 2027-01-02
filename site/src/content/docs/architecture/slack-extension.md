@@ -60,7 +60,7 @@ These need more than a line, or have a default it leaves out:
 
 | Entry field | Meaning |
 | --- | --- |
-| `start` | `all` (default): a person's top-level message starts a conversation. `mention`: a message starts one only if it mentions the app, whose `bot_user_id` is then required, in a thread no Work owns. Either way, a mention [opens a thread again](#after-a-conversation-ends) once its conversation has ended. |
+| `start` | `all` (default): a person's top-level message starts a conversation. `mention`: a message starts one only if it mentions the app, whose `bot_user_id` is then required, in a thread no Work owns. Either way, a mention [opens a thread again](#after-a-conversation-ends) once its conversation has ended. A route can [set its own](../../workflows/slack/#give-one-channel-its-own-start-or-its-own-people) for its channels. |
 | `start_window_hours` | Default 24. A message starts a conversation only if it was received within this time of being written, so a first reconcile doesn't turn history into Work. |
 | `history_hours` | Default 336, at most 2160. How far back reconcile reads. |
 | `refresh_minutes` | Default 60. How long an unchanged thread isn't read again, and so how late reconcile may see an edited reply. |
@@ -114,7 +114,7 @@ With `direct_messages` set, a person can start a conversation by messaging the a
 - **The entry says who may.**
   Either `users` lists them or `anyone` is true, which is anyone in the workspace the entry is installed in.
   Somebody from [another workspace](#people-from-another-workspace) needs listing, or `admit`.
-  The check is on the entry and not on a route, so no route can take a message another refused.
+  The check is on the entry, so no route can take a message it refused; a route's `users` only narrows who starts a conversation there.
   The route trace gives the reason for a refusal.
   Slack doesn't say whether a sender is a guest, so list the users if guests matter.
 - **Each top-level message is a new conversation**, whatever `start` says.
@@ -199,6 +199,7 @@ Order is the order of acceptance, so a pushed message can come before an older o
 ## Route policy
 
 **A person's message starts a conversation** when no Work owns its thread, `start` and `start_window_hours` allow it, and the [start point](#start-points) does.
+The first route that takes the channel and the person (its `channels`, `direct_messages` and `users`) decides, by its own `start` or else the entry's, so a later route never starts what it refused.
 In a direct message, `direct_messages` must admit its sender instead of `start`.
 Either way, its author must be in the entry's workspace or [admitted from another](#people-from-another-workspace).
 
@@ -215,7 +216,7 @@ It is shown as the Work's own only when the Work's own record says it posted it.
 **A person's new message that mentions the app opens a new conversation in the same thread**, whether the last one finished, failed or was cancelled, and whatever `start` says.
 In a direct message any new message does, because nobody mentions the app there.
 
-- **Who may open one is who may start one**: the author must be admitted, `direct_messages` must admit a direct message's sender, and `start_window_hours` applies.
+- **Who may open one is who may start one**: the author must be admitted, `direct_messages` must admit a direct message's sender, the route's `users` must list them if it has any, and `start_window_hours` applies.
 - **Nothing else opens one**: a channel message without a mention, an edit of a message seen before (even one that adds a mention), or another agent's reply.
 - **It succeeds the Work that ended**, on the binding the route gives a new conversation, with none of that Work's context or grants.
 - **It starts as one that a mention started partway through does.**
@@ -302,7 +303,7 @@ What the thread is for comes from the binding's `dir`, its `CLAUDE.md` or the pr
 A binding on an executor without inject needs an explicit `unsupported_fallback`.
 
 **After a failure**, a person's next message starts a fresh attempt with fresh retries, so fixing the cause and writing again is enough ([retries](../execution-scheduling/#outcomes-handoff-and-retry)).
-It takes the authority to start the Work: anyone the entry admits has it in a watched channel, `direct_messages` must admit a direct message's sender, and a posted thread needs `follow_up`.
+It takes the authority to start the Work: anyone the entry admits has it in a watched channel, `direct_messages` must admit a direct message's sender, a route with `users` must list them, and a posted thread needs `follow_up`.
 Without it the message is still input, but waits for a manual retry.
 
 ## Binding identities

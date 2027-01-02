@@ -243,6 +243,10 @@ func TestPushReadsAThreadBeforeItIsClaimed(t *testing.T) {
 			}
 		}
 	}
+	// A route may start conversations on a mention where the entry doesn't.
+	if got := push(t, `,"start":"all"`, none, false, false, mention, since, nil); got.err != nil || got.reads != 1 || !got.marks["w-gone"].Own.Equal(replied) {
+		t.Fatalf("a mention for an entry that starts on all: %+v, want the reply at %v read once", got, replied)
+	}
 	another := func(f *fixture, root string) {
 		f.fake.SetClock(stopped.Add(time.Minute - time.Second))
 		f.fake.AppReply(chanA, root, botUser, "B0APP", "me again", slack.Marker("w-running", "x", "i2"))

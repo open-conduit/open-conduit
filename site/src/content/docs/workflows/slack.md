@@ -217,6 +217,23 @@ Open Conduit ships `slack-thread`, which covers working a thread and leaves its 
 
 Threads in `C0REVIEWS01` start on `review`; threads in `C0123456789` fall through to `conversations` and start on `support`. A thread stays with the route that started it.
 
+### Give one channel its own start, or its own people
+
+A `slack` route can also say what starts a conversation in the channels it takes, and whose messages do:
+
+```json
+{"name": "busy", "handler": "slack", "binding": "support", "active_policy": "inject",
+ "config": {"channels": ["C0GENERAL01"], "start": "mention"}},
+{"name": "on-call", "handler": "slack", "binding": "deploy", "active_policy": "inject",
+ "config": {"channels": ["C0DEPLOYS01"], "users": ["U0ALICE", "U0BOB"]}},
+{"name": "conversations", "handler": "slack", "binding": "support", "active_policy": "inject", "config": {}}
+```
+
+- `start` is `all` or `mention`, and replaces the entry's `start` in those channels. The first route that takes a channel decides, so a message in `C0GENERAL01` that doesn't mention the app starts nothing, even with a catch-all route below. `mention` needs the entry's `bot_user_id`. It doesn't apply to direct messages.
+- `users` lists the Slack user IDs whose messages start a conversation on the route. Anyone else's message goes on to the next route: here, `conversations`. To have it start nothing, have no later route take the channel.
+
+Both are only about starting. Anyone the entry admits can reply in a conversation that is open, and it stays on the route it started on. A route can't let in somebody the entry keeps out with `admit` or `direct_messages`.
+
 Other handlers narrow a route the same way. Linear and Jira routes already take `{"match": {"labels": ["review"]}}` (or status, team, project and the other issue attributes) in their config, so one tracker entry can start different playbooks by label. The GitHub route's config chooses only what it claims (`claim`, with `drafts` for pull requests and `authors` for issues and pull requests) and takes no `match` yet; it would gain one when there is a need.
 
 ## Answer direct messages
