@@ -1346,7 +1346,9 @@ type PanelSection struct {
 	Actions  []string       `json:"actions,omitempty"`
 }
 type PanelMessage struct {
-	From    string    `json:"from"`
+	From string `json:"from"`
+	// By is who wrote it or did what it says, kind:id, as an Event's actor.
+	By      string    `json:"by,omitempty"`
 	Label   string    `json:"label,omitempty"`
 	Text    string    `json:"text"`
 	At      time.Time `json:"at,omitzero"`

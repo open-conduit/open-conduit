@@ -4062,6 +4062,7 @@ export type PanelTable = Infer<typeof PanelTable>;
 export const PanelMessage = t.object(
   {
     from: t.string(),
+    by: t.optional(t.string()),
     label: t.optional(t.string()),
     text: t.string(),
     at: t.optional(t.string()),

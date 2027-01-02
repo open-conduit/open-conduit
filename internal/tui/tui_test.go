@@ -303,6 +303,10 @@ func TestShownTextIsPlain(t *testing.T) {
 	if strings.Contains(panel, "\x1b[2J") || strings.Contains(panel, "\x1b]0") || !strings.Contains(panel, "ab") {
 		t.Fatalf("panel: %q", panel)
 	}
+	said := PanelText([]client.Panel{{Sections: []client.PanelSection{{Messages: []client.PanelMessage{{From: "note", Author: "ada", Label: "Changes", Text: "Approved c1"}, {From: "operator", Own: true, Text: "hi"}}}}}}, nil)
+	if !strings.Contains(said, "Changes · ada") || !strings.Contains(said, "You") {
+		t.Fatalf("who said it: %q", said)
+	}
 }
 
 // answered is a finished turn that ended with data, on a Work of its own.

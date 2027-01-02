@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/internal/runtime"
 )
 
 // List forms (issue #124): GET /work?with=actions,panels and
@@ -230,7 +231,7 @@ func (v *viewer) view(t extension.ActionTarget, actions, panels bool) targetView
 					buttons[a.ID] = a
 				}
 			}
-			out.panels = append(out.panels, toPanel(name, p, buttons))
+			out.panels = append(out.panels, toPanel(name, p, buttons, runtime.ActorFrom(v.ctx)))
 		}
 	}
 	if v.ctx.Err() != nil {

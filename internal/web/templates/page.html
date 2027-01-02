@@ -20,11 +20,11 @@ box stays out of them, so typing never holds back what the agent says. */}}
       <div class="convo-scroll" aria-live="polite" data-live="page-convo">
         {{- range .Msgs}}
         {{- if eq .From "operator"}}
-        <div class="msg msg-user"><span class="who">{{or .Label "You"}} · {{at .At}}</span><div class="msg-text">{{.Text}}</div></div>
+        <div class="msg msg-user"><span class="who">{{.Who}} · {{at .At}}</span><div class="msg-text">{{.Text}}</div></div>
         {{- else if eq .From "note"}}
-        <div class="msg msg-note"><span class="who">{{or .Label "Note"}} · {{at .At}}</span><div class="msg-text">{{.Text}}</div></div>
+        <div class="msg msg-note"><span class="who">{{.Who}} · {{at .At}}</span><div class="msg-text">{{.Text}}</div></div>
         {{- else}}
-        <div class="msg msg-agent"><span class="who">{{or .Label "Agent"}} · {{at .At}}</span><div class="msg-text">{{markdown .Text}}</div></div>
+        <div class="msg msg-agent"><span class="who">{{.Who}} · {{at .At}}</span><div class="msg-text">{{markdown .Text}}</div></div>
         {{- if .Chosen}}{{$c := .Chosen}}
         <div class="choices" role="group" aria-label="Choices">{{range .Choices}}<button type="button" class="choice{{if eq . $c}} is-on{{end}}" disabled>{{.}}</button>{{end}}</div>
         {{- end}}

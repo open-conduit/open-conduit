@@ -1654,14 +1654,45 @@ type PanelSection struct {
 }
 
 // PanelMessage is one line of a conversation a panel shows. From is
-// operator, agent (whose text is Markdown) or note.
+// operator, participant or its old name agent (whose text is Markdown), or
+// note. Author names the person who wrote it or did what the note says, when
+// the extension says who, and Own is set when that is whoever asked.
 type PanelMessage struct {
 	From    string    `json:"from"`
+	Author  string    `json:"author,omitempty"`
+	Own     bool      `json:"own,omitempty"`
 	Label   string    `json:"label,omitempty"`
 	Text    string    `json:"text"`
 	At      time.Time `json:"at,omitzero"`
 	Choices []string  `json:"choices,omitempty"`
 	Chosen  string    `json:"chosen,omitempty"`
+}
+
+// Who is the line a view draws over the message: its label, and the person
+// it is from, who reads "You". A message that names nobody says only which
+// side it is from, since whoever reads it may not be who wrote it.
+func (m PanelMessage) Who() string {
+	person := m.Author
+	if m.Own {
+		person = "You"
+	}
+	label := m.Label
+	if label == "" {
+		switch {
+		case m.From == "note":
+			label = "Note"
+		case person != "":
+			return person
+		case m.From == "operator":
+			return "The operator"
+		default:
+			return "Agent"
+		}
+	}
+	if person == "" {
+		return label
+	}
+	return label + " · " + person
 }
 
 type PanelField struct {

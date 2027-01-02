@@ -2622,6 +2622,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "author": {
+            "type": "string"
+          },
           "choices": {
             "items": {
               "type": "string"
@@ -2636,6 +2639,9 @@
           },
           "label": {
             "type": "string"
+          },
+          "own": {
+            "type": "boolean"
           },
           "text": {
             "type": "string"
