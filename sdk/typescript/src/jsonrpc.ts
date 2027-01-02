@@ -74,6 +74,11 @@ export interface ConnOptions {
   lane?: (method: string) => Lane;
   /** Receives why a malformed stream closed the connection. */
   onProtocolError?: (reason: string) => void;
+  /**
+   * Receives what a handler threw when it crosses as internal, so the side
+   * that failed can log why: the peer never hears it. It must not throw.
+   */
+  onUnauthored?: (method: string, err: unknown) => void;
 }
 
 const WireError = t.object(
@@ -142,6 +147,7 @@ export class Conn {
   readonly #lane: (method: string) => Lane;
   #controlInflight = 0;
   readonly #onProtocolError: ((reason: string) => void) | undefined;
+  readonly #onUnauthored: ((method: string, err: unknown) => void) | undefined;
   readonly #pending = new Map<string, Pending>();
   readonly #cancels = new Map<string, AbortController>();
   #next = 0;
@@ -164,6 +170,7 @@ export class Conn {
     this.#maxInflight = o.maxInflight ?? MaxInflight;
     this.#lane = o.lane ?? (() => "bounded");
     this.#onProtocolError = o.onProtocolError;
+    this.#onUnauthored = o.onUnauthored;
     this.done = new Promise((resolve) => {
       this.#finish = resolve;
     });
@@ -302,11 +309,11 @@ export class Conn {
         ? { jsonrpc: "2.0", id, error: encodeError(new CancelledError(), true) }
         : { jsonrpc: "2.0", id, result: result === undefined ? {} : result };
     } catch (err) {
-      reply = {
-        jsonrpc: "2.0",
-        id,
-        error: encodeError(err, abort.signal.aborted),
-      };
+      const error = encodeError(err, abort.signal.aborted);
+      reply = { jsonrpc: "2.0", id, error };
+      // An OperationError may have a code of its own spelled "internal".
+      if (error.data?.code === Code.Internal && !error.data.own)
+        this.#onUnauthored?.(method, err);
     } finally {
       release();
       this.#cancels.delete(key);

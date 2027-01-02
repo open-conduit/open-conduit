@@ -202,10 +202,12 @@ test("a provider's failure crosses without its text, and nothing is logged", asy
   );
   await assert.rejects(host.deleteSecret(scheme, "kv/app"), internal);
   process.stderr.write = write;
+  // Not even that the request failed (extension-packaging.md).
   assert.deepEqual(
-    logged.filter((l) => l.includes("hunter2") || l.includes("s3cr3t")),
+    logged.filter((l) => l.includes("secret.")),
     [],
   );
+  assert.ok(!/hunter2|s3cr3t/.test(logged.join("")));
 });
 
 test("a store that answers no reference is refused as no_reference", async (t) => {

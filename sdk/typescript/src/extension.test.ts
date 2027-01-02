@@ -61,6 +61,124 @@ async function ready(ext: Extension, hostHandler?: Handler) {
   return c;
 }
 
+/** Runs fn and returns what it wrote to stderr, the extension's log. */
+async function logged(fn: () => Promise<void>): Promise<string> {
+  let out = "";
+  const write = process.stderr.write;
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    out += String(chunk);
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    await fn();
+  } finally {
+    process.stderr.write = write;
+  }
+  return out;
+}
+
+/** An extension whose one operation does what fn does. */
+function throwing(fn: (signal: AbortSignal) => unknown): Extension {
+  return extension("acme", { version: "0.1.0" }).operation("acme.do", {
+    input: t.object({}),
+    handler: async (_, { signal }) => {
+      await fn(signal);
+      return {};
+    },
+  });
+}
+
+const callDo = {
+  operation: "acme.do",
+  authority,
+  request_id: "r1",
+  input: { schema: "acme.do.input.v1", data: {} },
+};
+
+test("an unexpected error is one line in the extension's log, and the caller hears only internal", async () => {
+  const cases: [string, unknown, string][] = [
+    ["an Error", new Error("upstream said no"), "upstream said no"],
+    [
+      "an Error with a cause",
+      new TypeError("fetch failed", { cause: new Error("ECONNREFUSED") }),
+      "fetch failed: ECONNREFUSED",
+    ],
+    ["a message of several lines", new Error("one\n  two\n"), "one two"],
+    ["a string", "just text", "just text"],
+    [
+      "a value with no text",
+      Object.create(null),
+      "a thrown value with no text",
+    ],
+  ];
+  for (const [name, thrown, reason] of cases) {
+    const c = await ready(
+      throwing(() => {
+        throw thrown;
+      }),
+    );
+    const log = await logged(() =>
+      assert.rejects(
+        c.host.call("operation.call", callDo),
+        (e: unknown) =>
+          e instanceof ProtocolError &&
+          e.code === Code.Internal &&
+          e.detail === "internal error",
+        name,
+      ),
+    );
+    const m =
+      /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) open-conduit extension: operation\.call failed: (.*)\n$/.exec(
+        log,
+      );
+    assert.ok(m, `${name}: ${JSON.stringify(log)}`);
+    assert.equal(m[2], reason, name);
+    c.end();
+  }
+});
+
+test("a refusal and a cancelled call write nothing to the extension's log", async () => {
+  for (const code of ["already_merged", "internal"]) {
+    const c = await ready(
+      throwing(() => {
+        throw new OperationError(code, "no");
+      }),
+    );
+    const log = await logged(() =>
+      assert.rejects(c.host.call("operation.call", callDo), OperationError),
+    );
+    assert.equal(log, "", code);
+    c.end();
+  }
+
+  let started!: () => void;
+  const running = new Promise<void>((r) => (started = r));
+  let stopped!: () => void;
+  const threw = new Promise<void>((r) => (stopped = r));
+  const c = await ready(
+    throwing(async (signal) => {
+      started();
+      await new Promise<void>((r) =>
+        signal.addEventListener("abort", () => r()),
+      );
+      stopped();
+      throw new Error("gave up half way");
+    }),
+  );
+  const log = await logged(async () => {
+    const abort = new AbortController();
+    const call = c.host.call("operation.call", callDo, abort.signal);
+    await running;
+    abort.abort();
+    await assert.rejects(call, CancelledError);
+    await threw;
+    // The handler's error reaches the connection in the turns after it.
+    await new Promise((r) => setImmediate(r));
+  });
+  assert.equal(log, "");
+  c.end();
+});
+
 const forecastInput = t.object({
   city: t.string({ description: "The city, by name." }),
   days: t.optional(t.integer()),
