@@ -155,7 +155,10 @@ type parsed struct {
 	// fix it.
 	Refusal   string
 	Permanent bool
-	Totals    *Totals
+	// Cloud is the cloud provider the turn asked, a name in cloudEnvs, "" for
+	// any other. Like Asked, it is the turn's.
+	Cloud  string
+	Totals *Totals
 	// uses is what the turn used of each model, calls the requests its output
 	// has, and Price whose prices Cost is worked out from
 	// (extension.AttributionPrice).

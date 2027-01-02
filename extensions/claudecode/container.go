@@ -227,7 +227,8 @@ func (e *Executor) ContainerAttach(ctx context.Context, req extension.ContainerA
 		return extension.ContainerAttachSpec{}, err
 	}
 	argv := append([]string{a.Binary, "--resume", session, "--model", a.Model, "--permission-mode", a.PermissionMode}, a.ExtraArgs...)
-	needs := extension.SandboxNeeds{Write: []string{a.Dir, req.Home}, Hosts: []string{cfg.apiHost()}}
+	needs := e.LaunchNeeds(req.Config.Data)
+	needs.Write = []string{a.Dir, req.Home}
 	if a.PluginDir != "" {
 		argv = append(argv, "--plugin-dir", a.PluginDir)
 		needs.Read = append(needs.Read, a.PluginDir)
