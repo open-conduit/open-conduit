@@ -1,6 +1,6 @@
 // Package schedule is the first-party schedule extension (05-01): scheduled
 // jobs expressed as timer Events and ordinary Work. A scope's `schedule`
-// entry declares its jobs (every N minutes, at UTC times or a cron in a time
+// entry declares its jobs (every N minutes, at set times or a cron in a time
 // zone, plus webhook, code-host event and manual triggers). Timed jobs are
 // configured independent roots on durable core timers whose calendar
 // recurrence and six-hour catch-up are this package's pure RecurrenceFunc; a
@@ -80,11 +80,11 @@ type Job struct {
 	Prompt string `json:"prompt,omitempty"`
 	// EveryMinutes runs the job every N minutes.
 	EveryMinutes int `json:"every_minutes,omitempty"`
-	// At lists UTC times of day (HH:MM).
+	// At lists times of day (HH:MM) in TimeZone.
 	At []string `json:"at,omitempty"`
-	// Cron is a standard five-field schedule read in TimeZone (UTC when
-	// empty).
-	Cron     string `json:"cron,omitempty"`
+	// Cron is a standard five-field schedule read in TimeZone.
+	Cron string `json:"cron,omitempty"`
+	// TimeZone is the IANA zone of At and Cron, UTC when empty.
 	TimeZone string `json:"time_zone,omitempty"`
 	// On adds delivery triggers.
 	On *Trigger `json:"on,omitempty"`
@@ -129,7 +129,7 @@ func (j Job) Recurring() bool { return j.EveryMinutes > 0 || j.Timed() }
 // Webhook reports whether the job takes custom POSTs.
 func (j Job) Webhook() bool { return j.On != nil && j.On.Webhook }
 
-// Location is the zone the job's cron is read in.
+// Location is the zone the job's times are read in.
 func (j Job) Location() (*time.Location, error) {
 	if j.TimeZone == "" {
 		return time.UTC, nil
@@ -154,7 +154,13 @@ func (j Job) Describe() string {
 		parts = append(parts, every(m, "minute"))
 	}
 	if len(j.At) > 0 {
-		parts = append(parts, "daily at "+strings.Join(j.At, ", ")+" UTC")
+		at := "daily at " + strings.Join(j.At, ", ")
+		if j.TimeZone == "" {
+			at += " UTC"
+		} else {
+			at += " (" + j.TimeZone + ")"
+		}
+		parts = append(parts, at)
 	}
 	if j.Cron != "" {
 		zone := j.TimeZone
@@ -268,7 +274,7 @@ func (j Job) Validate() *extension.ConfigError {
 	seen := map[string]bool{}
 	for i, at := range j.At {
 		if _, _, ok := parseHM(at); !ok {
-			ce.Add(extension.ConfigPointer("at", i), "invalid_time", "at times must be HH:MM in UTC, such as 09:30")
+			ce.Add(extension.ConfigPointer("at", i), "invalid_time", "at times must be HH:MM, such as 09:30")
 		} else if seen[at] {
 			ce.Add(extension.ConfigPointer("at", i), "duplicate_time", "this time is already in at; list each time once")
 		}
@@ -284,8 +290,8 @@ func (j Job) Validate() *extension.ConfigError {
 		}
 	}
 	if j.TimeZone != "" {
-		if j.Cron == "" {
-			ce.Add("/time_zone", "time_zone_without_cron", "time_zone is for cron; at times are UTC")
+		if !j.Timed() {
+			ce.Add("/time_zone", "time_zone_without_times", "time_zone is the zone of at or cron; add one of them, or leave it out")
 		}
 		if _, err := j.Location(); err != nil {
 			ce.Add("/time_zone", "unknown_time_zone", "time_zone must be an IANA time zone name, such as Europe/London")

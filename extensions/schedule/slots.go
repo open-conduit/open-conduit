@@ -2,13 +2,13 @@ package schedule
 
 import (
 	"fmt"
-	"sort"
 	"time"
 )
 
 // Slot is one timed occurrence: its instant and its wall-clock name. The
 // name is the slot identity ("2026-10-25 01:30 Europe/London" for cron,
-// "2026-10-25 05:17" for at, which is UTC): a repeated wall-clock time on the
+// the same for at with a time zone, "2026-10-25 05:17" for at without one,
+// which is UTC): a repeated wall-clock time on the
 // night the clocks go back has two instants and one name. The instant gives
 // each occurrence its stable delivery identity.
 type Slot struct {
@@ -20,7 +20,36 @@ func cronName(t time.Time, loc *time.Location) string {
 	return t.In(loc).Format("2006-01-02 15:04") + " " + loc.String()
 }
 
-func atName(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") }
+// atName names an at slot. Without a time zone the name has none: timers
+// already armed have that name.
+func (j Job) atName(t time.Time, loc *time.Location) string {
+	if j.TimeZone == "" {
+		return t.UTC().Format("2006-01-02 15:04")
+	}
+	return cronName(t, loc)
+}
+
+// atTime is the instant of an at time on the day that is days after now's, in
+// now's location. As for a daily cron, a time the clocks skip that day has none
+// and one they repeat is its first. time.Date promises neither.
+func atTime(hm string, now time.Time, days int) (time.Time, bool) {
+	hh, mm, ok := parseHM(hm)
+	if !ok {
+		return time.Time{}, false
+	}
+	t := time.Date(now.Year(), now.Month(), now.Day()+days, hh, mm, 0, 0, now.Location())
+	if t.Hour() != hh || t.Minute() != mm {
+		return time.Time{}, false
+	}
+	if start, _ := t.ZoneBounds(); !start.IsZero() {
+		_, offset := t.Zone()
+		_, before := start.Add(-time.Second).Zone()
+		if first := t.Add(time.Duration(offset-before) * time.Second); first.Before(start) && first.Hour() == hh && first.Minute() == mm {
+			return first, true
+		}
+	}
+	return t, true
+}
 
 // Label names a timed run for its record.
 func (j Job) Label(s Slot) string {
@@ -28,6 +57,9 @@ func (j Job) Label(s Slot) string {
 	case j.Cron != "":
 		return "cron " + s.Name
 	case len(j.At) > 0:
+		if j.TimeZone != "" {
+			return "at " + s.Name
+		}
 		return "at " + s.Name + " UTC"
 	case j.EveryMinutes > 0:
 		return fmt.Sprintf("every %dm", j.EveryMinutes)
@@ -59,25 +91,22 @@ func Latest(j Job, now time.Time) (Slot, bool) {
 		}
 		return Slot{At: latest.UTC(), Name: cronName(latest, loc)}, true
 	}
-	var cands []time.Time
-	now = now.UTC()
+	loc, err := j.Location()
+	if err != nil {
+		return Slot{}, false
+	}
+	var latest time.Time
 	for _, hm := range j.At {
-		hh, mm, ok := parseHM(hm)
-		if !ok {
-			continue
-		}
 		for back := 0; back <= 1; back++ {
-			t := time.Date(now.Year(), now.Month(), now.Day()-back, hh, mm, 0, 0, time.UTC)
-			if !t.After(now) && now.Sub(t) < CatchUp {
-				cands = append(cands, t)
+			if t, ok := atTime(hm, now.In(loc), -back); ok && !t.After(now) && now.Sub(t) < CatchUp && t.After(latest) {
+				latest = t
 			}
 		}
 	}
-	if len(cands) == 0 {
+	if latest.IsZero() {
 		return Slot{}, false
 	}
-	sort.Slice(cands, func(a, b int) bool { return cands[a].After(cands[b]) })
-	return Slot{At: cands[0], Name: atName(cands[0])}, true
+	return Slot{At: latest.UTC(), Name: j.atName(latest, loc)}, true
 }
 
 // Next is a timed job's first slot strictly after after whose name differs
@@ -104,16 +133,16 @@ func Next(j Job, after time.Time, last string) (Slot, bool) {
 		}
 		return Slot{At: t.UTC(), Name: cronName(t, loc)}, true
 	}
+	loc, err := j.Location()
+	if err != nil {
+		return Slot{}, false
+	}
 	var best time.Time
-	after = after.UTC()
 	for _, hm := range j.At {
-		hh, mm, ok := parseHM(hm)
-		if !ok {
-			continue
-		}
-		for day := 0; day <= 2; day++ {
-			t := time.Date(after.Year(), after.Month(), after.Day()+day, hh, mm, 0, 0, time.UTC)
-			if t.After(after) && atName(t) != last && (best.IsZero() || t.Before(best)) {
+		// Tomorrow's can be one the clocks skip, and today's the one that ran.
+		for day := 0; day <= 3; day++ {
+			t, ok := atTime(hm, after.In(loc), day)
+			if ok && t.After(after) && j.atName(t, loc) != last && (best.IsZero() || t.Before(best)) {
 				best = t
 			}
 		}
@@ -121,5 +150,5 @@ func Next(j Job, after time.Time, last string) (Slot, bool) {
 	if best.IsZero() {
 		return Slot{}, false
 	}
-	return Slot{At: best, Name: atName(best)}, true
+	return Slot{At: best.UTC(), Name: j.atName(best, loc)}, true
 }

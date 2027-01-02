@@ -28,7 +28,9 @@ func TestJobValidate(t *testing.T) {
 		{sc.Job{Name: "j"}, ""}, // manual only
 		{sc.Job{Name: "j", Cron: "0 9 * *"}, "/cron: invalid_cron"},
 		{sc.Job{Name: "j", Cron: "0 9 * * *", TimeZone: "Mars/Olympus"}, "/time_zone: unknown_time_zone"},
-		{sc.Job{Name: "j", At: []string{"09:00"}, TimeZone: "Europe/London"}, "/time_zone: time_zone_without_cron"},
+		{sc.Job{Name: "j", At: []string{"09:00"}, TimeZone: "Europe/London"}, ""},
+		{sc.Job{Name: "j", At: []string{"09:00"}, TimeZone: "Mars/Olympus"}, "/time_zone: unknown_time_zone"},
+		{sc.Job{Name: "j", EveryMinutes: 5, TimeZone: "Europe/London"}, "/time_zone: time_zone_without_times"},
 		{sc.Job{Name: "j", At: []string{"09:00"}, Cron: "0 9 * * *"}, "/at: conflicting_fields"},
 		{sc.Job{Name: "j", At: []string{"09:00", "9am"}}, "/at/1: invalid_time"},
 		{sc.Job{Name: "j", At: []string{"09:00", "09:00"}}, "/at/1: duplicate_time"},
@@ -404,6 +406,7 @@ func TestJobDescribe(t *testing.T) {
 		{sc.Job{EveryMinutes: 120}, "every 2 hours"},
 		{sc.Job{EveryMinutes: 1440}, "every day"},
 		{sc.Job{At: []string{"06:00", "18:00"}}, "daily at 06:00, 18:00 UTC"},
+		{sc.Job{At: []string{"06:00", "18:00"}, TimeZone: "Europe/London"}, "daily at 06:00, 18:00 (Europe/London)"},
 		{sc.Job{Cron: "0 9 * * 1-5", TimeZone: "Europe/London"}, "cron 0 9 * * 1-5 (Europe/London)"},
 		{sc.Job{EveryMinutes: 60, On: &sc.Trigger{Events: []string{"push"}, Branches: []string{"main"}, Paths: []string{"docs/**"}, Webhook: true}}, "every hour; on push to main changing docs/**; on its webhook"},
 		{sc.Job{On: &sc.Trigger{Events: []string{"check_suite.completed"}, Branches: []string{"main"}, Conclusions: []string{"failure", "timed_out"}}}, "on check_suite.completed to main ending failure or timed_out"},
