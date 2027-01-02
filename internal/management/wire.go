@@ -58,6 +58,9 @@ type wireEventRoute struct {
 	Generation   string `json:"generation,omitempty"`
 	Policy       string `json:"policy,omitempty"`
 	Reason       string `json:"reason,omitempty"`
+	// HandlerReason is why the route that took the Event did, or why it kept
+	// it from being the Work's input (policy "attach"), in its handler's words.
+	HandlerReason string `json:"handler_reason,omitempty"`
 	// DisplayRefused is why the route's Work display was dropped.
 	DisplayRefused string `json:"display_refused,omitempty"`
 	// Error is why routing gave up on the Event (disposition "failed"),

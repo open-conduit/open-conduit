@@ -160,6 +160,101 @@ func TestTrackerIssueStartsWorkForThePeopleAdmitted(t *testing.T) {
 	}
 }
 
+// admit changes whom the entry admits in the scope's config, as applying an
+// edited config does: nil for the default.
+func (e *trEnv) admit(authors ...string) {
+	e.t.Helper()
+	e.read(func(tx storage.Tx) error {
+		scope, err := tx.Scope(domain.ID(e.f.scope))
+		if err != nil {
+			return err
+		}
+		var meta map[string]any
+		if err := json.Unmarshal(scope.Config.Data, &meta); err != nil {
+			return err
+		}
+		entry := meta["extensions"].([]any)[0].(map[string]any)["config"].(map[string]any)
+		if delete(entry, "admit"); authors != nil {
+			entry["admit"] = map[string]any{"authors": authors}
+		}
+		if scope.Config.Data, err = json.Marshal(meta); err != nil {
+			return err
+		}
+		return tx.PutScope(scope, scope.Revision)
+	})
+}
+
+// An issue left alone for its author starts Work at the next scan once
+// admit.authors admits them, and only once, however the setting changes after.
+// One refused for another reason too is still left alone, until that changes.
+// Work that already has such an issue hears nothing of the setting: not that
+// the issue is open, nor a second time that it closed.
+func TestTrackerIssueStartsOnceItsAuthorIsAdmitted(t *testing.T) {
+	for name, make := range trackerKinds() {
+		t.Run(name, func(t *testing.T) {
+			e := newTrackerEnv(t, make, false)
+			f := e.f
+			kind := f.outside[0]
+			key := func(n int) string { return strings.Split(f.key1, "-")[0] + fmt.Sprintf("-%d", n) }
+			left, skipped, claimed, closed, other := key(1), key(2), key(3), key(4), key(5)
+			f.issueBy(left, "left alone", kind)
+			f.issueBy(skipped, "for later", kind, "backlog")
+			f.issueBy(claimed, "claimed by hand", kind)
+			f.issueBy(closed, "claimed and closed", kind)
+			f.issueBy(other, "somebody else's", f.outside[1])
+			e.sync()
+			for _, k := range []string{left, skipped, claimed, closed, other} {
+				if _, ok := e.workFor("issue/" + k); ok {
+					t.Fatalf("%s, by a %s, started Work", k, kind)
+				}
+			}
+			byHand, done := e.claimAgain(claimed, "issue/"+claimed), e.claimAgain(closed, "issue/"+closed)
+			f.move(closed, f.done)
+			e.sync()
+			heard := len(e.queued(done.ID))
+			if heard != 2 {
+				t.Fatalf("the closed issue's Work has %v", e.queued(done.ID))
+			}
+
+			e.admit(f.own, kind)
+			e.sync()
+			w, ok := e.workFor("issue/" + left)
+			if !ok {
+				_, why := e.trace("issue/"+left, f.typ+".issue.open")
+				t.Fatalf("once admitted, the issue started nothing: %s", why)
+			}
+			for range 2 {
+				e.clock.Add(time.Minute)
+				if n := e.reconcile(e.source); n != 0 {
+					t.Fatalf("a scan of unchanged issues accepted %d", n)
+				}
+			}
+			e.admit()
+			e.sync()
+			e.admit("*")
+			e.sync()
+			if q := e.queued(w.ID); len(q) != 1 {
+				t.Fatalf("the Work it started has %v", q)
+			}
+			if _, ok := e.workFor("issue/" + other); !ok {
+				t.Fatal("the other kind, admitted later, started nothing")
+			}
+			if _, ok := e.workFor("issue/" + skipped); ok {
+				t.Fatal("an issue with a skip label started Work")
+			}
+			if _, why := e.trace("issue/"+skipped, f.typ+".issue.open"); !strings.Contains(why, "the skip label backlog") {
+				t.Fatalf("the skipped issue's trace: %s", why)
+			}
+			if q := e.queued(byHand.ID); len(q) != 1 {
+				t.Fatalf("the Work claimed by hand has %v", q)
+			}
+			if q := e.queued(done.ID); len(q) != heard {
+				t.Fatalf("the closed issue's Work has %v", q)
+			}
+		})
+	}
+}
+
 // A follow-up issue filed through the toolbelt starts Work when the
 // connection's own account is an application's, which no other's does. The
 // comments of that account are still the agent's own.
@@ -226,6 +321,13 @@ func TestTrackerCommentIsHeardFromThePeopleAdmitted(t *testing.T) {
 					a, why := e.trace(external, typ)
 					if a.RoutedWorkID != w.ID {
 						t.Fatalf("admitted %v: not in the Work's history: %+v", admitted, a)
+					}
+					// What was recorded says why by itself, without a trace.
+					if !admitted {
+						rec, err := e.router.Decision(context.Background(), a.Event.ID)
+						if err != nil || rec.Reason != "attached" || !strings.Contains(rec.HandlerReason, "admit.authors") {
+							t.Fatalf("recorded as %+v, %v", rec, err)
+						}
 					}
 					if admitted {
 						if q := e.queued(w.ID); len(q) != 1 || e.state(w.ID) != domain.WorkReady {

@@ -1992,6 +1992,7 @@ export interface components {
       error?: string;
       event_id: string;
       generation?: string;
+      handler_reason?: string;
       policy?: string;
       reason?: string;
       refusals?: components["schemas"]["RouteRefusal"][];

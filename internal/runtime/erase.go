@@ -982,6 +982,9 @@ func eraseRouteInTx(tx storage.Tx, event domain.ID) error {
 		if !domain.ValidTurnStatus(route.Reason) {
 			route.Reason = ""
 		}
+		if !domain.ValidTurnStatus(route.HandlerReason) {
+			route.HandlerReason = ""
+		}
 		route.Error, route.DisplayRefused = "", ""
 		for i := range route.Refusals {
 			if !domain.ValidTurnStatus(route.Refusals[i].Reason) {

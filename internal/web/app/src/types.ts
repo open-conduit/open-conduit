@@ -244,6 +244,7 @@ export interface Event {
     policy?: string;
     reason?: string;
     disposition?: string;
+    handler_reason?: string;
     display_refused?: string;
     error?: string;
     attempts?: number;
