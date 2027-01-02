@@ -181,6 +181,30 @@ func TestSandboxConfigWarnings(t *testing.T) {
 	}
 }
 
+type shortSandbox struct{ extension.SandboxProvider }
+
+func (shortSandbox) SandboxShortfall(_ json.RawMessage, needs extension.SandboxNeeds) []string {
+	return []string{"host " + needs.Hosts[0]}
+}
+
+// TestSandboxShortfall: validate with kind sandbox and needs answers which of
+// them the policy could never satisfy, and a provider that doesn't say answers
+// none (the negative control).
+func TestSandboxShortfall(t *testing.T) {
+	host, _, _ := serve(t, &sdk.Extension{Manifest: manifest(),
+		Sandboxes: map[string]extension.SandboxProvider{"short": shortSandbox{}, "plain": struct{ extension.SandboxProvider }{}}})
+	ctx := context.Background()
+	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for typ, want := range map[string][]string{"short": {"host a.example"}, "plain": nil} {
+		var out protocol.ValidateResult
+		if err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateSandbox, Type: typ, Config: json.RawMessage(`{}`), Needs: &protocol.SandboxNeeds{Hosts: []string{"a.example"}}}, &out); err != nil || !slices.Equal(out.Shortfall, want) {
+			t.Errorf("%s: %q (%v), want %q", typ, out.Shortfall, err, want)
+		}
+	}
+}
+
 // folderExecutor adapts a binding config to its folder; only that is called.
 type folderExecutor struct{ extension.Executor }
 

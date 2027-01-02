@@ -150,6 +150,10 @@ type ValidateParams struct {
 	// policy alone: a daemon validates every policy when it loads its config,
 	// and must not refuse one because a warning failed or was slow.
 	Warnings bool `json:"warnings,omitempty"`
+	// Needs, for kind sandbox only, asks which of them a valid policy could
+	// never satisfy as well (ValidateResult.Shortfall). They are what the
+	// binding's executor says its every launch needs.
+	Needs *SandboxNeeds `json:"needs,omitempty"`
 }
 
 // ValidateResult is the answer to validate: empty for a check, the mode
@@ -213,6 +217,9 @@ type ValidateResult struct {
 	References []extension.ConfigReference `json:"references,omitempty"`
 	// Operations are the entry operations a valid entry declares.
 	Operations []extension.EntryOperationDecl `json:"operations,omitempty"`
+	// Shortfall answers kind sandbox when it is asked with Needs
+	// (extension.SandboxShortfaller).
+	Shortfall []string `json:"shortfall,omitempty"`
 	// Site answers ValidateResourceSite.
 	Site bool `json:"site,omitempty"`
 	// Sources answers ValidateSources.

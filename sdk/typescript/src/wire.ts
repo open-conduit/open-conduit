@@ -425,6 +425,21 @@ export const ConfigureParams = t.object(
 );
 export type ConfigureParams = Infer<typeof ConfigureParams>;
 
+export const SandboxNeeds = t.object(
+  {
+    read: t.optional(t.array(t.string())),
+    write: t.optional(t.array(t.string())),
+    read_only: t.optional(t.array(t.string())),
+    deny: t.optional(t.array(t.string())),
+    hosts: t.optional(t.array(t.string())),
+    sockets: t.optional(t.array(t.string())),
+    terminal: t.optional(t.boolean()),
+    loopback: t.optional(t.boolean()),
+  },
+  open,
+);
+export type SandboxNeeds = Infer<typeof SandboxNeeds>;
+
 export const ValidateParams = t.object(
   {
     kind: t.string(),
@@ -440,6 +455,8 @@ export const ValidateParams = t.object(
     entry: t.optional(ConfigEntry),
     // For kind sandbox only: asks what should change in a valid policy as well.
     warnings: t.optional(t.boolean()),
+    // For kind sandbox only: asks which of these a valid policy could never satisfy as well.
+    needs: t.optional(SandboxNeeds),
   },
   open,
 );
@@ -835,21 +852,6 @@ export const ResourceOwner = t.object(
   open,
 );
 export type ResourceOwner = Infer<typeof ResourceOwner>;
-
-export const SandboxNeeds = t.object(
-  {
-    read: t.optional(t.array(t.string())),
-    write: t.optional(t.array(t.string())),
-    read_only: t.optional(t.array(t.string())),
-    deny: t.optional(t.array(t.string())),
-    hosts: t.optional(t.array(t.string())),
-    sockets: t.optional(t.array(t.string())),
-    terminal: t.optional(t.boolean()),
-    loopback: t.optional(t.boolean()),
-  },
-  open,
-);
-export type SandboxNeeds = Infer<typeof SandboxNeeds>;
 
 export const SandboxLaunch = t.object(
   {
@@ -3365,6 +3367,8 @@ export const ValidateResult = t.object(
     probe: t.optional(VersionProbe),
     needs: t.optional(SandboxNeeds),
     config: t.optional(t.any()),
+    // For kind sandbox, when asked with needs: those the policy could never satisfy.
+    shortfall: t.optional(t.array(t.string())),
   },
   open,
 );

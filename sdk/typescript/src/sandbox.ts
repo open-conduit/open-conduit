@@ -19,6 +19,7 @@ import {
   type SandboxPlan,
   SandboxProviderAdoptParams,
   SandboxProviderPlanParams,
+  type ValidateParams,
 } from "./wire.ts";
 
 /** What an interrupt of a sandboxed launch can promise (extension.SandboxTerm, SandboxKill). */
@@ -115,6 +116,17 @@ export interface SandboxProviderSpec<S extends Type<unknown>> {
    * slow, and doctor then says the policy wasn't checked.
    */
   warnings?: (config: Infer<S>) => string[] | Promise<string[]>;
+  /**
+   * Which of what the binding's executor needs at every launch a policy could
+   * never satisfy, each as "host <name>", "write <path>" or "read <path>"
+   * (extension.SandboxShortfaller): config check refuses the binding, whose
+   * every run would be denied. Paths may start with {workspace} or {run}; leave
+   * out one that only an attempt's own paths could decide.
+   */
+  shortfall?: (
+    config: Infer<S>,
+    needs: SandboxNeeds,
+  ) => string[] | Promise<string[]>;
   plan: (
     r: SandboxPlanRequest<Infer<S>>,
     ctx: SandboxContext,
@@ -124,11 +136,10 @@ export interface SandboxProviderSpec<S extends Type<unknown>> {
 
 /** @internal */
 export interface SandboxHandler {
-  /** Refuses a policy that isn't valid, and answers its warnings when asked for them. */
+  /** Refuses a policy that isn't valid, and answers its warnings or its shortfall when asked for them. */
   validate: (
-    config: unknown,
-    warnings: boolean,
-  ) => Promise<{ warnings?: string[] }>;
+    p: ValidateParams,
+  ) => Promise<{ warnings?: string[]; shortfall?: string[] }>;
   serve: (
     method: string,
     raw: unknown,
@@ -144,8 +155,8 @@ export function sandboxHandler<S extends Type<unknown>>(
 ): SandboxHandler {
   const schema = spec.config;
   return {
-    validate: async (raw, asked) => {
-      const c = raw ?? {};
+    validate: async (p) => {
+      const c = p.config ?? {};
       if (schema !== undefined && !matches(schema, c)) {
         const diagnostics = diagnose(schema, c);
         if (diagnostics.length > 0) throw new ConfigError(diagnostics);
@@ -157,7 +168,12 @@ export function sandboxHandler<S extends Type<unknown>>(
         if (err instanceof ConfigError) throw err;
         throw new ProtocolError(Code.Invalid, "invalid sandbox config");
       }
-      if (!asked) return {};
+      if (p.needs !== undefined) {
+        const shortfall =
+          (await spec.shortfall?.(c as Infer<S>, p.needs)) ?? [];
+        return shortfall.length > 0 ? { shortfall } : {};
+      }
+      if (!p.warnings) return {};
       const warnings = (await spec.warnings?.(c as Infer<S>)) ?? [];
       return warnings.length > 0 ? { warnings } : {};
     },

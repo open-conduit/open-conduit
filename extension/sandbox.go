@@ -2,6 +2,7 @@ package extension
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -61,6 +62,16 @@ func (n SandboxNeeds) Merge(o SandboxNeeds) SandboxNeeds {
 	cat := func(a, b []string) []string { return append(append([]string(nil), a...), b...) }
 	return SandboxNeeds{Read: cat(n.Read, o.Read), Write: cat(n.Write, o.Write), ReadOnly: cat(n.ReadOnly, o.ReadOnly), Deny: cat(n.Deny, o.Deny), Hosts: cat(n.Hosts, o.Hosts), Sockets: cat(n.Sockets, o.Sockets),
 		Terminal: n.Terminal || o.Terminal, Loopback: n.Loopback || o.Loopback}
+}
+
+// SandboxShortfaller is optionally implemented by a sandbox provider, whose
+// policy only it can read, to say which of a binding's known needs
+// (LaunchNeeder) a policy could never satisfy, each as "host <name>",
+// "write <path>" or "read <path>". Paths may start with {workspace} or {run}.
+// One that only an attempt's own paths could decide isn't a shortfall. Config
+// check refuses the binding, which would fail at its every launch.
+type SandboxShortfaller interface {
+	SandboxShortfall(config json.RawMessage, needs SandboxNeeds) []string
 }
 
 // SandboxLaunch is the launch an executor would make: the argv its /bin/sh

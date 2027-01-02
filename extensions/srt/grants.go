@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -78,6 +79,24 @@ func inPlace(grants []string) []string {
 		}
 	}
 	return out
+}
+
+// SandboxShortfall says which needs the policy leaves out whatever paths the
+// attempt gets (extension.SandboxShortfaller). Everything is readable but what a
+// launch works out on this machine, so a path to read is never one.
+func (p *Provider) SandboxShortfall(raw json.RawMessage, needs extension.SandboxNeeds) []string {
+	pol, err := ParseConfig(raw)
+	if err != nil {
+		return nil
+	}
+	out := extension.ContainerShortfall(extension.ContainerConfig{Write: pol.Write}, extension.SandboxNeeds{Write: needs.Write})
+	for _, h := range needs.Hosts {
+		if !hostAllowed(h, pol.Network.Allow) {
+			out = append(out, "host "+h)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // maxWarning is how many characters of a warning the host shows. The path to

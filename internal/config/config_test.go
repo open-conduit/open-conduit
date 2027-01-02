@@ -1004,6 +1004,41 @@ func TestContainerGrant(t *testing.T) {
 	}
 }
 
+// TestSandboxGrant: a sandbox policy its provider says could never satisfy what
+// the executor needs at every launch is refused, as a container grant is, with
+// the config alone and with a grant applied. A stored generation from before the
+// rule is not.
+func TestSandboxGrant(t *testing.T) {
+	reg := registry()
+	reg.Sandboxes = map[string]func(json.RawMessage) error{"srt": nil}
+	reg.SandboxShortfall = map[string]func(json.RawMessage, extension.SandboxNeeds) []string{"srt": func(c json.RawMessage, needs extension.SandboxNeeds) []string {
+		var out []string
+		for _, h := range needs.Hosts {
+			if !strings.Contains(string(c), h) {
+				out = append(out, "host "+h)
+			}
+		}
+		return out
+	}}
+	caps := domain.Capabilities{Toolbelt: "mcp", Interrupt: true, Workspace: true, Sandbox: true}
+	reg.Executors["coding_agent"] = needingExecutor{interruptExecutor{fakeExecutor{caps}}}
+	m := generic(t, example(t, "sandboxed"))
+	b := entry(m, 0, "bindings", 0)
+	b["sandbox"] = map[string]any{"provider": "srt", "config": map[string]any{"network": map[string]any{"allow": []any{"api.example.com"}}}}
+	b["config"] = map[string]any{"host": "api.example.com"}
+	if _, err := Validate(encode(t, m), reg); err != nil {
+		t.Fatalf("a policy that covers the needs: %v", err)
+	}
+	b["grants"] = []any{map[string]any{"name": "routed", "config": map[string]any{"host": "openrouter.ai"}}}
+	_, err := Validate(encode(t, m), reg)
+	if d := diagnostics(t, err); len(d) != 1 || d[0].Code != "sandbox_grant" || d[0].Path != "scopes/0/bindings/0/sandbox/config" || !strings.Contains(d[0].Message, "openrouter.ai") || !strings.Contains(d[0].Message, "with grant routed applied") {
+		t.Fatalf("a grant's host: %+v", d)
+	}
+	if _, err = ValidateStored(encode(t, m), reg); err != nil {
+		t.Fatalf("a stored generation: %v", err)
+	}
+}
+
 // needingExecutor needs to write its workspace and reach the host its
 // config names (extension.LaunchNeeder).
 type needingExecutor struct{ interruptExecutor }

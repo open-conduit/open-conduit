@@ -362,6 +362,16 @@ func (x *installed) providerTypes(reg *config.Registry) {
 			if reg.SandboxWarnings == nil {
 				reg.SandboxWarnings = map[string]func(json.RawMessage) ([]string, error){}
 			}
+			if reg.SandboxShortfall == nil {
+				reg.SandboxShortfall = map[string]func(json.RawMessage, extension.SandboxNeeds) []string{}
+			}
+			reg.SandboxShortfall[s.Type] = func(raw json.RawMessage, needs extension.SandboxNeeds) []string {
+				r, err := x.ask()
+				if err != nil {
+					return nil
+				}
+				return r.SandboxShortfall(s.Type)(raw, needs)
+			}
 			reg.SandboxWarnings[s.Type] = func(raw json.RawMessage) ([]string, error) {
 				r, err := x.ask()
 				if err != nil {

@@ -1157,6 +1157,29 @@ test("a sandbox's warnings cross when asked for, and never refuse a policy", asy
   await assert.rejects(warned("broken", { write: ["/tmp"] }));
 });
 
+test("a sandbox answers which launch needs its policy could never satisfy", async () => {
+  const h = await testHost(
+    extension("cage", { version: "0" })
+      .sandboxProvider("says", {
+        ...referenceSandbox(),
+        shortfall: (c, needs) =>
+          (needs.write ?? [])
+            .filter((w) => !c.write.includes(w))
+            .map((w) => `write ${w}`),
+      })
+      .sandboxProvider("plain", referenceSandbox()),
+  );
+  const short = (type: string) =>
+    h.call("validate", {
+      kind: "sandbox",
+      type,
+      config: { write: ["/tmp"] },
+      needs: { write: ["/tmp", "/srv"] },
+    });
+  assert.deepEqual(await short("says"), { shortfall: ["write /srv"] });
+  assert.deepEqual(await short("plain"), {});
+});
+
 const sandboxFixture = {
   policy: { config: { write: ["/tmp/out"] }, paths: { workspace: "/ws/1" } },
   needs: { write: ["/ws/1/build", "/tmp/out"] },

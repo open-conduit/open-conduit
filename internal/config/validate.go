@@ -77,6 +77,10 @@ type Registry struct {
 	// with an optional strict check of a binding's sandbox config. Its
 	// error is a fixed, secret-free reason, shown in the diagnostic.
 	Sandboxes map[string]func(json.RawMessage) error
+	// SandboxShortfall optionally asks a provider which of the needs of a
+	// binding's executor a policy could never satisfy
+	// (extension.SandboxShortfaller).
+	SandboxShortfall map[string]func(json.RawMessage, extension.SandboxNeeds) []string
 	// SandboxWarnings optionally ask a provider what should change in a
 	// policy it accepts (SandboxWarnings). An error is a provider that gave
 	// no answer (UnaskedError) or failed.
@@ -1249,8 +1253,17 @@ func (v *validator) sandboxed(p string, b Binding) {
 		check, ok := v.reg.Sandboxes[b.Sandbox.Provider]
 		if !ok {
 			v.fail(p+"/sandbox/provider", "unknown_registration", "sandbox provider is not registered; use a registered provider"+registeredNames(v.reg.Sandboxes, b.Sandbox.Provider))
-		} else if check != nil {
-			v.owned(p+"/sandbox/config", check(b.Sandbox.Config), fmt.Sprintf("sandbox provider %s rejected this config; correct it against the provider's documented config", b.Sandbox.Provider))
+		} else {
+			var err error
+			if check != nil {
+				err = check(b.Sandbox.Config)
+			}
+			v.owned(p+"/sandbox/config", err, fmt.Sprintf("sandbox provider %s rejected this config; correct it against the provider's documented config", b.Sandbox.Provider))
+			if short := v.reg.SandboxShortfall[b.Sandbox.Provider]; short != nil && err == nil && !v.mode.stored {
+				v.launchNeeds(b, func(needs extension.SandboxNeeds) []string { return short(b.Sandbox.Config, needs) }, func(need, with string) {
+					v.fail(p+"/sandbox/config", "sandbox_grant", fmt.Sprintf("this binding's sandbox doesn't allow %q, which executor %s needs at every launch%s, so every run would fail with sandbox_denied; add it to the policy", need, b.Executor, with))
+				})
+			}
 		}
 	}
 	if owner, ok := v.reg.Executors[b.Executor].(SandboxChecker); ok && b.Container == nil {
@@ -1328,29 +1341,37 @@ func (v *validator) contained(p string, b Binding) {
 // with its config alone and with each grant applied: such a binding would
 // fail every run with sandbox_denied before its executor started.
 func (v *validator) containerGrant(p string, b Binding, cfg extension.ContainerConfig) {
+	v.launchNeeds(b, func(needs extension.SandboxNeeds) []string { return extension.ContainerShortfall(cfg, needs) }, func(need, with string) {
+		kind, what, _ := strings.Cut(need, " ")
+		switch kind {
+		case "host":
+			v.fail(p+"/container/config/network/allow", "container_grant", fmt.Sprintf("this binding's container doesn't allow %s, which executor %s reaches at every launch%s, so every run would fail with sandbox_denied; add it to network.allow", what, b.Executor, with))
+		case "write":
+			v.fail(p+"/container/config/write", "container_grant", fmt.Sprintf("this binding's container doesn't grant write to %s, which executor %s writes at every launch%s, so every run would fail with sandbox_denied; add it to write", what, b.Executor, with))
+		default:
+			v.fail(p+"/container/config/read", "container_grant", fmt.Sprintf("this binding's container doesn't grant read of %s, which executor %s reads at every launch%s, so every run would fail with sandbox_denied; add it to read or write", what, b.Executor, with))
+		}
+	})
+}
+
+// launchNeeds reports, once each, what a confinement falls short of what the
+// binding's executor says every launch needs (extension.LaunchNeeder), with
+// its config alone and with each grant applied.
+func (v *validator) launchNeeds(b Binding, short func(extension.SandboxNeeds) []string, fail func(need, with string)) {
 	owner, ok := v.reg.Executors[b.Executor].(extension.LaunchNeeder)
 	if !ok {
 		return
 	}
 	seen := map[string]bool{}
 	report := func(config json.RawMessage, grant string) {
-		for _, need := range extension.ContainerShortfall(cfg, owner.LaunchNeeds(config)) {
-			if seen[need] {
-				continue
-			}
-			seen[need] = true
-			with := ""
-			if grant != "" {
-				with = " with grant " + grant + " applied"
-			}
-			kind, what, _ := strings.Cut(need, " ")
-			switch kind {
-			case "host":
-				v.fail(p+"/container/config/network/allow", "container_grant", fmt.Sprintf("this binding's container doesn't allow %s, which executor %s reaches at every launch%s, so every run would fail with sandbox_denied; add it to network.allow", what, b.Executor, with))
-			case "write":
-				v.fail(p+"/container/config/write", "container_grant", fmt.Sprintf("this binding's container doesn't grant write to %s, which executor %s writes at every launch%s, so every run would fail with sandbox_denied; add it to write", what, b.Executor, with))
-			default:
-				v.fail(p+"/container/config/read", "container_grant", fmt.Sprintf("this binding's container doesn't grant read of %s, which executor %s reads at every launch%s, so every run would fail with sandbox_denied; add it to read or write", what, b.Executor, with))
+		with := ""
+		if grant != "" {
+			with = " with grant " + grant + " applied"
+		}
+		for _, need := range short(owner.LaunchNeeds(config)) {
+			if !seen[need] {
+				seen[need] = true
+				fail(need, with)
 			}
 		}
 	}

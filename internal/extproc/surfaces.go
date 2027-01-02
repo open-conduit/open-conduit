@@ -375,6 +375,21 @@ func (r *Remote) SandboxWarnings(typ string) func(json.RawMessage) ([]string, er
 	}
 }
 
+// SandboxShortfall returns which of an executor's known needs a policy of a
+// declared sandbox provider could never satisfy (extension.SandboxShortfaller).
+// A failed call gives none, so nothing is refused that the launch itself
+// wouldn't check.
+func (r *Remote) SandboxShortfall(typ string) func(json.RawMessage, extension.SandboxNeeds) []string {
+	return func(config json.RawMessage, needs extension.SandboxNeeds) []string {
+		n := protocol.FromSandboxNeeds(needs)
+		var out protocol.ValidateResult
+		if n.Empty() || r.ask(protocol.ValidateParams{Kind: protocol.ValidateSandbox, Type: typ, Config: config, Needs: &n}, &out) != nil {
+			return nil
+		}
+		return out.Shortfall
+	}
+}
+
 func (r *Remote) warnings(params protocol.ValidateParams) ([]string, error) {
 	var out protocol.ValidateResult
 	if err := r.ask(params, &out); err != nil {
