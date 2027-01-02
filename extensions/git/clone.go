@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +89,92 @@ func (p *Provider) createClone(ctx context.Context, cfg Config, checkout, versio
 	if err := p.roomFor(ctx, cfg, l, start); err != nil {
 		return err
 	}
+	src := cloneSource{url: url, pushURL: pushURL, start: start, local: local, tracking: tracking}
+	if err := p.copyWhole(ctx, cfg, checkout, src, l, log); err != nil {
+		return err
+	}
+	logf(log, "%s", done)
+	return nil
+}
+
+// cloneSource is what a clone takes from its checkout: the URLs of its remote,
+// what its branch starts from, and the branch of the checkout (local) or of the
+// remote (tracking) that is, if any.
+type cloneSource struct{ url, pushURL, start, local, tracking string }
+
+// cloneTries is how often a clone is made when the checkout's objects move each
+// time. A repack deletes what it replaced at its end, which a second try can
+// still run into.
+const cloneTries = 3
+
+// copyWhole makes the clone, again if the checkout's objects moved while they
+// were copied. Git copies the files one by one, so a repack there, which the
+// operator or an agent in a worktree can start at any time, may delete one
+// before its turn and leave its objects out. Git may not notice: it only looks
+// for those it needs at once. A failure with nothing moved is the checkout's
+// own, and is returned as it is.
+func (p *Provider) copyWhole(ctx context.Context, cfg Config, checkout string, src cloneSource, l *lease, log io.Writer) error {
+	objects, err := p.git(ctx, checkout, "rev-parse", "--git-path", "objects")
+	if err != nil {
+		return err
+	}
+	if !filepath.IsAbs(objects) {
+		objects = filepath.Join(checkout, objects)
+	}
+	for try := 1; ; try++ {
+		before := filesIn(objects)
+		err := p.copyCheckout(ctx, cfg, checkout, src, l)
+		if err != nil && !answered(err) {
+			return err
+		}
+		if !anyGone(before) && !copyMissed(err) {
+			return err
+		}
+		if err == nil {
+			if err = p.gitCheck(ctx, l.Path, "rev-list", "--objects", "--quiet", "--all"); err == nil || !answered(err) {
+				return err
+			}
+		}
+		if try == cloneTries {
+			return err
+		}
+		logf(log, "the checkout's objects moved while they were copied, so the clone is made again: %s", firstLine(err.Error()))
+		if err := os.RemoveAll(l.Path); err != nil {
+			return err
+		}
+	}
+}
+
+// filesIn lists the files under root. What can't be read is left out: git says
+// what is wrong with it.
+func filesIn(root string) []string {
+	var files []string
+	_ = filepath.WalkDir(root, func(at string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, at)
+		}
+		return nil
+	})
+	return files
+}
+
+// anyGone reports whether one of files is no longer there.
+func anyGone(files []string) bool {
+	return slices.ContainsFunc(files, func(at string) bool {
+		_, err := os.Lstat(at)
+		return errors.Is(err, fs.ErrNotExist)
+	})
+}
+
+// copyMissed reports whether err is git clone finding a file gone that it was
+// to copy. It may have come and gone since filesIn looked, as a pack being
+// written does.
+func copyMissed(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), "git clone:") && strings.Contains(err.Error(), "No such file or directory")
+}
+
+// copyCheckout makes the clone at the lease's path, on its branch.
+func (p *Provider) copyCheckout(ctx context.Context, cfg Config, checkout string, src cloneSource, l *lease) error {
 	if _, err := p.git(ctx, checkout, "clone", "-q", "--no-hardlinks", "--no-checkout", "--origin", cfg.Remote, "--", checkout, l.Path); err != nil {
 		return err
 	}
@@ -97,19 +184,19 @@ func (p *Provider) createClone(ctx context.Context, cfg Config, checkout, versio
 	if _, err := p.git(ctx, l.Path, "remote", "remove", cfg.Remote); err != nil {
 		return err
 	}
-	if url != "" {
-		if _, err := p.git(ctx, l.Path, "remote", "add", cfg.Remote, url); err != nil {
+	if src.url != "" {
+		if _, err := p.git(ctx, l.Path, "remote", "add", cfg.Remote, src.url); err != nil {
 			return err
 		}
-		if pushURL != "" {
-			if _, err := p.git(ctx, l.Path, "remote", "set-url", "--push", cfg.Remote, pushURL); err != nil {
+		if src.pushURL != "" {
+			if _, err := p.git(ctx, l.Path, "remote", "set-url", "--push", cfg.Remote, src.pushURL); err != nil {
 				return err
 			}
 		}
 	}
 	refspecs := []string{"+refs/remotes/" + cfg.Remote + "/*:refs/remotes/" + cfg.Remote + "/*", "+refs/tags/*:refs/tags/*"}
-	if local != "" {
-		refspecs = append(refspecs, "+refs/heads/"+local+":refs/heads/"+local)
+	if src.local != "" {
+		refspecs = append(refspecs, "+refs/heads/"+src.local+":refs/heads/"+src.local)
 	}
 	if _, err := p.git(ctx, l.Path, append([]string{"fetch", "-q", "--no-tags", "--update-head-ok", checkout}, refspecs...)...); err != nil {
 		return err
@@ -125,26 +212,25 @@ func (p *Provider) createClone(ctx context.Context, cfg Config, checkout, versio
 			}
 		}
 	}
-	args := []string{"checkout", "-q", "--no-track", "-b", l.Branch, start}
-	if local == l.Branch {
+	args := []string{"checkout", "-q", "--no-track", "-b", l.Branch, src.start}
+	if src.local == l.Branch {
 		args = []string{"checkout", "-q", l.Branch}
 	}
 	if _, err := p.git(ctx, l.Path, args...); err != nil {
 		return err
 	}
-	if tracking != "" {
-		_, _ = p.git(ctx, l.Path, "branch", "-q", "--set-upstream-to", tracking)
-	} else if url != "" {
+	if src.tracking != "" {
+		_, _ = p.git(ctx, l.Path, "branch", "-q", "--set-upstream-to", src.tracking)
+	} else if src.url != "" {
 		// A new branch's upstream is set now, as a first `git push -u`
 		// would: a sandbox keeps the clone's config read-only (B09), so the
 		// push can't record it later.
 		_, _ = p.git(ctx, l.Path, "config", "branch."+l.Branch+".remote", cfg.Remote)
 		_, _ = p.git(ctx, l.Path, "config", "branch."+l.Branch+".merge", "refs/heads/"+l.Branch)
 	}
-	if initial != "" && initial != l.Branch && initial != local {
+	if initial != "" && initial != l.Branch && initial != src.local {
 		_, _ = p.git(ctx, l.Path, "branch", "-q", "-D", initial)
 	}
-	logf(log, "%s", done)
 	return nil
 }
 
