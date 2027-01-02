@@ -195,6 +195,8 @@ Each change is one thing for you to decide, with a title, a reason and every edi
   Approve all covers exactly the proposals on the page, and is refused if any has changed since (`change_set_moved`).
 - **Rejections stay in the list**, with your reason if you give one, so the agent doesn't propose the same change again.
 - **Scopes from an [included folder](../config-management/#included-folders)** can't be edited here (`in_folder`), because their text is in another file.
+- **A newly included folder is checked when you apply.**
+  The session validates and traces without reading it, so a problem in the folder's file shows only then, and nothing is applied.
 - **Applying is an ordinary `config apply`** of the candidate you reviewed.
   It keeps the file's layout and key order.
 - **If the configuration moved meanwhile**, the apply fails with `generation_conflict` and the page asks you to reload.

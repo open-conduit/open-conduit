@@ -457,7 +457,7 @@ func (c *ConfigService) DiskStatus() (status string, unasked []string) {
 	if err != nil {
 		return "unreadable", nil
 	}
-	snapshot, err := c.validate(data, c.DiskRegistry, false)
+	snapshot, err := config.ValidateFile(data, c.DiskRegistry, c.composing())
 	var invalid *config.ValidationError
 	if errors.As(err, &invalid) && len(invalid.Unasked) > 0 {
 		return "unchecked", invalid.Unasked
@@ -476,14 +476,27 @@ func (c *ConfigService) DiskStatus() (status string, unasked []string) {
 // their folders; a folder that has gone keeps the committed generation's
 // scopes, disabled.
 func (c *ConfigService) Validate(data []byte) (*config.Snapshot, error) {
-	return c.validate(data, c.registry, false)
+	return config.ValidateFile(data, c.registry, c.composing())
 }
 
 // ValidateCommitted is Validate for a caller who may not apply the config
 // file (every role but admin): it reads no included folder but those the
 // committed generation has scopes from.
 func (c *ConfigService) ValidateCommitted(data []byte) (*config.Snapshot, error) {
-	return c.validate(data, c.registry, true)
+	inc := c.composing()
+	inc.CommittedOnly = true
+	return config.ValidateFile(data, c.registry, inc)
+}
+
+// ValidateProposed is ValidateCommitted for a config an admin has yet to
+// see, which may include a new folder: that include is left out rather than
+// refused, and its folder is in skipped. The snapshot and its hash are then
+// of the config without the folder, so only Validate's hash applies it.
+func (c *ConfigService) ValidateProposed(data []byte) (s *config.Snapshot, skipped []string, err error) {
+	inc := c.composing()
+	inc.CommittedOnly, inc.Skipped = true, &skipped
+	s, err = config.ValidateFile(data, c.registry, inc)
+	return s, skipped, err
 }
 
 // Ends lists the unfinished Work that applying s would end, because s moves
@@ -505,14 +518,13 @@ func (c *ConfigService) Ends(ctx context.Context, s *config.Snapshot) ([]runtime
 	return runtime.WouldLeaveBehind(ctx, c.store, c.now(), sources)
 }
 
-func (c *ConfigService) validate(data []byte, registry config.Registry, committedOnly bool) (*config.Snapshot, error) {
+// composing is includes over the committed generation.
+func (c *ConfigService) composing() config.Includes {
 	var previous []byte
 	if current, _ := c.Current(); current != nil {
 		previous = current.Normalized
 	}
-	inc := c.includes(previous)
-	inc.CommittedOnly = committedOnly
-	return config.ValidateFile(data, registry, inc)
+	return c.includes(previous)
 }
 
 // includes resolves include paths against the config file's directory, as

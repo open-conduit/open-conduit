@@ -732,7 +732,8 @@ func (h *Host) ConfigEdit(ctx context.Context, handle, op, pointer string, value
 }
 
 // ConfigValidate validates the candidate behind handle as POST
-// /config/validate would (permission config.read).
+// /config/validate would (permission config.read), without reading a folder
+// the active config doesn't have: an admin's apply reads and checks that.
 func (h *Host) ConfigValidate(ctx context.Context, handle string) (protocol.ConfigValidateResult, error) {
 	var out protocol.ConfigValidateResult
 	err := h.conn.Call(ctx, "config.validate", protocol.ConfigHandleParams{Handle: handle}, &out)

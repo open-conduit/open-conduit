@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -587,7 +588,18 @@ func applyErr(err error) string {
 	case errors.As(err, &e) && e.Status == http.StatusNotFound:
 		return "This session has nothing to apply: approve a change, and validate the approved changes to see what stops them."
 	case errors.As(err, &e) && e.Message != "":
-		return "Not applied: " + e.Message + " (" + e.Code + ")"
+		out := "Not applied: " + e.Message + " (" + e.Code + ")"
+		// A new folder's problems show only here: the session validates
+		// without reading it. The rest don't fit the flash's cookie.
+		const most = 3
+		for i, d := range e.Details {
+			if i == most {
+				out += fmt.Sprintf("; and %d more", len(e.Details)-most)
+				break
+			}
+			out += "; " + d.Path + ": " + d.Message
+		}
+		return out
 	}
 	return "Not applied: " + errText(err)
 }

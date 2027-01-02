@@ -477,6 +477,11 @@ func TestPageApply(t *testing.T) {
 	if r := post(); !strings.Contains(flashOf(r), "Not applied: the approved changes don't validate (invalid_candidate)") {
 		t.Fatalf("invalid: %q", flashOf(r))
 	}
+	problem := client.Detail{Path: "includes/0/path", Code: "include_unreadable", Message: "the folder's file can't be read"}
+	f.applyErr = &client.Error{Status: 422, Code: "invalid_config", Message: "invalid", Details: []client.Detail{problem, problem, problem, problem, problem}}
+	if r := post(); strings.Count(flashOf(r), "includes/0/path: the folder's file can't be read") != 3 || !strings.Contains(flashOf(r), "and 2 more") {
+		t.Fatalf("what the apply found wrong: %q", flashOf(r))
+	}
 	if w := do(h, "POST", "/pages/apply", url.Values{"work": {sessionID}}, s); w.Code != http.StatusForbidden {
 		t.Fatalf("apply without the form token: %d", w.Code)
 	}

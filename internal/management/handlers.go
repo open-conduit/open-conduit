@@ -1555,8 +1555,13 @@ func (s *Server) configCandidate(c *call) (int, *wireConfigCandidate, error) {
 		out.Ready = true
 		if c.who.may(RoleAdmin) {
 			out.ConfigText, out.CandidateHash = string(cand.Text), cand.Hash
-			// One that no longer validates is refused when it is applied.
+			// The package's hash leaves out a folder the config newly
+			// includes (ConfigService.ValidateProposed). An admin is who may
+			// have it read, so theirs is the whole config's, the one that
+			// applies. One that doesn't validate with the folder is refused,
+			// saying why, when it is applied.
 			if snapshot, err := s.o.Config.Validate(cand.Text); err == nil {
+				out.CandidateHash = snapshot.FileHash
 				if out.EndsWork, err = s.endsWork(c, snapshot); err != nil {
 					return 0, nil, err
 				}
