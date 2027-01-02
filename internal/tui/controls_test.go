@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/url"
 	"strings"
@@ -102,6 +103,24 @@ func (c *controlSource) AttachCommand(id string) tea.ExecCommand { return &fakeA
 type fakeAttach struct {
 	c  *controlSource
 	id string
+}
+
+// refusingSource refuses an execution cancel, and every read of a Work while
+// workErr is set.
+type refusingSource struct {
+	controlSource
+	workErr error
+}
+
+func (r *refusingSource) CancelExecution(context.Context, string, string, string, string) (client.ControlResult, error) {
+	return client.ControlResult{}, errors.New("refused: already ended")
+}
+
+func (r *refusingSource) Work(ctx context.Context, id string) (client.Work, error) {
+	if r.workErr != nil {
+		return client.Work{}, r.workErr
+	}
+	return r.controlSource.Work(ctx, id)
 }
 
 func (f *fakeAttach) Run() error          { f.c.calls = append(f.c.calls, "attach "+f.id); return nil }
@@ -320,6 +339,76 @@ func TestStuckEventControls(t *testing.T) {
 	if got := strings.Join(src.calls, ","); got != "skip-event evt-stuck ,reroute-event evt-failed " {
 		t.Fatalf("calls: %s", got)
 	}
+}
+
+// TestRefusedControlStaysShown: why a control was refused outlasts the
+// refreshes after it, until the next key; a failed fetch's error goes once a
+// fetch works.
+func TestRefusedControlStaysShown(t *testing.T) {
+	const refused = "error: refused: already ended"
+	shows := func(t *testing.T, m tea.Model, text string, want bool) {
+		t.Helper()
+		if view := m.View().Content; strings.Contains(view, text) != want {
+			t.Fatalf("shows %q: want %v\n%s", text, want, view)
+		}
+	}
+	open := func(t *testing.T, detail bool) (*refusingSource, tea.Model) {
+		t.Helper()
+		r := run("e1", "running", "github.issue", 1, "2026-09-14T10:00:00Z")
+		src := &refusingSource{controlSource: controlSource{
+			fakeSource: fakeSource{runs: []client.Run{r}},
+			work:       client.Work{ID: r.WorkID, State: "active", Revision: "9"},
+		}}
+		var m tea.Model = New(src, time.Hour)
+		m = drain(t, m, m.(Model).fetch())
+		if detail {
+			next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			m = drain(t, next, cmd)
+		}
+		return src, m
+	}
+	for name, detail := range map[string]bool{"list": false, "detail": true} {
+		t.Run(name, func(t *testing.T) {
+			src, m := open(t, detail)
+			refresh := func(m tea.Model) tea.Model {
+				if detail {
+					d := m.(Model).detail
+					return drain(t, m, m.(Model).fetchDetail(d.ID, d.WorkID))
+				}
+				return drain(t, m, m.(Model).fetch())
+			}
+
+			m, cmd := press(m, "xy")
+			m, cmd = m.Update(cmd())
+			shows(t, m, refused, true)
+			if cmd == nil {
+				t.Fatal("the refusal started no refresh")
+			}
+			m = drain(t, m, cmd)
+			shows(t, m, refused, true)
+
+			// A fetch that fails is told beside it, and goes once one works.
+			src.fail = errors.New("management unavailable")
+			m = refresh(m)
+			shows(t, m, "error: management unavailable", true)
+			shows(t, m, refused, true)
+			src.fail = nil
+			m = refresh(m)
+			shows(t, m, "management unavailable", false)
+			shows(t, m, refused, true)
+
+			m, _ = press(m, "j")
+			shows(t, m, refused, false)
+		})
+	}
+	t.Run("hold that can't read the work", func(t *testing.T) {
+		src, m := open(t, false)
+		src.workErr = errors.New("no such work")
+		m, cmd := press(m, "H")
+		m = drain(t, m, cmd)
+		m = drain(t, m, m.(Model).fetch())
+		shows(t, m, "error: no such work", true)
+	})
 }
 
 // TestInterruptKey: i asks before interrupting the running turn, at the

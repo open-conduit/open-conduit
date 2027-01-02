@@ -86,8 +86,12 @@ type Model struct {
 	scroll int
 	width  int
 	height int
-	err    string
-	now    func() time.Time
+	// err is why the last fetch failed; the next that works clears it.
+	err string
+	// refused is why a control didn't happen. The refreshes that follow say
+	// nothing about that, so it stays until the next key.
+	refused string
+	now     func() time.Time
 	// Operator controls (nil when the source offers none).
 	ctl     Controls
 	work    *client.Work
@@ -480,7 +484,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case menuMsg:
 		switch {
 		case msg.err != nil:
-			m.err = errText(msg.err)
+			m.refused, m.notice = errText(msg.err), ""
 		case len(msg.menu.items) == 0:
 			m.notice = "no " + msg.menu.title + " are available"
 		default:
@@ -489,9 +493,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case actionMsg:
 		if msg.err != nil {
-			m.err, m.notice = errText(msg.err), ""
+			m.refused, m.notice = errText(msg.err), ""
 		} else {
-			m.err, m.notice = "", msg.text
+			m.refused, m.notice = "", msg.text
 		}
 		if m.mode == detailMode && m.detail != nil {
 			return m, tea.Batch(m.fetchDetail(m.detail.ID, m.detail.WorkID), m.fetchWork(m.detail.WorkID))
@@ -568,6 +572,7 @@ func (m Model) workActions() []targeted {
 func (m Model) page() int { return max(m.height-4, 1) }
 
 func (m Model) key(k string) (tea.Model, tea.Cmd) {
+	m.refused = ""
 	if m.confirm != nil || m.ask != nil || m.menu != nil {
 		return m.prompted(k)
 	}
@@ -845,6 +850,9 @@ func (m Model) prompts() string {
 	}
 	if m.err != "" {
 		b.WriteString(errS.Render("error: "+runview.Printable(m.err)) + "\n")
+	}
+	if m.refused != "" {
+		b.WriteString(errS.Render("error: "+runview.Printable(m.refused)) + "\n")
 	}
 	return b.String()
 }
