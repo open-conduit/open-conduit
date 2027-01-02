@@ -335,6 +335,12 @@ func (c Config) workspaceRequest() modelprovider.Workspace {
 	return modelprovider.Workspace{Branch: c.Branch, Mode: c.WorkspaceMode, Dir: c.Dir}
 }
 
+// sets reports whether a config gives field a value other than an empty string.
+func sets(raw json.RawMessage, field string) bool {
+	var fields map[string]any
+	return json.Unmarshal(raw, &fields) == nil && fields[field] != nil && fields[field] != ""
+}
+
 // sortedKeys are m's keys in order, so diagnostics come in a stable order.
 func sortedKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))

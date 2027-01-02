@@ -29,6 +29,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/chatcompletions"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/sdk"
 	"github.com/open-conduit/open-conduit/storage"
@@ -57,7 +58,7 @@ func Manifest() protocol.Manifest {
 			Controls:     protocol.Controls{Stop: true, Forget: true, Live: true, Continuity: true, TakenIn: true, Account: true},
 			Playbook:     true, Fields: chatcompletions.BindingFields()}},
 			Tasks:      []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 300}},
-			Checks:     []protocol.CheckDecl{{Name: chatcompletions.AuthCheckName, Deep: true}},
+			Checks:     []protocol.CheckDecl{{Name: chatcompletions.AuthCheckName, Deep: true}, {Name: chatcompletions.ConfigCheckName, Config: true}, {Name: chatcompletions.PlaybookCheckName, Offline: true}},
 			WorkErased: true}}
 }
 
@@ -232,6 +233,12 @@ func Build() *sdk.Extension {
 		// chat-completions-auth runs only when doctor checks secrets
 		// (Deep), with the key each binding's turns would send.
 		CheckRuns: map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){
+			chatcompletions.ConfigCheckName: func(ctx context.Context, _ *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
+				return modelprovider.RunCheck(ctx, chatcompletions.ConfigCheck(), p.Config), nil
+			},
+			chatcompletions.PlaybookCheckName: func(ctx context.Context, _ *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
+				return modelprovider.RunCheck(ctx, chatcompletions.PlaybookCheck(), p.Config), nil
+			},
 			chatcompletions.AuthCheckName: func(ctx context.Context, h *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
 				return chatcompletions.CheckAuth(ctx, p.Config, chatcompletions.AuthOptions{Secrets: func(ctx context.Context, scope domain.ID, binding string, names []string) (map[string]string, error) {
 					return h.BindingSecrets(ctx, scope, binding, names...)

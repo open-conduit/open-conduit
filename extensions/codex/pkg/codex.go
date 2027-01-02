@@ -28,6 +28,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/codex"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/sdk"
 	"github.com/open-conduit/open-conduit/storage"
@@ -58,7 +59,7 @@ func Manifest() protocol.Manifest {
 			ResourceMode: true, Playbook: true, VersionProbe: true, LaunchNeeds: true, SessionPaths: codex.SessionPaths(), Fields: codex.BindingFields()}},
 			Setup:      protocol.DeclareSetup(codex.Setup.SetupInfo()),
 			Tasks:      []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 30}},
-			Checks:     []protocol.CheckDecl{{Name: codex.InstalledCheckName, Offline: true}, {Name: codex.AuthCheckName, Deep: true}},
+			Checks:     []protocol.CheckDecl{{Name: codex.InstalledCheckName, Offline: true}, {Name: codex.AuthCheckName, Deep: true}, {Name: codex.ConfigCheckName, Config: true}, {Name: codex.PlaybookCheckName, Offline: true}},
 			WorkErased: true}}
 }
 
@@ -294,6 +295,12 @@ func Build() *sdk.Extension {
 		CheckRuns: map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){
 			codex.InstalledCheckName: func(ctx context.Context, _ *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
 				return codex.CheckInstalled(ctx, p.Config, nil), nil
+			},
+			codex.ConfigCheckName: func(ctx context.Context, _ *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
+				return modelprovider.RunCheck(ctx, codex.ConfigCheck(), p.Config), nil
+			},
+			codex.PlaybookCheckName: func(ctx context.Context, _ *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
+				return modelprovider.RunCheck(ctx, codex.PlaybookCheck(), p.Config), nil
 			},
 			codex.AuthCheckName: func(ctx context.Context, h *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
 				return codex.CheckAuth(ctx, p.Config, codex.AuthOptions{Secrets: func(ctx context.Context, scope domain.ID, binding string, names []string) (map[string]string, error) {

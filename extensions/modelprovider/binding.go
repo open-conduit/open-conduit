@@ -1,6 +1,15 @@
 package modelprovider
 
-import "github.com/open-conduit/open-conduit/extension"
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extension/inproc"
+	"github.com/open-conduit/open-conduit/protocol"
+)
 
 // Workspace is what an agent executor's binding config says about where its
 // turns run: the branch and mode it asks the binding's resource for, or the
@@ -12,6 +21,32 @@ func (w Workspace) Check(ce *extension.ConfigError, resource bool) {
 	if resource && w.Dir != "" {
 		ce.Add("/dir", "resource_conflict", "dir is where the turns of a binding without a resource run, and this one has a resource; remove one of them")
 	}
+}
+
+// Review is what in w does nothing for the binding.
+func (w Workspace) Review(b protocol.CheckBinding) []string {
+	if b.Resource != nil {
+		return nil
+	}
+	const none = ": the binding has no resource, so its turns get no checkout; add a resource to the binding, or remove "
+	switch {
+	case w.Branch != "" && w.Mode != "":
+		return []string{"config.branch and config.workspace_mode do nothing" + none + "them"}
+	case w.Branch != "":
+		return []string{"config.branch does nothing" + none + "it"}
+	case w.Mode != "":
+		return []string{"config.workspace_mode does nothing" + none + "it"}
+	}
+	return nil
+}
+
+// ReviewTimeout is what to say of an executor config's own limit of a turn, in
+// seconds, when the host's for the binding always comes first.
+func ReviewTimeout(own int64, b protocol.CheckBinding) []string {
+	if b.TimeoutSeconds == 0 || own <= int64(b.TimeoutSeconds) {
+		return nil
+	}
+	return []string{fmt.Sprintf("config.timeout_seconds (%d) is never reached: a turn of this binding is stopped after %d seconds; to let turns run longer, set timeout_seconds on the binding itself, beside config", own, b.TimeoutSeconds)}
 }
 
 // CheckSecretVariables adds to ce each variable that two of the binding's
@@ -38,4 +73,56 @@ func CheckSecretVariables(ce *extension.ConfigError, secrets []string, mapped ma
 		}
 		ce.Add(path, "duplicate_env", "two of the binding's secrets go to the variable "+name+", which can hold only one; map each to a variable of its own in secret_env")
 	}
+}
+
+// ConfigCheck is the Config check of an agent executor: review says what of a
+// binding's config does nothing. A binding the scope takes from its parent is
+// reviewed there.
+func ConfigCheck(executor string, review func(b protocol.CheckBinding) []string) inproc.Check {
+	return inproc.ConfigCheck(func(_ protocol.CheckConfig, scope protocol.CheckScope, n *inproc.ConfigNotes) {
+		for _, b := range scope.Bindings {
+			if b.Executor != executor || b.Inherited {
+				continue
+			}
+			for _, note := range review(b) {
+				n.Add(scope.ID, "binding %s: %s", b.Name, note)
+			}
+		}
+	})
+}
+
+// PlaybookCheck is an Offline check that the playbook each binding of the
+// executor starts its turns on is in the plugin_dir it names. paths are where in
+// that folder a playbook may be. The host's own playbooks, which a binding
+// without plugin_dir uses, aren't in the view.
+func PlaybookCheck(executor string, named func(b protocol.CheckBinding) (pluginDir, playbook string), paths func(playbook string) []string) inproc.Check {
+	check := ConfigCheck(executor, func(b protocol.CheckBinding) []string {
+		dir, playbook := named(b)
+		if dir == "" || playbook == "" || playbook == "-" {
+			return nil
+		}
+		for _, p := range paths(playbook) {
+			if _, err := os.Stat(filepath.Join(dir, p)); !os.IsNotExist(err) {
+				return nil
+			}
+		}
+		return []string{"config.playbook names " + playbook + ", which config.plugin_dir doesn't have (" + paths(playbook)[0] + "), so its turns can't start on it; put it there, or correct the name"}
+	})
+	run := check.Run
+	return inproc.Check{Offline: true, Run: func(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResult {
+		res := run(ctx, cfg)
+		if res.Status == inproc.CheckWarn {
+			res.Code = "playbook_missing"
+		}
+		return res
+	}}
+}
+
+// SkillFile is where a plugin_dir holds a playbook.
+func SkillFile(playbook string) []string { return []string{"skills/" + playbook + "/SKILL.md"} }
+
+// RunCheck is c for a package that serves its checks over the protocol itself.
+func RunCheck(ctx context.Context, c inproc.Check, cfg protocol.CheckConfig) protocol.CheckRunResult {
+	r := c.Run(ctx, cfg)
+	return protocol.CheckRunResult{OK: r.Status == inproc.CheckOK, Status: r.Status, Code: r.Code, Detail: r.Detail, Items: r.Items}
 }
