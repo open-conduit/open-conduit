@@ -298,6 +298,12 @@ func (p *Projector) transact(ctx context.Context, fn func(storage.Tx) error) err
 	return p.o.Store.Transact(ctx, storage.Guard{Now: p.o.Now()}, fn)
 }
 
+// What an intent's ID begins with when its words are the Work's own.
+const (
+	callPrefix    = "call/"
+	outcomePrefix = "outcome/"
+)
+
 func markerID(intent string) string { return "i" + digest(intent)[:32] }
 
 var markerPattern = regexp.MustCompile(`^i[0-9a-f]{32}$`)
@@ -307,22 +313,33 @@ var markerPattern = regexp.MustCompile(`^i[0-9a-f]{32}$`)
 // the marker only finds the intent's record, whose key it begins; the record
 // holds the ID of the one comment the intent published.
 func (p *Projector) PostedBy(ctx context.Context, a *Agent, id int64) (domain.ID, error) {
+	rec, _, err := p.posted(ctx, a, id)
+	return rec.Work, err
+}
+
+// posted is the record PostedBy goes by, false when there is none.
+func (p *Projector) posted(ctx context.Context, a *Agent, id int64) (found intentRecord, ok bool, err error) {
 	if a == nil || id == 0 || !markerPattern.MatchString(a.Intent) {
-		return "", nil
+		return intentRecord{}, false, nil
 	}
-	var work domain.ID
-	err := p.transact(ctx, func(tx storage.Tx) error {
-		work = ""
+	err = p.transact(ctx, func(tx storage.Tx) error {
+		found, ok = intentRecord{}, false
 		rows, err := tx.List(p.ns, "intent/"+a.Intent[1:])
 		for _, row := range rows {
 			var rec intentRecord
 			if json.Unmarshal(row.Value, &rec) == nil && rec.State == intentPosted && rec.CommentID == id {
-				work = rec.Work
+				found, ok = rec, true
 			}
 		}
 		return err
 	})
-	return work, err
+	return found, ok, err
+}
+
+// byAgent reports whether the words posted are the Work's own, from a call
+// (intentID) or its outcome, rather than a notice about it.
+func (r intentRecord) byAgent() bool {
+	return strings.HasPrefix(r.ID, callPrefix) || strings.HasPrefix(r.ID, outcomePrefix)
 }
 
 // Review is a pull request review an intent submits: its event (APPROVE,
@@ -813,7 +830,7 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 					item.latest = &x
 				}
 				if d, ok := declaration(&x); ok && strings.TrimSpace(d.Comment) != "" {
-					item.intents = append(item.intents, Intent{ID: "outcome/" + string(x.ID), Work: w.ID, Number: number, Body: d.Comment, Derived: true, Agent: isAgent(x.Executor)})
+					item.intents = append(item.intents, Intent{ID: outcomePrefix + string(x.ID), Work: w.ID, Number: number, Body: d.Comment, Derived: true, Agent: isAgent(x.Executor)})
 				}
 			}
 			if n := len(xs); n > 0 && (xs[n-1].State == domain.ExecutionPending || xs[n-1].State == domain.ExecutionRunning) {

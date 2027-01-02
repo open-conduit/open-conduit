@@ -44,14 +44,14 @@ func TestToolsetsCoverThePlaybook(t *testing.T) {
 	}
 	// github.pr.edit joined in version 4, so a list from before it is
 	// recognisably version 3's.
-	if v := byName[gh.ToolsetAuthor]; v.Version() != 9 || !slices.Contains(v.At(9), gh.OpChecksRerun) || slices.Contains(v.At(8), gh.OpChecksRerun) || !slices.Contains(v.At(8), gh.OpFileSearch) || slices.Contains(v.At(7), gh.OpFileSearch) || !slices.Contains(v.At(7), gh.OpPRDiff) || slices.Contains(v.At(6), gh.OpPRDiff) || !slices.Contains(v.At(6), gh.OpIssueRelease) || slices.Contains(v.At(5), gh.OpIssueRelease) ||
+	if v := byName[gh.ToolsetAuthor]; v.Version() != 10 || !slices.Contains(v.At(10), gh.OpCommentEdit) || slices.Contains(v.At(9), gh.OpCommentEdit) || !slices.Contains(v.At(9), gh.OpChecksRerun) || slices.Contains(v.At(8), gh.OpChecksRerun) || !slices.Contains(v.At(8), gh.OpFileSearch) || slices.Contains(v.At(7), gh.OpFileSearch) || !slices.Contains(v.At(7), gh.OpPRDiff) || slices.Contains(v.At(6), gh.OpPRDiff) || !slices.Contains(v.At(6), gh.OpIssueRelease) || slices.Contains(v.At(5), gh.OpIssueRelease) ||
 		!slices.Contains(v.At(5), gh.OpChecksLog) || slices.Contains(v.At(4), gh.OpChecksLog) || slices.Contains(v.At(3), "github.pr.edit") {
 		t.Fatalf("author toolset versions: %+v", v)
 	}
-	if v := byName[gh.ToolsetPulls]; v.Version() != 2 || !slices.Contains(v.At(2), gh.OpChecksRerun) || slices.Contains(v.At(1), gh.OpChecksRerun) {
+	if v := byName[gh.ToolsetPulls]; v.Version() != 3 || !slices.Contains(v.At(3), gh.OpCommentEdit) || slices.Contains(v.At(2), gh.OpCommentEdit) || !slices.Contains(v.At(2), gh.OpChecksRerun) || slices.Contains(v.At(1), gh.OpChecksRerun) {
 		t.Fatalf("pulls toolset versions: %+v", v)
 	}
-	if v := byName[gh.ToolsetReviewer]; v.Version() != 4 || !slices.Contains(v.At(4), gh.OpFileSearch) || slices.Contains(v.At(3), gh.OpFileSearch) || !slices.Contains(v.At(3), gh.OpPRDiff) || !slices.Contains(v.At(3), gh.OpFileView) || slices.Contains(v.At(2), gh.OpPRDiff) {
+	if v := byName[gh.ToolsetReviewer]; v.Version() != 5 || !slices.Contains(v.At(5), gh.OpCommentEdit) || slices.Contains(v.At(4), gh.OpCommentEdit) || !slices.Contains(v.At(4), gh.OpFileSearch) || slices.Contains(v.At(3), gh.OpFileSearch) || !slices.Contains(v.At(3), gh.OpPRDiff) || !slices.Contains(v.At(3), gh.OpFileView) || slices.Contains(v.At(2), gh.OpPRDiff) {
 		t.Fatalf("reviewer toolset versions: %+v", v)
 	}
 }

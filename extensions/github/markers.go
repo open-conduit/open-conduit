@@ -65,7 +65,7 @@ func WithMarker(body, work, intent string) string {
 // of each. A PR body takes no intent: it is not a comment, and it can become a
 // squash commit's message.
 func withPullMarker(body, work string, signs, agent bool) string {
-	body = strings.TrimRight(conduitMark.ReplaceAllString(unsigned(body), ""), "\n ")
+	body = unmarked(body)
 	if signs {
 		body = signPull(body, agent)
 	}
@@ -73,6 +73,11 @@ func withPullMarker(body, work string, signs, agent bool) string {
 		return body
 	}
 	return body + "\n\n<!-- open-conduit:agent work=" + work + " -->\n"
+}
+
+// unmarked is body without its signature or any Open Conduit marker.
+func unmarked(body string) string {
+	return strings.TrimRight(conduitMark.ReplaceAllString(unsigned(body), ""), "\n ")
 }
 
 // hasIntent reports whether body carries the marker for intent.

@@ -24,7 +24,7 @@ An agent calls an operation through the MCP `call` tool or with `os call <operat
 - **A permission refusal names what is missing.**
   `github_forbidden` says which permission GitHub, or the App's installation, lacks.
 - **Dry run covers posts, edits, merges, workflow starts, check reruns and pushes.**
-  With `projection.dry_run`, comments, reviews, issues, labels, PR creation and edits, resolving threads, uploads, merges, branch updates, workflow starts and check reruns report `dry_run` and change nothing.
+  With `projection.dry_run`, comments and their edits, reviews, issues, labels, PR creation and edits, resolving threads, uploads, merges, branch updates, workflow starts and check reruns report `dry_run` and change nothing.
   `git push` over `https` fails and says it is a dry run, while clone and fetch still work.
   Open Conduit can't stop a push that doesn't go through it: one over SSH with your own key, or one from an agent that holds your git credentials and changes the run's git settings.
 
@@ -42,6 +42,7 @@ Most operations serve any Work in the scope, so a Slack thread, a job or a triag
 | `github.context`, `github.wait` | any | as above |
 | `github.issue.list`, `.view`, `.comment`, `.create`, `.release` | any, but an acknowledgement can't call `.release` | the Work's own tracker, else the scope's first, or another scope's with `project` |
 | `github.pr.create`, `.edit`, `.list`, `github.checks.rerun` | an issue's Work, or [Work without an issue](#code-work-without-an-issue) | the issue's own, or `repo` |
+| `github.comment.edit` | the Work that posted the comment, on its own issue or PR | its own, or `repo` |
 | `github.attachment.get` | Work with an issue or PR | see [files](#files-and-logs) |
 | `github.issue.close`, `github.attachment.upload`, holds | an issue's Work | the issue's |
 
@@ -111,6 +112,23 @@ An agent can read a repository without a checkout: its files, commits and branch
   Grant it by name to let an agent close its issue when someone asks; without it, the playbook has the agent leave the close to them.
   `reason` is `completed` or `not_planned`.
   An issue reopened since the Work claimed it is refused `issue_reopened`.
+
+### Editing a comment
+
+`github.comment.edit` replaces the text of a comment the Work posted, in this turn or an earlier one, so an agent can keep one report up to date.
+It takes the comment's ID, from the call that posted it or from `github.issue.view` and `github.pr.view`, and the whole new text.
+It edits conversation comments and replies in review threads, not reviews.
+
+The record of the post proves whose a comment is, since anyone can copy the marker.
+The edit keeps the marker, so it is not news to any agent.
+
+| Refusal | What it means |
+| --- | --- |
+| `not_own_comment` | A person, another Work or Open Conduit itself wrote it. The message says which. |
+| `other_item` | The Work posted it, but not on the issue or PR it is working. |
+| `wait_comment` | It records what the Work waits for, which only `github.wait` changes. |
+| `comment_not_found` | It was deleted. Post a new one. |
+| `no_item` | The Work has no issue or PR of its own. |
 
 ### Pull requests
 

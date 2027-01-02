@@ -1452,6 +1452,13 @@ func (s *Server) EditComment(id int64, body string) {
 	}
 }
 
+// DeleteComment deletes a comment.
+func (s *Server) DeleteComment(id int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.comments = slices.DeleteFunc(s.comments, func(c *Comment) bool { return c.ID == id })
+}
+
 // AddReviewComment adds an inline review comment.
 func (s *Server) AddReviewComment(n int, user User, body, path string, line int) int64 {
 	s.mu.Lock()
@@ -3219,6 +3226,19 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 	if x := reComment.FindStringSubmatch(rest); x != nil && get {
 		for _, c := range s.comments {
 			if c.ID == int64(atoi(x[2])) && c.Inline == (x[1] == "pulls") {
+				return http.StatusOK, s.commentJSON(c)
+			}
+		}
+		return 0, nil
+	}
+	if x := reComment.FindStringSubmatch(rest); x != nil && r.Method == http.MethodPatch {
+		var req struct {
+			Body string `json:"body"`
+		}
+		_ = json.Unmarshal(body, &req)
+		for _, c := range s.comments {
+			if c.ID == int64(atoi(x[2])) && c.Inline == (x[1] == "pulls") {
+				c.Body, c.Updated = req.Body, s.tick()
 				return http.StatusOK, s.commentJSON(c)
 			}
 		}

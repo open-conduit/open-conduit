@@ -1,7 +1,7 @@
 ---
 name: work-issue
 description: Work a GitHub issue in turns under Open Conduit. The first turn reads the issue and does what it asks in the issue's own workspace, opening a PR when it changes the repository or answering on the issue when it doesn't; later turns, started by Open Conduit, act on new comments, check results and merges. Started by Open Conduit as /open-conduit:work-issue <number>.
-operations: [github.context, github.issue.view, github.issue.comment, github.issue.list, github.issue.create, github.issue.release, github.pr.list, github.pr.create, github.pr.edit, github.pr.view, github.pr.comment, github.pr.reply, github.pr.resolve, github.pr.review, github.checks, github.checks.log, github.checks.rerun, github.attachment.upload, github.attachment.get, github.wait]
+operations: [github.context, github.issue.view, github.issue.comment, github.issue.list, github.issue.create, github.issue.release, github.pr.list, github.pr.create, github.pr.edit, github.pr.view, github.pr.comment, github.pr.reply, github.comment.edit, github.pr.resolve, github.pr.review, github.checks, github.checks.log, github.checks.rerun, github.attachment.upload, github.attachment.get, github.wait]
 ---
 
 # Work an issue
@@ -28,6 +28,7 @@ Everything that touches the tracker or the code host goes through Open Conduit's
 | `github.pr.view` | `number`, `next`? | a PR and every comment, inline comment and review on it, and the files it changes; a long thread comes in parts, as an issue's does |
 | `github.pr.comment` | `number`, `body` | comment on a PR's conversation |
 | `github.pr.reply` | `number`, `comment_id`, `body` | reply in an inline review thread |
+| `github.comment.edit` | `comment_id`, `body` | replace the whole text of a comment you posted on this issue or its PR, in this turn or an earlier one: use it to keep one report up to date instead of posting it again. An edit notifies nobody, so post a new comment for news the owner should see |
 | `github.pr.resolve` | `number`, `comment_id` | resolve the inline review thread that comment is in, once its point is addressed |
 | `github.pr.review` | `number`, `event`, `body`, `comments`? | submit one review: `event` is `approve`, `request_changes` or `comment`, with inline `comments` as `{path, line, side?, body}` on lines of the diff. It is posted as this connection's GitHub account, not the owner's |
 | `github.checks` | `number`? | every check on the PR's head, with links |

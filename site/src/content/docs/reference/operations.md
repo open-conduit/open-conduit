@@ -198,6 +198,7 @@ Work a GitHub issue: read it, comment, open and edit its PRs, answer their revie
 | `github.commit.compare` | 8 |
 | `github.branch.list` | 8 |
 | `github.checks.rerun` | 9 |
+| `github.comment.edit` | 10 |
 
 ### `@github.holds`
 
@@ -230,6 +231,7 @@ Open PRs for Work tracked outside GitHub: open and edit them, answer their revie
 | `github.checks` | 1 |
 | `github.checks.log` | 1 |
 | `github.checks.rerun` | 2 |
+| `github.comment.edit` | 3 |
 
 ### `@github.reviewer`
 
@@ -261,6 +263,7 @@ Review GitHub PRs: read them, their changes and their checks, comment, reply in 
 | `github.commit.view` | 4 |
 | `github.commit.compare` | 4 |
 | `github.branch.list` | 4 |
+| `github.comment.edit` | 5 |
 
 ### `@github.workspace`
 
@@ -515,6 +518,16 @@ Run the failed GitHub Actions jobs on the head of this Work's own PR again, all 
 | `check` | string |  | the one failed check to run again, by its name as github.checks shows it; left out, every GitHub Actions job that failed on the PR's head runs again |
 | `number` | integer |  | the PR whose failed checks to run again, one of this Work's own; defaults to the open PR of this Work's issue, and is required without one |
 | `repo` | string |  | the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one |
+
+#### `github.comment.edit`
+
+Replace the text of a comment this Work posted on its own issue or PR, such as a report it keeps up to date.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `body` | string | yes | the whole new text, in Markdown, which replaces the old; must not be empty |
+| `comment_id` | any | yes | the ID (a number, or a string of digits) of a comment or inline reply this Work posted, as the call that posted it answered or github.issue.view and github.pr.view show it |
+| `repo` | string |  | the repository (owner/name) the comment is in; defaults to this Work's own |
 
 #### `github.commit.compare`
 

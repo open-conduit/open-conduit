@@ -211,6 +211,7 @@ func TestListedRepositoryIsOnlyRead(t *testing.T) {
 		gh.OpPRComment:      {"number": 1, "body": "b"},
 		gh.OpPRReply:        {"number": 1, "comment_id": 1, "body": "b"},
 		gh.OpPRResolve:      {"number": 1, "comment_id": 1},
+		gh.OpCommentEdit:    {"comment_id": 1, "body": "b"},
 		gh.OpPRReview:       {"number": 1, "event": "comment", "body": "b"},
 		gh.OpPRMerge:        {"number": 1, "head": side},
 		gh.OpPRDequeue:      {"number": 1},
