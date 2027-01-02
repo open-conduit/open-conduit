@@ -870,7 +870,7 @@ Start a workflow the repository's entry allows on a branch, with inputs; a retri
 | `inputs` | object |  | the workflow's workflow_dispatch inputs by name: strings, numbers or booleans |
 | `ref` | string |  | the branch or tag to run it on; defaults to the repository's base branch |
 | `repo` | string |  | the repository (owner/name) the workflow is in; defaults to this Work's own, else this project's only one |
-| `workflow` | string | yes | the workflow file to start, such as release.yml; only the ones the repository's entry lists in workflows |
+| `workflow` | string | yes | the workflow file to start, such as release.yml; only the ones an operator listed in workflows, for the repository or for this run's binding |
 
 ### Human (`human`)
 
@@ -971,42 +971,47 @@ Works Jira issues: ingests issues and comments, gives each claimed issue Work, a
 
 #### `jira.context`
 
-Show the tracker, this Work's issue and its URL, the branch to push, how a PR refers to the issue, the status finishing moves the issue to and where the rules are.
+Show the tracker and where the rules are and, when this Work is an issue's, the issue and its URL, the branch to push, how a PR refers to the issue and the status finishing moves the issue to.
 
 Takes no input.
 
 #### `jira.issue.comment`
 
-Comment on this Work's issue, or another issue of the same tracker; a retried call never posts twice.
+Comment on this Work's issue, another of this project's or, with project, another project's; a retried call never posts twice.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `body` | string | yes | the comment, in Markdown; must not be empty |
-| `key` | string |  | another issue of the same tracker entry to comment on, such as ABC-123; defaults to this Work's issue |
+| `key` | string |  | the issue to comment on, such as ABC-123; defaults to this Work's own, when it has one |
+| `project` | string |  | another Open Conduit project (its ID or name) whose tracker the issue is in; this project must be allowed to file there |
 
 #### `jira.issue.create`
 
-Open a follow-up issue in the tracker; a retried call never opens it twice.
+Open an issue in this project's tracker or, with project, another project's; a retried call never opens it twice.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `body` | string |  | the new issue's description, in Markdown |
 | `labels` | array of string |  | label names to put on the new issue; Linear skips names it does not have and Jira refuses names with spaces |
+| `project` | string |  | another Open Conduit project (its ID or name) to open the issue in; this project must be allowed to file there, and that project's own routes decide whether it is worked |
 | `title` | string | yes | the new issue's title; must not be empty |
 
 #### `jira.issue.list`
 
-List the open issues of this tracker entry (up to 200), to check for one before opening another.
-
-Takes no input.
-
-#### `jira.issue.view`
-
-Read an issue with its status, labels and every comment, saying which are by people outside the organisation; this Work's issue unless another is named.
+List the open issues of this project's tracker or, with project, another project's (up to 200), to check for one before opening another.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `key` | string |  | another issue of the same tracker entry to read, such as ABC-123; defaults to this Work's issue |
+| `project` | string |  | another Open Conduit project (its ID or name) whose open issues to list; this Work's project if omitted |
+
+#### `jira.issue.view`
+
+Read an issue with its status, labels and every comment, saying which are by people outside the organisation: this Work's, another of this project's or, with project, another project's.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `key` | string |  | the issue to read, such as ABC-123; defaults to this Work's own, when it has one |
+| `project` | string |  | another Open Conduit project (its ID or name) whose tracker the issue is in; this project must be allowed to read there |
 
 ### Linear (`linear`)
 
@@ -1014,42 +1019,47 @@ Works Linear issues: ingests issues and comments, gives each claimed issue Work,
 
 #### `linear.context`
 
-Show the tracker, this Work's issue and its URL, the branch to push, how a PR refers to the issue, the status finishing moves the issue to and where the rules are.
+Show the tracker and where the rules are and, when this Work is an issue's, the issue and its URL, the branch to push, how a PR refers to the issue and the status finishing moves the issue to.
 
 Takes no input.
 
 #### `linear.issue.comment`
 
-Comment on this Work's issue, or another issue of the same tracker; a retried call never posts twice.
+Comment on this Work's issue, another of this project's or, with project, another project's; a retried call never posts twice.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `body` | string | yes | the comment, in Markdown; must not be empty |
-| `key` | string |  | another issue of the same tracker entry to comment on, such as ABC-123; defaults to this Work's issue |
+| `key` | string |  | the issue to comment on, such as ABC-123; defaults to this Work's own, when it has one |
+| `project` | string |  | another Open Conduit project (its ID or name) whose tracker the issue is in; this project must be allowed to file there |
 
 #### `linear.issue.create`
 
-Open a follow-up issue in the tracker; a retried call never opens it twice.
+Open an issue in this project's tracker or, with project, another project's; a retried call never opens it twice.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `body` | string |  | the new issue's description, in Markdown |
 | `labels` | array of string |  | label names to put on the new issue; Linear skips names it does not have and Jira refuses names with spaces |
+| `project` | string |  | another Open Conduit project (its ID or name) to open the issue in; this project must be allowed to file there, and that project's own routes decide whether it is worked |
 | `title` | string | yes | the new issue's title; must not be empty |
 
 #### `linear.issue.list`
 
-List the open issues of this tracker entry (up to 200), to check for one before opening another.
-
-Takes no input.
-
-#### `linear.issue.view`
-
-Read an issue with its status, labels and every comment, saying which are by people outside the organisation; this Work's issue unless another is named.
+List the open issues of this project's tracker or, with project, another project's (up to 200), to check for one before opening another.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `key` | string |  | another issue of the same tracker entry to read, such as ABC-123; defaults to this Work's issue |
+| `project` | string |  | another Open Conduit project (its ID or name) whose open issues to list; this Work's project if omitted |
+
+#### `linear.issue.view`
+
+Read an issue with its status, labels and every comment, saying which are by people outside the organisation: this Work's, another of this project's or, with project, another project's.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `key` | string |  | the issue to read, such as ABC-123; defaults to this Work's own, when it has one |
+| `project` | string |  | another Open Conduit project (its ID or name) whose tracker the issue is in; this project must be allowed to read there |
 
 ### Observe (`observe`)
 
