@@ -287,7 +287,7 @@ func (m Model) holdOrRelease(workID string) tea.Cmd {
 // hold releases held Work, or asks for a hold reason (enter skips it).
 func (m Model) hold(msg holdMsg) (Model, tea.Cmd) {
 	if msg.err != nil {
-		m.err, m.notice = errText(msg.err), ""
+		m.refused, m.notice = errText(msg.err), ""
 		return m, nil
 	}
 	id := msg.work.ID
