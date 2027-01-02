@@ -59,13 +59,12 @@ type IngressOptions struct {
 	// replies marked by a Work, with what their markers name. It records,
 	// durably, those whose markers name Work this daemon has no record of,
 	// before the page they are in is returned, so the route decides by them,
-	// and returns the threads whose replies keep them from being claimed. An
-	// error fails the page.
-	Foreign func(ctx context.Context, channel string, marked map[string]Marks) ([]string, error)
-	// Recorded reports whether Foreign recorded a thread, and when the
-	// latest reply by unknown Work it knows of was posted (zero when the
-	// record doesn't say). nil means none is recorded.
-	Recorded func(channel, thread string) (last time.Time, ok bool)
+	// and returns what is recorded of each thread that has a record. An error
+	// fails the page.
+	Foreign func(ctx context.Context, channel string, marked map[string]Marks) (map[string]ForeignReplies, error)
+	// Recorded is what Foreign recorded of a thread, if it did. nil means none
+	// is recorded.
+	Recorded func(channel, thread string) (ForeignReplies, bool)
 	// Posted reports whether an app of one of this daemon's entries posted a
 	// message; nil asks only about the entry's own.
 	Posted func(context.Context, Message) bool
@@ -240,6 +239,12 @@ func (g *Ingress) origin(ctx context.Context, m Message) origin {
 	return originOf(ctx, g.Settings(), g.c, g.o.Posted, m)
 }
 
+// own reports whether the entry's own app may have posted a marked message,
+// whichever daemon runs it. Another entry's app here is another app.
+func (g *Ingress) own(ctx context.Context) func(Message) bool {
+	return func(m Message) bool { return g.c.mayHavePosted(ctx, g.Settings().BotUser, m) }
+}
+
 // Target is who a verified callback (VerifyDelivery's) is for: the
 // workspaces (callback.installations) and the channel its event is in ("" for
 // an event in none, such as team_join or app_uninstalled).
@@ -384,19 +389,25 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 // that includes the part of the thread it did return. With nothing known the
 // message is passed on, because most threads somebody asks the app into are
 // between people, and refusing the delivery would lose or delay each of those.
-// A record that has no time is the exception: it would have the message refused
-// for good, so the delivery fails, and Slack makes it again. A thread Slack
-// won't return at all is left to the route.
+// A record that doesn't say what the route needs (when the latest reply was
+// posted, or for a mention which are the app's own) is the exception: it would
+// have the message refused for good, so the delivery fails, and Slack makes it
+// again. A thread Slack won't return at all is left to the route.
 func (g *Ingress) learnForeign(ctx, reading context.Context, channel string, o extension.Observation) error {
 	s := g.Settings()
 	var p MessagePayload
 	if g.o.Recorded == nil || g.o.Unowned == nil || g.o.Foreign == nil || json.Unmarshal(o.Event.Data.Data, &p) != nil || !s.Starts(o.Event, p) {
 		return nil
 	}
-	last, recorded := g.o.Recorded(channel, p.Thread)
+	was, recorded := g.o.Recorded(channel, p.Thread)
+	last, counts := s.against(was, s.mentioned(p))
 	written, _ := TSTime(p.TS)
+	// Only a message written since the earlier daemon stopped turns on when the
+	// latest reply was posted.
+	since := !s.EarlierStopped.IsZero() && written.After(s.EarlierStopped)
+	vague := recorded && (s.mentioned(p) && !s.tellsOwn(was) || since && counts && last.IsZero())
 	switch {
-	case recorded && (s.EarlierStopped.IsZero() || !written.After(s.EarlierStopped) || !last.IsZero() && !s.covers(last)):
+	case recorded && counts && !vague && !(since && s.covers(last)):
 		return nil // refused whatever was posted since
 	case !recorded && p.Root && p.Edited == "" && !p.lostFile():
 		return nil // it begins the thread, so nobody has replied yet
@@ -406,12 +417,13 @@ func (g *Ingress) learnForeign(ctx, reading context.Context, channel string, o e
 		return err
 	}
 	oldest := ""
-	if !last.IsZero() {
-		oldest = TS(last)
+	if !vague && !was.Last.IsZero() {
+		oldest = TS(was.Last) // the record has what was posted up to then
 	}
 	messages, _, unread := g.c.Thread(reading, channel, p.Thread, oldest, "")
-	if unread != nil && recorded && last.IsZero() {
-		// Part of the thread doesn't say when its latest reply was posted.
+	if unread != nil && vague {
+		// Part of the thread doesn't say when its latest reply was posted, or
+		// that none is the app's.
 		if _, _, refused := unreadable(channel, p.Thread, unread); refused {
 			return nil
 		}
@@ -419,15 +431,18 @@ func (g *Ingress) learnForeign(ctx, reading context.Context, channel string, o e
 	}
 	marks := Marks{}
 	for _, m := range messages {
-		marks.add(m)
+		marks.add(m, g.own(ctx)) // not cut short, as origin isn't
 	}
-	var refused []string
 	if len(marks) > 0 {
-		if refused, err = g.o.Foreign(ctx, channel, map[string]Marks{p.Thread: marks}); err != nil {
+		now, err := g.o.Foreign(ctx, channel, map[string]Marks{p.Thread: marks})
+		if err != nil {
 			return err
 		}
+		if r, ok := now[p.Thread]; ok {
+			was, recorded = r, true
+		}
 	}
-	if unread != nil && len(refused) == 0 && g.o.Log != nil {
+	if unread != nil && !(recorded && s.foreignRefusal(was, p) != "") && g.o.Log != nil {
 		g.o.Log.Warn("slack message taken without knowing whether another daemon replied in its thread", "namespace", s.Namespace, "channel", channel, "thread", p.Thread, "code", ErrorCode(unread))
 	}
 	return nil
@@ -1141,7 +1156,7 @@ func (g *Ingress) thread(ctx context.Context, scanID, channel, thread string, pa
 		}
 		out = append(out, o)
 		asks = asks || g.asks(o)
-		marked.add(msg)
+		marked.add(msg, g.own(ctx))
 	}
 	// Oldest first, as Slack gives them: a page that ends inside the thread
 	// goes on from the last one it gave (after).
@@ -1224,9 +1239,9 @@ func (g *Ingress) unclaimedThreads(ctx context.Context, scanID, channel string, 
 			candidates[t] = marks
 		}
 	}
-	var refused []string
+	var recorded map[string]ForeignReplies
 	if len(candidates) > 0 && g.o.Foreign != nil {
-		if refused, err = g.o.Foreign(ctx, channel, candidates); err != nil {
+		if recorded, err = g.o.Foreign(ctx, channel, candidates); err != nil {
 			return err
 		}
 	}
@@ -1241,7 +1256,7 @@ func (g *Ingress) unclaimedThreads(ctx context.Context, scanID, channel string, 
 		g.staged[channel] = u
 	}
 	for _, t := range before {
-		if unowned[t] && !slices.Contains(refused, t) {
+		if r, ok := recorded[t]; unowned[t] && !(ok && g.Settings().keeps(r)) {
 			u[t] = true
 		}
 	}

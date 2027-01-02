@@ -253,6 +253,9 @@ Two rules prevent that, for threads no Work here owns:
   Before a pushed message can join a thread that no Work here owns, the extension reads the thread from Slack, usually in one `conversations.replies` call.
   If Slack can't answer in time, because of a rate limit for example, the message is taken anyway and the log says so. Both daemons could then answer in that thread.
   Only [`earlier_daemon_stopped_at`](#when-the-old-state-is-gone) lifts this, for a daemon that is gone for good.
+- **A mention is refused only for replies by the app it names.**
+  So two daemons can run different apps in one channel, and either app can be asked into a thread where the other replied.
+  A top-level message that doesn't mention the app is refused for any app's replies.
 
 A start point is recorded before the entry takes any message.
 An entry that can't record it reports `slack_state_unavailable` and isn't registered, and a channel added to a running entry isn't watched until a later apply records it.
@@ -529,6 +532,9 @@ Doctor's `state_not_moved` counts those threads.
 To continue them, stop the new daemon and restore the old state.
 To claim recent history anyway, set `claim_from`; threads an earlier daemon replied in still aren't claimed.
 
+If the new host runs a new Slack app, a message that mentions the new app is answered even in a thread the old app replied in, as far as `claim_from` allows.
+A top-level message that doesn't mention it, and that the old app answered, isn't answered again.
+
 ### When the old state is gone
 
 If the old daemon has stopped for good and its state can't be restored, say when it stopped, on the Slack entry:
@@ -546,7 +552,7 @@ It is new Work, whose agent reads the thread but has none of the old one's sessi
 - **Set `claim_from` too.**
   Those threads began before the new daemon's start point, so by default they stay unclaimed for that reason.
 - **What was written before that time isn't answered**, so nobody gets a late reply to something they asked the old daemon.
-- **A reply by unknown Work posted since still keeps its thread unclaimed**, because it shows that another daemon runs.
+- **A reply by unknown Work posted since still keeps its thread unclaimed** (for a mention, a reply by the same app), because it shows that another daemon runs.
   Doctor's `state_not_moved` counts only those threads once the setting is there.
 - **The entry's other rules hold.**
   With `start` `all`, and in a direct message, only a new top-level message starts a conversation, so there people start a new thread.

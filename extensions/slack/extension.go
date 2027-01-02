@@ -396,7 +396,7 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 	s.ingress = NewIngress(settings, client, x.now, IngressOptions{ActiveThreads: x.activeThreads(settings),
 		StartPoint: func(channel string) (time.Time, bool) { return settings.StartPoint(x.book, channel) },
 		Unowned:    x.unowned(settings), Foreign: x.foreign(s.settings), Posted: x.posted, Log: x.h.Log,
-		Recorded: func(channel, thread string) (time.Time, bool) {
+		Recorded: func(channel, thread string) (ForeignReplies, bool) {
 			return x.book.Foreign(settings.Namespace, channel, thread)
 		}})
 	s.ingress.settings = s.settings
@@ -520,48 +520,56 @@ func (x *Extension) unowned(s Settings) func(context.Context, string, []string) 
 
 // foreign records the threads no Work here owns whose markers name Work
 // this daemon has no record of (in any namespace), with when the latest such
-// reply was posted, so the route claims none of them that the entry's
-// earlier_daemon_stopped_at doesn't cover, and returns those. A marker naming
+// replies were posted, so the route can refuse the messages they count against
+// (Settings.against), and returns what is now recorded of each. A marker naming
 // Work that exists here (another entry's reply in a shared channel) records
 // nothing.
-func (x *Extension) foreign(entry *liveSettings) func(context.Context, string, map[string]Marks) ([]string, error) {
-	return func(ctx context.Context, channel string, marked map[string]Marks) ([]string, error) {
+func (x *Extension) foreign(entry *liveSettings) func(context.Context, string, map[string]Marks) (map[string]ForeignReplies, error) {
+	return func(ctx context.Context, channel string, marked map[string]Marks) (map[string]ForeignReplies, error) {
 		s := entry.get()
-		var refused []string
-		var later map[string]time.Time // those the book has no reply so late for
-		fresh := 0                     // of refused, those that weren't before
+		var recorded, found map[string]ForeignReplies // found are those to record
+		fresh := 0                                    // kept from being claimed, and weren't before
 		err := x.h.Store.Transact(ctx, storage.Guard{Now: x.now()}, func(tx storage.Tx) error {
-			refused, later, fresh = nil, map[string]time.Time{}, 0
+			recorded, found, fresh = map[string]ForeignReplies{}, map[string]ForeignReplies{}, 0
 			for t, marks := range marked {
 				was, known := x.book.Foreign(s.Namespace, channel, t)
-				last := was
-				for id, at := range marks {
-					if !at.After(last) {
+				next := ForeignReplies{App: s.BotUser}
+				for id, r := range marks {
+					if known && s.tellsOwn(was) && was.latest(r) == was.Replies {
 						continue
 					}
 					if _, err := tx.Work(domain.ID(id)); errors.Is(err, storage.ErrNotFound) {
-						last, later[t] = at, at
+						next.Replies = next.latest(r)
 					} else if err != nil {
 						return err
 					}
 				}
-				if (known || !last.IsZero()) && !s.covers(last) {
-					refused = append(refused, t)
-					if !known || s.covers(was) {
-						fresh++
-					}
+				now := next
+				if known {
+					now = was.merge(next)
+				}
+				if !next.Last.IsZero() && !now.equal(was) {
+					found[t] = next
+				} else if !known {
+					continue
+				} else {
+					now = was
+				}
+				recorded[t] = now
+				if s.keeps(now) && !(known && s.keeps(was)) {
+					fresh++
 				}
 			}
-			return MarkForeign(tx, s.Namespace, channel, later, x.now())
+			return MarkForeign(tx, s.Namespace, channel, found, x.now())
 		})
 		if err != nil {
 			return nil, err
 		}
-		x.book.Remember(s.Namespace, channel, later)
+		x.book.Remember(s.Namespace, channel, found)
 		if fresh > 0 && x.h.Log != nil {
 			x.h.Log.Warn("slack threads with replies marked by Work this daemon has no record of are not claimed", "namespace", s.Namespace, "channel", channel, "threads", fresh)
 		}
-		return refused, nil
+		return recorded, nil
 	}
 }
 
@@ -571,17 +579,17 @@ func (x *Extension) foreign(entry *liveSettings) func(context.Context, string, m
 // but the record doesn't say when they were posted (Ingress.learnForeign).
 func (x *Extension) unclaimable(ctx context.Context, s Settings, channel string) (refused, undated int) {
 	threads := x.book.ForeignThreads(s.Namespace, channel)
-	maps.DeleteFunc(threads, func(_ string, last time.Time) bool { return s.covers(last) })
+	maps.DeleteFunc(threads, func(_ string, r ForeignReplies) bool { return !s.keeps(r) })
 	if len(threads) == 0 {
 		return 0, 0
 	}
 	// One claimed while the setting covered it has Work here, whatever the
 	// setting says now.
 	unowned, err := x.unowned(s)(ctx, channel, slices.Collect(maps.Keys(threads)))
-	for t, last := range threads {
+	for t, r := range threads {
 		switch {
 		case err == nil && !unowned[t]:
-		case last.IsZero() && !s.EarlierStopped.IsZero():
+		case r.Last.IsZero() && !s.EarlierStopped.IsZero():
 			undated++
 		default:
 			refused++

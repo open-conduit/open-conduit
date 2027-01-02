@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,13 +107,14 @@ func TestForeignRecordsOnlyWorkUnknownHere(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sort.Strings(got)
-		return strings.Join(got, ",")
+		kept := slices.DeleteFunc(slices.Collect(maps.Keys(got)), func(t string) bool { return !entry.get().keeps(got[t]) })
+		slices.Sort(kept)
+		return strings.Join(kept, ",")
 	}
 	marked := map[string]Marks{
-		"1700000000.000001": {"work/other-entry": at.Add(time.Hour)},
-		"1700000000.000002": {"work/gone": at.Add(time.Minute), "work/gone-too": at.Add(time.Second)},
-		"1700000000.000003": {"work/other-entry": at.Add(time.Hour), "work/gone": at.Add(2 * time.Minute)},
+		"1700000000.000001": {"work/other-entry": {Last: at.Add(time.Hour)}},
+		"1700000000.000002": {"work/gone": {Last: at.Add(time.Minute)}, "work/gone-too": {Last: at.Add(time.Second)}},
+		"1700000000.000003": {"work/other-entry": {Last: at.Add(time.Hour)}, "work/gone": {Last: at.Add(2 * time.Minute)}},
 	}
 	if got := find(marked); got != "1700000000.000002,1700000000.000003" {
 		t.Fatalf("refused %v", got)
@@ -121,7 +123,7 @@ func TestForeignRecordsOnlyWorkUnknownHere(t *testing.T) {
 		t.Fatal("the book disagrees with the records")
 	}
 	for thread, want := range map[string]time.Time{"1700000000.000002": at.Add(time.Minute), "1700000000.000003": at.Add(2 * time.Minute)} {
-		if last, ok := x.book.Foreign(s.Namespace, "C1", thread); !ok || !last.Equal(want) {
+		if last, ok := x.book.Foreign(s.Namespace, "C1", thread); !ok || !last.Last.Equal(want) {
 			t.Fatalf("thread %s: latest reply %v %v, want unknown Work's at %v", thread, last, ok, want)
 		}
 	}
@@ -131,11 +133,11 @@ func TestForeignRecordsOnlyWorkUnknownHere(t *testing.T) {
 		t.Fatalf("refused %v once the earlier daemon is said to have stopped", got)
 	}
 	// Another reply since shows that a daemon still runs.
-	if got := find(map[string]Marks{"1700000000.000002": {"work/gone": at.Add(time.Hour)}}); got != "1700000000.000002" {
+	if got := find(map[string]Marks{"1700000000.000002": {"work/gone": {Last: at.Add(time.Hour)}}}); got != "1700000000.000002" {
 		t.Fatalf("refused %v after another reply", got)
 	}
 	var rec claimRecord
-	if raw, err := tx.Get(ClaimNamespace, foreignKey(s.Namespace, "C1", "1700000000.000002")); err != nil || json.Unmarshal(raw, &rec) != nil || !rec.LastReply.Equal(at.Add(time.Hour)) {
+	if raw, err := tx.Get(ClaimNamespace, foreignKey(s.Namespace, "C1", "1700000000.000002")); err != nil || json.Unmarshal(raw, &rec) != nil || !rec.Last.Equal(at.Add(time.Hour)) {
 		t.Fatalf("recorded %+v (%v), want the later reply", rec, err)
 	}
 	if _, err := tx.Get(ClaimNamespace, foreignKey(s.Namespace, "C1", "1700000000.000001")); err == nil {
@@ -205,5 +207,46 @@ func TestAFileIsNotSharedInAChannelTakenAwayWhileItIsSent(t *testing.T) {
 	}
 	if st, err := p.LookupUpload(context.Background(), in.ID); err != nil || st.Code != CodeUnwatched {
 		t.Fatalf("the record says %+v %v", st, err)
+	}
+}
+
+// A reading of a thread that stops short of the latest reply recorded can't say
+// whose that one was, so a record of another app's replies stands until one
+// reaches it.
+func TestARecordOfAnotherAppStandsUntilItsLatestReplyIsRead(t *testing.T) {
+	at := time.Unix(1700000000, 0).UTC()
+	was := ForeignReplies{Replies: Replies{Last: at}}
+	if got := was.merge(ForeignReplies{Replies: Replies{Last: at.Add(-time.Second)}, App: "UBOT"}); !got.equal(was) {
+		t.Errorf("a reading that stops short gave %+v", got)
+	}
+	whole := ForeignReplies{Replies: Replies{Last: at, Own: at}, App: "UBOT"}
+	if got := was.merge(whole); !got.equal(whole) {
+		t.Errorf("a whole reading gave %+v", got)
+	}
+	later := ForeignReplies{Replies: Replies{Last: at.Add(time.Second)}, App: "UBOT"}
+	if got := whole.merge(later); !got.Last.Equal(later.Last) || !got.Own.Equal(at) {
+		t.Errorf("another app's later reply gave %+v, want the app's own kept", got)
+	}
+}
+
+// While Slack can't say which bot the app is, a reply under a name of its own
+// counts as the app's, or two daemons could answer. One that names its bot user
+// doesn't need asking.
+func TestAReplyThatMayBeTheAppsCountsAsItsOwn(t *testing.T) {
+	client, err := NewClient(ConnectionConfig{APIURL: "http://127.0.0.1:1"}, func(context.Context, string) (string, error) { return "", ErrCredential }, ClientOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		m    Message
+		want bool
+	}{
+		{Message{BotID: "BANY"}, true},
+		{Message{User: "UBOT", BotID: "BANY"}, true},
+		{Message{User: "UOTHER", BotID: "BANY"}, false},
+	} {
+		if got := client.mayHavePosted(context.Background(), "UBOT", tc.m); got != tc.want {
+			t.Errorf("%+v: %v, want %v", tc.m, got, tc.want)
+		}
 	}
 }

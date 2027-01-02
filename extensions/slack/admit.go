@@ -168,6 +168,13 @@ func (c *Client) posted(ctx context.Context, botUser string, m Message) bool {
 	return id.BotID != "" && m.BotID == id.BotID
 }
 
+// mayHavePosted is posted for a caller that must not take the app's message for
+// another's: it is also true of a message that could be the app's, when Slack
+// can't say now which bot the app is.
+func (c *Client) mayHavePosted(ctx context.Context, botUser string, m Message) bool {
+	return c.posted(ctx, botUser, m) || m.User == "" && m.BotID != "" && c.identity(ctx).BotID == ""
+}
+
 // posted reports whether an app of one of this daemon's entries posted m, as
 // opposed to an app that sent the same marker.
 func (x *Extension) posted(ctx context.Context, m Message) bool {
