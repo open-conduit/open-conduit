@@ -458,14 +458,14 @@ func TestWebhookHandlerAndEnsure(t *testing.T) {
 // Linear cannot change a hook's teams, so a hook at the URL scoped to other
 // teams is replaced, never adopted.
 func TestEnsureWebhookReplacesAHookScopedToOtherTeams(t *testing.T) {
-	f := lineartest.New("k", "ENG")
+	f := lineartest.New("k", "ENG", "OPS")
 	defer f.Close()
 	url := "https://example.test/linear/eng/eng"
-	f.Webhooks["by-hand"] = map[string]any{"url": url, "teamId": "OPS"}
-	f.Webhooks["elsewhere"] = map[string]any{"url": "https://other.example/x", "teamId": "OPS"}
+	f.Webhooks["by-hand"] = map[string]any{"url": url, "teamId": f.TeamID("OPS")}
+	f.Webhooks["elsewhere"] = map[string]any{"url": "https://other.example/x", "teamId": f.TeamID("OPS")}
 	c, _ := newClient(t, f, entry, "k")
 	id, err := c.EnsureWebhook(context.Background(), url, "s3cret", "")
-	if err != nil || id == "by-hand" || f.Webhooks[id]["teamId"] != "ENG" || f.Webhooks["by-hand"] != nil || f.Webhooks["elsewhere"] == nil {
+	if err != nil || id == "by-hand" || f.Webhooks[id]["teamId"] != f.TeamID("ENG") || f.Webhooks["by-hand"] != nil || f.Webhooks["elsewhere"] == nil {
 		t.Fatalf("another team's hook at the URL: %s %v %v", id, err, f.Webhooks)
 	}
 	// The entry grows to two teams: its one-team hook gives way to an all-public-teams one.
@@ -476,6 +476,37 @@ func TestEnsureWebhookReplacesAHookScopedToOtherTeams(t *testing.T) {
 	}
 	if same, err := both.EnsureWebhook(context.Background(), url, "s3cret", ""); err != nil || same != again || len(f.Webhooks) != 2 {
 		t.Fatalf("restart: %s %v", same, err)
+	}
+}
+
+// Linear takes a team's UUID, never its key, for a new webhook or issue.
+func TestTeamsAreGivenByTheirUUID(t *testing.T) {
+	f := lineartest.New("k", "OPS", "ENG")
+	defer f.Close()
+	c, _ := newClient(t, f, entry, "k")
+	ctx, url := context.Background(), "https://example.test/linear/eng/eng"
+	id, err := c.EnsureWebhook(ctx, url, "s3cret", "")
+	if err != nil || f.TeamID("ENG") == "" || f.Webhooks[id]["teamId"] != f.TeamID("ENG") {
+		t.Fatalf("webhook: %q %v %v", id, err, f.Webhooks)
+	}
+	// After a restart the hook is known by its team, so it is kept.
+	restarted, _ := newClient(t, f, entry, "k")
+	if same, err := restarted.EnsureWebhook(ctx, url, "s3cret", ""); err != nil || same != id || len(f.Webhooks) != 1 || f.Calls["webhookCreate"] != 1 {
+		t.Fatalf("restart: %q %v %v", same, err, f.Webhooks)
+	}
+	if i, err := c.CreateIssue(ctx, tracker.NewIssue{Title: "x"}); err != nil || !strings.HasPrefix(i.Key, "ENG-") {
+		t.Fatalf("issue: %+v %v", i, err)
+	}
+
+	// A team the connection can't see gets neither.
+	none := lineartest.New("k", "OPS")
+	defer none.Close()
+	c, _ = newClient(t, none, entry, "k")
+	if _, err := c.EnsureWebhook(ctx, url, "s3cret", ""); !errors.Is(err, tracker.ErrNotFound) || len(none.Webhooks) != 0 {
+		t.Fatalf("webhook for an unknown team: %v %v", err, none.Webhooks)
+	}
+	if _, err := c.CreateIssue(ctx, tracker.NewIssue{Title: "x"}); !tracker.Refused(err) || tracker.Unsent(err) || len(none.Issues) != 0 {
+		t.Fatalf("issue in an unknown team: %v", err)
 	}
 }
 

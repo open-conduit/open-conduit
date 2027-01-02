@@ -678,25 +678,38 @@ func (c *Client) PostComment(ctx context.Context, key, body string, m tracker.Ma
 	return tracker.Posted{ID: r.CommentCreate.Comment.ID, URL: r.CommentCreate.Comment.URL}, nil
 }
 
-// CreateIssue opens an issue in the entry's first team.
-func (c *Client) CreateIssue(ctx context.Context, n tracker.NewIssue) (tracker.Issue, error) {
-	if c.dryRun {
-		return tracker.Issue{}, nil
-	}
-	var teams struct {
+// teamID reads the UUID of the entry's first team, which is what Linear's
+// schema asks for as a teamId, not the key.
+func (c *Client) teamID(ctx context.Context) (string, error) {
+	var r struct {
 		Teams struct {
 			Nodes []struct {
 				ID string `json:"id"`
 			} `json:"nodes"`
 		} `json:"teams"`
 	}
-	if err := c.query(ctx, `query($key: String!) { teams(filter: { key: { eq: $key } }) { nodes { id } } }`, map[string]any{"key": c.s.Teams[0]}, &teams); err != nil {
+	if err := c.query(ctx, `query($key: String!) { teams(filter: { key: { eq: $key } }) { nodes { id } } }`, map[string]any{"key": c.s.Teams[0]}, &r); err != nil {
+		return "", err
+	}
+	if len(r.Teams.Nodes) == 0 {
+		return "", fmt.Errorf("linear: team %s: %w", c.s.Teams[0], tracker.ErrNotFound)
+	}
+	return r.Teams.Nodes[0].ID, nil
+}
+
+// CreateIssue opens an issue in the entry's first team.
+func (c *Client) CreateIssue(ctx context.Context, n tracker.NewIssue) (tracker.Issue, error) {
+	if c.dryRun {
+		return tracker.Issue{}, nil
+	}
+	team, err := c.teamID(ctx)
+	if errors.Is(err, tracker.ErrNotFound) {
+		return tracker.Issue{}, err // a refusal: trying again won't find the team
+	}
+	if err != nil {
 		return tracker.Issue{}, &tracker.UnsentError{Err: err}
 	}
-	if len(teams.Teams.Nodes) == 0 {
-		return tracker.Issue{}, tracker.ErrNotFound
-	}
-	input := map[string]any{"teamId": teams.Teams.Nodes[0].ID, "title": n.Title, "description": n.Body}
+	input := map[string]any{"teamId": team, "title": n.Title, "description": n.Body}
 	if len(n.Labels) > 0 {
 		ids, err := c.labelIDs(ctx, false)
 		if err != nil {
@@ -1030,7 +1043,11 @@ func (c *Client) scoped(h rawWebhook) bool {
 func (c *Client) createWebhook(ctx context.Context, url, secret string) (string, error) {
 	input := map[string]any{"url": url, "secret": secret, "resourceTypes": resourceTypes, "label": "open-conduit " + strings.Join(c.s.Teams, ","), "enabled": true}
 	if len(c.s.Teams) == 1 {
-		input["teamId"] = c.s.Teams[0]
+		team, err := c.teamID(ctx)
+		if err != nil {
+			return "", err
+		}
+		input["teamId"] = team
 	} else {
 		input["allPublicTeams"] = true
 	}
