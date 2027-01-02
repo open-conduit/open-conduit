@@ -335,7 +335,7 @@ func (v *validator) policy() {
 	}
 	deny := func(path, msg string) { v.fail(path, PolicyDenied, "the daemon's policy "+msg) }
 	defaultStore := v.doc.Settings.SecretStore.Scheme
-	single := func(path, ref string) {
+	v.doc.eachSecretRef(func(path, ref string) {
 		scheme, _, ok := strings.Cut(ref, ":")
 		switch {
 		case !ok:
@@ -350,25 +350,12 @@ func (v *validator) policy() {
 		case !p.AllowsScheme(scheme):
 			deny(path, "does not allow the secret scheme "+scheme+"; use one of: "+listed(p.SecretSchemes))
 		}
-	}
-	refs := func(path string, set map[string]string) {
-		for name, ref := range set {
-			single(ptr(path, name), ref)
-		}
-	}
-	for i, c := range v.doc.Connections {
-		refs(ptr("connections", i)+"/secret_refs", c.SecretRefs)
-	}
-	single("settings/backup/signing_key", v.doc.Settings.Backup.SigningKey)
+	})
 	if st := v.doc.Settings.SecretStore.Scheme; st != "" && !p.AllowsScheme(st) {
 		deny("settings/secret_store/scheme", "does not allow the secret scheme "+st+", so the secret store can't write to it; use one of: "+listed(p.SecretSchemes))
 	}
-	if f := v.doc.Settings.Webhooks.Forwarder; f != nil {
-		single("settings/webhooks/forwarder/secret", f.Secret)
-	}
 	for i, sc := range v.doc.Scopes {
 		path := ptr("scopes", i)
-		refs(path+"/secret_refs", sc.SecretRefs)
 		if p.NoIncludedFolders && sc.Source != "" && !strings.HasPrefix(sc.Source, "submitted:") {
 			deny(path, "does not allow included folders, and this scope came from one")
 		}

@@ -1037,7 +1037,7 @@ func (v *validator) checkPassEnv(path string, names []string) {
 		case domain.ReservedEnv(name):
 			v.fail(ptr(path, i), "pass_env_reserved", "OS_* and OPEN_CONDUIT_* variables are Open Conduit's own; remove it")
 		case refs[name]:
-			v.fail(ptr(path, i), "pass_env_secret", "an env: secret reference names this variable; select the secret with secret_names instead")
+			v.fail(ptr(path, i), "pass_env_secret", "an env: secret reference in this config names this variable; remove it from pass_env (a run gets a scope's secret through secret_names)")
 		case !v.reg.Policy.AllowsPassEnv(name):
 			v.fail(ptr(path, i), PolicyDenied, "the daemon's policy does not allow pass_env to name "+name+"; use one of: "+listed(v.reg.Policy.PassEnv))
 		}
@@ -1045,23 +1045,38 @@ func (v *validator) checkPassEnv(path string, names []string) {
 }
 
 // envSecretNames are the variables the document's env: secret references
-// name, on connections and scopes.
+// name, wherever it takes one.
 func envSecretNames(doc *Document) map[string]bool {
 	out := map[string]bool{}
-	add := func(refs map[string]string) {
-		for _, ref := range refs {
-			if name, ok := strings.CutPrefix(ref, "env:"); ok {
-				out[name] = true
-			}
+	doc.eachSecretRef(func(_, ref string) {
+		if name, ok := strings.CutPrefix(ref, "env:"); ok {
+			out[name] = true
+		}
+	})
+	return out
+}
+
+// eachSecretRef calls visit with every secret reference the document holds
+// and the pointer it is at. A new setting that takes one is added here, so
+// that no rule about references (the daemon's policy, pass_env) misses it.
+func (d *Document) eachSecretRef(visit func(path, ref string)) {
+	set := func(path string, refs map[string]string) {
+		for name, ref := range refs {
+			visit(ptr(path, name), ref)
 		}
 	}
-	for _, c := range doc.Connections {
-		add(c.SecretRefs)
+	if ref := d.Settings.Backup.SigningKey; ref != "" {
+		visit("settings/backup/signing_key", ref)
 	}
-	for _, s := range doc.Scopes {
-		add(s.SecretRefs)
+	if f := d.Settings.Webhooks.Forwarder; f != nil {
+		visit("settings/webhooks/forwarder/secret", f.Secret)
 	}
-	return out
+	for i, c := range d.Connections {
+		set(ptr("connections", i)+"/secret_refs", c.SecretRefs)
+	}
+	for i, s := range d.Scopes {
+		set(ptr("scopes", i)+"/secret_refs", s.SecretRefs)
+	}
 }
 
 // tunnel checks settings.webhooks.tunnel against the packages: its type is
