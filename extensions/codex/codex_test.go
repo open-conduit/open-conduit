@@ -522,6 +522,7 @@ func TestProviderRefusals(t *testing.T) {
 		{"out of quota", "Quota exceeded. Check your plan and billing details.", "no_credit", false, true},
 		{"out of credit", "unexpected status 402 Payment Required: Insufficient credits, url: http://127.0.0.1/v1/responses", "no_credit", false, true},
 		{"bad key", "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-abcd1234., url: http://127.0.0.1/v1/responses", "auth", false, true},
+		{"blocked by the sandbox", "unexpected status 403 Forbidden: Connection to models.test blocked: resolved to a loopback address, url: http://models.test/v1/responses", "endpoint_blocked", false, true},
 		{"usage limit", "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 5:46 PM.", "usage_limit", true, false},
 		{"server error", "unexpected status 503 Service Unavailable: billing is down, url: http://127.0.0.1/v1/responses", "provider_unavailable", false, false},
 		{"overloaded", "unexpected status 529 <unknown status code>: Overloaded, url: http://127.0.0.1/v1/responses", "provider_unavailable", false, false},

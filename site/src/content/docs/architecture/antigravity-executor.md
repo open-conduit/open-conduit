@@ -67,6 +67,7 @@ The segment's last turn decides:
 | An error or a non-zero exit | failed (`error`) |
 | The CLI, or the toolbelt's `os`, isn't there | failed (`start_failed`) |
 | The CLI isn't signed in, or its key was refused | failed (`auth`), not retried |
+| The sandbox's proxy blocked the model's address | failed (`endpoint_blocked`), not retried |
 | A plan that is used up | failed (`usage_limit`), spending no retry; the Work is [held until the limit lifts](../execution-scheduling/#usage-limits) and then resumes the conversation |
 | The provider didn't answer: a connection that failed or was cut off, a `408` or a `5xx` | failed (`provider_unavailable`), spending no retry; the Work is [held until it answers](../execution-scheduling/#outages) and then resumes the conversation |
 | A brief rate limit | failed (`rate_limit`), retried on the runtime's retry delays |

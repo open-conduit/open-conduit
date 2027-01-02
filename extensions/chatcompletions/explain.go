@@ -11,7 +11,7 @@ import (
 // stays the stable code in the result's data; these are for people, so a
 // view shows them as given and never has to know this executor's codes.
 func explain(reason, detail string) (summary, remedy string) {
-	if summary, remedy = modelprovider.Explain(reason, "Set the key again (the secret the binding's api_key_secret names)"); summary != "" {
+	if summary, remedy = modelprovider.Explain(reason, detail, "Set the key again (the secret the binding's api_key_secret names)"); summary != "" {
 		return summary, remedy
 	}
 	d := strings.ToLower(detail)

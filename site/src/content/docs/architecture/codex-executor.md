@@ -83,6 +83,7 @@ The segment's last turn decides:
 | A brief rate limit | failed (`rate_limit`), retried on the runtime's retry delays |
 | No credit or quota left | failed (`no_credit`), not retried |
 | A refused key or login | failed (`auth`), not retried |
+| The sandbox's proxy blocked the model's address | failed (`endpoint_blocked`), not retried |
 | An interrupt or a timeout | failed (`interrupted`, `timeout`) |
 
 Codex waits without end for a provider it can't connect to, so a turn that has waited two minutes is ended as `provider_unavailable`.

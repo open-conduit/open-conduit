@@ -483,6 +483,7 @@ func TestProviderRefusals(t *testing.T) {
 		{"brief rate limit", status(429, "Resource has been exhausted", "RESOURCE_EXHAUSTED"), "rate_limit", false, false},
 		{"bad key", status(400, "API key not valid. Please pass a valid API key.", "INVALID_ARGUMENT"), "auth", false, true},
 		{"refused key", status(401, "Request had invalid authentication credentials: key=AIzaSyabcd1234abcd1234abcd1234abcd1234", "UNAUTHENTICATED"), "auth", false, true},
+		{"blocked by the sandbox", "agent executor error: generating and executing: Error 403, Message: Connection to gemini.test blocked: resolved to a loopback address", "endpoint_blocked", false, true},
 		{"sign-in that ran out", "authentication failed or timed out", "auth", false, true},
 		{"used-up plan", "You have exhausted your capacity on this model. Your quota will reset after 3h12m.", "usage_limit", true, false},
 		{"overloaded", status(503, "The model is overloaded", "UNAVAILABLE"), "provider_unavailable", false, false},

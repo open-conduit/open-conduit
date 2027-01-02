@@ -467,7 +467,7 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 	refused := func(reason, msg string) (domain.Outcome, resultFields, *extension.RetryHint, error) {
 		f.Reason, f.Detail = reason, truncate(modelprovider.Redact(msg), 1000)
 		var summary string
-		summary, f.Remedy = modelprovider.Explain(reason, "Set the key the binding gives codex again, or sign codex in again (codex login)")
+		summary, f.Remedy = modelprovider.Explain(reason, msg, "Set the key the binding gives codex again, or sign codex in again (codex login)")
 		return failed(summary)
 	}
 	switch {

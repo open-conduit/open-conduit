@@ -491,7 +491,7 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 			f.Reason, f.permanent = reason, permanent
 			f.Detail = truncate(modelprovider.Redact(msg), 1000)
 			var summary string
-			summary, f.Remedy = modelprovider.Explain(reason, "Set the key the binding gives the Antigravity CLI again, or sign the CLI in again (agy login)")
+			summary, f.Remedy = modelprovider.Explain(reason, msg, "Set the key the binding gives the Antigravity CLI again, or sign the CLI in again (agy login)")
 			return failed(summary)
 		}
 		return failed(msg)

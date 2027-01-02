@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -29,6 +30,9 @@ const (
 	NoCredit = "no_credit"
 	// Auth is a credential the provider doesn't accept.
 	Auth = "auth"
+	// Blocked is a request the sandbox's or the container's own proxy refused,
+	// so the provider never saw it or the credential.
+	Blocked = "endpoint_blocked"
 	// Unavailable is a provider that didn't answer: it couldn't be reached,
 	// cut the connection off, or said the fault was its own. Nothing was
 	// refused, so a result with it carries an extension.Outage and the host
@@ -40,13 +44,17 @@ const (
 // known) and the provider's message, or "" when it is none of these. A
 // timeout or a server error, whatever its message, is Unavailable. A refusal
 // that names the account's credit is NoCredit whatever other status it came
-// with, except one that isn't about the account at all (an unknown model).
+// with, except one that isn't about the account at all (an unknown model). A
+// 403 in the words of a sandbox's proxy is Blocked, whatever the host it
+// names is called.
 func Classify(status int, detail string) string {
 	switch {
 	case status == http.StatusRequestTimeout || status >= 500:
 		return Unavailable
 	case status == http.StatusNotFound:
 		return ""
+	case status == http.StatusForbidden && blockedBy(detail) != nil:
+		return Blocked
 	case status == http.StatusPaymentRequired || outOfCredit(detail):
 		return NoCredit
 	case status == http.StatusTooManyRequests:
@@ -58,17 +66,19 @@ func Classify(status int, detail string) string {
 }
 
 // Permanent reports a refusal only a person can fix, so retries are not
-// spent on it: the credential, or an account out of credit. A quota refused
+// spent on it: the credential, an address the sandbox's proxy won't connect
+// to, or an account out of credit. A quota refused
 // as a 429 is the exception, since some providers word a per-minute quota
 // that way.
 func Permanent(reason string, status int) bool {
-	return reason == Auth || reason == NoCredit && status != http.StatusTooManyRequests
+	return reason == Auth || reason == Blocked || reason == NoCredit && status != http.StatusTooManyRequests
 }
 
 // Explain is a reason in plain words: the outcome's summary, and its remedy,
-// what a person can do about it. setKey says how to replace the credential
-// for this executor, as an instruction. Both are "" for any other reason.
-func Explain(reason, setKey string) (summary, remedy string) {
+// what a person can do about it. detail is the message the reason was read
+// from, and setKey says how to replace the credential for this executor, as an
+// instruction. Both are "" for any other reason.
+func Explain(reason, detail, setKey string) (summary, remedy string) {
 	switch reason {
 	case RateLimit:
 		return "The model provider's rate limit was reached",
@@ -78,11 +88,51 @@ func Explain(reason, setKey string) (summary, remedy string) {
 			"Add credit or raise the spending limit on the provider's account, then run the turn again."
 	case Auth:
 		return "The model provider refused the API key", setKey + ", then run the turn again."
+	case Blocked:
+		b := blockedBy(detail)
+		if b == nil {
+			return "The agent's sandbox blocked its connection to the model provider",
+				"Check the binding's network.allow and the address it sends its requests to, then run the turn again."
+		}
+		return "The agent's sandbox blocked its connection to " + b.host + ", where the model is", b.remedy + ", then run the turn again."
 	case Unavailable:
+		// An agent's own tool may say no more than this of a sandbox's proxy
+		// that refused to open a tunnel for https.
 		return "The model provider didn't answer",
-			"Nothing to do unless it persists: the turn is tried again by itself. If it does, check the provider's status page and the address the binding sends its requests to."
+			"Nothing to do unless it persists: the turn is tried again by itself. If it does, check the provider's status page and the address the binding sends its requests to. A sandbox won't connect to a name that resolves to this machine, nor a container to one on a private network."
 	}
 	return "", ""
+}
+
+// block is a connection a sandbox's proxy refused: to what host, and what lets
+// the next one through, as an instruction.
+type block struct{ host, remedy string }
+
+// How the proxies word a 403 of their own, which a tool passes on among words
+// of its own. Over https they refuse the tunnel instead, and no tool says why.
+var (
+	// srt's (0.0.81), for a listed name that resolves to this machine, a
+	// link-local address or the like.
+	srtAddress = regexp.MustCompile(`Connection to (\S+) blocked: resolved to `)
+	// The egress gateway's, for a listed name that resolves to any address
+	// that isn't public, and for a host that isn't listed.
+	gatewayAddress  = regexp.MustCompile(`open-conduit gateway: (\S+) resolves to an address the gateway won't reach`)
+	gatewayUnlisted = regexp.MustCompile(`open-conduit gateway: (\S+) is not in this binding's network\.allow`)
+)
+
+// blockedBy reads the block out of a refusal's message, nil when the message
+// isn't a sandbox's proxy's.
+func blockedBy(detail string) *block {
+	if m := srtAddress.FindStringSubmatch(detail); m != nil {
+		return &block{m[1], "The name resolves to an address the sandbox won't connect to, such as this machine's own. Add that IP address to the binding's network.allow, beside the name"}
+	}
+	if m := gatewayAddress.FindStringSubmatch(detail); m != nil {
+		return &block{m[1], "The name resolves to an address on this machine or a private network, which a container reaches only by IP address. Use the IP address it has on the network (not 127.0.0.1, which is the container itself) in the URL the binding sends its requests to, and add it to the binding's network.allow"}
+	}
+	if m := gatewayUnlisted.FindStringSubmatch(detail); m != nil {
+		return &block{m[1], "Add " + m[1] + " to the binding's network.allow"}
+	}
+	return nil
 }
 
 // serviceNames are what a sentence calls the providers whose API's host isn't
