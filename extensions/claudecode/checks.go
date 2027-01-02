@@ -16,7 +16,7 @@ const (
 	PlaybookCheckName = Name + "-playbook"
 )
 
-// configCheck is claude-code-config, which config check runs too. It goes by the
+// configCheck is claude-code-config, run as a config is validated too. It goes by the
 // config as written, which has no workspace_mode where the default applies.
 func configCheck() inproc.Check {
 	return modelprovider.ConfigCheck(Name, func(b protocol.CheckBinding) []string {

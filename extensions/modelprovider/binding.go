@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
@@ -16,16 +19,43 @@ import (
 // folder they run in without one.
 type Workspace struct{ Branch, Mode, Dir string }
 
-// Check adds to ce what would fail every turn of a binding that has a resource.
-func (w Workspace) Check(ce *extension.ConfigError, resource bool) {
-	if resource && w.Dir != "" {
+// branchPlaceholders are the ones an executor fills in a branch template, each
+// with something it could become.
+var branchPlaceholders = strings.NewReplacer("{key}", "k-1", "{number}", "1", "{work}", "w")
+
+// notInBranch is what git refuses in a branch's name (git check-ref-format).
+var notInBranch = regexp.MustCompile(`[\x00-\x20\x7f~^:?*\[\\]|\.\.|//|@\{|/\.|\.lock(/|$)|^[/.-]|[/.]$|^@$`)
+
+// Validate adds to ce what would fail every turn of a binding that has a resource:
+// a dir beside it, and a branch git can't make. Nothing reads branch without a
+// resource, so Review says that of it instead.
+func (w Workspace) Validate(ce *extension.ConfigError, resource bool) {
+	if !resource {
+		return
+	}
+	if w.Dir != "" {
 		ce.Add("/dir", "resource_conflict", "dir is where the turns of a binding without a resource run, and this one has a resource; remove one of them")
+	}
+	switch name := branchPlaceholders.Replace(w.Branch); {
+	case name == "":
+	case strings.ContainsAny(name, "{}"):
+		ce.Add("/branch", "unknown_placeholder", "branch may use only {key}, {number} and {work}")
+	case notInBranch.MatchString(name):
+		ce.Add("/branch", "invalid_branch", "branch must be a name git takes for a branch, such as agent/issue-{number}: without spaces, .., ~, ^, :, ?, *, [ or \\, and not starting or ending with / or .")
 	}
 }
 
-// Review is what in w does nothing for the binding.
+// gitModes are the modes of the git provider (extensions/git).
+var gitModes = []string{extension.ResourceShared, extension.ResourceWork, extension.ResourceFresh, "clone"}
+
+// Review is what in w does nothing for the binding, or asks its resource for what
+// it can't give.
 func (w Workspace) Review(b protocol.CheckBinding) []string {
 	if b.Resource != nil {
+		// Another provider may have modes of its own.
+		if w.Mode != "" && b.Resource.Provider == "git" && !slices.Contains(gitModes, w.Mode) {
+			return []string{"config.workspace_mode names a mode the git provider doesn't have, so every turn fails before it starts; set it to work, fresh, shared or clone"}
+		}
 		return nil
 	}
 	const none = ": the binding has no resource, so its turns get no checkout; add a resource to the binding, or remove "

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 )
 
@@ -22,6 +23,9 @@ func TestWorkspaceReview(t *testing.T) {
 		{Workspace{Mode: "work"}, protocol.CheckBinding{}, "config.workspace_mode does nothing"},
 		{Workspace{Branch: "agent/{key}", Mode: "work"}, protocol.CheckBinding{}, "config.branch and config.workspace_mode do nothing"},
 		{Workspace{Branch: "agent/{key}", Mode: "work"}, git, ""},
+		{Workspace{Mode: "worktree"}, git, "config.workspace_mode names a mode the git provider doesn't have"},
+		{Workspace{Mode: "clone"}, git, ""},
+		{Workspace{Mode: "volume"}, protocol.CheckBinding{Resource: &protocol.CheckResource{Provider: "acme"}}, ""},
 		{Workspace{Dir: "/srv"}, protocol.CheckBinding{}, ""},
 		{Workspace{}, protocol.CheckBinding{}, ""},
 	} {
@@ -29,6 +33,37 @@ func TestWorkspaceReview(t *testing.T) {
 		if c.want == "" && got != "" || !strings.Contains(got, c.want) {
 			t.Errorf("%+v: got %q, want %q", c.w, got, c.want)
 		}
+	}
+}
+
+func TestWorkspaceValidateBranch(t *testing.T) {
+	check := func(branch string, resource bool) string {
+		ce := &extension.ConfigError{}
+		Workspace{Branch: branch}.Validate(ce, resource)
+		var codes []string
+		for _, d := range ce.Diagnostics {
+			codes = append(codes, d.Path+": "+d.Code)
+		}
+		return strings.Join(codes, ", ")
+	}
+	for _, good := range []string{"", "agent/issue-{number}", "{key}", "{work}", "fix/{key}.{work}", "a@b", "añadir/{key}"} {
+		if got := check(good, true); got != "" {
+			t.Errorf("%q: %s", good, got)
+		}
+	}
+	for _, bad := range []string{"agent/{issue}", "agent/{scope}", "agent/{number", "{{key}}"} {
+		if got := check(bad, true); got != "/branch: unknown_placeholder" {
+			t.Errorf("%q: %q", bad, got)
+		}
+	}
+	for _, bad := range []string{"my branch", "a..b", "/a", "a/", "-a", "a//b", "a/.b", "a.lock", "a.lock/b", "a.", "a:b", "a~1", "a^", "a?", "a*", "a[b", `a\b`, "@", "{key}.lock"} {
+		if got := check(bad, true); got != "/branch: invalid_branch" {
+			t.Errorf("%q: %q", bad, got)
+		}
+	}
+	// Nothing reads it there.
+	if got := check("my branch", false); got != "" {
+		t.Errorf("without a resource: %s", got)
 	}
 }
 

@@ -326,7 +326,7 @@ func ValidateConfigWithResource(raw json.RawMessage, secretNames []string, resou
 		}
 		return c.secretVariable(secret)
 	})
-	c.workspaceRequest().Check(ce, resource)
+	c.workspaceRequest().Validate(ce, resource)
 	return refuse(ce)
 }
 

@@ -59,3 +59,12 @@ func TestProviderSecretTakesNoVariable(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 }
+
+func TestBranchGitCantMakeIsRefused(t *testing.T) {
+	if got := refusals(`{"branch":"agent/{issue}"}`, nil, true); len(got) != 1 || got[0] != "/branch: unknown_placeholder" {
+		t.Errorf("unknown placeholder: %v", got)
+	}
+	if got := refusals(`{"branch":"agent/issue-{number}"}`, nil, true); len(got) != 0 {
+		t.Errorf("good: %v", got)
+	}
+}
