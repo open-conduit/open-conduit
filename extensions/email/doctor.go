@@ -16,7 +16,7 @@ import (
 // Checks are doctor's: email, how each entry's mail is doing and what became of
 // what arrived, and email_auth, which signs in.
 func (x *Extension) Checks() []inproc.Check {
-	return []inproc.Check{{Run: x.check}, {Deep: true, Run: x.authCheck}}
+	return []inproc.Check{{Run: x.check}, {Deep: true, Run: x.authCheck}, inproc.ConfigCheck(reviewConfig)}
 }
 
 var rank = map[string]int{inproc.CheckOK: 0, inproc.CheckInfo: 1, inproc.CheckWarn: 2, inproc.CheckFail: 3}

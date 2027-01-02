@@ -26,7 +26,7 @@ func base() protocol.Manifest {
 	p := protocol.Provides{
 		Schemas:   []protocol.SchemaDecl{{Name: "email.message", Versions: []int{1}}, {Name: "email.tool", Versions: []int{1}}},
 		WorkKinds: []protocol.WorkKindDecl{{Kind: email.WorkKind}},
-		Checks:    []protocol.CheckDecl{{Name: Name}, {Name: Name + "-auth"}},
+		Checks:    []protocol.CheckDecl{{Name: Name}, {Name: Name + "-auth"}, {Name: Name + "-config"}},
 		Playbooks: PlaybooksDir,
 		// A platform hands a whole message over in one request.
 		WebhookMaxBytes: email.MaxHandover,
