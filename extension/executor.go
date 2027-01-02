@@ -338,8 +338,9 @@ type RetryHintProvider interface{ RetryHint() RetryHint }
 
 // Wait returns one structured outcome or a transport/process error. Cancellation
 // of observation does not imply termination of a detached execution. A handle
-// that lost its run and can't tell whether it can be adopted again returns
-// ErrAdoptionUnavailable, and the run is recovered (Executor.Recover).
+// that can't tell what its run is doing, or whether one it lost can be adopted
+// again, returns ErrAdoptionUnavailable, and the run is recovered
+// (Executor.Recover).
 type RunHandle interface {
 	Wait(context.Context) (Result, error)
 }

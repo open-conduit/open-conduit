@@ -153,7 +153,7 @@ What would reverse the decision: a need for very high-throughput streaming, or a
 | `lease_lost` | The lease a `kv.commit` names is not held. |
 | `causal_limit` | The causal chain is over its depth or rate bound. |
 | `not_adoptable` | `executor.recover` found nothing to adopt. |
-| `adoption_unavailable` | `executor.recover`, or a sandbox or container asked about the run, couldn't tell yet, with the reason. The attempt stays running and is recovered again. |
+| `adoption_unavailable` | `executor.recover`, `executor.wait`, or a sandbox or container asked about the run, couldn't tell yet, with the reason. The attempt stays running and is recovered again. |
 | `not_accepting` | `executor.inject` definitely didn't deliver the input. |
 | `nothing_to_attach` | `executor.attach` has nothing yet. |
 | `not_live` | `executor.live`: the attempt isn't running. |
@@ -1500,6 +1500,7 @@ When the process restarts under a running `executor.wait`, or the new process do
 
 - Persisting recovery metadata is fenced by the run's lease, so an observer whose lease has been superseded is refused.
 - A crash before anything was persisted, and `not_adoptable`, go to the scheduler's stop-and-retry policy.
+- An `executor.recover` the extension never answers, because it crashed, is stopped or had no room for the call, counts as `adoption_unavailable`.
 - Runs are addressed by unguessable host-assigned IDs.
   A closed run refuses persistence and resources, so a stale or restarted process cannot persist for an attempt the host no longer serves through it.
 - When the host refused the persistence that made the extension's `executor.run` fail, the run fails with the host's own error.

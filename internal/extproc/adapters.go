@@ -827,9 +827,26 @@ func (e *remoteExecutor) start(ctx context.Context, method string, req extension
 			// Refused, so nothing ran: the Work waits without spending a retry.
 			return nil, &extension.NoCapacityError{Reason: "the extension is at its request limit", Executor: true}
 		}
+		if method == "executor.recover" {
+			err = undecided(err)
+		}
 		return nil, err
 	}
 	return &remoteHandle{e: e, run: id, handle: out.Handle, gen: gen, req: req, t: t}, nil
+}
+
+// undecided is the error of an executor.recover or executor.wait. An extension
+// that crashed, is stopping, isn't running or had no room for the call never
+// answered it, which says nothing of the run: it is left going and recovered
+// again (extension.ErrAdoptionUnavailable). Any other error is the extension's
+// answer.
+func undecided(err error) error {
+	code := protocol.ErrorCode(err)
+	if errors.Is(err, protocol.ErrTransport) || errors.Is(err, ErrStopped) || errors.Is(err, ErrRefused) || errors.Is(err, ErrNotRunning) ||
+		code == protocol.CodeShuttingDown || code == protocol.CodeOverloaded {
+		return errors.Join(extension.ErrAdoptionUnavailable, err)
+	}
+	return err
 }
 
 func (e *remoteExecutor) Run(ctx context.Context, req extension.RunRequest) (extension.RunHandle, error) {
@@ -1031,8 +1048,9 @@ type remoteHandle struct {
 // through this run (never by reattaching to the old process), under the
 // same lease-fenced persistence, so a superseded observer is fenced by the
 // scheduler. When the restarted extension can't tell whether the run can be
-// adopted, that is returned too (ErrAdoptionUnavailable), for the scheduler to
-// record and recover the run again. ErrNotAdoptable, or a crash before
+// adopted, or never comes back to say, that is returned too
+// (ErrAdoptionUnavailable), for the scheduler to record and recover the run
+// again. ErrNotAdoptable, or a crash before
 // anything was persisted, is returned for its stop-and-retry policy.
 func (h *remoteHandle) Wait(ctx context.Context) (extension.Result, error) {
 	fail := func(err error) (extension.Result, error) {
@@ -1060,11 +1078,11 @@ func (h *remoteHandle) Wait(ctx context.Context) (extension.Result, error) {
 			if err := h.e.r.p.CallAdmitted(ctx, "executor.recover", params, &re); err != nil {
 				if errors.Is(err, protocol.ErrTransport) {
 					if err := h.e.r.p.AwaitGeneration(ctx, gen); err != nil {
-						return extension.Result{}, err
+						return fail(undecided(err))
 					}
 					continue
 				}
-				return fail(err)
+				return fail(undecided(err))
 			}
 			h.handle, h.gen = re.Handle, gen
 		}
@@ -1084,7 +1102,7 @@ func (h *remoteHandle) Wait(ctx context.Context) (extension.Result, error) {
 			return res, nil
 		case errors.Is(err, protocol.ErrTransport) || protocol.ErrorCode(err) == protocol.CodeShuttingDown:
 			if err := h.e.r.p.AwaitGeneration(ctx, gen); err != nil {
-				return extension.Result{}, err
+				return fail(undecided(err))
 			}
 		case protocol.ErrorCode(err) == protocol.CodeOverloaded:
 			// An extension on an older SDK counts waits against its bound.
@@ -1097,7 +1115,7 @@ func (h *remoteHandle) Wait(ctx context.Context) (extension.Result, error) {
 		case protocol.ErrorCode(err) == protocol.CodeNotFound && h.e.r.p.Generation() != gen:
 			// The handle belonged to a process that has since restarted.
 		default:
-			return fail(err)
+			return fail(undecided(err))
 		}
 	}
 }

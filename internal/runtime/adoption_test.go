@@ -64,10 +64,13 @@ var lookups = map[string]func(o *runtime.SchedulerOptions, down func() bool){
 
 // adoptions are the ways an adoption can stay undecided: one of the lookups
 // fails, or, with asks, they all work and the executor can't tell what to make
-// of a run it launched in a container, in a sandbox or in neither (#1549).
+// of a run, because the container or sandbox it was launched in didn't answer
+// (#1549) or for a reason of the executor's own (#1660), which in names
+// whatever the run was launched in.
 type adoption struct {
 	missing string
 	asks    bool
+	in      string
 }
 
 func adoptions() map[string]adoption {
@@ -75,10 +78,34 @@ func adoptions() map[string]adoption {
 	for missing := range lookups {
 		all[missing] = adoption{missing: missing}
 	}
-	for _, missing := range []string{domain.FailureContainer, domain.FailureSandbox, domain.FailureExecutor} {
-		all["executor can't tell/"+missing] = adoption{missing: missing, asks: true}
+	for name, a := range undecidedAdoptions {
+		all["executor can't tell/"+name] = a
 	}
 	return all
+}
+
+var undecidedAdoptions = map[string]adoption{
+	"container":           {missing: domain.FailureContainer, asks: true, in: domain.FailureContainer},
+	"sandbox":             {missing: domain.FailureSandbox, asks: true, in: domain.FailureSandbox},
+	"executor":            {missing: domain.FailureExecutor, asks: true},
+	"executor, contained": {missing: domain.FailureExecutor, asks: true, in: domain.FailureContainer},
+	"executor, sandboxed": {missing: domain.FailureExecutor, asks: true, in: domain.FailureSandbox},
+}
+
+// undecided is what an executor of the adoption a says of a run it can't
+// decide about, once it has asked the run's container or sandbox.
+func (a adoption) undecided(ctx context.Context, c extension.ExecutionContext) error {
+	var err error
+	switch a.in {
+	case domain.FailureContainer:
+		_, err = c.Container.Adopt(ctx, true)
+	case domain.FailureSandbox:
+		err = c.Sandbox.Adopt(ctx, 2)
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: no process table", extension.ErrAdoptionUnavailable)
 }
 
 // adoptionFixture is a scheduler whose step named by missing fails while down
@@ -102,33 +129,46 @@ func newUndecidedFixture(t *testing.T, a adoption, recovers func(context.Context
 	}
 	f := newAdoptionFixture(t, domain.FailureSecret)
 	f.options.Secrets = nil
-	switch a.missing {
+	var answer error
+	if a.missing != domain.FailureExecutor {
+		answer = fmt.Errorf("%w: docker is slow", extension.ErrAdoptionUnavailable)
+	}
+	switch a.in {
 	case domain.FailureContainer:
 		f.options.Container = func(_ context.Context, _ runtime.AttemptState, r extension.ResourceBroker, _ map[string]string, _ func(extension.ContainerPin) error) (runtime.ContainerBinding, error) {
-			return runtime.ContainerBinding{Broker: pinningContainers{}, Resources: r}, nil
+			return runtime.ContainerBinding{Broker: askedContainer{answer: answer}, Resources: r}, nil
 		}
 	case domain.FailureSandbox:
 		f.options.Sandbox = func(_ context.Context, _ runtime.AttemptState, r extension.ResourceBroker, _ func(extension.SandboxPlan) error) (extension.SandboxBroker, extension.ResourceBroker, error) {
-			return idleSandbox{}, r, nil
+			return askedSandbox{answer}, r, nil
 		}
 	}
 	f.executor.OnRecover = func(ctx context.Context, r extension.RunRequest, state domain.Payload) (extension.RunHandle, error) {
 		if f.down {
-			return nil, fmt.Errorf("%w: docker is slow", extension.ErrAdoptionUnavailable)
+			return nil, a.undecided(ctx, r.Context)
 		}
 		return recovers(ctx, r, state)
 	}
 	return f
 }
 
-// idleSandbox stands for a binding's sandbox, which the fixture's executor
-// doesn't ask.
-type idleSandbox struct{}
+// askedContainer and askedSandbox stand for a binding's container and sandbox,
+// which answer the fixture's executor with answer.
+type askedContainer struct {
+	pinningContainers
+	answer error
+}
 
-func (idleSandbox) Plan(context.Context, extension.SandboxNeeds, extension.SandboxLaunch) (extension.SandboxPlan, error) {
+func (c askedContainer) Adopt(context.Context, bool) (extension.ContainerExit, error) {
+	return extension.ContainerExit{}, c.answer
+}
+
+type askedSandbox struct{ answer error }
+
+func (askedSandbox) Plan(context.Context, extension.SandboxNeeds, extension.SandboxLaunch) (extension.SandboxPlan, error) {
 	return extension.SandboxPlan{}, extension.ErrSandboxUnavailable
 }
-func (idleSandbox) Adopt(context.Context, int) error { return nil }
+func (s askedSandbox) Adopt(context.Context, int) error { return s.answer }
 
 func newAdoptionFixture(t *testing.T, missing string) *adoptionFixture {
 	t.Helper()
@@ -386,21 +426,25 @@ func TestRecoveryEndsAtTheTurnsLimit(t *testing.T) {
 // is a segment of its own however many tries it takes, each time the run is
 // lost. The negative case: a handle that says the run is gone ends the attempt.
 func TestARunItsHandleLostIsRecovered(t *testing.T) {
-	for _, missing := range []string{domain.FailureContainer, domain.FailureSandbox, domain.FailureExecutor} {
-		t.Run(missing, func(t *testing.T) {
+	for name, a := range undecidedAdoptions {
+		missing := a.missing
+		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			lost, waits := fmt.Errorf("%w: docker is slow", extension.ErrAdoptionUnavailable), 0
-			handle := &schedulerHandle{WaitFn: func(context.Context) (extension.Result, error) {
-				if waits++; waits <= 2 {
-					return extension.Result{}, lost
-				}
-				return extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted, Summary: "carried on"}}, nil
-			}}
-			f := newUndecidedFixture(t, adoption{missing: missing, asks: true}, func(_ context.Context, r extension.RunRequest, state domain.Payload) (extension.RunHandle, error) {
-				return handle, r.PersistRecovery(state)
+			waits := 0
+			// The handle asks with what its run was launched or recovered with.
+			handle := func(r extension.RunRequest) *schedulerHandle {
+				return &schedulerHandle{WaitFn: func(ctx context.Context) (extension.Result, error) {
+					if waits++; waits <= 2 {
+						return extension.Result{}, a.undecided(ctx, r.Context)
+					}
+					return extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted, Summary: "carried on"}}, nil
+				}}
+			}
+			f := newUndecidedFixture(t, a, func(_ context.Context, r extension.RunRequest, state domain.Payload) (extension.RunHandle, error) {
+				return handle(r), r.PersistRecovery(state)
 			})
 			f.executor.OnRun = func(_ context.Context, r extension.RunRequest) (extension.RunHandle, error) {
-				return handle, r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)})
+				return handle(r), r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)})
 			}
 			s := newTestScheduler(t, f.RuntimeFixture, f.options)
 			held, err := s.Start(ctx, seedSchedulerWork(t, f.RuntimeFixture, "lost"))
@@ -501,7 +545,7 @@ func TestARefusedAdoptionEndsTheAttempt(t *testing.T) {
 		"refused for want of an answer": errors.Join(extension.ErrNotAdoptable, extension.ErrAdoptionUnavailable),
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newUndecidedFixture(t, adoption{missing: domain.FailureContainer, asks: true},
+			f := newUndecidedFixture(t, undecidedAdoptions["container"],
 				func(context.Context, extension.RunRequest, domain.Payload) (extension.RunHandle, error) {
 					return nil, refusal
 				})
