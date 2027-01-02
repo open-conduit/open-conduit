@@ -205,6 +205,79 @@ func TestServiceLifecycle(t *testing.T) {
 	}
 }
 
+// The service keeps the log it was installed with, so a command run on another
+// state directory names that one. A unit that names no log leaves the current
+// state directory's.
+func TestServiceNamesTheInstalledServicesLog(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			root := t.TempDir()
+			// Characters each unit format escapes.
+			installed, other := filepath.Join(root, "a & <b> 100%h %%"), filepath.Join(root, "other")
+			logOf := func(state string) string { return filepath.Join(state, "logs", "service.log") }
+			fake := &fakeServiceManager{}
+			host := &ServiceHost{GOOS: goos, Executable: "/opt/oc/open-conduit", UID: 501, Run: fake.run,
+				Answers: func() bool { return fake.running }, Alive: fake.alive, Sleep: fake.sleep,
+				LookPath: func(string) (string, error) { return "", errors.New("not found") }}
+			env := Env{Getenv: func(k string) string { return map[string]string{"HOME": root, "PATH": "/usr/bin"}[k] }, Cwd: root, Service: host}
+			run := func(state string, args ...string) string {
+				var out, errOut bytes.Buffer
+				RunOperator("test", "abc", append([]string{"--data-dir", state}, args...), env, &out, &errOut)
+				return out.String() + errOut.String()
+			}
+			service := func(state string) string {
+				t.Helper()
+				var d client.Doctor
+				out := run(state, "doctor", "--json")
+				if err := json.Unmarshal([]byte(out), &d); err != nil {
+					t.Fatalf("doctor: %s: %s", err, out)
+				}
+				for _, c := range d.Checks {
+					if c.Name == "service" {
+						return c.Detail
+					}
+				}
+				t.Fatalf("doctor has no service row: %s", out)
+				return ""
+			}
+			names := func(what, got, log string) {
+				t.Helper()
+				if !strings.Contains(got, log) || log != logOf(other) && strings.Contains(got, other) {
+					t.Errorf("%s doesn't name %s: %q", what, log, got)
+				}
+			}
+
+			run(installed, "service", "install", "--config", "cfg.json")
+			unit := (&operator{env: env}).unitPath(host)
+			for _, state := range []string{installed, other} {
+				if got, want := service(state), "running (pid 4242) from "+unit+"; log "+logOf(installed); got != want {
+					t.Errorf("doctor on %s: %q, want %q", state, got, want)
+				}
+				names("status", run(state, "service", "status"), logOf(installed))
+				run(state, "service", "stop")
+				names("doctor when stopped", service(state), logOf(installed))
+				names("start", run(state, "service", "start"), logOf(installed))
+			}
+
+			b, err := os.ReadFile(unit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unnamed := strings.NewReplacer("StandardOutPath", "Other", "StandardOutput=", "Other=").Replace(string(b))
+			for what, content := range map[string]string{"names no log": unnamed, "can't be parsed": "\x00<"} {
+				if err := os.WriteFile(unit, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				names("status with a unit that "+what, run(other, "service", "status"), logOf(other))
+			}
+			if err := os.WriteFile(unit, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			names("uninstall", run(other, "service", "uninstall"), "the log stays at "+logOf(installed))
+		})
+	}
+}
+
 func TestServiceUnsupportedPlatform(t *testing.T) {
 	var out, errOut bytes.Buffer
 	e := Env{Getenv: func(string) string { return "" }, Service: &ServiceHost{GOOS: "windows"}}

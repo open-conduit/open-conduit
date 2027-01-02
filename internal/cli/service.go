@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"os"
@@ -135,7 +136,25 @@ func (o *operator) service(args []string) int {
 	return 0
 }
 
+// serviceLog is the log of a service installed on the current state directory.
+// An installed service may use another: installedLog gives its own.
 func (o *operator) serviceLog() string { return filepath.Join(o.stateDir(), "logs", "service.log") }
+
+// installedLog is the log the installed unit names, which needn't be under
+// the current state directory. Without a unit that can be read and names one,
+// it is serviceLog.
+func (o *operator) installedLog(h *ServiceHost) string {
+	if unit, err := os.ReadFile(o.unitPath(h)); err == nil {
+		read := systemdUnitLog
+		if h.GOOS == "darwin" {
+			read = launchdPlistLog
+		}
+		if log := read(string(unit)); filepath.IsAbs(log) {
+			return log
+		}
+	}
+	return o.serviceLog()
+}
 
 func (o *operator) unitPath(h *ServiceHost) string {
 	if h.GOOS == "darwin" {
@@ -299,6 +318,7 @@ func (o *operator) serviceUninstall(h *ServiceHost) error {
 			return err
 		}
 	}
+	log := o.installedLog(h) // the unit names it, so before the unit goes
 	if err := os.Remove(unit); err != nil {
 		return err
 	}
@@ -307,7 +327,7 @@ func (o *operator) serviceUninstall(h *ServiceHost) error {
 			return err
 		}
 	}
-	fmt.Fprintf(o.out, "removed %s (the log stays at %s)\n", unit, o.serviceLog())
+	fmt.Fprintf(o.out, "removed %s (the log stays at %s)\n", unit, log)
 	return nil
 }
 
@@ -536,7 +556,7 @@ func (o *operator) launchdDomain(h *ServiceHost) string { return "gui/" + strcon
 
 // serviceQuery reports whether the unit file exists and the daemon runs.
 func (o *operator) serviceQuery(h *ServiceHost) (serviceState, error) {
-	s := serviceState{Path: o.unitPath(h), Log: o.serviceLog()}
+	s := serviceState{Path: o.unitPath(h), Log: o.installedLog(h)}
 	if _, err := os.Stat(s.Path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return s, nil
@@ -676,6 +696,32 @@ func launchdPlist(argv []string, path, log, home string) string {
 	return b.String()
 }
 
+// launchdPlistLog is the StandardOutPath of a plist as launchdPlist writes it,
+// "" when it has none.
+func launchdPlistLog(plist string) string {
+	d := xml.NewDecoder(strings.NewReader(plist))
+	key := ""
+	for {
+		t, err := d.Token()
+		if err != nil {
+			return ""
+		}
+		e, ok := t.(xml.StartElement)
+		if !ok || e.Name.Local != "key" && e.Name.Local != "string" {
+			continue
+		}
+		var text string
+		if err := d.DecodeElement(&text, &e); err != nil {
+			return ""
+		}
+		if e.Name.Local == "key" {
+			key = text
+		} else if key == "StandardOutPath" {
+			return text
+		}
+	}
+}
+
 // systemdQuote quotes one word for a unit file: specifiers (%) and
 // variables ($) are taken literally.
 func systemdQuote(s string) string {
@@ -707,4 +753,15 @@ StandardError=append:` + log + `
 [Install]
 WantedBy=default.target
 `
+}
+
+// systemdUnitLog is the file a unit as systemdUnitFile writes it appends its
+// output to, "" when it names none.
+func systemdUnitLog(unit string) string {
+	for _, line := range strings.Split(unit, "\n") {
+		if log, ok := strings.CutPrefix(line, "StandardOutput=append:"); ok {
+			return strings.ReplaceAll(log, "%%", "%")
+		}
+	}
+	return ""
 }
