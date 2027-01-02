@@ -359,6 +359,8 @@ func Build(o Options) *sdk.Extension {
 	registerTools(ext, o.Now)
 	ext.Check(Name, func(ctx context.Context, _ *sdk.Host, _ bool) (string, error) { return st.check(ctx, false) })
 	ext.Check(Name+"-urls", func(ctx context.Context, _ *sdk.Host, _ bool) (string, error) { return st.check(ctx, true) }, sdk.Deep())
+	ext.Manifest.Provides.Checks = append(ext.Manifest.Provides.Checks, protocol.CheckDecl{Name: Name + "-config", Config: true})
+	ext.CheckRuns = map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){Name + "-config": configCheck(reviewConfig)}
 	ext.Validate = func(_ context.Context, p protocol.ValidateParams) error {
 		switch p.Kind {
 		case protocol.ValidateExtension:
