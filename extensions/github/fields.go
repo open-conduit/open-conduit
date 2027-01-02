@@ -35,7 +35,7 @@ func entryFields() []protocol.FieldDecl {
 		{Name: "branch_pattern", Default: `^agent/issue-(\d+)$`},
 		{Name: "preview_pattern", Default: "deploy-preview"},
 		{Name: "projection", Help: "disabled, verify_seconds (default 900), dry_run"},
-		{Name: "failure_comment", Help: `the comment left on an issue or pull request when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the ones that say it waits for a secret that isn't stored yet, or that whoever asked has reached their own limit`},
+		{Name: "failure_comment", Help: `the comment left when an agent failed and won't try again: {"text": "…"} for your own words, {"reasons": {"auth": "…"}} for others by the failure's reason, {"disabled": true} for none. reasons' secret_unavailable and person_budget, and disabled, also cover the comments that say it waits for a missing secret or its person's budget`},
 		{Name: "webhook_secret", Help: "names a selected scope secret that verifies deliveries"},
 		{Name: "manage_webhook", Help: "create or re-point the repository webhook at the listener's public URL (needs admin)"},
 		{Name: "base_branch"},

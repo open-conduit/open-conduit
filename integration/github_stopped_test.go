@@ -378,6 +378,32 @@ func TestGitHubWorkThatStoppedEarlierGetsNoComment(t *testing.T) {
 	e.shows("the other", off, needsHelp)
 }
 
+// An entry can have other words for a reason a run fails for, and for what Work
+// waits for, which its text never replaces.
+func TestGitHubFailureCommentByReason(t *testing.T) {
+	e := newToolsEnv(t)
+	m := &missing{}
+	e.limits = m.serve
+	e.configured(gh.FailureComment{Text: "Ask in #web.", Reasons: map[string]string{"auth": "The model key was refused.", "secret_unavailable": "No model is connected yet."}})
+	e.converge()
+	failed := func(reason string) *extension.Result {
+		return &extension.Result{Outcome: domain.FailedOutcome(reason, "it broke"), Permanent: true}
+	}
+	n, w := e.claim("Header wobbles", "On mobile.")
+	e.finish(e.start(w.ID), failed("auth"))
+	e.converge()
+	e.shows("its reason's words", n, needsHelp, "The model key was refused.")
+	n, w = e.claim("Footer wobbles", "On mobile.")
+	e.finish(e.start(w.ID), failed("no_credit"))
+	e.converge()
+	e.shows("another reason", n, needsHelp, "Ask in #web.")
+	m.name = "model-key"
+	n, w = e.claim("Body wobbles", "On mobile.")
+	refusedFor(t, e.scheduler, w.ID)
+	e.converge()
+	e.shows("waits for a secret", n, atWork, "No model is connected yet.")
+}
+
 // The comment asks for one only where that has the agent try again: not
 // without a route that would hear it.
 func TestGitHubStoppedNoticeAsksOnlyWhereACommentHelps(t *testing.T) {

@@ -405,7 +405,7 @@ If GitHub's answer is lost, the extension looks for the marker before it posts a
 
 - It never repeats the error.
 - It isn't posted if the agent declared a status or a comment before it failed, or once the Work has started again.
-- Held Work's issue is left as it is until the hold is off, but for two holds that get one comment each, in words of their own.
+- Held Work's issue is left as it is until the hold is off, but for two holds that get one comment each, in words of their own, or in those `failure_comment`'s `reasons` has for `secret_unavailable` or `person_budget`.
   `failure_comment`'s `disabled` turns them off too.
   - Held for a [missing secret](../execution-scheduling/#missing-secrets): the comment names the secret as the config does, and isn't repeated for the same one.
   - Held for the [budget of the person who asked](../../guides/budgets/#give-each-person-a-limit): the comment mentions them and leaves out the limit, since the repository may be public.

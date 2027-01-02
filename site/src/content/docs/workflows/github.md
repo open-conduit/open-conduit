@@ -78,7 +78,7 @@ When a run fails and nothing is due to try it again, the issue gets `agent-needs
 
 It never says what failed, since the repository may be public; the Work's page in the web view does. The last sentence is left out where a comment wouldn't start the agent again. A pull request with an agent of its own gets the comment, and no label.
 
-To use words of your own, set the entry's `failure_comment`, for example `{"text": "I'm stuck. Ask in #web."}`, which replaces the whole comment. `{"disabled": true}` leaves the label and no comment.
+To use words of your own, set the entry's `failure_comment`, for example `{"text": "I'm stuck. Ask in #web."}`, which replaces the whole comment. `reasons` gives other words by the failure's [reason code](../../architecture/execution-scheduling/#outcomes-handoff-and-retry), for example `{"text": "I'm stuck. Ask in #web.", "reasons": {"auth": "The model key was refused. Ask in #platform."}}`. `{"disabled": true}` leaves the label and no comment.
 
 An agent whose key isn't stored yet hasn't stopped: it starts by itself once the key is there. Until then the issue or pull request has one comment that names the missing secret as your config does, which `{"disabled": true}` also turns off. So does the comment that tells someone they have reached [their own limit](/open-conduit/guides/budgets/#give-each-person-a-limit).
 
