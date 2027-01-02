@@ -971,7 +971,7 @@ func (s *Server) workspaceCheck(p protocol.ValidateParams) (any, error) {
 		}
 	case protocol.ValidateExecutorNeeds:
 		if n, ok := s.ext.Executors[p.Type].(extension.LaunchNeeder); ok {
-			if needs := protocol.FromSandboxNeeds(n.LaunchNeeds(p.Config)); !needs.Empty() {
+			if needs := protocol.FromSandboxNeeds(extension.LaunchNeedsOf(n, p.Config, p.PassEnv)); !needs.Empty() {
 				return protocol.ValidateResult{Needs: &needs}, nil
 			}
 		}

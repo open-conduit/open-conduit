@@ -338,9 +338,14 @@ describe("executor answers", () => {
     const h = await testHost(
       only({
         config: Config,
-        launchNeeds: (c) =>
+        launchNeeds: (c, passEnv) =>
           c.program
-            ? { write: ["{workspace}"], hosts: [`${c.program}.example.com`] }
+            ? {
+                write: ["{workspace}"],
+                hosts: passEnv.includes("API_HOST")
+                  ? []
+                  : [`${c.program}.example.com`],
+              }
             : undefined,
       }),
     );
@@ -349,6 +354,9 @@ describe("executor answers", () => {
     assert.deepEqual(await x.launchNeeds({ program: "steps" }), {
       write: ["{workspace}"],
       hosts: ["steps.example.com"],
+    });
+    assert.deepEqual(await x.launchNeeds({ program: "steps" }, ["API_HOST"]), {
+      write: ["{workspace}"],
     });
     // Negative control: no program, no needs, rather than an empty set.
     assert.equal(await x.launchNeeds({}), undefined);

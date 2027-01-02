@@ -576,6 +576,25 @@ type LaunchNeeder interface {
 	LaunchNeeds(config json.RawMessage) SandboxNeeds
 }
 
+// PassedEnvLaunchNeeder is optional, for a LaunchNeeder whose needs can turn on
+// a variable of the daemon's that the binding's pass_env names, such as one
+// that moves its model's API to another host. passEnv are those names. Config
+// check can't see their values, which only a launch has, so a need that one of
+// them could change doesn't hold for every launch and is left out.
+type PassedEnvLaunchNeeder interface {
+	LaunchNeeder
+	LaunchNeedsPassing(config json.RawMessage, passEnv []string) SandboxNeeds
+}
+
+// LaunchNeedsOf asks n what every confined launch of a binding config needs,
+// with the names in the binding's pass_env when n goes by them.
+func LaunchNeedsOf(n LaunchNeeder, config json.RawMessage, passEnv []string) SandboxNeeds {
+	if p, ok := n.(PassedEnvLaunchNeeder); ok {
+		return p.LaunchNeedsPassing(config, passEnv)
+	}
+	return n.LaunchNeeds(config)
+}
+
 // InteractiveLauncher is optional. InteractiveLaunch returns the command
 // that starts an interactive session of the executor's own CLI on a
 // playbook in the operator's terminal, outside any Work (`init --with`

@@ -269,6 +269,12 @@ func (e manifestExecutor) Playbook(raw json.RawMessage) string {
 // config needs, when the manifest declares launch_needs
 // (extension.LaunchNeeder); none otherwise.
 func (e manifestExecutor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
+	return e.LaunchNeedsPassing(raw, nil)
+}
+
+// LaunchNeedsPassing is LaunchNeeds for a binding whose pass_env names
+// passEnv (extension.PassedEnvLaunchNeeder).
+func (e manifestExecutor) LaunchNeedsPassing(raw json.RawMessage, passEnv []string) extension.SandboxNeeds {
 	if !e.decl.LaunchNeeds || e.x == nil {
 		return extension.SandboxNeeds{}
 	}
@@ -276,7 +282,7 @@ func (e manifestExecutor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeed
 	if err != nil {
 		return extension.SandboxNeeds{}
 	}
-	return r.ExecutorLaunchNeeds(e.decl.Name)(raw)
+	return r.ExecutorLaunchNeeds(e.decl.Name)(raw, passEnv)
 }
 
 // VersionProbe asks the package for the command that shows its executor

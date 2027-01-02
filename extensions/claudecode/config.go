@@ -568,16 +568,24 @@ func (e *Executor) SessionPaths() []string { return []string{"projects"} }
 // (extension.LaunchNeeder): to write its working directory and to reach its
 // model's API; none for a config the executor refuses. A cloud's host is left to
 // the launch, which still accepts a grant that lists what was asked for before
-// it (launchConfined) and validation would refuse. So is a host that a variable
-// of pass_env may change, which only the launch can read.
+// it (launchConfined) and validation would refuse.
 func (e *Executor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
+	return e.LaunchNeedsPassing(raw, nil)
+}
+
+// LaunchNeedsPassing is LaunchNeeds for a binding whose pass_env names passEnv
+// (extension.PassedEnvLaunchNeeder). A cloud switch among them, or among the
+// config's own pass_env, leaves the host to the launch, which alone can read it.
+// ANTHROPIC_BASE_URL doesn't: a launch asks for the same host whatever it says
+// (modelHosts).
+func (e *Executor) LaunchNeedsPassing(raw json.RawMessage, passEnv []string) extension.SandboxNeeds {
 	c, err := ParseConfig(raw)
 	if err != nil {
 		return extension.SandboxNeeds{}
 	}
 	needs := extension.SandboxNeeds{Write: []string{"{workspace}"}}
 	vars := map[string]string{}
-	passed := slices.ContainsFunc(c.PassEnv, func(name string) bool { return name == endpointEnv || cloudEnvs[name] != "" })
+	passed := slices.ContainsFunc(slices.Concat(c.PassEnv, passEnv), func(name string) bool { return cloudEnvs[name] != "" })
 	if c.bindingVars(vars, nil) == nil && cloudOf(vars) == "" && !passed {
 		needs.Hosts = []string{c.apiHost()}
 	}

@@ -1037,11 +1037,30 @@ func TestSandboxGrant(t *testing.T) {
 	if _, err = ValidateStored(encode(t, m), reg); err != nil {
 		t.Fatalf("a stored generation: %v", err)
 	}
+	// The binding's own pass_env reaches the executor, which leaves out a host
+	// that one of its variables may change.
+	delete(b, "grants")
+	b["config"] = map[string]any{"host": "elsewhere.example.com"}
+	for name, refused := range map[string]bool{"API_HOST": false, "HTTPS_PROXY": true} {
+		b["pass_env"] = []any{name}
+		if _, err = Validate(encode(t, m), reg); (err != nil) != refused {
+			t.Errorf("passing %s: %v", name, err)
+		}
+	}
 }
 
 // needingExecutor needs to write its workspace and reach the host its
-// config names (extension.LaunchNeeder).
+// config names (extension.LaunchNeeder), unless a passed API_HOST may say
+// another (extension.PassedEnvLaunchNeeder).
 type needingExecutor struct{ interruptExecutor }
+
+func (x needingExecutor) LaunchNeedsPassing(c json.RawMessage, passEnv []string) extension.SandboxNeeds {
+	needs := x.LaunchNeeds(c)
+	if slices.Contains(passEnv, "API_HOST") {
+		needs.Hosts = nil
+	}
+	return needs
+}
 
 func (needingExecutor) LaunchNeeds(c json.RawMessage) extension.SandboxNeeds {
 	var cfg struct{ Host string }

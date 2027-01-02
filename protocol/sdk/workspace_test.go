@@ -280,6 +280,17 @@ func (needingExecutor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
 	return extension.SandboxNeeds{Write: []string{"{workspace}"}, Hosts: []string{string(raw)}}
 }
 
+// passedExecutor needs the host too, unless the binding passes a variable.
+type passedExecutor struct{ needingExecutor }
+
+func (x passedExecutor) LaunchNeedsPassing(raw json.RawMessage, passEnv []string) extension.SandboxNeeds {
+	needs := x.LaunchNeeds(raw)
+	if len(passEnv) > 0 {
+		needs.Hosts = nil
+	}
+	return needs
+}
+
 // TestExecutorNeeds: validate's executor_needs kind answers with what every
 // confined launch of a binding config needs (extension.LaunchNeeder) and
 // never reaches Validate. An executor without the interface answers none
@@ -287,7 +298,7 @@ func (needingExecutor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
 func TestExecutorNeeds(t *testing.T) {
 	validated := false
 	ext := &sdk.Extension{Manifest: manifest(),
-		Executors: map[string]extension.Executor{"needing": needingExecutor{}, "plain": struct{ extension.Executor }{}},
+		Executors: map[string]extension.Executor{"needing": needingExecutor{}, "passed": passedExecutor{}, "plain": struct{ extension.Executor }{}},
 		Validate: func(context.Context, protocol.ValidateParams) error {
 			validated = true
 			return errors.New("not for this kind")
@@ -298,14 +309,23 @@ func TestExecutorNeeds(t *testing.T) {
 	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	needs := func(typ string) (*protocol.SandboxNeeds, error) {
+	needs := func(typ string, passEnv ...string) (*protocol.SandboxNeeds, error) {
 		t.Helper()
 		var out protocol.ValidateResult
-		err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExecutorNeeds, Type: typ, Config: json.RawMessage(`"api.example.com"`)}, &out)
+		err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExecutorNeeds, Type: typ, Config: json.RawMessage(`"api.example.com"`), PassEnv: passEnv}, &out)
 		return out.Needs, err
 	}
 	if n, err := needs("needing"); err != nil || n == nil || !slices.Equal(n.Hosts, []string{`"api.example.com"`}) || !slices.Equal(n.Write, []string{"{workspace}"}) {
 		t.Fatalf("needs %+v: %v", n, err)
+	}
+	if n, err := needs("passed", "API_HOST"); err != nil || n == nil || len(n.Hosts) != 0 || len(n.Write) != 1 {
+		t.Fatalf("needs with a variable passed %+v: %v", n, err)
+	}
+	// An executor that doesn't go by pass_env answers as before.
+	for typ, pass := range map[string][]string{"passed": nil, "needing": {"API_HOST"}} {
+		if n, err := needs(typ, pass...); err != nil || n == nil || len(n.Hosts) != 1 {
+			t.Fatalf("%s passing %v needs %+v: %v", typ, pass, n, err)
+		}
 	}
 	if n, err := needs("plain"); err != nil || n != nil {
 		t.Fatalf("an executor without LaunchNeeder needs %+v: %v", n, err)

@@ -73,8 +73,8 @@ const (
 	// ValidateExecutorNeeds asks an executor declared with launch_needs
 	// what every confined launch of a binding config needs
 	// (extension.LaunchNeeder). Type is the executor, Config the binding's
-	// executor config; the answer is a ValidateResult whose Needs are the
-	// needs, nil for none.
+	// executor config and PassEnv the names in the binding's pass_env; the
+	// answer is a ValidateResult whose Needs are the needs, nil for none.
 	ValidateExecutorNeeds = "executor_needs"
 	// ValidateExecutorFolder adapts a binding from an included folder's
 	// config, for an executor declared with folder_config. Type is the
@@ -161,6 +161,10 @@ type ValidateParams struct {
 	// never satisfy as well (ValidateResult.Shortfall). They are what the
 	// binding's executor says its every launch needs.
 	Needs *SandboxNeeds `json:"needs,omitempty"`
+	// PassEnv, for kind executor_needs only, are the names in the binding's
+	// pass_env. A need that the value of one could change isn't one of every
+	// launch (extension.PassedEnvLaunchNeeder).
+	PassEnv []string `json:"pass_env,omitempty"`
 }
 
 // ValidateResult is the answer to validate: empty for a check, the mode

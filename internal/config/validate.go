@@ -1396,7 +1396,7 @@ func (v *validator) launchNeeds(b Binding, short func(extension.SandboxNeeds) []
 		if grant != "" {
 			with = " with grant " + grant + " applied"
 		}
-		for _, need := range short(owner.LaunchNeeds(config)) {
+		for _, need := range short(extension.LaunchNeedsOf(owner, config, b.PassEnv)) {
 			if !seen[need] {
 				seen[need] = true
 				fail(need, with)

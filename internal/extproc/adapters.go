@@ -767,10 +767,16 @@ func (e *remoteExecutor) SessionPaths() []string { return e.decl.SessionPaths }
 // (extension.LaunchNeeder), asked through validate when the manifest
 // declares launch_needs; none otherwise.
 func (e *remoteExecutor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
+	return e.LaunchNeedsPassing(raw, nil)
+}
+
+// LaunchNeedsPassing is LaunchNeeds for a binding whose pass_env names
+// passEnv (extension.PassedEnvLaunchNeeder).
+func (e *remoteExecutor) LaunchNeedsPassing(raw json.RawMessage, passEnv []string) extension.SandboxNeeds {
 	if !e.decl.LaunchNeeds {
 		return extension.SandboxNeeds{}
 	}
-	return e.r.ExecutorLaunchNeeds(e.decl.Name)(raw)
+	return e.r.ExecutorLaunchNeeds(e.decl.Name)(raw, passEnv)
 }
 
 // VersionProbe is the command that shows the executor is installed where a

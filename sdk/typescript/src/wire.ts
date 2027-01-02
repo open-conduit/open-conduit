@@ -459,6 +459,8 @@ export const ValidateParams = t.object(
     warnings: t.optional(t.boolean()),
     // For kind sandbox only: asks which of these a valid policy could never satisfy as well.
     needs: t.optional(SandboxNeeds),
+    // For kind executor_needs only: the names in the binding's pass_env.
+    pass_env: t.optional(t.array(t.string())),
   },
   open,
 );

@@ -548,9 +548,14 @@ export interface ExecutorSpec<S extends Type<unknown>> {
    * container, is always granted, and a ~ path is ignored), or undefined
    * for none; validate kind executor_needs,
    * manifest launch_needs. Config check refuses a container grant that
-   * could never satisfy them.
+   * could never satisfy them. passEnv are the daemon's variables the
+   * binding's pass_env names, whose values only a launch has: leave out a
+   * need that one of them could change.
    */
-  launchNeeds?: (config: Infer<S>) => SandboxNeeds | undefined;
+  launchNeeds?: (
+    config: Infer<S>,
+    passEnv: string[],
+  ) => SandboxNeeds | undefined;
   /**
    * The files and directories under a Work's container home that hold the
    * executor's session, relative to it (manifest session_paths). The host
@@ -1242,7 +1247,9 @@ export function executorHandler<S extends Type<unknown>>(
       case "executor_needs": {
         const config = readable(p.config);
         const needs =
-          config === undefined ? undefined : spec.launchNeeds?.(config);
+          config === undefined
+            ? undefined
+            : spec.launchNeeds?.(config, [...(p.pass_env ?? [])]);
         if (needs === undefined) return {};
         const out: SandboxNeeds = {};
         for (const k of [
