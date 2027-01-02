@@ -44,8 +44,8 @@ const (
 	TypeDependencyMet = "github.dependency.met"
 	// TypeHoldReleased starts a held issue's first agent turn.
 	TypeHoldReleased = "github.hold.released"
-	// TypePullOwned gives a PR to the Work without an issue that opened it
-	// (github.pr.create): the route attaches the PR's key to that Work, so
+	// TypePullOwned gives a PR that isn't from an issue's branch to the Work
+	// that opened it (github.pr.create): the route attaches the PR's key to that Work, so
 	// its news reaches it. Only the tools accept it; the family is sealed,
 	// so no executor can emit one with the builtin emit and take a PR.
 	TypePullOwned = "github.pull_request.owned"
@@ -107,19 +107,19 @@ func Declared() []extension.Operation {
 	return []extension.Operation{
 		{Name: OpContext, Summary: "Show this Work's repository, issue or PR, branch, base branch and where the project's rules are.",
 			Input: extension.InputSchema[noInput]()},
-		{Name: OpIssueView, Summary: "Read this Work's issue, or another by number, with every comment on it, and why its agent hasn't started if it hasn't; a long thread comes in parts, its newest comments first.",
+		{Name: OpIssueView, Summary: "Read this Work's issue, or another by number, here or in another repository, with every comment and why its agent hasn't started; a long thread comes in parts, newest comments first.",
 			Input: extension.InputSchema[issueViewInput]()},
-		{Name: OpIssueComment, Summary: "Comment on this Work's issue, or another issue by number.",
+		{Name: OpIssueComment, Summary: "Comment on this Work's issue, or another issue by number, there or in another repository.",
 			Input: extension.InputSchema[issueCommentInput]()},
-		{Name: OpIssueList, Summary: "List the open issues of this project's repository, or of another project's.",
+		{Name: OpIssueList, Summary: "List the open issues of this project's repository, or of another project's or repository's.",
 			Input: extension.InputSchema[issueListInput]()},
-		{Name: OpIssueCreate, Summary: "Open a new issue, optionally held until conditions are met or a time comes, or put on the backlog.",
+		{Name: OpIssueCreate, Summary: "Open a new issue, here or in another repository, optionally held until conditions are met or a time comes, or put on the backlog.",
 			Input: extension.InputSchema[issueCreateInput]()},
 		{Name: OpIssueRelease, Summary: "Take an issue off the backlog, so it is worked unless something else still keeps it back.",
 			Input: extension.InputSchema[issueReleaseInput]()},
 		{Name: OpIssueClose, Summary: "Close this Work's own issue, when someone whose comments you act on asks you to.",
 			Input: extension.InputSchema[issueCloseInput]()},
-		{Name: OpPRList, Summary: "List the PRs of this Work's issue, or the PRs this Work opened when it has no issue, open or not; with open, every open PR in the repository.",
+		{Name: OpPRList, Summary: "List the PRs of this Work's issue and any others this Work opened, open or not; with open, every open PR in the repository.",
 			Input: extension.InputSchema[prListInput]()},
 		{Name: OpPRSearch, Summary: "Search the repository's PRs, whoever opened them, by state, author, head and base branch, newest first, without their bodies; github.issue.list lists its open issues.",
 			Input: extension.InputSchema[prSearchInput]()},
@@ -141,7 +141,7 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[commitCompareInput]()},
 		{Name: OpBranchList, Summary: "List the branches of the repository, or of another in read_repos, each with the commit it is at now.",
 			Input: extension.InputSchema[branchListInput]()},
-		{Name: OpPRCreate, Summary: "Open a PR from this issue's branch, linked to the issue so its merge closes it unless told otherwise; without an issue, from the branch you name.",
+		{Name: OpPRCreate, Summary: "Open a PR from this issue's branch, linked to the issue so its merge closes it unless told otherwise; without an issue, or in another repository, from the branch you name.",
 			Input: extension.InputSchema[prCreateInput]()},
 		{Name: OpPRComment, Summary: "Comment on a PR's conversation.",
 			Input: extension.InputSchema[prCommentInput]()},
@@ -239,8 +239,9 @@ type ToolsOptions struct {
 	MayFile func(filer, target domain.ID) error
 	// Own accepts a TypePullOwned or TypeDependencyMet Event into scope, derived from cause (the
 	// calling attempt's trigger) when there is one, else as a root
-	// (inproc.Host.AcceptDerivedInTx and AcceptInTx). Nil: a PR that Work
-	// without an issue opens isn't given to it, and the call says so.
+	// (inproc.Host.AcceptDerivedInTx and AcceptInTx). Nil: a PR that isn't
+	// from an issue's branch isn't given to the Work that opens it, and the
+	// call says so.
 	Own func(ctx context.Context, scope, cause domain.ID, e domain.Event) error
 	// Opened declares to the host what an operation opened, in the
 	// transaction that records it (inproc.Host.OpenedInTx). Nil declares
@@ -313,8 +314,7 @@ func (t *Tools) Registration() extension.Registration {
 	}
 	// h binds the Work's issue; pr binds the Work with or without one;
 	// repo binds a Work that has a repository, its issue's or its PR's;
-	// code binds Work that opens PRs of its own: an issue's, or one that
-	// owns no issue.
+	// code binds Work that opens PRs of its own.
 	h := func(f handler) func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
 		return wrap(t.bind, f)
 	}
@@ -334,7 +334,8 @@ func (t *Tools) Registration() extension.Registration {
 			{Name: OpContext, Handler: pr(t.context)},
 			// Issue operations bind any Work: one without an issue of its
 			// own (a triage, a job, a Slack thread) names the issue, and
-			// files in its scope's tracker or, with project, another's.
+			// files in its scope's tracker, with project another's, or with
+			// repo any its access allows.
 			{Name: OpIssueView, Handler: pr(t.issueView)},
 			{Name: OpIssueComment, Handler: pr(t.issueComment)},
 			{Name: OpIssueList, Handler: pr(t.issueList)},
@@ -529,8 +530,9 @@ func (t *Tools) bindRepo(ctx context.Context, a extension.Authority) (*bound, er
 // bindCode resolves a Work that opens PRs of its own: an issue's Work, or
 // Work that owns no issue (a Slack thread, a job, a webhook delivery, child
 // Work), which opens them in a repository its scope registers and keeps
-// those it opened (tools_owned.go). A PR's own Work works on that PR, and an
-// acknowledgement only comments, so neither opens one.
+// those it opened (tools_owned.go). A PR's own Work works on that PR, and opens
+// others only where its binding's access says so. An acknowledgement only
+// comments.
 func (t *Tools) bindCode(ctx context.Context, a extension.Authority) (*bound, error) {
 	b, err := t.bindWork(ctx, a)
 	if err != nil {
@@ -539,8 +541,8 @@ func (t *Tools) bindCode(ctx context.Context, a extension.Authority) (*bound, er
 	if b.ack {
 		return nil, refuse("acknowledgement", "this Work acknowledges issue #%d; it may read the issue and comment on it, and nothing more", b.number)
 	}
-	if b.pull > 0 {
-		return nil, refuse("pull_request_work", "this Work is PR #%d's own: it works on that PR and opens or edits no PR of its own", b.pull)
+	if b.pull > 0 && b.access == nil {
+		return nil, refuse("pull_request_work", "this Work is PR #%d's own: it works on that PR and opens or edits no PR of its own. An operator can let it, by listing the repositories in its binding's access.github", b.pull)
 	}
 	return b, nil
 }
@@ -879,17 +881,11 @@ func view(kind string, c rawComment, reply string) commentView {
 // stamp is how an operation gives a time GitHub reported.
 func stamp(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 
-func (t *Tools) issueNumber(b *bound, n int) int {
-	if n > 0 {
-		return n
-	}
-	return b.number
-}
-
 type issueViewInput struct {
 	Number  int    `json:"number,omitempty" doc:"the issue to read; defaults to this Work's issue, and is required with project"`
 	Project string `json:"project,omitempty" doc:"another project (its ID or name) whose issue to read; this Work's project if omitted"`
-	Next    string `json:"next,omitempty" doc:"the next value of the reply before, with the same number and project, to read on in a thread too long for one reply"`
+	Repo    string `json:"repo,omitempty" doc:"instead of project, the repository (owner/name) the issue is in, one github.context shows this run has access to; number is then required"`
+	Next    string `json:"next,omitempty" doc:"the next value of the reply before, with the same number and project or repo, to read on in a thread too long for one reply"`
 }
 
 func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -897,22 +893,17 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
-	src, other, err := t.issueProject(ctx, b, in.Project, false)
+	at, err := t.issuesIn(ctx, b, in.Project, in.Repo, false)
 	if err != nil {
 		return nil, err
 	}
-	n, reply := t.issueNumber(b, in.Number), ""
-	if other && in.Number <= 0 {
-		return nil, refuse("number_required", "name the issue in project %s with number", in.Project)
+	n, err := at.issue(b, in.Number)
+	if err != nil {
+		return nil, err
 	}
-	if n <= 0 {
-		return nil, refuse("number_required", "%s: name the issue with number", notIssue(b))
-	}
-	switch {
-	case other:
-		reply = fmt.Sprintf("\"project\": %q, \"number\": %d, ", in.Project, n)
-	case b.number == 0:
-		reply = fmt.Sprintf("\"number\": %d, ", n)
+	src, reply := at.Source, at.hint
+	if at.other || b.number == 0 {
+		reply += fmt.Sprintf("\"number\": %d, ", n)
 	}
 	repo := src.Settings.Repo
 	i, err := src.Client.Issue(ctx, repo, n)
@@ -930,7 +921,7 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	about := map[string]any{"number": n, "title": i.Title, "url": i.HTMLURL, "state": i.State, "author": i.User.Login, "labels": labels,
 		"created_at": stamp(i.CreatedAt), "updated_at": stamp(i.UpdatedAt)}
 	if i.State == "open" {
-		waiting, err := t.notStarted(ctx, b, src, n)
+		waiting, err := t.notStarted(ctx, b, at.tracker, n)
 		if err != nil {
 			return nil, err
 		}
@@ -984,6 +975,7 @@ type issueCommentInput struct {
 	Body    string `json:"body" doc:"the comment, in Markdown; must not be empty"`
 	Number  int    `json:"number,omitempty" doc:"the issue to comment on; defaults to this Work's issue, and is required with project"`
 	Project string `json:"project,omitempty" doc:"another project (its ID or name) whose issue to comment on; this project must be allowed to file there"`
+	Repo    string `json:"repo,omitempty" doc:"instead of project, the repository (owner/name) the issue is in, one github.context shows this run has access to; number is then required"`
 }
 
 func (t *Tools) issueComment(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -994,21 +986,20 @@ func (t *Tools) issueComment(ctx context.Context, b *bound, data json.RawMessage
 	if strings.TrimSpace(in.Body) == "" {
 		return nil, refuse("empty_body", "the body is empty")
 	}
-	src, other, err := t.issueProject(ctx, b, in.Project, true)
+	at, err := t.issuesIn(ctx, b, in.Project, in.Repo, true)
 	if err != nil {
 		return nil, err
 	}
-	if other && in.Number <= 0 {
-		return nil, refuse("number_required", "name the issue in project %s with number", in.Project)
+	n, err := at.issue(b, in.Number)
+	if err != nil {
+		return nil, err
 	}
-	if t.issueNumber(b, in.Number) <= 0 {
-		return nil, refuse("number_required", "%s: name the issue with number", notIssue(b))
-	}
-	return t.post(ctx, b, src, Intent{ID: intentID(ctx, b, OpIssueComment, data), Work: b.work.ID, Number: t.issueNumber(b, in.Number), Body: in.Body, Durable: true})
+	return t.post(ctx, b, at.Source, Intent{ID: intentID(ctx, b, OpIssueComment, data), Work: b.work.ID, Number: n, Body: in.Body, Durable: true})
 }
 
 type issueListInput struct {
 	Project string `json:"project,omitempty" doc:"another project (its ID or name) whose open issues to list; this Work's project if omitted"`
+	Repo    string `json:"repo,omitempty" doc:"instead of project, the repository (owner/name) whose open issues to list, one github.context shows this run has access to"`
 }
 
 func (t *Tools) issueList(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -1016,7 +1007,7 @@ func (t *Tools) issueList(ctx context.Context, b *bound, data json.RawMessage) (
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
-	src, _, err := t.issueProject(ctx, b, in.Project, false)
+	src, err := t.issuesIn(ctx, b, in.Project, in.Repo, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1064,6 +1055,67 @@ func (t *Tools) ownTracker(b *bound) (issue, code Source, err error) {
 		return Source{}, Source{}, refuse("no_repository", "project %s has no GitHub issue tracker registered, and this Work's binding grants no repository; name another project with project", b.work.ScopeID)
 	}
 	return issue, code, nil
+}
+
+// issueHome is where an issue operation acts.
+type issueHome struct {
+	Source
+	// tracker is the entry whose routes work the repository's issues: the
+	// Source itself, or another project's. None does when it is empty.
+	tracker Source
+	// other is that this isn't where the Work's own issue is, and project
+	// that it is another project's tracker, named as one.
+	other, project bool
+	// in names it in a refusal, and hint in the input of a further call.
+	in, hint string
+}
+
+// issue is the issue a call acts on, by the number it gives, or else the
+// Work's own.
+func (h issueHome) issue(b *bound, number int) (int, error) {
+	switch {
+	case number > 0:
+		return number, nil
+	case h.other && h.in != "":
+		return 0, refuse("number_required", "name the issue in %s with number", h.in)
+	case b.number <= 0:
+		return 0, refuse("number_required", "%s: name the issue with number", notIssue(b))
+	}
+	return b.number, nil
+}
+
+// issuesIn is where an issue operation acts: the repository the call names,
+// which only the binding's access allows (accessIssues), else the tracker of
+// the project it names, else the Work's own (issueProject).
+func (t *Tools) issuesIn(ctx context.Context, b *bound, project, repo string, filing bool) (issueHome, error) {
+	project, repo = strings.TrimSpace(project), strings.TrimSpace(repo)
+	switch {
+	case repo != "" && project != "":
+		return issueHome{}, refuse("invalid_input", "give project or repo, not both: each says where the issue is")
+	case repo != "" && b.access != nil:
+		return t.accessIssues(ctx, b, repo)
+	}
+	src, other, err := t.issueProject(ctx, b, project, filing)
+	if err != nil {
+		return issueHome{}, err
+	}
+	if repo != "" && !strings.EqualFold(repo, src.Settings.Repo) {
+		return issueHome{}, refuse("unregistered_repo", "this run's issues are in %s. An operator can let it use those of another repository by listing that in its binding's access.github, or name another project with project", src.Settings.Repo)
+	}
+	if b.access != nil && !other && b.number == 0 && b.pull == 0 {
+		// The repository its access gives it, as if the call had named it.
+		at, err := t.accessIssues(ctx, b, src.Settings.Repo)
+		at.in = ""
+		return at, err
+	}
+	at := issueHome{Source: src, other: other, project: other}
+	if !src.grantedOnly() {
+		at.tracker = src
+	}
+	if other {
+		at.in, at.hint = "project "+project, fmt.Sprintf("\"project\": %q, ", project)
+	}
+	return at, nil
 }
 
 // issueProject is the tracker an issue operation acts on: the Work's own
@@ -1179,6 +1231,7 @@ type issueCreateInput struct {
 	Wait    []string `json:"wait,omitempty" doc:"conditions to hold the issue for before it is worked, any one of which starts it: pr:<n>[:merged|closed|commented|pushed|checks|<state>], issue:<n>[:closed|<state>] or job:<name>, with <project>/<n> or <project>/<name> for another project's"`
 	Until   string   `json:"until,omitempty" doc:"a future ISO time (e.g. 2026-10-25T09:00Z) to hold the issue until; with wait, whichever comes first"`
 	Project string   `json:"project,omitempty" doc:"another project (its ID or name) to open the issue in; this project must be allowed to file there, and the issue can't then be held"`
+	Repo    string   `json:"repo,omitempty" doc:"instead of project, the repository (owner/name) to open the issue in, one github.context shows this run has access to; the issue can't then be held"`
 	Backlog bool     `json:"backlog,omitempty" doc:"put the issue on the backlog, so it isn't worked until it is taken off (github.issue.release); not with wait or until"`
 }
 
@@ -1195,21 +1248,25 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 	if held && in.Backlog {
 		return nil, refuse("backlog_held", "a backlogged issue waits to be taken off the backlog, so it can't also be held: give backlog, or wait/until, not both")
 	}
-	src, other, err := t.issueProject(ctx, b, in.Project, true)
+	at, err := t.issuesIn(ctx, b, in.Project, in.Repo, true)
 	if err != nil {
 		return nil, err
 	}
-	if other && held {
+	src := at.Source
+	switch {
+	case held && at.project:
 		return nil, refuse("hold_unsupported", "an issue in project %s can't be held: open it without wait or until, and that project's routes pick it up", in.Project)
-	}
-	if src.grantedOnly() && held {
-		return nil, refuse("hold_unsupported", "%s is a repository only this Work's binding grants, and nothing in this project works its issues, so one there can't be held: open it without wait or until", src.Settings.Repo)
-	}
-	if src.grantedOnly() && in.Backlog {
-		return nil, refuse("backlog_unsupported", "%s is a repository only this Work's binding grants, and nothing in this project works its issues, so it has no backlog here: open the issue without backlog", src.Settings.Repo)
+	case held && src.grantedOnly():
+		return nil, refuse("hold_unsupported", "nothing in this project works the issues of %s, so one there can't be held: open it without wait or until", src.Settings.Repo)
+	case held && strings.TrimSpace(in.Repo) != "" && at.other:
+		// Held, it reads its conditions as about its own repository, and the
+		// caller means them about the Work's.
+		return nil, refuse("hold_unsupported", "an issue opened with repo can't be held: open it in %s without wait or until, or with backlog", src.Settings.Repo)
+	case in.Backlog && at.tracker.Client == nil:
+		return nil, refuse("backlog_unsupported", "nothing here works the issues of %s, so it has no backlog: open the issue without backlog", src.Settings.Repo)
 	}
 	if in.Backlog {
-		l := src.Settings.Labels.Backlog()
+		l := at.tracker.Settings.Labels.Backlog()
 		if l == "" {
 			return nil, refuse("backlog_unsupported", "this project keeps no backlog (no skip labels are configured), so the issue would be worked at once")
 		}
@@ -1249,6 +1306,7 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 type issueReleaseInput struct {
 	Number  int    `json:"number" doc:"the issue to take off the backlog"`
 	Project string `json:"project,omitempty" doc:"another project (its ID or name) whose issue to release; this project must be allowed to file there"`
+	Repo    string `json:"repo,omitempty" doc:"instead of project, the repository (owner/name) the issue is in, one github.context shows this run has access to"`
 }
 
 // issueRelease takes an issue off the backlog: it removes the project's
@@ -1268,11 +1326,15 @@ func (t *Tools) issueRelease(ctx context.Context, b *bound, data json.RawMessage
 	if in.Number <= 0 {
 		return nil, refuse("number_required", "name the issue to take off the backlog with number")
 	}
-	src, _, err := t.issueProject(ctx, b, in.Project, true)
+	at, err := t.issuesIn(ctx, b, in.Project, in.Repo, true)
 	if err != nil {
 		return nil, err
 	}
-	backlog := src.Settings.Labels.Backlog()
+	src, labels := at.Source, at.Settings.Labels
+	if at.tracker.Client != nil {
+		labels = at.tracker.Settings.Labels
+	}
+	backlog := labels.Backlog()
 	if backlog == "" {
 		return nil, refuse("backlog_unsupported", "this project keeps no backlog (no skip labels are configured), so no issue is on it")
 	}
@@ -1311,7 +1373,7 @@ func (t *Tools) issueRelease(ctx context.Context, b *bound, data json.RawMessage
 			return nil, forbidden(ctx, client, repo, OpIssueRelease, "edit issue labels", err)
 		}
 	}
-	if reason := src.Settings.Labels.refusal(IssuePayload{State: i.State, Labels: rest}); reason != "" {
+	if reason := labels.refusal(IssuePayload{State: i.State, Labels: rest}); reason != "" {
 		out["kept_back"] = reason
 		out["note"] = "it isn't on the backlog, but isn't started: " + reason
 	} else {
@@ -1439,7 +1501,7 @@ func pullState(p rawPull) string {
 }
 
 type prListInput struct {
-	Repo string `json:"repo,omitempty" doc:"only the PRs in this repository (owner/name); without an issue, defaults to every repository this project registers"`
+	Repo string `json:"repo,omitempty" doc:"only the PRs in this repository (owner/name); without open, defaults to every one this Work opened PRs in"`
 	Open bool   `json:"open,omitempty" doc:"every open PR in the repository, whoever opened it, drafts included, instead of this Work's own"`
 }
 
@@ -1454,14 +1516,16 @@ func (t *Tools) prList(ctx context.Context, b *bound, data json.RawMessage) (any
 	if b.ack {
 		return nil, refuse("acknowledgement", "this Work acknowledges issue #%d; it may read the issue and comment on it, and nothing more", b.number)
 	}
-	if b.pull > 0 {
+	if b.pull > 0 && b.access == nil {
 		return nil, refuse("pull_request_work", "this Work is PR #%d's own and has no PRs of its own; list every open PR with open", b.pull)
 	}
 	if b.number == 0 {
 		return t.ownedList(ctx, b, in.Repo)
 	}
-	if err := b.ownRepoOnly(in.Repo); err != nil {
+	if other, err := b.elsewhere(in.Repo); err != nil {
 		return nil, err
+	} else if other {
+		return t.ownedList(ctx, b, in.Repo)
 	}
 	pulls, others, err := t.issuePulls(ctx, b)
 	if err != nil {
@@ -1483,6 +1547,13 @@ func (t *Tools) prList(ctx context.Context, b *bound, data json.RawMessage) (any
 			why = "comes from a fork by someone who isn't admitted"
 		}
 		add(p)["someone_elses"] = "it names this issue, but " + why + ": it isn't this Work's PR, and its news doesn't reach you"
+	}
+	if strings.TrimSpace(in.Repo) == "" {
+		elsewhere, err := t.ownedViews(ctx, b, "")
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, elsewhere...)
 	}
 	return map[string]any{"prs": out}, nil
 }
@@ -1559,14 +1630,14 @@ func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any
 
 type prCreateInput struct {
 	Title string `json:"title" doc:"the PR's title; must not be empty"`
-	Body  string `json:"body" doc:"what the PR changes, in Markdown; must not be empty, and a link to this Work's issue, wherever that is tracked, is added when the body has none"`
+	Body  string `json:"body" doc:"what the PR changes, in Markdown; must not be empty, and a link to this Work's issue, wherever that is tracked, is added when the body has none, except in another repository than the issue's"`
 	Base  string `json:"base,omitempty" doc:"the branch to merge into; defaults to the repository's base branch"`
-	Head  string `json:"head,omitempty" doc:"the branch to open the PR from; defaults to the issue's branch, and a PR from another branch isn't linked to the issue; required when this Work owns no GitHub issue"`
+	Head  string `json:"head,omitempty" doc:"the branch to open the PR from; defaults to the issue's branch, and a PR from another branch isn't linked to the issue; required when this Work owns no GitHub issue, and in another repository"`
 	Draft bool   `json:"draft,omitempty" doc:"open the PR as a draft"`
 	// ClosesIssue false links the PR without closing the issue on
 	// merge: every PR but the last of a multi-PR issue.
-	ClosesIssue *bool  `json:"closes_issue,omitempty" doc:"whether merging the PR closes the issue (default true); false on every PR but the last of an issue that takes several"`
-	Repo        string `json:"repo,omitempty" doc:"the repository (owner/name) to open the PR in; defaults to this Work's own, else this project's only one"`
+	ClosesIssue *bool  `json:"closes_issue,omitempty" doc:"whether merging the PR closes the issue (default true); false on every PR but the last of an issue that takes several; one in another repository never does"`
+	Repo        string `json:"repo,omitempty" doc:"the repository (owner/name) to open the PR in, which for an issue's or a PR's Work is its own or one github.context shows it has access to; defaults to this Work's own, else this project's only one"`
 }
 
 func (t *Tools) prCreate(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -1580,8 +1651,10 @@ func (t *Tools) prCreate(ctx context.Context, b *bound, data json.RawMessage) (a
 	if b.number == 0 {
 		return t.ownedCreate(ctx, b, in)
 	}
-	if err := b.ownRepoOnly(in.Repo); err != nil {
+	if other, err := b.elsewhere(in.Repo); err != nil {
 		return nil, err
+	} else if other {
+		return t.ownedCreate(ctx, b, in)
 	}
 	head, body := in.Head, in.Body
 	if head == "" {
@@ -1658,15 +1731,19 @@ func (t *Tools) prEdit(ctx context.Context, b *bound, data json.RawMessage) (any
 	if in.Title != nil && strings.TrimSpace(*in.Title) == "" || in.Body != nil && strings.TrimSpace(*in.Body) == "" {
 		return nil, refuse("missing_field", "title and body can't be empty")
 	}
-	if in.ClosesIssue != nil && b.number == 0 {
-		return nil, noIssueToClose()
-	}
 	src, err := t.pullSource(b, in.Repo)
 	if err != nil {
 		return nil, err
 	}
-	if err := t.inherit(ctx, b); err != nil {
-		return nil, err
+	// fromIssue: the PR is one of the issue's, whose link its body keeps.
+	fromIssue := b.ownRepo(src)
+	if !fromIssue {
+		if err := b.noIssueToClose(in.ClosesIssue); err != nil {
+			return nil, err
+		}
+		if err := t.inherit(ctx, b); err != nil {
+			return nil, err
+		}
 	}
 	repo, c := src.Settings.Repo, src.Client
 	p, err := c.Pull(ctx, repo, in.Number)
@@ -1692,10 +1769,13 @@ func (t *Tools) prEdit(ctx context.Context, b *bound, data json.RawMessage) (any
 		if in.Body != nil {
 			body = *in.Body
 		}
-		if b.number > 0 {
+		if fromIssue {
 			body = editLink(src.Settings, b.number, p.Body, body, in.ClosesIssue)
-		} else if ref, ok := itemRef(src.Settings, b.work); ok && ref.In(p.Body) {
-			body = ref.AddTo(body)
+		} else {
+			body = b.keepIssueOpen(src, body)
+			if ref, ok := itemRef(src.Settings, b.work); ok && ref.In(p.Body) {
+				body = ref.AddTo(body)
+			}
 		}
 		// A signature the PR lacks, or no longer should have, is no change of
 		// its own: it comes with the next one.

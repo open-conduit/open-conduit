@@ -160,7 +160,7 @@ This agent pushes to `acme/web`, and opens and comments on PRs there. It can clo
 - **A change applies at the run's next call or git command,** with no restart. The exception is a repository's SSH address, which is signed in only in runs that start after the repository is listed with `github.git.read`.
 - **It needs `git` `bot` for a binding with a git operation.** Otherwise git would sign in with a login that nothing holds to the list, so the binding's runs fail before they start. `open-conduit doctor` warns `access_not_held`.
 
-Some operations can't be used in a second repository, whatever the list says: see [what works in a second repository](../../architecture/engineering-tools/#what-works-in-a-second-repository). `open-conduit doctor` shows each binding's list in its `github-access` check, and `open-conduit doctor --check-secrets` warns `access_repo_unavailable` about a repository the App isn't installed on.
+An agent started by an issue or a PR can open PRs and issues in the other repositories too, where they are listed with `github.pr.create` and `github.issue.create`. For it to hear the checks and reviews of a PR it opens there, its scope needs an entry for that repository. A few operations can't be used in a second repository, whatever the list says: see [what works in a second repository](../../architecture/engineering-tools/#what-works-in-a-second-repository). `open-conduit doctor` shows each binding's list in its `github-access` check, and `open-conduit doctor --check-secrets` warns `access_repo_unavailable` about a repository the App isn't installed on.
 
 ### Let an agent read its repository and not push
 

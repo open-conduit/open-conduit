@@ -54,7 +54,7 @@ func (t *Tools) checksRerun(ctx context.Context, b *bound, data json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
-	if !b.ownHead(src, p) || b.number > 0 && !b.ownRepo(src) {
+	if !b.ownHead(src, p) {
 		return nil, refuse("not_own_pull_request", "PR #%d isn't this Work's own, so its checks can't be run again from here", p.Number)
 	}
 	if state := pullState(p); state != "open" {

@@ -105,13 +105,12 @@ func (t *Tools) commentSources(ctx context.Context, b *bound, repo string) ([]So
 		all = []Source{b.issue, b.code}
 	case b.pull > 0:
 		all = []Source{b.code}
-	default:
-		if err := t.inherit(ctx, b); err != nil {
-			return nil, err
-		}
-		for _, p := range t.ownedPulls(b, "") {
-			all = append(all, p.src)
-		}
+	}
+	if err := t.inherit(ctx, b); err != nil {
+		return nil, err
+	}
+	for _, p := range t.ownedPulls(b, "") {
+		all = append(all, p.src)
 	}
 	var out []Source
 	for _, s := range all {
@@ -171,14 +170,17 @@ func (t *Tools) ownComment(ctx context.Context, b *bound, src Source, c rawComme
 // Work's: its issue, a PR of that issue's, the PR it is for, or one it opened.
 func (t *Tools) worksOn(ctx context.Context, b *bound, src Source, number int) (bool, error) {
 	at := func(s Source) bool { return strings.EqualFold(s.Settings.Repo, src.Settings.Repo) }
+	if err := t.inherit(ctx, b); err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(t.ownedPulls(b, src.Settings.Repo), func(p ownedPull) bool { return p.number == number }) {
+		return true, nil
+	}
 	switch {
 	case b.pull > 0:
 		return at(b.code) && number == b.pull, nil
 	case b.number == 0:
-		if err := t.inherit(ctx, b); err != nil {
-			return false, err
-		}
-		return slices.ContainsFunc(t.ownedPulls(b, src.Settings.Repo), func(p ownedPull) bool { return p.number == number }), nil
+		return false, nil
 	case at(b.issue) && number == b.number:
 		return true, nil
 	case b.ack || !at(b.code):

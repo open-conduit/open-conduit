@@ -683,11 +683,19 @@ func TestRouteGivesAnOwnedPRToTheWorkThatOpenedIt(t *testing.T) {
 		"no work":         {ownedEvent(ns, "work/thread", 7), nil},
 		"another work":    {ownedEvent(ns, "work/other", 7), opener},
 		"another source":  {ownedEvent("github/github.com/octo/elsewhere", "work/thread", 7), opener},
-		"an issue's work": {ownedEvent(ns, "work/issue", 7), &domain.Work{ID: "work/issue", Kind: gh.WorkKind}},
+		"acknowledgement": {ownedEvent(ns, "work/ack", 7), &domain.Work{ID: "work/ack", Kind: gh.WorkKindAck}},
 		"no number":       {ownedEvent(ns, "work/thread", 0), opener},
 	} {
 		if d := match(t, scope, tc.e, tc.w); d.Match {
 			t.Fatalf("%s: attached %+v", name, d)
+		}
+	}
+
+	// An issue's or a PR's own Work is given one too: it isn't from the issue's
+	// branch (#2078).
+	for _, kind := range []string{gh.WorkKind, gh.WorkKindHeld, gh.WorkKindPull} {
+		if d := match(t, scope, ownedEvent(ns, "work/item", 7), &domain.Work{ID: "work/item", Kind: kind, ScopeID: "eng"}); !d.Match || d.Deliver != extension.DeliverNone || !reflect.DeepEqual(d.AttachKeys, want) {
+			t.Fatalf("%s: %+v", kind, d)
 		}
 	}
 

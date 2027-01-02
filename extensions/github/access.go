@@ -287,14 +287,44 @@ func (t *Tools) accessTracker(b *bound) (issue, code Source, err error) {
 		return issue, code, nil
 	}
 	repo, err := b.accessDefault()
-	if refusedAs(err, "repo_required") {
-		err = refuse("no_repository", "this run may use %s in several repositories (%s), and this project tracks the issues of none of them", b.op, strings.Join(b.access.allowing(b.op), ", "))
-	}
 	if err != nil {
 		return Source{}, Source{}, err
 	}
 	src, err := t.accessSource(b, repo)
 	return src, src, err
+}
+
+// accessIssues is where an issue operation acts for a binding with access, in
+// repo. The list is enough, though another project works the repository's
+// issues and a project named with project needs file_scopes: both are this
+// scope's own config to write, and neither asks the other project.
+// The run acts on its own connection, and that project gives only what its
+// routes go by (issueHome.tracker).
+func (t *Tools) accessIssues(ctx context.Context, b *bound, repo string) (issueHome, error) {
+	if err := b.allowIn(repo); err != nil {
+		return issueHome{}, err
+	}
+	at := issueHome{other: b.number == 0 || !strings.EqualFold(repo, b.issue.Settings.Repo), in: repo, hint: fmt.Sprintf("\"repo\": %q, ", repo)}
+	var err error
+	if at.Source, err = t.accessSource(b, repo); err != nil {
+		return issueHome{}, err
+	}
+	tracks := func(s Source) bool {
+		return s.Client != nil && s.Settings.TrackIssues && strings.EqualFold(s.Settings.Repo, repo) && s.Client.Host() == at.Client.Host()
+	}
+	entries := append([]Source{b.issue}, t.o.Sources()...)
+	if i := slices.IndexFunc(entries, func(s Source) bool { return tracks(s) && s.Settings.Scope == string(b.work.ScopeID) }); i >= 0 {
+		at.Source = entries[i]
+	}
+	if at.Source, err = t.asRouted(ctx, at.Source); err != nil {
+		return issueHome{}, err
+	}
+	if tracks(at.Source) {
+		at.tracker = at.Source
+	} else if i := slices.IndexFunc(entries, tracks); i >= 0 {
+		at.tracker, err = t.asRouted(ctx, entries[i])
+	}
+	return at, err
 }
 
 // accessGit is gitRepository for a binding with access. Of the two git

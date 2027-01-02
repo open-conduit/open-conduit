@@ -293,7 +293,7 @@ func (x *Extension) startTools(h inproc.Host) error {
 		}
 		return func(from, to domain.ID) error { return h.Authorize(kind, from, to) }
 	}
-	// A PR Work without an issue opened is given to it as a TypePullOwned
+	// A PR that isn't from an issue's branch is given to the Work that opened it as a TypePullOwned
 	// Event in its attempt's causal chain.
 	own := func(ctx context.Context, scope, cause domain.ID, e domain.Event) error {
 		return h.Store.Transact(ctx, storage.Guard{Now: x.now()}, func(tx storage.Tx) error {

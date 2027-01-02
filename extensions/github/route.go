@@ -319,7 +319,7 @@ func (r Route) match(_ context.Context, in extension.RouteInput) (extension.Rout
 	if err != nil {
 		return extension.Skip("the route's config is invalid"), nil
 	}
-	// A PR that Work without an issue opened is that Work's, whatever the
+	// A PR given to the Work that opened it is that Work's, whatever the
 	// route claims: every github route attaches it and passes on its news.
 	if e.Type == TypePullOwned {
 		return owned(in), nil
@@ -454,25 +454,23 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 	return extension.Skip(e.Type + " is not passed to the agent")
 }
 
-// githubKind reports whether a Work kind is one of this extension's (an
-// issue's, a held issue's, a PR's own, an acknowledgement); Work of any
-// other kind that owns a PR's key opened the PR itself.
-func githubKind(kind string) bool {
-	return kind == WorkKind || kind == WorkKindHeld || kind == WorkKindPull || kind == WorkKindAck
+// ownedWork reports whether the Event is news of a PR the Work was given when
+// it opened it: news on the PR's own key (PullKey), which only that Work owns.
+// The PRs from an issue's branch have theirs on the issue's.
+func ownedWork(in extension.RouteInput) bool {
+	return in.Work != nil && in.Work.Kind != WorkKindAck && onPull(in.Event.Event)
 }
 
-// ownedWork reports whether the Event is news of a PR that Work without an
-// issue opened: Work of another kind owns the PR's key (PullKey).
-func ownedWork(in extension.RouteInput) bool {
-	k := in.Event.Event.CorrelationKey
-	if in.Work == nil || githubKind(in.Work.Kind) || k == nil {
+// onPull reports whether e is news on a PR's own key.
+func onPull(e domain.Event) bool {
+	if e.CorrelationKey == nil {
 		return false
 	}
-	_, rest, ok := pullItem(k.ExternalID)
+	_, rest, ok := pullItem(e.CorrelationKey.ExternalID)
 	return ok && rest == ""
 }
 
-// owned attaches a PR to the Work without an issue that opened it. Only the
+// owned attaches a PR to the Work that opened it. Only the
 // tools accept TypePullOwned, from the entry's own source, once
 // github.pr.create opened the PR for that Work; the family is sealed, so no
 // executor can emit it, and the source is checked again here. The
@@ -483,8 +481,8 @@ func owned(in extension.RouteInput) extension.RouteDecision {
 	if in.Work == nil || e.WorkID != in.Work.ID {
 		return extension.Skip("a PR is given only to the Work that opened it")
 	}
-	if githubKind(in.Work.Kind) {
-		return extension.Skip("an issue's or a PR's own Work is linked to its PRs by its issue")
+	if in.Work.Kind == WorkKindAck {
+		return extension.Skip("an acknowledgement opens no PR")
 	}
 	var p PullOwned
 	if e.Data.Schema != SchemaPullOwned || json.Unmarshal(e.Data.Data, &p) != nil || p.Number <= 0 {
@@ -500,8 +498,8 @@ func owned(in extension.RouteInput) extension.RouteDecision {
 	return extension.RouteDecision{Match: true, AttachKeys: []domain.CorrelationKey{key}, Deliver: extension.DeliverNone, Reason: "a PR this Work opened"}
 }
 
-// ownedNews selects the news of a PR that Work without an issue opened,
-// as an issue's Work hears its PRs': merges, closes, conflicts, leaving the
+// ownedNews selects the news of a PR the Work was given when it opened it,
+// as an issue's Work hears of those from its branch: merges, closes, conflicts, leaving the
 // merge queue, check results and comments. It is queued on the binding that
 // Work runs on, not the route's, so the agent that opened the PR answers.
 func (r Route) ownedNews(in extension.RouteInput) extension.RouteDecision {
@@ -516,6 +514,13 @@ func (r Route) ownedNews(in extension.RouteInput) extension.RouteDecision {
 		d = extension.RouteDecision{Match: true, Finishing: e.Type == TypeChecksPassed, Reason: "news of a PR this Work opened"}
 	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
 		d = r.commentNews(in, s)
+	case TypePullOpen:
+		if in.Work.Kind == WorkKindPull {
+			// Its wait is for versions of the PR it is for (pullWaitTypes), and
+			// would take a skipped one of this PR's for that.
+			return ownHistory("a PR this Work opened", true)
+		}
+		return extension.Skip(e.Type + " is not passed to the agent")
 	default:
 		return extension.Skip(e.Type + " is not passed to the agent")
 	}

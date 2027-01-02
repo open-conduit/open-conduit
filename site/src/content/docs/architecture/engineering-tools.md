@@ -40,22 +40,22 @@ Most operations serve any Work in the scope, so a Slack thread, a job or a triag
 | --- | --- | --- |
 | `github.pr.view`, `.diff`, `.search`, `.comment`, `.reply`, `.resolve`, `.review`, `.merge`, `.dequeue`, `.update-branch`, `github.file.view`, `.list`, `.search`, `github.commit.list`, `.view`, `.compare`, `github.branch.list`, `github.checks`, `github.checks.log`, `github.workflow.run`, and `github.pr.list` with `open` (every open PR) | any | `repo`, else the Work's own, else the scope's only one, else the binding's |
 | `github.context`, `github.wait` | any | as above |
-| `github.issue.list`, `.view`, `.comment`, `.create`, `.release` | any, but an acknowledgement can't call `.release` | the Work's own tracker, else the scope's first, or another scope's with `project` |
-| `github.pr.create`, `.edit`, `.list`, `github.checks.rerun` | an issue's Work, or [Work without an issue](#code-work-without-an-issue) | the issue's own, or `repo` |
-| `github.comment.edit` | the Work that posted the comment, on its own issue or PR | its own, or `repo` |
+| `github.issue.list`, `.view`, `.comment`, `.create`, `.release` | any, but an acknowledgement can't call `.release` | the Work's own tracker, else the scope's first, or another scope's with `project`, or with `repo` one that [`access.github`](#which-repositories-a-work-may-use) lists |
+| `github.pr.create`, `.edit`, `.list`, `github.checks.rerun` | an issue's Work, or [Work without an issue](#code-work-without-an-issue); a PR's own Work only with `access.github` | the issue's own; for other Work, or with `access.github`, `repo` |
+| `github.comment.edit` | the Work that posted the comment, on its own issue or PR, or a PR it opened | its own, or `repo` |
 | `github.attachment.get` | Work with an issue or PR | see [files](#files-and-logs) |
 | `github.issue.close`, `github.attachment.upload`, holds | an issue's Work | the issue's |
 
 The refusals say which rule applied:
 
 - `repo_required`: the scope registers several repositories, and the call must name one.
-- `unregistered_repo`: neither the scope nor the binding allows that repository, or for a [read](#reading-a-repository), `read_repos` doesn't list it either.
+- `unregistered_repo`: neither the scope nor the binding allows that repository (for an issue operation, only `access.github` does), or for a [read](#reading-a-repository), `read_repos` doesn't list it either.
 - `read_repo_unavailable`: `read_repos` lists it, but the App isn't installed on it or can't read its contents.
-- `other_repo`: an issue's Work named a repository other than its own for its PR.
+- `other_repo`: an issue's Work named a repository other than its own for its PR, and its binding has no `access.github`.
 - `number_required`: Work without an issue must name the one it means.
 - `no_issue`: the operation needs an issue's Work.
 - `acknowledgement`: [acknowledgement Work](../github-extension/#acknowledgement-work) can't open or edit PRs, upload files, or hold, release or close an issue.
-- `pull_request_work`: a PR's [own Work](../github-extension/#pull-request-work) opens no PRs.
+- `pull_request_work`: a PR's [own Work](../github-extension/#pull-request-work) opens PRs only when its binding has `access.github`.
 - `no_repository`: the scope registers no repository and the binding grants none, or the binding's `access.github` allows the operation in none.
 - `operation_not_allowed`: the binding's `access.github` lists the repository without this operation.
 - `no_connection`: the binding has `access.github`, names no `github` connection, and its scope has no one connection to use instead.
@@ -91,19 +91,26 @@ The list is read at each call, so a change holds for runs already going.
 
 ### What works in a second repository
 
-`access.github` can list any operation for any repository, but some have no way to act outside the Work's own.
-Listing them for a second repository does nothing.
+`access.github` can list any operation for any repository, and most then work there, whatever started the Work.
+The exceptions act only on the Work's own issue, or need an entry in the scope for the repository.
 
 | Operation | In a second repository |
 | --- | --- |
 | `github.git.read`, `github.git.credential`, `github.pr.view`, `.diff`, `.search`, `.comment`, `.reply`, `.resolve`, `.review`, `.merge`, `.dequeue`, `.update-branch`, `github.pr.list` with `open`, `github.checks`, `github.checks.log`, and the [reads without a checkout](#reading-a-repository) | Any Work. |
 | `github.attachment.get` | Work with an issue or PR, for a link under that repository. |
-| `github.pr.create` | Only Work with no issue or PR of its own. An issue's Work opens PRs in its issue's repository, and a PR's own Work opens none. |
-| `github.pr.edit`, `github.checks.rerun`, `github.comment.edit`, `github.pr.list` without `open` | Only Work with no issue or PR of its own, for the PRs it opened in a repository that an entry in its scope registers. |
+| `github.pr.create` | Any Work, [from a branch it names](#pull-requests-from-another-branch). |
+| `github.pr.edit`, `github.checks.rerun`, `github.comment.edit`, `github.pr.list` without `open` | Any Work, for the PRs it opened in a repository that an entry in its scope registers. |
 | `github.wait` | Any Work, on PRs in a repository that an entry in its scope registers. |
 | `github.workflow.run` | Any Work, where an entry in its scope registers the repository and lists the workflow. |
-| `github.issue.view`, `.comment`, `.list`, `.create`, `.release` | Only the tracker of another project, named with `project`, which the scope's `file_scopes` or `read_scopes` must allow as well. For Work with no issue or PR of its own, the scope's first tracker listed with the operation, else the one repository listed with it. |
+| `github.issue.view`, `.comment`, `.list`, `.create`, `.release` | Any Work, naming it with `repo`. An issue opened there can't be held. |
 | `github.issue.close`, `github.attachment.upload`, `github.hold`, `github.hold.status` | None: they act on the Work's own issue. |
+
+**Listing a repository is enough to file there, even when another scope works its issues.**
+`file_scopes` isn't needed as well.
+Both are written in the calling scope's own config, so asking for both would only have its operator say the same thing twice, and neither asks the other scope.
+List `github.issue.create` or `.comment` with that in mind: the other scope's routes treat the issue or comment like any other by that account, and may start an agent on it.
+What keeps them from it is their own config, such as `admit.authors` or a required label, or `backlog: true` on the issue, which adds that scope's label.
+Naming the scope with `project` still goes by `file_scopes` and `read_scopes`, and acts on that scope's connection rather than the run's.
 
 ### Reading a repository
 
@@ -156,12 +163,12 @@ The edit keeps the marker, so it is not news to any agent.
 
 ### Pull requests
 
-- **`github.pr.create`** closes the issue on merge (`Closes #N`), or only refers to it with `closes_issue: false`, which suits every PR but the last of several.
+- **`github.pr.create`** closes the issue on merge (`Closes #N`) when the PR is from the issue's branch, or only refers to it with `closes_issue: false`, which suits every PR but the last of several.
   A retried create returns the open PR.
 - **`github.pr.edit`** changes only a PR the Work opened.
   The marker in the PR's body isn't proof, because whoever opens a PR writes its body.
-  An issue's Work also needs the PR to be from its own branch in the repository itself, which only someone who can push could make.
-  Work without an issue can edit only a PR it was given when it opened it.
+  In its issue's repository, an issue's Work also needs the PR to be from its own branch in the repository itself, which only someone who can push could make.
+  Anywhere else, and for other Work, it must be a PR the Work was given when it opened it.
   Any other PR is refused `not_own_pull_request`.
   Whether the merge closes the issue changes only through `closes_issue`, whatever keyword a new body uses.
 - **`github.pr.diff`** leaves nothing out silently.
@@ -234,7 +241,7 @@ With Issues write, a pushed commit's closing keyword (`Closes #12`) closes the i
 An approval of that head stands, which a push to restart the checks could dismiss.
 
 - **Only the Work's own open PR.**
-  That is one from its issue's branch, or one it opened without an issue; any other is refused `not_own_pull_request`.
+  That is one from its issue's branch, or [another it opened](#pull-requests-from-another-branch); any other is refused `not_own_pull_request`.
 - **Open Conduit sets no limit on reruns.**
   GitHub has its own, and its refusal is passed on as `rerun_refused`.
   The answer gives each run's `attempt`, and GitHub keeps every attempt's result.
@@ -251,6 +258,14 @@ It needs Actions write.
 
 Work that owns no GitHub issue (a Slack thread, a job, a webhook delivery, child Work) can open and keep PRs of its own.
 This suits teams that track work elsewhere and keep only code on GitHub.
+There is no issue to label, so the PR and run history are the trace.
+
+[Approval gates](../toolbelt-management/#gates) apply as they do for an issue's Work.
+A held sign-in fails git with `os: no git sign-in yet:`, and the agent runs the same git command again once it is approved.
+
+### Pull requests from another branch
+
+These rules cover every PR that isn't from the branch of the Work's issue: all those of Work without an issue, and with `access.github`, those an issue's Work opens in a second repository and those a PR's own Work opens anywhere.
 
 - **It names its branch.**
   `head` is a branch the agent pushed (`head_required`).
@@ -258,19 +273,17 @@ This suits teams that track work elsewhere and keep only code on GitHub.
 - **It links an issue only once the PR is open.**
   `github.pr.create` refuses a closing or reference keyword in the body (`issue_link`), because the PR's first news would go to that issue's Work.
   Afterwards the agent, with `github.pr.edit`, or a person can add one, and the PR stays the Work's own.
-  `closes_issue` is refused `no_issue`.
+- **It never closes the issue the Work is on.**
+  `closes_issue` is refused `no_issue`, though an issue's Work may pass `false`.
+  A keyword that would close that issue from another repository (`Closes owner/name#12`) is changed to `Refs`.
 - **The PR becomes the Work's own.**
   Its merge, close, conflicts, leaving a merge queue, finished checks, human comments and other agents' comments reach the Work as input.
   Only the operation that opened the PR can give it to the Work, so no executor can claim one.
   An open PR on that branch that isn't the Work's is refused `head_taken`.
-  Work that succeeds finished Work, such as a Linear or Jira issue claimed again, has the PRs that Work opened.
+  Work that succeeds finished Work, such as an issue claimed again, has the PRs that Work opened.
+  Once the Work has finished, as an issue's does when its own PR closes it, nobody hears the news of one still open.
 - **When no news can come, the call says so.**
-  A PR in a repository only the binding grants is opened, but its `note` says its news won't arrive.
-- **Nothing is projected.**
-  There is no issue to label, so the PR and run history are the trace.
-
-[Approval gates](../toolbelt-management/#gates) apply as they do for an issue's Work.
-A held sign-in fails git with `os: no git sign-in yet:`, and the agent runs the same git command again once it is approved.
+  A PR in a repository that no entry in the scope registers is opened, but its `note` says its news won't arrive, and the Work can't edit it afterwards.
 
 ## Landing work
 

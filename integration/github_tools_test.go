@@ -54,6 +54,8 @@ type toolsEnv struct {
 	aliasOK bool
 	// fileOK grants another scope in file_scopes.
 	fileOK bool
+	// access is the agents' binding's access.github, nil for none.
+	access json.RawMessage
 	// jobs resolves job: conditions (05-02); nil refuses them.
 	jobs func(context.Context, domain.ID, string) (domain.CorrelationKey, []string, bool)
 	// connection is the connection the agent binding names, pinned on each
@@ -196,6 +198,11 @@ func (e *toolsEnv) compose() {
 			return runtime.ToolbeltGrant{Operations: agentOps, EventTypes: belt.EventTypes(), Connection: e.connection}, nil
 		},
 		AuthorizeAlias: authorize,
+		Access: func(runtime.AuthorityCheck, string) (json.RawMessage, error) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.access, nil
+		},
 	}
 	if e.configs != nil {
 		options.Authorize = func(ctx context.Context, c runtime.AuthorityCheck) error {

@@ -357,3 +357,71 @@ func TestAccessUnreadable(t *testing.T) {
 		t.Errorf("%v, want invalid_access", err)
 	}
 }
+
+// TestAccessIssuesAnotherProjectWorks: the list is enough to file in a
+// repository whose issues another project works, with no file_scopes, and the
+// run acts on its own connection. A backlogged issue carries that project's own
+// label, which release takes off. Nothing here can hold one. Negative control:
+// where nothing works the repository's issues there is no backlog, and with no
+// access the call is refused.
+func TestAccessIssuesAnotherProjectWorks(t *testing.T) {
+	ops := []string{gh.OpIssueCreate, gh.OpIssueComment, gh.OpIssueRelease, gh.OpIssueView}
+	filed := func(l *accessLab, in map[string]any) (map[string]any, error) {
+		in["repo"], in["title"], in["body"] = repo, "Rename it", "b"
+		return l.try(t, gh.OpIssueCreate, in)
+	}
+	for name, number := range map[string]string{"an issue's": gh.IssueKey(7, ""), "a PR's": gh.PullRequestKey(1)} {
+		t.Run(name, func(t *testing.T) {
+			kind := gh.WorkKind
+			if name == "a PR's" {
+				kind = gh.WorkKindPull
+			}
+			work := domain.Work{ID: "work/item", Kind: kind, ScopeID: "eng", CorrelationKeys: []domain.CorrelationKey{{Source: "github/github.com/" + shared, ExternalID: number}}}
+			l := newAccessLab(t, nil, allows{repo: ops}, ops...)
+			theirs := l.opts.Sources()[0] // octo/widgets
+			ours := theirs
+			var err error
+			if ours.Settings, err = gh.ParseExtension([]byte(`{"namespace":"github/github.com/octo/shared","scope":"eng","repo":"octo/shared"}`), nil); err != nil {
+				t.Fatal(err)
+			}
+			if theirs.Settings, err = gh.ParseExtension([]byte(`{"namespace":"github/github.com/octo/widgets","scope":"web","repo":"octo/widgets","labels":{"skip":["later"]}}`), nil); err != nil {
+				t.Fatal(err)
+			}
+			theirs.Projector = nil // never written through
+			l.opts.Sources = func() []gh.Source { return []gh.Source{ours, theirs} }
+			l.grantLab = l.as(t, work)
+
+			out, err := filed(l, map[string]any{"backlog": true})
+			n, _ := out["number"].(float64)
+			if err != nil || !slices.Equal(l.fake.Labels(int(n)), []string{"later"}) {
+				t.Fatalf("filed: %v %v", out, err)
+			}
+			if _, err := l.try(t, gh.OpIssueComment, map[string]any{"repo": repo, "number": n, "body": "hello"}); err != nil || len(l.fake.Comments(int(n))) != 1 {
+				t.Errorf("comment: %v", err)
+			}
+			if _, err := l.try(t, gh.OpIssueView, map[string]any{"repo": repo, "number": n}); err != nil {
+				t.Errorf("view: %v", err)
+			}
+			if out, err := l.try(t, gh.OpIssueRelease, map[string]any{"repo": repo, "number": n}); err != nil || out["state"] != "released" || len(l.fake.Labels(int(n))) != 0 {
+				t.Errorf("release: %v %v", out, err)
+			}
+			if _, err := filed(l, map[string]any{"until": "2040-01-01T00:00Z"}); !refusedWith(err, "hold_unsupported") {
+				t.Errorf("held: %v", err)
+			}
+
+			l.access = nil
+			if _, err := filed(l, map[string]any{}); !refusedWith(err, "unregistered_repo") {
+				t.Errorf("with no access: %v", err)
+			}
+			l.access = allows{repo: ops}
+			l.opts.Sources = func() []gh.Source { return []gh.Source{ours} }
+			l.grantLab = l.as(t, work)
+			if _, err := filed(l, map[string]any{"backlog": true}); !refusedWith(err, "backlog_unsupported") {
+				t.Errorf("a backlog nobody works: %v", err)
+			}
+			if _, err := filed(l, map[string]any{}); err != nil {
+				t.Errorf("filed where nobody works it: %v", err)
+			}
+		})
+	}
+}

@@ -202,6 +202,11 @@ func TestReadsOfAnUnlistedRepository(t *testing.T) {
 // in sharedReads.
 func TestListedRepositoryIsOnlyRead(t *testing.T) {
 	inputs := map[string]map[string]any{
+		gh.OpIssueView:      {"number": 1},
+		gh.OpIssueComment:   {"number": 1, "body": "b"},
+		gh.OpIssueList:      {},
+		gh.OpIssueCreate:    {"title": "t", "body": "b"},
+		gh.OpIssueRelease:   {"number": 1},
 		gh.OpPRList:         {"open": true},
 		gh.OpPRSearch:       {},
 		gh.OpPRView:         {"number": 1},
