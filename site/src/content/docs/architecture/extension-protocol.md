@@ -848,6 +848,8 @@ Validation rules:
   `in_effect` makes the entry's sources its own in each scope it is in effect in, as configure lists it there, for a type whose sources carry only what that scope asked for; its config names no scope;
 - `sources` is only on an ingress type.
   It says `validate` answers which sources an entry declares ([what `validate` answers](#what-validate-answers));
+- an entry type's `connection` is a connection type the package declares.
+  Every entry then needs a connection of it, and config check refuses one without (`connection_required`, `connection_type`);
 - `webhook_max_bytes` needs `webhooks` and is at most 10 MiB, so a package can't ask for an unbounded read ([flow control](#flow-control));
 - work kinds need a route handler;
 - operation kinds are `handler`, `wait` or `emit`, only emit may `commit`, only a handler `serves` a capability, named like an operation, only one that does may be `read_only`, and only a handler or a wait has a `secret_output`: at most 16 distinct field names ([secret outputs](../extensions/#secret-outputs)), and an operation's `answers` is at most 16 distinct event types;

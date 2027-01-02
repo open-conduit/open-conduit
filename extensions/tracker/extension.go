@@ -129,7 +129,7 @@ func (x *Extension) SetupFlow() extension.Setup { return x.k.Setup }
 func (x *Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{
 		{Kind: protocol.ValidateConnection, Type: x.k.Type, Validate: func(c json.RawMessage, _ []string) error { return x.k.ValidateConnection(c) }, Fields: x.k.ConnectionFields},
-		{Kind: protocol.ValidateExtension, Type: x.k.Type, Ingress: true, Validate: x.k.ValidateExtension, Sources: x.entrySources, Fields: append(EntryFields(x.k.Authors), x.k.EntryFields...)},
+		{Kind: protocol.ValidateExtension, Type: x.k.Type, Connection: x.k.Type, Ingress: true, Validate: x.k.ValidateExtension, Sources: x.entrySources, Fields: append(EntryFields(x.k.Authors), x.k.EntryFields...)},
 		{Kind: protocol.ValidateRoute, Type: x.k.Type, Validate: func(c json.RawMessage, _ []string) error { return ValidateRoute(c) }, Fields: RouteFields()},
 	}
 }

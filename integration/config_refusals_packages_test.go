@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,14 +24,22 @@ func connectionOf(typ string) place {
 
 func entryOf(typ string) place {
 	return place{list: "scopes/0/extensions", at: "config", item: func(c json.RawMessage) map[string]any {
-		return map[string]any{"type": typ, "config": c, "secret_names": []string{"key"}}
+		return connected(map[string]any{"type": typ, "config": c, "secret_names": []string{"key"}})
 	}}
+}
+
+// connected gives an entry whose type needs one a connection of the type.
+func connected(entry map[string]any) map[string]any {
+	if slices.Contains([]any{"github", "slack", "email", "linear", "jira", "bitbucket", "aws", "posthog", "pagerduty", "sentry"}, entry["type"]) {
+		entry["connection"] = "c-" + entry["type"].(string)
+	}
+	return entry
 }
 
 // entryWithoutSecrets is entryOf for a type that takes no secrets.
 func entryWithoutSecrets(typ string) place {
 	return place{list: "scopes/0/extensions", at: "config", item: func(c json.RawMessage) map[string]any {
-		return map[string]any{"type": typ, "config": c}
+		return connected(map[string]any{"type": typ, "config": c})
 	}}
 }
 

@@ -171,6 +171,9 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 					if p.Extensions[i].Type == ct.Type && len(p.Extensions[i].Fields) == 0 {
 						p.Extensions[i].Fields = slices.Clone(ct.Fields)
 					}
+					if p.Extensions[i].Type == ct.Type && ct.Connection != "" {
+						p.Extensions[i].Connection = ct.Connection
+					}
 					if p.Extensions[i].Type == ct.Type && ct.Sources != nil {
 						p.Extensions[i].Sources = true
 					}

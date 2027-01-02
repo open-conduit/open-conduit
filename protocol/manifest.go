@@ -413,6 +413,10 @@ type ExtensionDecl struct {
 	// before it is applied. Certification requires it of an ingress type
 	// whose config names its scope.
 	Sources bool `json:"sources,omitempty"`
+	// Connection is the connection type every entry of the type needs
+	// (connection), when it can do nothing without one. Config check refuses
+	// an entry that names none, or one of another type.
+	Connection string `json:"connection,omitempty"`
 	// Settings are the entry config fields that are safe to show the
 	// operator, with their value types. The host reads them from an entry's
 	// config itself, so the operator's view of the config (and `config
@@ -1252,6 +1256,9 @@ func (m Manifest) Validate() error {
 		fieldDecls("extension type", x.Type, x.Fields, false)
 		if x.IngressScope != IngressScopeConfig && (x.IngressScope != IngressScopeInEffect || !x.Ingress) {
 			fail("extension type %q ingress_scope must be %q on an ingress type, or absent", x.Type, IngressScopeInEffect)
+		}
+		if x.Connection != "" && !slices.ContainsFunc(p.Connections, func(c TypeDecl) bool { return c.Type == x.Connection }) {
+			fail("extension type %q needs connection type %q, which the extension doesn't declare", x.Type, x.Connection)
 		}
 		if x.Sources && !x.Ingress {
 			fail("extension type %q declares sources but isn't an ingress type", x.Type)

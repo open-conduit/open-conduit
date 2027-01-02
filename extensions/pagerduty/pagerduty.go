@@ -211,6 +211,7 @@ func Build(o Options) *sdk.Extension {
 		}
 		return e.ingress, true
 	}, families()...)
+	ext.EntryConnection(Name, Name)
 	ext.EntrySources(Name, func(e protocol.ConfigEntry) ([]protocol.Source, error) {
 		settings, err := ParseSettings(e.Config, e.Secrets)
 		if err != nil {

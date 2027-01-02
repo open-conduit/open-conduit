@@ -125,7 +125,7 @@ func (*Extension) SetupFlow() extension.Setup { return Setup{} }
 func (*Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{
 		{Kind: protocol.ValidateConnection, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { return ValidateConnection(raw) }, Fields: connectionFields()},
-		{Kind: protocol.ValidateExtension, Type: Type, Ingress: true, Validate: ValidateExtension, Sources: entrySources, Settings: ExtensionSettings, Fields: entryFields()},
+		{Kind: protocol.ValidateExtension, Type: Type, Connection: Type, Ingress: true, Validate: ValidateExtension, Sources: entrySources, Settings: ExtensionSettings, Fields: entryFields()},
 		{Kind: protocol.ValidateRoute, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { return ValidateRoute(raw) }},
 		{Kind: protocol.ValidateAccess, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { _, err := ParseAccess(raw); return err }, Fields: accessFields()},
 	}

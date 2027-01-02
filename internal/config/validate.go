@@ -176,6 +176,9 @@ type ExtensionType struct {
 	// declares before it is configured (protocol.ExtensionDecl.Sources),
 	// asks it for those of x in scope of s (Snapshot.EntrySources).
 	Sources func(s *Snapshot, scope domain.ID, x Extension) ([]extension.Source, error)
+	// Connection is the connection type an entry must name one of, or "" when
+	// it may go without (protocol.ExtensionDecl.Connection).
+	Connection string
 	// Owner is the registration name of the extension that owns the type,
 	// the root of its entry operations' names.
 	Owner string
@@ -896,6 +899,7 @@ func (v *validator) check(i int, scopeID string, e *effective) {
 		if own && registered {
 			v.entrySandbox(p, x, t)
 			v.references(p, v.doc.Scopes[i].Source, x, t)
+			v.entryConnection(p, x, t)
 		}
 		if registered && t.Bindings != nil {
 			var missing []string
@@ -1335,6 +1339,25 @@ func (v *validator) containerConnection(p string, b Binding) {
 		return
 	}
 	v.fail(p+"/container/config/connection", "unknown_connection", "no connection has this id; define it under connections or remove connection")
+}
+
+// entryConnection refuses an entry without a connection of the type its own
+// needs: its extension could do nothing with it, and some would refuse the
+// whole configuration for it, other scopes' entries included. A stored
+// generation from before the rule keeps working as it did.
+func (v *validator) entryConnection(p string, x Extension, t ExtensionType) {
+	if t.Connection == "" || v.mode.stored {
+		return
+	}
+	if x.Connection == "" {
+		v.fail(p, "connection_required", "an entry of type "+x.Type+" needs a connection of type "+t.Connection+"; name one in its connection")
+		return
+	}
+	for _, c := range v.doc.Connections {
+		if c.ID == x.Connection && c.Type != t.Connection {
+			v.fail(p+"/connection", "connection_type", "an entry of type "+x.Type+" needs a connection of type "+t.Connection+", and this one is of type "+c.Type)
+		}
+	}
 }
 
 // entrySandbox checks an extension entry's sandbox: only a type that

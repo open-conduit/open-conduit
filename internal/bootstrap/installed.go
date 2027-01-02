@@ -99,6 +99,9 @@ type configType struct {
 	// Verbatim are the extension type's fields whose value is JSON from
 	// elsewhere (protocol.FieldDecl.Verbatim).
 	Verbatim []string
+	// Connection is the connection type an entry of the type needs
+	// (protocol.ExtensionDecl.Connection).
+	Connection string
 }
 
 // ingressSource is an ingress source a package's configure result
@@ -248,7 +251,7 @@ func (x *installed) Types() []configType {
 		// are in effect in names no target scope for config check to hold.
 		target := e.Ingress && e.IngressScope != protocol.IngressScopeInEffect
 		out = append(out, configType{Kind: protocol.ValidateExtension, Type: e.Type, Ingress: target, Validate: x.validator(protocol.ValidateExtension, e.Type),
-			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), References: x.references(e.Type), Operations: x.entryOperations(e), Unasked: !x.asked(), Sources: x.entrySources(e), Sandbox: e.Sandbox, Verbatim: verbatim(e.Fields)})
+			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), References: x.references(e.Type), Operations: x.entryOperations(e), Unasked: !x.asked(), Sources: x.entrySources(e), Sandbox: e.Sandbox, Verbatim: verbatim(e.Fields), Connection: e.Connection})
 	}
 	for _, r := range p.Routes {
 		if r.Config || r.Binding {

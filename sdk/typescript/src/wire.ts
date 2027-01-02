@@ -3608,6 +3608,8 @@ export const ExtensionDecl = t.object(
     ingress: t.optional(t.boolean()),
     // It says which sources an entry declares before it is configured (validate kind sources).
     sources: t.optional(t.boolean()),
+    // The connection type every entry of the type needs.
+    connection: t.optional(t.string()),
     // The config fields whose values the extension can list (choice.list).
     choices: t.optional(t.array(t.string())),
   },

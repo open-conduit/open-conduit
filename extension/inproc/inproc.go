@@ -79,6 +79,9 @@ type ConfigType struct {
 	// registers, and warns about a prefix or a kind that matches nothing
 	// (config.ExtensionType.References).
 	References func(config json.RawMessage) []extension.ConfigReference
+	// Connection, for an entry type only, is the connection type its entries
+	// can do nothing without (protocol.ExtensionDecl.Connection).
+	Connection string
 	// Sources, for an ingress entry type only, are the sources the
 	// extension would register for an entry (Ingester.Sources), told from
 	// the entry alone: it may belong to a config nobody has applied, so this

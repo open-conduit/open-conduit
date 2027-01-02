@@ -353,6 +353,8 @@ export type ChoicesFn<C> = (
 ) => ChoiceListResult | Promise<ChoiceListResult>;
 
 export interface EntryTypeSpec<S extends Type<unknown>> {
+  /** The connection type every entry needs: config check refuses one without it. */
+  connection?: string;
   /** The entry's config schema. A config it refuses is invalid before the daemon applies it. */
   config: S;
   /**
@@ -459,6 +461,8 @@ export interface SourceAddress {
 }
 
 export interface IngressTypeSpec<S extends Type<unknown>, D> {
+  /** The connection type every entry needs: config check refuses one without it. */
+  connection?: string;
   /** The entry's config schema, as for entryType. */
   config: S;
   /** Checks the schema can't express, as for entryType. */
@@ -1080,6 +1084,8 @@ export class Extension {
   readonly #checks = new Map<string, CheckFn>();
   readonly #tasks = new Map<string, TaskFn>();
   readonly #entryTypes = new Map<string, EntryType>();
+  /** The connection type an entry of each type needs, if any. */
+  readonly #entryConnections = new Map<string, string | undefined>();
   readonly #routes = new Map<string, RouteHandler>();
   readonly #triggers = new Map<string, (inputs: Event[]) => number>();
   readonly #secrets = new Map<string, SecretSchemeSpec>();
@@ -1269,6 +1275,7 @@ export class Extension {
     type: string,
     spec: EntryTypeSpec<S>,
   ): this {
+    this.#entryConnections.set(type, spec.connection);
     return this.#entryType(
       type,
       spec.config,
@@ -1296,6 +1303,7 @@ export class Extension {
     const name = this.manifest.name;
     if (spec.addresses !== undefined && spec.webhook === undefined)
       throw new Error(`sdk: ${type}: addresses needs webhook`);
+    this.#entryConnections.set(type, spec.connection);
     const families = spec.families.map((f) => ({
       type: f.type,
       re_derivable: f.re_derivable,
@@ -1412,8 +1420,10 @@ export class Extension {
           : undefined,
     });
     const fields = Object.keys(choices);
+    const connection = this.#entryConnections.get(type);
     (this.manifest.provides.extensions ??= []).push({
       type,
+      ...(connection === undefined ? {} : { connection }),
       ...(ingress ? { ingress: true } : {}),
       ...(namespaces ? { sources: true } : {}),
       ...(fields.length > 0 ? { choices: fields } : {}),

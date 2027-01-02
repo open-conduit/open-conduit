@@ -3,6 +3,7 @@ package integration_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -213,7 +214,17 @@ func diagnose(t *testing.T, file, list string, value any) []config.Diagnostic {
 		scope[strings.TrimPrefix(list, "scopes/0/")] = value
 	}
 	if list != "connections" {
-		scope["authorization"].(map[string]any)["connections"] = []any{}
+		connections, granted := []any{}, []any{}
+		if items, ok := value.([]any); ok {
+			for _, item := range items {
+				entry, _ := item.(map[string]any)
+				if id, ok := entry["connection"].(string); ok && !slices.Contains(granted, any(id)) {
+					connections, granted = append(connections, map[string]any{"id": id, "type": entry["type"], "config": map[string]any{}}), append(granted, id)
+				}
+			}
+		}
+		doc["connections"] = connections
+		scope["authorization"].(map[string]any)["connections"] = granted
 	}
 	data, err := json.Marshal(doc)
 	if err != nil {

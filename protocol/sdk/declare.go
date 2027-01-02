@@ -512,6 +512,18 @@ func (e *Extension) IngressType(extType string, lookup func(name string) (extens
 	return e
 }
 
+// EntryConnection marks an extension type declared before this call as one whose
+// every entry needs a connection of connType
+// (protocol.ExtensionDecl.Connection). The host refuses an entry without one.
+func (e *Extension) EntryConnection(extType, connType string) *Extension {
+	for i := range e.Manifest.Provides.Extensions {
+		if d := &e.Manifest.Provides.Extensions[i]; d.Type == extType {
+			d.Connection = connType
+		}
+	}
+	return e
+}
+
 // EntrySourcesFunc are the sources Configure would declare for an entry. The
 // entry may belong to a config nobody has applied, so it must start, store,
 // reach and change nothing: read the entry alone, ideally with the function
