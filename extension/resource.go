@@ -403,7 +403,7 @@ const (
 	LossUncommitted = "uncommitted" // changes that were never committed
 	LossUnpushed    = "unpushed"    // commits no other copy has
 	LossUnreadable  = "unreadable"  // the provider couldn't read what was there
-	LossUnchecked   = "unchecked"   // it went before the provider could look
+	LossUnchecked   = "unchecked"   // it went before the provider could look; Summary says why
 )
 
 // ResourceLoss is work that went with a resource's site (ErrSiteGone)

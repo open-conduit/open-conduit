@@ -225,11 +225,12 @@ func (l *lease) lost() (reason, summary string) {
 	c := l.Checked
 	switch {
 	case c == nil:
-		why := ""
-		if l.CheckFailed != "" {
-			why = " (" + l.CheckFailed + ")"
+		why := l.CheckFailed
+		if why == "" {
+			// No look failed: the first one found the machine gone.
+			why = "the machine had already gone when the clone was first looked at"
 		}
-		return extension.LossUnchecked, "the clone on " + where + " before it could be checked" + why + ": anything not pushed is lost"
+		return extension.LossUnchecked, "the clone on " + where + " before it could be checked (" + why + "): anything not pushed is lost"
 	case c.Kept == "":
 		return "", ""
 	case c.Kept == keptUnreadable:

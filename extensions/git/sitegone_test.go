@@ -126,7 +126,7 @@ func TestSiteGoneBeforeTheWorkMoves(t *testing.T) {
 	f.set("x1", extension.ResourceOwnerStatus{Known: true})
 	f.set("x2", extension.ResourceOwnerStatus{Known: true})
 	report := f.pass(t)
-	if len(report.Lost) != 1 || report.Lost[0].Reason != extension.LossUnchecked || report.Lost[0].Owner.ExecutionID != "x1" || len(report.Attention) != 0 || report.Active != 1 {
+	if len(report.Lost) != 1 || report.Lost[0].Reason != extension.LossUnchecked || !strings.Contains(report.Lost[0].Summary, "(the machine had already gone when") || report.Lost[0].Owner.ExecutionID != "x1" || len(report.Attention) != 0 || report.Active != 1 {
 		t.Fatalf("report %+v", report)
 	}
 }
