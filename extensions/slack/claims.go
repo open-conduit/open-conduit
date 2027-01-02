@@ -27,25 +27,79 @@ type claimRecord struct {
 	Channel   string    `json:"channel"`
 	Thread    string    `json:"thread_ts,omitempty"`
 	At        time.Time `json:"at"`
-	// LastReply is when the latest reply marked by unknown Work was posted
-	// in a marked thread, of those seen so far. A record made before it was
-	// kept has none.
-	LastReply time.Time `json:"last_reply_at,omitzero"`
+	// ForeignReplies are a marked thread's, of those seen so far.
+	ForeignReplies
 }
 
-// Marks are, by the Work their markers name, when a thread's latest reply
-// marked by it was posted.
-type Marks map[string]time.Time
+// Replies are when the latest of some of a thread's marked replies were posted.
+type Replies struct {
+	// Last is the latest's, whichever app posted it.
+	Last time.Time `json:"last_reply_at,omitzero"`
+	// Own is the latest's of those by the entry's own app, zero for none. It is
+	// never after Last.
+	Own time.Time `json:"last_own_reply_at,omitzero"`
+}
 
-// add counts msg among the replies, if it has a marker that names Work.
-func (m Marks) add(msg Message) {
+// latest is, for each of Replies' times, the later of r's and o's.
+func (r Replies) latest(o Replies) Replies {
+	if o.Last.After(r.Last) {
+		r.Last = o.Last
+	}
+	if o.Own.After(r.Own) {
+		r.Own = o.Own
+	}
+	return r
+}
+
+// ForeignReplies are a thread's replies marked by Work this daemon has no
+// record of.
+type ForeignReplies struct {
+	Replies
+	// App is the bot user whose replies Own counts. A record made before Own
+	// was kept has none, and one made before the entry's app was replaced has
+	// the old app's: neither says which replies are the entry's app's. One
+	// made before Last was kept has no time at all.
+	App string `json:"app,omitempty"`
+}
+
+// merge is r brought up to date with next, a later reading of the thread. The
+// times only move later. When the two count different apps' replies as Own,
+// next's stand, provided it reaches the latest reply r knows of: a reading
+// that stops short of it can't say whose that one was.
+func (r ForeignReplies) merge(next ForeignReplies) ForeignReplies {
+	switch {
+	case r.App == next.App:
+		r.Replies = r.latest(next.Replies)
+	case !next.Last.Before(r.Last):
+		r = next
+	}
+	return r
+}
+
+func (r ForeignReplies) equal(o ForeignReplies) bool {
+	return r.App == o.App && r.Last.Equal(o.Last) && r.Own.Equal(o.Own)
+}
+
+// Marks are, by the Work their markers name, when a thread's latest replies
+// marked by it were posted.
+type Marks map[string]Replies
+
+// add counts msg among the replies, if it has a marker that names Work. own
+// reports whether the entry's own app posted it.
+func (m Marks) add(msg Message, own func(Message) bool) {
 	a := markerOf(msg.Metadata)
 	if a == nil || a.Work == "" {
 		return
 	}
-	if at, ok := TSTime(msg.TS); ok && at.After(m[a.Work]) {
-		m[a.Work] = at
+	at, ok := TSTime(msg.TS)
+	if !ok {
+		return
 	}
+	r := Replies{Last: at}
+	if own(msg) {
+		r.Own = at
+	}
+	m[a.Work] = m[a.Work].latest(r)
 }
 
 // DirectStart stands for every direct message with the app in an entry's
@@ -87,14 +141,14 @@ func foreignKey(namespace, channel, thread string) string {
 // StartBook is what the route reads to decide whether an entry may claim
 // a thread no Work owns: the channel's recorded start point and whether
 // the thread holds replies marked by Work this daemon has no record of, with
-// when the latest of those was posted (zero when the record doesn't say).
+// when the latest of those were posted.
 // The extension records both durably before any Event they bear on is
 // accepted. A start point never moves and a latest reply only moves later, so
 // under the same config a route evaluated again claims no thread it refused
 // for a reply posted since the earlier daemon stopped.
 type StartBook interface {
 	StartPoint(namespace, channel string) (time.Time, bool)
-	Foreign(namespace, channel, thread string) (last time.Time, ok bool)
+	Foreign(namespace, channel, thread string) (ForeignReplies, bool)
 }
 
 // Book is the extension's in-memory copy of its claim records, loaded at
@@ -103,14 +157,14 @@ type StartBook interface {
 type Book struct {
 	mu      sync.RWMutex
 	starts  map[string]time.Time
-	foreign map[string]time.Time // by thread, its latest such reply
+	foreign map[string]ForeignReplies // by thread
 }
 
 var _ StartBook = (*Book)(nil)
 
 // NewBook returns an empty book.
 func NewBook() *Book {
-	return &Book{starts: map[string]time.Time{}, foreign: map[string]time.Time{}}
+	return &Book{starts: map[string]time.Time{}, foreign: map[string]ForeignReplies{}}
 }
 
 // StartPoint is the time the channel was first registered for the entry.
@@ -125,30 +179,30 @@ func (b *Book) StartPoint(namespace, channel string) (time.Time, bool) {
 }
 
 // Foreign reports whether the thread was found with replies marked by
-// Work this daemon has no record of, and when the latest was posted.
-func (b *Book) Foreign(namespace, channel, thread string) (last time.Time, ok bool) {
+// Work this daemon has no record of, and when the latest were posted.
+func (b *Book) Foreign(namespace, channel, thread string) (ForeignReplies, bool) {
 	if b == nil {
-		return time.Time{}, false
+		return ForeignReplies{}, false
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	last, ok = b.foreign[foreignKey(namespace, channel, thread)]
-	return last, ok
+	r, ok := b.foreign[foreignKey(namespace, channel, thread)]
+	return r, ok
 }
 
 // ForeignThreads are the threads of the entry's channel so marked, each with
-// when its latest such reply was posted.
-func (b *Book) ForeignThreads(namespace, channel string) map[string]time.Time {
-	out := map[string]time.Time{}
+// when its latest such replies were posted.
+func (b *Book) ForeignThreads(namespace, channel string) map[string]ForeignReplies {
+	out := map[string]ForeignReplies{}
 	if b == nil {
 		return out
 	}
 	prefix := foreignPrefix(namespace) + channel + "/"
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	for k, last := range b.foreign {
+	for k, r := range b.foreign {
 		if thread, ok := strings.CutPrefix(k, prefix); ok {
-			out[thread] = last
+			out[thread] = r
 		}
 	}
 	return out
@@ -179,7 +233,7 @@ func (b *Book) ForeignChannels(namespace string) []string {
 // foreign. The caller puts them in the book once tx has committed (Load).
 type Registration struct {
 	starts  map[string]time.Time
-	foreign map[string]time.Time
+	foreign map[string]ForeignReplies
 }
 
 // Register records, once, the start point of each of the entry's channels
@@ -231,13 +285,13 @@ func Register(tx storage.Tx, namespace string, channels []string, refused map[st
 	if err != nil {
 		return Registration{}, err
 	}
-	r := Registration{starts: starts, foreign: map[string]time.Time{}}
+	r := Registration{starts: starts, foreign: map[string]ForeignReplies{}}
 	for _, e := range entries {
 		var rec claimRecord
 		if json.Unmarshal(e.Value, &rec) != nil {
 			return Registration{}, storage.ErrInvalid
 		}
-		r.foreign[e.Key] = rec.LastReply
+		r.foreign[e.Key] = rec.ForeignReplies
 	}
 	return r, nil
 }
@@ -249,17 +303,18 @@ func (b *Book) Load(r Registration) {
 	for k, t := range r.starts {
 		b.starts[k] = t
 	}
-	for k, last := range r.foreign {
-		b.markLocked(k, last)
+	for k, foreign := range r.foreign {
+		b.markLocked(k, foreign)
 	}
 }
 
-// markLocked puts a marked thread in the book. Its latest reply only moves
-// later: another call may have put a later one there first.
-func (b *Book) markLocked(key string, last time.Time) {
-	if was, ok := b.foreign[key]; !ok || last.After(was) {
-		b.foreign[key] = last
+// markLocked puts a marked thread in the book, merged with what another call
+// may have put there first.
+func (b *Book) markLocked(key string, r ForeignReplies) {
+	if was, ok := b.foreign[key]; ok {
+		r = was.merge(r)
 	}
+	b.foreign[key] = r
 }
 
 // earliestWork is when the earliest Work holding a thread of the channel (or,
@@ -289,24 +344,24 @@ func earliestWork(tx storage.Tx, namespace, channel string) (at time.Time, ok bo
 }
 
 // MarkForeign records threads found with replies marked by Work this
-// daemon has no record of, each with when the latest was posted. One recorded
-// before keeps when it was found, and its latest reply only moves later. The
-// caller puts them in the book once tx has committed (Remember).
-func MarkForeign(tx storage.Tx, namespace, channel string, threads map[string]time.Time, now time.Time) error {
-	for t, last := range threads {
+// daemon has no record of, each with when the latest were posted. One recorded
+// before keeps when it was found, and its replies are merged. The caller puts
+// them in the book once tx has committed (Remember).
+func MarkForeign(tx storage.Tx, namespace, channel string, threads map[string]ForeignReplies, now time.Time) error {
+	for t, r := range threads {
 		key := foreignKey(namespace, channel, t)
 		rec := claimRecord{Namespace: namespace, Channel: channel, Thread: t, At: now.UTC()}
 		if raw, err := tx.Get(ClaimNamespace, key); err == nil {
 			if json.Unmarshal(raw, &rec) != nil {
 				return storage.ErrInvalid
 			}
-			if !last.After(rec.LastReply) {
+			if r = rec.merge(r); r.equal(rec.ForeignReplies) {
 				continue
 			}
 		} else if !errors.Is(err, storage.ErrNotFound) {
 			return err
 		}
-		rec.LastReply = last.UTC()
+		rec.ForeignReplies = r
 		data, err := json.Marshal(rec)
 		if err != nil {
 			return err
@@ -319,11 +374,11 @@ func MarkForeign(tx storage.Tx, namespace, channel string, threads map[string]ti
 }
 
 // Remember puts committed foreign threads in the book.
-func (b *Book) Remember(namespace, channel string, threads map[string]time.Time) {
+func (b *Book) Remember(namespace, channel string, threads map[string]ForeignReplies) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for t, last := range threads {
-		b.markLocked(foreignKey(namespace, channel, t), last)
+	for t, r := range threads {
+		b.markLocked(foreignKey(namespace, channel, t), r)
 	}
 }
 
@@ -359,14 +414,44 @@ func (s Settings) covers(last time.Time) bool {
 	return !last.IsZero() && last.Before(s.EarlierStopped)
 }
 
-// foreignRefusal says why a message written at ts may not claim a thread
-// whose latest reply by Work this daemon has no record of was posted at last
-// ("" when it may). A message from before the earlier daemon stopped was
-// written to that one, and would be answered late.
-func (s Settings) foreignRefusal(last time.Time, ts string) string {
+// tellsOwn reports whether r says which of the replies the entry's own app
+// posted.
+func (s Settings) tellsOwn(r ForeignReplies) bool { return r.App == s.BotUser }
+
+// against is when the latest of a thread's replies r was posted, of those that
+// count against a message claiming it; ok is false when none does.
+//
+// A message that mentions the app is for it alone, so only the app's own
+// replies show that another daemon answers there. One that mentions nobody
+// could have been answered by whichever app replied, and after a move to a new
+// daemon with a new app it was: every reply counts. So does every reply while
+// the record doesn't say whose they are.
+func (s Settings) against(r ForeignReplies, mention bool) (last time.Time, ok bool) {
+	if mention && s.tellsOwn(r) {
+		return r.Own, !r.Own.IsZero()
+	}
+	return r.Last, true
+}
+
+// keeps reports whether a thread's replies r keep it from being claimed by the
+// messages the entry starts conversations for, as things stand.
+func (s Settings) keeps(r ForeignReplies) bool {
+	last, ok := s.against(r, s.Start == StartMention)
+	return ok && !s.covers(last)
+}
+
+// foreignRefusal says why message p may not claim a thread with replies r by
+// Work this daemon has no record of ("" when it may). A message from before
+// the earlier daemon stopped was written to that one, and would be answered
+// late.
+func (s Settings) foreignRefusal(r ForeignReplies, p MessagePayload) string {
+	last, counts := s.against(r, s.mentioned(p))
+	if !counts {
+		return ""
+	}
 	const marked = "the thread has replies marked by Work this daemon has no record of: "
 	stopped := "earlier_daemon_stopped_at (" + s.EarlierStopped.Format(time.RFC3339Nano) + ")"
-	written, ok := TSTime(ts)
+	written, ok := TSTime(p.TS)
 	switch {
 	case s.EarlierStopped.IsZero():
 		return marked + "a daemon whose state was not moved here owned it (if that daemon has stopped for good, set the entry's earlier_daemon_stopped_at to when it did)"
@@ -380,7 +465,7 @@ func (s Settings) foreignRefusal(last time.Time, ts string) string {
 	return ""
 }
 
-// claimRefusal says why a message written at ts may not claim the thread
+// claimRefusal says why message p may not claim the thread
 // for the entry ("" when it may): the thread holds replies marked by Work
 // this daemon has no record of (foreignRefusal), or it began before the
 // channel's start point. note qualifies a claim
@@ -390,10 +475,10 @@ func (s Settings) foreignRefusal(last time.Time, ts string) string {
 // anything, so no real Event of the channel reaches the route without one
 // (an entry that cannot record its start points never registers its
 // source), and the trace answers for a thread begun after registration.
-func (s Settings) claimRefusal(book StartBook, channel, thread, ts string) (refusal, note string) {
+func (s Settings) claimRefusal(book StartBook, channel, thread string, p MessagePayload) (refusal, note string) {
 	if book != nil {
-		if last, ok := book.Foreign(s.Namespace, channel, thread); ok {
-			if refusal := s.foreignRefusal(last, ts); refusal != "" {
+		if r, ok := book.Foreign(s.Namespace, channel, thread); ok {
+			if refusal := s.foreignRefusal(r, p); refusal != "" {
 				return refusal, ""
 			}
 		}

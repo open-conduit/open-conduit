@@ -256,7 +256,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		if !s.Starts(e, p) {
 			return extension.Skip(s.startRefusal(e, p)), nil
 		}
-		refusal, note := s.claimRefusal(r.Book, channel, thread, p.TS)
+		refusal, note := s.claimRefusal(r.Book, channel, thread, p)
 		if refusal != "" {
 			return extension.Skip(refusal), nil
 		}

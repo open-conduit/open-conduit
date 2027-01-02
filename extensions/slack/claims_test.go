@@ -103,10 +103,15 @@ func TestRouteClaimsOnlyThreadsFromTheStartPoint(t *testing.T) {
 	if d := try(r, since, mention(old.Add(-2*time.Hour), old.Add(-2*time.Hour)), nil); d.Match {
 		t.Fatalf("a thread before the configured start point was claimed: %+v", d)
 	}
-	book.Remember(ns, chanA, map[string]time.Time{slack.TS(fresh): fresh.Add(time.Second)})
+	book.Remember(ns, chanA, map[string]slack.ForeignReplies{slack.TS(fresh): byApp(fresh.Add(time.Second))})
 	if d := try(r, all, mention(fresh, fresh), nil); d.Match || !strings.Contains(d.Reason, "marked") {
 		t.Fatalf("a thread with replies marked by unknown Work was claimed: %+v", d)
 	}
+}
+
+// byApp are replies by unknown Work, the latest at last, by the entry's own app.
+func byApp(last time.Time) slack.ForeignReplies {
+	return slack.ForeignReplies{Replies: slack.Replies{Last: last, Own: last}, App: botUser}
 }
 
 func TestEarlierDaemonStoppedAtParses(t *testing.T) {
@@ -134,25 +139,26 @@ func TestRouteClaimsAnEarlierDaemonsThreadOnceItHasStopped(t *testing.T) {
 	thread := stopped.Add(-3 * time.Hour)
 	const set = `,"earlier_daemon_stopped_at":"2026-12-01T09:00:00Z"`
 	for name, tc := range map[string]struct {
-		extra         string
-		last, written time.Time
-		refusal       string // "" when claimed
+		extra   string
+		replies slack.ForeignReplies
+		written time.Time
+		refusal string // "" when claimed
 	}{
-		"stopped since the reply":        {`,"claim_from":"all"` + set, stopped.Add(-time.Hour), stopped.Add(time.Hour), ""},
-		"not said to have stopped":       {`,"claim_from":"all"`, stopped.Add(-time.Hour), stopped.Add(time.Hour), "set the entry's earlier_daemon_stopped_at"},
-		"replied since":                  {`,"claim_from":"all"` + set, stopped.Add(time.Minute), stopped.Add(time.Hour), "another daemon may still run"},
-		"replied at that very time":      {`,"claim_from":"all"` + set, stopped, stopped.Add(time.Hour), "another daemon may still run"},
-		"asked before it stopped":        {`,"claim_from":"all"` + set, stopped.Add(-time.Hour), stopped.Add(-time.Minute), "written before earlier_daemon_stopped_at"},
-		"asked at that very time":        {`,"claim_from":"all"` + set, stopped.Add(-time.Hour), stopped, "written before earlier_daemon_stopped_at"},
-		"replied nobody recorded when":   {`,"claim_from":"all"` + set, time.Time{}, stopped.Add(time.Hour), "earlier_daemon_stopped_at"},
-		"begun before the start point":   {set, stopped.Add(-time.Hour), stopped.Add(time.Hour), "claim_from registration"},
-		"begun before a time it gives":   {`,"claim_from":"2026-12-01T08:00:00Z"` + set, stopped.Add(-time.Hour), stopped.Add(time.Hour), "claim_from 2026-12-01T08:00:00Z"},
-		"begun since the time it claims": {`,"claim_from":"2026-12-01T05:00:00Z"` + set, stopped.Add(-time.Hour), stopped.Add(time.Hour), ""},
+		"stopped since the reply":        {`,"claim_from":"all"` + set, byApp(stopped.Add(-time.Hour)), stopped.Add(time.Hour), ""},
+		"not said to have stopped":       {`,"claim_from":"all"`, byApp(stopped.Add(-time.Hour)), stopped.Add(time.Hour), "set the entry's earlier_daemon_stopped_at"},
+		"replied since":                  {`,"claim_from":"all"` + set, byApp(stopped.Add(time.Minute)), stopped.Add(time.Hour), "another daemon may still run"},
+		"replied at that very time":      {`,"claim_from":"all"` + set, byApp(stopped), stopped.Add(time.Hour), "another daemon may still run"},
+		"asked before it stopped":        {`,"claim_from":"all"` + set, byApp(stopped.Add(-time.Hour)), stopped.Add(-time.Minute), "written before earlier_daemon_stopped_at"},
+		"asked at that very time":        {`,"claim_from":"all"` + set, byApp(stopped.Add(-time.Hour)), stopped, "written before earlier_daemon_stopped_at"},
+		"replied nobody recorded when":   {`,"claim_from":"all"` + set, slack.ForeignReplies{}, stopped.Add(time.Hour), "earlier_daemon_stopped_at"},
+		"begun before the start point":   {set, byApp(stopped.Add(-time.Hour)), stopped.Add(time.Hour), "claim_from registration"},
+		"begun before a time it gives":   {`,"claim_from":"2026-12-01T08:00:00Z"` + set, byApp(stopped.Add(-time.Hour)), stopped.Add(time.Hour), "claim_from 2026-12-01T08:00:00Z"},
+		"begun since the time it claims": {`,"claim_from":"2026-12-01T05:00:00Z"` + set, byApp(stopped.Add(-time.Hour)), stopped.Add(time.Hour), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			book := slack.NewBook()
 			book.SetStart(ns, chanA, stopped.Add(10*time.Minute))
-			book.Remember(ns, chanA, map[string]time.Time{slack.TS(thread): tc.last})
+			book.Remember(ns, chanA, map[string]slack.ForeignReplies{slack.TS(thread): tc.replies})
 			e := event(t, slack.TypeMessageHuman, slack.MessagePayload{TS: slack.TS(tc.written), Thread: slack.TS(thread), User: alice, Text: "<@" + botUser + "> still there?", Mentions: []string{botUser}}, tc.written.Add(time.Second))
 			d, err := slack.Route{Book: book}.Match(context.Background(), extension.RouteInput{Event: e, Scope: scopeWith(t, `,"start":"mention"`+tc.extra)})
 			if err != nil {
@@ -183,20 +189,22 @@ func TestPushReadsAThreadBeforeItIsClaimed(t *testing.T) {
 		err   error
 	}
 	budget := time.Duration(0) // the default
-	push := func(t *testing.T, extra string, last time.Time, recorded, owned bool, text string, at time.Time, before func(*fixture, string)) result {
+	push := func(t *testing.T, extra string, last slack.ForeignReplies, recorded, owned bool, text string, at time.Time, before func(*fixture, string)) result {
 		t.Helper()
 		var got result
 		var log bytes.Buffer
 		f := newFixture(t, extra, slack.IngressOptions{PushBudget: budget, Log: slog.New(slog.NewTextHandler(&log, nil)),
-			Recorded: func(string, string) (time.Time, bool) { return last, recorded },
+			Recorded: func(string, string) (slack.ForeignReplies, bool) { return last, recorded },
 			Unowned: func(_ context.Context, _ string, threads []string) (map[string]bool, error) {
 				return map[string]bool{threads[0]: !owned}, nil
 			},
-			Foreign: func(_ context.Context, _ string, marked map[string]slack.Marks) ([]string, error) {
-				for _, marks := range marked {
+			Foreign: func(_ context.Context, _ string, marked map[string]slack.Marks) (map[string]slack.ForeignReplies, error) {
+				out := map[string]slack.ForeignReplies{}
+				for t, marks := range marked {
 					got.marks = marks
+					out[t] = foreignIn(marks)
 				}
-				return slices.Collect(maps.Keys(marked)), nil
+				return out, nil
 			},
 		})
 		f.fake.SetClock(stopped.Add(-2 * time.Hour))
@@ -219,9 +227,10 @@ func TestPushReadsAThreadBeforeItIsClaimed(t *testing.T) {
 		got.reads, got.names = f.fake.Calls("conversations.replies"), f.fake.Calls("users.info")
 		return got
 	}
+	none := slack.ForeignReplies{} // or a record from before it kept times
 	mention, since := "<@"+botUser+"> still there?", stopped.Add(time.Hour)
-	for name, last := range map[string]time.Time{"a time it knows": replied, "no time": {}} {
-		if got := push(t, set, last, true, false, mention, since, nil); got.err != nil || got.reads != 1 || got.names != 1 || !got.marks["w-gone"].Equal(replied) {
+	for name, last := range map[string]slack.ForeignReplies{"a time it knows": byApp(replied), "no time": {}, "no app": {Replies: slack.Replies{Last: replied}}} {
+		if got := push(t, set, last, true, false, mention, since, nil); got.err != nil || got.reads != 1 || got.names != 1 || !got.marks["w-gone"].Own.Equal(replied) {
 			t.Fatalf("recorded with %s: %+v, want the reply at %v read once", name, got, replied)
 		}
 	}
@@ -229,7 +238,7 @@ func TestPushReadsAThreadBeforeItIsClaimed(t *testing.T) {
 	const unset = `,"start":"mention"`
 	for name, extra := range map[string]string{"without the setting": unset, "with it": set} {
 		for when, at := range map[string]time.Time{"since": since, "before it stopped": stopped.Add(-time.Minute)} {
-			if got := push(t, extra, time.Time{}, false, false, mention, at, nil); got.err != nil || got.reads != 1 || got.taken != 1 || !got.marks["w-gone"].Equal(replied) || got.log != "" {
+			if got := push(t, extra, none, false, false, mention, at, nil); got.err != nil || got.reads != 1 || got.taken != 1 || !got.marks["w-gone"].Own.Equal(replied) || got.log != "" {
 				t.Fatalf("not recorded, %s, asked %s: %+v, want the reply at %v read once", name, when, got, replied)
 			}
 		}
@@ -238,19 +247,19 @@ func TestPushReadsAThreadBeforeItIsClaimed(t *testing.T) {
 		f.fake.SetClock(stopped.Add(time.Minute - time.Second))
 		f.fake.AppReply(chanA, root, botUser, "B0APP", "me again", slack.Marker("w-running", "x", "i2"))
 	}
-	if got := push(t, set, replied, true, false, mention, since, another); got.err != nil || !got.marks["w-running"].Equal(stopped.Add(time.Minute)) {
+	if got := push(t, set, byApp(replied), true, false, mention, since, another); got.err != nil || !got.marks["w-running"].Own.Equal(stopped.Add(time.Minute)) {
 		t.Fatalf("another daemon's reply since the record: %+v", got)
 	}
 	// Nothing is read for a message that couldn't claim the thread, whatever
 	// was posted in it.
 	for name, got := range map[string]result{
-		"without the setting":     push(t, unset, replied, true, false, mention, since, nil),
-		"claimed already":         push(t, set, replied, true, true, mention, since, nil),
-		"claimed, not recorded":   push(t, unset, time.Time{}, false, true, mention, since, nil),
-		"known to be replied in":  push(t, set, stopped.Add(time.Second), true, false, mention, since, nil),
-		"not asking":              push(t, set, replied, true, false, "thanks all", since, nil),
-		"not asking or recorded":  push(t, unset, time.Time{}, false, false, "thanks all", since, nil),
-		"written to the last one": push(t, set, time.Time{}, true, false, mention, stopped.Add(-time.Minute), nil),
+		"without the setting":     push(t, unset, byApp(replied), true, false, mention, since, nil),
+		"claimed already":         push(t, set, byApp(replied), true, true, mention, since, nil),
+		"claimed, not recorded":   push(t, unset, none, false, true, mention, since, nil),
+		"known to be replied in":  push(t, set, byApp(stopped.Add(time.Second)), true, false, mention, since, nil),
+		"not asking":              push(t, set, byApp(replied), true, false, "thanks all", since, nil),
+		"not asking or recorded":  push(t, unset, none, false, false, "thanks all", since, nil),
+		"written to the last one": push(t, set, byApp(replied), true, false, mention, stopped.Add(-time.Minute), nil),
 	} {
 		if got.err != nil || got.reads != 0 || got.marks != nil {
 			t.Errorf("%s: %+v, want nothing read", name, got)
@@ -261,41 +270,41 @@ func TestPushReadsAThreadBeforeItIsClaimed(t *testing.T) {
 	// is passed on, and so is one in a thread Slack won't return.
 	limited := func(f *fixture, _ string) { f.fake.RateLimit("conversations.replies", 30, 1) }
 	var limit *slack.RateLimitError
-	if got := push(t, set, time.Time{}, true, false, mention, since, limited); !errors.As(got.err, &limit) {
+	if got := push(t, set, none, true, false, mention, since, limited); !errors.As(got.err, &limit) {
 		t.Errorf("rate limited with no time recorded: %+v, want the delivery refused", got)
 	}
-	if got := push(t, set, replied, true, false, mention, since, limited); got.err != nil {
+	if got := push(t, set, byApp(replied), true, false, mention, since, limited); got.err != nil {
 		t.Errorf("rate limited with a time recorded: %v", got.err)
 	}
 	// So is one in a thread nothing is recorded of, which is most often between
 	// people, and the log says so.
 	const unknown = "without knowing whether another daemon replied"
-	if got := push(t, unset, time.Time{}, false, false, mention, since, limited); got.err != nil || got.taken != 1 || !strings.Contains(got.log, unknown) || !strings.Contains(got.log, "code=rate_limited") {
+	if got := push(t, unset, none, false, false, mention, since, limited); got.err != nil || got.taken != 1 || !strings.Contains(got.log, unknown) || !strings.Contains(got.log, "code=rate_limited") {
 		t.Errorf("rate limited with nothing recorded: %+v, want it passed on and logged", got)
 	}
 	// The part Slack did return counts, but doesn't date the latest reply.
 	part := func(f *fixture, _ string) { f.fake.OnePage("conversations.replies", 2) }
-	if got := push(t, unset, time.Time{}, false, false, mention, since, part); got.err != nil || got.reads != 2 || !got.marks["w-gone"].Equal(replied) || got.log != "" {
+	if got := push(t, unset, none, false, false, mention, since, part); got.err != nil || got.reads != 2 || !got.marks["w-gone"].Own.Equal(replied) || got.log != "" {
 		t.Errorf("rate limited partway with nothing recorded: %+v, want the reply at %v", got, replied)
 	}
-	if got := push(t, set, time.Time{}, true, false, mention, since, part); !errors.As(got.err, &limit) || got.marks != nil {
+	if got := push(t, set, none, true, false, mention, since, part); !errors.As(got.err, &limit) || got.marks != nil {
 		t.Errorf("rate limited partway with no time recorded: %+v, want the delivery refused", got)
 	}
 	gone := func(f *fixture, root string) { f.fake.RefuseReads(chanA, root, "thread_not_found") }
-	if got := push(t, set, time.Time{}, true, false, mention, since, gone); got.err != nil {
+	if got := push(t, set, none, true, false, mention, since, gone); got.err != nil {
 		t.Errorf("a thread Slack won't return: %v", got.err)
 	}
 	// The thread and its author's name come out of one budget, so two slow
 	// answers never add up to more than Slack waits for a push. With none
 	// left, neither is asked for, and the push does as when Slack can't answer.
 	budget = time.Nanosecond
-	if got := push(t, set, replied, true, false, mention, since, nil); got.err != nil || got.reads != 0 || got.names != 0 {
+	if got := push(t, set, byApp(replied), true, false, mention, since, nil); got.err != nil || got.reads != 0 || got.names != 0 {
 		t.Errorf("out of time with a time recorded: %+v, want it passed on with nothing asked", got)
 	}
-	if got := push(t, set, time.Time{}, true, false, mention, since, nil); !errors.Is(got.err, context.DeadlineExceeded) || got.reads != 0 {
+	if got := push(t, set, none, true, false, mention, since, nil); !errors.Is(got.err, context.DeadlineExceeded) || got.reads != 0 {
 		t.Errorf("out of time with no time recorded: %+v, want the delivery refused", got)
 	}
-	if got := push(t, unset, time.Time{}, false, false, mention, since, nil); got.err != nil || got.taken != 1 || got.reads != 0 {
+	if got := push(t, unset, none, false, false, mention, since, nil); got.err != nil || got.taken != 1 || got.reads != 0 {
 		t.Errorf("out of time with nothing recorded: %+v, want it passed on with nothing asked", got)
 	}
 }
@@ -306,13 +315,13 @@ func TestPushReadsAThreadBeforeItIsClaimed(t *testing.T) {
 func TestPushReadsAThreadForItsFirstMessageOnlyOnceChanged(t *testing.T) {
 	var found []string
 	f := newFixture(t, "", slack.IngressOptions{
-		Recorded: func(string, string) (time.Time, bool) { return time.Time{}, false },
+		Recorded: func(string, string) (slack.ForeignReplies, bool) { return slack.ForeignReplies{}, false },
 		Unowned: func(_ context.Context, _ string, threads []string) (map[string]bool, error) {
 			return map[string]bool{threads[0]: true}, nil
 		},
-		Foreign: func(_ context.Context, _ string, marked map[string]slack.Marks) ([]string, error) {
+		Foreign: func(_ context.Context, _ string, marked map[string]slack.Marks) (map[string]slack.ForeignReplies, error) {
 			found = slices.AppendSeq(found, maps.Keys(marked))
-			return found, nil
+			return nil, nil
 		},
 	})
 	root := f.fake.Post(chanA, alice, "question")
@@ -361,12 +370,14 @@ func TestReconcileFindsUnclaimedThreads(t *testing.T) {
 			}
 			return out, nil
 		},
-		Foreign: func(_ context.Context, _ string, marked map[string]slack.Marks) ([]string, error) {
+		Foreign: func(_ context.Context, _ string, marked map[string]slack.Marks) (map[string]slack.ForeignReplies, error) {
+			out := map[string]slack.ForeignReplies{}
 			for t, marks := range marked {
 				recorded = append(recorded, t)
 				works = slices.AppendSeq(works, maps.Keys(marks))
+				out[t] = foreignIn(marks)
 			}
-			return recorded, nil
+			return out, nil
 		},
 	}
 	o.ActiveThreads = func(context.Context) (map[string][]string, error) { return nil, nil }
@@ -400,6 +411,20 @@ func TestReconcileFindsUnclaimedThreads(t *testing.T) {
 			t.Fatalf("asked about thread %s, which neither asks for a conversation nor holds marked replies", a)
 		}
 	}
+}
+
+// foreignIn is what is recorded of a thread with marks, all by unknown Work.
+func foreignIn(marks slack.Marks) slack.ForeignReplies {
+	r := slack.ForeignReplies{App: botUser}
+	for _, m := range marks {
+		if m.Last.After(r.Last) {
+			r.Last = m.Last
+		}
+		if m.Own.After(r.Own) {
+			r.Own = m.Own
+		}
+	}
+	return r
 }
 
 func contains(list []string, s string) bool {
@@ -524,7 +549,7 @@ func TestStartPointsAreRecordedOnce(t *testing.T) {
 	}
 	posted := first.Add(-time.Hour)
 	for _, at := range []time.Time{posted, posted.Add(-time.Hour)} { // the latest stands
-		if err := slack.MarkForeign(tx, ns, chanB, map[string]time.Time{"1794597426.185892": at}, first); err != nil {
+		if err := slack.MarkForeign(tx, ns, chanB, map[string]slack.ForeignReplies{"1794597426.185892": byApp(at)}, first); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -539,7 +564,7 @@ func TestStartPointsAreRecordedOnce(t *testing.T) {
 	if at, _ := restarted.StartPoint(ns, chanB); !at.Equal(first) {
 		t.Fatalf("a restart moved the start point to %v", at)
 	}
-	if got := restarted.ForeignThreads(ns, chanB); len(got) != 2 || !got["1794597426.185892"].Equal(posted) || !got["1794597000.000001"].IsZero() {
+	if got := restarted.ForeignThreads(ns, chanB); len(got) != 2 || got["1794597426.185892"] != byApp(posted) || got["1794597000.000001"] != (slack.ForeignReplies{}) {
 		t.Fatalf("marked threads after a restart: %v, want the one's latest reply at %v and the other's unknown", got, posted)
 	}
 	if reg, err := slack.Register(tx, ns, []string{slack.DirectStart}, nil, first.Add(time.Minute)); err != nil {
