@@ -129,6 +129,25 @@ func ParseConfig(data json.RawMessage) (Config, error) {
 	return c, ce.Err()
 }
 
+// reporters are the bindings a valid entry's sources name, each once. Config
+// check refuses one the scope doesn't have: a name that is misspelt may report
+// nothing, and every item its binding meant to record is refused.
+func reporters(data json.RawMessage) []string {
+	c, err := ParseConfig(data)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, s := range c.Sources {
+		for _, r := range s.Reporters {
+			if !slices.Contains(out, r) {
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
 // ValidateExtension is the entry type's config validator.
 func ValidateExtension(config json.RawMessage, secretNames []string) error {
 	if len(secretNames) > 0 {
