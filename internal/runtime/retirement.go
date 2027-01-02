@@ -55,6 +55,9 @@ type workAttempts struct {
 	// of the latest one that is settled: every earlier one is too.
 	read    domain.Revision
 	through uint32
+	// going says the latest had not ended, which it can do without moving the
+	// revision: cancelling one that was woken leaves its Work ready.
+	going bool
 	// needs are the Events those that had ended were given.
 	needs map[domain.ID]bool
 }
@@ -80,9 +83,10 @@ func NewRetirementGuardInTx(tx storage.Tx, ended endedAttempts) (*RetirementGuar
 // renewInTx adds what the live system has come to need since the guard was
 // last read, and drops nothing, so it may keep an Event that could now go. It
 // doesn't read again the attempts that had ended, whose needs no longer
-// change: with hundreds of them, that held the writer for seconds (#1361). An
-// attempt can only have started, and ended, since then if its Work's revision
-// moved.
+// change: with hundreds of them, that held the writer for seconds (#1361). A
+// start moves the Work's revision, so Work whose attempts had all ended has
+// none to read until that moves. An end may not, so an attempt that was still
+// going is read again whatever the revision.
 func (g *RetirementGuard) renewInTx(tx storage.Tx) error {
 	works, err := tx.LiveWorks()
 	if err != nil {
@@ -93,16 +97,18 @@ func (g *RetirementGuard) renewInTx(tx storage.Tx) error {
 		of := g.ended[w.ID]
 		if of == nil {
 			of = &workAttempts{needs: map[domain.ID]bool{}}
-		} else if of.read == w.Revision {
+		} else if !of.going && of.read == w.Revision {
 			continue
 		}
 		xs, err := tx.QueryExecutions(storage.ExecutionQuery{WorkID: w.ID, Order: storage.ExecutionAttempt, After: &storage.ExecutionKey{Attempt: of.through}})
 		if err != nil {
 			return err
 		}
+		going := false
 		for i, x := range xs {
 			if !x.State.Terminal() {
-				continue // Read below, with every other still going.
+				going = true
+				continue // What it was given is read below.
 			}
 			if err = attemptNeedsInTx(tx, x, of.needs); err != nil {
 				return err
@@ -113,7 +119,7 @@ func (g *RetirementGuard) renewInTx(tx storage.Tx) error {
 				of.through = x.Attempt
 			}
 		}
-		of.read, g.ended[w.ID] = w.Revision, of
+		of.read, of.going, g.ended[w.ID] = w.Revision, going, of
 	}
 	// An attempt still going can have been given more input, or resumed.
 	running, err := tx.LiveExecutions()

@@ -206,8 +206,8 @@ func TestRetirementGuardIsBroughtUpToDate(t *testing.T) {
 	if err = g.renewInTx(attemptReads{tx, &reads, &records}); err != nil {
 		t.Fatal(err)
 	}
-	if records != 1 {
-		t.Errorf("read the records of %d attempts, want only the new one's: the rest had ended", records)
+	if records != 2 {
+		t.Errorf("read the records of %d attempts, want the one running and the new one's: the rest had ended", records)
 	}
 	if reads != 2 {
 		t.Errorf("read %d attempts, want the one running and the new one", reads)
@@ -223,7 +223,8 @@ func TestRetirementGuardIsBroughtUpToDate(t *testing.T) {
 // last read of finished attempts, so a job that has had thousands of runs costs
 // a pass the runs since the last (#1721); what they were given stays needed
 // until their Work finishes. An attempt that ended waiting is given its wake
-// later, so that is found too.
+// later, so that is found too, and one that was going is found once it has
+// ended, though its Work's revision didn't move.
 func TestRetirementGuardReadsEndedAttemptsOnce(t *testing.T) {
 	state := func(s AttemptState) []byte { return mustJSON(t, s) }
 	runs := func(n int) (xs []domain.Execution) {
@@ -275,6 +276,19 @@ func TestRetirementGuardReadsEndedAttemptsOnce(t *testing.T) {
 	tx.executions["asks"] = append(tx.executions["asks"], domain.Execution{ID: "asks/2", WorkID: "asks", Attempt: 2, State: domain.ExecutionHandoff})
 	pass(2, needed)
 	tx.works[1].Revision++
+	pass(0, needed)
+
+	// Another is parked and woken, so its Work is ready, and is cancelled
+	// before it resumes, which leaves the Work as it was.
+	tx.works[1].Revision++
+	woken := domain.Execution{ID: "asks/3", WorkID: "asks", Attempt: 3, State: domain.ExecutionParked}
+	tx.executions["asks"] = append(tx.executions["asks"], woken)
+	tx.kv[attemptNamespace][identity("asks/3")] = state(AttemptState{WakeEventID: "second-answer"})
+	needed["second-answer"] = RetireBlockedAttempt
+	pass(1, needed)
+	pass(1, needed)
+	tx.executions["asks"][2].State = domain.ExecutionCancelled
+	pass(1, needed)
 	pass(0, needed)
 
 	// Finished Work needs nothing, and nothing of it is kept.
