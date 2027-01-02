@@ -1674,6 +1674,7 @@ export class TestHost {
               : {}),
             ...(r.files?.length ? { files: r.files } : {}),
             ...(r.version ? { version: r.version } : {}),
+            ...(r.readOnly ? { read_only: true } : {}),
             call: stepCall,
             ...(siteCall
               ? {
@@ -2172,6 +2173,7 @@ export class TestHost {
     owner: ResourceOwner;
     connection?: string;
     binding?: string;
+    operations?: string[];
     filesDir?: string;
   }): Promise<RunLayer> {
     if (!this.#ext.manifest.provides.run_environment) return {};
@@ -2182,6 +2184,7 @@ export class TestHost {
         owner: r.owner,
         ...(r.connection ? { connection: r.connection } : {}),
         ...(r.binding ? { binding: r.binding } : {}),
+        ...(r.operations?.length ? { operations: r.operations } : {}),
         ...(r.filesDir ? { files_dir: r.filesDir } : {}),
       }),
     );
@@ -3919,6 +3922,8 @@ export interface TestResourceProvider {
       status?: TestStatusFn;
       /** The version to make the resource at, by the provider's naming. */
       version?: string;
+      /** The run is signed in only to read. */
+      readOnly?: boolean;
     },
   ): Promise<TestAcquired>;
   lookup(owner: ResourceOwner, ref: string): Promise<Resource>;

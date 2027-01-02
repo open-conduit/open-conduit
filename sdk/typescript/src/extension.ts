@@ -249,6 +249,8 @@ export interface OperationSpec<S extends Type<unknown>, Out> {
   wants?: string;
   /** A capability the operation answers, routed by name (e.g. "git.credential"). */
   serves?: string;
+  /** With serves: what the operation answers lets a run read and change nothing, such as a git sign-in that can't push. */
+  readOnly?: boolean;
   /**
    * The Event types a call answers, sending what the agent says to whoever
    * wrote one (e.g. "chat.message"), so that an executor can tell its agent
@@ -1126,6 +1128,10 @@ export class Extension {
     name: string,
     spec: OperationSpec<S, Out>,
   ): this {
+    if (spec.readOnly && spec.serves === undefined)
+      throw new Error(
+        `sdk: operation ${name}: only an operation that serves a capability is read-only`,
+      );
     const output = spec.output ?? `${name}.v1`;
     return this.#operation(
       name,
@@ -1135,7 +1141,10 @@ export class Extension {
         schema: output,
         data: (await spec.handler(input as Infer<S>, ctx)) ?? null,
       }),
-      spec.serves === undefined ? {} : { serves: spec.serves },
+      {
+        ...(spec.serves === undefined ? {} : { serves: spec.serves }),
+        ...(spec.readOnly ? { read_only: true } : {}),
+      },
     );
   }
 
@@ -1242,6 +1251,7 @@ export class Extension {
       input: json(input),
       ...(spec.wants === undefined ? {} : { wants: spec.wants }),
       ...(extra.serves === undefined ? {} : { serves: extra.serves }),
+      ...(extra.read_only ? { read_only: true } : {}),
       ...(spec.answers === undefined ? {} : { answers: spec.answers }),
     };
     (this.manifest.provides.operations ??= []).push(decl);
@@ -3159,6 +3169,7 @@ export class Server {
             connection: p.connection ?? "",
             binding: p.binding ?? "",
             ...(p.resource !== undefined ? { resource: p.resource } : {}),
+            operations: [...(p.operations ?? [])],
             filesDir: p.files_dir ?? "",
           },
           { host: this.host, signal },

@@ -583,7 +583,7 @@ func (b *Bridge) operation(d protocol.OperationDecl) extension.Operation {
 		}
 		return extension.Operation{}, extension.ErrUndeclared
 	}
-	out := extension.Operation{Name: d.Name, Summary: d.Summary, Input: d.Input, Guidance: d.Guidance, Wants: d.Wants, Serves: d.Serves, SecretOutput: d.SecretOutput, Answers: d.Answers}
+	out := extension.Operation{Name: d.Name, Summary: d.Summary, Input: d.Input, Guidance: d.Guidance, Wants: d.Wants, Serves: d.Serves, ReadOnly: d.ReadOnly, SecretOutput: d.SecretOutput, Answers: d.Answers}
 	switch d.Kind {
 	case protocol.OperationWait:
 		out.Wait = func(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {

@@ -72,6 +72,8 @@ export interface RunEnvironmentRequest {
   binding: string;
   /** The workspace resource the run's binding declares (provider and config), if any. */
   resource?: BindingResource;
+  /** The toolbelt operations the run is granted, so a run the layer can't hold to its grant can be refused. */
+  operations: string[];
   /**
    * The directory the host writes the layer's files to, which the run
    * reads at the same path on the host, in a process sandbox and in a

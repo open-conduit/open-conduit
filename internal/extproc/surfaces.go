@@ -1183,7 +1183,7 @@ func sandboxErr(err error) error {
 
 func (p *remoteProvider) Acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
 	var out protocol.ResourceResult
-	params := protocol.ProviderAcquireParams{Type: p.typ, Owner: protocol.FromOwner(a.Owner), Config: protocol.FromPayload(a.Config), Mode: a.Request.Mode, Params: protocol.FromPayload(a.Request.Params), HostEnv: a.HostEnv, Files: a.Request.Files, Version: a.Request.Version}
+	params := protocol.ProviderAcquireParams{Type: p.typ, Owner: protocol.FromOwner(a.Owner), Config: protocol.FromPayload(a.Config), Mode: a.Request.Mode, Params: protocol.FromPayload(a.Request.Params), HostEnv: a.HostEnv, Files: a.Request.Files, Version: a.Request.Version, ReadOnly: a.ReadOnly}
 	var done func()
 	params.Site, done = p.atSite(a.Site)
 	defer done()
@@ -1347,7 +1347,7 @@ func (r *Remote) RunLayer(ctx context.Context, req extension.RunEnvironmentReque
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	var out protocol.RunEnvironmentResult
-	if err := r.p.Call(ctx, "run.environment", protocol.RunEnvironmentParams{Owner: protocol.FromOwner(req.Owner), Connection: req.Connection, Binding: req.Binding, Resource: protocol.FromBindingResource(req.Resource), FilesDir: req.FilesDir}, &out); err != nil {
+	if err := r.p.Call(ctx, "run.environment", protocol.RunEnvironmentParams{Owner: protocol.FromOwner(req.Owner), Connection: req.Connection, Binding: req.Binding, Resource: protocol.FromBindingResource(req.Resource), Operations: req.Operations, FilesDir: req.FilesDir}, &out); err != nil {
 		return extension.RunLayer{}, err
 	}
 	if req.FilesDir == "" {

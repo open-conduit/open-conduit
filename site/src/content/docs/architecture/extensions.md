@@ -308,6 +308,9 @@ With `push_refused`, a reason in words, the host signs in fetches and refuses pu
 `protocol` is `https`, or `ssh` for an address the extension sends through the transport with `GitTransportSSHLayer`: the host signs in over `https`, so the answer must then give the remote's `https` address as `url`.
 The host asks for it when a run's git opens a session for a remote, so GitHub, another code host or an installed package can each serve git for its own remotes.
 
+- **An operation can say that what it answers only reads** (`read_only`), such as a git sign-in that can't push.
+  When that holds of every such operation a run is granted, the host tells the run's resource provider (`provider.acquire`'s `read_only`), which then doesn't keep the workspace for what the run left in it, or report it lost.
+  It is a statement, not a check: the credential itself must be unable to write.
 - **The host alone may call it.**
   For [git's transport](../toolbelt-management/#git-transport) the host calls each operation that serves the capability, the token is granted and current config still enables, in grant order, until one answers, and each call is authorised as usual.
   The host says it is calling for the capability (`ToolCall.Capability`, set only by the host), and the toolbelt serves such an operation only to such a call.

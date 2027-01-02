@@ -23,6 +23,24 @@ import (
 // and it answers only the host: agents run git and never see the token.
 const OpGitCredential = "github.git.credential"
 
+// OpGitRead is OpGitCredential for a binding that is to read a repository and
+// push nothing: every token it answers with has contents: read alone, whatever
+// else the binding is granted, so GitHub itself refuses a push. A binding
+// granted both pushes: OpGitCredential then answers, and this one nothing. A
+// run granted it alone whose git wouldn't sign in with that token is refused
+// (RunEnvironment).
+const OpGitRead = "github.git.read"
+
+// readsOnly reports whether ops let a run's git read and not push.
+func readsOnly(ops []string) bool {
+	return slices.Contains(ops, OpGitRead) && !slices.Contains(ops, OpGitCredential)
+}
+
+// signsGitIn reports whether ops have the host sign a run's git in.
+func signsGitIn(ops []string) bool {
+	return slices.Contains(ops, OpGitRead) || slices.Contains(ops, OpGitCredential)
+}
+
 // gitOpPermissions are the permissions beyond contents: write a git token
 // carries for each operation the execution is granted: the write each
 // already lets the agent make through the toolbelt, and nothing more,
@@ -121,10 +139,24 @@ const dryRunPush = "this is a dry run, so nothing is pushed to GitHub"
 // call, not kept with the token, so turning dry run on or off takes effect at
 // the next git command. So is read_repos, from the stored config.
 func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
+	return t.signGitIn(ctx, b, data, OpGitCredential)
+}
+
+// gitRead is gitCredential for OpGitRead: the Work's own repository gets a
+// token that can only read it too, by its SSH address as well, so that a
+// checkout with an SSH remote doesn't push with the operator's key.
+func (t *Tools) gitRead(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
+	if slices.Contains(b.a.Operations, OpGitCredential) {
+		return gitCredentialOutput{}, nil
+	}
+	return t.signGitIn(ctx, b, data, OpGitRead)
+}
+
+func (t *Tools) signGitIn(ctx context.Context, b *bound, data json.RawMessage, op string) (any, error) {
 	// A call with a request ID would keep its result, the token, for
 	// replay: the host's git transport never sends one.
 	if extension.CallRequestID(ctx) != "" {
-		return nil, refuse("request_id_refused", "%s takes no request_id: its result is a credential and is never kept", OpGitCredential)
+		return nil, refuse("request_id_refused", "%s takes no request_id: its result is a credential and is never kept", op)
 	}
 	var in gitCredentialInput
 	if err := decode(data, &in); err != nil {
@@ -139,14 +171,15 @@ func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessag
 	}
 	src, err := t.pullSource(b, named)
 	own := err == nil && (path == "" || strings.EqualFold(path, src.Settings.Repo))
-	repo, read := src.Settings.Repo, false
-	if !own || in.Protocol == "ssh" {
+	ownRead := own && op == OpGitRead
+	repo, read := src.Settings.Repo, ownRead
+	if !own || in.Protocol == "ssh" && !ownRead {
 		lists, lerr := t.readLists(ctx, b)
 		if lerr != nil {
 			return nil, lerr
 		}
 		from, listed := findListed(lists, path)
-		var op *extension.OperationError
+		var refused *extension.OperationError
 		switch {
 		case listed != "" && !own:
 			src, repo, read = from, listed, true
@@ -155,7 +188,7 @@ func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessag
 		case own:
 			// An SSH address nobody listed goes where it would without us.
 			return gitCredentialOutput{}, nil
-		case err != nil && !(named != "" && errors.As(err, &op) && op.Code == "unregistered_repo"):
+		case err != nil && !(named != "" && errors.As(err, &refused) && refused.Code == "unregistered_repo"):
 			return nil, err
 		default:
 			return gitCredentialOutput{NoCredential: unlisted(lists, in, path)}, nil
@@ -173,7 +206,9 @@ func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessag
 	default:
 		return gitCredentialOutput{}, nil
 	}
-	if read {
+	if ownRead {
+		out.PushRefused = fmt.Sprintf("this run may read %s and not push to it. If it should push, ask an operator to grant its binding %s", repo, OpGitCredential)
+	} else if read {
 		out.PushRefused = fmt.Sprintf("%s is only for reading here: read_repos lists it on the github entry for %s, and only a run on %s itself may push to it", repo, src.Settings.Repo, repo)
 	} else if src.Settings.Projection.DryRun {
 		out.PushRefused = dryRunPush
@@ -201,6 +236,10 @@ func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessag
 	}
 	if errors.Is(err, ErrGitTokenUnaccepted) {
 		return nil, refuse("git_token_unaccepted", "GitHub minted a token for %s but its git service still refuses it for push: %v", repo, err)
+	}
+	if ownRead && noAccess(err) {
+		// A public one needs no token, so git still tries.
+		return gitCredentialOutput{NoCredential: fmt.Sprintf("GitHub gives %s no token to read %s. If it is private, ask an operator to install the App on it, with Contents read", client.Writer(), repo)}, nil
 	}
 	if read && noAccess(err) {
 		// A public one needs no token, so git still tries.
@@ -361,15 +400,28 @@ func howToList(repo string, entries []string) string {
 // through the host, which so can't refuse its push in a dry run. Its layer
 // does instead (dryRunPushLayer).
 //
+// A run that may read and not push (readsOnly) is refused where its git
+// wouldn't sign in with the token that holds it to that: without git "bot", it
+// would use what the run or the operator has, which may be able to push. So
+// is one for no single repository, which gets no layer. The SSH addresses of
+// its own repository go through the transport as well.
+//
 // Every other run gets nothing, and so does a Work whose scope has no
 // single repository this extension knows and whose binding grants none,
 // but for a dry run's refusal of pushes.
 func (t *Tools) RunEnvironment(ctx context.Context, r extension.RunEnvironmentRequest) (map[string]string, error) {
+	reads := readsOnly(r.Operations)
 	b, err := t.bindWork(ctx, extension.Authority{ScopeID: r.Owner.ScopeID, WorkID: r.Owner.WorkID, ExecutionID: r.Owner.ExecutionID, Connection: r.Connection, Resource: r.Resource})
 	if err != nil {
+		if reads {
+			return nil, fmt.Errorf("github git: %s: %w", OpGitRead, err)
+		}
 		return nil, nil
 	}
 	src, err := t.pullSource(b, "")
+	if reads && (err != nil || src.Client == nil) {
+		return nil, fmt.Errorf("github git: binding %s is granted %s, which needs one repository to sign git in to, or its git could push with a login of its own: %w", r.Binding, OpGitRead, errors.Join(err, extension.ErrUnsupported))
+	}
 	if err != nil || src.Client == nil {
 		return dryRunPushLayer(dryRunHosts(t.scopeSources(b))...), nil
 	}
@@ -378,6 +430,9 @@ func (t *Tools) RunEnvironment(ctx context.Context, r extension.RunEnvironmentRe
 		return nil, fmt.Errorf("github git: binding connection %s: %w", r.Connection, err)
 	}
 	if !client.GitBot() {
+		if reads {
+			return nil, fmt.Errorf("github git: binding %s is granted %s, but %s: %w", r.Binding, OpGitRead, notReadOnly, extension.ErrUnsupported)
+		}
 		out := map[string]string{
 			"GIT_CONFIG_COUNT": "1",
 			"GIT_CONFIG_KEY_0": "credential.https://" + client.Host() + ".helper", "GIT_CONFIG_VALUE_0": TokenHelper,
@@ -408,6 +463,9 @@ func (t *Tools) RunEnvironment(ctx context.Context, r extension.RunEnvironmentRe
 		return nil, fmt.Errorf("github git: read_repos: %w", err)
 	}
 	var read []string
+	if reads {
+		read = append(read, src.Settings.Repo)
+	}
 	for _, l := range lists {
 		for _, r := range l.repos {
 			if !namesRepo(read, r) {
@@ -418,6 +476,10 @@ func (t *Tools) RunEnvironment(ctx context.Context, r extension.RunEnvironmentRe
 	extension.ApplyEnv(out, extension.GitTransportSSHLayer(client.SSHHost(), read...))
 	return out, nil
 }
+
+// notReadOnly is why OpGitRead can't be held to on a connection without git
+// "bot", and what to do about it.
+const notReadOnly = `its connection's git isn't "bot", so git signs in with a token or login of its own, which may be able to push; use a connection with a GitHub App and git "bot", or take the operation off the binding`
 
 // TokenHelper is the git credential helper RunEnvironment sets for the
 // GitHub web host on a run without git "bot": it answers `get` with the

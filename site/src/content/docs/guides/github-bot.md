@@ -124,7 +124,7 @@ Install the App on `acme/shared` too. These runs can then read it:
 
 They read it in two ways:
 
-- **With git,** when the binding has `github.git.credential`: the run can clone and fetch it.
+- **With git,** when the binding has `github.git.credential` or `github.git.read`: the run can clone and fetch it.
 - **Without a checkout,** as a reviewer does: `github.file.view`, `.list` and `.search`, `github.commit.list`, `.view` and `.compare`, and `github.branch.list` take it as their `repo`. `@github.reviewer` has them all, so a reviewer needs no new grant. They sign in as the App of the entry's connection, even for a binding with [its own App](#a-second-app-for-a-reviewing-agent). Every other operation refuses it, so an agent can't comment there or read its issues and PRs.
 
 With git, `git submodule update --init` works whether `.gitmodules` has its `https://` address or its `git@github.com:` one. Nothing can be pushed to it: either way its token has only `contents: read`, and Open Conduit refuses the push itself.
@@ -132,6 +132,21 @@ With git, `git submodule update --init` works whether `.gitmodules` has its `htt
 List only what everyone who can start an agent on `acme/web`, from any scope, may see, because an agent can show them the code it reads. A repository you take off the list is refused from the next git command or operation, in runs already going too.
 
 A private repository that isn't listed fails to clone, and the operations refuse it. Either error names it and the entry to list it on. `open-conduit doctor` shows what each binding may read in its `github-access` check. `open-conduit doctor --check-secrets` warns `read_repo_unavailable` about a listed repository the App isn't installed on. It warns `read_repos_unused` when a connection's `git` isn't `bot`, where git doesn't use the list: what the agent's own token or login can reach decides. The operations use it on any connection with an App.
+
+### Let an agent read its repository and not push
+
+For an agent that reviews, answers questions from the code or writes reports, grant `github.git.read` instead of `github.git.credential`. It needs the same `git` `bot`:
+
+```json
+"operations": ["@github.reviewer", "github.git.read"]
+```
+
+Add it to the scope's `authorization.operations` too. The agent then clones and fetches as usual, and `read_repos` works the same. Its token has `contents: read` and nothing else, whatever its other operations and `git_permissions` allow, so GitHub itself refuses a push. Open Conduit refuses it first, and git prints why.
+
+- **Grant one or the other.** A binding granted both can push.
+- **It needs a GitHub App.** Open Conduit can't narrow a personal access token or your own git login. Where git would sign in with one, which is any connection whose `git` isn't `bot`, the binding's runs fail before they start (`run environment unavailable`). So does a run that is for no one repository, such as a Slack thread's in a scope that registers several. `open-conduit doctor` warns `not_read_only` in its `github-git-bot` check about a binding whose connection can't do it.
+- **Its clone isn't kept.** What the agent changes or commits there has nowhere to go, so it goes with the clone when the Work completes and is never reported as lost work.
+- **It limits what Open Conduit gives the agent, not what your machine holds.** An unsandboxed run can still find your SSH key or `gh`'s token. Run the binding in a [sandbox](../sandboxes/) to keep it to this.
 
 ### Give the token more
 
@@ -150,7 +165,7 @@ A token with Workflows write lets a pushed change alter what CI runs, and so rea
 A few things to know:
 
 - **Use an HTTPS remote.** Only `https://` remotes go through Open Conduit's git transport, apart from those of [repositories in `read_repos`](#let-agents-read-other-private-repositories). An `ssh://` or `git@github.com:` remote still pushes with your own SSH key. `open-conduit doctor` warns about this in its `github-git-bot` check. Change the remote with `git remote set-url origin https://github.com/acme/web.git` in the checkout.
-- **Grant `github.git.credential`.** Without it, Open Conduit has no credential to sign in with. Git then reaches the repository directly, unsigned, and a push is refused. `open-conduit doctor` warns about a git workspace binding that isn't granted it, in its `github-git-bot` check.
+- **Grant `github.git.credential`,** or [`github.git.read`](#let-an-agent-read-its-repository-and-not-push) to an agent that only reads. Without either, Open Conduit has no credential to sign in with. Git then reaches the repository directly, unsigned, and a push is refused. `open-conduit doctor` warns about a git workspace binding that isn't granted it, in its `github-git-bot` check.
 - **A run that can't get the bot's identity doesn't start.** It fails as `run environment unavailable`, for example when GitHub can't be reached or the bot App's key is wrong.
 - **Without a sandbox, your credentials are still there.** An unsandboxed run uses the bot's credentials by default, but it runs as you. An agent that goes looking can still find your SSH key, your keychain or `gh`'s token. To keep it to the bot's access, run the binding in a [sandbox](../sandboxes/).
 

@@ -179,6 +179,8 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[noInput]()},
 		{Name: OpGitCredential, Summary: "Answer git's credential request with a short-lived token for this Work's code repository.",
 			Wants: "sign in to git for {path}", Input: extension.InputSchema[gitCredentialInput]()},
+		{Name: OpGitRead, Summary: "Answer git's credential request with a short-lived token that can read this Work's code repository and not push to it.",
+			Wants: "read {path} with git", Input: extension.InputSchema[gitCredentialInput]()},
 	}
 }
 
@@ -378,6 +380,7 @@ func (t *Tools) Registration() extension.Registration {
 			{Name: OpFetch, Handler: repo(t.fetch)},
 			{Name: OpHoldStatus, Handler: h(t.holdStatus)},
 			{Name: OpGitCredential, Handler: pr(t.gitCredential), Serves: extension.CapabilityGitCredential},
+			{Name: OpGitRead, Handler: pr(t.gitRead), Serves: extension.CapabilityGitCredential, ReadOnly: true},
 			{Name: OpWait, Wait: t.waitPlan(false)},
 			{Name: OpHold, Wait: t.waitPlan(true)},
 		}}

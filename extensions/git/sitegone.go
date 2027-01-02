@@ -57,7 +57,7 @@ func (p *Provider) look(ctx context.Context, l *lease) (extension.Site, siteInfo
 	switch {
 	case err == nil:
 		// A workspace that isn't there holds nothing.
-		l.Checked, l.CheckFailed = &siteCheck{Kept: info.kept(), Dirty: info.dirty, Unpushed: info.unpushed}, ""
+		l.Checked, l.CheckFailed = &siteCheck{Kept: l.keeps(info), Dirty: info.dirty, Unpushed: info.unpushed}, ""
 	case !errors.Is(err, extension.ErrSiteGone):
 		// Joined errors are a line each, and the first says only that the
 		// site is unavailable.
@@ -72,9 +72,11 @@ func (l *lease) forgetLook() { l.Checked, l.CheckFailed = nil, "" }
 
 // unsettled reports a lease whose workspace has never been seen since its
 // run ended, at a site that is about to go, so the host may wait for another
-// look before it lets the site go.
+// look before it lets the site go. One with nothing to keep needs no look.
 func (p *Provider) unsettled(l *lease, report *extension.ResourceReport) error {
-	report.Unsettled = append(report.Unsettled, extension.ResourceUnsettled{Owner: l.Owner, Ref: l.Ref, Site: l.Site, Cause: l.CheckFailed})
+	if !l.ReadOnly {
+		report.Unsettled = append(report.Unsettled, extension.ResourceUnsettled{Owner: l.Owner, Ref: l.Ref, Site: l.Site, Cause: l.CheckFailed})
+	}
 	return p.save(l)
 }
 
@@ -179,7 +181,7 @@ func (p *Provider) retainChecked(ctx context.Context, l *lease, code string, ret
 			l.Leaving = true // Asked again until it answers.
 		}
 	}
-	if l.Site == "" && isClone(*l) {
+	if l.Site == "" && isClone(*l) && !l.ReadOnly {
 		// One that can't be told now is checked again before it is removed.
 		if why, err := notOwn(l.Path); err == nil && why != "" {
 			return p.retainUnsavable(l, &unsavableError{keptNotOwn, why}, retain)
@@ -219,8 +221,12 @@ func (p *Provider) siteGone(l *lease, goesOn bool, report *extension.ResourceRep
 }
 
 // lost is why the workspace of a lease whose site went mattered, and a
-// line saying so; "" when it held nothing a remote lacks.
+// line saying so; "" when it held nothing a remote lacks, or nothing in it was
+// work to keep.
 func (l *lease) lost() (reason, summary string) {
+	if l.ReadOnly {
+		return "", ""
+	}
 	where := fmt.Sprintf("branch %s went with the machine at %s", l.Branch, l.Site)
 	c := l.Checked
 	switch {

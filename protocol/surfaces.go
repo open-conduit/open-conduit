@@ -449,6 +449,8 @@ type ProviderAcquireParams struct {
 	// Work has no resource and has been reading one version of it. A provider
 	// that can't make it at that version answers CodeResourceVersion.
 	Version string `json:"version,omitempty"`
+	// ReadOnly is extension.ResourceAcquisition.ReadOnly.
+	ReadOnly bool `json:"read_only,omitempty"`
 }
 
 // AcquireSite is the site of one acquisition, look (provider.refresh) or read: its
@@ -1135,6 +1137,9 @@ type RunEnvironmentParams struct {
 	// Resource is the workspace resource the run's binding declares, or
 	// absent (extension.RunEnvironmentRequest.Resource).
 	Resource *BindingResource `json:"resource,omitempty"`
+	// Operations are the toolbelt operations the run is granted
+	// (extension.RunEnvironmentRequest.Operations).
+	Operations []string `json:"operations,omitempty"`
 	// FilesDir is where the host writes the result's files, or empty when
 	// the run has no directory for them (extension.RunEnvironmentRequest).
 	FilesDir string `json:"files_dir,omitempty"`

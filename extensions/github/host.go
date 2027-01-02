@@ -1318,6 +1318,9 @@ func (x *Extension) RunEnvironment(ctx context.Context, r extension.RunEnvironme
 	t := x.tools
 	x.mu.Unlock()
 	if t == nil {
+		if readsOnly(r.Operations) {
+			return nil, fmt.Errorf("github git: %s: %w", OpGitRead, extension.ErrUnsupported)
+		}
 		return nil, nil
 	}
 	return t.RunEnvironment(ctx, r)

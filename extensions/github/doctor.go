@@ -156,15 +156,29 @@ type gitWorkspace struct {
 // through the toolbelt's git transport, so its pushes would still use the
 // operator's own SSH key. Relative checkouts resolve
 // against cfg.Dir, the config file's directory.
+//
+// A binding that is to read and not push (readsOnly) is listed whatever its
+// connection's git is, with a warning where its git couldn't be held to that
+// (readOnlyGit).
 func gitBotCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResult {
 	check := inproc.CheckResult{Name: "git_bot", Status: inproc.CheckOK, Code: "ok"}
 	n := 0
 	for _, scope := range cfg.Scopes {
-		if !gitBotScope(cfg, scope) {
-			continue
-		}
+		bot := gitBotScope(cfg, scope)
 		for _, b := range scope.Bindings {
-			if b.Resource == nil || b.Resource.Provider != "git" {
+			if readsOnly(b.Operations) {
+				n++
+				item, code := readOnlyGit(ctx, cfg, scope, b)
+				if code != "" {
+					check.Status = inproc.CheckWarn
+					if check.Code == "ok" || code == "not_read_only" {
+						check.Code = code
+					}
+				}
+				check.Items = append(check.Items, scope.ID+"/"+b.Name+": "+item)
+				continue
+			}
+			if !bot || b.Resource == nil || b.Resource.Provider != "git" {
 				continue
 			}
 			var res gitWorkspace
@@ -178,22 +192,19 @@ func gitBotCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResu
 			name := scope.ID + "/" + b.Name
 			if !slices.Contains(b.Operations, OpGitCredential) {
 				// Every push fails: git's only helper is refused.
-				check.Status, check.Code = inproc.CheckWarn, "git_credential_not_granted"
+				check.Status = inproc.CheckWarn
+				if check.Code != "not_read_only" {
+					check.Code = "git_credential_not_granted"
+				}
 				check.Items = append(check.Items, fmt.Sprintf("%s: not granted %s, so every push is refused; add it to the binding's operations and the scope's authorization.operations", name, OpGitCredential))
 				continue
 			}
-			dir := res.Checkout
-			if !filepath.IsAbs(dir) && cfg.Dir != "" {
-				dir = filepath.Join(cfg.Dir, dir)
-			}
-			cx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			out, err := exec.CommandContext(cx, "git", "-C", dir, "remote", "get-url", "--push", res.Remote).Output()
-			cancel()
+			out, err := pushRemote(ctx, cfg, res)
 			switch {
 			case err != nil:
 				check.Items = append(check.Items, fmt.Sprintf("%s: remote %s not readable", name, res.Remote))
-			case sshRemote(string(out)):
-				if check.Code != "git_credential_not_granted" {
+			case sshRemote(out):
+				if check.Code == "ok" {
 					check.Code = "ssh_remote"
 				}
 				check.Status = inproc.CheckWarn
@@ -208,6 +219,67 @@ func gitBotCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResu
 	}
 	sort.Strings(check.Items)
 	return check
+}
+
+// pushRemote is where a git workspace's checkout pushes to.
+func pushRemote(ctx context.Context, cfg protocol.CheckConfig, res gitWorkspace) (string, error) {
+	dir := res.Checkout
+	if !filepath.IsAbs(dir) && cfg.Dir != "" {
+		dir = filepath.Join(cfg.Dir, dir)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "remote", "get-url", "--push", res.Remote).Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+// readOnlyGit says how b, which is granted github.git.read and not
+// github.git.credential, reaches its repository, with a code when that isn't
+// read-only: not_read_only when git wouldn't sign in with the token that can
+// only read, whose runs are refused (Tools.RunEnvironment), and ssh_remote
+// when its checkout's remote is an SSH address the host doesn't sign in to.
+// The connection is the binding's own `github` one, else each of the scope's
+// entries'.
+func readOnlyGit(ctx context.Context, cfg protocol.CheckConfig, scope protocol.CheckScope, b protocol.CheckBinding) (item, code string) {
+	conns := map[string]ConnectionConfig{}
+	for _, c := range cfg.Connections {
+		if conn, err := ParseConnection(c.Config); c.Type == Type && err == nil {
+			conns[c.ID] = conn
+		}
+	}
+	var uses []ConnectionConfig
+	if own, ok := conns[b.Connection]; ok {
+		uses = append(uses, own)
+	} else {
+		for _, x := range scope.Entries {
+			if c, ok := conns[x.Connection]; ok && x.Type == Type {
+				uses = append(uses, c)
+			}
+		}
+	}
+	if len(uses) == 0 {
+		return fmt.Sprintf("granted %s, but it has no github connection to sign git in with, so its runs don't start; set the binding's connection", OpGitRead), "not_read_only"
+	}
+	if slices.ContainsFunc(uses, func(c ConnectionConfig) bool { return c.Git != GitBot }) {
+		return fmt.Sprintf("granted %s, but its runs don't start: %s", OpGitRead, notReadOnly), "not_read_only"
+	}
+	var res gitWorkspace
+	if b.Resource != nil && b.Resource.Provider == "git" && json.Unmarshal(b.Resource.Config, &res) == nil && res.Checkout != "" {
+		if res.Remote == "" {
+			res.Remote = "origin"
+		}
+		remote, err := pushRemote(ctx, cfg, res)
+		if err != nil {
+			return fmt.Sprintf("remote %s not readable", res.Remote), ""
+		}
+		if sshRemote(remote) {
+			host, _, ok := extension.ParseGitSSHAddress(remote)
+			if !ok || !slices.ContainsFunc(uses, func(c ConnectionConfig) bool { return strings.EqualFold(host, webHost(c.APIURL)) }) {
+				return fmt.Sprintf("granted %s, but remote %s is an SSH address Open Conduit doesn't sign in to, so git uses your own SSH key, which may be able to push; use its https:// URL", OpGitRead, res.Remote), "ssh_remote"
+			}
+		}
+	}
+	return "reads as the GitHub App, with a token that can't push", ""
 }
 
 // accessCheck says, for each binding that can reach GitHub (it names a
@@ -278,7 +350,7 @@ func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult
 				continue
 			}
 			n++
-			git := slices.Contains(b.Operations, OpGitCredential)
+			git := signsGitIn(b.Operations)
 			reads := slices.ContainsFunc(b.Operations, func(op string) bool { return op == OpFileView || slices.Contains(repositoryOperations, op) })
 			if git || reads {
 				for _, in := range cfg.Scopes {

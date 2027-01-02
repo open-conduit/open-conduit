@@ -170,6 +170,7 @@ A binding that names no `github` connection writes as the entry's.
 
 The host signs git in through the toolbelt's [git transport](../toolbelt-management/#git-transport), using `github.git.credential`.
 Grant that operation (or `@github.workspace`) to a binding that pushes, with `git` set to `bot` on its connection ([git as the bot](../github-extension/#git-as-the-bot)).
+Grant `github.git.read` instead to one that only reads: its token has Contents read alone.
 
 - **The agent never holds the token.**
   Only the host can ask for it; an agent's own call is refused `capability_only`.

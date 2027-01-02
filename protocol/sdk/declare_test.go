@@ -303,6 +303,21 @@ func TestServesDeclaresCapability(t *testing.T) {
 	}), sdk.Serves(extension.CapabilityGitCredential))
 }
 
+// sdk.ReadOnly declares that what an operation serves only reads, in the
+// manifest and on the registered operation; one that serves nothing refuses it.
+func TestReadOnlyDeclaresAServedOperation(t *testing.T) {
+	ext := sdk.New("acme").Operation("acme.git.read", sdk.Handler(forecast), sdk.Serves(extension.CapabilityGitCredential), sdk.ReadOnly())
+	if !ext.Manifest.Provides.Operations[0].ReadOnly || !ext.Operations[0].ReadOnly {
+		t.Fatalf("declared %+v", ext.Manifest.Provides.Operations[0])
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a read-only operation that serves nothing was declared")
+		}
+	}()
+	sdk.New("acme").Operation("acme.read", sdk.Handler(forecast), sdk.ReadOnly())
+}
+
 // sdk.Answers declares the Event types an operation answers, in the manifest and
 // on the registered operation.
 func TestAnswersDeclaresEventTypes(t *testing.T) {

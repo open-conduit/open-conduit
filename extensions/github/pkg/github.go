@@ -50,8 +50,8 @@ func base() protocol.Manifest {
 			kind = protocol.OperationWait
 		}
 		d := protocol.OperationDecl{Name: op, Kind: kind}
-		if op == gh.OpGitCredential {
-			d.Serves = "git.credential"
+		if op == gh.OpGitCredential || op == gh.OpGitRead {
+			d.Serves, d.ReadOnly = "git.credential", op == gh.OpGitRead
 		}
 		p.Operations = append(p.Operations, d)
 	}

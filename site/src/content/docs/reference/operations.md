@@ -606,6 +606,16 @@ Answer git's credential request with a short-lived token for this Work's code re
 | `path` | string |  | the repository path git asks for, when it sends one; only the code repository's and those read_repos lists get a credential |
 | `protocol` | string | yes | the protocol git asks for: https, or ssh for a repository read_repos lists |
 
+#### `github.git.read`
+
+Answer git's credential request with a short-lived token that can read this Work's code repository and not push to it.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `host` | string | yes | the host git asks for; only the code repository's GitHub host gets a credential |
+| `path` | string |  | the repository path git asks for, when it sends one; only the code repository's and those read_repos lists get a credential |
+| `protocol` | string | yes | the protocol git asks for: https, or ssh for a repository read_repos lists |
+
 #### `github.hold`
 
 Keep this held issue waiting until what it was opened to wait for happens.

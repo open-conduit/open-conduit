@@ -2384,6 +2384,8 @@ export const RunEnvironmentParams = t.object(
     binding: t.optional(t.string()),
     // The workspace resource the run's binding declares.
     resource: t.optional(BindingResource),
+    // The toolbelt operations the run is granted.
+    operations: t.optional(t.array(t.string())),
     // Where the host writes the result's files; absent when the run has no directory for them.
     files_dir: t.optional(t.string()),
   },
@@ -2967,6 +2969,8 @@ export const ProviderAcquireParams = t.object(
     site: t.optional(AcquireSite),
     // The version to make the resource at, by the provider's own naming.
     version: t.optional(t.string()),
+    // The run is signed in only to read, so nothing it makes in the resource is to be kept.
+    read_only: t.optional(t.boolean()),
   },
   open,
 );
@@ -3615,6 +3619,7 @@ export const OperationDecl = t.object(
     input: t.optional(t.record(t.any())),
     wants: t.optional(t.string()),
     serves: t.optional(t.string()),
+    read_only: t.optional(t.boolean()),
     answers: t.optional(t.array(t.string())),
   },
   open,

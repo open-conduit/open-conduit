@@ -154,7 +154,11 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 	hostEnv := resourceEnv(desc.PassEnv, os.LookupEnv)
 	refresher, _ := p.(extension.ResourceRefresher)
 	reader, _ := p.(extension.ResourceReader)
-	p = answeringProvider{p, func(ctx context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
+	readOnly, err := d.readOnlyRun(ctx, state)
+	if err != nil {
+		return nil, err
+	}
+	p = answeringProvider{p, readOnly, func(ctx context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
 		return d.ownerStatus(ctx, d.current.Load(), o)
 	}}
 	config := domain.Payload{Schema: ResourceConfigSchema, Data: append([]byte(nil), desc.Config...)}
@@ -205,15 +209,28 @@ const readTimeout = 30 * time.Second
 // provider's own bound should be, so the provider can say why it couldn't.
 const lookTimeout = 10 * time.Second
 
-// answeringProvider gives each acquisition the host's word on the other
-// owners the provider knows (extension.ResourceAcquisition.Status).
+// readOnlyRun reports whether all that the attempt's grant signs it in with
+// only reads (extension.ResourceAcquisition.ReadOnly).
+func (d *daemon) readOnlyRun(ctx context.Context, state runtime.AttemptState) (bool, error) {
+	c := d.current.Load()
+	if c == nil || c.toolbelt == nil {
+		return false, nil
+	}
+	grant, err := d.configs.Grant(nil, nil)(ctx, state)
+	return err == nil && c.toolbelt.ReadOnly(grant.Operations), err
+}
+
+// answeringProvider gives each acquisition what only the host knows: whether
+// the run is signed in only to read, and its word on the other owners the
+// provider knows (extension.ResourceAcquisition.Status).
 type answeringProvider struct {
 	extension.ResourceProvider
-	status extension.ResourceStatusFunc
+	readOnly bool
+	status   extension.ResourceStatusFunc
 }
 
 func (p answeringProvider) Acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
-	a.Status = p.status
+	a.ReadOnly, a.Status = p.readOnly, p.status
 	return p.ResourceProvider.Acquire(ctx, a)
 }
 

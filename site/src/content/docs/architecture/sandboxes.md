@@ -838,7 +838,7 @@ Its executor's attach command is `open-conduit container attach <work>`, and the
   The Claude sign-in (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`), every secret the binding selects, and any variable named as a credential (ending `_TOKEN`, `_API_KEY`, `_SECRET` or `_PASSWORD`, such as a static `GH_TOKEN`) are given as the launch's secrets, never its environment, so they are not in `docker inspect`, the plan record or history.
 - **git with a GitHub App connection** (`"auth": "app"`, or a `bot_app_id`): no GitHub credential crosses in.
   - The run reaches the repository through the toolbelt's [git transport](../toolbelt-management/#git-transport), and the host signs git's requests in itself.
-    The binding must be granted an operation that serves git credentials, such as `github.git.credential` (add it to the binding's `operations`).
+    The binding must be granted an operation that serves git credentials, such as `github.git.credential`, or `github.git.read` for a run that only reads (add it to the binding's `operations`).
   - The host mints an installation token, from the bot App when there is one, limited to the Work's one repository with `contents: write` and the write permissions the binding's granted operations need (Issues for issue comments, Pull requests for the PR operations), no more ([`github.git.credential`](../engineering-tools/#tool-operations)).
     It answers only for `https` on the connection's web host (and, when git sends one, that repository's path), and hands out the same token again while it has more than five minutes left.
   - The token never enters the container, the plan, the toolbelt's replay records or history.

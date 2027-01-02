@@ -403,6 +403,36 @@ func TestProductionToolbeltServing(t *testing.T) {
 	}
 }
 
+// TestProductionToolbeltReadOnly: a grant only reads when something in it
+// serves a capability and all that do are read-only.
+func TestProductionToolbeltReadOnly(t *testing.T) {
+	h := newToolbeltHarness(t, "persistent")
+	handler := func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
+		return domain.Payload{}, nil
+	}
+	op := extension.Operation{Name: "reads.git", Serves: "fixture.capability", ReadOnly: true, Handler: handler}
+	if err := h.belt.Register(extension.Registration{Version: extension.ContractVersion, Name: "reads", Operations: []extension.Operation{op}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		granted []string
+		want    bool
+	}{
+		{[]string{"fixture.echo", "reads.git"}, true},
+		{[]string{"reads.git", "fixture.serve"}, false},
+		{[]string{"fixture.echo", "unknown.op"}, false},
+		{nil, false},
+	} {
+		if got := h.belt.ReadOnly(c.granted); got != c.want {
+			t.Errorf("ReadOnly(%q) = %v, want %v", c.granted, got, c.want)
+		}
+	}
+	op.Name, op.Serves = "plain.read", ""
+	if err := h.belt.Register(extension.Registration{Version: extension.ContractVersion, Name: "plain", Operations: []extension.Operation{op}}); !errors.Is(err, extension.ErrInvalid) {
+		t.Fatalf("a read-only operation that serves nothing registered: %v", err)
+	}
+}
+
 // TestProductionToolbeltServesCapabilityOnlyToItsClient: an operation
 // serving a capability answers a call the host makes for it (its git
 // transport's),

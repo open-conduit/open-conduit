@@ -279,6 +279,7 @@ test("a run environment is declared and gets the run the host asks for", async (
       owner,
       connection: "prod",
       binding: "shell",
+      operations: ["acme.read"],
       filesDir: "/run/e1/acme",
     }),
     {
@@ -294,9 +295,10 @@ test("a run environment is declared and gets the run the host asks for", async (
       owner,
       connection: "prod",
       binding: "shell",
+      operations: ["acme.read"],
       filesDir: "/run/e1/acme",
     },
-    { owner, connection: "", binding: "", filesDir: "" },
+    { owner, connection: "", binding: "", operations: [], filesDir: "" },
   ]);
   h.close();
 
