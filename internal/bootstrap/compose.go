@@ -902,6 +902,9 @@ func checkConfig(s *config.Snapshot, x *installed, executors map[string]extensio
 		}
 		for _, b := range scope.Bindings {
 			cb := protocol.CheckBinding{Name: b.Name, Executor: b.Executor, Operations: b.Operations, Connection: b.Connection, Access: b.Access[x.Name()]}
+			for _, g := range b.Grants {
+				cb.OfferedOperations = append(cb.OfferedOperations, g.Operations...)
+			}
 			if e, ok := executors[b.Executor]; ok {
 				cb.Toolbelt = e.Capabilities().Toolbelt
 			}

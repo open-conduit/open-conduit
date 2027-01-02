@@ -1508,7 +1508,10 @@ type CheckBinding struct {
 	Config     json.RawMessage `json:"config,omitempty"`
 	Toolbelt   string          `json:"toolbelt,omitempty"`
 	Operations []string        `json:"operations,omitempty"`
-	Connection string          `json:"connection,omitempty"`
+	// OfferedOperations are those its grants add for a Work that took one,
+	// which Operations leaves out.
+	OfferedOperations []string `json:"offered_operations,omitempty"`
+	Connection        string   `json:"connection,omitempty"`
 	// SecretNames are the secret names the binding selects, never their
 	// values, given (like Config) only to the extension whose executor it
 	// names, which resolves them with secret.resolve and Binding.

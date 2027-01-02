@@ -953,21 +953,26 @@ func (x *Extension) accessItems(ctx context.Context, cfg protocol.CheckConfig) [
 			warn := func(code, format string, args ...any) {
 				out = append(out, writerItem{inproc.CheckWarn, code, name + ": " + fmt.Sprintf(format, args...)})
 			}
-			conns := x.accessConnections(cfg, scope, b)
-			if len(conns) != 1 {
-				warn("no_connection", "has access.github, but there is no one GitHub connection to reach what that lists on; set the binding's connection")
-				continue
-			}
-			client, err := x.clients.Client(domain.ID(scope.ID), conns[0], nil)
-			if err != nil {
-				warn("writer_unavailable", "its GitHub connection %s can't be used", conns[0])
-				continue
-			}
-			if !client.hasApp() {
-				continue // what its token can use, only GitHub knows
-			}
-			bad := len(out)
+			bad, unknown := len(out), false
+			var writers []string
 			for _, r := range access.Repos {
+				conn := x.accessConnection(cfg, scope, b, r.Repo)
+				if conn == "" {
+					warn("no_connection", "its access.github lists %s, which no entry of its scope registers, and there is no one GitHub connection to reach it on; set the binding's connection", r.Repo)
+					continue
+				}
+				client, err := x.clients.Client(domain.ID(scope.ID), conn, nil)
+				if err != nil {
+					warn("writer_unavailable", "its access.github lists %s, but the GitHub connection %s can't be used", r.Repo, conn)
+					continue
+				}
+				if !client.hasApp() {
+					unknown = true // what its token can use, only GitHub knows
+					continue
+				}
+				if w := client.Writer(); !slices.Contains(writers, w) {
+					writers = append(writers, w)
+				}
 				cx, cancel := context.WithTimeout(ctx, 20*time.Second)
 				perms, known, err := client.WriterPermissions(cx, r.Repo)
 				cancel()
@@ -980,27 +985,38 @@ func (x *Extension) accessItems(ctx context.Context, cfg protocol.CheckConfig) [
 					warn("access_repo_unavailable", "its access.github lists %s, but %s has Contents none on it, so its runs can't read it if it is private; grant Contents read in the App's settings", r.Repo, client.Writer())
 				}
 			}
-			if len(out) == bad {
-				out = append(out, writerItem{inproc.CheckOK, "verified", fmt.Sprintf("%s: %s is installed on every repository its access.github lists", name, client.Writer())})
+			if len(out) == bad && !unknown && len(writers) > 0 {
+				out = append(out, writerItem{inproc.CheckOK, "verified", fmt.Sprintf("%s: every repository its access.github lists has %s installed", name, strings.Join(writers, " or "))})
 			}
 		}
 	}
 	return out
 }
 
-// accessConnections are the connections Tools.accessClient would choose from
-// for b: its own `github` one, else each that the scope's entries name.
-func (x *Extension) accessConnections(cfg protocol.CheckConfig, scope protocol.CheckScope, b protocol.CheckBinding) []string {
+// accessConnection is the connection b's runs reach repo on, one its
+// access.github lists, as Tools.accessSource and Tools.bindingClient choose it:
+// its own `github` one, else that of the scope's entry for repo, else the one
+// the scope's entries share, or "".
+func (x *Extension) accessConnection(cfg protocol.CheckConfig, scope protocol.CheckScope, b protocol.CheckBinding, repo string) string {
 	if slices.ContainsFunc(cfg.Connections, func(c protocol.CheckConnection) bool { return c.ID == b.Connection && c.Type == Type }) {
-		return []string{b.Connection}
+		return b.Connection
 	}
-	var out []string
+	var all []string
 	for _, e := range scope.Entries {
-		if e.Type == Type && !slices.Contains(out, e.Connection) {
-			out = append(out, e.Connection)
+		if e.Type != Type {
+			continue
+		}
+		if s, err := ParseExtension(e.Config, e.SecretNames); err == nil && strings.EqualFold(s.Repo, repo) {
+			return e.Connection
+		}
+		if !slices.Contains(all, e.Connection) {
+			all = append(all, e.Connection)
 		}
 	}
-	return out
+	if len(all) != 1 {
+		return ""
+	}
+	return all[0]
 }
 
 // checkBase is the entry's base branch: base_branch, else the code

@@ -337,27 +337,55 @@ func (t *Tools) accessGit(b *bound, in gitCredentialInput, path, op string) (r g
 	return r, nil, nil
 }
 
-// accessHome is a repository that says whose App the run's git works as: the
-// Work's own where git may use it, else the first that git may use, else the
-// first listed.
+// accessHomes are the listed repositories in the order they may say whose App
+// the run's git works as: those git may use, the Work's own first, then the
+// rest.
+func (b *bound) accessHomes() []string {
+	var own, git, rest []string
+	for i := range b.access.Repos {
+		switch r := &b.access.Repos[i]; {
+		case r.gitOp(b.a.Operations) == "":
+			rest = append(rest, r.Repo)
+		case strings.EqualFold(r.Repo, b.code.Settings.Repo):
+			own = append(own, r.Repo)
+		default:
+			git = append(git, r.Repo)
+		}
+	}
+	return slices.Concat(own, git, rest)
+}
+
+// accessHome is the first of accessHomes.
 func (t *Tools) accessHome(b *bound) (Source, error) {
-	if len(b.access.Repos) == 0 {
+	homes := b.accessHomes()
+	if len(homes) == 0 {
 		return Source{}, refuse("no_repository", "its access.github lists no repository")
 	}
-	home := ""
-	for i := range b.access.Repos {
-		r := &b.access.Repos[i]
-		if r.gitOp(b.a.Operations) == "" {
+	return t.accessSource(b, homes[0])
+}
+
+// accessIdentity is who the run's git commits as, and the connection that says
+// so, from the first of accessHomes the App is installed on. The identity is
+// the App's and not a repository's, but GitHub only gives a token to look it up
+// with for a repository the App is on, and a public one may be listed without.
+func (t *Tools) accessIdentity(ctx context.Context, b *bound) (*Client, GitIdentity, error) {
+	var refused error
+	for _, repo := range b.accessHomes() {
+		src, err := t.accessSource(b, repo)
+		if err != nil {
+			continue // one there is no connection for; the others may do
+		}
+		_, client, err := t.bindingClient(b, src)
+		if err != nil || !client.GitBot() {
 			continue
 		}
-		if own := strings.EqualFold(r.Repo, b.code.Settings.Repo); own || home == "" {
-			home = r.Repo
+		id, err := client.GitIdentity(ctx, repo)
+		if err == nil || !noAccess(err) {
+			return client, id, err
 		}
+		refused = err
 	}
-	if home == "" {
-		home = b.access.Repos[0].Repo
-	}
-	return t.accessSource(b, home)
+	return nil, GitIdentity{}, fmt.Errorf("the GitHub App is installed on none of the repositories the binding's access.github lists; install it on one: %w", refused)
 }
 
 // accessOverSSH are the repositories git only reads, whose SSH addresses it is

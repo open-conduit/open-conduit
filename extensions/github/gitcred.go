@@ -502,7 +502,12 @@ func (t *Tools) RunEnvironment(ctx context.Context, r extension.RunEnvironmentRe
 		}
 		return out, nil
 	}
-	id, err := client.GitIdentity(ctx, src.Settings.Repo)
+	var id GitIdentity
+	if b.access != nil {
+		client, id, err = t.accessIdentity(ctx, b)
+	} else {
+		id, err = client.GitIdentity(ctx, src.Settings.Repo)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("github git bot identity: %w", err)
 	}

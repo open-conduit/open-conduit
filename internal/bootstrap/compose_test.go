@@ -133,7 +133,7 @@ func TestCheckConfig(t *testing.T) {
 				Bindings: []config.Binding{{Name: "agent", Executor: "shell", Connection: "o1", Resource: &config.Resource{Provider: "git", Config: json.RawMessage(`{"checkout":"."}`)}}},
 				Routes:   []config.Route{{Name: "r", Handler: "manual", Binding: "agent"}}},
 			"route": {ID: "route", Enabled: true, Routes: []config.Route{{Name: "r", Handler: "acme_route", Binding: "b"}}},
-			"op": {ID: "op", Enabled: true, Bindings: []config.Binding{{Name: "b", Executor: "shell", Operations: []string{"acme.ping"}},
+			"op": {ID: "op", Enabled: true, Bindings: []config.Binding{{Name: "b", Executor: "shell", Operations: []string{"acme.ping"}, Grants: []config.Grant{{Name: "more", Operations: []string{"acme.pong"}}}},
 				{Name: "boxed", Executor: "shell", Sandbox: &config.Sandbox{Provider: "seatbelt"}}, {Name: "contained", Executor: "shell", Container: &config.Container{Provider: "docker"}}}},
 			"conn":  {ID: "conn", Enabled: true, Bindings: []config.Binding{{Name: "b", Executor: "shell", Connection: "a1"}}},
 			"other": {ID: "other", Enabled: true, Bindings: []config.Binding{{Name: "b", Executor: "shell", Operations: []string{"read_context"}}}},
@@ -161,6 +161,10 @@ func TestCheckConfig(t *testing.T) {
 	}
 	if strings.Join(isolation, ",") != "b=,boxed=sandbox,contained=container" || e.Bindings[0].Isolation != "" {
 		t.Fatalf("isolation %v", isolation)
+	}
+	// What its grants add is told apart from what it has.
+	if b := cfg.Scopes[2].Bindings[0]; !slices.Equal(b.Operations, []string{"acme.ping"}) || !slices.Equal(b.OfferedOperations, []string{"acme.pong"}) {
+		t.Fatalf("operations %v, offered %v", b.Operations, b.OfferedOperations)
 	}
 	raw, _ := json.Marshal(cfg)
 	if len(cfg.Connections) != 1 || cfg.Connections[0].ID != "a1" || strings.Contains(string(raw), "env:ACME") {

@@ -156,7 +156,7 @@ This agent pushes to `acme/web`, and opens and comments on PRs there. It can clo
 - **The list is all the binding has.** Nothing its scope registers, its `git` resource clones or any `read_repos` lists counts unless it is on the list. List the Work's own repository too, and its issue tracker if that is another repository. No other binding gets anything from it, in any scope.
 - **Each operation must be in the binding's `operations` as well.** Name operations one by one: the list takes no toolsets. `github.context` needs no listing, and tells the agent what it has.
 - **git follows the same list.** With `github.git.read`, its token for that repository has `contents: read` alone. With `github.git.credential`, it can push there, and its token has the issue or PR write that the operations listed for that repository allow (and any [`git_permissions`](#give-the-token-more)). With neither, git gets no token for it.
-- **Install the App on every private repository listed.** The runs use the binding's `connection`, or the scope's entry's when it names none.
+- **Install the App on every private repository listed,** and on at least one of the list, or its runs fail before they start. The runs use the binding's `connection`, or the scope's entry's when it names none.
 - **A change applies at the run's next call or git command,** with no restart. The exception is a repository's SSH address, which is signed in only in runs that start after the repository is listed with `github.git.read`.
 - **It needs `git` `bot` for a binding with a git operation.** Otherwise git would sign in with a login that nothing holds to the list, so the binding's runs fail before they start. `open-conduit doctor` warns `access_not_held`.
 

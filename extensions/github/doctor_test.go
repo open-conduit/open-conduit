@@ -283,6 +283,12 @@ func TestAccessCheckAccess(t *testing.T) {
 			t.Errorf("%s: %s\n%s", c.name, got.Code, items)
 		}
 	}
+	// What one of its grants adds is no operation its runs can't use.
+	offered := cfg(reads, "octo/web", "bot", OpPRView)
+	offered.Scopes[0].Bindings[0].OfferedOperations = []string{OpGitRead}
+	if got := accessCheck(context.Background(), offered); got.Code != "ok" {
+		t.Errorf("an operation a grant adds: %+v", got)
+	}
 	if got := gitBotCheck(context.Background(), cfg(reads, "octo/web", "token", OpGitRead, OpGitCredential)); got.Code != "access_not_held" || len(got.Items) != 1 || !strings.Contains(got.Items[0], "its runs don't start") {
 		t.Errorf("a token's git: %+v", got)
 	}

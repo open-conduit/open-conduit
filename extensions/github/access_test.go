@@ -15,6 +15,33 @@ import (
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
 )
 
+// TestAccessIdentity: a run starts though the App isn't installed on the first
+// repository git may use, a public one say, since the App's identity comes from
+// any listed one it is on, whatever git may do there. Negative control: on none
+// of them, the run fails and says so.
+func TestAccessIdentity(t *testing.T) {
+	const absent = "octo/absent" // listed before the others, by name
+	for name, c := range map[string]struct {
+		access allows
+		starts bool
+	}{
+		"another git may use":     {allows{absent: {gh.OpGitRead}, shared: {gh.OpGitCredential}}, true},
+		"another git may not":     {allows{absent: {gh.OpGitRead}, shared: {gh.OpFileView}}, true},
+		"on none of those listed": {allows{absent: {gh.OpGitRead}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newAccessLab(t, nil, c.access, gh.OpGitCredential, gh.OpGitRead) // a client that has looked nothing up
+			out, err := l.tools.RunEnvironment(context.Background(), extension.RunEnvironmentRequest{Owner: extension.ResourceOwner{ScopeID: "eng", WorkID: l.work.ID, ExecutionID: "x/1"}, Binding: "coder", Connection: "github", Operations: l.ops, Access: c.access.config()})
+			if c.starts && (err != nil || !strings.Contains(out["GIT_AUTHOR_NAME"], "[bot]")) {
+				t.Errorf("%v %v", err, out)
+			}
+			if !c.starts && (err == nil || !strings.Contains(err.Error(), "installed on none of the repositories")) {
+				t.Errorf("started: %v %v", err, out)
+			}
+		})
+	}
+}
+
 // allows is a binding's access.github, by repository.
 type allows map[string][]string
 

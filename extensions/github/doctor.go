@@ -358,14 +358,15 @@ func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult
 			name := scope.ID + "/" + b.Name
 			if access, err := ParseAccess(b.Access); b.Access != nil && err == nil {
 				n++
-				if cloned && (resHost == "github.com" || slices.Contains(slices.Collect(maps.Values(hosts)), resHost)) && access.of(resRepo).gitOp(b.Operations) == "" {
+				granted := slices.Concat(b.Operations, b.OfferedOperations)
+				if cloned && (resHost == "github.com" || slices.Contains(slices.Collect(maps.Values(hosts)), resHost)) && access.of(resRepo).gitOp(granted) == "" {
 					warn("resource_not_allowed", fmt.Sprintf("%s: clones %s, but git may not use it: its access.github doesn't list it with %s or %s, one of which the binding is granted (a private repository won't clone)", name, resRepo, OpGitRead, OpGitCredential))
 				}
 				var repos []string
 				for _, r := range access.Repos {
 					repos = append(repos, r.Repo+" ("+strings.Join(r.Operations, ", ")+")")
 					for _, op := range r.Operations {
-						if !slices.Contains(b.Operations, op) {
+						if !slices.Contains(granted, op) {
 							warn("operation_not_granted", fmt.Sprintf("%s: its access.github allows %s in %s, but the binding isn't granted it, so its runs can't use it; add it to the binding's operations and the scope's authorization.operations", name, op, r.Repo))
 						}
 					}
