@@ -302,3 +302,55 @@ func TestAManagedHookIsGivenAChangedSecret(t *testing.T) {
 		}
 	}
 }
+
+// A webhook that can't be set is reported until it is, also by the passes
+// between its tries, so the daemon logs the failure once (#1723).
+func TestAFailingHookIsReportedUntilItIsSet(t *testing.T) {
+	ctx := context.Background()
+	x, ensured := acme(t, failingStore{})
+	now := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+	x.h.Now = func() time.Time { return now }
+	var reported string
+	x.h.Report = func(code string) { reported = code }
+	configure := func(public string) {
+		x.Configure(ctx, protocol.ConfigureParams{PublicURL: public, Entries: []protocol.ConfigEntry{
+			acmeEntry("eng", "a", "acme/a", ""), acmeEntry("eng", "b", "acme/b", "")}})
+	}
+	configure("https://hooks.example.test")
+	svc := &givenService{hookService: hookService{ensured: ensured}}
+	x.sources["acme/a"].service = svc
+	for _, step := range []struct {
+		name  string
+		after time.Duration
+		err   error
+		tries int
+		want  string
+	}{
+		{"refused", 0, ErrCredential, 1, "hook_permission_denied"},
+		{"between tries", time.Second, ErrCredential, 0, "hook_permission_denied"},
+		{"refused again", time.Minute, ErrCredential, 1, "hook_permission_denied"},
+		{"between tries again", time.Second, ErrCredential, 0, "hook_permission_denied"},
+		{"failing another way", time.Minute, &StatusError{Status: 502}, 1, "hook_update_failed"},
+		{"set", time.Minute, nil, 1, ""},
+		{"standing", time.Second, nil, 0, ""},
+	} {
+		now = now.Add(step.after)
+		svc.err, svc.given = step.err, nil
+		if _, err := x.planHooks(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if reported != step.want || len(svc.given) != step.tries {
+			t.Fatalf("%s: reported %q after %d tries, want %q after %d", step.name, reported, len(svc.given), step.want, step.tries)
+		}
+	}
+	// Without a public URL no webhook is managed, so none is failing.
+	configure("https://moved.example.test")
+	svc.err = ErrCredential
+	if _, err := x.planHooks(ctx); err != nil || reported != "hook_permission_denied" {
+		t.Fatalf("a refused move: reported %q (%v)", reported, err)
+	}
+	configure("")
+	if _, err := x.planHooks(ctx); err != nil || reported != "" {
+		t.Fatalf("without a public URL: reported %q (%v)", reported, err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension/inproc"
@@ -123,5 +124,51 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 	x.Configure(context.Background(), protocol.ConfigureParams{PublicURL: public})
 	if c := x.Checks()[0].Run(context.Background(), protocol.CheckConfig{}); c.Code != "not_configured" {
 		t.Fatalf("doctor once every entry is removed: %+v", c)
+	}
+}
+
+// A webhook that can't be set is reported until it is, also by the passes
+// between its tries, so the daemon logs the failure once (#1723).
+func TestAFailingHookIsReportedUntilItIsSet(t *testing.T) {
+	ctx := context.Background()
+	fake := bitbuckettest.New("acme/app", "me@example.com", "bt")
+	defer fake.Close()
+	x := bitbucket.New()
+	now := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+	var reported string
+	token := "revoked"
+	if err := x.Start(ctx, inproc.Host{Store: idleStore{}, Now: func() time.Time { return now }, Report: func(c string) { reported = c }, Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
+		return map[string]string{"token": token, "hook": "s3cret"}, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	x.Configure(ctx, protocol.ConfigureParams{PublicURL: "https://hooks.example.test", Entries: []protocol.ConfigEntry{{
+		ScopeID: "eng", Type: bitbucket.Type, Name: "a", Secrets: []string{"hook"},
+		Connection: &protocol.ConnectionEntry{ID: "bb", Type: bitbucket.Type, Config: json.RawMessage(`{"api_url":"` + fake.URL() + `","username":"me@example.com"}`), Secrets: []string{"token"}},
+		Config:     json.RawMessage(`{"namespace":"bitbucket/a","scope":"eng","repo":"acme/app","webhook_secret":"hook","manage_webhook":true}`),
+	}}})
+	for _, step := range []struct {
+		name  string
+		after time.Duration
+		token string
+		want  string
+	}{
+		{"refused", 0, "revoked", "hook_permission_denied"},
+		{"between tries", time.Second, "revoked", "hook_permission_denied"},
+		{"refused again", time.Minute, "revoked", "hook_permission_denied"},
+		{"the token replaced, before the next try", time.Second, "bt", "hook_permission_denied"},
+		{"set", time.Minute, "bt", ""},
+		{"standing", time.Second, "bt", ""},
+	} {
+		now, token = now.Add(step.after), step.token
+		if _, err := x.Tasks()[0].Plan(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if reported != step.want {
+			t.Fatalf("%s: reported %q, want %q", step.name, reported, step.want)
+		}
+	}
+	if n := len(fake.HookURLs()); n != 1 {
+		t.Fatalf("%d webhooks were made, want 1", n)
 	}
 }

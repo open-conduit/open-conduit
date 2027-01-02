@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -465,6 +467,12 @@ func (x *Extension) planHooks(ctx context.Context) (inproc.TaskPlan, error) {
 	if err := x.manageHooks(ctx); err != nil {
 		return inproc.TaskPlan{}, err
 	}
+	return x.hooks.Plan(x.hookTargets()), nil
+}
+
+// hookTargets is where each managed webhook should point, by entry namespace:
+// none without a public URL.
+func (x *Extension) hookTargets() map[string]string {
 	x.mu.Lock()
 	public := x.public
 	x.mu.Unlock()
@@ -474,20 +482,14 @@ func (x *Extension) planHooks(ctx context.Context) (inproc.TaskPlan, error) {
 			targets[s.settings.Namespace] = public + "/" + s.name
 		}
 	}
-	return x.hooks.Plan(targets), nil
+	return targets
 }
 
 func (x *Extension) manageHooks(ctx context.Context) error {
-	x.mu.Lock()
-	public := x.public
-	x.mu.Unlock()
-	if public == "" {
-		return nil
-	}
-	code := ""
+	targets := x.hookTargets()
 	for _, s := range x.list() {
-		target := public + "/" + s.name
-		if !s.settings.ManageWebhook || s.settings.WebhookSecret == "" || !x.hooks.Due(ctx, s.settings.Namespace, target, x.secret(s), x.now()) {
+		target, managed := targets[s.settings.Namespace]
+		if !managed || !x.hooks.Due(ctx, s.settings.Namespace, target, x.secret(s), x.now()) {
 			continue
 		}
 		cx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -505,11 +507,9 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 			x.hooks.Set(s.settings.Namespace, target, id, c, secret, x.now())
 		}
 		x.mu.Unlock()
-		if c != "ok" && c != "dry_run" {
-			code = c
-		}
 	}
-	x.report("webhook", code)
+	// An apply during the pass may have changed which webhooks are managed.
+	x.report("webhook", x.hooks.Code(x.hookTargets()))
 	return nil
 }
 
@@ -715,6 +715,20 @@ func (h *Hooks) Plan(targets map[string]string) inproc.TaskPlan {
 		}
 	}
 	return inproc.TaskPlan{Idle: true}
+}
+
+// Code is the failure of a hook that should be at one of targets, "" when none
+// has failed: the first by namespace when several have. It reads what each
+// hook's last try came to, so a pass that tries none doesn't clear a failure.
+func (h *Hooks) Code(targets map[string]string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, ns := range slices.Sorted(maps.Keys(targets)) {
+		if st := h.hooks[ns]; st != nil && st.code != "ok" && st.code != "dry_run" {
+			return st.code
+		}
+	}
+	return ""
 }
 
 // ID is a namespace's hook ID, "" for none.

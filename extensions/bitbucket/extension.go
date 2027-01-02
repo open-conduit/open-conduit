@@ -328,6 +328,12 @@ func (x *Extension) planHooks(ctx context.Context) (inproc.TaskPlan, error) {
 	if err := x.manageHooks(ctx); err != nil {
 		return inproc.TaskPlan{}, err
 	}
+	return x.hooks.Plan(x.hookTargets()), nil
+}
+
+// hookTargets is where each managed webhook should point, by entry namespace:
+// none without a public URL.
+func (x *Extension) hookTargets() map[string]string {
 	x.mu.Lock()
 	public := x.public
 	x.mu.Unlock()
@@ -337,21 +343,15 @@ func (x *Extension) planHooks(ctx context.Context) (inproc.TaskPlan, error) {
 			targets[st.Namespace] = public + "/" + s.name
 		}
 	}
-	return x.hooks.Plan(targets), nil
+	return targets
 }
 
 func (x *Extension) manageHooks(ctx context.Context) error {
-	x.mu.Lock()
-	public := x.public
-	x.mu.Unlock()
-	if public == "" {
-		return nil
-	}
-	code := ""
+	targets := x.hookTargets()
 	for _, s := range x.list() {
 		st := s.src.Settings
-		target := public + "/" + s.name
-		if !st.ManageWebhook || st.WebhookSecret == "" || !x.hooks.Due(ctx, st.Namespace, target, x.secret(s), x.now()) {
+		target, managed := targets[st.Namespace]
+		if !managed || !x.hooks.Due(ctx, st.Namespace, target, x.secret(s), x.now()) {
 			continue
 		}
 		cx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -376,11 +376,9 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 			x.hooks.Set(st.Namespace, target, id, c, secret, x.now())
 		}
 		x.mu.Unlock()
-		if c != "ok" && c != "dry_run" {
-			code = c
-		}
 	}
-	x.report("webhook", code)
+	// An apply during the pass may have changed which webhooks are managed.
+	x.report("webhook", x.hooks.Code(x.hookTargets()))
 	return nil
 }
 
