@@ -127,7 +127,8 @@ It counts as recovered once it falls below 95% of the threshold.
 
 ## Telemetry
 
-With `telemetry` on, reports, fixes, sweep and triage slots and host readings are written to `logs/introspection-telemetry.jsonl`.
+With `telemetry` on, a scope's reports, fixes and sweep and triage slots are written to `logs/introspection-telemetry.jsonl`.
+Host readings belong to no scope, and are written when any scope has it on.
 PostHog entries that set `telemetry_events` receive them too ([PostHog](../installed-integrations/#posthog)).
 
 ## Removal policy

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/observability"
 )
 
@@ -17,8 +18,8 @@ import (
 // lifecycle pipeline, which turns the committed acceptance records of the
 // extension's own Event families into named events, each exactly once (the
 // pipeline reports every committed record once), and the host watch
-// captures its readings on the same sink. Nothing is sent anywhere unless an
-// enabled entry sets `telemetry`.
+// captures its readings on the same sink. Nothing of a scope is captured unless
+// its entry sets `telemetry`, and no reading unless some entry does.
 
 // Telemetry event names.
 const (
@@ -66,9 +67,10 @@ func (s *JSONSink) Capture(_ context.Context, scope, name string, at time.Time, 
 
 // Exporter maps lifecycle records to telemetry events.
 type Exporter struct {
-	// Enabled reports whether any enabled entry turns telemetry on; it is
-	// read per batch, so a config apply takes effect without a restart.
-	Enabled func() bool
+	// Enabled reports whether events of the scope ("" for none) are
+	// captured; it is read per record, so a config apply takes effect
+	// without a restart.
+	Enabled func(scope domain.ID) bool
 	Sink    Sink
 }
 
@@ -76,12 +78,12 @@ var _ observability.Exporter = (*Exporter)(nil)
 
 // Export captures the extension's Event acceptances.
 func (x *Exporter) Export(ctx context.Context, records []observability.Record) error {
-	if x.Sink == nil || x.Enabled == nil || !x.Enabled() {
+	if x.Sink == nil || x.Enabled == nil {
 		return nil
 	}
 	for _, r := range records {
 		name, ok := telemetryName(r)
-		if !ok {
+		if !ok || !x.Enabled(r.Correlation.ScopeID) {
 			continue
 		}
 		props := map[string]any{"event_id": string(r.Correlation.EventID), "event_type": r.Attributes["event.type"], "source": r.Attributes["event.source"]}
