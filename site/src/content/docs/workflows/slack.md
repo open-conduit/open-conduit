@@ -234,7 +234,7 @@ A `slack` route can also say what starts a conversation in the channels it takes
 
 Both are only about starting. Anyone the entry admits can reply in a conversation that is open, and it stays on the route it started on. A route can't let in somebody the entry keeps out with `admit` or `direct_messages`.
 
-Other handlers narrow a route the same way. Linear and Jira routes already take `{"match": {"labels": ["review"]}}` (or status, team, project and the other issue attributes) in their config, so one tracker entry can start different playbooks by label. The GitHub route's config chooses only what it claims (`claim`, with `drafts` for pull requests and `authors` for issues and pull requests) and takes no `match` yet; it would gain one when there is a need.
+Other handlers narrow a route the same way. Linear and Jira routes already take `{"match": {"labels": ["review"]}}` (or status, team, project and the other issue attributes) in their config, so one tracker entry can start different playbooks by label. A GitHub route takes `{"match": {"labels": ["docs"]}}` too, beside what it claims (`claim`, with `drafts` for pull requests and `authors` for issues and pull requests).
 
 ## Answer direct messages
 

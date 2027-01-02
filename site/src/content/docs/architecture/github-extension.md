@@ -56,6 +56,7 @@ A few listed fields need more than a line:
 | `claim` | `issues` (the default), `pull_requests` or `acknowledgements`. |
 | `drafts` | With `pull_requests`, `true` claims draft PRs too. |
 | `authors` | With `issues` or `pull_requests`, claims only what these logins opened, such as `dependabot[bot]`. Anyone else's falls through to the next route. The first route that admits an author takes what they open, so to give someone `admit` already admits a route of their own, put it before the one without `authors`. Naming a login admits [the account that had it](#named-logins) in place of `admit.authors`; the labels and `admit.forks` still hold. An issue claimed by hand or held by `github-hold` goes to a route without `authors`. |
+| `match` | With `issues` or `pull_requests`, `{"labels": ["docs"]}` claims only what carries one of these labels, compared without case. The rest falls through to the next route, so put the route without `match` last. It admits nobody and nothing by itself: the entry's `labels` and `admit` still hold. A label added later counts while nothing has claimed the issue. An issue held by `github-hold` goes to a route without `match`. |
 
 ### A brokered App
 

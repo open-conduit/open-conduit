@@ -213,16 +213,17 @@ func (a Actions) claim(ctx context.Context, it numbered) (extension.ActionPlan, 
 	}
 	if pull != nil {
 		claim := domain.Event{Type: TypeClaimRequested, CorrelationKey: &key, Data: *pull}
-		if err := a.pullAdmitted(ctx, s, claim, n); err != nil {
+		if err := a.admitted(ctx, s, claim, n, TrackPullRequests); err != nil {
 			return extension.ActionPlan{}, err
 		}
 		return extension.ActionPlan{Event: claim, Message: fmt.Sprintf("claimed PR %s#%d", s.Repo, n)}, nil
 	}
-	data, _ := json.Marshal(map[string]int{"number": n})
-	return extension.ActionPlan{
-		Event:   domain.Event{Type: TypeClaimRequested, CorrelationKey: &key, Data: domain.Payload{Schema: SchemaClaim, Data: data}},
-		Message: fmt.Sprintf("claimed %s#%d", s.Repo, n),
-	}, nil
+	data, _ := json.Marshal(issueClaim{Number: n, Labels: it.n.labels(it.issue.Labels)})
+	claim := domain.Event{Type: TypeClaimRequested, CorrelationKey: &key, Data: domain.Payload{Schema: SchemaClaim, Data: data}}
+	if err := a.admitted(ctx, s, claim, n, ClaimIssues); err != nil {
+		return extension.ActionPlan{}, err
+	}
+	return extension.ActionPlan{Event: claim, Message: fmt.Sprintf("claimed %s#%d", s.Repo, n)}, nil
 }
 
 // free refuses a claim of the issue or PR whose key is item while Work that is
@@ -263,11 +264,15 @@ func (a Actions) free(ctx context.Context, s Settings, item domain.CorrelationKe
 	return nil
 }
 
-// pullAdmitted refuses a claim of a PR that none of the scope's pull_requests
-// routes takes, with the reasons those routes give. It asks the routes
-// themselves, as the config has them now, so a claim is refused here exactly
-// when routing it would start nothing.
-func (a Actions) pullAdmitted(ctx context.Context, s Settings, claim domain.Event, n int) error {
+// admitted refuses a claim that none of the scope's routes claiming what
+// (TrackPullRequests or ClaimIssues) takes, with the reasons those routes give.
+// It asks the routes themselves, as the config has them now, so a claim is
+// refused here exactly when routing it would start nothing. A scope without an
+// issues route may have another handler take the claim, so it isn't refused.
+func (a Actions) admitted(ctx context.Context, s Settings, claim domain.Event, n int, what string) error {
+	if a.Store == nil {
+		return nil
+	}
 	scope, err := effectiveScope(ctx, a.Store, a.now(), domain.ID(s.Scope))
 	if err != nil {
 		return err
@@ -275,7 +280,7 @@ func (a Actions) pullAdmitted(ctx context.Context, s Settings, claim domain.Even
 	claim.Source = extension.ActionSource // as the host accepts it
 	var routes, reasons []string
 	for _, r := range scope.Routes {
-		if rc, err := ParseRoute(r.Config.Data); r.Handler != Type || err != nil || rc.Claim != TrackPullRequests {
+		if rc, err := ParseRoute(r.Config.Data); r.Handler != Type || err != nil || rc.Claim != what {
 			continue
 		}
 		d, err := (Route{}).Match(ctx, extension.RouteInput{Event: domain.AcceptedEvent{Event: claim}, Scope: scope, Route: r})
@@ -289,6 +294,8 @@ func (a Actions) pullAdmitted(ctx context.Context, s Settings, claim domain.Even
 	}
 	why := ""
 	switch {
+	case len(reasons) == 0 && what == ClaimIssues:
+		return nil
 	case len(reasons) == 0:
 		return refuse("no_route", "%s#%d is a PR, and no route of scope %s takes PRs; add a github route with \"claim\": \"pull_requests\"", s.Repo, n, s.Scope)
 	case len(slices.Compact(slices.Clone(reasons))) == 1:
