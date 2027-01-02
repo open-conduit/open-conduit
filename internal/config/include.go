@@ -31,7 +31,7 @@ type Includes struct {
 	// refused alike, whether or not it is there.
 	CommittedOnly bool
 	// Skipped changes what CommittedOnly does with any other: it is left
-	// out rather than refused, adding nothing, and its pointer is appended
+	// out rather than refused, adding nothing, and its folder is appended
 	// here. What is composed is then not all an apply would compose.
 	Skipped *[]string
 	// Sourced also takes a stored generation's own document: a scope may
@@ -178,7 +178,7 @@ func compose(data []byte, reg Registry, inc Includes) (*Document, []string, erro
 			c.fail(p+"/parent", "unknown_scope", "parent must be a scope defined in the config file itself")
 		}
 		if unread {
-			*inc.Skipped = append(*inc.Skipped, p+"/path")
+			*inc.Skipped = append(*inc.Skipped, folder)
 			continue
 		}
 		scopes, found := c.folderScopes(folder, p, in.Parent)

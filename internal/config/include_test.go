@@ -280,7 +280,7 @@ func TestCommittedOnlyReadsNoOtherFolder(t *testing.T) {
 		var skipped []string
 		inc.Skipped = &skipped
 		s, err := ValidateFile(central(folder), reg, inc)
-		if err != nil || !slices.Equal(skipped, []string{"includes/0/path"}) || len(s.Scopes) != 1 {
+		if err != nil || !slices.Equal(skipped, []string{folder}) || len(s.Scopes) != 1 {
 			t.Fatalf("%s: skipped %v, %v", folder, skipped, err)
 		}
 		hashes = append(hashes, s.Hash)

@@ -132,10 +132,11 @@ func TestConfigHostAddInsertsIntoArrays(t *testing.T) {
 }
 
 // A package's candidate is validated and traced without reading a folder the
-// active config doesn't have, whoever asked the package, and answers alike
-// whatever is there. Once an admin has applied it the folder is read, and the
-// candidate's hash is the new generation's, which is how a setup session
-// knows its change was applied.
+// active config doesn't have, whoever asked the package: nothing it answers
+// depends on what is there. The candidate's hash is the active config's once
+// an admin has applied it and never before, even when a team's fragment makes
+// a new generation meanwhile, which is how a setup session knows its change
+// was applied.
 func TestConfigHostReadsNoNewFolder(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -159,7 +160,7 @@ func TestConfigHostReadsNoNewFolder(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	path := filepath.Join(dir, "config.json")
-	base := `{"version": 1, "settings": {}, "connections": [], "includes": [], "scopes": [{"id": "home", "name": "Home"}]}`
+	base := `{"version": 1, "settings": {}, "connections": [], "includes": [{"name": "team", "parent": "home"}], "scopes": [{"id": "home", "name": "Home"}]}`
 	if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -180,10 +181,12 @@ func TestConfigHostReadsNoNewFolder(t *testing.T) {
 		}
 		return e.Handle
 	}
-	for _, f := range []string{good, broken, filepath.Join(dir, "absent")} {
+	absent := filepath.Join(dir, "absent")
+	for _, f := range []string{good, broken, absent} {
 		handle := propose(f)
-		if hash, diags, err := h.Validate(ctx, handle); err != nil || len(diags) != 0 || hash != before.Hash {
-			t.Errorf("validate %s: %q %+v %v, want the hash without the folder", filepath.Base(f), hash, diags, err)
+		hash, diags, err := h.Validate(ctx, handle)
+		if err != nil || len(diags) != 0 || hash != unreadHash(before.Hash, []string{f}) {
+			t.Errorf("validate %s: %q %+v %v, want the hash of an unread folder", filepath.Base(f), hash, diags, err)
 		}
 		if _, err := h.Trace(ctx, handle, "web", ""); err == nil || !strings.Contains(err.Error(), "once an admin has applied the include") {
 			t.Errorf("trace %s: %v", filepath.Base(f), err)
@@ -195,20 +198,40 @@ func TestConfigHostReadsNoNewFolder(t *testing.T) {
 		t.Error("the broken folder validates when it is read")
 	}
 
-	handle := propose(good)
-	text, _ = h.handles.get(handle)
-	full, err := c.Validate(text)
+	// A team's fragment moves the generation and not the config file's hash.
+	team, _, err := c.Fragment("team")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = c.Apply(ctx, text, full.FileHash, 1, nil); err != nil {
+	fragment := []byte(`{"version": 1, "scopes": [{"id": "ours", "name": "Ours"}]}`)
+	if _, _, err = c.ApplyFragment(ctx, "team", fragment, team.Hash, func(string) bool { return true }, nil); err != nil {
 		t.Fatal(err)
 	}
-	after, err := h.Base(ctx)
-	if err != nil {
-		t.Fatal(err)
+	moved, err := h.Base(ctx)
+	if err != nil || moved.Generation == before.Generation || moved.Hash != before.Hash {
+		t.Fatalf("base after a fragment: %+v %v", moved, err)
 	}
-	if hash, diags, err := h.Validate(ctx, handle); err != nil || len(diags) != 0 || hash != after.Hash || hash == before.Hash {
-		t.Errorf("validate once applied: %q %+v %v, want %q", hash, diags, err, after.Hash)
+	generation := uint64(2)
+	for _, f := range []string{good, absent} {
+		handle := propose(f)
+		if hash, _, err := h.Validate(ctx, handle); err != nil || hash == moved.Hash {
+			t.Errorf("%s passes for applied before it is: %v", filepath.Base(f), err)
+		}
+		text, _ := h.handles.get(handle)
+		full, err := c.Validate(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if generation, _, err = c.Apply(ctx, text, full.FileHash, generation, nil); err != nil {
+			t.Fatal(err)
+		}
+		after, err := h.Base(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hash, diags, err := h.Validate(ctx, handle); err != nil || len(diags) != 0 || hash != after.Hash {
+			t.Errorf("validate %s once applied: %q %+v %v, want %q", filepath.Base(f), hash, diags, err, after.Hash)
+		}
+		moved = after
 	}
 }

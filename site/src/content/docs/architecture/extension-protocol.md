@@ -777,6 +777,7 @@ The config host lets an extension propose configuration for the operator to appl
   `config.trace {handle, scope, sample?}` runs a route trace against the candidate and writes nothing; without a sample it lists the scope's samples, and a trace that can't run answers its fixed reason in `error`.
   Neither reads a folder the active config doesn't have, because the host can't tell who asked the package.
   The result leaves that include out, and the folder is read and checked when an admin reviews and applies the candidate.
+  Until it is applied, such a candidate's hash is never the active configuration's.
 - **Handles are the host's.**
   They are random, the same text keeps its handle while it is held, and the host holds the 256 most recently used.
   A handle it no longer holds (after a restart, or long unused) is `not_found`: read the base again.

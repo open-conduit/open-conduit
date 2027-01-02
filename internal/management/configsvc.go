@@ -490,7 +490,7 @@ func (c *ConfigService) ValidateCommitted(data []byte) (*config.Snapshot, error)
 
 // ValidateProposed is ValidateCommitted for a config an admin has yet to
 // see, which may include a new folder: that include is left out rather than
-// refused, and its pointer is in skipped. The snapshot and its hash are then
+// refused, and its folder is in skipped. The snapshot and its hash are then
 // of the config without the folder, so only Validate's hash applies it.
 func (c *ConfigService) ValidateProposed(data []byte) (s *config.Snapshot, skipped []string, err error) {
 	inc := c.composing()

@@ -482,8 +482,8 @@ type ConfigHost interface {
 	// Validate runs the side-effect-free validation POST /config/validate
 	// runs on the text behind handle: the candidate's hash when it is
 	// valid, its diagnostics when not. A folder the active config
-	// doesn't have isn't read and adds nothing to either: an admin's apply
-	// reads and checks it.
+	// doesn't have isn't read: an admin's apply reads and checks it, and
+	// until then the hash is never the active config's.
 	Validate(ctx context.Context, handle string) (hash string, diagnostics []ConfigDiagnostic, err error)
 	// Trace runs the route trace for one of a scope's named samples against
 	// the text behind handle instead of the active generation, writing
