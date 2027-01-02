@@ -102,6 +102,7 @@ var opPermissions = map[string][]Permission{
 	OpPRDequeue:      {{"pull_requests", "write"}, {"contents", "write"}},
 	OpPRUpdateBranch: {{"pull_requests", "write"}, {"contents", "write"}},
 	OpWorkflowRun:    {{"actions", "write"}},
+	OpChecksRerun:    {{"actions", "write"}},
 	// Taking an issue off the backlog edits its labels.
 	OpIssueRelease: {{"issues", "write"}},
 	OpIssueClose:   {{"issues", "write"}},

@@ -36,7 +36,7 @@ On GitHub, open **Settings → Developer settings → GitHub Apps → New GitHub
   - **Contents:** Read and write
   - **Issues:** Read and write
   - **Pull requests:** Read and write
-  - **Actions:** Read-only, so agents can read a failed job's log (`github.checks.log`)
+  - **Actions:** Read and write, so agents can read a failed job's log (`github.checks.log`) and run the failed jobs of their own PRs again (`github.checks.rerun`)
   - **Metadata:** Read-only (GitHub sets this one itself)
 - **Where can this GitHub App be installed?** Only on this account.
 

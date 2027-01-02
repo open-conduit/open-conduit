@@ -217,6 +217,7 @@ func TestListedRepositoryIsOnlyRead(t *testing.T) {
 		gh.OpPRUpdateBranch: {"number": 1, "head": side},
 		gh.OpChecks:         {"number": 1},
 		gh.OpChecksLog:      {"number": 1, "check": "ci"},
+		gh.OpChecksRerun:    {"number": 1},
 		gh.OpWorkflowRun:    {"workflow": "ci.yml"},
 		gh.OpWait:           {"conditions": []string{"pr:1:merged"}, "reason": "r"},
 	}

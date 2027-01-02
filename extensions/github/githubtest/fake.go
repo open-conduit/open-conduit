@@ -1630,11 +1630,43 @@ func (s *Server) RerunCheck(sha, name string) {
 	defer s.mu.Unlock()
 	for i := range s.checks[sha] {
 		if s.checks[sha][i].Name == name {
-			old := s.checks[sha][i]
-			s.superseded[sha] = append(s.superseded[sha], old)
-			s.checks[sha][i] = CheckRun{ID: s.id(), Name: name, Status: "in_progress", Started: s.tick(), Run: old.Run, Attempt: old.Attempt + 1}
+			s.again(sha, i)
 		}
 	}
+}
+
+// again starts a new attempt of the i'th check on sha. s.mu is held.
+func (s *Server) again(sha string, i int) {
+	old := s.checks[sha][i]
+	s.superseded[sha] = append(s.superseded[sha], old)
+	s.checks[sha][i] = CheckRun{ID: s.id(), Name: old.Name, Status: "in_progress", Started: s.tick(), Run: old.Run, Attempt: old.Attempt + 1}
+}
+
+// rerun answers a request to run a run's failed jobs again, or one job. A run
+// with a job still going is refused, as GitHub refuses it. s.mu is held.
+func (s *Server) rerun(run, job int64) (int, any) {
+	for sha, checks := range s.checks {
+		if i := slices.IndexFunc(checks, func(c CheckRun) bool { return job != 0 && c.ID == job }); i >= 0 {
+			run = checks[i].run()
+		}
+		var start []int
+		for i, c := range checks {
+			switch {
+			case c.run() != run:
+			case c.Status != "completed":
+				return http.StatusForbidden, map[string]any{"message": "This workflow is already running"}
+			case job == 0 && c.Conclusion != "success" && c.Conclusion != "skipped" && c.Conclusion != "neutral", job != 0 && c.ID == job:
+				start = append(start, i)
+			}
+		}
+		for _, i := range start {
+			s.again(sha, i)
+		}
+		if len(start) > 0 {
+			return http.StatusCreated, map[string]any{}
+		}
+	}
+	return http.StatusNotFound, map[string]any{"message": "Not Found"}
 }
 
 // SetStatus sets a commit status context.
@@ -2256,6 +2288,7 @@ var (
 	reJobLogs = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/actions/jobs/(\d+)/logs$`)
 	reRunJobs = regexp.MustCompile(`^/actions/runs/(\d+)(?:/attempts/(\d+))?/jobs$`)
 	reJob     = regexp.MustCompile(`^/actions/jobs/(\d+)$`)
+	reRerun   = regexp.MustCompile(`^/actions/(?:runs/(\d+)/rerun-failed-jobs|jobs/(\d+)/rerun)$`)
 	reFile    = regexp.MustCompile(`^/(?:(user-attachments|[^/]+/[^/]+)/)?files/(.+)$`)
 )
 
@@ -3338,6 +3371,9 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			return http.StatusNotFound, map[string]any{"message": "Not Found"}
 		}
 		return http.StatusOK, map[string]any{"total_count": len(jobs), "jobs": jobs}
+	}
+	if x := reRerun.FindStringSubmatch(rest); x != nil && r.Method == http.MethodPost {
+		return s.rerun(int64(atoi(x[1])), int64(atoi(x[2])))
 	}
 	if x := reJob.FindStringSubmatch(rest); x != nil && get {
 		if s.refuseActions {

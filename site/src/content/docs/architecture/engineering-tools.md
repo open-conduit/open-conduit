@@ -23,8 +23,8 @@ An agent calls an operation through the MCP `call` tool or with `os call <operat
   Posts carry the Work's marker, so its own comments and reviews never come back as news.
 - **A permission refusal names what is missing.**
   `github_forbidden` says which permission GitHub, or the App's installation, lacks.
-- **Dry run covers posts, edits, merges, workflow starts and pushes.**
-  With `projection.dry_run`, comments, reviews, issues, labels, PR creation and edits, resolving threads, uploads, merges, branch updates and workflow starts report `dry_run` and change nothing.
+- **Dry run covers posts, edits, merges, workflow starts, check reruns and pushes.**
+  With `projection.dry_run`, comments, reviews, issues, labels, PR creation and edits, resolving threads, uploads, merges, branch updates, workflow starts and check reruns report `dry_run` and change nothing.
   `git push` over `https` fails and says it is a dry run, while clone and fetch still work.
   Open Conduit can't stop a push that doesn't go through it: one over SSH with your own key, or one from an agent that holds your git credentials and changes the run's git settings.
 
@@ -41,7 +41,7 @@ Most operations serve any Work in the scope, so a Slack thread, a job or a triag
 | `github.pr.view`, `.diff`, `.search`, `.comment`, `.reply`, `.resolve`, `.review`, `.merge`, `.dequeue`, `.update-branch`, `github.file.view`, `.list`, `.search`, `github.commit.list`, `.view`, `.compare`, `github.branch.list`, `github.checks`, `github.checks.log`, `github.workflow.run`, and `github.pr.list` with `open` (every open PR) | any | `repo`, else the Work's own, else the scope's only one, else the binding's |
 | `github.context`, `github.wait` | any | as above |
 | `github.issue.list`, `.view`, `.comment`, `.create`, `.release` | any, but an acknowledgement can't call `.release` | the Work's own tracker, else the scope's first, or another scope's with `project` |
-| `github.pr.create`, `.edit`, `.list` | an issue's Work, or [Work without an issue](#code-work-without-an-issue) | the issue's own, or `repo` |
+| `github.pr.create`, `.edit`, `.list`, `github.checks.rerun` | an issue's Work, or [Work without an issue](#code-work-without-an-issue) | the issue's own, or `repo` |
 | `github.attachment.get` | Work with an issue or PR | see [files](#files-and-logs) |
 | `github.issue.close`, `github.attachment.upload`, holds | an issue's Work | the issue's |
 
@@ -183,6 +183,19 @@ Grant that operation (or `@github.workspace`) to a binding that pushes, with `gi
   `git_token_unaccepted` means GitHub's git service still refused a newly made token, and the next request tries again.
 
 With Issues write, a pushed commit's closing keyword (`Closes #12`) closes the issue as the bot.
+
+### Running failed checks again
+
+`github.checks.rerun` runs the failed GitHub Actions jobs on a PR's head again, or only the one `check` names, at the same commit.
+An approval of that head stands, which a push to restart the checks could dismiss.
+
+- **Only the Work's own open PR.**
+  That is one from its issue's branch, or one it opened without an issue; any other is refused `not_own_pull_request`.
+- **Open Conduit sets no limit on reruns.**
+  GitHub has its own, and its refusal is passed on as `rerun_refused`.
+  The answer gives each run's `attempt`, and GitHub keeps every attempt's result.
+- **It needs Actions write.**
+  Without it the call is refused `github_forbidden`, and doctor warns `permission_missing`.
 
 ### Starting a workflow
 
