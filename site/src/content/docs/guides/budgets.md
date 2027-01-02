@@ -132,7 +132,7 @@ Any other unit is what the executor reports. What counts as a cost is up to each
 - The shell executor reports the command's wall time in `minutes`.
 - An installed executor can report any unit it likes, such as `usd`, `tokens`, `minutes` or `builds`, on its result's usage.
 
-A budget on a unit no executor reports never fills.
+A budget on a unit no executor reports never fills. `open-conduit doctor` names one that no turn has reported in the last 30 days.
 
 ### Turns with no cost
 
