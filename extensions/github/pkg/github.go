@@ -62,7 +62,7 @@ func base() protocol.Manifest {
 	p.Playbooks = PlaybooksDir
 	// The kinds its routes create: in process they need no policy, so the
 	// extension declares none (it is not an inproc.WorkKinder).
-	for _, k := range []string{gh.WorkKind, gh.WorkKindPull, gh.WorkKindHeld} {
+	for _, k := range []string{gh.WorkKind, gh.WorkKindPull, gh.WorkKindHeld, gh.WorkKindAck} {
 		p.WorkKinds = append(p.WorkKinds, protocol.WorkKindDecl{Kind: k})
 	}
 	// The extension's checks, in the order it lists them (github,

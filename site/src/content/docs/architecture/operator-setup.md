@@ -91,7 +91,7 @@ A refused source takes no Events.
 | `codex` | The version of each codex binding's binary on the host (`installed`, or `codex_missing` as `fail`). `in_container` (info) when every binding runs in a container. |
 | `antigravity` | The version of each antigravity binding's binary on the host (`installed`, or `agy_missing` as `fail`), and whether the CLI says it is signed in for a binding with no key: `signed_out` (`fail`), or `sign_in_not_seen` (`warn`) when it can't say, when a Linux keyring may hold the sign-in, and for a sandboxed binding, which can't reach the operator's. `in_container` (info) when every binding runs in a container. |
 
-`git`, `github-access`, `github-capability`, `github-git-bot`, `grants`, `sandboxes`, `ngrok`, `cloudflared`, `srt`, `claude-code`, `codex` and `antigravity` also run with no daemon.
+`git`, `github-access`, `github-capability`, `github-git-bot`, `grants`, `references`, `sandboxes`, `ngrok`, `cloudflared`, `srt`, `claude-code`, `codex` and `antigravity` also run with no daemon.
 
 ### `github-auth` codes
 

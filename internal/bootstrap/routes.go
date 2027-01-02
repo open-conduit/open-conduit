@@ -19,6 +19,10 @@ import (
 // Work's wake is decided by its Wait, not by a route.
 type manualRoute struct{}
 
+// kindManualWork is the kind of Work the manual route makes for an
+// operator's event.
+const kindManualWork = "manual.work"
+
 func (manualRoute) Match(_ context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
 	e := in.Event.Event
 	if e.Source != runtime.ManualSource {
@@ -33,7 +37,7 @@ func (manualRoute) Match(_ context.Context, in extension.RouteInput) (extension.
 	if e.CorrelationKey == nil {
 		return extension.Skip("the event names no Work or key"), nil
 	}
-	return extension.RouteDecision{Match: true, Kind: "manual.work", RequestedBy: e.Actor, Reason: "an operator's event for a new key"}, nil
+	return extension.RouteDecision{Match: true, Kind: kindManualWork, RequestedBy: e.Actor, Reason: "an operator's event for a new key"}, nil
 }
 
 var _ extension.RouteSampler = manualRoute{}

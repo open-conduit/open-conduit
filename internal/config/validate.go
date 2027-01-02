@@ -28,7 +28,7 @@ type Registry struct {
 	Connections map[string]func(config json.RawMessage) error // nil func accepts any object
 	Operations  []string
 	// WorkKinds are the kinds of Work the registered extensions declare
-	// (protocol.Provides.WorkKinds).
+	// (protocol.Provides.WorkKinds) and the host itself makes.
 	WorkKinds map[string]bool
 	// Toolsets are the registered extensions' toolsets by name
 	// (extension.Toolset), which operations lists grant as "@<name>".

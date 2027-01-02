@@ -325,7 +325,7 @@ func TestHumanGateNamesValidateAtLoad(t *testing.T) {
 		!strings.Contains(refused[0], "github.pr.crate") || !strings.Contains(refused[0], `did you mean "github.pr.create"?`) {
 		t.Fatalf("a misspelt operation: %q", refused)
 	}
-	if refused, warnings := check(`{"operations":["github.pr.create","slack.*"],"kinds":["github.issue","slack.*"]}`); len(refused) != 0 || len(warnings) != 0 {
+	if refused, warnings := check(`{"operations":["github.pr.create","slack.*"],"kinds":["github.issue","github.issue.ack","manual.work","manual.task","slack.*"]}`); len(refused) != 0 || len(warnings) != 0 {
 		t.Fatalf("names that exist: %q %q", refused, warnings)
 	}
 	refused, warnings := check(`{"operations":["deploy.*"],"kinds":["github.isue"]}`)
