@@ -27,6 +27,9 @@ func TestClassify(t *testing.T) {
 		{0, "You exceeded your current quota", NoCredit, true},
 		{401, "bad key", Auth, true},
 		{403, "forbidden", Auth, true},
+		{403, "Your organization has blocked this model", Auth, true},
+		{403, "Connection to billing.test blocked: resolved to a loopback address", Blocked, true},
+		{401, "Connection to gemini.test blocked: resolved to a loopback address", Auth, true},
 		// The provider's own fault, whatever it says of it.
 		{503, "the billing service is down", Unavailable, false},
 		{529, "Overloaded", Unavailable, false},
@@ -40,9 +43,32 @@ func TestClassify(t *testing.T) {
 		if reason != c.reason || Permanent(reason, c.status) != c.permanent {
 			t.Errorf("%d %q: %q (permanent %v), want %q (%v)", c.status, c.detail, reason, Permanent(reason, c.status), c.reason, c.permanent)
 		}
-		summary, remedy := Explain(reason, "Set the key")
+		summary, remedy := Explain(reason, c.detail, "Set the key")
 		if (summary == "") != (reason == "") || (remedy == "") != (reason == "") {
 			t.Errorf("%q explained as %q, %q", reason, summary, remedy)
+		}
+	}
+}
+
+// TestBlocked: a sandbox's proxy that refused the connection is named as what
+// did, with the host and how to let it through, and the key isn't mentioned. All
+// but the unlisted host are what claude 2.1.358, codex 0.180.0 and the
+// Antigravity CLI 1.6.4 made of the 403s srt 0.0.81 and the gateway answered.
+func TestBlocked(t *testing.T) {
+	for _, c := range []struct{ detail, host, remedy string }{
+		{"Error 403, Message: Connection to gemini.test blocked: resolved to a loopback address", "gemini.test", "Add that IP address"},
+		{"API Error: 403 open-conduit gateway: localtest.me resolves to an address the gateway won't reach (::1)", "localtest.me", "Use the IP address"},
+		{"unexpected status 403 Forbidden: open-conduit gateway: localtest.me resolves to an address the gateway won't reach (::1), url: http://localtest.me:9443/v1/responses", "localtest.me", "Use the IP address"},
+		{"API Error: 403 open-conduit gateway: models.test:80 is not in this binding's network.allow", "models.test:80", "Add models.test:80 to"},
+		// Cut short before the words that say which.
+		{"", "the model provider", "network.allow"},
+	} {
+		if reason := Classify(403, c.detail); c.detail != "" && reason != Blocked {
+			t.Errorf("%q is %q", c.detail, reason)
+		}
+		summary, remedy := Explain(Blocked, c.detail, "Set the key")
+		if !strings.Contains(summary, "sandbox blocked its connection to "+c.host) || !strings.Contains(remedy, c.remedy) || strings.Contains(strings.ToLower(summary+remedy), "key") {
+			t.Errorf("%q explained as %q, %q", c.detail, summary, remedy)
 		}
 	}
 }

@@ -29,7 +29,7 @@ import (
 // keeps it, and ends with a result whose totals are cumulative for the session
 // (0.50 USD and, by default, 10 uncached input, 5 output, 100 cache-read and 3
 // cache-write tokens per turn so far; FAKE_USAGE sets the four). The mode file
-// selects review, finished, done, limit, ratelimit, credit, badkey, overloaded, down, timeout, cut, error or wait (block until released);
+// selects review, finished, done, limit, ratelimit, credit, badkey, blocked, overloaded, down, timeout, cut, error or wait (block until released);
 // the tidy file, when there is one, is run before the turn ends; FAKE_PLAN is a
 // line it says before any turn ends;
 // the context file, the context its last main-thread call reports (1000 by
@@ -114,6 +114,7 @@ case "$mode" in
     echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Connection dropped (ECONNRESET)"}]},"error":"server_error"}'
     echo '{"type":"result","subtype":"success","is_error":true,"api_error":"connection_failed","api_error_status":null,"num_turns":1,"total_cost_usd":0,"session_id":"'"$session"'","result":"API Error: Connection dropped (ECONNRESET)"}'
     exit 1 ;;
+  blocked) refuse 403 unknown 'API Error: 403 Connection to models.test blocked: resolved to a loopback address' ;;
   badkey) refuse 401 authentication_failed 'Invalid API key · Fix external API key' ;;
   finished|done) state=$mode ;;
   *) state=review ;;

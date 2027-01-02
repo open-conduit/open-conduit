@@ -83,7 +83,7 @@ What it means for a kind of Work, such as that `building` follows a push, belong
 | `building`, `review`, `help`, `done` | handoff (completed for a run-once kind of Work) | ready for the next input |
 | The agent called `wait` | waiting | parked; the wake resumes the session |
 | An error, no result, an interrupt or a brief rate limit (`rate_limit`) | failed | the retry policy applies |
-| No credit or a spend limit reached (`no_credit`), or a refused key or login (`auth`) | failed for good | no retry, because a person has to fix it |
+| No credit or a spend limit reached (`no_credit`), a refused key or login (`auth`), or a model address the sandbox's proxy blocked (`endpoint_blocked`) | failed for good | no retry, because a person has to fix it |
 | A usage limit (`usage_limit`) | failed, spending no retry | [held until the limit lifts](../execution-scheduling/#usage-limits), then resumed in the same session |
 | The provider didn't answer: a connection that failed or was cut off, a `408` or a `5xx` (`provider_unavailable`) | failed, spending no retry | [held until it answers](../execution-scheduling/#outages), then resumed in the same session |
 

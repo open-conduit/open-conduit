@@ -59,13 +59,14 @@ func TestProviderRefusals(t *testing.T) {
 			{"credit", "no_credit", "The model provider's account is out of credit or at its spending limit", true},
 			{"spendlimit", "no_credit", "The model provider's account is out of credit or at its spending limit", true},
 			{"badkey", "auth", "The model provider refused the API key", true},
+			{"blocked", "endpoint_blocked", "The agent's sandbox blocked its connection to models.test, where the model is", true},
 			{"overloaded", "provider_unavailable", "The model provider didn't answer", false},
 			{"down", "provider_unavailable", "The model provider didn't answer", false},
 			{"timeout", "provider_unavailable", "The model provider didn't answer", false},
 			{"cut", "provider_unavailable", "The model provider didn't answer", false},
 		} {
-			if c.mode == "timeout" && old != "" {
-				continue // Without the status claude calls it unknown.
+			if (c.mode == "timeout" || c.mode == "blocked") && old != "" {
+				continue // Only the status says what it was.
 			}
 			t.Run(c.mode+old, func(t *testing.T) {
 				h := newHarness(t)

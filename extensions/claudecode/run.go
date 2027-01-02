@@ -1509,7 +1509,7 @@ func mapOutcome(p parsed, f *resultFields) (domain.Outcome, *extension.RetryHint
 		} else if p.Refusal != "" {
 			f.Reason, f.Detail = p.Refusal, truncate(modelprovider.Redact(p.Error), 1000)
 			var summary string
-			summary, f.Remedy = modelprovider.Explain(p.Refusal, "Set the key or token the binding gives claude again, or sign claude in again")
+			summary, f.Remedy = modelprovider.Explain(p.Refusal, p.Error, "Set the key or token the binding gives claude again, or sign claude in again")
 			return domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary}, nil
 		}
 		return domain.Outcome{Kind: domain.OutcomeFailed, Summary: truncate(p.Error, 300)}, hint
