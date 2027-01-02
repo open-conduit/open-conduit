@@ -1519,12 +1519,12 @@ func TestStartFirst(t *testing.T) {
 		settings = map[string]any{}
 		m["settings"] = settings
 	}
-	settings["start_first"] = []any{map[string]any{"binding": "reviewer"}, map[string]any{"scope": "child", "binding": "coder"}, map[string]any{"scope": "child"}}
+	settings["start_first"] = []any{map[string]any{"binding": "run"}, map[string]any{"scope": "parent", "binding": "run"}, map[string]any{"scope": "child"}}
 	snap, err := Validate(encode(t, m), registry())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []StartFirst{{Binding: "reviewer"}, {Scope: "child", Binding: "coder"}, {Scope: "child"}}
+	want := []StartFirst{{Binding: "run"}, {Scope: "parent", Binding: "run"}, {Scope: "child"}}
 	if !slices.Equal(snap.Settings.StartFirst, want) {
 		t.Fatalf("start_first %+v", snap.Settings.StartFirst)
 	}
@@ -1541,10 +1541,11 @@ func TestStartFirst(t *testing.T) {
 		t.Fatal("a config without start_first normalized it, changing its hash")
 	}
 	for name, list := range map[string][]any{
-		"empty entry":   {map[string]any{}},
-		"unknown scope": {map[string]any{"scope": "nowhere"}},
-		"unknown field": {map[string]any{"kind": "github.issue"}},
-		"repeated":      {map[string]any{"scope": "child"}, map[string]any{"scope": "child"}},
+		"empty entry":     {map[string]any{}},
+		"unknown scope":   {map[string]any{"scope": "nowhere"}},
+		"unknown binding": {map[string]any{"binding": "coder"}},
+		"unknown field":   {map[string]any{"kind": "github.issue"}},
+		"repeated":        {map[string]any{"scope": "child"}, map[string]any{"scope": "child"}},
 	} {
 		bad := clone(t, m)
 		bad["settings"].(map[string]any)["start_first"] = list

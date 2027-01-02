@@ -528,6 +528,7 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 		if _, ok := v.index[f.Scope]; f.Scope != "" && !ok {
 			v.fail(ptr("settings/start_first", i)+"/scope", "unknown_scope", "start_first names a scope that is not defined; use a scope id")
 		}
+		v.settingBinding(ptr("settings/start_first", i), f.Binding, f.Scope, true)
 	}
 	v.submittedIncludes()
 	v.tunnel(doc.Settings.Webhooks.Tunnel)
