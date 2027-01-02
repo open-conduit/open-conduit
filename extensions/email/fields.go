@@ -33,3 +33,10 @@ func entryFields() []protocol.FieldDecl {
 		{Name: "projection", Help: `{"dry_run": true}: send nothing`},
 	}
 }
+
+// routeFields describe an email route's config.
+func routeFields() []protocol.FieldDecl {
+	return []protocol.FieldDecl{
+		{Name: "addresses", Help: "the addresses whose conversations the route takes, each one of an entry of the scope (every address of theirs without it); a conversation stays on the route it began on"},
+	}
+}

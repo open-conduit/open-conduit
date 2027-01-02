@@ -56,14 +56,12 @@ Nothing is verified then, so run `doctor --check-secrets`.
 ## Configuration
 
 The [configuration reference](../../reference/config/#slack-slack) lists the fields.
-These need more than a line, or have a default it leaves out:
+These need more than a line:
 
 | Entry field | Meaning |
 | --- | --- |
 | `start` | `all` (default): a person's top-level message starts a conversation. `mention`: a message starts one only if it mentions the app, whose `bot_user_id` is then required, in a thread no Work owns. Either way, a mention [opens a thread again](#after-a-conversation-ends) once its conversation has ended. A route can [set its own](../../workflows/slack/#give-one-channel-its-own-start-or-its-own-people) for its channels. |
 | `start_window_hours` | Default 24. A message starts a conversation only if it was received within this time of being written, so a first reconcile doesn't turn history into Work. |
-| `history_hours` | Default 336, at most 2160. How far back reconcile reads. |
-| `refresh_minutes` | Default 60. How long an unchanged thread isn't read again, and so how late reconcile may see an edited reply. |
 | `post` | Which bindings may [post](#posting-from-other-work), and where: `[{"binding": "nightly", "channels": ["C0123"], "follow_up": {"grants": ["…"]}}]`. Each channel must be one of the entry's `channels`. |
 | `progress` | `after_seconds` (default 60, at most 86400) is how long a run with nothing to show goes on before it gets a [progress message](#progress-messages); 0 posts one for every run at once. `stop` lists who may press **Stop**, each as `slack:<user ID>`. |
 

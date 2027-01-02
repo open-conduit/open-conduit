@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/extensions/email/playbooks"
+	"github.com/open-conduit/open-conduit/protocol"
 )
 
 // Every wrong field is named in one refusal, where it is.
@@ -112,8 +115,16 @@ func TestFieldsAreTheConfigs(t *testing.T) {
 		}
 		delete(conn, f.Name)
 	}
-	if len(entry)+len(conn) > 0 {
-		t.Errorf("not described: %v %v", entry, conn)
+	route := keys(RouteConfig{Addresses: []string{"x"}})
+	types := New().Types()
+	for _, f := range types[slices.IndexFunc(types, func(c inproc.ConfigType) bool { return c.Kind == protocol.ValidateRoute })].Fields {
+		if !route[f.Name] {
+			t.Errorf("%s isn't a field of a route", f.Name)
+		}
+		delete(route, f.Name)
+	}
+	if len(entry)+len(conn)+len(route) > 0 {
+		t.Errorf("not described: %v %v %v", entry, conn, route)
 	}
 }
 
