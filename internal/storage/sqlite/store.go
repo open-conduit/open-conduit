@@ -329,8 +329,9 @@ func admitUpgrade(ctx context.Context, conn *sql.Conn) error {
 	return mapError(err)
 }
 
-// derivedObject reads what a statement in indexes, workIndexes or
-// executionIndexes creates, or drops once an index is no longer wanted.
+// derivedObject reads what a statement in indexes, workIndexes,
+// executionIndexes or workExecutionIndexes creates, or drops once an index is
+// no longer wanted.
 var derivedObject = regexp.MustCompile(`^(CREATE|DROP) (?:UNIQUE )?(?:INDEX|TABLE|TRIGGER) IF (?:NOT )?EXISTS (\w+)`)
 
 // addDerived brings the database's derived objects up to date. A statement
@@ -360,7 +361,7 @@ func (s *Store) addDerived(ctx context.Context) error {
 	if err != nil {
 		return mapError(err)
 	}
-	for _, statement := range slices.Concat(indexes, workIndexes, executionIndexes) {
+	for _, statement := range slices.Concat(indexes, workIndexes, executionIndexes, workExecutionIndexes) {
 		m := derivedObject.FindStringSubmatch(statement)
 		if m == nil {
 			return fmt.Errorf("derived statement names no object: %q", statement)

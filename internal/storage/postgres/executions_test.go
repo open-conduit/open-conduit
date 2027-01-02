@@ -163,6 +163,32 @@ func TestExecutionQueriesReadOnlyTheirPage(t *testing.T) {
 			t.Errorf("%+v returned %d rows and read %d, want %d and no other\n%s", q.q, rows, n, q.rows, plan)
 		}
 	}
+	// By creation or by ID, a page of one Work's reads the page, and the few
+	// more the server sorts at a time, however many it has had (#1721).
+	completed := []domain.ExecutionState{domain.ExecutionCompleted}
+	ofJob := []storage.ExecutionQuery{
+		{Order: storage.ExecutionCreated},
+		{Order: storage.ExecutionCreatedDesc},
+		{Order: storage.ExecutionCreated, After: &storage.ExecutionKey{At: time.Unix(0, 2500), ID: "job/2500"}},
+		{Order: storage.ExecutionCreatedDesc, After: &storage.ExecutionKey{At: time.Unix(0, 2500), ID: "job/2500"}},
+		{Order: storage.ExecutionCreatedDesc, States: completed},
+		{Order: storage.ExecutionByID},
+	}
+	for _, q := range ofJob {
+		q.WorkID, q.Limit = "job", limit
+		// The page's own records are read by ID as well.
+		if rows, n, plan := read(q); rows != limit || n > 2*limit+36 {
+			t.Errorf("%+v returned %d rows and read %d, want %d and at most %d\n%s", q, rows, n, limit, 2*limit+36, plan)
+		}
+	}
+	none := storage.ExecutionQuery{WorkID: "job", States: running, Limit: limit}
+	if rows, n, plan := read(none); rows != 0 || n > limit {
+		t.Errorf("%+v returned %d rows and read %d, want none\n%s", none, rows, n, plan)
+	}
+	raw(t, location, "DROP INDEX executions_work_created, executions_work_state_created, executions_work_id")
+	if _, n, _ := read(storage.ExecutionQuery{WorkID: "job", Order: storage.ExecutionCreatedDesc, Limit: limit}); n <= 2*limit+36 {
+		t.Errorf("control: with no index a Work's page read %d rows, want more than the page", n)
+	}
 	raw(t, location, "DELETE FROM executions WHERE work_id='job'")
 	raw(t, location, "DROP INDEX executions_created, executions_state_created, executions_scope_created, executions_scope_state_created, executions_scope_id")
 	if _, n, _ := read(storage.ExecutionQuery{ScopeID: "small", Order: storage.ExecutionByID, Limit: limit}); n <= 2*limit {

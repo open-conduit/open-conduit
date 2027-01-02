@@ -88,7 +88,7 @@ func TestRetirementGuardKeepsWhatTheLiveSystemDecidesWith(t *testing.T) {
 			onceNamespace:         {"first": []byte("once")},
 		},
 	}
-	g, err := NewRetirementGuardInTx(tx)
+	g, err := NewRetirementGuardInTx(tx, endedAttempts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestRetirementGuardIsBroughtUpToDate(t *testing.T) {
 		kv:    map[string]map[string][]byte{attemptNamespace: {identity("idle/7"): state("old-input"), identity("running"): state("first-input")}},
 	}
 	reads, records := 0, 0
-	g, err := NewRetirementGuardInTx(attemptReads{tx, &reads, &records})
+	g, err := NewRetirementGuardInTx(attemptReads{tx, &reads, &records}, endedAttempts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,8 +206,8 @@ func TestRetirementGuardIsBroughtUpToDate(t *testing.T) {
 	if err = g.renewInTx(attemptReads{tx, &reads, &records}); err != nil {
 		t.Fatal(err)
 	}
-	if records != 1 {
-		t.Errorf("read the records of %d attempts, want only the new one's: the rest had ended", records)
+	if records != 2 {
+		t.Errorf("read the records of %d attempts, want the one running and the new one's: the rest had ended", records)
 	}
 	if reads != 2 {
 		t.Errorf("read %d attempts, want the one running and the new one", reads)
@@ -219,10 +219,91 @@ func TestRetirementGuardIsBroughtUpToDate(t *testing.T) {
 	blocked("anything", 50, "")
 }
 
+// TestRetirementGuardReadsEndedAttemptsOnce: one pass's guard takes what the
+// last read of finished attempts, so a job that has had thousands of runs costs
+// a pass the runs since the last (#1721); what they were given stays needed
+// until their Work finishes. An attempt that ended waiting is given its wake
+// later, so that is found too, and one that was going is found once it has
+// ended, though its Work's revision didn't move.
+func TestRetirementGuardReadsEndedAttemptsOnce(t *testing.T) {
+	state := func(s AttemptState) []byte { return mustJSON(t, s) }
+	runs := func(n int) (xs []domain.Execution) {
+		for i := range n {
+			id := "job/" + strconv.Itoa(i+1)
+			xs = append(xs, domain.Execution{ID: domain.ID(id), WorkID: "job", Attempt: uint32(i + 1), State: domain.ExecutionCompleted, TriggerID: domain.ID("trigger-" + id)})
+		}
+		return xs
+	}
+	asks := domain.Execution{ID: "asks/1", WorkID: "asks", Attempt: 1, State: domain.ExecutionWaiting, TriggerID: "asked"}
+	tx := retirementTx{
+		works:      []domain.Work{{ID: "job", State: domain.WorkReady, Revision: 7}, {ID: "asks", State: domain.WorkWaiting, Revision: 3}},
+		executions: map[domain.ID][]domain.Execution{"job": runs(1000), "asks": {asks}},
+		kv:         map[string]map[string][]byte{attemptNamespace: {identity("job/3"): state(AttemptState{InputEventIDs: []domain.ID{"old-input"}})}},
+	}
+	ended := endedAttempts{}
+	pass := func(wantRecords int, blocked map[domain.ID]string) {
+		t.Helper()
+		states, records := 0, 0
+		g, err := NewRetirementGuardInTx(attemptReads{tx, &states, &records}, ended)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if records != wantRecords || states != wantRecords {
+			t.Errorf("a pass read %d attempts and the state of %d, want %d", records, states, wantRecords)
+		}
+		for id, want := range blocked {
+			if got := g.Blocked(retirable(id, 10)); got != want {
+				t.Errorf("%s: blocked %q, want %q", id, got, want)
+			}
+		}
+	}
+	needed := map[domain.ID]string{"old-input": RetireBlockedAttempt, "trigger-job/1000": RetireBlockedAttempt, "asked": RetireBlockedAttempt, "answer": "", "trigger-job/1001": ""}
+	pass(1001, needed)
+	pass(0, needed)
+
+	// The job runs again, and what the other waited for comes.
+	tx.works[0].Revision++
+	tx.executions["job"] = runs(1001)
+	tx.works[1].Revision++
+	tx.works[1].State = domain.WorkReady
+	tx.kv[attemptNamespace][identity("asks/1")] = state(AttemptState{WakeEventID: "answer"})
+	needed["answer"], needed["trigger-job/1001"] = RetireBlockedAttempt, RetireBlockedAttempt
+	pass(2, needed)
+	pass(0, needed)
+
+	// Its next attempt settles the one that waited.
+	tx.works[1].Revision++
+	tx.executions["asks"] = append(tx.executions["asks"], domain.Execution{ID: "asks/2", WorkID: "asks", Attempt: 2, State: domain.ExecutionHandoff})
+	pass(2, needed)
+	tx.works[1].Revision++
+	pass(0, needed)
+
+	// Another is parked and woken, so its Work is ready, and is cancelled
+	// before it resumes, which leaves the Work as it was.
+	tx.works[1].Revision++
+	woken := domain.Execution{ID: "asks/3", WorkID: "asks", Attempt: 3, State: domain.ExecutionParked}
+	tx.executions["asks"] = append(tx.executions["asks"], woken)
+	tx.kv[attemptNamespace][identity("asks/3")] = state(AttemptState{WakeEventID: "second-answer"})
+	needed["second-answer"] = RetireBlockedAttempt
+	pass(1, needed)
+	pass(1, needed)
+	tx.executions["asks"][2].State = domain.ExecutionCancelled
+	pass(1, needed)
+	pass(0, needed)
+
+	// Finished Work needs nothing, and nothing of it is kept.
+	tx.works = tx.works[1:]
+	needed["old-input"], needed["trigger-job/1000"], needed["trigger-job/1001"] = "", "", ""
+	pass(0, needed)
+	if len(ended) != 1 || ended["job"] != nil {
+		t.Errorf("the attempts of %d Work are remembered, want only the live one's", len(ended))
+	}
+}
+
 // With no active Wait or dependency, nothing bounds the scan: an ended
 // subscription's old checkpoint must not hold history back.
 func TestRetirementGuardWithNothingWaiting(t *testing.T) {
-	g, err := NewRetirementGuardInTx(retirementTx{kv: map[string]map[string][]byte{subscriptionNamespace: {"ended": mustJSON(t, subscription{Checkpoint: 2})}}})
+	g, err := NewRetirementGuardInTx(retirementTx{kv: map[string]map[string][]byte{subscriptionNamespace: {"ended": mustJSON(t, subscription{Checkpoint: 2})}}}, endedAttempts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +314,7 @@ func TestRetirementGuardWithNothingWaiting(t *testing.T) {
 
 func TestArchiveKeepsAnEventWithoutARecordedScope(t *testing.T) {
 	tx := retirementTx{}
-	guard, err := NewRetirementGuardInTx(tx)
+	guard, err := NewRetirementGuardInTx(tx, endedAttempts{})
 	if err != nil {
 		t.Fatal(err)
 	}

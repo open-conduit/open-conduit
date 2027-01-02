@@ -92,7 +92,7 @@ func (s *Scheduler) ArchiveEvents(ctx context.Context, policy ArchivePolicy, lim
 		if page, er = tx.Events(cursor, limit); er != nil {
 			return er
 		}
-		if guard, er = NewRetirementGuardInTx(tx); er != nil {
+		if guard, er = NewRetirementGuardInTx(tx, s.endedAttempts); er != nil {
 			return er
 		}
 		for _, a := range page {

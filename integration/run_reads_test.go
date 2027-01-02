@@ -228,10 +228,9 @@ func runPagesReadOnlyTheirRuns(t *testing.T, on storage.Store) {
 				{list: "executions"},
 				{list: "executions", filter: "state=pending"},
 				{list: "executions", filter: "scope_id=team-b&state=cancelled"},
-				// One Work's list reads that Work's runs, every one of which
-				// it goes on to list.
-				{list: "executions", filter: "work_id=work/07", unindexed: true},
-				{list: "runs", filter: "work_id=work/07&sort=-created", unindexed: true},
+				{list: "executions", filter: "work_id=work/07"},
+				{list: "runs", filter: "work_id=work/07&sort=-created"},
+				{list: "runs", filter: "work_id=work/07&state=cancelled&sort=-created"},
 			} {
 				q, err := url.ParseQuery(f.filter)
 				if err != nil {
@@ -245,9 +244,6 @@ func runPagesReadOnlyTheirRuns(t *testing.T, on storage.Store) {
 				for n := 1; n <= 2; n++ {
 					readRuns, readWorks = 0, 0
 					_, next := page(reader.c, f.list, q)
-					if scan && q.Has("work_id") {
-						break // Its own runs are all there is to read either way.
-					}
 					if over := readRuns > limit+1 || readWorks > limit+1; over && !scan && !f.unindexed {
 						t.Errorf("%s: page %d read %d runs and %d Work, want at most %d of each", name, n, readRuns, readWorks, limit+1)
 					} else if !over && scan {

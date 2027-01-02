@@ -3028,7 +3028,8 @@ func workQueries(s storage.Store) error {
 // attemptPages checks QueryExecutions in the orders by attempt: one Work's
 // attempts by number, whatever order they were created in or their IDs come
 // in, either way, from a cursor and up to a limit, narrowed as in any order;
-// that such a query must name its Work; and that LatestAttempt follows a
+// the same attempts by creation and by ID, which here aren't by number; that a
+// query by number must name its Work; and that LatestAttempt follows a
 // transaction's own writes.
 func attemptPages(s storage.Store) error {
 	c := NewClock()
@@ -3046,8 +3047,9 @@ func attemptPages(s storage.Store) error {
 	// Twelve attempts of a, so that a/10 comes before a/2 as text, each
 	// created before the one it follows: the clock steps back.
 	const attempts = 12
+	at := func(n uint32) time.Time { return t0.Add(time.Hour - time.Duration(n)*time.Minute) }
 	for n := uint32(1); n <= attempts; n++ {
-		if err := s.Transact(context.Background(), storage.Guard{Now: t0.Add(time.Hour - time.Duration(n)*time.Minute)}, func(tx storage.Tx) error {
+		if err := s.Transact(context.Background(), storage.Guard{Now: at(n)}, func(tx storage.Tx) error {
 			if n == 1 {
 				for _, id := range []domain.ID{"a", "b"} {
 					if err := tx.PutWork(domain.Work{ID: id, Kind: "test.objective", ScopeID: "scope", State: domain.WorkReady}, 0); err != nil {
@@ -3077,6 +3079,9 @@ func attemptPages(s storage.Store) error {
 	return transact(s, c, func(tx storage.Tx) error {
 		up, down := storage.ExecutionAttempt, storage.ExecutionAttemptDesc
 		after := func(n uint32) *storage.ExecutionKey { return &storage.ExecutionKey{Attempt: n} }
+		created := func(n uint32) *storage.ExecutionKey {
+			return &storage.ExecutionKey{At: at(n), ID: domain.ID(fmt.Sprintf("a/%d", n))}
+		}
 		pending := []domain.ExecutionState{domain.ExecutionPending}
 		for _, q := range []struct {
 			q           storage.ExecutionQuery
@@ -3094,6 +3099,16 @@ func attemptPages(s storage.Store) error {
 			{storage.ExecutionQuery{WorkID: "a", Order: up, ScopeID: "other"}, "", "of another scope"},
 			{storage.ExecutionQuery{WorkID: "a", Order: up, Within: []domain.ID{"scope"}, Limit: 2}, "1 2", "within its scope"},
 			{storage.ExecutionQuery{WorkID: "missing", Order: down}, "", "of a Work that isn't there"},
+			// The latest was created first, so by creation they run backwards.
+			{storage.ExecutionQuery{WorkID: "a"}, "12 11 10 9 8 7 6 5 4 3 2 1", "by creation"},
+			{storage.ExecutionQuery{WorkID: "a", Order: storage.ExecutionCreatedDesc, Within: []domain.ID{"other", "scope"}, Limit: 3}, "1 2 3", "latest created first, a page within its scope"},
+			{storage.ExecutionQuery{WorkID: "a", After: created(9), Limit: 2}, "8 7", "by creation, a page after one"},
+			{storage.ExecutionQuery{WorkID: "a", Order: storage.ExecutionCreatedDesc, After: created(9), Limit: 2}, "10 11", "latest created first, a page after one"},
+			{storage.ExecutionQuery{WorkID: "a", States: pending}, "12", "by creation, of a state"},
+			{storage.ExecutionQuery{WorkID: "a", States: append(pending, domain.ExecutionCancelled), After: created(12), Limit: 2}, "11 10", "by creation, a page of two states"},
+			{storage.ExecutionQuery{WorkID: "a", Within: []domain.ID{"other"}}, "", "by creation, of another scope"},
+			{storage.ExecutionQuery{WorkID: "missing", ScopeID: "scope"}, "", "by creation, of a Work that isn't there"},
+			{storage.ExecutionQuery{WorkID: "a", Order: storage.ExecutionByID, ScopeID: "scope", After: &storage.ExecutionKey{ID: "a/10"}, Limit: 3}, "11 12 2", "by ID, a page after one"},
 		} {
 			xs, err := tx.QueryExecutions(q.q)
 			var got []string

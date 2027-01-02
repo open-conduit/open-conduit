@@ -34,6 +34,23 @@ var executionIndexes = []string{
 	`CREATE TRIGGER IF NOT EXISTS execution_index_delete AFTER DELETE ON executions BEGIN DELETE FROM execution_index WHERE execution_id=OLD.id; END`,
 }
 
+// One Work's attempts are found through indexes over the records instead, as
+// Work is: executions has their Work, and execution_index, whose columns an
+// older binary's triggers fill, doesn't. They index what execution_index
+// does, in the same orders.
+var workExecutionIndexes = []string{
+	`CREATE INDEX IF NOT EXISTS executions_work_created ON executions(work_id, ` + executionCreated + `, id)`,
+	`CREATE INDEX IF NOT EXISTS executions_work_state_created ON executions(work_id, ` + executionState + `, ` + executionCreated + `, id)`,
+	`CREATE INDEX IF NOT EXISTS executions_work_id ON executions(work_id, id)`,
+}
+
+// executionCreated and executionState are an attempt's creation and state,
+// which queries must repeat for SQLite to use those indexes. Each is what
+// execution_index holds (indexExecution).
+var executionCreated = "coalesce(" + nanos("$.CreatedAt") + ",0)"
+
+const executionState = "coalesce(json_extract(CAST(record AS TEXT),'$.State'),'')"
+
 // indexExecution is the rest of an INSERT of the execution_index row of the
 // attempt named row: NEW in a trigger, or every attempt in the backfill,
 // where row is executions and from lists it. A field the record lacks,
@@ -54,8 +71,15 @@ func (t *transaction) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execut
 	if !q.Valid() {
 		return nil, storage.ErrInvalid
 	}
-	if q.WorkID != "" && !q.ByAttemptAlone() {
-		return storage.ScanExecutions(t, q)
+	if q.WorkID != "" {
+		var ok bool
+		var err error
+		if q, ok, err = q.WithinWork(t); err != nil || !ok {
+			return []domain.Execution{}, err
+		}
+		if q.Order.ByAttempt() && !q.ByAttemptAlone() {
+			return storage.ScanExecutions(t, q)
+		}
 	}
 	if scopes, every := q.Scopes(); !every && len(scopes) == 0 {
 		return []domain.Execution{}, nil
@@ -88,11 +112,11 @@ func attemptPage(q storage.ExecutionQuery) (string, []any) {
 }
 
 // queryExecutions is QueryExecutions's statement for q, with its arguments. q
-// may select some attempts, and names a Work only to page its attempts by
-// number (attemptPage). For any other q it reads a page of each
-// scope and state q names from their index and merges them, so a page costs
-// a page of each, not every attempt in them, and reads the records of the
-// attempts it returns alone.
+// may select some attempts, and names no scope with a Work (WithinWork). But
+// for one Work's attempts by number (attemptPage), it reads a page of each
+// scope, or of the Work, and state q names from their index and merges them,
+// so a page costs a page of each, not every attempt in them, and reads the
+// records of the attempts it returns alone.
 func queryExecutions(q storage.ExecutionQuery) (string, []any) {
 	if q.ByAttemptAlone() {
 		return attemptPage(q)
@@ -117,34 +141,41 @@ func queryExecutions(q storage.ExecutionQuery) (string, []any) {
 	if len(states) == 0 {
 		states = []domain.ExecutionState{""}
 	}
+	from, created, id, stateOf := "execution_index", "created_at", "execution_id", "state"
+	if q.WorkID != "" {
+		from, created, id, stateOf = "executions", executionCreated, "id", executionState
+	}
 	var pages []string
 	var args []any
 	for _, scope := range scopes {
 		for _, state := range states {
 			conds := []string{"1"}
+			if q.WorkID != "" {
+				conds, args = append(conds, "work_id=?"), append(args, string(q.WorkID))
+			}
 			if !every {
 				conds, args = append(conds, "scope_id=?"), append(args, string(scope))
 			}
 			if len(q.States) > 0 {
-				conds, args = append(conds, "state=?"), append(args, string(state))
+				conds, args = append(conds, stateOf+"=?"), append(args, string(state))
 			}
 			switch {
 			case q.After == nil:
 			case q.Order == storage.ExecutionByID:
-				conds, args = append(conds, "execution_id>?"), append(args, string(q.After.ID))
+				conds, args = append(conds, id+">?"), append(args, string(q.After.ID))
 			default:
 				// The first condition bounds the index's range and the
 				// second leaves out, at the cursor's instant, the IDs up
 				// to it.
-				at, id := q.After.At.UnixNano(), string(q.After.ID)
+				at, last := q.After.At.UnixNano(), string(q.After.ID)
 				if q.Order.Descending() {
-					conds = append(conds, "created_at<=? AND (created_at<? OR execution_id>?)")
+					conds = append(conds, created+"<=? AND ("+created+"<? OR "+id+">?)")
 				} else {
-					conds = append(conds, "created_at>=? AND (created_at>? OR execution_id>?)")
+					conds = append(conds, created+">=? AND ("+created+">? OR "+id+">?)")
 				}
-				args = append(args, at, at, id)
+				args = append(args, at, at, last)
 			}
-			pages = append(pages, "SELECT created_at, execution_id FROM execution_index WHERE "+strings.Join(conds, " AND ")+order+limit)
+			pages = append(pages, "SELECT "+created+" AS created_at, "+id+" AS execution_id FROM "+from+" WHERE "+strings.Join(conds, " AND ")+order+limit)
 		}
 	}
 	for len(pages) > 1 {

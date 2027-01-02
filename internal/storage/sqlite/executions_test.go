@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -206,6 +207,107 @@ func TestAttemptPagesReadOnlyTheirPage(t *testing.T) {
 		unindexed := strings.Replace(strings.Replace(counted, "FROM executions", "FROM executions NOT INDEXED", 1), "seen(attempt)", "seen(attempt)=1", 1)
 		if _, seen := visit(unindexed); seen < 5000 {
 			t.Errorf("control: without the key %+v visited %d rows, want every one", q.q, seen)
+		}
+	}
+}
+
+// TestWorkExecutionPagesReadOnlyTheirPage: a page of one Work's attempts, by
+// creation or by ID and of any state or some, visits the index rows of the
+// attempts it returns, and the rest of the instants it starts and ends in,
+// whether the Work has had ten or 5000 (#1721). They come by creation, which
+// a clock that stepped back put out of step with their numbers. Without the
+// indexes the same statements visit every attempt of the Work, which is the
+// control.
+func TestWorkExecutionPagesReadOnlyTheirPage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conduit.db")
+	s, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	do := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	do(`INSERT INTO scopes VALUES ('s',NULL,'{}')`)
+	const many = 5000
+	for work, n := range map[string]int{"few": 10, "job": many} {
+		do(`INSERT INTO works VALUES (?,'s',NULL,CAST('{}' AS BLOB))`, work)
+		// Two created in each second; the clock stepped back an hour before
+		// the last five. One in a hundred failed.
+		do(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?2)
+			INSERT INTO executions SELECT printf('%s/%05d',?1,i), ?1, i, 0, CAST(json_object('ID',printf('%s/%05d',?1,i),'WorkID',?1,'Attempt',i,'State',CASE WHEN i%100=7 THEN 'failed' ELSE 'completed' END,
+				'CreatedAt',strftime('%Y-%m-%dT%H:%M:%SZ',1767225600+i/2-CASE WHEN i>?2-5 THEN 3600 ELSE 0 END,'unixepoch')) AS BLOB) FROM n`, work, n)
+	}
+	visited := func(q storage.ExecutionQuery) (numbers []uint32, seen int) {
+		t.Helper()
+		query, args := queryExecutions(q)
+		counted := strings.ReplaceAll(query, "WHERE 1", "WHERE seen(id)")
+		if counted == query {
+			t.Fatalf("no condition to count rows by in %s", query)
+		}
+		indexRowsSeen = 0
+		found, err := db.Query(counted, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer found.Close()
+		for found.Next() {
+			var b []byte
+			if err = found.Scan(&b); err != nil {
+				t.Fatal(err)
+			}
+			var x domain.Execution
+			if err = json.Unmarshal(b, &x); err != nil {
+				t.Fatal(err)
+			}
+			numbers = append(numbers, x.Attempt)
+		}
+		if err = found.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return numbers, indexRowsSeen
+	}
+	middle := &storage.ExecutionKey{At: time.Unix(1767225600+1250, 0), ID: "job/02500"}
+	failed := []domain.ExecutionState{domain.ExecutionFailed}
+	up, down, byID := storage.ExecutionCreated, storage.ExecutionCreatedDesc, storage.ExecutionByID
+	queries := []struct {
+		q     storage.ExecutionQuery
+		pages int // of each state named
+		want  []uint32
+	}{
+		{storage.ExecutionQuery{WorkID: "few", Order: up, Limit: 6}, 1, []uint32{6, 7, 8, 9, 10, 1}},
+		{storage.ExecutionQuery{WorkID: "job", Order: up, Limit: 6}, 1, []uint32{4996, 4997, 4998, 4999, 5000, 1}},
+		{storage.ExecutionQuery{WorkID: "job", Order: down, Limit: 4}, 1, []uint32{4994, 4995, 4992, 4993}},
+		{storage.ExecutionQuery{WorkID: "job", Order: up, After: middle, Limit: 3}, 1, []uint32{2501, 2502, 2503}},
+		{storage.ExecutionQuery{WorkID: "job", Order: down, After: middle, Limit: 3}, 1, []uint32{2501, 2498, 2499}},
+		{storage.ExecutionQuery{WorkID: "job", Order: down, States: failed, Limit: 2}, 1, []uint32{4907, 4807}},
+		{storage.ExecutionQuery{WorkID: "job", Order: up, States: append(failed, domain.ExecutionCompleted), After: middle, Limit: 8}, 2, []uint32{2501, 2502, 2503, 2504, 2505, 2506, 2507, 2508}},
+		{storage.ExecutionQuery{WorkID: "job", Order: up, States: []domain.ExecutionState{domain.ExecutionRunning}, Limit: 5}, 1, nil},
+		{storage.ExecutionQuery{WorkID: "job", Order: byID, After: middle, Limit: 3}, 1, []uint32{2501, 2502, 2503}},
+	}
+	for _, q := range queries {
+		got, seen := visited(q.q)
+		if bound := q.pages * (q.q.Limit + 2*2); !slices.Equal(got, q.want) || seen > bound {
+			t.Errorf("%+v returned %v and visited %d, want %v and at most %d", q.q, got, seen, q.want, bound)
+		}
+	}
+	for _, index := range []string{"created", "state_created", "id"} {
+		do("DROP INDEX executions_work_" + index)
+	}
+	for _, q := range queries {
+		if q.q.WorkID != "job" || q.q.Order == byID {
+			continue // By ID, the table's own key serves one Work's too.
+		}
+		if got, seen := visited(q.q); !slices.Equal(got, q.want) || seen < many {
+			t.Errorf("control: with no index %+v returned %v and visited %d, want %v and every one", q.q, got, seen, q.want)
 		}
 	}
 }
