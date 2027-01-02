@@ -3373,6 +3373,8 @@ export const ValidateResult = t.object(
     config: t.optional(t.any()),
     // For kind sandbox, when asked with needs: those the policy could never satisfy.
     shortfall: t.optional(t.array(t.string())),
+    // What refuses the object by rules added later alone (ConfigDiagnostic.later).
+    later_refusals: t.optional(t.array(ConfigDiagnostic)),
   },
   open,
 );

@@ -53,6 +53,15 @@ function reference(d: Defects = {}) {
     validate: ({ bucket }) => {
       if (bucket.includes("/"))
         throw new ConfigError("/bucket", "invalid", "a bucket is one name");
+      if (bucket === "old")
+        throw new ConfigError([
+          {
+            path: "/bucket",
+            code: "old",
+            message: "was fine once",
+            later: true,
+          },
+        ]);
     },
     put: async ({ name, config }, bundle, file, body) => {
       if (
@@ -211,6 +220,11 @@ test("validate (kind backup_destination) checks the config's schema and the pack
     (e) =>
       e instanceof ProtocolError &&
       e.diagnostics.some((d) => d.path === "/bucket"),
+  );
+  // A rule added later is an answer the host may pass over, not an error.
+  await assert.rejects(
+    host.validate("backup_destination", type, { bucket: "old" }),
+    (e) => e instanceof ConfigError && e.diagnostics[0]?.later === true,
   );
 });
 

@@ -191,6 +191,11 @@ The host reports each one in `config validate`, `config check` and the managemen
 It passes at most 32 diagnostics and drops any with a malformed path or code, or a message that is empty, over 500 bytes or not printable.
 A refusal without valid diagnostics is reported only as `invalid_config` at the object, because its message could quote a value.
 
+**A rule you add later must not stop a daemon that already runs on a config it refuses.**
+When only such rules refuse an object, answer `validate` with `later_refusals` (the same list) and the rest of the answer, in place of the error.
+The host refuses a config being applied for them, and still loads one that was applied before, so keep treating that object as you did.
+In the SDKs, mark the diagnostic: `AddLater` in Go, `later: true` in TypeScript.
+
 The SDKs build these for you, with codes such as `unknown_field`, `invalid_type`, `malformed_config`, `invalid_value` and `missing_field`.
 
 ## Lifecycle

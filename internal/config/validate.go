@@ -404,10 +404,31 @@ func (v *validator) fail(path, code, msg string) {
 	v.diags = append(v.diags, Diagnostic{path, code, msg})
 }
 
+// spares reports whether a rule added later leaves alone what is at path,
+// because whoever is applying this config can't be asked to change it: a stored
+// generation, which worked before the rule, and in an apply the part that is
+// someone else's (policyMode.refusesScopeLimits).
+func (v *validator) spares(path string) bool {
+	var i int
+	if n, _ := fmt.Sscanf(path, "scopes/%d/", &i); n == 1 && i < len(v.doc.Scopes) {
+		return !v.mode.refusesScopeLimits(v.doc.Scopes[i].Source)
+	}
+	return !v.mode.refusesSettings()
+}
+
+// refusal is an owner's refusal of the config object at path as it holds for
+// this config: without the rules its owner added later where they are spared.
+func (v *validator) refusal(path string, err error) error {
+	if err == nil || !v.spares(path) {
+		return err
+	}
+	return extension.WithoutLater(err)
+}
+
 // owned records an owner's refusal (err, nil for none) of the config
 // object at path (Owned).
 func (v *validator) owned(path string, err error, fallback string) {
-	if err != nil {
+	if err = v.refusal(path, err); err != nil {
 		v.unasked.note(err)
 		v.diags = append(v.diags, Owned(path, err, fallback)...)
 	}
@@ -556,10 +577,9 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 
 // settingBinding refuses a setting at path that is for the turns of a binding
 // no scope it covers has: it would do nothing. It covers scope and, with below,
-// the scopes below it; every scope when that is "". A stored generation from
-// before the rule keeps working as it did.
+// the scopes below it; every scope when that is "".
 func (v *validator) settingBinding(path, binding, scope string, below bool) {
-	if binding == "" || v.mode.stored {
+	if binding == "" || v.spares(path) {
 		return
 	}
 	if _, ok := v.index[scope]; scope != "" && !ok {
@@ -950,7 +970,9 @@ func (v *validator) check(i int, scopeID string, e *effective) {
 			v.references(p, v.doc.Scopes[i].Source, x, t)
 			v.entryConnection(p, x, t)
 		}
-		if registered && t.Bindings != nil {
+		// For most types the check is newer than their configs. The scope that
+		// lacks the binding answers for it, which may inherit the entry.
+		if registered && t.Bindings != nil && !v.spares(ptr("scopes", i)+"/") {
 			var missing []string
 			for _, name := range t.Bindings(x.Config) {
 				if b, ok := e.bindings.byName[name]; (!ok || b.disabled) && !slices.Contains(missing, name) {
@@ -1080,7 +1102,7 @@ func (v *validator) registration(p string, b Binding) {
 	// Executor config is opaque to core and strictly checked by its owner.
 	// Only the owner's diagnostics are echoed (owned), never its error text.
 	if owner, ok := exec.(ConfigValidator); ok {
-		if err := validateExecutorConfig(owner, b, b.Config, b.SecretNames); err != nil {
+		if err := v.refusal(p, validateExecutorConfig(owner, b, b.Config, b.SecretNames)); err != nil {
 			v.owned(p+"/config", err, fmt.Sprintf("executor %s rejected this binding config; correct it against the executor's documented config", b.Executor))
 			return // a grant's config would fail the same way
 		}
@@ -1089,7 +1111,7 @@ func (v *validator) registration(p string, b Binding) {
 		base := domain.Binding{Config: domain.Payload{Data: b.Config}, Grants: b.domainGrants()}
 		for k, g := range b.Grants {
 			granted, _ := base.Granted([]string{g.Name})
-			if err := validateExecutorConfig(owner, b, granted.Config.Data, b.SecretNamesWith([]string{g.Name})); err != nil {
+			if err := v.refusal(p, validateExecutorConfig(owner, b, granted.Config.Data, b.SecretNamesWith([]string{g.Name}))); err != nil {
 				v.unasked.note(err)
 				v.diags = append(v.diags, withGrant(p, k, g, err, fmt.Sprintf("executor %s rejected this binding config with the grant applied; correct it against the executor's documented config", b.Executor))...)
 			}
@@ -1237,7 +1259,7 @@ func (v *validator) secretStore(st SecretStoreSettings) {
 	switch {
 	case st.Scheme == "", st.Scheme == StoreKeyring, st.Scheme == StoreFile:
 	case v.reg.WritableSecretSchemes[st.Scheme]:
-		if check := v.reg.SecretStoreConfig[st.Scheme]; check != nil && !v.mode.stored {
+		if check := v.reg.SecretStoreConfig[st.Scheme]; check != nil && !v.spares("settings/secret_store") {
 			v.owned("settings/secret_store/config", check(st.Config), "the store of this scheme refuses this config; correct it against the store's documented config")
 		}
 	case v.reg.SecretSchemes[st.Scheme] != "":
@@ -1265,7 +1287,7 @@ func (v *validator) sandboxed(p string, b Binding) {
 				err = check(b.Sandbox.Config)
 			}
 			v.owned(p+"/sandbox/config", err, fmt.Sprintf("sandbox provider %s rejected this config; correct it against the provider's documented config", b.Sandbox.Provider))
-			if short := v.reg.SandboxShortfall[b.Sandbox.Provider]; short != nil && err == nil && !v.mode.stored {
+			if short := v.reg.SandboxShortfall[b.Sandbox.Provider]; short != nil && err == nil && !v.spares(p) {
 				v.launchNeeds(b, func(needs extension.SandboxNeeds) []string { return short(b.Sandbox.Config, needs) }, func(need, with string) {
 					v.fail(p+"/sandbox/config", "sandbox_grant", fmt.Sprintf("this binding's sandbox doesn't allow %q, which executor %s needs at every launch%s, so every run would fail with sandbox_denied; add it to the policy", need, b.Executor, with))
 				})
@@ -1412,10 +1434,9 @@ func (v *validator) containerConnection(p string, b Binding) {
 
 // entryConnection refuses an entry without a connection of the type its own
 // needs: its extension could do nothing with it, and some would refuse the
-// whole configuration for it, other scopes' entries included. A stored
-// generation from before the rule keeps working as it did.
+// whole configuration for it, other scopes' entries included.
 func (v *validator) entryConnection(p string, x Extension, t ExtensionType) {
-	if t.Connection == "" || v.mode.stored {
+	if t.Connection == "" || v.spares(p) {
 		return
 	}
 	if x.Connection == "" {
@@ -1558,7 +1579,7 @@ func (v *validator) declareEntryOperations() {
 			p := fmt.Sprintf("scopes/%d/extensions/%d", i, j)
 			var err error
 			if t.Validate != nil {
-				err = t.Validate(x.Config, x.SecretNames)
+				err = v.refusal(p, t.Validate(x.Config, x.SecretNames))
 			}
 			if v.entryChecked == nil {
 				v.entryChecked, v.entryOps, v.slotOps = map[string]error{}, map[string]entryOperation{}, map[[2]int][]string{}

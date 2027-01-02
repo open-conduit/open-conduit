@@ -97,6 +97,13 @@ func (r *Remote) validate(p protocol.ValidateParams) error {
 	if p.Kind == protocol.ValidateExtension || p.Kind == protocol.ValidateRoute {
 		r.described.put(describeKey(p.Kind, p.Type, p.Config), validated{out.Describe, out.WorkKinds, out.Bindings, out.References, out.Operations})
 	}
+	if len(out.LaterRefusals) > 0 {
+		later := &extension.ConfigError{}
+		for _, d := range out.LaterRefusals {
+			later.AddLater(d.Path, d.Code, d.Message)
+		}
+		return errors.Join(ErrInvalidConfig, later)
+	}
 	return nil
 }
 

@@ -130,7 +130,10 @@ const (
 
 // ValidateParams asks the extension to check one opaque config object of
 // one of its declared types. The answer is an empty object, or a refusal
-// with CodeInvalid whose message the host never echoes into diagnostics.
+// with CodeInvalid whose message the host never echoes into diagnostics. A
+// refusal only by rules the extension added later is an answer with
+// ValidateResult.LaterRefusals instead, so that a config applied before them
+// still loads.
 type ValidateParams struct {
 	Kind        string          `json:"kind"`
 	Type        string          `json:"type"`
@@ -228,6 +231,13 @@ type ValidateResult struct {
 	Site bool `json:"site,omitempty"`
 	// Sources answers ValidateSources.
 	Sources []Source `json:"sources,omitempty"`
+	// LaterRefusals are what refuses the object by rules the extension added
+	// after accepting configs that break them, when nothing else does
+	// (extension.ConfigDiagnostic.Later). The host refuses a config being
+	// applied for them and loads one that was applied before, for which it
+	// needs the rest of the answer. A host that doesn't know them accepts the
+	// object, as it did before the rules.
+	LaterRefusals []ConfigDiagnostic `json:"later_refusals,omitempty"`
 }
 
 // DescribeLine is one thing a config object sets up: a named element of

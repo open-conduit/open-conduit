@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -389,5 +390,34 @@ func TestEntrySources(t *testing.T) {
 		if got, err := ask(c.typ, c.e); protocol.ErrorCode(err) != protocol.CodeInvalid {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
+	}
+}
+
+// A refusal only by rules added later is an answer, with what else the host
+// asks of a valid object, since a config applied before them still loads. One
+// by any other rule is an error, whatever later rules it breaks as well.
+func TestLaterRefusalsAreAnswered(t *testing.T) {
+	ext := &sdk.Extension{Manifest: manifest()}
+	ext.Validate = func(_ context.Context, p protocol.ValidateParams) error {
+		ce := &extension.ConfigError{}
+		ce.AddLater("/old", "old_rule", "this was accepted once")
+		if strings.Contains(string(p.Config), "bad") {
+			ce.Add("/bad", "bad_value", "this never was")
+		}
+		return ce.Err()
+	}
+	ext.Bindings = func(protocol.ValidateParams) []string { return []string{"b"} }
+	host, _, _ := serve(t, ext)
+	ctx := context.Background()
+	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var out protocol.ValidateResult
+	if err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExtension, Type: "acme", Config: json.RawMessage(`{}`)}, &out); err != nil ||
+		!slices.Equal(out.LaterRefusals, []protocol.ConfigDiagnostic{{Path: "/old", Code: "old_rule", Message: "this was accepted once"}}) || !slices.Equal(out.Bindings, []string{"b"}) {
+		t.Errorf("later rules alone: %+v %v", out, err)
+	}
+	if err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExtension, Type: "acme", Config: json.RawMessage(`{"bad":1}`)}, nil); protocol.ErrorCode(err) != protocol.CodeInvalid {
+		t.Errorf("another rule as well: %v", err)
 	}
 }

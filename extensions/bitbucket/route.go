@@ -36,7 +36,7 @@ func ValidateRoute(data json.RawMessage) error {
 	}
 	ce := &extension.ConfigError{}
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
-		ce.Add(extension.ConfigPointer(name), "unknown_field", "a bitbucket route takes no config; remove this field")
+		ce.AddLater(extension.ConfigPointer(name), "unknown_field", "a bitbucket route takes no config; remove this field")
 	}
 	return ce.Err()
 }

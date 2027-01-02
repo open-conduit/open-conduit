@@ -33,8 +33,18 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		case protocol.ValidateSources:
 			return s.entrySources(p)
 		}
+		var out protocol.ValidateResult
 		if s.ext.Validate != nil {
-			if err := s.ext.Validate(ctx, p); err != nil {
+			err := s.ext.Validate(ctx, p)
+			if err != nil && extension.WithoutLater(err) == nil {
+				// Only rules added later refuse it: the host says what comes
+				// of that, with the rest of the answer.
+				for _, d := range extension.ConfigDiagnostics(err) {
+					out.LaterRefusals = append(out.LaterRefusals, protocol.ConfigDiagnostic{Path: d.Path, Code: d.Code, Message: d.Message})
+				}
+				err = nil
+			}
+			if err != nil {
 				if protocol.ErrorCode(err) != "" {
 					return nil, err
 				}
@@ -51,15 +61,16 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			}
 		}
 		if w, ok := s.ext.Executors[p.Type].(extension.ConfigWarner); ok && p.Kind == protocol.ValidateExecutor {
-			return protocol.ValidateResult{Warnings: w.ConfigWarnings(p.Config)}, nil
+			out.Warnings = w.ConfigWarnings(p.Config)
+			return out, nil
 		}
 		if w, ok := s.ext.Sandboxes[p.Type].(extension.ConfigWarner); ok && p.Kind == protocol.ValidateSandbox && p.Warnings {
-			return protocol.ValidateResult{Warnings: w.ConfigWarnings(p.Config)}, nil
+			out.Warnings = w.ConfigWarnings(p.Config)
+			return out, nil
 		}
 		if w, ok := s.ext.Sandboxes[p.Type].(extension.SandboxShortfaller); ok && p.Kind == protocol.ValidateSandbox && p.Needs != nil {
 			return protocol.ValidateResult{Shortfall: w.SandboxShortfall(p.Config, p.Needs.Extension())}, nil
 		}
-		var out protocol.ValidateResult
 		if s.ext.Describe != nil && (p.Kind == protocol.ValidateExtension || p.Kind == protocol.ValidateRoute) {
 			out.Describe = s.ext.Describe(p)
 		}
@@ -82,7 +93,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			}
 			out.Operations = ops
 		}
-		if len(out.Describe) > 0 || len(out.WorkKinds) > 0 || len(out.Bindings) > 0 || len(out.References) > 0 || len(out.Operations) > 0 {
+		if len(out.Describe) > 0 || len(out.WorkKinds) > 0 || len(out.Bindings) > 0 || len(out.References) > 0 || len(out.Operations) > 0 || len(out.LaterRefusals) > 0 {
 			return out, nil
 		}
 		return struct{}{}, nil

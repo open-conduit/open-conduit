@@ -34,7 +34,7 @@ func ParseConfig(raw json.RawMessage) (extension.ContainerConfig, Settings, erro
 	}
 	if cfg.Limits.Memory != "" {
 		if _, err := extension.ParseMemory(cfg.Limits.Memory); err != nil {
-			ce.Add("/limits/memory", "invalid_memory", "limits.memory must be a memory size, such as 512m or 4g")
+			ce.AddLater("/limits/memory", "invalid_memory", "limits.memory must be a memory size, such as 512m or 4g")
 		}
 	}
 	if err := ce.Err(); err != nil {

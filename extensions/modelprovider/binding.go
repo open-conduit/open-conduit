@@ -34,14 +34,14 @@ func (w Workspace) Validate(ce *extension.ConfigError, resource bool) {
 		return
 	}
 	if w.Dir != "" {
-		ce.Add("/dir", "resource_conflict", "dir is where the turns of a binding without a resource run, and this one has a resource; remove one of them")
+		ce.AddLater("/dir", "resource_conflict", "dir is where the turns of a binding without a resource run, and this one has a resource; remove one of them")
 	}
 	switch name := branchPlaceholders.Replace(w.Branch); {
 	case name == "":
 	case strings.ContainsAny(name, "{}"):
-		ce.Add("/branch", "unknown_placeholder", "branch may use only {key}, {number} and {work}")
+		ce.AddLater("/branch", "unknown_placeholder", "branch may use only {key}, {number} and {work}")
 	case notInBranch.MatchString(name):
-		ce.Add("/branch", "invalid_branch", "branch must be a name git takes for a branch, such as agent/issue-{number}: without spaces, .., ~, ^, :, ?, *, [ or \\, and not starting or ending with / or .")
+		ce.AddLater("/branch", "invalid_branch", "branch must be a name git takes for a branch, such as agent/issue-{number}: without spaces, .., ~, ^, :, ?, *, [ or \\, and not starting or ending with / or .")
 	}
 }
 
@@ -101,7 +101,7 @@ func CheckSecretVariables(ce *extension.ConfigError, secrets []string, mapped ma
 		if _, ok := mapped[secret]; ok {
 			path = extension.ConfigPointer("secret_env", secret)
 		}
-		ce.Add(path, "duplicate_env", "two of the binding's secrets go to the variable "+name+", which can hold only one; map each to a variable of its own in secret_env")
+		ce.AddLater(path, "duplicate_env", "two of the binding's secrets go to the variable "+name+", which can hold only one; map each to a variable of its own in secret_env")
 	}
 }
 

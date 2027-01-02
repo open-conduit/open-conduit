@@ -152,6 +152,13 @@ export interface ConfigDiagnostic {
   path: string;
   code: string;
   message: string;
+  /**
+   * A rule added after the extension had accepted configs that break it. It
+   * refuses a config someone is applying, as any other. One that was applied
+   * before still loads, so an upgrade doesn't stop a daemon: keep treating it
+   * as you did.
+   */
+  later?: boolean | undefined;
 }
 
 /**
@@ -305,6 +312,13 @@ function capacityOf(err: NoCapacityError): {
   };
 }
 
+/** What of a diagnostic crosses the wire. */
+export const wireDiagnostic = ({ path, code, message }: ConfigDiagnostic) => ({
+  path,
+  code,
+  message,
+});
+
 /** The code and message an error crosses the wire with. */
 export function encode(err: unknown): {
   code: string;
@@ -321,7 +335,7 @@ export function encode(err: unknown): {
     return {
       code: Code.Invalid,
       message: "invalid config",
-      diagnostics: err.diagnostics,
+      diagnostics: err.diagnostics.map(wireDiagnostic),
     };
   if (err instanceof ProtocolError) {
     const message = err.detail === "" ? err.code : err.detail;

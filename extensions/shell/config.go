@@ -147,11 +147,11 @@ func (e *Executor) ValidateConfigWithResource(raw json.RawMessage, secretNames [
 			if _, ok := c.SecretEnv[secret]; ok {
 				path = extension.ConfigPointer("secret_env", secret)
 			}
-			ce.Add(path, "duplicate_env", "two of the binding's secrets go to the variable "+name+", which can hold only one; map each to a variable of its own in secret_env")
+			ce.AddLater(path, "duplicate_env", "two of the binding's secrets go to the variable "+name+", which can hold only one; map each to a variable of its own in secret_env")
 		}
 	}
 	if resource && c.Dir != "" {
-		ce.Add("/dir", "resource_conflict", "dir is where the runs of a binding without a resource run, and this one has a resource; remove one of them")
+		ce.AddLater("/dir", "resource_conflict", "dir is where the runs of a binding without a resource run, and this one has a resource; remove one of them")
 	}
 	return refuse(ce)
 }

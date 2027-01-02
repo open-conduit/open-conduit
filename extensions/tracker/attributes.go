@@ -76,7 +76,7 @@ func (k Kind) ValidateRoute(data json.RawMessage) error {
 		if k.Attributes.Field != nil {
 			says += " and the fields the entry's fields lists"
 		}
-		ce.Add(extension.ConfigPointer("match", name), "unknown_attribute", says)
+		ce.AddLater(extension.ConfigPointer("match", name), "unknown_attribute", says)
 	}
 	return ce.Err()
 }
