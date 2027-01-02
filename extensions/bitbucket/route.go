@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +26,20 @@ import (
 type Route struct{}
 
 var _ extension.RouteHandler = Route{}
+
+// ValidateRoute is the config.Registry route-config validator: a bitbucket
+// route takes no config.
+func ValidateRoute(data json.RawMessage) error {
+	var fields map[string]json.RawMessage
+	if err := extension.DecodeConfig(data, &fields); err != nil {
+		return err
+	}
+	ce := &extension.ConfigError{}
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		ce.Add(extension.ConfigPointer(name), "unknown_field", "a bitbucket route takes no config; remove this field")
+	}
+	return ce.Err()
+}
 
 func settingsFor(scope domain.Scope, source string) (Settings, bool) {
 	var meta struct {

@@ -86,14 +86,14 @@ func (k Kind) ValidateRoute(data json.RawMessage) error {
 func (x *Extension) review(cfg protocol.CheckConfig, scope protocol.CheckScope, n *inproc.ConfigNotes) {
 	for _, r := range inproc.Routed(scope, x.k.Type) {
 		if !r.Inherited {
-			x.reviewMatch(scope.ID, r, x.taken(cfg, scope, r), n)
+			x.reviewMatch(scope.ID, r, Taken(x.k.Type, cfg, scope, r), n)
 		}
 	}
 }
 
-// taken are the entries whose issues the scope's route r can take: the scope's
-// own, and those of the scopes below that have the route from it.
-func (x *Extension) taken(cfg protocol.CheckConfig, scope protocol.CheckScope, r protocol.CheckRoute) []protocol.CheckEntry {
+// Taken are the entries of type typ whose news the scope's route r can take:
+// the scope's own, and those of the scopes below that have the route from it.
+func Taken(typ string, cfg protocol.CheckConfig, scope protocol.CheckScope, r protocol.CheckRoute) []protocol.CheckEntry {
 	var out []protocol.CheckEntry
 	for _, s := range cfg.Scopes {
 		if s.ID != scope.ID && !slices.ContainsFunc(s.Routes, func(o protocol.CheckRoute) bool {
@@ -102,7 +102,7 @@ func (x *Extension) taken(cfg protocol.CheckConfig, scope protocol.CheckScope, r
 			continue
 		}
 		for _, e := range s.Entries {
-			if e.Type == x.k.Type {
+			if e.Type == typ {
 				out = append(out, e)
 			}
 		}
