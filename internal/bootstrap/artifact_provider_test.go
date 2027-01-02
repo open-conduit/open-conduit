@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/extensions/aws"
+	dockerext "github.com/open-conduit/open-conduit/extensions/docker/pkg"
 	"github.com/open-conduit/open-conduit/internal/artifacts"
 	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/internal/runtime"
@@ -69,6 +70,8 @@ func TestMain(m *testing.M) {
 			os.Exit(4)
 		}
 		os.Exit(aws.Main(os.Args[3:]))
+	case "docker":
+		os.Exit(dockerext.Main(nil)) // the Docker package, as the daemon runs it
 	case "lying":
 		if err := artifactstore.Serve(context.Background(), os.Stdin, os.Stdout, lyingBackend{}); err != nil {
 			os.Exit(1)

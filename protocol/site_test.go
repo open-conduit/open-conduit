@@ -30,6 +30,24 @@ func TestSiteGoneCrossesTheWire(t *testing.T) {
 	}
 }
 
+// A container provider's reason crosses only in an error it marked for the
+// operator, and one that says more as another code keeps that code.
+func TestContainerFailureCrossesWithItsReason(t *testing.T) {
+	busy := errors.New("docker rm: device or resource busy")
+	for _, c := range []struct {
+		err           error
+		code, message string
+	}{
+		{fmt.Errorf("%w: %w", extension.ErrContainerFailed, busy), protocol.CodeContainerFailed, "container operation failed: docker rm: device or resource busy"},
+		{fmt.Errorf("%w: %w", extension.ErrContainerFailed, extension.ErrContainerUnconfirmed), protocol.CodeContainerUnknown, "container operation failed: container state unconfirmed"},
+		{busy, protocol.CodeInternal, "internal error"},
+	} {
+		if e := protocol.Encode(c.err); e.Code != c.code || e.Message != c.message {
+			t.Errorf("%v crossed as %s %q, want %s %q", c.err, e.Code, e.Message, c.code, c.message)
+		}
+	}
+}
+
 // What a workspace at a launch's site adds to the executor's surfaces
 // crosses the wire: the resource's site and the files read there, the
 // files an executor asks for, the plan's wrapper directory and the

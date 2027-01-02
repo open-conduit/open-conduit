@@ -653,7 +653,18 @@ func (p *Provider) Reattach(ctx context.Context, ref extension.ContainerRef, at 
 	}, nil
 }
 
-func (p *Provider) Signal(ctx context.Context, ref extension.ContainerRef, signal string) error {
+// failed gives the operator the reason a run already made couldn't be dealt
+// with, in the remote's own words (#1810): without it only "internal error"
+// leaves the package's process.
+func failed(err error) error {
+	if err == nil || errors.Is(err, extension.ErrContainerFailed) || errors.Is(err, extension.ErrContainerUnconfirmed) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", extension.ErrContainerFailed, err)
+}
+
+func (p *Provider) Signal(ctx context.Context, ref extension.ContainerRef, signal string) (err error) {
+	defer func() { err = failed(err) }()
 	s, id, err := p.splitRef(ref.ID)
 	if err != nil {
 		return err
@@ -665,7 +676,8 @@ func (p *Provider) Signal(ctx context.Context, ref extension.ContainerRef, signa
 	return err
 }
 
-func (p *Provider) Stop(ctx context.Context, ref extension.ContainerRef, grace time.Duration) error {
+func (p *Provider) Stop(ctx context.Context, ref extension.ContainerRef, grace time.Duration) (err error) {
+	defer func() { err = failed(err) }()
 	s, id, err := p.splitRef(ref.ID)
 	if err != nil {
 		return err
@@ -674,7 +686,8 @@ func (p *Provider) Stop(ctx context.Context, ref extension.ContainerRef, grace t
 	return err
 }
 
-func (p *Provider) Inspect(ctx context.Context, ref extension.ContainerRef) (extension.ContainerState, error) {
+func (p *Provider) Inspect(ctx context.Context, ref extension.ContainerRef) (_ extension.ContainerState, err error) {
+	defer func() { err = failed(err) }()
 	s, id, err := p.splitRef(ref.ID)
 	if err != nil {
 		return extension.ContainerState{}, err
@@ -694,7 +707,8 @@ func (p *Provider) Inspect(ctx context.Context, ref extension.ContainerRef) (ext
 	return st, nil
 }
 
-func (p *Provider) List(ctx context.Context, owner extension.ResourceOwner) ([]extension.ContainerState, error) {
+func (p *Provider) List(ctx context.Context, owner extension.ResourceOwner) (_ []extension.ContainerState, err error) {
+	defer func() { err = failed(err) }()
 	seen := map[string]bool{}
 	var out []extension.ContainerState
 	for _, s := range p.o.Remotes() {
@@ -729,7 +743,8 @@ func (p *Provider) List(ctx context.Context, owner extension.ResourceOwner) ([]e
 	return out, nil
 }
 
-func (p *Provider) Remove(ctx context.Context, ref extension.ContainerRef) error {
+func (p *Provider) Remove(ctx context.Context, ref extension.ContainerRef) (err error) {
+	defer func() { err = failed(err) }()
 	s, id, err := p.splitRef(ref.ID)
 	if err != nil {
 		return err
@@ -763,7 +778,8 @@ func (p *Provider) Remove(ctx context.Context, ref extension.ContainerRef) error
 // helper or here, is left alone. A run with nothing to bring back (gone,
 // never started, or one this provider keeps no record of, made before it
 // kept them) is nil; one still running is an error.
-func (p *Provider) Collect(ctx context.Context, ref extension.ContainerRef) error {
+func (p *Provider) Collect(ctx context.Context, ref extension.ContainerRef) (err error) {
+	defer func() { err = failed(err) }()
 	_, id, err := p.splitRef(ref.ID)
 	if err != nil {
 		return err
@@ -946,7 +962,7 @@ type sshError struct {
 }
 
 func (e *sshError) Error() string {
-	msg := strings.TrimSpace(e.stderr)
+	msg := strings.Join(strings.Fields(e.stderr), " ") // one line, for a log or doctor
 	if msg == "" {
 		msg = e.err.Error()
 	}

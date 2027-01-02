@@ -846,8 +846,11 @@ export interface ForwardMaterial {
  * telling the person who asked) when it has no room now, and
  * Code.SiteUnavailable from siteRun for a placement it can't name or
  * reach, or Code.SiteGone, from then on, for one whose machine it knows was
- * destroyed. Anything else thrown crosses as internal, which the host treats
- * as the container being unavailable, so nothing runs.
+ * destroyed. When signal, stop, inspect, list, remove or collect fails, throw
+ * Code.ContainerFailed with the reason on one line: the daemon's log and doctor
+ * show it to the operator, so it is never a credential. Anything else thrown
+ * crosses as internal with no reason, which the host treats as the container
+ * being unavailable, so nothing runs.
  *
  * The optional capabilities are declared by being given: forward names
  * the loopback or private IP the host serves the execution's toolbelt on,

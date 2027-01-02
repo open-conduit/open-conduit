@@ -62,6 +62,14 @@ var (
 	// state: its daemon is unreachable, or is not the daemon the container
 	// was pinned on. Replacement stays blocked until it can.
 	ErrContainerUnconfirmed = errors.New("container state unconfirmed")
+	// ErrContainerFailed means a provider couldn't do what the host asked of
+	// containers it already has (Signal, Stop, Inspect, List, Remove,
+	// Collect), and says why in words meant for the operator: a provider
+	// wraps it with its reason, on one line, which the daemon's log and doctor
+	// show. The reason is never a credential. An error that wraps none of the
+	// contract's own is taken as not written for the operator, and from a
+	// package's process only "internal error" reaches the host.
+	ErrContainerFailed = errors.New("container operation failed")
 	// ErrNoCapacity means a container provider has nowhere to put the launch
 	// now (its pool is full) and nothing about the launch is wrong. Place,
 	// Plan or Create may refuse with it, or with a NoCapacityError that says
@@ -231,6 +239,8 @@ const MaxContainerRecord = 64 << 10
 //   - Remove removes the container and what the provider made for it (a
 //     gateway, a network). Removing one that is gone, or that is already
 //     being removed, is not an error: only Inspect or List says it is gone.
+//
+// A failure of any but Plan and Create says why as ErrContainerFailed.
 type ContainerProvider interface {
 	Plan(ctx context.Context, owner ResourceOwner, policy ContainerPolicy, needs SandboxNeeds, launch SandboxLaunch) (ContainerPlan, error)
 	Create(ctx context.Context, plan ContainerPlan, labels map[string]string) (ContainerCreated, error)
