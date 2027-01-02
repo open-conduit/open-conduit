@@ -46,9 +46,13 @@ docker exec open-conduit open-conduit doctor
 
 ## Config and secrets
 
-The daemon reads its config and `secrets.json` only from regular, owner-only (`0600`) files that its own user owns. A Kubernetes ConfigMap or Secret mount, a Docker config or a bind mount from the host usually isn't one. So mount them in `/etc/open-conduit` instead (or the directory `OPEN_CONDUIT_CONFIG_SOURCE` names). At every start, the entry point copies `/etc/open-conduit/config.json` and `/etc/open-conduit/secrets.json`, when they are there, over the daemon's own files with the right mode. The mount is the source of truth. A change made inside the container, with `config set` or `secret set`, lasts only until the next start, so make changes in the mounted file. When you take a file out of the mount, the entry point removes the copy it installed at the next start, so a secret you removed doesn't stay behind on the volume. A file the entry point didn't install is left alone.
+The daemon reads its config and `secrets.json` only from regular, owner-only (`0600`) files that its own user owns. A Kubernetes ConfigMap or Secret mount, a Docker config or a bind mount from the host usually isn't one. So mount them in `/etc/open-conduit` instead (or the directory `OPEN_CONDUIT_CONFIG_SOURCE` names). At every start, the entry point copies `/etc/open-conduit/config.json` and `/etc/open-conduit/secrets.json`, when they are there, over the daemon's own files with the right mode. A change made to either file inside the container, with `config set` or `secret set`, lasts only until the next start, so make changes in the mounted file. When you take a file out of the mount, the entry point removes the copy it installed at the next start, so a secret you removed doesn't stay behind on the volume. A file the entry point didn't install is left alone.
 
-A changed mount takes effect when the container restarts (`kubectl rollout restart statefulset/open-conduit`, say).
+A changed `secrets.json` or variable takes effect when the container restarts (`kubectl rollout restart statefulset/open-conduit`, say). A changed `config.json` doesn't: once the daemon has run, a restart goes on with the config it last applied, and doctor warns `pending_edit`. Apply it from the mount, which a Kubernetes ConfigMap updates about a minute after you change it:
+
+```sh
+kubectl exec open-conduit-0 -- open-conduit config apply /etc/open-conduit/config.json
+```
 
 Without a keyring, a secret reference is one of these:
 
@@ -141,14 +145,15 @@ No container provider yet starts each run in a pod of its own.
 
 Claude Code reads the variables that choose its cloud from the binding's `env`, and their credentials from `secret_env`.
 
-**Bedrock with the `aws` extension.** The daemon holds a base identity, and each run gets 15-minute credentials for a role, through a profile that the [AWS extension](/open-conduit/architecture/aws-extension/) writes into the run. Give the binding a role whose policy allows `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`, grant it `aws.credentials`, and select that profile:
+**Bedrock with the `aws` extension.** The daemon holds a base identity, and each run gets 15-minute credentials for a role, through a profile that the [AWS extension](/open-conduit/architecture/aws-extension/) writes into the run. [Run it on Amazon Bedrock in your own cluster](../bedrock/) is the whole setup on EKS, with the config and the IAM policies. In short: give the binding a role whose policy allows `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`, grant it `aws.credentials`, and select that profile:
 
 ```json
 "config": {"playbook": "work-issue",
+           "model": "us.anthropic.claude-opus-5-5",
            "env": {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-east-1", "AWS_PROFILE": "bedrock"}}
 ```
 
-where `bedrock` is the role's `name` in the `aws` entry. The base identity comes from the connection's key pair, or from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the daemon's environment. To use a pod or task role instead, set the connection's `profile`, which needs the AWS CLI added to the image.
+where `bedrock` is the role's `name` in the `aws` entry. Set `model` to a full model ID, because the default is an alias that Claude Code resolves to a model your account may not have ([why](../bedrock/#1-choose-the-model-and-pin-it)). The base identity comes from the connection's key pair, or from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the daemon's environment. To use a pod or task role instead, give the connection neither a key pair nor a `profile`, and name the variables that carry the role in `settings.extensions.aws.pass_env` ([which ones](/open-conduit/architecture/aws-extension/#the-daemons-own-identity)). It needs no AWS CLI.
 
 **Bedrock with a key.** Select the key's secrets and map them in `secret_env`: a Bedrock API key to `AWS_BEARER_TOKEN_BEDROCK`, or a key pair to `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Set `CLAUDE_CODE_USE_BEDROCK` and `AWS_REGION` in `env` as above. The key stays in the run for as long as it is valid, so prefer the `aws` extension.
 

@@ -21,7 +21,7 @@ The binding lists it in `secret_names`, and the scope's `secret_refs` names it. 
 
 To check the key works before any Work runs on it, run `open-conduit doctor --check-secrets`. Each binding's executor makes one free request to the provider's host with the key its turns would send, and says `ok`, `unauthorised` or `unreachable` ([doctor](/open-conduit/architecture/observability-history/#doctor)). A provider that lists its models without a key (OpenRouter does) shows `ok` whatever the key.
 
-**Bedrock and Vertex** have no `provider` setting. Claude Code reaches them through its own variables (`CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX` and the cloud's credentials), which you set in the binding's `env` and `secret_env`. Doctor doesn't check those credentials: it reports such a binding as `not_checked`.
+**Bedrock and Vertex** have no `provider` setting. Claude Code reaches them through its own variables (`CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX` and the cloud's credentials), which you set in the binding's `env` and `secret_env`. Doctor's `claude-code-auth` reports such a binding as `not_checked`. For Bedrock through an AWS role, list the model in the role's `models` and doctor [calls it](../../architecture/aws-extension/#doctor). [Run it on Amazon Bedrock in your own cluster](../bedrock/) has a whole setup.
 
 ## Claude Code
 

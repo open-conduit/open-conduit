@@ -268,7 +268,7 @@ Extension entry `config`:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `accounts` |  | Required. the 12-digit AWS account IDs a role may be in; a role in any other account is refused, at validation and at the call |
-| `roles` |  | Required. [{"name": "read", "arn": "arn:aws:iam::111122223333:role/agent-read", "for_bindings": ["helper"], "duration": "15m", "tag_session": false, "external_id": ""}]: the roles a run may get credentials for, each only for the bindings it names; duration from 15m (the default) to 12h; tag_session sends the scope, binding and Work as session tags, which the role's trust policy must allow (sts:TagSession) |
+| `roles` |  | Required. [{"name": "read", "arn": "arn:aws:iam::111122223333:role/agent-read", "for_bindings": ["helper"]}]: the roles a run may get credentials for, each only for the bindings it names. Optional: duration, 15m (default) to 12h; tag_session, sends scope, binding and Work as session tags (needs sts:TagSession); external_id; models, the Bedrock models doctor --check-secrets calls once each |
 
 ### AWS (aws-s3) (`aws-s3`)
 
