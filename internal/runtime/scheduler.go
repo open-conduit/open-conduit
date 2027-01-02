@@ -673,10 +673,23 @@ func (state AttemptState) SandboxPin() *SegmentSandbox {
 	return nil
 }
 
-// AtSite is whether a segment of the attempt had its resource at a site
-// (extension.ContainerPin.Site) rather than on the host.
+// AtSite is whether the attempt has, or may have, its resource at a site
+// rather than on the host. A container's pin says which
+// (extension.ContainerPin.Site). A launch makes the resource first and pins
+// its container last, so an attempt cut off between the two has no pin: one
+// whose provider was given a site (Served) may have made something there.
 func (state AttemptState) AtSite() bool {
-	return slices.ContainsFunc(state.Segments, func(g Segment) bool { return g.Container != nil && g.Container.Site != "" })
+	pinned := false
+	for _, g := range state.Segments {
+		if g.Container == nil {
+			continue
+		}
+		if g.Container.Site != "" {
+			return true
+		}
+		pinned = true
+	}
+	return !pinned && len(state.Served) > 0
 }
 
 // ContainerPin is the container the attempt's latest segment was launched

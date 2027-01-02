@@ -73,8 +73,8 @@ type ContainerBinding struct {
 	// the host.
 	Workspace *Resource
 	// Pin records a container with the attempt's open segment, durably,
-	// before its argv is returned. An error removes the container and
-	// fails the launch.
+	// before its argv is returned. An error fails the launch, and removes
+	// the container unless the workspace is at its site (Launch).
 	Pin func(ContainerPin) error
 	// Pinned is the container a recovering segment was launched in, nil
 	// when it ran in none.
@@ -490,6 +490,17 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 		ContainerLabelSegment:   segment,
 		ContainerLabelDigest:    plan.Digest,
 	}
+	// A container the launch can't use is removed here, unless the workspace
+	// is at its site: the machine may go with it, and the workspace may hold
+	// work nothing has looked at. That one stays, never started, for the
+	// host's reconcile, which has the workspace looked at first
+	// (ReconcileLeavingContainers). An attach's goes either way: it made no
+	// workspace, and reconcile keeps one beside a parked run.
+	abandon := func(ref ContainerRef) {
+		if !atSite || b.Attach {
+			_ = b.Provider.Remove(ctx, ref)
+		}
+	}
 	end = phase(b.Phase, "container create")
 	created, err := b.Provider.Create(ctx, plan, labels)
 	end(err)
@@ -500,11 +511,11 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 		return SandboxPlan{}, fmt.Errorf("%w: could not create the container: %v", ErrSandboxUnavailable, err)
 	}
 	if s := created.Size; s != nil && (s.CPUs <= 0 || s.MemoryBytes <= 0) {
-		_ = b.Provider.Remove(ctx, created.Ref)
+		abandon(created.Ref)
 		return SandboxPlan{}, fmt.Errorf("%w: the provider reported an incomplete size for the container (cpus %v, memory %d bytes)", ErrSandboxUnavailable, s.CPUs, s.MemoryBytes)
 	}
 	if created.Ref.ID == "" || created.Daemon == "" || len(created.Argv) == 0 {
-		_ = b.Provider.Remove(ctx, created.Ref)
+		abandon(created.Ref)
 		return SandboxPlan{}, fmt.Errorf("%w: the provider returned an incomplete container", ErrSandboxUnavailable)
 	}
 	carried := append([]string{created.Ref.ID, created.Daemon}, created.Argv...)
@@ -515,24 +526,24 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 	if created.Record != nil {
 		carried = append(carried, created.Record.Schema, string(created.Record.Data))
 		if len(created.Record.Data) > MaxContainerRecord {
-			_ = b.Provider.Remove(ctx, created.Ref)
+			abandon(created.Ref)
 			return SandboxPlan{}, fmt.Errorf("%w: the provider's record of the container is over %d bytes", ErrSandboxUnavailable, MaxContainerRecord)
 		}
 	}
 	if err := c.withheld("container", carried...); err != nil {
-		_ = b.Provider.Remove(ctx, created.Ref)
+		abandon(created.Ref)
 		return SandboxPlan{}, err
 	}
 	// The container must be where the execution was placed, which is
 	// where its workspace was made.
 	if placement != nil && created.Daemon != placement.Daemon {
-		_ = b.Provider.Remove(ctx, created.Ref)
+		_ = b.Provider.Remove(ctx, created.Ref) // Not the workspace's machine.
 		return SandboxPlan{}, fmt.Errorf("%w: the container was created on %s, not at its placement %s", ErrSandboxUnavailable, created.Daemon, placement.Daemon)
 	}
 	// A run that shares no filesystem with the host has the forward's
 	// material before its wrapper starts it.
 	if err := c.deliverForward(ctx, created.Ref); err != nil {
-		_ = b.Provider.Remove(ctx, created.Ref)
+		abandon(created.Ref)
 		return SandboxPlan{}, fmt.Errorf("%w: %v", ErrSandboxUnavailable, err)
 	}
 	// The pin names what the run sees, which a successor on another host
@@ -553,7 +564,7 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 	// A marker left by an earlier container would read as this one's.
 	_ = os.Remove(filepath.Join(g.Run, ContainerTermMarker))
 	if err := b.Pin(pin); err != nil {
-		_ = b.Provider.Remove(ctx, created.Ref)
+		abandon(created.Ref)
 		return SandboxPlan{}, fmt.Errorf("%w: could not pin the container: %v", ErrSandboxUnavailable, err)
 	}
 	c.mu.Lock()

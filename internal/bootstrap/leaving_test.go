@@ -92,9 +92,9 @@ type leavingRun struct {
 	logged    *bytes.Buffer
 }
 
-func newLeavingRun(t *testing.T, outcome domain.OutcomeKind) *leavingRun {
+// gitConfig is a git resource's config for a repository with one commit.
+func gitConfig(t *testing.T) domain.Payload {
 	t.Helper()
-	ctx := context.Background()
 	origin := filepath.Join(t.TempDir(), "origin")
 	for _, args := range [][]string{{"init", "-q", "-b", "main", origin}, {"-C", origin, "commit", "-q", "--allow-empty", "-m", "first"}} {
 		cmd := exec.Command("git", args...)
@@ -103,6 +103,56 @@ func newLeavingRun(t *testing.T, outcome domain.OutcomeKind) *leavingRun {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
+	config, _ := json.Marshal(map[string]string{"repository": "file://" + origin})
+	return domain.Payload{Schema: "core.config.resource.v1", Data: config}
+}
+
+// serve makes r's daemon, with the scheduler, the container provider and a
+// git provider that reaches the machine.
+func (r *leavingRun) serve(t *testing.T, s *runtime.Scheduler, containers extension.ContainerProvider) *git.Provider {
+	t.Helper()
+	ctx, f := context.Background(), r.f
+	r.logged = &bytes.Buffer{}
+	r.daemon = &daemon{o: Options{StateDir: t.TempDir(), ResourceInterval: time.Second}, coord: f.Store, now: f.Clock.Now, log: slog.New(slog.NewTextHandler(r.logged, nil)),
+		reported: map[string]string{}, reportedAt: map[string]time.Time{}, ctx: ctx}
+	r.sites.dir = filepath.Join(r.o.StateDir, "sites")
+	control, err := runtime.NewControl(f.Store, f.Clock.Now, f.Driver.(*runtimetest.SchedulerDriver).Router, s, runtime.CausalLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.c = &components{scheduler: s, control: control}
+	r.current.Store(r.c)
+	r.containers.providers.set(map[string]extension.ContainerProvider{"pool": containers})
+	if err := r.openContainers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := git.New(git.Options{StateDir: filepath.Join(r.o.StateDir, "git"), Now: f.Clock.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.UseSites(func(context.Context, string) (extension.Site, error) { return r.machine, nil })
+	r.resources.providers.set(map[string]extension.ResourceProvider{"git": p})
+	return p
+}
+
+// served records the git provider as the run's at its machine.
+func (r *leavingRun) served(t *testing.T) {
+	t.Helper()
+	if err := r.f.Store.Transact(r.ctx, storage.Guard{Now: r.f.Clock.Now()}, func(tx storage.Tx) error {
+		return runtime.ServedAtSiteInTx(tx, r.execution, runtime.SiteProvider{Provider: "git", Site: "pool/m1"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// labels are those of the container of the run's first segment.
+func (r *leavingRun) labels() map[string]string {
+	return map[string]string{extension.ContainerLabelHost: r.containerHost(), extension.ContainerLabelExecution: string(r.execution), extension.ContainerLabelSegment: "1"}
+}
+
+func newLeavingRun(t *testing.T, outcome domain.OutcomeKind) *leavingRun {
+	t.Helper()
+	ctx := context.Background()
 	f, executor := runtimetest.SchedulerFixture(t, runtimetest.Store(t, "direct"), runtimetest.Options(runtimetest.HandlerFunc(runtimetest.Decision), "queue"))
 	key := domain.CorrelationKey{Source: "fixture/account", ExternalID: "remote"}
 	runtimetest.RequireAccept(t, f, "trigger/remote", &key)
@@ -115,40 +165,16 @@ func newLeavingRun(t *testing.T, outcome domain.OutcomeKind) *leavingRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &leavingRun{f: f, machine: &oneRunMachine{}, execution: a.Lease.ExecutionID, logged: &bytes.Buffer{}}
-	r.daemon = &daemon{o: Options{StateDir: t.TempDir(), ResourceInterval: time.Second}, coord: f.Store, now: f.Clock.Now, log: slog.New(slog.NewTextHandler(r.logged, nil)),
-		reported: map[string]string{}, reportedAt: map[string]time.Time{}, ctx: ctx}
-	r.sites.dir = filepath.Join(r.o.StateDir, "sites")
-	control, err := runtime.NewControl(f.Store, f.Clock.Now, f.Driver.(*runtimetest.SchedulerDriver).Router, s, runtime.CausalLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.c = &components{scheduler: s, control: control}
-	r.current.Store(r.c)
-	r.containers.providers.set(map[string]extension.ContainerProvider{"pool": r.machine})
-	if err := r.openContainers(ctx); err != nil {
-		t.Fatal(err)
-	}
-	r.machine.labels = map[string]string{extension.ContainerLabelHost: r.containerHost(), extension.ContainerLabelExecution: string(r.execution), extension.ContainerLabelSegment: "1"}
-
-	p, err := git.New(git.Options{StateDir: filepath.Join(r.o.StateDir, "git"), Now: f.Clock.Now})
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.UseSites(func(context.Context, string) (extension.Site, error) { return r.machine, nil })
-	r.resources.providers.set(map[string]extension.ResourceProvider{"git": p})
+	r := &leavingRun{f: f, machine: &oneRunMachine{}, execution: a.Lease.ExecutionID}
+	p := r.serve(t, s, r.machine)
+	r.machine.labels = r.labels()
 	state, err := s.InspectAttempt(ctx, r.execution)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
-		return runtime.ServedAtSiteInTx(tx, r.execution, runtime.SiteProvider{Provider: "git", Site: "pool/m1"})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	config, _ := json.Marshal(map[string]string{"repository": "file://" + origin})
+	r.served(t)
 	owner := extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: r.execution}
-	if _, err := extension.BindResourcesAt(p, owner, domain.Payload{Schema: "core.config.resource.v1", Data: config}, nil, r.machine).Acquire(ctx, extension.ResourceRequest{}); err != nil {
+	if _, err := extension.BindResourcesAt(p, owner, gitConfig(t), nil, r.machine).Acquire(ctx, extension.ResourceRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Complete(ctx, a.Lease, extension.Result{Outcome: domain.Outcome{Kind: outcome}}); err != nil {

@@ -162,6 +162,64 @@ func TestPlacedWorkspace(t *testing.T) {
 	}
 }
 
+// A container the launch can't use is removed at once, unless its workspace
+// is at the site: removing it may destroy the machine, so the host has the
+// workspace looked at first. An attach's is removed either way.
+func TestRefusedLaunchLeavesAMachineWithAWorkspace(t *testing.T) {
+	remote := func(h *containerHost) string {
+		return filepath.Join(h.state, "resources", "git", "workspaces", "at-site")
+	}
+	for name, c := range map[string]struct {
+		atSite, attach bool
+		refuse         func(*fakePlacer, *extension.ContainerBinding)
+		removed        int
+	}{
+		"not pinned":              {atSite: true},
+		"on another machine":      {atSite: true, refuse: func(f *fakePlacer, _ *extension.ContainerBinding) { f.createdOn = "elsewhere" }, removed: 1},
+		"with an incomplete size": {atSite: true, refuse: func(f *fakePlacer, _ *extension.ContainerBinding) { f.size = &extension.ContainerSize{CPUs: 1} }},
+		"a workspace on the host": {removed: 1},
+		"an attach at the site":   {atSite: true, attach: true, removed: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, f := newContainerHost(t), newFakePlacer()
+			dir := h.ws
+			if c.atSite {
+				dir = remote(h)
+			}
+			b := extension.ContainerBinding{Provider: f, Name: "fake", Owner: siteOwner, Attach: c.attach, Config: containerConfig(testImage, ""), Host: "host-a", Segment: 1,
+				Protected: []string{h.state}, RunRoot: h.runRoot, Records: h.records, Home: h.home, Now: func() time.Time { return h.now },
+				Pin: func(extension.ContainerPin) error { return errors.New("the lease was lost") }}
+			var seen extension.ResourceAcquisition
+			r := &siteResources{dir: dir, seen: &seen}
+			if c.atSite {
+				b.AtSite = func(site extension.Site) extension.ResourceBroker {
+					return extension.BindResourcesAt(r, siteOwner, domain.Payload{}, nil, site)
+				}
+			}
+			if c.attach {
+				b.Workspace = &extension.Resource{Kind: "workspace", Dir: dir, Site: "fake/node-1", Sandbox: &extension.SandboxNeeds{}}
+			}
+			if c.refuse != nil {
+				c.refuse(f, &b)
+			}
+			bound := extension.BindContainer(b)
+			if !c.attach {
+				if _, err := bound.Resources(extension.BindResources(r, siteOwner, domain.Payload{})).Acquire(context.Background(), extension.ResourceRequest{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l := h.launch()
+			l.Dir = dir
+			if _, err := bound.Launch(context.Background(), extension.SandboxNeeds{Write: []string{dir}}, l); !errors.Is(err, extension.ErrSandboxUnavailable) {
+				t.Fatalf("err %v, want sandbox_unavailable", err)
+			}
+			if f.n != 1 || len(f.removed) != c.removed {
+				t.Fatalf("created %d, removed %v; want %d removed", f.n, f.removed, c.removed)
+			}
+		})
+	}
+}
+
 // An attach goes back to the site the last segment's workspace was at,
 // under the same provider, and is launched in it; with no workspace at a
 // site it prefers the Work's last placement; and a workspace at another

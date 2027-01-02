@@ -207,6 +207,7 @@ That leaves nothing to clean up for ever, and work lost with it is said to be lo
 
 1. **The workspace is settled before the machine goes.**
    Before the host removes containers, it runs a resource reconcile pass when any of them had its workspace at a site, and tells the provider that the site is leaving.
+   That includes a run cut off while it launched, before its container was pinned: the launch leaves such a container, never started, for the same pass.
    The provider removes a workspace that can go, and looks at one that can't, or whose Work goes on.
    The resource reconcile itself never removes such a container: it only checks that it has stopped.
    A workspace the provider can't look at, because the site doesn't answer, is reported `unsettled` with the cause, which the daemon logs with the run and the site.
@@ -217,7 +218,7 @@ That leaves nothing to clean up for ever, and work lost with it is said to be lo
    The container provider answers `ErrSiteGone` for a placement whose machine it knows was destroyed.
    `ErrSiteUnavailable` alone still means "try again".
 3. **What was lost is recorded** in the run's history (`losses`) and the log: the owner, the resource, the site, a line for a person and a reason.
-   The reasons are `uncommitted`, `unpushed`, `unreadable` (a [set-aside](#when-git-doesnt-answer) one included), and `unchecked` when the machine went before anything could look, with the cause of the last failed look when there was one.
+   The reasons are `uncommitted`, `unpushed`, `unreadable` (a [set-aside](#when-git-doesnt-answer) one included), and `unchecked` when the machine went before anything could look, with why: the cause of the last failed look, or that the machine had already gone at the first one.
    The host takes a loss only from the provider it gave that run at that site, which it records with the attempt before the provider makes anything there.
    A loss from any other is refused and only logged.
    A provider says each loss once, so its report crosses the protocol even when the pass failed for other leases.
