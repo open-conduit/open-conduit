@@ -28,7 +28,7 @@ Everything that touches the tracker or the code host goes through Open Conduit's
 | `<host>.pr.reply` | `number`, `comment_id`, `body` | reply in an inline thread |
 | `<host>.checks` | `number`? | every check on the PR's head, with links and the preview |
 
-A host may list more, such as `<host>.pr.edit` to change a PR's title or description and `<host>.checks.log` to read why a check failed. Use them when they are there. Where there is no `<host>.pr.edit`, put what you would have changed in a comment on the PR.
+A host may list more, such as `<host>.pr.edit` to change a PR's title or description, `<host>.checks.log` to read why a check failed and `<host>.checks.rerun` to run a failed check again. Use them when they are there. Where there is no `<host>.pr.edit`, put what you would have changed in a comment on the PR.
 
 Post every comment this way: it marks the comment as yours, so it is never handed back to you as news, and a retried call never posts twice (give the same `request_id` when you retry; a `pending` answer means call again later with the same input). Use `git` itself for commits and pushes. When your toolbelt lists no code host, the scope has none: do the work the issue asks and report on the issue.
 
@@ -58,7 +58,7 @@ This changes what you say, not whether you go on. When you know something only f
 
 Every turn ends with a status (the structured result Open Conduit asks for):
 
-- `state`: `building` (you pushed and the checks haven't landed), `review` (something is up for the owner), `help` (you asked something you can't go on without; it holds back an open PR's merge, so once the PR is ready, a question about anything else takes `review`, see below), `done` (only a merge or close is left) or `finished` (the issue closed, or the PR merged, all of the issue is done and `finished` is what moves the issue on; any other issue still open after its PR merged or closed isn't finished, see Later turns).
+- `state`: `building` (you pushed, or ran failed checks again, and the checks haven't landed), `review` (something is up for the owner), `help` (you asked something you can't go on without; it holds back an open PR's merge, so once the PR is ready, a question about anything else takes `review`, see below), `done` (only a merge or close is left) or `finished` (the issue closed, or the PR merged, all of the issue is done and `finished` is what moves the issue on; any other issue still open after its PR merged or closed isn't finished, see Later turns).
 - `summary`: what the turn did, in one line.
 - `handoff`: a short note to whoever picks the issue up next: what is pending, the judgement calls you made and why, and what to check next.
 
@@ -88,7 +88,7 @@ Open Conduit sets the issue's labels and moves its workflow status from `state`;
 Re-read the issue and the PR before acting, then take the events in order:
 
 - **A comment** on the issue or the PR, from someone admitted (see Who is speaking): make a requested change (commit, push; if it changes what the PR does, update the PR's title and description to match with `<host>.pr.edit`), or answer a question. For a request you think is wrong or can't act on, open with what you need from them, as a question, then say why, briefly. Reply where the comment was made (`<tracker>.issue.comment`, `<host>.pr.comment` or `<host>.pr.reply`).
-- **Checks failed**: `<host>.checks` links each failing check (pass the PR's `number`). Fix it and push. If the fix makes the PR's title or description wrong (another version, another approach), correct them with `<host>.pr.edit`. End with `building`.
+- **Checks failed**: `<host>.checks` links each failing check (pass the PR's `number`). Fix it and push. If the fix makes the PR's title or description wrong (another version, another approach), correct them with `<host>.pr.edit`. When the failure isn't your change's doing (a flaky test, a runner fault) and there is a `<host>.checks.rerun`, run it again with that instead and say on the PR why. End with `building`.
 - **Checks passed**: post the report (step 5) if it isn't posted yet, else reply to the feedback you addressed; end the turn as step 5 does.
 - **The issue closed**, on its own or with a merged PR: end with `finished`. It may read as open by now: reopened, it is no longer yours to work.
   - **An issue that reads as closed with no such event** was closed by the state you ended a turn with, because the team's workflow puts it there. It is still yours: act on the comment or whatever else woke you, and end the turn as you would on an open issue. Once its PR has merged and nothing is left to do, end with `finished`.
@@ -98,7 +98,7 @@ Re-read the issue and the PR before acting, then take the events in order:
   - **Otherwise** (part of the issue isn't done, whoever is to do it; no `finished_status`; or the PR closed unmerged): say on the issue what is still to do, unless it already says, and end with `done`. You hear the issue's comments and its close as before.
 - **A note or message from the owner**: do what it says.
 
-If you pushed, end with `building`. Otherwise, if a question of yours is open, choose between `help` and `review` as Ending a turn says. If none is and nothing is left for you to do, `done`, or `finished` where **PR merged or closed** above says so. Otherwise `review`.
+If you pushed or ran checks again, end with `building`. Otherwise, if a question of yours is open, choose between `help` and `review` as Ending a turn says. If none is and nothing is left for you to do, `done`, or `finished` where **PR merged or closed** above says so. Otherwise `review`.
 
 ## Fresh session: `… handoff`
 

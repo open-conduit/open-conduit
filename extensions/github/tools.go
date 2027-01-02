@@ -165,6 +165,8 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[checksInput]()},
 		{Name: OpChecksLog, Summary: "Read the failing part of a GitHub Actions job's log, on a PR's head or in a workflow run you name, or save the whole log to a file.",
 			Input: extension.InputSchema[checksLogInput]()},
+		{Name: OpChecksRerun, Summary: "Run the failed GitHub Actions jobs on the head of this Work's own PR again, all or one, at the same commit, when the failure isn't the change's.",
+			Input: extension.InputSchema[checksRerunInput]()},
 		{Name: OpUpload, Summary: "Upload a file of up to 100 MiB to this Work's issue tracker and get a link to put in a comment.",
 			Input: extension.InputSchema[uploadInput]()},
 		{Name: OpFetch, Summary: "Download a file of up to 100 MiB a comment or link points to on GitHub, signed in, to a path you choose.",
@@ -363,6 +365,9 @@ func (t *Tools) Registration() extension.Registration {
 			{Name: OpPRReview, Handler: pr(t.prReview)},
 			{Name: OpChecks, Handler: pr(t.checks)},
 			{Name: OpChecksLog, Handler: pr(t.checksLog)},
+			// Rerun acts only on a PR from the Work's own branch, or one
+			// given to it when it opened it (ownHead).
+			{Name: OpChecksRerun, Handler: code(t.checksRerun)},
 			// Landing work binds any Work: the rules are checked here,
 			// whoever asks.
 			{Name: OpPRMerge, Handler: pr(t.prMerge)},
@@ -1610,18 +1615,8 @@ func (t *Tools) prEdit(ctx context.Context, b *bound, data json.RawMessage) (any
 		return nil, err
 	}
 	// The marker says which Work opened the PR, but anyone who opens a PR
-	// writes its body and can copy it. An issue's Work proves the PR is its
-	// own by the head, which can't be forged: only someone who can push to
-	// the repository makes the Work's branch there. Work without an issue
-	// proves it by the PR's key, which only its own create gave it, or that
-	// of the finished Work it succeeds.
-	own := p.Head.Repo != nil && strings.EqualFold(p.Head.Repo.FullName, repo)
-	if b.number > 0 {
-		own = own && p.Head.Ref != "" && p.Head.Ref == b.branch()
-	} else {
-		own = own && b.owns(src, in.Number)
-	}
-	if !own || !b.opened(p.Body) {
+	// writes its body and can copy it, so the head has to be the Work's too.
+	if !b.ownHead(src, p) || !b.opened(p.Body) {
 		return nil, refuse("not_own_pull_request", "PR #%d wasn't opened by this Work, so it can't be edited from here; comment on it with %s instead", in.Number, OpPRComment)
 	}
 	if state := pullState(p); state != "open" {

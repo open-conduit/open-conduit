@@ -95,6 +95,22 @@ func (b *bound) owns(src Source, number int) bool {
 	return slices.Contains(b.pullKeys(), domain.CorrelationKey{Source: src.Settings.Namespace, ExternalID: PullKey(number)})
 }
 
+// ownHead reports whether PR p of src's repository is from a branch of the
+// Work's own there, not a fork's. An issue's Work proves it by the branch,
+// which can't be forged: only someone who can push to the repository makes the
+// Work's branch there. Work without an issue proves it by the PR's key, which
+// only its own create gave it, or that of the finished Work it succeeds
+// (inherit, which the caller has called).
+func (b *bound) ownHead(src Source, p rawPull) bool {
+	if p.Head.Repo == nil || !strings.EqualFold(p.Head.Repo.FullName, src.Settings.Repo) {
+		return false
+	}
+	if b.number > 0 {
+		return p.Head.Ref != "" && p.Head.Ref == b.branch()
+	}
+	return b.owns(src, p.Number)
+}
+
 // opened reports whether a PR's body carries the marker of this Work or of the
 // finished Work it succeeds.
 func (b *bound) opened(body string) bool {

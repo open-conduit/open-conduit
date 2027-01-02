@@ -1,7 +1,7 @@
 ---
 name: work-issue
 description: Work a GitHub issue in turns under Open Conduit. The first turn reads the issue and does what it asks in the issue's own workspace, opening a PR when it changes the repository or answering on the issue when it doesn't; later turns, started by Open Conduit, act on new comments, check results and merges. Started by Open Conduit as /open-conduit:work-issue <number>.
-operations: [github.context, github.issue.view, github.issue.comment, github.issue.list, github.issue.create, github.issue.release, github.pr.list, github.pr.create, github.pr.edit, github.pr.view, github.pr.comment, github.pr.reply, github.pr.resolve, github.pr.review, github.checks, github.checks.log, github.attachment.upload, github.attachment.get, github.wait]
+operations: [github.context, github.issue.view, github.issue.comment, github.issue.list, github.issue.create, github.issue.release, github.pr.list, github.pr.create, github.pr.edit, github.pr.view, github.pr.comment, github.pr.reply, github.pr.resolve, github.pr.review, github.checks, github.checks.log, github.checks.rerun, github.attachment.upload, github.attachment.get, github.wait]
 ---
 
 # Work an issue
@@ -32,6 +32,7 @@ Everything that touches the tracker or the code host goes through Open Conduit's
 | `github.pr.review` | `number`, `event`, `body`, `comments`? | submit one review: `event` is `approve`, `request_changes` or `comment`, with inline `comments` as `{path, line, side?, body}` on lines of the diff. It is posted as this connection's GitHub account, not the owner's |
 | `github.checks` | `number`? | every check on the PR's head, with links |
 | `github.checks.log` | `check`?, `number`?, `run`?, `save_to`? | the failed step and the failing part of a GitHub Actions job's log on the PR's head, or in the workflow run `run` names by ID or link, such as a failed deploy with no PR (`check` may be left out when one job failed); with `save_to`, the whole log saved to that path |
+| `github.checks.rerun` | `check`?, `number`? | run the failed GitHub Actions jobs on your PR's head again, or only the one `check` names, at the same commit |
 | `github.attachment.upload` | `file_path` | upload a file (an image, a zip, a document) of up to 100 MiB and get a link to put in a comment; for anything bigger, attach a summary or the part that matters |
 | `github.attachment.get` | `url`, `save_to`, `project`? | download a file a comment links to into `save_to`, signed in (a private repo's attachments need it); `project` for one posted in another project |
 | `github.wait` | `conditions`?, `until`?, `reason` | park the issue until something happens or a time comes (see Waiting) |
@@ -84,7 +85,7 @@ When follow-up work shouldn't start yet (wave 2 once wave 1 merges, a check once
 Every turn ends with a status (the structured result Open Conduit asks for):
 
 - `state`: one of
-  - `building`: you pushed and the checks haven't finished. Open Conduit resumes you when they do.
+  - `building`: you pushed, or ran failed checks again, and the checks haven't finished. Open Conduit resumes you when they do.
   - `review`: something is up for the owner: the PR, findings, or changes pushed and reported after feedback.
   - `help`: you asked the owner something you can't go on without (a decision, access, money, an ask you can't read). It holds back an open PR's merge, so once the PR is ready, a question about anything else takes `review` (see below). Carry on with anything the question doesn't block before ending the turn.
   - `done`: everything the thread asked for is handled and only a merge or close is left.
@@ -166,6 +167,8 @@ The message lists what happened since your last turn, each under its own heading
   - Reply where the comment was made, with the operation its heading names. Say what changed, with the short commit SHA. One comment can answer several points from the same person in the same place.
   - Resolve a review thread with `github.pr.resolve` and a `comment_id` in it only if you opened the thread, once its point is addressed. Whoever raised a point resolves it, so leave another agent's or a person's thread for them.
 - **Checks failed**: `github.checks` names each failing check. Read its log with `github.checks.log` (a check from another CI keeps its log at the link `github.checks` gives), reproduce it locally, fix it and push. If the fix makes the PR's title or description wrong (another version, another approach), correct them with `github.pr.edit`. End with `building`.
+  - When the log shows a failure your change didn't cause (a flaky test, a runner or network fault), run it again with `github.checks.rerun` rather than pushing: the head stays the same, and so does any approval of it. Say on the PR what failed and why it isn't the change's, and end with `building`. Don't rerun a failure you can't explain. If it fails the same way again, look for a real cause.
+  - A rerun tests the same commit, so it doesn't pick up a fix that has since reached the base branch: bring the base branch into yours for that.
 - **Checks passed**: if you opened the PR as a draft and its work is done, mark it ready for review with `github.pr.edit` and `"draft": false`, rather than asking someone to. If the report (step 5) isn't posted yet, post it now. Otherwise, if you pushed changes for feedback, reply to that feedback and end the turn as step 5 does.
 - **Required checks never reported**: checks the base branch requires (a deploy, say) never started on the head. Find out why (a `[skip …]` in the PR title or a commit message stops some deploys), start them, often with a new push, and end with `building`. If they rightly don't run on this PR, report as in step 5 and say so.
 - **No checks ran**: the repo has no CI. Treat the PR as checked once what the rules say must pass has passed locally, and report as in step 5.
@@ -181,7 +184,7 @@ The message lists what happened since your last turn, each under its own heading
 
 A comment or a message from the owner that lands while you're working is handed to you straight away, as a message headed `## Arrived during this turn`. Take it in now: if it changes the ask, change course before you go further, and handle it like any event above (reply, log a correction). Don't end the turn early to deal with it. Once it reaches you this way it is not handed to you again.
 
-If you pushed, end with `building`; Open Conduit comes back with the checks. Otherwise, if a question of yours is open, choose between `help` and `review` as Ending a turn says. If none is, end with `done` if the owner approved or nothing is left, and `review` otherwise.
+If you pushed or ran checks again, end with `building`; Open Conduit comes back with the checks. Otherwise, if a question of yours is open, choose between `help` and `review` as Ending a turn says. If none is, end with `done` if the owner approved or nothing is left, and `review` otherwise.
 
 ## Fresh session: `work-issue <number> handoff`
 

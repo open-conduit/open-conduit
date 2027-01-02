@@ -638,6 +638,7 @@ func (c *Client) openFetch(ctx context.Context, repos []string, link FetchLink, 
 type ActionsJob struct {
 	ID         int64         `json:"id"`
 	RunID      int64         `json:"run_id"`
+	RunAttempt int           `json:"run_attempt"`
 	HeadSHA    string        `json:"head_sha"`
 	Name       string        `json:"name"`
 	Status     string        `json:"status"`
@@ -1053,6 +1054,20 @@ func (c *Client) DispatchWorkflow(ctx context.Context, repo, workflow, ref strin
 		body["inputs"] = inputs
 	}
 	_, err := c.call(ctx, true, repo, http.MethodPost, repoPath(repo, "/actions/workflows/%s/dispatches", url.PathEscape(workflow)), body, nil)
+	return err
+}
+
+// RerunFailedJobs runs a finished workflow run's failed jobs again, and the
+// jobs that need them, as the writer: a new attempt of the run at the same
+// commit.
+func (c *Client) RerunFailedJobs(ctx context.Context, repo string, run int64) error {
+	_, err := c.call(ctx, true, repo, http.MethodPost, repoPath(repo, "/actions/runs/%d/rerun-failed-jobs", run), nil, nil)
+	return err
+}
+
+// RerunJob is RerunFailedJobs for one job of a run.
+func (c *Client) RerunJob(ctx context.Context, repo string, job int64) error {
+	_, err := c.call(ctx, true, repo, http.MethodPost, repoPath(repo, "/actions/jobs/%d/rerun", job), nil, nil)
 	return err
 }
 

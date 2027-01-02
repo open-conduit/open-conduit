@@ -197,6 +197,7 @@ Work a GitHub issue: read it, comment, open and edit its PRs, answer their revie
 | `github.commit.view` | 8 |
 | `github.commit.compare` | 8 |
 | `github.branch.list` | 8 |
+| `github.checks.rerun` | 9 |
 
 ### `@github.holds`
 
@@ -210,7 +211,7 @@ Run held issues: read and settle holds.
 
 ### `@github.pulls`
 
-Open PRs for Work tracked outside GitHub: open and edit them, answer their reviews and read their checks.
+Open PRs for Work tracked outside GitHub: open and edit them, answer their reviews, read their checks and run failed ones again.
 
 | Operation | Since version |
 | --- | --- |
@@ -228,6 +229,7 @@ Open PRs for Work tracked outside GitHub: open and edit them, answer their revie
 | `github.pr.resolve` | 1 |
 | `github.checks` | 1 |
 | `github.checks.log` | 1 |
+| `github.checks.rerun` | 2 |
 
 ### `@github.reviewer`
 
@@ -503,6 +505,16 @@ Read the failing part of a GitHub Actions job's log, on a PR's head or in a work
 | `repo` | string |  | the repository (owner/name) the PR or run is in; defaults to the one a run's link names, else this Work's own, else this project's only one |
 | `run` | string |  | a GitHub Actions workflow run to read instead of a PR's checks, such as a deploy or scheduled run on the default branch: its ID, or its link or a link to one of its jobs; an ID alone means the run's latest attempt, and a link to a job or an attempt (ending /attempts/<n>) reads that one, even while the run is being run again |
 | `save_to` | string |  | a path the os client saves the whole log to (its last 10 MiB), instead of returning the failing part |
+
+#### `github.checks.rerun`
+
+Run the failed GitHub Actions jobs on the head of this Work's own PR again, all or one, at the same commit, when the failure isn't the change's.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `check` | string |  | the one failed check to run again, by its name as github.checks shows it; left out, every GitHub Actions job that failed on the PR's head runs again |
+| `number` | integer |  | the PR whose failed checks to run again, one of this Work's own; defaults to the open PR of this Work's issue, and is required without one |
+| `repo` | string |  | the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one |
 
 #### `github.commit.compare`
 

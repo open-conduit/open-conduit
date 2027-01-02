@@ -295,7 +295,7 @@ The connection's identity needs these on each repository:
 
 | Credential | Grants |
 | --- | --- |
-| Fine-grained token | Issues, Pull requests and Contents read/write; Commit statuses, Metadata and Actions read; Webhooks read/write for `manage_webhook`. It can't be granted Checks, so CI is read from Actions workflow runs and commit statuses, and doctor says so. |
+| Fine-grained token | Issues, Pull requests, Contents and Actions read/write; Commit statuses and Metadata read; Webhooks read/write for `manage_webhook`. It can't be granted Checks, so CI is read from Actions workflow runs and commit statuses, and doctor says so. |
 | GitHub App | The same, plus Checks read. |
 | Classic token | `repo`, plus `admin:repo_hook` for `manage_webhook`. |
 | Bot App (`bot_app_id`) | Only the write permissions, because it performs the writes. |

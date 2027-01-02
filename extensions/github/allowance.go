@@ -76,7 +76,7 @@ var endpointWords = map[string]bool{}
 func init() {
 	for _, w := range strings.Fields(`access_tokens actions app attempts check-runs collaborators comments commits
 		compare deliveries dispatches events files hooks installation installations issues jobs labels logs merge
-		permission pings pulls reactions replies repos repositories reviews runs status token update-branch user users workflows`) {
+		permission pings pulls reactions replies repos repositories rerun rerun-failed-jobs reviews runs status token update-branch user users workflows`) {
 		endpointWords[w] = true
 	}
 }
