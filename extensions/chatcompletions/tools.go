@@ -195,7 +195,7 @@ var builtinTools = map[string]builtinTool{
 	extension.CreateWork: {"Hand a task to another agent as child Work in this scope, of a kind your guidance lists. When it ends you receive a core.work.child.ended event with its result, and if it fails and won't be tried again by itself, a core.work.child.failed event; wait for them after this call, never before.", schema(map[string]any{"type": "object", "properties": map[string]any{
 		"kind":             map[string]any{"type": "string", "description": "A kind of child Work your guidance lists; the host refuses any other."},
 		"id":               map[string]any{"type": "string"},
-		"correlation_keys": map[string]any{"type": "array", "items": keySchema},
+		"correlation_keys": map[string]any{"type": "array", "items": keySchema, "description": "Keys of your own for the child, each held by one Work. A key whose source belongs to an extension, such as an issue's or a PR's, is refused. Usually left out."},
 		"context":          payloadSchema,
 	}, "required": []string{"kind"}})},
 	extension.CancelWork: {"Cancel child Work you asked for with create_work that hasn't ended yet, when you no longer need its answer.", schema(map[string]any{"type": "object", "properties": map[string]any{

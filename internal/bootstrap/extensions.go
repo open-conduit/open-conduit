@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -617,6 +618,13 @@ func (d *daemon) extensionPackages() []*installed {
 	d.external.mu.Lock()
 	defer d.external.mu.Unlock()
 	return append([]*installed(nil), d.external.packages...)
+}
+
+// extensionNames are the names of the admitted packages, running or not.
+func (d *daemon) extensionNames() []string {
+	d.external.mu.Lock()
+	defer d.external.mu.Unlock()
+	return slices.Collect(maps.Keys(d.external.found))
 }
 
 // usesExtension reports whether a scope's configuration uses one of the

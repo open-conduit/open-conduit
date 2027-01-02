@@ -51,7 +51,7 @@ Hand a task to another agent as child Work in this scope, of a kind your grant l
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `context` | object |  | The task, as a payload: {schema, data}, for example {"schema": "<kind>.v1", "data": {"task": "…"}}. |
-| `correlation_keys` | array of object |  |  |
+| `correlation_keys` | array of object |  | Keys of your own for the child, each held by one Work. A key whose source belongs to an extension, such as an issue's or a PR's, is refused. Usually left out. |
 | `id` | string |  |  |
 | `kind` | string | yes | A kind of child Work your toolbelt guidance lists; the host refuses any other. |
 | `request_id` | string |  | Optional idempotency key: retrying with the same ID never repeats the effect. |

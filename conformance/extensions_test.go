@@ -307,6 +307,19 @@ func (b anyCancelBelt) Call(ctx context.Context, token string, c extension.ToolC
 	return out, err
 }
 
+// anyKeyBelt gives child Work whatever key it is asked to, as a toolbelt that
+// didn't check whose namespace it is in would.
+type anyKeyBelt struct{ extension.Toolbelt }
+
+func (b anyKeyBelt) Call(ctx context.Context, token string, c extension.ToolCall) (extension.ToolResult, error) {
+	out, err := b.Toolbelt.Call(ctx, token, c)
+	var oe *extension.OperationError
+	if errors.As(err, &oe) && oe.Code == extension.CodeKeyNotYours {
+		return extension.ToolResult{Work: c.Child}, nil
+	}
+	return out, err
+}
+
 // blamingBelt answers a call whose handler found nothing as unauthorized, as
 // a toolbelt that took it for one of its own records would.
 type blamingBelt struct{ extension.Toolbelt }
@@ -465,6 +478,13 @@ func TestWeakenedExtensionContractsAreRejected(t *testing.T) {
 			f.Belt = anyCancelBelt{f.Belt}
 			if err := c.Check(f); err == nil || !strings.Contains(err.Error(), "isn't the caller's child accepted") {
 				t.Fatalf("cancel of foreign Work undetected: %v", err)
+			}
+		}
+		if c.Name == "child_keys" {
+			f := toolbeltFixture()
+			f.Belt = anyKeyBelt{f.Belt}
+			if err := c.Check(f); err == nil || !strings.Contains(err.Error(), "a key that isn't the caller's") {
+				t.Fatalf("a child given an extension's key undetected: %v", err)
 			}
 		}
 		if c.Name == "wait_for_a_time_alone" {

@@ -151,6 +151,11 @@ type ToolbeltOptions struct {
 	// storage transactions when the wait is declared; registration rechecks it.
 	// A nil AuthorizeAlias refuses every cross-scope dependency.
 	AuthorizeAlias func(context.Context, AliasAuthorization) error
+	// Extensions names the extensions the host has, running or not, whose
+	// source namespaces (the name, or the name + "/" and more) an execution
+	// may give child Work no key in. Those registered here count without it.
+	// It is called outside storage transactions.
+	Extensions func() []string
 	// TakenIn answers which injected input an execution has taken in so far
 	// (Scheduler.TakenIn), asked as it declares a wait or an outcome and
 	// outside storage transactions. Without it, or when it fails, a segment
@@ -1405,6 +1410,10 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 	if c.Operation == extension.Wait || c.Operation == extension.DeclareOutcome {
 		takenIn = t.takenIn(ctx, a.ExecutionID)
 	}
+	var owners []string
+	if c.Operation == extension.CreateWork && c.Child != nil && len(c.Child.CorrelationKeys) > 0 {
+		owners = t.keyOwners()
+	}
 	var refusal error
 	transact := func(fn func(storage.Tx) error) error {
 		return t.store.Transact(ctx, storage.Guard{Now: now, Lease: &ref}, fn)
@@ -1490,6 +1499,9 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 				return extension.ErrUnauthorized
 			}
 			if er := checkPayload("context", taskSchema, child.Context); er != nil {
+				return er
+			}
+			if er := checkChildKeysInTx(tx, owners, child.CorrelationKeys); er != nil {
 				return er
 			}
 			if child.ID == "" {

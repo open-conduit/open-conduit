@@ -207,6 +207,12 @@ const MaxCancelReason = 1024
 // the child Work has already ended.
 const CodeWorkEnded = "work_ended"
 
+// CodeKeyNotYours is the OperationError code of a create_work refused because
+// it names a correlation key in a namespace of an extension's or the core's:
+// the child would take the news that arrives on it. Keys of any other source
+// are the caller's to give.
+const CodeKeyNotYours = "key_not_yours"
+
 // WaitRequest is what a Wait ends with: an Event Match selects, or Timeout,
 // whichever comes first. A Match with no keys means every key the Work owns,
 // and one with no types any Event on its keys. One with neither, and a Timeout,
