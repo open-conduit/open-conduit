@@ -173,8 +173,13 @@ func (t *Tools) itemHandedBack(ctx context.Context, waiter domain.ID, item strin
 	if err != nil {
 		return "", false, nil // not a record this version reads
 	}
+	heirs, err := t.heirsOf(ctx, c)
+	if err != nil {
+		return "", false, err
+	}
 	for _, w := range live {
-		if w.ID == waiter || string(w.ScopeID) != c.Project || !t.agentBehind(c, w) {
+		heir := slices.ContainsFunc(heirs, func(h domain.Work) bool { return h.ID == w.ID })
+		if w.ID == waiter || string(w.ScopeID) != c.Project || !heir && !t.agentBehind(c, w) {
 			continue
 		}
 		why, status, err := t.stillWorking(ctx, w)
@@ -187,8 +192,34 @@ func (t *Tools) itemHandedBack(ctx context.Context, waiter domain.ID, item strin
 	return label, true, nil
 }
 
+// heirsOf is the live Work that goes on with the PR c names in place of the
+// finished Work that opened it (heirsInTx), in any repository c's project
+// registers.
+func (t *Tools) heirsOf(ctx context.Context, c Cond) (heirs []domain.Work, err error) {
+	if c.Kind != CondPR {
+		return nil, nil
+	}
+	sources := t.o.Sources()
+	err = storage.View(ctx, t.o.Store, t.o.Now(), func(tx storage.Tx) error {
+		heirs = nil
+		for _, s := range sources {
+			if s.Settings.Scope != c.Project {
+				continue
+			}
+			more, err := heirsInTx(tx, domain.CorrelationKey{Source: s.Settings.Namespace, ExternalID: PullKey(c.Number())})
+			if err != nil {
+				return err
+			}
+			heirs = append(heirs, more...)
+		}
+		return nil
+	})
+	return heirs, err
+}
+
 // agentBehind reports whether w owns a key of the PR or issue c names, in
-// any repository its scope registers.
+// any repository its scope registers. Work that succeeds a PR's opener owns
+// none (heirsOf).
 func (t *Tools) agentBehind(c Cond, w domain.Work) bool {
 	for _, s := range t.o.Sources() {
 		if s.Settings.Scope != string(w.ScopeID) {

@@ -68,7 +68,7 @@ func (g *trGitHub) open(e *trEnv) {
 		t.Fatal(err)
 	}
 	store := storage.Retry(sdk.NewStore(pipeHandler(t, svc.Handle)), storage.DefaultRetry)
-	if g.tools, err = gh.NewTools(gh.ToolsOptions{Store: store, Now: e.clock.Now, Own: own, Sources: func() []gh.Source {
+	if g.tools, err = gh.NewTools(gh.ToolsOptions{Store: store, Now: e.clock.Now, Own: own, Pending: hostPending(e.store, e.clock.Now), Sources: func() []gh.Source {
 		return []gh.Source{{Settings: g.settings, Connection: gh.Type, Client: client, Projector: projector}}
 	}}); err != nil {
 		t.Fatal(err)
@@ -84,6 +84,12 @@ func (e *trEnv) pull(w domain.Work, x domain.ID, op string, input map[string]any
 	}) {
 		e.t.Fatalf("setup doesn't grant the agent %s", op)
 	}
+	return e.code(w, x, op, input)
+}
+
+// code is pull for an operation that setup doesn't grant, but an operator may.
+func (e *trEnv) code(w domain.Work, x domain.ID, op string, input map[string]any) (map[string]any, error) {
+	e.t.Helper()
 	data, _ := json.Marshal(input)
 	for _, o := range e.gh.tools.Registration().Operations {
 		if o.Name != op {
@@ -320,6 +326,60 @@ func TestTrackerIssueClaimedAgainKeepsItsGitHubPullRequest(t *testing.T) {
 		e.syncCode()
 		if got := e.queued(w.ID); !slices.Equal(got, []string{gh.TypePullMerged}) {
 			t.Fatalf("the new Work has %v queued, want the merge", got)
+		}
+	})
+}
+
+// A merge of the pull request the ended Work opened waits for the new Work
+// when the issue is claimed again: while it has input to read or is mid-turn,
+// and until it hands back. The condition the refusal names is on that Work.
+func TestTrackerIssueClaimedAgainHoldsTheMerge(t *testing.T) {
+	eachTrackerOnGitHub(t, func(t *testing.T, e *trEnv) {
+		f := e.f
+		f.addIssue(f.key1, "Header wobbles", f.open)
+		f.addIssue(f.key2, "Merge what is ready", f.open)
+		e.sync()
+		first, _ := e.workFor("issue/" + f.key1)
+		x := e.startAttempt(first.ID)
+		out := e.mustPull(first, x, gh.OpPRCreate, map[string]any{"title": "Steady the header", "body": "Pins it.", "head": "agent/issue/" + f.key1})
+		pr := int(out["number"].(float64))
+		yes := true
+		e.gh.fake.SetMergeable(pr, &yes)
+		e.finishAttempt(x, domain.WorkReady, &domain.TurnDeclaration{Status: "review"})
+		e.cancelWork(first.ID)
+
+		merger, ok := e.workFor("issue/" + f.key2)
+		if !ok {
+			t.Fatal("no Work to merge from")
+		}
+		m := e.startAttempt(merger.ID)
+		merge := func() error {
+			_, err := e.code(merger, m, gh.OpPRMerge, map[string]any{"number": pr, "head": e.gh.fake.Pull(pr).HeadSHA})
+			return err
+		}
+		w := e.claimAgain(f.key1, "issue/"+f.key1+"/claim/2")
+		cond := "pr:" + f.scope + "/" + itoa(pr) + ":review"
+		refusedSaying(t, merge(), "work_active", string(w.ID), "unread", `"`+cond+`"`)
+		x = e.startAttempt(w.ID)
+		refusedSaying(t, merge(), "work_active", string(w.ID), "working on a turn", `"`+cond+`"`)
+
+		var plan extension.WaitPlan
+		for _, o := range e.gh.tools.Registration().Operations {
+			if o.Name == gh.OpWait {
+				var err error
+				if plan, err = o.Wait(context.Background(), extension.Authority{ScopeID: merger.ScopeID, WorkID: merger.ID, ExecutionID: m, Connection: f.typ},
+					domain.Payload{Data: mustJSON(map[string]any{"conditions": []string{cond}, "reason": "The agent is at work."})}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if !slices.ContainsFunc(plan.Dependencies, func(d extension.Dependency) bool { return d.Label == cond && d.SourceKey == w.CorrelationKeys[0] }) {
+			t.Fatalf("the wait isn't on the new Work's turns: %+v", plan.Dependencies)
+		}
+
+		e.finishAttempt(x, domain.WorkReady, &domain.TurnDeclaration{Status: "review"})
+		if err := merge(); err != nil {
+			t.Fatalf("merge once the new Work handed back: %v", err)
 		}
 	})
 }

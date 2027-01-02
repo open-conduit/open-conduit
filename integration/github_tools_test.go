@@ -1657,11 +1657,17 @@ func TestGitHubToolWritesWithLostResponsesAreRecovered(t *testing.T) {
 }
 
 // requestRoute stands in for a Slack route: a request Event starts Work keyed
-// to its thread, which owns no GitHub issue.
+// to its thread, which owns no GitHub issue. One in a thread whose Work has
+// finished starts Work that succeeds it, under a key of its own.
 var requestRoute = routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
 	e := in.Event.Event
 	if e.Type != "fixture.request" || e.CorrelationKey == nil {
 		return extension.RouteDecision{}, nil
+	}
+	if w := in.Work; w != nil && w.State.Terminal() {
+		key := w.CorrelationKeys[0]
+		key.ExternalID += "/again"
+		return extension.RouteDecision{Match: true, Successor: true, CreateID: w.ID + "/again", Kind: "fixture.request", AttachKeys: []domain.CorrelationKey{key}}, nil
 	}
 	return extension.RouteDecision{Match: true, CreateID: domain.ID("work/" + e.CorrelationKey.ExternalID), Kind: "fixture.request"}, nil
 })

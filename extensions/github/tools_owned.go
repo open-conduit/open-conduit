@@ -41,7 +41,7 @@ type PullOwned struct {
 // PullOwnedLoss is the declared loss limitation of TypePullOwned.
 const PullOwnedLoss = "accepted by the tools when Work without an issue opens a PR; GitHub does not record which Work opened a PR, so nothing upstream re-derives it"
 
-// maxBefore bounds the finished Work inherit reads.
+// maxBefore bounds the finished Work predecessorsInTx reads.
 const maxBefore = 100
 
 // inherit reads the finished Work that Work without an issue succeeds
@@ -54,28 +54,75 @@ func (t *Tools) inherit(ctx context.Context, b *bound) error {
 		return nil
 	}
 	return storage.View(ctx, t.o.Store, t.o.Now(), func(tx storage.Tx) error {
-		b.before = []domain.Work{}
-		for w := b.work; len(b.before) < maxBefore; {
-			created, err := tx.QueryEvents(storage.EventQuery{WorkID: w.ID, Type: "core.work.created"})
-			if err != nil {
-				return err
-			}
-			var from struct{ PredecessorID domain.ID }
-			for _, a := range created {
-				if a.Event.Source == domain.LineageSource && a.Event.WorkID == w.ID && json.Unmarshal(a.Event.Data.Data, &from) == nil && from.PredecessorID != "" {
-					break
-				}
-			}
-			if from.PredecessorID == "" {
-				return nil
-			}
-			if w, err = tx.Work(from.PredecessorID); err != nil {
-				return err
-			}
-			b.before = append(b.before, w)
-		}
-		return nil
+		before, err := predecessorsInTx(tx, b.work)
+		b.before = before
+		return err
 	})
+}
+
+// predecessorsInTx is the finished Work that w succeeds, latest first, and
+// never nil without an error.
+func predecessorsInTx(tx storage.Tx, w domain.Work) ([]domain.Work, error) {
+	before := []domain.Work{}
+	for len(before) < maxBefore {
+		created, err := tx.QueryEvents(storage.EventQuery{WorkID: w.ID, Type: "core.work.created"})
+		if err != nil {
+			return nil, err
+		}
+		var from struct{ PredecessorID domain.ID }
+		for _, a := range created {
+			if a.Event.Source == domain.LineageSource && a.Event.WorkID == w.ID && json.Unmarshal(a.Event.Data.Data, &from) == nil && from.PredecessorID != "" {
+				break
+			}
+		}
+		if from.PredecessorID == "" {
+			break
+		}
+		if w, err = tx.Work(from.PredecessorID); err != nil {
+			return nil, err
+		}
+		before = append(before, w)
+	}
+	return before, nil
+}
+
+// heirsInTx is the live Work that goes on with the PR whose PullKey is pull,
+// in place of the finished Work that opened it: inherit seen from the PR's
+// side. The finished Work keeps the key, so nothing its successor owns names
+// the PR. It is empty while the Work that opened the PR is alive.
+func heirsInTx(tx storage.Tx, pull domain.CorrelationKey) ([]domain.Work, error) {
+	opener, err := tx.WorkByCorrelation(pull)
+	if errors.Is(err, storage.ErrNotFound) || err == nil && !opener.State.Terminal() {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	live, err := tx.LiveWorks()
+	if err != nil {
+		return nil, err
+	}
+	var heirs []domain.Work
+	for _, w := range live {
+		// A successor is in the scope of the Work it succeeds, and Work on an
+		// issue or a PR of GitHub's succeeds only Work on the same one, whose
+		// keys name it (claimKey).
+		if w.State.Terminal() || w.ScopeID != opener.ScopeID || slices.ContainsFunc(w.CorrelationKeys, func(k domain.CorrelationKey) bool {
+			_, _, issue := ParseIssueKey(k.ExternalID)
+			_, pr := ParsePullRequestKey(k.ExternalID)
+			return k.Source == pull.Source && (issue || pr)
+		}) {
+			continue
+		}
+		before, err := predecessorsInTx(tx, w)
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(before, func(b domain.Work) bool { return b.ID == opener.ID }) {
+			heirs = append(heirs, w)
+		}
+	}
+	return heirs, nil
 }
 
 // pullKeys are the keys of the PRs the Work opened, or the finished Work it

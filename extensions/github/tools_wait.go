@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -255,7 +256,13 @@ func (r *resolvedCond) countFrom(set time.Time, pushed, result string) {
 // Project is empty, else a scope by ID or name.
 func (t *Tools) target(ctx context.Context, b *bound, c Cond) (issue, code Source, scope domain.ID, err error) {
 	if c.Project == "" || c.Project == string(b.work.ScopeID) {
-		issue, code, err = t.ownTracker(b)
+		if c.Kind == CondPR && b.number == 0 && b.code.Settings.Repo != "" {
+			// A PR is in the repository the call acts on (agentWaitPlan), which
+			// needs no issue tracker beside it: a Linear or Jira project's.
+			issue, code = b.issue, b.code
+		} else {
+			issue, code, err = t.ownTracker(b)
+		}
 		if err == nil && (issue.grantedOnly() || code.grantedOnly()) {
 			// Only the binding grants the repository (granted.go): no
 			// entry here brings its events, so nothing could wake the wait.
@@ -563,6 +570,9 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond, set *time.Tim
 			opener.ID = c.String() + "/opener"
 			opener.SourceKey = domain.CorrelationKey{Source: codeSrc.Settings.Namespace, ExternalID: PullKey(c.Number())}
 			r.more = append(r.more, opener)
+			if err = t.fromHeirs(ctx, &r, opener); err != nil {
+				return r, err
+			}
 		}
 	case CondIssue:
 		repo := issueSrc.Settings.TrackerRepo
@@ -677,6 +687,33 @@ func (t *Tools) fromAgent(ctx context.Context, r *resolvedCond, item domain.Corr
 	next.ID += "/next"
 	next.SourceKey = claimKey(item, nth+1)
 	r.more = append(r.more, next)
+	return nil
+}
+
+// fromHeirs adds to r, a wait for a turn of the agent that opened a PR, the
+// keys the turns of the Work that succeeds it come on (heirsInTx). opener is
+// the dependency on the PR's own key. Work that succeeds it later isn't heard
+// (#1567), except by a refused merge, which WakeRefused judges again.
+func (t *Tools) fromHeirs(ctx context.Context, r *resolvedCond, opener extension.Dependency) error {
+	var heirs []domain.Work
+	if err := storage.View(ctx, t.o.Store, t.o.Now(), func(tx storage.Tx) (err error) {
+		heirs, err = heirsInTx(tx, opener.SourceKey)
+		return err
+	}); err != nil {
+		return err
+	}
+	for i, w := range heirs {
+		// A turn is published on each key its Work owns but the lineage key,
+		// so one of them hears it.
+		k := slices.IndexFunc(w.CorrelationKeys, func(k domain.CorrelationKey) bool { return k.Source != domain.LineageSource })
+		if k < 0 {
+			continue
+		}
+		heir := opener
+		heir.ID = r.cond.String() + "/heir/" + strconv.Itoa(i)
+		heir.SourceKey = w.CorrelationKeys[k]
+		r.more = append(r.more, heir)
+	}
 	return nil
 }
 
