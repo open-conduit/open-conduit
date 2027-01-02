@@ -3,7 +3,8 @@
 // tests. It implements only what the Slack extension calls:
 // conversations.history, conversations.replies, chat.postMessage,
 // chat.update, reactions.add and reactions.remove, the external file upload,
-// the download of a file from its private URL and auth.test, with cursor pagination, message metadata, edits, deletions
+// the download of a file from its private URL, files.info and auth.test, with
+// cursor pagination, message metadata, edits, deletions
 // (tombstones for parents with replies), 429 rate limits and injected faults.
 // It is test support only; nothing in production imports it.
 package slacktest
@@ -76,6 +77,7 @@ type Server struct {
 	// names are users.info's display names, by user ID.
 	names map[string]string
 
+	connected    map[string]bool    // channels shared through Slack Connect
 	files        map[string]*upload // reserved and attached files by ID
 	fileSeq      int
 	downloads    map[string]int // by file ID
@@ -143,6 +145,46 @@ func (s *Server) AttachFile(channel, ts string, f slack.SharedFile) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.attach(channel, ts, f)
+}
+
+// Connect shares a channel with another workspace through Slack Connect, where
+// Slack pushes a file as no more than its ID and returns the whole of it when
+// its message is read: https://docs.slack.dev/apis/slack-connect/
+func (s *Server) Connect(channel string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.connected == nil {
+		s.connected = map[string]bool{}
+	}
+	s.connected[channel] = true
+}
+
+// pushed is m as an event in channel carries it.
+func (s *Server) pushed(channel string, m slack.Message) slack.Message {
+	if s.connected[channel] {
+		m.Files = append([]slack.SharedFile(nil), m.Files...)
+		for i, f := range m.Files {
+			m.Files[i] = slack.SharedFile{File: slack.File{ID: f.ID}, Mode: "file_access", Access: "check_file_info"}
+		}
+	}
+	return m
+}
+
+// fileInfo answers files.info with the file as a message carries it.
+func (s *Server) fileInfo(id string) apiAnswer {
+	if !s.granted(slack.FilesReadScope) {
+		return apiAnswer{"ok": false, "error": "missing_scope", "needed": slack.FilesReadScope}
+	}
+	for _, messages := range s.channels {
+		for _, m := range messages {
+			for _, f := range m.Files {
+				if f.ID == id && s.files[id] != nil {
+					return apiAnswer{"ok": true, "file": f}
+				}
+			}
+		}
+	}
+	return apiAnswer{"ok": false, "error": "file_not_found"}
 }
 
 // DeleteFile deletes a file of the message ts, which stays, and leaves what
@@ -797,6 +839,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case "reactions.add", "reactions.remove":
 		answer = s.react(r, method == "reactions.add")
+	case "files.info":
+		_ = r.ParseForm()
+		answer = s.fileInfo(r.Form.Get("file"))
 	case "files.getUploadURLExternal":
 		_ = r.ParseForm()
 		answer = s.reserve(r)
@@ -1126,7 +1171,7 @@ func (s *Server) MessageEvent(channel, ts string) []byte {
 		return nil
 	}
 	e := map[string]any{}
-	raw, _ := json.Marshal(*m)
+	raw, _ := json.Marshal(s.pushed(channel, *m))
 	_ = json.Unmarshal(raw, &e)
 	e["type"], e["channel"], e["channel_type"] = "message", channel, channelType(channel)
 	if m.Subtype == "" && len(m.Files) > 0 {
@@ -1150,7 +1195,7 @@ func (s *Server) ChangedEvent(channel, ts string) []byte {
 	if m == nil {
 		return nil
 	}
-	return s.callback(map[string]any{"type": "message", "subtype": "message_changed", "channel": channel, "hidden": true, "ts": s.tick(), "message": *m}, sender(*m))
+	return s.callback(map[string]any{"type": "message", "subtype": "message_changed", "channel": channel, "hidden": true, "ts": s.tick(), "message": s.pushed(channel, *m)}, sender(*m))
 }
 
 // DeletedEvent is the message_deleted callback for a message Delete removed.

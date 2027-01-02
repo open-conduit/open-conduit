@@ -192,6 +192,22 @@ func TestAFilesDetailsAreNotInItsEvent(t *testing.T) {
 	}
 }
 
+// A message with a file keeps the identity earlier versions gave it, or every one
+// already accepted would be accepted again after an upgrade (issue #1602). The
+// identity here is what the version before that fix gave: don't change it to
+// make this pass.
+func TestAMessageWithAFileKeepsItsIdentity(t *testing.T) {
+	m := Message{User: "UALICE", TS: "1790856000.000100", Text: "Look", Files: []SharedFile{{File: File{ID: "F1", Name: "shot.png"}, Mimetype: "image/png", Mode: "hosted"}}}
+	o, err := normalize(Settings{Namespace: "slack/T1", Team: "T1"}, "C1", m, origin{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "4b55a21a41cd43537732a8e196b279be"
+	if o.Version != want {
+		t.Fatalf("version %s, want %s", o.Version, want)
+	}
+}
+
 // A file Slack can't find is said to be so, to an agent handed its message and to
 // one that asks for it, and is never offered. The files beside it still are.
 func TestAFileSlackCannotFind(t *testing.T) {

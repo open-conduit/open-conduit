@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -267,6 +268,111 @@ func TestAMessageWithAFileIsOneObservation(t *testing.T) {
 	if p := payload(t, pushed.Observations[0]); len(p.Files) != 1 || p.Files[0] != (slack.File{ID: file, Name: "a.png"}) {
 		t.Fatalf("payload: %+v", p)
 	}
+}
+
+// Slack pushes a file as only its ID in a channel shared with another workspace,
+// and returns the whole of it when the message is read. The message is one
+// observation all the same, new or changed, and its Event names the file (issue
+// #1602). Elsewhere a push has the whole file, and nothing is asked for.
+func TestAFilePushedAsItsIDIsOneObservation(t *testing.T) {
+	for _, connected := range []bool{false, true} {
+		t.Run("connected "+strconv.FormatBool(connected), func(t *testing.T) {
+			f := newFixture(t, "", slack.IngressOptions{})
+			if connected {
+				f.fake.Connect(chanA)
+			}
+			root := f.fake.Post(chanA, alice, "What do these say?")
+			a := f.fake.Attach(chanA, root, "a.png", "image/png", []byte("png"))
+			b := f.fake.Attach(chanA, root, "b.pdf", "application/pdf", []byte("%PDF-1.7"))
+			reply := f.fake.Reply(chanA, root, bob, "And this?")
+			c := f.fake.Attach(chanA, reply, "c.txt", "text/plain", []byte("text"))
+			f.sync()
+			bodies := map[string][]byte{"a new message": f.fake.MessageEvent(chanA, root), "a reply": f.fake.MessageEvent(chanA, reply), "a changed message": f.fake.ChangedEvent(chanA, root)}
+			if got := strings.Contains(string(bodies["a reply"]), "c.txt"); got == connected {
+				t.Fatalf("the fake pushes %s", bodies["a reply"])
+			}
+			pushed := map[string]extension.Observation{}
+			for label, body := range bodies {
+				res := f.push(body)
+				if len(res.Observations) != 1 {
+					t.Fatalf("%s: %+v", label, res)
+				}
+				pushed[label] = res.Observations[0]
+			}
+			reads := 0
+			if connected {
+				reads = len(bodies)
+			}
+			if n := f.fake.Calls("conversations.replies"); n != reads || f.fake.Calls("files.info") != 0 {
+				t.Fatalf("%d reads of a message, want %d, and %d of a file", n, reads, f.fake.Calls("files.info"))
+			}
+			scanned := byItem(f.scan())
+			for label, o := range pushed {
+				ts, files := root, []slack.File{{ID: a, Name: "a.png"}, {ID: b, Name: "b.pdf"}}
+				if label == "a reply" {
+					ts, files = reply, []slack.File{{ID: c, Name: "c.txt"}}
+				}
+				sameIdentity(t, label, o, scanned[item(chanA, root, ts)])
+				if p := payload(t, o); !slices.Equal(p.Files, files) {
+					t.Fatalf("%s has the files %+v, want %+v", label, p.Files, files)
+				}
+			}
+		})
+	}
+}
+
+// While Slack rate limits reading a message, its pushed files are asked for one
+// by one. When that can't be had either, the delivery fails, so that Slack makes
+// it again, rather than leave a scan to hand the message on a second time. One
+// that Slack refuses to return is passed on as it came: a scan can't read it.
+func TestAFilePushedAsItsIDWhenTheMessageCannotBeRead(t *testing.T) {
+	attached := func(t *testing.T) (f *fixture, root, file string, body []byte) {
+		f = newFixture(t, "", slack.IngressOptions{})
+		f.fake.Connect(chanA)
+		root = f.fake.Post(chanA, alice, "What does this say?")
+		file = f.fake.Attach(chanA, root, "a.png", "image/png", []byte("png"))
+		f.sync()
+		return f, root, file, f.fake.MessageEvent(chanA, root)
+	}
+	t.Run("rate limited", func(t *testing.T) {
+		f, root, _, body := attached(t)
+		f.fake.RateLimit("conversations.replies", 60, 1)
+		res := f.push(body)
+		if len(res.Observations) != 1 || f.fake.Calls("files.info") != 1 {
+			t.Fatalf("%+v after %d reads of the file", res, f.fake.Calls("files.info"))
+		}
+		sameIdentity(t, "rate limited", res.Observations[0], byItem(f.scan())[item(chanA, root, root)])
+	})
+	t.Run("and without files:read", func(t *testing.T) {
+		f, root, _, body := attached(t)
+		f.fake.SetScopes(slices.DeleteFunc(slices.Clone(slack.BotScopes), func(s string) bool { return s == slack.FilesReadScope }))
+		f.fake.RateLimit("conversations.replies", 60, 1)
+		v, err := slack.VerifyDelivery(secret, slacktest.Headers(secret, body, f.clock.Now()), body, f.clock.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var limit *slack.RateLimitError
+		if res, err := f.in.Push(context.Background(), src, v.Delivery); !errors.As(err, &limit) || len(res.Observations) != 0 {
+			t.Fatalf("%+v %v, want the delivery to fail", res, err)
+		}
+		f.clock.Add(61 * time.Second)
+		res := f.push(body)
+		if len(res.Observations) != 1 {
+			t.Fatalf("delivered again: %+v", res)
+		}
+		sameIdentity(t, "delivered again", res.Observations[0], byItem(f.scan())[item(chanA, root, root)])
+	})
+	t.Run("refused", func(t *testing.T) {
+		f, _, file, body := attached(t)
+		f.fake.RefuseReads(chanA, "", "not_in_channel")
+		res := f.push(body)
+		if len(res.Observations) != 1 {
+			t.Fatalf("%+v", res)
+		}
+		if p := payload(t, res.Observations[0]); !slices.Equal(p.Files, []slack.File{{ID: file}}) {
+			t.Fatalf("files: %+v", p.Files)
+		}
+	})
 }
 
 // notFoundFile is the whole of a deleted file as conversations.replies gave it in

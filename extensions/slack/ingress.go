@@ -24,9 +24,10 @@ type IngressOptions struct {
 	// PageBudget bounds wall time spent on one page before yielding a cursor.
 	PageBudget time.Duration
 	// PushBudget bounds how long a pushed message waits on Slack for its
-	// thread (learnForeign) and its author's name (learnNames), both together
-	// and counted from when it came in (default 2s). Slack wants a push
-	// answered within three seconds; the rest is for the host to accept it.
+	// files (wholeFiles), its thread (learnForeign) and its author's name
+	// (learnNames), all together and counted from when it came in (default
+	// 2s). Slack wants a push answered within three seconds; the rest is for
+	// the host to accept it.
 	PushBudget time.Duration
 	// MaxScanAge restarts a generation that has not completed in time.
 	MaxScanAge time.Duration
@@ -288,11 +289,12 @@ func (g *Ingress) learnNames(ctx context.Context, obs []extension.Observation, w
 }
 
 // Push normalizes one verified Events API callback. It reads the author's name
-// (learnNames), and for a message that may claim a thread partway through, that
-// thread, whose record is its one coordination write (learnForeign). Both share
-// PushBudget. The caller must have verified the signature (VerifyDelivery).
-// Retries of one callback share its event ID, and every message's identity is
-// its own observed state, so a retried or overlapping delivery deduplicates.
+// (learnNames), the files Slack gave only the IDs of (wholeFiles), and for a
+// message that may claim a thread partway through, that thread, whose record is
+// its one coordination write (learnForeign). All share PushBudget. The caller
+// must have verified the signature (VerifyDelivery). Retries of one callback
+// share its event ID, and every message's identity is its own observed state,
+// so a retried or overlapping delivery deduplicates.
 func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.Delivery) (extension.PushResult, error) {
 	var out extension.PushResult
 	if err := g.checkSource(src); err != nil {
@@ -349,6 +351,10 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	// what it takes comes out of what the others have.
 	reading, cancel := context.WithTimeout(ctx, g.o.PushBudget)
 	defer cancel()
+	m, err := g.wholeFiles(reading, e.Channel, m)
+	if err != nil {
+		return out, err
+	}
 	o, err := normalize(g.Settings(), e.Channel, m, g.origin(ctx, m), received)
 	if errors.Is(err, errSkip) {
 		return out, nil
