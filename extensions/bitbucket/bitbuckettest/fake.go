@@ -24,7 +24,12 @@ type PR struct {
 	State              string // OPEN, MERGED, DECLINED
 	Branch, Base, SHA  string
 	Author             string
-	Created, Updated   time.Time
+	// App marks the author an app's or an access token's account.
+	App bool
+	// From is the repository the branch is in, "" for this one and "-" for a
+	// fork since deleted.
+	From             string
+	Created, Updated time.Time
 }
 
 // Comment is a fake PR comment.
@@ -57,6 +62,14 @@ type Fake struct {
 	Hooks    map[string]map[string]any
 	Calls    map[string]int
 	PageSize int
+	// Outside names the accounts that aren't members of the workspace.
+	Outside map[string]bool
+	// NoAccount refuses to say who is signed in and who the members are, as
+	// Bitbucket does for a token without the account scope. HideMembers says
+	// instead that there is no such workspace.
+	NoAccount, HideMembers bool
+	// TokenUser makes what is written an access token's, not a person's.
+	TokenUser bool
 	// RefuseWrite turns the next comment down with this status (429 with
 	// Retry-After) and WriteReason, making nothing.
 	RefuseWrite int
@@ -71,7 +84,7 @@ type Fake struct {
 
 // New starts a fake for one repository ("workspace/slug").
 func New(repo, user, token string) *Fake {
-	f := &Fake{Repo: repo, User: user, Token: token, Now: time.Now, PRs: map[int]*PR{}, Hooks: map[string]map[string]any{}, Calls: map[string]int{}, PageSize: 50}
+	f := &Fake{Repo: repo, User: user, Token: token, Now: time.Now, PRs: map[int]*PR{}, Outside: map[string]bool{}, Hooks: map[string]map[string]any{}, Calls: map[string]int{}, PageSize: 50}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	return f
 }
@@ -159,20 +172,31 @@ func (f *Fake) PRComments(pr int) []Comment {
 	return out
 }
 
+// account is the account called name.
+func account(name string, app bool) map[string]any {
+	typ := "user"
+	if app {
+		typ = "app_user"
+	}
+	return map[string]any{"uuid": "{" + name + "}", "display_name": name, "type": typ}
+}
+
 func (f *Fake) prJSON(p *PR) map[string]any {
+	from := any(map[string]any{"full_name": f.Repo})
+	if p.From == "-" {
+		from = nil
+	} else if p.From != "" {
+		from = map[string]any{"full_name": p.From}
+	}
 	return map[string]any{"id": p.ID, "title": p.Title, "description": p.Description, "state": p.State,
-		"author": map[string]any{"display_name": p.Author}, "created_on": p.Created.Format(time.RFC3339Nano), "updated_on": p.Updated.Format(time.RFC3339Nano),
-		"source":      map[string]any{"branch": map[string]any{"name": p.Branch}, "commit": map[string]any{"hash": p.SHA}},
-		"destination": map[string]any{"branch": map[string]any{"name": p.Base}},
+		"author": account(p.Author, p.App), "created_on": p.Created.Format(time.RFC3339Nano), "updated_on": p.Updated.Format(time.RFC3339Nano),
+		"source":      map[string]any{"repository": from, "branch": map[string]any{"name": p.Branch}, "commit": map[string]any{"hash": p.SHA}},
+		"destination": map[string]any{"repository": map[string]any{"full_name": f.Repo}, "branch": map[string]any{"name": p.Base}},
 		"links":       map[string]any{"html": map[string]any{"href": "https://bitbucket.org/" + f.Repo + "/pull-requests/" + strconv.Itoa(p.ID)}}}
 }
 
 func (f *Fake) commentJSON(c *Comment) map[string]any {
-	typ := "user"
-	if c.App {
-		typ = "app_user"
-	}
-	out := map[string]any{"id": c.ID, "content": map[string]any{"raw": c.Body}, "user": map[string]any{"display_name": c.User, "type": typ},
+	out := map[string]any{"id": c.ID, "content": map[string]any{"raw": c.Body}, "user": account(c.User, c.App),
 		"created_on": c.Created.Format(time.RFC3339Nano), "updated_on": c.Updated.Format(time.RFC3339Nano),
 		"links": map[string]any{"html": map[string]any{"href": fmt.Sprintf("https://bitbucket.org/%s/pull-requests/%d#comment-%d", f.Repo, c.PR, c.ID)}}}
 	if c.Path != "" {
@@ -218,11 +242,12 @@ var (
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if r.Header.Get("Authorization") != "Basic "+base64.StdEncoding.EncodeToString([]byte(f.User+":"+f.Token)) {
+	if auth := r.Header.Get("Authorization"); auth != "Basic "+base64.StdEncoding.EncodeToString([]byte(f.User+":"+f.Token)) && auth != "Bearer "+f.Token {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
 	base := "/2.0/repositories/" + f.Repo
+	members := "/2.0/workspaces/" + strings.Split(f.Repo, "/")[0] + "/members"
 	p := r.URL.Path
 	if f.RateLimitPath != "" && strings.HasSuffix(p, f.RateLimitPath) {
 		f.RateLimitPath = ""
@@ -233,8 +258,23 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	switch {
+	case f.NoAccount && (p == "/2.0/user" || strings.HasPrefix(p, members)):
+		f.write(w, 403, map[string]any{"type": "error", "error": map[string]any{"message": "Your credentials lack one or more required privilege scopes."}})
 	case p == "/2.0/user":
-		f.write(w, 200, map[string]any{"display_name": "Fake Owner"})
+		me := account("Agent", f.TokenUser)
+		me["display_name"] = "Fake Owner"
+		f.write(w, 200, me)
+	case p == "/2.0/repositories":
+		f.write(w, 200, map[string]any{"values": []any{}})
+	case p == members && !f.HideMembers:
+		f.write(w, 200, map[string]any{"values": []any{}})
+	case strings.HasPrefix(p, members+"/{"):
+		f.Calls["member"]++
+		if name := strings.Trim(strings.TrimPrefix(p, members+"/"), "{}"); f.HideMembers || f.Outside[name] {
+			f.write(w, 404, nil)
+			return
+		}
+		f.write(w, 200, map[string]any{"type": "workspace_membership"})
 	case p == base:
 		f.write(w, 200, map[string]any{"mainbranch": map[string]any{"name": "main"}})
 	case p == base+"/pullrequests" && r.Method == http.MethodPost:
@@ -248,7 +288,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		now := f.Now().UTC()
 		pr := &PR{ID: id, Title: fmt.Sprint(body["title"]), Description: fmt.Sprint(body["description"]), State: "OPEN",
 			Branch: fmt.Sprint(src["branch"].(map[string]any)["name"]), Base: fmt.Sprint(dst["branch"].(map[string]any)["name"]),
-			SHA: "abc" + strconv.Itoa(id), Author: "Agent", Created: now, Updated: now}
+			SHA: "abc" + strconv.Itoa(id), Author: "Agent", App: f.TokenUser, Created: now, Updated: now}
 		f.PRs[id] = pr
 		f.write(w, 201, f.prJSON(pr))
 	case p == base+"/pullrequests":
@@ -306,7 +346,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			f.seq++
 			now := f.Now().UTC()
 			content, _ := body["content"].(map[string]any)
-			c := &Comment{ID: 500 + f.seq, PR: id, Body: fmt.Sprint(content["raw"]), User: "Agent", Created: now, Updated: now}
+			c := &Comment{ID: 500 + f.seq, PR: id, Body: fmt.Sprint(content["raw"]), User: "Agent", App: f.TokenUser, Created: now, Updated: now}
 			if parent, ok := body["parent"].(map[string]any); ok {
 				c.Parent = int(parent["id"].(float64))
 			}

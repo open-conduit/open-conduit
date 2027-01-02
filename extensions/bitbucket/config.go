@@ -122,6 +122,9 @@ type ExtensionConfig struct {
 	BaseBranch       string `json:"base_branch,omitempty"`
 	WebhookSecret    string `json:"webhook_secret,omitempty"`
 	ManageWebhook    bool   `json:"manage_webhook,omitempty"`
+	// Admit is whose comments the issues' agents hear and whose pull requests
+	// join an issue (default: the workspace's members, never from a fork).
+	Admit *Admit `json:"admit,omitempty"`
 	// DryRun makes the tools write nothing (the daemon's --dry-run sets it).
 	DryRun bool `json:"dry_run,omitempty"`
 }
@@ -139,7 +142,11 @@ type Settings struct {
 	BaseBranch             string
 	WebhookSecret          string
 	ManageWebhook          bool
-	DryRun                 bool
+	// Authors are the admitted kinds of author (Admit), nil for the default,
+	// and Forks admits pull requests from forks.
+	Authors []string
+	Forks   bool
+	DryRun  bool
 }
 
 func validNamespace(ns string) bool {
@@ -170,6 +177,10 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 	ws, slug, _ := strings.Cut(c.Repo, "/")
 	s := Settings{Namespace: c.Namespace, Scope: c.Scope, Repo: c.Repo, Workspace: ws, Slug: slug, IssueRef: "{key}",
 		ClosedHorizon: 168 * time.Hour, BaseBranch: c.BaseBranch, WebhookSecret: c.WebhookSecret, ManageWebhook: c.ManageWebhook, DryRun: c.DryRun}
+	if c.Admit != nil {
+		s.Authors, s.Forks = tracker.ConfigAuthors(ce, c.Admit.Authors), c.Admit.Forks
+		authorKinds().Check(ce, s.Authors)
+	}
 	if c.Tracker != nil {
 		if !validNamespace(c.Tracker.Namespace) {
 			ce.Add("/tracker/namespace", "invalid_namespace", "tracker needs its entry's namespace")
@@ -242,20 +253,29 @@ func ValidateExtension(data json.RawMessage, secretNames []string) error {
 	return err
 }
 
-// IssueOf finds the tracker issue key a PR belongs to: the branch first,
-// then a key of the tracker in the title or description.
+// IssueOf finds the tracker issue key a PR names: the branch first, then a key
+// of the tracker in the title or description. Whether the PR is one of that
+// issue's is for Client.joins.
 func (s Settings) IssueOf(branch, title, body string) string {
 	if s.TrackerNS == "" {
 		return ""
 	}
-	if s.Branch != nil {
-		if m := s.Branch.FindStringSubmatch(branch); m != nil && tracker.ValidKey(m[1]) && s.ownsKey(m[1]) {
-			return strings.ToUpper(m[1])
-		}
+	if key := s.branchIssue(branch); key != "" {
+		return key
 	}
 	for _, text := range []string{title, body} {
 		if m := s.Refs.FindString(text); m != "" {
 			return strings.ToUpper(m)
+		}
+	}
+	return ""
+}
+
+// branchIssue is the issue whose agent works on branch, "" for none.
+func (s Settings) branchIssue(branch string) string {
+	if s.Branch != nil {
+		if m := s.Branch.FindStringSubmatch(branch); m != nil && tracker.ValidKey(m[1]) && s.ownsKey(m[1]) {
+			return strings.ToUpper(m[1])
 		}
 	}
 	return ""

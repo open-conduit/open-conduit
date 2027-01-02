@@ -17,10 +17,10 @@ import (
 // Route is the deterministic `bitbucket` route handler: it selects input for
 // existing Work and never creates Work (a PR belongs to its tracker issue's
 // Work; an unowned PR is only observed). Input: closes and merges, finished
-// checks, human comments and other agents' comments; never edits of comments
-// already seen, bot comments, this Work's own notes, open-state updates or
-// pending checks. This Work's own notes, and those edits, are kept in its
-// history (DeliverNone).
+// checks, and comments by the people and other agents the entry admits; never
+// edits of comments already seen, this Work's own notes, open-state updates or
+// pending checks. This Work's own notes, those edits and the comments of anyone
+// the entry doesn't admit are kept in its history (DeliverNone).
 type Route struct{}
 
 var _ extension.RouteHandler = Route{}
@@ -66,13 +66,14 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 	if e.CorrelationKey == nil {
 		return extension.Skip("the event names no issue or pull request"), nil
 	}
-	if _, ok := settingsFor(in.Scope, e.Source); !ok {
+	s, ok := settingsFor(in.Scope, e.Source)
+	if !ok {
 		return extension.Skip("no bitbucket entry in this scope reads " + e.Source), nil
 	}
 	switch e.Type {
 	case TypePullMerged, TypePullClosed, TypeChecksPassed, TypeChecksFailed:
 		return extension.RouteDecision{Match: true, Finishing: e.Type == TypeChecksPassed, Reason: "news for the issue's agent"}, nil
-	case TypeCommentHuman, TypeCommentAgent:
+	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
 		var p CommentPayload
 		if json.Unmarshal(e.Data.Data, &p) != nil {
 			return extension.Skip("the comment data is unreadable"), nil
@@ -88,7 +89,17 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 			// Part of the Work's history, never its input.
 			return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "the agent's own comment"}, nil
 		}
-		return extension.RouteDecision{Match: true, Reason: "a comment for the issue's agent"}, nil
+		if !s.Admits(p.AuthorKind) {
+			// Not a skip, which the Wait of Work that is parked would take.
+			return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: authorKinds().NotAdmitted(s.Authors, "comment", p.Author, p.AuthorKind) +
+				" to hear them. The comment starts no turn and ends no wait; it stays in the Work's history"}, nil
+		}
+		if e.Type == TypeCommentBot && p.AuthorKind == "" {
+			return extension.Skip("an automation's comment, not one of a kind admit.authors names"), nil
+		}
+		// An app is heard only because the operator named its kind, so no wait
+		// needs to list its comments.
+		return extension.RouteDecision{Match: true, Wake: e.Type == TypeCommentBot, Reason: "a comment for the issue's agent"}, nil
 	}
 	return extension.Skip(e.Type + " is not passed to the agent"), nil
 }

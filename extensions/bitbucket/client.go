@@ -12,15 +12,21 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-conduit/open-conduit/extensions/tracker"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // ClientOptions tune a Client.
 type ClientOptions struct {
 	HTTP *http.Client
 	Now  func() time.Time
+	// Store keeps the account Connection, the connection's ID, writes as
+	// (Client.Account). Nil keeps it in memory only.
+	Store      storage.Store
+	Connection string
 }
 
 // Client is a Bitbucket Cloud account.
@@ -29,6 +35,15 @@ type Client struct {
 	api  *tracker.JSONClient
 	cred *tracker.Credential
 	now  func() time.Time
+
+	store      storage.Store
+	connection string
+	account    tracker.AccountMemo
+
+	mu      sync.Mutex
+	writer  string                // the author of what it last wrote
+	members map[string]membership // by account
+	unread  bool                  // the last read of the members was refused
 }
 
 // NewClient binds a connection.
@@ -36,7 +51,7 @@ func NewClient(conn ConnectionConfig, secrets tracker.SecretFunc, o ClientOption
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	c := &Client{conn: conn, now: o.Now, cred: &tracker.Credential{Name: SecretToken, Secrets: secrets}}
+	c := &Client{conn: conn, now: o.Now, store: o.Store, connection: o.Connection, cred: &tracker.Credential{Name: SecretToken, Secrets: secrets}}
 	c.api = &tracker.JSONClient{HTTP: o.HTTP, Now: o.Now, UserAgent: "open-conduit", Explain: explain, OnUnauthorized: c.cred.Invalidate,
 		Auth: func(ctx context.Context, r *http.Request) error {
 			token, err := c.cred.Get(ctx)
@@ -145,6 +160,7 @@ func all[T any](ctx context.Context, c *Client, first string) ([]T, error) {
 }
 
 type rawUser struct {
+	UUID        string `json:"uuid"`
 	DisplayName string `json:"display_name"`
 	Nickname    string `json:"nickname"`
 	Type        string `json:"type"`
@@ -157,6 +173,14 @@ func (u rawUser) name() string {
 	return u.Nickname
 }
 
+// app reports whether the account is a program's: an app's or an access
+// token's, and not a person's.
+func (u rawUser) app() bool { return u.Type == "app_user" }
+
+type rawRepo struct {
+	FullName string `json:"full_name"`
+}
+
 type rawPR struct {
 	ID          int     `json:"id"`
 	Title       string  `json:"title"`
@@ -166,7 +190,9 @@ type rawPR struct {
 	CreatedOn   string  `json:"created_on"`
 	UpdatedOn   string  `json:"updated_on"`
 	Source      struct {
-		Branch struct {
+		// Repository is null once a fork is deleted.
+		Repository *rawRepo `json:"repository"`
+		Branch     struct {
 			Name string `json:"name"`
 		} `json:"branch"`
 		Commit struct {
@@ -174,7 +200,8 @@ type rawPR struct {
 		} `json:"commit"`
 	} `json:"source"`
 	Destination struct {
-		Branch struct {
+		Repository *rawRepo `json:"repository"`
+		Branch     struct {
 			Name string `json:"name"`
 		} `json:"branch"`
 	} `json:"destination"`
@@ -352,6 +379,9 @@ func (c *Client) CreatePull(ctx context.Context, s Settings, title, body, head, 
 		"destination": map[string]any{"branch": map[string]string{"name": base}}, "draft": draft}
 	var p rawPR
 	_, err := c.api.Do(ctx, http.MethodPost, c.repoPath(s, "pullrequests"), req, &p)
+	if err == nil {
+		c.wrote(ctx, p.Author)
+	}
 	return p, err
 }
 
@@ -363,6 +393,9 @@ func (c *Client) PostComment(ctx context.Context, s Settings, pr int, body strin
 	}
 	var x rawComment
 	_, err := c.api.Do(ctx, http.MethodPost, c.repoPath(s, "pullrequests/%d/comments", pr), req, &x)
+	if err == nil {
+		c.wrote(ctx, x.User)
+	}
 	return x, err
 }
 

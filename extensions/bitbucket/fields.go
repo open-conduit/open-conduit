@@ -20,6 +20,7 @@ func entryFields() []protocol.FieldDecl {
 		{Name: "scope", Help: "the containing scope's id", Required: true},
 		{Name: "repo", Help: "workspace/slug", Required: true},
 		{Name: "tracker", Help: "{namespace, keys}: the tracker entry and its key prefixes"},
+		{Name: "admit", Help: `{"authors": ["member", …], "forks": true}: whose comments an issue's agent hears and whose pull requests join the issue, of member (anyone in the repository's workspace), external, app, or "*" for anyone; member is required. forks also lets their pull requests from a fork join (default false)`, Default: KindMember},
 		{Name: "branch_pattern", Default: `^agent/issue/([A-Za-z][A-Za-z0-9_]*-[0-9]+)(?:/|$)`},
 		{Name: "preview_pattern", Default: "preview|deploy"},
 		{Name: "issue_ref", Help: "Closes {key} for Linear", Default: "{key}"},

@@ -13,15 +13,26 @@ import (
 )
 
 // workStore is a store that holds one Work.
-type workStore struct{ w domain.Work }
+type workStore struct {
+	w domain.Work
+	// entry is its scope's entry config, "" for none.
+	entry string
+}
 
 type workTx struct {
 	storage.Tx
-	w domain.Work
+	workStore
 }
 
 func (s workStore) Transact(_ context.Context, _ storage.Guard, f func(storage.Tx) error) error {
-	return f(workTx{w: s.w})
+	return f(workTx{workStore: s})
+}
+
+func (t workTx) Scope(id domain.ID) (domain.Scope, error) {
+	if t.entry == "" {
+		return domain.Scope{ID: id}, nil
+	}
+	return scopeOf(t.entry), nil
 }
 
 func (t workTx) Work(id domain.ID) (domain.Work, error) {
@@ -37,7 +48,7 @@ func (t workTx) Work(id domain.ID) (domain.Work, error) {
 func TestToolsKeepToTheWorksOwnPulls(t *testing.T) {
 	f, c, s := newEnv(t)
 	work := domain.Work{ID: "w1", ScopeID: "proj", CorrelationKeys: []domain.CorrelationKey{{Source: "jira/acme/proj", ExternalID: "issue/PROJ-1"}}}
-	tools, err := bitbucket.NewTools(bitbucket.ToolsOptions{Store: workStore{work}, Now: f.Now,
+	tools, err := bitbucket.NewTools(bitbucket.ToolsOptions{Store: workStore{w: work}, Now: f.Now,
 		Sources: func() []bitbucket.Source { return []bitbucket.Source{{Settings: s, Client: c}} }})
 	if err != nil {
 		t.Fatal(err)

@@ -148,8 +148,17 @@ Bitbucket never creates Work.
 It brings a tracker issue's pull requests to that issue's Work.
 
 - **A PR belongs to an issue** named by its branch (`agent/issue/KEY` by default) first, then by a key in its title or description.
+  By default it must come from a branch of the repository itself, and its author must be a member of the repository's workspace or the connection's own account.
   It stays with the issue generation current when it was created.
-- **The Work hears** merges, closes, finished checks, human comments and other agents' comments, but not edits of comments already seen.
+- **The Work hears** merges, closes, finished checks, and new comments by people the entry admits and by other agents, but not edits of comments already seen.
+  Anyone else's comment is kept in its history, starts no turn and ends no wait, and `bitbucket.pr.view` marks it `not_admitted`.
+- **Whom an entry admits:** `admit.authors` adds `external` (people who aren't members of the workspace) and `app` (apps, and access tokens other than the connection's own).
+  `admit.forks` lets the PRs of admitted authors join from forks.
+- **A token that can't read the workspace's members** can't tell a member from a stranger, so nobody's comments are heard, and only PRs the connection itself opened join an issue.
+  Doctor reports `members_unreadable`, and the source shows the comments it left out.
+  Comments made meanwhile on PRs that reconcile still reads are heard once it can.
+- **An access token that can't ask who it is** is known by the author of what it writes.
+  Until it has written something, a PR that an app or a token opened from an issue's own branch (`branch_pattern`) in the repository counts as its own.
 - **Until reconcile has seen an issue's reopening**, a PR opened after it goes to the earlier generation.
 
 ## PostHog

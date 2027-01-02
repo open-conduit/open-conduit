@@ -155,13 +155,19 @@ type bound struct {
 	key   domain.CorrelationKey
 	issue string // tracker issue key, "" for a PR-only Work
 	pr    int
+	// s is the entry's settings, with whom it admits as the config stands now.
+	s Settings
 }
 
 func (t *Tools) bind(ctx context.Context, a extension.Authority) (*bound, error) {
 	var w domain.Work
+	var scope domain.Scope
 	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
 		var err error
-		w, err = tx.Work(a.WorkID)
+		if w, err = tx.Work(a.WorkID); err != nil {
+			return err
+		}
+		scope, err = tx.Scope(w.ScopeID)
 		return err
 	}); err != nil {
 		return nil, extension.ErrUnauthorized
@@ -174,11 +180,15 @@ func (t *Tools) bind(ctx context.Context, a extension.Authority) (*bound, error)
 			if s.Settings.Scope != string(w.ScopeID) {
 				continue
 			}
+			st := s.Settings
+			if now, ok := settingsFor(scope, st.Namespace); ok {
+				st = st.following(now)
+			}
 			if issue, _, ok := tracker.ParseIssueKey(k.ExternalID); ok && s.Settings.TrackerNS == k.Source {
-				return &bound{a: a, work: w, src: s, key: k, issue: issue}, nil
+				return &bound{a: a, work: w, src: s, key: k, issue: issue, s: st}, nil
 			}
 			if pr, ok := ParsePullKey(k.ExternalID); ok && s.Settings.Namespace == k.Source {
-				return &bound{a: a, work: w, src: s, key: k, pr: pr}, nil
+				return &bound{a: a, work: w, src: s, key: k, pr: pr, s: st}, nil
 			}
 		}
 	}
@@ -258,7 +268,11 @@ func (t *Tools) pulls(ctx context.Context, b *bound) ([]rawPR, error) {
 	// PROJ-12, or one of another issue that only mentions this one.
 	var out []rawPR
 	for _, p := range found {
-		if b.owns(p) {
+		owns, err := b.owns(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		if owns {
 			out = append(out, p)
 		}
 	}
@@ -267,11 +281,29 @@ func (t *Tools) pulls(ctx context.Context, b *bound) ([]rawPR, error) {
 
 // owns reports whether a PR belongs to the Work: its issue is the Work's, by
 // the rule that keys the PR's news, or it is the Work's own PR.
-func (b *bound) owns(p rawPR) bool {
+func (b *bound) owns(ctx context.Context, p rawPR) (bool, error) {
 	if b.issue == "" {
-		return p.ID == b.pr
+		return p.ID == b.pr, nil
 	}
-	return b.src.Settings.IssueOf(p.Source.Branch.Name, p.Title, p.Description) == b.issue
+	if b.s.IssueOf(p.Source.Branch.Name, p.Title, p.Description) != b.issue {
+		return false, nil
+	}
+	joins, _, err := b.src.Client.joins(ctx, b.s, p)
+	if err != nil || joins || b.s.forked(p) || p.Source.Branch.Name != b.branch() {
+		return joins, err
+	}
+	// The Work's own branch, while whom the connection writes as isn't known:
+	// the agent may act on the PR, and what it writes there settles that.
+	own, err := b.src.Client.Account(ctx)
+	return err == nil && own == "", err
+}
+
+// author is the view of an author outside the team. One who can't be read now
+// is shown as not admitted rather than failing the read, since a thread can be
+// read again.
+func (b *bound) author(ctx context.Context, u rawUser) tracker.AuthorView {
+	kind, err := b.src.Client.outsider(ctx, b.s, u)
+	return tracker.AuthorView{Kind: kind, Outside: kind != "", NotAdmitted: err != nil || !b.s.Admits(kind)}
 }
 
 func (t *Tools) prList(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -299,9 +331,13 @@ func (t *Tools) owned(ctx context.Context, b *bound, number int) (rawPR, error) 
 	if err != nil {
 		return rawPR{}, err
 	}
-	if !b.owns(p) {
+	owns, err := b.owns(ctx, p)
+	if err != nil {
+		return rawPR{}, err
+	}
+	if !owns {
 		if b.issue != "" {
-			return rawPR{}, refuse("not_this_issue", "PR #%d does not belong to %s", number, b.issue)
+			return rawPR{}, refuse("not_this_issue", "PR #%d does not belong to %s: it names another issue or none, or it is from a fork or by someone who isn't admitted", number, b.issue)
 		}
 		return rawPR{}, refuse("not_this_issue", "PR #%d is not this Work's", number)
 	}
@@ -328,16 +364,18 @@ func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any
 	type commentView struct {
 		ID     int    `json:"id"`
 		Author string `json:"author,omitempty"`
-		Agent  string `json:"agent,omitempty"`
-		Path   string `json:"path,omitempty"`
-		Line   int    `json:"line,omitempty"`
-		Reply  string `json:"reply,omitempty"`
-		Body   string `json:"body"`
+		tracker.AuthorView
+		Agent string `json:"agent,omitempty"`
+		Path  string `json:"path,omitempty"`
+		Line  int    `json:"line,omitempty"`
+		Reply string `json:"reply,omitempty"`
+		Body  string `json:"body"`
 	}
 	views := []commentView{}
 	for _, c := range comments {
-		body, agent := Unmark(c.Content.Raw)
-		v := commentView{ID: c.ID, Author: c.User.name(), Body: strings.TrimSpace(body)}
+		by := b.author(ctx, c.User)
+		body, agent := unmark(c, !by.Outside && !by.NotAdmitted)
+		v := commentView{ID: c.ID, Author: c.User.name(), AuthorView: by, Body: strings.TrimSpace(body)}
 		if agent != nil {
 			v.Agent = "agent"
 			if agent.Work != "" {
@@ -353,7 +391,14 @@ func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any
 		}
 		views = append(views, v)
 	}
-	out := map[string]any{"pull": viewPull(p), "body": strings.TrimSpace(p.Description), "comments": views}
+	out := map[string]any{"pull": viewPull(p), "author": p.Author.name(), "body": strings.TrimSpace(p.Description), "comments": views}
+	by := b.author(ctx, p.Author)
+	if by.Outside {
+		out["author_kind"], out["outside_organisation"] = by.Kind, true
+	}
+	if by.NotAdmitted {
+		out["not_admitted"] = true
+	}
 	return out, nil
 }
 
@@ -375,13 +420,14 @@ func (t *Tools) prCreate(ctx context.Context, b *bound, data json.RawMessage) (a
 	if b.issue == "" {
 		return nil, refuse("no_issue", "this Work has no tracker issue to open a PR for")
 	}
-	// Idempotent by state: an open PR from the branch is the answer.
+	// Idempotent by state: an open PR from the branch is the answer. Anyone
+	// can give a branch of their fork the same name.
 	existing, err := b.src.Client.PullsFor(ctx, b.src.Settings, b.branch(), "")
 	if err != nil {
 		return nil, err
 	}
 	for _, p := range existing {
-		if p.State == "OPEN" {
+		if p.State == "OPEN" && !b.s.forked(p) {
 			return map[string]any{"state": "exists", "pull": viewPull(p)}, nil
 		}
 	}
@@ -542,7 +588,7 @@ func (t *Tools) checks(ctx context.Context, b *bound, data json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	n := &normalizer{s: b.src.Settings}
+	n := &normalizer{s: b.s}
 	o, ok, err := n.checks(p, statuses, b.key)
 	if err != nil {
 		return nil, err

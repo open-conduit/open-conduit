@@ -58,6 +58,7 @@ By default, only your own people, as each service identifies them:
 | GitHub | the repository's owner, members of its organisation, its collaborators and your own agents; never a pull request from a fork |
 | Slack | people in your workspace, guests included; not people from another workspace in a shared channel |
 | Linear and Jira | your members; not Linear guests, external requesters or integrations, nor Jira service desk customers or apps |
+| Bitbucket | members of the repository's workspace and your own agents; never a pull request from a fork |
 | Email | only the senders you list, and only when DKIM or SPF ties the message to their domain |
 
 You can widen each of these. An agent can still read what other people wrote on an issue or thread it is working on. It is marked as coming from someone who isn't admitted, but it is still untrusted text. Jira Data Center doesn't say what kind of account an author has, so restrict who can create issues there.

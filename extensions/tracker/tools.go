@@ -274,9 +274,9 @@ func (t *Tools) context(_ context.Context, b *bound, data json.RawMessage) (any,
 	return out, nil
 }
 
-// authorView says who wrote an issue or a comment when they are outside the
+// AuthorView says who wrote an issue or a comment when they are outside the
 // team: their kind, in the service's words, and whether the entry admits it.
-type authorView struct {
+type AuthorView struct {
 	Kind        string `json:"author_kind,omitempty"`
 	Outside     bool   `json:"outside_organisation,omitempty"`
 	NotAdmitted bool   `json:"not_admitted,omitempty"`
@@ -285,17 +285,17 @@ type authorView struct {
 // author is the view of an author. When the connection's own account can't be
 // read now, one outside the team is shown as that rather than failing the
 // read, since a thread can be read again.
-func (b *bound) author(ctx context.Context, id, kind string) authorView {
+func (b *bound) author(ctx context.Context, id, kind string) AuthorView {
 	if k, err := outsider(ctx, b.src.Service, id, kind); err == nil {
 		kind = k
 	}
-	return authorView{Kind: kind, Outside: kind != "", NotAdmitted: !b.admits(kind)}
+	return AuthorView{Kind: kind, Outside: kind != "", NotAdmitted: !b.admits(kind)}
 }
 
 type commentView struct {
 	ID     string `json:"id"`
 	Author string `json:"author,omitempty"`
-	authorView
+	AuthorView
 	Agent string `json:"agent,omitempty"`
 	Bot   bool   `json:"bot,omitempty"`
 	At    string `json:"at,omitempty"`
@@ -330,7 +330,7 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	}
 	views := []commentView{}
 	for _, c := range comments {
-		v := commentView{ID: c.ID, Author: c.Author, authorView: b.author(ctx, c.AuthorID, c.AuthorKind), Bot: c.Bot, URL: c.URL, Body: strings.TrimSpace(c.Body)}
+		v := commentView{ID: c.ID, Author: c.Author, AuthorView: b.author(ctx, c.AuthorID, c.AuthorKind), Bot: c.Bot, URL: c.URL, Body: strings.TrimSpace(c.Body)}
 		if !c.CreatedAt.IsZero() {
 			v.At = c.CreatedAt.UTC().Format(time.RFC3339)
 		}
