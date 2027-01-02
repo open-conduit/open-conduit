@@ -82,18 +82,6 @@ func (p *Projector) tellRefused(tx storage.Tx, r slackRefusal, id string, work, 
 		}
 	}
 	scope := domain.ID(p.Settings().Scope)
-	if cause != "" {
-		// An attempt may have started on another scope's Event, which the
-		// host takes for no parent here. Refused, the whole transaction would
-		// be lost and the message sent again, so the Event is a root.
-		a, err := tx.Event(cause)
-		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			return err
-		}
-		if a.ScopeID != scope {
-			cause = ""
-		}
-	}
 	data, err := json.Marshal(Refused{Namespace: p.Settings().Namespace, Team: p.Settings().Team, Channel: channel, Thread: thread,
 		Message: r.Message, Method: r.Method, Code: r.Code, Detail: r.Detail})
 	if err != nil {

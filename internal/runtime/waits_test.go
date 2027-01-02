@@ -453,6 +453,84 @@ func TestProductionDependencySubscriptionRequiresCrossScopeAuthorization(t *test
 	})
 }
 
+// A run that news from another scope sets going, such as another project's PR
+// merging, still starts on an Event of its own Work's scope: the alias the
+// subscription accepts there, or the wake's own Event for a parked run. So what
+// the run does (a slack.post's thread, say) never derives from an Event outside
+// its scope, which the host would refuse an extension (#1436).
+func TestARunStartsOnAnEventOfItsOwnScope(t *testing.T) {
+	for name, resume := range map[string]bool{"a fresh run": false, "a parked run": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			f := waitFixture(t, "reopen", waitOptions(resume))
+			work, ref, target := waitForWork(t, f, "own-scope", resume)
+			routingRead(t, f, func(tx storage.Tx) error {
+				return tx.PutScope(domain.Scope{ID: "source-scope", Name: "source"}, 0)
+			})
+			d := f.Driver.(*waitDriver)
+			source := domain.CorrelationKey{Source: "fixture/foreign", ExternalID: "pr"}
+			merged := routingEvent(f, "merged", &source)
+			merged.Type = "fixture.merged"
+			if _, _, err := d.Ingress.Accept(ctx, "source-scope", merged); err != nil {
+				t.Fatal(err)
+			}
+			wait := domain.Wait{ID: "merge-wait", AfterSequence: 1, Match: domain.EventMatch{Keys: []domain.CorrelationKey{target}, Types: []string{"fixture.alias"}}}
+			if err := d.Wait(ref, wait, resume); err != nil {
+				t.Fatal(err)
+			}
+			options := d.Options
+			options.AuthorizeAlias = func(context.Context, runtime.AliasAuthorization) error { return nil }
+			scheduler, err := runtime.NewScheduler(f.Store, f.Clock.Now, d.Router, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = scheduler.Subscribe(ctx, runtime.SubscriptionRequest{ID: "merge-sub", WaitID: wait.ID, SourceScopeID: "source-scope", SourceKey: source, Types: []string{"fixture.merged"}, TargetKey: target, AliasType: "fixture.alias"}); err != nil {
+				t.Fatal(err)
+			}
+			next, err := f.Driver.Start(work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resumed := next.ExecutionID == ref.ExecutionID; resumed != resume {
+				t.Fatalf("resumed %v, want %v: %+v then %+v", resumed, resume, ref, next)
+			}
+			// What the run emits derives from the Event its tool calls do.
+			emitted, _, err := d.Causal.Emit(ctx, next, domain.Event{ID: "emitted", Type: "fixture.posted", Source: "fixture", DeliveryID: "emitted", OccurredAt: f.Clock.Now(), ReceivedAt: f.Clock.Now(), Data: domain.Payload{Schema: "fixture.v1", Data: []byte(`{}`)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			routingRead(t, f, func(tx storage.Tx) error {
+				x, err := tx.Execution(next.ExecutionID)
+				if err != nil {
+					return err
+				}
+				for what, id := range map[string]domain.ID{"trigger": x.TriggerID, "cause": emitted.Event.CausationID} {
+					a, err := tx.Event(id)
+					if err != nil {
+						return err
+					}
+					if scope, err := runtime.EventScopeInTx(tx, a); err != nil || scope != "routing-scope" {
+						t.Errorf("the run's %s is %s of scope %q: %v", what, id, scope, err)
+					}
+				}
+				// Control: the other scope's Event is what led to the run.
+				id := emitted.Event.CausationID
+				for id != "" && id != merged.ID {
+					a, err := tx.Event(id)
+					if err != nil {
+						return err
+					}
+					id = a.Event.CausationID
+				}
+				if id != merged.ID {
+					t.Error("control: the run doesn't descend from the other scope's Event")
+				}
+				return nil
+			})
+		})
+	}
+}
+
 func TestProductionWaitWakeCommitSurvivesProcessKill(t *testing.T) {
 	f := waitFixture(t, "reopen", waitOptions(false))
 	work, ref, key := waitForWork(t, f, "wake-crash", false)

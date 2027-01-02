@@ -12,7 +12,6 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	sl "github.com/open-conduit/open-conduit/extensions/slack"
-	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -42,29 +41,6 @@ func TestSlackSaysWhenAMessageIsRefused(t *testing.T) {
 			attempt := e.startAttempt(work)
 			e.moveWork(work, domain.WorkRunning)
 			e.finishAttempt(attempt, domain.WorkCompleted, "A slow query.")
-			e.fake.FailNextPost(refusal)
-			return work
-		}},
-		// Its attempt started on an Event of another scope, as one a wait for
-		// another project's PR wakes does.
-		"the reply of a run another scope's Event started": {what: "reply", ready: func(e *slEnv, _ string, work domain.ID) domain.ID {
-			attempt := work + "/attempt/1"
-			e.read(func(tx storage.Tx) error {
-				if err := tx.PutScope(domain.Scope{ID: "other", Name: "other"}, 0); err != nil {
-					return err
-				}
-				a, _, err := runtime.AcceptInTx(tx, "other", domain.Event{ID: "other/1", Type: "fixture.merged", Source: "fixture", DeliveryID: "1", OccurredAt: e.clock.Now(), ReceivedAt: e.clock.Now(),
-					Data: domain.Payload{Schema: "fixture.v1", Data: []byte(`{}`)}})
-				if err != nil {
-					return err
-				}
-				if err := tx.PutExecution(domain.Execution{ID: attempt, WorkID: work, ExecutorBinding: "agent", Attempt: 1, State: domain.ExecutionPending, TriggerID: a.Event.ID}, 0); err != nil {
-					return err
-				}
-				_, err = tx.Claim(attempt, "test", time.Hour)
-				return err
-			})
-			e.finishAttempt(attempt, domain.WorkReady, "Merged.")
 			e.fake.FailNextPost(refusal)
 			return work
 		}},
@@ -158,8 +134,8 @@ func TestSlackSaysWhenAMessageIsRefused(t *testing.T) {
 			}
 			var xs []domain.Execution
 			e.read(func(tx storage.Tx) error { var err error; xs, err = tx.ListExecutions(work); return err })
-			cause := domain.ID("") // no attempt, or one another scope's Event started
-			if len(xs) > 0 && !strings.HasPrefix(string(xs[len(xs)-1].TriggerID), "other/") {
+			cause := domain.ID("") // no attempt
+			if len(xs) > 0 {
 				cause = xs[len(xs)-1].TriggerID
 			}
 			if got := e.events(sl.TypeRefused); len(got) != 1 || got[0].Event.CausationID != cause {
