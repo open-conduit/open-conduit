@@ -2249,10 +2249,12 @@ export interface components {
     Message: {
       /** Format: date-time */
       at?: string;
+      author?: string;
       choices?: string[];
       chosen?: string;
       from: string;
       label?: string;
+      own?: boolean;
       text: string;
     };
     NoBody: Record<string, never>;

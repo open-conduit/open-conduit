@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -165,6 +166,61 @@ func (panelProvider) Panels(_ context.Context, t extension.ActionTarget) ([]exte
 	}}
 	bad := extension.Panel{ID: "bad", Title: "Bad", Sections: []extension.PanelSection{{Links: []extension.PanelLink{{Label: "x", URL: "javascript:alert(1)"}}}}}
 	return []extension.Panel{good, bad, good}, nil
+}
+
+// saidProvider shows a conversation on the ops scope, its lines by several
+// people.
+type saidProvider struct{ approveProvider }
+
+func (saidProvider) Panels(_ context.Context, t extension.ActionTarget) ([]extension.Panel, error) {
+	return []extension.Panel{{ID: "said", Title: "Said", Sections: []extension.PanelSection{{Messages: []extension.PanelMessage{
+		{From: extension.MessageOperator, By: "operator:ada", Text: "hello"},
+		{From: extension.MessageNote, By: "operator:ada", Label: "Changes", Text: "Approved c1"},
+		{From: extension.MessageOperator, By: "operator:local", Text: "and me"},
+		{From: extension.MessageParticipant, Label: "Assistant", Text: "hi"},
+		{From: extension.MessageOperator, Text: "from an extension that doesn't say who"},
+	}}}}}, nil
+}
+
+// A panel's message names who it is from to everyone but them, who read
+// "You": an extension draws one document, and the host knows who is asking.
+func TestManagementPanelsNameWhoDidItToEachReader(t *testing.T) {
+	h := newManagementHarness(t)
+	h.actions = map[string]extension.ActionProvider{"fixture": saidProvider{}}
+	as := func(name, role string) *client.Client {
+		t.Helper()
+		path := filepath.Join(h.state, name+".token")
+		h.mustCLI(nil, "auth", "add", name, "--role", role, "--out", path)
+		f, err := client.ReadTokenFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := client.New(h.endpoint, f.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for who, x := range map[string]struct {
+		c    *client.Client
+		want []string
+	}{
+		"ada":       {as("ada", "admin"), []string{"You", "Changes · You", "The operator", "Assistant", "The operator"}},
+		"vic":       {as("vic", "view"), []string{"ada", "Changes · ada", "The operator", "Assistant", "The operator"}},
+		"the owner": {h.operatorClient(), []string{"ada", "Changes · ada", "You", "Assistant", "The operator"}},
+	} {
+		panels, err := x.c.Panels(context.Background(), client.ActionTarget{ScopeID: "ops"})
+		if err != nil || len(panels) != 1 {
+			t.Fatalf("%s: %+v %v", who, panels, err)
+		}
+		var got []string
+		for _, m := range panels[0].Sections[0].Messages {
+			got = append(got, m.Who())
+		}
+		if !reflect.DeepEqual(got, x.want) {
+			t.Errorf("%s reads %q, want %q", who, got, x.want)
+		}
+	}
 }
 
 // Panels are served as the provider wrote them, without those that fail

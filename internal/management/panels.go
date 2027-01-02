@@ -33,7 +33,12 @@ type wireSection struct {
 }
 
 type wireMessage struct {
-	From    string    `json:"from"`
+	From string `json:"from"`
+	// Author is the name of who wrote it, or did what it says, and Own says
+	// that is the caller: the provider names them by PanelMessage.By, and
+	// draws one document for every reader.
+	Author  string    `json:"author,omitempty"`
+	Own     bool      `json:"own,omitempty"`
 	Label   string    `json:"label,omitempty"`
 	Text    string    `json:"text"`
 	At      time.Time `json:"at,omitzero"`
@@ -81,7 +86,8 @@ func refersToActions(p extension.Panel) bool {
 	return false
 }
 
-func toPanel(provider string, p extension.Panel, actions map[string]wireAction) wirePanel {
+// toPanel is a provider's panel as reader, kind:id, sees it.
+func toPanel(provider string, p extension.Panel, actions map[string]wireAction, reader string) wirePanel {
 	out := wirePanel{Provider: provider, ID: p.ID, Title: p.Title, Sections: make([]wireSection, 0, len(p.Sections))}
 	for _, sec := range p.Sections {
 		w := wireSection{Title: sec.Title, Text: sec.Text}
@@ -95,7 +101,11 @@ func toPanel(provider string, p extension.Panel, actions map[string]wireAction) 
 			}
 		}
 		for _, m := range sec.Messages {
-			w.Messages = append(w.Messages, wireMessage(m))
+			wm := wireMessage{From: m.From, Label: m.Label, Text: m.Text, At: m.At, Choices: m.Choices, Chosen: m.Chosen}
+			if m.By != "" {
+				wm.Author, wm.Own = actorName(m.By), m.By == reader
+			}
+			w.Messages = append(w.Messages, wm)
 		}
 		for _, l := range sec.Links {
 			w.Links = append(w.Links, wireLink{Label: l.Label, URL: l.URL})

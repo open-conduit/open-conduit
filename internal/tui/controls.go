@@ -507,11 +507,7 @@ func PanelText(panels []client.Panel, actions []targeted) string {
 				b.WriteString(tableText(*t))
 			}
 			for _, m := range sec.Messages {
-				who := m.Label
-				if who == "" {
-					who = map[string]string{"operator": "You", "participant": "Agent", "agent": "Agent", "note": "Note"}[m.From]
-				}
-				b.WriteString("  " + boldS.Render(printable(who)) + "\n")
+				b.WriteString("  " + boldS.Render(printable(m.Who())) + "\n")
 				for _, l := range strings.Split(m.Text, "\n") {
 					b.WriteString("    " + printable(l) + "\n")
 				}

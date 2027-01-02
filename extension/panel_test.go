@@ -12,7 +12,7 @@ func TestPanelValidate(t *testing.T) {
 		return extension.Panel{ID: "question", Title: "The agent asks", Sections: []extension.PanelSection{
 			{Text: "Ship it?\n\tTonight.", Fields: []extension.PanelField{{Name: "for", Value: ""}}},
 			{Table: &extension.PanelTable{Columns: []string{"#", "Option"}, Rows: [][]string{{"1", "yes"}}}, Links: []extension.PanelLink{{Label: "PR", URL: "https://example.com/1"}}, Actions: []string{"answer"}},
-			{Messages: []extension.PanelMessage{{From: extension.MessageParticipant, Label: "Agent asks", Text: "Ship it?\n\n**Tonight**", Choices: []string{"yes", "no"}, Chosen: "yes"}, {From: extension.MessageOperator, Text: "yes"}}},
+			{Messages: []extension.PanelMessage{{From: extension.MessageParticipant, Label: "Agent asks", Text: "Ship it?\n\n**Tonight**", Choices: []string{"yes", "no"}, Chosen: "yes"}, {From: extension.MessageOperator, By: "operator:alice", Text: "yes"}}},
 		}}
 	}
 	if err := ok().Validate(); err != nil {
@@ -40,6 +40,8 @@ func TestPanelValidate(t *testing.T) {
 		"unknown author":  func(p *extension.Panel) { p.Sections[2].Messages[0].From = "system" },
 		"empty message":   func(p *extension.Panel) { p.Sections[2].Messages[1].Text = " " },
 		"two-line label":  func(p *extension.Panel) { p.Sections[2].Messages[0].Label = "a\nb" },
+		"two-line person": func(p *extension.Panel) { p.Sections[2].Messages[1].By = "operator:a\nb" },
+		"long person":     func(p *extension.Panel) { p.Sections[2].Messages[1].By = strings.Repeat("x", extension.MaxPerson+1) },
 		"empty choice":    func(p *extension.Panel) { p.Sections[2].Messages[0].Choices = []string{""} },
 		"many messages": func(p *extension.Panel) {
 			p.Sections[2].Messages = make([]extension.PanelMessage, extension.MaxPanelMessages+1)

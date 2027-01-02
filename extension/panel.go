@@ -76,8 +76,15 @@ const (
 // A participant's text is Markdown; the others are plain. Label, when set, reads
 // in place of who wrote it ("Assistant asks"). Choices are the answers a
 // question offered, and Chosen the one the operator gave.
+//
+// By is the person who wrote the message, or did what the note says: the
+// Actor of the Event behind it. An extension draws one document for every
+// reader and can't know which of them is looking, so its text never says
+// "you": the host shows that person "You", and everyone else their name. A
+// note reads on its own beside that ("Approved c1").
 type PanelMessage struct {
 	From    string
+	By      string
 	Label   string
 	Text    string
 	At      time.Time
@@ -203,6 +210,9 @@ func (s PanelSection) validate() error {
 func (m PanelMessage) validate() error {
 	if m.From != MessageOperator && m.From != MessageParticipant && m.From != MessageAgent && m.From != MessageNote {
 		return fmt.Errorf("message from %q is not operator, participant or note", m.From)
+	}
+	if err := line("message by", m.By, MaxPerson, false); err != nil {
+		return err
 	}
 	if err := line("message label", m.Label, MaxPanelTitle, false); err != nil {
 		return err

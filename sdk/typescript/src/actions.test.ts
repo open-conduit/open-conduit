@@ -548,6 +548,13 @@ test("panelProblem holds a panel to the document limits", () => {
       },
       /not operator, participant or note/,
     ],
+    [
+      {
+        ...ok,
+        sections: [{ messages: [{ from: "note", by: "a\nb", text: "hi" }] }],
+      },
+      /message by/,
+    ],
   ];
   for (const [p, want] of bad) assert.match(panelProblem(p) ?? "", want);
 });

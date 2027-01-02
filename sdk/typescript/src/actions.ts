@@ -88,9 +88,15 @@ export interface RequestInfo {
   wording?: Wording;
 }
 
-/** One line of a panel's conversation; at is when it was said. */
+/**
+ * One line of a panel's conversation; at is when it was said. by is the person
+ * who wrote it, or did what the note says: the actor of the Event behind it.
+ * The host shows that person "You" and everyone else their name, so text never
+ * says "you".
+ */
 export interface PanelMessage {
   from: "operator" | "participant" | "note";
+  by?: string;
   label?: string;
   text: string;
   at?: Date;
@@ -263,6 +269,7 @@ export const PanelLimits = {
   text: 8192,
   messages: 200,
   choices: 16,
+  person: 320,
 } as const;
 
 const panelId = /^[a-z][a-z0-9_]{0,63}$/;
@@ -364,6 +371,7 @@ function sectionProblem(s: PanelSection): string | undefined {
     if (!["operator", "participant", "agent", "note"].includes(m.from))
       return `message from "${m.from}" is not operator, participant or note`;
     checks.push(
+      text("message by", m.by, PanelLimits.person, false, true),
       text("message label", m.label, PanelLimits.title, false, true),
       text("message", m.text, PanelLimits.text, true),
     );

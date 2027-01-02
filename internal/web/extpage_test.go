@@ -222,6 +222,25 @@ func TestPageDrawsTheSessionFromItsPanels(t *testing.T) {
 	}
 }
 
+// Who wrote a message, and who did what a note says, is named to everyone
+// but them.
+func TestPageNamesWhoDidIt(t *testing.T) {
+	f, s := pageFake(t)
+	session(f)
+	f.panels[sessionID][1].Sections[0].Messages = []client.PanelMessage{
+		{From: "operator", Author: "ada", Text: "hello"},
+		{From: "operator", Author: "vic", Own: true, Text: "hi"},
+		{From: "note", Label: "Changes", Author: "ada", Text: "Approved c1"},
+		{From: "operator", Text: "whose?"},
+	}
+	body := get(t, s, notesHref)
+	for _, want := range []string{`<span class="who">ada · `, `<span class="who">You · `, `<span class="who">Changes · ada · `, `<span class="who">The operator · `} {
+		if strings.Count(body, want) != 1 {
+			t.Errorf("want %q once:\n%s", want, body)
+		}
+	}
+}
+
 // candidateFake is an open session with four changes: c1 and c3 open, c2
 // approved, c4 rejected.
 func candidateFake(t *testing.T) (*fake, *Server) {

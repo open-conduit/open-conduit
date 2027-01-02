@@ -797,7 +797,9 @@ Core draws the page with no extension code and no markup from the package:
   When the action takes an opening message, the message box is the start screen, and the choice (its first preselected) and the grants are folded away beneath it.
   Above it stand the panels the entry (or the declaring package) shows on those scopes, so a package can say why it offers no `start` now, such as a secret to store first.
 - **With a session open** (Work of `work_kind` in such a scope): the Work's panels.
-  The first section with `messages` is the conversation (`{from: operator|participant|note, label?, text, at?, choices?, chosen?}`, a participant's text read as Markdown; `agent`, the old name for `participant`, is still accepted), and the rest stand beside it.
+  The first section with `messages` is the conversation (`{from: operator|participant|note, by?, label?, text, at?, choices?, chosen?}`, a participant's text read as Markdown; `agent`, the old name for `participant`, is still accepted), and the rest stand beside it.
+  - `by` is the `actor` of the Event behind a message: who wrote it, or did what a note says.
+    Core shows that person "You" and everyone else their name, so the text itself never says "you" ("Approved c1").
   - One message box sends the first of `compose` the entry offers on the Work, its choices as buttons.
   - When what was last sent didn't wake the session (its Wait doesn't match it, or the Work is held), the page says so by the box, with End session, which cancels the session's Work and asks first only when that would lose a running turn or changes that can no longer be applied.
   - Once the session has ended, Start a new session replaces the box.
