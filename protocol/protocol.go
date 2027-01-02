@@ -79,6 +79,7 @@ const (
 	CodeSandboxUnavailable = "sandbox_unavailable"          // the binding's sandbox can't run the launch (extension.ErrSandboxUnavailable)
 	CodeContainerRunning   = "container_running"            // a container of the execution is still running (extension.ErrContainerRunning)
 	CodeContainerUnknown   = "container_unconfirmed"        // the container's state could not be confirmed (extension.ErrContainerUnconfirmed)
+	CodeContainerFailed    = "container_failed"             // a container provider couldn't signal, stop, inspect, list, remove or collect, and says why (extension.ErrContainerFailed)
 	CodeSiteUnavailable    = "site_unavailable"             // a command couldn't be run at a placement (extension.ErrSiteUnavailable)
 	CodeSiteGone           = "site_gone"                    // the placement's machine is gone for good (extension.ErrSiteGone)
 	CodeNoCapacity         = "no_capacity"                  // a container provider has no room now; data.reset_at, data.in_use, data.reason_code and data.ends_at optional (extension.NoCapacityError)

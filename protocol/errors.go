@@ -72,8 +72,8 @@ var sentinels = []struct {
 	{CodeCancelled, context.Canceled},
 }
 
-// confinement are the sandbox and container refusals, and a recovery neither
-// could decide, whose messages cross with them.
+// confinement are the sandbox and container refusals and failures, and a
+// recovery neither could decide, whose messages cross with them.
 var confinement = []struct {
 	code string
 	err  error
@@ -86,6 +86,8 @@ var confinement = []struct {
 	// Before site_unavailable, which it also is.
 	{CodeSiteGone, extension.ErrSiteGone},
 	{CodeSiteUnavailable, extension.ErrSiteUnavailable},
+	// Last: one that is also any of the above says more as that.
+	{CodeContainerFailed, extension.ErrContainerFailed},
 }
 
 // Unwrap returns the public sentinel the code carries, if any.

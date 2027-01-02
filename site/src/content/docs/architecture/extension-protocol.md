@@ -167,6 +167,7 @@ What would reverse the decision: a need for very high-throughput streaming, or a
 | `sandbox_unavailable` | The sandbox or container can't run the launch, with the provider's reason. |
 | `container_running` | A container of the execution is still running, with the reason. |
 | `container_unconfirmed` | The container's state couldn't be confirmed, with the reason. |
+| `container_failed` | A container provider couldn't signal, stop, inspect, list, remove or collect, with its reason for the operator. |
 | `site_unavailable` | A command couldn't be run at a placement, with the reason. |
 | `site_gone` | The placement's machine is gone for good, with the reason. It also counts as `site_unavailable`. |
 | `no_capacity` | A container provider has no room now, with the reason and `data.reset_at` for when to ask again. The host holds the Work and spends no retry. `data.in_use` says the host's containers there are why, so the host asks again [as soon as it removes one](../execution-scheduling/#container-capacity). Leave it out for a reason a removal doesn't fix, such as a quota used up. For a cause worth telling the person who asked, `data.reason_code` is the provider's own word for it and `data.ends_at` when it ends, if known, however far off. The code is a lower-case word (then digits, `-` or `_` too, at most 64 characters); the host keeps no list of codes and ignores one of another form. Naming a code also says that the message is fit to show to that person, so a pool that is only busy names none. |
@@ -1169,6 +1170,7 @@ A binding's whole `container` config is checked with `validate` kind `container`
   A plan or create refusal crosses as `sandbox_denied`, `sandbox_unavailable` or `no_capacity`, anything else as `sandbox_unavailable`; `container_running` and `container_unconfirmed` cross as themselves.
 - **Afterwards** the host signals, stops, inspects, lists and removes through the rest, and decides when.
   It keeps only the listed containers that carry the owner's execution label.
+  A failure the provider explains crosses as `container_failed`, whose message the daemon's log and doctor show the operator, so write it on one line and put no credential in it.
 
 **A connection's credentials.**
 A binding's container config may name a `connection` of a type the package declares; validation refuses one of another type, `connection_type`, or one the scope doesn't grant.

@@ -954,7 +954,18 @@ func (p *Provider) removeGateway(ctx context.Context, dctx, name string) error {
 	return nil
 }
 
-func (p *Provider) Signal(ctx context.Context, ref extension.ContainerRef, signal string) error {
+// failed gives the operator the reason a container already made couldn't be
+// dealt with, in Docker's own words (#1810): without it only "internal error"
+// leaves the package's process.
+func failed(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", extension.ErrContainerFailed, err)
+}
+
+func (p *Provider) Signal(ctx context.Context, ref extension.ContainerRef, signal string) (err error) {
+	defer func() { err = failed(err) }()
 	dctx, id, err := splitRef(ref.ID)
 	if err != nil {
 		return err
@@ -963,7 +974,8 @@ func (p *Provider) Signal(ctx context.Context, ref extension.ContainerRef, signa
 	return err
 }
 
-func (p *Provider) Stop(ctx context.Context, ref extension.ContainerRef, grace time.Duration) error {
+func (p *Provider) Stop(ctx context.Context, ref extension.ContainerRef, grace time.Duration) (err error) {
+	defer func() { err = failed(err) }()
 	dctx, id, err := splitRef(ref.ID)
 	if err != nil {
 		return err
@@ -975,7 +987,8 @@ func (p *Provider) Stop(ctx context.Context, ref extension.ContainerRef, grace t
 	return err
 }
 
-func (p *Provider) Inspect(ctx context.Context, ref extension.ContainerRef) (extension.ContainerState, error) {
+func (p *Provider) Inspect(ctx context.Context, ref extension.ContainerRef) (_ extension.ContainerState, err error) {
+	defer func() { err = failed(err) }()
 	dctx, id, err := splitRef(ref.ID)
 	if err != nil {
 		return extension.ContainerState{}, err
@@ -1046,7 +1059,8 @@ func (p *Provider) hostLabels() []string {
 	return out
 }
 
-func (p *Provider) List(ctx context.Context, owner extension.ResourceOwner) ([]extension.ContainerState, error) {
+func (p *Provider) List(ctx context.Context, owner extension.ResourceOwner) (_ []extension.ContainerState, err error) {
+	defer func() { err = failed(err) }()
 	seen := map[string]bool{}
 	var out []extension.ContainerState
 	for _, dctx := range p.o.Contexts() {
@@ -1209,7 +1223,8 @@ func inUse(err error) bool {
 	return strings.Contains(s, "active endpoints") || strings.Contains(s, "volume is in use")
 }
 
-func (p *Provider) Remove(ctx context.Context, ref extension.ContainerRef) error {
+func (p *Provider) Remove(ctx context.Context, ref extension.ContainerRef) (err error) {
+	defer func() { err = failed(err) }()
 	dctx, id, err := splitRef(ref.ID)
 	if err != nil {
 		return err
@@ -1274,7 +1289,7 @@ func (e *dockerError) Error() string {
 	if e.timeout > 0 {
 		return fmt.Sprintf("%s: no answer within the %s query deadline (killed after %s)", cmd, e.timeout, e.elapsed.Round(time.Millisecond))
 	}
-	msg := strings.TrimSpace(e.stderr)
+	msg := strings.Join(strings.Fields(e.stderr), " ") // one line, for a log or doctor
 	if msg == "" {
 		msg = e.err.Error()
 	}

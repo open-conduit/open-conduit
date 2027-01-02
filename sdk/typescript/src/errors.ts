@@ -31,6 +31,7 @@ export const Code = {
   SandboxUnavailable: "sandbox_unavailable",
   ContainerRunning: "container_running",
   ContainerUnconfirmed: "container_unconfirmed",
+  ContainerFailed: "container_failed",
   SiteUnavailable: "site_unavailable",
   SiteGone: "site_gone",
   NoCapacity: "no_capacity",
