@@ -243,6 +243,18 @@ func TestContainerLaunchKeepsAnOutage(t *testing.T) {
 			}
 		})
 	}
+	// A host that asks before it binds (Forward) is given the same answers.
+	token := []string{"registry-token"}
+	var outage *extension.OutageError
+	if err := extension.ContainerOutage("pool", token, fmt.Errorf("forward: %w", &extension.OutageError{Service: "Docker"})); !errors.As(err, &outage) || outage.Provider != "pool" {
+		t.Errorf("before it is bound: %v, want Docker's outage", err)
+	}
+	if err := extension.ContainerOutage("pool", token, &extension.OutageError{Service: "registry-token@engine"}); !errors.Is(err, extension.ErrSandboxDenied) || strings.Contains(err.Error(), "registry-token") {
+		t.Errorf("an engine's name with a credential: %v", err)
+	}
+	if err := extension.ContainerOutage("pool", token, errors.New("refused")); err != nil {
+		t.Errorf("a failure that is no outage: %v", err)
+	}
 	for _, call := range []string{"list", "create"} {
 		if err := launch(t, call, &extension.OutageError{Reason: "no answer"}); errors.Is(err, extension.ErrOutage) || !errors.Is(err, extension.ErrSandboxUnavailable) {
 			t.Errorf("%s with no engine named: %v, want sandbox_unavailable", call, err)

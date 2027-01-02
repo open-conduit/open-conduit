@@ -1214,7 +1214,7 @@ For a type not declared with it the host calls nothing.
 - **`deliver_forward`**, which needs `forward`: the provider's runs share no filesystem with the host.
   The host calls `container_provider.deliver_forward` with the container's `ref` and the forward's `material` (`host`, `port`, `ca`, `client` and `token`) once the launch's container is created and again each time a recovery adopts or reattaches a running one, since a restart or takeover serves the forward under a new CA, port and address.
   The provider writes the material where the run's client reads it before it answers `{}`, and never into `argv`, `env` or its `record`.
-  An error fails the launch as `sandbox_unavailable` or leaves the segment unadopted.
+  An error fails the launch as `sandbox_unavailable` (or holds the Work, as `service_unavailable`), or leaves the segment unadopted.
 - **`place`**: the provider chooses the machine a launch runs on.
   Before anything is acquired for an execution, the host asks `container_provider.place` with the binding's container config and the Work's last placement (`prefer`), and plans at the placement it gives (`container_provider.plan`'s `placement`).
   It runs a resource provider's commands at the placement through `container_provider.site_run`, whose command carries the execution's toolbelt socket and token file during an acquisition.

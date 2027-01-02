@@ -153,18 +153,30 @@ func (c *BoundContainer) noCapacity(err error, locked bool) error {
 	return err
 }
 
-// outage is a provider's error as the OutageError it is or wraps, naming the
-// provider it came from, and nil when it is none. A reason that carries a
-// credential the provider resolved is refused, as noCapacity does.
+// outage is ContainerOutage for the binding's provider.
 func (c *BoundContainer) outage(err error) error {
+	var withheld []string
+	if c.b.Withheld != nil {
+		withheld = c.b.Withheld()
+	}
+	return ContainerOutage(c.b.Name, withheld, err)
+}
+
+// ContainerOutage is err, a container provider's, as the OutageError it is or
+// wraps, naming the provider it came from, and nil when it is none that names
+// its engine. What it says is shown, so one that carries a credential the
+// provider resolved (withheld, as ContainerBinding.Withheld gives them) is
+// refused as ErrSandboxDenied instead. Hosts call it for what they ask a
+// provider before they bind it.
+func ContainerOutage(provider string, withheld []string, err error) error {
 	var met *OutageError
 	if !errors.As(err, &met) || !ValidService(met.Service) {
 		return nil
 	}
-	if denied := c.withheld("refusal", met.Service, met.Reason); denied != nil {
+	if denied := withheldIn(withheld, "refusal", met.Service, met.Reason); denied != nil {
 		return denied
 	}
-	return &OutageError{Service: met.Service, Reason: met.Reason, Provider: c.b.Name}
+	return &OutageError{Service: met.Service, Reason: met.Reason, Provider: provider}
 }
 
 // unavailable is err, which the provider failed what with, as the refusal of
@@ -342,7 +354,12 @@ func (c *BoundContainer) withheld(what string, texts ...string) error {
 	if c.b.Withheld == nil {
 		return nil
 	}
-	for _, v := range c.b.Withheld() {
+	return withheldIn(c.b.Withheld(), what, texts...)
+}
+
+// withheldIn is withheld for the credentials given.
+func withheldIn(credentials []string, what string, texts ...string) error {
+	for _, v := range credentials {
 		if len(v) < minWithheld {
 			continue
 		}

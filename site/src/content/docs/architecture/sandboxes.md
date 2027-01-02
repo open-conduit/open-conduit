@@ -609,7 +609,7 @@ So a provider whose runs share no filesystem declares that it delivers (manifest
   A container that has exited isn't delivered to.
 - **How it must land.**
   The delivery replaces what the run had and returns once the run's client reads the new material.
-  An error fails the launch as `sandbox_unavailable` (the container is removed), or leaves the recovered segment unadopted, so it is stopped and retried.
+  An error fails the launch as `sandbox_unavailable`, or holds the Work when it is the engine's [outage](../execution-scheduling/#outages) (the container is removed either way), or leaves the recovered segment unadopted, so it is stopped and retried.
   Each delivery is a launch phase in the run's history (`forward delivery`).
 
 The run's client must dial the host in the delivered `toolbelt.host` rather than a fixed one: the gateway does when started with `--forward-host-file` naming it.
@@ -646,7 +646,7 @@ A provider that chooses the machine a launch runs on places it (manifest `contai
   A provider places there when it still can, and elsewhere when it can't.
   The host keeps that preference beside the Work's home, never mounted, and removes it with the home.
 - A placement's ID must not hold a `/`, since the host names the placement's site `<provider>/<ID>`.
-- A provider that can't place refuses as `sandbox_unavailable`.
+- A provider that can't place refuses as `sandbox_unavailable`, or with an `OutageError` when what it places with didn't answer, which [holds the Work](../execution-scheduling/#outages).
 
 **Running a command at a placement** serves the resource provider, during an acquisition with the execution's toolbelt, and later without it.
 
