@@ -22,6 +22,10 @@ type RunEnvironmentRequest struct {
 	// Resource is the workspace resource the run's binding declares, or
 	// nil (Authority.Resource).
 	Resource *BindingResource
+	// Operations are the toolbelt operations the run is granted, as an
+	// operation's Authority.Operations carries them, so that an extension
+	// can refuse a run its layer can't hold to its grant.
+	Operations []string
 	// FilesDir is the directory the host writes the layer's files to
 	// (RunLayer.Files), so an environment variable can name one: a
 	// host-kept directory of the run's own that the run reads at the

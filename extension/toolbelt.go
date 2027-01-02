@@ -296,6 +296,14 @@ type Operation struct {
 	// and the host uses it on the execution's behalf without handing it
 	// over.
 	Serves string
+	// ReadOnly, on an operation that Serves a capability, says that what it
+	// answers lets the run read and change nothing: a git sign-in that can
+	// fetch and not push. A run whose grant has such operations and no other
+	// that serves a capability can't send on what it makes in its workspace,
+	// which its resource provider is told (ResourceAcquisition.ReadOnly). It
+	// grants and refuses nothing itself: the credential has to be one that
+	// can't write.
+	ReadOnly bool
 	// SecretOutput, on a Handler or a Wait, names the
 	// top-level fields of its output's data that hold secrets, such as a
 	// credential's key and token: every string in them is one. The toolbelt never keeps such an operation's result for replay,

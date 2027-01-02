@@ -171,6 +171,10 @@ type lease struct {
 	DotEnv        bool     `json:"dotenv,omitempty"`
 	Copy          []string `json:"copy,omitempty"`
 	RetainSeconds int64    `json:"retain_seconds"`
+	// ReadOnly says every run that had the workspace was signed in only to
+	// read (extension.ResourceAcquisition.ReadOnly), so nothing in it is work
+	// to keep: it isn't retained for what it holds, or reported lost.
+	ReadOnly bool `json:"read_only,omitempty"`
 	// moved is set by load on a lease whose workspace came with a moved
 	// state directory. It isn't stored: saving records the new Path.
 	moved bool
@@ -518,6 +522,9 @@ func newLease(ref, mode string, cfg Config, checkout string, o extension.Resourc
 // (extension.Resource.RemadeNote).
 const remadeNote = "Files you hadn't committed are gone, and so are commits you hadn't pushed, unless `git log` still shows them."
 
+// remadeReadNote is remadeNote for a run that can't push.
+const remadeReadNote = "Anything you wrote in it is gone."
+
 func resource(l lease, w workspace) extension.Resource {
 	w.Mode, w.Dir, w.Remote, w.Base, w.Branch = l.Mode, l.Path, l.Remote, l.Base, l.Branch
 	data, _ := json.Marshal(w)
@@ -529,6 +536,9 @@ func resource(l lease, w workspace) extension.Resource {
 		res.Summary += " at " + l.Site
 	} else {
 		res.Sandbox = sandboxNeeds(l)
+	}
+	if l.ReadOnly {
+		res.RemadeNote = remadeReadNote
 	}
 	return res
 }
@@ -698,6 +708,7 @@ func (p *Provider) fresh(ctx context.Context, cfg Config, checkout string, a ext
 			return extension.Resource{}, err
 		}
 		l = newLease(ref, extension.ResourceFresh, cfg, checkout, a.Owner)
+		l.ReadOnly = a.ReadOnly
 		l.Path = filepath.Join(p.o.StateDir, "workspaces", ref)
 		if err = p.making(&l); err != nil {
 			return extension.Resource{}, err
@@ -765,13 +776,14 @@ func (p *Provider) work(ctx context.Context, cfg Config, checkout, mode string, 
 		}
 		logf(log, "reusing %s on %s", l.Path, l.Branch)
 		l.Owner, l.RetentionOver = a.Owner, false
+		l.ReadOnly = l.ReadOnly && a.ReadOnly
 	} else {
 		if err = p.makeWay(ctx, ref, mode, checkout, ok, l, log); err != nil {
 			return extension.Resource{}, err
 		}
 		holders, created := l.Holders, l.CreatedAt
 		l = newLease(ref, mode, cfg, checkout, a.Owner)
-		l.Holders, l.CreatedAt, l.Branch = holders, created, branch
+		l.Holders, l.CreatedAt, l.Branch, l.ReadOnly = holders, created, branch, a.ReadOnly
 		l.Path = filepath.Join(p.o.StateDir, "workspaces", ref)
 		// Another Work's workspace is moved here whole, with what its agent
 		// left in it, so it is never recorded as one being made.
@@ -873,6 +885,7 @@ func (p *Provider) takeOverFrom(ctx context.Context, cfg Config, checkout, ref s
 	} else if _, err := p.git(ctx, checkout, "worktree", "move", x.Path, l.Path); err != nil {
 		return false, errors.Join(err, p.undoMove(ctx, checkout, x.Path, l.Path))
 	}
+	l.ReadOnly = l.ReadOnly && x.ReadOnly
 	logf(log, "took over the retained workspace of work %s on %s, moved to %s", x.Owner.WorkID, l.Branch, l.Path)
 	// The old lease now names a path that is gone, so if dropping it fails,
 	// its later removal finds nothing to remove.
@@ -1063,7 +1076,8 @@ func (p *Provider) owned(path string) bool {
 // with the workspace, on a clone's branches or a detached HEAD, are first
 // saved into the checkout (saveClone, saveDetached). The lease then says the
 // workspace is being removed (removing), so a removal that is tried again
-// doesn't look for them in what is left.
+// doesn't look for them in what is left. A workspace whose runs only read
+// (lease.ReadOnly) has nothing to save, so none of it reaches the checkout.
 func (p *Provider) removeWorkspace(ctx context.Context, l *lease, save bool) error {
 	if l.Path == "" || !p.owned(l.Path) {
 		return nil // Shared leases (the main checkout) are never removed.
@@ -1078,7 +1092,7 @@ func (p *Provider) removeWorkspace(ctx context.Context, l *lease, save bool) err
 		p.stopWithin(l.Path)
 	}
 	defer p.lock("repo:" + l.Checkout)()
-	save = save && l.Partial == ""
+	save = save && l.Partial == "" && !l.ReadOnly
 	if isClone(*l) {
 		if !there {
 			return nil
@@ -1167,6 +1181,8 @@ func (p *Provider) Lookup(ctx context.Context, o extension.ResourceOwner, ref st
 	if perWork(l.Mode) && !slices.Contains(l.Holders, o.ExecutionID) {
 		l.Owner = o
 		l.Holders = append(l.Holders, o.ExecutionID)
+		// A lookup doesn't say whether this run can push.
+		l.ReadOnly = false
 		changed = true
 	}
 	if changed {

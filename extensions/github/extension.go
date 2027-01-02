@@ -863,7 +863,7 @@ func (x *Extension) permissionItems(ctx context.Context, cfg protocol.CheckConfi
 
 // readItems warns about the entry's read_repos, as cfg has them, on each
 // connection its scope's git signs in as: the entry's, and those that the
-// bindings granted github.git.credential name. On one whose git isn't the
+// bindings whose git the host signs in name. On one whose git isn't the
 // bot's, git has no use for the list (read_repos_unused), and on any other
 // each listed repository needs the App installed on it
 // (read_repo_unavailable). So it does on the entry's own, whatever its git,
@@ -884,7 +884,7 @@ func (x *Extension) readItems(ctx context.Context, cfg protocol.CheckConfig, e V
 		}
 		for _, b := range scope.Bindings {
 			github := slices.ContainsFunc(cfg.Connections, func(c protocol.CheckConnection) bool { return c.ID == b.Connection && c.Type == Type })
-			if github && slices.Contains(b.Operations, OpGitCredential) && !slices.Contains(conns, b.Connection) {
+			if github && signsGitIn(b.Operations) && !slices.Contains(conns, b.Connection) {
 				conns = append(conns, b.Connection)
 			}
 		}

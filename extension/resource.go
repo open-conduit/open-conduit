@@ -361,6 +361,12 @@ type ResourceAcquisition struct {
 	// next run may start before that. Only the host sets it. When it is nil
 	// or fails, the owner may still be running.
 	Status ResourceStatusFunc
+	// ReadOnly says the run's toolbelt signs it in only to read
+	// (Operation.ReadOnly), so nothing it makes in the resource is meant to
+	// go anywhere: a provider doesn't keep the resource for it, or report it
+	// lost. It says nothing of what an earlier run of the owner's left there.
+	// Only the host sets it.
+	ReadOnly bool
 }
 
 // ResourceOwnerStatus is durable runtime state reported by the host for a

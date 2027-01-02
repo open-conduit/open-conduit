@@ -112,6 +112,23 @@ test("an operation declares the capability it serves", () => {
     },
   );
   assert.equal(ext.manifest.provides.operations?.[0]?.serves, "git.credential");
+  assert.equal(ext.manifest.provides.operations?.[0]?.read_only, undefined);
+  ext.operation("acme.git.read", {
+    input: t.object({ host: t.string() }),
+    serves: "git.credential",
+    readOnly: true,
+    handler: () => ({}),
+  });
+  assert.equal(ext.manifest.provides.operations?.[1]?.read_only, true);
+  assert.throws(
+    () =>
+      ext.operation("acme.read", {
+        input: t.object({}),
+        readOnly: true,
+        handler: () => ({}),
+      }),
+    /only an operation that serves a capability is read-only/,
+  );
 });
 
 test("the manifest is derived from the registrations", () => {

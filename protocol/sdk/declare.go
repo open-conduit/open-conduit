@@ -96,6 +96,11 @@ func Serves(capability string) OperationOption {
 	return func(d *operationDecl) { d.Serves = capability }
 }
 
+// ReadOnly declares that what an operation declared with Serves answers lets a
+// run read and change nothing, such as a git sign-in that can't push
+// (extension.Operation.ReadOnly).
+func ReadOnly() OperationOption { return func(d *operationDecl) { d.ReadOnly = true } }
+
 // SecretOutput declares that the named top-level fields of a Handler's or a Wait's
 // output hold secrets, such as a credential's key and token. The host then
 // never keeps the result for replay, and scrubs the values it served from
@@ -319,6 +324,9 @@ func (e *Extension) Operation(name string, op Op, opts ...OperationOption) *Exte
 	if d.Serves != "" && op.kind != protocol.OperationHandler {
 		panic("sdk: operation " + name + ": only sdk.Handler operations serve a capability")
 	}
+	if d.ReadOnly && d.Serves == "" {
+		panic("sdk: operation " + name + ": only an operation that serves a capability is read-only")
+	}
 	x.Summary = d.Summary
 	x.Input = d.Input
 	x.Guidance = d.Guidance
@@ -327,6 +335,7 @@ func (e *Extension) Operation(name string, op Op, opts ...OperationOption) *Exte
 		panic("sdk: operation " + name + ": only sdk.Handler and sdk.Wait operations have a secret output")
 	}
 	x.Serves = d.Serves
+	x.ReadOnly = d.ReadOnly
 	x.SecretOutput = d.SecretOutput
 	x.Answers = d.Answers
 	e.Operations = append(e.Operations, x)

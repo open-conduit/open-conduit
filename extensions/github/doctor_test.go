@@ -204,3 +204,56 @@ func TestAccessCheck(t *testing.T) {
 		t.Fatalf("no GitHub binding: %+v", c)
 	}
 }
+
+// TestReadOnlyGitCheck: doctor says of a binding granted github.git.read
+// whether its git is held to reading, whatever its connection's git: not
+// without git "bot", where a token or the operator's login could push, nor with
+// no github connection at all, nor over an SSH address the host doesn't sign
+// in to. One granted github.git.credential as well pushes, and is checked as
+// before.
+func TestReadOnlyGitCheck(t *testing.T) {
+	dir := t.TempDir()
+	for name, url := range map[string]string{"https": "https://github.com/octo/widgets.git", "ssh": "git@github.com:octo/widgets.git", "alias": "git@work:octo/widgets.git"} {
+		for _, args := range [][]string{{"init", "-q", filepath.Join(dir, name)}, {"-C", filepath.Join(dir, name), "remote", "add", "origin", url}} {
+			cmd := exec.Command("git", args...)
+			cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+		}
+	}
+	conns := []protocol.CheckConnection{
+		{ID: "bot", Type: Type, Config: json.RawMessage(`{"auth":"app","app_id":"42","git":"bot"}`)},
+		{ID: "app", Type: Type, Config: json.RawMessage(`{"auth":"app","app_id":"42"}`)},
+		{ID: "token", Type: Type, Config: json.RawMessage(`{"auth":"token"}`)},
+	}
+	for _, c := range []struct {
+		name, entry, own, checkout string
+		more                       []string
+		status, code, item         string
+	}{
+		{"the entry's App", "bot", "", "https", nil, inproc.CheckOK, "ok", "with a token that can't push"},
+		{"no workspace", "bot", "", "", nil, inproc.CheckOK, "ok", "with a token that can't push"},
+		{"its own App", "token", "bot", "https", nil, inproc.CheckOK, "ok", "with a token that can't push"},
+		{"GitHub over SSH", "bot", "", "ssh", nil, inproc.CheckOK, "ok", "with a token that can't push"},
+		{"another SSH host", "bot", "", "alias", nil, inproc.CheckWarn, "ssh_remote", "your own SSH key, which may be able to push"},
+		{"a personal token", "token", "", "https", nil, inproc.CheckWarn, "not_read_only", "its runs don't start"},
+		{"its own personal token", "bot", "token", "https", nil, inproc.CheckWarn, "not_read_only", "its runs don't start"},
+		{"an App, git the owner's", "app", "", "", nil, inproc.CheckWarn, "not_read_only", "its runs don't start"},
+		{"no connection", "", "", "", nil, inproc.CheckWarn, "not_read_only", "no github connection"},
+		{"granted both", "bot", "", "https", []string{OpGitCredential}, inproc.CheckOK, "ok", "pushes and commits as the GitHub App"},
+	} {
+		b := protocol.CheckBinding{Name: "reader", Connection: c.own, Operations: append([]string{OpGitRead}, c.more...)}
+		if c.checkout != "" {
+			b.Resource = &protocol.CheckResource{Provider: "git", Config: json.RawMessage(`{"checkout":"` + c.checkout + `"}`)}
+		}
+		scope := protocol.CheckScope{ID: "eng", Bindings: []protocol.CheckBinding{b}}
+		if c.entry != "" {
+			scope.Entries = []protocol.CheckEntry{{Name: "widgets", Type: Type, Connection: c.entry}}
+		}
+		got := gitBotCheck(context.Background(), protocol.CheckConfig{Dir: dir, Connections: conns, Scopes: []protocol.CheckScope{scope}})
+		if got.Status != c.status || got.Code != c.code || len(got.Items) != 1 || !strings.HasPrefix(got.Items[0], "eng/reader: ") || !strings.Contains(got.Items[0], c.item) {
+			t.Errorf("%s: %+v, want %s %s and %q", c.name, got, c.status, c.code, c.item)
+		}
+	}
+}

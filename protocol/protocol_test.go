@@ -489,6 +489,7 @@ func TestManifestRejections(t *testing.T) {
 		"target kind":                   {`"webhooks": true,`, `"webhooks": true, "targets": ["Job"],`},
 		"target twice":                  {`"webhooks": true,`, `"webhooks": true, "targets": ["job", "job"],`},
 		"serves on wait":                {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "wait", "serves": "git.credential"}`},
+		"read-only, serving nothing":    {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "handler", "read_only": true}`},
 		"secret output on emit":         {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "emit", "secret_output": ["token"]}`},
 		"secret output field twice":     {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "handler", "secret_output": ["token", "token"]}`},
 		"answers an event twice":        {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "handler", "answers": ["chat.message", "chat.message"]}`},

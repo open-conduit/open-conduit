@@ -92,7 +92,7 @@ func (l *gitBotLab) gitIn(t *testing.T, tools *gh.Tools, name, token string) fun
 	if err != nil {
 		t.Fatal(err)
 	}
-	layer, err := tools.RunEnvironment(context.Background(), extension.RunEnvironmentRequest{Owner: extension.ResourceOwner{ScopeID: l.work.ScopeID, WorkID: l.work.ID, ExecutionID: id}})
+	layer, err := tools.RunEnvironment(context.Background(), extension.RunEnvironmentRequest{Owner: extension.ResourceOwner{ScopeID: l.work.ScopeID, WorkID: l.work.ID, ExecutionID: id}, Operations: l.authority(id).Operations})
 	if err != nil {
 		t.Fatal(err)
 	}

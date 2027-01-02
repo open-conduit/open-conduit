@@ -115,6 +115,10 @@ With `git` `bot`:
 - **A token is narrow and short-lived.**
   It covers one repository, with `contents: write`, what the run's granted operations need and any `git_permissions` you add, and is revoked when the segment ends.
   It is handed out once GitHub's git service accepts it for push, because a new token can be refused for a few seconds.
+- **`github.git.read` is the grant for an agent that only reads**, in place of `github.git.credential`.
+  Its token has `contents: read` alone, so GitHub refuses a push, and the host refuses it as well.
+  A run granted it whose git wouldn't sign in with that token (`git` isn't `bot`, or the Work is for no single repository) fails before it starts, rather than using a login that may push.
+  A binding granted both operations can push.
 - **Other repositories are read only if the repository's entry lists them.**
   `read_repos` (`["acme/shared"]`) lets any Work of the entry fetch a private submodule or dependency, by its `https` or SSH address.
   Without an issue or PR of its own, Work may read what any entry in its scope lists.
@@ -131,7 +135,7 @@ Otherwise the run gets a helper that offers git its `GH_TOKEN`, else `GITHUB_TOK
 Git asks your own helpers first, so on the host it is a fallback, and in a container it is how a personal access token reaches the repository.
 
 A run whose git identity can't be looked up fails before it starts (`run environment unavailable`).
-Doctor's `github-git-bot` warns when a git workspace binding isn't granted `github.git.credential`, or pushes over SSH, which skips the transport.
+Doctor's `github-git-bot` warns when a git workspace binding isn't granted `github.git.credential`, or pushes over SSH, which skips the transport, and when a binding's `github.git.read` can't be held to reading.
 `init github` grants it.
 
 ## Ingress and canonical identity

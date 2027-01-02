@@ -136,6 +136,13 @@ export interface ResourceAcquisition<C> {
    * shares, whatever version is named.
    */
   version: string;
+  /**
+   * The run's toolbelt signs it in only to read, so nothing it makes in the
+   * resource is meant to go anywhere: don't keep the resource for it, or
+   * report it lost. It says nothing of what an earlier run of the owner's
+   * left there.
+   */
+  readOnly: boolean;
   /** Where the attempt's launch will run, for a provider declared with sites when the launch is placed off the host. */
   site?: Site;
   /** Writes human-readable progress (setup output, how far a shared resource is behind), never a secret. */
@@ -712,6 +719,7 @@ export function resourceHandler<S extends Type<unknown>>(
             files: [...(p.files ?? [])],
             hostEnv: { ...(p.host_env ?? {}) },
             version: p.version ?? "",
+            readOnly: p.read_only ?? false,
             log: (text) => {
               log += text;
             },

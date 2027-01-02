@@ -95,7 +95,8 @@ func (p *Provider) Unsaved(ctx context.Context) ([]extension.ResourceUnsaved, er
 			return out, err
 		}
 		// What was being made or removed holds nothing that isn't elsewhere.
-		if l.Mode == extension.ResourceShared || l.Partial != "" {
+		// A run that only reads leaves nothing to save.
+		if l.Mode == extension.ResourceShared || l.Partial != "" || l.ReadOnly {
 			continue
 		}
 		item := extension.ResourceUnsaved{Ref: l.Ref, Mode: l.Mode, Path: l.Path, Site: l.Site}
@@ -153,7 +154,7 @@ func (p *Provider) sweepLease(ctx context.Context, ref string, status extension.
 		return nil
 	}
 	item := extension.ResourceSpare{Ref: l.Ref, Mode: l.Mode, Spare: spare}
-	if item.Kept = p.keep(ctx, l.Path, l.Copy, st.Mounts); item.Kept != "" {
+	if item.Kept = p.keepLease(ctx, l, st.Mounts); item.Kept != "" {
 		report.Kept = append(report.Kept, item)
 		return nil
 	}
@@ -246,6 +247,18 @@ func (p *Provider) keep(ctx context.Context, path string, copied, mounts []strin
 		return keptUnpushed
 	}
 	if inUse(path) || mounted(path, mounts) {
+		return keptInUse
+	}
+	return ""
+}
+
+// keepLease is keep for a lease's workspace: one whose runs only read stays
+// only while a process uses it (lease.ReadOnly).
+func (p *Provider) keepLease(ctx context.Context, l lease, mounts []string) string {
+	if !l.ReadOnly {
+		return p.keep(ctx, l.Path, l.Copy, mounts)
+	}
+	if inUse(l.Path) || mounted(l.Path, mounts) {
 		return keptInUse
 	}
 	return ""

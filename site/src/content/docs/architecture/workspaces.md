@@ -224,6 +224,9 @@ That leaves nothing to clean up for ever, and work lost with it is said to be lo
    A provider says each loss once, so its report crosses the protocol even when the pass failed for other leases.
 4. **The host forgets the site** once the provider says it keeps nothing there any more.
 
+A workspace whose runs could only read ([`read_only`](../extensions/#served-capabilities)) holds no work to lose.
+The Git provider doesn't hold up its machine for a look, retain it for what it holds, save its commits to the checkout or report it, unless a run that could push had it too.
+
 Open Conduit doesn't keep a machine for unpushed work, or copy the work off it.
 A run that has something to keep pushes it, or publishes it as an artifact, before it ends.
 `conformance.CheckResourceSiteGone` checks this contract.

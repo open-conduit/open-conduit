@@ -140,7 +140,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, notFound(method)
 		}
 		var log bytes.Buffer
-		a := extension.ResourceAcquisition{Owner: p.Owner.Extension(), Config: p.Config.Domain(), Request: extension.ResourceRequest{Mode: p.Mode, Params: p.Params.Domain(), Log: &log, Files: p.Files, Version: p.Version}, HostEnv: p.HostEnv}
+		a := extension.ResourceAcquisition{Owner: p.Owner.Extension(), Config: p.Config.Domain(), Request: extension.ResourceRequest{Mode: p.Mode, Params: p.Params.Domain(), Log: &log, Files: p.Files, Version: p.Version}, HostEnv: p.HostEnv, ReadOnly: p.ReadOnly}
 		if p.Site != nil {
 			a.Site = &site{conn: s.conn, typ: p.Type, id: p.Site.ID, call: p.Site.Call, store: p.Site.Store}
 		}
@@ -611,7 +611,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if err := jsonrpc.Params(raw, &p); err != nil {
 			return nil, err
 		}
-		req := extension.RunEnvironmentRequest{Owner: p.Owner.Extension(), Connection: p.Connection, Binding: p.Binding, Resource: p.Resource.Extension(), FilesDir: p.FilesDir}
+		req := extension.RunEnvironmentRequest{Owner: p.Owner.Extension(), Connection: p.Connection, Binding: p.Binding, Resource: p.Resource.Extension(), Operations: p.Operations, FilesDir: p.FilesDir}
 		if s.ext.RunLayer != nil {
 			layer, err := s.ext.RunLayer(ctx, s.host, req)
 			if err != nil {

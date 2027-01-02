@@ -450,6 +450,15 @@ func (i siteInfo) kept() string {
 	return ""
 }
 
+// keeps is why a lease's workspace at a site must stay, given what it holds: as
+// kept says, or "" when nothing in it is work to keep (lease.ReadOnly).
+func (l *lease) keeps(i siteInfo) string {
+	if l.ReadOnly {
+		return ""
+	}
+	return i.kept()
+}
+
 // atSite makes or reuses the Work's clone of the repository at the
 // acquisition's site. An existing one is never reset: local edits and
 // commits stay, and the run is told about them. One the Work had at
@@ -494,6 +503,7 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 		}
 		logf(log, "reusing %s on %s at %s", l.Path, l.Branch, site.ID())
 		l.Owner = a.Owner
+		l.ReadOnly = l.ReadOnly && a.ReadOnly
 		// What it holds is the run's to change from here.
 		l.forgetLook()
 		l.Leaving, l.SiteGone, l.RetentionOver, l.Attempts, l.NextAttempt = false, false, false, 0, time.Time{}
@@ -513,7 +523,7 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 			return extension.Resource{}, err
 		}
 		l = newLease(ref, ModeClone, cfg, "", a.Owner)
-		l.Repository, l.Site, l.Branch = cfg.Repository, site.ID(), branch
+		l.Repository, l.Site, l.Branch, l.ReadOnly = cfg.Repository, site.ID(), branch, a.ReadOnly
 		l.Path = filepath.Join(p.o.StateDir, "workspaces", ref)
 		l.Checked = &siteCheck{} // Until a run has it, nothing goes with it.
 		if err = p.making(&l); err != nil {
@@ -617,7 +627,7 @@ func (p *Provider) setAsideAt(ctx context.Context, cfg Config, site extension.Si
 	left := newLease(leftRef(ref, fmt.Sprintf("%s\x00%d", site.ID(), now.UnixNano())), ModeClone, cfg, "", o)
 	left.Repository, left.Site = cfg.Repository, site.ID()
 	if held {
-		left.Owner, left.Branch, left.Base, left.Repository, left.CreatedAt = l.Owner, l.Branch, l.Base, l.Repository, l.CreatedAt
+		left.Owner, left.Branch, left.Base, left.Repository, left.CreatedAt, left.ReadOnly = l.Owner, l.Branch, l.Base, l.Repository, l.CreatedAt, l.ReadOnly
 	}
 	left.Path = filepath.Join(p.o.StateDir, "workspaces", left.Ref)
 	left.State, left.Code = stateRetained, stateSetAside
@@ -954,7 +964,7 @@ func (p *Provider) removeAtSite(ctx context.Context, l *lease, force bool) (stri
 			return "", err
 		}
 		// With nothing there any more, part of one may still be beside it.
-		if kept := info.kept(); kept != "" {
+		if kept := l.keeps(info); kept != "" {
 			return kept, nil
 		}
 	}

@@ -306,6 +306,9 @@ func (t *Toolbelt) Register(r extension.Registration) error {
 		if op.Serves != "" && (op.Handler == nil || !extension.OperationName(op.Serves)) {
 			return fmt.Errorf("%w: operation %q: only a handler serves a capability, named like an operation", extension.ErrInvalid, op.Name)
 		}
+		if op.ReadOnly && op.Serves == "" {
+			return fmt.Errorf("%w: operation %q: only an operation that serves a capability is read-only", extension.ErrInvalid, op.Name)
+		}
 		if len(op.SecretOutput) > 0 && op.Handler == nil && op.Wait == nil {
 			return fmt.Errorf("%w: operation %q: only a handler or a wait has a secret output", extension.ErrInvalid, op.Name)
 		}
@@ -591,6 +594,26 @@ func (t *Toolbelt) Serving(ctx context.Context, token string, execution domain.I
 		}
 	})
 	return out, err
+}
+
+// ReadOnly reports whether a run granted operations is signed in only to read:
+// some of them serve a capability, and each that does is
+// extension.Operation.ReadOnly.
+func (t *Toolbelt) ReadOnly(operations []string) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	reads := false
+	for _, name := range operations {
+		op := t.operations[name]
+		if op.Serves == "" {
+			continue
+		}
+		if !op.ReadOnly {
+			return false
+		}
+		reads = true
+	}
+	return reads
 }
 
 // granted visits each registered operation the token's grant includes and

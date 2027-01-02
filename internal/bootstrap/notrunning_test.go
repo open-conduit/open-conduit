@@ -40,7 +40,7 @@ func launchNeedsDaemon(t *testing.T) *daemon {
 		return b
 	}
 	scope := func(id string, entries []any, bindings ...any) any {
-		return map[string]any{"id": id, "name": id, "authorization": map[string]any{"connections": []any{"registry", "api"}, "operations": []any{"tools.look"}, "read_scopes": []any{}},
+		return map[string]any{"id": id, "name": id, "authorization": map[string]any{"connections": []any{"registry", "api"}, "operations": []any{"tools.look", "signs.git"}, "read_scopes": []any{}},
 			"bindings": bindings, "routes": []any{}, "extensions": entries, "secret_refs": map[string]any{"plain": "env:PLAIN", "served": "vault:kv/served", "written": "stored:written"}}
 	}
 	image := "ghcr.io/acme/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -61,6 +61,7 @@ func launchNeedsDaemon(t *testing.T) *daemon {
 				binding("granted-secret", map[string]any{"grants": []any{map[string]any{"name": "more", "secret_names": []any{"served"}}}}),
 				binding("operations", map[string]any{"operations": []any{"tools.look"}, "connection": "api"}),
 			),
+			scope("signed", []any{}, binding("reader", map[string]any{"operations": []any{"signs.git"}})),
 			scope("env", []any{map[string]any{"name": "layer", "type": "layer", "config": map[string]any{}, "secret_names": []any{}}}, binding("plain", nil)),
 		}})
 	if err != nil {
@@ -71,7 +72,7 @@ func launchNeedsDaemon(t *testing.T) *daemon {
 		t.Fatal(err)
 	}
 	ok := func(json.RawMessage) error { return nil }
-	reg := config.Registry{Executors: map[string]extension.Executor{"agent": confinedExecutor{}}, Operations: []string{"tools.look"},
+	reg := config.Registry{Executors: map[string]extension.Executor{"agent": confinedExecutor{}}, Operations: []string{"tools.look", "signs.git"},
 		Connections: map[string]func(json.RawMessage) error{"tools": ok, "registry": ok}, ConnectionOwners: map[string]string{"tools": "tools", "registry": "pod"}, ContainerOwners: map[string]string{"pod": "pod"}, Extensions: map[string]config.ExtensionType{"layer": {}},
 		Resources: map[string]bool{"disk": true}, Sandboxes: map[string]func(json.RawMessage) error{"jail": ok}, Containers: map[string]func(json.RawMessage) error{"pod": ok},
 		SecretSchemes: map[string]string{"vault": "vault"}}
@@ -90,6 +91,7 @@ func launchNeedsDaemon(t *testing.T) *daemon {
 		{Name: "vault", Provides: protocol.Provides{SecretSchemes: []protocol.SecretSchemeDecl{{Scheme: "vault"}}}},
 		{Name: "layer", Provides: protocol.Provides{Extensions: []protocol.ExtensionDecl{{Type: "layer"}}, RunEnvironment: true}},
 		{Name: "tools", Provides: protocol.Provides{Operations: []protocol.OperationDecl{{Name: "tools.look"}}, Connections: []protocol.TypeDecl{{Type: "tools"}}}},
+		{Name: "signs", Provides: protocol.Provides{Operations: []protocol.OperationDecl{{Name: "signs.git", Serves: extension.CapabilityGitCredential}}, RunEnvironment: true}},
 	} {
 		d.external.catalogue = append(d.external.catalogue, &installed{m: m})
 	}
@@ -103,11 +105,12 @@ func attemptOn(scope domain.ID, binding string, grants ...string) runtime.Attemp
 
 // TestLaunchWaitsFor: with each package down in turn, exactly the bindings
 // whose launch asks something of it wait, and say which package and what for.
-// The package that only adds operations and a connection holds back nobody.
+// The package that only adds operations and a connection holds back nobody, and
+// one whose operation signs a run's git in holds back the run granted it.
 func TestLaunchWaitsFor(t *testing.T) {
 	ctx := context.Background()
 	d := launchNeedsDaemon(t)
-	attempts := map[string]runtime.AttemptState{"layered": attemptOn("env", "plain"), "granted": attemptOn("work", "granted-secret", "more")}
+	attempts := map[string]runtime.AttemptState{"layered": attemptOn("env", "plain"), "signed": attemptOn("signed", "reader"), "granted": attemptOn("work", "granted-secret", "more")}
 	for _, name := range []string{"plain", "workspace", "sandboxed", "contained", "private-image", "secret", "stored-secret", "granted-secret", "operations"} {
 		attempts[name] = attemptOn("work", name)
 	}
@@ -133,6 +136,7 @@ func TestLaunchWaitsFor(t *testing.T) {
 		{"vault", "its secrets", []string{"private-image", "secret", "stored-secret", "granted"}},
 		{"layer", "its run environment", []string{"layered"}},
 		{"tools", "", nil},
+		{"signs", "its run environment", []string{"signed"}},
 	} {
 		d.external.absent = map[string]*absentPackage{tc.pkg: {}}
 		got := waiting()

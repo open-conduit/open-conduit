@@ -75,6 +75,9 @@ type gitBotLab struct {
 	// github-reviewer connection a binding may name, with git "bot".
 	reviewerLogin, reviewerEmail string
 	connections                  sync.Map // execution → the connection its binding names
+	// reads are the executions granted github.git.read in place of
+	// github.git.credential.
+	reads sync.Map
 	// resource is the git resource every execution's binding has, if any.
 	resource *extension.BindingResource
 	// scope is the Work's as the config has it now (lists), and gitAsked what
@@ -213,10 +216,13 @@ func newGitBotLabAt(t *testing.T, root, entry, host string, work domain.Work) *g
 		return out
 	}
 	l.tools, l.ownerTools = tools(gh.GitBot), tools(gh.GitOwner)
-	ops := map[string]extension.Operation{}
+	pushes, reads := map[string]extension.Operation{}, map[string]extension.Operation{}
 	for _, op := range l.tools.Registration().Operations {
-		if op.Name == gh.OpGitCredential {
-			ops[op.Name] = op
+		switch op.Name {
+		case gh.OpGitCredential:
+			pushes[op.Name] = op
+		case gh.OpGitRead:
+			reads[op.Name] = op
 		}
 	}
 	// Each execution's toolbelt, as the daemon serves it, with the git
@@ -224,6 +230,10 @@ func newGitBotLabAt(t *testing.T, root, entry, host string, work domain.Work) *g
 	// git transport, which signs git in with what it answers.
 	transport := management.NewGitTransport(srv.Client().Transport, l.fake.Now)
 	l.endpoints, err = management.NewEndpoints(nil, filepath.Join(root, "state"), filepath.Join(root, "s"), func(exec domain.ID) http.Handler {
+		ops := pushes
+		if _, ok := l.reads.Load(exec); ok {
+			ops = reads
+		}
 		git := transport.Handler(exec, testGitBelt{exec: exec, ops: ops, valid: func(token string) bool { return token == "belt-"+string(exec) }, authority: l.authority})
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/v1/toolbelt/git") {
@@ -271,7 +281,11 @@ func newGitBotLabAt(t *testing.T, root, entry, host string, work domain.Work) *g
 func (l *gitBotLab) authority(exec domain.ID) extension.Authority {
 	conn, _ := l.connections.Load(exec)
 	connection, _ := conn.(string)
-	return extension.Authority{ScopeID: l.work.ScopeID, WorkID: l.work.ID, ExecutionID: exec, Connection: connection, Resource: l.resource}
+	a := extension.Authority{ScopeID: l.work.ScopeID, WorkID: l.work.ID, ExecutionID: exec, Connection: connection, Resource: l.resource}
+	if _, ok := l.reads.Load(exec); ok {
+		a.Operations = []string{gh.OpGitRead}
+	}
+	return a
 }
 
 // testGitBelt is an execution's toolbelt as the git transport asks it:

@@ -632,7 +632,9 @@ func (d *daemon) extensionNames() []string {
 // container providers, or, for a package that serves toolbelt operations,
 // a binding there names a connection of one of its connection types that
 // the scope grants (an agent started from elsewhere that acts on the
-// package's service as its binding's connection).
+// package's service as its binding's connection), or is granted one of its
+// operations that serves a capability, which the run reaches through the
+// package's run environment layer.
 func usesExtension(s *config.Snapshot, scope *config.EffectiveScope, m protocol.Manifest) bool {
 	p := m.Provides
 	types := map[string]bool{}
@@ -669,7 +671,15 @@ func usesExtension(s *config.Snapshot, scope *config.EffectiveScope, m protocol.
 	for _, c := range p.Containers {
 		containers[c.Type] = true
 	}
+	serving := map[string]bool{}
+	for _, o := range p.Operations {
+		serving[o.Name] = o.Serves != ""
+	}
+	serves := func(op string) bool { return serving[op] }
 	for _, b := range scope.Bindings {
+		if slices.ContainsFunc(b.Operations, serves) || slices.ContainsFunc(b.Grants, func(g config.Grant) bool { return slices.ContainsFunc(g.Operations, serves) }) {
+			return true
+		}
 		if executors[b.Executor] || b.Resource != nil && resources[b.Resource.Provider] || slices.ContainsFunc(b.Resources, func(g config.ResourceGrant) bool { return resources[g.Provider] }) || b.Sandbox != nil && sandboxes[b.Sandbox.Provider] || b.Container != nil && containers[b.Container.Provider] {
 			return true
 		}

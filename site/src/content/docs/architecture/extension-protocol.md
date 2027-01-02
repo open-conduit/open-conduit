@@ -841,7 +841,7 @@ Validation rules:
   It says `validate` answers which sources an entry declares ([what `validate` answers](#what-validate-answers));
 - `webhook_max_bytes` needs `webhooks` and is at most 10 MiB, so a package can't ask for an unbounded read ([flow control](#flow-control));
 - work kinds need a route handler;
-- operation kinds are `handler`, `wait` or `emit`, only emit may `commit`, only a handler `serves` a capability, named like an operation, and only a handler or a wait has a `secret_output`: at most 16 distinct field names ([secret outputs](../extensions/#secret-outputs)), and an operation's `answers` is at most 16 distinct event types;
+- operation kinds are `handler`, `wait` or `emit`, only emit may `commit`, only a handler `serves` a capability, named like an operation, only one that does may be `read_only`, and only a handler or a wait has a `secret_output`: at most 16 distinct field names ([secret outputs](../extensions/#secret-outputs)), and an operation's `answers` is at most 16 distinct event types;
 - an operation's `summary` is one line of at most 200 bytes.
   So is its `wants`: what a call does in a person's words, a phrase after "wants to" with `{field}` for a top-level input value, which a gate is given to word an approval.
   Its `guidance` is at most 4096 bytes, and its `input` (the JSON Schema of its input's data) is an object;
@@ -1003,6 +1003,9 @@ An extension type declares this with `"operations": true`, and its entries' conf
 - **`host_env`.**
   `provider.acquire` carries the host's values of the variables the binding's resource names in its own `pass_env`: the only daemon variables a provider adds to its own sanitized environment.
   It is the provider's grant, apart from the binding's `pass_env`, which reaches the run.
+- **`read_only`.**
+  The run is [signed in only to read](../extensions/#served-capabilities), so nothing it makes in the resource is work to keep.
+  What an earlier run of the owner's left there still is.
 - **`call`.**
   While a `provider.acquire` runs, the package may say what it is doing with `provider.step` quoting its `call`, in a few words for a person ("cloning the repository").
   The Work's page shows it until the next step or the end of the acquisition, and the run's history keeps up to eight for each acquisition.
@@ -1305,7 +1308,7 @@ The other fields are answered through [`validate`](#what-validate-answers) or ar
 
 With `run_environment`, `run.environment` answers an environment layer for each run of Work in a scope that uses the extension.
 
-- It is told the `connection` the run's binding names, the `binding`, and the workspace `resource` it declares (its provider and config).
+- It is told the `connection` the run's binding names, the `binding`, the workspace `resource` it declares (its provider and config), and the `operations` the run is granted.
 - Layers merge into the run's environment before the executor starts: later layers win, and git's `GIT_CONFIG_*` entries are appended.
   An error fails the run before launch.
   Executors apply it after the resource's layer and give the process the toolbelt client, so a layer can name `os`.
