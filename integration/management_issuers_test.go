@@ -27,6 +27,7 @@ type fakeIDP struct {
 type fakeIDPConfig struct {
 	People map[string]struct {
 		Subject string   `json:"subject"`
+		Name    string   `json:"name"`
 		Groups  []string `json:"groups"`
 	} `json:"people"`
 }
@@ -46,7 +47,7 @@ func (f *fakeIDP) Verify(_ context.Context, c extension.CredentialCheck) (extens
 	if !ok {
 		return extension.VerifiedCredential{}, extension.ErrUnauthorized
 	}
-	return extension.VerifiedCredential{Subject: p.Subject, Groups: p.Groups, ExpiresAt: f.now().Add(10 * time.Minute)}, nil
+	return extension.VerifiedCredential{Subject: p.Subject, Name: p.Name, Groups: p.Groups, ExpiresAt: f.now().Add(10 * time.Minute)}, nil
 }
 
 func (f *fakeIDP) count() int {
@@ -306,4 +307,85 @@ func TestManagementIssuerSubjectsKeepTheirKeysApart(t *testing.T) {
 	if _, err = as("tok-long").HoldWork(ctx, w3.ID, w3.Revision, "mine", strings.Repeat("k", 128)); err != nil {
 		t.Fatalf("a 256-character subject with a 128-character key: %v", err)
 	}
+}
+
+// aliceSaid shows a message of alice's on the ops scope.
+type aliceSaid struct{ approveProvider }
+
+func (aliceSaid) Panels(context.Context, extension.ActionTarget) ([]extension.Panel, error) {
+	return []extension.Panel{{ID: "said", Title: "Said", Sections: []extension.PanelSection{{Messages: []extension.PanelMessage{
+		{From: extension.MessageOperator, By: "operator:corp:a1", Text: "hello"},
+	}}}}}, nil
+}
+
+// TestManagementIssuerPeopleGoByName: a view calls someone who signed in
+// through an issuer what their latest credential calls them, and by their
+// subject when it gives no name. The recorded actor is the subject throughout,
+// and removing the issuer forgets the names.
+func TestManagementIssuerPeopleGoByName(t *testing.T) {
+	h := newManagementHarness(t)
+	h.actions = map[string]extension.ActionProvider{"fixture": aliceSaid{}}
+	ctx := context.Background()
+	h.verifiers = map[string]management.Verifier{"fake": {Verifier: &fakeIDP{now: h.clock.Now}}}
+	owner := h.operatorClient()
+	if _, err := owner.SetIssuer(ctx, "corp", "fake", json.RawMessage(`{"people": {
+		"tok-alice": {"subject": "a1", "name": "Alice Jones", "groups": ["ops"]},
+		"tok-married": {"subject": "a1", "name": "Alice\nSmith", "groups": ["ops"]},
+		"tok-nameless": {"subject": "a1", "groups": ["ops"]},
+		"tok-bob": {"subject": "b2", "groups": ["ops"]}
+	}}`), map[string]string{"ops": "operate"}); err != nil {
+		t.Fatal(err)
+	}
+	as := func(token string) *client.Client {
+		c, err := client.New(h.endpoint, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	start := func(token string) string {
+		made, err := as(token).CreateWork(ctx, client.WorkRequest{ScopeID: "ops", Kind: extension.KindOperatorTask, Binding: "run", Context: &client.Payload{Schema: "operator.task.v1", Data: json.RawMessage(`{"task":"Tidy up"}`)}}, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return made.Work.ID
+	}
+	check := func(when, work, actor, want string) {
+		t.Helper()
+		events, err := owner.EventsDescribed(ctx, url.Values{"work_id": {work}, "type": {"core.work.created"}})
+		if err != nil || len(events.Items) != 1 || events.Items[0].Description == nil {
+			t.Fatalf("%s: %+v %v", when, events.Items, err)
+		}
+		if e := events.Items[0]; e.Actor != actor || e.Description.Author != want {
+			t.Errorf("%s: %q asked for it, by %q; want %q, by %q", when, e.Description.Author, e.Actor, want, actor)
+		}
+	}
+	panel := func(when, want string) {
+		t.Helper()
+		panels, err := owner.Panels(ctx, client.ActionTarget{ScopeID: "ops"})
+		if err != nil || len(panels) != 1 || panels[0].Sections[0].Messages[0].Author != want {
+			t.Errorf("%s: panels %+v, %v; want a message by %q", when, panels, err, want)
+		}
+	}
+
+	const alice, bob = "operator:corp:a1", "operator:corp:b2"
+	asked, other := start("tok-alice"), start("tok-bob")
+	check("a token with a name", asked, alice, "Alice Jones")
+	panel("a token with a name", "Alice Jones")
+	check("a token without one", other, bob, "corp:b2")
+
+	check("a new name", start("tok-married"), alice, "Alice")
+	check("Work from before the new name", asked, alice, "Alice")
+
+	check("a later token without a name", start("tok-nameless"), alice, "corp:a1")
+	check("Work from before it", asked, alice, "corp:a1")
+
+	h.clock.Advance(11 * time.Minute)
+	if _, err := as("tok-alice").Works(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("the name again", asked, alice, "Alice Jones")
+	h.mustCLI(nil, "auth", "issuer", "remove", "corp")
+	check("the issuer removed", asked, alice, "corp:a1")
+	panel("the issuer removed", "corp:a1")
 }

@@ -247,7 +247,7 @@ func (v *Verifier) Verify(ctx context.Context, c extension.CredentialCheck) (ext
 	}
 	// The host stops accepting the token at ExpiresAt; with leeway, that
 	// is when this package would start refusing it.
-	return extension.VerifiedCredential{Subject: subject, Groups: groups(claim(claims, cfg.GroupsClaim)), ExpiresAt: exp.Add(leeway)}, nil
+	return extension.VerifiedCredential{Subject: subject, Name: personName(claims), Groups: groups(claim(claims, cfg.GroupsClaim)), ExpiresAt: exp.Add(leeway)}, nil
 }
 
 func refuse(why string) error { return fmt.Errorf("%w: %s", extension.ErrUnauthorized, why) }
@@ -263,6 +263,17 @@ func claim(claims map[string]any, name string) any {
 		cur = m[part]
 	}
 	return cur
+}
+
+// personName is what the token calls the person: its name claim, else their
+// email address, else "".
+func personName(claims map[string]any) string {
+	for _, c := range []string{"name", "email"} {
+		if s, _ := claims[c].(string); strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func groups(v any) []string {

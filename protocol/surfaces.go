@@ -1817,10 +1817,12 @@ type CredentialVerifyParams struct {
 }
 
 // CredentialVerifyResult is who an accepted credential names
-// (extension.VerifiedCredential): the issuer's subject, its groups, and
-// when it expires (RFC 3339, required).
+// (extension.VerifiedCredential): the issuer's subject, what the issuer
+// calls them if the credential says, its groups, and when it expires
+// (RFC 3339, required).
 type CredentialVerifyResult struct {
 	Subject   string   `json:"subject"`
+	Name      string   `json:"name,omitempty"`
 	Groups    []string `json:"groups,omitempty"`
 	ExpiresAt string   `json:"expires_at"`
 }

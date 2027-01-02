@@ -220,6 +220,7 @@ func (v *viewer) view(t extension.ActionTarget, actions, panels bool) targetView
 		}
 		var buttons map[string]wireAction
 		seen := map[string]bool{}
+		names := v.s.namesOf(v.ctx, panelPeople(got))
 		for _, p := range got {
 			if p.Validate() != nil || seen[p.ID] {
 				continue
@@ -231,7 +232,7 @@ func (v *viewer) view(t extension.ActionTarget, actions, panels bool) targetView
 					buttons[a.ID] = a
 				}
 			}
-			out.panels = append(out.panels, toPanel(name, p, buttons, runtime.ActorFrom(v.ctx)))
+			out.panels = append(out.panels, toPanel(name, p, buttons, runtime.ActorFrom(v.ctx), names))
 		}
 	}
 	if v.ctx.Err() != nil {

@@ -357,9 +357,11 @@ type EventDescribeResult struct {
 
 // EventDescription is extension.EventDescription for the Event EventID.
 type EventDescription struct {
-	EventID string      `json:"event_id"`
-	Speaker string      `json:"speaker,omitempty"`
-	Author  string      `json:"author,omitempty"`
+	EventID string `json:"event_id"`
+	Speaker string `json:"speaker,omitempty"`
+	Author  string `json:"author,omitempty"`
+	// By is the person as an Event's actor, kind:id, for the host to name.
+	By      string      `json:"by,omitempty"`
 	Summary string      `json:"summary"`
 	Text    string      `json:"text,omitempty"`
 	Links   []PanelLink `json:"links,omitempty"`
@@ -381,7 +383,7 @@ func FromDescriptions(events []domain.Event, ds map[domain.ID]extension.EventDes
 		if !ok {
 			continue
 		}
-		w := EventDescription{EventID: string(e.ID), Speaker: string(d.Speaker), Author: d.Author, Summary: d.Summary, Text: d.Text}
+		w := EventDescription{EventID: string(e.ID), Speaker: string(d.Speaker), Author: d.Author, By: d.By, Summary: d.Summary, Text: d.Text}
 		for _, l := range d.Links {
 			w.Links = append(w.Links, PanelLink{Label: l.Label, URL: l.URL})
 		}
@@ -395,7 +397,7 @@ func FromDescriptions(events []domain.Event, ds map[domain.ID]extension.EventDes
 
 // Extension is d in the public contract.
 func (d EventDescription) Extension() extension.EventDescription {
-	out := extension.EventDescription{Speaker: extension.EventSpeaker(d.Speaker), Author: d.Author, Summary: d.Summary, Text: d.Text}
+	out := extension.EventDescription{Speaker: extension.EventSpeaker(d.Speaker), Author: d.Author, By: d.By, Summary: d.Summary, Text: d.Text}
 	for _, l := range d.Links {
 		out.Links = append(out.Links, domain.Link{Label: l.Label, URL: l.URL})
 	}

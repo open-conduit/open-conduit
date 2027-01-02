@@ -423,9 +423,12 @@ export interface TestCredentialVerifier {
    * CredentialRefusal when the verifier refused it or failed, as the host
    * answers 401 either way.
    */
-  verify(
-    token: string,
-  ): Promise<{ subject: string; groups: string[]; expiresAt: Date }>;
+  verify(token: string): Promise<{
+    subject: string;
+    name?: string;
+    groups: string[];
+    expiresAt: Date;
+  }>;
 }
 
 /**
@@ -1501,6 +1504,7 @@ export class TestHost {
         }
         return {
           subject: out.subject,
+          ...(out.name ? { name: out.name } : {}),
           groups: out.groups ?? [],
           expiresAt: new Date(out.expires_at),
         };

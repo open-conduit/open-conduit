@@ -660,6 +660,8 @@ export interface CredentialCheck<C = unknown> {
 export interface VerifiedCredential {
   /** The issuer's stable ID for the person: 1 to 256 printable characters, no spaces. */
   subject: string;
+  /** What the issuer calls the person, when the credential says. Views show it in place of the subject; it decides nothing. */
+  name?: string;
   /** The groups the issuer says the person is in; the issuer's group table, which only an admin sets, maps them to a role. */
   groups?: string[];
   /** When the credential stops being valid. Required: the host stops accepting it then, even if never asked again. */
@@ -1561,6 +1563,7 @@ export class Extension {
           );
         return {
           subject: got.subject,
+          ...(got.name ? { name: got.name } : {}),
           ...(got.groups && got.groups.length > 0
             ? { groups: [...got.groups] }
             : {}),

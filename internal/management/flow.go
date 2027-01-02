@@ -654,4 +654,5 @@ func (s *Server) flowWords(ctx context.Context, f *flowFacts) {
 		}
 	}
 	wg.Wait()
+	nameAuthors(ctx, s, f.said)
 }

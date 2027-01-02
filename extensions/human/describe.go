@@ -35,12 +35,7 @@ func DescribeEvent(e domain.Event, answer func(domain.ID) (domain.Event, bool)) 
 	if !ok || src.Type != TypeAnswer || src.Data.Schema != SchemaAnswer || json.Unmarshal(src.Data.Data, &p) != nil {
 		return d, false
 	}
-	// A responder is kind:id; the owner's own credential names nobody.
-	_, id, _ := strings.Cut(p.Responder, ":")
-	if p.Responder == extension.LocalOperator.String() {
-		id = "The operator"
-	}
-	d.Author = extension.Clip(id, extension.MaxEventAuthor)
+	d.By = p.Responder
 	d.Summary = "answered the agent's question"
 	if p.Operation != "" {
 		d.Summary = extension.Clip("answered the request to use "+p.Operation, extension.MaxEventSummary)

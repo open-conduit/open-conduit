@@ -194,6 +194,7 @@ func (s *Server) verifyIssued(ctx context.Context, token string) (principal, err
 		s.verified.put(digest, v, now)
 		p := issuedPrincipal(r, v, token)
 		s.observeCredential(ctx, r, digest, p.actor(), "", "", token)
+		s.keepName(ctx, r.ID, got.Subject, got.Name)
 		return p, nil
 	}
 	return principal{}, unverified
@@ -421,7 +422,8 @@ func (s *Server) putIssuer(c *call, in *wirePutIssuerRequest) (int, *wireIssuer,
 }
 
 // deleteIssuer is DELETE /auth/issuers/{id} (admin): stop trusting an
-// issuer. Its credentials are refused from the next request on.
+// issuer. Its credentials are refused from the next request on, and the names
+// it gave its people are forgotten.
 func (s *Server) deleteIssuer(c *call) (int, *wireRemovedIssuer, error) {
 	id := c.params[0]
 	err := s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
@@ -429,6 +431,9 @@ func (s *Server) deleteIssuer(c *call) (int, *wireRemovedIssuer, error) {
 			return err
 		}
 		if err := tx.Delete(authNamespace, "issuer/"+id); err != nil {
+			return err
+		}
+		if err := forgetPeople(tx, id); err != nil {
 			return err
 		}
 		return s.auditInTx(tx, c)

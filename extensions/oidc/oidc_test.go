@@ -169,6 +169,26 @@ func TestVerifyAcceptsAnIssuersToken(t *testing.T) {
 	}
 }
 
+// A token's name claim is what the person is called, then its email; one with
+// neither is accepted all the same.
+func TestVerifyNamesThePerson(t *testing.T) {
+	f := newFixture(t)
+	for _, c := range []struct {
+		claims map[string]any
+		want   string
+	}{
+		{map[string]any{"name": "Alice Jones", "email": "alice@example.com"}, "Alice Jones"},
+		{map[string]any{"name": " ", "email": "alice@example.com"}, "alice@example.com"},
+		{map[string]any{"name": 7}, ""},
+		{nil, ""},
+	} {
+		got, err := f.verify(f.config(nil), sign(t, "RS256", "k1", f.key, f.claims(c.claims)))
+		if err != nil || got.Subject != "alice" || got.Name != c.want {
+			t.Errorf("%v: named %q as %q, %v; want %q", c.claims, got.Subject, got.Name, err, c.want)
+		}
+	}
+}
+
 // TestVerifyRefuses: every way a token can be wrong is refused as
 // unauthorized.
 func TestVerifyRefuses(t *testing.T) {

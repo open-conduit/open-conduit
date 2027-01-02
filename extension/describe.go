@@ -47,11 +47,14 @@ const (
 // EventDescription is what one Event says to a person reading a Work's
 // history. Summary is what happened in a few words that stand alone or, with
 // a Speaker, that follow who did it ("replied in the thread", "opened PR
-// #12"). Author names who, when known. Text is what they wrote, as Markdown,
+// #12"). Author names who, when known. By is for a person the host itself
+// checked, and is the Actor of the Event behind what they did (kind:id): the
+// host knows what they are called, and shows that in place of Author. Text is what they wrote, as Markdown,
 // and is untrusted. Links are where it is, or what was made.
 type EventDescription struct {
 	Speaker EventSpeaker
 	Author  string
+	By      string
 	Summary string
 	Text    string
 	Links   []domain.Link
@@ -95,6 +98,9 @@ func (d EventDescription) Validate() error {
 		return err
 	}
 	if err := line("event author", d.Author, MaxEventAuthor, false); err != nil {
+		return err
+	}
+	if err := line("event by", d.By, MaxPerson, false); err != nil {
 		return err
 	}
 	if err := text("event text", d.Text, MaxEventText, false); err != nil {

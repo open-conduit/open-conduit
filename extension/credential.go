@@ -33,6 +33,11 @@ type VerifiedCredential struct {
 	// Subject is the issuer's stable ID for the person (an OIDC sub, say):
 	// 1 to 256 printable characters, no spaces.
 	Subject string
+	// Name is what the issuer calls the person, for people to read: "" when
+	// the credential carries none. A view shows it in place of the subject.
+	// It decides nothing, and what the person does is recorded under the
+	// subject, since names change and needn't be unique.
+	Name string
 	// Groups are the groups the issuer says the person is in. The host
 	// maps them to roles through the issuer's group table, which only an
 	// admin sets; a group the table doesn't name grants nothing.

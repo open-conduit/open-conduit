@@ -260,6 +260,7 @@ test("the verifier sees the issuer's ID and config, and its answer crosses as RF
       seen = c;
       return {
         subject: "alice",
+        name: "Alice Jones",
         expiresAt: new Date("2030-03-17T13:00:00.250Z"),
       };
     },
@@ -278,6 +279,7 @@ test("the verifier sees the issuer's ID and config, and its answer crosses as RF
   });
   assert.deepEqual(out, {
     subject: "alice",
+    name: "Alice Jones",
     expires_at: "2030-03-17T13:00:00.250Z",
   });
 });

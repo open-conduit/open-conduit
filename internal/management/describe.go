@@ -75,6 +75,7 @@ func (s *Server) describeEvents(ctx context.Context, items []wireEventWith, even
 		at     []int
 	}
 	groups := map[[2]string]*group{}
+	said := map[int]extension.EventDescription{}
 	for i, a := range events {
 		w, ok := works[of(a)]
 		if !ok {
@@ -82,7 +83,7 @@ func (s *Server) describeEvents(ctx context.Context, items []wireEventWith, even
 		}
 		if d, ok := hostDescription(a.Event, w); ok {
 			if d.Validate() == nil {
-				items[i].Description = toEventDescription(d)
+				said[i] = d
 			}
 			continue
 		}
@@ -96,12 +97,10 @@ func (s *Server) describeEvents(ctx context.Context, items []wireEventWith, even
 		}
 		groups[k].events, groups[k].at = append(groups[k].events, a.Event), append(groups[k].at, i)
 	}
-	if len(groups) == 0 {
-		return nil
-	}
 	v, cancel := s.viewer(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
+	var mu sync.Mutex
 	slots := make(chan struct{}, viewWorkers)
 	for _, g := range groups {
 		wg.Add(1)
@@ -117,14 +116,20 @@ func (s *Server) describeEvents(ctx context.Context, items []wireEventWith, even
 			if !ok {
 				return
 			}
+			mu.Lock()
+			defer mu.Unlock()
 			for n, e := range g.events {
 				if d, ok := got[e.ID]; ok && d.Validate() == nil {
-					items[g.at[n]].Description = toEventDescription(d)
+					said[g.at[n]] = d
 				}
 			}
 		}()
 	}
 	wg.Wait()
+	nameAuthors(ctx, s, said)
+	for i, d := range said {
+		items[i].Description = toEventDescription(d)
+	}
 	return nil
 }
 
@@ -134,7 +139,7 @@ func (s *Server) describeEvents(ctx context.Context, items []wireEventWith, even
 func hostDescription(e domain.Event, w domain.Work) (extension.EventDescription, bool) {
 	d := extension.EventDescription{}
 	if e.Source == extension.ManualSource {
-		d.Speaker, d.Author = extension.SpeakerPerson, actorName(e.Actor)
+		d.Speaker, d.Author, d.By = extension.SpeakerPerson, actorName(""), e.Actor
 	}
 	switch {
 	case e.Type == "core.work.created":
@@ -176,16 +181,6 @@ func hostDescription(e domain.Event, w domain.Work) (extension.EventDescription,
 		return d, false
 	}
 	return d, true
-}
-
-// actorName is what an Event's Actor is called: an operator's name, and
-// for the owner's own credential, which names nobody, "The operator".
-func actorName(actor string) string {
-	_, id, ok := strings.Cut(actor, ":")
-	if !ok || id == "" || actor == extension.LocalOperator.String() {
-		return "The operator"
-	}
-	return extension.Clip(id, extension.MaxEventAuthor)
 }
 
 // taskOf is what a Work's context asks for, in the fields executors read a
