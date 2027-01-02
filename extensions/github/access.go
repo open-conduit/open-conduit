@@ -355,13 +355,19 @@ func (b *bound) accessHomes() []string {
 	return slices.Concat(own, git, rest)
 }
 
-// accessHome is the first of accessHomes.
+// accessHome is the first of accessHomes that there is a connection for.
 func (t *Tools) accessHome(b *bound) (Source, error) {
-	homes := b.accessHomes()
-	if len(homes) == 0 {
-		return Source{}, refuse("no_repository", "its access.github lists no repository")
+	err := refuse("no_repository", "its access.github lists no repository")
+	for i, repo := range b.accessHomes() {
+		src, serr := t.accessSource(b, repo)
+		if serr == nil {
+			return src, nil
+		}
+		if i == 0 {
+			err = serr
+		}
 	}
-	return t.accessSource(b, homes[0])
+	return Source{}, err
 }
 
 // accessIdentity is who the run's git commits as, and the connection that says

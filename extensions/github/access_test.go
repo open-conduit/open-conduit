@@ -40,6 +40,23 @@ func TestAccessIdentity(t *testing.T) {
 			}
 		})
 	}
+	// The same for one there is no connection for: no entry registers it, the
+	// binding names none, and the scope's entries use two.
+	l := newAccessLab(t, nil, nil, gh.OpGitCredential, gh.OpGitRead)
+	sources := slices.Clone(l.opts.Sources())
+	other := sources[0]
+	other.Settings.Namespace, other.Settings.Repo, other.Connection = "github/other", "octo/other", "github-other"
+	l.opts.Sources = func() []gh.Source { return append(slices.Clone(sources), other) }
+	l.grantLab = l.as(t, l.work)
+	start := func(access allows) (map[string]string, error) {
+		return l.tools.RunEnvironment(context.Background(), extension.RunEnvironmentRequest{Owner: extension.ResourceOwner{ScopeID: "eng", WorkID: l.work.ID, ExecutionID: "x/1"}, Binding: "coder", Operations: l.ops, Access: access.config()})
+	}
+	if out, err := start(allows{absent: {gh.OpGitRead}, repo: {gh.OpGitCredential}}); err != nil || !strings.Contains(out["GIT_AUTHOR_NAME"], "[bot]") {
+		t.Errorf("one with no connection first: %v %v", err, out)
+	}
+	if out, err := start(allows{absent: {gh.OpGitRead}}); err == nil || !strings.Contains(err.Error(), "no one GitHub connection") {
+		t.Errorf("none with a connection: %v %v", err, out)
+	}
 }
 
 // allows is a binding's access.github, by repository.
