@@ -87,3 +87,36 @@ func TestWarnsOfATeamNobodyReads(t *testing.T) {
 		t.Errorf("warned of an inherited route: %q", got)
 	}
 }
+
+// An entry does something when a route takes its issues, or an agent may read
+// and open them. A route does when its scope, or one that has it from there, has
+// an entry.
+func TestWarnsOfAnEntryOrARouteAlone(t *testing.T) {
+	scope := func(id string, entries []protocol.CheckEntry, routes ...protocol.CheckRoute) protocol.CheckScope {
+		return protocol.CheckScope{ID: id, Entries: entries, Routes: routes}
+	}
+	granted := func(s protocol.CheckScope, ops ...string) protocol.CheckScope {
+		s.Bindings = []protocol.CheckBinding{{Name: "run", Operations: ops}}
+		return s
+	}
+	eng, route, slack := reads(`"ENG"`), takes("")[0], protocol.CheckRoute{Name: "chat", Handler: "slack", Binding: "run"}
+	above, from := reads(`"ENG"`), route
+	above[0].Inherited, from.Inherited = true, true
+	for name, c := range map[string]struct {
+		scopes []protocol.CheckScope
+		want   []string
+	}{
+		"both":                                 {[]protocol.CheckScope{scope("eng", eng, route)}, nil},
+		"an entry alone":                       {[]protocol.CheckScope{granted(scope("eng", eng, slack), "slack.reply")}, []string{"scope eng entry issues reads issues, no route in the scope has the handler linear"}},
+		"an entry a thread's agent files in":   {[]protocol.CheckScope{granted(scope("eng", eng, slack), "linear.issue.create")}, nil},
+		"an entry another scope's agent reads": {[]protocol.CheckScope{scope("eng", eng), granted(scope("desk", nil, slack), "linear.issue.list")}, nil},
+		"a grant to an agent nothing starts":   {[]protocol.CheckScope{granted(scope("eng", eng), "linear.issue.create")}, []string{"scope eng entry issues"}},
+		"a route alone":                        {[]protocol.CheckScope{scope("eng", nil, route)}, []string{"scope eng route work takes Linear issues, and the scope has no linear entry"}},
+		"a route for the scopes below":         {[]protocol.CheckScope{scope("org", nil, route), scope("eng", eng, from)}, nil},
+		"both from above":                      {[]protocol.CheckScope{scope("a", above), scope("b", nil, from)}, nil},
+	} {
+		if got := warnings(t, c.scopes...); !said(got, c.want...) {
+			t.Errorf("%s: warned %q, want %q", name, got, c.want)
+		}
+	}
+}

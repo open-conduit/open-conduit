@@ -84,11 +84,39 @@ func (k Kind) ValidateRoute(data json.RawMessage) error {
 // review notes the settings of a scope's entries and routes that are valid
 // and do nothing.
 func (x *Extension) review(cfg protocol.CheckConfig, scope protocol.CheckScope, n *inproc.ConfigNotes) {
-	for _, r := range inproc.Routed(scope, x.k.Type) {
-		if !r.Inherited {
-			x.reviewMatch(scope.ID, r, Taken(x.k.Type, cfg, scope, r), n)
+	typ := x.k.Type
+	routes := inproc.Routed(scope, typ)
+	if len(routes) == 0 && !x.used(cfg) {
+		for _, e := range scope.Entries {
+			if e.Type == typ && !e.Inherited {
+				n.Add(scope.ID, "entry %s reads issues, no route in the scope has the handler %s, and no agent is granted a %s operation, so its issues start nothing; add a %s route, or remove the entry", e.Name, typ, typ, typ)
+			}
 		}
 	}
+	for _, r := range routes {
+		if r.Inherited {
+			continue
+		}
+		entries := Taken(typ, cfg, scope, r)
+		if len(entries) == 0 {
+			n.Add(scope.ID, "route %s takes %s issues, and the scope has no %s entry to read any, so it takes nothing; add a %s entry to the scope, or remove the route", r.Name, serviceName(typ), typ, typ)
+			continue
+		}
+		x.reviewMatch(scope.ID, r, entries, n)
+	}
+}
+
+// used reports whether an agent anywhere may use the tracker's operations,
+// which reach an entry that no route takes: its own scope's, or one that its
+// scope's authorization names, which the view doesn't show.
+func (x *Extension) used(cfg protocol.CheckConfig) bool {
+	return slices.ContainsFunc(cfg.Scopes, func(s protocol.CheckScope) bool {
+		return slices.ContainsFunc(Operations(x.k.Type), func(op string) bool {
+			return slices.ContainsFunc(inproc.Granted(s, op), func(b protocol.CheckBinding) bool {
+				return slices.ContainsFunc(s.Routes, func(r protocol.CheckRoute) bool { return r.Binding == b.Name })
+			})
+		})
+	})
 }
 
 // Taken are the entries of type typ whose news the scope's route r can take:
