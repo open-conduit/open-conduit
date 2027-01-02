@@ -90,12 +90,13 @@ type Fake struct {
 	Unauthorized int
 	// MeApp says the signed-in user (Agent) is an application's own.
 	MeApp bool
+	teams []string // keys
 	seq   int
 }
 
 // New starts a fake with the given teams' standard workflow states.
 func New(token string, teams ...string) *Fake {
-	f := &Fake{Token: token, Now: time.Now, Issues: map[string]*Issue{}, Labels: map[string]string{}, Webhooks: map[string]map[string]any{}, Calls: map[string]int{}}
+	f := &Fake{Token: token, Now: time.Now, Issues: map[string]*Issue{}, Labels: map[string]string{}, Webhooks: map[string]map[string]any{}, Calls: map[string]int{}, teams: teams}
 	for _, t := range teams {
 		for _, s := range []struct{ name, typ string }{{"Backlog", "backlog"}, {"Todo", "unstarted"}, {"In Progress", "started"}, {"In Review", "started"}, {"Done", "completed"}, {"Canceled", "canceled"}} {
 			f.States = append(f.States, State{ID: t + "-" + strings.ReplaceAll(strings.ToLower(s.name), " ", "-"), Name: s.name, Type: s.typ, Team: t})
@@ -126,6 +127,27 @@ func (f *Fake) HookURLs() []string {
 func (f *Fake) next(prefix string) string {
 	f.seq++
 	return fmt.Sprintf("%s-%04d", prefix, f.seq)
+}
+
+// TeamID returns the UUID of a team by key, or "" for a team it doesn't have.
+func (f *Fake) TeamID(key string) string {
+	for n, t := range f.teams {
+		if t == key {
+			return fmt.Sprintf("7ea30000-0000-4000-8000-%012d", n+1)
+		}
+	}
+	return ""
+}
+
+// teamKey returns the key of the team with this UUID. Like Linear, it takes
+// nothing else for one, a key included.
+func (f *Fake) teamKey(id string) (string, bool) {
+	for _, t := range f.teams {
+		if f.TeamID(t) == id {
+			return t, true
+		}
+	}
+	return "", false
 }
 
 // StateID returns the id of a team's state by name.
@@ -408,11 +430,9 @@ func (f *Fake) dispatch(q string, v map[string]any) (any, string) {
 	case root("issueCreate("):
 		f.Calls["issueCreate"]++
 		input, _ := v["input"].(map[string]any)
-		team := ""
-		for _, s := range f.States {
-			if "team-"+s.Team == str(input["teamId"]) {
-				team = s.Team
-			}
+		team, ok := f.teamKey(str(input["teamId"]))
+		if !ok {
+			return nil, "teamId must be a team's UUID"
 		}
 		n := 1
 		for _, i := range f.Issues {
@@ -477,8 +497,14 @@ func (f *Fake) dispatch(q string, v map[string]any) (any, string) {
 		return map[string]any{"webhookDelete": map[string]any{"success": true}}, ""
 	case root("webhookCreate("):
 		f.Calls["webhookCreate"]++
+		input, _ := v["input"].(map[string]any)
+		if all, _ := input["allPublicTeams"].(bool); !all {
+			if _, ok := f.teamKey(str(input["teamId"])); !ok {
+				return nil, "teamId must be a team's UUID"
+			}
+		}
 		id := f.next("hook")
-		f.Webhooks[id], _ = v["input"].(map[string]any)
+		f.Webhooks[id] = input
 		return map[string]any{"webhookCreate": map[string]any{"success": true, "webhook": map[string]any{"id": id}}}, ""
 	case root("webhooks("):
 		f.Calls["webhooks"]++
@@ -491,7 +517,7 @@ func (f *Fake) dispatch(q string, v map[string]any) (any, string) {
 		for _, id := range ids {
 			h := f.Webhooks[id]
 			var team any
-			if key, _ := h["teamId"].(string); key != "" {
+			if key, ok := f.teamKey(str(h["teamId"])); ok {
 				team = map[string]any{"key": key}
 			}
 			all, _ := h["allPublicTeams"].(bool)
@@ -527,7 +553,11 @@ func (f *Fake) dispatch(q string, v map[string]any) (any, string) {
 		return map[string]any{"issueLabels": map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}}}, ""
 	case root("teams("):
 		f.Calls["teams"]++
-		return map[string]any{"teams": map[string]any{"nodes": []any{map[string]any{"id": "team-" + str(v["key"])}}}}, ""
+		nodes := []any{}
+		if id := f.TeamID(str(v["key"])); id != "" {
+			nodes = append(nodes, map[string]any{"id": id})
+		}
+		return map[string]any{"teams": map[string]any{"nodes": nodes}}, ""
 	case root("comment(id"):
 		f.Calls["comment"]++
 		for _, c := range f.Comments {
