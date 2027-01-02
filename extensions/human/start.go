@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,15 +23,13 @@ import (
 // and the Work is held. Nothing waits on the request: settling it
 // (SettleStarts, from the asks task) lets the Work start once when it is
 // approved, and cancels it when it is refused or nobody answers in time.
-// Work the scope's gates don't name starts, and so does all Work in a scope
-// without a `human` entry.
+// When several entries hold the start, each one's request is asked in turn
+// (see nextStart). Work the scope's gates don't name starts, and so does all
+// Work in a scope without a `human` entry.
 func (t *Tools) StartGate(ctx context.Context, c extension.StartCall) (*extension.StartHold, error) {
-	entry, ok := t.o.Entry(c.Work.ScopeID)
-	if !ok {
-		return nil, nil
-	}
-	rule, ok := entry.Config.startGate(c.Work.Kind, c.Binding)
-	if !ok {
+	entries := t.o.Entries(c.Work.ScopeID)
+	held := entries.startHolds(c.Work.Kind, c.Binding)
+	if len(held) == 0 {
 		return nil, nil
 	}
 	now := t.o.Now()
@@ -58,25 +58,65 @@ func (t *Tools) StartGate(ctx context.Context, c extension.StartCall) (*extensio
 		if err != nil {
 			return err
 		}
-		rec = Ask{ID: startAskID(c.Work.ID, now), Scope: c.Work.ScopeID, Work: c.Work.ID, Provider: entry.Name, Gate: gate, Start: true,
-			Question: "Allow " + gate + " to start?", Options: []string{OptionApprove, OptionRefuse}, Context: startContext(c),
-			Deadline: now.Add(rule.timeout), Responders: rule.Responders, Surfaces: entry.Config.Surfaces, AskedAt: now, Sequence: seq, State: StateOpen,
-			Binding: c.Binding, Announce: true, Confirm: rule.Confirm, Wants: startWants(rule.Label, c), Fields: startFields(c)}
-		if e := rule.Escalate; e != nil {
-			rec.EscalateAt, rec.EscalateTo, rec.Deadline = rec.Deadline, e.Responders, rec.Deadline.Add(e.timeout)
+		asks := make([]Ask, 0, len(held))
+		for _, h := range held {
+			a := Ask{ID: startAskID(c.Work.ID, h.entry.Name, now), Scope: c.Work.ScopeID, Work: c.Work.ID, Provider: entries.provider(), Entry: h.entry.Name, Gate: gate, Start: true,
+				Question: "Allow " + gate + " to start?", Options: []string{OptionApprove, OptionRefuse}, Context: startContext(c),
+				Deadline: now.Add(h.rule.timeout), Responders: h.rule.Responders, Surfaces: h.entry.Config.Surfaces, AskedAt: now, Sequence: seq, State: StateOpen,
+				Binding: c.Binding, Announce: true, Confirm: h.rule.Confirm, Wants: startWants(h.rule.Label, c), Fields: startFields(c)}
+			if e := h.rule.Escalate; e != nil {
+				a.EscalateAt, a.EscalateTo, a.Deadline = a.Deadline, e.Responders, a.Deadline.Add(e.timeout)
+			}
+			asks = append(asks, a)
 		}
-		if err = putAsk(tx, rec); err != nil {
-			return err
-		}
-		if err = markLatest(tx, c.Work.ID, rec.ID); err != nil {
-			return err
-		}
-		return tx.Put(Namespace, pointer, []byte(rec.ID))
+		rec = asks[0]
+		rec.Next = asks[1:]
+		return putStart(tx, rec)
 	})
 	if err != nil || pass {
 		return nil, err
 	}
+	if n := len(rec.Next); n > 0 {
+		// The hold's reason stays as first given, and only the first
+		// request's deadline is known yet.
+		return &extension.StartHold{Reason: fmt.Sprintf("Waiting for a person's approval before %s starts: up to %d approvals, asked for one after another", gate, n+1)}, nil
+	}
 	return &extension.StartHold{Reason: "Waiting for a person's approval before " + gate + " starts (answer by " + rec.Deadline.UTC().Format(time.RFC3339) + ")"}, nil
+}
+
+// putStart records a start's approval request as the one its Work is held on.
+func putStart(tx storage.Tx, a Ask) error {
+	if err := putAsk(tx, a); err != nil {
+		return err
+	}
+	if err := markLatest(tx, a.Work, a.ID); err != nil {
+		return err
+	}
+	return tx.Put(Namespace, "start/"+string(a.Work), []byte(a.ID))
+}
+
+// nextStart is the request to ask once a is approved, if another entry still
+// holds the start. A person's approval counts for every entry that lets them
+// approve, so nobody is asked about one start twice. Its timeouts count from
+// now, when it is asked.
+func nextStart(a Ask, now time.Time, seq uint64) (Ask, bool) {
+	if a.State != StateAnswered || a.Answer == nil || a.Answer.Answer != OptionApprove {
+		return Ask{}, false
+	}
+	left := slices.DeleteFunc(slices.Clone(a.Next), func(n Ask) bool {
+		return Config{Responders: n.Responders}.allowsResponder(a.Answer.Responder)
+	})
+	if len(left) == 0 {
+		return Ask{}, false
+	}
+	next := left[0]
+	waited := now.Sub(next.AskedAt)
+	next.ID, next.AskedAt, next.Sequence, next.Deadline = startAskID(a.Work, next.Entry, now), now, seq, next.Deadline.Add(waited)
+	if !next.EscalateAt.IsZero() {
+		next.EscalateAt = next.EscalateAt.Add(waited)
+	}
+	next.Next = left[1:]
+	return next, true
 }
 
 // startGateName names what a start approval is for: "the github.issue Work".
@@ -87,8 +127,8 @@ func startGateName(kind string) string {
 	return "the " + kind + " Work"
 }
 
-func startAskID(work domain.ID, now time.Time) string {
-	h := sha256.Sum256([]byte("start\x00" + string(work) + "\x00" + now.UTC().Format(time.RFC3339Nano)))
+func startAskID(work domain.ID, entry string, now time.Time) string {
+	h := sha256.Sum256([]byte("start\x00" + string(work) + "\x00" + entry + "\x00" + now.UTC().Format(time.RFC3339Nano)))
 	return hex.EncodeToString(h[:16])
 }
 
@@ -124,10 +164,12 @@ type SettleFunc func(ctx context.Context, work domain.ID, admit bool, reason, ke
 
 // SettleStarts settles every start approval request that has been decided
 // and not yet settled: an approval lets its Work start once, and a refusal
-// or no answer by the deadline cancels it. A request whose Work has ended
-// meanwhile is marked settled without asking the host. It is idempotent:
-// each settlement's key is its request, and a failed one is retried on the
-// next pass. It returns how many it settled.
+// or no answer by the deadline cancels it. An approval of a start that
+// another entry holds too asks for that entry's instead, and the Work stays
+// held. A request whose Work has ended meanwhile is marked settled without
+// asking the host. It is idempotent: each settlement's key is its request,
+// and a failed one is retried on the next pass. It returns how many it
+// settled.
 func SettleStarts(ctx context.Context, store storage.Store, now time.Time, settle SettleFunc) (int, error) {
 	var pending []Ask
 	if err := store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
@@ -152,16 +194,41 @@ func SettleStarts(ctx context.Context, store storage.Store, now time.Time, settl
 	settled := 0
 	var errs []error
 	for _, a := range pending {
-		ended := false
+		ended, asked := false, false
 		if err := store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+			asked = false
 			w, err := tx.Work(a.Work)
 			ended = errors.Is(err, storage.ErrNotFound) || err == nil && w.State.Terminal()
-			if err != nil && !ended {
+			if ended {
+				return nil
+			}
+			if err != nil {
 				return err
 			}
-			return nil
+			seq, err := tx.LatestSequence()
+			if err != nil {
+				return err
+			}
+			next, ok := nextStart(a, now, seq)
+			if !ok {
+				return nil
+			}
+			asked = true
+			cur, err := getAsk(tx, a.ID)
+			if err != nil || !cur.SettledAt.IsZero() {
+				return err
+			}
+			cur.SettledAt = now
+			if err = putAsk(tx, cur); err != nil {
+				return err
+			}
+			return putStart(tx, next)
 		}); err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if asked {
+			settled++
 			continue
 		}
 		if !ended {

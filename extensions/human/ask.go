@@ -49,7 +49,12 @@ type Ask struct {
 	Work  domain.ID `json:"work"`
 	// Execution is the asking attempt, whose wait carries the ask.
 	Execution domain.ID `json:"execution,omitempty"`
-	Provider  string    `json:"provider"`
+	// Provider is the action provider that answers it: the scope's first
+	// entry, whichever entry asked (Entries.provider).
+	Provider string `json:"provider"`
+	// Entry is the entry whose gate an approval request is for. Empty, on
+	// one recorded before a scope could have several, it is Provider.
+	Entry string `json:"entry,omitempty"`
 	// Gate is the operation an approval request is for ("" for a question
 	// an agent asked with human.ask), and Request the call's identity (see
 	// requestHash).
@@ -66,10 +71,14 @@ type Ask struct {
 	// Work's hold. SettledAt is when it was settled.
 	Start     bool      `json:"start,omitempty"`
 	SettledAt time.Time `json:"settled_at,omitzero"`
-	Question  string    `json:"question"`
-	Options   []string  `json:"options,omitempty"`
-	Context   string    `json:"context,omitempty"`
-	Deadline  time.Time `json:"deadline,omitzero"`
+	// Next are the requests of the other entries that hold the same start,
+	// each asked once the one before it is approved (see nextStart). Their
+	// times count from AskedAt, as if asked with this one.
+	Next     []Ask     `json:"next,omitempty"`
+	Question string    `json:"question"`
+	Options  []string  `json:"options,omitempty"`
+	Context  string    `json:"context,omitempty"`
+	Deadline time.Time `json:"deadline,omitzero"`
 	// Responders and Surfaces are the entry's at the time of asking.
 	Responders []string `json:"responders"`
 	// EscalateAt is when an unanswered approval request escalates to
@@ -119,6 +128,14 @@ type Given struct {
 // Key is the ask's correlation key, which no Work owns.
 func (a Ask) Key() domain.CorrelationKey {
 	return domain.CorrelationKey{Source: Type, ExternalID: "ask/" + a.ID}
+}
+
+// entry is the entry whose gate the ask is for.
+func (a Ask) entry() string {
+	if a.Entry != "" {
+		return a.Entry
+	}
+	return a.Provider
 }
 
 // AnswerPayload is a TypeAnswer Event's data.

@@ -230,3 +230,72 @@ func TestHumanGateBindingsValidateAtLoad(t *testing.T) {
 		}
 	}
 }
+
+// TestDaemonHumanGatesOfInheritedAndOwnEntries drives the composed daemon with
+// a parent scope whose `human` entry gates github.pr.create and a child that
+// adds one gating github.pr.comment: in the child both calls wait for
+// approval, and both are answered under the inherited entry's name, the one
+// provider the host gives the scope.
+func TestDaemonHumanGatesOfInheritedAndOwnEntries(t *testing.T) {
+	fake := githubtest.New("octo/widgets", "tok")
+	defer fake.Close()
+	fake.OpenIssue("Migrate the orders table", "", githubtest.User{Login: "alice", Type: "User"}, "bug")
+	t.Setenv("OC_TEST_GITHUB_TOKEN", "tok")
+	d := newDrill(t)
+	var cfg map[string]any
+	if err := json.Unmarshal(humanDaemonConfig(fake.URL, d.root), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	// The first run opens a PR; the next makes that call again, which fails
+	// (there is no branch) once let through, and comments on one.
+	create := `os call github.pr.create --data '{"title":"t","body":"b"}' --request-id create`
+	script := `if [ ! -f ` + d.root + `/one ]; then touch ` + d.root + `/one; ` + create + ` >/dev/null; ` +
+		`elif [ ! -f ` + d.root + `/two ]; then touch ` + d.root + `/two; ` + create + `-again >/dev/null 2>&1 || true; ` +
+		`os call github.pr.comment --data '{"number":1,"body":"b"}' --request-id comment >/dev/null; ` +
+		`else os outcome completed --summary done --schema core.turn.v1 --data '{"status":"done"}' --request-id done >/dev/null; fi`
+	ops := []string{"read_context", "declare_outcome", "github.pr.create", "github.pr.comment"}
+	entry := func(name, op string) map[string]any {
+		return map[string]any{"name": name, "type": "human", "secret_names": []any{}, "config": map[string]any{"gates": []any{map[string]any{"operations": []string{op}}}}}
+	}
+	child := cfg["scopes"].([]any)[0].(map[string]any)
+	parent := map[string]any{"id": "org", "name": "Org", "authorization": child["authorization"], "bindings": []any{}, "routes": []any{},
+		"extensions": []any{entry("decisions", "github.pr.create")}, "secret_refs": map[string]any{}}
+	parent["authorization"].(map[string]any)["operations"] = ops
+	delete(child, "authorization")
+	child["parent"] = "org"
+	child["extensions"].([]any)[1] = entry("team", "github.pr.comment")
+	run := child["bindings"].([]any)[0].(map[string]any)
+	run["operations"], run["config"] = ops, map[string]any{"command": script}
+	cfg["scopes"] = []any{parent, child}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(d.config, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.start("")
+	ctx := context.Background()
+	work := func() client.Work {
+		page, err := d.c.Works(ctx, url.Values{"scope_id": {"eng"}})
+		if err != nil || len(page.Items) != 1 {
+			return client.Work{}
+		}
+		return page.Items[0]
+	}
+	for _, op := range []string{"github.pr.create", "github.pr.comment"} {
+		d.until(op+" waiting for approval", 30*time.Second, func() bool {
+			acts, _ := d.c.Actions(ctx, client.ActionTarget{WorkID: work().ID})
+			for _, a := range acts {
+				if a.Provider == "decisions" && a.Label == "Approve or refuse "+op {
+					return true
+				}
+			}
+			return false
+		})
+		if _, err := d.c.InvokeAction(ctx, client.ActionTarget{WorkID: work().ID}, "decisions", "answer", "approve", op); err != nil {
+			t.Fatalf("approve %s: %v", op, err)
+		}
+	}
+	d.until("completed once both were approved", 30*time.Second, func() bool { return work().State == "completed" })
+}

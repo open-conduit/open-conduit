@@ -21,6 +21,9 @@ func TestErase(t *testing.T) {
 	const word = "zanzibar"
 	ask := conformance.Said[Ask](word)
 	ask.ID, ask.Work, ask.State = "a1", "work", StateWithdrawn
+	next := conformance.Said[Ask](word)
+	next.Next = nil
+	ask.Next = []Ask{next}
 	other := Ask{ID: "a2", Work: "other", Question: word, State: StateWithdrawn}
 	op := Grant{Operation: "deploy", Responder: domain.OperatorActor + "olive"}
 	person := conformance.Said[Grant](word)
@@ -50,9 +53,10 @@ func TestErase(t *testing.T) {
 	}
 	// Who may answer, and where, are the config's.
 	want := []string{"ask/a2: question", "grant/other/1: ask", "grant/other/1: operation", "grant/other/1: responder", "grant/work/2: ask", "grant/work/2: operation"}
-	for _, f := range []string{"announced", "answer.event", "binding", "capability", "escalate_to", "execution", "gate", "late.event", "provider", "request", "responders", "scope", "surfaces"} {
-		want = append(want, "ask/a1: "+f)
+	for _, f := range []string{"announced", "answer.event", "binding", "capability", "entry", "escalate_to", "execution", "gate", "late.event", "provider", "request", "responders", "scope", "surfaces"} {
+		want = append(want, "ask/a1: "+f, "ask/a1: next."+f)
 	}
+	want = append(want, "ask/a1: next.id", "ask/a1: next.state", "ask/a1: next.work")
 	slices.Sort(want)
 	if got := store.Saying(word); !reflect.DeepEqual(got, want) {
 		t.Fatalf("still said:\n%q\nwant only what names something:\n%q", got, want)
