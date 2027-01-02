@@ -217,6 +217,28 @@ type EffectiveScope struct {
 	// EntryOperations are the entry operations in effect in the scope:
 	// those its effective extension entries declare, by name.
 	EntryOperations []string
+	// inherited are the entries it takes from an ancestor as they are.
+	inherited map[scopeEntry]bool
+}
+
+// EntryKind is one of a scope's named lists.
+type EntryKind string
+
+const (
+	KindBinding   EntryKind = "bindings"
+	KindRoute     EntryKind = "routes"
+	KindExtension EntryKind = "extensions"
+)
+
+type scopeEntry struct {
+	kind EntryKind
+	name string
+}
+
+// Inherited reports whether the scope takes the entry of that kind and name
+// from an ancestor as it is, rather than declaring it.
+func (e *EffectiveScope) Inherited(kind EntryKind, name string) bool {
+	return e.inherited[scopeEntry{kind, name}]
 }
 
 // Snapshot is one immutable validated generation candidate. Normalized
@@ -1594,7 +1616,7 @@ func (v *validator) snapshot() *Snapshot {
 		s.Scopes[id] = &EffectiveScope{ID: id, ParentID: domain.ID(sc.Parent), Name: sc.Name, Enabled: e.enabled,
 			Concurrency: e.concurrency, FinishingSlots: e.finishing, AdmissionLimit: e.admission, FinishFirst: e.finishFirst, Authorization: e.auth, IsolationScope: domain.ID(e.isolationScope),
 			Bindings: e.activeBindings(), Routes: e.routes.active(), Extensions: e.extensions.active(), SecretRefs: e.refs, Source: sc.Source,
-			EntryOperations: slices.Clone(e.entryOps)}
+			EntryOperations: slices.Clone(e.entryOps), inherited: e.inherited(v.index[sc.ID])}
 	}
 	s.EntryOperations = v.registeredEntryOperations(s)
 	s.Includes = v.doc.Submitted()
@@ -1704,6 +1726,27 @@ func (v *validator) registeredEntryOperations(s *Snapshot) map[string][]extensio
 			out = map[string][]extension.EntryOperation{}
 		}
 		out[d.owner] = append(out[d.owner], extension.EntryOperation{Entry: d.entry, EntryOperationDecl: d.decl, Scopes: scopes[name]})
+	}
+	return out
+}
+
+// inherited are the scope's enabled entries that another scope than the one at
+// index i declares.
+func (e *effective) inherited(i int) map[scopeEntry]bool {
+	out := map[scopeEntry]bool{}
+	from := func(kind EntryKind, name string, disabled bool, scope int) {
+		if !disabled && scope != i {
+			out[scopeEntry{kind, name}] = true
+		}
+	}
+	for name, s := range e.bindings.byName {
+		from(KindBinding, name, s.disabled, s.scope)
+	}
+	for name, s := range e.routes.byName {
+		from(KindRoute, name, s.disabled, s.scope)
+	}
+	for name, s := range e.extensions.byName {
+		from(KindExtension, name, s.disabled, s.scope)
 	}
 	return out
 }

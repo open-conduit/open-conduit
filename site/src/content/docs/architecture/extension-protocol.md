@@ -463,7 +463,10 @@ It holds:
 - each enabled scope that uses the extension (an entry of its types, a route on its handlers, a binding granted its operations, naming its connections, or on its executors or resource providers), with that scope's routes, bindings and the extension's own entries.
   Each binding has its executor, that executor's toolbelt capability, granted operations, connection, resource provider and config;
 - for a binding of one of the extension's own executors, also the binding's executor config, the secret names it selects, and in `grants` the config and secret names of a run that took each grant selecting a secret;
-- the connections of its own types those name, config only.
+- the connections of its own types those name, config only;
+- `webhooks`, whether the daemon has a webhook listener.
+
+A route on one of its handlers has its `config`, and a route, binding or entry a scope takes from its parent as it is has `inherited`, so a check can report it once.
 
 The result is `{ok, detail}` or, with `status` (`ok`, `info`, `warn`, `fail`), a full check: `status`, `code`, `detail` and `items`.
 Without `status`, `ok` gives `ok`, and its absence `warn` with `extension_check_failed`.
@@ -478,6 +481,8 @@ The `extensions` check keeps the packages' own health (started, version, protoco
 It is stopped once the document is checked.
 Each object of a package that cannot start is refused as `extension_unavailable`, and one more diagnostic with that code names the package and says why.
 Offline doctor also runs a check declared `offline`, through that same process, and only for a package an enabled scope uses.
+A check declared `config` reads nothing but the view it is given.
+`config check` runs it as well, and prints each of a `warn` result's `items` as a warning, which is how an extension says that a valid config can't do what it reads as.
 The host asks the package rather than read a schema from the manifest, because validators check more than a schema can (secret names, cross-field rules, patterns that must compile).
 
 ## Crash and reconnect

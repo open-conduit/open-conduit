@@ -61,8 +61,9 @@ func validateWith(configPath, exclude string, data []byte) ([]config.Diagnostic,
 
 // CheckConfigAt is ValidateConfigAt plus config.ModeWarnings, the
 // executors' config.BindingWarnings, the sandbox providers'
-// config.SandboxWarnings, config.GrantWarnings, config.ReferenceWarnings and
-// config.PackageWarnings from the same validation, so a config
+// config.SandboxWarnings, config.GrantWarnings, config.ReferenceWarnings,
+// config.PackageWarnings and the extensions' own Config checks
+// (extensionWarnings) from the same validation, so a config
 // check starts each installed package once. A config that doesn't validate
 // has no such warnings (its diagnostics say what is wrong).
 func CheckConfigAt(configPath string, data []byte) ([]config.Diagnostic, []string, error) {
@@ -91,14 +92,15 @@ func checkAgainstPackages(configPath, exclude string, data []byte, validate func
 // checkUnderPolicy is checkAgainstPackages under a policy already loaded,
 // for a command that was told which one (serve --policy --restore).
 func checkUnderPolicy(policy *config.Policy, configPath, exclude string, data []byte, validate func(config.Registry) (*config.Snapshot, error)) ([]config.Diagnostic, []string, error) {
-	reg := registry(map[string]extension.Executor{})
+	executors := map[string]extension.Executor{}
+	reg := registry(executors)
 	reg.Policy = policy
 	pkgs := offlineExternal(&reg, configPath, exclude, data)
 	defer pkgs.close()
 	s, err := validate(reg)
 	if err == nil {
 		sandboxes, _ := config.SandboxWarnings(s, reg)
-		return nil, slices.Concat(config.ModeWarnings(s, reg), config.BindingWarnings(s, reg), sandboxes, config.GrantWarnings(s, reg), config.ReferenceWarnings(s, reg), config.PackageWarnings(s, reg)), nil
+		return nil, slices.Concat(config.ModeWarnings(s, reg), config.BindingWarnings(s, reg), sandboxes, config.GrantWarnings(s, reg), config.ReferenceWarnings(s, reg), config.PackageWarnings(s, reg), extensionWarnings(context.Background(), s, executors, pkgs.installed)), nil
 	}
 	var invalid *config.ValidationError
 	if errors.As(err, &invalid) {

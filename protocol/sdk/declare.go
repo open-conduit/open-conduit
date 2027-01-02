@@ -456,6 +456,10 @@ type CheckOption func(*protocol.CheckDecl)
 // Deep marks a check that also runs a slower, deeper probe on doctor --deep.
 func Deep() CheckOption { return func(d *protocol.CheckDecl) { d.Deep = true } }
 
+// ReadsConfig marks a check that reads nothing but the configuration it is
+// given, so `config check` runs it too (protocol.CheckDecl.Config).
+func ReadsConfig() CheckOption { return func(d *protocol.CheckDecl) { d.Config = true } }
+
 // Check registers a doctor check and declares it. fn returns a detail line,
 // and an error when the check fails.
 func (e *Extension) Check(name string, fn func(ctx context.Context, h *Host, deep bool) (string, error), opts ...CheckOption) *Extension {

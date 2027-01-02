@@ -1041,6 +1041,13 @@ type CheckDecl struct {
 	// given and the machine (inproc.Check.Offline), so doctor also runs it
 	// with no daemon, through a package started for that alone.
 	Offline bool `json:"offline,omitempty"`
+	// Config marks a check that reads nothing but the configuration it is
+	// given (inproc.Check.Config): what the validator accepts and can't do
+	// what it says. `config check` runs it as well as doctor and shows each
+	// item of a result that warns as a warning of its own, so every item of
+	// such a result is one. A host that doesn't know it runs the check as
+	// Offline says.
+	Config bool `json:"config,omitempty"`
 }
 type SetupDecl struct {
 	Type    string `json:"type"`

@@ -780,9 +780,12 @@ type CheckResult struct {
 // read-only view of the configuration, cfg (protocol.CheckConfig, the view
 // an installed package's check.run receives). An Offline check reads
 // nothing but cfg and the machine, so doctor also runs it without a daemon.
+// A Config check is an Offline one that reads nothing but cfg, so `config
+// check` runs it too, and shows each item of a result that warns as a warning.
 type Check struct {
 	Deep    bool
 	Offline bool
+	Config  bool
 	Run     func(ctx context.Context, cfg protocol.CheckConfig) CheckResult
 }
 

@@ -137,10 +137,11 @@ type task struct {
 }
 
 // packageCheck is a doctor check a package declares: Deep runs only with
-// --deep, Offline also without a daemon.
+// --deep, Offline also without a daemon, and Config in config check as well.
 type packageCheck struct {
 	Deep    bool
 	Offline bool
+	Config  bool
 	Run     func(ctx context.Context, cfg protocol.CheckConfig) runtime.Check
 }
 
@@ -848,7 +849,7 @@ func (x *installed) Checks() []packageCheck {
 	var out []packageCheck
 	for _, c := range x.m.Provides.Checks {
 		name, deep := c.Name, c.Deep
-		out = append(out, packageCheck{Deep: deep, Offline: c.Offline, Run: func(ctx context.Context, cfg protocol.CheckConfig) runtime.Check {
+		out = append(out, packageCheck{Deep: deep, Offline: c.Offline || c.Config, Config: c.Config, Run: func(ctx context.Context, cfg protocol.CheckConfig) runtime.Check {
 			res := runtime.Check{Name: checkName(x.m.Name, name), Status: runtime.CheckOK, Code: "ok"}
 			var r protocol.CheckRunResult
 			remote, err := x.remote()

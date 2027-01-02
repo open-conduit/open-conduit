@@ -3692,6 +3692,8 @@ export const CheckDecl = t.object(
     name: t.string(),
     // Deep checks run only on doctor --deep, so they may be slow or call out.
     deep: t.optional(t.boolean()),
+    // Reads nothing but the configuration, so config check runs it too.
+    config: t.optional(t.boolean()),
   },
   open,
 );

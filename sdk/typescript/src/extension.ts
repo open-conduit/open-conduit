@@ -2100,12 +2100,22 @@ export class Extension {
     return this;
   }
 
-  /** Registers a doctor check and declares it. */
-  check(name: string, fn: CheckFn, o: { deep?: boolean } = {}): this {
+  /**
+   * Registers a doctor check and declares it. With `config` it reads nothing
+   * but `ctx.config`, so `open-conduit config check` runs it too and shows
+   * each of a `warn` result's `items` as a warning.
+   */
+  check(
+    name: string,
+    fn: CheckFn,
+    o: { deep?: boolean; config?: boolean } = {},
+  ): this {
     this.#checks.set(name, fn);
-    (this.manifest.provides.checks ??= []).push(
-      o.deep ? { name, deep: true } : { name },
-    );
+    (this.manifest.provides.checks ??= []).push({
+      name,
+      ...(o.deep ? { deep: true } : {}),
+      ...(o.config ? { config: true } : {}),
+    });
     return this;
   }
 
