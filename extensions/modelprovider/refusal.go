@@ -32,6 +32,10 @@ const (
 	NoCredit = "no_credit"
 	// Auth is a credential the provider doesn't accept.
 	Auth = "auth"
+	// NoModel is a model the provider doesn't have for this account. Only an
+	// executor that is told so by name reports it: Classify can't tell one from
+	// another thing not found.
+	NoModel = "model_unavailable"
 	// Blocked is a request the sandbox's or the container's own proxy refused,
 	// so the provider never saw it or the credential.
 	Blocked = "endpoint_blocked"
@@ -80,12 +84,12 @@ func Classify(status int, code, detail string) string {
 }
 
 // Permanent reports a refusal only a person can fix, so retries are not
-// spent on it: the credential, an address the sandbox's proxy won't connect
+// spent on it: the credential, a model it doesn't have, an address the sandbox's proxy won't connect
 // to, or an account out of credit. A quota refused as a 429 is the exception,
 // since some providers word a per-minute quota that way, unless the provider's
 // code says it is a spend cap. status and code are those Classify was given.
 func Permanent(reason string, status int, code string) bool {
-	return reason == Auth || reason == Blocked ||
+	return reason == Auth || reason == NoModel || reason == Blocked ||
 		reason == NoCredit && (status != http.StatusTooManyRequests || slices.Contains(spendCaps, code))
 }
 

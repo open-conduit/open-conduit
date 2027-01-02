@@ -156,7 +156,7 @@ The container config is exactly what runs get:
 
 Paths start with `/`, `~/` or a placeholder: `{workspace}` for the workspace, or `{run}` for the run's own directory, which is always writable.
 
-Claude Code needs `api.anthropic.com`, and git needs `github.com`. Add the package registries your project installs from. Keep the list short: the gateway doesn't inspect TLS, so an allowed host can receive anything the container can read.
+Claude Code needs `api.anthropic.com`, or its cloud's own host if the binding uses one (`bedrock-runtime.<region>.amazonaws.com` for Amazon Bedrock, `<region>-aiplatform.googleapis.com` for Vertex AI), and git needs `github.com`. Add the package registries your project installs from. Keep the list short: the gateway doesn't inspect TLS, so an allowed host can receive anything the container can read.
 
 A binding declares `sandbox` or `container`, never both. `config check` refuses a binding that declares both.
 

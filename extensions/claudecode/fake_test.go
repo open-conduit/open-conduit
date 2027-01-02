@@ -120,6 +120,12 @@ case "$mode" in
     exit 1 ;;
   blocked) refuse 403 unknown 'API Error: 403 Connection to models.test blocked: resolved to a loopback address' ;;
   badkey) refuse 401 authentication_failed 'Invalid API key · Fix external API key' ;;
+  # What claude 2.1.311 and 2.1.358 made of Bedrock's and Vertex AI's refusals,
+  # served by a stand-in for each, and of AWS credentials they couldn't load.
+  clouddenied) refuse 403 authentication_failed 'AWS authentication failed · API Error: 403 User: arn:aws:sts::111122223333:assumed-role/agent/x is not authorized to perform: bedrock:InvokeModelWithResponseStream' ;;
+  cloudnomodel) refuse 400 model_not_found 'API Error (us.anthropic.claude-x): 400 The provided model identifier is invalid.' ;;
+  cloudnotfound) refuse 404 model_not_found 'The model claude-x is not available on your vertex deployment.' ;;
+  cloudnocreds) refuse null cloud_credential_error 'API Error: Could not load AWS credentials · Could not load credentials from any providers.' ;;
   finished|done) state=$mode ;;
   *) state=review ;;
 esac

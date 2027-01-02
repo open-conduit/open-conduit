@@ -54,7 +54,7 @@ const planTokenEnv = "CLAUDE_CODE_OAUTH_TOKEN"
 
 // cloudEnvs switch claude to a cloud provider's credentials, which are the
 // cloud's to verify.
-var cloudEnvs = map[string]string{"CLAUDE_CODE_USE_BEDROCK": "Amazon Bedrock", "CLAUDE_CODE_USE_VERTEX": "Google Vertex AI", "CLAUDE_CODE_USE_FOUNDRY": "Microsoft Foundry"}
+var cloudEnvs = map[string]string{bedrockEnv: "Amazon Bedrock", mantleEnv: "Amazon Bedrock", vertexEnv: "Google Vertex AI", "CLAUDE_CODE_USE_FOUNDRY": "Microsoft Foundry"}
 
 // authCheck is claude-code-auth, run only when doctor resolves secrets: for
 // each claude-code binding, one free authenticated request with the
@@ -161,10 +161,8 @@ func (x *Extension) credential(ctx context.Context, scope domain.ID, b protocol.
 	if err := c.bindingVars(vars, secrets); err != nil {
 		return credNotConfigured, "a selected secret maps to a reserved variable"
 	}
-	for _, name := range sortedKeys(cloudEnvs) {
-		if v := vars[name]; v != "" && v != "0" && !strings.EqualFold(v, "false") {
-			return credNotChecked, cloudEnvs[name] + " credentials are the cloud's to verify"
-		}
+	if name := cloudOf(vars); name != "" {
+		return credNotChecked, cloudEnvs[name] + " credentials are the cloud's to verify"
 	}
 	base := strings.TrimRight(vars[endpointEnv], "/")
 	if base == "" {

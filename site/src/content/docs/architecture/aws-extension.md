@@ -49,6 +49,7 @@ The entry names the accounts and the roles:
 | `roles[].duration` | From `15m` (the default) to `12h`. STS refuses more than the role's own maximum session duration. |
 | `roles[].tag_session` | Also sends the scope, binding, Work and execution as session tags (`open-conduit:scope`, `open-conduit:binding`, `open-conduit:work`, `open-conduit:execution`). The trust policy must allow `sts:TagSession`. |
 | `roles[].external_id` | Sent as `ExternalId`, when the trust policy asks for one. |
+| `roles[].models` | Claude models on Amazon Bedrock that the role must be able to call in the connection's region, each an ID or an inference profile's ID or ARN. [Doctor](#doctor) tries them; a run isn't limited to them. |
 
 The scope's `authorization.connections` must grant the connection, and each binding that uses a role must be granted `aws.credentials`.
 An entry takes no secrets of its own.
@@ -212,7 +213,11 @@ The Work's run history shows each call as made, gated or refused.
 
 - `aws` checks that each entry's base identity is valid, and names its ARN.
 - `aws-roles` checks that it can assume each role.
-  It is a deep check, so it needs `doctor --deep`.
+- `aws-models` calls each model a role lists in `models`, as that role.
+  It is the only check that costs anything: one word in and one token out for each model.
+  No free request proves the role's permission, the account's access and the region together.
+
+`aws-roles` and `aws-models` run only with `doctor --check-secrets`.
 
 ## Backup destination
 

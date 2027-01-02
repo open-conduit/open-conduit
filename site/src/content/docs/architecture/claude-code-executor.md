@@ -83,7 +83,7 @@ What it means for a kind of Work, such as that `building` follows a push, belong
 | `building`, `review`, `help`, `done` | handoff (completed for a run-once kind of Work) | ready for the next input |
 | The agent called `wait` | waiting | parked; the wake resumes the session |
 | An error, no result, an interrupt or a brief rate limit (`rate_limit`) | failed | the retry policy applies |
-| No credit or a spend limit reached (`no_credit`), a refused key or login (`auth`), or a model address the sandbox's proxy blocked (`endpoint_blocked`) | failed for good | no retry, because a person has to fix it |
+| No credit or a spend limit reached (`no_credit`), a refused key, login or cloud permission (`auth`), a model the cloud doesn't offer the account (`model_unavailable`), or a model address the sandbox's proxy blocked (`endpoint_blocked`) | failed for good | no retry, because a person has to fix it |
 | A usage limit (`usage_limit`) | failed, spending no retry | [held until the limit lifts](../execution-scheduling/#usage-limits), then resumed in the same session |
 | The provider didn't answer: a connection that failed or was cut off, a `408` or a `5xx` (`provider_unavailable`) | failed, spending no retry | [held until it answers](../execution-scheduling/#outages), then resumed in the same session |
 
@@ -212,14 +212,19 @@ A binding with both a resource and a `dir` fails as `invalid_config`, which isn'
 **In a process sandbox.**
 A [sandboxed](../sandboxes/#executors) claude needs a config directory of its own: set `CLAUDE_CONFIG_DIR` in the binding's `env` and grant it.
 The operator's own is denied, because a hook, MCP server or plugin the agent left there would run outside the sandbox.
-The policy must also grant the workspace and the model's API host, which is `api.anthropic.com` or the `provider`'s.
+The policy must also grant the workspace and the model's API host, which is `api.anthropic.com`, the `provider`'s or the cloud's.
+
+- On Bedrock that is `bedrock-runtime.<AWS_REGION>.amazonaws.com`, and on Vertex AI `<CLOUD_ML_REGION>-aiplatform.googleapis.com` (`aiplatform.googleapis.com` for `global`), or the host of `ANTHROPIC_BEDROCK_BASE_URL` or `ANTHROPIC_VERTEX_BASE_URL`.
+- When the binding's variables don't say which, as when only the AWS profile names the region, none is asked for.
+- A grant that lists `api.anthropic.com` for a cloud binding, which was asked for before, still launches.
+
 A refusal is `sandbox_denied` or `sandbox_unavailable`, with nothing run.
 
 **In a container.**
 claude's config lives in the Work's own home, so the session resumes in the next container and [on another host](../sandboxes/#the-works-home).
 Credentials are passed as the launch's secrets, which the provider keeps out of the container's environment.
 That covers the sign-in, every selected secret and any variable named like one (`*_TOKEN`, `*_API_KEY`, `*_SECRET`, `*_PASSWORD`).
-A grant without the model's API host is refused by `config check` as `container_grant`.
+A grant without the model's API host is refused by `config check` as `container_grant`, or at launch as `sandbox_denied` for a binding on a cloud.
 See [Claude Code in a container](../sandboxes/#claude-code-in-a-container).
 
 **Environment.**

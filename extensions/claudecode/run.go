@@ -523,7 +523,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	// the operator's claude config; with /tmp out of reach its temporary
 	// files go in the segment's own directory.
 	// A container binding needs the same, its config being the Work's home.
-	needs := extension.SandboxNeeds{Write: []string{workdir, configDir}, Read: []string{filepath.Join(dir, "mcp.json")}, Deny: operatorClaude(operator), Hosts: []string{cfg.apiHost()}}
+	needs := extension.SandboxNeeds{Write: []string{workdir, configDir}, Read: []string{filepath.Join(dir, "mcp.json")}, Deny: operatorClaude(operator)}
 	if cfg.PluginDir != "" {
 		needs.Read = append(needs.Read, cfg.PluginDir)
 	}
@@ -560,6 +560,10 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		env = withToolbelt(env, e.toolbeltDir(r), r.Context.ToolbeltEndpoint, tokenFile(r, dir))
 	}
 	var plan extension.SandboxPlan
+	vars := e.hostVars(cfg, r.Context.HostEnv)
+	if err = cfg.bindingVars(vars, r.Context.Secrets); err != nil {
+		return e.preset(ctx, rn, cfg.StatusSchema, "invalid_config", "invalid claude code binding config")
+	}
 	if contained {
 		// A run in a container may outlive this host: the turn and
 		// workspace it settles from go with its recovery metadata, in the
@@ -579,10 +583,14 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 			// moves to its forward, and the token file's path.
 			env = append(env, "OS_ENDPOINT="+r.Context.ToolbeltEndpoint, "OS_TOKEN_FILE="+tokenFile(r, dir))
 		}
-		if plan, err = r.Context.Container.Launch(ctx, needs, extension.SandboxLaunch{Argv: argv, Dir: workdir, Env: env, RunDir: dir, Secrets: secrets}); err != nil {
+		if plan, err = cfg.launchConfined(vars, needs, func(n extension.SandboxNeeds) (extension.SandboxPlan, error) {
+			return r.Context.Container.Launch(ctx, n, extension.SandboxLaunch{Argv: argv, Dir: workdir, Env: env, RunDir: dir, Secrets: secrets})
+		}); err != nil {
 			return e.preset(ctx, rn, cfg.StatusSchema, extension.ContainerReason(err), err.Error())
 		}
-	} else if plan, err = extension.WrapLaunch(ctx, r.Context.Sandbox, needs, extension.SandboxLaunch{Argv: argv, Dir: workdir, Env: env, WrapperEnv: wrapperEnv, RunDir: dir}); err != nil {
+	} else if plan, err = cfg.launchConfined(vars, needs, func(n extension.SandboxNeeds) (extension.SandboxPlan, error) {
+		return extension.WrapLaunch(ctx, r.Context.Sandbox, n, extension.SandboxLaunch{Argv: argv, Dir: workdir, Env: env, WrapperEnv: wrapperEnv, RunDir: dir})
+	}); err != nil {
 		return e.preset(ctx, rn, cfg.StatusSchema, extension.SandboxReason(err), err.Error())
 	}
 	argv, env = plan.Argv, plan.Env
@@ -1515,7 +1523,7 @@ func mapOutcome(p parsed, f *resultFields) (domain.Outcome, *extension.RetryHint
 		} else if p.Refusal != "" {
 			f.Reason, f.Detail = p.Refusal, truncate(modelprovider.Redact(p.Error), 1000)
 			var summary string
-			summary, f.Remedy = modelprovider.Explain(p.Refusal, p.Error, "Set the key or token the binding gives claude again, or sign claude in again")
+			summary, f.Remedy = explain(p.Refusal, p.Error, p.Cloud)
 			return domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary}, nil
 		}
 		return domain.Outcome{Kind: domain.OutcomeFailed, Summary: truncate(p.Error, 300)}, hint
@@ -1714,6 +1722,7 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 	now := e.o.Now().UTC()
 	stdout, stderr := readText(filepath.Join(rn.records, "out.jsonl")), readText(filepath.Join(rn.records, "err.log"))
 	p := parse(stdout, stderr, f.ExitCode, turn.Structured, now)
+	p.askedCloud(turn.Service, stdout)
 	if stopped {
 		p.OK, p.Status, p.Limited, p.Refusal, p.Permanent, p.Error = false, nil, false, "", false, "claude turn "+stop.Reason
 		var proc processRecord

@@ -1,7 +1,8 @@
 // Package awstest is a fake AWS Security Token Service and Secrets Manager
 // for tests and certification, so neither needs an AWS account. It checks
 // each request's Signature Version 4 against the key pairs it knows,
-// answers sts:GetCallerIdentity, sts:AssumeRole and (unsigned)
+// answers Amazon Bedrock's InvokeModelWithResponseStream for the models it is
+// given, sts:GetCallerIdentity, sts:AssumeRole and (unsigned)
 // sts:AssumeRoleWithWebIdentity in STS's XML and
 // Secrets Manager's GetSecretValue, DescribeSecret, CreateSecret,
 // PutSecretValue, DeleteSecret and RestoreSecret in its JSON, and records each AssumeRole
@@ -51,6 +52,8 @@ type Server struct {
 	untagged map[string]bool   // roles whose trust policy denies sts:TagSession
 	web      map[string]string // the role each web identity token may assume
 	assumed  []Assumed
+	models   map[string]refusal           // what calling each Bedrock model answers
+	called   []string                     // each Bedrock model called, in order
 	secrets  map[string]string            // SecretString by secret ID
 	denied   map[string]bool              // secret IDs the keys may not read or write
 	deleting map[string]bool              // secret IDs scheduled for deletion
@@ -82,13 +85,70 @@ type Server struct {
 	InvalidRequest func(target, id string) bool
 }
 
+// refusal is an error answer; a zero status is none.
+type refusal struct {
+	status int
+	code   string
+}
+
+// AddModel lets an assumed role call a Bedrock model, or has each call of it
+// refused with status and code when status isn't 0. Any other model is a
+// ValidationException, as an ID Bedrock doesn't know is.
+func (s *Server) AddModel(id string, status int, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.models[id] = refusal{status, code}
+}
+
+// ModelsCalled is each Bedrock model called, in order.
+func (s *Server) ModelsCalled() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.called...)
+}
+
+// model answers a Bedrock InvokeModelWithResponseStream.
+func (s *Server) model(w http.ResponseWriter, r *http.Request, k key, body []byte) {
+	fail := func(f refusal) {
+		w.Header().Set("X-Amzn-Errortype", f.code+":http://internal.amazon.com/coral/com.amazon.bedrock/")
+		w.WriteHeader(f.status)
+		// AWS's message names who asked, which is what must not be passed on.
+		_, _ = io.WriteString(w, `{"message":"User: `+k.arn+` is not authorized to perform: bedrock:InvokeModelWithResponseStream"}`)
+	}
+	id, ok := strings.CutPrefix(r.URL.Path, "/model/")
+	id, stream := strings.CutSuffix(id, "/invoke-with-response-stream")
+	var in struct {
+		Version  string            `json:"anthropic_version"`
+		Max      int               `json:"max_tokens"`
+		Messages []json.RawMessage `json:"messages"`
+	}
+	if !ok || !stream || json.Unmarshal(body, &in) != nil || in.Version != "bedrock-2023-05-31" || in.Max < 1 || len(in.Messages) == 0 {
+		fail(refusal{400, "ValidationException"})
+		return
+	}
+	s.mu.Lock()
+	s.called = append(s.called, id)
+	f, known := s.models[id]
+	s.mu.Unlock()
+	switch {
+	case !strings.Contains(k.arn, ":assumed-role/"):
+		fail(refusal{403, "AccessDeniedException"})
+	case !known:
+		fail(refusal{400, "ValidationException"})
+	case f.status != 0:
+		fail(f)
+	default:
+		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+	}
+}
+
 type key struct {
 	secret, account, arn string
 }
 
 // New starts a fake for region.
 func New(region string) *Server {
-	s := &Server{Region: region, Now: time.Now, keys: map[string]key{}, roles: map[string]bool{}, untagged: map[string]bool{}, web: map[string]string{}, secrets: map[string]string{}, denied: map[string]bool{}, deleting: map[string]bool{}, kms: map[string]string{}, tags: map[string]map[string]string{}, objects: map[string][]byte{}, modified: map[string]time.Time{}, uploads: map[string]map[int][]byte{}, started: map[string]upload{}}
+	s := &Server{Region: region, Now: time.Now, keys: map[string]key{}, roles: map[string]bool{}, models: map[string]refusal{}, untagged: map[string]bool{}, web: map[string]string{}, secrets: map[string]string{}, denied: map[string]bool{}, deleting: map[string]bool{}, kms: map[string]string{}, tags: map[string]map[string]string{}, objects: map[string][]byte{}, modified: map[string]time.Time{}, uploads: map[string]map[int][]byte{}, started: map[string]upload{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -148,7 +208,7 @@ func (s *Server) Assumed() []Assumed {
 	return append([]Assumed(nil), s.assumed...)
 }
 
-var credentialRE = regexp.MustCompile(`^AWS4-HMAC-SHA256 Credential=([^/]+)/(\d{8})/([^/]+)/(sts|secretsmanager|s3)/aws4_request, SignedHeaders=([^,]+), Signature=([0-9a-f]{64})$`)
+var credentialRE = regexp.MustCompile(`^AWS4-HMAC-SHA256 Credential=([^/]+)/(\d{8})/([^/]+)/(sts|secretsmanager|s3|bedrock)/aws4_request, SignedHeaders=([^,]+), Signature=([0-9a-f]{64})$`)
 
 func (s *Server) fail(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Content-Type", "text/xml")
@@ -268,6 +328,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.s3(w, r, body)
+		return
+	}
+	if m[4] == "bedrock" {
+		s.model(w, r, k, body)
 		return
 	}
 	form, err := url.ParseQuery(string(body))

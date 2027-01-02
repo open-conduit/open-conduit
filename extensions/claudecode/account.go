@@ -75,7 +75,7 @@ func (e *Executor) Account(_ context.Context, r extension.AccountRequest) (exten
 // when none does.
 func cloudOf(vars map[string]string) string {
 	for _, name := range sortedKeys(cloudEnvs) {
-		if v := vars[name]; v != "" && v != "0" && !strings.EqualFold(v, "false") {
+		if switchedOn(vars[name]) {
 			return name
 		}
 	}

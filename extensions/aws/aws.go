@@ -133,7 +133,7 @@ func Build(o Options) *sdk.Extension {
 	}}}
 	ext.Manifest.Provides.Extensions = []protocol.ExtensionDecl{{Type: Name, Fields: []protocol.FieldDecl{
 		{Name: "accounts", Help: "the 12-digit AWS account IDs a role may be in; a role in any other account is refused, at validation and at the call", Required: true},
-		{Name: "roles", Help: `[{"name": "read", "arn": "arn:aws:iam::111122223333:role/agent-read", "for_bindings": ["helper"], "duration": "15m", "tag_session": false, "external_id": ""}]: the roles a run may get credentials for, each only for the bindings it names; duration from 15m (the default) to 12h; tag_session sends the scope, binding and Work as session tags, which the role's trust policy must allow (sts:TagSession)`, Required: true},
+		{Name: "roles", Help: `[{"name": "read", "arn": "arn:aws:iam::111122223333:role/agent-read", "for_bindings": ["helper"]}]: the roles a run may get credentials for, each only for the bindings it names. Optional: duration, 15m (default) to 12h; tag_session, sends scope, binding and Work as session tags (needs sts:TagSession); external_id; models, the Bedrock models doctor --check-secrets calls once each`, Required: true},
 	}}}
 	ext.Manifest.Provides.RunEnvironment = true
 	ext.Manifest.Provides.SecretSchemes = []protocol.SecretSchemeDecl{{Scheme: SecretScheme, Summary: "an AWS Secrets Manager secret's name or ARN, with #key for one field of a JSON secret, read with the daemon's own AWS identity", Writable: true}}
@@ -152,6 +152,7 @@ func Build(o Options) *sdk.Extension {
 	tools{st}.register(ext)
 	ext.Check(Name, st.check)
 	ext.Check(Name+"-roles", st.checkRoles, sdk.Deep())
+	ext.Check(Name+"-models", st.checkModels, sdk.Deep())
 	ext.Validate = func(_ context.Context, p protocol.ValidateParams) error {
 		switch p.Kind {
 		case protocol.ValidateConnection:
@@ -325,32 +326,39 @@ func (st *state) check(ctx context.Context, _ *sdk.Host, _ bool) (string, error)
 	for _, e := range entries {
 		id, err := e.sts.CallerIdentity(ctx)
 		if err != nil {
-			return "", fmt.Errorf("%s: the base identity of connection %s can't be used: %s", e.name, e.connection, describe(err))
+			return failed(fmt.Sprintf("%s: the base identity of connection %s can't be used: %s", e.name, e.connection, describe(err)))
 		}
 		items = append(items, fmt.Sprintf("%s: base identity %s, %d roles", e.name, id.ARN, len(e.settings.Roles)))
 	}
 	return strings.Join(items, "; "), nil
 }
 
+// failed is a check's failure with why: doctor shows a check's detail, never
+// its error.
+func failed(why string) (string, error) { return why, errors.New(why) }
+
+// doctorSession is the session name CloudTrail records doctor's calls under.
+const doctorSession = "open-conduit-doctor"
+
 // checkRoles is the deep doctor check: the base identity can assume each
 // role, for the shortest session STS issues.
 func (st *state) checkRoles(ctx context.Context, _ *sdk.Host, deep bool) (string, error) {
 	if !deep {
-		return "run doctor --deep to assume each role", nil
+		return "run doctor --check-secrets to assume each role", nil
 	}
-	var items, failed []string
+	var items, refused []string
 	for _, e := range st.list() {
 		for _, r := range e.settings.Roles {
-			_, err := e.sts.AssumeRole(ctx, AssumeRequest{RoleARN: r.ARN, SessionName: "open-conduit-doctor", Duration: MinDuration, ExternalID: r.ExternalID})
+			_, err := e.sts.AssumeRole(ctx, AssumeRequest{RoleARN: r.ARN, SessionName: doctorSession, Duration: MinDuration, ExternalID: r.ExternalID})
 			if err != nil {
-				failed = append(failed, fmt.Sprintf("%s role %s: %s", e.name, r.Name, describe(err)))
+				refused = append(refused, fmt.Sprintf("%s role %s: %s", e.name, r.Name, describe(err)))
 				continue
 			}
 			items = append(items, e.name+" "+r.Name)
 		}
 	}
-	if len(failed) > 0 {
-		return "", fmt.Errorf("%s", strings.Join(failed, "; "))
+	if len(refused) > 0 {
+		return failed(strings.Join(refused, "; "))
 	}
 	if len(items) == 0 {
 		return "no AWS roles are configured", nil

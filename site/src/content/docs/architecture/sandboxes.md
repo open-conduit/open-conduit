@@ -277,7 +277,7 @@ Sandboxed bindings, which the check lists, run nothing until a failure is fixed.
 
 - **Shell** needs its workspace, its outputs and inbox directories, its input file, its token directory and its toolbelt socket.
   The `os` toolbelt binary runs inside the sandbox.
-- **Claude Code** needs its workspace, its own config directory, its MCP config, the playbooks, its token directory and toolbelt socket, and `api.anthropic.com`.
+- **Claude Code** needs its workspace, its own config directory, its MCP config, the playbooks, its token directory and toolbelt socket, and `api.anthropic.com`, its provider's host or its [cloud's](../claude-code-executor/#workspace-and-environment).
   The policy must grant the config directory and the hosts the work needs (GitHub, a package registry).
   Its temporary files go in the segment's own directory, while srt keeps `/tmp` for its own sockets, whose paths would otherwise pass the platform's limit.
 - **Claude Code's config directory is the binding's own.**
@@ -440,6 +440,7 @@ The rules are B09's:
 - **Checked at load too.**
   An executor can say what every confined launch of a binding needs.
   Claude Code, Codex and Antigravity say they write `{workspace}` and reach their model's API host, the one the binding names when it names one.
+  For a Claude Code binding on Bedrock, Vertex AI or Foundry, the host is checked only at launch.
   Config check refuses a grant that could never satisfy them as `container_grant`, at `network/allow`, `write` or `read`, for the binding's config alone and with each grant applied.
   Such a binding therefore fails `config validate` and `config apply` (and the setup assistant's proposal) rather than every run.
   Only what the config shows is checked: a `{workspace}` need beside an absolute `write` entry, which might hold the workspace, waits for the launch, and an executor that says nothing is checked only at launch.

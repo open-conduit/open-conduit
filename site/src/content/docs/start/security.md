@@ -90,7 +90,7 @@ The daemon connects out to:
 - GitHub, when the web view checks for a newer release, and Sigstore as well when you install one;
 - the project's analytics, with [anonymous usage counts](../../reference/telemetry/) that never include code, prompts, names or secrets. One setting turns them off.
 
-Agents connect to their model provider and send it the text and files they work on. What the provider keeps is set by your agreement with it. To keep that traffic in your own cloud, use [Amazon Bedrock or Vertex AI](../../guides/headless/#claude-code-on-bedrock-or-vertex-ai), or [a model you host](../../guides/third-party-models/).
+Agents connect to their model provider and send it the text and files they work on. What the provider keeps is set by your agreement with it. To keep that traffic in your own cloud, use [Amazon Bedrock](../../guides/bedrock/) or [Vertex AI](../../guides/headless/#claude-code-on-bedrock-or-vertex-ai), or [a model you host](../../guides/third-party-models/).
 
 ## What is stored, and for how long
 

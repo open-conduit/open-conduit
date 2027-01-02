@@ -542,13 +542,20 @@ func (e *Executor) SessionPaths() []string { return []string{"projects"} }
 
 // LaunchNeeds is what every confined launch of a binding config needs
 // (extension.LaunchNeeder): to write its working directory and to reach its
-// model's API; none for a config the executor refuses.
+// model's API; none for a config the executor refuses. A cloud's host is left to
+// the launch, which still accepts a grant that lists what was asked for before
+// it (launchConfined) and validation would refuse.
 func (e *Executor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
 	c, err := ParseConfig(raw)
 	if err != nil {
 		return extension.SandboxNeeds{}
 	}
-	return extension.SandboxNeeds{Write: []string{"{workspace}"}, Hosts: []string{c.apiHost()}}
+	needs := extension.SandboxNeeds{Write: []string{"{workspace}"}}
+	vars := map[string]string{}
+	if c.bindingVars(vars, nil) == nil && cloudOf(vars) == "" {
+		needs.Hosts = []string{c.apiHost()}
+	}
+	return needs
 }
 
 // VersionProbe is `<binary> --version` with the PATH a container launch
