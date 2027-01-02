@@ -126,7 +126,7 @@ func TestNoOfflineCommandHasATimeLimit(t *testing.T) {
 					ExportConfig: func(ctx context.Context, _ string, _ StoreLocation) (StoredConfig, error) {
 						return StoredConfig{}, check(ctx)
 					},
-					ApplyConfig: func(ctx context.Context, _ string, _ StoreLocation, _ []byte, _ OfflineApply, _ func([]client.EndedWork)) (OfflineApplied, error) {
+					ApplyConfig: func(ctx context.Context, _ string, _ StoreLocation, _ []byte, _ OfflineApply, _ func(MovedWork)) (OfflineApplied, error) {
 						return OfflineApplied{}, check(ctx)
 					},
 					LastStop:        func(ctx context.Context, _ string) (LastStop, error) { return stop(ctx) },

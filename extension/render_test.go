@@ -40,6 +40,7 @@ func TestRenderEventAsksItsOwner(t *testing.T) {
 func TestRenderHostNotes(t *testing.T) {
 	for want, e := range map[string]domain.Event{
 		"Your resource `db` is ready":                        {Type: domain.TypeResourceSettled, Data: domain.Payload{Schema: domain.SchemaResourceSettled, Data: []byte(`{"resource":"db","access":"connect","state":"ready"}`)}},
+		"You won't hear about `pr/7` any more":               {Type: domain.TypeSourceUnheard, Source: domain.LineageSource, Data: domain.Payload{Schema: domain.SchemaSourceUnheard, Data: []byte(`{"source":"github/w","items":["pr/7"],"reason":"It moved."}`)}},
 		"An event didn't reach you: `core.work.child.ended`": {Type: domain.TypeInputFailed, Source: domain.LineageSource, Data: domain.Payload{Schema: domain.SchemaInputFailed, Data: []byte(`{"type":"core.work.child.ended","sequence":12,"reason":"handler_failed"}`)}},
 	} {
 		if got := general(e); !strings.Contains(got, want) || strings.Contains(got, "{") {

@@ -186,8 +186,8 @@ type RestoreOptions struct {
 	// packages it is checked against are those beside it.
 	StartConfig string
 	// Ending, when set, is told before StartConfig is published of the
-	// unfinished Work the daemon will end when it starts on it, if any.
-	Ending func([]client.EndedWork)
+	// unfinished Work that the daemon starting on it affects, if any.
+	Ending func(MovedWork)
 	// TakeOverStorage replaces another installation's claim on a named
 	// artifact location or event archive (--take-over-storage) rather
 	// than refusing the restore. That installation, if it still runs, is
@@ -351,12 +351,19 @@ type StateOps struct {
 	// ExportConfig reads the stored config generation, and ApplyConfig
 	// publishes a document over it, with no daemon serving the state. Each
 	// takes the store from at when it names a location, else from stateDir.
-	// ending is told before the publish of the unfinished Work it ends, if any.
+	// ending is told before the publish of the unfinished Work it affects, if any.
 	ExportConfig func(ctx context.Context, stateDir string, at StoreLocation) (StoredConfig, error)
-	ApplyConfig  func(ctx context.Context, stateDir string, at StoreLocation, data []byte, o OfflineApply, ending func([]client.EndedWork)) (OfflineApplied, error)
+	ApplyConfig  func(ctx context.Context, stateDir string, at StoreLocation, data []byte, o OfflineApply, ending func(MovedWork)) (OfflineApplied, error)
 	// EndsWork lists the unfinished Work that applying the config file data at
-	// configPath would end, with no daemon serving the state in stateDir.
-	EndsWork func(ctx context.Context, stateDir, configPath string, data []byte) ([]client.EndedWork, error)
+	// configPath would affect, with no daemon serving the state in stateDir.
+	EndsWork func(ctx context.Context, stateDir, configPath string, data []byte) (MovedWork, error)
+}
+
+// MovedWork is the unfinished Work that a config affects by moving an entry to
+// another scope: what it ends, and what goes on without news it follows.
+type MovedWork struct {
+	Ends    []client.EndedWork
+	Unheard []client.UnheardWork
 }
 
 // StoredConfig is the stored config generation as a document to edit.
@@ -523,8 +530,8 @@ func (o *operator) backup(args []string) int {
 }
 
 // startEnds prints the unfinished Work that starting on a restore's start config
-// ends.
-func (o *operator) startEnds(works []client.EndedWork) { o.sayEnds("Starting on this config", works) }
+// affects.
+func (o *operator) startEnds(works MovedWork) { o.sayEnds("Starting on this config", works) }
 
 // splitKeys reads a comma-separated --trust-key.
 func splitKeys(text string) []string {

@@ -1352,21 +1352,21 @@ func (s *Server) validateConfig(c *call, in *wireValidateConfigRequest) (int, *w
 	if err != nil {
 		return 0, nil, err
 	}
-	ends, err := s.endsWork(c, snapshot)
+	ends, unheard, err := s.endsWork(c, snapshot)
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, &wireValidatedConfig{Valid: true, CandidateHash: snapshot.FileHash, Config: snapshot.Redacted(), EndsWork: ends}, nil
+	return 200, &wireValidatedConfig{Valid: true, CandidateHash: snapshot.FileHash, Config: snapshot.Redacted(), EndsWork: ends, UnheardWork: unheard}, nil
 }
 
-// endsWork is the unfinished Work applying snapshot would end, of the scopes
-// the caller may read. That is wider than c.sees on a route that needs more
+// endsWork is the unfinished Work applying snapshot would end, and that it would
+// leave without news it follows, of the scopes the caller may read. That is wider than c.sees on a route that needs more
 // than view: an operator may configure an include and only view the scope
 // whose Work its fragment ends.
-func (s *Server) endsWork(c *call, snapshot *config.Snapshot) ([]wireEndedWork, error) {
+func (s *Server) endsWork(c *call, snapshot *config.Snapshot) (ended []wireEndedWork, unheard []wireUnheardWork, err error) {
 	ends, err := s.o.Config.Ends(c.ctx, snapshot)
 	if err != nil || len(ends) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	every := c.who.may(RoleView)
 	var reach map[domain.ID]bool
@@ -1376,16 +1376,19 @@ func (s *Server) endsWork(c *call, snapshot *config.Snapshot) ([]wireEndedWork, 
 			reach, err = c.who.reachIn(tx, RoleView)
 			return err
 		}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	var out []wireEndedWork
 	for _, w := range ends {
-		if every || reach[w.ScopeID] {
-			out = append(out, wireEndedWork{WorkID: string(w.WorkID), ScopeID: string(w.ScopeID), Source: w.Source})
+		switch {
+		case !every && !reach[w.ScopeID]:
+		case w.GoesOn:
+			unheard = append(unheard, wireUnheardWork{WorkID: string(w.WorkID), ScopeID: string(w.ScopeID), Source: w.Source})
+		default:
+			ended = append(ended, wireEndedWork{WorkID: string(w.WorkID), ScopeID: string(w.ScopeID), Source: w.Source})
 		}
 	}
-	return out, nil
+	return ended, unheard, nil
 }
 
 // applyConfig applies config, or config_text: the file's text as a JSON
@@ -1487,11 +1490,11 @@ func (s *Server) validateInclude(c *call, in *wireValidateIncludeRequest) (int, 
 	if err != nil {
 		return 0, nil, err
 	}
-	ends, err := s.endsWork(c, snapshot)
+	ends, unheard, err := s.endsWork(c, snapshot)
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, &wireValidatedInclude{Valid: true, EndsWork: ends}, nil
+	return 200, &wireValidatedInclude{Valid: true, EndsWork: ends, UnheardWork: unheard}, nil
 }
 
 // wireApplyIncludeRequest is the body of POST /v1/config/includes/{id}/apply.
@@ -1613,7 +1616,7 @@ func (s *Server) configCandidate(c *call) (int, *wireConfigCandidate, error) {
 			// saying why, when it is applied.
 			if snapshot, err := s.o.Config.Validate(cand.Text); err == nil {
 				out.CandidateHash = snapshot.FileHash
-				if out.EndsWork, err = s.endsWork(c, snapshot); err != nil {
+				if out.EndsWork, out.UnheardWork, err = s.endsWork(c, snapshot); err != nil {
 					return 0, nil, err
 				}
 			}

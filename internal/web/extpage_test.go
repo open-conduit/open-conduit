@@ -462,6 +462,10 @@ func TestPageApply(t *testing.T) {
 	if body := get(t, s, notesHref); !strings.Contains(body, "Applying ends 2 unfinished Work") {
 		t.Fatalf("the page doesn't say what the apply ends:\n%s", body)
 	}
+	f.candidate.UnheardWork = []client.UnheardWork{{WorkID: "work/3", ScopeID: "old", Source: "github/w"}}
+	if body := get(t, s, notesHref); !strings.Contains(body, "Applying leaves 1 unfinished Work without news it follows") {
+		t.Fatalf("the page doesn't say what the apply leaves without news:\n%s", body)
+	}
 	r := post()
 	if r.location != back || !strings.Contains(flashOf(r), "generation 2 is active") {
 		t.Fatalf("apply: %+v %q", r, flashOf(r))

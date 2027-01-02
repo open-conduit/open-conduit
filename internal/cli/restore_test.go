@@ -42,7 +42,7 @@ func TestRestoreInPlaceCommands(t *testing.T) {
 				artifacts, startConfig, artifactArgs = o.ArtifactBackend, o.StartConfig, o.ArtifactArgs
 				archive, archiveLocation = o.ArchiveBackend, o.ArchiveLocation
 				if o.StartConfig != "" {
-					o.Ending([]client.EndedWork{{WorkID: "work/1", ScopeID: "old", Source: "pagerduty"}})
+					o.Ending(MovedWork{Ends: []client.EndedWork{{WorkID: "work/1", ScopeID: "old", Source: "pagerduty"}}})
 				}
 				return result, failure
 			}},

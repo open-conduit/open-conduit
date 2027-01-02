@@ -1822,6 +1822,8 @@ export interface components {
       ends_work?: components["schemas"]["EndedWork"][];
       /** @description Whether the approved changes make a config that can be applied, which needs admin. */
       ready: boolean;
+      /** @description The unfinished Work that goes on but no longer hears about something it follows, such as a pull request its agent opened, because applying the config moves the entry that reads it to another scope. Each is told. Only for a caller with the admin role, and only while ready. */
+      unheard_work?: components["schemas"]["UnheardWork"][];
       validate?: string;
     };
     ConfigExtension: {
@@ -2832,6 +2834,12 @@ export interface components {
       source: string;
       type: string;
     };
+    UnheardWork: {
+      scope_id: string;
+      /** @description The namespace of the source whose news stops. */
+      source: string;
+      work_id: string;
+    };
     Usage: {
       attribution?: {
         [key: string]: string;
@@ -2949,11 +2957,15 @@ export interface components {
       config: unknown;
       /** @description The unfinished Work that applying the config ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read. */
       ends_work?: components["schemas"]["EndedWork"][];
+      /** @description The unfinished Work that goes on but no longer hears about something it follows, such as a pull request its agent opened, because applying the config moves the entry that reads it to another scope. Each is told. Only Work in scopes the caller may read. */
+      unheard_work?: components["schemas"]["UnheardWork"][];
       valid: boolean;
     };
     ValidatedInclude: {
       /** @description The unfinished Work that applying the fragment ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read. */
       ends_work?: components["schemas"]["EndedWork"][];
+      /** @description The unfinished Work that goes on but no longer hears about something it follows, such as a pull request its agent opened, because applying the fragment moves the entry that reads it to another scope. Each is told. Only Work in scopes the caller may read. */
+      unheard_work?: components["schemas"]["UnheardWork"][];
       valid: boolean;
     };
     Wait: {

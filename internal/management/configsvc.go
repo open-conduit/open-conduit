@@ -513,7 +513,8 @@ func (c *ConfigService) ValidateProposed(data []byte) (s *config.Snapshot, skipp
 }
 
 // Ends lists the unfinished Work that applying s would end, because s moves
-// the entry it came from to another scope (runtime.WouldLeaveBehind). Which
+// the entry it came from to another scope, or leave without news it follows,
+// because s moves the entry that gives it (runtime.WouldLeaveBehind). Which
 // sources s's entries read is for the extensions that own them to say
 // (config.Snapshot.EntrySources).
 func (c *ConfigService) Ends(ctx context.Context, s *config.Snapshot) ([]runtime.WorkLeftBehind, error) {

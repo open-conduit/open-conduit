@@ -93,9 +93,14 @@ type IngressOptions struct {
 	// called after the rest of the delivery commits.
 	LeftOut func(IngressLeftOut)
 	// LeftBehind, when set, hears of each unfinished Work a registration
-	// ended, because the source it came from belongs to another Scope now
-	// (Register). It is called after that commits.
+	// ended or told, because a source it heard from belongs to another Scope
+	// now (Register). It is called after that commits.
 	LeftBehind func(WorkLeftBehind)
+	// Standing, when set, reports whether a Work kind is standing
+	// (WorkKindPolicy.Standing). Such Work, when it isn't waiting for what it
+	// no longer hears about, only has that in its history: as input it would
+	// be a run that nothing asked for.
+	Standing func(kind string) bool
 	// Late, when set, hears of each new Event that was slow to be accepted
 	// (LateAfter), and why. It is called after the Event commits.
 	Late func(IngressLate)
@@ -303,8 +308,9 @@ type ingressState struct {
 // this one, unless an entry of the active generation still declares it there.
 //
 // Unfinished Work the source started in another Scope is ended in the same
-// transaction (leftBehindInTx), whether the source moves now or moved before:
-// a host that didn't do so may have left some.
+// transaction (leftBehindInTx), and other Work there that heard from it is told
+// that it won't any more (tellUnheardInTx), whether the source moves now or
+// moved before: a host that didn't do so may have left some.
 func (i *Ingress) Register(ctx context.Context, name string, source extension.Source, adapter extension.Ingress, interval time.Duration) error {
 	if len(name) > 128 || len(source.Namespace) > 1024 || name == "" || strings.TrimSpace(name) != name || source.Namespace == "" || strings.HasPrefix(source.Namespace, "core.") || source.ScopeID == "" || adapter == nil || !validInterval(interval) {
 		return storage.ErrInvalid
@@ -430,12 +436,20 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 		}
 		return putJSON(tx, sourceNamespace(source), "state", state)
 	}
+	types := slices.Sorted(maps.Keys(families))
 	err := i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
-		if err := register(tx); err != nil {
+		from, err := sourceScopeInTx(tx, source)
+		if err != nil {
 			return err
 		}
-		var err error
-		left, err = endLeftBehindInTx(tx, i.now(), source)
+		if err = register(tx); err != nil {
+			return err
+		}
+		if left, err = endLeftBehindInTx(tx, i.now(), source); err != nil {
+			return err
+		}
+		told, err := tellUnheardInTx(tx, i.now(), source, from, types, i.options.Standing)
+		left = append(left, told...)
 		return err
 	})
 	if err != nil {

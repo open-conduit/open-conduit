@@ -950,6 +950,13 @@
             "description": "Whether the approved changes make a config that can be applied, which needs admin.",
             "type": "boolean"
           },
+          "unheard_work": {
+            "description": "The unfinished Work that goes on but no longer hears about something it follows, such as a pull request its agent opened, because applying the config moves the entry that reads it to another scope. Each is told. Only for a caller with the admin role, and only while ready.",
+            "items": {
+              "$ref": "#/components/schemas/UnheardWork"
+            },
+            "type": "array"
+          },
           "validate": {
             "type": "string"
           }
@@ -4649,6 +4656,26 @@
         ],
         "type": "object"
       },
+      "UnheardWork": {
+        "properties": {
+          "scope_id": {
+            "type": "string"
+          },
+          "source": {
+            "description": "The namespace of the source whose news stops.",
+            "type": "string"
+          },
+          "work_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope_id",
+          "source",
+          "work_id"
+        ],
+        "type": "object"
+      },
       "Usage": {
         "properties": {
           "attribution": {
@@ -5022,6 +5049,13 @@
             },
             "type": "array"
           },
+          "unheard_work": {
+            "description": "The unfinished Work that goes on but no longer hears about something it follows, such as a pull request its agent opened, because applying the config moves the entry that reads it to another scope. Each is told. Only Work in scopes the caller may read.",
+            "items": {
+              "$ref": "#/components/schemas/UnheardWork"
+            },
+            "type": "array"
+          },
           "valid": {
             "type": "boolean"
           }
@@ -5039,6 +5073,13 @@
             "description": "The unfinished Work that applying the fragment ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read.",
             "items": {
               "$ref": "#/components/schemas/EndedWork"
+            },
+            "type": "array"
+          },
+          "unheard_work": {
+            "description": "The unfinished Work that goes on but no longer hears about something it follows, such as a pull request its agent opened, because applying the fragment moves the entry that reads it to another scope. Each is told. Only Work in scopes the caller may read.",
+            "items": {
+              "$ref": "#/components/schemas/UnheardWork"
             },
             "type": "array"
           },
