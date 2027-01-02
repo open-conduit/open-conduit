@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/open-conduit/open-conduit/client"
 )
 
 // TestRestoreInPlaceCommands: backup restore --in-place restores into the
@@ -39,6 +41,9 @@ func TestRestoreInPlaceCommands(t *testing.T) {
 				calls = append(calls, call{bundle, stateDir, o.Once})
 				artifacts, startConfig, artifactArgs = o.ArtifactBackend, o.StartConfig, o.ArtifactArgs
 				archive, archiveLocation = o.ArchiveBackend, o.ArchiveLocation
+				if o.StartConfig != "" {
+					o.Ending([]client.EndedWork{{WorkID: "work/1", ScopeID: "old", Source: "pagerduty"}})
+				}
 				return result, failure
 			}},
 			Service: &ServiceHost{GOOS: "linux", Executable: "/opt/oc/open-conduit"}}
@@ -63,6 +68,8 @@ func TestRestoreInPlaceCommands(t *testing.T) {
 	result = ok
 	if msg, code := run("serve", "--restore", "b", "--restore-artifacts", "files", "--restore-start-config", "new.json"); code != 0 || served != 1 || len(calls) != 1 || !calls[0].once || artifacts != "files" || startConfig != filepath.Join(root, "new.json") {
 		t.Fatalf("serve --restore: %d %q served %d %+v", code, msg, served, calls)
+	} else if !strings.Contains(msg, "Starting on this config ends 1 unfinished Work") || !strings.Contains(msg, "work/1 in scope old (from pagerduty)") {
+		t.Fatalf("serve --restore doesn't say what its start config ends: %q", msg)
 	}
 	// A provider's args reach the restore in order, one flag per arg.
 	calls, served = nil, 0

@@ -220,6 +220,7 @@ The commands:
   Add `executors`, `extension_types` or `secret_names` to the entry if its fragments are to define bindings or entries.
 - `config include show NAME` reads one from the running daemon.
 - `config include apply NAME FILE` applies a fragment over the current one, or with `--hash H` only over that one.
+  It first prints the unfinished Work the apply ends, of the scopes you may read.
 
 ## Daemon policy
 
@@ -685,6 +686,7 @@ The [HTTP API reference](../../reference/http-api/) lists every endpoint with it
 | `POST /config/validate` | `{config}`. No resolution/activation; normalized redacted candidate/hash and safe diagnostics. Only an admin's reads any included folder. For every other role, a folder the active config has no scopes from is refused (`forbidden`). |
 | `POST /config/apply` | `{config,candidate_hash,expected_generation}`, or `config_text` (the file text, saved as given) in place of `config`. Full revalidation then atomic activation; return generation/hash, or conflict/restart_required. No partial application. |
 | `GET /config/includes/{name}` | A submitted include: its `name`, `parent`, the committed `generation`, `fragment_text` (its scopes as a fragment, as apply takes them back) and `hash`. Needs `view` covering the parent. `404` for an include the committed generation doesn't declare. |
+| `POST /config/includes/{name}/validate` | `{fragment_text}` or `{fragment}`. Needs what the apply needs. Changes nothing; returns `valid` and, as `ends_work`, the unfinished Work the apply would end in scopes the caller may read, or `422 invalid_config`. |
 | `POST /config/includes/{name}/apply` | `{fragment_text,expected_hash}`, or `fragment` (JSON) in place of `fragment_text`. Needs `configure` covering the include's parent, checked again against the parent when it composes. Replaces the include's scopes and publishes a generation ([submitted includes](#submitted-includes)); returns `generation` and the new fragment `hash`, or `409 fragment_conflict`, `scope_in_use` or `422 invalid_config`. |
 | `POST /auth/rotate` | `{expected_token_id}`. Operator only; immediate old-credential revocation and one-time replacement issuance. This endpoint uses special rotation recovery below. |
 | `POST /auth/revoke` | `{token_id,reason}`. Operator only; idempotently revoke a known execution token or own operator credential. Return ID/revocation time, never token material. |

@@ -71,6 +71,8 @@ type ConfigService struct {
 	// Adopted is set when OpenConfig replaced a stored generation that no
 	// longer validates with the config file, so the host can log it.
 	Adopted *Adoption
+	// adoptEnding is TellEnding's.
+	adoptEnding func([]runtime.WorkLeftBehind)
 	// DiskRegistry are the registrations DiskStatus validates the file with,
 	// which answer at once: an extension that is down is said to be
 	// (config.UnaskedError), not waited for. OpenConfig sets those it was
@@ -137,8 +139,18 @@ const AuditActionConfigAdopted = "core.config.adopted"
 // validate may mean only that this host lacks something the others have, so it
 // is never replaced from this host's file unless accept names that generation.
 // refused describes installed packages this host won't run (RefuseStoredConfig).
-func OpenHeldConfig(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, def []byte, accept uint64, refused []string) (*ConfigService, error) {
-	return openConfigChecked(ctx, store, now, registry, path, def, &heldConfig{accept: accept, refused: refused})
+func OpenHeldConfig(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, def []byte, accept uint64, refused []string, opts ...OpenOption) (*ConfigService, error) {
+	return openConfigChecked(ctx, store, now, registry, path, def, &heldConfig{accept: accept, refused: refused}, opts)
+}
+
+// OpenOption is a choice OpenConfig and OpenHeldConfig take.
+type OpenOption func(*ConfigService)
+
+// TellEnding has ending told, before the config file replaces a stored
+// generation that no longer validates, of the unfinished Work that will end
+// because of it, if any (ConfigService.Ends).
+func TellEnding(ending func([]runtime.WorkLeftBehind)) OpenOption {
+	return func(c *ConfigService) { c.adoptEnding = ending }
 }
 
 // heldConfig is how a daemon on shared state opens the stored generation.
@@ -157,12 +169,12 @@ type heldConfig struct {
 // the daemon can always start once the file is fixed. The exceptions are a
 // generation the daemon's policy refuses, which doesn't start at all, and
 // shared state (OpenHeldConfig).
-func OpenConfig(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, def []byte) (*ConfigService, error) {
-	return openConfigChecked(ctx, store, now, registry, path, def, nil)
+func OpenConfig(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, def []byte, opts ...OpenOption) (*ConfigService, error) {
+	return openConfigChecked(ctx, store, now, registry, path, def, nil, opts)
 }
 
-func openConfigChecked(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, def []byte, held *heldConfig) (*ConfigService, error) {
-	c, err := openConfig(ctx, store, now, registry, path, def, held)
+func openConfigChecked(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, def []byte, held *heldConfig, opts []OpenOption) (*ConfigService, error) {
+	c, err := openConfig(ctx, store, now, registry, path, def, held, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -181,8 +193,11 @@ func openConfigChecked(ctx context.Context, store storage.Store, now func() time
 }
 
 // openConfig opens the committed generation. held is set on shared state.
-func openConfig(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, def []byte, held *heldConfig) (*ConfigService, error) {
+func openConfig(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, def []byte, held *heldConfig, opts []OpenOption) (*ConfigService, error) {
 	c := &ConfigService{store: store, now: now, registry: registry, DiskRegistry: registry, path: path, history: map[uint64]*config.Snapshot{}}
+	for _, opt := range opts {
+		opt(c)
+	}
 	if def != nil {
 		if s, err := config.Validate(def, registry); err == nil {
 			c.defaultHash = s.Hash
@@ -299,6 +314,9 @@ func (c *ConfigService) adopt(ctx context.Context, stored uint64, normalized []b
 	if err != nil {
 		return fail(err)
 	}
+	if err = c.tellEnding(ctx, snapshot, c.adoptEnding); err != nil {
+		return fail(err)
+	}
 	c.mu.Lock()
 	err = c.publishLocked(ctx, snapshot, stored, record)
 	c.mu.Unlock()
@@ -315,8 +333,9 @@ func (c *ConfigService) adopt(ctx context.Context, stored uint64, normalized []b
 // taken on, whose paths may belong to another machine. The file is validated
 // as a config file (its includes must exist here), and publishing it follows
 // the rules of any apply, so one that drops a scope with open Work is
-// refused. The ledger records it.
-func PublishStartConfig(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string) (*config.Snapshot, error) {
+// refused. The ledger records it. ending is told before it publishes of the
+// Work the next daemon will end because of it, if any (ConfigService.Ends).
+func PublishStartConfig(ctx context.Context, store storage.Store, now func() time.Time, registry config.Registry, path string, ending func([]runtime.WorkLeftBehind)) (*config.Snapshot, error) {
 	data, err := config.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -326,7 +345,7 @@ func PublishStartConfig(ctx context.Context, store storage.Store, now func() tim
 		return nil, err
 	}
 	c := &ConfigService{store: store, now: now, registry: registry, path: path, history: map[uint64]*config.Snapshot{}}
-	return c.publishStopped(ctx, data, c.includes(nil), stored, domain.AuditRecord{Actor: "system:restore", Action: "core.config.start_config"}, nil)
+	return c.publishStopped(ctx, data, c.includes(nil), stored, domain.AuditRecord{Actor: "system:restore", Action: "core.config.start_config"}, ending)
 }
 
 // AuditActionConfigOffline is the audit Action of an operator replacing the
@@ -394,14 +413,8 @@ func (c *ConfigService) publishStopped(ctx context.Context, data []byte, inc con
 	if err != nil {
 		return nil, err
 	}
-	if ending != nil {
-		ends, err := c.Ends(ctx, snapshot)
-		if err != nil {
-			return nil, err
-		}
-		if len(ends) > 0 {
-			ending(ends)
-		}
+	if err = c.tellEnding(ctx, snapshot, ending); err != nil {
+		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -518,6 +531,22 @@ func (c *ConfigService) Ends(ctx context.Context, s *config.Snapshot) ([]runtime
 	return runtime.WouldLeaveBehind(ctx, c.store, c.now(), sources)
 }
 
+// tellEnding tells ending, when given, of the Work that publishing s will end,
+// if any.
+func (c *ConfigService) tellEnding(ctx context.Context, s *config.Snapshot, ending func([]runtime.WorkLeftBehind)) error {
+	if ending == nil {
+		return nil
+	}
+	ends, err := c.Ends(ctx, s)
+	if err != nil {
+		return err
+	}
+	if len(ends) > 0 {
+		ending(ends)
+	}
+	return nil
+}
+
 // composing is includes over the committed generation.
 func (c *ConfigService) composing() config.Includes {
 	var previous []byte
@@ -611,6 +640,24 @@ func (c *ConfigService) Fragment(name string) (config.Fragment, uint64, error) {
 	}
 	f, err := config.FragmentOf(current.Normalized, name)
 	return f, generation, err
+}
+
+// ValidateFragment is the configuration that applying fragment to the submitted
+// include name would publish now. It changes nothing. allowed is as for
+// ApplyFragment.
+func (c *ConfigService) ValidateFragment(name string, fragment []byte, allowed func(parent string) bool) (*config.Snapshot, error) {
+	current, _ := c.Current()
+	if current == nil {
+		return nil, config.ErrUnknownInclude
+	}
+	before, err := config.FragmentOf(current.Normalized, name)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed(before.Parent) {
+		return nil, ErrIncludeMoved
+	}
+	return config.ApplyFragment(current.Normalized, name, fragment, c.registry)
 }
 
 // ApplyFragment replaces the submitted include name's scopes with fragment

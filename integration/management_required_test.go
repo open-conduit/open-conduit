@@ -285,6 +285,11 @@ func TestManagementRequiredFields(t *testing.T) {
 			}}
 		},
 		func() requiredCase {
+			return requiredCase{op: "POST /v1/config/includes/{id}/validate", path: "/v1/config/includes/web/validate", want: 200, sample: map[string]any{
+				"fragment": fragment, "fragment_text": string(fragmentText),
+			}}
+		},
+		func() requiredCase {
 			return requiredCase{op: "POST /v1/config/includes/{id}/apply", path: "/v1/config/includes/web/apply", want: 200, prepare: includeHash, sample: map[string]any{
 				"fragment": fragment, "fragment_text": string(fragmentText), "expected_hash": "",
 			}}

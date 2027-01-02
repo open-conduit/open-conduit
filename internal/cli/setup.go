@@ -814,7 +814,8 @@ func (o *operator) includeConfig(args []string) int {
 // submittedInclude reads (`config include show NAME`) or applies (`config
 // include apply NAME FILE`) a submitted include's fragment on the running
 // daemon. apply goes over the fragment current when it runs unless --hash
-// asks to apply only over that one.
+// asks to apply only over that one, and first prints the unfinished Work it
+// ends.
 func (o *operator) submittedInclude(args []string, usage string) int {
 	f := newFlags("include", "hash", "key")
 	pos, err := f.parse(args[1:])
@@ -841,6 +842,16 @@ func (o *operator) submittedInclude(args []string, usage string) int {
 			return o.emit(nil, err)
 		}
 		hash = current.Hash
+	}
+	v, err := c.ValidateFragmentText(cx, pos[0], data)
+	var api *client.Error
+	// A daemon too old to know the route answers 404, as one does for an
+	// include it doesn't have, which the apply then says.
+	if err != nil && !(errors.As(err, &api) && api.Status == 404) {
+		return o.emit(nil, err)
+	}
+	if len(v.EndsWork) > 0 {
+		o.sayEnds("This apply", v.EndsWork)
 	}
 	return o.emit(c.ApplyFragmentText(cx, pos[0], data, hash, f.key()))
 }

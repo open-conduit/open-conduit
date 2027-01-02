@@ -412,7 +412,11 @@ func withStartConfig(ctx context.Context, record backup.Record, o cli.RestoreOpt
 		}
 		var published error
 		diags, _, err := checkUnderPolicy(policy, o.StartConfig, "", data, func(reg config.Registry) (*config.Snapshot, error) {
-			s, err := management.PublishStartConfig(ctx, store, func() time.Time { return time.Now().UTC() }, reg, o.StartConfig)
+			s, err := management.PublishStartConfig(ctx, store, func() time.Time { return time.Now().UTC() }, reg, o.StartConfig, func(ends []runtime.WorkLeftBehind) {
+				if o.Ending != nil {
+					o.Ending(endedWork(ends))
+				}
+			})
 			var invalid *config.ValidationError
 			if err != nil && !errors.As(err, &invalid) {
 				published = err // A refusal, not a diagnostic: say it as it is.

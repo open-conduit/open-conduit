@@ -62,6 +62,8 @@ Each of those is left out of the new Scope, and the rest are accepted.
 - **You are told before you apply.**
   `open-conduit config check` lists the Work an apply to this machine's daemon would end, whether or not it is running.
   `open-conduit config validate` gives it as `ends_work`, for whichever daemon you have selected, and `open-conduit config apply` prints it and carries on.
+  So does `open-conduit config include apply`, and a restore given a start config.
+  A daemon that replaces a stored config it can't validate with its config file, as `serve --adopt-config` asks, logs it first.
   Each entry's extension says which sources the entry reads.
   An installed extension whose manifest doesn't declare [`sources`](../extension-protocol/#what-validate-answers) can't say, so its Work isn't listed.
 - Work that another source started but that also hears from the moved one, such as a Slack thread whose agent opened a pull request, isn't ended.

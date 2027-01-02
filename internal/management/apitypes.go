@@ -127,6 +127,13 @@ type wireValidatedConfig struct {
 	EndsWork []wireEndedWork `json:"ends_work,omitempty" doc:"The unfinished Work that applying the config ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read."`
 }
 
+// wireValidatedInclude is a submitted include's fragment that validated.
+type wireValidatedInclude struct {
+	Valid bool `json:"valid"`
+	// EndsWork is the unfinished Work applying the fragment would end.
+	EndsWork []wireEndedWork `json:"ends_work,omitempty" doc:"The unfinished Work that applying the fragment ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read."`
+}
+
 // wireEndedWork is one Work an apply would end.
 type wireEndedWork struct {
 	WorkID  string `json:"work_id"`

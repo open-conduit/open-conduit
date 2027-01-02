@@ -56,7 +56,7 @@ func audited(rt *route) bool {
 		return false
 	}
 	switch strings.Join(rt.pattern, "/") {
-	case "scopes/*/route/trace", "config/validate":
+	case "scopes/*/route/trace", "config/validate", "config/includes/*/validate":
 		return false
 	}
 	return true

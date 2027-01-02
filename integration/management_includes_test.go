@@ -101,6 +101,18 @@ func TestManagementSubmittedIncludes(t *testing.T) {
 	}
 	_, err = viewer.ApplyFragmentText(ctx, "web", teamFragment("web"), applied.Hash, "viewer-1")
 	refused("view applying", err, 403, "forbidden_role")
+	_, err = viewer.ValidateFragmentText(ctx, "web", teamFragment("web"))
+	refused("view checking a fragment", err, 403, "forbidden_role")
+	_, err = stranger.ValidateFragmentText(ctx, "web", teamFragment("web"))
+	refused("checking an include no grant covers", err, 403, "forbidden_scope")
+	_, err = owner.ValidateFragmentText(ctx, "nowhere", teamFragment("web"))
+	refused("checking an include that isn't declared", err, 404, "not_found")
+	if v, err := web.ValidateFragmentText(ctx, "web", []byte(`{"version": 1, "scopes": []}`)); err != nil || !v.Valid || len(v.EndsWork) != 0 {
+		t.Fatalf("checking a fragment: %+v %v", v, err)
+	}
+	if now, err := web.Include(ctx, "web"); err != nil || now.Hash != applied.Hash {
+		t.Fatalf("checking a fragment changed the include: %+v %v", now, err)
+	}
 	_, err = owner.Include(ctx, "nowhere")
 	refused("an include that isn't declared", err, 404, "not_found")
 	_, err = web.Config(ctx)
@@ -109,9 +121,12 @@ func TestManagementSubmittedIncludes(t *testing.T) {
 	// A fragment is checked with the whole configuration: clashing with a
 	// scope elsewhere is the fragment's to fix, and says so.
 	_, err = web.ApplyFragmentText(ctx, "web", teamFragment("platform"), applied.Hash, "web-clash")
+	_, checkErr := web.ValidateFragmentText(ctx, "web", teamFragment("platform"))
 	var apiErr *client.Error
-	if !errors.As(err, &apiErr) || apiErr.Code != "invalid_config" || len(apiErr.Details) == 0 || !strings.HasPrefix(apiErr.Details[0].Path, "fragment/scopes/0") {
-		t.Fatalf("a clashing fragment: %+v", err)
+	for what, err := range map[string]error{"applying": err, "checking": checkErr} {
+		if !errors.As(err, &apiErr) || apiErr.Code != "invalid_config" || len(apiErr.Details) == 0 || !strings.HasPrefix(apiErr.Details[0].Path, "fragment/scopes/0") {
+			t.Fatalf("%s a clashing fragment: %+v", what, err)
+		}
 	}
 
 	// It may define bindings only for the executors the include allows,
