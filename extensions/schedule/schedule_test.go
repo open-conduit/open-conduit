@@ -295,6 +295,17 @@ func TestRouteMatch(t *testing.T) {
 	}
 }
 
+// Two entries of a scope may share a namespace, and the jobs of each run.
+func TestRouteMatchEntriesSharingANamespace(t *testing.T) {
+	scope := scopeWith(demoEntry, `{"namespace":"schedule/demo","scope":"demo","jobs":[{"name":"second","every_minutes":5}]}`)
+	for job, want := range map[string]bool{"report": true, "second": true, "removed": false} {
+		d, err := sc.Route{}.Match(context.Background(), extension.RouteInput{Event: trigger(sc.TypeSlot, "schedule/demo", job), Scope: scope, Route: domain.Route{Name: "jobs", Handler: "schedule"}})
+		if err != nil || d.Match != want {
+			t.Errorf("%s: %+v %v", job, d, err)
+		}
+	}
+}
+
 // TestSelectTrigger is the one-pending-run contract (B09): a delivery while a
 // run goes, and a timer run that waits for the one going.
 func TestSelectTrigger(t *testing.T) {
