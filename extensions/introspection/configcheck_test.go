@@ -26,6 +26,8 @@ func TestConfigCheck(t *testing.T) {
 		"reporting alone":        {scopes: []protocol.CheckScope{{ID: "eng", Entries: entry(`{}`, false)}}},
 		"a run has none": {scopes: []protocol.CheckScope{{ID: "eng", Entries: entry(both, false), Routes: []protocol.CheckRoute{route("sweep", false), {Name: "m", Handler: "manual"}}}},
 			want: []string{`scope eng entry introspection: triage has a schedule, and no introspection route of the scope takes it, so nothing runs when it is due; add a route with the handler introspection and the config {"work": "triage"}`}},
+		"a second entry has the run": {scopes: []protocol.CheckScope{{ID: "eng", Entries: append(entry(`{}`, true), protocol.CheckEntry{Name: "daily", Type: Type, Config: json.RawMessage(`{"sweep":{"cron":"41 8 * * *"}}`)})}},
+			want: []string{"scope eng entry daily: sweep has a schedule"}},
 		"a route with no entry": {scopes: []protocol.CheckScope{{ID: "eng", Routes: []protocol.CheckRoute{route("report", false), route("sweep", false), route("fix", true)}}},
 			want: []string{"scope eng route sweep takes introspection's sweep, and the scope has no introspection entry"}},
 		"a parent holds the entry and its child the route": {scopes: []protocol.CheckScope{{ID: "top", Entries: entry(both, false)},

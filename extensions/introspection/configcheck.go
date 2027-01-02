@@ -33,17 +33,15 @@ func reviewConfig(cfg protocol.CheckConfig, scope protocol.CheckScope, n *inproc
 			n.Add(scope.ID, "route %s takes introspection's %s, and the scope has no introspection entry to start one, so it takes nothing; add an introspection entry to the scope, or remove the route", r.Name, rc.Work)
 		}
 	}
-	// Only a scope's first entry counts (Configure).
-	if len(scope.Entries) == 0 || scope.Entries[0].Inherited {
-		return
-	}
-	e := scope.Entries[0]
-	c, err := ParseConfig(e.Config)
-	if err != nil {
-		return
-	}
 	for _, run := range Runs {
-		if run == WorkSweep && c.Sweep == nil || run == WorkTriage && c.Triage == nil || processes(scope, run) {
+		// The last entry that has it is the one that counts (Config.over).
+		var e protocol.CheckEntry
+		for _, x := range scope.Entries {
+			if c, err := ParseConfig(x.Config); err == nil && (run == WorkSweep && c.Sweep != nil || run == WorkTriage && c.Triage != nil) {
+				e = x
+			}
+		}
+		if e.Name == "" || e.Inherited || processes(scope, run) {
 			continue
 		}
 		// The route may be a child's, which has the entry from here.
