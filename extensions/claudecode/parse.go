@@ -170,6 +170,7 @@ type result struct {
 	IsError          bool                      `json:"is_error"`
 	APIError         string                    `json:"api_error"`
 	APIErrorStatus   any                       `json:"api_error_status"`
+	APIErrorCode     string                    `json:"api_error_code"`
 	Result           any                       `json:"result"`
 	SessionID        string                    `json:"session_id"`
 	TotalCostUSD     *float64                  `json:"total_cost_usd"`
@@ -512,9 +513,9 @@ func limitHit(r *result, stdout string, now time.Time) (bool, *time.Time, string
 }
 
 // refusal is why the model provider refused the turn, "" when it didn't,
-// and whether only a person can fix it. The result carries the HTTP status;
-// claude's own name for the error, on its stand-in message, covers versions
-// that don't.
+// and whether only a person can fix it. The result carries the HTTP status and
+// the provider's own code, when it gave one; claude's own name for the error,
+// on its stand-in message, covers versions that don't.
 func refusal(r *result, stdout string) (reason string, permanent bool) {
 	text, _ := r.Result.(string)
 	status := 0
@@ -523,7 +524,7 @@ func refusal(r *result, stdout string) (reason string, permanent bool) {
 	}
 	switch name := apiErrorName(stdout); {
 	case status != 0:
-		reason = modelprovider.Classify(status, text)
+		reason = modelprovider.Classify(status, r.APIErrorCode, text)
 	case r.APIError == "connection_failed", name == "server_error", name == "overloaded":
 		// It couldn't connect, or the connection was cut off: claude has no
 		// status then.
@@ -538,10 +539,10 @@ func refusal(r *result, stdout string) (reason string, permanent bool) {
 			reason = modelprovider.Auth
 		case "invalid_request":
 			// Only the message says more, such as a spend limit reached.
-			reason = modelprovider.Classify(http.StatusBadRequest, text)
+			reason = modelprovider.Classify(http.StatusBadRequest, r.APIErrorCode, text)
 		}
 	}
-	return reason, modelprovider.Permanent(reason, status)
+	return reason, modelprovider.Permanent(reason, status, r.APIErrorCode)
 }
 
 // apiErrorName is claude's name for the API error that ended the turn: the

@@ -101,12 +101,14 @@ const (
 )
 
 // requestError is a request that got no usable reply: its reason, the time
-// the provider said to come back, if it named one, and a short detail that
-// never holds the request.
+// the provider said to come back, if it named one, the HTTP status and the
+// provider's own code, when it gave them, and a short detail that never holds
+// the request.
 type requestError struct {
 	Reason  string
 	ResetAt *time.Time
 	Status  int
+	Code    string
 	Detail  string
 }
 
@@ -223,27 +225,28 @@ func (p *endpoint) complete(ctx context.Context, messages []any, tools []Tool) (
 // won't cure themselves. An account out of credit, whatever status says so,
 // is its own reason: a person adds credit rather than a key.
 func (p *endpoint) statusError(resp *http.Response, data []byte) error {
-	detail := providerMessage(data)
-	e := &requestError{Reason: classify(resp.StatusCode, detail), Status: resp.StatusCode, Detail: detail}
-	if e.Status == http.StatusTooManyRequests || e.Reason == failProvider {
+	code, detail := providerCode(data), providerMessage(data)
+	e := &requestError{Reason: classify(resp.StatusCode, code, detail), Status: resp.StatusCode, Code: code, Detail: detail}
+	if !e.permanent() && (e.Status == http.StatusTooManyRequests || e.Reason == failProvider) {
 		e.ResetAt = retryAfter(resp.Header.Get("Retry-After"), p.now())
 	}
 	return e
 }
 
-// classify is the reason for a refusal with an HTTP code, whether it came as
-// the response's status or in an error in a 200 body (0 when that names
+// classify is the reason for a refusal with an HTTP status, whether it came as
+// the response's own or in an error in a 200 body (0 when that names
 // none, or only a word such as "model_not_found"), so a provider's refusal
-// reads the same either way. One with no HTTP code is a refusal like any other:
-// the provider answered, so it is no outage to wait out.
-func classify(code int, detail string) string {
+// reads the same either way. One with no HTTP status is a refusal like any other:
+// the provider answered, so it is no outage to wait out. code is the
+// provider's own (providerCode).
+func classify(status int, code, detail string) string {
 	switch {
-	case code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests && contextLimit(detail):
+	case status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests && contextLimit(detail):
 		return failContext
-	case code == http.StatusNotFound:
+	case status == http.StatusNotFound:
 		return failNotFound
 	}
-	if reason := modelprovider.Classify(code, detail); reason != "" {
+	if reason := modelprovider.Classify(status, code, detail); reason != "" {
 		return reason
 	}
 	return failRequest
@@ -252,13 +255,33 @@ func classify(code int, detail string) string {
 // permanent reports a refusal trying again won't cure: an unknown model, or
 // one only a person can fix (modelprovider.Permanent).
 func (e *requestError) permanent() bool {
-	return e.Reason == failNotFound || modelprovider.Permanent(e.Reason, e.Status)
+	return e.Reason == failNotFound || modelprovider.Permanent(e.Reason, e.Status, e.Code)
 }
 
 // contextLimit reports a refusal that names the model's context length.
 func contextLimit(detail string) bool {
 	d := strings.ToLower(detail)
 	return strings.Contains(d, "context_length") || strings.Contains(d, "context length") || strings.Contains(d, "context window") || strings.Contains(d, "maximum context") || strings.Contains(d, "too many tokens")
+}
+
+// providerCode is the provider's own code for a refusal, "" when it gives
+// none: where Anthropic puts it ({"error": {"details": {"error_code"}}}), or
+// else where OpenAI does ({"error": {"code"}}), when that is a word.
+func providerCode(data []byte) string {
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Details struct {
+				ErrorCode string `json:"error_code"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	// A field of another type is left empty and the rest still read.
+	_ = json.Unmarshal(data, &body)
+	if c := body.Error.Details.ErrorCode; c != "" {
+		return c
+	}
+	return body.Error.Code
 }
 
 // providerMessage is the error message a refusal carries ({"error":
@@ -353,7 +376,8 @@ func decodeReply(data []byte) (reply, error) {
 			if strings.Contains(name, "rate") {
 				code = http.StatusTooManyRequests
 			}
-			return reply{}, &requestError{Reason: classify(code, detail), Status: code, Detail: detail}
+			own := providerCode(data)
+			return reply{}, &requestError{Reason: classify(code, own, detail), Status: code, Code: own, Detail: detail}
 		}
 		return reply{}, &requestError{Reason: failMalformed, Detail: "the reply has no choices"}
 	}

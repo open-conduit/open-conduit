@@ -36,7 +36,7 @@ func TestGatewayRefusalIsNotTheProviders(t *testing.T) {
 			t.Fatal(err)
 		}
 		detail := string(body)
-		reason := modelprovider.Classify(resp.StatusCode, detail)
+		reason := modelprovider.Classify(resp.StatusCode, "", detail)
 		summary, remedy := modelprovider.Explain(reason, detail, "Set the key")
 		if reason != modelprovider.Blocked || !strings.Contains(summary, host) || strings.Contains(remedy, "Set the key") {
 			t.Errorf("%d %q is %q: %q, %q", resp.StatusCode, detail, reason, summary, remedy)

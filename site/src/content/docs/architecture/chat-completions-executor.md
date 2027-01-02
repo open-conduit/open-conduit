@@ -93,6 +93,7 @@ The next attempt is told so and can check, because the host doesn't replay a req
 | `401` or `403` | `auth` | no: the key is wrong |
 | `404` | `not_found` | no: the model or address is wrong |
 | `402`, or a refusal naming quota, credit, billing or a spend limit set on the account | `no_credit` | no, except when it came as a `429`, since some providers word a per-minute quota that way |
+| A `429` whose error code says the account is at its monthly spend cap (Anthropic's `enforced_spend_limit_reached`) | `no_credit` | no |
 | A bad config, an unresolved key, or a header holding a selected secret | `invalid_config` | no |
 
 An interrupt or a stop ends the attempt as `interrupted` or `stopped`, and keeps the conversation.

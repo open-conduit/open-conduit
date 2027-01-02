@@ -377,7 +377,7 @@ func refusal(text string) (reason string, permanent bool) {
 	switch m := refusedStatus.FindStringSubmatch(text); {
 	case m != nil:
 		status, _ = strconv.Atoi(m[1])
-		reason = modelprovider.Classify(status, text)
+		reason = modelprovider.Classify(status, "", text)
 	case refusedCredit.MatchString(text):
 		reason = modelprovider.NoCredit
 	case refusedLogin.MatchString(text):
@@ -387,7 +387,7 @@ func refusal(text string) (reason string, permanent bool) {
 	case refusedAway.MatchString(text) && !stoppedFor.MatchString(text):
 		reason = modelprovider.Unavailable
 	}
-	return reason, modelprovider.Permanent(reason, status)
+	return reason, modelprovider.Permanent(reason, status, "")
 }
 
 // sessionUsage is what codex's own file for a session last said of it.

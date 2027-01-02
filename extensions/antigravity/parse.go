@@ -443,7 +443,7 @@ func refusal(text string) (reason string, permanent bool) {
 	status := 0
 	if m := refusedStatus.FindStringSubmatch(text); m != nil {
 		status, _ = strconv.Atoi(m[1])
-		reason = modelprovider.Classify(status, text)
+		reason = modelprovider.Classify(status, "", text)
 	}
 	switch {
 	case reason != "":
@@ -452,7 +452,7 @@ func refusal(text string) (reason string, permanent bool) {
 	case refusedLogin.MatchString(text):
 		reason = modelprovider.Auth
 	}
-	return reason, modelprovider.Permanent(reason, status)
+	return reason, modelprovider.Permanent(reason, status, "")
 }
 
 // stateDir is where the CLI keeps its state, beneath its home.
