@@ -644,6 +644,14 @@ type ConfigWarner interface {
 	ConfigWarnings(config json.RawMessage) []string
 }
 
+// ResourceConfigValidator is optionally implemented by an executor to check a
+// binding config knowing whether the binding has a resource, as config check
+// and apply do, so that what can't go with one is refused there and not at each
+// run. The host calls it in place of ValidateConfig.
+type ResourceConfigValidator interface {
+	ValidateConfigWithResource(config json.RawMessage, secretNames []string, resource bool) error
+}
+
 // ResourceBroker is what an executor sees in its ExecutionContext: a provider
 // bound to the attempt's trusted owner and binding config.
 type ResourceBroker interface {

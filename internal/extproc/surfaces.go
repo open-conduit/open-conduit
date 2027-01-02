@@ -69,23 +69,35 @@ var ErrInvalidConfig = errors.New("extproc: the extension refused the config obj
 // too: an unvalidated config is never accepted.
 func (r *Remote) Validator(kind, typ string) func(json.RawMessage, []string) error {
 	return func(config json.RawMessage, secretNames []string) error {
-		var out protocol.ValidateResult
-		if err := r.ask(protocol.ValidateParams{Kind: kind, Type: typ, Config: config, SecretNames: secretNames}, &out); err != nil {
-			if errors.Is(err, ErrUnasked) {
-				return err
-			}
-			// The package's own diagnostics (extension.ConfigError) pass
-			// through; any other refusal stays unexplained.
-			if ds := extension.ConfigDiagnostics(err); len(ds) > 0 {
-				return errors.Join(ErrInvalidConfig, &extension.ConfigError{Diagnostics: ds})
-			}
-			return ErrInvalidConfig
-		}
-		if kind == protocol.ValidateExtension || kind == protocol.ValidateRoute {
-			r.described.put(describeKey(kind, typ, config), validated{out.Describe, out.WorkKinds, out.Bindings, out.References, out.Operations})
-		}
-		return nil
+		return r.validate(protocol.ValidateParams{Kind: kind, Type: typ, Config: config, SecretNames: secretNames})
 	}
+}
+
+// ExecutorValidator is Validator for a declared executor's binding config,
+// which is also told whether the binding has a resource.
+func (r *Remote) ExecutorValidator(name string) func(json.RawMessage, []string, bool) error {
+	return func(config json.RawMessage, secretNames []string, resource bool) error {
+		return r.validate(protocol.ValidateParams{Kind: protocol.ValidateExecutor, Type: name, Config: config, SecretNames: secretNames, Resource: resource})
+	}
+}
+
+func (r *Remote) validate(p protocol.ValidateParams) error {
+	var out protocol.ValidateResult
+	if err := r.ask(p, &out); err != nil {
+		if errors.Is(err, ErrUnasked) {
+			return err
+		}
+		// The package's own diagnostics (extension.ConfigError) pass
+		// through; any other refusal stays unexplained.
+		if ds := extension.ConfigDiagnostics(err); len(ds) > 0 {
+			return errors.Join(ErrInvalidConfig, &extension.ConfigError{Diagnostics: ds})
+		}
+		return ErrInvalidConfig
+	}
+	if p.Kind == protocol.ValidateExtension || p.Kind == protocol.ValidateRoute {
+		r.described.put(describeKey(p.Kind, p.Type, p.Config), validated{out.Describe, out.WorkKinds, out.Bindings, out.References, out.Operations})
+	}
+	return nil
 }
 
 // Described is what the package said a config object of an extension or

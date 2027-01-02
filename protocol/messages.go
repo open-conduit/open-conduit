@@ -1558,6 +1558,9 @@ type CheckBinding struct {
 	Grants []CheckBindingGrant `json:"grants,omitempty"`
 	// Inherited is as CheckRoute.Inherited.
 	Inherited bool `json:"inherited,omitempty"`
+	// TimeoutSeconds is how long the host lets one turn of the binding run:
+	// its own timeout_seconds, else settings.timeout_seconds.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
 
 // CheckBindingGrant is a binding as a Work that took one grant runs it.

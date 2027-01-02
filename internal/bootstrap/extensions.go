@@ -316,6 +316,12 @@ func (e manifestExecutor) FolderConfig(raw json.RawMessage, folder string, resou
 // refuses, with the package's own diagnostics. A package that cannot
 // start refuses it.
 func (e manifestExecutor) ValidateConfig(raw json.RawMessage, secretNames []string) error {
+	return e.ValidateConfigWithResource(raw, secretNames, false)
+}
+
+// ValidateConfigWithResource is ValidateConfig for a binding that has a
+// resource or doesn't (extension.ResourceConfigValidator).
+func (e manifestExecutor) ValidateConfigWithResource(raw json.RawMessage, secretNames []string, resource bool) error {
 	if e.x == nil {
 		return nil
 	}
@@ -323,7 +329,7 @@ func (e manifestExecutor) ValidateConfig(raw json.RawMessage, secretNames []stri
 	if err != nil {
 		return err
 	}
-	return e.x.unasked(r.Validator(protocol.ValidateExecutor, e.decl.Name)(raw, secretNames))
+	return e.x.unasked(r.ExecutorValidator(e.decl.Name)(raw, secretNames, resource))
 }
 
 // ConfigWarnings asks the package for its warnings about a binding config

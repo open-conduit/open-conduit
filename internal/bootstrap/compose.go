@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -941,7 +942,7 @@ func checkConfig(s *config.Snapshot, x *installed, executors map[string]extensio
 			v.Routes = append(v.Routes, cr)
 		}
 		for _, b := range scope.Bindings {
-			cb := protocol.CheckBinding{Name: b.Name, Executor: b.Executor, Operations: b.Operations, Connection: b.Connection, Access: b.Access[x.Name()], Inherited: scope.Inherited(config.KindBinding, b.Name)}
+			cb := protocol.CheckBinding{Name: b.Name, Executor: b.Executor, Operations: b.Operations, Connection: b.Connection, Access: b.Access[x.Name()], Inherited: scope.Inherited(config.KindBinding, b.Name), TimeoutSeconds: cmp.Or(b.TimeoutSeconds, s.Settings.TimeoutSeconds)}
 			for _, g := range b.Grants {
 				cb.OfferedOperations = append(cb.OfferedOperations, g.Operations...)
 			}

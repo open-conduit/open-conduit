@@ -433,7 +433,7 @@ export const ValidateParams = t.object(
     secret_names: t.optional(t.array(t.string())),
     // The resource mode the binding's executor requests, for kind resource_sandbox only ("" for the config's default).
     mode: t.optional(t.string()),
-    // For kind executor_folder only: the included folder a binding comes from, and whether it has a resource.
+    // The included folder a binding comes from (kind executor_folder), and whether it has a resource (that kind and executor).
     folder: t.optional(t.string()),
     resource: t.optional(t.boolean()),
     // For kind sources only: the entry as configure would send it.

@@ -137,8 +137,9 @@ type ValidateParams struct {
 	// Mode is the resource mode the binding's executor requests, for kind
 	// resource_sandbox only ("" for the resource config's default).
 	Mode string `json:"mode,omitempty"`
-	// Folder and Resource are, for kind executor_folder only, the included
-	// folder a binding comes from and whether it has a resource.
+	// Folder is, for kind executor_folder only, the included folder a binding
+	// comes from, and Resource, for that kind and executor, whether it has a
+	// resource.
 	Folder   string `json:"folder,omitempty"`
 	Resource bool   `json:"resource,omitempty"`
 	// Entry is, for kind sources only, the entry as configure would send it.

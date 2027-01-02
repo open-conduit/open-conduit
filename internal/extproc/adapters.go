@@ -713,7 +713,13 @@ func (e *remoteExecutor) Capabilities() domain.Capabilities { return e.decl.Capa
 // (config.ConfigValidator), so a binding is refused at load or apply time,
 // exactly as for an in-process executor.
 func (e *remoteExecutor) ValidateConfig(raw json.RawMessage, secretNames []string) error {
-	return e.r.Validator(protocol.ValidateExecutor, e.decl.Name)(raw, secretNames)
+	return e.ValidateConfigWithResource(raw, secretNames, false)
+}
+
+// ValidateConfigWithResource is ValidateConfig for a binding that has a
+// resource or doesn't (extension.ResourceConfigValidator).
+func (e *remoteExecutor) ValidateConfigWithResource(raw json.RawMessage, secretNames []string, resource bool) error {
+	return e.r.ExecutorValidator(e.decl.Name)(raw, secretNames, resource)
 }
 
 // ConfigWarnings are the package's warnings about a valid binding config

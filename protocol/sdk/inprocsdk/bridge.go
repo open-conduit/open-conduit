@@ -621,6 +621,9 @@ func (b *Bridge) validate(_ context.Context, p protocol.ValidateParams) error {
 	ct, ok := b.types[p.Kind+"/"+p.Type]
 	switch {
 	case p.Kind == protocol.ValidateExecutor:
+		if x, ok := b.ext.Executors[p.Type].(extension.ResourceConfigValidator); ok {
+			return x.ValidateConfigWithResource(p.Config, p.SecretNames, p.Resource)
+		}
 		if x, ok := b.ext.Executors[p.Type].(interface {
 			ValidateConfig(json.RawMessage, []string) error
 		}); ok {

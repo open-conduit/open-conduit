@@ -987,7 +987,7 @@ func (v *validator) registration(p string, b Binding) {
 	// Executor config is opaque to core and strictly checked by its owner.
 	// Only the owner's diagnostics are echoed (owned), never its error text.
 	if owner, ok := exec.(ConfigValidator); ok {
-		if err := owner.ValidateConfig(b.Config, b.SecretNames); err != nil {
+		if err := validateExecutorConfig(owner, b, b.Config, b.SecretNames); err != nil {
 			v.owned(p+"/config", err, fmt.Sprintf("executor %s rejected this binding config; correct it against the executor's documented config", b.Executor))
 			return // a grant's config would fail the same way
 		}
@@ -996,7 +996,7 @@ func (v *validator) registration(p string, b Binding) {
 		base := domain.Binding{Config: domain.Payload{Data: b.Config}, Grants: b.domainGrants()}
 		for k, g := range b.Grants {
 			granted, _ := base.Granted([]string{g.Name})
-			if err := owner.ValidateConfig(granted.Config.Data, b.SecretNamesWith([]string{g.Name})); err != nil {
+			if err := validateExecutorConfig(owner, b, granted.Config.Data, b.SecretNamesWith([]string{g.Name})); err != nil {
 				v.unasked.note(err)
 				v.diags = append(v.diags, withGrant(p, k, g, err, fmt.Sprintf("executor %s rejected this binding config with the grant applied; correct it against the executor's documented config", b.Executor))...)
 			}
@@ -1332,6 +1332,15 @@ type ResourceModer = extension.ResourceModer
 // reject its binding config at load/apply time instead of at launch.
 type ConfigValidator interface {
 	ValidateConfig(config json.RawMessage, secretNames []string) error
+}
+
+// validateExecutorConfig has b's executor check config, one b runs with,
+// knowing whether b has a resource when it asks to.
+func validateExecutorConfig(owner ConfigValidator, b Binding, config json.RawMessage, secretNames []string) error {
+	if r, ok := owner.(extension.ResourceConfigValidator); ok {
+		return r.ValidateConfigWithResource(config, secretNames, b.Resource != nil)
+	}
+	return owner.ValidateConfig(config, secretNames)
 }
 
 func (v *validator) operation(op string) bool {
