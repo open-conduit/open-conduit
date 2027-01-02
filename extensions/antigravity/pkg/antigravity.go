@@ -238,7 +238,7 @@ func Build() *sdk.Extension {
 			if p.Kind != protocol.ValidateExecutor {
 				return nil
 			}
-			return antigravity.ValidateConfig(p.Config, p.SecretNames)
+			return antigravity.ValidateConfigWithResource(p.Config, p.SecretNames, p.Resource)
 		},
 		Executors: map[string]extension.Executor{Name: x},
 		WorkErased: func(ctx context.Context, _ *sdk.Host, erased extension.WorkErasure) ([]domain.CorrelationKey, error) {

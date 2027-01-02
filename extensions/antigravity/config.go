@@ -260,6 +260,11 @@ func ParseConfig(data []byte) (Config, error) {
 	return c, nil
 }
 
+// workspaceRequest is where c's turns are to run.
+func (c Config) workspaceRequest() modelprovider.Workspace {
+	return modelprovider.Workspace{Branch: c.Branch, Mode: c.WorkspaceMode, Dir: c.Dir}
+}
+
 // secretVariable is the environment name for one selected secret.
 func (c Config) secretVariable(secret string) string {
 	if name, ok := c.SecretEnv[secret]; ok {
@@ -281,6 +286,12 @@ func (c Config) secretVariable(secret string) string {
 // ValidateConfig rejects an invalid binding before any execution is
 // scheduled. secretNames are the binding's selected secrets.
 func ValidateConfig(raw json.RawMessage, secretNames []string) error {
+	return ValidateConfigWithResource(raw, secretNames, false)
+}
+
+// ValidateConfigWithResource is ValidateConfig for a binding that has a resource
+// or doesn't.
+func ValidateConfigWithResource(raw json.RawMessage, secretNames []string, resource bool) error {
 	c, err := ParseConfig(raw)
 	if err != nil {
 		return err
@@ -296,6 +307,7 @@ func ValidateConfig(raw json.RawMessage, secretNames []string) error {
 			ce.Add("/secret_env", "reserved_env", "a selected secret maps to a reserved OS_* variable; set secret_env")
 		}
 	}
+	c.workspaceRequest().Check(ce, resource)
 	return refuse(ce)
 }
 

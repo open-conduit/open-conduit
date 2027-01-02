@@ -330,6 +330,11 @@ func parseConfig(data []byte) (c Config, ce *extension.ConfigError, decoded bool
 	return c, ce, true
 }
 
+// workspaceRequest is where c's turns are to run.
+func (c Config) workspaceRequest() modelprovider.Workspace {
+	return modelprovider.Workspace{Branch: c.Branch, Mode: c.WorkspaceMode, Dir: c.Dir}
+}
+
 // sortedKeys are m's keys in order, so diagnostics come in a stable order.
 func sortedKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
@@ -405,6 +410,12 @@ func (c Config) secretVariable(secret string) string {
 // ValidateConfig lets configuration loading reject an invalid binding before
 // any execution is scheduled. secretNames are the binding's selected secrets.
 func (e *Executor) ValidateConfig(raw json.RawMessage, secretNames []string) error {
+	return e.ValidateConfigWithResource(raw, secretNames, false)
+}
+
+// ValidateConfigWithResource is ValidateConfig for a binding that has a resource
+// or doesn't (extension.ResourceConfigValidator).
+func (e *Executor) ValidateConfigWithResource(raw json.RawMessage, secretNames []string, resource bool) error {
 	// Every problem is reported at once: the config's own, then how it
 	// uses the binding's secrets. A dir that has gone fails its own turns
 	// as workspace_unavailable; it must not make the rest of the
@@ -426,6 +437,7 @@ func (e *Executor) ValidateConfig(raw json.RawMessage, secretNames []string) err
 			ce.Add("/secret_env", "reserved_env", "a selected secret's default variable is an OS_* name, which is the toolbelt's own; map it to another name in secret_env")
 		}
 	}
+	c.workspaceRequest().Check(ce, resource)
 	return refuse(ce)
 }
 

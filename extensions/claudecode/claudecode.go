@@ -658,6 +658,7 @@ var _ interface {
 	extension.LiveExecutor
 	extension.IntakeExecutor
 	extension.PlaybookNamer
+	extension.ResourceConfigValidator
 	extension.VersionProber
 	extension.LaunchNeeder
 	extension.SessionKeeper
