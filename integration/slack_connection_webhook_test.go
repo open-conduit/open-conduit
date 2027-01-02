@@ -205,7 +205,7 @@ func TestSlackConnectionWebhookFansIn(t *testing.T) {
 	}
 	var check inproc.CheckResult
 	for _, c := range s.x.Checks() {
-		if !c.Offline && !c.Deep {
+		if !c.Offline && !c.Deep && !c.Config {
 			check = c.Run(context.Background(), protocol.CheckConfig{})
 		}
 	}
