@@ -22,11 +22,12 @@ import (
 
 // The files people attach to a thread's messages (issue #1583). A message's
 // Event keeps a file's ID and name, or that Slack can't find it, and nothing
-// more: Slack may push a message with only its files' IDs (in a channel shared
-// with another workspace), while a read of the thread has all of them, so more
-// in the Event would make one message two observations. Whether a file can be
-// read, and where from, is taken from the thread when a tool is called. That
-// read is also what holds slack.file to the files of a thread the Work holds.
+// more, so what else Slack says of it can change without making the message
+// another observation. Slack pushes a message with only its files' IDs in a
+// channel shared with another workspace, while a scan reads their names too, so
+// Push asks for those first (wholeFiles). Whether a file can be read, and where
+// from, is taken from the thread when a tool is called. That read is also what
+// holds slack.file to the files of a thread the Work holds.
 
 // MaxDownload bounds a file slack.file saves: what fits in the time a client
 // gives one call, on an ordinary connection.
@@ -49,8 +50,7 @@ type SharedFile struct {
 	// modeDeleted or modeHidden for one it no longer gives.
 	Mode string `json:"mode,omitempty"`
 	// Access is accessNotFound for a file Slack can't find, which it gives with
-	// no mode, name or URL. It also has a value for a pushed file whose details
-	// have to be asked for (check_file_info, in a shared channel).
+	// no mode, name or URL, and accessAsk for one it pushes with only its ID.
 	Access string `json:"file_access,omitempty"`
 	// IsExternal is that the file is kept outside Slack, at URLPrivate.
 	IsExternal         bool   `json:"is_external,omitempty"`
@@ -68,11 +68,80 @@ const (
 	// #1601). It doesn't document the value, so a file the app may not see could
 	// have it too.
 	accessNotFound = "file_not_found"
+	// accessAsk is a pushed file whose details have to be asked for, as every
+	// file in a channel shared through Slack Connect is:
+	// https://docs.slack.dev/apis/slack-connect/
+	accessAsk = "check_file_info"
 )
 
 // inEvent is what a message's Event keeps of f.
 func (f SharedFile) inEvent() File {
 	return File{ID: f.ID, Name: f.Name, NotFound: f.Access == accessNotFound || f.Mode == modeDeleted}
+}
+
+// onlyID reports whether Slack gave no more of f than its ID.
+func (f SharedFile) onlyID() bool { return f.Access == accessAsk }
+
+// FileInfo reads a file's details (files.info, with files:read).
+func (c *Client) FileInfo(ctx context.Context, id string) (SharedFile, error) {
+	var out struct {
+		File SharedFile `json:"file"`
+	}
+	err := c.call(ctx, "files.info", url.Values{"file": {id}}, nil, &out)
+	return out.File, err
+}
+
+// wholeFiles is the pushed message m with the files Slack gave only the IDs of
+// as a scan reads them, or the scan would take the message for a new version of
+// itself and hand it on again (issue #1602).
+//
+// They are taken from the message as Slack returns it, which is what a scan
+// reads. An app Slack lets read one thread a minute would wait long for that,
+// so while it is rate limited each file is asked for instead. If neither can be
+// had now, the delivery fails, and Slack makes it again. A message Slack refuses
+// to return, or no longer has, is passed on as it came: a scan can't read it
+// either.
+func (g *Ingress) wholeFiles(ctx context.Context, channel string, m Message) (Message, error) {
+	if g.c == nil || !observed[m.Subtype] || !tsPattern.MatchString(m.TS) || !slices.ContainsFunc(m.Files, SharedFile.onlyID) {
+		return m, nil
+	}
+	thread := m.ThreadTS
+	if thread == "" {
+		thread = m.TS
+	}
+	whole := map[string]SharedFile{}
+	messages, _, err := g.c.Thread(ctx, channel, thread, m.TS, m.TS)
+	var limit *RateLimitError
+	if errors.As(err, &limit) {
+		for _, f := range m.Files {
+			if !f.onlyID() {
+				continue
+			}
+			info, infoErr := g.c.FileInfo(ctx, f.ID)
+			if infoErr != nil || info.ID != f.ID || info.onlyID() {
+				return m, err
+			}
+			whole[f.ID] = info
+		}
+	} else if _, refused := refusedBy(err); refused {
+		return m, nil
+	} else if err != nil {
+		return m, err
+	}
+	for _, read := range messages {
+		if read.TS == m.TS {
+			for _, f := range read.Files {
+				whole[f.ID] = f
+			}
+		}
+	}
+	m.Files = slices.Clone(m.Files)
+	for i, f := range m.Files {
+		if read, ok := whole[f.ID]; ok && f.onlyID() {
+			m.Files[i] = read
+		}
+	}
+	return m, nil
 }
 
 // errNotTheFile means Slack answered a download with something else: a

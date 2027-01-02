@@ -227,9 +227,18 @@ func TestSlackThreadSaysWhyAFileCannotBeRead(t *testing.T) {
 
 // TestSlackMessageWithAFileArrivesOnce: a message with a file that Slack pushed
 // isn't handed to its conversation again by the scan that reads it, whether it
-// began the conversation or is a reply in it.
+// began the conversation or is a reply in it. Nor is it when the channel is
+// shared with another workspace, where Slack pushes only the file's ID.
 func TestSlackMessageWithAFileArrivesOnce(t *testing.T) {
+	t.Run("in the workspace's own channel", func(t *testing.T) { slMessageWithAFileArrivesOnce(t, false) })
+	t.Run("in a shared channel", func(t *testing.T) { slMessageWithAFileArrivesOnce(t, true) })
+}
+
+func slMessageWithAFileArrivesOnce(t *testing.T, shared bool) {
 	e := newSlackEnv(t, "", sl.IngressOptions{})
+	if shared {
+		e.fake.Connect(slChannel)
+	}
 	root := e.fake.Post(slChannel, slAlice, "What does this say?")
 	e.fake.Attach(slChannel, root, "shot.png", "image/png", []byte(slPNG))
 	e.sync()
