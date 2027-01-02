@@ -50,11 +50,7 @@ func Sign(req *http.Request, body []byte, k Key, region, service string, t time.
 		canonHeaders.WriteString(n + ":" + headers[n] + "\n")
 	}
 	signed := strings.Join(names, ";")
-	path := req.URL.EscapedPath()
-	if path == "" {
-		path = "/"
-	}
-	canonical := strings.Join([]string{req.Method, path, canonicalQuery(req.URL.Query()), canonHeaders.String(), signed, payload}, "\n")
+	canonical := strings.Join([]string{req.Method, canonicalPath(req.URL, service), canonicalQuery(req.URL.Query()), canonHeaders.String(), signed, payload}, "\n")
 	cs := sha256.Sum256([]byte(canonical))
 	scope := day + "/" + region + "/" + service + "/aws4_request"
 	toSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + hex.EncodeToString(cs[:])
@@ -101,6 +97,23 @@ func Presign(method string, u *url.URL, k Key, region, service string, t time.Ti
 	out := *u
 	out.RawQuery = query + "&X-Amz-Signature=" + hex.EncodeToString(hmacSHA256(key, toSign))
 	return &out
+}
+
+// canonicalPath is the path as it is signed: the path sent, with each segment
+// encoded once more, which every service but S3 expects.
+func canonicalPath(u *url.URL, service string) string {
+	path := u.EscapedPath()
+	if path == "" {
+		return "/"
+	}
+	if service == "s3" {
+		return path
+	}
+	segments := strings.Split(path, "/")
+	for i, s := range segments {
+		segments[i] = awsEscape(s)
+	}
+	return strings.Join(segments, "/")
 }
 
 func canonicalQuery(q url.Values) string {

@@ -36,3 +36,23 @@ func TestSignSessionToken(t *testing.T) {
 		t.Fatalf("headers %v", req.Header)
 	}
 }
+
+// A path is encoded twice where it is signed, for every service but S3: the
+// signature is the one the AWS CLI (2.33.12) sent for a model ID with a colon.
+// Signing it as S3's, encoded once, is the negative control.
+func TestSignEncodedPath(t *testing.T) {
+	sign := func(service string) string {
+		body := `{"a":1}`
+		req, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:64164/model/us.anthropic.claude-haiku-4-5-20251001-v1%3A0/invoke", strings.NewReader(body))
+		sigv4.Sign(req, []byte(body), sigv4.Key{ID: "AKIDEXAMPLE", Secret: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"}, "us-east-1", service, time.Date(2027, 1, 2, 5, 17, 13, 0, time.UTC))
+		_, signature, _ := strings.Cut(req.Header.Get("Authorization"), "Signature=")
+		return signature
+	}
+	const want = "ce8f9c52be2547f7d6c23699a67a3d147ce8be21e0f83477d9a9fcf14e36dcd4"
+	if got := sign("bedrock"); got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+	if sign("s3") == want {
+		t.Fatal("control: S3's path, encoded once, signed the same")
+	}
+}

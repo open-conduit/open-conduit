@@ -70,6 +70,10 @@ type Role struct {
 	// ExternalID is sent as sts:AssumeRole's ExternalId, when the role's
 	// trust policy asks for one.
 	ExternalID string `json:"external_id,omitempty"`
+	// Models are the Claude models on Amazon Bedrock, each an ID or an
+	// inference profile's ID or ARN, that the role must be able to call in
+	// the connection's region. The deep doctor check calls each once.
+	Models []string `json:"models,omitempty"`
 
 	duration time.Duration
 	account  string
@@ -86,6 +90,7 @@ var (
 	roleARNRE  = regexp.MustCompile(`^arn:aws[a-z-]*:iam::(\d{12}):role/[\w+=,.@/-]{1,512}$`)
 	roleNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 	regionRE   = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-\d$`)
+	modelRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,999}$`)
 	externalRE = regexp.MustCompile(`^[\w+=,.@:/-]+$`)
 )
 
@@ -163,6 +168,11 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 				ce.Add(at("duration"), "out_of_range", "duration must be from 15m to 12h")
 			}
 			r.duration = d
+		}
+		for j, m := range r.Models {
+			if !modelRE.MatchString(m) {
+				ce.Add(extension.ConfigPointer("roles", i, "models", j), "invalid_model", "a model must be an Amazon Bedrock model ID, or an inference profile's ID or ARN, such as us.anthropic.claude-opus-5-5")
+			}
 		}
 		if r.ExternalID != "" && (len(r.ExternalID) < 2 || len(r.ExternalID) > 1224 || !externalRE.MatchString(r.ExternalID)) {
 			ce.Add(at("external_id"), "invalid_external_id", "external_id must be 2 to 1224 letters, digits or any of _+=,.@:/-, as STS takes it")

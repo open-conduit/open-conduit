@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -242,8 +243,79 @@ func TestChecks(t *testing.T) {
 		t.Fatalf("deep check: %+v %v", res, err)
 	}
 	fake.AddKey(aws.FixtureKeyID, "rotated", aws.FixtureAccount, "x")
-	if res, err = h.CheckRun(context.Background(), protocol.CheckRunParams{Check: aws.Name}); err == nil && res.OK {
-		t.Fatalf("a base identity STS refuses passed: %+v", res)
+	if res, err = h.CheckRun(context.Background(), protocol.CheckRunParams{Check: aws.Name}); err != nil || res.OK || !strings.Contains(res.Detail, "SignatureDoesNotMatch") {
+		t.Fatalf("a base identity STS refuses, want a failure that says why: %+v %v", res, err)
+	}
+	if res, err = h.CheckRun(context.Background(), protocol.CheckRunParams{Check: aws.Name + "-roles", Deep: true}); err != nil || res.OK || !strings.Contains(res.Detail, "main role read") {
+		t.Fatalf("roles that can't be assumed, want a failure that says why: %+v %v", res, err)
+	}
+}
+
+// The models check assumes each role that lists models and calls each model
+// once, in the region's own encoding, and says what to change for each
+// refusal. A role that lists none is never called for, and without secrets
+// checked nothing is called at all.
+func TestModelsCheck(t *testing.T) {
+	const good, arn = "us.anthropic.claude-haiku-4-5-20251001-v1:0", "arn:aws:bedrock:eu-west-2:111122223333:application-inference-profile/abc"
+	run := func(t *testing.T, deep bool, models string, set func(*awstest.Server)) (string, bool, *awstest.Server) {
+		h, fake := harness(t, "", true)
+		if set != nil {
+			set(fake)
+		}
+		entry := strings.Replace(string(aws.FixtureEntry()), `"for_bindings":["helper"]}`, `"for_bindings":["helper"],"models":`+models+`}`, 1)
+		conn := `{"region":"` + aws.FixtureRegion + `","endpoint":"` + fake.URL + `","run_endpoint":"` + fake.URL + `"}`
+		if _, err := h.Configure(context.Background(), protocol.ConfigureParams{Entries: []protocol.ConfigEntry{{ScopeID: scope, Type: aws.Name, Name: "main",
+			Config: json.RawMessage(entry), Connection: &protocol.ConnectionEntry{ID: "aws-main", Type: aws.Name, Config: json.RawMessage(conn), Secrets: []string{aws.SecretAccessKeyID, aws.SecretSecretAccessKey}}}}}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := h.CheckRun(context.Background(), protocol.CheckRunParams{Check: aws.Name + "-models", Deep: deep})
+		if err != nil {
+			return err.Error(), false, fake
+		}
+		return res.Detail, res.OK, fake
+	}
+	allow := func(f *awstest.Server) { f.AddModel(good, 0, ""); f.AddModel(arn, 0, "") }
+	detail, ok, fake := run(t, true, `["`+good+`","`+arn+`"]`, allow)
+	if called := fake.ModelsCalled(); !ok || !strings.Contains(detail, good+" in eu-west-2") || !strings.Contains(detail, arn) || len(called) != 2 {
+		t.Fatalf("%v %q, called %v", ok, detail, called)
+	}
+	if got := fake.Assumed(); len(got) != 1 || got[0].RoleARN != aws.FixtureRead || got[0].SessionName != "open-conduit-doctor" {
+		t.Errorf("assumed %+v, want the one role that lists models", got)
+	}
+	for _, c := range []struct {
+		status int
+		code   string
+		want   []string
+	}{
+		{403, "AccessDeniedException", []string{"403 AccessDeniedException", "bedrock:InvokeModelWithResponseStream", "access to the model"}},
+		{400, "ValidationException", []string{"400 ValidationException", "region", "data retention"}},
+		{404, "ResourceNotFoundException", []string{"404 ResourceNotFoundException", "use case form"}},
+		{429, "ThrottlingException", []string{"429 ThrottlingException", "quota"}},
+		{503, "ServiceUnavailableException", []string{"503", "try again"}},
+	} {
+		detail, ok, _ := run(t, true, `["`+good+`","`+arn+`"]`, func(f *awstest.Server) { allow(f); f.AddModel(good, c.status, c.code) })
+		if ok || strings.Contains(detail, arn) || strings.Contains(detail, "User: ") || strings.Contains(detail, "internal.amazon.com") {
+			t.Errorf("%d: %v %q", c.status, ok, detail)
+		}
+		for _, want := range c.want {
+			if !strings.Contains(detail, want) {
+				t.Errorf("%d: %q lacks %q", c.status, detail, want)
+			}
+		}
+	}
+	if detail, ok, fake := run(t, true, `["`+good+`"]`, func(f *awstest.Server) { allow(f); f.AddKey(aws.FixtureKeyID, "rotated", aws.FixtureAccount, "x") }); ok || !strings.Contains(detail, "can't be assumed") || len(fake.ModelsCalled()) != 0 {
+		t.Errorf("a role that can't be assumed: %v %q", ok, detail)
+	}
+	for name, c := range map[string]struct {
+		deep   bool
+		models string
+	}{"no models": {true, `[]`}, "secrets not checked": {false, `["` + good + `"]`}} {
+		if detail, ok, fake := run(t, c.deep, c.models, allow); !ok || len(fake.ModelsCalled())+len(fake.Assumed()) != 0 {
+			t.Errorf("%s: %v %q, called %v", name, ok, detail, fake.ModelsCalled())
+		}
+	}
+	if _, err := aws.ParseSettings(json.RawMessage(`{"accounts":["111122223333"],"roles":[{"name":"m","arn":"` + aws.FixtureRead + `","for_bindings":["a"],"models":["ok","not ok?"]}]}`)); err == nil || !strings.Contains(fmt.Sprint(extension.ConfigDiagnostics(err)), "/roles/0/models/1") {
+		t.Errorf("a malformed model ID: %v", err)
 	}
 }
 
