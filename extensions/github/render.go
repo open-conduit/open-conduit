@@ -20,11 +20,15 @@ import (
 // playbook. Pointers to the operation that shows more (`github.checks` for
 // failed checks, the reply operation for a comment) are information.
 //
-// What people wrote is kept apart from what the daemon says: a body is a
-// quotation (quoted) and a title or name stays on its line (oneLine), so
-// neither can read as a heading or an event. A comment says when its author
-// isn't admitted (CommentPayload.Standing); named reports whether the Work's
-// route names a login, which admits them there, and nil names nobody.
+// What people wrote is kept apart from what the daemon says. Everything the
+// author of a PR or a comment chose is in the quotation at the end (quotation):
+// the text, a PR's title, a commented file's path, and the failed checks, which
+// a PR names in its own workflow files. So none of it can read as a heading, an
+// event or a sentence of the daemon's. Names the repository's own people chose
+// (its branches and required checks) stay outside, each on its line (oneLine).
+// A comment says when its author isn't admitted (CommentPayload.Standing);
+// named reports whether the Work's route names a login, which admits them
+// there, and nil names nobody.
 func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 	switch e.Type {
 	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
@@ -50,11 +54,11 @@ func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 		case TypeChecksMissing:
 			return fmt.Sprintf("### Required checks never reported on PR #%d at %s: %s\n%s", c.Number, short(c.SHA), oneLine(strings.Join(c.Missing, ", ")), missingFact), true
 		}
-		s := fmt.Sprintf("### Checks failed on PR #%d at %s: %s\nSee `call %s {\"number\": %d}` for links to each.", c.Number, short(c.SHA), oneLine(strings.Join(c.Failed, ", ")), OpChecks, c.Number)
+		s := fmt.Sprintf("### Checks failed on PR #%d at %s\nSee `call %s {\"number\": %d}` for links to each.", c.Number, short(c.SHA), OpChecks, c.Number)
 		if len(c.Missing) > 0 {
 			s += fmt.Sprintf("\nThese required checks never reported either: %s. %s", oneLine(strings.Join(c.Missing, ", ")), missingFact)
 		}
-		return s, true
+		return s + quotation("", chosen{"Failed", strings.Join(c.Failed, ", ")}), true
 	case TypePullConflicts:
 		var c ConflictsPayload
 		if e.Data.Schema != SchemaConflict || json.Unmarshal(e.Data.Data, &c) != nil {
@@ -190,18 +194,32 @@ func renderPullOpen(p PullPayload) string {
 	if opened != "Opened" {
 		lines = append(lines, opened)
 	}
-	if p.Title != "" {
-		lines = append(lines, "Title: "+oneLine(p.Title))
-	}
 	if p.URL != "" {
 		lines = append(lines, p.URL)
 	}
 	lines = append(lines, "This comes when the PR opens and again whenever anything about it changes: a push, or its title, body, labels, base branch or draft state. If its head isn't the one you last saw, it has new commits.")
-	out := strings.Join(lines, "\n")
-	if body := quoted(unsigned(p.Body)); body != "" {
-		out += "\n\n" + body
+	return strings.Join(lines, "\n") + quotation(unsigned(p.Body), chosen{"Title", p.Title})
+}
+
+// chosen is a value somebody chose, such as a PR's title, and the daemon's
+// name for it.
+type chosen struct{ name, value string }
+
+// quotation ends a render with what somebody chose: each value that isn't
+// empty on a line of its own, then the text they wrote. It is "" when there is
+// nothing to quote.
+func quotation(text string, values ...chosen) string {
+	var said []string
+	for _, v := range values {
+		if s := strings.TrimSpace(oneLine(v.value)); s != "" {
+			said = append(said, v.name+": "+s)
+		}
 	}
-	return out
+	q := quoted(strings.Join(said, "\n") + "\n\n" + text)
+	if q == "" {
+		return ""
+	}
+	return "\n\n" + q
 }
 
 // lineBreaks are the characters a reader may take for the end of a line,
@@ -223,11 +241,13 @@ func quoted(text string) string {
 	return strings.Join(lines, "\n")
 }
 
-// oneLine is a name somebody chose (a title, a path, a check) on one line.
+// oneLine is a name somebody chose (a title, a path, a check) on one line. That
+// alone doesn't keep a sentence in it from reading as the daemon's: a name an
+// outsider may have chosen goes in a quotation.
 func oneLine(s string) string { return strings.ReplaceAll(lineBreaks.Replace(s), "\n", " ") }
 
 func renderComment(c CommentPayload, admitted bool) string {
-	var where, reply string
+	var where, reply, file string
 	switch c.Kind {
 	case KindIssue:
 		where = "Comment on the issue"
@@ -237,11 +257,9 @@ func renderComment(c CommentPayload, admitted bool) string {
 		reply = fmt.Sprintf("reply with `call %s {\"number\": %d, \"body\": …}`", OpPRComment, c.Number)
 	case KindReviewComment:
 		where = fmt.Sprintf("Inline comment on PR #%d", c.Number)
-		if c.Path != "" {
-			where += " at " + oneLine(c.Path)
-			if c.Line > 0 {
-				where += fmt.Sprintf(":%d", c.Line)
-			}
+		file = c.Path
+		if file != "" && c.Line > 0 {
+			file += fmt.Sprintf(":%d", c.Line)
 		}
 		reply = fmt.Sprintf("reply with `call %s {\"number\": %d, \"comment_id\": %d, \"body\": …}`", OpPRReply, c.Number, c.ID)
 	case KindReview:
@@ -264,5 +282,5 @@ func renderComment(c CommentPayload, admitted bool) string {
 	if at.IsZero() {
 		at = c.UpdatedAt
 	}
-	return fmt.Sprintf("### %s by %s (%s; %s)\n%s\n\n%s", where, author, at.UTC().Format(time.RFC3339), reply, c.URL, quoted(unsigned(c.Body)))
+	return fmt.Sprintf("### %s by %s (%s; %s)\n%s", where, author, at.UTC().Format(time.RFC3339), reply, c.URL) + quotation(unsigned(c.Body), chosen{"File", file})
 }
