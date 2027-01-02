@@ -438,9 +438,10 @@ func (x *Extension) hostWatch(ctx context.Context) error {
 	return nil
 }
 
-// Checks reports each entry's features for doctor.
+// Checks reports each entry's features for doctor, and what the configuration
+// says and can't do.
 func (x *Extension) Checks() []inproc.Check {
-	return []inproc.Check{{Run: x.check}}
+	return []inproc.Check{{Run: x.check}, inproc.ConfigCheck(reviewConfig)}
 }
 
 // check reports each entry's features: the sweep/triage schedules with

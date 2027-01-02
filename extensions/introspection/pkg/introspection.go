@@ -44,7 +44,7 @@ func base() protocol.Manifest {
 		Families: []protocol.Family{{Type: introspection.TypeReported, Loss: reportLoss}, {Type: introspection.TypeFixRequested, Loss: fixLoss},
 			{Type: introspection.TypeSweepDue, Loss: dueLoss}, {Type: introspection.TypeTriageDue, Loss: dueLoss}},
 		Schemas:   []protocol.SchemaDecl{{Name: "introspection.report", Versions: []int{1}}, {Name: "introspection.fix", Versions: []int{1}}, {Name: "introspection.due", Versions: []int{1}}},
-		Checks:    []protocol.CheckDecl{{Name: Name}},
+		Checks:    []protocol.CheckDecl{{Name: Name}, {Name: Name + "-config"}},
 		Playbooks: PlaybooksDir,
 	}
 	for _, op := range introspection.Operations() {
