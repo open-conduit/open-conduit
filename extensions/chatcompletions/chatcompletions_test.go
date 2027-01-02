@@ -546,6 +546,12 @@ func TestFailuresClassified(t *testing.T) {
 		{"error in a 200", answer{body: `{"error":{"code":429,"message":"upstream rate limited"}}`}, "rate_limit", false, false},
 		{"rate limit", answer{status: 429, body: `slow down`}, "rate_limit", false, false},
 		{"rate limit with retry-after", answer{status: 429, header: map[string]string{"Retry-After": "2"}, body: `slow down`}, "rate_limit", true, false},
+		{"spend cap", answer{status: 429, body: `{"type":"error","error":{"type":"rate_limit_error","message":"You have reached your API usage limits: your organization has crossed its monthly API usage threshold.","details":{"error_code":"enforced_spend_limit_reached"}}}`}, "no_credit", false, true},
+		{"spend cap in OpenAI's shape", answer{status: 429, body: `{"error":{"code":"contract_spend_limit_reached","message":"You have reached your API usage limits: your organization has crossed its monthly API usage threshold."}}`}, "no_credit", false, true},
+		{"spend cap with retry-after", answer{status: 429, header: map[string]string{"Retry-After": "2"}, body: `{"error":{"message":"capped","details":{"error_code":"enforced_spend_limit_reached"}}}`}, "no_credit", false, true},
+		{"spend cap in a 200", answer{body: `{"error":{"code":429,"message":"capped","details":{"error_code":"enforced_spend_limit_reached"}}}`}, "no_credit", false, true},
+		{"rate limit with another code", answer{status: 429, body: `{"error":{"message":"slow down","details":{"error_code":"ramp_limit_exceeded"}}}`}, "rate_limit", false, false},
+		{"rate limit with details of another shape", answer{status: 429, body: `{"error":{"code":429,"message":"slow down","details":["x"]}}`}, "rate_limit", false, false},
 		{"no choices", answer{body: `{"choices":[]}`}, "malformed_reply", false, false},
 		{"context", answer{status: 400, body: `{"error":{"message":"This model's maximum context length is 8192 tokens"}}`}, "context_limit", false, false},
 	} {

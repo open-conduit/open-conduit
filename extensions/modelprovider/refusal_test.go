@@ -39,13 +39,37 @@ func TestClassify(t *testing.T) {
 		{400, "bad request", "", false},
 		{0, "stream lost", "", false},
 	} {
-		reason := Classify(c.status, c.detail)
-		if reason != c.reason || Permanent(reason, c.status) != c.permanent {
-			t.Errorf("%d %q: %q (permanent %v), want %q (%v)", c.status, c.detail, reason, Permanent(reason, c.status), c.reason, c.permanent)
+		reason := Classify(c.status, "", c.detail)
+		if reason != c.reason || Permanent(reason, c.status, "") != c.permanent {
+			t.Errorf("%d %q: %q (permanent %v), want %q (%v)", c.status, c.detail, reason, Permanent(reason, c.status, ""), c.reason, c.permanent)
 		}
 		summary, remedy := Explain(reason, c.detail, "Set the key")
 		if (summary == "") != (reason == "") || (remedy == "") != (reason == "") {
 			t.Errorf("%q explained as %q, %q", reason, summary, remedy)
+		}
+	}
+}
+
+// TestSpendCap: Anthropic refuses an account at its monthly spend cap with the
+// status and type of a brief rate limit, and only its code tells them apart. The
+// message alone doesn't, so a brief limit is never taken for a spent account.
+func TestSpendCap(t *testing.T) {
+	const capped = "You have reached your API usage limits: your organization has crossed its monthly API usage threshold, set based on your organization's API tier. You will regain access on 2026-09-01 at 00:00 UTC."
+	for _, c := range []struct {
+		status       int
+		code, detail string
+		reason       string
+		permanent    bool
+	}{
+		{429, "enforced_spend_limit_reached", capped, NoCredit, true},
+		{429, "contract_spend_limit_reached", "", NoCredit, true},
+		{429, "", capped, RateLimit, false},
+		{429, "ramp_limit_exceeded", "slow down", RateLimit, false},
+		{429, "insufficient_quota", "You exceeded your current quota", NoCredit, false},
+	} {
+		reason := Classify(c.status, c.code, c.detail)
+		if permanent := Permanent(reason, c.status, c.code); reason != c.reason || permanent != c.permanent {
+			t.Errorf("%d %s %q: %q (permanent %v), want %q (%v)", c.status, c.code, c.detail, reason, permanent, c.reason, c.permanent)
 		}
 	}
 }
@@ -63,7 +87,7 @@ func TestBlocked(t *testing.T) {
 		// Cut short before the words that say which.
 		{"", "the model provider", "network.allow"},
 	} {
-		if reason := Classify(403, c.detail); c.detail != "" && reason != Blocked {
+		if reason := Classify(403, "", c.detail); c.detail != "" && reason != Blocked {
 			t.Errorf("%q is %q", c.detail, reason)
 		}
 		summary, remedy := Explain(Blocked, c.detail, "Set the key")

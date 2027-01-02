@@ -88,10 +88,12 @@ fi
 echo '{"type":"user","timestamp":"2026-10-25T10:00:00Z"}' >> "$t/$session.jsonl"
 turns=$(wc -l < "$t/$session.jsonl" | tr -d ' ')
 cost=$((turns * 50))
-# A refusal as claude 2 reports one; FAKE_OLD leaves out the HTTP status.
+# A refusal as claude 2 reports one, with the provider's own code when $4 has
+# it; FAKE_OLD leaves out the HTTP status.
 refuse() {
   status='"api_error_status":'$1','
   [ -n "$FAKE_OLD" ] && status=
+  [ -n "$4" ] && status=$status'"api_error_code":"'$4'",'
   echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"'"$3"'"}]},"error":"'"$2"'"}'
   echo '{"type":"result","subtype":"success","is_error":true,'"$status"'"num_turns":1,"total_cost_usd":0,"session_id":"'"$session"'","result":"'"$3"'"}'
   exit 1
@@ -106,6 +108,8 @@ case "$mode" in
   ratelimit) refuse 429 rate_limit 'API Error: Request rejected (429) · This request would exceed your organization rate limit' ;;
   credit) refuse 400 billing_error 'Credit balance is too low' ;;
   spendlimit) refuse 400 invalid_request 'API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.' ;;
+  # What claude 2.1.358 made of the refusal Anthropic's docs give.
+  spendcap) refuse 429 rate_limit 'API Error: Request rejected (429) · You have reached your API usage limits: your organization has crossed its monthly API usage threshold.' enforced_spend_limit_reached ;;
   badrequest) refuse 400 invalid_request 'API Error: 400 messages: at least one message is required' ;;
   overloaded) refuse 529 server_error 'API Error: 529 Overloaded' ;;
   down) refuse 503 server_error 'API Error: 503 billing is down' ;;

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -25,8 +26,9 @@ const (
 	// RateLimit is a brief limit on requests or tokens. It passes by itself.
 	// A subscription's usage limit, which lasts hours, is not one.
 	RateLimit = "rate_limit"
-	// NoCredit is an account with no credit or quota left, or at a spend limit
-	// someone set on it.
+	// NoCredit is an account with no credit or quota left, or at a spend limit,
+	// whether someone set it or it is the most the account's tier may spend in
+	// a month.
 	NoCredit = "no_credit"
 	// Auth is a credential the provider doesn't accept.
 	Auth = "auth"
@@ -40,15 +42,27 @@ const (
 	Unavailable = extension.ReasonOutage
 )
 
+// spendCaps are the provider's own codes for an account at its monthly spend
+// cap. Anthropic refuses that as a 429 rate_limit_error, as it does a brief
+// rate limit, but it lasts until the next month or a higher tier, and only the
+// code is meant to tell the two apart: its docs say not to match the message.
+// They give the first code (https://platform.claude.com/docs/en/api/rate-limits);
+// the second is one claude 2.1.358 knows beside it.
+var spendCaps = []string{"enforced_spend_limit_reached", "contract_spend_limit_reached"}
+
 // Classify is the reason for a refusal with an HTTP status (0 when none is
-// known) and the provider's message, or "" when it is none of these. A
+// known), the provider's own code for it ("" when it gave none or the tool
+// that met the refusal doesn't pass it on) and the provider's message, or ""
+// when it is none of these. A code for a spend cap is NoCredit. Otherwise a
 // timeout or a server error, whatever its message, is Unavailable. A refusal
 // that names the account's credit is NoCredit whatever other status it came
 // with, except one that isn't about the account at all (an unknown model). A
 // 403 in the words of a sandbox's proxy is Blocked, whatever the host it
 // names is called.
-func Classify(status int, detail string) string {
+func Classify(status int, code, detail string) string {
 	switch {
+	case slices.Contains(spendCaps, code):
+		return NoCredit
 	case status == http.StatusRequestTimeout || status >= 500:
 		return Unavailable
 	case status == http.StatusNotFound:
@@ -67,11 +81,12 @@ func Classify(status int, detail string) string {
 
 // Permanent reports a refusal only a person can fix, so retries are not
 // spent on it: the credential, an address the sandbox's proxy won't connect
-// to, or an account out of credit. A quota refused
-// as a 429 is the exception, since some providers word a per-minute quota
-// that way.
-func Permanent(reason string, status int) bool {
-	return reason == Auth || reason == Blocked || reason == NoCredit && status != http.StatusTooManyRequests
+// to, or an account out of credit. A quota refused as a 429 is the exception,
+// since some providers word a per-minute quota that way, unless the provider's
+// code says it is a spend cap. status and code are those Classify was given.
+func Permanent(reason string, status int, code string) bool {
+	return reason == Auth || reason == Blocked ||
+		reason == NoCredit && (status != http.StatusTooManyRequests || slices.Contains(spendCaps, code))
 }
 
 // Explain is a reason in plain words: the outcome's summary, and its remedy,
