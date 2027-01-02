@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -265,6 +266,109 @@ func TestDaemonSlackFailureReplies(t *testing.T) {
 	d.until("socket reconnected", 30*time.Second, func() bool { return fake.SocketConnects() >= 2 && fake.SocketsOpen() == 1 })
 	d.settle()
 	check("after a restart")
+}
+
+// TestDaemonSlackFailureRepliesFollowTheConfig changes failure_replies on the
+// running daemon (#1680): the next failed run is told in the new words, told
+// nothing while they are off, and told again once they are back, with no
+// restart asked for.
+func TestDaemonSlackFailureRepliesFollowTheConfig(t *testing.T) {
+	fake := slacktest.New("T0TEAM", "xoxb-test")
+	defer fake.Close()
+	fake.AddAppToken("xapp-test")
+	fake.SetClock(time.Now().Add(-time.Minute))
+	fake.Join("C0SUPPORT", "UBOB")
+	t.Setenv("OC_TEST_SLACK_BOT_TOKEN", "xoxb-test")
+	t.Setenv("OC_TEST_SLACK_APP_TOKEN", "xapp-test")
+	config := func(replies map[string]any) []byte {
+		entry := map[string]any{"claim_from": "all"}
+		if replies != nil {
+			entry["failure_replies"] = replies
+		}
+		var cfg map[string]any
+		_ = json.Unmarshal(slackDaemonConfigWith(fake.URL, entry), &cfg)
+		binding := cfg["scopes"].([]any)[0].(map[string]any)["bindings"].([]any)[0].(map[string]any)
+		binding["config"] = map[string]any{"command": "exit 1"}
+		raw, _ := json.Marshal(cfg)
+		return raw
+	}
+	says := func(text string) map[string]any { return map[string]any{"enabled": true, "text": text} }
+	d := newDrill(t)
+	if err := os.WriteFile(d.config, config(says("Connect Claude Code again.")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.start("")
+	d.until("socket connected", 30*time.Second, func() bool { return fake.SocketsOpen() == 1 })
+	ctx := context.Background()
+	apply := func(key string, replies map[string]any) {
+		t.Helper()
+		next := config(replies)
+		current, err := d.c.Config(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := d.c.ValidateConfig(ctx, json.RawMessage(next))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = d.c.ApplyConfigText(ctx, next, v.CandidateHash, current.Generation, key); err != nil {
+			t.Fatal(err)
+		}
+		report, err := d.c.Doctor(ctx, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := check(report, "slack"); c.Code != "ok" {
+			t.Fatalf("%s: doctor's slack check after the apply: %+v", key, c)
+		}
+	}
+	// ask starts a conversation whose run fails, and returns its thread.
+	ask := func() string {
+		t.Helper()
+		fake.SetClock(time.Now())
+		root := fake.Post("C0SUPPORT", "UALICE", "The VPN drops every hour")
+		if fake.SocketSend(fake.MessageEvent("C0SUPPORT", root)) == "" {
+			t.Fatal("no socket open")
+		}
+		d.until("its run to fail", 30*time.Second, func() bool {
+			works, err := d.c.Works(ctx, url.Values{"scope_id": {"support"}, "limit": {"200"}})
+			if err != nil {
+				return false
+			}
+			for _, w := range works.Items {
+				for _, k := range w.CorrelationKeys {
+					if strings.Contains(k.ExternalID, root) {
+						runs, err := d.c.Executions(ctx, url.Values{"work_id": {w.ID}})
+						return err == nil && len(runs.Items) == 1 && runs.Items[0].State == "failed"
+					}
+				}
+			}
+			return false
+		})
+		return root
+	}
+	told := func(when, root, want string) {
+		t.Helper()
+		d.until("the reply "+when, 30*time.Second, func() bool { return len(fake.AgentReplies("C0SUPPORT", root)) > 0 })
+		d.settle()
+		if got := fake.AgentReplies("C0SUPPORT", root); len(got) != 1 || got[0].Text != want {
+			t.Fatalf("%s: %+v, want %q once", when, got, want)
+		}
+	}
+
+	first := ask()
+	told("before any change", first, "Connect Claude Code again.")
+	apply("other-words", says("Add credit at OpenRouter."))
+	told("with other words", ask(), "Add credit at OpenRouter.")
+	told("for the run before them", first, "Connect Claude Code again.")
+	apply("off", nil)
+	quiet := ask()
+	d.settle()
+	if got := fake.AgentReplies("C0SUPPORT", quiet); len(got) != 0 {
+		t.Fatalf("told while the replies are off: %+v", got)
+	}
+	apply("on", says("It broke."))
+	told("turned on again", ask(), "It broke.")
 }
 
 // eventReads records where each read of a Work's Events starts.

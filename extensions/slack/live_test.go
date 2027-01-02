@@ -409,3 +409,29 @@ func TestNoMessageIsRefusedWhileItsChannelIsAdded(t *testing.T) {
 		t.Fatalf("answered %d while the channel was being added", code)
 	}
 }
+
+// What is said of a failed run follows the config: turned on, given other
+// words and turned off again, with no restart asked for.
+func TestFailureRepliesFollowTheConfig(t *testing.T) {
+	l := newLiveEntry(t)
+	l.configure("", "C0A")
+	for _, step := range []struct {
+		name, extra string
+		on          bool
+		auth, other string
+	}{
+		{"turned on", `,"failure_replies":{"enabled":true,"reasons":{"auth":"Connect Claude Code again."}}`, true, "Connect Claude Code again.", slack.DefaultFailureText},
+		{"other words", `,"failure_replies":{"enabled":true,"text":"It broke.","reasons":{"no_credit":"Add credit."}}`, true, "It broke.", "It broke."},
+		{"turned off", `,"failure_replies":{"enabled":false}`, false, slack.DefaultFailureText, slack.DefaultFailureText},
+		{"taken out", "", false, "", ""},
+	} {
+		l.configure(step.extra, "C0A")
+		s := l.ingress(t).Settings()
+		if l.code != "" || s.FailureReplies != step.on || s.FailureReply("auth") != step.auth || s.FailureReply("") != step.other {
+			t.Fatalf("%s: reported %q, on %v, says %q and %q", step.name, l.code, s.FailureReplies, s.FailureReply("auth"), s.FailureReply(""))
+		}
+		if c := l.doctor(); c.Code == "restart_required" {
+			t.Fatalf("%s: doctor asks for a restart: %+v", step.name, c)
+		}
+	}
+}

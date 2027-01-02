@@ -98,16 +98,16 @@ func told(h inproc.HoldStatus, now time.Time) bool {
 // holdIntents derives the reply for each of works whose hold is told, for the
 // latest person's message in its thread while it waits to be read. It has the
 // ID a failed run's reply for that message would, so whichever is told first is
-// the only one.
-func (p *Projector) holdIntents(ctx context.Context, works []domain.Work) ([]Intent, error) {
+// the only one. set is the entry's settings for the pass.
+func (p *Projector) holdIntents(ctx context.Context, set Settings, works []domain.Work) ([]Intent, error) {
 	if p.o.Hold == nil || p.o.Pending == nil {
 		return nil, nil
 	}
-	replies := p.Settings().FailureReplies
+	replies := set.FailureReplies
 	var out []Intent
 	for _, w := range works {
 		_, _, own := p.Thread(w)
-		if string(w.ScopeID) != p.Settings().Scope || w.State != domain.WorkReady || (!own || !replies) && w.RequestedBy == "" || !own && w.ParentID == "" {
+		if string(w.ScopeID) != set.Scope || w.State != domain.WorkReady || (!own || !replies) && w.RequestedBy == "" || !own && w.ParentID == "" {
 			continue
 		}
 		hold, err := p.held(ctx, w)
@@ -122,9 +122,9 @@ func (p *Projector) holdIntents(ctx context.Context, works []domain.Work) ([]Int
 		if err := p.transact(ctx, func(tx storage.Tx) error {
 			var err error
 			if own {
-				in, err = p.holdIntent(tx, w, *hold)
+				in, err = p.holdIntent(tx, set, w, *hold)
 			} else {
-				in, err = p.handedOnIntent(tx, w, *hold)
+				in, err = p.handedOnIntent(tx, set, w, *hold)
 			}
 			return err
 		}); err != nil {
@@ -155,7 +155,7 @@ func (p *Projector) holdIntents(ctx context.Context, works []domain.Work) ([]Int
 
 // holdIntent is the reply for w's latest person's message, nil when nobody
 // wrote or it is already told.
-func (p *Projector) holdIntent(tx storage.Tx, w domain.Work, hold inproc.HoldStatus) (*Intent, error) {
+func (p *Projector) holdIntent(tx storage.Tx, set Settings, w domain.Work, hold inproc.HoldStatus) (*Intent, error) {
 	last, err := latestAttempt(tx, w.ID)
 	if err != nil {
 		return nil, err
@@ -172,7 +172,7 @@ func (p *Projector) holdIntent(tx storage.Tx, w domain.Work, hold inproc.HoldSta
 	if done, err := p.get(tx, intentKey(id), &intentRecord{}); err != nil || done {
 		return nil, err
 	}
-	text, own := p.holdText(w, hold)
+	text, own := set.holdText(w, hold)
 	return &Intent{ID: id, Work: w.ID, Execution: last.ID, Channel: channel, Thread: thread,
 		Text: text, Mrkdwn: own, Durable: true, Binding: last.ExecutorBinding}, nil
 }
@@ -181,7 +181,7 @@ func (p *Projector) holdIntent(tx storage.Tx, w domain.Work, hold inproc.HoldSta
 // which a conversation handed on: once for each limit and time it is used up, in
 // the conversation's thread. It is nil when w came from no conversation here, or
 // that is told already.
-func (p *Projector) handedOnIntent(tx storage.Tx, w domain.Work, hold inproc.HoldStatus) (*Intent, error) {
+func (p *Projector) handedOnIntent(tx storage.Tx, set Settings, w domain.Work, hold inproc.HoldStatus) (*Intent, error) {
 	from, ok, err := storage.Ancestor(tx, w, func(a domain.Work) bool { _, _, ok := p.Thread(a); return ok })
 	if err != nil || !ok {
 		return nil, err
@@ -198,7 +198,7 @@ func (p *Projector) handedOnIntent(tx storage.Tx, w domain.Work, hold inproc.Hol
 	if done, err := p.get(tx, intentKey(id), &intentRecord{}); err != nil || done {
 		return nil, err
 	}
-	text, own := p.holdText(w, hold)
+	text, own := set.holdText(w, hold)
 	return &Intent{ID: id, Work: w.ID, Channel: channel, Thread: thread, Text: text, Mrkdwn: own, Durable: true, Binding: last.ExecutorBinding}, nil
 }
 
@@ -208,8 +208,8 @@ const resetsAtToken = "{resets_at}"
 
 // failureText is the entry's reply for a failure's reason, with the reset in
 // it when its text asks for one.
-func (p *Projector) failureText(reason string, resets time.Time) string {
-	return p.withReset(p.Settings().FailureReply(reason), resets, "when the limit resets")
+func (s Settings) failureText(reason string, resets time.Time) string {
+	return s.withReset(s.FailureReply(reason), resets, "when the limit resets")
 }
 
 // limitText is the reply for Work held for the budget of the person who asked
@@ -232,16 +232,16 @@ func limitText(h inproc.HoldStatus, by string) string {
 // never the entry's general text: nothing went wrong. That sentence is always in
 // Slack's own syntax (own), the one its quoted text is escaped for: in a
 // markdown block the refusal could make a link.
-func (p *Projector) holdText(w domain.Work, h inproc.HoldStatus) (text string, own bool) {
+func (s Settings) holdText(w domain.Work, h inproc.HoldStatus) (text string, own bool) {
 	switch h.Kind {
 	case inproc.HoldUsageLimit:
-		return p.failureText(reasonUsageLimit, h.ResetsAt), false
+		return s.failureText(reasonUsageLimit, h.ResetsAt), false
 	case inproc.HoldSecret:
-		return p.failureText(domain.FailureSecret, time.Time{}), false
+		return s.failureText(domain.FailureSecret, time.Time{}), false
 	}
 	const unknown = "when that changes"
-	if text, ok := p.Settings().FailureTexts[h.ReasonCode]; ok {
-		return p.withReset(text, h.ResetsAt, unknown), false
+	if text, ok := s.FailureTexts[h.ReasonCode]; ok {
+		return s.withReset(text, h.ResetsAt, unknown), false
 	}
 	if overBudget(h) {
 		return limitText(h, w.RequestedBy), true
@@ -263,14 +263,14 @@ func (p *Projector) holdText(w domain.Work, h inproc.HoldStatus) (text string, o
 
 // withReset is text with resets, or unknown when that isn't known, where it
 // asks for it. A text with a time in it is in Slack's own syntax.
-func (p *Projector) withReset(text string, resets time.Time, unknown string) string {
+func (s Settings) withReset(text string, resets time.Time, unknown string) string {
 	if !strings.Contains(text, resetsAtToken) {
 		return text
 	}
 	if resets.IsZero() {
 		return strings.ReplaceAll(text, resetsAtToken, unknown)
 	}
-	if p.Settings().Projection.Format != FormatMrkdwn {
+	if s.Projection.Format != FormatMrkdwn {
 		text = toMrkdwn(text)
 	}
 	return strings.ReplaceAll(text, resetsAtToken, dateToken(resets))

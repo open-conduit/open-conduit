@@ -13,7 +13,8 @@ import (
 
 // What a registered entry takes from an apply without a restart (issue
 // #1351): the channels it watches, which bindings may post in them, whom it
-// admits, and when an earlier daemon stopped for good.
+// admits, what it says of a failed run, and when an earlier daemon stopped for
+// good.
 
 // liveSettings are a registered entry's settings, one set for everything that
 // runs the entry. An apply so reaches all of it at once: the ingress never
@@ -33,6 +34,7 @@ func (l *liveSettings) set(s Settings) { l.p.Store(&s) }
 // a restart.
 func (s Settings) following(next Settings) Settings {
 	s.Channels, s.Post, s.FollowUp, s.AdmitExternal = next.Channels, next.Post, next.FollowUp, next.AdmitExternal
+	s.FailureReplies, s.FailureText, s.FailureTexts = next.FailureReplies, next.FailureText, next.FailureTexts
 	s.EarlierStopped = next.EarlierStopped
 	return s
 }
@@ -64,7 +66,7 @@ func (x *Extension) follow(ctx context.Context, s *source, now Settings) error {
 	}
 	s.settings.set(now)
 	if x.h.Log != nil {
-		x.h.Log.Info("slack entry changed its channels", "name", s.name, "channels", len(now.Channels),
+		x.h.Log.Info("slack entry took its changed settings", "name", s.name, "channels", len(now.Channels),
 			"added", len(now.Channels)-len(kept.Channels), "removed", len(had.Channels)-len(kept.Channels))
 	}
 	return nil
