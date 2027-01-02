@@ -709,9 +709,9 @@ test("an emitted payload must name the current version of a declared schema", as
 });
 
 test("events answers what a query selects, in the configured scopes", async (test) => {
-  const event = (id: string, type: string, key: string) => ({
+  const event = (id: string, type: string, key: string, source = "desk") => ({
     type,
-    source: "desk",
+    source,
     delivery_id: id,
     correlation_key: { source: "desk", external_id: key },
   });
@@ -728,7 +728,7 @@ test("events answers what a query selects, in the configured scopes", async (tes
       events: [
         { scopeId: "s1", event: event("a", "desk.opened", "T-1") },
         { scopeId: "s1", event: event("b", "desk.resolved", "T-1") },
-        { scopeId: "s2", event: event("c", "desk.opened", "T-2") },
+        { scopeId: "s2", event: event("c", "desk.opened", "T-2", "annex") },
       ],
     },
   );
@@ -738,6 +738,8 @@ test("events answers what a query selects, in the configured scopes", async (tes
     [{ type: "desk.opened" }, ["a", "c"]],
     [{ type: "desk.opened", after: 1 }, ["c"]],
     [{ type: "desk.opened", scopes: ["s1"] }, ["a"]],
+    [{ type: "desk.opened", source: "annex" }, ["c"]],
+    [{ source: "desk" }, ["a", "b"]],
     [{ scopes: ["s3"] }, []],
     [{ correlation: { source: "desk", external_id: "T-1" } }, ["a", "b"]],
   ] as [EventsQuery, string[]][])

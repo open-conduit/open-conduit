@@ -303,18 +303,35 @@ func TestAddingAGitHubRepositoryReadsNoCommentsOfTheOthers(t *testing.T) {
 	p.pass()
 	heard("once the daemon was back", 1, unrouted, during)
 
-	// Taken out with a comment waiting, and put back.
-	waiting := comment("one more")
-	e.route()
-	p.configure("octo/first")
-	p.pass()
-	e.othersComments("octo/first", "meanwhile", 10)
-	heard("while the repository was out", 0, waiting)
-	p.configure("octo/first", ghRepo)
-	after := comment("and now?")
-	e.route()
-	p.pass()
-	heard("once the repository was back", 1, waiting, after)
+	// Taken out with a comment waiting and another on its way in, and put back
+	// after thousands of a third's, whose own entry isn't here to be sent them
+	// (#1775). When the daemon was stopped,
+	// nothing saw the repository go.
+	for _, stopped := range []bool{false, true} {
+		name := "daemon stopped " + strconv.FormatBool(stopped)
+		waiting := comment("one more, " + name)
+		e.route()
+		if stopped {
+			e.reopen()
+			p = e.githubProcess()
+		}
+		p.configure("octo/first")
+		late := comment("as it goes, " + name)
+		e.route()
+		p.pass()
+		e.othersComments("octo/third", "meanwhile-"+strconv.FormatBool(stopped), history)
+		p.pass()
+		heard("while the repository was out, "+name, 0, waiting, late)
+		clear(p.sent)
+		p.configure("octo/first", ghRepo)
+		after := comment("and now? " + name)
+		e.route()
+		p.pass()
+		heard("once the repository was back, "+name, 1, waiting, late, after)
+		if p.sent.total() > page {
+			t.Errorf("%s: putting a repository back sent the extension %d events, want at most %d: %v", name, p.sent.total(), page, p.sent)
+		}
+	}
 }
 
 // An entry from before new ones began at the end of the log goes on from

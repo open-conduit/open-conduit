@@ -539,7 +539,7 @@ func (t *storeTx) selected(q storage.EventQuery, key *domain.CorrelationKey) ([]
 	if q.Within != nil && len(q.Within) == 0 {
 		return out, nil
 	}
-	p := protocol.StateParams{After: q.After, Type: q.Type}
+	p := protocol.StateParams{After: q.After, Type: q.Type, Source: q.Source}
 	for _, id := range q.Within {
 		p.Scopes = append(p.Scopes, string(id))
 	}

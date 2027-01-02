@@ -85,13 +85,15 @@ export interface WorksQuery {
 
 /**
  * What a state.events read selects: Events after the sequence `after`, of
- * `type`, accepted into one of `scopes` and carrying the key `correlation`.
+ * `type`, of `source` (the Event's own, whatever its key's), accepted into
+ * one of `scopes` and carrying the key `correlation`.
  * Each one left out selects every Event of the configured scopes, and a
  * scope that isn't one of those selects none.
  */
 export interface EventsQuery {
   after?: number;
   type?: string;
+  source?: string;
   scopes?: string[];
   correlation?: Key;
   /** The most Events to answer, up to 1000 (also what leaving it out asks for). */
@@ -413,7 +415,7 @@ export class Host {
       return this.#eventsUpTo("state.events", {}, from, limit, signal);
     }
     const stop = typeof limitOrSignal === "object" ? limitOrSignal : signal;
-    const { type, scopes, correlation: key } = from;
+    const { type, source, scopes, correlation: key } = from;
     const want =
       from.limit !== undefined && from.limit > 0
         ? Math.min(from.limit, maxEventsPage)
@@ -428,6 +430,7 @@ export class Host {
           ...(after > 0 ? { after } : {}),
           limit,
           ...(type ? { type } : {}),
+          ...(source ? { source } : {}),
           ...(scopes ? { scopes } : {}),
           ...(key ? { correlation: key } : {}),
         },
@@ -437,6 +440,7 @@ export class Host {
         after = e.sequence;
         if (
           (!type || e.event.type === type) &&
+          (!source || e.event.source === source) &&
           (!scopes || scopes.includes(e.scope_id ?? "")) &&
           (!key ||
             (e.event.correlation_key?.source === key.source &&

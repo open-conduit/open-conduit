@@ -419,7 +419,7 @@ func (b brokenCorrelationEventsTx) CorrelationEvents(key domain.CorrelationKey, 
 
 // brokenEventQueries weakens one property of QueryEvents: a key matches
 // whatever begins with it ("prefix"), the page is cut before it is put
-// newest first ("oldest"), a cursor past an int64 turns negative ("wrap"), or
+// newest first ("oldest"), or before the source's are told apart ("source"), a cursor past an int64 turns negative ("wrap"), or
 // Before is ignored ("cursor").
 type brokenEventQueries struct {
 	storage.Store
@@ -450,6 +450,11 @@ func (b brokenEventQueriesTx) QueryEvents(q storage.EventQuery) ([]domain.Accept
 			slices.Reverse(out)
 		}
 		return out, err
+	case "source":
+		source := q.Source
+		q.Source = ""
+		out, err := b.Tx.QueryEvents(q)
+		return slices.DeleteFunc(out, func(a domain.AcceptedEvent) bool { return source != "" && a.Event.Source != source }), err
 	case "wrap":
 		if q.Before > math.MaxInt64 {
 			return []domain.AcceptedEvent{}, nil
@@ -1204,6 +1209,7 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"correlation_events_follow_key_cursor_and_limit", "correlation events after a cursor", func() storage.Store { return brokenCorrelationEvents{reference.New(), "cursor"} }},
 		{"event_queries_select_order_and_page", "event queries of a key, whatever its source", func() storage.Store { return brokenEventQueries{reference.New(), "prefix"} }},
 		{"event_queries_select_order_and_page", "its newest two", func() storage.Store { return brokenEventQueries{reference.New(), "oldest"} }},
+		{"event_queries_select_order_and_page", "of a source and a type, past the others'", func() storage.Store { return brokenEventQueries{reference.New(), "source"} }},
 		{"event_queries_select_order_and_page", "the page before a cursor", func() storage.Store { return brokenEventQueries{reference.New(), "cursor"} }},
 		{"event_queries_select_order_and_page", "before a cursor past any sequence", func() storage.Store { return brokenEventQueries{reference.New(), "wrap"} }},
 		{"work_queries_select_order_page_and_count", "owning a key or one beneath it", func() storage.Store { return exactWorkKey{reference.New()} }},

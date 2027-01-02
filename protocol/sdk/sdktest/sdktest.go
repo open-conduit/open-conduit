@@ -1866,7 +1866,7 @@ func (h *Host) selectedLocked(method string, p protocol.StateParams, after uint6
 		if k := p.Correlation; method == "state.events" && k != nil && (a.Event.CorrelationKey == nil || *a.Event.CorrelationKey != domain.CorrelationKey{Source: k.Source, ExternalID: k.ExternalID}) {
 			continue
 		}
-		if method == "state.events" && (p.Type != "" && a.Event.Type != p.Type || p.Scopes != nil && !slices.Contains(p.Scopes, string(h.causal[a.Event.ID].scope))) {
+		if method == "state.events" && (p.Type != "" && a.Event.Type != p.Type || p.Source != "" && a.Event.Source != p.Source || p.Scopes != nil && !slices.Contains(p.Scopes, string(h.causal[a.Event.ID].scope))) {
 			continue
 		}
 		// The host shows the extension that one of its Work ended because

@@ -581,7 +581,7 @@ func (h holdsValidText) CorrelationEvents(key domain.CorrelationKey, after uint6
 }
 
 func (h holdsValidText) QueryEvents(q EventQuery) ([]domain.AcceptedEvent, error) {
-	if !validIDs(q.WorkID) || !ValidText(q.Key) || !ValidText(q.Type) {
+	if !validIDs(q.WorkID) || !ValidText(q.Key) || !ValidText(q.Type) || !ValidText(q.Source) {
 		return []domain.AcceptedEvent{}, nil
 	}
 	q.Within = only(q.Within)

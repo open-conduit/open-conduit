@@ -11,7 +11,9 @@ import (
 // eventFields names what storage.EventQuery selects by in the live log
 // (expressions over the record) and in the archive's index (columns).
 type eventFields struct {
-	table                                                  string
+	table string
+	// source is "" in the archive, whose index doesn't have it.
+	source                                                 string
 	keySource, keyID, work, routedWork, eventType, scopeID string
 	// byKey and byType are indexes a query names, so that the planner
 	// can't walk the log in sequence order instead; "" leaves it to choose.
@@ -19,8 +21,8 @@ type eventFields struct {
 }
 
 var (
-	liveEventFields     = eventFields{"events", eventKeySource, eventKeyID, eventWork, routedWork, eventType, eventScope, "events_key", "events_type"}
-	archivedEventFields = eventFields{"records", "correlation_source", "correlation_id", "work_id", "routed_work_id", "event_type", "scope_id", "records_correlation", ""}
+	liveEventFields     = eventFields{"events", "source", eventKeySource, eventKeyID, eventWork, routedWork, eventType, eventScope, "events_key", "events_type"}
+	archivedEventFields = eventFields{"records", "", "correlation_source", "correlation_id", "work_id", "routed_work_id", "event_type", "scope_id", "records_correlation", ""}
 )
 
 // query reads columns of the Events q selects, with its arguments, or is ""
@@ -76,6 +78,11 @@ func (f eventFields) query(columns string, q storage.EventQuery) (string, []any)
 		marks, scopes := archiveScopes(q.Within)
 		conds, args = append(conds, field(f.scopeID)+" IN ("+marks+")"), append(args, scopes...)
 	}
+	if q.Source != "" {
+		// Never the one that drives: the index that leads with a source is
+		// the deliveries', in no order of sequence.
+		conds, args = append(conds, "+"+f.source+"=?"), append(args, q.Source)
+	}
 	order := " ORDER BY sequence"
 	if q.Newest {
 		order += " DESC"
@@ -96,6 +103,9 @@ func (t *transaction) QueryEvents(q storage.EventQuery) ([]domain.AcceptedEvent,
 
 // QueryEvents implements storage.EventArchive.
 func (a *eventArchive) QueryEvents(ctx context.Context, q storage.EventQuery) ([]domain.AcceptedEvent, error) {
+	if q.Source != "" {
+		return storage.SelectSource(q, func(q storage.EventQuery) ([]domain.AcceptedEvent, error) { return a.QueryEvents(ctx, q) })
+	}
 	query, args := archivedEventFields.query("sequence,id,period", q)
 	if query == "" {
 		return a.empty()

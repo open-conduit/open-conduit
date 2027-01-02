@@ -569,6 +569,7 @@ test("a query's events are the host's to pick, and an older host's whole log is 
       event: {
         id: `e${i}`,
         type: wanted ? "acme.wanted" : "acme.other",
+        source: i === 2400 ? "acme/two" : "acme/one",
         correlation_key: { source: "acme", external_id: wanted ? "k" : "x" },
       },
       sequence: i + 1,
@@ -588,6 +589,7 @@ test("a query's events are the host's to pick, and an older host's whole log is 
           e.sequence > (p.after ?? 0) &&
           (older ||
             ((!p.type || e.event.type === p.type) &&
+              (!p.source || e.event.source === p.source) &&
               (!p.scopes || p.scopes.includes(e.scope_id)) &&
               (!p.correlation ||
                 e.event.correlation_key.external_id ===
@@ -601,6 +603,7 @@ test("a query's events are the host's to pick, and an older host's whole log is 
     [{ type: "acme.wanted" }, ["e3", "e1200", "e2400"]],
     [{ type: "acme.wanted", limit: 2 }, ["e3", "e1200"]],
     [{ type: "acme.wanted", after: 4, scopes: ["s1"] }, ["e2400"]],
+    [{ source: "acme/two" }, ["e2400"]],
     [{ scopes: ["s2"] }, ["e1200"]],
     [{ scopes: [] }, []],
     [

@@ -9,16 +9,16 @@ import (
 )
 
 // eventFields names what storage.EventQuery selects by: columns of the live
-// log, or of the archive.
+// log, or of the archive, which has none for the source.
 type eventFields struct {
-	table, keySource, keyID, work, routedWork, eventType, scopeID string
+	table, source, keySource, keyID, work, routedWork, eventType, scopeID string
 }
 
 var (
-	liveEventFields = eventFields{"events", "key_source", "key_id", "work_id", "routed_work_id", "type", "scope_id"}
+	liveEventFields = eventFields{"events", "source", "key_source", "key_id", "work_id", "routed_work_id", "type", "scope_id"}
 	// The archive's columns have the database's collation, and a range of
 	// keys needs the bytes' order, which archived_events_key indexes.
-	archivedEventFields = eventFields{"archived_events", `correlation_source COLLATE "C"`, `correlation_id COLLATE "C"`, "work_id", "routed_work_id", "event_type", "scope_id"}
+	archivedEventFields = eventFields{"archived_events", "", `correlation_source COLLATE "C"`, `correlation_id COLLATE "C"`, "work_id", "routed_work_id", "event_type", "scope_id"}
 )
 
 // query reads the records of the Events q selects, with its arguments, or
@@ -42,6 +42,9 @@ func (f eventFields) query(q storage.EventQuery) (string, args) {
 	}
 	if q.Type != "" {
 		conds = append(conds, f.eventType+"="+a.add(q.Type))
+	}
+	if q.Source != "" {
+		conds = append(conds, f.source+"="+a.add(q.Source))
 	}
 	if q.Within != nil {
 		conds = append(conds, f.scopeID+"=ANY("+a.add(ids(q.Within))+")")
@@ -77,6 +80,9 @@ func (t *transaction) QueryEvents(q storage.EventQuery) ([]domain.AcceptedEvent,
 
 // QueryEvents implements storage.EventArchive.
 func (a *eventArchive) QueryEvents(ctx context.Context, q storage.EventQuery) ([]domain.AcceptedEvent, error) {
+	if q.Source != "" {
+		return storage.SelectSource(q, func(q storage.EventQuery) ([]domain.AcceptedEvent, error) { return a.QueryEvents(ctx, q) })
+	}
 	query, arguments := archivedEventFields.query(q)
 	if query == "" {
 		return a.empty()

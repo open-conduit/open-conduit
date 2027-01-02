@@ -19,6 +19,10 @@ type EventQuery struct {
 	WorkID domain.ID
 	// Type is the Event's own type.
 	Type string
+	// Source is the Event's own source, whatever that of its
+	// CorrelationKey. No index leads with it: it narrows what the rest find,
+	// so a read costs those, and gives the caller only the source's.
+	Source string
 	// Within, when not nil, keeps only Events recorded in one of these
 	// scopes, "" standing for "not recorded yet": an empty, non-nil Within
 	// selects none.
@@ -55,6 +59,7 @@ func (q EventQuery) Matches(a domain.AcceptedEvent) bool {
 		(q.Key == "" || a.Event.CorrelationKey != nil && UnderKey(a.Event.CorrelationKey.ExternalID, q.Key)) &&
 		(q.WorkID == "" || a.Event.WorkID == q.WorkID || a.RoutedWorkID == q.WorkID) &&
 		(q.Type == "" || a.Event.Type == q.Type) &&
+		(q.Source == "" || a.Event.Source == q.Source) &&
 		(q.Within == nil || slices.Contains(q.Within, a.ScopeID))
 }
 
@@ -76,4 +81,38 @@ func SelectEvents(events []domain.AcceptedEvent, q EventQuery) []domain.Accepted
 		out = out[:q.Limit]
 	}
 	return out
+}
+
+// sourcePage is how many Events SelectSource reads at once.
+const sourcePage = 500
+
+// SelectSource answers q, which names a Source, for a backend that keeps no
+// Event's source beside its record: it reads what the rest of q selects, a
+// page at a time, and keeps the source's. read answers a query without one.
+func SelectSource(q EventQuery, read func(EventQuery) ([]domain.AcceptedEvent, error)) ([]domain.AcceptedEvent, error) {
+	out := []domain.AcceptedEvent{}
+	rest := q
+	rest.Source, rest.Limit = "", sourcePage
+	for {
+		page, err := read(rest)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range page {
+			if a.Event.Source != q.Source {
+				continue
+			}
+			if out = append(out, a); len(out) == q.Limit {
+				return out, nil
+			}
+		}
+		if len(page) < sourcePage {
+			return out, nil
+		}
+		if last := page[len(page)-1].Sequence; q.Newest {
+			rest.Before = last
+		} else {
+			rest.After = last
+		}
+	}
 }

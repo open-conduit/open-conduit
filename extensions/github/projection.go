@@ -1140,23 +1140,9 @@ func (p *Projector) Quiet(ctx context.Context) (quiet bool, next time.Time, err 
 		if _, err = p.get(tx, ackKey, &cur); err != nil || len(cur.Unanswered) > 0 {
 			return err
 		}
-		for after := cur.After; ; {
-			events, err := tx.TypeEvents(TypeCommentHuman, nil, after, 100)
-			if err != nil {
-				return err
-			}
-			for _, a := range events {
-				if a.Event.Source == p.s.get().Namespace {
-					return nil
-				}
-			}
-			if len(events) < 100 {
-				break
-			}
-			after = events[len(events)-1].Sequence
-		}
-		quiet = true
-		return nil
+		waiting, err := p.comments(tx, cur.After, 1)
+		quiet = err == nil && len(waiting) == 0
+		return err
 	})
 	return quiet, next, err
 }
@@ -1244,8 +1230,15 @@ type ackCursor struct {
 	Unanswered []domain.ID `json:"unanswered,omitempty"`
 }
 
-// ackPage is how many comments, of any repository, acknowledge reads at once.
+// ackPage is how many comments acknowledge reads at once.
 const ackPage = 200
+
+// comments are the repository's own after a sequence. They are told by the
+// Event's source: a pull request's comment may carry the key of an issue in
+// another repository (pullKey).
+func (p *Projector) comments(tx storage.Tx, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	return tx.QueryEvents(storage.EventQuery{Type: TypeCommentHuman, Source: p.s.get().Namespace, After: after, Limit: limit})
+}
 
 // begin starts the acknowledgements of an entry the daemon has never had at
 // the end of the log. Nothing accepts a comment of its repository before the
@@ -1276,9 +1269,9 @@ func (p *Projector) begin(ctx context.Context) error {
 // no-op. It never passes an unrouted comment of the repository's, except one
 // set aside until its route answers, which it comes back to.
 //
-// It reads comments alone, and passes over other repositories' in the same
-// pass. A new entry's cursor starts at the end of the log (begin), so a
-// repository added to a daemon with a long history is sent none of it.
+// It is sent the repository's own comments alone, however many were made in
+// others since its cursor, which stays where it was while the entry is out of
+// the config.
 func (p *Projector) acknowledge(ctx context.Context, limit int) (int, error) {
 	var cur, saved ackCursor
 	var page []domain.AcceptedEvent
@@ -1319,7 +1312,6 @@ func (p *Projector) acknowledge(ctx context.Context, limit int) (int, error) {
 	// take deals with one comment, and says whether the pass goes on past it.
 	take := func(a domain.AcceptedEvent) (bool, error) {
 		switch {
-		case a.Event.Source != p.s.get().Namespace:
 		case !a.Routed && a.Disposition == storage.DispositionUnanswered:
 			if !slices.Contains(cur.Unanswered, a.Event.ID) {
 				cur.Unanswered = append(cur.Unanswered, a.Event.ID)
@@ -1361,7 +1353,7 @@ func (p *Projector) acknowledge(ctx context.Context, limit int) (int, error) {
 		}
 		if err := p.transact(ctx, func(tx storage.Tx) error {
 			var err error
-			page, err = tx.TypeEvents(TypeCommentHuman, nil, cur.After, ackPage)
+			page, err = p.comments(tx, cur.After, ackPage)
 			return err
 		}); err != nil {
 			return reacted, err
