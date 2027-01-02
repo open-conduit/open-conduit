@@ -301,6 +301,7 @@ Extension entry `config`:
 | `scope` |  | Required. the containing scope's id |
 | `repo` |  | Required. workspace/slug |
 | `tracker` |  | {namespace, keys}: the tracker entry and its key prefixes |
+| `admit` | `member` | {"authors": ["member", …], "forks": true}: whose comments an issue's agent hears and whose pull requests join the issue, of member (anyone in the repository's workspace), external, app, or "*" for anyone; member is required. forks also lets their pull requests from a fork join (default false) |
 | `branch_pattern` | `^agent/issue/([A-Za-z][A-Za-z0-9_]*-[0-9]+)(?:/\|$)` |  |
 | `preview_pattern` | `preview\|deploy` |  |
 | `issue_ref` | `{key}` | Closes {key} for Linear |

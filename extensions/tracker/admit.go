@@ -35,15 +35,24 @@ type AuthorKinds struct {
 // parse reads the kinds an entry admits, nil for the default, and adds to ce
 // what is wrong with the list.
 func (a *Admit) parse(ce *extension.ConfigError) []string {
-	if a == nil || a.Authors == nil {
+	if a == nil {
 		return nil
 	}
-	if len(a.Authors) == 0 {
+	return ConfigAuthors(ce, a.Authors)
+}
+
+// ConfigAuthors is Admit's parse of an admit.authors list, for an entry whose
+// admit says more than Admit does.
+func ConfigAuthors(ce *extension.ConfigError, authors []string) []string {
+	if authors == nil {
+		return nil
+	}
+	if len(authors) == 0 {
 		ce.Add("/admit/authors", "missing_authors", "admit.authors must name at least one kind of author, or \"*\" for anyone")
 		return nil
 	}
-	out := make([]string, 0, len(a.Authors))
-	for _, k := range a.Authors {
+	out := make([]string, 0, len(authors))
+	for _, k := range authors {
 		out = append(out, strings.ToLower(strings.TrimSpace(k)))
 	}
 	return out
@@ -71,15 +80,22 @@ func (k AuthorKinds) Check(ce *extension.ConfigError, authors []string) {
 
 // Admits reports whether the entry admits an author of kind, "" being the
 // team's own people and anyone the service says nothing about.
-func (s Settings) Admits(kind string) bool {
-	return kind == "" || slices.Contains(s.Authors, AnyAuthor) || slices.Contains(s.Authors, kind)
+func (s Settings) Admits(kind string) bool { return Admits(s.Authors, kind) }
+
+// Admits is Settings.Admits for an entry whose admit.authors is authors.
+func Admits(authors []string, kind string) bool {
+	return kind == "" || slices.Contains(authors, AnyAuthor) || slices.Contains(authors, kind)
 }
 
 // admitsOutside are the kinds outside the team the entry admits, for doctor.
-func (s Settings) admitsOutside(k AuthorKinds) []string {
+func (s Settings) admitsOutside(k AuthorKinds) []string { return k.Admitted(s.Authors) }
+
+// Admitted are the kinds outside the team that authors, an entry's
+// admit.authors, admits.
+func (k AuthorKinds) Admitted(authors []string) []string {
 	var out []string
 	for _, kind := range k.Outside {
-		if s.Admits(kind) {
+		if Admits(authors, kind) {
 			out = append(out, kind)
 		}
 	}
@@ -89,12 +105,18 @@ func (s Settings) admitsOutside(k AuthorKinds) []string {
 // notAdmitted says why the entry doesn't admit an author, and the setting that
 // would change it.
 func (r Route) notAdmitted(s Settings, what, author, kind string) string {
+	return r.Authors.NotAdmitted(s.Authors, what, author, kind)
+}
+
+// NotAdmitted is Route's notAdmitted for an entry whose admit.authors is
+// authors.
+func (k AuthorKinds) NotAdmitted(authors []string, what, author, kind string) string {
 	if author == "" {
 		author = "(unknown)"
 	}
-	list := append([]string{}, s.Authors...)
-	if len(list) == 0 && r.Authors.Own != "" {
-		list = append(list, r.Authors.Own)
+	list := append([]string{}, authors...)
+	if len(list) == 0 && k.Own != "" {
+		list = append(list, k.Own)
 	}
 	want, _ := json.Marshal(append(list, kind))
 	return fmt.Sprintf("the %s's author %s is outside your organisation (%s), and the entry's admit.authors doesn't name %q; set it to %s", what, author, kind, kind, want)
@@ -139,24 +161,32 @@ func (x *Extension) Render(_ context.Context, e domain.Event) (string, bool) {
 	return RenderEvent(x.k.Type, e)
 }
 
+// RenderOutside is what an agent is told of something an author outside the
+// team wrote at a time: a heading, for which what names it in the extension's
+// own words, and then, quoted, each label and value the author chose and the
+// body.
+func RenderOutside(what, kind string, at time.Time, body string, chosen ...[2]string) string {
+	s := fmt.Sprintf("### %s by an author who is outside your organisation (%s)", what, kind)
+	if !at.IsZero() {
+		s += " (" + at.UTC().Format(time.RFC3339) + ")"
+	}
+	var said []string
+	for _, c := range chosen {
+		if v := strings.TrimSpace(oneLine(c[1])); v != "" {
+			said = append(said, c[0]+": "+v)
+		}
+	}
+	if q := quoted(strings.Join(said, "\n") + "\n\n" + body); q != "" {
+		s += "\n\n" + q
+	}
+	return s
+}
+
 // RenderEvent is Render for the tracker typ.
 func RenderEvent(typ string, e domain.Event) (string, bool) {
 	t := TypesOf(typ)
 	render := func(what, kind, body string, chosen ...[2]string) string {
-		s := fmt.Sprintf("### %s by an author who is outside your organisation (%s)", what, kind)
-		if at := e.OccurredAt; !at.IsZero() {
-			s += " (" + at.UTC().Format(time.RFC3339) + ")"
-		}
-		var said []string
-		for _, c := range chosen {
-			if v := strings.TrimSpace(oneLine(c[1])); v != "" {
-				said = append(said, c[0]+": "+v)
-			}
-		}
-		if q := quoted(strings.Join(said, "\n") + "\n\n" + body); q != "" {
-			s += "\n\n" + q
-		}
-		return s
+		return RenderOutside(what, kind, e.OccurredAt, body, chosen...)
 	}
 	switch e.Type {
 	case t.IssueOpen, t.IssueClosed:

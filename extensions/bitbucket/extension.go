@@ -69,6 +69,7 @@ var (
 	_ inproc.Tooled     = (*Extension)(nil)
 	_ inproc.Tasker     = (*Extension)(nil)
 	_ inproc.Checker    = (*Extension)(nil)
+	_ inproc.Renderer   = (*Extension)(nil)
 
 	_ extension.AddressProvider = (*Extension)(nil)
 )
@@ -236,14 +237,14 @@ func (x *Extension) add(e protocol.ConfigEntry, st Settings) error {
 		}
 		return values[name], nil
 	}
-	client := NewClient(cfg, secrets, ClientOptions{Now: x.now})
+	client := NewClient(cfg, secrets, ClientOptions{Now: x.now, Store: x.h.Store, Connection: conn})
 	var gens Generations
 	if ns := st.TrackerNS; ns != "" {
 		gens = StoreGenerations(x.h.Store, scope, ns, x.now)
 	}
 	s := &source{name: entryName(e), scope: scope, config: append(json.RawMessage(nil), e.Config...), connection: conn,
 		src:     Source{Settings: st, Client: client, Outbox: NewOutbox(x.h.Store, st, x.now)},
-		ingress: NewIngress(st, client, x.now, IngressOptions{Generations: gens})}
+		ingress: NewIngress(st, client, x.now, IngressOptions{Generations: gens, Store: x.h.Store})}
 	x.mu.Lock()
 	x.sources[st.Namespace] = s
 	x.mu.Unlock()
@@ -386,8 +387,14 @@ func (x *Extension) Checks() []inproc.Check {
 	return []inproc.Check{{Run: x.check}, {Deep: true, Run: x.authCheck}}
 }
 
-// check reports registration, rate-limit, tracker link and webhook state
-// per entry. Reconcile health is the host's reconcile_lag check.
+// codeMembersUnreadable is an entry whose connection may not read who the
+// workspace's members are, so that it hears none of them.
+const codeMembersUnreadable = "members_unreadable"
+
+const membersUnreadable = codeMembersUnreadable + ": the token may not read the workspace's members, so nobody's comments are heard and only the agents' own pull requests join an issue; give the connection an API token with the scopes read:user:bitbucket and read:workspace:bitbucket, or a workspace access token that can read the account"
+
+// check reports registration, rate-limit, membership, tracker link and webhook
+// state per entry. Reconcile health is the host's reconcile_lag check.
 func (x *Extension) check(context.Context, protocol.CheckConfig) inproc.CheckResult {
 	check := inproc.CheckResult{Name: Type, Status: inproc.CheckOK, Code: "ok"}
 	x.mu.Lock()
@@ -419,6 +426,10 @@ func (x *Extension) check(context.Context, protocol.CheckConfig) inproc.CheckRes
 			tracker.Raise(&check, inproc.CheckWarn, "rate_limited")
 			notes = append(notes, "rate limited until "+until.UTC().Format(time.RFC3339))
 		}
+		if s.src.Client.MembersUnread() && !st.Admits(KindExternal) {
+			tracker.Raise(&check, inproc.CheckWarn, codeMembersUnreadable)
+			notes = append(notes, membersUnreadable)
+		}
 		notes = append(notes, x.hooks.Item(&check, st.Namespace, s.name, st.WebhookSecret != "", st.ManageWebhook))
 		if x.h.DryRun || st.DryRun {
 			notes = append(notes, "dry run (no bitbucket writes)")
@@ -429,8 +440,10 @@ func (x *Extension) check(context.Context, protocol.CheckConfig) inproc.CheckRes
 	return check
 }
 
-// authCheck (check_secrets only) signs each entry in.
-func (x *Extension) authCheck(ctx context.Context, _ protocol.CheckConfig) inproc.CheckResult {
+// authCheck (check_secrets only) signs each entry in, and proves that it can
+// read who the workspace's members are when it needs to. It also warns of an
+// entry that hears people outside the team on a binding that runs unconfined.
+func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResult {
 	check := inproc.CheckResult{Name: Type + "_auth", Status: inproc.CheckOK, Code: "verified"}
 	sources := x.list()
 	if len(sources) == 0 {
@@ -439,9 +452,21 @@ func (x *Extension) authCheck(ctx context.Context, _ protocol.CheckConfig) inpro
 	}
 	for _, s := range sources {
 		cx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		st := s.src.Settings
 		who, err := s.src.Client.Verify(cx)
+		item := tracker.VerifyItem(&check, st.Namespace, who, err)
+		if err == nil && !st.Admits(KindExternal) && errors.Is(s.src.Client.ReadsMembers(cx, st), errUnknownAuthor) {
+			tracker.Raise(&check, inproc.CheckWarn, codeMembersUnreadable)
+			item += "; " + membersUnreadable
+		}
 		cancel()
-		check.Items = append(check.Items, tracker.VerifyItem(&check, s.src.Settings.Namespace, who, err))
+		if kinds := authorKinds().Admitted(st.Authors); len(kinds) > 0 {
+			if open := inproc.Unconfined(cfg, string(s.scope), Type); len(open) > 0 {
+				tracker.Raise(&check, inproc.CheckWarn, inproc.CodeOutsideUnconfined)
+				item += "; " + inproc.OutsideUnconfined(kinds, open)
+			}
+		}
+		check.Items = append(check.Items, item)
 	}
 	sort.Strings(check.Items)
 	return check

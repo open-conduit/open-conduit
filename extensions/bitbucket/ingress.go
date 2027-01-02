@@ -15,6 +15,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/tracker"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // Event families. Types name observed state, not webhook actions.
@@ -67,24 +68,30 @@ type PullPayload struct {
 	CreatedAt time.Time `json:"created_at"`
 	// Issue is the tracker issue key the PR belongs to ("" for none).
 	Issue string `json:"issue,omitempty"`
+	// AuthorKind is what an author outside the team is to the workspace
+	// (KindExternal, KindApp), on a PR of an issue. It is left out for
+	// everyone else.
+	AuthorKind string `json:"author_kind,omitempty"`
 }
 
 // CommentPayload is one PR comment (conversation or inline).
 type CommentPayload struct {
-	Repo      string         `json:"repo"`
-	Number    int            `json:"number"`
-	ID        int            `json:"id"`
-	Author    string         `json:"author,omitempty"`
-	Bot       bool           `json:"bot,omitempty"`
-	Body      string         `json:"body"`
-	URL       string         `json:"url,omitempty"`
-	Path      string         `json:"path,omitempty"`
-	Line      int            `json:"line,omitempty"`
-	InReplyTo int            `json:"in_reply_to,omitempty"`
-	CreatedAt time.Time      `json:"created_at"`
-	UpdatedAt time.Time      `json:"updated_at"`
-	Edited    bool           `json:"edited,omitempty"`
-	Agent     *tracker.Agent `json:"agent,omitempty"`
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	ID     int    `json:"id"`
+	Author string `json:"author,omitempty"`
+	// AuthorKind is as on PullPayload, whatever the PR.
+	AuthorKind string         `json:"author_kind,omitempty"`
+	Bot        bool           `json:"bot,omitempty"`
+	Body       string         `json:"body"`
+	URL        string         `json:"url,omitempty"`
+	Path       string         `json:"path,omitempty"`
+	Line       int            `json:"line,omitempty"`
+	InReplyTo  int            `json:"in_reply_to,omitempty"`
+	CreatedAt  time.Time      `json:"created_at"`
+	UpdatedAt  time.Time      `json:"updated_at"`
+	Edited     bool           `json:"edited,omitempty"`
+	Agent      *tracker.Agent `json:"agent,omitempty"`
 }
 
 // CheckRun is one commit status.
@@ -216,6 +223,9 @@ type IngressOptions struct {
 	MaxScanAge  time.Duration
 	MaxRepeats  int
 	Generations Generations
+	// Store has the config whose admit is followed as it stands. Nil keeps to
+	// the entry's settings.
+	Store storage.Store
 }
 
 // Ingress is one repository's (push, reconcile) pair.
@@ -266,13 +276,26 @@ func (g *Ingress) checkSource(src extension.Source) error {
 }
 
 type normalizer struct {
-	s    Settings
-	gens Generations
+	s Settings
+	c *Client
+	// outbox records the comments the entry's agents posted.
+	outbox *tracker.Outbox
+	gens   Generations
 	// at is gens' resolver, read on the first PR that needs it.
 	at       GenerationAt
 	atErr    error
 	read     bool
 	received time.Time
+}
+
+// normalizer is one for a delivery or a page. Whom the entry admits follows
+// the config as it is now, as it does for the route.
+func (g *Ingress) normalizer(ctx context.Context, received time.Time) (*normalizer, error) {
+	s, err := g.s.current(ctx, g.o.Store, g.now())
+	if err != nil {
+		return nil, err
+	}
+	return &normalizer{s: s, c: g.c, outbox: NewOutbox(g.o.Store, g.s, g.now), gens: g.o.Generations, received: received}, nil
 }
 
 func digest(parts ...string) string { return tracker.Digest(parts...) }
@@ -292,12 +315,25 @@ func (n *normalizer) observation(item, typ string, key domain.CorrelationKey, oc
 	}}, nil
 }
 
-// pullKey derives a PR's correlation: its tracker issue's generation at the
-// PR's creation, else its own key.
-func (n *normalizer) pullKey(ctx context.Context, p rawPR) (domain.CorrelationKey, string, error) {
+// attachment is where a PR's news goes: the key it carries, the issue the PR
+// is one of ("" for none), and its author's kind when they are outside the
+// team.
+type attachment struct {
+	key         domain.CorrelationKey
+	issue, kind string
+}
+
+// attach derives a PR's correlation: the generation at the PR's creation of
+// the tracker issue it joins (Client.joins), else its own key.
+func (n *normalizer) attach(ctx context.Context, p rawPR) (attachment, error) {
+	own := attachment{key: domain.CorrelationKey{Source: n.s.Namespace, ExternalID: PullKey(p.ID)}}
 	issue := n.s.IssueOf(p.Source.Branch.Name, p.Title, p.Description)
 	if issue == "" {
-		return domain.CorrelationKey{Source: n.s.Namespace, ExternalID: PullKey(p.ID)}, "", nil
+		return own, nil
+	}
+	joins, kind, err := n.c.joins(ctx, n.s, p)
+	if err != nil || !joins {
+		return own, err
 	}
 	gen := ""
 	if n.gens != nil {
@@ -306,13 +342,13 @@ func (n *normalizer) pullKey(ctx context.Context, p rawPR) (domain.CorrelationKe
 			n.read = true
 		}
 		if n.atErr != nil && !errors.Is(n.atErr, tracker.ErrNotFound) {
-			return domain.CorrelationKey{}, "", n.atErr
+			return own, n.atErr
 		}
 		if n.at != nil {
 			gen = n.at(issue, parseTime(p.CreatedOn))
 		}
 	}
-	return domain.CorrelationKey{Source: n.s.TrackerNS, ExternalID: tracker.IssueKey(issue, gen)}, issue, nil
+	return attachment{key: domain.CorrelationKey{Source: n.s.TrackerNS, ExternalID: tracker.IssueKey(issue, gen)}, issue: issue, kind: kind}, nil
 }
 
 func pullState(p rawPR) (string, string) {
@@ -326,25 +362,49 @@ func pullState(p rawPR) (string, string) {
 }
 
 func (n *normalizer) pull(ctx context.Context, p rawPR) (extension.Observation, domain.CorrelationKey, error) {
-	key, issue, err := n.pullKey(ctx, p)
+	at, err := n.attach(ctx, p)
 	if err != nil {
-		return extension.Observation{}, key, err
+		return extension.Observation{}, at.key, err
 	}
 	state, typ := pullState(p)
 	created := parseTime(p.CreatedOn)
 	payload := PullPayload{Repo: n.s.Repo, Number: p.ID, Title: p.Title, Body: p.Description, State: state, HeadRef: p.Source.Branch.Name,
-		HeadSHA: p.Source.Commit.Hash, BaseRef: p.Destination.Branch.Name, Author: p.Author.name(), URL: p.Links.HTML.Href, CreatedAt: created, Issue: issue}
-	o, err := n.observation(PullKey(p.ID), typ, key, created, SchemaPull, payload)
-	return o, key, err
+		HeadSHA: p.Source.Commit.Hash, BaseRef: p.Destination.Branch.Name, Author: p.Author.name(), URL: p.Links.HTML.Href, CreatedAt: created, Issue: at.issue, AuthorKind: at.kind}
+	o, err := n.observation(PullKey(p.ID), typ, at.key, created, SchemaPull, payload)
+	return o, at.key, err
 }
 
-func (n *normalizer) comment(pr int, c rawComment, key domain.CorrelationKey) (extension.Observation, error) {
+// errUndated is a comment that can't be observed, because it says nothing of
+// when it was made.
+var errUndated = errors.New("bitbucket comment without timestamps")
+
+// commentItem is the ID a comment is observed under.
+func commentItem(pr, comment int) string {
+	return PullKey(pr) + "/comment/" + strconv.Itoa(comment)
+}
+
+// unmark is Unmark for a comment, by an author of the team or not: a mark can be
+// copied, and in a comment by a person who isn't of the team it is no agent's
+// of this team's.
+func unmark(c rawComment, team bool) (string, *tracker.Agent) {
 	body, agent := Unmark(c.Content.Raw)
+	if !team && !c.User.app() {
+		agent = nil
+	}
+	return body, agent
+}
+
+func (n *normalizer) comment(ctx context.Context, pr int, c rawComment, key domain.CorrelationKey) (extension.Observation, error) {
+	kind, err := n.c.outsider(ctx, n.s, c.User)
+	if err != nil {
+		return extension.Observation{}, err
+	}
+	body, agent := unmark(c, kind == "")
 	typ := TypeCommentHuman
 	switch {
 	case agent != nil:
 		typ = TypeCommentAgent
-	case c.User.Type == "app_user":
+	case c.User.app():
 		typ = TypeCommentBot
 	}
 	created, updated := parseTime(c.CreatedOn), parseTime(c.UpdatedOn)
@@ -352,9 +412,9 @@ func (n *normalizer) comment(pr int, c rawComment, key domain.CorrelationKey) (e
 		updated = created
 	}
 	if created.IsZero() {
-		return extension.Observation{}, errors.New("bitbucket comment without timestamps")
+		return extension.Observation{}, errUndated
 	}
-	p := CommentPayload{Repo: n.s.Repo, Number: pr, ID: c.ID, Author: c.User.name(), Bot: c.User.Type == "app_user", Body: body, URL: c.Links.HTML.Href,
+	p := CommentPayload{Repo: n.s.Repo, Number: pr, ID: c.ID, Author: c.User.name(), AuthorKind: kind, Bot: c.User.app(), Body: body, URL: c.Links.HTML.Href,
 		CreatedAt: created, UpdatedAt: updated, Edited: updated.Sub(created) > 2*time.Second, Agent: agent}
 	if c.Inline != nil {
 		p.Path = c.Inline.Path
@@ -367,7 +427,10 @@ func (n *normalizer) comment(pr int, c rawComment, key domain.CorrelationKey) (e
 	if c.Parent != nil {
 		p.InReplyTo = c.Parent.ID
 	}
-	return n.observation(PullKey(pr)+"/comment/"+strconv.Itoa(c.ID), typ, key, updated, SchemaComment, p)
+	o, err := n.observation(commentItem(pr, c.ID), typ, key, updated, SchemaComment, p)
+	// Without a route, nothing would hold the comment to admit.
+	o.Event.RouteOnly = !n.s.Admits(kind)
+	return o, err
 }
 
 // checks evaluates the head's statuses; ok is false when none reported.
@@ -443,7 +506,10 @@ func (g *Ingress) push(ctx context.Context, src extension.Source, d extension.De
 	if received.IsZero() {
 		received = g.now().UTC()
 	}
-	n := &normalizer{s: g.s, gens: g.o.Generations, received: received}
+	n, err := g.normalizer(ctx, received)
+	if err != nil {
+		return extension.PushResult{}, err
+	}
 	gone := func(err error) bool { return errors.Is(err, tracker.ErrNotFound) }
 	switch {
 	case env.PR > 0 && env.Comment > 0:
@@ -452,20 +518,25 @@ func (g *Ingress) push(ctx context.Context, src extension.Source, d extension.De
 			return extension.PushResult{}, err
 		}
 		if err == nil {
-			key, _, err := n.pullKey(ctx, p)
-			if err != nil {
-				return extension.PushResult{}, err
-			}
 			c, err := g.c.Comment(ctx, g.s, env.PR, env.Comment)
 			if err != nil && !gone(err) {
 				return extension.PushResult{}, err
 			}
 			if err == nil && !c.Deleted {
-				o, err := n.comment(env.PR, c, key)
+				if err := g.c.recognise(ctx, n.outbox, c); err != nil {
+					return extension.PushResult{}, err
+				}
+				at, err := n.attach(ctx, p)
 				if err != nil {
 					return extension.PushResult{}, err
 				}
-				out.Observations = append(out.Observations, o)
+				o, err := n.comment(ctx, env.PR, c, at.key)
+				switch {
+				case err == nil:
+					out.Observations = append(out.Observations, o)
+				case !errors.Is(err, errUnknownAuthor):
+					return extension.PushResult{}, err
+				}
 			}
 		}
 	case env.PR > 0:
@@ -487,7 +558,7 @@ func (g *Ingress) push(ctx context.Context, src extension.Source, d extension.De
 		}
 		sort.Slice(prs, func(i, j int) bool { return prs[i].ID < prs[j].ID })
 		for _, p := range prs {
-			key, _, err := n.pullKey(ctx, p)
+			at, err := n.attach(ctx, p)
 			if err != nil {
 				return extension.PushResult{}, err
 			}
@@ -495,7 +566,7 @@ func (g *Ingress) push(ctx context.Context, src extension.Source, d extension.De
 			if err != nil {
 				return extension.PushResult{}, err
 			}
-			if o, ok, err := n.checks(p, statuses, key); err != nil {
+			if o, ok, err := n.checks(p, statuses, at.key); err != nil {
 				return extension.PushResult{}, err
 			} else if ok {
 				out.Observations = append(out.Observations, o)
@@ -598,7 +669,10 @@ func (g *Ingress) scanPage(ctx context.Context, now, since time.Time, offset int
 	if err != nil {
 		return extension.Snapshot{}, err
 	}
-	n := &normalizer{s: g.s, gens: g.o.Generations, received: now}
+	n, err := g.normalizer(ctx, now)
+	if err != nil {
+		return extension.Snapshot{}, err
+	}
 	var snap extension.Snapshot
 	deadline := time.Now().Add(g.o.PageBudget)
 	units := 0
@@ -608,19 +682,30 @@ func (g *Ingress) scanPage(ctx context.Context, now, since time.Time, offset int
 			break
 		}
 		p := prs[i]
-		o, key, err := n.pull(ctx, p)
-		if err != nil {
-			return extension.Snapshot{}, err
-		}
-		snap.Observations = append(snap.Observations, o)
 		comments, err := g.c.Comments(ctx, g.s, p.ID)
 		units++
 		if err != nil {
 			return extension.Snapshot{}, err
 		}
+		// Before the PR, whose author may be the account they give away.
+		if err := g.c.recognise(ctx, n.outbox, comments...); err != nil {
+			return extension.Snapshot{}, err
+		}
+		o, key, err := n.pull(ctx, p)
+		if err != nil {
+			return extension.Snapshot{}, err
+		}
+		snap.Observations = append(snap.Observations, o)
 		for _, c := range comments {
-			if o, err := n.comment(p.ID, c, key); err == nil {
+			o, err := n.comment(ctx, p.ID, c, key)
+			switch {
+			case err == nil:
 				snap.Observations = append(snap.Observations, o)
+			case errors.Is(err, errUnknownAuthor):
+				// Left for a later scan, and not gone.
+				snap.Unread = append(snap.Unread, extension.UnreadItem{ID: commentItem(p.ID, c.ID), Code: codeMembersUnreadable, Message: membersUnreadable})
+			case !errors.Is(err, errUndated):
+				return extension.Snapshot{}, err
 			}
 		}
 		if p.Source.Commit.Hash != "" {
