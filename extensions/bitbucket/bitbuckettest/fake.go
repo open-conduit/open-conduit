@@ -63,7 +63,10 @@ type Fake struct {
 	WriteReason string
 	// LoseCommentResponse creates the next comments but answers 502.
 	LoseCommentResponse int
-	seq                 int
+	// RateLimitPath, unless "", turns the next request whose path ends in it
+	// down with a rate limit that lifts in a minute.
+	RateLimitPath string
+	seq           int
 }
 
 // New starts a fake for one repository ("workspace/slug").
@@ -221,6 +224,12 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	base := "/2.0/repositories/" + f.Repo
 	p := r.URL.Path
+	if f.RateLimitPath != "" && strings.HasSuffix(p, f.RateLimitPath) {
+		f.RateLimitPath = ""
+		w.Header().Set("Retry-After", "60")
+		f.write(w, http.StatusTooManyRequests, nil)
+		return
+	}
 	var body map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	switch {

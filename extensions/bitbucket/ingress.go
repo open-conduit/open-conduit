@@ -539,13 +539,10 @@ func splitCursor(s string) (int, string, bool) {
 // Reconcile returns one bounded page of a generation: the repository's PRs
 // in creation order (open ones and those updated within the horizon), each
 // with its comments and its head's statuses. Complete certifies the listing
-// was read to its end; failures return errors so no absence is inferred.
+// was read to its end; failures return errors so no absence is inferred. While
+// Bitbucket limits the connection, the page is put off until the limit lifts
+// (tracker.FailedScan).
 func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension.Snapshot, error) {
-	out, err := g.reconcile(ctx, scan)
-	return out, tracker.Authored(Type, err)
-}
-
-func (g *Ingress) reconcile(ctx context.Context, scan extension.Scan) (extension.Snapshot, error) {
 	if err := g.checkSource(scan.Source); err != nil {
 		return extension.Snapshot{}, err
 	}
@@ -581,12 +578,28 @@ func (g *Ingress) reconcile(ctx context.Context, scan extension.Scan) (extension
 	if scan.ScanID != "" && (now.Sub(start) > g.o.MaxScanAge || repeats >= g.o.MaxRepeats) {
 		return extension.Snapshot{ScanID: scanID}, nil
 	}
-	prs, next, err := g.c.ListPulls(ctx, g.s, start.Add(-g.s.ClosedHorizon), link)
+	snap, err := g.scanPage(ctx, now, start.Add(-g.s.ClosedHorizon), offset, link)
+	if err != nil {
+		return tracker.FailedScan(Type, scan, scanID, err)
+	}
+	snap.ScanID, snap.Checkpoint = scanID, scanID
+	g.mu.Lock()
+	if g.memoID == scanID {
+		g.answered[answerKey]++
+	}
+	g.mu.Unlock()
+	return snap, nil
+}
+
+// scanPage reads the PRs listed at link, from the one at offset, until the
+// page is full.
+func (g *Ingress) scanPage(ctx context.Context, now, since time.Time, offset int, link string) (extension.Snapshot, error) {
+	prs, next, err := g.c.ListPulls(ctx, g.s, since, link)
 	if err != nil {
 		return extension.Snapshot{}, err
 	}
 	n := &normalizer{s: g.s, gens: g.o.Generations, received: now}
-	snap := extension.Snapshot{ScanID: scanID, Checkpoint: scanID}
+	var snap extension.Snapshot
 	deadline := time.Now().Add(g.o.PageBudget)
 	units := 0
 	i := offset
@@ -631,10 +644,5 @@ func (g *Ingress) reconcile(ctx context.Context, scan extension.Scan) (extension
 	default:
 		snap.Complete = true
 	}
-	g.mu.Lock()
-	if g.memoID == scanID {
-		g.answered[answerKey]++
-	}
-	g.mu.Unlock()
 	return snap, nil
 }

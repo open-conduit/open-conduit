@@ -59,8 +59,9 @@ type Ingress struct {
 	memoID   string
 	history  map[string]history
 	// read are the issues the current scan has read, each by its current
-	// key and by the one its Work owns.
-	read map[string]bool
+	// key and by the one its Work owns, with the cursor of the page that
+	// first did. A page asked for again reads its own issues again.
+	read map[string]string
 	// followed has the issues that left the entry while a live Work owned
 	// them: by current key, the key the Work owns. It says where to look;
 	// whether that Work is still live is always read from the store.
@@ -87,7 +88,7 @@ func NewIngress(s Settings, svc Service, now func() time.Time, o IngressOptions)
 		o.MaxRepeats = 3
 	}
 	return &Ingress{s: s, svc: svc, now: now, o: o, answered: map[string]int{}, history: map[string]history{},
-		read: map[string]bool{}, followed: map[string]string{}}
+		read: map[string]string{}, followed: map[string]string{}}
 }
 
 // Settings returns the bound entry settings.
@@ -513,8 +514,9 @@ func scanStart(id string) (time.Time, bool) {
 // closed issues nobody works on age out as generic absence, which carries no
 // meaning.
 // Complete certifies that the listing was read to its end in this
-// generation; rate limits and failed reads return errors, so no absence is
-// inferred.
+// generation; failed reads return errors, so no absence is inferred. While
+// the service limits the connection, the page is put off until it lifts
+// (FailedScan).
 func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension.Snapshot, error) {
 	if err := g.checkSource(scan.Source); err != nil {
 		return extension.Snapshot{}, err
@@ -544,7 +546,7 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	answerKey := scanID + "|" + c.String()
 	repeats := g.answered[answerKey]
 	if g.memoID != scanID {
-		g.memoID, g.answered, g.read = scanID, map[string]int{}, map[string]bool{}
+		g.memoID, g.answered, g.read = scanID, map[string]int{}, map[string]string{}
 		repeats = 0
 	}
 	g.mu.Unlock()
@@ -556,7 +558,7 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	if err != nil {
 		return extension.Snapshot{}, err
 	}
-	p := &pageRead{g: g, n: n, deadline: time.Now().Add(g.o.PageBudget),
+	p := &pageRead{g: g, n: n, cursor: c.String(), read: map[string]bool{}, deadline: time.Now().Add(g.o.PageBudget),
 		snap: extension.Snapshot{ScanID: scanID, Checkpoint: scanID}}
 	if c.follow {
 		err = p.follow(ctx, c.after)
@@ -564,7 +566,7 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 		err = p.list(ctx, start, c)
 	}
 	if err != nil {
-		return extension.Snapshot{}, Authored(g.s.Type, err)
+		return FailedScan(g.s.Type, scan, scanID, err)
 	}
 	g.mu.Lock()
 	if g.memoID == scanID {
@@ -578,6 +580,8 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 type pageRead struct {
 	g        *Ingress
 	n        *normalizer
+	cursor   string
+	read     map[string]bool // the issues this page has read, as Ingress.read
 	snap     extension.Snapshot
 	units    int
 	deadline time.Time
@@ -599,9 +603,7 @@ func (p *pageRead) observe(ctx context.Context, issue Issue, takes func(context.
 		return err
 	}
 	p.g.remember(p.n, issue)
-	p.g.mu.Lock()
-	p.g.read[o.ID], p.g.read["issue/"+issue.Key] = true, true
-	p.g.mu.Unlock()
+	p.reads(o.ID, "issue/"+issue.Key)
 	if ok, err := takes(ctx, o); err != nil {
 		return err
 	} else if ok {
@@ -658,11 +660,30 @@ func (p *pageRead) closes(ctx context.Context, issue Issue) error {
 	return nil
 }
 
-// wasRead reports whether the current scan has read the issue with a key.
-func (g *Ingress) wasRead(key string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.read["issue/"+key]
+// reads records an issue the page has read, under each of its ids.
+func (p *pageRead) reads(ids ...string) {
+	p.g.mu.Lock()
+	defer p.g.mu.Unlock()
+	for _, id := range ids {
+		p.read[id] = true
+		if _, ok := p.g.read[id]; !ok {
+			p.g.read[id] = p.cursor
+		}
+	}
+}
+
+// wasRead reports whether the current scan has read the issue with a key. An
+// earlier try of this same page doesn't count: a rate limit or a failure cut it
+// short, or the host refused it, so what it observed is in no page yet.
+func (p *pageRead) wasRead(key string) bool {
+	id := "issue/" + key
+	if p.read[id] {
+		return true
+	}
+	p.g.mu.Lock()
+	defer p.g.mu.Unlock()
+	page, ok := p.g.read[id]
+	return ok && page != p.cursor
 }
 
 // list reads a page of the entry's issues.
@@ -715,7 +736,7 @@ func (p *pageRead) follow(ctx context.Context, after string) error {
 	}
 	last := after
 	for _, key := range keys {
-		if key <= after || p.g.wasRead(key) {
+		if key <= after || p.wasRead(key) {
 			continue
 		}
 		if p.full() {
@@ -731,7 +752,7 @@ func (p *pageRead) follow(ctx context.Context, after string) error {
 		if err != nil {
 			return err
 		}
-		if !ValidKey(issue.Key) || p.g.wasRead(issue.Key) {
+		if !ValidKey(issue.Key) || p.wasRead(issue.Key) {
 			continue
 		}
 		if !p.g.svc.Owns(issue.Key) {
