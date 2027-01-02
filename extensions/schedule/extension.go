@@ -110,7 +110,7 @@ func (*Extension) Types() []inproc.ConfigType {
 			{Name: "namespace", Help: "stable source identity and correlation-key source", Required: true},
 			{Name: "scope", Help: "the containing scope's id, which it is when left out"},
 			{Name: "webhook_secret", Help: "names a selected scope secret that verifies webhook triggers"},
-			{Name: "jobs", Help: "name, prompt (what an agent is told to do), every_minutes | at | cron, time_zone, on {events, branches, paths, webhook}", Required: true},
+			{Name: "jobs", Help: "name, prompt (what an agent is told to do), every_minutes | at | cron, time_zone (of at and cron, UTC by default), on {events, branches, paths, conclusions, webhook}", Required: true},
 		}},
 		{Kind: protocol.ValidateRoute, Type: Type, Fields: []protocol.FieldDecl{{Name: "jobs", Help: "job names the route takes"}, {Name: "triggers", Help: "trigger kinds"}},
 			Validate: func(c json.RawMessage, _ []string) error { return ValidateRoute(c) }, Describe: func(c json.RawMessage) []inproc.Entry {

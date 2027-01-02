@@ -348,7 +348,7 @@ func Build(o Options) *sdk.Extension {
 	ext.Manifest.Provides.Extensions[0].Fields = []protocol.FieldDecl{
 		{Name: "scope", Help: "the containing scope's id, which it is when left out"},
 		{Name: "webhook_secret", Help: "names a selected scope secret the hooks' URL tokens are derived from; rotating it revokes every hook's URL", Required: true},
-		{Name: "hooks", Help: `[{"name": "tickets", "delivery_key": "header:Idempotency-Key", "correlation_key": "body:/ticket/id", "fan_out": ["triage"], "version": 0, "signature": {"secret": "gh", "header": "X-Hub-Signature-256", "prefix": "sha256="}}]: each hook, its delivery identity and thread, its targets, a version signed into its URL, and a sender signature to check as well`, Required: true},
+		{Name: "hooks", Help: `[{"name": "tickets", "correlation_key": "body:/ticket/id"}]: each hook. Optional: delivery_key and correlation_key (header:<name> or body:<JSON pointer>), fan_out (targets), version (signed into its URL) and the sender's signature {secret, header, prefix, algorithm (hmac-sha256, -sha1 or -sha512), encoding (hex or base64), signed (default {body}), timestamp, tolerance_seconds (default 300)}`, Required: true},
 	}
 	ext.Route(Name, Route{}, sdk.RouteConfig())
 	ext.Manifest.Provides.Routes[len(ext.Manifest.Provides.Routes)-1].Fields = []protocol.FieldDecl{
