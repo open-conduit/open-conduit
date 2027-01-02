@@ -29,10 +29,18 @@ type RepoAccess struct {
 // AccessRepo is one repository a binding's runs may use (owner/name), for
 // Operations and no others. They narrow the binding's own operations, which a
 // call must be granted too. github.git.read and github.git.credential say what
-// git may do there, and with neither it gets no token for it.
+// git may do there, and with neither it gets no token for it. Operations may name
+// a toolset of the extension as "@<name>", which once parsed is what it holds.
+//
+// Workflows are the workflow files github.workflow.run may start there, in place
+// of the ones the repository's entry lists for every binding; nil leaves those.
 type AccessRepo struct {
 	Repo       string   `json:"repo"`
 	Operations []string `json:"operations"`
+	Workflows  []string `json:"workflows,omitzero"`
+	// named are the operations the config names itself, without what a toolset
+	// adds.
+	named []string
 }
 
 var errAccess = errors.New("github access")
@@ -48,8 +56,9 @@ func ParseAccess(data json.RawMessage) (RepoAccess, error) {
 	if a.Repos == nil {
 		ce.Add("/repos", "missing_field", "repos is required: the repositories this binding's runs may use, each with the operations allowed there")
 	}
-	known := Operations()
-	for i, r := range a.Repos {
+	known, sets := Operations(), Toolsets()
+	for i := range a.Repos {
+		r := &a.Repos[i]
 		at := extension.ConfigPointer("repos", i)
 		if !repoPattern.MatchString(r.Repo) || strings.HasSuffix(r.Repo, ".git") {
 			ce.Add(at+"/repo", "invalid_repo", "repo takes a repository as owner/name, such as acme/shared")
@@ -59,10 +68,34 @@ func ParseAccess(data json.RawMessage) (RepoAccess, error) {
 		if len(r.Operations) == 0 {
 			ce.Add(at+"/operations", "no_operations", "a repository with no operations allows nothing: list some, such as github.git.read, or take it out")
 		}
+		ops := []string{}
 		for k, op := range r.Operations {
-			if !slices.Contains(known, op) {
-				ce.Add(extension.ConfigPointer("repos", i, "operations", k), "unknown_operation", "operations takes the names of the GitHub extension's operations, such as github.git.read or github.pr.comment, and no toolsets")
+			name, toolset := strings.CutPrefix(op, "@")
+			at := slices.IndexFunc(sets, func(t extension.Toolset) bool { return t.Name == name })
+			switch {
+			case toolset && at >= 0:
+				for _, held := range sets[at].Names() {
+					if slices.Contains(known, held) && !slices.Contains(ops, held) {
+						ops = append(ops, held)
+					}
+				}
+			case toolset || !slices.Contains(known, op):
+				ce.Add(extension.ConfigPointer("repos", i, "operations", k), "unknown_operation", "operations takes the names of the GitHub extension's operations, such as github.git.read or github.pr.comment, and of its toolsets, such as @github.author")
+			default:
+				r.named = append(r.named, op)
+				if !slices.Contains(ops, op) {
+					ops = append(ops, op)
+				}
 			}
+		}
+		r.Operations = ops
+		for k, w := range r.Workflows {
+			if !workflowPattern.MatchString(w) {
+				ce.Add(extension.ConfigPointer("repos", i, "workflows", k), "invalid_workflow", "workflows takes workflow file names in .github/workflows, such as release.yml")
+			}
+		}
+		if r.Workflows != nil && !slices.Contains(ops, OpWorkflowRun) {
+			ce.Add(at+"/workflows", "no_operation", "workflows are what "+OpWorkflowRun+" may start: list that in this repository's operations too")
 		}
 	}
 	return a, ce.RefusedAs(errAccess)
@@ -71,7 +104,7 @@ func ParseAccess(data json.RawMessage) (RepoAccess, error) {
 // accessFields describe a binding's access.github.
 func accessFields() []protocol.FieldDecl {
 	return []protocol.FieldDecl{
-		{Name: "repos", Required: true, Help: `the repositories this binding's runs may use, and no others, each as {"repo": "owner/name", "operations": [...]} with the GitHub operations allowed there, which the binding must be granted too; github.git.read lets git fetch from it and github.git.credential lets it push as well`},
+		{Name: "repos", Required: true, Help: `the repositories this binding's runs may use, and no others, each {"repo": "owner/name", "operations": [...]} with the GitHub operations (or @toolsets) allowed there, which the binding must have too; github.git.read lets git fetch and github.git.credential push; "workflows": [...] are what github.workflow.run may start there, in place of the entry's`},
 	}
 }
 

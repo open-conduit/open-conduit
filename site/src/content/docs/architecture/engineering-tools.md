@@ -101,7 +101,7 @@ The exceptions act only on the Work's own issue, or need an entry in the scope f
 | `github.pr.create` | Any Work, [from a branch it names](#pull-requests-from-another-branch). |
 | `github.pr.edit`, `github.checks.rerun`, `github.comment.edit`, `github.pr.list` without `open` | Any Work, for the PRs it opened in a repository that an entry in its scope registers. |
 | `github.wait` | Any Work, on PRs in a repository that an entry in its scope registers. |
-| `github.workflow.run` | Any Work, where an entry in its scope registers the repository and lists the workflow. |
+| `github.workflow.run` | Any Work, where the binding's `access.github` lists the workflow for the repository, or an entry in its scope does. |
 | `github.issue.view`, `.comment`, `.list`, `.create`, `.release` | Any Work, naming it with `repo`. An issue opened there can't be held. |
 | `github.issue.close`, `github.attachment.upload`, `github.hold`, `github.hold.status` | None: they act on the Work's own issue. |
 
@@ -250,7 +250,7 @@ An approval of that head stands, which a push to restart the checks could dismis
 
 ### Starting a workflow
 
-`github.workflow.run` starts only a workflow file the repository's entry lists in `workflows`; any other is refused `workflow_not_allowed`.
+`github.workflow.run` starts only a workflow file listed in `workflows`, in the repository's entry or, in its place, for the repository in the binding's `access.github`; any other is refused `workflow_not_allowed`.
 A retried call doesn't start a second run: it looks first for the run an earlier attempt may have started.
 It needs Actions write.
 

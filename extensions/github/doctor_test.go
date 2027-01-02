@@ -302,7 +302,9 @@ func TestParseAccess(t *testing.T) {
 		{`{"repos":[{"repo":"web","operations":["github.git.read"]}]}`, "/repos/0/repo", "invalid_repo"},
 		{`{"repos":[{"repo":"acme/web","operations":["github.git.read"]},{"repo":"Acme/Web","operations":["github.git.read"]}]}`, "/repos/1/repo", "duplicate_repo"},
 		{`{"repos":[{"repo":"acme/web","operations":[]}]}`, "/repos/0/operations", "no_operations"},
-		{`{"repos":[{"repo":"acme/web","operations":["github.git.read","@github.author"]}]}`, "/repos/0/operations/1", "unknown_operation"},
+		{`{"repos":[{"repo":"acme/web","operations":["github.git.read","@github.nobody"]}]}`, "/repos/0/operations/1", "unknown_operation"},
+		{`{"repos":[{"repo":"acme/web","operations":["github.workflow.run"],"workflows":["release"]}]}`, "/repos/0/workflows/0", "invalid_workflow"},
+		{`{"repos":[{"repo":"acme/web","operations":["@github.author"],"workflows":["release.yml"]}]}`, "/repos/0/workflows", "no_operation"},
 	} {
 		_, err := ParseAccess(json.RawMessage(c.config))
 		ds := extension.ConfigDiagnostics(err)
