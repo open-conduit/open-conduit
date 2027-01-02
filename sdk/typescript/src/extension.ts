@@ -2271,6 +2271,41 @@ function notFound(method: string): ProtocolError {
 }
 
 /**
+ * Writes why a handler failed to stderr, which the host keeps as the
+ * extension's log, in the form the Go SDK uses (protocol/sdk NewServer): the
+ * host hears only "internal". The time is what matches the line to the host's
+ * own about the call. Nothing of a secret request is ever logged.
+ */
+function logUnauthored(method: string, err: unknown): void {
+  if (method.startsWith("secret.")) return;
+  process.stderr.write(
+    `${new Date().toISOString()} open-conduit extension: ${method} failed: ${reasonOf(err)}\n`,
+  );
+}
+
+/**
+ * What err says, on one line, with what caused it, as a wrapped Go error
+ * reads: fetch throws only "fetch failed" and keeps the reason in its cause.
+ */
+function reasonOf(err: unknown): string {
+  const said: string[] = [];
+  try {
+    // Bounded, as a cause may lead back to its error.
+    for (let e = err, i = 0; i < 5 && (i === 0 || e !== undefined); i++) {
+      said.push(e instanceof Error ? e.message || e.name : String(e));
+      e = e instanceof Error ? e.cause : undefined;
+    }
+  } catch {
+    // Anything can be thrown, even what has no text. The call is still answered.
+    said.push("a thrown value with no text");
+  }
+  return said
+    .join(": ")
+    .replace(/\s*[\r\n]+\s*/g, " ")
+    .trim();
+}
+
+/**
  * Runs a secret scheme's handler: a SecretRefusal answers its code, and
  * anything else thrown crosses as a fixed internal error, so neither the
  * provider's error text nor a value it carries reaches the host, a log or
@@ -2574,6 +2609,7 @@ export class Server {
         lane: laneOf,
         onProtocolError: (reason) =>
           process.stderr.write(`open-conduit sdk: ${reason}\n`),
+        onUnauthored: logUnauthored,
       },
     );
     this.host = new Host(
