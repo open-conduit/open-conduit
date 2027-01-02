@@ -122,8 +122,8 @@ var (
 // refusal is ErrConfig and an *extension.ConfigError naming every field that is
 // wrong.
 func ParseConfig(data []byte) (Config, error) {
-	// Set before decoding, so a 0 below is one the config gives.
-	c := Config{SetupTimeoutSeconds: defaultSetupSeconds, RetainFailedSeconds: defaultRetainSeconds, DiskFullPercent: defaultDiskFull}
+	// Set before decoding, so that a 0 is one the config gives.
+	c := Config{RetainFailedSeconds: defaultRetainSeconds}
 	if err := extension.DecodeConfig(data, &c); err != nil {
 		return Config{}, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
@@ -194,17 +194,23 @@ func ParseConfig(data []byte) (Config, error) {
 	if strings.ContainsRune(c.Setup, 0) {
 		ce.Add("/setup", "invalid_string", "strings must not contain NUL")
 	}
-	if c.SetupTimeoutSeconds <= 0 || c.SetupTimeoutSeconds > maxSeconds {
-		ce.Add("/setup_timeout_seconds", "out_of_range", "setup_timeout_seconds must be between 0 and 31536000, and not 0; leave it out for the default of 1800")
+	if c.SetupTimeoutSeconds < 0 || c.SetupTimeoutSeconds > maxSeconds {
+		ce.Add("/setup_timeout_seconds", "out_of_range", "setup_timeout_seconds must be between 0 and 31536000")
 	}
 	if c.RetainFailedSeconds < 0 || c.RetainFailedSeconds > maxSeconds {
 		ce.Add("/retain_failed_seconds", "out_of_range", "retain_failed_seconds must be between 0 and 31536000")
 	}
-	if c.DiskFullPercent <= 0 || c.DiskFullPercent > 100 {
-		ce.Add("/disk_full_percent", "out_of_range", "disk_full_percent must be between 0 and 100, and not 0; leave it out for the default of 90, or set 100 to turn the check off")
+	if c.DiskFullPercent < 0 || c.DiskFullPercent > 100 {
+		ce.Add("/disk_full_percent", "out_of_range", "disk_full_percent must be between 0 and 100")
 	}
 	if err := refuse(ce); err != nil {
 		return Config{}, err
+	}
+	if c.DiskFullPercent == 0 {
+		c.DiskFullPercent = defaultDiskFull
+	}
+	if c.SetupTimeoutSeconds == 0 {
+		c.SetupTimeoutSeconds = defaultSetupSeconds
 	}
 	if c.DiskReserveBytes == 0 {
 		c.DiskReserveBytes = defaultDiskReserve

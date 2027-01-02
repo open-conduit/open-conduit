@@ -886,12 +886,15 @@ func TestConfigValidation(t *testing.T) {
 	if c, err := ParseConfig([]byte(`{"checkout":"r","retain_failed_seconds":0}`)); err != nil || c.RetainFailedSeconds != 0 {
 		t.Errorf("retain_failed_seconds 0: %+v %v", c, err)
 	}
+	if c, err := ParseConfig([]byte(`{"checkout":"r","disk_full_percent":0,"setup_timeout_seconds":0}`)); err != nil || c.DiskFullPercent != 90 || c.SetupTimeoutSeconds != 1800 {
+		t.Errorf("0 for the default: %+v %v", c, err)
+	}
 	for _, bad := range []string{
 		``, `{}`, `{"checkout":"r","extra":1}`, `{"checkout":"r"} {}`, `{"checkout":"r","mode":"mirror"}`,
 		`{"checkout":"r","remote":"../x"}`, `{"checkout":"r","base_branch":"-x"}`, `{"checkout":"r","base_branch":"a..b"}`,
 		`{"checkout":"r","branch_template":"agent/{key}"}`, `{"checkout":"r","copy":["/etc/passwd"]}`, `{"checkout":"r","copy":["../x"]}`,
 		`{"checkout":"r","copy":[".git/config"]}`, `{"checkout":"r","setup_when":["a/../../b"]}`, `{"checkout":"r","retain_failed_seconds":-1}`,
-		`{"checkout":"r","disk_full_percent":-1}`, `{"checkout":"r","disk_full_percent":0}`, `{"checkout":"r","setup_timeout_seconds":0}`, `{"checkout":"r","disk_full_percent":100.5}`, `{"checkout":"r","disk_reserve_bytes":-1}`,
+		`{"checkout":"r","disk_full_percent":-1}`, `{"checkout":"r","disk_full_percent":100.5}`, `{"checkout":"r","disk_reserve_bytes":-1}`,
 	} {
 		if _, err := ParseConfig([]byte(bad)); !errors.Is(err, ErrConfig) {
 			t.Errorf("accepted %s", bad)
