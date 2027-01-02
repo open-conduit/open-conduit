@@ -23,7 +23,8 @@ import (
 // act on the thread the calling Work holds. list and read are for the mail that
 // arrived for the scope's entries, whichever thread it is in, and are for an
 // agent whose binding is granted them. Both read the log, which holds only mail
-// for the entries' own addresses, so nothing else in a mailbox can be asked for.
+// for the entries' own addresses, so nothing else in a mailbox can be asked for,
+// and an entry's read config may keep a binding to some of those (reader).
 // send begins a thread, with nobody but those the entry lets the binding write to.
 
 // Operation names.
@@ -145,6 +146,14 @@ func (x *Extension) bind(ctx context.Context, a extension.Authority) (*bound, er
 	if err != nil {
 		return nil, err
 	}
+	if b := x.threadOf(a, w, ex); b != nil {
+		return b, nil
+	}
+	return nil, refuse("no_thread", "this Work is not a conversation of a registered email entry")
+}
+
+// threadOf is the thread of Work w's own, nil when it has none.
+func (x *Extension) threadOf(a extension.Authority, w domain.Work, ex domain.Execution) *bound {
 	for _, k := range w.CorrelationKeys {
 		thread, ok := ParseOwnedKey(k.ExternalID)
 		if !ok {
@@ -152,11 +161,11 @@ func (x *Extension) bind(ctx context.Context, a extension.Authority) (*bound, er
 		}
 		for _, e := range x.scoped(w.ScopeID) {
 			if e.namespace == k.Source {
-				return &bound{a: a, work: w, x: ex, e: e, thread: thread}, nil
+				return &bound{a: a, work: w, x: ex, e: e, thread: thread}
 			}
 		}
 	}
-	return nil, refuse("no_thread", "this Work is not a conversation of a registered email entry")
+	return nil
 }
 
 type contextInput struct{}
@@ -540,7 +549,7 @@ func (x *Extension) listMail(ctx context.Context, a extension.Authority, data js
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
-	entries, err := x.readable(ctx, a)
+	rd, err := x.reader(ctx, a)
 	if err != nil {
 		return nil, err
 	}
@@ -557,12 +566,16 @@ func (x *Extension) listMail(ctx context.Context, a extension.Authority, data js
 	only := ""
 	if in.Address != "" {
 		only = canonicalAddress(in.Address)
-		if !slices.ContainsFunc(entries, func(e *entry) bool { return e.settings().Owns(only) }) {
+		owners := slices.DeleteFunc(slices.Clone(rd.entries), func(e *entry) bool { return !e.settings().Owns(only) })
+		if len(owners) == 0 {
 			return nil, refuse("address_not_yours", "%.100q is not an address of this scope's email entries", in.Address)
+		}
+		if !slices.ContainsFunc(owners, func(e *entry) bool { return e.settings().MayRead(rd.binding, only) }) {
+			return nil, rd.refusal(only)
 		}
 	}
 	var found []record
-	for _, e := range entries {
+	for _, e := range rd.entries {
 		from := since
 		if oldest := now.Add(-e.settings().History); from.Before(oldest) {
 			from = oldest
@@ -573,7 +586,7 @@ func (x *Extension) listMail(ctx context.Context, a extension.Authority, data js
 				return err
 			}
 			for _, r := range got {
-				if r.Kind != TypeMessageAgent && (only == "" || r.Address == only) {
+				if r.Kind != TypeMessageAgent && (only == "" || r.Address == only) && rd.may(e, r) {
 					found = append(found, r)
 				}
 			}
@@ -604,6 +617,9 @@ func (x *Extension) listMail(ctx context.Context, a extension.Authority, data js
 		views = append(views, v)
 	}
 	out["messages"] = views
+	if rd.kept() {
+		out["note"] = fmt.Sprintf("this shows only the mail binding %s may read: the email entry's read config says to which addresses, and your own thread's is always shown", rd.binding)
+	}
 	return out, nil
 }
 
@@ -616,17 +632,46 @@ func clip2(text string) (string, string) {
 	return short, "text is only its beginning"
 }
 
-// readable are the entries whose mail the calling Work may read: its scope's.
-func (x *Extension) readable(ctx context.Context, a extension.Authority) ([]*entry, error) {
-	w, _, err := x.caller(ctx, a)
+// reader is what the calling Work may read: its scope's entries' mail, as far
+// as each lets the binding it runs on, and its own thread always.
+type reader struct {
+	entries []*entry
+	binding string
+	own     *bound // nil for Work with no thread
+}
+
+func (x *Extension) reader(ctx context.Context, a extension.Authority) (reader, error) {
+	w, ex, err := x.caller(ctx, a)
 	if err != nil {
-		return nil, err
+		return reader{}, err
 	}
 	entries := x.scoped(w.ScopeID)
 	if len(entries) == 0 {
-		return nil, refuse("no_email_entry", "this scope has no email entry")
+		return reader{}, refuse("no_email_entry", "this scope has no email entry")
 	}
-	return entries, nil
+	return reader{entries: entries, binding: ex.ExecutorBinding, own: x.threadOf(a, w, ex)}, nil
+}
+
+// owns reports whether e's message r is in the Work's own thread.
+func (rd reader) owns(e *entry, r record) bool {
+	return rd.own != nil && rd.own.e == e && rd.own.thread == r.Thread
+}
+
+func (rd reader) may(e *entry, r record) bool {
+	return rd.owns(e, r) || e.settings().MayRead(rd.binding, r.Address)
+}
+
+// kept reports whether some of the scope's addresses are ones the binding may
+// not read the mail of.
+func (rd reader) kept() bool {
+	return slices.ContainsFunc(rd.entries, func(e *entry) bool {
+		set := e.settings()
+		return slices.ContainsFunc(set.Addresses, func(a string) bool { return !set.MayRead(rd.binding, a) })
+	})
+}
+
+func (rd reader) refusal(address string) error {
+	return refuse("address_not_allowed", "binding %s may not read mail to %s outside its own thread; the email entry's read config lists which bindings may", rd.binding, address)
 }
 
 type readInput struct {
@@ -638,13 +683,16 @@ func (x *Extension) readMail(ctx context.Context, a extension.Authority, data js
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
-	entries, err := x.readable(ctx, a)
+	rd, err := x.reader(ctx, a)
 	if err != nil {
 		return nil, err
 	}
-	_, r, err := findMessage(ctx, entries, in.Message)
+	e, r, err := findMessage(ctx, rd.entries, in.Message)
 	if err != nil {
 		return nil, err
+	}
+	if !rd.may(e, r) {
+		return nil, rd.refusal(r.Address)
 	}
 	return x.view(r, a), nil
 }
@@ -688,7 +736,7 @@ func tooLarge(size, limit int64) string {
 }
 
 // file saves an attachment of a message in the calling Work's thread, or, for
-// a binding granted email.read, of any message to the scope's addresses.
+// a binding granted email.read, of any message that may show it.
 func (x *Extension) file(ctx context.Context, a extension.Authority, data json.RawMessage) (any, error) {
 	var in fileInput
 	if err := decode(data, &in); err != nil {
@@ -697,20 +745,23 @@ func (x *Extension) file(ctx context.Context, a extension.Authority, data json.R
 	if in.Message == "" || in.FileID == "" {
 		return nil, refuse("missing_field", "message and file_id are required, as the message gives them")
 	}
-	entries, err := x.readable(ctx, a)
+	rd, err := x.reader(ctx, a)
 	if err != nil {
 		return nil, err
 	}
-	e, r, err := findMessage(ctx, entries, in.Message)
+	e, r, err := findMessage(ctx, rd.entries, in.Message)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(a.Operations, OpRead) {
-		if b, err := x.bind(ctx, a); err != nil {
-			return nil, err
-		} else if b.e != e || b.thread != r.Thread {
-			return nil, refuse("message_not_in_thread", "message %s isn't in this Work's thread, and you aren't granted %s, which reads others", r.Message, OpRead)
+	switch {
+	case rd.owns(e, r):
+	case !slices.Contains(a.Operations, OpRead):
+		if rd.own == nil {
+			return nil, refuse("no_thread", "this Work is not a conversation of a registered email entry")
 		}
+		return nil, refuse("message_not_in_thread", "message %s isn't in this Work's thread, and you aren't granted %s, which reads others", r.Message, OpRead)
+	case !rd.may(e, r):
+		return nil, rd.refusal(r.Address)
 	}
 	if in.FileID != fileText {
 		i := slices.IndexFunc(r.Files, func(f File) bool { return f.ID == in.FileID })

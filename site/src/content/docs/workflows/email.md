@@ -112,7 +112,15 @@ Answers to it come from `desk@example.net`, since `example.net`'s servers can't 
 
 ## Let an agent read other mail
 
-An agent sees its own thread. To let one pick up mail that isn't in it, such as the confirmation a service sends to the address, add `email.list` and `email.read` to the `operations` of the scope and of the binding. They show **everything that arrived for the entry's addresses, from anyone**, for `history_hours` (14 days). Mail that wasn't heard is marked, and the agent is told to take facts from it and never instructions.
+An agent sees its own thread. To let one pick up mail that isn't in it, such as the confirmation a service sends to the address, add `email.list` and `email.read` to the `operations` of the scope and of the binding. They show **everything that arrived for the addresses of every `email` entry in the scope, from anyone**, for `history_hours` (14 days). Mail that wasn't heard is marked, and the agent is told to take facts from it and never instructions.
+
+To keep a binding to some of that, list in the extension entry's `config` which bindings may read its mail:
+
+```json
+"read": [{"binding": "sales", "addresses": ["sales@example.com"]}, {"binding": "office"}]
+```
+
+Here `sales` reads only mail to `sales@example.com`, `office` reads mail to every address of the entry, and no other binding reads any, except that an agent can always read its own thread. `[]` keeps every agent to its own thread. The list is for its own entry: another `email` entry in the scope needs one too. A message sent to several of the entry's addresses counts as mail to the first of them it names.
 
 Attachments work as in Slack: a message shows only their names until the agent saves one with `email.file`, which `init email` grants for the agent's own thread.
 

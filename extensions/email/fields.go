@@ -27,6 +27,7 @@ func entryFields() []protocol.FieldDecl {
 		{Name: "reply_all", Help: "whether an answer is copied to everyone on the message it answers; false answers its sender alone", Default: "true"},
 		{Name: "failure_replies", Help: `{"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one answer, to its sender alone, for a message whose run failed and isn't retried within a minute, by the failure's reason, else text; or that waits, by usage_limit, secret_unavailable, provider_unavailable (an outage), person_budget (told even without this) or a runner's refusal code. {resets_at} is when that ends, in UTC`},
 		{Name: "send", Help: `[{"binding": "agent", "to": ["ana@example.com"]}]: the bindings whose agent may write a new email (email.send), and the addresses each may write to; without it, only answers are sent`},
+		{Name: "read", Help: `[{"binding": "sales", "addresses": ["sales@example.com"]}]: the only bindings whose agent may read mail outside its own thread (email.list, email.read, email.file), and to which of the entry's addresses (all of them without addresses). Without it, every binding granted those may read all the entry's mail; [] lets none`},
 		{Name: "history_hours", Help: "how long the log of mail is kept, and how far back email.list reads, up to 2160", Default: "336"},
 		{Name: "reconcile_seconds", Help: "how often the mailbox is read besides when its server says there is new mail", Default: "60, or 600 while the server says so (IDLE)"},
 		{Name: "projection", Help: `{"dry_run": true}: send nothing`},

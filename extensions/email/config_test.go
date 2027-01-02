@@ -97,7 +97,7 @@ func TestFieldsAreTheConfigs(t *testing.T) {
 		return out
 	}
 	yes := true
-	entry := keys(ExtensionConfig{Admit: &Admit{}, AuthenticationResults: "x", DailyLimit: 1, Acknowledge: &AcknowledgeConfig{}, ReplyAll: &yes, FailureReplies: &FailureRepliesConfig{}, HistoryHours: 1, ReconcileSeconds: 1, Send: []SendGrant{{}}})
+	entry := keys(ExtensionConfig{Admit: &Admit{}, AuthenticationResults: "x", DailyLimit: 1, Acknowledge: &AcknowledgeConfig{}, ReplyAll: &yes, FailureReplies: &FailureRepliesConfig{}, HistoryHours: 1, ReconcileSeconds: 1, Send: []SendGrant{{}}, Read: &[]ReadGrant{}})
 	conn := keys(ConnectionConfig{Username: "x", IMAP: &IMAPConfig{}, SMTP: &ServerConfig{}, Platform: &PlatformConfig{}})
 	conn[SecretPassword], conn[SecretSigning] = true, true
 	for _, f := range entryFields() {
