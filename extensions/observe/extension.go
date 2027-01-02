@@ -32,6 +32,7 @@ var (
 	_ inproc.Starter    = (*Extension)(nil)
 	_ inproc.Tooled     = (*Extension)(nil)
 	_ inproc.EntryGated = (*Extension)(nil)
+	_ inproc.Checker    = (*Extension)(nil)
 )
 
 func (*Extension) Name() string { return Type }

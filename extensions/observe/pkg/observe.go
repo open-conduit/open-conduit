@@ -32,7 +32,8 @@ func base() protocol.Manifest {
 		Provides: protocol.Provides{
 			Families:   []protocol.Family{{Type: observe.TypeRecorded, Loss: "An item an agent saw and recorded; nothing upstream re-derives it."}},
 			Schemas:    []protocol.SchemaDecl{{Name: "observe.item", Versions: []int{1}}},
-			Operations: []protocol.OperationDecl{{Name: observe.OpRecord, Kind: protocol.OperationEmit, Commit: true, Guidance: observe.RecordGuidance()}}}}
+			Operations: []protocol.OperationDecl{{Name: observe.OpRecord, Kind: protocol.OperationEmit, Commit: true, Guidance: observe.RecordGuidance()}},
+			Checks:     []protocol.CheckDecl{{Name: Name + "-config"}}}}
 }
 
 // New returns the bridge serving a new observe extension.
