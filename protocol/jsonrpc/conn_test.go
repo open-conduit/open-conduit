@@ -540,6 +540,8 @@ func TestAPanicFailsOnlyItsOwnCall(t *testing.T) {
 			panic("too late")
 		case "note":
 			panic("unasked")
+		case "relay":
+			return nil, &protocol.Error{Code: protocol.CodeInternal, Panicked: true}
 		}
 		return "ok", nil
 	}
@@ -565,11 +567,18 @@ func TestAPanicFailsOnlyItsOwnCall(t *testing.T) {
 		}
 	}
 	for method, why := range map[string]string{"nil": "nil pointer dereference", "authored": "hunter2"} {
-		if err := host.Call(ctx, method, nil, nil); protocol.ErrorCode(err) != protocol.CodeInternal || strings.Contains(err.Error(), "hunter2") {
-			t.Fatalf("%s: %v, want an internal error with no detail", method, err)
+		if err := host.Call(ctx, method, nil, nil); protocol.ErrorCode(err) != protocol.CodeInternal || !protocol.Panicked(err) || strings.Contains(err.Error(), "hunter2") {
+			t.Fatalf("%s: %v, want an internal error that says it panicked and no more", method, err)
 		}
 		said(method, why)
 		serves(method)
+	}
+	// The panic of a peer this handler asked isn't a panic of its own.
+	if err := host.Call(ctx, "relay", nil, nil); protocol.ErrorCode(err) != protocol.CodeInternal || protocol.Panicked(err) {
+		t.Fatalf("relay: %v, want an internal error that isn't a panic", err)
+	}
+	if got := <-logged; !strings.HasPrefix(got, "relay: ") {
+		t.Fatalf("the relayed error was logged as %q", got)
 	}
 	if err := host.Notify("note", nil); err != nil {
 		t.Fatal(err)

@@ -202,6 +202,11 @@ func (r *Remote) routeMatch(handler string) routeFunc {
 		}
 		var out protocol.RouteDecision
 		if err := r.p.CallAdmitted(ctx, "route.match", protocol.RouteMatchParams{Handler: handler, Input: protocol.FromRouteInput(in)}, &out); err != nil {
+			if protocol.Panicked(err) {
+				// It answered, so this is its verdict on the Event even if
+				// its process has gone since.
+				return extension.RouteDecision{}, fmt.Errorf("%w in extension %s, whose log has the stack: %w", runtime.ErrHandlerPanicked, r.m.Name, err)
+			}
 			if r.p.Err() != nil {
 				// It has no process and won't get one by itself: that is
 				// no verdict on the Event, which waits for it.

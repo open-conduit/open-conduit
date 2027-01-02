@@ -141,6 +141,8 @@ What would reverse the decision: a need for very high-throughput streaming, or a
   An operation handler's own code and message cross verbatim, with `data.own: true`, which says the code is the extension's even when the protocol has one of the same name.
   The SDKs set it for an `OperationError`; without it, a code in the table below has the meaning given there.
   Unauthored errors cross as `internal` with no detail; the detail stays in the side's own log.
+  `data.panicked: true` on one says that the handler panicked, so asking again won't help: the host [gives up at once](../routing-lifecycle/#route-failures) on an Event whose route answers so.
+  The Go SDK sets it. An `internal` error without it, such as anything a TypeScript handler throws, is retried.
 
 | Code | Meaning |
 | --- | --- |

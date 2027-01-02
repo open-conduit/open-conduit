@@ -318,7 +318,7 @@ func Text(p domain.Payload) string {
 type Fault struct {
 	Method string `json:"method"`
 	// Mode: exit (crash), partial (half a response line, then crash),
-	// hang (never answer), reenter (make a host callback from an
+	// hang (never answer), panic (in the handler), reenter (make a host callback from an
 	// in-transaction method).
 	Mode string `json:"mode"`
 }

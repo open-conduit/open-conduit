@@ -696,3 +696,125 @@ func TestExtensionFailureNamesTheLogThatExplainsIt(t *testing.T) {
 	}
 	t.Fatalf("no timed reason in the extension's log: %s", raw)
 }
+
+// TestExternalRoutePanicGivesUpAtOnce: a route handler that panics in its
+// extension's process is given up on at the first try, as one that panics in the
+// daemon is, and its Work takes its later input (#1431). The controls: a process
+// that dies while it is asked, and a handler that doesn't answer in time, are
+// both tried again.
+func TestExternalRoutePanicGivesUpAtOnce(t *testing.T) {
+	notesPath, _ := extensionBinaries(t)
+	ctx := context.Background()
+	e := newExtEnv(t)
+	o := e.options(notes.Name)
+	r := e.load(e.install(notes.Manifest(notes.Options{Release: 2}), notesPath), e.deps(), o)
+	ing, source := registerNotesIngress(t, e, r)
+	if err := e.store.Transact(ctx, storage.Guard{Now: e.clock.Now()}, func(tx storage.Tx) error {
+		s, err := tx.Scope(extensionScope)
+		if err != nil {
+			return err
+		}
+		s.Bindings = []domain.Binding{{Name: "run", Executor: "fixture"}}
+		s.Routes = []domain.Route{{Name: "notes", Handler: "notes", Binding: "run"}}
+		return tx.PutScope(s, s.Revision)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	router := func(timeout time.Duration) *runtime.Router {
+		t.Helper()
+		router, err := runtime.NewRouter(e.store, e.clock.Now, runtime.RouterOptions{Generation: "1", Handlers: map[string]extension.RouteHandler{"notes": r.RouteHandler("notes")},
+			Bindings: map[string]runtime.RouteBinding{"fixture": {Executor: routingFixtureExecutor{}}}, RouteTimeout: timeout})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return router
+	}
+	routes := router(extensionHandshakeMax)
+	push := func(rev string) domain.ID {
+		t.Helper()
+		got, err := ing.Push(ctx, source, noteDelivery("a", rev, "text "+rev))
+		if err != nil || len(got) != 1 {
+			t.Fatalf("push %s: %+v %v", rev, got, err)
+		}
+		return got[0].Event.ID
+	}
+	state := func(id domain.ID) (a domain.AcceptedEvent) {
+		t.Helper()
+		if err := e.store.Transact(ctx, storage.Guard{Now: e.clock.Now()}, func(tx storage.Tx) error {
+			var err error
+			a, err = tx.Event(id)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	arm := func(mode string) {
+		t.Helper()
+		if err := notes.ArmFault(o.StateDir, notes.Fault{Method: "route.match", Mode: mode}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	routed := func(id domain.ID) {
+		t.Helper()
+		if err := routes.Route(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if a := state(id); !a.Routed || a.Disposition == runtime.DispositionFailed || a.RoutedWorkID != "notes/a" {
+			t.Fatalf("not its Work's input: %+v", a)
+		}
+	}
+	routed(push("r1"))
+
+	gen := r.Process().Generation()
+	poison, later := push("r2"), push("r3")
+	arm("panic")
+	if re := routeErr(t, routes.Route(ctx, poison)); re.Code != runtime.RouteHandlerPanic || re.Retryable || !re.DeadLettered || re.Attempts != 1 {
+		t.Fatalf("a panic: %+v", re)
+	}
+	if a := state(poison); !a.Routed || a.Disposition != runtime.DispositionFailed || a.RoutedWorkID != "notes/a" {
+		t.Fatalf("not failed on its Work: %+v", a)
+	}
+	if d, err := routes.Decision(ctx, poison); err != nil || d.Reason != runtime.RouteHandlerPanic || !strings.Contains(d.Error, "extension "+notes.Name) {
+		t.Fatalf("decision: %+v %v", d, err)
+	}
+	routed(later)
+	if r.Process().Generation() != gen {
+		t.Fatal("the panic restarted the extension")
+	}
+	// The Work is told of it, in an Event the handler isn't asked about.
+	if err := e.store.Transact(ctx, storage.Guard{Now: e.clock.Now()}, func(tx storage.Tx) error {
+		events, err := tx.Events(0, 0)
+		for _, a := range events {
+			if a.Event.Type == domain.TypeInputFailed && a.Event.CausationID == poison {
+				later = a.Event.ID
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := domain.InputFailedOf(state(later).Event); !ok || f.Reason != runtime.RouteHandlerPanic {
+		t.Fatalf("the Work was told %+v", f)
+	}
+	routed(later)
+
+	restarted := push("r4")
+	arm("exit")
+	if re := routeErr(t, routes.Route(ctx, restarted)); re.Code != runtime.RouteHandlerFailed || !re.Retryable || re.DeadLettered {
+		t.Fatalf("a process that died: %+v", re)
+	}
+	awaitRestart(t, r, gen)
+	e.clock.Advance(time.Minute)
+	routed(restarted)
+
+	// Last, as the handler never lets go.
+	slow := push("r5")
+	arm("hang")
+	if re := routeErr(t, router(50*time.Millisecond).Route(ctx, slow)); re.Code != runtime.RouteHandlerTimeout || !re.Retryable || re.DeadLettered {
+		t.Fatalf("a handler that took too long: %+v", re)
+	}
+	if a := state(slow); a.Routed {
+		t.Fatalf("given up on: %+v", a)
+	}
+}

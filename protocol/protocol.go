@@ -87,7 +87,7 @@ const (
 	CodeOverloaded         = "overloaded"                   // too many requests in flight; retry later
 	CodeCancelled          = "cancelled"                    // the caller cancelled the request
 	CodeShuttingDown       = "shutting_down"                // the peer is draining after shutdown
-	CodeInternal           = "internal"                     // unauthored failure; details stay in the peer's log
+	CodeInternal           = "internal"                     // unauthored failure; details stay in the peer's log; data.panicked when its handler panicked
 	CodeSchema             = "unreadable_schema"            // a payload schema version the running manifest cannot read or write (07-02)
 	CodeKVDowngrade        = "kv_downgrade"                 // stored extension KV is newer than the manifest's kv_version (07-02)
 )
