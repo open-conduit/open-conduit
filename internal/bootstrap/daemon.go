@@ -841,10 +841,11 @@ func Serve(ctx context.Context, o Options) (err error) {
 	if err = logDrainInForce(ctx, d.coord, d.now(), d.log, o.StateDir, leased); err != nil {
 		return err
 	}
+	ending := management.TellEnding(d.adoptionEnds)
 	if d.sharedState {
-		d.configs, err = management.OpenHeldConfig(ctx, d.coord, d.now, reg, o.ConfigPath, d.defaultDoc, o.AdoptConfig, d.refusedPackages())
+		d.configs, err = management.OpenHeldConfig(ctx, d.coord, d.now, reg, o.ConfigPath, d.defaultDoc, o.AdoptConfig, d.refusedPackages(), ending)
 	} else {
-		d.configs, err = management.OpenConfig(ctx, d.coord, d.now, reg, o.ConfigPath, d.defaultDoc)
+		d.configs, err = management.OpenConfig(ctx, d.coord, d.now, reg, o.ConfigPath, d.defaultDoc, ending)
 	}
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)

@@ -464,6 +464,14 @@ func (d *daemon) sourceLeftOut(l runtime.IngressLeftOut) {
 	d.capture(d.lifetime(), "ingress.left_out", map[string]any{"name": l.Name, "namespace": l.Source.Namespace, "scope": string(l.Source.ScopeID), "type": l.EventType, "delivery": l.DeliveryID, "work": string(l.WorkID), "work_scope": string(l.WorkScopeID)})
 }
 
+// adoptionEnds logs the unfinished Work that will end because the config file
+// is about to replace a stored generation that no longer validates.
+func (d *daemon) adoptionEnds(ends []runtime.WorkLeftBehind) {
+	for _, w := range ends {
+		d.log.Warn("adopting the config file ends unfinished work: it moves the entry the work came from to another scope", "work", string(w.WorkID), "scope", string(w.ScopeID), "namespace", w.Source)
+	}
+}
+
 // workLeftBehind records a Work the ingress ended because its source moved to
 // another scope, and has the scheduler look, to stop an attempt it had running.
 func (d *daemon) workLeftBehind(w runtime.WorkLeftBehind) {

@@ -4969,6 +4969,44 @@
         ],
         "type": "object"
       },
+      "ValidateIncludeRequest": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "oneOf": [
+              {
+                "properties": {
+                  "fragment": {
+                    "description": "Any JSON value."
+                  }
+                },
+                "required": [
+                  "fragment"
+                ]
+              },
+              {
+                "properties": {
+                  "fragment_text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "fragment_text"
+                ]
+              }
+            ]
+          }
+        ],
+        "properties": {
+          "fragment": {
+            "description": "Any JSON value."
+          },
+          "fragment_text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ValidatedConfig": {
         "properties": {
           "candidate_hash": {
@@ -4991,6 +5029,24 @@
         "required": [
           "candidate_hash",
           "config",
+          "valid"
+        ],
+        "type": "object"
+      },
+      "ValidatedInclude": {
+        "properties": {
+          "ends_work": {
+            "description": "The unfinished Work that applying the fragment ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read.",
+            "items": {
+              "$ref": "#/components/schemas/EndedWork"
+            },
+            "type": "array"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
           "valid"
         ],
         "type": "object"
@@ -6573,6 +6629,77 @@
           "config"
         ],
         "x-open-conduit-idempotency-key": "required",
+        "x-open-conduit-mutation": true,
+        "x-open-conduit-role": "configure",
+        "x-open-conduit-target": "include"
+      }
+    },
+    "/v1/config/includes/{id}/validate": {
+      "parameters": [
+        {
+          "description": "The record's ID, percent-encoded as one path segment.",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "validateInclude",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKeyOptional"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidateIncludeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ValidatedInclude"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "POST /v1/config/includes/{id}/validate",
+        "tags": [
+          "config"
+        ],
+        "x-open-conduit-idempotency-key": "optional",
         "x-open-conduit-mutation": true,
         "x-open-conduit-role": "configure",
         "x-open-conduit-target": "include"

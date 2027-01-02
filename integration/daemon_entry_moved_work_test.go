@@ -275,51 +275,107 @@ func TestDaemonMovedEntryEndsWorkThatWaits(t *testing.T) {
 	}
 }
 
+// The ways a config that moves an entry becomes the daemon's.
+const (
+	throughDaemon = "applied through the daemon"
+	withNoDaemon  = "applied with no daemon"
+	asFragment    = "applied as an include's fragment"
+	intoFragment  = "taken into an include from the config file"
+	asStartConfig = "started on by a restore"
+	asAdopted     = "adopted over a stored config that doesn't validate"
+)
+
 // TestDaemonForeseesAMovedEntrysDefaultNamespace moves an entry whose config
 // names no namespace: PagerDuty fills one in, so only its package can say
-// which source the entry reads. The checked config names each Work the apply
-// then ends, and no other.
+// which source the entry reads. Whichever way the config becomes the daemon's,
+// the operator is told first of each Work it then ends, and no other.
 func TestDaemonForeseesAMovedEntrysDefaultNamespace(t *testing.T) {
-	for _, offline := range []bool{false, true} {
-		t.Run(map[bool]string{false: "applied through the daemon", true: "applied with no daemon"}[offline], func(t *testing.T) {
-			foreseesDefaultNamespace(t, offline)
-		})
+	for _, how := range []string{throughDaemon, withNoDaemon, asFragment, intoFragment, asStartConfig, asAdopted} {
+		t.Run(how, func(t *testing.T) { foreseesDefaultNamespace(t, how) })
 	}
 }
 
-func foreseesDefaultNamespace(t *testing.T, offline bool) {
+func foreseesDefaultNamespace(t *testing.T, how string) {
 	fake := pagerdutytest.New()
 	defer fake.Close()
 	pagerduty.SeedFixture(fake)
 	t.Setenv("OC_TEST_PAGERDUTY_TOKEN", pagerduty.FixtureToken)
+	d := newDrill(t)
 	ops := []string{"read_context", "declare_outcome"}
-	// The entry is in scope in, and the other scope has none.
-	conf := func(in string) []byte {
-		scopes := []any{}
-		for _, id := range []string{"old", "new"} {
-			scope := map[string]any{"id": id, "name": id,
-				"authorization": map[string]any{"connections": []string{"pagerduty"}, "operations": ops, "read_scopes": []any{}},
-				"bindings": []any{map[string]any{"name": "run", "executor": "shell", "requires": map[string]any{"toolbelt": "cli"}, "operations": ops, "secret_names": []any{},
-					"config": map[string]any{"command": `os outcome handoff --summary looking --schema core.turn.v1 --data '{"status":"building"}' --request-id done >/dev/null`}}},
-				"routes": []any{map[string]any{"name": "incidents", "handler": "pagerduty", "binding": "run", "active_policy": "queue", "config": map[string]any{}}},
-			}
-			if id == in {
-				scope["extensions"] = []any{map[string]any{"name": "oncall", "type": "pagerduty", "connection": "pagerduty", "secret_names": []any{}, "config": map[string]any{"scope": id}}}
-			}
-			scopes = append(scopes, scope)
+	scope := func(id string, entry bool) map[string]any {
+		out := map[string]any{"id": id, "name": id,
+			"authorization": map[string]any{"connections": []string{"pagerduty"}, "operations": ops, "read_scopes": []any{}},
+			"bindings": []any{map[string]any{"name": "run", "executor": "shell", "requires": map[string]any{"toolbelt": "cli"}, "operations": ops, "secret_names": []any{},
+				"config": map[string]any{"command": `os outcome handoff --summary looking --schema core.turn.v1 --data '{"status":"building"}' --request-id done >/dev/null`}}},
+			"routes": []any{map[string]any{"name": "incidents", "handler": "pagerduty", "binding": "run", "active_policy": "queue", "config": map[string]any{}}},
 		}
-		b, _ := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{"reconcile_seconds": 3600},
+		if entry {
+			out["extensions"] = []any{map[string]any{"name": "oncall", "type": "pagerduty", "connection": "pagerduty", "secret_names": []any{}, "config": map[string]any{"scope": id}}}
+		}
+		return out
+	}
+	document := func(includes []any, scopes ...any) []byte {
+		b, _ := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{"reconcile_seconds": 3600}, "includes": includes,
 			"connections": []any{map[string]any{"id": "pagerduty", "type": "pagerduty", "config": map[string]any{"api_url": fake.URL}, "secret_refs": map[string]any{pagerduty.SecretToken: "env:OC_TEST_PAGERDUTY_TOKEN"}}},
 			"scopes":      scopes})
 		return b
 	}
-	d := newDrill(t)
+	// The entry is in scope in, and the other scope has none.
+	conf := func(in string) []byte { return document([]any{}, scope("old", in == "old"), scope("new", in == "new")) }
+	// A config file that gives the scopes beneath teams to the include web.
+	including := func(scopes ...any) []byte {
+		teams := map[string]any{"id": "teams", "name": "teams", "authorization": map[string]any{"connections": []string{"pagerduty"}, "operations": ops, "read_scopes": []any{}}}
+		return document([]any{map[string]any{"name": "web", "parent": "teams", "executors": []string{"shell"}, "extension_types": []string{"pagerduty"}}}, append([]any{teams}, scopes...)...)
+	}
+	write := func(path string, data []byte) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command(daemonBinary(t), append([]string{"--data-dir", d.state}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	fragment := func(scopes ...any) string {
+		b, _ := json.Marshal(map[string]any{"version": 1, "scopes": scopes})
+		return write(filepath.Join(d.root, "fragment.json"), b)
+	}
+
+	first := conf("old")
+	switch how {
+	case asFragment:
+		first = including()
+	case intoFragment:
+		first = including(scope("old", true))
+	case asAdopted:
+		// An entry of a package the daemon won't have when it starts again,
+		// on shared state, where a config is adopted only when asked for.
+		dir, _ := assemble(t, t.TempDir(), packageBinaries(t)["notes-extension"])
+		run("extension", "install", dir, "--config", d.config)
+		service := write(filepath.Join(d.root, "service.json"), []byte(`{"notes":[]}`))
+		first = document([]any{}, scope("old", true), scope("new", false), map[string]any{"id": "noted", "name": "noted",
+			"extensions": []any{map[string]any{"name": "notes", "type": "notes", "secret_names": []any{}, "config": map[string]any{"service": service, "scope": "noted"}}}})
+		choice, _ := json.Marshal(map[string]any{"backend": "faultinject-shared", "location": filepath.Join(d.root, "shared.db")})
+		write(filepath.Join(d.state, "storage.json"), choice)
+	}
 	// Installed as an operator installs it: this one isn't bundled.
 	hostPackageDir(t, filepath.Join(d.root, "extensions"), pagerduty.Name)
-	if err := os.WriteFile(d.config, conf("old"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	write(d.config, first)
 	d.start("")
+	if how == asFragment {
+		if out := run("config", "include", "apply", "web", fragment(scope("old", true), scope("new", false))); strings.Contains(out, "unfinished Work") {
+			t.Fatalf("applying a fragment that moves nothing: %s", out)
+		}
+	}
 	ctx := context.Background()
 	states := func() map[string]string {
 		page, err := d.c.Works(ctx, url.Values{"scope_id": {"old"}, "limit": {"200"}})
@@ -342,76 +398,139 @@ func foreseesDefaultNamespace(t *testing.T, offline bool) {
 		return len(got) == 3 // the fixture's triggered incidents
 	}
 	d.until("each incident's agent to hand back and wait", 30*time.Second, func() bool { return all("ready") })
-
+	waiting := slices.Sorted(maps.Keys(states()))
 	current, err := d.c.Config(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, err := d.c.ValidateConfig(ctx, json.RawMessage(conf("old"))); err != nil || len(v.EndsWork) != 0 {
-		t.Fatalf("a config that moves nothing: %+v, %v", v.EndsWork, err)
-	}
-	next := conf("new")
-	v, err := d.c.ValidateConfig(ctx, json.RawMessage(next))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var foreseen []string
-	for _, w := range v.EndsWork {
-		if w.ScopeID != "old" || w.Source != "pagerduty" {
-			t.Fatalf("foreseen %+v", w)
-		}
-		foreseen = append(foreseen, w.WorkID)
-	}
-	// By ID: an incident's agent may have started another turn since.
-	slices.Sort(foreseen)
-	if before := slices.Sorted(maps.Keys(states())); !slices.Equal(foreseen, before) {
-		t.Fatalf("the checked config foresees %v, want %v", foreseen, before)
-	}
-	// config check says the same of a file, with the daemon running or not.
-	checked := func(config []byte) string {
+
+	foresees := func(ends []client.EndedWork) {
 		t.Helper()
-		// Beside the config file, where the daemon's packages are found.
-		file := filepath.Join(filepath.Dir(d.config), "checked.json")
-		if err := os.WriteFile(file, config, 0o600); err != nil {
-			t.Fatal(err)
+		var got []string
+		for _, w := range ends {
+			if w.ScopeID != "old" || w.Source != "pagerduty" {
+				t.Fatalf("foreseen %+v", w)
+			}
+			got = append(got, w.WorkID)
 		}
-		out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "check", "--file", file).CombinedOutput()
-		if err != nil || !strings.HasSuffix(string(out), "valid\n") {
-			t.Fatalf("config check: %v\n%s", err, out)
+		// By ID: an incident's agent may have started another turn since.
+		if slices.Sort(got); !slices.Equal(got, waiting) {
+			t.Fatalf("foreseen %v, want %v", got, waiting)
 		}
-		return string(out)
 	}
 	lists := func(out, lead string) {
 		t.Helper()
-		if !strings.Contains(out, fmt.Sprintf("%s ends %d unfinished Work", lead, len(foreseen))) {
-			t.Fatalf("not told that it ends %d Work:\n%s", len(foreseen), out)
+		if !strings.Contains(out, fmt.Sprintf("%s ends %d unfinished Work", lead, len(waiting))) || strings.Count(out, " in scope old (from pagerduty)") != len(waiting) {
+			t.Fatalf("not told that it ends %d Work:\n%s", len(waiting), out)
 		}
-		for _, id := range foreseen {
+		for _, id := range waiting {
 			if !strings.Contains(out, id+" in scope old (from pagerduty)") {
 				t.Fatalf("%s is left out:\n%s", id, out)
 			}
 		}
 	}
-	if offline {
-		d.stop()
-	}
-	if out := checked(conf("old")); out != "valid\n" {
-		t.Fatalf("checking a config that moves nothing: %s", out)
-	}
-	lists(checked(next), "Applying this config")
-	if offline {
-		file := filepath.Join(d.root, "next.json")
-		if err := os.WriteFile(file, next, 0o600); err != nil {
+	// What the daemon, and config check with the daemon running or not, say of
+	// a config file before it is applied.
+	checked := func(stop bool) {
+		t.Helper()
+		if v, err := d.c.ValidateConfig(ctx, json.RawMessage(conf("old"))); err != nil || len(v.EndsWork) != 0 {
+			t.Fatalf("a config that moves nothing: %+v, %v", v.EndsWork, err)
+		}
+		v, err := d.c.ValidateConfig(ctx, json.RawMessage(conf("new")))
+		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := exec.Command(daemonBinary(t), "--data-dir", d.state, "config", "apply", "--offline", file, "--generation", current.Generation, "--config", d.config).CombinedOutput()
-		if err != nil {
-			t.Fatalf("config apply --offline: %v\n%s", err, out)
+		foresees(v.EndsWork)
+		if stop {
+			d.stop()
 		}
-		lists(string(out), "This apply")
+		// Beside the config file, where the daemon's packages are found.
+		file := filepath.Join(filepath.Dir(d.config), "checked.json")
+		if out := run("config", "check", "--file", write(file, conf("old"))); out != "valid\n" {
+			t.Fatalf("checking a config that moves nothing: %s", out)
+		}
+		out := run("config", "check", "--file", write(file, conf("new")))
+		if !strings.HasSuffix(out, "valid\n") {
+			t.Fatalf("config check: %s", out)
+		}
+		lists(out, "Applying this config")
+	}
+
+	switch how {
+	case throughDaemon:
+		checked(false)
+		lists(run("config", "apply", write(filepath.Join(d.root, "next.json"), conf("new"))), "This apply")
+	case withNoDaemon:
+		checked(true)
+		lists(run("config", "apply", "--offline", write(filepath.Join(d.root, "next.json"), conf("new")), "--generation", current.Generation, "--config", d.config), "This apply")
 		d.start("")
-	} else if _, err = d.c.ApplyConfigText(ctx, next, v.CandidateHash, current.Generation, "move"); err != nil {
-		t.Fatal(err)
+	case asFragment:
+		lists(run("config", "include", "apply", "web", fragment(scope("old", false), scope("new", true))), "This apply")
+	case intoFragment:
+		// Dropping an entry ends nothing: its Work waits for one that reads
+		// the same source, which the fragment then brings to its own scope.
+		if out := run("config", "apply", write(filepath.Join(d.root, "next.json"), including(scope("old", false)))); strings.Contains(out, "unfinished Work") {
+			t.Fatalf("applying a config that drops the entry: %s", out)
+		}
+		file := fragment(scope("new", true))
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A team is told of the Work only where it may read it.
+		ends := func(name, grants string) []client.EndedWork {
+			t.Helper()
+			path := filepath.Join(d.root, name+".token")
+			run("auth", "add", name, "--out", path, "--grants", grants)
+			f, err := client.ReadTokenFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := client.New("unix://"+filepath.Join(d.state, "management.sock"), f.Token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, err := c.ValidateFragmentText(ctx, "web", text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v.EndsWork
+		}
+		if got := ends("blind", "teams=configure"); len(got) != 0 {
+			t.Fatalf("an operator who may not read the old scope is told of %+v", got)
+		}
+		foresees(ends("reader", "teams=configure,old=view"))
+		if !all("ready") {
+			t.Fatalf("checking a fragment changed the Work: %v", states())
+		}
+		lists(run("config", "include", "apply", "web", file), "This apply")
+	case asStartConfig:
+		d.stop()
+		bundle := filepath.Join(d.root, "bundle")
+		run("backup", "create", bundle, "--unsigned", "--config", d.config)
+		write(d.config, conf("new"))
+		d.state = filepath.Join(d.root, "restored")
+		lists(run("backup", "restore", bundle, "--to", d.state, "--start-config", d.config, "--config", d.config), "Starting on this config")
+		d.c = nil // the restore wrote a new credential
+		d.start("")
+	case asAdopted:
+		d.stop()
+		if err := os.RemoveAll(filepath.Join(d.root, "extensions", "notes")); err != nil {
+			t.Fatal(err)
+		}
+		write(d.config, document([]any{}, scope("old", false), scope("new", true), map[string]any{"id": "noted", "name": "noted"}))
+		d.extra = []string{"--adopt-config", current.Generation}
+		d.start("")
+		log := string(d.sinceStart())
+		for _, id := range waiting {
+			told, ended := strings.Index(log, "adopting the config file ends unfinished work"), strings.Index(log, "adopted the config file")
+			if told < 0 || told > ended || !strings.Contains(log[:max(ended, 0)], "work="+id+" scope=old namespace=pagerduty") {
+				t.Fatalf("the log doesn't say first that adopting ends %s:\n%s", id, log)
+			}
+		}
 	}
 	d.until("the old scope's Work to end", 30*time.Second, func() bool { return all("cancelled") })
+	if got := slices.Sorted(maps.Keys(states())); !slices.Equal(got, waiting) {
+		t.Fatalf("ended %v, want %v", got, waiting)
+	}
 }

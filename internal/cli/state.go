@@ -185,6 +185,9 @@ type RestoreOptions struct {
 	// published with the restore or the restore publishes nothing, and the
 	// packages it is checked against are those beside it.
 	StartConfig string
+	// Ending, when set, is told before StartConfig is published of the
+	// unfinished Work the daemon will end when it starts on it, if any.
+	Ending func([]client.EndedWork)
 	// TakeOverStorage replaces another installation's claim on a named
 	// artifact location or event archive (--take-over-storage) rather
 	// than refusing the restore. That installation, if it still runs, is
@@ -481,6 +484,7 @@ func (o *operator) backup(args []string) int {
 		ro := RestoreOptions{DatabaseLocation: f.get("database-location"), DatabaseBackend: f.get("database-backend"), DatabasePassword: databasePassword, ArchivePassword: archivePassword, ArchiveBackend: f.get("archive"), ArchiveLocation: f.get("archive-location"), ArtifactBackend: f.get("artifacts"), ArtifactLocation: f.get("artifacts-location"), ArtifactCommand: f.get("artifacts-command"), ArtifactArgs: *artifactArgs, ConfigPath: o.configPath(f.get("config")), PolicyPath: o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY")), TrustKeys: trust, AcceptUnsigned: *acceptUnsigned, TakeOverStorage: *takeOver}
 		if v := f.get("start-config"); v != "" {
 			ro.StartConfig = o.abs(v)
+			ro.Ending = o.startEnds
 		}
 		switch {
 		case *inPlace && f.get("to") != "":
@@ -501,6 +505,7 @@ func (o *operator) backup(args []string) int {
 		ro := ReplicaOptions{RestoreOptions: RestoreOptions{ArtifactBackend: f.get("artifacts"), ArtifactLocation: f.get("artifacts-location"), ArtifactCommand: f.get("artifacts-command"), ArtifactArgs: *artifactArgs, DatabaseLocation: f.get("database-location"), ConfigPath: o.configPath(f.get("config")), PolicyPath: o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY"))}}
 		if v := f.get("start-config"); v != "" {
 			ro.StartConfig = o.abs(v)
+			ro.Ending = o.startEnds
 		}
 		if v := f.get("artifacts-from"); v != "" {
 			ro.ArtifactsFrom = o.abs(v)
@@ -516,6 +521,10 @@ func (o *operator) backup(args []string) int {
 	}
 	return usageError(o.errOut, "expected backup keygen|create|verify|restore|restore-replica|list|fetch")
 }
+
+// startEnds prints the unfinished Work that starting on a restore's start config
+// ends.
+func (o *operator) startEnds(works []client.EndedWork) { o.sayEnds("Starting on this config", works) }
 
 // splitKeys reads a comma-separated --trust-key.
 func splitKeys(text string) []string {

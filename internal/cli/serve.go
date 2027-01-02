@@ -186,7 +186,7 @@ func (o *operator) restoreBeforeServe(r ServeRequest) bool {
 	}
 	cx, cancel := o.offline()
 	defer cancel()
-	info, err := o.env.State.RestoreInPlace(cx, r.Restore, r.StateDir, RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, DatabaseLocation: r.RestoreDatabaseLocation, DatabasePassword: r.RestoreDatabasePassword, ArchivePassword: r.RestoreArchivePassword, ArchiveBackend: r.RestoreArchive, ArchiveLocation: r.RestoreArchiveLocation, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, ArtifactArgs: r.RestoreArtifactsArgs, StartConfig: r.RestoreStartConfig, Once: true, TrustKeys: r.RestoreTrustKeys, AcceptUnsigned: r.RestoreAcceptUnsigned})
+	info, err := o.env.State.RestoreInPlace(cx, r.Restore, r.StateDir, RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, DatabaseLocation: r.RestoreDatabaseLocation, DatabasePassword: r.RestoreDatabasePassword, ArchivePassword: r.RestoreArchivePassword, ArchiveBackend: r.RestoreArchive, ArchiveLocation: r.RestoreArchiveLocation, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, ArtifactArgs: r.RestoreArtifactsArgs, StartConfig: r.RestoreStartConfig, Ending: o.startEnds, Once: true, TrustKeys: r.RestoreTrustKeys, AcceptUnsigned: r.RestoreAcceptUnsigned})
 	if err != nil {
 		fmt.Fprintf(o.errOut, "open-conduit: serve --restore: %s\n", err)
 		return false
@@ -210,7 +210,7 @@ func (o *operator) restoreReplicaBeforeServe(r ServeRequest) bool {
 	}
 	cx, cancel := o.offline()
 	defer cancel()
-	info, err := o.env.State.RestoreReplicaInPlace(cx, r.RestoreReplica, r.StateDir, ReplicaOptions{RestoreOptions: RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, ArtifactArgs: r.RestoreArtifactsArgs, StartConfig: r.RestoreStartConfig, Once: true}, ArtifactsFrom: r.RestoreArtifactsFrom, ArchiveFrom: r.RestoreArchiveFrom})
+	info, err := o.env.State.RestoreReplicaInPlace(cx, r.RestoreReplica, r.StateDir, ReplicaOptions{RestoreOptions: RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, ArtifactArgs: r.RestoreArtifactsArgs, StartConfig: r.RestoreStartConfig, Ending: o.startEnds, Once: true}, ArtifactsFrom: r.RestoreArtifactsFrom, ArchiveFrom: r.RestoreArchiveFrom})
 	if err != nil {
 		fmt.Fprintf(o.errOut, "open-conduit: serve --restore-replica: %s\n", err)
 		return false

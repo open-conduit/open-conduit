@@ -328,6 +328,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/config/includes/{id}/validate": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** POST /v1/config/includes/{id}/validate */
+    post: operations["validateInclude"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/config/validate": {
     parameters: {
       query?: never;
@@ -2910,11 +2930,29 @@ export interface components {
       /** @description Any JSON value. */
       config: unknown;
     };
+    ValidateIncludeRequest: {
+      /** @description Any JSON value. */
+      fragment?: unknown;
+      fragment_text?: string;
+    } & (
+      | {
+          /** @description Any JSON value. */
+          fragment: unknown;
+        }
+      | {
+          fragment_text: string;
+        }
+    );
     ValidatedConfig: {
       candidate_hash: string;
       /** @description Any JSON value. */
       config: unknown;
       /** @description The unfinished Work that applying the config ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read. */
+      ends_work?: components["schemas"]["EndedWork"][];
+      valid: boolean;
+    };
+    ValidatedInclude: {
+      /** @description The unfinished Work that applying the fragment ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read. */
       ends_work?: components["schemas"]["EndedWork"][];
       valid: boolean;
     };
@@ -3720,6 +3758,44 @@ export interface operations {
         content: {
           "application/json": {
             data: components["schemas"]["AppliedConfig"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  validateInclude: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+        /** @description Makes the request safe to retry: the same key with the same body, within 30 days, returns the first response. 1 to 128 printable ASCII characters. */
+        "Idempotency-Key"?: components["parameters"]["IdempotencyKeyOptional"];
+      };
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ValidateIncludeRequest"];
+      };
+    };
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["ValidatedInclude"];
           };
         };
       };

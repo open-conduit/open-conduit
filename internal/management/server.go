@@ -771,6 +771,7 @@ var routes = []route{
 	{"POST", []string{"config", "validate"}, targetDaemon, true, false, accept((*Server).validateConfig)},
 	{"POST", []string{"config", "apply"}, targetDaemon, true, true, accept((*Server).applyConfig)},
 	{"GET", []string{"config", "includes", "*"}, targetInclude, false, false, respond((*Server).getInclude)},
+	{"POST", []string{"config", "includes", "*", "validate"}, targetInclude, true, false, accept((*Server).validateInclude)},
 	{"POST", []string{"config", "includes", "*", "apply"}, targetInclude, true, true, accept((*Server).applyInclude)},
 	{"GET", []string{"audit"}, targetDaemon, false, false, respond((*Server).audit)},
 	{"GET", []string{"secrets"}, targetDaemon, false, false, respond((*Server).listSecrets)},
@@ -885,7 +886,7 @@ func routePath(rt *route) string {
 
 // requiredRole is the least operator role a route needs. Reads, and the
 // POSTs that change nothing (route trace, config validate), need view;
-// applying a submitted include's fragment needs configure; applying the
+// checking or applying a submitted include's fragment needs configure; applying the
 // whole config, exporting it (it carries secret reference text), reading
 // the audit ledger,
 // listing or issuing operators' credentials, listing or trusting issuers or changing a group
@@ -919,7 +920,7 @@ func requiredRole(rt *route, parts []string, query url.Values) string {
 		return RoleView
 	case "config/apply", "auth/issuers/*", "releases/install", "backups", "addresses/*/reveal", "probes/*", "work/*/erase":
 		return RoleAdmin
-	case "config/includes/*/apply":
+	case "config/includes/*/validate", "config/includes/*/apply":
 		return RoleConfigure
 	}
 	return RoleOperate

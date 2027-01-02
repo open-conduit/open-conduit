@@ -1360,15 +1360,28 @@ func (s *Server) validateConfig(c *call, in *wireValidateConfigRequest) (int, *w
 }
 
 // endsWork is the unfinished Work applying snapshot would end, of the scopes
-// the caller sees.
+// the caller may read. That is wider than c.sees on a route that needs more
+// than view: an operator may configure an include and only view the scope
+// whose Work its fragment ends.
 func (s *Server) endsWork(c *call, snapshot *config.Snapshot) ([]wireEndedWork, error) {
 	ends, err := s.o.Config.Ends(c.ctx, snapshot)
-	if err != nil {
+	if err != nil || len(ends) == 0 {
 		return nil, err
+	}
+	every := c.who.may(RoleView)
+	var reach map[domain.ID]bool
+	if !every {
+		if err = s.read(c.ctx, func(tx storage.Tx) error {
+			var err error
+			reach, err = c.who.reachIn(tx, RoleView)
+			return err
+		}); err != nil {
+			return nil, err
+		}
 	}
 	var out []wireEndedWork
 	for _, w := range ends {
-		if c.sees(w.ScopeID) {
+		if every || reach[w.ScopeID] {
 			out = append(out, wireEndedWork{WorkID: string(w.WorkID), ScopeID: string(w.ScopeID), Source: w.Source})
 		}
 	}
@@ -1440,6 +1453,47 @@ func (s *Server) getInclude(c *call) (int, *wireInclude, error) {
 	return 200, &wireInclude{Name: f.Name, Parent: f.Parent, Generation: u64(generation), Hash: f.Hash, FragmentText: string(f.Text)}, nil
 }
 
+// wireValidateIncludeRequest is the body of
+// POST /v1/config/includes/{id}/validate.
+type wireValidateIncludeRequest struct {
+	Fragment     json.RawMessage `json:"fragment" api:"oneof=fragment"`
+	FragmentText *string         `json:"fragment_text" api:"oneof=fragment"`
+}
+
+// fragmentGiven is the fragment of a request that gives it as JSON or as text.
+func fragmentGiven(fragment json.RawMessage, text *string) ([]byte, error) {
+	if text == nil {
+		return fragment, nil
+	}
+	if len(fragment) > 0 {
+		return nil, fail(400, "malformed", "give fragment or fragment_text, not both")
+	}
+	return []byte(*text), nil
+}
+
+// validateInclude checks a submitted include's fragment as applyInclude would
+// and changes nothing. It answers with the unfinished Work the apply would end.
+// It needs what the apply needs, since a fragment's diagnostics can name what
+// is elsewhere in the configuration.
+func (s *Server) validateInclude(c *call, in *wireValidateIncludeRequest) (int, *wireValidatedInclude, error) {
+	if err := c.decode(); err != nil {
+		return 0, nil, err
+	}
+	fragment, err := fragmentGiven(in.Fragment, in.FragmentText)
+	if err != nil {
+		return 0, nil, err
+	}
+	snapshot, err := s.o.Config.ValidateFragment(c.params[0], fragment, func(parent string) bool { return c.sees(domain.ID(parent)) })
+	if err != nil {
+		return 0, nil, err
+	}
+	ends, err := s.endsWork(c, snapshot)
+	if err != nil {
+		return 0, nil, err
+	}
+	return 200, &wireValidatedInclude{Valid: true, EndsWork: ends}, nil
+}
+
 // wireApplyIncludeRequest is the body of POST /v1/config/includes/{id}/apply.
 type wireApplyIncludeRequest struct {
 	Fragment     json.RawMessage `json:"fragment" api:"oneof=fragment"`
@@ -1460,12 +1514,9 @@ func (s *Server) applyInclude(c *call, in *wireApplyIncludeRequest) (status int,
 	if in.ExpectedHash == "" {
 		return 0, nil, fail(400, "malformed", "expected_hash is required: the hash GET /v1/config/includes/{name} gives")
 	}
-	fragment := []byte(in.Fragment)
-	if in.FragmentText != nil {
-		if len(in.Fragment) > 0 {
-			return 0, nil, fail(400, "malformed", "give fragment or fragment_text, not both")
-		}
-		fragment = []byte(*in.FragmentText)
+	fragment, err := fragmentGiven(in.Fragment, in.FragmentText)
+	if err != nil {
+		return 0, nil, err
 	}
 	generation, hash, err := s.o.Config.ApplyFragment(c.ctx, name, fragment, in.ExpectedHash, func(parent string) bool { return c.sees(domain.ID(parent)) }, s.configRecorder(c))
 	if err != nil {

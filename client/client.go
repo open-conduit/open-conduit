@@ -2172,6 +2172,23 @@ func (c *Client) Include(ctx context.Context, name string) (Include, error) {
 	return get[Include](c, ctx, "config/includes/"+esc(name))
 }
 
+// FragmentValidation is a fragment that validated.
+type FragmentValidation struct {
+	Valid bool `json:"valid"`
+	// EndsWork is the unfinished Work applying the fragment ends, because it
+	// moves the entry each came from to another scope: only the Work in
+	// scopes the caller may read.
+	EndsWork []EndedWork `json:"ends_work,omitempty"`
+}
+
+// ValidateFragmentText checks fragment text as applying it to the submitted
+// include name would, and changes nothing. It needs configure covering the
+// include's parent. A daemon older than it answers 404 not_found.
+func (c *Client) ValidateFragmentText(ctx context.Context, name string, text []byte) (out FragmentValidation, err error) {
+	err = c.Do(ctx, "POST", "config/includes/"+esc(name)+"/validate", nil, map[string]any{"fragment_text": string(text)}, "", &out)
+	return
+}
+
 // ApplyFragmentText applies fragment text to the submitted include name,
 // over expected, the hash of the fragment it replaces. It needs configure
 // covering the include's parent.
