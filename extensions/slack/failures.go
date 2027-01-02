@@ -155,11 +155,14 @@ func (p *Projector) failedMessage(tx storage.Tx, w domain.Work, x domain.Executi
 // (holdIntents), and Work held for its person's own budget whether or not
 // failure_replies is on: whoever set the budget chose that.
 func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]Intent, error) {
-	if p.Settings().Projection.DryRun {
+	// Read once: an apply in the middle of the pass may turn the replies off,
+	// which leaves no text for one that was to be posted.
+	set := p.Settings()
+	if set.Projection.DryRun {
 		return nil, nil
 	}
-	if !p.Settings().FailureReplies {
-		return p.holdIntents(ctx, works)
+	if !set.FailureReplies {
+		return p.holdIntents(ctx, set, works)
 	}
 	type told struct {
 		run *failedRun
@@ -169,7 +172,7 @@ func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		found = nil
 		for _, w := range works {
-			if _, _, ok := p.Thread(w); !ok || string(w.ScopeID) != p.Settings().Scope || w.State != domain.WorkReady && w.State != domain.WorkFailed {
+			if _, _, ok := p.Thread(w); !ok || string(w.ScopeID) != set.Scope || w.State != domain.WorkReady && w.State != domain.WorkFailed {
 				continue
 			}
 			xs, err := tx.ListExecutions(w.ID)
@@ -201,14 +204,14 @@ func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]
 				continue
 			}
 			found = append(found, told{f, Intent{ID: id, Work: w.ID, Execution: f.x.ID, Channel: channel, Thread: thread,
-				Text: p.failureText(domain.FailureReason(f.x.Outcome), time.Time{}), Durable: true, Binding: f.x.ExecutorBinding}})
+				Text: set.failureText(domain.FailureReason(f.x.Outcome), time.Time{}), Durable: true, Binding: f.x.ExecutorBinding}})
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	out, err := p.holdIntents(ctx, works)
+	out, err := p.holdIntents(ctx, set, works)
 	if err != nil {
 		return nil, err
 	}

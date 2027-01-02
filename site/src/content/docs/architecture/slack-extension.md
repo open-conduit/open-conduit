@@ -73,7 +73,7 @@ A route with neither claims everything the entry observes, and one with only `ch
 
 - **Secrets are read when needed**, and again after Slack refuses one, so a rotated token needs no restart.
   A failure never shows the reference or its value.
-- **An entry's `channels`, `post`, `admit` and `earlier_daemon_stopped_at` change at the apply**, as does an entry that is removed, renamed, moved to another scope or given another `namespace`.
+- **An entry's `channels`, `post`, `admit`, `failure_replies` and `earlier_daemon_stopped_at` change at the apply**, as does an entry that is removed, renamed, moved to another scope or given another `namespace`.
   Any other change to an entry, such as its `start` or its connection, reports `restart_required` until the daemon restarts.
 - **A channel taken off the list is left alone from the apply on.**
   Nothing there is read, claimed or posted.
