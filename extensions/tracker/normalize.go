@@ -87,6 +87,14 @@ type IssuePayload struct {
 	// (Issue.AuthorKind). It is left out for everyone else, so an ordinary
 	// issue is the observation it was before entries had admit.
 	AuthorKind string `json:"author_kind,omitempty"`
+	// AuthorAdmitted says that the entry admits an open issue's outside author.
+	// The routes judge an observation once, so this is what has them judge the
+	// issue again when admit.authors comes to name the author's kind: it makes
+	// one more version of it, which starts Work only if nothing else refuses
+	// the issue and no Work has it. They still go by the config as it is when
+	// they are asked, not by this. A closed issue never says it, or a change of
+	// config would tell its Work of the close again.
+	AuthorAdmitted bool `json:"author_admitted,omitempty"`
 	// PersonID is Issue.PersonID, whom the issue's Work is asked for by. It is
 	// no part of what the observation is a version of, or every open issue
 	// would be news to its Work on an upgrade.
@@ -408,7 +416,7 @@ func (n *normalizer) issueObservation(ctx context.Context, i Issue) (extension.O
 		return extension.Observation{}, err
 	}
 	p := IssuePayload{Key: i.Key, Title: i.Title, Body: i.Body, State: state, Waiting: i.Open && i.Waiting, LeftOut: i.LeftOut, Status: status,
-		Labels: n.labels(i.Labels), Attrs: attrs(i.Attrs), Author: i.Author, AuthorKind: kind, URL: i.URL, CreatedAt: i.CreatedAt.UTC(),
+		Labels: n.labels(i.Labels), Attrs: attrs(i.Attrs), Author: i.Author, AuthorKind: kind, AuthorAdmitted: i.Open && kind != "" && n.s.Admits(kind), URL: i.URL, CreatedAt: i.CreatedAt.UTC(),
 		Generation: gen, Predecessor: prev, ClosedFor: by}
 	occurred := i.CreatedAt
 	if since.After(occurred) {

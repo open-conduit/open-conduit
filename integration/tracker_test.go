@@ -58,7 +58,7 @@ type trackerFake struct {
 	// issueBy and commentBy make one by an author of kind: one of outside,
 	// own, "" for one the service says nothing about. appToken makes the
 	// connection's account an application's.
-	issueBy   func(key, title, kind string)
+	issueBy   func(key, title, kind string, labels ...string)
 	commentBy func(key, user, body, kind string) string
 	appToken  func()
 	// label adds a label to an issue, and reads is how often one was read on
@@ -96,10 +96,10 @@ func linearFakeWith(t *testing.T, clock *ghClock, teams string) *trackerFake {
 		return map[string]lineartest.Author{"guest": {Guest: true}, "external": {External: name}, "app": {Bot: name}, "": {Unsaid: true}}[kind]
 	}
 	return &trackerFake{own: "member", refFor: linear.Kind().RefFor, outside: []string{"guest", "external", "app"},
-		issueBy: func(key, title, kind string) {
+		issueBy: func(key, title, kind string, labels ...string) {
 			team, number, _ := strings.Cut(key, "-")
 			n, _ := strconv.Atoi(number)
-			f.AddIssue(team, n, title, "Todo").By = by(kind, "Ada")
+			f.AddIssue(team, n, title, "Todo", labels...).By = by(kind, "Ada")
 		},
 		commentBy: func(key, user, body, kind string) string {
 			c := f.AddComment(key, user, body)
@@ -174,7 +174,9 @@ func jiraFakeOf(t *testing.T, clock *ghClock, noCategories bool, entry string) *
 	}
 	conn, _ := jira.ParseConnection([]byte(`{"base_url":"` + f.Server.URL + `","email":"me@example.com"}`))
 	return &trackerFake{own: "atlassian", refFor: jira.Kind().RefFor, outside: []string{"customer", "app"},
-		issueBy: func(key, title, kind string) { f.AddIssue(key, title, "To Do").ReporterType = kind },
+		issueBy: func(key, title, kind string, labels ...string) {
+			f.AddIssue(key, title, "To Do", labels...).ReporterType = kind
+		},
 		commentBy: func(key, user, body, kind string) string {
 			c := f.AddComment(key, user, body)
 			if c.AuthorType = kind; kind == "" {

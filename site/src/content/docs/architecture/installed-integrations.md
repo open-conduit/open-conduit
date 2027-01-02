@@ -32,6 +32,7 @@ An issue whose Work ended in another scope is refused too: that scope keeps its 
 
 **Whom an entry admits.**
 The team's own people, and the kinds of outside author `admit.authors` names.
+When it comes to name another kind, the open issues of theirs that were left alone start Work at the next scan, if nothing else keeps them back.
 
 - **The kind is the service's own word**: Jira's `accountType` (`customer`, `app`), and in Linear a guest user, an external user or an application.
   Linear's own automations count as the team's.

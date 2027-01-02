@@ -60,7 +60,7 @@ To work other people's issues too, name their kinds in the entry's `admit`, for 
 | Jira | `atlassian` | `customer`, `app` |
 | Linear | `member` | `guest`, `external`, `app` |
 
-`["*"]` admits everyone. What outsiders write is untrusted text, so run the binding in a [sandbox or container](../../guides/sandboxes/); `open-conduit doctor --check-secrets` warns when it has neither. The route trace says why an issue wasn't picked up.
+`["*"]` admits everyone. Adding a kind also picks up the issues those people already have open, if they meet the rest of the conditions above. What outsiders write is untrusted text, so run the binding in a [sandbox or container](../../guides/sandboxes/); `open-conduit doctor --check-secrets` warns when it has neither. The route trace says why an issue wasn't picked up.
 
 To start one that wasn't, or start one again after its work ended, claim it by hand: `open-conduit claim ENG-12`. That skips the checks on its labels, its status and who wrote it, so read an outsider's issue before you claim it.
 
