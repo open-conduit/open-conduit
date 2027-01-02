@@ -350,6 +350,51 @@ func TestRenderEventsWithReplyHints(t *testing.T) {
 	}
 }
 
+// News on a PR's own key goes to the Work that opened it, which may be that of
+// an issue or a PR in another repository: it names the PR's, in the heading and
+// in each call it suggests. Negative control: the same news on an issue's key,
+// or on the key of a PR's own Work, doesn't.
+func TestRenderNamesTheRepositoryOfAPRTheWorkOpened(t *testing.T) {
+	const there = "octo/gadgets"
+	pull := gh.PullPayload{Repo: there, Number: 21, State: "open"}
+	checks := gh.ChecksPayload{Repo: there, Number: 21, SHA: "abcdef1234", Missing: []string{"deploy"}}
+	comment := func(kind string) gh.CommentPayload {
+		return gh.CommentPayload{Repo: there, Kind: kind, Number: 21, ID: 77, Author: "bob"}
+	}
+	for name, c := range map[string]struct {
+		typ, schema string
+		payload     any
+		heading     string // with the PR as %s
+		call        string // what it suggests, with the repo field as %s
+	}{
+		"checks failed":  {gh.TypeChecksFailed, gh.SchemaChecks, checks, "### Checks failed on %s at abcdef1\n", `call github.checks {%s"number": 21}`},
+		"checks passed":  {gh.TypeChecksPassed, gh.SchemaChecks, checks, "### Checks passed on %s at abcdef1", ""},
+		"no checks":      {gh.TypeChecksNone, gh.SchemaChecks, checks, "### No checks ran on %s at abcdef1\n", ""},
+		"checks missing": {gh.TypeChecksMissing, gh.SchemaChecks, checks, "### Required checks never reported on %s at abcdef1: ", ""},
+		"conflicts":      {gh.TypePullConflicts, gh.SchemaConflict, gh.ConflictsPayload{Repo: there, Number: 21, BaseRef: "main"}, "### %s has conflicts with main", ""},
+		"left the queue": {gh.TypePullDequeued, gh.SchemaDequeued, gh.DequeuedPayload{Repo: there, Number: 21}, "### %s left the merge queue", ""},
+		"open":           {gh.TypePullOpen, gh.SchemaPull, pull, "### %s is open\n", ""},
+		"merged":         {gh.TypePullMerged, gh.SchemaPull, pull, "### %s merged", ""},
+		"closed":         {gh.TypePullClosed, gh.SchemaPull, pull, "### %s closed", ""},
+		"comment":        {gh.TypeCommentHuman, gh.SchemaComment, comment(gh.KindPullRequest), "### Comment on %s by bob", `call github.pr.comment {%s"number": 21, "body": …}`},
+		"inline comment": {gh.TypeCommentHuman, gh.SchemaComment, comment(gh.KindReviewComment), "### Inline comment on %s by bob", `call github.pr.reply {%s"number": 21, "comment_id": 77, "body": …}`},
+		"review":         {gh.TypeCommentHuman, gh.SchemaComment, comment(gh.KindReview), "### Review on %s by bob", `call github.pr.comment {%s"number": 21, "body": …}`},
+	} {
+		data, _ := json.Marshal(c.payload)
+		for key, named := range map[string]bool{gh.PullKey(21): true, gh.IssueKey(3, ""): false, gh.PullRequestKey(21): false} {
+			pr, field := "PR #21", ""
+			if named {
+				pr, field = "PR octo/gadgets#21", `"repo": "octo/gadgets", `
+			}
+			e := domain.Event{Type: c.typ, CorrelationKey: &domain.CorrelationKey{Source: "github", ExternalID: key}, Data: domain.Payload{Schema: c.schema, Data: data}}
+			got, ok := gh.RenderEvent(e, nil)
+			if !ok || !strings.HasPrefix(got, strings.Replace(c.heading, "%s", pr, 1)) || !strings.Contains(got, strings.Replace(c.call, "%s", field, 1)) {
+				t.Errorf("%s on %s:\n%s", name, key, got)
+			}
+		}
+	}
+}
+
 // TestRenderStatesFactsNotInstructions: the same render reaches every Work
 // subscribed to an item, an issue's author and a PR's reviewer alike, so it
 // says what happened and leaves the response to the role's playbook (issue

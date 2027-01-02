@@ -1044,8 +1044,8 @@ func (s Settings) forked(p rawPull) bool {
 	return p.Head.Repo == nil || !strings.EqualFold(p.Head.Repo.FullName, s.Repo)
 }
 
-// owned reports whether Work holds PR p's own key, as Work without an issue
-// does for a PR it opened (TypePullOwned). Finished Work keeps its keys, so
+// owned reports whether Work holds PR p's own key, as Work does for a PR it
+// opened that isn't from its issue's branch (TypePullOwned). Finished Work keeps its keys, so
 // once a PR is owned it stays so.
 func (n *normalizer) owned(ctx context.Context, p rawPull) (bool, error) {
 	if n.held == nil {

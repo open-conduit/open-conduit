@@ -467,7 +467,7 @@ The host checks every call where it serves it, from the execution's token, and r
 - A binding's ` + "`operations`" + ` is the exact list its executions get, within the scope's. A Work whose route opts into one of the binding's ` + "`grants`" + ` also gets that grant's operations, still within the scope's.
 - Either list can name a [toolset](#toolsets) as ` + "`@<name>`" + `: every operation the toolset has in the running release, so an install granting it gets what a later release adds to the role. ` + "`!<operation>`" + ` (or ` + "`!@<toolset>`" + `) takes one back out. A toolset a binding names is narrowed to what the scope grants, and a name that isn't registered fails the config.
 - An operation a ` + "`human`" + ` extension entry lists in ` + "`gates`" + ` waits at the host for a person's approval before it runs, whoever calls it (see [configuration](../config/#human-decisions-human)).
-- A call acts on the execution's own Work, and only while its lease is current. Waiting on another scope's Events needs that scope in ` + "`read_scopes`" + `; filing an issue in, or commenting on, another scope's tracker needs it in ` + "`file_scopes`" + `.
+- A call acts on the execution's own Work, and only while its lease is current. Waiting on another scope's Events needs that scope in ` + "`read_scopes`" + `; filing an issue in, or commenting on, another scope's tracker needs it in ` + "`file_scopes`" + `, unless the call names the repository with ` + "`repo`" + ` and the binding's ` + "`access.github`" + ` lists the operation there.
 
 See [configuration](../config/#authorization) for the fields and [toolbelt authority](../../architecture/toolbelt-management/) for the design.
 `)

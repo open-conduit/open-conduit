@@ -345,6 +345,7 @@ The PR becomes that Work's, and its merge, close, conflicts, leaving a merge que
 
 - The scope needs a `github` entry for the repository and at least one `github` route, whatever it claims.
   Set `track_issues: false` when the repository's issues aren't used.
+- An issue's or a PR's own Work is given the PRs it opens with `access.github` in the same way ([pull requests from another branch](../engineering-tools/#pull-requests-from-another-branch)).
 - No executor can claim a PR this way itself, because only the tools can publish the Event that assigns it.
 - A PR that belongs to a tracker issue goes to that issue's Work, so `github.pr.create` refuses an issue's branch or link here.
   Once the PR is open, anyone can link it to an issue and its news still reaches the agent that opened it.

@@ -87,8 +87,8 @@ func peerComments(b *bound) extension.Dependency {
 	return peerCommentsOn(b, peerLabel, newsKey(b.key), b.number)
 }
 
-// ownedPeerComments is peerComments for Work without an issue: the agent
-// comments on each PR it opened.
+// ownedPeerComments is peerComments for the PRs the Work was given when it
+// opened them (heldPulls).
 func ownedPeerComments(b *bound, owned []ownedPull) []extension.Dependency {
 	out := make([]extension.Dependency, 0, len(owned))
 	for _, p := range owned {
@@ -820,7 +820,11 @@ func (t *Tools) pullWaitPlan(ctx context.Context, b *bound, conds []string, unti
 	for _, r := range resolved {
 		plan.Dependencies = append(plan.Dependencies, r.deps()...)
 	}
+	if err := t.inherit(ctx, b); err != nil {
+		return extension.WaitPlan{}, err
+	}
 	plan.Dependencies = append(plan.Dependencies, peerComments(b))
+	plan.Dependencies = append(plan.Dependencies, ownedPeerComments(b, t.heldPulls(b))...)
 	out, _ := json.Marshal(map[string]any{"waiting_for": waiting, "reason": strings.TrimSpace(reason),
 		"next": "end your turn now; any other call is refused until you are resumed with what happened"})
 	plan.Output = domain.Payload{Schema: SchemaTool, Data: out}
@@ -925,7 +929,7 @@ func (t *Tools) agentWaitPlan(ctx context.Context, b *bound, data json.RawMessag
 		if err := t.inherit(ctx, b); err != nil {
 			return extension.WaitPlan{}, err
 		}
-		owned := t.ownedPulls(b, "")
+		owned := t.heldPulls(b)
 		if len(owned) > 0 {
 			match = types
 		}
@@ -953,7 +957,11 @@ func (t *Tools) agentWaitPlan(ctx context.Context, b *bound, data json.RawMessag
 	for _, r := range resolved {
 		plan.Dependencies = append(plan.Dependencies, r.deps()...)
 	}
+	if err := t.inherit(ctx, b); err != nil {
+		return extension.WaitPlan{}, err
+	}
 	plan.Dependencies = append(plan.Dependencies, peerComments(b))
+	plan.Dependencies = append(plan.Dependencies, ownedPeerComments(b, t.heldPulls(b))...)
 	also := "comments and check results also resume you"
 	if !slices.Contains(types, TypeChecksPassed) {
 		also = "comments also resume you"

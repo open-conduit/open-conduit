@@ -43,7 +43,7 @@ func display(w *domain.Work, e domain.Event) *domain.WorkDisplay {
 		if json.Unmarshal(e.Data.Data, &p) != nil || p.Number <= 0 {
 			return nil
 		}
-		if w == nil || w.Kind == WorkKindPull {
+		if w == nil || w.Kind == WorkKindPull && !onPull(e) {
 			// A PR's own Work is the PR: its title, number and author.
 			next := cur
 			next.Title = extension.Clip(p.Title, extension.MaxDisplayTitle)
@@ -51,21 +51,34 @@ func display(w *domain.Work, e domain.Event) *domain.WorkDisplay {
 			next.Requester = extension.Clip(p.Author, extension.MaxDisplayRequester)
 			return changed(w, withLink(next, fmt.Sprintf("PR #%d", p.Number), p.URL))
 		}
-		return changed(w, withLink(cur, fmt.Sprintf("PR #%d", p.Number), p.URL))
+		return changed(w, withLink(cur, pullLabel(w, e, p.Repo, p.Number), p.URL))
 	case SchemaChecks:
 		var p ChecksPayload
 		if json.Unmarshal(e.Data.Data, &p) != nil || p.Number <= 0 {
 			return nil
 		}
-		return changed(w, withLink(cur, fmt.Sprintf("PR #%d", p.Number), pullURL(cur, p.Repo, p.Number)))
+		return changed(w, withLink(cur, pullLabel(w, e, p.Repo, p.Number), pullURL(cur, p.Repo, p.Number)))
 	case SchemaComment:
 		var p CommentPayload
 		if json.Unmarshal(e.Data.Data, &p) != nil || p.Kind == KindIssue || p.Number <= 0 {
 			return nil
 		}
-		return changed(w, withLink(cur, fmt.Sprintf("PR #%d", p.Number), pullURL(cur, p.Repo, p.Number)))
+		return changed(w, withLink(cur, pullLabel(w, e, p.Repo, p.Number), pullURL(cur, p.Repo, p.Number)))
 	}
 	return nil
+}
+
+// pullLabel is the label of a PR's link.
+func pullLabel(w *domain.Work, e domain.Event, repo string, number int) string {
+	return extension.Clip(pullFor(w, e, repo, number).String(), extension.MaxDisplayLinkLabel)
+}
+
+// pullFor is a PR as w's page and history name it. One that an issue's or a
+// PR's own Work opened elsewhere names its repository, since its number may be
+// that of a PR of the Work's own.
+func pullFor(w *domain.Work, e domain.Event, repo string, number int) pullRef {
+	own := w != nil && (w.Kind == WorkKind || w.Kind == WorkKindHeld || w.Kind == WorkKindPull)
+	return pullRef{own && (onPull(e) || e.Type == TypePullOwned), repo, number}
 }
 
 // withLink adds a link unless one with its label is there, the URL cannot

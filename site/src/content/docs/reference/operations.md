@@ -15,7 +15,7 @@ The host checks every call where it serves it, from the execution's token, and r
 - A binding's `operations` is the exact list its executions get, within the scope's. A Work whose route opts into one of the binding's `grants` also gets that grant's operations, still within the scope's.
 - Either list can name a [toolset](#toolsets) as `@<name>`: every operation the toolset has in the running release, so an install granting it gets what a later release adds to the role. `!<operation>` (or `!@<toolset>`) takes one back out. A toolset a binding names is narrowed to what the scope grants, and a name that isn't registered fails the config.
 - An operation a `human` extension entry lists in `gates` waits at the host for a person's approval before it runs, whoever calls it (see [configuration](../config/#human-decisions-human)).
-- A call acts on the execution's own Work, and only while its lease is current. Waiting on another scope's Events needs that scope in `read_scopes`; filing an issue in, or commenting on, another scope's tracker needs it in `file_scopes`.
+- A call acts on the execution's own Work, and only while its lease is current. Waiting on another scope's Events needs that scope in `read_scopes`; filing an issue in, or commenting on, another scope's tracker needs it in `file_scopes`, unless the call names the repository with `repo` and the binding's `access.github` lists the operation there.
 
 See [configuration](../config/#authorization) for the fields and [toolbelt authority](../../architecture/toolbelt-management/) for the design.
 
@@ -651,34 +651,37 @@ Close this Work's own issue, when someone whose comments you act on asks you to.
 
 #### `github.issue.comment`
 
-Comment on this Work's issue, or another issue by number.
+Comment on this Work's issue, or another issue by number, there or in another repository.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `body` | string | yes | the comment, in Markdown; must not be empty |
 | `number` | integer |  | the issue to comment on; defaults to this Work's issue, and is required with project |
 | `project` | string |  | another project (its ID or name) whose issue to comment on; this project must be allowed to file there |
+| `repo` | string |  | instead of project, the repository (owner/name) the issue is in, one github.context shows this run has access to; number is then required |
 
 #### `github.issue.create`
 
-Open a new issue, optionally held until conditions are met or a time comes, or put on the backlog.
+Open a new issue, here or in another repository, optionally held until conditions are met or a time comes, or put on the backlog.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `backlog` | boolean |  | put the issue on the backlog, so it isn't worked until it is taken off (github.issue.release); not with wait or until |
 | `body` | string | yes | the issue's description, in Markdown; must not be empty |
 | `project` | string |  | another project (its ID or name) to open the issue in; this project must be allowed to file there, and the issue can't then be held |
+| `repo` | string |  | instead of project, the repository (owner/name) to open the issue in, one github.context shows this run has access to; the issue can't then be held |
 | `title` | string | yes | the issue's title; must not be empty |
 | `until` | string |  | a future ISO time (e.g. 2026-10-25T09:00Z) to hold the issue until; with wait, whichever comes first |
 | `wait` | array of string |  | conditions to hold the issue for before it is worked, any one of which starts it: pr:<n>[:merged\|closed\|commented\|pushed\|checks\|<state>], issue:<n>[:closed\|<state>] or job:<name>, with <project>/<n> or <project>/<name> for another project's |
 
 #### `github.issue.list`
 
-List the open issues of this project's repository, or of another project's.
+List the open issues of this project's repository, or of another project's or repository's.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `project` | string |  | another project (its ID or name) whose open issues to list; this Work's project if omitted |
+| `repo` | string |  | instead of project, the repository (owner/name) whose open issues to list, one github.context shows this run has access to |
 
 #### `github.issue.release`
 
@@ -688,16 +691,18 @@ Take an issue off the backlog, so it is worked unless something else still keeps
 | --- | --- | --- | --- |
 | `number` | integer | yes | the issue to take off the backlog |
 | `project` | string |  | another project (its ID or name) whose issue to release; this project must be allowed to file there |
+| `repo` | string |  | instead of project, the repository (owner/name) the issue is in, one github.context shows this run has access to |
 
 #### `github.issue.view`
 
-Read this Work's issue, or another by number, with every comment on it, and why its agent hasn't started if it hasn't; a long thread comes in parts, its newest comments first.
+Read this Work's issue, or another by number, here or in another repository, with every comment and why its agent hasn't started; a long thread comes in parts, newest comments first.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `next` | string |  | the next value of the reply before, with the same number and project, to read on in a thread too long for one reply |
+| `next` | string |  | the next value of the reply before, with the same number and project or repo, to read on in a thread too long for one reply |
 | `number` | integer |  | the issue to read; defaults to this Work's issue, and is required with project |
 | `project` | string |  | another project (its ID or name) whose issue to read; this Work's project if omitted |
+| `repo` | string |  | instead of project, the repository (owner/name) the issue is in, one github.context shows this run has access to; number is then required |
 
 #### `github.pr.comment`
 
@@ -711,16 +716,16 @@ Comment on a PR's conversation.
 
 #### `github.pr.create`
 
-Open a PR from this issue's branch, linked to the issue so its merge closes it unless told otherwise; without an issue, from the branch you name.
+Open a PR from this issue's branch, linked to the issue so its merge closes it unless told otherwise; without an issue, or in another repository, from the branch you name.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `base` | string |  | the branch to merge into; defaults to the repository's base branch |
-| `body` | string | yes | what the PR changes, in Markdown; must not be empty, and a link to this Work's issue, wherever that is tracked, is added when the body has none |
-| `closes_issue` | boolean |  | whether merging the PR closes the issue (default true); false on every PR but the last of an issue that takes several |
+| `body` | string | yes | what the PR changes, in Markdown; must not be empty, and a link to this Work's issue, wherever that is tracked, is added when the body has none, except in another repository than the issue's |
+| `closes_issue` | boolean |  | whether merging the PR closes the issue (default true); false on every PR but the last of an issue that takes several; one in another repository never does |
 | `draft` | boolean |  | open the PR as a draft |
-| `head` | string |  | the branch to open the PR from; defaults to the issue's branch, and a PR from another branch isn't linked to the issue; required when this Work owns no GitHub issue |
-| `repo` | string |  | the repository (owner/name) to open the PR in; defaults to this Work's own, else this project's only one |
+| `head` | string |  | the branch to open the PR from; defaults to the issue's branch, and a PR from another branch isn't linked to the issue; required when this Work owns no GitHub issue, and in another repository |
+| `repo` | string |  | the repository (owner/name) to open the PR in, which for an issue's or a PR's Work is its own or one github.context shows it has access to; defaults to this Work's own, else this project's only one |
 | `title` | string | yes | the PR's title; must not be empty |
 
 #### `github.pr.dequeue`
@@ -759,12 +764,12 @@ Change the title, description or draft state of an open PR this Work opened, or 
 
 #### `github.pr.list`
 
-List the PRs of this Work's issue, or the PRs this Work opened when it has no issue, open or not; with open, every open PR in the repository.
+List the PRs of this Work's issue and any others this Work opened, open or not; with open, every open PR in the repository.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `open` | boolean |  | every open PR in the repository, whoever opened it, drafts included, instead of this Work's own |
-| `repo` | string |  | only the PRs in this repository (owner/name); without an issue, defaults to every repository this project registers |
+| `repo` | string |  | only the PRs in this repository (owner/name); without open, defaults to every one this Work opened PRs in |
 
 #### `github.pr.merge`
 

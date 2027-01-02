@@ -108,6 +108,8 @@ func TestAWaitedRunWhoseExtensionNeverComesBackIsKept(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var p *Process
 			calls := 0
+			over := make(chan struct{})
+			defer close(over)
 			gone := func() {
 				p.mu.Lock()
 				p.fatal = ErrRefused
@@ -117,6 +119,7 @@ func TestAWaitedRunWhoseExtensionNeverComesBackIsKept(t *testing.T) {
 			h := lostRun(t, func(context.Context, string, json.RawMessage) (any, error) {
 				calls++
 				gone()
+				<-over // a process that has gone answers nothing
 				return nil, nil
 			})
 			p = h.e.r.p

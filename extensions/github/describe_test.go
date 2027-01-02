@@ -2,6 +2,7 @@ package github_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,6 +100,47 @@ func TestDescribeEditOfACommentAlreadySeen(t *testing.T) {
 			d, ok := gh.DescribeEvent(work, e, func(*gh.Agent, int64) domain.ID { return "" })
 			if !ok || d.Validate() != nil || d.Summary != want || d.Text != c.p.Body {
 				t.Errorf("%s, revises %v: %+v, want %q", name, revises, d, want)
+			}
+		}
+	}
+}
+
+// The history of an issue's or a PR's own Work names the repository of a PR it
+// opened elsewhere. Negative control: the PR of its issue's branch, and one that
+// Work with no PR of its own opened, go by number.
+func TestDescribeNamesTheRepositoryOfAPROpenedElsewhere(t *testing.T) {
+	pull := gh.PullPayload{Repo: "octo/gadgets", Number: 21, URL: "https://github.com/octo/gadgets/pull/21"}
+	for name, c := range map[string]struct {
+		typ, schema string
+		payload     any
+		says        string // with the PR as %s
+	}{
+		"opened":  {gh.TypePullOwned, gh.SchemaPullOwned, gh.PullOwned{Repo: pull.Repo, Number: 21, URL: pull.URL}, "opened %s"},
+		"merged":  {gh.TypePullMerged, gh.SchemaPull, pull, "%s was merged"},
+		"checks":  {gh.TypeChecksFailed, gh.SchemaChecks, gh.ChecksPayload{Repo: pull.Repo, Number: 21, Failed: []string{"lint"}}, "Checks failed on %s: lint"},
+		"comment": {gh.TypeCommentHuman, gh.SchemaComment, gh.CommentPayload{Repo: pull.Repo, Kind: gh.KindPullRequest, Number: 21, Author: "bea"}, "commented on %s"},
+	} {
+		data, err := json.Marshal(c.payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range []struct {
+			kind, key string
+			named     bool
+		}{{gh.WorkKind, gh.PullKey(21), true}, {gh.WorkKindPull, gh.PullKey(21), true}, {gh.WorkKind, gh.IssueKey(3, ""), false}, {"slack.conversation", gh.PullKey(21), false}} {
+			e := domain.Event{ID: "e", Source: "github/github.com/octo/gadgets", Type: c.typ, CorrelationKey: &domain.CorrelationKey{Source: "github/github.com/octo/gadgets", ExternalID: w.key}, Data: domain.Payload{Schema: c.schema, Data: data}}
+			if c.typ == gh.TypePullOwned {
+				if e.CorrelationKey = nil; w.key != gh.PullKey(21) {
+					continue // the PR of an issue's branch is never given to it
+				}
+			}
+			pr := "PR #21"
+			if w.named {
+				pr = "PR octo/gadgets#21"
+			}
+			d, ok := gh.DescribeEvent(domain.Work{ID: "work/1", Kind: w.kind}, e, func(*gh.Agent, int64) domain.ID { return "" })
+			if want := strings.Replace(c.says, "%s", pr, 1); !ok || d.Validate() != nil || d.Summary != want {
+				t.Errorf("%s, %s on %s: %q, want %q", name, w.kind, w.key, d.Summary, want)
 			}
 		}
 	}
