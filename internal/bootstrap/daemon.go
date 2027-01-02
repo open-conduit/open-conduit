@@ -961,6 +961,13 @@ func Serve(ctx context.Context, o Options) (err error) {
 	case "unchecked":
 		d.log.Warn("config file not checked: extensions it uses aren't running; the active generation keeps running", "generation", generation, "config", o.ConfigPath, "extensions", unasked)
 	}
+	// A generation stored before these were refused still runs, and a name
+	// that matches nothing may be a gate that holds nothing.
+	if active, _ := d.configs.Current(); active != nil {
+		for _, w := range config.ReferenceWarnings(active, d.configs.Registry()) {
+			d.log.Warn("a name in the active config matches nothing", "generation", generation, "detail", w)
+		}
+	}
 	d.startup.listening = d.now()
 	if err := UsageNotice(o.Log, o); err != nil {
 		d.log.Warn("the usage notice wasn't recorded as shown, so the next start shows it again", "error", err)
@@ -1148,7 +1155,7 @@ func (d *daemon) checks() []func(context.Context) runtime.Check {
 		status, code, detail := d.pipeline.Health()
 		return runtime.Check{Name: "telemetry", Status: status, Code: code, Detail: detail}
 	}
-	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.diagnosticsCheck, d.loopCheck, d.transactionsCheck, d.memoryCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck, d.sandboxCheck, d.toolbeltCheck)
+	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.diagnosticsCheck, d.loopCheck, d.transactionsCheck, d.memoryCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck, d.referenceCheck, d.sandboxCheck, d.toolbeltCheck)
 	if d.policy != nil {
 		checks = append(checks, d.policyCheck)
 	}

@@ -126,6 +126,13 @@ type Extension struct {
 	// entry's scope has no enabled binding of. It is asked after Validate
 	// accepts an object of kind extension.
 	Bindings func(p protocol.ValidateParams) []string
+	// References, for an extension entry type whose config names other
+	// extensions' operations or Work kinds, are those a valid entry's
+	// config names (protocol.ValidateResult.References): config check
+	// refuses an exact operation nothing registers, and warns about a
+	// prefix or a kind that matches nothing. It is asked after Validate
+	// accepts an object of kind extension.
+	References func(p protocol.ValidateParams) []extension.ConfigReference
 	// Sources, by ingress entry type, say which sources Configure would
 	// declare for an entry (EntrySources).
 	Sources map[string]EntrySourcesFunc

@@ -73,6 +73,12 @@ type ConfigType struct {
 	// check refuses an entry that names a binding its scope has no enabled
 	// binding of (config.ExtensionType.Bindings).
 	Bindings func(config json.RawMessage) []string
+	// References, for an entry type only, optionally lists the operations
+	// and Work kinds of other extensions a valid entry's config names (a
+	// human gate's): config check refuses an exact operation nothing
+	// registers, and warns about a prefix or a kind that matches nothing
+	// (config.ExtensionType.References).
+	References func(config json.RawMessage) []extension.ConfigReference
 	// Sources, for an ingress entry type only, are the sources the
 	// extension would register for an entry (Ingester.Sources), told from
 	// the entry alone: it may belong to a config nobody has applied, so this

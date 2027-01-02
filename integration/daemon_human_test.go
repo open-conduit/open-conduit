@@ -299,3 +299,37 @@ func TestDaemonHumanGatesOfInheritedAndOwnEntries(t *testing.T) {
 	}
 	d.until("completed once both were approved", 30*time.Second, func() bool { return work().State == "completed" })
 }
+
+// TestHumanGateNamesValidateAtLoad: through the bundled packages, config check
+// refuses a gate on an operation nobody registers, naming it where it is,
+// accepts one on an operation a package registers, and warns about a prefix
+// or a kind that matches nothing.
+func TestHumanGateNamesValidateAtLoad(t *testing.T) {
+	releaseLayout(t)
+	check := func(gate string) ([]string, []string) {
+		t.Helper()
+		diags, warnings, err := bootstrap.CheckConfigAt("", []byte(`{"version":1,"settings":{},"connections":[],"scopes":[{"id":"eng","name":"Engineering",
+			"authorization":{"connections":[],"operations":["read_context"],"read_scopes":[]},
+			"extensions":[{"name":"decisions","type":"human","secret_names":[],"config":{"gates":[`+gate+`]}}]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refused []string
+		for _, d := range diags {
+			refused = append(refused, d.Path+" "+d.Code+" "+d.Message)
+		}
+		return refused, warnings
+	}
+	refused, _ := check(`{"operations":["github.pr.create","github.pr.crate"]}`)
+	if len(refused) != 1 || !strings.HasPrefix(refused[0], "scopes/0/extensions/0/config/gates/0/operations/1 unknown_reference ") ||
+		!strings.Contains(refused[0], "github.pr.crate") || !strings.Contains(refused[0], `did you mean "github.pr.create"?`) {
+		t.Fatalf("a misspelt operation: %q", refused)
+	}
+	if refused, warnings := check(`{"operations":["github.pr.create","slack.*"],"kinds":["github.issue","github.issue.ack","manual.work","manual.task","slack.*"]}`); len(refused) != 0 || len(warnings) != 0 {
+		t.Fatalf("names that exist: %q %q", refused, warnings)
+	}
+	refused, warnings := check(`{"operations":["deploy.*"],"kinds":["github.isue"]}`)
+	if len(refused) != 0 || len(warnings) != 2 || !strings.Contains(warnings[0], "deploy.*") || !strings.Contains(warnings[1], "github.isue") {
+		t.Fatalf("names that match nothing: %q %q", refused, warnings)
+	}
+}

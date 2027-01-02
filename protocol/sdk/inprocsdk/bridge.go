@@ -334,6 +334,7 @@ func (b *Bridge) wire() {
 	e.Configure = b.configure
 	e.Describe = b.describe
 	e.Bindings = b.bindings
+	e.References = b.references
 	e.Sources = b.entrySources()
 	if s, ok := b.x.(extension.SetupProbes); ok {
 		e.Probes = s.SetupProbes()
@@ -657,6 +658,16 @@ func (b *Bridge) bindings(p protocol.ValidateParams) []string {
 		return nil
 	}
 	return ct.Bindings(p.Config)
+}
+
+// references are the operations and Work kinds a valid entry's config names,
+// by its config type's References.
+func (b *Bridge) references(p protocol.ValidateParams) []extension.ConfigReference {
+	ct, ok := b.types[p.Kind+"/"+p.Type]
+	if !ok || ct.References == nil {
+		return nil
+	}
+	return ct.References(p.Config)
 }
 
 // entrySources are, by ingress entry type, the sources the extension would

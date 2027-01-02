@@ -329,7 +329,7 @@ Work that is only waiting its turn isn't listed there.
 
 Extensions add checks of their own ([operator setup](../operator-setup/#doctor)).
 
-**With no daemon running**, doctor runs what it can: the configuration, `grants`, `sandboxes` and the extensions' offline checks.
+**With no daemon running**, doctor runs what it can: the configuration, `grants`, `references`, `sandboxes` and the extensions' offline checks.
 It names the checks it skipped.
 
 ### Model credentials

@@ -66,6 +66,9 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if s.ext.Bindings != nil && p.Kind == protocol.ValidateExtension {
 			out.Bindings = s.ext.Bindings(p)
 		}
+		if s.ext.References != nil && p.Kind == protocol.ValidateExtension {
+			out.References = s.ext.References(p)
+		}
 		if t, ok := s.ext.EntryTypes[p.Type]; ok && t.Declared != nil && p.Kind == protocol.ValidateExtension {
 			ops, err := t.Declared(p.Config)
 			if err != nil {
@@ -76,7 +79,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			}
 			out.Operations = ops
 		}
-		if len(out.Describe) > 0 || len(out.WorkKinds) > 0 || len(out.Bindings) > 0 || len(out.Operations) > 0 {
+		if len(out.Describe) > 0 || len(out.WorkKinds) > 0 || len(out.Bindings) > 0 || len(out.References) > 0 || len(out.Operations) > 0 {
 			return out, nil
 		}
 		return struct{}{}, nil

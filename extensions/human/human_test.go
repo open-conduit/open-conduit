@@ -101,6 +101,10 @@ func TestParseConfig(t *testing.T) {
 	if got := gateBindings(json.RawMessage(`{"gates":[{"bindings":["release"]},{"operations":["x.y"],"for_bindings":["newbie","release"]}]}`)); !slices.Equal(got, []string{"release", "newbie"}) {
 		t.Errorf("gate bindings: %v", got)
 	}
+	refs := gateReferences(json.RawMessage(`{"gates":[{"operations":["x.y","deploy.*"]},{"kinds":["github.*"]}]}`))
+	if want := []extension.ConfigReference{{Operation: "x.y", Path: "/gates/0/operations/0"}, {Operation: "deploy.*", Path: "/gates/0/operations/1"}, {WorkKind: "github.*", Path: "/gates/1/kinds/0"}}; !slices.Equal(refs, want) {
+		t.Errorf("gate references: %+v", refs)
+	}
 	if ValidateExtension(nil, []string{"token"}) == nil {
 		t.Error("accepted secrets")
 	}
