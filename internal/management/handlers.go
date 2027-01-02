@@ -1936,7 +1936,7 @@ func (s *Server) SweepOperators(ctx context.Context, grace time.Duration, limit 
 // ---- toolbelt ----
 
 // toolbeltGuidance answers the agent guidance of the operations the
-// caller's token is granted, each one's summary and input (an MCP
+// caller's token is granted, each one's summary, input and answers (an MCP
 // server's instructions) and the name of every operation it is granted. On an execution's own socket the token must
 // belong to that execution.
 func (s *Server) toolbeltGuidance(c *call) (int, any, error) {
@@ -1959,6 +1959,9 @@ func (s *Server) toolbeltGuidance(c *call) (int, any, error) {
 		}
 		if len(op.Input) > 0 {
 			o["input"] = op.Input
+		}
+		if len(op.Answers) > 0 {
+			o["answers"] = op.Answers
 		}
 		operations = append(operations, o)
 	}

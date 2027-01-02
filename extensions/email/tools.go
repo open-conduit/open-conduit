@@ -48,7 +48,7 @@ func Declared() []extension.Operation {
 		{Name: OpThread, Summary: "Read the messages of this Work's email thread, oldest first, saying which weren't heard and how to read the files attached.",
 			Input: extension.InputSchema[threadInput]()},
 		{Name: OpReply, Summary: "Answer a message in this Work's email thread, to its sender and everyone else on it; a retried call sends it once.",
-			Input: extension.InputSchema[replyInput](), Guidance: replyGuidance},
+			Input: extension.InputSchema[replyInput](), Guidance: replyGuidance, Answers: []string{TypeMessageHuman}},
 		{Name: OpFile, Summary: "Save a file attached to an email (a PDF, a screenshot) to a path you choose, to open it.",
 			Input: extension.InputSchema[fileInput](), Guidance: fileGuidance},
 		{Name: OpList, Summary: "List the mail that arrived for this scope's email addresses since a time, whoever sent it and whichever thread it is in.",

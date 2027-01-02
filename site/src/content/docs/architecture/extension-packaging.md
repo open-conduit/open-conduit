@@ -65,7 +65,7 @@ Set what can't be inferred with `sdk.Version`, `sdk.Summary`, `sdk.Permissions` 
 
 | Registration | Declares |
 | --- | --- |
-| `Operation(name, sdk.Handler(fn), opts…)`, or `sdk.Wait(fn)`, `sdk.Emit(fn)` | `operations[]` with its kind, `summary` (`sdk.Describe`), `guidance` (`sdk.Guidance`), `wants` (`sdk.Wants`, what a call does in a person's words), `commit` (`sdk.Commit`, emit only), `serves` (`sdk.Serves`, handler only) and `input` |
+| `Operation(name, sdk.Handler(fn), opts…)`, or `sdk.Wait(fn)`, `sdk.Emit(fn)` | `operations[]` with its kind, `summary` (`sdk.Describe`), `guidance` (`sdk.Guidance`), `wants` (`sdk.Wants`, what a call does in a person's words), `commit` (`sdk.Commit`, emit only), `serves` (`sdk.Serves`, handler only), `answers` (`sdk.Answers`, the event types a call answers) and `input` |
 | `Route(handler, h, opts…)` | `routes[]`, with `samples` when `h` is an `extension.RouteSampler`, `binding` (`sdk.RouteBinding`) and `config` (`sdk.RouteConfig`) |
 | `WorkKind(kind, opts…)` | `work_kinds[]`, `standing` (`sdk.Standing`), `trigger` (`sdk.Trigger(fn)`), `timed` (`sdk.Timed`: a dry run starts none of its Work) |
 | `Task(name, every, fn)`, `Check(name, fn, opts…)` | `tasks[]` with its interval, `checks[]` (`sdk.Deep`) |
@@ -201,7 +201,7 @@ void ext.main();
 
 | Registration | Declares |
 | --- | --- |
-| `operation(name, { input, summary, guidance, wants, serves, output, handler })` | `operations[]`, kind `handler` |
+| `operation(name, { input, summary, guidance, wants, serves, answers, output, handler })` | `operations[]`, kind `handler` |
 | `wait(name, { …, handler })` | `operations[]`, kind `wait`: the handler returns the wait, any dependencies and the caller's output |
 | `emit(name, { …, commit, handler })` | `operations[]`, kind `emit`: the handler returns the one Event to emit and, with `commit: true`, a commit that runs in the accepting transaction |
 | `entryType(type, { config, validate, configure, choices })` | `extensions[]`: a Scope entry type, with what lists each config field that has [choices](../extension-protocol/#flow-control). A config that `config` refuses, or that `validate` throws on, is invalid before the daemon applies it ([config diagnostics](../extension-protocol/#config-diagnostics)) |

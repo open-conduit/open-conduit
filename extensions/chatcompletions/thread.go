@@ -62,6 +62,10 @@ type turnState struct {
 	// to no later attempt once a reply has proved them taken in, so a
 	// conversation started afresh in the turn's middle is shown them again.
 	Taken []domain.Event `json:"taken,omitempty"`
+	// Unanswered are the types of the Events the open turn was shown that an
+	// operation the model has answers, and that no call has answered since. It
+	// is emptied once the model is told of them, so it is told once.
+	Unanswered []string `json:"unanswered,omitempty"`
 	// Note is the last ended turn's summary, which a fresh conversation
 	// starts from.
 	Note string `json:"note,omitempty"`

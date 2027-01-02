@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -300,6 +301,15 @@ func TestServesDeclaresCapability(t *testing.T) {
 	sdk.New("acme").Operation("acme.wait", sdk.Wait(func(context.Context, extension.Authority, ForecastRequest) (extension.WaitPlan, error) {
 		return extension.WaitPlan{}, nil
 	}), sdk.Serves(extension.CapabilityGitCredential))
+}
+
+// sdk.Answers declares the Event types an operation answers, in the manifest and
+// on the registered operation.
+func TestAnswersDeclaresEventTypes(t *testing.T) {
+	ext := sdk.New("acme").Operation("acme.reply", sdk.Handler(forecast), sdk.Answers("acme.message"))
+	if m, op := ext.Manifest.Provides.Operations[0].Answers, ext.Operations[0].Answers; !slices.Equal(m, []string{"acme.message"}) || !slices.Equal(op, m) {
+		t.Fatalf("manifest answers %q, operation %q", m, op)
+	}
 }
 
 // sdk.Target and sdk.OnSegmentEnd declare a wait target kind and segment

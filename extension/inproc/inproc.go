@@ -111,17 +111,18 @@ type Toolsetter interface {
 }
 
 // Declarer extensions declare their toolbelt operations: each one's Name,
-// and its Summary and Input (see extension.Operation), with no handler.
+// and its Summary, Input and Answers (see extension.Operation), with no handler.
 // Declarations is read before Start, offline (config validation and the
 // operations reference), so it must not depend on host services. The host
 // gives each operation of the extension's Registration the declared
-// Summary and Input it leaves unset (Describe), so they are declared once.
+// Summary, Input and Answers it leaves unset (Describe), so they are declared
+// once.
 type Declarer interface {
 	Declarations() []extension.Operation
 }
 
-// Describe returns r with each operation's unset Summary and Input taken
-// from the declaration of the same name in decls.
+// Describe returns r with each operation's unset Summary, Input and Answers
+// taken from the declaration of the same name in decls.
 func Describe(r extension.Registration, decls []extension.Operation) extension.Registration {
 	if len(decls) == 0 {
 		return r
@@ -138,6 +139,9 @@ func Describe(r extension.Registration, decls []extension.Operation) extension.R
 			}
 			if len(op.Input) == 0 {
 				op.Input = d.Input
+			}
+			if len(op.Answers) == 0 {
+				op.Answers = d.Answers
 			}
 		}
 		ops[i] = op

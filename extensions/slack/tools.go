@@ -53,11 +53,11 @@ func Declared() []extension.Operation {
 		{Name: OpFile, Summary: "Open a file someone attached in this Work's Slack thread (a screenshot, a log) of up to 100 MiB: saved to a path you choose or, if you have no disk, shown to you.",
 			Input: extension.InputSchema[fileInput](), Guidance: fileGuidance},
 		{Name: OpReply, Summary: "Post a reply in this Work's Slack thread; a retried call posts it once.",
-			Input: extension.InputSchema[replyInput]()},
+			Input: extension.InputSchema[replyInput](), Answers: []string{TypeMessageHuman}},
 		{Name: OpPost, Summary: "Post a new message to a Slack channel; its thread becomes this Work's, so replies there reach it.",
 			Input: extension.InputSchema[postInput](), Guidance: postGuidance},
 		{Name: OpUpload, Summary: "Put a file from your directory (a screenshot, a log) into this Work's Slack thread; a retried call uploads it once.",
-			Input: extension.InputSchema[uploadInput](), Guidance: uploadGuidance},
+			Input: extension.InputSchema[uploadInput](), Guidance: uploadGuidance, Answers: []string{TypeMessageHuman}},
 	}
 }
 

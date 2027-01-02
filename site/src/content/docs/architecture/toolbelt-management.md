@@ -125,7 +125,7 @@ An executor that speaks to the endpoint itself uses these routes:
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/toolbelt/call` | Call an operation. |
-| `GET /v1/toolbelt/guidance` | The granted operations: `granted` names each one the model may call, beside the guidance, summary and input of those that have them. |
+| `GET /v1/toolbelt/guidance` | The granted operations: `granted` names each one the model may call, beside the guidance, summary, input and `answers` of those that have them. |
 | `GET /v1/toolbelt/serving?capability=` | Which granted operations serve a capability. |
 | `POST /v1/toolbelt/files?name=`, `GET /v1/toolbelt/files/{id}` | Send a file to name in a call, or read one the execution holds, up to 1 GiB ([toolbelt files](../extension-protocol/#toolbelt-files)). |
 | `/v1/toolbelt/git` and below | The [git transport](#git-transport), which `os git-remote` speaks. |

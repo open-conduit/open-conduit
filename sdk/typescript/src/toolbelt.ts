@@ -213,7 +213,12 @@ export class Toolbelt {
   /** What the token is granted: guidance, operation docs and every granted name (client.ToolbeltGuide). */
   async guide(signal?: AbortSignal): Promise<{
     guidance: string[];
-    operations: { name: string; summary?: string; input?: unknown }[];
+    operations: {
+      name: string;
+      summary?: string;
+      input?: unknown;
+      answers?: string[];
+    }[];
     granted: string[];
   }> {
     const g = (await this.#request(

@@ -30,6 +30,9 @@ type Toolbelt interface {
 type toolset struct {
 	tools []Tool
 	ops   map[string]string // function name → operation
+	// answers are the Event types each operation offered answers, by its name
+	// (extension.Operation.Answers).
+	answers map[string][]string
 	// system is the system message: what the toolbelt is, then the
 	// guidance of the granted operations.
 	system string
@@ -51,7 +54,7 @@ var functionName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 // binding's operations offer them) and each granted operation the binding
 // offers, typed from its input schema when it declares one.
 func buildTools(guide client.ToolbeltGuide, c Config) toolset {
-	ts := toolset{ops: map[string]string{}}
+	ts := toolset{ops: map[string]string{}, answers: map[string][]string{}}
 	granted := guide.Granted
 	if granted == nil {
 		// An older daemon names no grant: the described operations and
@@ -104,6 +107,9 @@ func buildTools(guide client.ToolbeltGuide, c Config) toolset {
 		params, saves := withoutDisk(objectSchema(op.Input))
 		files = files || saves
 		add(name, description, params)
+		if len(op.Answers) > 0 {
+			ts.answers[name] = op.Answers
+		}
 	}
 	parts := []string{systemBase}
 	if files {
@@ -127,6 +133,17 @@ func (ts toolset) function(name string) string {
 		}
 	}
 	return name
+}
+
+// answering are the functions that answer an Event of one of types, in the
+// order the model is offered them.
+func (ts toolset) answering(types []string) (out []string) {
+	for _, t := range ts.tools {
+		if slices.ContainsFunc(ts.answers[ts.ops[t.Function.Name]], func(typ string) bool { return slices.Contains(types, typ) }) {
+			out = append(out, t.Function.Name)
+		}
+	}
+	return out
 }
 
 // objectSchema is an operation's input schema as function parameters,
@@ -228,6 +245,15 @@ const badKind = callFailed + "kind must be completed, handoff or failed; a word 
 // unseen answers a call that would end the turn when text came with it, which
 // nobody would ever see: the model hears so while it can still send it.
 const unseen = callNotRun + "nobody has seen the text you wrote with this call: only a tool call reaches anyone. If a person is waiting for it and none of your calls this turn sent it, send it now with the tool for it. If one did, don't send it again. Then make this call again."
+
+// unanswered answers a call that would end the turn when nothing in it has
+// answered the person whose message it is on, and there is no text to show for it:
+// a small model that meant to reply has ended its turn on a summary that said it
+// hadn't yet (#1960). Only the model knows whether they need an answer, so it is
+// told once and then decides.
+func unanswered(functions []string) string {
+	return callNotRun + "someone wrote to you, and no call before this one has answered them. Your summary doesn't reach them. If they need an answer, send it now with " + strings.Join(functions, " or ") + ". If they don't, or a later call in the same reply has sent it, send nothing more. Then make this call again."
+}
 
 // callOutcome is what a tool call did to the turn: nothing, or ended it
 // with a wait (the core wait, or any operation whose result parks the run)

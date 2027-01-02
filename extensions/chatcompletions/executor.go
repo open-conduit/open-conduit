@@ -578,7 +578,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 	if th.Open && len(th.Messages) > 0 && !th.Oversize {
 		s.d.Kind = kindContinue
 	} else {
-		if err := e.begin(ctx, th, s, cfg, r); err != nil {
+		if err := e.begin(ctx, th, ts, s, cfg, r); err != nil {
 			return s.fail(rn, reasonConfig, err.Error(), nil, true)
 		}
 		// The turn's message is the last, whether it carries the
@@ -619,6 +619,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 			}
 			if !seen {
 				fresh = append(fresh, in)
+				th.await(ts, in)
 			}
 		}
 		switch last := th.Messages[len(th.Messages)-1]; {
@@ -634,7 +635,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 	}
 
 	for round := 0; ; round++ {
-		folded := e.fold(ctx, r.Render, rn, th)
+		folded := e.fold(ctx, r.Render, rn, th, ts)
 		if len(folded) > 0 || unsaved != nil {
 			if err := save(); err != nil {
 				return notSaved()
@@ -742,7 +743,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 // begin starts a turn: a Work's first, a fresh conversation from the last
 // turn's note when the last one grew too large, or one more on the events
 // since.
-func (e *Executor) begin(ctx context.Context, th *thread, s *attemptState, cfg Config, r extension.RunRequest) error {
+func (e *Executor) begin(ctx context.Context, th *thread, ts toolset, s *attemptState, cfg Config, r extension.RunRequest) error {
 	kind, note := kindEvents, th.Note
 	switch {
 	case len(th.Messages) == 0:
@@ -777,7 +778,13 @@ func (e *Executor) begin(ctx context.Context, th *thread, s *attemptState, cfg C
 	if th.Open {
 		ins = extension.MergeInputs(ins, th.Taken)
 	} else {
-		th.Taken = nil
+		th.Taken, th.Presented, th.Unanswered = nil, nil, nil
+	}
+	for _, in := range ins {
+		// What the open turn has been shown already, it has answered or not.
+		if !slices.Contains(th.Presented, in.ID) {
+			th.await(ts, in)
+		}
 	}
 	args, b := body(kind, expand(cfg.Args, r.Work), note, extension.RenderInputs(ctx, r.Render, ins))
 	if kind == kindStart || kind == kindHandoff {
@@ -844,15 +851,28 @@ func (t *thread) leavesUnseen(index int, op string) bool {
 	return true
 }
 
+// await notes that the turn has been shown in, when the model has an operation
+// that answers it.
+func (t *thread) await(ts toolset, in domain.Event) {
+	if !slices.Contains(t.Unanswered, in.Type) && len(ts.answering([]string{in.Type})) > 0 {
+		t.Unanswered = append(t.Unanswered, in.Type)
+	}
+}
+
+// answered notes that a call of op went through, or may have.
+func (t *thread) answered(ts toolset, op string) {
+	t.Unanswered = slices.DeleteFunc(t.Unanswered, func(typ string) bool { return slices.Contains(ts.answers[op], typ) })
+}
+
 // finishCalls answers, in order, the last reply's tool calls that have no
 // result yet. With resumed (an earlier attempt ended partway through
 // them), each is answered as maybe run rather than made again: the host
 // replays a request ID only within one execution, so making it again could
 // repeat its effect. Otherwise each is made through the toolbelt. Once one
 // ends the turn (wait or declare_outcome), the rest are answered as not
-// run. One that would end it with text nobody has seen is held back once. A
-// call cut off by an interrupt or stop is left unanswered, for the next attempt
-// to answer as maybe run.
+// run. One that would end it with text nobody has seen, or with nobody answered,
+// is held back once. A call cut off by an interrupt or stop is left unanswered,
+// for the next attempt to answer as maybe run.
 func (e *Executor) finishCalls(ctx context.Context, tb Toolbelt, ts toolset, th *thread, work domain.ID, resumed bool, s *attemptState, save func() error) (callOutcome, bool) {
 	index := -1
 	for i := len(th.Messages) - 1; i >= 0; i-- {
@@ -877,23 +897,33 @@ func (e *Executor) finishCalls(ctx context.Context, tb Toolbelt, ts toolset, th 
 			continue
 		}
 		var text string
+		op := ts.ops[tc.Function.Name]
 		switch {
 		case ended.ended != "":
 			text = callNotRun + "your turn ended with " + ended.ended + " before this call"
 		case resumed:
 			text = maybeRun
+			// Told to check, the model isn't also told that nobody was answered:
+			// it might then answer them twice.
+			th.answered(ts, op)
 		case ctx.Err() != nil:
 			return callOutcome{}, false
 		case tb == nil:
 			text = callFailed + "this turn has no toolbelt"
-		case th.leavesUnseen(index, ts.ops[tc.Function.Name]):
-			text = unseen
+		case th.leavesUnseen(index, op):
+			// It says to answer whoever is waiting, too.
+			text, th.Unanswered = unseen, nil
+		case len(th.Unanswered) > 0 && (op == extension.Wait || op == extension.DeclareOutcome):
+			text, th.Unanswered = unanswered(ts.answering(th.Unanswered)), nil
 		default:
 			var out callOutcome
 			text, out = call(ctx, tb, ts, tc, requestID(work, th.Turns, index, tc.ID))
 			s.d.ToolCalls++
 			if out.ended == cutOff {
 				return callOutcome{}, false
+			}
+			if !strings.HasPrefix(text, callFailed) {
+				th.answered(ts, op)
 			}
 			if out.picture != nil {
 				out.picture.index = len(th.Messages)
@@ -912,7 +942,7 @@ func (e *Executor) finishCalls(ctx context.Context, tb Toolbelt, ts toolset, th 
 // fold moves what was injected since the last request into the
 // conversation, after the last reply's tool results, and returns the
 // Events folded.
-func (e *Executor) fold(ctx context.Context, own extension.RenderFunc, rn *run, th *thread) []domain.ID {
+func (e *Executor) fold(ctx context.Context, own extension.RenderFunc, rn *run, th *thread, ts toolset) []domain.ID {
 	rn.mu.Lock()
 	pending := rn.inbox[rn.folded:]
 	rn.folded = len(rn.inbox)
@@ -925,6 +955,7 @@ func (e *Executor) fold(ctx context.Context, own extension.RenderFunc, rn *run, 
 			continue // a retried attempt already showed it
 		}
 		fresh = append(fresh, ev)
+		th.await(ts, ev)
 		th.Presented = append(th.Presented, ev.ID)
 	}
 	if len(fresh) > 0 {
@@ -953,7 +984,7 @@ func (s *attemptState) end(rn *run, out callOutcome, th *thread) extension.Resul
 	rn.mu.Lock()
 	rn.closed = true
 	rn.mu.Unlock()
-	th.Open, th.Presented, th.Taken = false, nil, nil
+	th.Open, th.Presented, th.Taken, th.Unanswered = false, nil, nil, nil
 	th.Note = strings.TrimSpace(out.summary)
 	rn.ended = th
 	s.d.Status, s.d.Asks, s.d.Result = out.status, s.asks[out.status], out.result

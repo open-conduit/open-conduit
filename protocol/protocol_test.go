@@ -491,6 +491,7 @@ func TestManifestRejections(t *testing.T) {
 		"serves on wait":                {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "wait", "serves": "git.credential"}`},
 		"secret output on emit":         {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "emit", "secret_output": ["token"]}`},
 		"secret output field twice":     {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "handler", "secret_output": ["token", "token"]}`},
+		"answers an event twice":        {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "handler", "answers": ["chat.message", "chat.message"]}`},
 		"secret output empty field":     {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "handler", "secret_output": [""]}`},
 		"input not an object":           {`{"name": "chat.reply", "kind": "handler"}`, `{"name": "chat.reply", "kind": "handler", "input": ["city"]}`},
 		"filter without wait":           {`"webhooks": true,`, `"webhooks": true, "dependency_filter": true,`},

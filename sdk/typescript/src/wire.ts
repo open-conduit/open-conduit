@@ -3615,6 +3615,7 @@ export const OperationDecl = t.object(
     input: t.optional(t.record(t.any())),
     wants: t.optional(t.string()),
     serves: t.optional(t.string()),
+    answers: t.optional(t.array(t.string())),
   },
   open,
 );

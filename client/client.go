@@ -2675,8 +2675,8 @@ func (c *Client) ToolbeltGuidance(ctx context.Context) ([]string, error) {
 // the name of every operation it may call.
 type ToolbeltGuide struct {
 	Guidance []string `json:"guidance"`
-	// Operations are the granted operations that declare a summary or an
-	// input, in grant order (an older daemon sends none).
+	// Operations are the granted operations that declare a summary, an
+	// input or what they answer, in grant order (an older daemon sends none).
 	Operations []OperationDoc `json:"operations"`
 	// Granted names every operation the token is granted, builtins
 	// (read_context, emit, wait, …) included and described or not, in grant
@@ -2684,12 +2684,14 @@ type ToolbeltGuide struct {
 	Granted []string `json:"granted"`
 }
 
-// OperationDoc is one granted operation's one-line summary and the JSON
-// Schema of its input's data.
+// OperationDoc is one granted operation's one-line summary, the JSON Schema
+// of its input's data, and the Event types a call of it answers
+// (extension.Operation.Answers; an older daemon sends none).
 type OperationDoc struct {
 	Name    string          `json:"name"`
 	Summary string          `json:"summary,omitempty"`
 	Input   json.RawMessage `json:"input,omitempty"`
+	Answers []string        `json:"answers,omitempty"`
 }
 
 // ToolbeltGuide is the agent guidance, summaries and inputs of the
