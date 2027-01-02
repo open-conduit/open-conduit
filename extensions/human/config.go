@@ -295,7 +295,7 @@ func checkResponders(ce *extension.ConfigError, path string, responders []string
 func (c Config) gates(op string, input json.RawMessage, binding string, known bool) []GateConfig {
 	var out []GateConfig
 	for _, g := range c.Gates {
-		if !slices.ContainsFunc(g.Operations, func(pattern string) bool { return matches(pattern, op) }) {
+		if !slices.ContainsFunc(g.Operations, func(pattern string) bool { return extension.MatchName(pattern, op) }) {
 			continue
 		}
 		if known && len(g.ForBindings) > 0 && !slices.Contains(g.ForBindings, binding) {
@@ -427,12 +427,33 @@ func gateBindings(raw json.RawMessage) []string {
 	return out
 }
 
+// gateReferences are the operations and Work kinds an entry's gates name, for
+// config check to find among what is registered: a gate on an operation
+// nobody registers would hold no call, and the one it was meant for would run
+// without approval.
+func gateReferences(raw json.RawMessage) []extension.ConfigReference {
+	c, err := ParseConfig(raw)
+	if err != nil {
+		return nil
+	}
+	var out []extension.ConfigReference
+	for i, g := range c.Gates {
+		for j, op := range g.Operations {
+			out = append(out, extension.ConfigReference{Operation: op, Path: extension.ConfigPointer("gates", i, "operations", j)})
+		}
+		for j, kind := range g.Kinds {
+			out = append(out, extension.ConfigReference{WorkKind: kind, Path: extension.ConfigPointer("gates", i, "kinds", j)})
+		}
+	}
+	return out
+}
+
 // startGate is the first gate that names the Work's kind or the binding
 // its first attempt runs on, if any.
 func (c Config) startGate(kind, binding string) (GateConfig, bool) {
 	for _, g := range c.Gates {
 		for _, pattern := range g.Kinds {
-			if matches(pattern, kind) {
+			if extension.MatchName(pattern, kind) {
 				return g, true
 			}
 		}
@@ -443,11 +464,6 @@ func (c Config) startGate(kind, binding string) (GateConfig, bool) {
 		}
 	}
 	return GateConfig{}, false
-}
-
-// matches reports whether name is pattern, or under a pattern ending in .*.
-func matches(pattern, name string) bool {
-	return pattern == name || strings.HasSuffix(pattern, ".*") && strings.HasPrefix(name, strings.TrimSuffix(pattern, "*"))
 }
 
 func validPart(s string) bool {

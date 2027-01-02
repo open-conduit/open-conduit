@@ -82,7 +82,7 @@ func (r *Remote) Validator(kind, typ string) func(json.RawMessage, []string) err
 			return ErrInvalidConfig
 		}
 		if kind == protocol.ValidateExtension || kind == protocol.ValidateRoute {
-			r.described.put(describeKey(kind, typ, config), validated{out.Describe, out.WorkKinds, out.Bindings, out.Operations})
+			r.described.put(describeKey(kind, typ, config), validated{out.Describe, out.WorkKinds, out.Bindings, out.References, out.Operations})
 		}
 		return nil
 	}
@@ -113,6 +113,15 @@ func (r *Remote) WorkKinds(typ string, config json.RawMessage) (kinds []protocol
 func (r *Remote) Bindings(typ string, config json.RawMessage) (names []string, ok bool) {
 	v, ok := r.described.get(describeKey(protocol.ValidateExtension, typ, config))
 	return v.bindings, ok
+}
+
+// References are the operations and Work kinds the package said an entry
+// config of extension type typ names when it last validated that config
+// (protocol.ValidateResult.References); ok is false when it has not
+// validated it.
+func (r *Remote) References(typ string, config json.RawMessage) (refs []extension.ConfigReference, ok bool) {
+	v, ok := r.described.get(describeKey(protocol.ValidateExtension, typ, config))
+	return v.references, ok
 }
 
 // EntryOperations are the operations the package said an entry config of
@@ -192,6 +201,7 @@ type validated struct {
 	lines      []protocol.DescribeLine
 	kinds      []protocol.WorkKind
 	bindings   []string
+	references []extension.ConfigReference
 	operations []extension.EntryOperationDecl
 }
 

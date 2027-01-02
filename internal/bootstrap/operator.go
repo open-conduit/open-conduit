@@ -60,7 +60,7 @@ func validateWith(configPath, exclude string, data []byte) ([]config.Diagnostic,
 
 // CheckConfigAt is ValidateConfigAt plus config.ModeWarnings, the
 // executors' config.BindingWarnings, the sandbox providers'
-// config.SandboxWarnings, config.GrantWarnings and
+// config.SandboxWarnings, config.GrantWarnings, config.ReferenceWarnings and
 // config.PackageWarnings from the same validation, so a config
 // check starts each installed package once. A config that doesn't validate
 // has no such warnings (its diagnostics say what is wrong).
@@ -97,7 +97,7 @@ func checkUnderPolicy(policy *config.Policy, configPath, exclude string, data []
 	s, err := validate(reg)
 	if err == nil {
 		sandboxes, _ := config.SandboxWarnings(s, reg)
-		return nil, slices.Concat(config.ModeWarnings(s, reg), config.BindingWarnings(s, reg), sandboxes, config.GrantWarnings(s, reg), config.PackageWarnings(s, reg)), nil
+		return nil, slices.Concat(config.ModeWarnings(s, reg), config.BindingWarnings(s, reg), sandboxes, config.GrantWarnings(s, reg), config.ReferenceWarnings(s, reg), config.PackageWarnings(s, reg)), nil
 	}
 	var invalid *config.ValidationError
 	if errors.As(err, &invalid) {
@@ -537,7 +537,7 @@ func OfflineChecks(ctx context.Context, configPath string, data []byte) []runtim
 	case err != nil:
 		return []runtime.Check{{Name: "config", Status: runtime.CheckFail, Code: "unvalidated", Detail: "config could not be validated: " + err.Error()}, skipped}
 	}
-	out := []runtime.Check{{Name: "config", Status: runtime.CheckOK, Code: "valid", Detail: configPath}, grantsCheck(snapshot, reg), sandboxesCheck(snapshot, reg), provenanceCheck(configPath, filePolicy(configPath))}
+	out := []runtime.Check{{Name: "config", Status: runtime.CheckOK, Code: "valid", Detail: configPath}, grantsCheck(snapshot, reg), referencesCheck(snapshot, reg), sandboxesCheck(snapshot, reg), provenanceCheck(configPath, filePolicy(configPath))}
 	out = append(out, offlineChecks(ctx, snapshot, executors, filepath.Dir(configPath), pkgs.installed)...)
 	return append(out, skipped)
 }

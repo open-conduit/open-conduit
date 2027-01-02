@@ -27,6 +27,9 @@ type Registry struct {
 	Extensions  map[string]ExtensionType
 	Connections map[string]func(config json.RawMessage) error // nil func accepts any object
 	Operations  []string
+	// WorkKinds are the kinds of Work the registered extensions declare
+	// (protocol.Provides.WorkKinds).
+	WorkKinds map[string]bool
 	// Toolsets are the registered extensions' toolsets by name
 	// (extension.Toolset), which operations lists grant as "@<name>".
 	Toolsets map[string]extension.Toolset
@@ -154,6 +157,10 @@ type ExtensionType struct {
 	// refers to (a human gate's bindings). Each must name an enabled
 	// binding of every scope the entry applies to.
 	Bindings func(config json.RawMessage) []string
+	// References optionally lists the operations and Work kinds a valid
+	// entry's config names (a human gate's). One that nothing registers is
+	// refused or warned about (references, ReferenceWarnings).
+	References func(config json.RawMessage) []extension.ConfigReference
 	// Operations, for an entry type whose config declares toolbelt
 	// operations, lists the ones a valid entry's config declares
 	// (extension.EntryOperationDecl), asked after Validate accepts it.
@@ -826,6 +833,7 @@ func (v *validator) check(i int, scopeID string, e *effective) {
 		}
 		if own && registered {
 			v.entrySandbox(p, x, t)
+			v.references(p, v.doc.Scopes[i].Source, x, t)
 		}
 		if registered && t.Bindings != nil {
 			var missing []string

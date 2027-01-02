@@ -178,6 +178,13 @@ type ValidateParams struct {
 // an entry, in each scope it applies to, that names a binding the scope
 // has no enabled binding of. The host keeps them with the describe lines.
 //
+// For kind extension, References are the toolbelt operations and the kinds
+// of Work a valid entry's config names and other extensions register (a
+// human gate's operations and kinds), each with where the config names it.
+// config check refuses an exact operation nothing registers, and warns about
+// a prefix or a kind that matches nothing. The host keeps them with the
+// describe lines.
+//
 // For kind extension and an entry type that declares operations
 // (ExtensionDecl.Operations), Operations are the toolbelt operations a
 // valid entry's config declares (extension.EntryOperationDecl), each named
@@ -201,6 +208,8 @@ type ValidateResult struct {
 	Describe  []DescribeLine  `json:"describe,omitempty"`
 	WorkKinds []WorkKind      `json:"work_kinds,omitempty"`
 	Bindings  []string        `json:"bindings,omitempty"`
+	// References are the operations and Work kinds a valid entry names.
+	References []extension.ConfigReference `json:"references,omitempty"`
 	// Operations are the entry operations a valid entry declares.
 	Operations []extension.EntryOperationDecl `json:"operations,omitempty"`
 	// Site answers ValidateResourceSite.

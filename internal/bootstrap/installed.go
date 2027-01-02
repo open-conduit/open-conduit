@@ -81,6 +81,9 @@ type configType struct {
 	Describe  func(config json.RawMessage) []config.Entry
 	WorkKinds func(config json.RawMessage) []extension.WorkKind
 	Bindings  func(config json.RawMessage) []string
+	// References, for an extension type, are the operations and Work kinds
+	// an entry's config names.
+	References func(config json.RawMessage) []extension.ConfigReference
 	// Operations, for an extension type that declares operations, are the
 	// ones an entry's config declares.
 	Operations func(config json.RawMessage) []extension.EntryOperationDecl
@@ -244,7 +247,7 @@ func (x *installed) Types() []configType {
 		// are in effect in names no target scope for config check to hold.
 		target := e.Ingress && e.IngressScope != protocol.IngressScopeInEffect
 		out = append(out, configType{Kind: protocol.ValidateExtension, Type: e.Type, Ingress: target, Validate: x.validator(protocol.ValidateExtension, e.Type),
-			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), Operations: x.entryOperations(e), Unasked: !x.asked(), Sources: x.entrySources(e), Sandbox: e.Sandbox, Verbatim: verbatim(e.Fields)})
+			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), References: x.references(e.Type), Operations: x.entryOperations(e), Unasked: !x.asked(), Sources: x.entrySources(e), Sandbox: e.Sandbox, Verbatim: verbatim(e.Fields)})
 	}
 	for _, r := range p.Routes {
 		if r.Config || r.Binding {
@@ -995,6 +998,21 @@ func (x *installed) bindings(typ string) func(json.RawMessage) []string {
 		for _, r := range x.validated() {
 			if names, ok := r.Bindings(typ, raw); ok {
 				return names
+			}
+		}
+		return nil
+	}
+}
+
+// references are the operations and Work kinds an entry config of extension
+// type typ names: what the package said when it validated that config
+// (protocol.ValidateResult.References), else none. It never calls the
+// package; validation does, before the names are checked.
+func (x *installed) references(typ string) func(json.RawMessage) []extension.ConfigReference {
+	return func(raw json.RawMessage) []extension.ConfigReference {
+		for _, r := range x.validated() {
+			if refs, ok := r.References(typ, raw); ok {
+				return refs
 			}
 		}
 		return nil

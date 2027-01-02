@@ -284,7 +284,8 @@ func (p *Policy) FilterGrants(grants map[string][]string) map[string][]string {
 }
 
 // policyMode says which ceilings a validation refuses rather than clamps.
-// Every other rule is refused in every mode.
+// Every other rule is refused in every mode, except an entry's reference to an
+// unregistered operation (validator.references).
 type policyMode struct {
 	// stored validates a committed generation: ceilings clamp it, so that
 	// lowering one doesn't stop a daemon.

@@ -54,7 +54,7 @@ var (
 func (*Extension) Name() string { return Type }
 
 func (*Extension) Types() []inproc.ConfigType {
-	return []inproc.ConfigType{{Kind: protocol.ValidateExtension, Type: Type, Validate: ValidateExtension, Bindings: gateBindings, Fields: []protocol.FieldDecl{
+	return []inproc.ConfigType{{Kind: protocol.ValidateExtension, Type: Type, Validate: ValidateExtension, Bindings: gateBindings, References: gateReferences, Fields: []protocol.FieldDecl{
 		{Name: "responders", Help: "who may answer, each kind:id or a bare kind", Default: `["operator:local"]`},
 		{Name: "surfaces", Help: "where the question is shown", Default: `["tui"]`},
 		{Name: "gates", Help: `[{"operations": ["github.pr.create"], "for_bindings": ["newbie"], "input": {"role": "write"}, "valid_for": "15m", "label": "Open a PR titled {title}", "confirm": "approve"}]: operations that need approval to run; for_bindings, input and valid_for narrow or lengthen it; label, fields and confirm say how the request reads`},

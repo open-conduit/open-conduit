@@ -74,7 +74,7 @@ func packageRegistry(reg *config.Registry, xs []*installed) {
 				}
 				reg.ConnectionOwners[c.Type] = x.Name()
 			case protocol.ValidateExtension:
-				reg.Extensions[c.Type] = config.ExtensionType{Ingress: c.Ingress, Validate: v, Settings: c.Settings, Describe: c.Describe, Bindings: c.Bindings, Operations: c.Operations, OperationsUnasked: c.Unasked && c.Operations != nil, Sources: c.Sources, Owner: x.Name(), Sandbox: c.Sandbox, Verbatim: c.Verbatim}
+				reg.Extensions[c.Type] = config.ExtensionType{Ingress: c.Ingress, Validate: v, Settings: c.Settings, Describe: c.Describe, Bindings: c.Bindings, References: c.References, Operations: c.Operations, OperationsUnasked: c.Unasked && c.Operations != nil, Sources: c.Sources, Owner: x.Name(), Sandbox: c.Sandbox, Verbatim: c.Verbatim}
 			case protocol.ValidateRoute:
 				reg.HandlerConfig[c.Type] = func(raw json.RawMessage) error { return v(raw, nil) }
 				if c.Binding != nil {
@@ -131,6 +131,12 @@ func packageRegistry(reg *config.Registry, xs []*installed) {
 			}
 		}
 		reg.Operations = append(reg.Operations, x.Operations()...)
+		for _, k := range x.m.Provides.WorkKinds {
+			if reg.WorkKinds == nil {
+				reg.WorkKinds = map[string]bool{}
+			}
+			reg.WorkKinds[k.Kind] = true
+		}
 		if reg.Toolsets == nil {
 			reg.Toolsets = map[string]extension.Toolset{}
 		}
