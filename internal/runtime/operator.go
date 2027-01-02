@@ -231,10 +231,7 @@ func (c *Control) Rebind(ctx context.Context, workID domain.ID, expected domain.
 			return e
 		}
 		if _, e = effectiveBinding(tx, w.ScopeID, binding); e != nil {
-			if errors.Is(e, extension.ErrInvalid) {
-				return storage.ErrInvalid
-			}
-			return e
+			return boundInput(e)
 		}
 		inputs, e := pendingInputs(tx, w.ID)
 		if e != nil {

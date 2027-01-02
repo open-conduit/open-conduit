@@ -158,7 +158,7 @@ func (c *Control) SubmitEvent(ctx context.Context, m ManualEvent) (accepted doma
 			refusal = e
 			return nil
 		}
-		return e
+		return m.refused(e)
 	})
 	if err == nil && refusal != nil {
 		return domain.AcceptedEvent{}, false, refusal
@@ -231,7 +231,7 @@ func (c *Control) CreateWork(ctx context.Context, m ManualWork) (work domain.Wor
 		}
 		w := domain.Work{ID: id, Kind: m.Kind, ScopeID: m.ScopeID, ParentID: m.ParentID, RequestedBy: by, State: domain.WorkReady, CorrelationKeys: append([]domain.CorrelationKey(nil), m.Keys...), Context: m.Context}
 		if e := tx.PutWork(w, 0); e != nil {
-			return e
+			return m.refused(e)
 		}
 		// The creation carries what the operator asked for, its kind and
 		// context, as a child's does, so the turn it starts reads the task
@@ -251,7 +251,7 @@ func (c *Control) CreateWork(ctx context.Context, m ManualWork) (work domain.Wor
 		}
 		created, _, e = c.acceptInTx(ctx, tx, m.ScopeID, ManualEvent{WorkID: id, DeliveryID: "work/" + m.DeliveryID, Data: domain.Payload{Schema: "core.work.created.v1", Data: data}}, "core.work.created")
 		if e != nil {
-			return e
+			return m.refused(e)
 		}
 		if e = putJSON(tx, queueNamespace, queueKey(id, created.Sequence), QueuedInput{EventID: created.Event.ID, Sequence: created.Sequence, Binding: m.Binding}); e != nil {
 			return e
@@ -545,11 +545,11 @@ func (c *Control) Wake(ctx context.Context, workID domain.ID, expected domain.Re
 			return storage.ErrConflict
 		}
 		if !containsKey(w, *m.CorrelationKey) {
-			return storage.ErrInvalid
+			return &InputError{"correlation_key is none of the Work's correlation keys"}
 		}
 		m.WorkID = w.ID
 		accepted, _, e = c.acceptInTx(ctx, tx, w.ScopeID, m, m.Type)
-		return e
+		return m.refused(e)
 	})
 	if err != nil {
 		return accepted, false, err
