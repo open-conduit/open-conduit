@@ -186,6 +186,8 @@ type workResource struct {
 	// whichever of its resources holds it: a mode that makes one for each
 	// execution still carries on from the last.
 	Snapshot string `json:",omitempty"`
+	// Line is what the Work's changes to it go on (extension.Resource.Line).
+	Line string `json:",omitempty"`
 	// MovedFrom is the version the Work's last turn to end normally started
 	// with, when Snapshot is another: until one more has, each is told.
 	MovedFrom string `json:",omitempty"`
@@ -230,6 +232,8 @@ type AcquiredResource struct {
 	// Snapshot is the version it holds, "" when the provider named none, and
 	// Latest the newest the provider knows of upstream, "" for none.
 	Snapshot, Latest string
+	// Line is what the Work's changes to it go on, "" for none.
+	Line string
 	// SetupFailed says it was made and can't be used, which answers no ask for
 	// it.
 	SetupFailed bool
@@ -282,7 +286,7 @@ func AcquiredResourceInTx(tx storage.Tx, work domain.ID, got AcquiredResource) (
 	if err := getJSON(tx, resourceNamespace, key, &had); err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return ResourceNews{}, err
 	}
-	now := workResource{WorkID: work, Ref: got.Ref, Of: resourceIdentity(got.Of), Snapshot: got.Snapshot, Ask: had.Ask, AskedAt: had.AskedAt}
+	now := workResource{WorkID: work, Ref: got.Ref, Of: resourceIdentity(got.Of), Snapshot: got.Snapshot, Line: got.Line, Ask: had.Ask, AskedAt: had.AskedAt}
 	if had.Ref == got.Ref {
 		now.Remade = had.Remade || got.Created
 	}
@@ -335,15 +339,19 @@ func (r workResource) latest(now workResource, named string) (latest string, tol
 	return named, r.LatestTold && named == r.Latest
 }
 
-// WorkResourceInTx is the provider-scoped reference of the binding's resource
-// the Work last had and the version the Work is at, each "" for none.
-func WorkResourceInTx(tx storage.Tx, work domain.ID, of extension.BindingResource) (ref, snapshot string, err error) {
+// WorkResource is the binding's resource a Work last had: its provider-scoped
+// reference, the version the Work is at and the line its changes go on, each ""
+// for none.
+type WorkResource struct{ Ref, Snapshot, Line string }
+
+// WorkResourceInTx is the binding's resource the Work last had.
+func WorkResourceInTx(tx storage.Tx, work domain.ID, of extension.BindingResource) (WorkResource, error) {
 	var had workResource
-	err = getJSON(tx, resourceNamespace, identity(string(work)), &had)
+	err := getJSON(tx, resourceNamespace, identity(string(work)), &had)
 	if errors.Is(err, storage.ErrNotFound) || err == nil && had.Of != resourceIdentity(of) {
-		return "", "", nil
+		return WorkResource{}, nil
 	}
-	return had.Ref, had.Snapshot, err
+	return WorkResource{had.Ref, had.Snapshot, had.Line}, err
 }
 
 // RefreshedResourceInTx moves the Work to the version of the binding's
@@ -364,7 +372,7 @@ func RefreshedResourceInTx(tx storage.Tx, work domain.ID, of extension.BindingRe
 	}
 	now := workResource{WorkID: work, Of: resourceIdentity(of), Snapshot: snapshot, Ask: had.Ask, AskedAt: had.AskedAt, Problem: had.Problem}
 	if had.Of == now.Of {
-		now.Ref, now.Remade, now.MovedFrom = had.Ref, had.Remade, had.movedFrom(snapshot)
+		now.Ref, now.Line, now.Remade, now.MovedFrom = had.Ref, had.Line, had.Remade, had.movedFrom(snapshot)
 		if had.Snapshot != snapshot {
 			from = had.Snapshot
 		}

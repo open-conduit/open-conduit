@@ -62,7 +62,7 @@ func linkTo(label, url string) []domain.Link {
 // itself, which only someone who can push there makes.
 func openedBy(p PullPayload, work domain.ID) bool {
 	a := ParseAgent(p.Body)
-	return a != nil && work != "" && a.Work == string(work) && !p.Fork && p.Issue != nil && p.HeadRef == issueBranch(p.Issue.Number)
+	return a != nil && work != "" && a.Work == string(work) && !p.Fork && p.Issue != nil && (p.IssueBranch || p.HeadRef == issueBranch(p.Issue.Number))
 }
 
 // DescribeEvent describes one GitHub Event in work's history. postedBy is

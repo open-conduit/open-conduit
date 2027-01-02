@@ -278,9 +278,9 @@ func TestRefreshMovesTheWork(t *testing.T) {
 	at := func(of extension.BindingResource, ref, snapshot string) {
 		t.Helper()
 		in(func(tx storage.Tx) error {
-			r, v, err := runtime.WorkResourceInTx(tx, work, of)
-			if r != ref || v != snapshot {
-				t.Errorf("the Work has %q at %q, want %q at %q", r, v, ref, snapshot)
+			r, err := runtime.WorkResourceInTx(tx, work, of)
+			if r.Ref != ref || r.Snapshot != snapshot {
+				t.Errorf("the Work has %q at %q, want %q at %q", r.Ref, r.Snapshot, ref, snapshot)
 			}
 			return err
 		})

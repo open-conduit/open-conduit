@@ -540,7 +540,11 @@ const remadeReadNote = "Anything you wrote in it is gone."
 func resource(l lease, w workspace) extension.Resource {
 	w.Mode, w.Dir, w.Remote, w.Base, w.Branch = l.Mode, l.Path, l.Remote, l.Base, l.Branch
 	data, _ := json.Marshal(w)
-	res := extension.Resource{Kind: "workspace", Created: w.created || w.unused, RemadeNote: remadeNote, Snapshot: w.snapshot, Latest: w.latest, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
+	line := ""
+	if perWork(l.Mode) {
+		line = l.Branch
+	}
+	res := extension.Resource{Kind: "workspace", Line: line, Created: w.created || w.unused, RemadeNote: remadeNote, Snapshot: w.snapshot, Latest: w.latest, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
 	// The host-side needs make directories in the clone, which for one at
 	// a site would put them on the host.
 	if l.Site != "" {

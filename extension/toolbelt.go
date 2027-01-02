@@ -135,10 +135,24 @@ type Authority struct {
 // named it (Resource.Snapshot), when an operation is called: a read that
 // names no version of its own is of this one. It is empty while the Work
 // has none, and outside an operation's Authority.
+//
+// Line is what the Work's own changes to the resource go on, as the provider
+// named it (Resource.Line), a branch say, and empty just as Snapshot is.
 type BindingResource struct {
 	Provider string
 	Config   json.RawMessage `json:",omitempty"`
 	Snapshot string          `json:",omitempty"`
+	Line     string          `json:",omitempty"`
+}
+
+// Line is what the Execution's Work's own changes go on, a branch say, as the
+// provider of its workspace named it (BindingResource.Line), or "" when it has
+// none or none is known.
+func (a Authority) Line() string {
+	if a.Resource == nil {
+		return ""
+	}
+	return a.Resource.Line
 }
 
 // WorkKind is one kind of child Work an execution may ask for, and the

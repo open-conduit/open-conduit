@@ -585,6 +585,7 @@ The extension never supplies that identity.
   - Its `resource` is the workspace resource the binding declares (`provider` and `config`, absent for none), pinned with the attempt and passed on unread, so an extension that knows the provider can tell what the binding works on from config rather than from the prompt.
     Its `snapshot` is the version of that resource the Work is at when the call is made, as the provider named it, and is absent while there is none.
     An operation that reads the resource reads that version unless its caller names another ([B12](../resource-access/#snapshots)).
+    Its `line` is what the Work's own changes go on, as the provider named it (the branch of a git workspace), so an operation that acts on them needn't guess. It is absent while there is none.
 - **Entry operations.**
   Named `<name>.<entry>.<operation>`, in the extension's own namespace, served only in the scopes where the entry that declares them is in effect, and called with that entry as the caller's scope configures it ([entry operations](#entry-operations)).
 - **`artifact.read`.**
@@ -1047,6 +1048,9 @@ An extension type declares this with `"operations": true`, and its entries' conf
     It gives the executor `moved_from`, the version the Work's last turn started with, when that was another, so an agent can be told that what it read then may no longer hold.
     That stays set until a turn has ended normally, and what a provider says in `moved_from` is ignored.
   - `conformance.CheckResourceSnapshot` checks a provider in Go.
+- **`line`.**
+  A provider that gives each Work something of its own to change, such as a branch, names it here, within `snapshot`'s limits.
+  The host keeps it with the Work and gives it to operations, and never reads it.
 - **`latest` and `latest_told`.**
   The host gives the executor `latest`, the newest version upstream as the run launches, so an agent can be told when that isn't the `snapshot` its resource holds.
   It gives `latest_told` when a turn of the Work that ended normally already knew of that version, so it needn't be told again.

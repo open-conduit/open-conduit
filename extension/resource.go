@@ -140,6 +140,13 @@ type ResourceRequest struct {
 // provider can't tell now. The host keeps it with the Work, gives it to
 // operations (BindingResource.Snapshot) and never reads it (CheckSnapshot).
 //
+// Line is the provider's name for what the owner's own changes to the resource
+// go on, for a provider that gives each Work one of its own: a branch, say. It
+// is what others find those changes under once the owner shares them. The host
+// keeps it with the Work and gives it to operations (BindingResource.Line), so
+// one that acts on the changes need not guess the name, and never reads it. It
+// keeps to CheckSnapshot, and is empty for a resource the Work has no line in.
+//
 // MovedFrom is the host's, whatever a provider says: the Snapshot the Work's
 // last turn started with, when this is another. It stays set until a turn
 // has ended normally. An executor whose process carries on from earlier
@@ -183,6 +190,7 @@ type Resource struct {
 	Remade     bool
 	RemadeNote string
 	Snapshot   string
+	Line       string
 	MovedFrom  string
 	Latest     string
 	LatestTold bool

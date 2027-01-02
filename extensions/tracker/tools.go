@@ -1,6 +1,7 @@
 package tracker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -346,10 +347,12 @@ func intentID(ctx context.Context, b *bound, op string, data json.RawMessage) st
 	return "call/" + string(b.a.ExecutionID) + "/" + op + "/" + digest(string(data))[:24]
 }
 
-// Branch is the branch w works on: the executors' `agent/{key}` template, whose
-// {key} is the item w is on. So Work that follows other Work on an issue takes
-// over what that pushed.
-func Branch(w domain.Work) string { return "agent/" + extension.ItemOf(w) }
+// Branch is the branch w works on: the one its workspace was made on, or until
+// it has one, the executors' `agent/{key}` template, whose {key} is the item w is
+// on. So Work that follows other Work on an issue takes over what that pushed.
+func Branch(a extension.Authority, w domain.Work) string {
+	return cmp.Or(a.Line(), "agent/"+extension.ItemOf(w))
+}
 
 func (t *Tools) context(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
 	var in struct{}
@@ -366,7 +369,7 @@ func (t *Tools) context(ctx context.Context, b *bound, data json.RawMessage) (an
 			"rules": "the repository's CLAUDE.md or AGENTS.md (and any rule skills they list)"}, nil
 	}
 	out := map[string]any{"tracker": t.o.Type, "issue": b.issue, "issue_url": b.src.Service.IssueURL(b.issue),
-		"ref": b.src.Service.RefFor(b.issue), "branch": Branch(b.work), "work": string(b.work.ID), "scope": string(b.work.ScopeID),
+		"ref": b.src.Service.RefFor(b.issue), "branch": Branch(b.a, b.work), "work": string(b.work.ID), "scope": string(b.work.ScopeID),
 		"rules": "the repository's CLAUDE.md or AGENTS.md (and any rule skills they list)"}
 	// Whether a merge that leaves the issue open is the agent's to finish on:
 	// with a status to move it to, finishing is what moves it. Without one the

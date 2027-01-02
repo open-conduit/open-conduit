@@ -266,7 +266,7 @@ const remadeSummary = "made again: the one earlier turns used was lost"
 func (d *daemon) rememberedResources(b extension.ResourceBroker, work domain.ID, of extension.BindingResource) rememberedResources {
 	return rememberedResources{ResourceBroker: b, acquired: func(ctx context.Context, res extension.Resource, setupFailed bool) (news runtime.ResourceNews, err error) {
 		err = d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
-			news, err = runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Of: of, Ref: res.Ref, Created: res.Created, Snapshot: res.Snapshot, Latest: res.Latest, SetupFailed: setupFailed})
+			news, err = runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Of: of, Ref: res.Ref, Created: res.Created, Snapshot: res.Snapshot, Line: res.Line, Latest: res.Latest, SetupFailed: setupFailed})
 			return err
 		})
 		return news, err
@@ -309,12 +309,12 @@ func (r rememberedResources) remember(ctx context.Context, res extension.Resourc
 		}
 		res.Latest = r.look(ctx, res.Ref)
 	}
-	// A version the host can't keep isn't worth the run: it goes on as if
+	// A version or line the host can't keep isn't worth the run: it goes on as if
 	// the provider had named none.
-	for _, version := range []*string{&res.Snapshot, &res.Latest} {
-		if e := extension.CheckSnapshot(*version); e != nil {
+	for _, name := range []*string{&res.Snapshot, &res.Latest, &res.Line} {
+		if e := extension.CheckSnapshot(*name); e != nil {
 			r.refused(e)
-			*version = ""
+			*name = ""
 		}
 	}
 	// A resource whose setup failed was made all the same.

@@ -76,6 +76,10 @@ func UnmadeResourceInTx(tx storage.Tx, work domain.ID, got UnmadeResource) (news
 		// The version a Work reads moves only when it asks (B12).
 		now.Snapshot, now.MovedFrom = had.Snapshot, had.MovedFrom
 	}
+	if had.Of == now.Of {
+		// What it pushed from a resource it no longer has is still there.
+		now.Line = had.Line
+	}
 	now.Latest, now.LatestTold = had.latest(now, got.Latest)
 	if got.Problem != "" {
 		now.Ask, now.Problem = askFailed, got.Problem

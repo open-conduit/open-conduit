@@ -239,6 +239,8 @@ export const BindingResource = t.object(
     config: t.optional(t.any()),
     // In an operation's authority, the version of the resource the Work is at: a read that names none is of this one.
     snapshot: t.optional(t.string()),
+    // And what the Work's own changes to it go on, as the provider named it (a branch, say).
+    line: t.optional(t.string()),
   },
   open,
 );
@@ -2893,6 +2895,8 @@ export const Resource = t.object(
     remade_note: t.optional(t.string()),
     // The provider's: the version of its resource this one holds.
     snapshot: t.optional(t.string()),
+    // The provider's: what the Work's own changes to it go on.
+    line: t.optional(t.string()),
     // The host's: the version the Work's last turn started with, when that was another.
     moved_from: t.optional(t.string()),
     // The newest version upstream, from a provider that has just been there or found out by the host.

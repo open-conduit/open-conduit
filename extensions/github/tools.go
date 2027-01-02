@@ -774,10 +774,17 @@ func linkBody(s Settings, number int, body string, closes bool) string {
 	return issueRef(s, keyword, number) + "\n\n" + body
 }
 
-// issueBranch is the branch an issue's Work works on.
+// issueBranch is the branch an issue's Work works on when its config names no
+// other.
 func issueBranch(number int) string { return "agent/issue-" + strconv.Itoa(number) }
 
+// branch is the one the issue's Work works on: what its workspace was made on,
+// or until it has one, the usual name where the repository's branch_pattern
+// takes it.
 func (b *bound) branch() string {
+	if line := b.a.Line(); line != "" {
+		return line
+	}
 	branch := issueBranch(b.number)
 	if b.code.Settings.Branch != nil && !b.code.Settings.Branch.MatchString(branch) {
 		return ""
@@ -1657,10 +1664,13 @@ func (t *Tools) prCreate(ctx context.Context, b *bound, data json.RawMessage) (a
 		return t.ownedCreate(ctx, b, in)
 	}
 	head, body := in.Head, in.Body
+	own := b.branch()
 	if head == "" {
-		if head = b.branch(); head == "" {
+		if head = own; head == "" {
 			return nil, refuse("no_branch", "the issue has no branch under this repository's branch_pattern; pass head")
 		}
+	}
+	if head == own {
 		body = linkBody(b.code.Settings, b.number, body, in.ClosesIssue == nil || *in.ClosesIssue)
 	}
 	// The marker is how github.pr.edit knows the PR as this Work's own.
