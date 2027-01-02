@@ -44,6 +44,18 @@ func Authored(name string, err error) error {
 	return authored{&extension.OperationError{Code: code, Message: message}, err}
 }
 
+// FailedScan answers a scan of the service named name whose page could not be
+// read because of err. A rate limit is no failure: it puts the same page off
+// until the limit lifts (Snapshot.NotBefore). Any other error is the page's, as
+// Authored gives it.
+func FailedScan(name string, scan extension.Scan, scanID string, err error) (extension.Snapshot, error) {
+	var limit *RateLimitError
+	if errors.As(err, &limit) {
+		return extension.Snapshot{ScanID: scanID, NextCursor: scan.Cursor, NotBefore: limit.Until.UTC()}, nil
+	}
+	return extension.Snapshot{}, Authored(name, err)
+}
+
 // authored is a failure's authored form and its cause.
 type authored struct {
 	op    *extension.OperationError

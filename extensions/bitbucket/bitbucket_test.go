@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -473,5 +474,55 @@ func TestFailedScanSaysWhy(t *testing.T) {
 		if tc.code == "credential_rejected" && !errors.Is(scan, tracker.ErrCredential) {
 			t.Errorf("%s: the cause is lost: %v", tc.name, scan)
 		}
+	}
+}
+
+// A scan Bitbucket rate limits is put off until the limit lifts, however often
+// it is asked for meanwhile, and then goes on from the same page.
+func TestARateLimitPutsAScanOff(t *testing.T) {
+	for name, path := range map[string]string{"listing": "/pullrequests", "comments": "/pullrequests/2/comments", "statuses": "/commit/bbb2222abc/statuses"} {
+		t.Run(name, func(t *testing.T) {
+			f, _, s := newEnv(t)
+			now := f.Now()
+			clock := func() time.Time { return now }
+			conn, err := bitbucket.ParseConnection([]byte(`{"api_url":"` + f.URL() + `","username":"me@example.com"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := bitbucket.NewClient(conn, func(context.Context, string) (string, error) { return "tok", nil }, bitbucket.ClientOptions{Now: clock})
+			f.AddPR(1, "Fix it", "agent/issue/PROJ-7", "aaa1111abc")
+			f.AddPR(2, "Unrelated", "feature", "bbb2222abc")
+			f.AddComment(2, "Ada", "looks good")
+			f.SetStatus("bbb2222abc", "build", "SUCCESSFUL", "")
+			in := bitbucket.NewIngress(s, c, clock, bitbucket.IngressOptions{BatchUnits: 2})
+			scan := extension.Scan{Source: extension.Source{Namespace: "bitbucket/acme/app", ScopeID: "proj"}}
+			first, err := in.Reconcile(context.Background(), scan)
+			if err != nil || first.NextCursor == "" {
+				t.Fatalf("first page %+v: %v", first, err)
+			}
+			scan.ScanID, scan.Cursor = first.ScanID, first.NextCursor
+
+			f.RateLimitPath = path
+			want := extension.Snapshot{ScanID: scan.ScanID, NextCursor: scan.Cursor, NotBefore: now.Add(time.Minute)}
+			for range 5 {
+				if got, err := in.Reconcile(context.Background(), scan); err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("rate limited: %+v %v, want %+v", got, err, want)
+				}
+				now = now.Add(time.Second)
+			}
+
+			now = want.NotBefore
+			got, err := in.Reconcile(context.Background(), scan)
+			if err != nil || !got.Complete || got.ScanID != scan.ScanID {
+				t.Fatalf("once it lifted: %+v %v", got, err)
+			}
+			var ids []string
+			for _, o := range got.Observations {
+				ids = append(ids, o.ID)
+			}
+			if want := []string{"pr/2", "pr/2/comment/501", "pr/2/checks"}; !reflect.DeepEqual(ids, want) {
+				t.Fatalf("once it lifted it read %v, want %v", ids, want)
+			}
+		})
 	}
 }
