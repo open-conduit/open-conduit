@@ -47,6 +47,7 @@ func (t claimTx) LiveWorks() ([]domain.Work, error) {
 	}
 	return live, nil
 }
+func (t claimTx) List(string, string) ([]storage.Entry, error) { return nil, nil }
 func (t claimTx) Scope(id domain.ID) (domain.Scope, error) {
 	if id != t.scope.ID {
 		return domain.Scope{}, storage.ErrNotFound

@@ -18,7 +18,11 @@ func (t *Tools) normalizer(ctx context.Context, src Source, m *memo) (*normalize
 	if err != nil {
 		return nil, err
 	}
-	return &normalizer{s: src.Settings, c: src.Client, m: m, received: t.o.Now(), accounts: t.o.Accounts,
+	names, err := namedOn(ctx, t.o.Store, t.o.Now(), src.Settings.Namespace, src.Client.Host())
+	if err != nil {
+		return nil, err
+	}
+	return &normalizer{names: names, s: src.Settings, c: src.Client, m: m, received: t.o.Now(), accounts: t.o.Accounts,
 		named: func(ctx context.Context, key domain.CorrelationKey) ([]string, error) {
 			return authorsNamedFor(ctx, t.o.Store, t.o.Now(), key)
 		},
@@ -50,13 +54,16 @@ func (t *Tools) speakers(ctx context.Context, b *bound, src Source) (func(commen
 	if err != nil {
 		return nil, err
 	}
-	type author struct{ login, association string }
+	type author struct {
+		id                 int64
+		login, association string
+	}
 	known := map[author]bool{}
 	return func(c commentView) bool {
-		who := author{strings.ToLower(c.user.Login), c.association}
+		who := author{c.user.ID, strings.ToLower(c.user.Login), c.association}
 		admitted, asked := known[who]
 		if !asked {
-			admitted = namesLogin(named, c.user.Login)
+			admitted = namesLogin(named, c.user.Login) && !n.names.other(c.user)
 			if !admitted {
 				admitted, _ = n.admits(ctx, c.user, c.association, "")
 			}

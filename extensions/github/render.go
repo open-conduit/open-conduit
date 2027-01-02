@@ -32,7 +32,7 @@ func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 		if e.Data.Schema != SchemaComment || json.Unmarshal(e.Data.Data, &c) != nil {
 			return "", false
 		}
-		return renderComment(c, c.Standing != StandingNone || named != nil && named(c.Author)), true
+		return renderComment(c, c.Standing.admitted() || c.Standing == StandingNone && named != nil && named(c.Author)), true
 	case TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
 		var c ChecksPayload
 		if e.Data.Schema != SchemaChecks || json.Unmarshal(e.Data.Data, &c) != nil {

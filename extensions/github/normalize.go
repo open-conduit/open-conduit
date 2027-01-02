@@ -112,7 +112,11 @@ type IssuePayload struct {
 	AuthorPermission string `json:"author_permission,omitempty"`
 	// ByConnection marks an author who is this connection's own App bot:
 	// what the connection's agents file is admitted whatever admit.authors.
-	ByConnection bool       `json:"by_connection,omitempty"`
+	ByConnection bool `json:"by_connection,omitempty"`
+	// OtherAccount marks the author of an open issue who has a login the
+	// config names, and isn't the account it named (namedAccounts.other): no
+	// route names them.
+	OtherAccount bool       `json:"other_account,omitempty"`
 	URL          string     `json:"url"`
 	CreatedAt    time.Time  `json:"created_at"`
 	ClosedAt     *time.Time `json:"closed_at,omitempty"`
@@ -148,13 +152,14 @@ type PullPayload struct {
 	BaseRef  string     `json:"base_ref"`
 	Labels   []string   `json:"labels"`
 	Author   string     `json:"author"`
-	// AuthorType, AuthorAssociation and AuthorPermission are as on
-	// IssuePayload; Fork marks
+	// AuthorType, AuthorAssociation, AuthorPermission and OtherAccount are
+	// as on IssuePayload; Fork marks
 	// a head in another repository (or one since deleted).
 	AuthorType        string    `json:"author_type,omitempty"`
 	AuthorAssociation string    `json:"author_association,omitempty"`
 	AuthorPermission  string    `json:"author_permission,omitempty"`
 	ByConnection      bool      `json:"by_connection,omitempty"`
+	OtherAccount      bool      `json:"other_account,omitempty"`
 	Fork              bool      `json:"fork,omitempty"`
 	URL               string    `json:"url"`
 	CreatedAt         time.Time `json:"created_at"`
@@ -519,6 +524,8 @@ type normalizer struct {
 	// named is the logins the route that created the Work owning a key
 	// names (authorsNamedFor), nil for none.
 	named func(context.Context, domain.CorrelationKey) ([]string, error)
+	// names are the accounts the logins in the entry's config name.
+	names namedAccounts
 	// held reports whether any Work holds a key (keyHeld), nil for none.
 	held func(context.Context, domain.CorrelationKey) (bool, error)
 	// accepted is the first of some deliveries the host has accepted, ""
@@ -899,7 +906,7 @@ func (n *normalizer) issueObservation(ctx context.Context, i rawIssue) (extensio
 	association, _ := n.association(ctx, i.User, i.Association, i.pushed)
 	p := IssuePayload{Repo: n.s.Repo, Number: i.Number, Title: i.Title, Body: i.Body, State: i.State, StateReason: i.StateReason,
 		Labels: n.labels(i.Labels), Assignees: []string{}, Author: i.User.Login, AuthorType: i.User.Type,
-		AuthorAssociation: association, AuthorPermission: n.permission(ctx, i.User, association, i.State), ByConnection: n.byConnection(ctx, i.User), URL: i.HTMLURL,
+		AuthorAssociation: association, AuthorPermission: n.permission(ctx, i.User, association, i.State), ByConnection: n.byConnection(ctx, i.User), OtherAccount: i.State == "open" && n.names.other(i.User), URL: i.HTMLURL,
 		CreatedAt: utc(i.CreatedAt), ClosedAt: utcPtr(i.ClosedAt), Generation: gen, Predecessor: pred}
 	if i.State != "closed" {
 		p.ClosedAt = nil
@@ -1078,7 +1085,7 @@ func (n *normalizer) joins(ctx context.Context, p rawPull, issue domain.Correlat
 	if err != nil {
 		return false, err
 	}
-	if namesLogin(named, p.User.Login) {
+	if namesLogin(named, p.User.Login) && !n.names.other(p.User) {
 		return true, nil
 	}
 	return false, unread
@@ -1120,7 +1127,7 @@ func (n *normalizer) pullObservation(ctx context.Context, p rawPull) (extension.
 	payload := PullPayload{Repo: n.s.Repo, Number: p.Number, Title: p.Title, Body: p.Body, State: p.State, Merged: merged,
 		MergedAt: utcPtr(p.MergedAt), ClosedAt: utcPtr(p.ClosedAt), Draft: p.Draft, HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA,
 		BaseRef: p.Base.Ref, Labels: n.labels(p.Labels), Author: p.User.Login,
-		AuthorType: p.User.Type, AuthorAssociation: association, AuthorPermission: n.permission(ctx, p.User, association, p.State), ByConnection: n.byConnection(ctx, p.User), Fork: n.s.forked(p),
+		AuthorType: p.User.Type, AuthorAssociation: association, AuthorPermission: n.permission(ctx, p.User, association, p.State), ByConnection: n.byConnection(ctx, p.User), OtherAccount: p.State == "open" && n.names.other(p.User), Fork: n.s.forked(p),
 		URL: p.HTMLURL, CreatedAt: utc(p.CreatedAt), Issue: ref}
 	if p.State != "closed" {
 		payload.ClosedAt, payload.MergedAt, payload.Merged = nil, nil, false
@@ -1266,7 +1273,7 @@ func (n *normalizer) commentObservation(ctx context.Context, kind string, number
 		v.Standing, v.Edited = at, p.Edited || edited
 		o, err := n.observation(item, typ, key, updated, SchemaComment, v)
 		// Only a route can say that the Work's own names them (heard).
-		o.Event.RouteOnly = at == StandingNone
+		o.Event.RouteOnly = !at.admitted()
 		return o, err
 	}
 	at, accepted, err := n.acceptedStanding(ctx, kind, as)

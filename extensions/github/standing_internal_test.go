@@ -45,11 +45,11 @@ func TestObservedCommentKeepsTheStandingItWasAcceptedWith(t *testing.T) {
 		if p.Standing != StandingAuthor || !slices.Contains(offered, fresh) {
 			t.Fatalf("a new %s: standing %q, delivery %s of %v", kind, p.Standing, fresh, offered)
 		}
-		if slices.Sort(offered); len(slices.Compact(offered)) != map[bool]int{false: 5, true: 10}[kind == KindReview] {
+		if slices.Sort(offered); len(slices.Compact(offered)) != map[bool]int{false: 6, true: 12}[kind == KindReview] {
 			t.Fatalf("a %s may have been accepted as any of %v", kind, offered)
 		}
 		seen := map[string]bool{}
-		for i := range 5 {
+		for i := range 6 {
 			p, delivery, all := observe(kind, func(all []string) string { return all[i] })
 			if delivery != all[i] || seen[delivery] {
 				t.Fatalf("a %s accepted as %s was observed as %s", kind, all[i], delivery)
@@ -62,7 +62,7 @@ func TestObservedCommentKeepsTheStandingItWasAcceptedWith(t *testing.T) {
 	}
 	// settleReviews marks the edit again, as it did when it was accepted.
 	p, _, _ := observe(KindReview, func(all []string) string { return all[len(all)-1] })
-	if p.Standing != StandingNone || p.Edited {
+	if p.Standing != StandingOther || p.Edited {
 		t.Fatalf("an edited review: %+v", p)
 	}
 }

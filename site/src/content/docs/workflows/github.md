@@ -41,6 +41,8 @@ A comment or review starts a turn, or wakes an agent that is waiting, only when 
 
 To hear more people, name them in the entry's `admit.commenters`, for example `"admit": {"commenters": ["octocat", "coverage[bot]"]}`. That is also how you hear an agent that another Open Conduit runs. `"admit": {"commenters": ["*"]}` hears every person who comments. It doesn't let them start Work with an issue of their own.
 
+A login you name here, or in a route's `authors`, means the account that has it when you apply the config. If that account is renamed and someone else takes the login, they aren't admitted, and `open-conduit doctor` names the login (`login_moved`). To accept the login's new account, take it out of the config, apply, and put it back.
+
 A pull request from a fork that names an issue belongs to that issue's agent only when its author is one of the people it hears, or `admit.forks` is on.
 
 To see what would be picked up before anything happens, run `open-conduit serve --dry-run`: it makes no GitHub writes and runs agents as stubs. Each event's route trace says why an issue was or wasn't picked up, such as "the issue's author mallory is NONE on the repository".

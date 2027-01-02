@@ -1,6 +1,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,8 +35,12 @@ type Extension struct {
 	entries []protocol.ConfigEntry
 	// bound are the connections each scope's bindings name, entry or not
 	// (protocol.ConfigureParams.BindingConnections).
-	bound   []protocol.ScopeConnections
-	clients *Writers
+	bound []protocol.ScopeConnections
+	// disabled are the entries of disabled scopes, and configured is that a
+	// generation's configure has said which there are (forgetNames).
+	disabled   []protocol.ConfigEntry
+	configured bool
+	clients    *Writers
 
 	// own is the entries the extension registers itself (New); nil when
 	// view reports a host's (tests).
@@ -136,10 +141,18 @@ func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 // and those its scope's bindings name.
 func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	x.mu.Lock()
-	x.entries, x.bound = p.Entries, p.BindingConnections
+	x.entries, x.bound, x.disabled, x.configured = p.Entries, p.BindingConnections, p.Disabled, p.Generation != ""
 	x.mu.Unlock()
 	if x.own != nil {
 		x.register(ctx, p)
+		// Here as well as in the task, which could miss a login taken out by
+		// one apply and put back by the next.
+		if err := x.forgetNames(ctx); err != nil {
+			if h := x.svc(); h.Log != nil {
+				h.Log.Warn("github logins the config no longer names not forgotten; it is tried again", "error", err.Error())
+			}
+		}
+		x.wakeTask("named_logins")
 		// What the hooks task knows is this process's: it checks them afresh.
 		x.wakeTask("webhooks")
 	}
@@ -299,6 +312,18 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 		if e.Projection != "" {
 			raise(inproc.CheckWarn, "projection_failing")
 			notes = append(notes, projectionNote(e.Projection, e.ProjectionCause))
+		}
+		moved, err := x.movedNames(ctx, e)
+		if len(moved) > 0 {
+			raise(inproc.CheckWarn, "login_moved")
+			notes = append(notes, moved...)
+		}
+		if err != nil {
+			raise(inproc.CheckWarn, storeFailed)
+			notes = append(notes, "the accounts its logins name can't be read ("+cmp.Or(inproc.HostAnswer(err), inproc.InLog)+")")
+			if h := x.svc(); h.Log != nil {
+				h.Log.Warn("github named accounts not read", "name", e.Name, "error", err.Error())
+			}
 		}
 		if item, ok := hooks[e.Settings.Namespace]; ok {
 			notes = append(notes, item)

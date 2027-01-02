@@ -281,6 +281,9 @@ func (g *Ingress) normalizer(ctx context.Context, m *memo, received time.Time) (
 	if ok {
 		n.s = s.following(current)
 	}
+	if n.names, err = namedOn(ctx, g.o.Store, g.now(), s.Namespace, g.c.Host()); err != nil {
+		return nil, err
+	}
 	n.named = func(ctx context.Context, key domain.CorrelationKey) ([]string, error) {
 		return authorsNamedFor(ctx, g.o.Store, g.now(), key)
 	}

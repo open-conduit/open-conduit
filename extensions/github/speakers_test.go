@@ -238,3 +238,24 @@ func TestRenderQuotesWhatPeopleWrote(t *testing.T) {
 		t.Fatalf("a check's name broke its line: %q", got)
 	}
 }
+
+// A pull_requests route that names a login leaves a PR by another account that
+// has it to the next route, which takes it by the entry's own rules.
+func TestPullRouteNamesAnAccount(t *testing.T) {
+	scope := scopeWith(t, `{"namespace":"`+ns+`","scope":"eng","repo":"`+repo+`","track_pull_requests":true}`)
+	for name, c := range map[string]struct {
+		config, association string
+		other, starts       bool
+	}{
+		"the account named":                  {`{"claim":"pull_requests","authors":["jane"]}`, "NONE", false, true},
+		"another account":                    {`{"claim":"pull_requests","authors":["jane"]}`, "NONE", true, false},
+		"another account, an owner":          {`{"claim":"pull_requests","authors":["jane"]}`, "OWNER", true, false},
+		"another account, the route for all": {`{"claim":"pull_requests"}`, "OWNER", true, true},
+	} {
+		d, err := gh.Route{}.Match(context.Background(), extension.RouteInput{Scope: scope, Route: domain.Route{Name: "pulls", Handler: gh.Type, Config: domain.Payload{Data: json.RawMessage(c.config)}},
+			Event: event(gh.TypePullOpen, gh.PullRequestKey(5), gh.SchemaPull, gh.PullPayload{Number: 5, State: "open", Author: "jane", AuthorAssociation: c.association, OtherAccount: c.other})})
+		if err != nil || d.Match != c.starts {
+			t.Errorf("%s: %+v %v", name, d, err)
+		}
+	}
+}
