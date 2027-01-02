@@ -52,6 +52,8 @@ func main() {
 			os.Exit(3)
 		case "hang":
 			time.Sleep(time.Hour)
+		case "panic":
+			panic("armed fault: " + f.Method)
 		}
 	})
 	notes.SetReenter(func() ([]byte, string, error) {

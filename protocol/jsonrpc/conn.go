@@ -21,7 +21,7 @@
 //     follows its request; the canceller returns context.Canceled at once
 //     and discards a late response;
 //   - a handler that panics fails only the message it was serving, as an
-//     unauthored error, and its stack is logged;
+//     unauthored error marked data.panicked, and its stack is logged;
 //   - a peer that stops reading holds up no call past its context
 //     (protocol/pipe): a call not yet written is withdrawn, and one partly
 //     written is finished and cancelled when the peer reads again.
@@ -78,6 +78,8 @@ type errData struct {
 	EndsAt     *time.Time `json:"ends_at,omitempty"`
 	// Service is an outage's (protocol.Error.Service).
 	Service string `json:"service,omitempty"`
+	// Panicked marks the sender's own panic (protocol.Error.Panicked).
+	Panicked bool `json:"panicked,omitempty"`
 	// Diagnostics are a config refusal's (protocol.Error.Diagnostics).
 	Diagnostics []protocol.ConfigDiagnostic `json:"diagnostics,omitempty"`
 }
@@ -308,8 +310,8 @@ func (c *Conn) admit(method string) (release func(), ok bool) {
 }
 
 // panicked is a handler's panic. It is unauthored and wraps nothing, so the
-// peer learns only that the call failed, even when the panic's value is an
-// error the handler could have returned.
+// peer learns only that the handler panicked, never why, even when the panic's
+// value is an error the handler could have returned.
 type panicked struct {
 	value any
 	stack []byte
@@ -387,7 +389,10 @@ func encodeError(err error, cancelled bool) *wireError {
 	case e.Code == protocol.CodeInternal:
 		code = codeInternal
 	}
-	return &wireError{Code: code, Message: e.Message, Data: &errData{Code: e.Code, Own: e.Own, ResetAt: e.ResetAt, InUse: e.InUse, ReasonCode: e.ReasonCode, EndsAt: e.EndsAt, Service: e.Service, Diagnostics: e.Diagnostics}}
+	// From the panic itself, not e: an error this side was given by another
+	// peer may say that peer panicked, and this side's handler didn't.
+	var p *panicked
+	return &wireError{Code: code, Message: e.Message, Data: &errData{Code: e.Code, Own: e.Own, ResetAt: e.ResetAt, InUse: e.InUse, ReasonCode: e.ReasonCode, EndsAt: e.EndsAt, Service: e.Service, Panicked: errors.As(err, &p), Diagnostics: e.Diagnostics}}
 }
 
 // Call sends a request and decodes its result into out (which may be nil).
@@ -474,7 +479,7 @@ func decodeError(e *wireError) error {
 	case e.Code == codeCancelled:
 		return context.Canceled
 	case e.Data != nil && e.Data.Code != "":
-		return protocol.DecodeError(protocol.Error{Code: e.Data.Code, Message: e.Message, Own: e.Data.Own, ResetAt: e.Data.ResetAt, InUse: e.Data.InUse, ReasonCode: e.Data.ReasonCode, EndsAt: e.Data.EndsAt, Service: e.Data.Service, Diagnostics: e.Data.Diagnostics})
+		return protocol.DecodeError(protocol.Error{Code: e.Data.Code, Message: e.Message, Own: e.Data.Own, ResetAt: e.Data.ResetAt, InUse: e.Data.InUse, ReasonCode: e.Data.ReasonCode, EndsAt: e.Data.EndsAt, Service: e.Data.Service, Panicked: e.Data.Panicked, Diagnostics: e.Data.Diagnostics})
 	case e.Code == codeMethodNotFound:
 		return protocol.Errorf(protocol.CodeMethodNotFound, e.Message)
 	case e.Code == codeInvalidParams || e.Code == codeInvalidRequest || e.Code == codeParse:

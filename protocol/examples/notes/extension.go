@@ -20,7 +20,7 @@ import (
 )
 
 // Build returns the served extension. onFault performs an armed fault for
-// the subprocess (crash, partial response, hang); nil ignores faults.
+// the subprocess (crash, partial response, hang, panic); nil ignores faults.
 func Build(o Options, onFault func(Fault)) *sdk.Extension {
 	fault := func(method string) (Fault, bool) {
 		f, ok := TakeFault(o.StateDir, method)
@@ -141,6 +141,7 @@ func Build(o Options, onFault func(Fault)) *sdk.Extension {
 		if e.Type != Changed || e.CorrelationKey == nil {
 			return extension.RouteDecision{}, nil
 		}
+		fault("route.match")
 		id := e.CorrelationKey.ExternalID
 		return extension.RouteDecision{Match: true, CreateID: domain.ID("notes/" + id), Kind: Kind, Display: Display(id)}, nil
 	})}

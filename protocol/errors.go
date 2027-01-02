@@ -33,6 +33,10 @@ type Error struct {
 	// Service is carried by CodeServiceUnavailable
 	// (extension.OutageError.Service).
 	Service string
+	// Panicked is carried by CodeInternal: the handler serving the call
+	// panicked, rather than returning an error. Only the connection that
+	// recovered the panic says so, never a peer passing on the error it got.
+	Panicked bool
 	// Diagnostics are carried by a CodeInvalid answer to validate: the
 	// owner's own reasons for refusing a config object
 	// (extension.ConfigError), which the host passes through.
@@ -242,6 +246,8 @@ func DecodeError(e Error) error {
 		return &extension.NoCapacityError{Reason: e.Message, RetryAt: e.ResetAt, InUse: e.InUse, ReasonCode: e.ReasonCode, EndsAt: e.EndsAt}
 	case e.Code == CodeServiceUnavailable:
 		return &extension.OutageError{Service: e.Service, Reason: e.Message}
+	case e.Code == CodeInternal:
+		return &Error{Code: e.Code, Message: e.Message, Panicked: e.Panicked}
 	case Known(e.Code):
 		return &Error{Code: e.Code, Message: e.Message}
 	}
@@ -272,6 +278,14 @@ func sentinel(code string) error {
 		}
 	}
 	return nil
+}
+
+// Panicked reports whether err is a peer's answer that its handler panicked. A
+// peer built before the mark existed doesn't say, so its panic reads as any
+// other CodeInternal.
+func Panicked(err error) bool {
+	var pe *Error
+	return errors.As(err, &pe) && pe.Panicked
 }
 
 // ErrorCode returns err's protocol code, or "" when err is not authored.

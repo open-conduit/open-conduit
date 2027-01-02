@@ -54,6 +54,10 @@ const (
 // it lasts (RouteHandlerNotRunning), never given up on.
 var ErrHandlerNotRunning = errors.New("the route's package isn't running")
 
+// ErrHandlerPanicked is a route handler that panicked in a process of its own,
+// where match can't recover it. It is given up on like one that panicked here.
+var ErrHandlerPanicked = errors.New("the route's handler panicked")
+
 // DispositionFailed marks an Event routing gave up on.
 const DispositionFailed = "failed"
 
@@ -194,6 +198,9 @@ func (r *Router) match(ctx context.Context, event domain.ID, route domain.Route,
 	}
 	if errors.Is(res.err, ErrHandlerNotRunning) {
 		return res.d, &RouteError{EventID: event, Route: route.Name, Code: RouteHandlerNotRunning, Retryable: true, Err: res.err}
+	}
+	if errors.Is(res.err, ErrHandlerPanicked) {
+		return res.d, &RouteError{EventID: event, Route: route.Name, Code: RouteHandlerPanic, Err: res.err}
 	}
 	if errors.Is(res.err, context.DeadlineExceeded) {
 		return res.d, &RouteError{EventID: event, Route: route.Name, Code: RouteHandlerTimeout, Retryable: true, Err: res.err}
