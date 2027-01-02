@@ -342,6 +342,10 @@ func (p *Provider) Plan(ctx context.Context, owner extension.ResourceOwner, poli
 		return extension.ContainerPlan{}, err
 	}
 	if h := p.assess(ctx, s.Context, cfg.Image, paths.Records, true, true); h.Status == "fail" {
+		var outage *extension.OutageError
+		if errors.As(h.err, &outage) {
+			return extension.ContainerPlan{}, outage
+		}
 		return extension.ContainerPlan{}, fmt.Errorf("%w: docker on context %s: %s", extension.ErrSandboxUnavailable, s.Context, h.Detail)
 	}
 	plan := Plan{Context: s.Context, User: fmt.Sprintf("%d:%d", p.o.UID, p.o.GID), Workdir: l.Dir, Mounts: mounts, Argv: l.Argv,
@@ -1268,7 +1272,9 @@ func (p *Provider) info(ctx context.Context, dctx string) (id, version string, e
 	}
 	parts := strings.Split(strings.TrimSpace(string(out)), "|")
 	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-		return "", "", fmt.Errorf("docker on context %s reported no daemon ID", dctx)
+		// The CLI exits 0 when what stands in for an engine that isn't up
+		// (Docker Desktop's proxy) answers with an error.
+		return "", "", engineOutage(dctx, "docker info reported no daemon ID")
 	}
 	return parts[0], parts[1], nil
 }
@@ -1282,6 +1288,8 @@ type dockerError struct {
 	// elapsed how long it had run, so a slow daemon reads as one rather
 	// than as "signal: killed".
 	timeout, elapsed time.Duration
+	// outage is set when it was the engine that didn't answer.
+	outage *extension.OutageError
 }
 
 func (e *dockerError) Error() string {
@@ -1296,11 +1304,39 @@ func (e *dockerError) Error() string {
 	return cmd + ": " + msg
 }
 
-func (e *dockerError) Unwrap() error {
+func (e *dockerError) Unwrap() []error {
+	causes := []error{e.err}
 	if e.timeout > 0 {
-		return errors.Join(context.DeadlineExceeded, e.err)
+		causes = append(causes, context.DeadlineExceeded)
 	}
-	return e.err
+	if e.outage != nil {
+		causes = append(causes, e.outage)
+	}
+	return causes
+}
+
+// unreached is how the CLI, of this release and earlier ones, words an engine
+// it couldn't reach or that cut it off, and misconfigured what such a failure
+// says when the engine, or the remote it is on, did answer and refused the CLI,
+// or has no docker: that stays until somebody changes the setup.
+var (
+	unreached     = regexp.MustCompile(`Cannot connect to the Docker daemon|failed to connect to the docker API|error during connect:`)
+	misconfigured = regexp.MustCompile(`(?i)permission denied|x509:|tls:|host key verification failed|exit status 12[67]\b`)
+)
+
+// unanswered reports whether a failed command's stderr says the engine couldn't
+// be reached.
+func unanswered(stderr string) bool {
+	return unreached.MatchString(stderr) && !misconfigured.MatchString(stderr)
+}
+
+// engineOutage is the outage of the engine on a context (extension.OutageError).
+func engineOutage(dctx, reason string) *extension.OutageError {
+	service := "Docker"
+	if dctx != "default" {
+		service += " (context " + dctx + ")"
+	}
+	return &extension.OutageError{Service: service, Reason: reason}
 }
 
 func notFound(err error) bool {
@@ -1352,6 +1388,9 @@ func (p *Provider) docker(ctx context.Context, dctx string, args ...string) ([]b
 		// Killed at the read's own deadline, not the caller's.
 		if read && errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
 			e.timeout, e.elapsed = timeout, time.Since(start)
+		}
+		if e.timeout > 0 || unanswered(e.stderr) {
+			e.outage = engineOutage(dctx, e.Error())
 		}
 		return out, e
 	}

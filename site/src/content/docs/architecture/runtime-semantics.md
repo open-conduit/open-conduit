@@ -296,12 +296,12 @@ A failure atomically ends the attempt, leaves the Work ready, records eligibilit
   A successful continuation or an explicit manual retry resets the budget by configured policy.
 - **What isn't a failure.**
   A launch refused for capacity or for want of a secret that isn't stored, a turn stopped at its account's usage limit and an attempt stopped by an outage spend no retry.
-  An outage is a service the attempt can't do without that didn't answer: its account's (`Result.Outage`), or one its resource provider needs (`OutageError`).
+  An outage is a service the attempt can't do without that didn't answer: its account's (`Result.Outage`), one its resource provider needs, or its container provider's engine (`OutageError`).
   Ending the attempt puts all its input back in the queue, leaves the failure count alone and holds the Work, in one transaction, and a durable timer has it tried again.
   A hold for a secret has no timer: it ends once the secret is found stored.
   An attempt that had already declared a wait or an outcome ends as it declared.
 - **Outages are tried by one Work at a time.**
-  An outage is kept for the account, or for the service a resource provider names, and all the Work held for it shares one timer.
+  An outage is kept for the account, or for the service or engine a resource or container provider names, and all the Work held for it shares one timer.
   When that fires, only the Work held longest is let go, and the first answer releases the rest.
   A try that fails some other way, or brings no news in ten minutes, passes to the next Work.
   An outage that has lasted 24 hours stops holding Work, and meeting it is then a failure like any other until the service answers.

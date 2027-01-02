@@ -283,6 +283,9 @@ func (d *daemon) bindContainer(ctx context.Context, state runtime.AttemptState, 
 				_, err = d.endpoints.ServeTCP(state.ExecutionID, host)
 			}
 		}
+		if outage := extension.ContainerOutage(desc.Provider, withheld, err); outage != nil {
+			return runtime.ContainerBinding{}, fmt.Errorf("the toolbelt forward: %w", outage)
+		}
 		if err != nil {
 			return runtime.ContainerBinding{}, fmt.Errorf("%w: the toolbelt forward: %v", extension.ErrSandboxUnavailable, err)
 		}

@@ -115,7 +115,7 @@ func (s *Server) terminalTarget(c *call) (spec TerminalSpec, ref string, w domai
 		return spec, "", w, ErrAttachUnsupported
 	}
 	a, err := s.o.ContainerAttach(c.ctx, t.executor, t.work, t.execution)
-	if errors.Is(err, extension.ErrSandboxUnavailable) || errors.Is(err, extension.ErrSandboxDenied) || errors.Is(err, extension.ErrContainerRunning) {
+	if errors.Is(err, extension.ErrSandboxUnavailable) || errors.Is(err, extension.ErrSandboxDenied) || errors.Is(err, extension.ErrContainerRunning) || errors.Is(err, extension.ErrOutage) {
 		return spec, "", w, fail(422, "container_unavailable", err.Error())
 	} else if err != nil {
 		return spec, "", w, err

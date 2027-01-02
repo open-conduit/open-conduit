@@ -609,7 +609,7 @@ So a provider whose runs share no filesystem declares that it delivers (manifest
   A container that has exited isn't delivered to.
 - **How it must land.**
   The delivery replaces what the run had and returns once the run's client reads the new material.
-  An error fails the launch as `sandbox_unavailable` (the container is removed), or leaves the recovered segment unadopted, so it is stopped and retried.
+  An error fails the launch as `sandbox_unavailable`, or holds the Work when it is the engine's [outage](../execution-scheduling/#outages) (the container is removed either way), or leaves the recovered segment unadopted, so it is stopped and retried.
   Each delivery is a launch phase in the run's history (`forward delivery`).
 
 The run's client must dial the host in the delivered `toolbelt.host` rather than a fixed one: the gateway does when started with `--forward-host-file` naming it.
@@ -646,7 +646,7 @@ A provider that chooses the machine a launch runs on places it (manifest `contai
   A provider places there when it still can, and elsewhere when it can't.
   The host keeps that preference beside the Work's home, never mounted, and removes it with the home.
 - A placement's ID must not hold a `/`, since the host names the placement's site `<provider>/<ID>`.
-- A provider that can't place refuses as `sandbox_unavailable`.
+- A provider that can't place refuses as `sandbox_unavailable`, or with an `OutageError` when what it places with didn't answer, which [holds the Work](../execution-scheduling/#outages).
 
 **Running a command at a placement** serves the resource provider, during an acquisition with the execution's toolbelt, and later without it.
 
@@ -930,6 +930,7 @@ The check also counts the containers (gateways among them, and how many have sto
 Reconcile removes those of ended and parked runs, so a count that grows run after run means that removal is failing, and the `containers` diagnostic says why.
 
 Any failure blocks the provider, on Docker Desktop as on anything else: a launch runs the same checks (a pass stands for ten minutes, or until doctor finds a problem) and is refused as `sandbox_unavailable` when one fails.
+A Docker that can't be reached, or gives no answer within 30 seconds, isn't a refusal: the Work is [held until it answers](../execution-scheduling/#outages).
 
 When those pass, the check runs each binding's version probe in its image, when the executor gives one (`claude --version`, `codex --version`, `agy --version`), with no network, a read-only root, no capabilities, the operator's uid and gid and a scratch `/tmp` as its home.
 It runs once for each context, image and probe, with the `PATH` the executor's launches get.

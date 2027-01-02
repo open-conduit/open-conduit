@@ -167,6 +167,101 @@ func TestContainerLaunchKeepsANoCapacityRefusal(t *testing.T) {
 	}
 }
 
+// stoppingEngine is a provider whose calls named in err fail.
+type stoppingEngine struct {
+	*fakeContainers
+	err map[string]error
+}
+
+func (s stoppingEngine) List(ctx context.Context, o extension.ResourceOwner) ([]extension.ContainerState, error) {
+	if err := s.err["list"]; err != nil {
+		return nil, err
+	}
+	return s.fakeContainers.List(ctx, o)
+}
+
+func (s stoppingEngine) Plan(ctx context.Context, o extension.ResourceOwner, p extension.ContainerPolicy, n extension.SandboxNeeds, l extension.SandboxLaunch) (extension.ContainerPlan, error) {
+	if err := s.err["plan"]; err != nil {
+		return extension.ContainerPlan{}, err
+	}
+	return s.fakeContainers.Plan(ctx, o, p, n, l)
+}
+
+func (s stoppingEngine) Create(ctx context.Context, p extension.ContainerPlan, labels map[string]string) (extension.ContainerCreated, error) {
+	if err := s.err["create"]; err != nil {
+		return extension.ContainerCreated{}, err
+	}
+	return s.fakeContainers.Create(ctx, p, labels)
+}
+
+func (s stoppingEngine) Remove(ctx context.Context, ref extension.ContainerRef) error {
+	if err := s.err["remove"]; err != nil {
+		return err
+	}
+	return s.fakeContainers.Remove(ctx, ref)
+}
+
+// placingEngine is one that places launches, and can't.
+type placingEngine struct {
+	stoppingEngine
+	extension.ContainerPlacer
+}
+
+func (p placingEngine) Place(context.Context, extension.ResourceOwner, extension.ContainerPolicy, string) (extension.Placement, error) {
+	return extension.Placement{}, p.err["place"]
+}
+
+// TestContainerLaunchKeepsAnOutage (#2072): whichever call of a launch the
+// engine doesn't answer, the host is told which engine of which provider it
+// was. One that names no engine is the refusal any other failure is, and a
+// reason that carries a credential isn't passed on.
+func TestContainerLaunchKeepsAnOutage(t *testing.T) {
+	launch := func(t *testing.T, call string, err error) error {
+		h := newContainerHost(t)
+		f := newFakeContainers()
+		f.containers["old"] = &extension.ContainerState{Ref: extension.ContainerRef{ID: "old", Labels: map[string]string{extension.ContainerLabelExecution: "x"}}, Daemon: f.daemon}
+		var p extension.ContainerProvider = stoppingEngine{f, map[string]error{call: err}}
+		if call == "place" {
+			p = placingEngine{stoppingEngine: p.(stoppingEngine)}
+		}
+		b := extension.BindContainer(extension.ContainerBinding{Provider: p, Name: "pool", Owner: extension.ResourceOwner{ScopeID: "s", WorkID: "w", ExecutionID: "x"},
+			Config: containerConfig(testImage, ""), Host: "host-a", Segment: 1, Protected: []string{h.state}, Shared: []string{filepath.Dir(h.toolbelt)}, RunRoot: h.runRoot,
+			Toolbelt: h.toolbelt, Records: h.records, Home: h.home, Withheld: func() []string { return []string{"registry-token"} },
+			Pin: func(extension.ContainerPin) error { t.Error("a launch that failed pinned a container"); return nil }})
+		_, err = b.Launch(context.Background(), h.needs(), h.launch())
+		return err
+	}
+	for _, call := range []string{"place", "list", "plan", "create", "remove"} {
+		t.Run(call, func(t *testing.T) {
+			err := launch(t, call, fmt.Errorf("%w: %w", extension.ErrContainerFailed, &extension.OutageError{Service: "Docker", Reason: "no answer", Provider: "another"}))
+			var outage *extension.OutageError
+			if !errors.As(err, &outage) || *outage != (extension.OutageError{Service: "Docker", Reason: "no answer", Provider: "pool"}) || extension.ContainerReason(err) != extension.ReasonOutage {
+				t.Errorf("launch: %v (%+v), want Docker's outage", err, outage)
+			}
+			if err = launch(t, call, &extension.OutageError{Service: "Docker", Reason: "registry-token refused"}); errors.Is(err, extension.ErrOutage) || !errors.Is(err, extension.ErrSandboxDenied) || strings.Contains(err.Error(), "registry-token") {
+				t.Errorf("a reason with a credential: %v", err)
+			}
+		})
+	}
+	// A host that asks before it binds (Forward) is given the same answers.
+	token := []string{"registry-token"}
+	var outage *extension.OutageError
+	if err := extension.ContainerOutage("pool", token, fmt.Errorf("forward: %w", &extension.OutageError{Service: "Docker"})); !errors.As(err, &outage) || outage.Provider != "pool" {
+		t.Errorf("before it is bound: %v, want Docker's outage", err)
+	}
+	if err := extension.ContainerOutage("pool", token, &extension.OutageError{Service: "registry-token@engine"}); !errors.Is(err, extension.ErrSandboxDenied) || strings.Contains(err.Error(), "registry-token") {
+		t.Errorf("an engine's name with a credential: %v", err)
+	}
+	if err := extension.ContainerOutage("pool", token, errors.New("refused")); err != nil {
+		t.Errorf("a failure that is no outage: %v", err)
+	}
+	for _, call := range []string{"list", "create"} {
+		if err := launch(t, call, &extension.OutageError{Reason: "no answer"}); errors.Is(err, extension.ErrOutage) || !errors.Is(err, extension.ErrSandboxUnavailable) {
+			t.Errorf("%s with no engine named: %v, want sandbox_unavailable", call, err)
+		}
+	}
+}
+
 func TestContainerLaunchCreatesAndPins(t *testing.T) {
 	h := newContainerHost(t)
 	f := newFakeContainers()

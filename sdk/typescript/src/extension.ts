@@ -852,7 +852,8 @@ export interface ForwardMaterial {
  * policy, Code.SandboxUnavailable when the provider can't run the launch,
  * a NoCapacityError (with resetAt when known, inUse when removing one of the
  * host's containers may make room, and reasonCode and endsAt for a cause worth
- * telling the person who asked) when it has no room now, and
+ * telling the person who asked) when it has no room now, an OutageError naming
+ * the engine the containers run on when that didn't answer (from any call), and
  * Code.SiteUnavailable from siteRun for a placement it can't name or
  * reach, or Code.SiteGone, from then on, for one whose machine it knows was
  * destroyed. When signal, stop, inspect, list, remove or collect fails, throw

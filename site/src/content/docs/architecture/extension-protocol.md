@@ -164,7 +164,7 @@ What would reverse the decision: a need for very high-throughput streaming, or a
 | `resource_not_found` | The owner has no such lease. |
 | `resource_version` | The version to make a resource at no longer exists. Nothing was made. |
 | `resource_exhausted` | Too little capacity to create a resource. The provider's message, which says what to free, crosses with it. |
-| `service_unavailable` | A service the request depends on didn't answer, with the reason and `data.service`, its name. From `provider.acquire`, the host [holds the Work](../execution-scheduling/#outages) until it does and spends no retry. The name is shown to people and tells the service from the provider's others. |
+| `service_unavailable` | A service the request depends on didn't answer, with the reason and `data.service`, its name. From `provider.acquire`, or any `container_provider` call a launch makes, the host [holds the Work](../execution-scheduling/#outages) until it does and spends no retry. The name is shown to people and tells the service from the provider's others. |
 | `sandbox_denied` | A launch needs something outside the policy. The message names the need. |
 | `sandbox_unavailable` | The sandbox or container can't run the launch, with the provider's reason. |
 | `container_running` | A container of the execution is still running, with the reason. |
@@ -1194,7 +1194,7 @@ A binding's whole `container` config is checked with `validate` kind `container`
   The provider's checks see each binding of theirs with its `container`, and its [version probe](#what-validate-answers) when there is one.
 - **Plan and create.**
   The host merges the resource's needs and its protected set into a launch's needs before `container_provider.plan`, computes the plan's digest itself, and pins it and the container from `container_provider.create`, with the `size` the provider reports it provisioned (`cpus` and `memory_bytes`, both given, or neither).
-  A plan or create refusal crosses as `sandbox_denied`, `sandbox_unavailable` or `no_capacity`, anything else as `sandbox_unavailable`; `container_running` and `container_unconfirmed` cross as themselves.
+  A plan or create refusal crosses as `sandbox_denied`, `sandbox_unavailable`, `no_capacity` or `service_unavailable` (the engine didn't answer), anything else as `sandbox_unavailable`; `container_running` and `container_unconfirmed` cross as themselves.
 - **Afterwards** the host signals, stops, inspects, lists and removes through the rest, and decides when.
   It keeps only the listed containers that carry the owner's execution label.
   A failure the provider explains crosses as `container_failed`, whose message the daemon's log and doctor show the operator, so write it on one line and put no credential in it.
@@ -1214,11 +1214,11 @@ For a type not declared with it the host calls nothing.
 - **`deliver_forward`**, which needs `forward`: the provider's runs share no filesystem with the host.
   The host calls `container_provider.deliver_forward` with the container's `ref` and the forward's `material` (`host`, `port`, `ca`, `client` and `token`) once the launch's container is created and again each time a recovery adopts or reattaches a running one, since a restart or takeover serves the forward under a new CA, port and address.
   The provider writes the material where the run's client reads it before it answers `{}`, and never into `argv`, `env` or its `record`.
-  An error fails the launch as `sandbox_unavailable` or leaves the segment unadopted.
+  An error fails the launch as `sandbox_unavailable` (or holds the Work, as `service_unavailable`), or leaves the segment unadopted.
 - **`place`**: the provider chooses the machine a launch runs on.
   Before anything is acquired for an execution, the host asks `container_provider.place` with the binding's container config and the Work's last placement (`prefer`), and plans at the placement it gives (`container_provider.plan`'s `placement`).
   It runs a resource provider's commands at the placement through `container_provider.site_run`, whose command carries the execution's toolbelt socket and token file during an acquisition.
-  A place refusal crosses as `sandbox_unavailable`, or `no_capacity` when the pool is full, a command that couldn't run as `site_unavailable`, and one at a machine that was destroyed as `site_gone`.
+  A place refusal crosses as `sandbox_unavailable`, `no_capacity` when the pool is full or `service_unavailable` when what places it didn't answer, a command that couldn't run as `site_unavailable`, and one at a machine that was destroyed as `site_gone`.
 - **`store`**, which needs `place`: the provider keeps storage no run can reach, and a placement names the one it reaches in `store` ([what it must hold](../site-stores/#the-store)).
   The host calls `container_provider.store_run` with the `placement` and a `command`: a `key` of 64 hex digits, `from`, which runs in the directory kept for the key, and an optional `to`, which runs at the placement with what `from` writes as its input.
   The two may run at once, so a `from` that fails may have given `to` part of its output.

@@ -505,7 +505,7 @@ func (s *Server) containerAttach(c *call, in *noBody) (int, *ContainerAttachment
 		return 0, nil, fail(409, "not_contained", "the Work did not run in a container; use open-conduit work attach")
 	}
 	a, err := s.o.ContainerAttach(c.ctx, t.executor, t.work, t.execution)
-	if errors.Is(err, extension.ErrSandboxUnavailable) || errors.Is(err, extension.ErrSandboxDenied) || errors.Is(err, extension.ErrContainerRunning) {
+	if errors.Is(err, extension.ErrSandboxUnavailable) || errors.Is(err, extension.ErrSandboxDenied) || errors.Is(err, extension.ErrContainerRunning) || errors.Is(err, extension.ErrOutage) {
 		// What refused the container (a path, the daemon) is the operator's
 		// to fix; it names no secret.
 		return 0, nil, fail(422, "container_unavailable", err.Error())

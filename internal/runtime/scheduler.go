@@ -411,7 +411,8 @@ type AttemptState struct {
 	// told it, nil when it couldn't.
 	Account *extension.Account `json:",omitempty"`
 	// MetOutage is the service the current launch's resource provider found
-	// not answering, nil once an acquisition succeeds (outage.go).
+	// not answering, or its container provider's engine, nil once what met it
+	// goes on without it (outage.go).
 	MetOutage *MetOutage `json:",omitempty"`
 	// Adoption is why the running attempt, being recovered or lost by its
 	// handle, isn't adopted yet, nil once it is. One left on a finished
@@ -2200,6 +2201,10 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		}
 		attempt.Request.Context.Sandbox, attempt.Request.Context.Resources = sandbox, resources
 	}
+	watch := &launchWatch{s: s, lease: attempt.Lease}
+	if c := state.StartCharge; c != nil {
+		watch.past = c.OutagePass
+	}
 	var settle func(extension.Result) extension.Result
 	var refusal func() *extension.NoCapacityError
 	var saveHome func(context.Context)
@@ -2229,11 +2234,20 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 			c, e = s.options.Container(ctx, bound, attempt.Request.Context.Resources, attempt.Request.Context.Env, pin)
 			return e
 		})
+		if containerErr != nil && !recovering && watch.outage(ctx, containerErr) {
+			// Its engine was asked something before the launch, and nothing
+			// has run.
+			return attempt, errors.Join(extension.ErrSandboxUnavailable, containerErr, s.Complete(ctx, attempt.Lease, extension.Result{Outcome: domain.FailedOutcome(extension.ReasonOutage, "container unavailable")}))
+		}
 		if containerErr != nil {
 			return attempt, unavailable(domain.FailureContainer, "container unavailable", errors.Join(extension.ErrSandboxUnavailable, containerErr))
 		}
 		if c.Broker != nil {
-			attempt.Request.Context.Container, attempt.Request.Context.Resources, settle = heardContainer{c.Broker, &atomic.Bool{}}, c.Resources, c.Settle
+			broker := c.Broker
+			if !recovering {
+				broker = watchedContainer{broker, watch}
+			}
+			attempt.Request.Context.Container, attempt.Request.Context.Resources, settle = heardContainer{broker, &atomic.Bool{}}, c.Resources, c.Settle
 			attempt.Request.Context.ContainerHome = c.Home
 			if c.SaveHome != nil {
 				lease := attempt.Lease
@@ -2265,11 +2279,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		}
 	}
 	if b := attempt.Request.Context.Resources; b != nil && !recovering {
-		w := watchedResources{ResourceBroker: b, s: s, lease: attempt.Lease, met: &atomic.Bool{}}
-		if c := state.StartCharge; c != nil {
-			w.past = c.OutagePass
-		}
-		attempt.Request.Context.Resources = w
+		attempt.Request.Context.Resources = watchedResources{b, watch}
 	}
 	if !recovering {
 		// Recorded before the executor is called: a lost lease with the
@@ -2319,8 +2329,8 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		return attempt, errors.Join(ErrExecutorCapacity, s.holdForCapacity(ctx, attempt.Lease, busy))
 	}
 	if err != nil && !recovering && errors.Is(err, extension.ErrOutage) {
-		// It passes on what its resource provider said (watchedResources), so
-		// it started nothing.
+		// It passes on what its resource or container provider said
+		// (launchWatch), so it started nothing.
 		return attempt, errors.Join(ErrExecutorCall, s.Complete(ctx, attempt.Lease, extension.Result{Outcome: domain.FailedOutcome(extension.ReasonOutage, err.Error())}))
 	}
 	if recovering && extension.AdoptionUnavailable(err) {

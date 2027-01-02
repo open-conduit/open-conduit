@@ -1,8 +1,10 @@
 // Command onepool-extension is a third-party container provider for tests: a
-// pool of one place, taken by Create and freed by Remove. A second launch is
-// refused because the place is in use, and told to come back in an hour. While
-// the file its refuse setting names exists, every launch is refused with what
-// the file says. Its "containers" are processes of the host.
+// pool of one place, or as many as its places setting says, each taken by Create
+// and freed by Remove. A launch with no place left is refused because they are
+// in use, and told to come back in an hour. While the file its refuse setting
+// names exists, every launch is refused with what the file says, and while its
+// state directory holds a file named away, its engine doesn't answer a listing.
+// Its "containers" are processes of the host.
 package main
 
 import (
@@ -10,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -24,13 +27,14 @@ type launch struct {
 	Argv   []string `json:"argv"`
 	Env    []string `json:"env"`
 	Refuse string   `json:"refuse"`
+	Places int      `json:"places"`
 }
 
 type pool struct {
 	mu   sync.Mutex
 	next int
-	// in is the container in the place, nil when it is free.
-	in *extension.ContainerState
+	// in are the containers in the places taken.
+	in map[string]extension.ContainerState
 }
 
 func (*pool) Plan(_ context.Context, _ extension.ResourceOwner, policy extension.ContainerPolicy, _ extension.SandboxNeeds, l extension.SandboxLaunch) (extension.ContainerPlan, error) {
@@ -40,13 +44,15 @@ func (*pool) Plan(_ context.Context, _ extension.ResourceOwner, policy extension
 	}
 	var settings struct {
 		Refuse string `json:"refuse"`
+		Places int    `json:"places"`
 	}
+	settings.Places = 1
 	if len(c.Provider) > 0 {
 		if err = json.Unmarshal(c.Provider, &settings); err != nil {
 			return extension.ContainerPlan{}, fmt.Errorf("%w: %v", extension.ErrSandboxUnavailable, err)
 		}
 	}
-	data, err := json.Marshal(launch{l.Argv, l.Env, settings.Refuse})
+	data, err := json.Marshal(launch{l.Argv, l.Env, settings.Refuse, settings.Places})
 	return extension.ContainerPlan{Image: c.Image, Summary: "onepool", Data: domain.Payload{Schema: "onepool.plan.v1", Data: data}}, err
 }
 
@@ -64,13 +70,13 @@ func (p *pool) Create(_ context.Context, plan extension.ContainerPlan, labels ma
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.in != nil {
+	if len(p.in) >= l.Places {
 		later := time.Now().Add(time.Hour)
 		return extension.ContainerCreated{}, &extension.NoCapacityError{Reason: "the only place is in use", RetryAt: &later, InUse: true}
 	}
 	p.next++
 	ref := extension.ContainerRef{ID: "place-" + strconv.Itoa(p.next), Labels: labels}
-	p.in = &extension.ContainerState{Ref: ref, Daemon: "onepool", Image: plan.Image}
+	p.in[ref.ID] = extension.ContainerState{Ref: ref, Daemon: "onepool", Image: plan.Image}
 	return extension.ContainerCreated{Ref: ref, Daemon: "onepool", Argv: l.Argv, Env: l.Env}, nil
 }
 
@@ -80,34 +86,38 @@ func (*pool) Stop(context.Context, extension.ContainerRef, time.Duration) error 
 func (p *pool) Inspect(_ context.Context, ref extension.ContainerRef) (extension.ContainerState, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.in != nil && p.in.Ref.ID == ref.ID {
-		return *p.in, nil
+	if st, ok := p.in[ref.ID]; ok {
+		return st, nil
 	}
 	return extension.ContainerState{Ref: ref, Daemon: "onepool", Gone: true}, nil
 }
 
-func (p *pool) List(_ context.Context, owner extension.ResourceOwner) ([]extension.ContainerState, error) {
+func (p *pool) List(ctx context.Context, owner extension.ResourceOwner) ([]extension.ContainerState, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.in == nil || owner.ExecutionID != "" && p.in.Ref.Labels[extension.ContainerLabelExecution] != string(owner.ExecutionID) {
-		return nil, nil
+	if _, err := os.Stat(filepath.Join(sdk.HostFrom(ctx).ContainerDir("onepool"), "away")); err == nil {
+		return nil, fmt.Errorf("%w: %w", extension.ErrContainerFailed, &extension.OutageError{Service: "Onepool", Reason: "no answer within 30s"})
 	}
-	return []extension.ContainerState{*p.in}, nil
+	var out []extension.ContainerState
+	for _, st := range p.in {
+		if owner.ExecutionID == "" || st.Ref.Labels[extension.ContainerLabelExecution] == string(owner.ExecutionID) {
+			out = append(out, st)
+		}
+	}
+	return out, nil
 }
 
 func (p *pool) Remove(_ context.Context, ref extension.ContainerRef) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.in != nil && p.in.Ref.ID == ref.ID {
-		p.in = nil
-	}
+	delete(p.in, ref.ID)
 	return nil
 }
 
 func main() {
 	ext := &sdk.Extension{Manifest: protocol.Manifest{Protocol: []int{protocol.Version}, Name: "onepool", Version: "0.1.0", Command: []string{"onepool-extension"},
 		Provides: protocol.Provides{Containers: []protocol.ContainerDecl{{Type: "onepool"}}}},
-		Containers: map[string]extension.ContainerProvider{"onepool": &pool{}}}
+		Containers: map[string]extension.ContainerProvider{"onepool": &pool{in: map[string]extension.ContainerState{}}}}
 	if sdk.PackageCommand(os.Args[1:], ext.Manifest, nil, os.Stdout) {
 		return
 	}

@@ -1,6 +1,7 @@
 package extproc
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -30,5 +31,15 @@ func TestContainerCapabilitiesAsDeclared(t *testing.T) {
 		if forward != c.forward || places != c.places {
 			t.Errorf("%+v: forwarder %v, placer %v; want %v, %v", c.decl, forward, places, c.forward, c.places)
 		}
+	}
+}
+
+// A container call fails closed, except that its engine's outage stays one.
+func TestContainerErrKeepsAnOutage(t *testing.T) {
+	if err := containerErr(&extension.OutageError{Service: "Docker"}); !errors.Is(err, extension.ErrOutage) || errors.Is(err, extension.ErrSandboxUnavailable) {
+		t.Errorf("an outage: %v", err)
+	}
+	if err := containerErr(errors.New("the package is down")); !errors.Is(err, extension.ErrSandboxUnavailable) {
+		t.Errorf("control: %v, want sandbox_unavailable", err)
 	}
 }
