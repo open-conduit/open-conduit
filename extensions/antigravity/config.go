@@ -307,6 +307,7 @@ func ValidateConfigWithResource(raw json.RawMessage, secretNames []string, resou
 			ce.Add("/secret_env", "reserved_env", "a selected secret maps to a reserved OS_* variable; set secret_env")
 		}
 	}
+	modelprovider.CheckSecretVariables(ce, secretNames, c.SecretEnv, c.secretVariable)
 	c.workspaceRequest().Check(ce, resource)
 	return refuse(ce)
 }

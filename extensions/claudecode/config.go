@@ -437,6 +437,12 @@ func (e *Executor) ValidateConfigWithResource(raw json.RawMessage, secretNames [
 			ce.Add("/secret_env", "reserved_env", "a selected secret's default variable is an OS_* name, which is the toolbelt's own; map it to another name in secret_env")
 		}
 	}
+	modelprovider.CheckSecretVariables(ce, secretNames, c.SecretEnv, func(secret string) string {
+		if c.providerSecret(secret) {
+			return ""
+		}
+		return c.secretVariable(secret)
+	})
 	c.workspaceRequest().Check(ce, resource)
 	return refuse(ce)
 }
