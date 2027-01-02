@@ -1474,6 +1474,9 @@ type CheckConfig struct {
 	// Webhooks says the daemon has a webhook listener: settings.webhooks, or
 	// serve's flags over it. Without one nothing a service only pushes arrives.
 	Webhooks bool `json:"webhooks,omitempty"`
+	// Playbooks are the names of the host's playbooks: what its packages
+	// declare, which an executor's binding may start its turns on.
+	Playbooks []string `json:"playbooks,omitempty"`
 }
 
 // CheckScope is one scope in a CheckConfig. Entries are the scope's entries

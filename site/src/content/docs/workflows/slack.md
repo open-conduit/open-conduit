@@ -160,7 +160,7 @@ One Slack entry can watch several channels and start each channel's threads on i
 
 Keep both channels on one entry rather than adding a second entry or scope for the same app: Slack spreads an app's Socket Mode events across its connections, so a second entry would receive some of the other channel's messages and drop them until the next reconcile.
 
-Open Conduit ships `slack-thread`, which covers working a thread and leaves its purpose to your instructions; `review-pr` below stands for a playbook of your own. The binding chooses the playbook; the agent never does.
+Open Conduit ships `slack-thread`, which covers working a thread and leaves its purpose to your instructions; `review-pr` below stands for a playbook of your own, in the folder `plugin_dir` names. The binding chooses the playbook; the agent never does.
 
 ```json
 {
@@ -198,7 +198,7 @@ Open Conduit ships `slack-thread`, which covers working a thread and leaves its 
           "requires": {"toolbelt": "mcp", "inject": true, "resume": true, "workspace": false},
           "operations": ["read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.file", "slack.reply"],
           "secret_names": [],
-          "config": {"playbook": "review-pr", "args": "{key}"}
+          "config": {"playbook": "review-pr", "args": "{key}", "plugin_dir": "/path/to/your/plugin"}
         },
         {
           "name": "support",

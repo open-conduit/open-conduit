@@ -107,12 +107,16 @@ func CheckSecretVariables(ce *extension.ConfigError, secrets []string, mapped ma
 
 // ConfigCheck is the Config check of an agent executor: review says what of a
 // binding's config does nothing. A binding the scope takes from its parent is
-// reviewed there.
-func ConfigCheck(executor string, review func(b protocol.CheckBinding) []string) inproc.Check {
-	return inproc.ConfigCheck(func(_ protocol.CheckConfig, scope protocol.CheckScope, n *inproc.ConfigNotes) {
+// reviewed there. playbook is the one it starts its turns on and the plugin_dir
+// that has it: without a plugin_dir it is one of the host's.
+func ConfigCheck(executor string, playbook func(b protocol.CheckBinding) (pluginDir, name string), review func(b protocol.CheckBinding) []string) inproc.Check {
+	return inproc.ConfigCheck(func(cfg protocol.CheckConfig, scope protocol.CheckScope, n *inproc.ConfigNotes) {
 		for _, b := range scope.Bindings {
 			if b.Executor != executor || b.Inherited {
 				continue
+			}
+			if dir, name := playbook(b); dir == "" && name != "" && name != "-" && len(cfg.Playbooks) > 0 && !slices.Contains(cfg.Playbooks, name) {
+				n.Add(scope.ID, "binding %s: config.playbook names %s, which no installed package has, so its turns can't start on it; use one of %s, or name the folder that has yours in config.plugin_dir", b.Name, name, strings.Join(cfg.Playbooks, ", "))
 			}
 			for _, note := range review(b) {
 				n.Add(scope.ID, "binding %s: %s", b.Name, note)
@@ -123,10 +127,9 @@ func ConfigCheck(executor string, review func(b protocol.CheckBinding) []string)
 
 // PlaybookCheck is an Offline check that the playbook each binding of the
 // executor starts its turns on is in the plugin_dir it names. paths are where in
-// that folder a playbook may be. The host's own playbooks, which a binding
-// without plugin_dir uses, aren't in the view.
+// that folder a playbook may be. ConfigCheck has the bindings without one.
 func PlaybookCheck(executor string, named func(b protocol.CheckBinding) (pluginDir, playbook string), paths func(playbook string) []string) inproc.Check {
-	check := ConfigCheck(executor, func(b protocol.CheckBinding) []string {
+	check := ConfigCheck(executor, func(protocol.CheckBinding) (string, string) { return "", "" }, func(b protocol.CheckBinding) []string {
 		dir, playbook := named(b)
 		if dir == "" || playbook == "" || playbook == "-" {
 			return nil

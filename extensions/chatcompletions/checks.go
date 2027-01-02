@@ -21,7 +21,7 @@ const (
 // requests this package makes: it starts no process and opens no workspace, so
 // what a binding sets for either reaches nothing.
 func ConfigCheck() inproc.Check {
-	return modelprovider.ConfigCheck(Name, func(b protocol.CheckBinding) []string {
+	return modelprovider.ConfigCheck(Name, playbookOf, func(b protocol.CheckBinding) []string {
 		var notes []string
 		// The GitHub tools take the repository they may use from the resource,
 		// so a binding granted one may have a resource for that alone.
@@ -53,11 +53,15 @@ func granted(b protocol.CheckBinding, pattern string) bool {
 
 // PlaybookCheck is chat-completions-playbook.
 func PlaybookCheck() inproc.Check {
-	return modelprovider.PlaybookCheck(Name, func(b protocol.CheckBinding) (string, string) {
-		c, err := ParseConfig(b.Config)
-		if err != nil {
-			return "", ""
-		}
-		return c.PluginDir, c.Playbook
-	}, modelprovider.SkillFile)
+	return modelprovider.PlaybookCheck(Name, playbookOf, modelprovider.SkillFile)
+}
+
+// playbookOf is the playbook a binding starts its turns on and the plugin_dir
+// that has it.
+func playbookOf(b protocol.CheckBinding) (pluginDir, playbook string) {
+	c, err := ParseConfig(b.Config)
+	if err != nil {
+		return "", ""
+	}
+	return c.PluginDir, c.Playbook
 }

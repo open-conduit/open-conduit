@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -786,7 +787,7 @@ func (d *daemon) packageChecks(deep bool) []func(context.Context) runtime.Check 
 				d.hooks.mu.Lock()
 				cfg.Tunnel = tunnelView(x, d.hooks.options)
 				d.hooks.mu.Unlock()
-				cfg.Webhooks = listens(d.o, s)
+				cfg.Webhooks, cfg.Playbooks = listens(d.o, s), playbookNames(d.extensionPackages())
 				return run(ctx, cfg)
 			})
 		}
@@ -815,6 +816,17 @@ func extensionWarnings(ctx context.Context, s *config.Snapshot, executors map[st
 	return out
 }
 
+// playbookNames are the names of the playbooks the packages declare.
+func playbookNames(pkgs []*installed) []string {
+	names := map[string]bool{}
+	for _, x := range pkgs {
+		for name := range x.Playbooks() {
+			names[name] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
+}
+
 // listens reports whether serve, started with o on s, has a webhook listener.
 func listens(o Options, s *config.Snapshot) bool {
 	var stored config.Webhooks
@@ -840,7 +852,7 @@ func runOffline(ctx context.Context, s *config.Snapshot, executors map[string]ex
 			if take(check) && !check.Deep {
 				cfg := checkConfig(s, x, executors, dir, probingContainers(pkgs))
 				cfg.Tunnel = tunnelView(x, tunnel)
-				cfg.Webhooks = listens(Options{}, s)
+				cfg.Webhooks, cfg.Playbooks = listens(Options{}, s), playbookNames(pkgs)
 				out = append(out, check.Run(ctx, cfg))
 			}
 		}

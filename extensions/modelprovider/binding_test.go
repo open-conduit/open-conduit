@@ -84,7 +84,7 @@ func TestReviewTimeout(t *testing.T) {
 // A binding is reviewed in the scope that writes it, and only if it is the
 // executor's.
 func TestConfigCheckReviewsEachBindingOnce(t *testing.T) {
-	check := ConfigCheck("mine", func(b protocol.CheckBinding) []string { return []string{"is odd"} })
+	check := ConfigCheck("mine", noPlaybook, func(b protocol.CheckBinding) []string { return []string{"is odd"} })
 	res := check.Run(context.Background(), protocol.CheckConfig{Scopes: []protocol.CheckScope{
 		{ID: "top", Bindings: []protocol.CheckBinding{{Name: "agent", Executor: "mine"}, {Name: "other", Executor: "theirs"}}},
 		{ID: "below", Bindings: []protocol.CheckBinding{{Name: "agent", Executor: "mine", Inherited: true}}},
@@ -114,5 +114,29 @@ func TestPlaybookCheck(t *testing.T) {
 		if len(res.Items) != c.want || res.OK != (c.want == 0) {
 			t.Errorf("%q in %q: %+v", c.playbook, c.dir, res)
 		}
+	}
+}
+
+func noPlaybook(protocol.CheckBinding) (string, string) { return "", "" }
+
+// A binding without a plugin_dir starts its turns on one of the host's playbooks,
+// so a name that isn't one of them is said. A host that names none, as an older
+// one, says nothing of them.
+func TestConfigCheckNamesAPlaybookNobodyHas(t *testing.T) {
+	check := ConfigCheck("mine", func(b protocol.CheckBinding) (string, string) {
+		dir, name, _ := strings.Cut(string(b.Config), ":")
+		return dir, name
+	}, func(protocol.CheckBinding) []string { return nil })
+	binding := func(name, config string) protocol.CheckBinding {
+		return protocol.CheckBinding{Name: name, Executor: "mine", Config: []byte(config)}
+	}
+	scopes := []protocol.CheckScope{{ID: "s", Bindings: []protocol.CheckBinding{
+		binding("good", ":work-issue"), binding("misspelt", ":wrok-issue"), binding("own", "/plugin:mine"), binding("none", ":"), binding("off", ":-")}}}
+	got := check.Run(t.Context(), protocol.CheckConfig{Scopes: scopes, Playbooks: []string{"review-pr", "work-issue"}})
+	if len(got.Items) != 1 || !strings.HasPrefix(got.Items[0], "scope s binding misspelt: config.playbook names wrok-issue") || !strings.Contains(got.Items[0], "review-pr, work-issue") {
+		t.Errorf("%+v", got)
+	}
+	if got = check.Run(t.Context(), protocol.CheckConfig{Scopes: scopes}); len(got.Items) != 0 {
+		t.Errorf("a host that names no playbooks: %+v", got)
 	}
 }
