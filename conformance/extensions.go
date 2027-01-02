@@ -708,6 +708,32 @@ func ToolbeltCases() []ToolbeltCase {
 		}},
 		// cancel_work ends only the caller's own child Work that hasn't
 		// ended, and records who cancelled it, caused by the trigger.
+		// Whoever holds a key takes the news that arrives on it, so an
+		// execution gives its child no key of an extension's or the core's.
+		{"child_keys", func(f ToolbeltFixture) error {
+			ctx := context.Background()
+			for n, key := range []domain.CorrelationKey{
+				{Source: "fixture", ExternalID: "unclaimed"},
+				{Source: "fixture/account", ExternalID: "unclaimed"},
+				domain.LineageKey("another-work"),
+			} {
+				child := domain.Work{ID: domain.ID(fmt.Sprint("taker-", n)), Kind: "fixture.child", CorrelationKeys: []domain.CorrelationKey{key}}
+				var oe *extension.OperationError
+				if _, err := f.Belt.Call(ctx, f.Token, extension.ToolCall{Operation: extension.CreateWork, Child: &child}); !errors.As(err, &oe) || oe.Code != extension.CodeKeyNotYours {
+					return fmt.Errorf("child given %s/%s, a key that isn't the caller's: %v", key.Source, key.ExternalID, err)
+				}
+			}
+			own := domain.CorrelationKey{Source: "caller-chosen", ExternalID: "report"}
+			child := domain.Work{ID: "keyed", Kind: "fixture.child", CorrelationKeys: []domain.CorrelationKey{own}}
+			out, err := f.Belt.Call(ctx, f.Token, extension.ToolCall{Operation: extension.CreateWork, Child: &child})
+			if err != nil {
+				return fmt.Errorf("child with a key of the caller's own refused: %w", err)
+			}
+			if out.Work == nil || !slices.Contains(out.Work.CorrelationKeys, own) {
+				return fmt.Errorf("child lost the key it was given: %+v", out.Work)
+			}
+			return nil
+		}},
 		{"cancel_child", func(f ToolbeltFixture) error {
 			ctx := context.Background()
 			child := domain.Work{ID: "cancellable", Kind: "fixture.child"}

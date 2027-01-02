@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -162,6 +163,11 @@ func TestAPackageThatFailedToStartIsTriedAgain(t *testing.T) {
 	d.external.found = map[string]extproc.Found{}
 	for _, name := range []string{"acme", "old"} {
 		d.external.found[name] = extproc.Found{Manifest: protocol.Manifest{Name: name, Provides: protocol.Provides{Tunnels: []protocol.TunnelDecl{{Type: name + "-tunnel"}}}}}
+	}
+	// The namespaces an agent may name no key in are theirs, though neither
+	// runs.
+	if names := d.extensionNames(); len(names) != 2 || !slices.Contains(names, "acme") || !slices.Contains(names, "old") {
+		t.Fatalf("extension names: %v", names)
 	}
 	if !d.tunnelAwaited("acme-tunnel") || d.tunnelAwaited("old-tunnel") || d.tunnelAwaited("nobody-tunnel") {
 		t.Fatal("tunnels are waited for wrongly")

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -219,6 +220,12 @@ func (t *Toolbelt) Call(ctx context.Context, token string, c extension.ToolCall)
 			child := *c.Child
 			if child.ScopeID != "" && child.ScopeID != a.ScopeID || child.ParentID != "" && child.ParentID != a.WorkID || !a.GrantsWorkKind(child.Kind) {
 				return extension.ErrUnauthorized
+			}
+			for _, k := range child.CorrelationKeys {
+				owner, _, _ := strings.Cut(k.Source, "/")
+				if t.registrations[owner] || owner == "core" || strings.HasPrefix(owner, "core.") {
+					return &extension.OperationError{Code: extension.CodeKeyNotYours, Message: "that key's namespace belongs to " + owner}
+				}
 			}
 			child.ScopeID, child.ParentID, child.State = a.ScopeID, a.WorkID, domain.WorkReady
 			if err := tx.PutWork(child, 0); err != nil {
