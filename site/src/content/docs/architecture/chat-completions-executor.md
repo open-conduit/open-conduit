@@ -191,7 +191,7 @@ The config is checked when it loads:
 | `api_key_secret` | A selected secret, sent as `Authorization: Bearer`. Unset sends none. |
 | `headers` | Added to every request. They may not carry credentials: a name that looks like one is refused when the config loads, and a value holding a selected secret fails the attempt. |
 | `playbook`, `plugin_dir`, `args` | As for [Codex](../codex-executor/#binding-config). |
-| `operations` | Narrows which granted operations become tools: names, or `name.*` for a namespace. It grants nothing. |
+| `operations` | Narrows which granted operations become tools: names, or `name.*` for a namespace. One with `!` before it is left out whatever else names it, and with only those every other granted operation is offered. It takes no toolsets, and grants nothing. |
 | `asks` | Which statuses leave the Work with a person, and for what: `{status: words}` over `{"help": "an answer", "review": "a review"}`. An empty value asks for nothing. |
 | `max_rounds` | The most requests one attempt makes (default 30, at most 500). |
 | `timeout_seconds` | One request's time limit (default 300, at most 3600). |

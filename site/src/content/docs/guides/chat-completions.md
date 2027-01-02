@@ -75,7 +75,7 @@ The first message is built as it is for Claude Code, Codex and Antigravity: the 
 | `api_key_secret` | A selected secret sent as the bearer token. |
 | `headers` | Extra request headers. They can't carry credentials: use `api_key_secret`. |
 | `playbook`, `args`, `plugin_dir` | The playbook a turn starts on, as for Codex. |
-| `operations` | Offer only these of the granted operations as tools (`github.*` for a namespace). It grants nothing: the binding's own `operations` do. |
+| `operations` | Offer only these of the granted operations as tools (`github.*` for a namespace). With `!` before one, as in `!github.pr.merge`, leave it out instead. It grants nothing: the binding's own `operations` do. |
 | `max_rounds` | The most requests one attempt makes (default 30). |
 | `timeout_seconds` | One request's time limit (default 300). |
 | `handoff_tokens` | When a turn's last request carried more prompt tokens than this, the next turn starts afresh from the agent's note (default 100000; 0 never does). |

@@ -1,6 +1,8 @@
 package chatcompletions
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/extension/inproc"
@@ -29,6 +31,16 @@ func ConfigCheck() inproc.Check {
 		if len(b.PassEnv) > 0 {
 			notes = append(notes, "pass_env does nothing: this executor starts no process to give the variables to; remove it. For the executor's own requests to see a variable of the daemon's, such as a proxy, name it in settings.extensions."+Name+".pass_env")
 		}
+		c, err := ParseConfig(b.Config)
+		if err != nil {
+			return notes // ValidateConfig reports it
+		}
+		for _, pattern := range c.Operations {
+			// A denial may be there for what a toolset gains later.
+			if !strings.HasPrefix(pattern, "!") && !granted(b, pattern) {
+				notes = append(notes, fmt.Sprintf("config.operations names %s, which matches no operation the binding is granted, so it offers no tool; grant it in the binding's own operations, beside config, or correct it", pattern))
+			}
+		}
 		return notes
 	})
 }
@@ -36,15 +48,7 @@ func ConfigCheck() inproc.Check {
 // granted reports whether the binding is granted, or offers in a grant, an
 // operation that pattern matches: a name, or name.* for a namespace.
 func granted(b protocol.CheckBinding, pattern string) bool {
-	prefix, namespace := strings.CutSuffix(pattern, "*")
-	for _, ops := range [][]string{b.Operations, b.OfferedOperations} {
-		for _, op := range ops {
-			if op == pattern || namespace && strings.HasPrefix(op, prefix) {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc(slices.Concat(b.Operations, b.OfferedOperations), func(op string) bool { return matches(pattern, op) })
 }
 
 // PlaybookCheck is chat-completions-playbook.
