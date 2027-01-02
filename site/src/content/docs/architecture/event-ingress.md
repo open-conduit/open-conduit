@@ -66,10 +66,16 @@ Each of those is left out of the new Scope, and the rest are accepted.
   A daemon that replaces a stored config it can't validate with its config file, as `serve --adopt-config` asks, logs it first.
   Each entry's extension says which sources the entry reads.
   An installed extension whose manifest doesn't declare [`sources`](../extension-protocol/#what-validate-answers) can't say, so its Work isn't listed.
-- Work that another source started but that also hears from the moved one, such as a Slack thread whose agent opened a pull request, isn't ended.
-  It stops hearing about the moved source's item, and doctor warns of it as `work_in_other_scope`.
-  Finish or cancel that Work, or move the entry back, which delivers what the Work missed.
+- **Work that only follows something of the moved source goes on, and is told.**
+  A Slack thread whose agent opened a pull request is one, and so is Work that waits for a pull request there.
+  It stops hearing about that item, so it gets a `core.work.source_unheard` Event in its own Scope, once.
+  The Event ends a wait for the item and is otherwise the Work's next input, so its agent can tell whoever is waiting.
+  A scheduled job only has it in its history, and gets no extra run.
+  Before you apply, this Work is listed as well, as `unheard_work`.
+  Doctor warns of it as `work_in_other_scope` once the item changes.
+  Moving the entry back delivers what the Work missed.
 - A source that can't be read again, such as a webhook, ends no Work when it moves.
+  The Work it started is told in the same way: a later delivery on its key is refused, but its agent can finish what it has.
 - A pushed Event that can't be read again is refused rather than left out, so its sender knows.
 - A [scheduled job](../schedule-extension/) has one Work for good.
   Once it has run, it runs in another Scope only if its entry has a new `namespace` there.

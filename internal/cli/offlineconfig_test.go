@@ -30,7 +30,7 @@ func TestConfigOffline(t *testing.T) {
 	var calls []call
 	var failure error
 	var problems []ConfigEntry
-	var ends []client.EndedWork
+	var ends MovedWork
 	run := func(args ...string) (string, string, int) {
 		calls = nil
 		var out, errOut bytes.Buffer
@@ -41,10 +41,8 @@ func TestConfigOffline(t *testing.T) {
 				calls = append(calls, call{op: "export", dir: dir, at: at})
 				return StoredConfig{Generation: "7", Text: []byte("{}\n")}, failure
 			},
-			ApplyConfig: func(_ context.Context, dir string, at StoreLocation, data []byte, o OfflineApply, ending func([]client.EndedWork)) (OfflineApplied, error) {
-				if len(ends) > 0 {
-					ending(ends)
-				}
+			ApplyConfig: func(_ context.Context, dir string, at StoreLocation, data []byte, o OfflineApply, ending func(MovedWork)) (OfflineApplied, error) {
+				ending(ends)
 				calls = append(calls, call{"apply", dir, at, string(data), o})
 				return OfflineApplied{Generation: "8", Hash: "h", ReplacedGeneration: "7", Problems: problems}, failure
 			},
@@ -77,11 +75,11 @@ func TestConfigOffline(t *testing.T) {
 	}
 
 	// What the apply ends is said even when the publish then fails.
-	ends, failure = []client.EndedWork{{WorkID: "work/1", ScopeID: "old", Source: "pagerduty"}}, errors.New("held")
+	ends, failure = MovedWork{Ends: []client.EndedWork{{WorkID: "work/1", ScopeID: "old", Source: "pagerduty"}}}, errors.New("held")
 	if _, msg, code := run("config", "apply", "--offline", "stored.json"); code != 1 || !strings.Contains(msg, "This apply ends 1 unfinished Work") || !strings.Contains(msg, "work/1 in scope old (from pagerduty)") || strings.Index(msg, "work/1") > strings.Index(msg, "held") {
 		t.Fatalf("an apply that ends Work: %d %q", code, msg)
 	}
-	ends, failure = nil, nil
+	ends, failure = MovedWork{}, nil
 
 	problems = []ConfigEntry{{Path: "scopes/1/type", Code: "unknown_registration", Message: "not registered"}}
 	if out, msg, code := run("config", "apply", "--offline", "stored.json"); code != 1 || out != "" || !strings.Contains(msg, "scopes/1/type  unknown_registration  not registered") || !strings.Contains(msg, "unchanged") {
@@ -121,14 +119,14 @@ func TestConfigCheckListsEndedWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	asked := 0
-	var ends []client.EndedWork
+	var ends MovedWork
 	var failure error
 	run := func(args ...string) (string, string, int) {
 		asked = 0
 		var out, errOut bytes.Buffer
 		e := Env{Getenv: func(k string) string {
 			return map[string]string{"HOME": root, "OPEN_CONDUIT_CONFIG": "config.json"}[k]
-		}, Cwd: root, State: &StateOps{EndsWork: func(_ context.Context, dir, path string, data []byte) ([]client.EndedWork, error) {
+		}, Cwd: root, State: &StateOps{EndsWork: func(_ context.Context, dir, path string, data []byte) (MovedWork, error) {
 			asked++
 			if dir != filepath.Join(root, ".local", "state", "open-conduit") || path != filepath.Join(root, "config.json") || string(data) != "{}" {
 				t.Errorf("asked of %s, %s, %s", dir, path, data)
@@ -141,11 +139,15 @@ func TestConfigCheckListsEndedWork(t *testing.T) {
 	if out, msg, code := run("config", "check"); code != 0 || out != "valid\n" || msg != "" || asked != 1 {
 		t.Fatalf("nothing ends: %d %q %q, asked %d times", code, out, msg, asked)
 	}
-	ends = []client.EndedWork{{WorkID: "work/1", ScopeID: "old", Source: "pagerduty"}}
+	ends.Ends = []client.EndedWork{{WorkID: "work/1", ScopeID: "old", Source: "pagerduty"}}
 	if out, msg, code := run("config", "check"); code != 0 || out != "valid\n" || !strings.Contains(msg, "Applying this config ends 1 unfinished Work") || !strings.Contains(msg, "work/1 in scope old (from pagerduty)") {
 		t.Fatalf("one Work ends: %d %q %q", code, out, msg)
 	}
-	ends, failure = nil, errors.New("held")
+	ends = MovedWork{Unheard: []client.UnheardWork{{WorkID: "work/2", ScopeID: "old", Source: "github/w"}}}
+	if out, msg, code := run("config", "check"); code != 0 || out != "valid\n" || strings.Contains(msg, "ends") || !strings.Contains(msg, "Applying this config leaves 1 unfinished Work without news it follows") || !strings.Contains(msg, "work/2 in scope old (no longer hears from github/w)") {
+		t.Fatalf("one Work is told: %d %q %q", code, out, msg)
+	}
+	ends, failure = MovedWork{}, errors.New("held")
 	if out, msg, code := run("config", "check"); code != 0 || out != "valid\n" || !strings.Contains(msg, "could not tell which unfinished Work applying this config would end: held") {
 		t.Fatalf("it can't tell: %d %q %q", code, out, msg)
 	}
@@ -194,7 +196,7 @@ func TestConfigCheckAsksOnlyThisMachinesDaemon(t *testing.T) {
 			asked := 0
 			var out, errOut bytes.Buffer
 			code := RunOperator("test", "abc", append(c.args, "config", "check"), Env{Getenv: func(k string) string { return f.env[k] }, Cwd: f.root,
-				State: &StateOps{EndsWork: func(context.Context, string, string, []byte) ([]client.EndedWork, error) { asked++; return nil, nil }}}, &out, &errOut)
+				State: &StateOps{EndsWork: func(context.Context, string, string, []byte) (MovedWork, error) { asked++; return MovedWork{}, nil }}}, &out, &errOut)
 			if n := requests.Load(); n != 0 || asked != 0 {
 				t.Errorf("it asked the other daemon %d times and the state here %d times", n, asked)
 			}

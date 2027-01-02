@@ -2005,10 +2005,22 @@ type ConfigValidation struct {
 	// EndsWork is the unfinished Work applying the config ends, because it
 	// moves the entry each came from to another scope.
 	EndsWork []EndedWork `json:"ends_work,omitempty"`
+	// UnheardWork is the unfinished Work that goes on but no longer hears
+	// about something it follows, because the same move takes its news to
+	// another scope. Each is told.
+	UnheardWork []UnheardWork `json:"unheard_work,omitempty"`
 }
 
 // EndedWork is one Work an apply would end, and the source it came from.
 type EndedWork struct {
+	WorkID  string `json:"work_id"`
+	ScopeID string `json:"scope_id"`
+	Source  string `json:"source"`
+}
+
+// UnheardWork is one Work that an apply leaves without news it follows, and the
+// source that gave it.
+type UnheardWork struct {
 	WorkID  string `json:"work_id"`
 	ScopeID string `json:"scope_id"`
 	Source  string `json:"source"`
@@ -2179,6 +2191,10 @@ type FragmentValidation struct {
 	// moves the entry each came from to another scope: only the Work in
 	// scopes the caller may read.
 	EndsWork []EndedWork `json:"ends_work,omitempty"`
+	// UnheardWork is the unfinished Work that goes on but no longer hears
+	// about something it follows, because the same move takes its news to
+	// another scope. Each is told.
+	UnheardWork []UnheardWork `json:"unheard_work,omitempty"`
 }
 
 // ValidateFragmentText checks fragment text as applying it to the submitted
@@ -2214,6 +2230,10 @@ type ConfigCandidate struct {
 	// EndsWork is the unfinished Work applying the config ends, for a caller
 	// who may apply it.
 	EndsWork []EndedWork `json:"ends_work,omitempty"`
+	// UnheardWork is the unfinished Work that goes on but no longer hears
+	// about something it follows, because the same move takes its news to
+	// another scope. Each is told.
+	UnheardWork []UnheardWork `json:"unheard_work,omitempty"`
 	// ApproveAll and Validate are the IDs of the owning extension's
 	// actions on the Work that approve every open change and validate the
 	// approved ones, when offered.

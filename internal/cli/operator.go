@@ -1031,19 +1031,26 @@ func (o *operator) config(args []string) int {
 		if err != nil {
 			return o.emit(nil, err)
 		}
-		if len(v.EndsWork) > 0 {
-			o.sayEnds("This apply", v.EndsWork)
-		}
+		o.sayEnds("This apply", MovedWork{v.EndsWork, v.UnheardWork})
 		return o.emit(c.ApplyConfigText(cx, data, v.CandidateHash, generation, f.key()))
 	}
 	return usageError(o.errOut, configUsage)
 }
 
-// sayEnds prints the unfinished Work that apply, a phrase naming one, ends.
-func (o *operator) sayEnds(apply string, works []client.EndedWork) {
-	fmt.Fprintf(o.errOut, "%s ends %d unfinished Work, because it moves the entry each came from to another scope:\n", apply, len(works))
-	for _, w := range works {
+// sayEnds prints the unfinished Work that apply, a phrase naming one, ends, and
+// that it leaves without news it follows. It prints nothing when there is none.
+func (o *operator) sayEnds(apply string, works MovedWork) {
+	if len(works.Ends) > 0 {
+		fmt.Fprintf(o.errOut, "%s ends %d unfinished Work, because it moves the entry each came from to another scope:\n", apply, len(works.Ends))
+	}
+	for _, w := range works.Ends {
 		fmt.Fprintf(o.errOut, "  %s in scope %s (from %s)\n", w.WorkID, w.ScopeID, w.Source)
+	}
+	if len(works.Unheard) > 0 {
+		fmt.Fprintf(o.errOut, "%s leaves %d unfinished Work without news it follows, because it moves the entry that reads it to another scope. Each goes on, and is told:\n", apply, len(works.Unheard))
+	}
+	for _, w := range works.Unheard {
+		fmt.Fprintf(o.errOut, "  %s in scope %s (no longer hears from %s)\n", w.WorkID, w.ScopeID, w.Source)
 	}
 }
 

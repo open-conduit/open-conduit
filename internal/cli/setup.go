@@ -680,7 +680,7 @@ func (o *operator) localConfig(args []string) (int, bool) {
 }
 
 // checkEnds prints the unfinished Work that applying the valid config at path
-// would end, as config apply does: the running daemon's, or a stopped one's from
+// would end or leave without news, as config apply does: the running daemon's, or a stopped one's from
 // its state. The config is valid either way, so not being able to tell is only
 // said. The file is this machine's daemon's, so a daemon the CLI is pointed at
 // instead isn't asked: its Work has nothing to do with the file.
@@ -691,12 +691,12 @@ func (o *operator) checkEnds(path string, data []byte) {
 	}
 	cx, cancel := ctx()
 	defer cancel()
-	var ends []client.EndedWork
+	var ends MovedWork
 	c, _, err := o.client()
 	if err == nil {
 		var v client.ConfigValidation
 		v, err = c.ValidateConfig(cx, data)
-		ends = v.EndsWork
+		ends = MovedWork{v.EndsWork, v.UnheardWork}
 	}
 	if _, down := daemonDown(err); down {
 		if o.env.State == nil || o.env.State.EndsWork == nil {
@@ -706,7 +706,7 @@ func (o *operator) checkEnds(path string, data []byte) {
 	}
 	if err != nil {
 		fmt.Fprintf(o.errOut, "open-conduit: could not tell which unfinished Work applying this config would end: %s\n", said(err))
-	} else if len(ends) > 0 {
+	} else {
 		o.sayEnds("Applying this config", ends)
 	}
 }
@@ -850,9 +850,7 @@ func (o *operator) submittedInclude(args []string, usage string) int {
 	if err != nil && !(errors.As(err, &api) && api.Status == 404) {
 		return o.emit(nil, err)
 	}
-	if len(v.EndsWork) > 0 {
-		o.sayEnds("This apply", v.EndsWork)
-	}
+	o.sayEnds("This apply", MovedWork{v.EndsWork, v.UnheardWork})
 	return o.emit(c.ApplyFragmentText(cx, pos[0], data, hash, f.key()))
 }
 

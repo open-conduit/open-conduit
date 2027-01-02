@@ -166,6 +166,12 @@ func hostDescription(e domain.Event, w domain.Work) (extension.EventDescription,
 			return d, false
 		}
 		d.Summary, d.Text = "Ended: what it came from moved to another scope", extension.ClipText(m.Reason, extension.MaxEventText)
+	case e.Type == domain.TypeSourceUnheard:
+		u, ok := domain.SourceUnheardOf(e)
+		if !ok {
+			return d, false
+		}
+		d.Summary, d.Text = "Something it followed moved to another scope", extension.ClipText(strings.Join(u.Items, ", ")+": "+u.Reason, extension.MaxEventText)
 	case e.Type == domain.TypeInputFailed:
 		f, ok := domain.InputFailedOf(e)
 		if !ok {

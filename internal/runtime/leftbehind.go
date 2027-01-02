@@ -24,13 +24,19 @@ import (
 //
 // Only Work that came from the source is ended. Work another source started
 // that also hears from this one, because its agent follows an item here too,
-// still has the item it was made for, and goes on.
+// still has the item it was made for, and goes on. So does a push-only source's
+// Work: all it loses is a later delivery, and its agent never answered through
+// the source. Both are told instead (unheard.go).
 
-// WorkLeftBehind is unfinished Work whose source belongs to another scope.
+// WorkLeftBehind is unfinished Work that no longer hears from a source, whose
+// entry moved to another scope.
 type WorkLeftBehind struct {
 	WorkID, ScopeID domain.ID
-	// Source is the namespace of the source it came from.
+	// Source is the namespace of the source: the one it came from when it is
+	// ended, and one it also followed something of when it goes on.
 	Source string
+	// GoesOn says that the Work isn't ended, only told.
+	GoesOn bool
 }
 
 // leftBehindInTx lists the unfinished Work that came from the source with
@@ -137,18 +143,37 @@ func endLeftBehindInTx(tx storage.Tx, now time.Time, source extension.Source) ([
 }
 
 // WouldLeaveBehind lists the Work that registering sources, each a namespace in
-// the scope a configuration would give it, would end.
+// the scope a configuration would give it, would end, or would tell that it no
+// longer hears from one (GoesOn). Work that one source's move ends is listed as
+// that alone.
 func WouldLeaveBehind(ctx context.Context, store storage.Store, now time.Time, sources []extension.Source) ([]WorkLeftBehind, error) {
 	var out []WorkLeftBehind
 	err := storage.View(ctx, store, now, func(tx storage.Tx) error {
 		out = nil
+		ended := map[domain.ID]bool{}
 		for _, source := range sources {
 			left, err := leftBehindInTx(tx, source)
 			if err != nil {
 				return err
 			}
 			for _, w := range left {
+				ended[w.ID] = true
 				out = append(out, WorkLeftBehind{WorkID: w.ID, ScopeID: w.ScopeID, Source: source.Namespace})
+			}
+		}
+		for _, source := range sources {
+			from, err := sourceScopeInTx(tx, source)
+			if err != nil {
+				return err
+			}
+			untold, _, err := untoldInTx(tx, source, from)
+			if err != nil {
+				return err
+			}
+			for _, f := range untold {
+				if !ended[f.work.ID] {
+					out = append(out, WorkLeftBehind{WorkID: f.work.ID, ScopeID: f.work.ScopeID, Source: source.Namespace, GoesOn: true})
+				}
 			}
 		}
 		return nil

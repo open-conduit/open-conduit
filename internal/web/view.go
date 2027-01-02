@@ -309,19 +309,20 @@ func wakeType(t turnInfo) string {
 // coreWakes are what the core's own Events are called. An extension's are
 // read from their type (woke), so the view knows no extension's.
 var coreWakes = map[string]string{
-	"core.work.created":      "Started",
-	"core.retry.due":         "Retry",
-	"core.manual.retry":      "Run again by an operator",
-	"core.manual.wake":       "Woken by an operator",
-	"core.wait.timeout":      "Wait timed out",
-	"core.execution.timeout": "Time limit reached",
-	"core.work.source_moved": "Ended: its source moved to another scope",
-	"core.limit.held":        "Held at a usage limit",
-	"core.limit.released":    "Usage limit over",
-	"core.outage.held":       "Held for an outage",
-	"core.outage.released":   "Outage hold over",
-	"core.secret.held":       "Held for a secret",
-	"core.secret.released":   "Secret stored",
+	"core.work.created":        "Started",
+	"core.retry.due":           "Retry",
+	"core.manual.retry":        "Run again by an operator",
+	"core.manual.wake":         "Woken by an operator",
+	"core.wait.timeout":        "Wait timed out",
+	"core.execution.timeout":   "Time limit reached",
+	"core.work.source_moved":   "Ended: its source moved to another scope",
+	"core.work.source_unheard": "Told that something it followed moved to another scope",
+	"core.limit.held":          "Held at a usage limit",
+	"core.limit.released":      "Usage limit over",
+	"core.outage.held":         "Held for an outage",
+	"core.outage.released":     "Outage hold over",
+	"core.secret.held":         "Held for a secret",
+	"core.secret.released":     "Secret stored",
 }
 
 // woke says what an Event of a type is, from the type's own words:

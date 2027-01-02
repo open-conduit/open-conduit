@@ -60,6 +60,8 @@ func hostNote(e domain.Event) string {
 		return SettledNote(e)
 	case domain.TypeInputFailed:
 		return InputFailedNote(e)
+	case domain.TypeSourceUnheard:
+		return SourceUnheardNote(e)
 	case domain.TypeChildEnded:
 		return childEndedNote(e)
 	case domain.TypeChildReported:

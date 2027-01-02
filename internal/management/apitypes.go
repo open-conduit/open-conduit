@@ -125,6 +125,8 @@ type wireValidatedConfig struct {
 	Config        any    `json:"config"`
 	// EndsWork is the unfinished Work applying the config would end.
 	EndsWork []wireEndedWork `json:"ends_work,omitempty" doc:"The unfinished Work that applying the config ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read."`
+	// UnheardWork is the unfinished Work applying it would leave without news.
+	UnheardWork []wireUnheardWork `json:"unheard_work,omitempty" doc:"The unfinished Work that goes on but no longer hears about something it follows, such as a pull request its agent opened, because applying the config moves the entry that reads it to another scope. Each is told. Only Work in scopes the caller may read."`
 }
 
 // wireValidatedInclude is a submitted include's fragment that validated.
@@ -132,6 +134,8 @@ type wireValidatedInclude struct {
 	Valid bool `json:"valid"`
 	// EndsWork is the unfinished Work applying the fragment would end.
 	EndsWork []wireEndedWork `json:"ends_work,omitempty" doc:"The unfinished Work that applying the fragment ends, because it moves the entry each came from to another scope. Only Work in scopes the caller may read."`
+	// UnheardWork is the unfinished Work applying it would leave without news.
+	UnheardWork []wireUnheardWork `json:"unheard_work,omitempty" doc:"The unfinished Work that goes on but no longer hears about something it follows, such as a pull request its agent opened, because applying the fragment moves the entry that reads it to another scope. Each is told. Only Work in scopes the caller may read."`
 }
 
 // wireEndedWork is one Work an apply would end.
@@ -139,6 +143,13 @@ type wireEndedWork struct {
 	WorkID  string `json:"work_id"`
 	ScopeID string `json:"scope_id"`
 	Source  string `json:"source" doc:"The namespace of the source the Work came from."`
+}
+
+// wireUnheardWork is one Work an apply would leave without news it follows.
+type wireUnheardWork struct {
+	WorkID  string `json:"work_id"`
+	ScopeID string `json:"scope_id"`
+	Source  string `json:"source" doc:"The namespace of the source whose news stops."`
 }
 
 // wireExportedConfig is the active generation as config file text.
@@ -174,9 +185,11 @@ type wireConfigCandidate struct {
 	ConfigText     string       `json:"config_text,omitempty" doc:"The config to apply, as POST /v1/config/apply takes it. Only for a caller with the admin role, and only while ready."`
 	CandidateHash  string       `json:"candidate_hash,omitempty" doc:"The hash POST /v1/config/apply takes with it. Only for a caller with the admin role, and only while ready."`
 	// EndsWork is the unfinished Work applying the config would end.
-	EndsWork   []wireEndedWork `json:"ends_work,omitempty" doc:"The unfinished Work that applying the config ends, because it moves the entry each came from to another scope. Only for a caller with the admin role, and only while ready."`
-	ApproveAll string          `json:"approve_all,omitempty"`
-	Validate   string          `json:"validate,omitempty"`
+	EndsWork []wireEndedWork `json:"ends_work,omitempty" doc:"The unfinished Work that applying the config ends, because it moves the entry each came from to another scope. Only for a caller with the admin role, and only while ready."`
+	// UnheardWork is the unfinished Work applying it would leave without news.
+	UnheardWork []wireUnheardWork `json:"unheard_work,omitempty" doc:"The unfinished Work that goes on but no longer hears about something it follows, such as a pull request its agent opened, because applying the config moves the entry that reads it to another scope. Each is told. Only for a caller with the admin role, and only while ready."`
+	ApproveAll  string            `json:"approve_all,omitempty"`
+	Validate    string            `json:"validate,omitempty"`
 }
 
 // wirePages is the pages extensions contribute to the web view.

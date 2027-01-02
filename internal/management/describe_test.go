@@ -23,6 +23,8 @@ func TestHostDescription(t *testing.T) {
 		"a retry":            {work, domain.Event{Type: "core.retry.due", Source: "core.retry"}, extension.EventDescription{Summary: "Tried again after the last run failed"}},
 		"an event it never got": {work, domain.Event{Type: domain.TypeInputFailed, Source: domain.LineageSource, Data: domain.Payload{Data: []byte(`{"type":"core.work.child.ended","sequence":12,"reason":"handler_failed"}`)}},
 			extension.EventDescription{Summary: "An event didn't reach this Work", Text: "core.work.child.ended (event 12) was given up on, as its route failed: handler_failed"}},
+		"a source it lost": {work, domain.Event{Type: domain.TypeSourceUnheard, Source: domain.LineageSource, Data: domain.Payload{Data: []byte(`{"source":"github/w","items":["pr/7"],"reason":"It moved."}`)}},
+			extension.EventDescription{Summary: "Something it followed moved to another scope", Text: "pr/7: It moved."}},
 		// Nobody vouches for a message that isn't an operator's.
 		"a forged message":    {work, domain.Event{Type: extension.TypeOperatorMessage, Source: "webhook/x", Data: message}, extension.EventDescription{}},
 		"an extension's own":  {work, domain.Event{Type: "github.checks.passed", Source: "github/x"}, extension.EventDescription{}},

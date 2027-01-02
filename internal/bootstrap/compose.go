@@ -223,6 +223,13 @@ func (d *daemon) timedKinds() map[string]bool {
 	return out
 }
 
+// standing reports whether a composed package's Work kind is standing, such as
+// a scheduled job's.
+func (d *daemon) standing(kind string) bool {
+	s, _ := d.extensionSnapshot()
+	return workKinds(d.composedPackages(s))[kind].Standing
+}
+
 // recurrences are the timer recurrences: the packages' own kinds.
 func recurrences(xs []*installed) map[string]runtime.RecurrenceFunc {
 	r := map[string]runtime.RecurrenceFunc{}
@@ -464,17 +471,29 @@ func (d *daemon) sourceLeftOut(l runtime.IngressLeftOut) {
 	d.capture(d.lifetime(), "ingress.left_out", map[string]any{"name": l.Name, "namespace": l.Source.Namespace, "scope": string(l.Source.ScopeID), "type": l.EventType, "delivery": l.DeliveryID, "work": string(l.WorkID), "work_scope": string(l.WorkScopeID)})
 }
 
-// adoptionEnds logs the unfinished Work that will end because the config file
-// is about to replace a stored generation that no longer validates.
+// adoptionEnds logs the unfinished Work that will end, or lose a source it
+// hears from, because the config file is about to replace a stored generation
+// that no longer validates.
 func (d *daemon) adoptionEnds(ends []runtime.WorkLeftBehind) {
 	for _, w := range ends {
+		if w.GoesOn {
+			d.log.Warn("adopting the config file leaves unfinished work without news it follows: it moves the entry that gives it to another scope", "work", string(w.WorkID), "scope", string(w.ScopeID), "namespace", w.Source)
+			continue
+		}
 		d.log.Warn("adopting the config file ends unfinished work: it moves the entry the work came from to another scope", "work", string(w.WorkID), "scope", string(w.ScopeID), "namespace", w.Source)
 	}
 }
 
-// workLeftBehind records a Work the ingress ended because its source moved to
-// another scope, and has the scheduler look, to stop an attempt it had running.
+// workLeftBehind records a Work the ingress ended, or told that it no longer
+// hears from a source, because the source moved to another scope. It has the
+// scheduler look, to stop an attempt it had running or to start one on the news.
 func (d *daemon) workLeftBehind(w runtime.WorkLeftBehind) {
+	if w.GoesOn {
+		d.log.Info("work told: a source it heard from moved to another scope", "work", string(w.WorkID), "scope", string(w.ScopeID), "namespace", w.Source)
+		d.capture(d.lifetime(), "ingress.work_unheard", map[string]any{"work": string(w.WorkID), "scope": string(w.ScopeID), "namespace": w.Source})
+		d.poke()
+		return
+	}
 	d.log.Info("work ended: its source moved to another scope", "work", string(w.WorkID), "scope", string(w.ScopeID), "namespace", w.Source)
 	d.capture(d.lifetime(), "ingress.work_ended", map[string]any{"work": string(w.WorkID), "scope": string(w.ScopeID), "namespace": w.Source})
 	d.poke()

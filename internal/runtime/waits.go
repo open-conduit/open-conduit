@@ -1325,8 +1325,8 @@ func advanceWaitScanInTx(tx storage.Tx, id domain.ID, meta *waitMetadata, throug
 // waitWinnerInTx picks, without writing, the first input that wakes wait, in
 // acceptance order: a candidate that matches it, its timeout, queued input
 // whose route wakes the Work from any Wait, or queued input that matches it
-// and whose route answered late, or that says one it matches was given up on
-// (QueuedInput.Late). It is empty when there is none.
+// and whose route answered late, or that says that what it asks for was given
+// up on or won't come (QueuedInput.Late). It is empty when there is none.
 func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work domain.Work, inherited []domain.CorrelationKey, all []domain.AcceptedEvent) (domain.AcceptedEvent, error) {
 	matched, err := waitMatchInTx(tx, wait, meta, work, inherited, all)
 	if err != nil {
@@ -1347,10 +1347,9 @@ func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work dom
 			if err != nil {
 				return domain.AcceptedEvent{}, err
 			}
-			if a, err = awaitedAsInTx(tx, a); err != nil {
+			if wakes, err = lateSelectsInTx(tx, wait, work, inherited, a); err != nil {
 				return domain.AcceptedEvent{}, err
 			}
-			wakes = waitSelects(wait, asSuccessorInput(inherited, work, a))
 		}
 		if wakes && (first.EventID == "" || in.Sequence < first.Sequence) {
 			first = in
@@ -1360,6 +1359,18 @@ func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work dom
 		return matched, nil
 	}
 	return tx.Event(first.EventID)
+}
+
+// lateSelectsInTx reports whether wait takes a, input that it takes from before
+// its boundary too (QueuedInput.Late). News that an Event was given up on is
+// taken as that Event would have been, and news that a source won't be heard from
+// as anything of what the Work followed there would (unheardEndsInTx).
+func lateSelectsInTx(tx storage.Tx, wait domain.Wait, work domain.Work, inherited []domain.CorrelationKey, a domain.AcceptedEvent) (bool, error) {
+	if u, ok := domain.SourceUnheardOf(a.Event); ok {
+		return unheardEndsInTx(tx, wait, work, inherited, u)
+	}
+	a, err := awaitedAsInTx(tx, a)
+	return err == nil && waitSelects(wait, asSuccessorInput(inherited, work, a)), err
 }
 
 // waitMatchInTx is the first candidate that matches wait and that the Work
@@ -2229,11 +2240,12 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 	if err != nil {
 		return false, err
 	}
-	asked, err := awaitedAsInTx(tx, a)
-	if err != nil {
-		return false, err
+	matches := waitMatches(active, asSuccessorInput(inherited, work, a)) || timeoutMatches(meta, a)
+	if !matches && toldOfLoss(a.Event) {
+		if matches, err = lateSelectsInTx(tx, active, work, inherited, a); err != nil {
+			return false, err
+		}
 	}
-	matches := waitMatches(active, asSuccessorInput(inherited, work, a)) || timeoutMatches(meta, a) || toldFailed(a.Event) && waitSelects(active, asSuccessorInput(inherited, work, asked))
 	anyway := matches && heardAnyway(meta, a)
 	if answer.failed != nil && !anyway {
 		return false, answer.failed
@@ -2242,7 +2254,7 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 	if err != nil {
 		return false, err
 	}
-	late = late || setAside(a) || toldFailed(a.Event)
+	late = late || setAside(a) || toldOfLoss(a.Event)
 	if late && answer.skip != nil && !matches {
 		return true, settleUnmatchedInTx(tx, *answer.skip, work.ID)
 	}

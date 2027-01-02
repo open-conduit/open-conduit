@@ -444,13 +444,13 @@ func earlierOnKeyInTx(tx storage.Tx, a domain.AcceptedEvent) (domain.ID, error) 
 
 // addressedEvent reports whether e is input for the Work it names without
 // a route: an operator's Event (not a core type), a child's end or report, how
-// something the Work asked to have made went, or that an Event for it was given
-// up on.
+// something the Work asked to have made went, that an Event for it was given
+// up on, or that it no longer hears from a source.
 func addressedEvent(e domain.Event) bool {
 	if e.Source == ManualSource {
 		return !strings.HasPrefix(e.Type, "core.")
 	}
-	return e.Source == domain.LineageSource && (domain.IsChildNews(e.Type) || e.Type == domain.TypeResourceSettled || toldFailed(e))
+	return e.Source == domain.LineageSource && (domain.IsChildNews(e.Type) || e.Type == domain.TypeResourceSettled || toldOfLoss(e))
 }
 
 // rebindNamespace holds each Work's last operator rebind (Control.Rebind),
@@ -737,9 +737,9 @@ func (r *Router) binding(scope domain.Scope, name string) (RouteBinding, error) 
 func (r *Router) evaluate(ctx context.Context, s routeSnapshot, record func(domain.Route, extension.RouteDecision)) (p routePlan, err error) {
 	p.event = s.event
 	routes := s.routes
-	if toldFailed(s.event.Event) {
-		// The host's own word that a route failed, for the Work it names: no
-		// route has a say in it, least of all the one that failed.
+	if toldOfLoss(s.event.Event) {
+		// The host's own word that something didn't or won't reach the Work it
+		// names: no route has a say in it, least of all one that failed.
 		routes = nil
 	}
 	for _, route := range routes {
@@ -1470,7 +1470,7 @@ func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.
 			}
 		}
 		if rec.Policy != "drop" {
-			input := QueuedInput{EventID: p.event.Event.ID, Sequence: p.event.Sequence, Binding: route.Binding, Wake: p.decision.Wake, Late: setAside(p.event) || toldFailed(p.event.Event), Finishing: p.decision.Finishing, Topic: topicKey(p.event.Event.Source, p.decision.Topic)}
+			input := QueuedInput{EventID: p.event.Event.ID, Sequence: p.event.Sequence, Binding: route.Binding, Wake: p.decision.Wake, Late: setAside(p.event) || toldOfLoss(p.event.Event), Finishing: p.decision.Finishing, Topic: topicKey(p.event.Event.Source, p.decision.Topic)}
 			if err := putJSON(tx, queueNamespace, queueKey(w.ID, p.event.Sequence), input); err != nil {
 				return err
 			}

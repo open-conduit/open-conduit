@@ -67,6 +67,9 @@ func TestInstalledSurfaces(t *testing.T) {
 	if timed := d.timedKinds(); !timed["acme.job"] || timed["acme.chat"] {
 		t.Fatalf("timed kinds %v", timed)
 	}
+	if !d.standing("acme.job") || d.standing("acme.chat") || d.standing("other.kind") {
+		t.Fatal("only acme.job is standing")
+	}
 	if len(x.Recurrences()) != 0 || len(x.Executors()) != 0 || len(x.Sources()) != 0 {
 		t.Fatalf("an offline package serves recurrences %v executors %v sources %v", x.Recurrences(), x.Executors(), x.Sources())
 	}
