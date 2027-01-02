@@ -887,7 +887,7 @@ func (v *remoteVerifier) Verify(ctx context.Context, c extension.CredentialCheck
 	if err != nil {
 		return extension.VerifiedCredential{}, fmt.Errorf("credential verifier %s answered without a valid expires_at", v.typ)
 	}
-	return extension.VerifiedCredential{Subject: out.Subject, Groups: out.Groups, ExpiresAt: at}, nil
+	return extension.VerifiedCredential{Subject: out.Subject, Name: out.Name, Groups: out.Groups, ExpiresAt: at}, nil
 }
 
 // SecretProvider returns the secret provider adapter of a declared scheme.

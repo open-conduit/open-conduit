@@ -805,6 +805,8 @@ export type CredentialVerifyParams = Infer<typeof CredentialVerifyParams>;
 export const CredentialVerifyResult = t.object(
   {
     subject: t.string(),
+    // What the issuer calls the person, for views to show.
+    name: t.optional(t.string()),
     groups: t.optional(t.array(t.string())),
     // When the credential stops being valid (RFC 3339, required).
     expires_at: t.string(),

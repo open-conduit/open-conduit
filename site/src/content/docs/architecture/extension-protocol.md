@@ -1259,9 +1259,10 @@ The destination only lists and deletes: which bundles and parts go is the host's
   An admin sets each one through `PUT /v1/auth/issuers/{id}` with its `type`, its `config` (the package's own, which `verifiers[].fields` describe for `open-conduit adapters`) and its group table.
 - **Asking.**
   When a request's bearer is neither an operator credential nor an execution token, the host offers it to each trusted issuer in ID order with `credential.verify`: the verifier `type`, the issuer's `issuer` ID, its `config` (schema `core.auth.issuer.v1`) and the `token` as the request carried it.
-  The package answers `{subject, groups, expires_at}` or refuses (`unauthorized`, or any code).
+  The package answers `{subject, name?, groups, expires_at}` or refuses (`unauthorized`, or any code).
 - **The host decides the rest.**
   The actor is `operator:<issuer>:<subject>`, never anything the package or the request says.
+  `name`, what the issuer calls the person, decides nothing: views show it in place of the subject.
   The role is the highest one the issuer's group table gives the groups.
   An answer without a usable subject (1 to 256 printable characters, no spaces) or a future `expires_at` is a refusal, and every refusal or failure is `401`.
 - **Caching.**
@@ -1344,6 +1345,7 @@ With `run_environment`, `run.environment` answers an environment layer for each 
 - **Event descriptions.**
   `event.describe` says whose doing an Event of the package's family was, what they wrote and where, for a person reading a Work's history.
   It is asked when a view is read, never stored, and an installed package only about Work in its own scopes.
+  `by` names a person as an Event's `actor`, and core shows what that person is called in place of `author`.
   What a Work said itself is proven by the extension's record of what it posted, never by a mark in the text.
   `item` says how the Event leaves an item: its `key`, a `word` for what happened ("merged") and whether it is `over`.
 - **Sealed families.**

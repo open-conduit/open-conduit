@@ -520,7 +520,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if err != nil {
 			return nil, err
 		}
-		return protocol.CredentialVerifyResult{Subject: got.Subject, Groups: got.Groups, ExpiresAt: got.ExpiresAt.UTC().Format(time.RFC3339Nano)}, nil
+		return protocol.CredentialVerifyResult{Subject: got.Subject, Name: got.Name, Groups: got.Groups, ExpiresAt: got.ExpiresAt.UTC().Format(time.RFC3339Nano)}, nil
 	case "secret.serve":
 		var p protocol.SecretServeParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

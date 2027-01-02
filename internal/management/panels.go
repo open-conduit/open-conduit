@@ -86,8 +86,24 @@ func refersToActions(p extension.Panel) bool {
 	return false
 }
 
-// toPanel is a provider's panel as reader, kind:id, sees it.
-func toPanel(provider string, p extension.Panel, actions map[string]wireAction, reader string) wirePanel {
+// panelPeople are the actors whose messages panels show.
+func panelPeople(panels []extension.Panel) []string {
+	var out []string
+	for _, p := range panels {
+		for _, sec := range p.Sections {
+			for _, m := range sec.Messages {
+				if m.By != "" {
+					out = append(out, m.By)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// toPanel is a provider's panel as reader, kind:id, sees it, its people called
+// what names says.
+func toPanel(provider string, p extension.Panel, actions map[string]wireAction, reader string, names actorNames) wirePanel {
 	out := wirePanel{Provider: provider, ID: p.ID, Title: p.Title, Sections: make([]wireSection, 0, len(p.Sections))}
 	for _, sec := range p.Sections {
 		w := wireSection{Title: sec.Title, Text: sec.Text}
@@ -103,7 +119,7 @@ func toPanel(provider string, p extension.Panel, actions map[string]wireAction, 
 		for _, m := range sec.Messages {
 			wm := wireMessage{From: m.From, Label: m.Label, Text: m.Text, At: m.At, Choices: m.Choices, Chosen: m.Chosen}
 			if m.By != "" {
-				wm.Author, wm.Own = actorName(m.By), m.By == reader
+				wm.Author, wm.Own = names.of(m.By), m.By == reader
 			}
 			w.Messages = append(w.Messages, wm)
 		}
