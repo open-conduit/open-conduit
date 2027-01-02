@@ -824,18 +824,74 @@ func TestUnknownOwnerIsRetainedNotDeleted(t *testing.T) {
 	}
 }
 
+// With retain_failed_seconds 0 a failed run's workspace goes as soon as the run
+// is over, but one the host doesn't know the owner of is still kept a day.
+func TestFailedRunIsNotKept(t *testing.T) {
+	for _, mode := range []string{"fresh", "work", "clone"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t)
+			c := cfg(map[string]any{"mode": mode, "retain_failed_seconds": 0})
+			failed, err := f.acquire(owner("w1", "x1"), c, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unknown, err := f.acquire(owner("w2", "x2"), c, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.set("x1", extension.ResourceOwnerStatus{Known: true, ExecutionDone: true, WorkDone: true})
+			f.set("x2", extension.ResourceOwnerStatus{})
+			report := f.reconcile()
+			if report.Removed != 1 || report.Retained != 1 || exists(failed.Dir) || !exists(unknown.Dir) {
+				t.Fatalf("after the runs: %+v", report)
+			}
+			if report = f.reconcile(); report.Removed != 0 || !exists(unknown.Dir) {
+				t.Fatalf("unknown owner, later: %+v", report)
+			}
+			f.advance(25 * time.Hour)
+			if report = f.reconcile(); report.Removed != 1 || exists(unknown.Dir) {
+				t.Fatalf("unknown owner, a day later: %+v", report)
+			}
+		})
+	}
+}
+
+// Not even retain_failed_seconds 0 removes a clone whose commits can't be
+// saved before someone had time to see to it.
+func TestUnsavableCloneIsKeptADayWithoutRetention(t *testing.T) {
+	f := newFixture(t)
+	r, err := f.acquire(owner("w", "x"), cfg(map[string]any{"mode": "clone", "retain_failed_seconds": 0}), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(r.Dir, ".git", "objects", "info"), "alternates", "/elsewhere\n")
+	f.set("x", extension.ResourceOwnerStatus{Known: true, ExecutionDone: true, WorkDone: true})
+	for range 2 {
+		if report := f.reconcile(); report.Removed != 0 || !exists(r.Dir) {
+			t.Fatalf("removed: %+v", report)
+		}
+	}
+	f.advance(25 * time.Hour)
+	if report := f.reconcile(); report.Removed != 1 || exists(r.Dir) {
+		t.Fatalf("a day later: %+v", report)
+	}
+}
+
 func TestConfigValidation(t *testing.T) {
 	good, err := ParseConfig([]byte(`{"checkout":"repo"}`))
 	if err != nil || good.Mode != "shared" || good.Remote != "origin" || good.RetainFailedSeconds != 86400 || good.SetupTimeoutSeconds != 1800 || good.BranchTemplate != "agent/work-{work}" ||
 		good.DiskFullPercent != 90 || good.DiskReserveBytes != 10<<30 {
 		t.Fatalf("defaults: %+v %v", good, err)
 	}
+	if c, err := ParseConfig([]byte(`{"checkout":"r","retain_failed_seconds":0}`)); err != nil || c.RetainFailedSeconds != 0 {
+		t.Errorf("retain_failed_seconds 0: %+v %v", c, err)
+	}
 	for _, bad := range []string{
 		``, `{}`, `{"checkout":"r","extra":1}`, `{"checkout":"r"} {}`, `{"checkout":"r","mode":"mirror"}`,
 		`{"checkout":"r","remote":"../x"}`, `{"checkout":"r","base_branch":"-x"}`, `{"checkout":"r","base_branch":"a..b"}`,
 		`{"checkout":"r","branch_template":"agent/{key}"}`, `{"checkout":"r","copy":["/etc/passwd"]}`, `{"checkout":"r","copy":["../x"]}`,
 		`{"checkout":"r","copy":[".git/config"]}`, `{"checkout":"r","setup_when":["a/../../b"]}`, `{"checkout":"r","retain_failed_seconds":-1}`,
-		`{"checkout":"r","disk_full_percent":-1}`, `{"checkout":"r","disk_full_percent":100.5}`, `{"checkout":"r","disk_reserve_bytes":-1}`,
+		`{"checkout":"r","disk_full_percent":-1}`, `{"checkout":"r","disk_full_percent":0}`, `{"checkout":"r","setup_timeout_seconds":0}`, `{"checkout":"r","disk_full_percent":100.5}`, `{"checkout":"r","disk_reserve_bytes":-1}`,
 	} {
 		if _, err := ParseConfig([]byte(bad)); !errors.Is(err, ErrConfig) {
 			t.Errorf("accepted %s", bad)

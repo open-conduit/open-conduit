@@ -87,7 +87,7 @@ type Config struct {
 	// DotEnv opts into the checkout's .env as the provider environment layer.
 	DotEnv bool `json:"dotenv,omitempty"`
 	// RetainFailedSeconds keeps a failed fresh run's (or failed Work's)
-	// workspace for inspection before removal (default 86400).
+	// workspace for inspection before removal (default 86400); 0 keeps none.
 	RetainFailedSeconds int64 `json:"retain_failed_seconds,omitempty"`
 	// DiskFullPercent is the share of a disk in use above which it is running
 	// out. A new work or fresh workspace is refused
@@ -122,7 +122,8 @@ var (
 // refusal is ErrConfig and an *extension.ConfigError naming every field that is
 // wrong.
 func ParseConfig(data []byte) (Config, error) {
-	var c Config
+	// Set before decoding, so a 0 below is one the config gives.
+	c := Config{SetupTimeoutSeconds: defaultSetupSeconds, RetainFailedSeconds: defaultRetainSeconds, DiskFullPercent: defaultDiskFull}
 	if err := extension.DecodeConfig(data, &c); err != nil {
 		return Config{}, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
@@ -193,29 +194,20 @@ func ParseConfig(data []byte) (Config, error) {
 	if strings.ContainsRune(c.Setup, 0) {
 		ce.Add("/setup", "invalid_string", "strings must not contain NUL")
 	}
-	if c.SetupTimeoutSeconds < 0 || c.SetupTimeoutSeconds > maxSeconds {
-		ce.Add("/setup_timeout_seconds", "out_of_range", "setup_timeout_seconds must be between 0 and 31536000")
+	if c.SetupTimeoutSeconds <= 0 || c.SetupTimeoutSeconds > maxSeconds {
+		ce.Add("/setup_timeout_seconds", "out_of_range", "setup_timeout_seconds must be between 0 and 31536000, and not 0; leave it out for the default of 1800")
 	}
 	if c.RetainFailedSeconds < 0 || c.RetainFailedSeconds > maxSeconds {
 		ce.Add("/retain_failed_seconds", "out_of_range", "retain_failed_seconds must be between 0 and 31536000")
 	}
-	if c.DiskFullPercent < 0 || c.DiskFullPercent > 100 {
-		ce.Add("/disk_full_percent", "out_of_range", "disk_full_percent must be between 0 and 100")
+	if c.DiskFullPercent <= 0 || c.DiskFullPercent > 100 {
+		ce.Add("/disk_full_percent", "out_of_range", "disk_full_percent must be between 0 and 100, and not 0; leave it out for the default of 90, or set 100 to turn the check off")
 	}
 	if err := refuse(ce); err != nil {
 		return Config{}, err
 	}
-	if c.DiskFullPercent == 0 {
-		c.DiskFullPercent = defaultDiskFull
-	}
 	if c.DiskReserveBytes == 0 {
 		c.DiskReserveBytes = defaultDiskReserve
-	}
-	if c.SetupTimeoutSeconds == 0 {
-		c.SetupTimeoutSeconds = defaultSetupSeconds
-	}
-	if c.RetainFailedSeconds == 0 {
-		c.RetainFailedSeconds = defaultRetainSeconds
 	}
 	return c, nil
 }

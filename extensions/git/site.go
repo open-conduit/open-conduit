@@ -631,7 +631,7 @@ func (p *Provider) setAsideAt(ctx context.Context, cfg Config, site extension.Si
 	}
 	left.Path = filepath.Join(p.o.StateDir, "workspaces", left.Ref)
 	left.State, left.Code = stateRetained, stateSetAside
-	left.RetainUntil = now.Add(time.Duration(left.RetainSeconds) * time.Second).UTC()
+	left.RetainUntil = now.Add(left.retention()).UTC()
 	defer p.lock(left.Ref)()
 	// Recorded first, so an answer that never came leaves it findable.
 	if err := p.save(&left); err != nil {
@@ -872,7 +872,7 @@ func (p *Provider) leaveAt(ctx context.Context, l lease, log io.Writer) {
 		logf(log, "the workspace at %s couldn't be reached and is left there, to be removed later: %s", l.Site, firstLine(err.Error()))
 	} else {
 		left.State, left.Code = stateRetained, kept
-		left.RetainUntil = now.Add(time.Duration(l.RetainSeconds) * time.Second).UTC()
+		left.RetainUntil = now.Add(l.retention()).UTC()
 		logf(log, "the workspace at %s is left there (%s) until %s", l.Site, kept, left.RetainUntil.Format(time.RFC3339))
 	}
 	if err := p.save(&left); err != nil {
