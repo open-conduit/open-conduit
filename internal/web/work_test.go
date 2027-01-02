@@ -125,7 +125,7 @@ func TestTimesAndSegments(t *testing.T) {
 	parked.ActiveMS = (40 * time.Minute).Milliseconds()
 	running := turnRun(2, "running", 4*time.Hour, 0)
 	v := newWork(client.Work{ID: "w", State: "running", CreatedAt: at0(0), UpdatedAt: at0(4 * time.Hour)}, []client.Run{running, parked}, nil, now)
-	if v.Turns[0].Number != 1 || len(v.Turns[0].Segments) != 2 {
+	if v.Turns[0].Number != 2 || v.Turns[1].Number != 3 || len(v.Turns[0].Segments) != 2 {
 		t.Fatalf("turns not ordered with segments: %+v", v.Turns)
 	}
 	if got := v.Active(now); got != 40*time.Minute+time.Hour {

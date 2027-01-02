@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -491,7 +492,7 @@ func TestListGroupsTurnsByWork(t *testing.T) {
 	if src.looks != 2 {
 		t.Fatalf("each Work is looked up once, got %d", src.looks)
 	}
-	if !strings.Contains(view, "2 work · 3 run(s)") || strings.Count(view, "open-conduit#1") != 1 || strings.Contains(view, "open-conduit/open-conduit") || !strings.Contains(view, "slack thread/C1/17") {
+	if !strings.Contains(view, "2 work · 3 turn(s)") || strings.Count(view, "open-conduit#1") != 1 || strings.Contains(view, "open-conduit/open-conduit") || !strings.Contains(view, "slack thread/C1/17") {
 		t.Fatalf("by work:\n%s", view)
 	}
 	for _, l := range strings.Split(view, "\n") {
@@ -511,6 +512,79 @@ func TestListGroupsTurnsByWork(t *testing.T) {
 	if !strings.Contains(m.View().Content, "Run r2") {
 		t.Fatalf("selection moved:\n%s", m.View().Content)
 	}
+}
+
+// TestListCountsResumedTurns: a run that waited and was resumed is two turns, as
+// `open-conduit try` and the Work's page count it, and g gives each a row (#1767).
+func TestListCountsResumedTurns(t *testing.T) {
+	r := run("r1", "completed", "task", 1, "1")
+	r.Trigger = &client.Trigger{ID: "e1", Type: "core.work.created"}
+	r.CurrentTrigger = &client.Trigger{ID: "e2", Type: "core.wait.timeout"}
+	r.Segments = []client.RunSegment{
+		{StartedAt: "2026-12-26T10:00:00Z", EndedAt: "2026-12-26T10:00:05Z", Parked: true, Artifacts: []client.Artifact{{ID: "log-1", MediaType: "text/plain"}}},
+		{StartedAt: "2026-12-26T10:00:20Z", EndedAt: "2026-12-26T10:00:27Z", WakeEventID: "e2"},
+	}
+	r.Artifacts = []client.Artifact{{ID: "log-2", MediaType: "text/plain"}}
+	// Another Work's turn, between those two.
+	between := run("r2", "completed", "other", 1, "2")
+	between.Segments = []client.RunSegment{{StartedAt: "2026-12-26T10:00:10Z", EndedAt: "2026-12-26T10:00:11Z"}}
+	var m tea.Model = New(&fakeSource{runs: []client.Run{r, between}}, time.Hour)
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
+	m, _ = m.Update(m.(Model).fetch()())
+	rows := func() (out [][]string) {
+		for _, l := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+			if strings.HasPrefix(l, "w-") {
+				out = append(out, strings.Fields(l))
+			}
+		}
+		return out
+	}
+	if view := m.View().Content; !strings.Contains(view, "2 work · 3 turn(s)") {
+		t.Fatalf("heading:\n%s", view)
+	}
+	for _, x := range rows() {
+		if want := map[string]string{"w-task": "2", "w-other": "1"}[x[0]]; x[1] != want {
+			t.Errorf("by work: %v, want %s turns", x, want)
+		}
+	}
+	for m.(Model).mustSelect(t).run.ID != "r1" {
+		m, _ = press(m, "j")
+	}
+	m, _ = press(m, "g")
+	got := rows()
+	if len(got) != 3 || got[0][0] != "w-task" || got[0][1] != "2/2" || got[0][2] != "completed" || got[1][0] != "w-other" || got[2][0] != "w-task" || got[2][1] != "1/2" || got[2][2] != "waited" {
+		t.Fatalf("every turn: %v", got)
+	}
+	for i, want := range map[int]string{0: "core.wait.timeout", 2: "core.work.created"} {
+		if !slices.Contains(got[i], want) {
+			t.Errorf("row %v lacks %s", got[i], want)
+		}
+	}
+	// g keeps to the Work's latest turn, and a refresh to the turn chosen.
+	if it := m.(Model).mustSelect(t); it.n != 2 || it.run.ID != "r1" {
+		t.Fatalf("g moved to turn %d of %s", it.n, it.run.ID)
+	}
+	m, _ = press(m, "j")
+	m, _ = press(m, "j")
+	m, _ = m.Update(m.(Model).fetch()())
+	if it := m.(Model).mustSelect(t); it.n != 1 || it.run.ID != "r1" {
+		t.Fatalf("a refresh moved to turn %d of %s", it.n, it.run.ID)
+	}
+	// Its log is that turn's, not the run's last.
+	m, cmd := press(m, "l")
+	m = drain(t, m, cmd)
+	if title := m.(Model).logTitle; title != "log-1" {
+		t.Errorf("the log of turn 1 is %q", title)
+	}
+}
+
+func (m Model) mustSelect(t *testing.T) item {
+	t.Helper()
+	it, ok := m.selected()
+	if !ok {
+		t.Fatal("no row is selected")
+	}
+	return it
 }
 
 // TestFooterStuckKeys: S and E are offered in a detail's footer only when the

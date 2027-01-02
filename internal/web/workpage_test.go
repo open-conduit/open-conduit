@@ -119,6 +119,11 @@ func TestHistoryIsOneEntryForEachStretch(t *testing.T) {
 			t.Errorf("entry %d: %+v, want %+v", i, g, x)
 		}
 	}
+	// A turn is a stretch of an agent working, as in the TUI and try: the first
+	// run had four, so the second is the Work's fifth.
+	if w.TurnCount() != 5 || w.Disp.Detail != "Turn 5" || d.Events[0].Turn != 1 || d.Events[1].Turn != 2 {
+		t.Errorf("%d turns, %q, events %+v", w.TurnCount(), w.Disp.Detail, d.Events)
+	}
 	if d.Runs[4].B != 0 || d.Runs[4].Turn != 2 || d.Runs[3].Segment != 4 {
 		t.Errorf("entries: %+v", d.Runs[3:])
 	}

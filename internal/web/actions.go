@@ -514,8 +514,8 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.src.CancelExecution(ctx, run.ID, run.Revision, formReason(r, reason), s.opts.NewKey())
-	rc := receipt{Summary: "Cancel turn " + itoa(int(run.Attempt)), Call: "POST /v1/executions/" + shortPath(run.ID) + "/cancel", Event: res.EventID, WorkID: run.WorkID, Work: "turn " + itoa(int(run.Attempt))}
-	s.record(w, r, "Cancelled turn "+itoa(int(run.Attempt))+". It is not retried automatically; run it again when you are ready.", rc, err)
+	rc := receipt{Summary: "Cancel turn", Call: "POST /v1/executions/" + shortPath(run.ID) + "/cancel", Event: res.EventID, WorkID: run.WorkID, Work: "run " + itoa(int(run.Attempt))}
+	s.record(w, r, "Cancelled the turn. It is not retried automatically; run it again when you are ready.", rc, err)
 }
 
 // eventControl skips an Event routing is stuck on, or routes one again

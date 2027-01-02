@@ -272,7 +272,7 @@ test("a Work's page leads with what was asked, what came of it and what is next"
     "Checks failed on PR #221: test",
     "Tom asked for changes to PR #221",
     "Send a message",
-    "Agents ran 1h 29m of 14h, in 3 runs.",
+    "Agents ran 1h 29m of 14h, in 3 turns.",
   ];
   let at = -1;
   for (const want of order) {
@@ -309,7 +309,7 @@ test("an answer in Slack leads, and a failure on the way says it didn't matter",
     "The agent ran for 20s and failed.",
     "The container was unavailable",
     "It was tried again 2 minutes later, and that run finished.",
-    "Agents ran 1m of 11 days, in 2 runs.",
+    "Agents ran 1m of 11 days, in 2 turns.",
   );
   assert.ok(seen.indexOf("Pick CSV") < seen.indexOf("What happens next"));
   assert.ok(!seen.includes("Tried again after"));

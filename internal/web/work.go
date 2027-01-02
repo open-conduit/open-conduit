@@ -48,9 +48,12 @@ type workView struct {
 	Updated time.Time
 }
 
-// turnInfo is one turn (an execution attempt) with its times.
+// turnInfo is one run (an execution attempt) with its times. It is one turn, or
+// several when it waited and was resumed: one for each of its segments.
 type turnInfo struct {
 	client.Run
+	// Number is its latest turn's among the Work's, which a page shows.
+	// Attempt is what names the run itself, in a link say.
 	Number   int
 	Segments []span
 }
@@ -99,7 +102,7 @@ func sourceFamily(s string) string {
 // newTurn builds a turn's spans from its segments, or from its start and
 // finish when the run predates segments.
 func newTurn(r client.Run) turnInfo {
-	t := turnInfo{Run: r, Number: int(r.Attempt)}
+	t := turnInfo{Run: r, Number: runview.TurnCount(r)}
 	for _, s := range r.Segments {
 		t.Segments = append(t.Segments, span{parseTime(s.StartedAt), parseTime(s.EndedAt)})
 	}
@@ -171,8 +174,11 @@ func newWork(w client.Work, runs []client.Run, wait *client.Wait, now time.Time)
 		v.Source = sourceFamily(w.Kind)
 	}
 	sort.SliceStable(runs, func(i, j int) bool { return runs[i].Attempt < runs[j].Attempt })
-	for _, r := range runs {
-		v.Turns = append(v.Turns, newTurn(r))
+	numbers := runview.LatestTurns(runs)
+	for i, r := range runs {
+		t := newTurn(r)
+		t.Number = numbers[i]
+		v.Turns = append(v.Turns, t)
 	}
 	if last := v.Last(); last != nil {
 		v.Binding, v.Executor = last.ExecutorBinding, last.Executor
@@ -190,6 +196,14 @@ func (v *workView) Last() *turnInfo {
 		return nil
 	}
 	return &v.Turns[len(v.Turns)-1]
+}
+
+// TurnCount is how many turns the Work has had.
+func (v workView) TurnCount() int {
+	if last := v.Last(); last != nil {
+		return last.Number
+	}
+	return 0
 }
 
 // Open says whether the Work has not closed.
@@ -275,7 +289,7 @@ func dispositionOf(v workView, now time.Time) disposition {
 		// one after a run that never started, for want of a runner or a secret,
 		// which is tried again.
 		if last.State == "cancelled" && last.InterruptEventID == "" && !last.NotStarted() {
-			return disposition{Group: "attention", Kind: "repair", Label: "Run cancelled", Detail: "An operator cancelled run " + itoa(last.Number) + ". Run it again, or cancel the Work.", Since: parseTime(last.FinishedAt)}
+			return disposition{Group: "attention", Kind: "repair", Label: "Run cancelled", Detail: "An operator cancelled turn " + itoa(last.Number) + ". Run it again, or cancel the Work.", Since: parseTime(last.FinishedAt)}
 		}
 	}
 	if d, ok := v.leftWithPerson(); ok {

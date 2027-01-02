@@ -131,7 +131,7 @@ func lifeOf(v workView, now time.Time) lifeView {
 	}
 	for _, t := range v.Turns {
 		for i, s := range t.Segments {
-			l.Spans = append(l.Spans, lifeSpan{Turn: t.Number, Segment: i + 1, A: millis(s.Start), B: millis(s.End), Tone: toneOf(t.Run)})
+			l.Spans = append(l.Spans, lifeSpan{Turn: int(t.Attempt), Segment: i + 1, A: millis(s.Start), B: millis(s.End), Tone: toneOf(t.Run)})
 		}
 	}
 	return l
@@ -238,7 +238,7 @@ func (s *Server) rows(ctx context.Context, r *http.Request, scopes []client.Scop
 func (m rowMaker) row(w workView) workRow {
 	r := workRow{ID: w.ID, Title: w.Title, Ref: w.Ref, Scope: w.ScopeID, ScopeName: m.scope(w.ScopeID), Group: w.Disp.Group, Kind: w.Disp.Kind, Label: w.Disp.Label, Line: m.line(w), Since: millis(w.Disp.Since), Life: lifeOf(w, m.now), Holdable: holdable(w), Held: w.Hold != nil}
 	if n := len(w.Turns); n > 0 {
-		r.Asked = strconv.Itoa(w.Turns[n-1].Number) + "." + strconv.Itoa(len(w.Turns[n-1].Segments))
+		r.Asked = strconv.Itoa(int(w.Turns[n-1].Attempt)) + "." + strconv.Itoa(len(w.Turns[n-1].Segments))
 	}
 	if r.Ref == "" {
 		r.Ref = m.sources.beside(r.ScopeName, w)
@@ -300,7 +300,7 @@ func wakeType(t turnInfo) string {
 		return t.CurrentTrigger.Type
 	case t.Trigger != nil && t.Trigger.Type != "":
 		return t.Trigger.Type
-	case t.Number > 1:
+	case t.Attempt > 1:
 		return "core.retry.due"
 	}
 	return ""
@@ -514,7 +514,7 @@ func (m rowMaker) needs(d attentionData) *needsView {
 		t := lastFailed(w)
 		it := repairItem{workRow: m.row(w), Failure: failureOf(t), History: workHref(w.ID, 0)}
 		if t != nil {
-			it.History = workHref(w.ID, t.Number)
+			it.History = workHref(w.ID, int(t.Attempt))
 		}
 		v.Repairs = append(v.Repairs, it)
 	}

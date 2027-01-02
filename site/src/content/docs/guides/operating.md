@@ -9,14 +9,14 @@ description: Use the terminal UI, the web view and the command line to watch, cl
 open-conduit tui
 ```
 
-The TUI lists one row per issue or thread, with its latest turn and how many turns it has had. `g` lists every turn, and `enter` shows one with all of its Work's turns.
+The TUI lists one row per issue or thread, with its latest turn and how many turns it has had. A turn is one stretch of an agent working, so Work that waited and carried on has had two. `g` lists every turn, and `enter` shows a turn's run with all of its Work's attempts.
 
 <!-- generated: tui keys (go test ./integration -run TestDocsTUIKeys -update-docs) -->
 
 | Key | Does |
 | --- | --- |
 | `↑/↓` | move in the list; in a detail or log, scroll (`pgup` and `pgdn` scroll a page) |
-| `enter` | show a run with the agent's answer and all of its Work's turns |
+| `enter` | show a run with the agent's answer and all of its Work's attempts |
 | `g` | switch between one row per issue or thread and one row per turn |
 | `l` | the run's log |
 | `t` | the agent's transcript; in a log, the run's next output |

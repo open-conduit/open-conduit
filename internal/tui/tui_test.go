@@ -86,13 +86,13 @@ func TestModelFilterDetailLogAndErrors(t *testing.T) {
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 20})
 	m = exec(t, m, m.(Model).fetch())
 	view := m.View().Content
-	if !strings.Contains(view, "3 run(s)") || strings.Index(view, "t.chat") > strings.Index(view, "t.job") {
+	if !strings.Contains(view, "3 turn(s)") || strings.Index(view, "t.chat") > strings.Index(view, "t.job") {
 		t.Fatalf("newest first list:\n%s", view)
 	}
 	// f cycles to the running filter and refetches with it.
 	m, cmd := m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
 	m = exec(t, m, cmd)
-	if q := src.queries[len(src.queries)-1]; q.Get("state") != "running" || !strings.Contains(m.View().Content, "1 run(s)") {
+	if q := src.queries[len(src.queries)-1]; q.Get("state") != "running" || !strings.Contains(m.View().Content, "1 turn(s)") {
 		t.Fatalf("filter query %v", q)
 	}
 	for range Filters[1:] {

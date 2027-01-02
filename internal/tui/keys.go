@@ -27,7 +27,7 @@ type Key struct {
 // Keys is every key the view offers, in footer order.
 var Keys = []Key{
 	{Key: "↑/↓", Does: "move in the list; in a detail or log, scroll (`pgup` and `pgdn` scroll a page)"},
-	{Key: "enter", List: "detail", Does: "show a run with the agent's answer and all of its Work's turns", where: inList},
+	{Key: "enter", List: "detail", Does: "show a run with the agent's answer and all of its Work's attempts", where: inList},
 	{Key: "g", List: "every turn", Does: "switch between one row per issue or thread and one row per turn", where: inList},
 	{Key: "l", List: "log", Detail: "log", Does: "the run's log", where: inList | inDetail},
 	{Key: "t", List: "transcript", Detail: "transcript", Does: "the agent's transcript; in a log, the run's next output", where: inList | inDetail},
