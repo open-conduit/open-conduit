@@ -60,6 +60,9 @@ type Client struct {
 
 	mu       sync.Mutex
 	statuses map[string]rawStatus // by id
+	// notThere is when leadsHere last found that a name doesn't lead to a
+	// status.
+	notThere map[string]time.Time
 }
 
 var _ tracker.Service = (*Client)(nil)
@@ -486,23 +489,27 @@ func (c *Client) LeftOut(ctx context.Context, i tracker.Issue) (string, error) {
 	var page struct {
 		Issues []json.RawMessage `json:"issues"`
 	}
-	path := "rest/api/2/search/jql"
 	if id, err := strconv.ParseInt(i.ID, 10, 64); err == nil {
 		body["reconcileIssues"] = []int64{id}
 	}
-	err := c.do(ctx, http.MethodPost, path, body, &page)
-	if errors.Is(err, tracker.ErrNotFound) {
-		// No enhanced search (Data Center), as for ListIssues.
-		delete(body, "reconcileIssues")
-		err = c.do(ctx, http.MethodPost, "rest/api/2/search", body, &page)
-	}
-	if err != nil {
+	if err := c.search(ctx, body, &page); err != nil {
 		return "", err
 	}
 	if len(page.Issues) == 0 {
 		return "jql", nil
 	}
 	return "", nil
+}
+
+// search reads a search's first page, from the classic search when the site
+// has no enhanced one (Data Center), as ListIssues does.
+func (c *Client) search(ctx context.Context, body map[string]any, page any) error {
+	err := c.do(ctx, http.MethodPost, "rest/api/2/search/jql", body, page)
+	if errors.Is(err, tracker.ErrNotFound) {
+		delete(body, "reconcileIssues")
+		err = c.do(ctx, http.MethodPost, "rest/api/2/search", body, page)
+	}
+	return err
 }
 
 // siteStatuses are the site's statuses by id, read once.
@@ -754,34 +761,46 @@ func (c *Client) EditLabels(ctx context.Context, key string, add, remove []strin
 // ErrNoTransition means the issue's workflow offers no transition to the status.
 var ErrNoTransition = fmt.Errorf("jira: no transition to that status from here: %w", tracker.ErrNoStatus)
 
+type rawTransition struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	To   struct {
+		Name string `json:"name"`
+	} `json:"to"`
+}
+
+func transitionsPath(key string) string {
+	return "rest/api/2/issue/" + url.PathEscape(key) + "/transitions"
+}
+
+// transitions are the moves Jira offers an issue from the status it is in.
+func (c *Client) transitions(ctx context.Context, key string) ([]rawTransition, error) {
+	var res struct {
+		Transitions []rawTransition `json:"transitions"`
+	}
+	err := c.do(ctx, http.MethodGet, transitionsPath(key), nil, &res)
+	return res.Transitions, err
+}
+
 // Transition moves the issue to the named status (by the transition's target
 // status first, else by the transition's own name).
 func (c *Client) Transition(ctx context.Context, key, status string, record func(string) error) error {
 	if status == "" || c.dryRun {
 		return nil
 	}
-	var res struct {
-		Transitions []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-			To   struct {
-				Name string `json:"name"`
-			} `json:"to"`
-		} `json:"transitions"`
-	}
-	path := "rest/api/2/issue/" + url.PathEscape(key) + "/transitions"
-	if err := c.do(ctx, http.MethodGet, path, nil, &res); err != nil {
+	offered, err := c.transitions(ctx, key)
+	if err != nil {
 		return err
 	}
 	id, lands := "", ""
-	for _, tr := range res.Transitions {
+	for _, tr := range offered {
 		if strings.EqualFold(tr.To.Name, status) {
 			id, lands = tr.ID, tr.To.Name
 			break
 		}
 	}
 	if id == "" {
-		for _, tr := range res.Transitions {
+		for _, tr := range offered {
 			if strings.EqualFold(tr.Name, status) {
 				id, lands = tr.ID, tr.To.Name
 				break
@@ -789,12 +808,96 @@ func (c *Client) Transition(ctx context.Context, key, status string, record func
 		}
 	}
 	if id == "" {
+		here, err := c.leadsHere(ctx, key, status)
+		if err != nil {
+			return err
+		}
+		if here {
+			return tracker.ErrThere
+		}
 		return ErrNoTransition
 	}
 	if err := record(lands); err != nil {
 		return err
 	}
-	return c.do(ctx, http.MethodPost, path, map[string]any{"transition": map[string]string{"id": id}}, nil)
+	return c.do(ctx, http.MethodPost, transitionsPath(key), map[string]any{"transition": map[string]string{"id": id}}, nil)
+}
+
+// askAgain is how long leadsHere keeps the answer that a name doesn't lead to
+// a status: a move that fails is tried again every few seconds.
+const askAgain = 15 * time.Minute
+
+// leadsHere reports whether name is a transition that leads to the status the
+// issue is already in. Jira lists only the transitions out of an issue's
+// current status, and only an administrator can read a workflow, so it asks
+// what is offered to issues of the same project and type (which share a
+// workflow), one in each other status.
+func (c *Client) leadsHere(ctx context.Context, key, name string) (bool, error) {
+	type named struct {
+		ID   string `json:"id"`
+		Key  string `json:"key"`
+		Name string `json:"name"`
+	}
+	type placed struct {
+		Key    string `json:"key"`
+		Fields struct {
+			Project   named `json:"project"`
+			IssueType named `json:"issuetype"`
+			Status    named `json:"status"`
+		} `json:"fields"`
+	}
+	var issue placed
+	if err := c.do(ctx, http.MethodGet, "rest/api/2/issue/"+url.PathEscape(key)+"?fields=project,issuetype,status", nil, &issue); err != nil {
+		return false, err
+	}
+	project, kind, status := issue.Fields.Project.Key, issue.Fields.IssueType.ID, issue.Fields.Status
+	if project == "" || kind == "" || status.ID == "" {
+		return false, nil
+	}
+	memo := strings.Join([]string{project, kind, status.ID, strings.ToLower(name)}, "\x00")
+	c.mu.Lock()
+	asked, known := c.notThere[memo]
+	c.mu.Unlock()
+	if known && c.now().Sub(asked) < askAgain {
+		return false, nil
+	}
+	tried := []string{status.ID}
+	for more := true; more; {
+		var page struct {
+			Issues []placed `json:"issues"`
+		}
+		jql := fmt.Sprintf("project = %q AND issuetype = %s AND status not in (%s) ORDER BY updated DESC", project, kind, strings.Join(tried, ", "))
+		if err := c.search(ctx, map[string]any{"jql": jql, "fields": []string{"status"}, "maxResults": c.pageSize}, &page); err != nil {
+			return false, err
+		}
+		more = false
+		for _, other := range page.Issues {
+			from := other.Fields.Status.ID
+			if from == "" || slices.Contains(tried, from) {
+				continue
+			}
+			tried, more = append(tried, from), true
+			offered, err := c.transitions(ctx, other.Key)
+			if errors.Is(err, tracker.ErrNotFound) {
+				continue // deleted since
+			}
+			if err != nil {
+				return false, err
+			}
+			for _, tr := range offered {
+				if strings.EqualFold(tr.Name, name) && strings.EqualFold(tr.To.Name, status.Name) {
+					return true, nil
+				}
+			}
+		}
+	}
+	c.mu.Lock()
+	if c.notThere == nil {
+		c.notThere = map[string]time.Time{}
+	}
+	c.notThere[memo] = c.now()
+	c.mu.Unlock()
+	return false, nil
 }
 
 // ---- webhooks -----------------------------------------------------------------
