@@ -153,6 +153,8 @@ func Build(o Options) *sdk.Extension {
 	ext.Check(Name, st.check)
 	ext.Check(Name+"-roles", st.checkRoles, sdk.Deep())
 	ext.Check(Name+"-models", st.checkModels, sdk.Deep())
+	ext.Manifest.Provides.Checks = append(ext.Manifest.Provides.Checks, protocol.CheckDecl{Name: Name + "-config", Config: true})
+	ext.CheckRuns = map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){Name + "-config": configCheck(reviewConfig)}
 	ext.Validate = func(_ context.Context, p protocol.ValidateParams) error {
 		switch p.Kind {
 		case protocol.ValidateConnection:
