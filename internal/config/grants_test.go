@@ -193,3 +193,25 @@ func TestGrantWarningsOfferTheToolset(t *testing.T) {
 		}
 	}
 }
+
+// Leaving operations out grants none, which the config's author is told, with
+// what a binding that replaces a parent's lacks of it. An empty list is meant.
+func TestGrantWarningsNameABindingWithoutOperations(t *testing.T) {
+	reg := toolsetRegistry(2)
+	doc := func(childBinding string) []byte {
+		return []byte(`{"version":1,"settings":{},"connections":[],"scopes":[
+			{"id":"web","name":"web","authorization":{"connections":[],"operations":["tracker.view"],"read_scopes":[]},
+			 "bindings":[{"name":"agent","executor":"agent","operations":["tracker.view"]}]},
+			{"id":"site","name":"site","parent":"web","bindings":[` + childBinding + `]},
+			{"id":"plain","name":"plain","parent":"web"}]}`)
+	}
+	for binding, want := range map[string]string{
+		`{"name":"agent","executor":"agent"}`:                 "scope site binding agent: it leaves operations out, so its agent may call none of the scope's. List what it may call, or write [] if that is meant. It replaces the binding of that name in scope web whole, and lacks its operations",
+		`{"name":"other","executor":"agent"}`:                 "scope site binding other: it leaves operations out, so its agent may call none of the scope's. List what it may call, or write [] if that is meant",
+		`{"name":"agent","executor":"agent","operations":[]}`: "",
+	} {
+		if got := strings.Join(GrantWarnings(mustValidate(t, doc(binding), reg), reg), "\n"); got != want {
+			t.Errorf("%s:\n%s\nwant\n%s", binding, got, want)
+		}
+	}
+}

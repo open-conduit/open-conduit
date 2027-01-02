@@ -201,11 +201,13 @@ Granting the toolset rather than a copied list means that an upgrade which adds 
 The [operations reference](../../reference/operations/#toolsets) lists the bundled ones.
 
 A playbook declares the operations it relies on.
-`config check`, `config validate`, `config apply` and doctor's `grants` check warn, without failing the configuration, about two gaps:
+`config check`, `config validate`, `config apply` and doctor's `grants` check warn, without failing the configuration, about three gaps:
 
 - A binding whose playbook uses operations that the binding or its Scope doesn't grant.
 - A list that names a toolset's earlier operations one by one, and so lacks what the toolset has gained.
   The warning gives the `open-conduit config set` command that grants the toolset.
+- A binding that leaves `operations` out, so its agent may call nothing its Scope grants.
+  An empty list says that is meant.
 
 ## Configuration and secrets
 

@@ -562,7 +562,7 @@
             "pattern": "^!?@?[a-z][a-z0-9_.-]*$"
           },
           "uniqueItems": true,
-          "description": "Toolbelt operations executions in this scope may call (see the operations reference): an operation, a toolset an extension publishes as `@<name>` (every operation it has in the running release), or either denied with a leading `!`. A binding's operations narrow it."
+          "description": "Toolbelt operations executions in this scope may call (see the operations reference): an operation, a toolset an extension publishes as `@<name>` (every operation it has in the running release), or either denied with a leading `!`. A binding may call only what its own operations list too."
         },
         "read_scopes": {
           "type": "array",
@@ -737,7 +737,7 @@
                 "pattern": "^!?@?[a-z][a-z0-9_.-]*$"
               },
               "uniqueItems": true,
-              "description": "Narrows the scope's authorization.operations for this binding: operations, toolsets as `@<name>` and denials with a leading `!`, as there. A toolset is narrowed to what the scope grants."
+              "description": "What the binding's runs may call, out of the scope's authorization.operations. Left out, they may call none. It lists operations, toolsets as `@<name>` and denials with a leading `!`, as there. A toolset is narrowed to what the scope grants."
             },
             "work_kinds": {
               "type": "array",

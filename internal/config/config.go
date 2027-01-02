@@ -505,6 +505,9 @@ type Binding struct {
 	// validated. They are never parsed from config.
 	Playbook           string
 	PlaybookOperations []string
+	// operationsUnset says the document leaves operations out, which grants none,
+	// rather than writing an empty list. A stored generation always writes one.
+	operationsUnset bool
 }
 
 // domainGrants are the binding's grants as domain.BindingGrant.
@@ -1362,7 +1365,7 @@ func (c *checker) binding(n *node, path string) BindingEntry {
 			b.Requires.Toolbelt, _ = c.enum(t, p+"/toolbelt", "none", "cli", "mcp", "sdk")
 		}
 	}
-	b.Operations = c.list(n.field("operations"), path+"/operations", grantPattern)
+	b.Operations, b.operationsUnset = c.list(n.field("operations"), path+"/operations", grantPattern), n.field("operations") == nil
 	b.SecretNames = c.list(n.field("secret_names"), path+"/secret_names", idPattern)
 	if k := n.field("work_kinds"); k != nil {
 		b.WorkKinds = c.list(k, path+"/work_kinds", kindPattern)

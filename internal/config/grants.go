@@ -58,7 +58,9 @@ func (s *Snapshot) Declared(scope domain.ID, binding, operation string) bool {
 //   - an operations list that names a toolset's operations as of an
 //     earlier version instead of the toolset, so it lacks the ones the
 //     toolset has gained since; the warning gives the config set command
-//     that adopts the toolset.
+//     that adopts the toolset;
+//   - a binding in a config file that leaves operations out, so its agent
+//     has none (unsetOperations).
 //
 // Disabled scopes are left out.
 func GrantWarnings(s *Snapshot, reg Registry) []string {
@@ -72,6 +74,10 @@ func GrantWarnings(s *Snapshot, reg Registry) []string {
 			continue
 		}
 		for _, b := range sc.Bindings {
+			if w := unsetOperations(s, reg, sc, b); w != "" {
+				out = append(out, w)
+				continue
+			}
 			playbook, declared := b.Playbook, b.PlaybookOperations
 			var scope, binding []string
 			for _, op := range declared {
@@ -93,6 +99,42 @@ func GrantWarnings(s *Snapshot, reg Registry) []string {
 		}
 	}
 	return append(out, toolsetWarnings(s, reg)...)
+}
+
+// unsetOperations warns of a binding that leaves operations out where the scope
+// grants some: leaving them out grants none, and a binding that replaces a
+// parent's takes nothing of it. An empty list says that is meant.
+func unsetOperations(s *Snapshot, reg Registry, sc *EffectiveScope, b Binding) string {
+	e := reg.Executors[b.Executor]
+	if !b.operationsUnset || e == nil || len(sc.Authorization.Operations) == 0 || sc.Inherited(KindBinding, b.Name) {
+		return ""
+	}
+	if belt := e.Capabilities().Toolbelt; belt == "" || belt == "none" || slices.ContainsFunc(b.Grants, func(g Grant) bool { return len(g.Operations) > 0 }) {
+		return ""
+	}
+	w := fmt.Sprintf("scope %s binding %s: it leaves operations out, so its agent may call none of the scope's. List what it may call, or write [] if that is meant", sc.ID, b.Name)
+	parent := s.Scopes[sc.ParentID]
+	if parent == nil {
+		return w
+	}
+	was, ok := parent.Binding(b.Name)
+	if !ok {
+		return w
+	}
+	var lost []string
+	for _, l := range []struct {
+		name string
+		gone bool
+	}{{"operations", len(was.Operations) > 0}, {"connection", was.Connection != "" && b.Connection == ""}, {"resource", was.Resource != nil && b.Resource == nil},
+		{"sandbox", was.Sandbox != nil && b.Sandbox == nil && b.Container == nil}, {"container", was.Container != nil && b.Container == nil && b.Sandbox == nil}} {
+		if l.gone {
+			lost = append(lost, l.name)
+		}
+	}
+	if len(lost) == 0 {
+		return w
+	}
+	return w + fmt.Sprintf(". It replaces the binding of that name in scope %s whole, and lacks its %s", parent.ID, strings.Join(lost, ", "))
 }
 
 // toolsetWarnings finds the operations lists, as written, that name an
