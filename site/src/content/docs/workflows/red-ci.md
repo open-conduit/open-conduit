@@ -13,7 +13,7 @@ It is built from three pieces you may already have:
 
 ## What you need
 
-- **Webhooks.** The job runs on GitHub's `check_suite` deliveries, so the daemon needs its webhook listener (or tunnel). The webhook Open Conduit manages already subscribes to check suites. Run reconcile-only and the job never runs.
+- **Webhooks.** The job runs on GitHub's `check_suite` deliveries, so the daemon needs its webhook listener and an address GitHub can reach it at: `settings.webhooks` in the example, with your own `public_url` or a `tunnel`. The webhook Open Conduit manages already subscribes to check suites. Run reconcile-only and the job never runs.
 - **A GitHub scope for the repository**, as in [GitHub engineering](../github/).
 
 ## Example config
@@ -23,7 +23,7 @@ The `red-main` job runs when a check suite on `main` completes with `failure` or
 ```json
 {
   "version": 1,
-  "settings": {},
+  "settings": {"webhooks": {"addr": "127.0.0.1:8787", "public_url": "https://hooks.example.com"}},
   "connections": [
     {"id": "github", "type": "github", "config": {}, "secret_refs": {"token": "cmd:gh auth token"}}
   ],

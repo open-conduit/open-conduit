@@ -728,10 +728,10 @@ func (x *Extension) job(_ context.Context, scope domain.ID, name string) (domain
 	return domain.CorrelationKey{}, nil, false
 }
 
-// Checks: each entry's jobs and their next timed slot, and (with secrets)
-// each webhook job's full signed URL.
+// Checks: each entry's jobs and their next timed slot, (with secrets) each
+// webhook job's full signed URL, and what the configuration says and can't do.
 func (x *Extension) Checks() []inproc.Check {
-	return []inproc.Check{{Run: x.check}, {Deep: true, Run: x.webhookCheck}}
+	return []inproc.Check{{Run: x.check}, {Deep: true, Run: x.webhookCheck}, inproc.ConfigCheck(reviewConfig)}
 }
 
 // check reports each entry's jobs and their next timed slot. It makes no
