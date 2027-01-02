@@ -3,12 +3,14 @@ package introspection
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/protocol"
 )
 
 func scope(id domain.ID, enabled bool, types ...string) domain.Scope {
@@ -191,5 +193,41 @@ func TestOperationGuidance(t *testing.T) {
 		if got := op.Guidance != ""; got != want || len(op.Guidance) > extension.MaxGuidance || want && !strings.Contains(op.Guidance, "`"+op.Name+"`") {
 			t.Errorf("%s guidance %q", op.Name, op.Guidance)
 		}
+	}
+}
+
+// A scope's entries count as one: each setting of a later entry takes effect,
+// over an earlier entry's where a scope has only one, whether they are read
+// from configure or from the stored scope. An invalid entry takes nothing away.
+func TestSeveralEntriesCountAsOne(t *testing.T) {
+	entries := []string{
+		`{"notes":["team.notes"],"sweep":{"cron":"1 1 * * *"},"triage":{"cron":"2 2 * * *"},"host_watch":{"load":2}}`,
+		`{"sweep":{"cron":"nonsense"}}`,
+		`{"notes":["other.notes"],"sweep":{"cron":"3 3 * * *"},"telemetry":true}`,
+	}
+	var sent []protocol.ConfigEntry
+	var exts []map[string]any
+	for i, e := range entries {
+		name := string(rune('a' + i))
+		sent = append(sent, protocol.ConfigEntry{ScopeID: "eng", Type: Type, Name: name, Config: json.RawMessage(e)})
+		exts = append(exts, map[string]any{"name": name, "type": Type, "config": json.RawMessage(e)})
+	}
+	meta, err := json.Marshal(map[string]any{"enabled": true, "extensions": exts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, ok := scopeEntry(domain.Scope{ID: "eng", Config: domain.Payload{Schema: "core.config.scope.v1", Data: meta}})
+	if !ok {
+		t.Fatal("no entry")
+	}
+	configured := byScope(sent)
+	if len(configured) != 1 || !reflect.DeepEqual(configured["eng"], stored) {
+		t.Fatalf("configured %+v, stored %+v", configured, stored)
+	}
+	if stored.Sweep == nil || stored.Sweep.Cron != "3 3 * * *" || stored.Triage == nil || stored.Triage.Cron != "2 2 * * *" || stored.HostWatch == nil || !stored.Telemetry {
+		t.Fatalf("merged: %+v", stored)
+	}
+	if got := strings.Join(stored.NoteNamespaces(), ","); got != NotesNamespace+",team.notes,other.notes" {
+		t.Fatalf("notes %s", got)
 	}
 }

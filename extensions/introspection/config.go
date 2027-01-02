@@ -29,6 +29,26 @@ type Config struct {
 	Telemetry bool `json:"telemetry,omitempty"`
 }
 
+// over is c with a later entry of the same scope laid over it. A scope has one
+// of each scheduled run and one host watch, so the later entry's stands where
+// both have one: entries come root to leaf, so a child scope's own wins over
+// what it inherits, as its binding of an inherited name does. Notes add up,
+// and telemetry is on if either turns it on.
+func (c Config) over(later Config) Config {
+	c.Notes = slices.Concat(c.Notes, later.Notes)
+	if later.Sweep != nil {
+		c.Sweep = later.Sweep
+	}
+	if later.Triage != nil {
+		c.Triage = later.Triage
+	}
+	if later.HostWatch != nil {
+		c.HostWatch = later.HostWatch
+	}
+	c.Telemetry = c.Telemetry || later.Telemetry
+	return c
+}
+
 // Land modes: how a sweep or triage lands its commit.
 const (
 	LandPush = "push"
@@ -194,7 +214,7 @@ func ValidateExtension(config json.RawMessage, secretNames []string) error {
 	return err
 }
 
-// scopeEntry is the effective `introspection` entry of a scope
+// scopeEntry is the effective `introspection` entries of a scope as one
 // (core.config.scope.v1 metadata): ok only when the scope is enabled and has
 // one.
 func scopeEntry(scope domain.Scope) (Config, bool) {
@@ -202,8 +222,9 @@ func scopeEntry(scope domain.Scope) (Config, bool) {
 	return c, ok && enabled
 }
 
-// storedEntry is a stored scope's `introspection` entry, if it has one, and
-// whether the scope is enabled. An invalid entry reads as an empty config.
+// storedEntry is a stored scope's `introspection` entries as one config
+// (Config.over), if it has any, and whether the scope is enabled. An invalid
+// entry reads as an empty config.
 func storedEntry(scope domain.Scope) (Config, bool, bool) {
 	var meta struct {
 		Enabled    bool `json:"enabled"`
@@ -215,16 +236,23 @@ func storedEntry(scope domain.Scope) (Config, bool, bool) {
 	if len(scope.Config.Data) == 0 || json.Unmarshal(scope.Config.Data, &meta) != nil {
 		return Config{}, false, false
 	}
+	var out Config
+	found := false
 	for _, x := range meta.Extensions {
 		if x.Type == Type {
-			c, err := ParseConfig(x.Config)
-			if err != nil {
-				return Config{}, meta.Enabled, true
-			}
-			return c, meta.Enabled, true
+			out, found = out.over(entryConfig(x.Config)), true
 		}
 	}
-	return Config{}, meta.Enabled, false
+	return out, meta.Enabled, found
+}
+
+// entryConfig is one entry's config, empty when it is invalid.
+func entryConfig(raw json.RawMessage) Config {
+	c, err := ParseConfig(raw)
+	if err != nil {
+		return Config{}
+	}
+	return c
 }
 
 // Enabled reports whether the effective scope (core.config.scope.v1
