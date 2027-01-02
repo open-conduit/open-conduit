@@ -412,8 +412,8 @@ func TestIdleComposedTasksMakeNoCalls(t *testing.T) {
 			}}
 		}
 	}
-	if len(tasks) != 9 {
-		t.Fatalf("composed %d tasks, want GitHub's 4, Slack's 2 and schedule's 3", len(tasks))
+	if len(tasks) != 10 {
+		t.Fatalf("composed %d tasks, want GitHub's 5, Slack's 2 and schedule's 3", len(tasks))
 	}
 	// Settle: the first runs take their baselines.
 	for range 3 {
