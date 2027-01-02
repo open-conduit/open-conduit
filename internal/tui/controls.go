@@ -80,6 +80,8 @@ func (a *attachCmd) Run() error {
 }
 
 type workMsg struct {
+	// id is the Work asked for, which work lacks when reading it failed.
+	id      string
 	work    client.Work
 	waits   []client.Wait
 	stuck   []client.Event
@@ -126,25 +128,25 @@ func (m Model) fetchWork(id string) tea.Cmd {
 		defer cancel()
 		w, err := ctl.Work(ctx, id)
 		if err != nil {
-			return workMsg{err: err}
+			return workMsg{id: id, err: err}
 		}
 		page, err := ctl.Waits(ctx, url.Values{"work_id": {id}, "limit": {"200"}})
 		if err != nil {
-			return workMsg{work: w, err: err}
+			return workMsg{id: id, work: w, err: err}
 		}
 		events, err := ctl.EventsWithRoutes(ctx, url.Values{"work_id": {id}, "limit": {"200"}})
 		if err != nil {
-			return workMsg{work: w, waits: page.Items, err: err}
+			return workMsg{id: id, work: w, waits: page.Items, err: err}
 		}
 		stuck := stuckEvents(events.Items)
 		t := client.ActionTarget{WorkID: id}
 		panels, err := ctl.Panels(ctx, t)
 		var e *client.Error
 		if err != nil && !(errors.As(err, &e) && e.Status == 404 && e.Code == "not_found") {
-			return workMsg{work: w, waits: page.Items, stuck: stuck, err: err}
+			return workMsg{id: id, work: w, waits: page.Items, stuck: stuck, err: err}
 		}
 		actions, err := ctl.Actions(ctx, t)
-		return workMsg{work: w, waits: page.Items, stuck: stuck, actions: actions, panels: panels, err: err}
+		return workMsg{id: id, work: w, waits: page.Items, stuck: stuck, actions: actions, panels: panels, err: err}
 	}
 }
 

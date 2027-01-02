@@ -77,11 +77,16 @@ type Model struct {
 	cursor   int
 	filter   int
 	mode     mode
+	// detail is the run whose detail is open, also while its log is shown
+	// over it. opening is the run enter asked for, until its detail is read.
 	detail   *client.Run
+	opening  *client.Run
 	attempts []client.Run
-	log      []string
-	logTitle string
-	offset   int
+	// refreshing means a tick's read of the open detail is still to come.
+	refreshing bool
+	log        []string
+	logTitle   string
+	offset     int
 	// scroll is how far a detail is scrolled from where it opens.
 	scroll int
 	width  int
@@ -135,9 +140,18 @@ type runsMsg struct {
 	err  error
 }
 type detailMsg struct {
+	// id is the run asked for, which run lacks when reading it failed.
+	id       string
 	run      client.Run
 	attempts []client.Run
 	err      error
+}
+
+// refreshMsg is a tick's read of everything an open detail shows. It is one
+// message so that one part's success doesn't hide the other's error.
+type refreshMsg struct {
+	detail detailMsg
+	work   *workMsg
 }
 type logMsg struct {
 	title string
@@ -191,16 +205,94 @@ func (m Model) fetchDetail(id, work string) tea.Cmd {
 		defer cancel()
 		run, err := src.Run(ctx, id)
 		if err != nil {
-			return detailMsg{err: err}
+			return detailMsg{id: id, err: err}
 		}
 		page, err := src.Runs(ctx, url.Values{"work_id": {work}, "limit": {"200"}})
 		if err != nil {
-			return detailMsg{run: run, err: err}
+			return detailMsg{id: id, run: run, err: err}
 		}
 		attempts := page.Items
 		sort.SliceStable(attempts, func(i, j int) bool { return attempts[i].Attempt < attempts[j].Attempt })
-		return detailMsg{run: run, attempts: attempts}
+		return detailMsg{id: id, run: run, attempts: attempts}
 	}
+}
+
+// refreshDetail reads the open detail again on a tick, its Work after its run
+// so that the Work is never older than the run's end.
+func (m Model) refreshDetail() tea.Cmd {
+	detail, work := m.fetchDetail(m.detail.ID, m.detail.WorkID), m.fetchWork(m.detail.WorkID)
+	return func() tea.Msg {
+		out := refreshMsg{detail: detail().(detailMsg)}
+		if work != nil {
+			w := work().(workMsg)
+			out.work = &w
+		}
+		return out
+	}
+}
+
+// showDetail puts a read of a run's detail on the screen: it opens the one
+// enter asked for and updates the one that is open. Any other answer came too
+// late, for a detail since left.
+func (m *Model) showDetail(msg detailMsg) {
+	open := m.detail != nil && m.detail.ID == msg.id
+	if !open && (m.opening == nil || m.opening.ID != msg.id) {
+		return
+	}
+	m.err = errText(msg.err)
+	if !open {
+		m.opening = nil
+	}
+	if msg.run.ID == "" {
+		return
+	}
+	m.detail = &msg.run
+	if !open {
+		m.mode = detailMode
+	}
+	// A read that failed part way leaves the attempts as they were.
+	if !open || msg.err == nil {
+		m.attempts = msg.attempts
+	}
+}
+
+// showWork puts a read of a Work beside the detail of its run, unless that
+// detail has since been left.
+func (m *Model) showWork(msg workMsg) {
+	shown := m.detail
+	if m.opening != nil {
+		shown = m.opening
+	}
+	if shown == nil || shown.WorkID != msg.id {
+		return
+	}
+	if msg.err != nil {
+		m.err = errText(msg.err)
+	}
+	if msg.work.ID == "" {
+		return
+	}
+	first := m.work == nil
+	m.work = &msg.work
+	// A read that failed part way leaves the rest as it was.
+	if first || msg.err == nil {
+		m.waits, m.actions, m.panels, m.stuck = msg.waits, msg.actions, msg.panels, msg.stuck
+	}
+}
+
+// keepPlace makes a change to an open detail without moving someone who has
+// scrolled up in it. One at the line it opens at, or further down its answer,
+// stays with that line, so an answer that arrives comes into view.
+func (m *Model) keepPlace(change func()) {
+	if m.detail == nil || m.scroll >= 0 {
+		change()
+		return
+	}
+	_, at, _, _ := m.detailView()
+	change()
+	_, _, opens, _ := m.detailView()
+	m.scroll = at - opens
+	m.scrollDetail(0, 0)
 }
 
 func (m Model) fetchLog(r client.Run) tea.Cmd {
@@ -427,6 +519,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode == logMode && m.live {
 			return m, tea.Batch(m.refreshLog(), m.tick())
 		}
+		// Whatever state its run is in: a parked run resumes, and its Work
+		// goes on to other turns. A slow read is waited for, not repeated.
+		if m.mode == detailMode && m.detail != nil && !m.refreshing {
+			m.refreshing = true
+			return m, tea.Batch(m.refreshDetail(), m.tick())
+		}
 		return m, m.tick()
 	case runsMsg:
 		if msg.err != nil {
@@ -443,15 +541,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.labels[id] = l
 		}
 	case detailMsg:
-		if msg.err != nil {
-			m.err = errText(msg.err)
-		} else {
-			m.err = ""
-		}
-		if msg.run.ID != "" {
-			run := msg.run
-			m.detail, m.attempts, m.mode = &run, msg.attempts, detailMode
-		}
+		m.keepPlace(func() { m.showDetail(msg) })
+	case refreshMsg:
+		m.refreshing = false
+		m.keepPlace(func() {
+			m.showDetail(msg.detail)
+			if msg.work != nil {
+				m.showWork(*msg.work)
+			}
+		})
 	case logMsg:
 		if msg.refresh && (m.mode != logMode || msg.run != m.logID || msg.index != m.shown) {
 			return m, nil // a follow tick for a view since left or changed
@@ -472,13 +570,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.offset = min(m.offset, max(len(m.log)-m.page(), 0))
 		}
 	case workMsg:
-		if msg.err != nil {
-			m.err = errText(msg.err)
-		}
-		if msg.work.ID != "" {
-			w := msg.work
-			m.work, m.waits, m.actions, m.panels, m.stuck = &w, msg.waits, msg.actions, msg.panels, msg.stuck
-		}
+		m.keepPlace(func() { m.showWork(msg) })
 	case holdMsg:
 		return m.hold(msg)
 	case menuMsg:
@@ -616,11 +708,12 @@ func (m Model) key(k string) (tea.Model, tea.Cmd) {
 		case "enter":
 			if r, ok := m.selected(); ok {
 				m.work, m.waits, m.actions, m.panels, m.stuck = nil, nil, nil, nil, nil
-				m.scroll = 0
+				m.scroll, m.opening = 0, &r
 				return m, tea.Batch(m.fetchDetail(r.ID, r.WorkID), m.fetchWork(r.WorkID))
 			}
 		case "l", "t":
 			if r, ok := m.selected(); ok {
+				m.opening = nil
 				m.artifact = map[string]int{"l": pickLog, "t": pickTranscript}[k]
 				return m, m.fetchLog(r)
 			}
@@ -636,7 +729,7 @@ func (m Model) key(k string) (tea.Model, tea.Cmd) {
 		}
 		switch k {
 		case "esc", "backspace", "h", "left":
-			m.mode, m.err = listMode, ""
+			m.mode, m.err, m.detail = listMode, "", nil
 			return m, m.fetch()
 		case "l", "t":
 			if m.detail != nil {
