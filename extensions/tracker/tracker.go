@@ -176,7 +176,8 @@ type Service interface {
 	// EditLabels adds and removes labels in one go.
 	EditLabels(ctx context.Context, key string, add, remove []string) error
 	// Transition moves the issue to the named workflow status (a status or
-	// transition name configured by the operator). Already there is a no-op.
+	// transition name configured by the operator). Already there is a no-op,
+	// or ErrThere when only the service could tell.
 	// Just before it makes the move it calls record with the status the issue
 	// will then have, and an error from record stops it.
 	Transition(ctx context.Context, key, status string, record func(status string) error) error
@@ -216,6 +217,9 @@ var (
 	// ErrNoStatus means an issue can't be moved to the status asked for: its
 	// workflow has none of that name, or no way there from where it is.
 	ErrNoStatus = errors.New("tracker has no way to move the issue to that status")
+	// ErrThere means a move wasn't made because the issue is already where it
+	// leads, which the name asked for doesn't show (a transition's name).
+	ErrThere = errors.New("tracker issue is already where that move leads")
 	// ErrSignature means a webhook delivery failed verification; its body is
 	// never parsed or retained.
 	ErrSignature = errors.New("tracker delivery signature rejected")
@@ -396,6 +400,8 @@ func ErrorCode(err error) string {
 		return "credential"
 	case errors.Is(err, ErrNotFound):
 		return "not_found"
+	case errors.Is(err, ErrNoStatus):
+		return "no_status"
 	case errors.As(err, &s):
 		return fmt.Sprintf("http_%d", s.Status)
 	case errors.As(err, &refused):

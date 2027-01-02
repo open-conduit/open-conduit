@@ -509,3 +509,50 @@ func TestFailedScanSaysWhy(t *testing.T) {
 		}
 	}
 }
+
+// Jira doesn't offer an issue the transition into the status it is in, so where
+// one leads is read from the other issues of its workflow.
+func TestTransitionByNameToWhereTheIssueIs(t *testing.T) {
+	for _, classic := range []bool{false, true} {
+		f := jiratest.New("me@example.com", "tok")
+		defer f.Close()
+		now := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+		f.Now = func() time.Time { return now }
+		f.NoEnhancedSearch = classic
+		f.AddIssue("PROJ-1", "x", "In Progress")
+		c, _ := newClient(t, f, entry)
+		move := func(name string) error {
+			return c.Transition(context.Background(), "PROJ-1", name, func(string) error {
+				t.Fatalf("classic %v: %q is to be made", classic, name)
+				return nil
+			})
+		}
+		searches := func() int { return f.Calls["search"] + f.Calls["search/jql"] }
+
+		// No other issue to ask about, which isn't asked again at once.
+		if err := move("Move to In Progress"); !errors.Is(err, jira.ErrNoTransition) {
+			t.Fatalf("classic %v: nothing to tell by: %v", classic, err)
+		}
+		f.AddIssue("OTHER-1", "x", "To Do")
+		asked := searches()
+		if err := move("move to in progress"); !errors.Is(err, jira.ErrNoTransition) || searches() != asked {
+			t.Fatalf("classic %v: asked again at once: %v, %d searches after %d", classic, err, searches(), asked)
+		}
+		now = now.Add(16 * time.Minute)
+		if err := move("Move to In Progress"); !errors.Is(err, jira.ErrNoTransition) || searches() == asked {
+			t.Fatalf("classic %v: another project's issue: %v", classic, err)
+		}
+
+		f.AddIssue("PROJ-2", "x", "To Do")
+		now = now.Add(16 * time.Minute)
+		if err := move("Move to In Progress"); !errors.Is(err, tracker.ErrThere) {
+			t.Fatalf("classic %v: already there: %v", classic, err)
+		}
+		if err := move("Nowhere"); !errors.Is(err, jira.ErrNoTransition) {
+			t.Fatalf("classic %v: no such transition: %v", classic, err)
+		}
+		if f.Calls["transition"] != 0 {
+			t.Fatalf("classic %v: %d moves", classic, f.Calls["transition"])
+		}
+	}
+}

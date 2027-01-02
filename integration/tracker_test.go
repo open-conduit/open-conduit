@@ -165,9 +165,15 @@ func jiraFakeWith(t *testing.T, clock *ghClock, transitions string, noCategories
 
 // jiraFakeOf is jiraFake with an entry of its own.
 func jiraFakeOf(t *testing.T, clock *ghClock, noCategories bool, entry string) *trackerFake {
+	f, site := jiraSite(t, clock, entry)
+	site.NoCategories = noCategories
+	return f
+}
+
+// jiraSite is jiraFakeOf with the site itself.
+func jiraSite(t *testing.T, clock *ghClock, entry string) (*trackerFake, *jiratest.Fake) {
 	f := jiratest.New("me@example.com", "tok")
 	f.Now = clock.Now
-	f.NoCategories = noCategories
 	s, err := jira.ParseExtension([]byte(entry), []string{"hook"})
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +227,7 @@ func jiraFakeOf(t *testing.T, clock *ghClock, noCategories bool, entry string) *
 			}
 			return n
 		},
-		close: f.Close}
+		close: f.Close}, f
 }
 
 type trEnv struct {

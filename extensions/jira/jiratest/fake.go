@@ -74,6 +74,9 @@ type Fake struct {
 	Calls    map[string]int
 	// NoEnhancedSearch answers the enhanced search with 404 (Data Center).
 	NoEnhancedSearch bool
+	// Global offers an issue the move to the status it is in as well, as a
+	// workflow does whose transitions start from any status.
+	Global bool
 	// NotAdmin refuses the webhook admin API with 403.
 	NotAdmin bool
 	// NoCategories leaves the status category out of issues and refuses
@@ -291,7 +294,7 @@ func (f *Fake) issueJSON(i *Issue) map[string]any {
 		"status": status, "resolution": resolution,
 		"created": i.Created.Format(jiraTime), "updated": i.Updated.Format(jiraTime),
 		"reporter": reporter, "project": map[string]any{"key": i.Project, "name": i.Project + " project"},
-		"issuetype": map[string]any{"name": "Task"}, "priority": map[string]any{"name": i.Priority},
+		"issuetype": map[string]any{"id": "10001", "name": "Task"}, "priority": map[string]any{"name": i.Priority},
 		"components": []any{map[string]any{"name": "Web"}}}
 	for k, v := range i.Custom {
 		fields[k] = v
@@ -334,6 +337,7 @@ var (
 	reKey         = regexp.MustCompile(`^key = "([A-Z0-9_]+-\d+)"`)
 	reLabel       = regexp.MustCompile(`labels = ([a-z0-9-]+)`)
 	reStatus      = regexp.MustCompile(`status = "([^"]+)"`)
+	reNotStatus   = regexp.MustCompile(`status not in \(([^)]*)\)`)
 )
 
 func (f *Fake) write(w http.ResponseWriter, status int, v any) {
@@ -348,7 +352,7 @@ func (f *Fake) write(w http.ResponseWriter, status int, v any) {
 func (i *Issue) id() string { return strconv.FormatInt(i.Created.UnixMilli()%1e9, 10) }
 
 // search answers the parts of JQL the extension writes (projects or one key,
-// and the open filter) and, of an operator's own, "labels = x" and
+// the open filter and "status not in") and, of an operator's own, "labels = x" and
 // `status = "X"`. reconcile are the issues to find even when the index is
 // behind.
 func (f *Fake) search(jql string, reconcile any) []*Issue {
@@ -366,8 +370,12 @@ func (f *Fake) search(jql string, reconcile any) []*Issue {
 	if m := reStatus.FindStringSubmatch(jql); m != nil {
 		status = f.status(m[1]).ID
 	}
+	var not []string
+	if m := reNotStatus.FindStringSubmatch(jql); m != nil {
+		not = strings.Split(m[1], ", ")
+	}
 	takes := func(i *Issue) bool {
-		return (!i.Unindexed || fresh[i.id()]) && (label == "" || slices.Contains(i.Labels, label)) && (status == "" || i.Status == status)
+		return !slices.Contains(not, i.Status) && (!i.Unindexed || fresh[i.id()]) && (label == "" || slices.Contains(i.Labels, label)) && (status == "" || i.Status == status)
 	}
 	if m := reKey.FindStringSubmatch(jql); m != nil {
 		if i := f.find(m[1]); i != nil && takes(i) {
@@ -591,7 +599,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		var list []any
 		for _, s := range f.Statuses {
-			if s.ID != i.Status {
+			if s.ID != i.Status || f.Global {
 				list = append(list, map[string]any{"id": "t" + s.ID, "name": "Move to " + s.Name, "to": map[string]any{"name": s.Name}})
 			}
 		}

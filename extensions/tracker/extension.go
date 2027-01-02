@@ -426,6 +426,9 @@ func (x *Extension) project(ctx context.Context) error {
 		}
 		res, err := s.projector.Converge(ctx, passLimit)
 		code, cause := strings.Join(res.Codes, ","), inproc.HostAnswer(err)
+		if cause == "" {
+			cause = res.NoStatus
+		}
 		if err != nil && code == "" && ctx.Err() == nil {
 			if code = ErrorCode(err); code == unknownFailure && cause == "" {
 				cause = inproc.InLog
