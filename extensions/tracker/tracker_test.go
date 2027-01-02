@@ -266,6 +266,14 @@ func TestConfigAndRouteValidation(t *testing.T) {
 			t.Errorf("failure_comment of %d bytes: %+v %v", len(text), s.FailureComment, err)
 		}
 	}
+	for reason, ok := range map[string]bool{"auth=The key was refused.": true, "secret_unavailable=Ask Ada.": true, "Not a code=Ask Ada.": false, "auth= ": false} {
+		code, text, _ := strings.Cut(reason, "=")
+		c = Common{Namespace: "linear/eng", Scope: "eng", FailureComment: FailureComment{Reasons: map[string]string{code: text}}}
+		_, err := settings(c)
+		if d := extension.ConfigDiagnostics(err); (err == nil) != ok || !ok && d[0].Path != extension.ConfigPointer("failure_comment", "reasons", code) {
+			t.Errorf("failure_comment.reasons %q: %v", reason, err)
+		}
+	}
 }
 
 // admit.authors names the service's kinds of author, or "*". A list that is

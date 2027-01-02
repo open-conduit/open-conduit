@@ -29,6 +29,7 @@ type memory struct {
 	mu     sync.Mutex
 	kv     map[string][]byte
 	works  []domain.Work
+	runs   []domain.Execution
 	scopes []domain.Scope
 }
 
@@ -77,7 +78,14 @@ func (t memoryTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error) {
 	works, _ := storage.SelectWorks(t.m.works, q)
 	return works, nil
 }
-func (memoryTx) ListExecutions(domain.ID) ([]domain.Execution, error) { return nil, nil }
+func (t memoryTx) ListExecutions(work domain.ID) (out []domain.Execution, err error) {
+	for _, x := range t.m.runs {
+		if x.WorkID == work {
+			out = append(out, x)
+		}
+	}
+	return out, nil
+}
 func (memoryTx) WorkEvents(domain.ID, uint64, int) ([]domain.AcceptedEvent, error) {
 	return nil, nil
 }
@@ -102,9 +110,13 @@ type env struct {
 	store  *memory
 	grants map[string]bool // "file eng ops"
 	opened []extension.Opened
+	hold   *inproc.HoldStatus // what keeps the Works from starting
 }
 
-func newTools(t *testing.T) *env {
+func newTools(t *testing.T) *env { return newToolsWith(t, "") }
+
+// newToolsWith is newTools with more in each entry's config.
+func newToolsWith(t *testing.T, more string) *env {
 	t.Helper()
 	e := &env{t: t, f: lineartest.New("k", "ENG", "OPS"), x: linear.New(), at: time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC), grants: map[string]bool{}}
 	t.Cleanup(e.f.Close)
@@ -126,6 +138,20 @@ func newTools(t *testing.T) *env {
 			e.opened = append(e.opened, o)
 			return o.Validate()
 		},
+		Retry: func(_ context.Context, work domain.ID) (inproc.RetryStatus, bool, error) {
+			for _, x := range e.store.runs {
+				if x.WorkID == work && x.State == domain.ExecutionFailed {
+					return inproc.RetryStatus{Execution: x.ID, Blocked: true, Exhausted: true}, true, nil
+				}
+			}
+			return inproc.RetryStatus{}, false, nil
+		},
+		Hold: func(context.Context, domain.ID) (inproc.HoldStatus, bool, error) {
+			if e.hold == nil {
+				return inproc.HoldStatus{}, false, nil
+			}
+			return *e.hold, true, nil
+		},
 		Authorize: func(kind string, from, to domain.ID) error {
 			if e.grants[fmt.Sprint(kind, " ", from, " ", to)] {
 				return nil
@@ -137,7 +163,7 @@ func newTools(t *testing.T) *env {
 	conn := &protocol.ConnectionEntry{ID: "linear", Type: linear.Type, Config: json.RawMessage(`{"api_url":"` + e.f.URL() + `"}`), Secrets: []string{"token"}}
 	var p protocol.ConfigureParams
 	for scope, team := range map[string]string{"eng": "ENG", "ops": "OPS"} {
-		config := json.RawMessage(`{"namespace":"linear/` + scope + `","scope":"` + scope + `","teams":["` + team + `"]}`)
+		config := json.RawMessage(`{"namespace":"linear/` + scope + `","scope":"` + scope + `","teams":["` + team + `"]` + more + `}`)
 		p.Entries = append(p.Entries, protocol.ConfigEntry{ScopeID: scope, Type: linear.Type, Name: "issues", Config: config, Connection: conn})
 		meta, _ := json.Marshal(map[string]any{"extensions": []any{map[string]any{"type": linear.Type, "config": config}}})
 		e.store.scopes = append(e.store.scopes, domain.Scope{ID: domain.ID(scope), Name: strings.ToUpper(scope) + " team", Config: domain.Payload{Data: meta}})
@@ -337,5 +363,51 @@ func TestWritesElsewhereConformance(t *testing.T) {
 					}}
 			})
 		})
+	}
+}
+
+// The comment left when an agent stops for good is the entry's for why it did,
+// else its text, and so is the one that says what it waits for, which text
+// never replaces.
+func TestFailureCommentByReason(t *testing.T) {
+	const own = `,"failure_comment":{"text":"Ask in #web.","reasons":{"auth":"The model key was refused.","secret_unavailable":"No model is connected yet."}}`
+	secret := &inproc.HoldStatus{Kind: inproc.HoldSecret, Reason: "The secret model-key isn't stored yet."}
+	for _, c := range []struct {
+		name, config, reason string
+		hold                 *inproc.HoldStatus
+		want                 string
+	}{
+		{"its reason's", own, "auth", nil, "The model key was refused."},
+		{"another reason", own, "no_credit", nil, "Ask in #web."},
+		{"no reason", own, "", nil, "Ask in #web."},
+		{"nothing of the entry's", "", "auth", nil, tracker.StoppedNotice},
+		{"waits, its reason's", own, "", secret, "No model is connected yet."},
+		{"waits, text alone", `,"failure_comment":{"text":"Ask in #web."}`, "", secret, secret.Reason + tracker.WaitingNotice},
+	} {
+		e := newToolsWith(t, c.config)
+		pass := func() {
+			t.Helper()
+			if err := e.x.Tasks()[0].Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pass() // what stopped before the first isn't commented on
+		e.at = e.at.Add(time.Minute)
+		e.store.works[0].State, e.store.works[0].UpdatedAt = domain.WorkReady, e.at
+		run := domain.Execution{ID: "issue/1", WorkID: "issue", Attempt: 1, State: domain.ExecutionFailed, UpdatedAt: e.at}
+		if c.hold != nil {
+			held := *c.hold
+			held.At = e.at
+			run.State, e.hold = domain.ExecutionCancelled, &held
+		} else {
+			outcome := domain.FailedOutcome(c.reason, "it broke")
+			run.Outcome = &outcome
+		}
+		e.store.runs = []domain.Execution{run}
+		pass()
+		pass()
+		if got := e.said("ENG-1"); len(got) != 1 || !strings.HasPrefix(got[0], c.want) {
+			t.Errorf("%s: said %q, want %q", c.name, got, c.want)
+		}
 	}
 }

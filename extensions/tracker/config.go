@@ -135,7 +135,7 @@ type Common struct {
 	ReconcileSeconds int        `json:"reconcile_seconds,omitempty"`
 	Projection       Projection `json:"projection,omitempty"`
 	// FailureComment is what the entry says on an issue whose agent failed
-	// and won't try again.
+	// and won't try again, or waits for what someone can give it.
 	FailureComment FailureComment `json:"failure_comment,omitempty"`
 	// WebhookSecret names a selected scope secret used to verify deliveries.
 	WebhookSecret string `json:"webhook_secret,omitempty"`
