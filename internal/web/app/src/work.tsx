@@ -407,7 +407,7 @@ function Side({
 }) {
   const f = work.facts;
   const life = work.life;
-  const runs = work.runs.length + (work.dropped ?? 0);
+  const turns = work.runs.length + (work.dropped ?? 0);
   const standing = work.extra.filter((a) => !a.awaited && !takesText(a));
   return (
     <aside className="stack side" aria-label="Details">
@@ -457,9 +457,9 @@ function Side({
       <Sheet title="Time">
         <div className="sheet-body">
           <p>
-            {runs === 0
+            {turns === 0
               ? `Open for ${spell(openFor(life, now))}. No agent has run yet.`
-              : `Agents ran ${long(life.ran)} of ${spell(openFor(life, now))}, in ${count(runs, "run")}.`}
+              : `Agents ran ${long(life.ran)} of ${spell(openFor(life, now))}, in ${count(turns, "turn")}.`}
           </p>
           <Ribbon life={life} now={now} onPick={onPick} />
           <div className="life-ends">
@@ -482,7 +482,7 @@ function Side({
             <Fact name="Opened">{clock(work.created, now)}</Fact>
             <Fact name="Cost">
               {f.cost &&
-                `${f.cost}${f.reported < work.turns.length ? `, from ${f.reported} of ${work.turns.length} turns` : ""}`}
+                `${f.cost}${f.reported < work.turns.length ? `, from ${f.reported} of ${work.turns.length} runs` : ""}`}
             </Fact>
           </dl>
           <details className="more-facts">

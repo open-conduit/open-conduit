@@ -233,7 +233,7 @@ func repairOf(v workView) *repairNote {
 	for i := len(v.Turns) - 1; i >= 0; i-- {
 		t := v.Turns[i]
 		if t.State == "failed" || t.State == "cancelled" {
-			n.Inspect = t.Number
+			n.Inspect = int(t.Attempt)
 			n.Retry = t.Retry
 			n.Failure = failureOf(&v.Turns[i])
 			break

@@ -139,7 +139,7 @@ box stays out of them, so typing never holds back what the agent says. */}}
         <ul class="kv-list">
           <li>{{mark .W.Disp.Kind 12 ""}}<b>{{or .W.Disp.Label .W.State}}</b><span>{{if ne .W.Disp.Detail .W.Disp.Label}}{{.W.Disp.Detail}}{{end}}</span></li>
           <li><span></span><b>Scope</b><span><a href="/config?scope={{.W.ScopeID}}">{{.Scope}}</a></span></li>
-          <li><span></span><b>Turns</b><span>{{len .W.Turns}}</span></li>
+          <li><span></span><b>Turns</b><span>{{.W.TurnCount}}</span></li>
         </ul>
         {{- range .Panels}}{{template "bench-panel" .}}{{end}}
         {{- with .Changes}}

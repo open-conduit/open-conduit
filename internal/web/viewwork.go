@@ -7,6 +7,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/internal/cli/runview"
 	"github.com/open-conduit/open-conduit/internal/cli/spend"
 )
 
@@ -357,10 +358,10 @@ func (m rowMaker) stretches(t turnInfo, types map[string]string, waits []client.
 	var out []stretch
 	if len(t.Segments) == 0 {
 		// It has not started: a pending run, or one refused before it began.
-		out = append(out, stretch{Turn: t.Number, Segment: 1, A: millis(parseTime(t.CreatedAt)), B: millis(parseTime(t.FinishedAt)), Tone: tone})
+		out = append(out, stretch{Turn: int(t.Attempt), Segment: 1, A: millis(parseTime(t.CreatedAt)), B: millis(parseTime(t.FinishedAt)), Tone: tone})
 	}
 	for i, s := range t.Segments {
-		out = append(out, stretch{Turn: t.Number, Segment: i + 1, A: millis(s.Start), B: millis(s.End), Tone: "run"})
+		out = append(out, stretch{Turn: int(t.Attempt), Segment: i + 1, A: millis(s.Start), B: millis(s.End), Tone: "run"})
 	}
 	for i := range out {
 		x := &out[i]
@@ -449,7 +450,7 @@ func waitedAfter(id string, a, b int64, waits []client.Wait) string {
 }
 
 func turnOf(t turnInfo, now time.Time) turnView {
-	v := turnView{N: t.Number, ID: t.ID, State: t.State, Binding: t.ExecutorBinding, Executor: t.Executor}
+	v := turnView{N: int(t.Attempt), ID: t.ID, State: t.State, Binding: t.ExecutorBinding, Executor: t.Executor}
 	if ws := t.Workspace; ws != nil {
 		v.Workspace = strings.TrimSpace(ws.Kind + " " + ws.Ref)
 	}
@@ -482,16 +483,17 @@ func turnOf(t turnInfo, now time.Time) turnView {
 	return v
 }
 
-// eventTurns are the runs the Work's Events started or woke, by Event ID.
+// eventTurns are the numbers of the turns the Work's Events started, by Event
+// ID.
 func eventTurns(v workView) map[string]int {
 	out := map[string]int{}
 	for _, t := range v.Turns {
 		if t.Trigger != nil {
-			out[t.Trigger.ID] = t.Number
+			out[t.Trigger.ID] = t.Number - runview.TurnCount(t.Run) + 1
 		}
-		for _, s := range t.Run.Segments {
+		for i, s := range t.Run.Segments {
 			if s.WakeEventID != "" {
-				out[s.WakeEventID] = t.Number
+				out[s.WakeEventID] = t.Number - len(t.Run.Segments) + 1 + i
 			}
 		}
 	}

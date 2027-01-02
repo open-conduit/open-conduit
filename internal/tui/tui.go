@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -375,47 +376,82 @@ func (m Model) label(workID string) string {
 	return workID
 }
 
-// item is one list row: a run and its place among its Work's turns.
+// item is one list row: a turn and its place among its Work's.
 type item struct {
-	run   client.Run
+	// run is the turn's run, and turn the run as that turn of it.
+	run, turn client.Run
+	// n is the turn's number in its Work.
+	n     int
 	turns string
 }
 
-// items are the list rows: the latest turn of each Work with its turn count,
-// or with perTurn every turn as "k/n" of its Work (counting the runs listed).
+// items are the list rows, newest first: the latest turn of each Work with
+// how many it has had, or with perTurn every turn as "k/n" of its Work's.
+// Only the runs listed are known, so a Work's count is up to the latest of them.
 func (m Model) items() []item {
-	total := map[string]int{}
+	byWork := map[string][]client.Run{}
 	for _, r := range m.runs {
-		total[r.WorkID]++
+		byWork[r.WorkID] = append(byWork[r.WorkID], r)
 	}
-	seen := map[string]int{}
-	var out []item
-	for _, r := range m.runs {
-		seen[r.WorkID]++
-		n := total[r.WorkID]
-		switch {
-		case m.perTurn:
-			out = append(out, item{r, fmt.Sprintf("%d/%d", n-seen[r.WorkID]+1, n)})
-		case seen[r.WorkID] == 1:
-			out = append(out, item{r, strconv.Itoa(n)})
+	latest, total := map[string]int{}, map[string]int{}
+	for id, runs := range byWork {
+		sort.SliceStable(runs, func(i, j int) bool { return runs[i].Attempt < runs[j].Attempt })
+		for i, n := range runview.LatestTurns(runs) {
+			latest[runs[i].ID], total[id] = n, n
 		}
+	}
+	var out []item
+	seen := map[string]bool{}
+	for _, r := range m.runs {
+		turns, n := runview.Turns(r), latest[r.ID]
+		if !m.perTurn {
+			if !seen[r.WorkID] {
+				seen[r.WorkID] = true
+				out = append(out, item{r, turns[len(turns)-1], n, strconv.Itoa(total[r.WorkID])})
+			}
+			continue
+		}
+		for i, t := range slices.Backward(turns) {
+			k := n - (len(turns) - 1 - i)
+			out = append(out, item{r, t, k, fmt.Sprintf("%d/%d", k, total[r.WorkID])})
+		}
+	}
+	if m.perTurn {
+		// A run that waited has turns from long before another Work's.
+		at := map[string]time.Time{}
+		for _, it := range out {
+			for _, s := range []string{it.turn.StartedAt, it.turn.CreatedAt} {
+				if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+					at[it.key()] = t
+					break
+				}
+			}
+		}
+		sort.SliceStable(out, func(i, j int) bool { return at[out[i].key()].After(at[out[j].key()]) })
 	}
 	return out
 }
 
-// focus moves the cursor to the row of run id, else of its Work.
-func (m *Model) focus(id, work string) {
+// key tells the row of one turn from another's.
+func (it item) key() string { return it.run.ID + "#" + strconv.Itoa(it.n) }
+
+// focus moves the cursor to the row of the turn was showed, else to the latest
+// of its run, else to the latest of its Work.
+func (m *Model) focus(was item) {
 	m.cursor = 0
-	items := m.items()
-	for i, it := range items {
-		if it.run.WorkID == work {
-			m.cursor = i
-			break
+	best := 0
+	for i, it := range m.items() {
+		fits := 0
+		switch {
+		case it.key() == was.key():
+			fits = 3
+		case it.run.ID == was.run.ID:
+			fits = 2
+		case it.run.WorkID == was.run.WorkID:
+			fits = 1
 		}
-	}
-	for i, it := range items {
-		if it.run.ID == id {
-			m.cursor = i
+		if fits > best {
+			m.cursor, best = i, fits
 		}
 	}
 }
@@ -500,12 +536,12 @@ func fetchArtifact(ctx context.Context, src Source, r client.Run, want int) logM
 
 func (m Model) Init() tea.Cmd { return tea.Batch(m.fetch(), m.tick()) }
 
-func (m Model) selected() (client.Run, bool) {
+func (m Model) selected() (item, bool) {
 	items := m.items()
 	if m.cursor < 0 || m.cursor >= len(items) {
-		return client.Run{}, false
+		return item{}, false
 	}
-	return items[m.cursor].run, true
+	return items[m.cursor], true
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -534,7 +570,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.err = ""
 		current, _ := m.selected()
 		m.runs = msg.runs
-		m.focus(current.ID, current.WorkID)
+		m.focus(current)
 		return m, m.fetchLabels()
 	case labelsMsg:
 		for id, l := range msg {
@@ -678,8 +714,8 @@ func (m Model) key(k string) (tea.Model, tea.Cmd) {
 	m.notice = ""
 	switch m.mode {
 	case listMode:
-		if r, ok := m.selected(); ok {
-			if next, cmd, handled := m.controlKey(k, r); handled {
+		if it, ok := m.selected(); ok {
+			if next, cmd, handled := m.controlKey(k, it.run); handled {
 				return next, cmd
 			}
 		}
@@ -699,23 +735,24 @@ func (m Model) key(k string) (tea.Model, tea.Cmd) {
 		case "g":
 			current, _ := m.selected()
 			m.perTurn = !m.perTurn
-			m.focus(current.ID, current.WorkID)
+			m.focus(current)
 		case "r":
 			return m, m.fetch()
 		case "f":
 			m.filter = (m.filter + 1) % len(Filters)
 			return m, m.fetch()
 		case "enter":
-			if r, ok := m.selected(); ok {
+			if it, ok := m.selected(); ok {
+				r := it.run
 				m.work, m.waits, m.actions, m.panels, m.stuck = nil, nil, nil, nil, nil
 				m.scroll, m.opening = 0, &r
 				return m, tea.Batch(m.fetchDetail(r.ID, r.WorkID), m.fetchWork(r.WorkID))
 			}
 		case "l", "t":
-			if r, ok := m.selected(); ok {
+			if it, ok := m.selected(); ok {
 				m.opening = nil
 				m.artifact = map[string]int{"l": pickLog, "t": pickTranscript}[k]
-				return m, m.fetchLog(r)
+				return m, m.fetchLog(it.turn)
 			}
 		}
 	case detailMode:
@@ -777,16 +814,17 @@ func (m Model) key(k string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// logRun is the run whose log is shown.
+// logRun is the run whose log is shown, as the turn chosen in the list.
 func (m Model) logRun() (client.Run, bool) {
 	if m.detail != nil {
 		return *m.detail, true
 	}
-	return m.selected()
+	it, ok := m.selected()
+	return it.turn, ok
 }
 
 // listHeader prefixes the shared run columns with the Work and its turns.
-const listHeader = "WORK                     TURNS " + runview.Header
+const listHeader = "WORK                     TURNS   " + runview.Header
 
 // fitTail pads to n runes, or keeps the last n so an issue's number shows.
 func fitTail(s string, n int) string {
@@ -821,11 +859,12 @@ func (m Model) render() string {
 			view = "every turn"
 		}
 		keys := footer(inList, m.ctl != nil, false, false, m.perTurn)
-		works := map[string]bool{}
+		works, turns := map[string]bool{}, 0
 		for _, r := range m.runs {
 			works[r.WorkID] = true
+			turns += runview.TurnCount(r)
 		}
-		b.WriteString(boldS.Render("Open Conduit runs") + dimS.Render(fmt.Sprintf("  filter: %s  %s  %d work · %d run(s)   %s", filter, view, len(works), len(m.runs), keys)) + "\n")
+		b.WriteString(boldS.Render("Open Conduit runs") + dimS.Render(fmt.Sprintf("  filter: %s  %s  %d work · %d turn(s)   %s", filter, view, len(works), turns, keys)) + "\n")
 		b.WriteString(dimS.Render(listHeader) + "\n")
 		visible := max(m.height-4, 1)
 		start := 0
@@ -834,7 +873,7 @@ func (m Model) render() string {
 		}
 		for i := start; i < len(items) && i < start+visible; i++ {
 			it := items[i]
-			row := runview.Fit(fitTail(m.label(it.run.WorkID), 24)+" "+runview.Fit(it.turns, 5)+" "+runview.Row(it.run, now), max(m.width, 20))
+			row := runview.Fit(fitTail(m.label(it.run.WorkID), 24)+" "+runview.Fit(it.turns, 7)+" "+runview.Row(it.turn, now), max(m.width, 20))
 			if i == m.cursor {
 				row = selS.Render(row)
 			}

@@ -157,7 +157,7 @@ export function Story({ work, now, open, onOpen, all, onAll }: StoryProps) {
       )}
       {from === 0 && !!work.dropped && (
         <p className="sheet-head-more quiet">
-          {count(work.dropped, "earlier run")} no longer kept.
+          {count(work.dropped, "earlier turn")} no longer kept.
         </p>
       )}
       <ol className="story" data-rows="">
