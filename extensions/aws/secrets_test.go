@@ -223,3 +223,17 @@ func TestManifestDeclaresTheSchemeWritable(t *testing.T) {
 		t.Fatalf("%+v", m.Provides.SecretSchemes)
 	}
 }
+
+// A wrong store config is refused when it is validated, before any write.
+func TestSecretStoreConfigIsValidated(t *testing.T) {
+	ext := aws.Build(aws.Options{})
+	for config, ok := range map[string]bool{
+		`{}`: true, `{"prefix":"","kms_key_id":"alias/oc"}`: true,
+		`{"prefx":"a/"}`: false, `{"prefix":"a b"}`: false, `{"prefix":"arn:aws:x"}`: false,
+	} {
+		err := ext.Validate(context.Background(), protocol.ValidateParams{Kind: protocol.ValidateSecretStore, Type: "aws-sm", Config: json.RawMessage(config)})
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", config, err)
+		}
+	}
+}

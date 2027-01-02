@@ -934,6 +934,7 @@ Some kinds ask for more, and only of a declaration that says it answers:
 | `executor_folder` | `executors[].folder_config` | the binding's executor `config` adapted to an included folder | `{config}` | `invalid_config`: a binding is never stored unadapted. |
 | `sandbox` | `sandboxes[]` | whether a sandbox policy is valid | with `warnings: true` in the call, optionally `{warnings}`, sentences about a valid policy that should change; with `needs` in the call, what the binding's executor says every launch needs, optionally `{shortfall}`, those the policy could never satisfy, each as `host <name>`, `write <path>` or `read <path>` | The binding or entry is refused, and so is a binding with a shortfall. A failed call for either refuses nothing. |
 | `access` | `access`; `type` is the package's name | whether a binding's `access` for the package is valid | | The binding is refused. |
+| `secret_store` | `secret_schemes[].store_config`; `type` is the scheme | whether `settings.secret_store.config` is valid for the scheme's store | | The config is refused. |
 | `connection`, `resource`, `container`, `tunnel`, `backup_destination`, `verifier` | the type | whether that type's config is valid | | The object is refused. |
 
 A `binding` refusal's message names the rule and never echoes a config value.
@@ -1303,6 +1304,7 @@ A secret slot may then hold `<scheme>:<reference>`, which validation accepts onl
   The package's own identity comes from its environment (`settings.extensions.<name>.pass_env`).
 - **Writing.**
   A declaration with `writable` says the package stores values of the scheme too, so the daemon's secret store can write to it.
+  With `store_config` too, the host checks `settings.secret_store.config` with it (`validate`, kind `secret_store`) before a config is applied, and without it a wrong one is found when a value is stored.
   - `secret.store` carries `{scheme, name, value, config, owner}`: `name` is the operator's name in the store, `config` the operator's opaque `settings.secret_store.config` and `owner` the secret store's stable identity, one per installation.
     The package saves the value where it chooses for the name, creating or replacing it, and answers `{reference}`, the text after `<scheme>:` that `secret.serve` reads it back with, or `{code}`.
   - `secret.delete` (`{scheme, reference, owner}`) removes what a stored reference names, answering `{}` (also when it is already gone) or `{code}`.

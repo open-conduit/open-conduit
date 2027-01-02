@@ -1028,6 +1028,11 @@ type SecretSchemeDecl struct {
 	Scheme   string `json:"scheme"`
 	Summary  string `json:"summary,omitempty"`
 	Writable bool   `json:"writable,omitempty"`
+	// StoreConfig says the package checks the operator's config for the store
+	// (settings.secret_store.config) through validate with kind secret_store,
+	// for a writable scheme. Without it a config the store refuses is found
+	// only when a value is stored.
+	StoreConfig bool `json:"store_config,omitempty"`
 }
 
 // BuiltinSecretSchemes are the reference forms the host resolves itself. A

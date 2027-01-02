@@ -136,7 +136,7 @@ func Build(o Options) *sdk.Extension {
 		{Name: "roles", Help: `[{"name": "read", "arn": "arn:aws:iam::111122223333:role/agent-read", "for_bindings": ["helper"]}]: the roles a run may get credentials for, each only for the bindings it names. Optional: duration, 15m (default) to 12h; tag_session, sends scope, binding and Work as session tags (needs sts:TagSession); external_id; models, the Bedrock models doctor --check-secrets calls once each`, Required: true},
 	}}}
 	ext.Manifest.Provides.RunEnvironment = true
-	ext.Manifest.Provides.SecretSchemes = []protocol.SecretSchemeDecl{{Scheme: SecretScheme, Summary: "an AWS Secrets Manager secret's name or ARN, with #key for one field of a JSON secret, read with the daemon's own AWS identity", Writable: true}}
+	ext.Manifest.Provides.SecretSchemes = []protocol.SecretSchemeDecl{{Scheme: SecretScheme, Summary: "an AWS Secrets Manager secret's name or ARN, with #key for one field of a JSON secret, read with the daemon's own AWS identity", Writable: true, StoreConfig: true}}
 	keys := (&Ambient{Getenv: o.Getenv, Now: o.Now}).Keys
 	if o.Ambient != nil {
 		keys = o.Ambient("")
@@ -162,6 +162,8 @@ func Build(o Options) *sdk.Extension {
 				return err
 			}
 			return checkConnectionSecrets(p.SecretNames)
+		case protocol.ValidateSecretStore:
+			return validateStoreConfig(p.Config)
 		case protocol.ValidateBackupDestination:
 			_, err := ParseS3Config(p.Config)
 			return err

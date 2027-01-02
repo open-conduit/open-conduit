@@ -642,6 +642,8 @@ export interface SecretSchemeSpec {
   summary?: string;
   serve: (r: SecretRequest, ctx: Context) => string | Promise<string>;
   store?: (w: SecretWrite, ctx: Context) => string | Promise<string>;
+  /** The store's config schema (settings.secret_store.config): validate (kind secret_store) refuses a config it doesn't match, before a value is stored. */
+  storeConfig?: Type<unknown>;
   delete?: (d: SecretDeleteRequest, ctx: Context) => void | Promise<void>;
 }
 
@@ -1514,6 +1516,7 @@ export class Extension {
       scheme,
       ...(spec.summary === undefined ? {} : { summary: spec.summary }),
       ...(writable ? { writable: true } : {}),
+      ...(writable && spec.storeConfig ? { store_config: true } : {}),
     });
     return this;
   }
@@ -2746,6 +2749,10 @@ export class Server {
         }
         if (p.kind === "sandbox")
           return (await served.sandboxes.get(p.type)?.validate(p)) ?? {};
+        if (p.kind === "secret_store") {
+          const schema = served.secrets.get(p.type)?.storeConfig;
+          if (schema !== undefined) await validateConfig(schema, p.config);
+        }
         if (p.kind === "tunnel")
           await served.tunnels.get(p.type)?.validate(p.config);
         if (p.kind === "backup_destination")

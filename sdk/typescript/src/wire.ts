@@ -3740,6 +3740,8 @@ export const SecretSchemeDecl = t.object(
     summary: t.optional(t.string()),
     // The package also stores values of the scheme (secret.store and secret.delete).
     writable: t.optional(t.boolean()),
+    // validate (kind secret_store) checks the store's config.
+    store_config: t.optional(t.boolean()),
   },
   open,
 );

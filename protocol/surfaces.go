@@ -122,6 +122,10 @@ const (
 	// ValidateAccess checks a binding's access config for an extension that
 	// declares access (Provides.Access). Type is the extension's name.
 	ValidateAccess = "access"
+	// ValidateSecretStore checks the operator's config for a secret scheme's
+	// store (settings.secret_store.config), for a scheme declared with
+	// store_config. Type is the scheme.
+	ValidateSecretStore = "secret_store"
 )
 
 // ValidateParams asks the extension to check one opaque config object of

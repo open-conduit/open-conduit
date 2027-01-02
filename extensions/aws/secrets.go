@@ -98,6 +98,27 @@ type storeConfig struct {
 	KMSKeyID string  `json:"kms_key_id"`
 }
 
+// parseStoreConfig reads the store's config.
+func parseStoreConfig(raw json.RawMessage) (storeConfig, error) {
+	var c storeConfig
+	if len(raw) == 0 {
+		return c, nil
+	}
+	return c, extension.DecodeConfig(raw, &c)
+}
+
+// validateStoreConfig refuses a store config no secret could be written with.
+func validateStoreConfig(raw json.RawMessage) error {
+	c, err := parseStoreConfig(raw)
+	if err != nil {
+		return err
+	}
+	if c.Prefix != nil && (!secretName.MatchString(*c.Prefix) || strings.HasPrefix(*c.Prefix, "arn:")) {
+		return extension.Invalid("/prefix", "invalid_prefix", "a prefix has only letters, digits and /_+=.@-, and isn't an ARN")
+	}
+	return nil
+}
+
 // OwnerTag is the tag a secret Store creates carries, whose value is the
 // identity of the daemon's secret store that created it. Store replaces,
 // and Delete removes, only a secret whose tag is the caller's: another
@@ -112,13 +133,9 @@ const OwnerTag = "open-conduit:store"
 // restoring it first when it is scheduled for deletion. It answers that
 // name as the reference.
 func (s *secrets) Store(ctx context.Context, w extension.SecretWrite) (string, error) {
-	var c storeConfig
-	if len(w.Config) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(w.Config))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&c) != nil {
-			return "", &extension.SecretRefusal{Code: "invalid_config"}
-		}
+	c, err := parseStoreConfig(w.Config)
+	if err != nil {
+		return "", &extension.SecretRefusal{Code: "invalid_config"}
 	}
 	if w.Owner == "" {
 		return "", &extension.SecretRefusal{Code: "no_owner"}

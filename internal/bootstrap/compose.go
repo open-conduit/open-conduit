@@ -129,6 +129,12 @@ func packageRegistry(reg *config.Registry, xs []*installed) {
 					reg.WritableSecretSchemes = map[string]bool{}
 				}
 				reg.WritableSecretSchemes[sc.Scheme] = true
+				if check := x.validator(protocol.ValidateSecretStore, sc.Scheme); sc.StoreConfig && check != nil {
+					if reg.SecretStoreConfig == nil {
+						reg.SecretStoreConfig = map[string]func(json.RawMessage) error{}
+					}
+					reg.SecretStoreConfig[sc.Scheme] = func(raw json.RawMessage) error { return check(raw, nil) }
+				}
 			}
 		}
 		reg.Operations = append(reg.Operations, x.Operations()...)

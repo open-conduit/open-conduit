@@ -108,6 +108,9 @@ type Registry struct {
 	// stores values (manifest secret_schemes[].writable), which
 	// settings.secret_store may name.
 	WritableSecretSchemes map[string]bool
+	// SecretStoreConfig optionally checks the config a writable scheme's store
+	// is given (settings.secret_store.config).
+	SecretStoreConfig map[string]func(json.RawMessage) error
 	// ConnectionOwners are the registration names of the packages that own
 	// connection types, by type, so validation can see which package
 	// resolves a connection's secrets (a provider's own credentials).
@@ -1234,6 +1237,9 @@ func (v *validator) secretStore(st SecretStoreSettings) {
 	switch {
 	case st.Scheme == "", st.Scheme == StoreKeyring, st.Scheme == StoreFile:
 	case v.reg.WritableSecretSchemes[st.Scheme]:
+		if check := v.reg.SecretStoreConfig[st.Scheme]; check != nil && !v.mode.stored {
+			v.owned("settings/secret_store/config", check(st.Config), "the store of this scheme refuses this config; correct it against the store's documented config")
+		}
 	case v.reg.SecretSchemes[st.Scheme] != "":
 		v.fail("settings/secret_store/scheme", "invalid_value", "the package that provides this scheme only reads it; name keyring, file or a scheme a package stores")
 	default:
