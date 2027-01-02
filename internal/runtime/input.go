@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -56,10 +57,34 @@ func outcomeData(p domain.Payload) (domain.Payload, error) {
 	if p.Schema != "" && len(p.Data) == 0 {
 		p.Data = json.RawMessage("null")
 	}
-	if !storage.ValidDepth(p.Data) {
-		return p, &InputError{"data.data must nest at most " + strconv.Itoa(storage.MaxPayloadDepth) + " arrays and objects"}
+	if err := checkDepth("data", p, storage.MaxPayloadDepth); err != nil {
+		return p, err
 	}
 	return p, checkPayload("data", domain.TurnSchema, p)
+}
+
+// checkDepth refuses a payload that nests more than limit arrays and objects.
+func checkDepth(field string, p domain.Payload, limit int) error {
+	if storage.JSONDeeper(p.Data, limit) {
+		return &InputError{field + ".data must nest at most " + strconv.Itoa(limit) + " arrays and objects"}
+	}
+	return nil
+}
+
+// checkText refuses text a store wouldn't take in as an identifier or key.
+func checkText(field, s string) error {
+	if len(s) > storage.MaxTextBytes || !storage.ValidText(s) {
+		return &InputError{field + " must be at most " + strconv.Itoa(storage.MaxTextBytes) + " bytes of UTF-8 with no NUL character"}
+	}
+	return nil
+}
+
+// checkKey refuses a correlation key a store wouldn't take in.
+func checkKey(field string, k domain.CorrelationKey) error {
+	if k.Source == "" || k.ExternalID == "" {
+		return &InputError{field + " must have both a source and an external_id"}
+	}
+	return cmp.Or(checkText(field+".source", k.Source), checkText(field+".external_id", k.ExternalID))
 }
 
 // maxWaitTimeout is the longest a Wait's timeout may be.
@@ -112,6 +137,61 @@ func (m ManualEvent) check() error {
 		return &InputError{"delivery_id must be 1 to 256 bytes on one line"}
 	}
 	return checkPayload("data", taskSchema, m.Data)
+}
+
+// createdDepth is how many objects the core.work.created Event puts around
+// the context it carries (CreateWork), so a context may nest that much less
+// than a payload may.
+const createdDepth = 2
+
+// refused is err, from creating m, with the field at fault named when storage
+// refused one. Storage decides and this only explains: it keeps such text
+// where a stored record already has it, and a replayed request is answered
+// with its first result, so checking these beforehand would refuse requests
+// that are accepted.
+func (m ManualWork) refused(err error) error {
+	if !unnamed(err) {
+		return err
+	}
+	if e := cmp.Or(checkText("kind", m.Kind), checkDepth("context", m.Context, storage.MaxPayloadDepth-createdDepth)); e != nil {
+		return e
+	}
+	seen := map[domain.CorrelationKey]bool{}
+	for i, k := range m.Keys {
+		field := "correlation_keys[" + strconv.Itoa(i) + "]"
+		if e := checkKey(field, k); e != nil {
+			return e
+		}
+		if seen[k] {
+			return &InputError{field + " repeats an earlier key: give each key once"}
+		}
+		seen[k] = true
+	}
+	return err
+}
+
+// refused is ManualWork.refused for an Event. The key comes last, because
+// storage takes one that a stored Work carries whatever its text.
+func (m ManualEvent) refused(err error) error {
+	if !unnamed(err) {
+		return err
+	}
+	if e := cmp.Or(checkText("type", m.Type), checkText("delivery_id", m.DeliveryID), checkDepth("data", m.Data, storage.MaxPayloadDepth)); e != nil {
+		return e
+	}
+	if m.CorrelationKey != nil {
+		if e := checkKey("correlation_key", *m.CorrelationKey); e != nil {
+			return e
+		}
+	}
+	return err
+}
+
+// unnamed reports whether err refuses a request without saying which field is
+// wrong.
+func unnamed(err error) bool {
+	var input *InputError
+	return errors.Is(err, storage.ErrInvalid) && !errors.As(err, &input)
 }
 
 // boundInput is effectiveBinding for the binding an operator's request names.

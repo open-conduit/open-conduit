@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -47,5 +48,33 @@ func TestManualWorkCreationCarriesKindAndContext(t *testing.T) {
 	got.Context = nil
 	if err = json.Unmarshal(created.Event.Data.Data, &got); err != nil || got.Kind != "fixture.manual" || got.Context != nil {
 		t.Fatalf("Work with no context records one: %s %v", created.Event.Data.Data, err)
+	}
+}
+
+// A request made again is answered with its first result whatever it now
+// carries, though the same fields on a new request are refused by name.
+func TestManualWorkReplayIsNotCheckedAgain(t *testing.T) {
+	f, _ := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(func(extension.RouteInput) (extension.RouteDecision, error) {
+		return extension.Skip("not this route's"), nil
+	}), "queue"))
+	driver := f.Driver.(*schedulerDriver)
+	control, err := runtime.NewControl(f.Store, f.Clock.Now, driver.Router, driver.Scheduler, runtime.CausalLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	m := runtime.ManualWork{ScopeID: "routing-scope", Kind: "fixture.manual", Binding: "fixture", DeliveryID: "once"}
+	first, _, err := control.CreateWork(ctx, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Keys = []domain.CorrelationKey{{Source: "fixture"}}
+	if again, _, err := control.CreateWork(ctx, m); err != nil || again.ID != first.ID {
+		t.Fatalf("the replay: %q %v, want %q", again.ID, err, first.ID)
+	}
+	m.DeliveryID = "another"
+	var input *runtime.InputError
+	if _, _, err = control.CreateWork(ctx, m); !errors.As(err, &input) {
+		t.Fatalf("a new request with half a key: %v, want an InputError", err)
 	}
 }
