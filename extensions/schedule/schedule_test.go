@@ -52,6 +52,8 @@ func TestJobValidate(t *testing.T) {
 		{sc.Job{Name: "j", On: &sc.Trigger{}}, "/on: missing_trigger"},
 		{sc.Job{Name: "j", On: &sc.Trigger{Webhook: true, Branches: []string{"main"}}}, "/on/events: filter_without_events"},
 		{sc.Job{Name: "Post reels"}, "/name: invalid_name"},
+		{sc.Job{Name: "j", Prompt: strings.Repeat("a", sc.MaxPrompt)}, ""},
+		{sc.Job{Name: "j", Prompt: strings.Repeat("a", sc.MaxPrompt+1)}, "/prompt: too_long"},
 		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"check_suite.completed"}, Conclusions: []string{"failure", "Timed_Out"}}}, ""},
 		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"check_suite.completed"}, Conclusions: []string{"failed"}}}, "/on/conclusions/0: unknown_conclusion: not a check conclusion; use success, failure"},
 		{sc.Job{Name: "j", On: &sc.Trigger{Webhook: true, Conclusions: []string{"failure"}}}, "filter_without_events"},

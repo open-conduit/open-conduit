@@ -110,7 +110,7 @@ func (*Extension) Types() []inproc.ConfigType {
 			{Name: "namespace", Help: "stable source identity and correlation-key source", Required: true},
 			{Name: "scope", Help: "the containing scope's id", Required: true},
 			{Name: "webhook_secret", Help: "names a selected scope secret that verifies webhook triggers"},
-			{Name: "jobs", Help: "name, every_minutes | at | cron, time_zone, on {events, branches, paths, webhook}", Required: true},
+			{Name: "jobs", Help: "name, prompt (what an agent is told to do), every_minutes | at | cron, time_zone, on {events, branches, paths, webhook}", Required: true},
 		}},
 		{Kind: protocol.ValidateRoute, Type: Type, Fields: []protocol.FieldDecl{{Name: "jobs", Help: "job names the route takes"}, {Name: "triggers", Help: "trigger kinds"}},
 			Validate: func(c json.RawMessage, _ []string) error { return ValidateRoute(c) }, Describe: func(c json.RawMessage) []inproc.Entry {
@@ -330,6 +330,22 @@ func (x *Extension) secret(src *source) func(context.Context) (string, error) {
 		}
 		return values[settings.WebhookSecret], nil
 	}
+}
+
+// prompt is what the current generation's job with that key is told to do.
+func (x *Extension) prompt(key domain.CorrelationKey) string {
+	name, ok := ParseJobKey(key.ExternalID)
+	if !ok {
+		return ""
+	}
+	for _, e := range x.snapshot() {
+		if e.Enabled && e.Settings.Namespace == key.Source {
+			if j, ok := e.Settings.Job(name); ok {
+				return strings.TrimSpace(j.Prompt)
+			}
+		}
+	}
+	return ""
 }
 
 func (x *Extension) now() time.Time {

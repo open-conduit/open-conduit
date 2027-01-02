@@ -50,6 +50,24 @@ Each workflow is a scope in the config. The example below is a complete, minimal
 }
 ```
 
+## Several jobs, one agent
+
+Jobs that need the same agent and differ only in what you ask of it can share a binding.
+Give each a `prompt`, and one route takes them all:
+
+```json
+{"namespace": "schedule/ops", "scope": "ops", "jobs": [
+  {"name": "stale-branches", "cron": "0 7 * * 1", "prompt": "List the branches with no commit for 90 days, and say who made each."},
+  {"name": "dependencies", "cron": "0 7 1 * *", "prompt": "Say which dependencies are more than a major version behind."}
+]}
+```
+
+The run reads the job's `prompt` with what triggered it: a time, a webhook, an event or a run by hand with `--type schedule.run`.
+It can have up to 4,000 bytes.
+A change applies from the next run.
+What the jobs may do is the binding's to say, so give a job that needs more a binding of its own.
+A `shell` command isn't given the prompt.
+
 ## Run a job by hand
 
 ```sh

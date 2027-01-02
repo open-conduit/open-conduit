@@ -74,6 +74,10 @@ type ExtensionConfig struct {
 // `schedule` route that selects it.
 type Job struct {
 	Name string `json:"name"`
+	// Prompt says what the job's runs are to do, to an agent: it is shown with
+	// each trigger of the job, so jobs that differ only in what they ask can
+	// share a binding. It is read when a trigger is rendered (Extension.Render).
+	Prompt string `json:"prompt,omitempty"`
 	// EveryMinutes runs the job every N minutes.
 	EveryMinutes int `json:"every_minutes,omitempty"`
 	// At lists UTC times of day (HH:MM).
@@ -99,6 +103,10 @@ type Trigger struct {
 	Conclusions []string `json:"conclusions,omitempty"`
 	Webhook     bool     `json:"webhook,omitempty"`
 }
+
+// MaxPrompt is the most bytes a job's prompt has: a run is shown it once for
+// each trigger it takes.
+const MaxPrompt = 4000
 
 // Conclusions are the ways GitHub says a check suite or run can end, what
 // on.conclusions may list.
@@ -244,6 +252,9 @@ func (j Job) Validate() *extension.ConfigError {
 	ce := &extension.ConfigError{}
 	if !namePattern.MatchString(j.Name) {
 		ce.Add("/name", "invalid_name", "every job needs a name matching [a-z][a-z0-9_-]{0,62}")
+	}
+	if len(j.Prompt) > MaxPrompt {
+		ce.Add("/prompt", "too_long", fmt.Sprintf("prompt must be at most %d bytes; put longer instructions in a file the run can read, and name it here", MaxPrompt))
 	}
 	if j.EveryMinutes < 0 || j.EveryMinutes > 525600 {
 		ce.Add("/every_minutes", "out_of_range", "every_minutes must be 1 to 525600")
