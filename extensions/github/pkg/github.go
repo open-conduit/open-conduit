@@ -65,9 +65,8 @@ func base() protocol.Manifest {
 	for _, k := range []string{gh.WorkKind, gh.WorkKindPull, gh.WorkKindHeld, gh.WorkKindAck} {
 		p.WorkKinds = append(p.WorkKinds, protocol.WorkKindDecl{Kind: k})
 	}
-	// The extension's checks, in the order it lists them (github,
-	// github_allowance, github_capability, git_bot, github_access and github_auth in process).
-	for _, c := range []string{"github", "github-allowance", "github-capability", "github-git-bot", "github-access", "github-auth"} {
+	// The extension's checks, in the order it lists them (Extension.Checks).
+	for _, c := range []string{"github", "github-allowance", "github-capability", "github-git-bot", "github-access", "github-config", "github-auth"} {
 		p.Checks = append(p.Checks, protocol.CheckDecl{Name: c})
 	}
 	// action.submit: an /answer comment answers an approval for the

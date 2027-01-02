@@ -29,7 +29,7 @@ Routes read the current config, so a change takes effect there at once.
 All of `admit` does so everywhere: it applies to what is observed after the change, and a comment already accepted stays as it was judged.
 `read_repos` takes effect at each run's next git command or read, though a repository's SSH addresses are signed in only in runs that start after it is listed.
 
-**Entry fields the reference doesn't list:**
+**Who may start Work, and what else is read:**
 
 | Field | Meaning |
 | --- | --- |
