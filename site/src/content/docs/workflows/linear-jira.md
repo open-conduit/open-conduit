@@ -94,6 +94,20 @@ When a run fails and nothing is due to try it again, the issue moves to the stat
 
 An agent can park its issue until a time comes with the toolbelt's `wait`. Waiting on another issue or pull request, and holding a new issue until something happens, are GitHub-only for now.
 
+## Issues from other work
+
+Work that no Linear or Jira issue started, such as a Slack thread, a scheduled job or a GitHub issue, can use the tracker too. Grant its binding the operations it needs: `linear.issue.list`, `linear.issue.view`, `linear.issue.comment` and `linear.issue.create`, or the same with `jira`. It names the issue it means with `key`, and uses the tracker of its own scope.
+
+To use another scope's tracker, the agent names that scope with `project`. The scope the agent runs in must allow it, in its `authorization`: `file_scopes` to open issues there, comment on them and read them, or `read_scopes` only to read them. It needs no Linear or Jira entry or connection of its own, because the call uses the other scope's:
+
+```json
+"authorization": {"connections": [], "operations": ["linear.issue.list", "linear.issue.create"], "read_scopes": [], "file_scopes": ["web"]}
+```
+
+An issue an agent opens is picked up like one of your team's, by the [rules above](#what-gets-picked-up) in the scope it was opened in. A comment an agent leaves on an issue another agent is working on reaches that agent.
+
+In a scope with several entries of one tracker, listing and opening issues use the first by name, or the issue's own entry for work that has an issue.
+
 ## Webhooks
 
 Without webhooks the daemon reconciles with Linear, Jira and the code host on an interval, so nothing is lost. For news within seconds, set up a [webhook listener and tunnel](../../guides/configuration/#webhooks), give the entry a `webhook_secret` and set `manage_webhook` so Open Conduit creates the hook. That needs admin rights in Linear or Jira; `open-conduit doctor` says when they are missing.

@@ -88,6 +88,14 @@ Each is recorded before it is sent and carries a mark, so one whose answer was l
   A refusal of access is tried again after a minute, doubling up to a day.
 - **A rate limit or a refused credential** leaves the comment to a later pass.
 
+**Any Work may use the issue operations** its binding is granted, on its own scope's entries or, with `project`, on another scope's.
+Writing there needs that scope in the caller's `authorization.file_scopes`, and reading it `file_scopes` or `read_scopes`.
+
+- `key_required`: Work with no issue of this tracker must name the one it means.
+- `not_allowed` names the grant to add.
+- `no_project`: no scope of that name has an entry of this tracker.
+- `no_tracker`: the Work's own scope has none.
+
 **An issue whose creation is in doubt is never created again.**
 The call, and any identical one, is refused as `creation_uncertain`; list the issues to find it.
 

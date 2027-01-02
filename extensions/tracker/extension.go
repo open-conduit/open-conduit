@@ -147,7 +147,13 @@ func (x *Extension) Playbooks() map[string]string { return playbooks.All() }
 
 func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 	x.h = h
-	tools, err := NewTools(ToolsOptions{Type: x.k.Type, Store: h.Store, Sources: x.toolSources, Now: x.now, Opened: h.OpenedInTx})
+	may := func(kind string) func(from, to domain.ID) error {
+		if h.Authorize == nil {
+			return nil
+		}
+		return func(from, to domain.ID) error { return h.Authorize(kind, from, to) }
+	}
+	tools, err := NewTools(ToolsOptions{Type: x.k.Type, Store: h.Store, Sources: x.toolSources, Now: x.now, MayRead: may("read"), MayFile: may("file"), Opened: h.OpenedInTx})
 	if err != nil {
 		return err
 	}
