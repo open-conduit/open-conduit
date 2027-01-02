@@ -204,6 +204,8 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 	ext.Check("mcp-sign-ins", func(ctx context.Context, h *sdk.Host, _ bool) (string, error) {
 		return b.CheckSignIns(ctx, eventHost{h})
 	})
+	ext.Manifest.Provides.Checks = append(ext.Manifest.Provides.Checks, protocol.CheckDecl{Name: configCheckName, Config: true})
+	ext.CheckRuns = map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){configCheckName: configCheck}
 	ext.Render = func(e domain.Event) (string, bool) {
 		h := host.Load()
 		var source func(domain.ID) (domain.Event, bool)
