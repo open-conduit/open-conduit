@@ -213,6 +213,8 @@ func Build(o Options) *sdk.Extension {
 	ext.WorkKind(KindMessage)
 	ext.Check(Name, func(ctx context.Context, _ *sdk.Host, _ bool) (string, error) { return st.check(ctx, false) })
 	ext.Check(Name+"-urls", func(ctx context.Context, _ *sdk.Host, _ bool) (string, error) { return st.check(ctx, true) }, sdk.Deep())
+	ext.Manifest.Provides.Checks = append(ext.Manifest.Provides.Checks, protocol.CheckDecl{Name: Name + "-config", Config: true})
+	ext.CheckRuns = map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){Name + "-config": configCheck(reviewConfig)}
 	info := Setup{}.SetupInfo()
 	ext.Manifest.Provides.Setup = protocol.DeclareSetup(info)
 	ext.Setups = map[string]extension.Setup{info.Type: Setup{}}
