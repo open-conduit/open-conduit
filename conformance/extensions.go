@@ -706,8 +706,6 @@ func ToolbeltCases() []ToolbeltCase {
 			}
 			return nil
 		}},
-		// cancel_work ends only the caller's own child Work that hasn't
-		// ended, and records who cancelled it, caused by the trigger.
 		// Whoever holds a key takes the news that arrives on it, so an
 		// execution gives its child no key of an extension's or the core's.
 		{"child_keys", func(f ToolbeltFixture) error {
@@ -734,6 +732,8 @@ func ToolbeltCases() []ToolbeltCase {
 			}
 			return nil
 		}},
+		// cancel_work ends only the caller's own child Work that hasn't
+		// ended, and records who cancelled it, caused by the trigger.
 		{"cancel_child", func(f ToolbeltFixture) error {
 			ctx := context.Background()
 			child := domain.Work{ID: "cancellable", Kind: "fixture.child"}
