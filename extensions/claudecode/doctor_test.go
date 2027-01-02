@@ -137,6 +137,15 @@ func TestLaunchNeeds(t *testing.T) {
 	if n := e.LaunchNeeds(json.RawMessage(`{"provider":{"base_url":"https://openrouter.ai/api","auth_token_secret":"router"}}`)); !slices.Equal(n.Hosts, []string{"openrouter.ai"}) {
 		t.Errorf("provider needs %+v", n)
 	}
+	for _, name := range []string{"CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_BASE_URL"} {
+		// Only the launch knows what the daemon's own variable says.
+		if n := e.LaunchNeeds(json.RawMessage(`{"pass_env":["` + name + `"]}`)); len(n.Hosts) != 0 || !slices.Equal(n.Write, []string{"{workspace}"}) {
+			t.Errorf("passing %s needs %+v", name, n)
+		}
+	}
+	if n := e.LaunchNeeds(json.RawMessage(`{"pass_env":["HTTPS_PROXY"]}`)); !slices.Equal(n.Hosts, []string{"api.anthropic.com"}) {
+		t.Errorf("passing another variable needs %+v", n)
+	}
 	if n := e.LaunchNeeds(json.RawMessage(`{"model":`)); len(n.Write)+len(n.Hosts) != 0 {
 		t.Errorf("a refused config needs %+v", n)
 	}

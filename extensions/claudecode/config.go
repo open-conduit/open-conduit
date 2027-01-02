@@ -568,7 +568,8 @@ func (e *Executor) SessionPaths() []string { return []string{"projects"} }
 // (extension.LaunchNeeder): to write its working directory and to reach its
 // model's API; none for a config the executor refuses. A cloud's host is left to
 // the launch, which still accepts a grant that lists what was asked for before
-// it (launchConfined) and validation would refuse.
+// it (launchConfined) and validation would refuse. So is a host that a variable
+// of pass_env may change, which only the launch can read.
 func (e *Executor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
 	c, err := ParseConfig(raw)
 	if err != nil {
@@ -576,7 +577,8 @@ func (e *Executor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
 	}
 	needs := extension.SandboxNeeds{Write: []string{"{workspace}"}}
 	vars := map[string]string{}
-	if c.bindingVars(vars, nil) == nil && cloudOf(vars) == "" {
+	passed := slices.ContainsFunc(c.PassEnv, func(name string) bool { return name == endpointEnv || cloudEnvs[name] != "" })
+	if c.bindingVars(vars, nil) == nil && cloudOf(vars) == "" && !passed {
 		needs.Hosts = []string{c.apiHost()}
 	}
 	return needs
