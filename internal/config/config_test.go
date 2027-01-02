@@ -1140,6 +1140,55 @@ func TestBindingPassEnv(t *testing.T) {
 	}
 }
 
+// TestPassEnvRefusesEverySecretRef: a variable an env: secret reference
+// names is refused in pass_env wherever the document holds the reference,
+// and never reaches a package from a document not yet validated.
+func TestPassEnvRefusesEverySecretRef(t *testing.T) {
+	refs := map[string]any{"token": "env:OC_TEST_SECRET"}
+	for name, set := range map[string]func(m, settings map[string]any){
+		"backup signing key": func(_, settings map[string]any) {
+			settings["backup"] = map[string]any{"signing_key": "env:OC_TEST_SECRET"}
+		},
+		"webhook forwarder": func(_, settings map[string]any) {
+			settings["webhooks"] = map[string]any{"addr": "127.0.0.1:8787", "forwarder": map[string]any{"name": "edge", "secret": "env:OC_TEST_SECRET"}}
+		},
+		"connection": func(m, _ map[string]any) {
+			m["connections"].([]any)[0].(map[string]any)["secret_refs"] = refs
+		},
+		"scope": func(m, _ map[string]any) {
+			m["scopes"].([]any)[0].(map[string]any)["secret_refs"] = refs
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := generic(t, example(t, "git-scope"))
+			settings, _ := m["settings"].(map[string]any)
+			if settings == nil {
+				settings = map[string]any{}
+				m["settings"] = settings
+			}
+			settings["extensions"] = map[string]any{"ssh": map[string]any{"pass_env": []any{"OC_TEST_SECRET", "SSH_AUTH_SOCK"}}}
+			entry(m, 0, "bindings", 0)["pass_env"] = []any{"OC_TEST_SECRET"}
+			// Without the reference the same names are accepted.
+			if _, err := Validate(encode(t, m), registry()); err != nil {
+				t.Fatal(err)
+			}
+			set(m, settings)
+			_, err := Validate(encode(t, m), registry())
+			var got []string
+			for _, d := range diagnostics(t, err) {
+				got = append(got, d.Code+" "+d.Path)
+			}
+			slices.Sort(got)
+			if want := []string{"pass_env_secret scopes/0/bindings/0/pass_env/0", "pass_env_secret settings/extensions/ssh/pass_env/0"}; !slices.Equal(got, want) {
+				t.Errorf("diagnostics %q, want %q", got, want)
+			}
+			if got := FileGrants(encode(t, m))["ssh"]; !slices.Equal(got, []string{"SSH_AUTH_SOCK"}) {
+				t.Errorf("the package is granted %q", got)
+			}
+		})
+	}
+}
+
 // TestResourcePassEnv: a binding's resource has a pass_env of its own, the
 // provider's grant apart from the run's, which reaches the normalized
 // config and fails closed on the same names as the binding's.
