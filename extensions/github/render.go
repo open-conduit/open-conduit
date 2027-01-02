@@ -29,32 +29,38 @@ import (
 // A comment says when its author isn't admitted (CommentPayload.Standing);
 // named reports whether the Work's route names a login, which admits them
 // there, and nil names nobody.
+//
+// News on a PR's own key names the PR's repository (pullRef). The Work that
+// opened it may be an issue's or a PR's own, which takes a bare number, or a
+// call without `repo`, for its own repository's.
 func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
+	on := onPull(e)
 	switch e.Type {
 	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
 		var c CommentPayload
 		if e.Data.Schema != SchemaComment || json.Unmarshal(e.Data.Data, &c) != nil {
 			return "", false
 		}
-		return renderComment(c, c.Standing.admitted() || c.Standing == StandingNone && named != nil && named(c.Author)), true
+		return renderComment(c, pullRef{on, c.Repo, c.Number}, c.Standing.admitted() || c.Standing == StandingNone && named != nil && named(c.Author)), true
 	case TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
 		var c ChecksPayload
 		if e.Data.Schema != SchemaChecks || json.Unmarshal(e.Data.Data, &c) != nil {
 			return "", false
 		}
+		pr := pullRef{on, c.Repo, c.Number}
 		switch e.Type {
 		case TypeChecksNone:
-			return fmt.Sprintf("### No checks ran on PR #%d at %s\nThe repo has no CI or deploy previews.", c.Number, short(c.SHA)), true
+			return fmt.Sprintf("### No checks ran on %s at %s\nThe repo has no CI or deploy previews.", pr, short(c.SHA)), true
 		case TypeChecksPassed:
-			s := fmt.Sprintf("### Checks passed on PR #%d at %s", c.Number, short(c.SHA))
+			s := fmt.Sprintf("### Checks passed on %s at %s", pr, short(c.SHA))
 			if c.Preview != "" {
 				s += "\nPreview: " + oneLine(c.Preview)
 			}
 			return s, true
 		case TypeChecksMissing:
-			return fmt.Sprintf("### Required checks never reported on PR #%d at %s: %s\n%s", c.Number, short(c.SHA), oneLine(strings.Join(c.Missing, ", ")), missingFact), true
+			return fmt.Sprintf("### Required checks never reported on %s at %s: %s\n%s", pr, short(c.SHA), oneLine(strings.Join(c.Missing, ", ")), missingFact), true
 		}
-		s := fmt.Sprintf("### Checks failed on PR #%d at %s\nSee `call %s {\"number\": %d}` for links to each.", c.Number, short(c.SHA), OpChecks, c.Number)
+		s := fmt.Sprintf("### Checks failed on %s at %s\nSee `call %s {%s\"number\": %d}` for links to each.", pr, short(c.SHA), OpChecks, pr.hint(), c.Number)
 		if len(c.Missing) > 0 {
 			s += fmt.Sprintf("\nThese required checks never reported either: %s. %s", oneLine(strings.Join(c.Missing, ", ")), missingFact)
 		}
@@ -64,7 +70,7 @@ func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 		if e.Data.Schema != SchemaConflict || json.Unmarshal(e.Data.Data, &c) != nil {
 			return "", false
 		}
-		return fmt.Sprintf("### PR #%d has conflicts with %s at %s\nIt can't merge until they're resolved.", c.Number, oneLine(c.BaseRef), short(c.HeadSHA)), true
+		return fmt.Sprintf("### %s has conflicts with %s at %s\nIt can't merge until they're resolved.", pullRef{on, c.Repo, c.Number}, oneLine(c.BaseRef), short(c.HeadSHA)), true
 	case TypePullDequeued:
 		var p DequeuedPayload
 		if e.Data.Schema != SchemaDequeued || json.Unmarshal(e.Data.Data, &p) != nil {
@@ -74,13 +80,13 @@ func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 		if r := (queueRemoval{Reason: p.Reason}).why(); r != "" {
 			why = "GitHub's reason: " + r + "."
 		}
-		return fmt.Sprintf("### PR #%d left the merge queue without merging\n%s", p.Number, why), true
+		return fmt.Sprintf("### %s left the merge queue without merging\n%s", pullRef{on, p.Repo, p.Number}, why), true
 	case TypePullOpen:
 		var p PullPayload
 		if e.Data.Schema != SchemaPull || json.Unmarshal(e.Data.Data, &p) != nil {
 			return "", false
 		}
-		return renderPullOpen(p), true
+		return renderPullOpen(p, pullRef{on, p.Repo, p.Number}), true
 	case TypePullMerged, TypePullClosed:
 		var p PullPayload
 		if e.Data.Schema != SchemaPull || json.Unmarshal(e.Data.Data, &p) != nil {
@@ -90,7 +96,7 @@ func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 		if e.Type == TypePullMerged {
 			action = "merged"
 		}
-		return fmt.Sprintf("### PR #%d %s", p.Number, action), true
+		return fmt.Sprintf("### %s %s", pullRef{on, p.Repo, p.Number}, action), true
 	case TypeIssueClosed:
 		var p IssuePayload
 		if json.Unmarshal(e.Data.Data, &p) == nil && p.ReopenedAt != nil {
@@ -99,7 +105,7 @@ func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 		return "### The issue was closed", true
 	case TypeClaimRequested:
 		if p, ok := claimedPull(e); ok {
-			return fmt.Sprintf("### Claimed by hand\nYour operator gave you PR #%d, which was already open.\n\n%s", p.Number, renderPullOpen(p)), true
+			return fmt.Sprintf("### Claimed by hand\nYour operator gave you PR #%d, which was already open.\n\n%s", p.Number, renderPullOpen(p, pullRef{number: p.Number})), true
 		}
 		n := 0
 		if e.CorrelationKey != nil {
@@ -116,6 +122,29 @@ func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 		return renderReleased(p.Why), true
 	}
 	return "", false
+}
+
+// pullRef is a PR as news names it. elsewhere says that its number alone may be
+// taken for another repository's PR, so that the repository is named too.
+type pullRef struct {
+	elsewhere bool
+	repo      string
+	number    int
+}
+
+func (p pullRef) String() string {
+	if p.elsewhere && p.repo != "" {
+		return fmt.Sprintf("PR %s#%d", p.repo, p.number)
+	}
+	return fmt.Sprintf("PR #%d", p.number)
+}
+
+// hint is the repo field of a call about the PR, as replyRepo gives it.
+func (p pullRef) hint() string {
+	if p.elsewhere && p.repo != "" {
+		return fmt.Sprintf("\"repo\": %q, ", p.repo)
+	}
+	return ""
 }
 
 // claimedPull is the PR a TypeClaimRequested Event claims, or false for one
@@ -154,7 +183,7 @@ func happened(c Cond, sourceType string, review *CommentPayload) string {
 	if review == nil {
 		return c.Happened(sourceType)
 	}
-	s := review.Author + " " + commented(*review)
+	s := review.Author + " " + commented(*review, pullRef{number: review.Number})
 	if c.Project != "" {
 		s += " in " + c.Project
 	}
@@ -175,10 +204,10 @@ func short(sha string) string {
 // the PR's opening and every later version of its payload (a push, or a
 // new title, body, labels, base branch or draft state), so it leads with the head and says the PR may have
 // changed rather than reading as a repeat of the opening.
-func renderPullOpen(p PullPayload) string {
-	head := fmt.Sprintf("### PR #%d is open", p.Number)
+func renderPullOpen(p PullPayload, pr pullRef) string {
+	head := fmt.Sprintf("### %s is open", pr)
 	if p.Draft {
-		head = fmt.Sprintf("### PR #%d is open as a draft", p.Number)
+		head = fmt.Sprintf("### %s is open as a draft", pr)
 	}
 	if p.HeadSHA != "" {
 		head += " at " + short(p.HeadSHA)
@@ -246,28 +275,28 @@ func quoted(text string) string {
 // outsider may have chosen goes in a quotation.
 func oneLine(s string) string { return strings.ReplaceAll(lineBreaks.Replace(s), "\n", " ") }
 
-func renderComment(c CommentPayload, admitted bool) string {
+func renderComment(c CommentPayload, pr pullRef, admitted bool) string {
 	var where, reply, file string
 	switch c.Kind {
 	case KindIssue:
 		where = "Comment on the issue"
 		reply = fmt.Sprintf("reply with `call %s {\"body\": …}`", OpIssueComment)
 	case KindPullRequest:
-		where = fmt.Sprintf("Comment on PR #%d", c.Number)
-		reply = fmt.Sprintf("reply with `call %s {\"number\": %d, \"body\": …}`", OpPRComment, c.Number)
+		where = "Comment on " + pr.String()
+		reply = fmt.Sprintf("reply with `call %s {%s\"number\": %d, \"body\": …}`", OpPRComment, pr.hint(), c.Number)
 	case KindReviewComment:
-		where = fmt.Sprintf("Inline comment on PR #%d", c.Number)
+		where = "Inline comment on " + pr.String()
 		file = c.Path
 		if file != "" && c.Line > 0 {
 			file += fmt.Sprintf(":%d", c.Line)
 		}
-		reply = fmt.Sprintf("reply with `call %s {\"number\": %d, \"comment_id\": %d, \"body\": …}`", OpPRReply, c.Number, c.ID)
+		reply = fmt.Sprintf("reply with `call %s {%s\"number\": %d, \"comment_id\": %d, \"body\": …}`", OpPRReply, pr.hint(), c.Number, c.ID)
 	case KindReview:
-		where = fmt.Sprintf("Review on PR #%d", c.Number)
+		where = "Review on " + pr.String()
 		if c.State != "" {
 			where += " (" + strings.ReplaceAll(strings.ToLower(c.State), "_", " ") + ")"
 		}
-		reply = fmt.Sprintf("reply with `call %s {\"number\": %d, \"body\": …}`", OpPRComment, c.Number)
+		reply = fmt.Sprintf("reply with `call %s {%s\"number\": %d, \"body\": …}`", OpPRComment, pr.hint(), c.Number)
 	default:
 		where = "Comment"
 	}

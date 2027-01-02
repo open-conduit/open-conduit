@@ -68,14 +68,17 @@ func display(w *domain.Work, e domain.Event) *domain.WorkDisplay {
 	return nil
 }
 
-// pullLabel is the label of a PR's link. One that an issue's or a PR's own Work
-// opened elsewhere names its repository, since its number may be that of a PR
-// of the Work's own.
+// pullLabel is the label of a PR's link.
 func pullLabel(w *domain.Work, e domain.Event, repo string, number int) string {
-	if w != nil && (w.Kind == WorkKind || w.Kind == WorkKindHeld || w.Kind == WorkKindPull) && onPull(e) {
-		return extension.Clip(fmt.Sprintf("PR %s#%d", repo, number), extension.MaxDisplayLinkLabel)
-	}
-	return fmt.Sprintf("PR #%d", number)
+	return extension.Clip(pullFor(w, e, repo, number).String(), extension.MaxDisplayLinkLabel)
+}
+
+// pullFor is a PR as w's page and history name it. One that an issue's or a
+// PR's own Work opened elsewhere names its repository, since its number may be
+// that of a PR of the Work's own.
+func pullFor(w *domain.Work, e domain.Event, repo string, number int) pullRef {
+	own := w != nil && (w.Kind == WorkKind || w.Kind == WorkKindHeld || w.Kind == WorkKindPull)
+	return pullRef{own && (onPull(e) || e.Type == TypePullOwned), repo, number}
 }
 
 // withLink adds a link unless one with its label is there, the URL cannot

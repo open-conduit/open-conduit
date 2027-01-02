@@ -78,6 +78,7 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 			d.Speaker = extension.SpeakerOther
 		}
 	}
+	pr := func(repo string, number int) string { return pullFor(&work, e, repo, number).String() }
 	switch e.Type {
 	case TypeIssueOpen, TypeIssueClosed:
 		var p IssuePayload
@@ -106,17 +107,17 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 		if e.Data.Schema != SchemaPull || json.Unmarshal(e.Data.Data, &p) != nil {
 			return d, false
 		}
-		d.Links = linkTo(fmt.Sprintf("PR #%d", p.Number), p.URL)
+		d.Links = linkTo(pr(p.Repo, p.Number), p.URL)
 		d.Item = pullNews(e, p.Number, "")
 		switch e.Type {
 		case TypePullMerged:
 			d.Item.Word, d.Item.Over = "merged", true
-			d.Summary = fmt.Sprintf("PR #%d was merged", p.Number)
+			d.Summary = pr(p.Repo, p.Number) + " was merged"
 		case TypePullClosed:
 			d.Item.Word, d.Item.Over = "closed without merging", true
-			d.Summary = fmt.Sprintf("PR #%d was closed without merging", p.Number)
+			d.Summary = pr(p.Repo, p.Number) + " was closed without merging"
 		default:
-			d.Summary, d.Text = fmt.Sprintf("opened PR #%d", p.Number), shown(p.Title)
+			d.Summary, d.Text = "opened "+pr(p.Repo, p.Number), shown(p.Title)
 			if openedBy(p, work.ID) {
 				d.Speaker = extension.SpeakerWork
 			} else {
@@ -128,25 +129,25 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 		if e.Data.Schema != SchemaPullOwned || json.Unmarshal(e.Data.Data, &p) != nil {
 			return d, false
 		}
-		d.Speaker, d.Summary = extension.SpeakerWork, fmt.Sprintf("opened PR #%d", p.Number)
-		d.Links = linkTo(fmt.Sprintf("PR #%d", p.Number), p.URL)
+		d.Speaker, d.Summary = extension.SpeakerWork, "opened "+pr(p.Repo, p.Number)
+		d.Links = linkTo(pr(p.Repo, p.Number), p.URL)
 	case TypePullConflicts:
 		var p ConflictsPayload
 		if e.Data.Schema != SchemaConflict || json.Unmarshal(e.Data.Data, &p) != nil {
 			return d, false
 		}
-		d.Summary = extension.Clip(fmt.Sprintf("PR #%d has conflicts with %s", p.Number, p.BaseRef), extension.MaxEventSummary)
-		d.Links = linkTo(fmt.Sprintf("PR #%d", p.Number), p.URL)
+		d.Summary = extension.Clip(fmt.Sprintf("%s has conflicts with %s", pr(p.Repo, p.Number), p.BaseRef), extension.MaxEventSummary)
+		d.Links = linkTo(pr(p.Repo, p.Number), p.URL)
 	case TypePullDequeued:
 		var p DequeuedPayload
 		if e.Data.Schema != SchemaDequeued || json.Unmarshal(e.Data.Data, &p) != nil {
 			return d, false
 		}
-		d.Summary = fmt.Sprintf("PR #%d left the merge queue without merging", p.Number)
+		d.Summary = pr(p.Repo, p.Number) + " left the merge queue without merging"
 		if why := (queueRemoval{Reason: p.Reason}).why(); why != "" {
 			d.Summary = extension.Clip(d.Summary+": "+why, extension.MaxEventSummary)
 		}
-		d.Links = linkTo(fmt.Sprintf("PR #%d", p.Number), p.URL)
+		d.Links = linkTo(pr(p.Repo, p.Number), p.URL)
 	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
 		var p CommentPayload
 		if e.Data.Schema != SchemaComment || json.Unmarshal(e.Data.Data, &p) != nil {
@@ -160,10 +161,10 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 		default:
 			d.Speaker, d.Author = extension.SpeakerOther, "Another agent"
 		}
-		d.Summary, d.Text = commented(p), shown(p.Body)
+		d.Summary, d.Text = commented(p, pullFor(&work, e, p.Repo, p.Number)), shown(p.Body)
 		if e.Revises && p.Edited {
 			// Its first version is in the history too, as what it did.
-			d.Summary = revised(p)
+			d.Summary = revised(p, pullFor(&work, e, p.Repo, p.Number))
 		}
 		d.Links = linkTo("Comment", p.URL)
 		if p.Kind == KindReview {
@@ -186,13 +187,13 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 		var said string
 		switch e.Type {
 		case TypeChecksPassed:
-			said = fmt.Sprintf("Checks passed on PR #%d", p.Number)
+			said = "Checks passed on " + pr(p.Repo, p.Number)
 		case TypeChecksNone:
-			said = fmt.Sprintf("PR #%d has no checks to run", p.Number)
+			said = pr(p.Repo, p.Number) + " has no checks to run"
 		case TypeChecksMissing:
-			said = fmt.Sprintf("Required checks never ran on PR #%d: %s", p.Number, strings.Join(p.Missing, ", "))
+			said = fmt.Sprintf("Required checks never ran on %s: %s", pr(p.Repo, p.Number), strings.Join(p.Missing, ", "))
 		default:
-			said = fmt.Sprintf("Checks failed on PR #%d: %s", p.Number, strings.Join(p.Failed, ", "))
+			said = fmt.Sprintf("Checks failed on %s: %s", pr(p.Repo, p.Number), strings.Join(p.Failed, ", "))
 		}
 		d.Summary = extension.Clip(strings.TrimSuffix(said, ": "), extension.MaxEventSummary)
 	case TypeClaimRequested:
@@ -222,19 +223,19 @@ func pullNews(e domain.Event, number int, word string) *extension.ItemNews {
 }
 
 // revised is what an edit of a comment or review already seen did.
-func revised(p CommentPayload) string {
+func revised(p CommentPayload, pr pullRef) string {
 	switch p.Kind {
 	case KindIssue:
 		return "edited a comment on the issue"
 	case KindReview:
-		return fmt.Sprintf("edited a review of PR #%d", p.Number)
+		return "edited a review of " + pr.String()
 	}
-	return fmt.Sprintf("edited a comment on PR #%d", p.Number)
+	return "edited a comment on " + pr.String()
 }
 
 // commented is what a comment or review did.
-func commented(p CommentPayload) string {
-	on := fmt.Sprintf("PR #%d", p.Number)
+func commented(p CommentPayload, pr pullRef) string {
+	on := pr.String()
 	switch p.Kind {
 	case KindIssue:
 		on = "the issue"

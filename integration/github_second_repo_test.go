@@ -88,6 +88,28 @@ func (e *toolsEnv) allow(repos map[string][]string) {
 	e.mu.Unlock()
 }
 
+// hears is the news waiting for work, as its agent reads it.
+func (e *toolsEnv) hears(work domain.ID) string {
+	e.t.Helper()
+	inputs, err := e.router.PendingInputs(context.Background(), work)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var said []string
+	e.read(func(tx storage.Tx) error {
+		for _, in := range inputs {
+			a, err := tx.Event(in.EventID)
+			if err != nil {
+				return err
+			}
+			text, _ := gh.RenderEvent(a.Event, nil)
+			said = append(said, text)
+		}
+		return nil
+	})
+	return strings.Join(said, "\n")
+}
+
 var prOps = []string{gh.OpPRCreate, gh.OpPREdit, gh.OpPRList, gh.OpPRView}
 
 func number(out map[string]any) int { n, _ := out["number"].(float64); return int(n) }
@@ -156,6 +178,14 @@ func TestGitHubIssueWorkOpensAPRInASecondRepository(t *testing.T) {
 		t.Errorf("listed %v, and %v in %s", all, there, ghSecond)
 	}
 
+	// A repository it can't read any more doesn't hide the issue's own PR.
+	gadgets.Answer("/repos/"+ghSecond+"/pulls/", 404)
+	all := e.must(a, gh.OpPRList, "", map[string]any{})["prs"].([]any)
+	if len(all) != 2 || number(all[0].(map[string]any)) != own || number(all[1].(map[string]any)) != pr || all[1].(map[string]any)["unreadable"] == nil {
+		t.Errorf("listed with %s unreadable: %v", ghSecond, all)
+	}
+	gadgets.Answer("/repos/"+ghSecond+"/pulls/", 0)
+
 	// Parked, it is resumed by the checks there, by a person and by another
 	// agent, though its access doesn't list github.wait there.
 	park := func() {
@@ -185,6 +215,10 @@ func TestGitHubIssueWorkOpensAPRInASecondRepository(t *testing.T) {
 		if q := e.queued(w.ID); news != gh.TypeCommentAgent && !slices.Contains(q, news) {
 			t.Fatalf("%s: queued %v", news, q)
 		}
+		// It says which repository's PR it is, and so do the calls it suggests.
+		if said, call := e.hears(w.ID), fmt.Sprintf(`{"repo": %q, "number": %d`, ghSecond, pr); !strings.Contains(said, fmt.Sprintf("PR %s#%d", ghSecond, pr)) || !strings.Contains(said, call) {
+			t.Errorf("%s is told as %q", news, said)
+		}
 		a = e.start(w.ID)
 	}
 	e.finish(a, nil)
@@ -193,6 +227,9 @@ func TestGitHubIssueWorkOpensAPRInASecondRepository(t *testing.T) {
 	sync()
 	if q := e.queued(w.ID); !slices.Contains(q, gh.TypePullMerged) || e.fake.Issue(n).State != "open" || e.work(w.ID).State.Terminal() {
 		t.Errorf("after the second repository's merge: queued %v, issue %s, Work %s", q, e.fake.Issue(n).State, e.work(w.ID).State)
+	}
+	if said := e.hears(w.ID); !strings.Contains(said, fmt.Sprintf("### PR %s#%d merged", ghSecond, pr)) {
+		t.Errorf("the merge is told as %q", said)
 	}
 	links := map[string]bool{}
 	for _, l := range e.work(w.ID).Display.Links {

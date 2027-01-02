@@ -183,6 +183,10 @@ type ownedPull struct {
 	number int
 }
 
+func (o ownedPull) url() string {
+	return o.src.Client.web + "/" + o.src.Settings.Repo + "/pull/" + strconv.Itoa(o.number)
+}
+
 // ownedPulls are the PRs the Work opened (heldPulls), those of repo alone when
 // it is set, in the repositories its binding may use.
 func (t *Tools) ownedPulls(b *bound, repo string) []ownedPull {
@@ -278,7 +282,9 @@ func (t *Tools) ownedList(ctx context.Context, b *bound, repo string) (any, erro
 	return map[string]any{"prs": out}, err
 }
 
-// ownedViews are ownedPulls as github.pr.list shows them.
+// ownedViews are ownedPulls as github.pr.list shows them. One in a repository
+// the connection has lost (the App was taken off it) says so, rather than
+// keep the others from being listed.
 func (t *Tools) ownedViews(ctx context.Context, b *bound, repo string) ([]map[string]any, error) {
 	if err := t.inherit(ctx, b); err != nil {
 		return nil, err
@@ -286,6 +292,11 @@ func (t *Tools) ownedViews(ctx context.Context, b *bound, repo string) ([]map[st
 	out := []map[string]any{}
 	for _, o := range t.ownedPulls(b, repo) {
 		p, err := o.src.Client.Pull(ctx, o.src.Settings.Repo, o.number)
+		if noAccess(err) {
+			out = append(out, map[string]any{"repo": o.src.Settings.Repo, "number": o.number, "url": o.url(),
+				"unreadable": "GitHub doesn't let this connection read it now, so its state isn't known"})
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -329,7 +340,7 @@ func (t *Tools) ownedContext(ctx context.Context, b *bound) (map[string]any, err
 	pulls := []map[string]any{}
 	for _, o := range t.ownedPulls(b, "") {
 		pulls = append(pulls, map[string]any{"repo": o.src.Settings.Repo, "number": o.number,
-			"url": o.src.Client.web + "/" + o.src.Settings.Repo + "/pull/" + strconv.Itoa(o.number)})
+			"url": o.url()})
 	}
 	out["prs"] = pulls
 	return out, nil

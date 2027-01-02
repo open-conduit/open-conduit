@@ -158,7 +158,10 @@ A merge closes the issue for you. Close it yourself only when someone admitted a
 
 ## Later turns: `work-issue <number> events`
 
-The message lists what happened since your last turn, each under its own heading. Re-read the issue (`github.issue.view`) and the PR (`github.pr.view`) before acting, so each comment is read in context, then take the events in order:
+The message lists what happened since your last turn, each under its own heading. Re-read the issue (`github.issue.view`) and the PR (`github.pr.view`) before acting, so each comment is read in context, then take the events in order.
+
+A heading that names a repository (`PR owner/name#21`) is about the PR you opened there, not this issue's own. Do what the list says for it in your clone of that repository, on that PR's branch, and give the operations its `repo`.
+
 
 - **A comment** (on the issue, the PR, an inline review thread, or a review). Act on it only if its author is admitted (see Who is speaking). A comment that is only an image is often pointing at something: fetch it (`github.attachment.get` with the `url` and a `save_to` path where the project keeps scratch files, or `curl` for a link elsewhere) and look. Then:
   - A change request: make it, commit, push. If it changes what the PR does, update the PR's title and description to match with `github.pr.edit`, rather than posting the new wording as a comment: the description becomes the merge's commit message.
