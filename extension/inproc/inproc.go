@@ -41,8 +41,9 @@ type Extension interface {
 }
 
 // ConfigType is a config type the extension owns. Kind is
-// protocol.ValidateConnection, protocol.ValidateExtension or
-// protocol.ValidateRoute. Validate checks an entry's opaque config at load
+// protocol.ValidateConnection, protocol.ValidateExtension,
+// protocol.ValidateRoute, or protocol.ValidateAccess, whose Type is the
+// extension's name. Validate checks an entry's opaque config at load
 // and apply (nil accepts any object); its error text is never echoed.
 //
 // Binding, for a route handler's type only, checks the binding each route

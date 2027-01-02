@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1051,7 +1052,9 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 	// The configured causal limits bound toolbelt emissions too (03-08 fix:
 	// they were applied only to routing, timers and control, so an execution's
 	// emissions pinned the default limits on a new root).
-	belt, err = runtime.NewToolbelt(d.coord, d.now, c.router, runtime.ToolbeltOptions{CausalLimits: limits, Authorize: d.configs.Authorize, Served: &d.served, Grant: func(ctx context.Context, state runtime.AttemptState) (runtime.ToolbeltGrant, error) {
+	belt, err = runtime.NewToolbelt(d.coord, d.now, c.router, runtime.ToolbeltOptions{CausalLimits: limits, Authorize: d.configs.Authorize, Access: func(check runtime.AuthorityCheck, owner string) (json.RawMessage, error) {
+		return d.configs.Access(check.ScopeID, check.Binding, owner)
+	}, Served: &d.served, Grant: func(ctx context.Context, state runtime.AttemptState) (runtime.ToolbeltGrant, error) {
 		g, err := grant(ctx, state)
 		g.Operations = registeredOnly(g.Operations, belt.Operations())
 		return g, err

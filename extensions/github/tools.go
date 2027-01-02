@@ -327,7 +327,7 @@ func (t *Tools) Registration() extension.Registration {
 	code := func(f handler) func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
 		return wrap(t.bindCode, f)
 	}
-	return extension.Registration{Version: extension.ContractVersion, Name: Type, EventTypes: []string{TypeHoldReleased, TypePullOwned, TypeDependencyMet},
+	r := extension.Registration{Version: extension.ContractVersion, Name: Type, EventTypes: []string{TypeHoldReleased, TypePullOwned, TypeDependencyMet},
 		SealedEventTypes: []string{TypePullOwned, TypeDependencyMet},
 		DependencyFilter: extension.PureFilter(DependencyFilter),
 		Operations: []extension.Operation{
@@ -389,6 +389,10 @@ func (t *Tools) Registration() extension.Registration {
 			{Name: OpWait, Wait: t.waitPlan(false)},
 			{Name: OpHold, Wait: t.waitPlan(true)},
 		}}
+	for i, op := range r.Operations {
+		r.Operations[i] = named(op)
+	}
+	return r
 }
 
 // refuse is a safe refusal the agent reads verbatim.
@@ -471,6 +475,8 @@ func refusal(err error) error {
 // bound is the Work a call serves, resolved from durable state.
 type bound struct {
 	a      extension.Authority
+	access *RepoAccess // the binding's access.github; nil without one
+	op     string      // the operation being called, which access goes by
 	work   domain.Work
 	key    domain.CorrelationKey
 	issue  Source // owns the issue (its tracker)
@@ -504,7 +510,7 @@ func (t *Tools) bind(ctx context.Context, a extension.Authority) (*bound, error)
 	if b.ack {
 		return nil, refuse("acknowledgement", "this Work acknowledges issue #%d; it may read the issue and comment on it, and nothing more", b.number)
 	}
-	return b, nil
+	return b, b.allow(b.issue)
 }
 
 // bindRepo resolves a Work that has a repository: an issue's Work, or a
@@ -540,8 +546,23 @@ func (t *Tools) bindCode(ctx context.Context, a extension.Authority) (*bound, er
 }
 
 // bindWork resolves the Work a call serves, with the GitHub issue it owns
-// when it owns one.
+// when it owns one, and what its binding's access lets it use.
 func (t *Tools) bindWork(ctx context.Context, a extension.Authority) (*bound, error) {
+	b, err := t.ownedBy(ctx, a)
+	if err != nil || a.Access == nil {
+		return b, err
+	}
+	access, err := ParseAccess(a.Access)
+	if err != nil {
+		return nil, refuse("invalid_access", "this run's binding has an access.github that can't be read, so it may use no repository; report it as a problem")
+	}
+	b.access = &access
+	b.op, _ = ctx.Value(calling{}).(string)
+	return b, nil
+}
+
+// ownedBy is bindWork before the binding's access.
+func (t *Tools) ownedBy(ctx context.Context, a extension.Authority) (*bound, error) {
 	var w domain.Work
 	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
 		var err error
@@ -609,9 +630,13 @@ func (t *Tools) bindWork(ctx context.Context, a extension.Authority) (*bound, er
 // binding grants (granted) when the scope registers none. A named
 // repository must be one the scope registers or the binding grants. The PR
 // need not belong to this Work, and its key is never attached to it: PRs
-// are keyed to their tracker issue and may be another Work's (B04).
+// are keyed to their tracker issue and may be another Work's (B04). A binding
+// with access has the repositories that lists, and no others (accessPull).
 func (t *Tools) pullSource(b *bound, repo string) (Source, error) {
 	repo = strings.TrimSpace(repo)
+	if b.access != nil {
+		return t.accessPull(b, repo)
+	}
 	if (b.number > 0 || b.pull > 0) && (repo == "" || strings.EqualFold(repo, b.code.Settings.Repo)) {
 		return b.code, nil
 	}
@@ -772,6 +797,18 @@ func (t *Tools) context(ctx context.Context, b *bound, data json.RawMessage) (an
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
+	out, err := t.workContext(ctx, b)
+	if err == nil && b.access != nil {
+		out["access"] = b.access.Repos
+	}
+	return out, err
+}
+
+func (t *Tools) workContext(ctx context.Context, b *bound) (map[string]any, error) {
+	if b.code.Client != nil && b.allow(b.code) != nil {
+		return map[string]any{"work": string(b.work.ID), "scope": string(b.work.ScopeID),
+			"note": "this Work is on " + b.code.Settings.Repo + ", which its binding's access.github doesn't list, so this run may not use it; access has what it may"}, nil
+	}
 	if b.number == 0 {
 		if b.pull == 0 {
 			return t.ownedContext(ctx, b)
@@ -913,6 +950,9 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 }
 
 func (t *Tools) post(ctx context.Context, b *bound, src Source, intent Intent) (any, error) {
+	if err := b.allow(src); err != nil {
+		return nil, err
+	}
 	writer, err := t.writer(b, src)
 	if err != nil {
 		return nil, err
@@ -1013,6 +1053,9 @@ func (t *Tools) ownTracker(b *bound) (issue, code Source, err error) {
 	if b.number > 0 || b.pull > 0 {
 		return b.issue, b.code, nil
 	}
+	if b.access != nil {
+		return t.accessTracker(b)
+	}
 	issue, code, found := t.trackerIn(b.work.ScopeID)
 	if !found {
 		if g, ok := t.granted(b.work.ScopeID, b.a); ok {
@@ -1028,8 +1071,16 @@ func (t *Tools) ownTracker(b *bound) (issue, code Source, err error) {
 // that project's registered tracker (other is then true). Filing (create, comment) needs
 // the project in this scope's authorization.file_scopes; looking (list,
 // view) is allowed by file_scopes or read_scopes. A refusal names the grant
-// to add, so the agent can tell the owner.
+// to add, so the agent can tell the owner. Either way the repository must be
+// one the binding's access lists, when it has one.
 func (t *Tools) issueProject(ctx context.Context, b *bound, project string, filing bool) (src Source, other bool, err error) {
+	if src, other, err = t.projectTracker(ctx, b, project, filing); err == nil {
+		err = b.allow(src)
+	}
+	return src, other, err
+}
+
+func (t *Tools) projectTracker(ctx context.Context, b *bound, project string, filing bool) (src Source, other bool, err error) {
 	project = strings.TrimSpace(project)
 	if project == "" || project == string(b.work.ScopeID) {
 		if src, _, err = t.ownTracker(b); err != nil {
@@ -1409,7 +1460,7 @@ func (t *Tools) prList(ctx context.Context, b *bound, data json.RawMessage) (any
 	if b.number == 0 {
 		return t.ownedList(ctx, b, in.Repo)
 	}
-	if err := ownRepoOnly(b, in.Repo); err != nil {
+	if err := b.ownRepoOnly(in.Repo); err != nil {
 		return nil, err
 	}
 	pulls, others, err := t.issuePulls(ctx, b)
@@ -1529,7 +1580,7 @@ func (t *Tools) prCreate(ctx context.Context, b *bound, data json.RawMessage) (a
 	if b.number == 0 {
 		return t.ownedCreate(ctx, b, in)
 	}
-	if err := ownRepoOnly(b, in.Repo); err != nil {
+	if err := b.ownRepoOnly(in.Repo); err != nil {
 		return nil, err
 	}
 	head, body := in.Head, in.Body
@@ -2065,6 +2116,13 @@ func (t *Tools) upload(ctx context.Context, b *bound, data json.RawMessage) (any
 // refused, so a link can't reach a repository the connection's token
 // happens to see but the project was never granted.
 func (t *Tools) fetchSource(b *bound, host, repo string) (Source, error) {
+	if b.access != nil {
+		src, err := t.accessPull(b, repo)
+		if err == nil && src.Client.Host() != host {
+			err = refuse("not_allowed", "%s on %s isn't a repository this run may use", repo, host)
+		}
+		return src, err
+	}
 	for _, s := range []Source{b.issue, b.code} {
 		if s.Client != nil && s.Client.Host() == host && strings.EqualFold(s.Settings.Repo, repo) {
 			return s, nil
@@ -2119,6 +2177,15 @@ func (t *Tools) fetch(ctx context.Context, b *bound, data json.RawMessage) (any,
 	if g, ok := t.granted(b.work.ScopeID, b.a); ok {
 		sources = append(sources, g)
 	}
+	own := code
+	if b.access != nil {
+		if len(b.allowed(issue)) == 0 {
+			issue = Source{}
+		}
+		if len(b.allowed(code)) == 0 {
+			code = Source{}
+		}
+	}
 	for _, s := range sources {
 		if s.Client == nil {
 			continue
@@ -2152,6 +2219,8 @@ func (t *Tools) fetch(ctx context.Context, b *bound, data json.RawMessage) (any,
 			src = issue
 		case code.Client != nil && code.Client.Host() == host:
 			src = code
+		case own.Client != nil && b.allow(own) != nil:
+			return nil, b.allow(own)
 		default:
 			return nil, refuse("not_allowed", "%s is an attachment on another GitHub host: pass the project whose issue or PR it was posted on as project", in.URL)
 		}

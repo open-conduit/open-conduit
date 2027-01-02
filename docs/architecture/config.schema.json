@@ -691,6 +691,13 @@
               "pattern": "^[a-z][a-z0-9_-]{0,62}$",
               "description": "Connection the executor's tools act through."
             },
+            "access": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object"
+              },
+              "description": "What the binding's runs may use of what an extension reaches, by extension name, each in that extension's own terms (the github extension's lists repositories and the operations allowed in each). It is then all they have there, whatever the scope's entries give the other bindings, and no other binding has it. A change applies at a run's next call. Refused for an extension that doesn't take one."
+            },
             "requires": {
               "$ref": "#/$defs/requires",
               "description": "Capabilities the executor must declare; binding fails closed otherwise."

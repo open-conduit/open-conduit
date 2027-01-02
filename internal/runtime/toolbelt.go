@@ -139,6 +139,12 @@ type ToolbeltOptions struct {
 	// Authorize enforces current scope/ancestor ceiling and enabled state. It is
 	// called outside storage transactions; a nil Authorize permits the pinned grant.
 	Authorize func(context.Context, AuthorityCheck) error
+	// Access is what current config lets the binding use of what an extension,
+	// by registration name, reaches (extension.Authority.Access); nil for no
+	// more than the binding's scope says. It is called outside storage
+	// transactions as an operation of the extension's is called, and its
+	// error refuses the call. A nil Access gives every binding none.
+	Access func(check AuthorityCheck, owner string) (json.RawMessage, error)
 	// Served records the secret values each execution was served by an
 	// operation with a secret output (extension.Operation.SecretOutput),
 	// for the scheduler to scrub from what it publishes. When nil, such an
@@ -1370,6 +1376,14 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			// does not run, and the gate's registration owns the Wait.
 			releasing.keep = true // the gate's answer, not the operation's
 			return t.declarePlan(hctx, record, digest, gate, handlerAuthority, *plan, since, false, releasing)
+		}
+		// After the gate, which is another extension's.
+		if t.options.Access != nil {
+			access, e := t.options.Access(AuthorityCheck{ScopeID: a.ScopeID, WorkID: a.WorkID, ExecutionID: a.ExecutionID, Binding: record.Binding, Generation: record.Generation, Operation: c.Operation}, owner)
+			if e != nil {
+				return out, unauthorized(RefusalNotGranted)
+			}
+			handlerAuthority.Access = access
 		}
 		if op.Emit != nil {
 			return t.translatedEmit(hctx, digest, owner, op, handlerAuthority, c.Input, replayKey, hash)

@@ -544,9 +544,13 @@ func connectionTypes(s *config.Snapshot) map[string]string {
 
 // bindingUses reports whether a binding uses the package m: its executor,
 // resource, sandbox or container provider, an operation it or one of its
-// grants is given, or a connection of one of its types.
+// grants is given, a connection of one of its types, or access it is given of
+// what the package reaches.
 func bindingUses(b config.Binding, m protocol.Manifest, connTypes map[string]string) bool {
 	p := m.Provides
+	if b.Access[m.Name] != nil {
+		return true
+	}
 	if slices.ContainsFunc(p.Executors, func(e protocol.ExecutorDecl) bool { return e.Name == b.Executor }) ||
 		slices.ContainsFunc(b.Resources, func(g config.ResourceGrant) bool {
 			return slices.ContainsFunc(p.Resources, func(r protocol.ResourceDecl) bool { return r.Type == g.Provider })

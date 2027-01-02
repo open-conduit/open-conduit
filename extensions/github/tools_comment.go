@@ -119,6 +119,12 @@ func (t *Tools) commentSources(ctx context.Context, b *bound, repo string) ([]So
 			out = append(out, s)
 		}
 	}
+	if b.access != nil && len(out) > 0 {
+		own := out[0]
+		if out = b.allowed(out...); len(out) == 0 {
+			return nil, b.allow(own)
+		}
+	}
 	if len(out) == 0 {
 		return nil, refuse("no_item", "this Work has no issue or PR of its own, so it has no comment it can edit; post a new one instead")
 	}

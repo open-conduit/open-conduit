@@ -2178,6 +2178,7 @@ export class TestHost {
     connection?: string;
     binding?: string;
     operations?: string[];
+    access?: unknown;
     filesDir?: string;
   }): Promise<RunLayer> {
     if (!this.#ext.manifest.provides.run_environment) return {};
@@ -2189,6 +2190,7 @@ export class TestHost {
         ...(r.connection ? { connection: r.connection } : {}),
         ...(r.binding ? { binding: r.binding } : {}),
         ...(r.operations?.length ? { operations: r.operations } : {}),
+        ...(r.access !== undefined ? { access: r.access } : {}),
         ...(r.filesDir ? { files_dir: r.filesDir } : {}),
       }),
     );
@@ -2721,6 +2723,7 @@ export class TestHost {
         (this.#ext.manifest.provides.families ?? []).map((f) => f.type),
       ...(a.trigger_id ? { trigger_id: a.trigger_id } : {}),
       ...(a.connection ? { connection: a.connection } : {}),
+      ...(a.access !== undefined ? { access: a.access } : {}),
       ...(a.work_kinds ? { work_kinds: a.work_kinds } : {}),
     };
   }

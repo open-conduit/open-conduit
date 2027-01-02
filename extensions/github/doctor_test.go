@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/protocol"
 )
@@ -254,6 +255,65 @@ func TestReadOnlyGitCheck(t *testing.T) {
 		got := gitBotCheck(context.Background(), protocol.CheckConfig{Dir: dir, Connections: conns, Scopes: []protocol.CheckScope{scope}})
 		if got.Status != c.status || got.Code != c.code || len(got.Items) != 1 || !strings.HasPrefix(got.Items[0], "eng/reader: ") || !strings.Contains(got.Items[0], c.item) {
 			t.Errorf("%s: %+v, want %s %s and %q", c.name, got, c.status, c.code, c.item)
+		}
+	}
+}
+
+// TestAccessCheckAccess: a binding with access.github is shown what that allows
+// and nothing its scope has, and is warned about an operation it isn't granted,
+// a git resource git may not use, and git the host couldn't hold to the list.
+func TestAccessCheckAccess(t *testing.T) {
+	cfg := func(access, repository, connection string, ops ...string) protocol.CheckConfig {
+		return protocol.CheckConfig{Connections: []protocol.CheckConnection{{ID: "bot", Type: Type, Config: json.RawMessage(`{"auth":"app","app_id":"42","git":"bot"}`)}, {ID: "token", Type: Type, Config: json.RawMessage(`{"auth":"token"}`)}},
+			Scopes: []protocol.CheckScope{{ID: "eng", Entries: []protocol.CheckEntry{{Name: "widgets", Type: Type, Connection: connection, Config: json.RawMessage(`{"namespace":"github/w","scope":"eng","repo":"octo/widgets","read_repos":["octo/shared"]}`)}},
+				Bindings: []protocol.CheckBinding{{Name: "coder", Connection: connection, Operations: ops, Access: json.RawMessage(access), Resource: &protocol.CheckResource{Provider: "git", Config: json.RawMessage(`{"repository":"https://github.com/` + repository + `.git"}`)}}}}}}
+	}
+	const reads = `{"repos":[{"repo":"octo/web","operations":["github.git.read"]}]}`
+	for _, c := range []struct {
+		name, code, item string
+		cfg              protocol.CheckConfig
+	}{
+		{"held", "ok", "eng/coder: may use octo/web (github.git.read), and nothing else", cfg(reads, "octo/web", "bot", OpGitRead)},
+		{"none", "ok", "eng/coder: may use no GitHub repository, and nothing else", cfg(`{"repos":[]}`, "other", "bot", OpGitRead)},
+		{"not granted", "operation_not_granted", "allows github.git.read in octo/web, but the binding isn't granted it", cfg(reads, "octo/other.x/y", "bot", OpPRView)},
+		{"another clone", "resource_not_allowed", "clones octo/widgets, but git may not use it", cfg(reads, "octo/widgets", "bot", OpGitRead)},
+	} {
+		got := accessCheck(context.Background(), c.cfg)
+		if items := strings.Join(got.Items, "\n"); got.Code != c.code || !strings.Contains(items, c.item) || strings.Contains(items, "octo/shared") {
+			t.Errorf("%s: %s\n%s", c.name, got.Code, items)
+		}
+	}
+	// What one of its grants adds is no operation its runs can't use.
+	offered := cfg(reads, "octo/web", "bot", OpPRView)
+	offered.Scopes[0].Bindings[0].OfferedOperations = []string{OpGitRead}
+	if got := accessCheck(context.Background(), offered); got.Code != "ok" {
+		t.Errorf("an operation a grant adds: %+v", got)
+	}
+	if got := gitBotCheck(context.Background(), cfg(reads, "octo/web", "token", OpGitRead, OpGitCredential)); got.Code != "access_not_held" || len(got.Items) != 1 || !strings.Contains(got.Items[0], "its runs don't start") {
+		t.Errorf("a token's git: %+v", got)
+	}
+}
+
+func TestParseAccess(t *testing.T) {
+	for _, c := range []struct{ config, path, code string }{
+		{`{"repos":[]}`, "", ""},
+		{`{"repos":[{"repo":"acme/web","operations":["github.git.credential","github.pr.create"]},{"repo":"acme/shared","operations":["github.git.read"]}]}`, "", ""},
+		{`{}`, "/repos", "missing_field"},
+		{`{"repos":[{"repo":"web","operations":["github.git.read"]}]}`, "/repos/0/repo", "invalid_repo"},
+		{`{"repos":[{"repo":"acme/web","operations":["github.git.read"]},{"repo":"Acme/Web","operations":["github.git.read"]}]}`, "/repos/1/repo", "duplicate_repo"},
+		{`{"repos":[{"repo":"acme/web","operations":[]}]}`, "/repos/0/operations", "no_operations"},
+		{`{"repos":[{"repo":"acme/web","operations":["github.git.read","@github.author"]}]}`, "/repos/0/operations/1", "unknown_operation"},
+	} {
+		_, err := ParseAccess(json.RawMessage(c.config))
+		ds := extension.ConfigDiagnostics(err)
+		if c.code == "" {
+			if err != nil {
+				t.Errorf("%s: %v", c.config, err)
+			}
+			continue
+		}
+		if len(ds) != 1 || ds[0].Path != c.path || ds[0].Code != c.code {
+			t.Errorf("%s: %v, want %s at %s", c.config, err, c.code, c.path)
 		}
 	}
 }

@@ -593,6 +593,33 @@ func TestNamespacesAndNegotiation(t *testing.T) {
 	}
 }
 
+// access needs operations to hold a binding to it, and reaches one as the
+// authority of its call.
+func TestAccessDecl(t *testing.T) {
+	base, err := os.ReadFile(filepath.Join("testdata", "ingress-support.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := protocol.ParseManifest(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Provides.Access = &protocol.AccessDecl{Fields: []protocol.FieldDecl{{Name: "rooms"}}}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("with operations: %v", err)
+	}
+	m.Provides.Operations = nil
+	if err := m.Validate(); !errors.Is(err, protocol.ErrManifest) || !strings.Contains(err.Error(), "access needs operations") {
+		t.Fatalf("with no operations: %v", err)
+	}
+	a := extension.Authority{ScopeID: "s", Access: json.RawMessage(`{"rooms":["a"]}`)}
+	raw, _ := json.Marshal(protocol.FromAuthority(a))
+	var wire protocol.Authority
+	if err := json.Unmarshal(raw, &wire); err != nil || string(wire.Extension().Access) != string(a.Access) {
+		t.Fatalf("%s %v", raw, err)
+	}
+}
+
 // entry_gated needs operations to gate and an extension type whose entries
 // gate them; a handler's binding check crosses as validate with its binding.
 func TestEntryGatedAndBindingCheck(t *testing.T) {

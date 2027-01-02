@@ -410,7 +410,7 @@ func configReference(t *testing.T) string {
 		for _, sec := range []struct {
 			title  string
 			fields []cli.Field
-		}{{"Connection `config`", a.Connection}, {"Connection `secret_refs`", a.Secrets}, {"Extension entry `config`", a.Entry}, {"Route `config`", a.Route}, {"Binding `config`", a.Binding}, {"Resource `config`", a.Resource}, {"Tunnel `config` (`settings.webhooks.tunnel.config`)", a.Tunnel}} {
+		}{{"Connection `config`", a.Connection}, {"Connection `secret_refs`", a.Secrets}, {"Extension entry `config`", a.Entry}, {"Route `config`", a.Route}, {"Binding `config`", a.Binding}, {"Binding `access`", a.Access}, {"Resource `config`", a.Resource}, {"Tunnel `config` (`settings.webhooks.tunnel.config`)", a.Tunnel}} {
 			if len(sec.fields) == 0 {
 				continue
 			}

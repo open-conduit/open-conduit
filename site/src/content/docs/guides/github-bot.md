@@ -133,6 +133,35 @@ List only what everyone who can start an agent on `acme/web`, from any scope, ma
 
 A private repository that isn't listed fails to clone, and the operations refuse it. Either error names it and the entry to list it on. `open-conduit doctor` shows what each binding may read in its `github-access` check. `open-conduit doctor --check-secrets` warns `read_repo_unavailable` about a listed repository the App isn't installed on. It warns `read_repos_unused` when a connection's `git` isn't `bot`, where git doesn't use the list: what the agent's own token or login can reach decides. The operations use it on any connection with an App.
 
+### Give one agent its own repositories
+
+`read_repos` is for every agent on a repository. To say what one agent may use, list it in `access.github` on its binding, with the operations allowed in each repository:
+
+```json
+"connection": "github",
+"operations": ["github.context", "github.git.read", "github.git.credential", "github.pr.create", "github.pr.comment"],
+"access": {"github": {"repos": [
+  {"repo": "acme/web", "operations": ["github.git.credential", "github.pr.create", "github.pr.comment"]},
+  {"repo": "acme/orders", "operations": ["github.git.read"]}
+]}}
+```
+
+This agent pushes to `acme/web`, and opens and comments on PRs there. It can clone `acme/orders` and do nothing else with it.
+
+| Use | When |
+| --- | --- |
+| `read_repos` on the entry | Everyone who works on a repository needs the same other ones to read, such as a private submodule. |
+| `access.github` on the binding | One agent needs something the others mustn't have, needs to do more than read in a second repository, or must be kept to fewer repositories than its scope registers. |
+
+- **The list is all the binding has.** Nothing its scope registers, its `git` resource clones or any `read_repos` lists counts unless it is on the list. List the Work's own repository too, and its issue tracker if that is another repository. No other binding gets anything from it, in any scope.
+- **Each operation must be in the binding's `operations` as well.** Name operations one by one: the list takes no toolsets. `github.context` needs no listing, and tells the agent what it has.
+- **git follows the same list.** With `github.git.read`, its token for that repository has `contents: read` alone. With `github.git.credential`, it can push there, and its token has the issue or PR write that the operations listed for that repository allow (and any [`git_permissions`](#give-the-token-more)). With neither, git gets no token for it.
+- **Install the App on every private repository listed,** and on at least one of the list, or its runs fail before they start. The runs use the binding's `connection`, or the scope's entry's when it names none.
+- **A change applies at the run's next call or git command,** with no restart. The exception is a repository's SSH address, which is signed in only in runs that start after the repository is listed with `github.git.read`.
+- **It needs `git` `bot` for a binding with a git operation.** Otherwise git would sign in with a login that nothing holds to the list, so the binding's runs fail before they start. `open-conduit doctor` warns `access_not_held`.
+
+Some operations can't be used in a second repository, whatever the list says: see [what works in a second repository](../../architecture/engineering-tools/#what-works-in-a-second-repository). `open-conduit doctor` shows each binding's list in its `github-access` check, and `open-conduit doctor --check-secrets` warns `access_repo_unavailable` about a repository the App isn't installed on.
+
 ### Let an agent read its repository and not push
 
 For an agent that reviews, answers questions from the code or writes reports, grant `github.git.read` instead of `github.git.credential`. It needs the same `git` `bot`:

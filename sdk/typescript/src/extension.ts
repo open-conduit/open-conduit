@@ -1099,6 +1099,7 @@ export class Extension {
   #traces: TracesFn | undefined;
   #sink: SinkFn | undefined;
   #runEnvironment: RunEnvironmentFn | undefined;
+  #access: ((config: unknown) => void | Promise<void>) | undefined;
   #configCandidate: ConfigCandidateFn | undefined;
   #setup: SetupSpec | undefined;
   readonly #recurrences = new Map<string, RecurrenceFn>();
@@ -1841,6 +1842,25 @@ export class Extension {
   }
 
   /**
+   * Declares that the extension holds a binding's runs to the binding's
+   * access config for it (manifest access), which its operations find as
+   * the call's authority.access and its run environment as access. It is
+   * then all the binding has of what the extension reaches, and the host
+   * gives it as the config is at each call. validate throws for a config
+   * that is wrong, as an entry type's does.
+   */
+  access(
+    validate: (config: unknown) => void | Promise<void>,
+    fields: FieldDecl[] = [],
+  ): this {
+    if (this.#access !== undefined)
+      throw new Error("sdk: access is registered twice");
+    this.#access = validate;
+    this.manifest.provides.access = fields.length > 0 ? { fields } : {};
+    return this;
+  }
+
+  /**
    * Registers the extension's run environment and declares it (manifest
    * run_environment): the host asks it for a layer of environment
    * variables and files for each run of a Work in a scope that uses the
@@ -2197,6 +2217,7 @@ export class Extension {
     traces: TracesFn | undefined;
     sink: SinkFn | undefined;
     runEnvironment: RunEnvironmentFn | undefined;
+    access: ((config: unknown) => void | Promise<void>) | undefined;
     configCandidate: ConfigCandidateFn | undefined;
     setup: SetupSpec | undefined;
     recurrences: Map<string, RecurrenceFn>;
@@ -2234,6 +2255,7 @@ export class Extension {
       traces: this.#traces,
       sink: this.#sink,
       runEnvironment: this.#runEnvironment,
+      access: this.#access,
       configCandidate: this.#configCandidate,
       setup: this.#setup,
       recurrences: this.#recurrences,
@@ -2685,6 +2707,8 @@ export class Server {
         // other refusal, only that the config is invalid.
         if (p.kind === "extension")
           await served.entryTypes.get(p.type)?.validate(p.config);
+        if (p.kind === "access" && p.type === this.#ext.manifest.name)
+          await served.access?.(p.config);
         if (p.kind === "route")
           await served.routes.get(p.type)?.validate(p.config);
         if (p.kind === "verifier")
@@ -3212,6 +3236,7 @@ export class Server {
             binding: p.binding ?? "",
             ...(p.resource !== undefined ? { resource: p.resource } : {}),
             operations: [...(p.operations ?? [])],
+            ...(p.access !== undefined ? { access: p.access } : {}),
             filesDir: p.files_dir ?? "",
           },
           { host: this.host, signal },

@@ -818,6 +818,9 @@ type Authority struct {
 	Resource *BindingResource `json:"resource,omitempty"`
 	// Resources are what the Execution's binding grants it besides.
 	Resources []extension.ResourceGrant `json:"resources,omitempty"`
+	// Access is the binding's access config for the extension called, or
+	// absent (extension.Authority.Access).
+	Access json.RawMessage `json:"access,omitempty"`
 }
 
 // BindingResource is a binding's workspace resource: its provider and that
@@ -853,14 +856,14 @@ type WorkKind struct {
 }
 
 func FromAuthority(a extension.Authority) Authority {
-	out := Authority{ScopeID: string(a.ScopeID), WorkID: string(a.WorkID), ExecutionID: string(a.ExecutionID), Lease: FromLeaseRef(a.Lease), ExpiresAt: a.ExpiresAt, Operations: a.Operations, EventTypes: a.EventTypes, TriggerID: string(a.TriggerID), Connection: a.Connection, Resource: FromBindingResource(a.Resource), Resources: a.Resources}
+	out := Authority{ScopeID: string(a.ScopeID), WorkID: string(a.WorkID), ExecutionID: string(a.ExecutionID), Lease: FromLeaseRef(a.Lease), ExpiresAt: a.ExpiresAt, Operations: a.Operations, EventTypes: a.EventTypes, TriggerID: string(a.TriggerID), Connection: a.Connection, Resource: FromBindingResource(a.Resource), Resources: a.Resources, Access: a.Access}
 	for _, k := range a.WorkKinds {
 		out.WorkKinds = append(out.WorkKinds, WorkKind{Kind: k.Kind, Description: k.Description})
 	}
 	return out
 }
 func (a Authority) Extension() extension.Authority {
-	out := extension.Authority{ScopeID: domain.ID(a.ScopeID), WorkID: domain.ID(a.WorkID), ExecutionID: domain.ID(a.ExecutionID), Lease: a.Lease.Domain(), ExpiresAt: a.ExpiresAt, Operations: a.Operations, EventTypes: a.EventTypes, TriggerID: domain.ID(a.TriggerID), Connection: a.Connection, Resource: a.Resource.Extension(), Resources: a.Resources}
+	out := extension.Authority{ScopeID: domain.ID(a.ScopeID), WorkID: domain.ID(a.WorkID), ExecutionID: domain.ID(a.ExecutionID), Lease: a.Lease.Domain(), ExpiresAt: a.ExpiresAt, Operations: a.Operations, EventTypes: a.EventTypes, TriggerID: domain.ID(a.TriggerID), Connection: a.Connection, Resource: a.Resource.Extension(), Resources: a.Resources, Access: a.Access}
 	for _, k := range a.WorkKinds {
 		out.WorkKinds = append(out.WorkKinds, extension.WorkKind{Kind: k.Kind, Description: k.Description})
 	}

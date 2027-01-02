@@ -106,6 +106,18 @@ func packageRegistry(reg *config.Registry, xs []*installed) {
 				}
 			}
 		}
+		if x.m.Provides.Access != nil {
+			if reg.Access == nil {
+				reg.Access = map[string]func(json.RawMessage) error{}
+			}
+			check := x.validator(protocol.ValidateAccess, x.Name())
+			reg.Access[x.Name()] = func(raw json.RawMessage) error {
+				if check == nil {
+					return nil
+				}
+				return check(raw, nil)
+			}
+		}
 		for _, sc := range x.m.Provides.SecretSchemes {
 			if reg.SecretSchemes == nil {
 				reg.SecretSchemes = map[string]string{}
@@ -889,7 +901,10 @@ func checkConfig(s *config.Snapshot, x *installed, executors map[string]extensio
 			v.Routes = append(v.Routes, protocol.CheckRoute{Name: r.Name, Handler: r.Handler, Binding: r.Binding})
 		}
 		for _, b := range scope.Bindings {
-			cb := protocol.CheckBinding{Name: b.Name, Executor: b.Executor, Operations: b.Operations, Connection: b.Connection}
+			cb := protocol.CheckBinding{Name: b.Name, Executor: b.Executor, Operations: b.Operations, Connection: b.Connection, Access: b.Access[x.Name()]}
+			for _, g := range b.Grants {
+				cb.OfferedOperations = append(cb.OfferedOperations, g.Operations...)
+			}
 			if e, ok := executors[b.Executor]; ok {
 				cb.Toolbelt = e.Capabilities().Toolbelt
 			}

@@ -206,6 +206,12 @@ type Provides struct {
 	// for the roles its agents play, which config grants as "@<name>"
 	// (extension.Toolset).
 	Toolsets []ToolsetDecl `json:"toolsets,omitempty"`
+	// Access marks an extension that holds a binding's runs to what the
+	// operator lists for it in the binding's access, under the extension's
+	// name: its operations and run layers go by it (extension.Authority.Access).
+	// The host refuses a config with access for an extension that doesn't
+	// declare it, since nothing would hold the binding to it.
+	Access *AccessDecl `json:"access,omitempty"`
 	// EntryGated marks an extension whose operations join a generation's
 	// toolbelt only when an enabled scope has one of its entries: removing
 	// the last entry removes them, and a binding still granting them keeps
@@ -363,6 +369,12 @@ type Provides struct {
 // secret_refs).
 type TypeDecl struct {
 	Type   string      `json:"type"`
+	Fields []FieldDecl `json:"fields,omitempty"`
+}
+
+// AccessDecl declares that the extension takes a binding's access config,
+// which it checks through validate with kind access.
+type AccessDecl struct {
 	Fields []FieldDecl `json:"fields,omitempty"`
 }
 
@@ -1379,6 +1391,12 @@ func (m Manifest) Validate() error {
 				fail("toolset %q grants %q, which the manifest doesn't declare", t.Name, op.Name)
 			}
 		}
+	}
+	if p.Access != nil {
+		if len(p.Operations) == 0 {
+			fail("access needs operations, which are what hold a binding to it")
+		}
+		fieldDecls("access", m.Name, p.Access.Fields, false)
 	}
 	if p.EntryGated && (len(p.Operations) == 0 || len(p.Extensions) == 0) {
 		fail("entry_gated needs operations and an extension type")

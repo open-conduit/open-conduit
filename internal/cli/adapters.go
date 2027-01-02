@@ -32,6 +32,8 @@ type Adapter struct {
 	Entry       []Field  `json:"entry,omitempty"`
 	Route       []Field  `json:"route,omitempty"`
 	Binding     []Field  `json:"binding,omitempty"`
+	// Access is what a binding's access takes for the extension.
+	Access []Field `json:"access,omitempty"`
 	// Resource is a resource provider's config (a binding's resource).
 	Resource []Field `json:"resource,omitempty"`
 	// Tunnel is a tunnel type's config (settings.webhooks.tunnel.config).
@@ -131,6 +133,7 @@ func writeAdapter(w io.Writer, a Adapter) {
 	section("extension entry config", a.Entry)
 	section("route config", a.Route)
 	section("binding config", a.Binding)
+	section("binding access", a.Access)
 	section("resource config", a.Resource)
 	section("tunnel config", a.Tunnel)
 	section("issuer config", a.Issuer)

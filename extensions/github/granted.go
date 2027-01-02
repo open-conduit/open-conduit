@@ -218,9 +218,18 @@ func (t *Tools) grantSource(g grant) (Source, bool) {
 func (src Source) grantedOnly() bool { return src.Settings.Namespace == "" }
 
 // scopeSources are the repositories the Work may use: its scope's entries,
-// then the one its binding grants when no entry registers it.
+// then the one its binding grants when no entry registers it. A binding with
+// access has those that allow the operation instead.
 func (t *Tools) scopeSources(b *bound) []Source {
 	var out []Source
+	if b.access != nil {
+		for _, r := range b.access.allowing(b.op) {
+			if s, err := t.accessSource(b, r); err == nil {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
 	for _, s := range t.o.Sources() {
 		if s.Settings.Scope == string(b.work.ScopeID) {
 			out = append(out, s)

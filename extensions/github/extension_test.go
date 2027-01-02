@@ -448,6 +448,65 @@ func TestExtensionDoctorGitPermissions(t *testing.T) {
 	}
 }
 
+// TestExtensionDoctorAccess: doctor warns about a repository in a binding's
+// access.github that the App its runs sign in as isn't installed on, or can't
+// read, in a scope with no entry. Negative control: an App installed on both.
+func TestExtensionDoctorAccess(t *testing.T) {
+	fake := githubtest.New("octo/widgets", "tok")
+	t.Cleanup(fake.Close)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.SetInstallationPermissions(map[string]string{"contents": "write", "issues": "write"})
+	fake.AddApp("7", &key.PublicKey)
+	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	bot := json.RawMessage(`{"api_url":"` + fake.URL + `","auth":"app","app_id":"7","git":"bot"}`)
+	entry := func(repo, connection string) protocol.CheckEntry {
+		return protocol.CheckEntry{Name: connection, Type: gh.Type, Connection: connection, Config: json.RawMessage(`{"namespace":"github/` + repo + `","scope":"chat","repo":"` + repo + `"}`)}
+	}
+	checkOn := func(connection string, entries ...protocol.CheckEntry) inproc.CheckResult {
+		t.Helper()
+		x := gh.NewExtension(func(context.Context) gh.View { return gh.View{} })
+		if err := x.Start(context.Background(), inproc.Host{Now: fake.Now, Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
+			return map[string]string{gh.SecretAppPrivateKey: pemText}, nil
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		conns := []protocol.ConnectionEntry{{ID: "bot", Type: gh.Type, Config: bot, Secrets: []string{gh.SecretAppPrivateKey}}, {ID: "bot2", Type: gh.Type, Config: bot, Secrets: []string{gh.SecretAppPrivateKey}}}
+		x.Configure(context.Background(), protocol.ConfigureParams{BindingConnections: []protocol.ScopeConnections{{ScopeID: "chat", Connections: conns}}})
+		cfg := protocol.CheckConfig{Connections: []protocol.CheckConnection{{ID: "bot", Type: gh.Type, Config: bot}, {ID: "bot2", Type: gh.Type, Config: bot}}, Scopes: []protocol.CheckScope{{ID: "chat", Entries: entries, Bindings: []protocol.CheckBinding{{Name: "answerer", Connection: connection,
+			Operations: []string{gh.OpGitRead}, Access: json.RawMessage(`{"repos":[{"repo":"octo/widgets","operations":["github.git.read"]},{"repo":"octo/shared","operations":["github.git.read"]}]}`)}}}}}
+		for _, c := range x.Checks() {
+			if c.Deep {
+				return c.Run(context.Background(), cfg)
+			}
+		}
+		t.Fatal("no connection test")
+		return inproc.CheckResult{}
+	}
+	check := func() inproc.CheckResult { t.Helper(); return checkOn("bot") }
+	if got := check(); got.Code != "access_repo_unavailable" || len(got.Items) != 1 || !strings.Contains(got.Items[0], "chat/answerer: its access.github lists octo/shared, but App 7 isn't installed on it") {
+		t.Errorf("not installed: %+v", got)
+	}
+	fake.InstallOn("octo/shared")
+	if got := check(); got.Code != "verified" || len(got.Items) != 1 {
+		t.Errorf("installed: %+v", got)
+	}
+	// With no connection of its own, each repository is reached on its entry's,
+	// and only one that no entry registers needs the scope to have just one.
+	if got := checkOn("", entry("octo/widgets", "bot"), entry("octo/shared", "bot2")); got.Code != "verified" {
+		t.Errorf("each on its entry's connection: %+v", got)
+	}
+	if got := checkOn("", entry("octo/widgets", "bot"), entry("octo/other", "bot2")); got.Code != "no_connection" || len(got.Items) != 1 || !strings.Contains(got.Items[0], "lists octo/shared, which no entry") {
+		t.Errorf("one with no entry, and two connections: %+v", got)
+	}
+	fake.SetInstallationPermissions(map[string]string{"issues": "write"})
+	if got := check(); got.Code != "access_repo_unavailable" || !strings.Contains(strings.Join(got.Items, "\n"), "Contents none") {
+		t.Errorf("without Contents: %+v", got)
+	}
+}
+
 // TestExtensionDoctorReadRepos: doctor warns about a listed repository that the
 // App git signs in as isn't installed on, or can't read, and about a list on a
 // connection whose git is no App's. Each connection the scope's git signs in as

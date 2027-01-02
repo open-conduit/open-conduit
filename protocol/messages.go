@@ -1508,7 +1508,10 @@ type CheckBinding struct {
 	Config     json.RawMessage `json:"config,omitempty"`
 	Toolbelt   string          `json:"toolbelt,omitempty"`
 	Operations []string        `json:"operations,omitempty"`
-	Connection string          `json:"connection,omitempty"`
+	// OfferedOperations are those its grants add for a Work that took one,
+	// which Operations leaves out.
+	OfferedOperations []string `json:"offered_operations,omitempty"`
+	Connection        string   `json:"connection,omitempty"`
 	// SecretNames are the secret names the binding selects, never their
 	// values, given (like Config) only to the extension whose executor it
 	// names, which resolves them with secret.resolve and Binding.
@@ -1518,6 +1521,8 @@ type CheckBinding struct {
 	PassEnv   []string       `json:"pass_env,omitempty"`
 	Resource  *CheckResource `json:"resource,omitempty"`
 	Isolation string         `json:"isolation,omitempty"`
+	// Access is the binding's access config for the extension checked.
+	Access json.RawMessage `json:"access,omitempty"`
 	// Sandbox is the binding's sandbox, when its provider is one the
 	// extension declares (manifest sandboxes).
 	Sandbox *CheckSandbox `json:"sandbox,omitempty"`

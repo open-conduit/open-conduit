@@ -80,6 +80,9 @@ type gitBotLab struct {
 	reads sync.Map
 	// resource is the git resource every execution's binding has, if any.
 	resource *extension.BindingResource
+	// access is each execution's binding's access.github (json.RawMessage), if
+	// any, which is then granted both git operations.
+	access sync.Map
 	// scope is the Work's as the config has it now (lists), and gitAsked what
 	// GitHub's git service was asked, as "<path> <service>".
 	scope    atomic.Pointer[domain.Scope]
@@ -234,6 +237,9 @@ func newGitBotLabAt(t *testing.T, root, entry, host string, work domain.Work) *g
 		if _, ok := l.reads.Load(exec); ok {
 			ops = reads
 		}
+		if _, ok := l.access.Load(exec); ok {
+			ops = map[string]extension.Operation{gh.OpGitRead: reads[gh.OpGitRead], gh.OpGitCredential: pushes[gh.OpGitCredential]}
+		}
 		git := transport.Handler(exec, testGitBelt{exec: exec, ops: ops, valid: func(token string) bool { return token == "belt-"+string(exec) }, authority: l.authority})
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/v1/toolbelt/git") {
@@ -284,6 +290,9 @@ func (l *gitBotLab) authority(exec domain.ID) extension.Authority {
 	a := extension.Authority{ScopeID: l.work.ScopeID, WorkID: l.work.ID, ExecutionID: exec, Connection: connection, Resource: l.resource}
 	if _, ok := l.reads.Load(exec); ok {
 		a.Operations = []string{gh.OpGitRead}
+	}
+	if access, ok := l.access.Load(exec); ok {
+		a.Operations, a.Access = []string{gh.OpGitRead, gh.OpGitCredential}, access.(json.RawMessage)
 	}
 	return a
 }

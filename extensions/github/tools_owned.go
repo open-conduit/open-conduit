@@ -180,11 +180,12 @@ type ownedPull struct {
 }
 
 // ownedPulls are the PRs the Work opened: its PullKey keys in the
-// namespaces of its scope's entries, those of repo alone when it is set.
+// namespaces of its scope's entries, those of repo alone when it is set, in
+// the repositories its binding may use.
 func (t *Tools) ownedPulls(b *bound, repo string) []ownedPull {
 	var out []ownedPull
 	for _, s := range t.o.Sources() {
-		if s.Settings.Scope != string(b.work.ScopeID) || repo != "" && !strings.EqualFold(s.Settings.Repo, repo) {
+		if s.Settings.Scope != string(b.work.ScopeID) || repo != "" && !strings.EqualFold(s.Settings.Repo, repo) || b.allow(s) != nil {
 			continue
 		}
 		for _, k := range b.pullKeys() {
@@ -206,10 +207,11 @@ func (t *Tools) ownedPulls(b *bound, repo string) []ownedPull {
 }
 
 // ownRepoOnly refuses a repo an issue's Work names other than its own code
-// repository: its PRs go where its issue's branch is.
-func ownRepoOnly(b *bound, repo string) error {
+// repository: its PRs go where its issue's branch is. That one must be in the
+// binding's access, when it has one.
+func (b *bound) ownRepoOnly(repo string) error {
 	if repo = strings.TrimSpace(repo); repo == "" || strings.EqualFold(repo, b.code.Settings.Repo) {
-		return nil
+		return b.allow(b.code)
 	}
 	return refuse("other_repo", "this Work's PRs are in %s, the repository of its issue's branch", b.code.Settings.Repo)
 }
@@ -254,7 +256,7 @@ func (t *Tools) ownedList(ctx context.Context, b *bound, repo string) (any, erro
 // ownedContext is github.context for Work without an issue: its scope's
 // repository (or the list to choose from), the base branch, and the PRs it
 // opened.
-func (t *Tools) ownedContext(ctx context.Context, b *bound) (any, error) {
+func (t *Tools) ownedContext(ctx context.Context, b *bound) (map[string]any, error) {
 	out := map[string]any{"work": string(b.work.ID), "scope": string(b.work.ScopeID),
 		"rules": "the repository's CLAUDE.md or AGENTS.md (and any rule skills they list)"}
 	src, err := t.pullSource(b, "")

@@ -253,8 +253,20 @@ func (r *resolvedCond) countFrom(set time.Time, pushed, result string) {
 }
 
 // target finds the sources of the scope a condition names: its own when
-// Project is empty, else a scope by ID or name.
+// Project is empty, else a scope by ID or name. The repository the condition is
+// on must be in the binding's access, when it has one.
 func (t *Tools) target(ctx context.Context, b *bound, c Cond) (issue, code Source, scope domain.ID, err error) {
+	if issue, code, scope, err = t.targetIn(ctx, b, c); err == nil {
+		on := issue
+		if c.Kind == CondPR {
+			on = code
+		}
+		err = b.allow(on)
+	}
+	return issue, code, scope, err
+}
+
+func (t *Tools) targetIn(ctx context.Context, b *bound, c Cond) (issue, code Source, scope domain.ID, err error) {
 	if c.Project == "" || c.Project == string(b.work.ScopeID) {
 		if c.Kind == CondPR && b.number == 0 && b.code.Settings.Repo != "" {
 			// A PR is in the repository the call acts on (agentWaitPlan), which
@@ -868,6 +880,12 @@ func (t *Tools) agentWaitPlan(ctx context.Context, b *bound, data json.RawMessag
 	// still wait on other projects' PRs and issues: its own-project
 	// conditions are refused as they resolve.
 	rb := b
+	if b.number > 0 {
+		// The reason is posted there.
+		if err := b.allow(b.issue); err != nil {
+			return extension.WaitPlan{}, err
+		}
+	}
 	if b.number == 0 || strings.TrimSpace(in.Repo) != "" {
 		src, err := t.pullSource(b, in.Repo)
 		var op *extension.OperationError
@@ -877,6 +895,9 @@ func (t *Tools) agentWaitPlan(ctx context.Context, b *bound, data json.RawMessag
 			c.code, c.issue = src, t.trackerOf(src)
 			rb = &c
 		case strings.TrimSpace(in.Repo) == "" && errors.As(err, &op) && op.Code == "no_repository":
+		case strings.TrimSpace(in.Repo) == "" && b.access != nil && (b.pull > 0 || len(in.Conditions) == 0):
+			// Its own PR's news needs no access, nor does a time, and target refuses a
+			// condition on a repository that doesn't allow the wait.
 		default:
 			return extension.WaitPlan{}, err
 		}

@@ -27,6 +27,9 @@ func (d *daemon) runEnvironment(ctx context.Context, state runtime.AttemptState)
 	env := map[string]string{}
 	for _, x := range d.extensionPackages() {
 		req.FilesDir = ""
+		if req.Access, err = d.configs.Access(state.ScopeID, state.Binding.Name, x.Name()); err != nil {
+			return nil, fmt.Errorf("extension %s run environment: %w", x.Name(), err)
+		}
 		if d.endpoints != nil {
 			req.FilesDir = d.endpoints.FilesDir(state.ExecutionID, x.Name())
 		}

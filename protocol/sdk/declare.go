@@ -353,6 +353,15 @@ func (e *Extension) Toolset(t extension.Toolset) *Extension {
 	return e
 }
 
+// Access declares that the extension holds a binding's runs to the binding's
+// access config for it (manifest access): its operations find that in
+// extension.Authority.Access and its run layer in
+// extension.RunEnvironmentRequest.Access. Validate checks one with kind access.
+func (e *Extension) Access(fields ...protocol.FieldDecl) *Extension {
+	e.Manifest.Provides.Access = &protocol.AccessDecl{Fields: fields}
+	return e
+}
+
 // RouteOption adds to a route handler's declaration.
 type RouteOption func(*protocol.RouteDecl)
 

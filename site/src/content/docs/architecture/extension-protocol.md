@@ -851,6 +851,7 @@ Validation rules:
 - `targets` are wait target kinds (lower-case letters, digits, `-` or `_`), each declared once;
 - `dependency_filter` needs a wait operation;
 - `entry_gated` needs operations and an extension type;
+- `access` needs operations;
 - `secret_actions` needs `actions`;
 - `candidate_edits` needs `config_candidate`;
 - a toolset is named `<name>.…`, declared once, and grants at least one operation, each one the manifest declares or a builtin, once;
@@ -924,6 +925,7 @@ Some kinds ask for more, and only of a declaration that says it answers:
 | `executor_needs` | `executors[].launch_needs` | what every confined launch of an executor `config` needs | `{needs}`, or none | A failed call gives none, so nothing is refused that the launch itself wouldn't check. |
 | `executor_folder` | `executors[].folder_config` | the binding's executor `config` adapted to an included folder | `{config}` | `invalid_config`: a binding is never stored unadapted. |
 | `sandbox` | `sandboxes[]` | whether a sandbox policy is valid | with `warnings: true` in the call, optionally `{warnings}`, sentences about a valid policy that should change | The binding or entry is refused. A failed call for warnings refuses nothing. |
+| `access` | `access`; `type` is the package's name | whether a binding's `access` for the package is valid | | The binding is refused. |
 | `connection`, `resource`, `container`, `tunnel`, `backup_destination`, `verifier` | the type | whether that type's config is valid | | The object is refused. |
 
 A `binding` refusal's message names the rule and never echoes a config value.
@@ -994,6 +996,11 @@ An extension type declares this with `"operations": true`, and its entries' conf
 
 - **`entry_gated`**: the package's operations join a generation's toolbelt only when an enabled scope has one of its entries.
   Removing the last entry removes them, and a binding that still grants them keeps running, with its calls undeclared.
+- **`access`**: the package holds a binding's runs to what the operator lists for it in the binding's `access`, under the package's name, in the package's own terms.
+  Each call's `authority` carries it as `access`, and so does `run.environment`.
+  With one, it is all the binding has of what the package reaches, whatever the scope's entries say.
+  The host reads it from the current config at each call, so a change reaches runs already going, and gives a package only its own.
+  A config with `access` for a package that doesn't declare it is refused, because nothing would enforce it.
 - **`toolsets`**: named sets of the package's operations for its agents' roles, each operation with the version it joined in (`{"name": "notes.author", "operations": [{"name": "notes.read"}, {"name": "notes.write", "since": 2}]}`).
   Config grants one as `@notes.author` ([toolsets](../toolbelt-management/#toolsets)).
 
@@ -1313,7 +1320,7 @@ The other fields are answered through [`validate`](#what-validate-answers) or ar
 
 With `run_environment`, `run.environment` answers an environment layer for each run of Work in a scope that uses the extension.
 
-- It is told the `connection` the run's binding names, the `binding`, the workspace `resource` it declares (its provider and config), and the `operations` the run is granted.
+- It is told the `connection` the run's binding names, the `binding`, the workspace `resource` it declares (its provider and config), the `operations` the run is granted, and the binding's `access` for the package.
 - Layers merge into the run's environment before the executor starts: later layers win, and git's `GIT_CONFIG_*` entries are appended.
   An error fails the run before launch.
   Executors apply it after the resource's layer and give the process the toolbelt client, so a layer can name `os`.

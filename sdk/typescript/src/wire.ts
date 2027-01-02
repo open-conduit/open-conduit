@@ -286,6 +286,8 @@ export const Authority = t.object(
     resource: t.optional(BindingResource),
     // What the binding grants it besides, made when the run asks.
     resources: t.optional(t.array(ResourceGrant)),
+    // The binding's access config for the extension called, which is then all the binding has of what the extension reaches.
+    access: t.optional(t.any()),
     // The kinds of child Work the execution may ask for, each with what to ask it for.
     work_kinds: t.optional(
       t.array(
@@ -2388,6 +2390,8 @@ export const RunEnvironmentParams = t.object(
     resource: t.optional(BindingResource),
     // The toolbelt operations the run is granted.
     operations: t.optional(t.array(t.string())),
+    // The binding's access config for the extension.
+    access: t.optional(t.any()),
     // Where the host writes the result's files; absent when the run has no directory for them.
     files_dir: t.optional(t.string()),
   },
@@ -4325,6 +4329,15 @@ export const SetupDecl = t.object(
 );
 export type SetupDecl = Infer<typeof SetupDecl>;
 
+/** A binding's access config for the extension, and its fields for the operator's catalogue. */
+export const AccessDecl = t.object(
+  {
+    fields: t.optional(t.array(FieldDecl)),
+  },
+  open,
+);
+export type AccessDecl = Infer<typeof AccessDecl>;
+
 export const Provides = t.object(
   {
     extensions: t.optional(t.array(ExtensionDecl)),
@@ -4375,6 +4388,8 @@ export const Provides = t.object(
     recurrences: t.optional(t.array(t.string())),
     // Its wait operations' dependencies carry a filter it decides (dependency.filter); it needs a wait operation.
     dependency_filter: t.optional(t.boolean()),
+    // It holds a binding's runs to the binding's access config for it (validate access); it needs operations.
+    access: t.optional(AccessDecl),
     // Asked about other extensions' operation calls (operation.gate); it needs the operation.gate permission.
     operation_gate: t.optional(t.boolean()),
     // Asked before any Work's first attempt starts (work.admit); it needs the work.start_gate permission.
